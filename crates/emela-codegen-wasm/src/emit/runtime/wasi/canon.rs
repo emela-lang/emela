@@ -52,6 +52,7 @@ pub(in crate::emit::runtime) fn emit(
 fn str_from_raw(b: &mut Builder, ins: &mut InstructionSink) {
     const DST: u32 = 2;
     ins.local_get(1);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(DST);
     ins.local_get(DST);

@@ -3,7 +3,7 @@
 use super::*;
 
 pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
-    ("str_new", &[ValType::I32], &[ValType::I32]),
+    ("str_new", &[ValType::I64], &[ValType::I32]),
     ("str_eq", &[ValType::I32, ValType::I32], &[ValType::I32]),
     ("str_cmp", &[ValType::I32, ValType::I32], &[ValType::I32]),
     ("str_append", &[ValType::I32, ValType::I32], &[ValType::I32]),
@@ -60,7 +60,7 @@ pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
 
 pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
-        "str_new" => i32s(1),                           // p
+        "str_new" => i32s(2),                           // p, n
         "str_eq" => i32s(3),                            // la, lb, i
         "str_cmp" => i32s(6),                           // la, lb, n, i, x, y
         "str_append" => i32s(4),                        // la, lb, p, off
@@ -68,12 +68,13 @@ pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "str_find" => i32s(7),                          // n, m, i, j, first, spread, zero
         "str_slice" => i32s(1),                         // p
         "str_split" => i32s(8),                         // head..cell
-        "str_join" => i32s(7),                          // total, p, first, out, pos, len
-        "str_trim" => i32s(6),                          // n, start, end, at, cp, len
-        "str_code_points" => i32s(6),                   // head, last, i, n, cp, cell
-        "cons" => i32s(1),                              // p
-        "utf8_cp" => i32s(4),                           // b0, b1, b2, b3
-        "is_white_space" => i32s(1),                    // acc
+        // total (i64), p, first, out, pos, len, head
+        "str_join" => vec![(1, ValType::I64), (6, ValType::I32)],
+        "str_trim" => i32s(6),        // n, start, end, at, cp, len
+        "str_code_points" => i32s(6), // head, last, i, n, cp, cell
+        "cons" => i32s(1),            // p
+        "utf8_cp" => i32s(4),         // b0, b1, b2, b3
+        "is_white_space" => i32s(1),  // acc
         _ => Vec::new(),
     }
 }
@@ -110,9 +111,32 @@ pub(in crate::emit::runtime) fn emit(
 
 // ---- strings ----
 
+/// The largest byte length a string can hold. The block `alloc` makes is
+/// `((len + HDR + 4 + 7) >> 3) * 8 + HDR` bytes, and the allocator computes that in an i32: a
+/// length near 2^32 would wrap the block size to a small value and let the copy write past it.
+/// The bound leaves room for the header and the alignment the block size adds.
+const MAX_STR_BYTES: i64 = u32::MAX as i64 - 64;
+
+/// `str_new(len)`: a new string with room for `len` bytes.
+///
+/// `len` is an i64 because the sum of the parts of a concatenation or join can pass 2^32. A
+/// length past [`MAX_STR_BYTES`] is out of memory, like a failed `heap_reserve`: the block size
+/// would otherwise wrap in `alloc`, the header would hold a tiny length and the copy would write
+/// past the block. The runtime writes the line and traps (issue #859). After the check the length
+/// wraps to the i32 the header stores; a string length is always read back as unsigned.
 fn str_new(b: &mut Builder, ins: &mut InstructionSink) {
     const P: u32 = 1;
+    const N: u32 = 2;
     ins.local_get(0);
+    ins.i64_const(MAX_STR_BYTES);
+    ins.i64_gt_u();
+    ins.if_(BlockType::Empty);
+    super::alloc::out_of_memory_loud(b, ins);
+    ins.end();
+    ins.local_get(0);
+    ins.i32_wrap_i64();
+    ins.local_set(N);
+    ins.local_get(N);
     ins.i32_const((HDR + 4 + 7) as i32);
     ins.i32_add();
     ins.i32_const(3);
@@ -120,7 +144,7 @@ fn str_new(b: &mut Builder, ins: &mut InstructionSink) {
     ins.global_get(G_STRDESC);
     ins.call(rt(b, "alloc"));
     ins.local_tee(P);
-    ins.local_get(0);
+    ins.local_get(N);
     ins.i32_store(mem(HDR, 4));
     // A reused object may still hold the free list's link in `aux`; a live string starts with no
     // self-reference marker (see `constant.rs`).
@@ -264,8 +288,10 @@ fn str_append(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_load(mem(HDR, 4));
     ins.local_set(LB);
     ins.local_get(LA);
+    ins.i64_extend_i32_u();
     ins.local_get(LB);
-    ins.i32_add();
+    ins.i64_extend_i32_u();
+    ins.i64_add();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
     ins.i32_const(0);
@@ -616,6 +642,7 @@ fn copy_range(ins: &mut InstructionSink) {
 fn str_slice(b: &mut Builder, ins: &mut InstructionSink) {
     const P: u32 = 3;
     ins.local_get(2);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
     ins.local_get(P);
@@ -743,7 +770,8 @@ pub(in crate::emit::runtime) fn append_cell(
     ins.end();
 }
 
-/// `String.join(parts, sep)`.
+/// `String.join(parts, sep)`. The total is summed in i64: the parts of a join can add up past
+/// 2^32, and `str_new` refuses a length no wasm32 string can hold (issue #859).
 fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     const TOTAL: u32 = 2;
     const P: u32 = 3;
@@ -753,7 +781,7 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     const LEN: u32 = 7;
     const HEAD: u32 = 8;
     // Pass 1: the total byte length.
-    ins.i32_const(0);
+    ins.i64_const(0);
     ins.local_set(TOTAL);
     ins.local_get(0);
     ins.local_set(P);
@@ -770,7 +798,8 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_set(LEN);
     ins.local_get(TOTAL);
     ins.local_get(LEN);
-    ins.i32_add();
+    ins.i64_extend_i32_u();
+    ins.i64_add();
     ins.local_set(TOTAL);
     ins.local_get(FIRST);
     ins.i32_eqz();
@@ -778,7 +807,8 @@ fn str_join(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(TOTAL);
     ins.local_get(1);
     ins.i32_load(mem(HDR, 4));
-    ins.i32_add();
+    ins.i64_extend_i32_u();
+    ins.i64_add();
     ins.local_set(TOTAL);
     ins.end();
     ins.i32_const(0);

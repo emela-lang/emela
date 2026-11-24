@@ -71,6 +71,10 @@ impl<'m> Builder<'m> {
     /// copied into it. The destination local holds the new String while the parts are copied;
     /// the offset of each part is the sum of the lengths before it, which is read again there
     /// (a few loads, and the alternative would be another local).
+    ///
+    /// The total is summed in i64: the parts can add up past 2^32, and `str_new` refuses a length
+    /// no wasm32 string can hold (issue #859). The offsets are i32 because the checked total fits
+    /// one.
     fn concat(
         &mut self,
         cx: &mut FnCtx,
@@ -84,8 +88,9 @@ impl<'m> Builder<'m> {
         for (i, a) in args.iter().enumerate() {
             self.operand(cx, ins, a);
             ins.i32_load(mem(HDR, 4));
+            ins.i64_extend_i32_u();
             if i > 0 {
-                ins.i32_add();
+                ins.i64_add();
             }
         }
         let new = self.rt("str_new");
