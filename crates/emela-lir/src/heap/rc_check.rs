@@ -8,10 +8,12 @@
 //! a loop head) that bring different references.
 //!
 //! A view may be borrowed without a reference of its own while a variable of its base chain owns
-//! one ([`Check::kept_by_a_base`]): the value it names lives in the base. The reference counting
-//! pass gives every live view a reference of its own, and `opt::rc`'s local-base rule removes that
-//! reference when it proves the base stays alive for the whole region; the check agrees with the
-//! rule.
+//! one ([`Check::kept_by_a_base`]), but only when the view is in
+//! [`Function::rc_local_bases`]: that set records the views whose `dup`/`drop` pair `opt::rc`'s
+//! local-base rule removed because it proved the base stays alive for the whole region. A view
+//! that is not in the set must own a reference, whether or not the local-base rule ran (it is
+//! never marked when [`LirRules::rc_borrow`](crate::opt::LirRules::rc_borrow) is off), so reference
+//! counting forgetting to give a view its reference is still reported.
 //!
 //! A `let` whose value is a `Make` that reuses an old block
 //! ([`Function::reuse`](crate::ir::Function::reuse), C4/PR-042) consumes the old variable: the drop
@@ -124,13 +126,17 @@ impl Check<'_> {
         }
     }
 
-    /// Whether a variable in the view chain above `v` owns a reference, which keeps the value `v`
-    /// names alive: a view reads its value out of its base, so the base's reference is enough while
-    /// the base holds it. `opt::rc`'s local-base rule removes the reference it gives a view when it
-    /// proves the base stays alive for the whole region; this is the balance condition of that
-    /// output ([`super::rc::Bases::view_base`] names the chain). Each use is checked separately, so
-    /// a base released before a later use is still reported there.
+    /// Whether the marked view `v` is kept alive by a reference a variable of its base chain owns:
+    /// a view reads its value out of its base, so the base's reference is enough while the base
+    /// holds it. `opt::rc`'s local-base rule removes the reference it gives a view when it proves
+    /// the base stays alive for the whole region, and records that view in
+    /// [`Function::rc_local_bases`](crate::ir::Function::rc_local_bases); only such a view may be
+    /// borrowed without a reference. [`super::rc::Bases::view_base`] names the chain. Each use is
+    /// checked separately, so a base released before a later use is still reported there.
     fn kept_by_a_base(&self, tokens: &Tokens, v: VarId) -> bool {
+        if !self.f.rc_local_bases.contains(&v) {
+            return false;
+        }
         let mut cur = v;
         for _ in 0..self.f.vars.len() {
             match self.bases.view_base(cur) {
