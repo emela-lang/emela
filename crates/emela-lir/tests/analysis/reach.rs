@@ -299,6 +299,134 @@ fn heap_handler_operation_is_referenced_but_not_called() {
     );
 }
 
+/// The same operation closure variable is used outside the handler slot: it is called indirectly
+/// in the function that builds the handler. That use runs the body even though no reachable code
+/// performs the operation, so the body is called rather than deferred.
+#[test]
+fn heap_handler_operation_also_called_indirectly_is_called() {
+    let fx = Fixture::new();
+    let mut m = Module::new(fx.core.clone());
+    m.stage = Stage::ClosuresConverted;
+    let pong = m.add(leaf(&fx, "pong_body"));
+
+    let mut b = FnBuilder::new(&fx.core, "mk");
+    let q = b.assign(
+        "q",
+        fx.string_to_unit,
+        Value::MakeClosure {
+            function: pong,
+            captures: Vec::new(),
+        },
+    );
+    b.let_(
+        None,
+        Value::Call {
+            callee: Callee::Indirect(q),
+            args: vec![string("y")],
+            suspends: false,
+            on_fail: None,
+        },
+    );
+    let h = b.assign(
+        "h",
+        fx.console_ty,
+        Value::Handler {
+            name: "Test".to_owned(),
+            effect: fx.console,
+            ops: vec![q],
+        },
+    );
+    b.term(Term::Return(Some(h.into())));
+    let mk = m.add(b.finish());
+
+    let mut b = FnBuilder::new(&fx.core, "main");
+    b.assign(
+        "h",
+        fx.console_ty,
+        Value::Call {
+            callee: Callee::Direct(mk),
+            args: Vec::new(),
+            suspends: false,
+            on_fail: None,
+        },
+    );
+    b.term(Term::Return(None));
+    let main = m.add(b.finish());
+
+    let reach = Reachability::walk(&m, &[main]);
+    assert!(!reach.performed().contains(&(fx.console, 0)));
+    assert!(
+        reach.is_called(pong),
+        "the indirect call of the operation closure runs its body"
+    );
+}
+
+/// The same closure variable fills both operation slots. That is still only handler slot uses, so
+/// it is deferred for both operations: performing either one runs the body.
+#[test]
+fn one_closure_in_two_handler_slots_keeps_both_operations() {
+    let fx = Fixture::new();
+    let mut m = Module::new(fx.core.clone());
+    m.stage = Stage::ClosuresConverted;
+    let pong = m.add(leaf(&fx, "pong_body"));
+
+    let mut b = FnBuilder::new(&fx.core, "mk");
+    let q = b.assign(
+        "q",
+        fx.string_to_unit,
+        Value::MakeClosure {
+            function: pong,
+            captures: Vec::new(),
+        },
+    );
+    let h = b.assign(
+        "h",
+        fx.console_ty,
+        Value::Handler {
+            name: "Test".to_owned(),
+            effect: fx.console,
+            ops: vec![q, q],
+        },
+    );
+    b.term(Term::Return(Some(h.into())));
+    let mk = m.add(b.finish());
+
+    let mut b = FnBuilder::new(&fx.core, "main");
+    let h = b.assign(
+        "h",
+        fx.console_ty,
+        Value::Call {
+            callee: Callee::Direct(mk),
+            args: Vec::new(),
+            suspends: false,
+            on_fail: None,
+        },
+    );
+    // Perform the second operation only; the first stays unperformed.
+    b.let_(
+        None,
+        Value::Call {
+            callee: Callee::Op {
+                handler: h,
+                effect: fx.console,
+                op: 1,
+            },
+            args: vec![string("x")],
+            suspends: false,
+            on_fail: None,
+        },
+    );
+    b.term(Term::Return(None));
+    let main = m.add(b.finish());
+
+    let reach = Reachability::walk(&m, &[main]);
+    assert!(reach.performed().contains(&(fx.console, 1)));
+    assert!(
+        reach.is_called(pong),
+        "the shared closure is the implementation of both slots"
+    );
+}
+
 /// The operation slot is not the `MakeClosure` destination: it is a `Coerce` temporary of it.
 /// The analysis follows the value, so the deferral still happens.
 #[test]
