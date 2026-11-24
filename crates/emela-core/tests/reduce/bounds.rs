@@ -47,6 +47,25 @@ fn main() {
 ",
 )];
 
+/// #855: the inner range starts at `0 - j`. In the settled outer round `j` is not a point, so the
+/// inner loop has no trip count; an early round with `j = 0` must not prove the index.
+const NESTED_RANGE: &[(&str, &str)] = &[(
+    "main.emel",
+    "\
+import Std.Array.{Array}
+
+fn main() {
+  a = Array.from_list([10, 20, 30])
+  n = List.fold(List.range(0, 3), 0, |acc, j| acc + List.fold(List.range(0 - j, 3), 0, |s, i| s + (Array.get(a, i) match {
+    Some(x) -> x
+    None -> 1000
+  })))
+  dbg(n)
+  ()
+}
+",
+)];
+
 /// The array's length comes from the range fusion's `ArrayMapRange`, not from a list literal.
 const MAP_RANGE: &[(&str, &str)] = &[(
     "main.emel",
@@ -245,6 +264,23 @@ fn a_fused_loop_removes_the_test_the_unswitch_cannot_move() {
     verify(&on).expect("the rewrite keeps the module well typed");
 }
 
+/// The inner range's lower bound is the outer counter. The early outer round (`j = 0`) would prove
+/// the index, but the settled round reaches negative indices, so the rule must keep the test and
+/// the `None` arm.
+#[test]
+fn a_nested_range_does_not_prove_from_an_early_outer_round() {
+    let (m, stats) = lower_and_run(NESTED_RANGE, BOUNDS_ONLY);
+    assert!(stats.range_fold >= 1, "{stats:?}");
+    assert_eq!(stats.array_get_match, 1, "{stats:?}");
+    assert_eq!(stats.bounds, 0, "{stats:?}");
+    assert!(stats.deopt >= 1, "{stats:?}");
+    let main = main_ir(&m);
+    assert!(main.contains("@Std.Array.size"), "{main}");
+    assert!(main.contains("@$Array.load_unchecked"), "{main}");
+    assert!(main.contains("1000"), "the `None` arm is gone: {main}");
+    verify(&m).expect("the rewrite keeps the module well typed");
+}
+
 /// The length of an `ArrayMapRange` is its constant extent, so the test of an index into it is
 /// removed too. This is the array the range fusion builds without a list.
 #[test]
@@ -424,10 +460,10 @@ fn main() {
     );
 }
 
-/// The nested loop's induction has one entry per round of the outer loop's fixed point. The first
-/// round sees only `j = 0`, but the program reaches `j = 2`, so the rule must join the entries and
-/// deopt for a one-element array rather than prove from the first round. The IR is hand-built:
-/// the range fusion does not produce a `let` between the counter and the guard.
+/// The nested loop's settled round binds the inner bound to `j`, whose interval is not a point, so
+/// the inner loop has no trip count there. An earlier round (`j = 0`) would prove it; the rule must
+/// use the settled round and deopt for a one-element array. The IR is hand-built: the range fusion
+/// does not produce a `let` between the counter and the guard.
 #[test]
 fn an_early_loop_round_cannot_prove_bounds() {
     let mut m = Module::new();

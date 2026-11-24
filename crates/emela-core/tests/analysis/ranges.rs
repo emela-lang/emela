@@ -422,6 +422,50 @@ fn a_bounded_loop_reaches_a_fixpoint() {
     assert_eq!(range(&m, &m.functions[f].body), Interval::point(10));
 }
 
+/// An inner loop whose initial value is the outer counter is visited once per outer round. Only
+/// the settled round is published: there `0 - j` is not a point, so the inner variable has no
+/// entry. An early round (`j = 0`) must not leave an entry behind.
+#[test]
+fn a_nested_loop_publishes_only_the_settled_round() {
+    let mut m = Module::new();
+    let j = int(&mut m, "j");
+    let i = int(&mut m, "i");
+    let inner_result = int(&mut m, "r");
+
+    let inner = Expr::Loop {
+        vars: vec![i],
+        inits: vec![sub(lit(0), var(j))],
+        body: Box::new(Expr::If {
+            cond: Box::new(less(var(i), lit(3))),
+            then: Box::new(Expr::Recur(vec![add(var(i), lit(1))])),
+            else_: Box::new(lit(0)),
+        }),
+    };
+    let outer = Expr::Loop {
+        vars: vec![j],
+        inits: vec![lit(0)],
+        body: Box::new(Expr::If {
+            cond: Box::new(less(var(j), lit(3))),
+            then: Box::new(Expr::Let {
+                var: inner_result,
+                value: Box::new(inner),
+                body: Box::new(Expr::Recur(vec![add(var(j), lit(1))])),
+            }),
+            else_: Box::new(lit(0)),
+        }),
+    };
+    let f = function(&mut m, "nested", outer);
+
+    let found = inductions_of(&m, f);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].var, j);
+    assert_eq!(found[0].iterations, Some(3));
+    assert!(
+        found.iter().all(|entry| entry.var != i),
+        "the inner variable kept an entry from an earlier round: {found:?}"
+    );
+}
+
 /// A loop whose guard does not bound the counter deopts to Top within the cap instead of running
 /// for an unbounded time.
 #[test]
