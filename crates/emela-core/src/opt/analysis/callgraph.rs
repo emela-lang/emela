@@ -8,10 +8,12 @@
 //!                   the top element; an empty graph is the bottom and says there are no direct
 //!                   calls or function values. The strongly connected components are derived
 //!                   from the graph.
-//! Transfer: a direct call and a function value add an edge to the callee. An indirect call, an
-//!           operation call and the host body of an external function have no direct callee in
-//!           this module, so they add no edge; a consumer that needs a complete graph checks the
-//!           body for them and deopts.
+//! Transfer: a direct call and a function value add an edge to the callee. A direct call of a trait
+//!           function adds an edge to every impl function in [`Module::dispatch`], because
+//!           monomorphization picks one by the type of `Self`. An indirect call, an operation call
+//!           and the host body of an external function have no direct callee in this module, so
+//!           they add no edge; a consumer that needs a complete graph checks the body for them and
+//!           deopts.
 //! Soundness: every edge the analysis reports exists on some path, and a component reports a cycle
 //!            only when the reported edges form one. The graph is exact for the edges it reports;
 //!            it does not claim that a function has no indirect calls.
@@ -28,6 +30,11 @@
 //!
 //! - a [`Callee::Direct`] call, and
 //! - a function value ([`Expr::Fn`]), which mentions the function without calling it yet.
+//!
+//! A direct call of a trait function is an edge to every impl function that [`Module::dispatch`]
+//! records for it: before monomorphization the type of `Self` is not known, so any impl may be the
+//! callee. A derived impl is generated per type by monomorphization and has no [`FnId`] before it,
+//! so it adds no edge.
 //!
 //! A [`Expr::Lambda`] is a nested function with no [`FnId`], so it is not a node; the lambda's
 //! body still contributes the calls it makes from the enclosing function. Indirect calls and
@@ -59,10 +66,11 @@ use super::{Analysis, AnalysisId, Fact};
 /// The calls of a module, by caller and by callee.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallGraph {
-    /// For each caller, the functions it calls directly or mentions as a value, sorted and
-    /// deduplicated. Every function of the module has an entry, possibly empty.
+    /// For each caller, the functions it calls directly or mentions as a value, plus every impl a
+    /// direct trait call may reach, sorted and deduplicated. Every function of the module has an
+    /// entry, possibly empty.
     pub callees: FxHashMap<FnId, Vec<FnId>>,
-    /// For each callee, the callers that mention it, sorted and deduplicated.
+    /// For each callee, the callers that may call or mention it, sorted and deduplicated.
     pub callers: FxHashMap<FnId, Vec<FnId>>,
 }
 
@@ -72,7 +80,7 @@ impl CallGraph {
         let mut callees = FxHashMap::default();
         for (f, function) in m.functions.iter() {
             let mut targets = Vec::new();
-            collect_calls(&function.body, &mut targets);
+            collect_calls(m, &function.body, &mut targets);
             sort_and_dedup(&mut targets);
             callees.insert(f, targets);
         }
@@ -250,16 +258,29 @@ pub fn analyze(m: &Module) -> Fact<CallGraph> {
 }
 
 /// Adds every function `e` calls directly or mentions as a value.
-fn collect_calls(e: &Expr, out: &mut Vec<FnId>) {
+fn collect_calls(m: &Module, e: &Expr, out: &mut Vec<FnId>) {
     match e {
         Expr::Call {
             callee: Callee::Direct { f, .. },
             ..
-        } => out.push(*f),
+        } => direct_targets(m, *f, out),
         Expr::Fn { f, .. } => out.push(*f),
         _ => {}
     }
-    e.for_each_child(&mut |child| collect_calls(child, out));
+    e.for_each_child(&mut |child| collect_calls(m, child, out));
+}
+
+/// Adds `f` and, when `f` is a trait function, every impl function that a call may reach before
+/// monomorphization chooses one. A derived impl has no [`FnId`] before monomorphization, so it adds
+/// no target.
+///
+/// This is the edge set of a direct call shared by [`CallGraph`], the effect summary's recursion
+/// graph and δ's call graph. The caller decides how to sort and deduplicate.
+pub(crate) fn direct_targets(m: &Module, f: FnId, out: &mut Vec<FnId>) {
+    out.push(f);
+    if let Some(dispatch) = m.dispatch.get(&f) {
+        out.extend(dispatch.impls.iter().map(|&(_, impl_fn)| impl_fn));
+    }
 }
 
 /// Sorts by the arena index and removes duplicates. `FnId` order is module order.
@@ -271,7 +292,7 @@ fn sort_and_dedup(ids: &mut Vec<FnId>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Expr, Lit, TypeId};
+    use crate::ir::{Dispatch, Expr, Lit, TypeId};
 
     /// A function with an empty parameter list and `body`.
     fn function(m: &mut Module, name: &str, body: Expr) -> FnId {
@@ -376,6 +397,34 @@ mod tests {
         assert_eq!(graph.sccs(), vec![vec![a, b]]);
         assert!(graph.is_recursive(a));
         assert!(graph.is_recursive(b));
+    }
+
+    /// A direct call of a trait function is a may-call to its impl, so an impl that calls the
+    /// trait function back is recursive, and a caller of the trait function reaches that cycle.
+    #[test]
+    fn recursion_through_a_trait_impl_is_a_cycle() {
+        let mut m = Module::new();
+        let trait_fn = m.declare("T.method", false);
+        let impl_fn = m.declare("S: T.method", false);
+        let caller = m.declare("caller", false);
+        m.define(trait_fn, Vec::new(), TypeId::UNIT, Expr::Lit(Lit::Unit));
+        m.define(impl_fn, Vec::new(), TypeId::UNIT, call(trait_fn));
+        m.define(caller, Vec::new(), TypeId::UNIT, call(trait_fn));
+        m.dispatch.insert(
+            trait_fn,
+            Dispatch {
+                impls: vec![(TypeId::UNIT, impl_fn)],
+                default: false,
+                structural: Vec::new(),
+                derived: None,
+            },
+        );
+        let graph = CallGraph::of_module(&m);
+        assert!(graph.callees[&trait_fn].is_empty());
+        assert_eq!(graph.callees[&impl_fn], vec![trait_fn, impl_fn]);
+        assert_eq!(graph.callees[&caller], vec![trait_fn, impl_fn]);
+        assert!(graph.is_recursive(impl_fn));
+        assert!(graph.reachable_from(caller).contains(&impl_fn));
     }
 
     /// A chain has three singleton components and no cycle.
