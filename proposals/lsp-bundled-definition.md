@@ -1,11 +1,13 @@
 ---
 title: Go to the definitions in the bundled core and std
 authors: [Satoru314]
-status: draft
+status: accepted
 issue:
 touches: [lsp.navigation, lsp.bundled-source]
 requires: []
 related: []
+pr: 893
+decided: 2026-11-29
 ---
 
 # Go to the definitions in the bundled core and std
@@ -63,3 +65,5 @@ Clients that received `null` receive a location. No program changes meaning.
 ## Open questions
 
 ## Decision
+
+The bundled core and std have no files, so a jump to their definitions returned `null`, and a reader could not go from `with SystemConsole` to the handler and to the effect it implements; the sources in a checkout of the repository or the specification may not match the compiler at hand, and hover shows the documentation but not the declarations around it. The server writes the sources of the version it runs under `~/.emela/bundled/<version>/`, next to the cache of Pomes, and points into them. The whole version is written to a temporary directory and renamed into place, read-only as the cache of Pomes is, and compared again after each start, because a build with uncommitted changes can print the same version for different sources. A copy opened in the editor is the bundled module its path names: it is not checked as a single file, which would report reserved names, and it answers definition, typeDefinition and hover, so a jump continues from it. When the directory cannot be written, the request returns `null` as before and the reason goes to standard error once, without a second directory and without messages the server does not use elsewhere. A URI scheme of its own was not taken, since editors without an extension could not open it; the project's `target/` and the cache directory of the OS were not taken either. Only the language server writes the directory, and old versions are kept.
