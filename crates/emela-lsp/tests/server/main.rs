@@ -23,6 +23,7 @@ use lsp_types::{self as lsp, Uri};
 use serde_json::json;
 
 mod actions;
+mod bundled;
 mod completion;
 mod docs;
 mod documents;
@@ -78,8 +79,19 @@ impl Client {
         fs: Fs,
         make_frontend: fn() -> F,
     ) {
+        self.start_with(connection, fs, None, make_frontend);
+    }
+
+    /// With the directory of copies of the bundled core and std (`[lsp.bundled-source]`).
+    fn start_with<Fs: FileSystem + Send + 'static, F: Frontend + 'static>(
+        &mut self,
+        connection: Connection,
+        fs: Fs,
+        bundled: Option<emela_lsp::Bundled>,
+        make_frontend: fn() -> F,
+    ) {
         self.server = Some(std::thread::spawn(move || {
-            emela_lsp::serve(&connection, fs, make_frontend).unwrap();
+            emela_lsp::serve(&connection, fs, bundled, make_frontend).unwrap();
         }));
     }
 
@@ -113,9 +125,30 @@ impl Client {
         capabilities: serde_json::Value,
         make_frontend: fn() -> F,
     ) -> Client {
+        Client::initialize_with(fs, root, capabilities, None, make_frontend)
+    }
+
+    /// Initializes with the directory of copies of the bundled core and std.
+    fn initialize_bundled<F: Frontend + 'static>(
+        files: &[(&str, &str)],
+        root: Option<&str>,
+        bundled: Option<emela_lsp::Bundled>,
+        make_frontend: fn() -> F,
+    ) -> Client {
+        let fs = MemoryFiles::new(files.iter().copied());
+        Client::initialize_with(fs, root, json!({}), bundled, make_frontend)
+    }
+
+    fn initialize_with<Fs: FileSystem + Send + 'static, F: Frontend + 'static>(
+        fs: Fs,
+        root: Option<&str>,
+        capabilities: serde_json::Value,
+        bundled: Option<emela_lsp::Bundled>,
+        make_frontend: fn() -> F,
+    ) -> Client {
         let (mut client, server) = Client::new();
         client.send_initialize_with(root, capabilities);
-        client.start_on(server, fs, make_frontend);
+        client.start_with(server, fs, bundled, make_frontend);
         let response = client.recv();
         let Message::Response(response) = response else {
             panic!("no initialize response: {response:?}");

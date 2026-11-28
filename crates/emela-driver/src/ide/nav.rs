@@ -30,9 +30,10 @@ enum Symbol {
     Module(ModuleId),
 }
 
-/// Definitions in the bundled core and definitions without source (builtin module functions and
-/// types, the builtin Prelude) have no target, so `None`. A module's target is the top of its
-/// file.
+/// A definition in the bundled core or std is a target in its module's file, which the language
+/// server maps to its copy (`[lsp.bundled-source]`). Definitions without source (builtin module
+/// functions and types, the builtin Prelude) have no target, so `None`. A module's target is the
+/// top of its file.
 pub(crate) fn definition(
     program: &TypedProgram,
     analysis: &Analysis,
@@ -41,9 +42,9 @@ pub(crate) fn definition(
 ) -> Option<NavTarget> {
     let module = module_of(analysis, file)?;
     match symbol_at(program, module, offset)? {
-        Symbol::Def(def) => target(analysis, program.hir.defs[def].span?),
-        Symbol::Local(local) => target(analysis, program.hir.locals[local].span),
-        Symbol::Module(m) => target(
+        Symbol::Def(def) => destination(analysis, program.hir.defs[def].span?),
+        Symbol::Local(local) => destination(analysis, program.hir.locals[local].span),
+        Symbol::Module(m) => destination(
             analysis,
             Span {
                 module: m,
@@ -94,7 +95,8 @@ pub(crate) fn document_highlights(
 }
 
 /// The outer nominal type of the name or smallest expression. No target for structural,
-/// primitive, unknown or function types, or definitions without source.
+/// primitive, unknown or function types, or definitions without source. A type in the bundled
+/// core or std is a target in its module's file, as for [`definition`].
 pub(crate) fn type_definition(
     program: &TypedProgram,
     analysis: &Analysis,
@@ -116,7 +118,7 @@ pub(crate) fn type_definition(
                     | DefKind::Effect
             ) =>
         {
-            return target(analysis, program.hir.defs[def].span?);
+            return destination(analysis, program.hir.defs[def].span?);
         }
         _ => None,
     };
@@ -140,7 +142,7 @@ pub(crate) fn type_definition(
         Ty::Cap(tags, _) => tags.first()?.def,
         _ => return None,
     };
-    target(analysis, program.hir.defs[def].span?)
+    destination(analysis, program.hir.defs[def].span?)
 }
 
 /// Explicit impls of a trait, or the matching methods for a trait method. An omitted default
@@ -479,7 +481,19 @@ fn to_symbol(target: RefTarget) -> Symbol {
     }
 }
 
-/// `None` for the bundled core and modules that were not read.
+/// The target of a definition to go to: in the bundled core and std too
+/// (`[lsp.bundled-source]`). `None` for modules that were not read.
+fn destination(analysis: &Analysis, span: Span) -> Option<NavTarget> {
+    let file = *analysis.files.get(span.module)?;
+    Some(NavTarget {
+        file,
+        range: span.range,
+    })
+}
+
+/// The target of an occurrence to list (references, implementations, rename): `None` for the
+/// bundled core and std, which these leave out (`[lsp.navigation]`), and for modules that were
+/// not read.
 fn target(analysis: &Analysis, span: Span) -> Option<NavTarget> {
     if analysis.modules.is_core(span.module) {
         return None;

@@ -57,21 +57,41 @@ impl CoreSource {
     /// directories).
     fn path(&self) -> PathBuf {
         let mut path = PathBuf::from(CORE_DIR);
-        let segments: Vec<&str> = self.module.split('.').collect();
-        for (i, segment) in segments.iter().enumerate() {
-            let mut file = String::new();
-            for (j, c) in segment.chars().enumerate() {
-                if c.is_ascii_uppercase() && j > 0 {
-                    file.push('_');
-                }
-                file.push(c.to_ascii_lowercase());
-            }
-            if i + 1 == segments.len() {
-                file.push_str(".emel");
-            }
-            path.push(file);
-        }
+        push_module_path(&mut path, &self.module);
         path
+    }
+}
+
+/// The path of the copy of a bundled module's source, relative to the directory of copies
+/// (`[lsp.bundled-source]`): `core/list.emel` for `List`, `core/prelude.emel` for the Prelude,
+/// `std/console.emel` for `Std.Console` and `std/dynamic/number.emel` for `Std.Dynamic.Number`.
+/// These are the paths of the sources under `lib/` in `emela-core`.
+pub fn bundled_path(module: &str) -> PathBuf {
+    let mut path = PathBuf::from(emela_core::lib_dir(module));
+    let rest = match module.split_once('.') {
+        Some((emela_core::STD, rest)) => rest,
+        _ => module,
+    };
+    push_module_path(&mut path, rest);
+    path
+}
+
+/// Pushes one directory per segment of a module name and the file of the last one, each in
+/// lowercase with `_` before an inner capital (`FileSystem` is `file_system`).
+fn push_module_path(path: &mut PathBuf, module: &str) {
+    let segments: Vec<&str> = module.split('.').collect();
+    for (i, segment) in segments.iter().enumerate() {
+        let mut file = String::new();
+        for (j, c) in segment.chars().enumerate() {
+            if c.is_ascii_uppercase() && j > 0 {
+                file.push('_');
+            }
+            file.push(c.to_ascii_lowercase());
+        }
+        if i + 1 == segments.len() {
+            file.push_str(".emel");
+        }
+        path.push(file);
     }
 }
 

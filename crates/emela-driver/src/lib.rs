@@ -69,7 +69,7 @@ pub use js_host::{JS_HOST_ENV, JsHost, NODE_ENV, js_host, js_host_program};
 pub use output::{BuildOutput, OutputFile, write_files, write_output};
 pub use pipeline::{
     Backend, CORE_DIR, Checked, CoreSource, Frontend, LexOnly, NoJsBackend, Parsed, RunOptions,
-    Runner, build, check, run,
+    Runner, build, bundled_path, check, run,
 };
 pub use project::pome::project_dependencies;
 pub use project::{
