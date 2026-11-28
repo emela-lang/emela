@@ -261,10 +261,10 @@ enum Shape {
 
 fn area(shape: Shape) -> Float {
   shape match {
-    Circle(radius:) if radius > 0.0 -> 3.14 * radius * radius
-    Circle(_)                       -> 0.0
-    Rect(w, h)                      -> w * h
-    Empty                           -> 0.0
+    Circle(radius:) where radius > 0.0 -> 3.14 * radius * radius
+    Circle(_)                          -> 0.0
+    Rect(w, h)                         -> w * h
+    Empty                              -> 0.0
   }
 }
 
@@ -1624,7 +1624,7 @@ fn tail(n: Int, xs: List[Int]) -> Int {
   b = loop go(i: n, acc: 0) {
     xs match {
       [] -> acc
-      _ if i > 0 && acc > 0 -> go(i - 1, acc + 1)
+      _ where i > 0 && acc > 0 -> go(i - 1, acc + 1)
       _ -> go(acc: 1, i: 0)
     }
   }
