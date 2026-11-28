@@ -91,10 +91,10 @@ capabilities: x, y
 
 ## Navigation and references `[lsp.navigation]`
 
-- `textDocument/definition` returns one location (`Location`) of the definition of the name. If there is no destination, it returns `null`. Definitions in the bundled core (`List.map` and so on) are treated as having no destination, and the server returns `null`.
+- `textDocument/definition` returns one location (`Location`) of the definition of the name. If there is no destination, it returns `null`. For a definition in the bundled core or std (`List.map`, `Std.Console.Console`), the location is in a copy of its source under `~/.emela/bundled/<version>/` (`[lsp.bundled-source]`).
 - `textDocument/references` returns references inside the checked project (in single-file mode, the files reachable from the entry through imports). References inside the bundled core are not returned. If `includeDeclaration` is set, the name of the definition is also included. If there are no references, it returns `null`.
 - `textDocument/documentHighlight` returns the occurrences of the same name in the same file. The name of the definition is included. Variables are immutable (`[fn.block]`), so the kind is always Text. If there is no name under the cursor, it returns an empty array.
-- `textDocument/typeDefinition`, for a variable or expression, goes to the definition of the outermost named type of its type. It does not follow type arguments. For a capability value, it goes to the definition of its effect. For the name of a type or Trait itself, it goes to that definition. If there is no destination, as for built-in types, structural types, undetermined types, and types in the bundled core and std, it returns `null`. For expressions inside the body of a Trait impl, the destination is not derived from the type.
+- `textDocument/typeDefinition`, for a variable or expression, goes to the definition of the outermost named type of its type. It does not follow type arguments. For a capability value, it goes to the definition of its effect. For the name of a type or Trait itself, it goes to that definition. If there is no destination, as for built-in types, structural types and undetermined types, it returns `null`. A type in the bundled core or std goes to its copy (`[lsp.bundled-source]`). For expressions inside the body of a Trait impl, the destination is not derived from the type.
 - `textDocument/implementation` returns, for the name of a Trait, the whole of each explicitly written impl, and for a method of a Trait, the names of the corresponding methods in the impls. For an impl that omits a default method, it points to the whole impl block. derive and built-in implementations are not returned. If there is nothing applicable, it returns an empty array.
 - documentHighlight, typeDefinition, and implementation answer from the remaining results of name resolution and type checking even if the document has errors.
 - The positions searched for a name include the end position of the range (the cursor right after the name). Things whose range contains the position are chosen first.
@@ -104,6 +104,16 @@ capabilities: x, y
 - A method call is a reference of the function it calls. Go to definition, references and rename treat `x.f(...)` as `M.f(x, ...)`.
 - The location of a module's definition is the start of its file (an empty range).
 - When finding references, definitions with the same name position (a type and its constructor, an error and its constructor) are treated as the same. The results are returned in order of file and position. References to a module do not include the location of the definition.
+
+## Sources of the bundled core and std `[lsp.bundled-source]`
+
+- The copies of the sources of the bundled core and std are under `~/.emela/bundled/<version>/`, where `<version>` is the string that `emela --version` prints. Inside it, the paths follow the paths of the modules (`core/...`, `std/console.emel`).
+- The first time after it starts that a request would return a location in the copies, the server compares the directory with the bundled core and std. If the directory is missing or differs, the server writes the whole of core and std to a temporary directory and renames it into place, replacing the old one. A partly written directory is never seen.
+- The files are read-only (0444) and the directories too (0555).
+- If the directory cannot be written, the request returns `null`. The server writes the reason to its standard error once while it runs, and tries again on the next request that needs the copies.
+- A document opened under the directory of the version of the running server is the bundled module its path names. The server does not read its contents, does not check it as a single file, and publishes no diagnostics for it. definition, typeDefinition and hover in it answer from the bundled module. `didChange` for it is ignored. A document under the directory of another version gets no checks and no answers.
+- The copies are not included in references or symbols. Changes to them do not change the bundled core and std.
+- Only the language server writes the directory; other commands do not read or write it. Directories of older versions are not removed. `~/.emela/bundled/` can be removed as a whole, and the server writes it again on the next jump.
 
 ## Symbols `[lsp.symbol]`
 
