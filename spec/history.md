@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-11-29 (Go to the definitions in the bundled core and std)
+
+- `[lsp.navigation]`, `[lsp.bundled-source]`: `textDocument/definition` and `textDocument/typeDefinition` return locations in the bundled core and std. The server writes their sources, read-only, under `~/.emela/bundled/<version>/`, points into those files, and answers requests in an opened copy from the bundled modules. Adopted in the proposal `lsp-bundled-definition` (#893).
+
 ## 2026-11-29 (Write the guard of an arm with where)
 
 - `[kw]`, `[kw.reserved]`, `[kw.future]`, `[grammar.expr]`, `[fn.match]`, `[lib.api-rules]`, `[fmt.io]`, `[fmt.block]`, `[lsp.code-action]`, `[diag.list]`: The guard of a match or escape arm is written after `where` instead of `if`: `Circle(radius:) where radius > 0.0 -> ...`. `where` moves from the words reserved for the future (`[kw.future]`) to the reserved words (`[kw.reserved]`). The meaning of a guard does not change. Until 0.30, a guard written with `if` keeps its meaning and is reported with a warning (W1401); from 0.30 it is a compile error (E1406). `emela fmt` rewrites `if` to `where`, and the language server offers the rewrite as a quick fix. Adopted in the proposal `match-guard-where` (#953).
