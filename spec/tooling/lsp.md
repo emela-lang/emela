@@ -91,7 +91,7 @@ capabilities: x, y
 
 ## Navigation and references `[lsp.navigation]`
 
-- `textDocument/definition` returns one location (`Location`) of the definition of the name. If there is no destination, it returns `null`. For a definition in the bundled core or std (`List.map`, `Std.Console.Console`), the location is in a copy of its source that the server writes to a directory of its own for the version of the compiler (`[lsp.bundled-source]`).
+- `textDocument/definition` returns one location (`Location`) of the definition of the name. If there is no destination, it returns `null`. For a definition in the bundled core or std (`List.map`, `Std.Console.Console`), the location is in a copy of its source under `~/.emela/bundled/<version>/` (`[lsp.bundled-source]`).
 - `textDocument/references` returns references inside the checked project (in single-file mode, the files reachable from the entry through imports). References inside the bundled core are not returned. If `includeDeclaration` is set, the name of the definition is also included. If there are no references, it returns `null`.
 - `textDocument/documentHighlight` returns the occurrences of the same name in the same file. The name of the definition is included. Variables are immutable (`[fn.block]`), so the kind is always Text. If there is no name under the cursor, it returns an empty array.
 - `textDocument/typeDefinition`, for a variable or expression, goes to the definition of the outermost named type of its type. It does not follow type arguments. For a capability value, it goes to the definition of its effect. For the name of a type or Trait itself, it goes to that definition. If there is no destination, as for built-in types, structural types and undetermined types, it returns `null`. A type in the bundled core or std goes to its copy (`[lsp.bundled-source]`). For expressions inside the body of a Trait impl, the destination is not derived from the type.
@@ -107,8 +107,13 @@ capabilities: x, y
 
 ## Sources of the bundled core and std `[lsp.bundled-source]`
 
-- The server writes the sources of the bundled core and std, as it uses them for checking, to files under a directory for the version of the compiler, the first time a request returns a location in them. A file that already exists with the same contents is not written again.
-- The files are only destinations. The server does not read them for checking, does not publish diagnostics for them, and does not include them in references or symbols. Changes to them do not change the bundled core and std.
+- The copies of the sources of the bundled core and std are under `~/.emela/bundled/<version>/`, where `<version>` is the string that `emela --version` prints. Inside it, the paths follow the paths of the modules (`core/...`, `std/console.emel`).
+- The first time after it starts that a request would return a location in the copies, the server compares the directory with the bundled core and std. If the directory is missing or differs, the server writes the whole of core and std to a temporary directory and renames it into place, replacing the old one. A partly written directory is never seen.
+- The files are read-only (0444) and the directories too (0555).
+- If the directory cannot be written, the request returns `null`. The server writes the reason to its standard error once while it runs, and tries again on the next request that needs the copies.
+- A document opened under the directory of the version of the running server is the bundled module its path names. The server does not read its contents, does not check it as a single file, and publishes no diagnostics for it. definition, typeDefinition and hover in it answer from the bundled module. `didChange` for it is ignored. A document under the directory of another version gets no checks and no answers.
+- The copies are not included in references or symbols. Changes to them do not change the bundled core and std.
+- Only the language server writes the directory; other commands do not read or write it. Directories of older versions are not removed. `~/.emela/bundled/` can be removed as a whole, and the server writes it again on the next jump.
 
 ## Symbols `[lsp.symbol]`
 

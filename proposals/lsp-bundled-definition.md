@@ -12,24 +12,28 @@ related: []
 
 ## Summary
 
-`textDocument/definition` and `textDocument/typeDefinition` return locations in the bundled core and std. The server writes their sources to files of its own, for the version of the compiler, and points into those files.
+`textDocument/definition` and `textDocument/typeDefinition` return locations in the bundled core and std. The server writes their sources, read-only, under `~/.emela/bundled/<version>/`, points into those files, and answers requests in an opened copy from the bundled modules.
 
 ## Motivation
 
-- 同梱の core と std はバイナリに埋め込まれていて、ファイルがない（`[lib.layers]`）。そのため `[lsp.navigation]` は、それらの定義へのジャンプで `null` を返す。
-- プログラムを読むときは、使っている宣言を読みに行く。たとえば `with SystemConsole` の `SystemConsole` から `handler SystemConsole: Console` へ飛び、そこから `effect Console` へ飛べば、Console にどんな操作があり、どんなシグネチャなのかが分かる。effect が何をできるのかを知るには、これがいちばん直接的な方法である。
-- 今はそれができないので、読み手はリポジトリの中の `crates/emela-core/lib/std/console.emel` か、仕様の `[api.std.console]` を自分で探すしかない。リポジトリを持っていない利用者は、仕様を探すしかない。さらに、そこに書いてあるものが手元のコンパイラの版と同じだという保証もない。
-- hover では `##` コメントが出る（`[lsp.doc]`）。しかし宣言そのものや、周りの宣言（handler が実装する effect、effect の他の操作）は見えない。
-- 自分で書いたコードや依存する Pome の定義には飛べるのに、標準ライブラリの定義にだけ飛べない。この非対称は、言語を学び始めた人がいちばん最初に触る `Std.Console` で目立つ。
+- The bundled core and std are embedded in the binary and have no files (`[lib.layers]`). So `[lsp.navigation]` returns `null` for a jump to their definitions.
+- A reader of a program reads the declarations it uses. From `SystemConsole` in `with SystemConsole`, a jump to `handler SystemConsole: Console` and from there to `effect Console` shows which operations Console has and their signatures. This is the most direct way to learn what an effect can do.
+- Without it, a reader looks for `crates/emela-core/lib/std/console.emel` in the repository or for `[api.std.console]` in the specification. A user without a checkout of the repository can only search the specification, and nothing guarantees that either matches the version of the compiler at hand.
+- Hover shows the `##` comment (`[lsp.doc]`), but not the declaration itself or the declarations around it (the effect a handler implements, the other operations of the effect).
+- A jump reaches the definitions in one's own code and in the Pomes it depends on, but not those of the standard library. The difference shows first in `Std.Console`, which a learner of the language uses before anything else.
 
 ## Proposal
 
 ### Meaning
 
 - For a definition in the bundled core or std, `textDocument/definition` returns a location in a copy of its source (`[lsp.navigation]`). `textDocument/typeDefinition` does the same for a type in the bundled core or std.
-- The server writes the copies under a directory for the version of the compiler, the first time a request returns a location in them. A file that already exists with the same contents is not written again (`[lsp.bundled-source]`).
-- The copies are only destinations. The server does not read them for checking, does not publish diagnostics for them, and does not include them in references or symbols. Changes to them do not change the bundled core and std.
-- `textDocument/references` is unchanged: references inside the bundled core and std are not returned.
+- The copies are under `~/.emela/bundled/<version>/`, where `<version>` is the string that `emela --version` prints (`~/.emela/bundled/0.28.2+abc1234/std/console.emel`). Inside it, the paths follow the paths of the modules (`core/...`, `std/console.emel`). The directory is under `~/.emela/` with the cache of Pomes (`[pome.fetch]`).
+- The first time a request would return a location in the copies after the server starts, the server compares the directory with the bundled core and std. If it is missing or differs, the server writes the whole of core and std to a temporary directory and renames it to `~/.emela/bundled/<version>/`, replacing the old one, so that a partly written directory is never seen. The comparison is needed because a build with uncommitted changes, or one outside git, can print the same version for different sources.
+- The files are read-only (0444) and the directories too (0555), as in the cache of Pomes.
+- If the directory cannot be written, the request returns `null`, as now. The server writes the reason to its standard error once while it runs, and tries again on the next request that needs the copies. It does not fall back to another directory.
+- A document opened under `~/.emela/bundled/<version>/` for the version of the running server is the bundled module its path names. The server does not read its contents, does not check it as a single file, and publishes no diagnostics for it. definition, typeDefinition and hover in it answer from the bundled module in the binary, so a jump from a copy reaches another copy. `didChange` for it is ignored. A document under the directory of another version gets no checks and no answers.
+- The copies are not included in references or symbols, and changes to them do not change the bundled core and std. `textDocument/references` is unchanged: references inside the bundled core and std are not returned.
+- Only the language server writes the directory. Other commands do not read or write it. Directories of older versions are not removed, as in the cache of Pomes. `~/.emela/bundled/` can be removed as a whole; the server writes it again on the next jump.
 
 ## Diagnostics
 
@@ -41,22 +45,21 @@ Clients that received `null` receive a location. No program changes meaning.
 
 ## Implementation
 
-`emela-lsp` and `emela-driver`: keep the path of each bundled module, write its source on first use, and map spans in bundled modules to that path.
+`emela-lsp` and `emela-driver`: keep the path of each bundled module, write the directory on the first jump after start (to a temporary directory, renamed into place), map spans in bundled modules to those paths, and map a document under the directory back to its bundled module.
 
 ## Alternatives
 
 - A URI scheme of its own (`emela-bundled:`) whose contents are served by a custom request. Nothing is written to disk, but each editor extension has to support the request, and editors without an extension cannot open the location.
 - Pointing to the sources in a checkout of the repository. Most users do not have one, and its version may differ from the compiler's.
+- The cache directory of the OS. Emela uses no such directory elsewhere; `~/.emela/` already holds the cache of Pomes.
+- The project's `target/`. The copies would be repeated in every project, and files inside the project can be taken as files of the project (`[lsp.project]`).
+- Writing each file the first time a jump reaches it. Read-only files cannot be updated in place when the sources differ, so the whole version is written at once (38 `.emel` files, about 400KB).
+- Reporting a failure to write with `window/showMessage` or `window/logMessage`. The server uses neither elsewhere, and they are not added for this.
+- Checking an opened copy as a single file. It would report reserved names (E0203) and could not jump further into the other copies.
 - No change: hover already shows the documentation.
 
 ## Prior art
 
 ## Open questions
-
-- Where is the directory? (A cache directory of the OS, `~/.emela/bundled/<version>/`, or the project's `target/`.)
-- When the directory cannot be written, does the server return `null` as now?
-- When a client opens a copy (`didOpen`), is it treated as a single file, or ignored? Today a file outside the project is checked as a single file (`[lsp.project]`), which would report reserved names (E0203).
-- Are the copies made read-only on the file system?
-- Does `emela doc` or another command need the same files?
 
 ## Decision
