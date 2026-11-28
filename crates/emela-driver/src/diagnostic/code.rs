@@ -110,6 +110,10 @@ pub const NO_FIELDS: &str = "E3107";
 pub const REFUTABLE_BINDING: &str = "E3108";
 pub const FN_NAMED_LIKE_FIELD: &str = "E3109";
 pub const AMBIGUOUS_METHOD: &str = "E3110";
+/// A call to the name of a loop expression that is not in tail position of its body (`[fn.loop]`).
+pub const LOOP_CALL_NOT_TAIL: &str = "E3111";
+/// The name of a loop expression written as a value (`[fn.loop]`).
+pub const LOOP_AS_VALUE: &str = "E3112";
 pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
 
 // E32xx: error types (E)
@@ -154,6 +158,16 @@ pub const INNER_HANDLER_MISMATCH: &str = "E4011";
 /// after the `:` of a handler (`[effect.handler]`).
 pub const REPEATED_IN_HANDLER_HEAD: &str = "E4012";
 pub const UNUSED_HANDLER_PARAM: &str = "E4013";
+/// `[effect.handler]`: the name of a handler written for its value inside its own init, as a
+/// constructor or a record update. For an inner handler; for the others from 0.30.
+pub const HANDLER_NAME_AS_VALUE: &str = "E4014";
+/// `[effect.handler]`: a constructor pattern that names a handler. For an inner handler or a
+/// handler without a constructor; for the others from 0.30.
+pub const HANDLER_NAME_PATTERN: &str = "E4015";
+/// `[effect.handler]`: until 0.30, what E4014 reports from 0.30.
+pub const DEPRECATED_HANDLER_NAME_AS_VALUE: &str = "W4001";
+/// `[effect.handler]`: until 0.30, what E4015 reports from 0.30.
+pub const DEPRECATED_HANDLER_NAME_PATTERN: &str = "W4002";
 
 // E41xx: with, layers and handler members
 pub const HANDLER_CYCLE: &str = "E4101";

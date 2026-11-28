@@ -433,7 +433,7 @@ effect Kv {
 }
 
 handler RemoteKv(url: String): Kv {
-  init(url: String) { RemoteKv(url:) }
+  init(url: String) { Self(url:) }
   fn get(key) { self.url }
 }
 
@@ -494,6 +494,34 @@ fn union_of_arguments() {
   a = call(|| fail Boom)
   b = call(|| fail Other)
   a + b
+}
+"#
+    ));
+}
+
+/// A loop expression is not a function value: its E is part of the E of the enclosing body, and an
+/// `escape` around it handles the errors of its body. A written `-> T` without `fails` means no
+/// errors, as for a local fn (`[fn.loop]`, `[type.inference]`).
+#[test]
+fn loop_errors() {
+    insta::assert_snapshot!(render_errors(
+        r#"
+error Boom
+
+fn inferred(n: Int) {
+  loop go(i: n) { if i == 0 { fail Boom } else { go(i - 1) } }
+}
+
+fn handled(n: Int) -> Int {
+  loop go(i: n) { if i == 0 { fail Boom } else { go(i - 1) } } escape { Boom -> 0 }
+}
+
+fn declared(n: Int) -> Int fails Boom {
+  loop go(i: n) -> Int fails Boom { if i == 0 { fail Boom } else { go(i - 1) } }
+}
+
+fn not_declared(n: Int) -> Int fails Boom {
+  loop go(i: n) -> Int { if i == 0 { fail Boom } else { go(i - 1) } }
 }
 "#
     ));
