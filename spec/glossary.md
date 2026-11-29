@@ -58,7 +58,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | operation | 操作 |
 | provide, provides(H) | 供給する、供給(H) |
 | leak (a value whose type or effect set contains a capability leaves the with that made the capability) | 持ち出す |
-| provider (the `P` of `L by P`) | 担い手 |
+| provider (the `P` of `L by P`, or the `L` of `E by L`) | 担い手 |
 | underlying effect (of a label) | 元のエフェクト |
 | system handler (`System*`) | 本物のハンドラ |
 | test handler (`Test*`) | テスト用のハンドラ |
