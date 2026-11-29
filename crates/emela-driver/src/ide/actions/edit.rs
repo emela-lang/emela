@@ -7,14 +7,18 @@ pub(super) type Edit = (TextRange, String);
 /// A titled set of edits.
 pub(super) type Fix = (String, Vec<Edit>);
 
-/// Append after the last arm/method, preserving trailing comments and the closing brace.
+/// Append after the last child of `kind` (of any kind with `None`), preserving trailing comments
+/// and the closing brace.
 pub(super) fn append(
     list: &SyntaxNode,
-    kind: SyntaxKind,
+    kind: Option<SyntaxKind>,
     items: &[String],
     text: &str,
 ) -> Option<Edit> {
-    let last = list.children().filter(|n| n.kind() == kind).last();
+    let last = list
+        .children()
+        .filter(|n| kind.is_none_or(|k| n.kind() == k))
+        .last();
     let open = list
         .children_with_tokens()
         .find(|e| e.kind() == SyntaxKind::L_BRACE)?;
@@ -26,7 +30,7 @@ pub(super) fn append(
     if line.trim_start().starts_with('#') {
         at += TextSize::try_from(line.len()).ok()?;
     }
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let newline = newline(text);
     let base = indent(text, list.text_range().start());
     let inner = last
         .as_ref()
@@ -55,4 +59,9 @@ pub(super) fn indent(text: &str, at: TextSize) -> String {
         .chars()
         .take_while(|c| matches!(c, ' ' | '\t'))
         .collect()
+}
+
+/// The line ending of the file.
+pub(super) fn newline(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
 }

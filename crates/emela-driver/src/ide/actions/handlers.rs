@@ -1,0 +1,153 @@
+//! Quick fixes for the declarations of handlers (`[effect.handler]`, `[lsp.code-action]`).
+
+use emela_resolve::ModuleId;
+use emela_resolve::hir::{DefId, DefKind, HandlerItem, Item, Program, Res, Span};
+use emela_syntax::{SyntaxKind, SyntaxNode};
+use emela_types::DiagnosticKind;
+use line_index::{TextRange, TextSize};
+
+use super::edit::{Fix, append, indent, newline};
+use crate::check::program::TypedProgram;
+
+/// E4001: the missing operations, at the end of the handler body, in the order of the
+/// diagnostic. Each takes the parameter names of the effect's declaration, `resume` last for a
+/// suspend fn, and has the body `todo()`. Missing handler members are not stubbed: an inner
+/// handler needs fields and an init that only its author can choose.
+pub(super) fn missing_operations(
+    program: &TypedProgram,
+    module: ModuleId,
+    range: TextRange,
+    root: &SyntaxNode,
+    text: &str,
+) -> Option<Fix> {
+    let ops = program.types.diags.iter().find_map(|d| match &d.kind {
+        DiagnosticKind::MissingHandlerOps { ops, .. } if d.span == Some(Span { module, range }) => {
+            Some(ops)
+        }
+        _ => None,
+    })?;
+    let hir = &program.hir;
+    let (_, handler) = handler_at(hir, module, range)?;
+    let stubs: Vec<String> = ops
+        .iter()
+        .filter_map(|name| {
+            let op = declared_op(hir, handler, name)?;
+            let Some(Item::Op(item)) = hir.item(op) else {
+                return None;
+            };
+            let mut params: Vec<&str> = item
+                .sig
+                .params
+                .iter()
+                .map(|p| hir.locals[p.local].name.as_str())
+                .collect();
+            let keyword = if item.sig.is_suspend {
+                // `resume` is the conventional name; any other is allowed.
+                let resume = ["resume", "k"].into_iter().find(|r| !params.contains(r))?;
+                params.push(resume);
+                "suspend fn"
+            } else {
+                "fn"
+            };
+            Some(format!(
+                "{keyword} {name}({}) {{ todo() }}",
+                params.join(", ")
+            ))
+        })
+        .collect();
+    if stubs.is_empty() {
+        return None;
+    }
+    let list = item_list(root, range)?;
+    Some((
+        "Implement missing operations".to_owned(),
+        vec![append(&list, None, &stubs, text)?],
+    ))
+}
+
+/// E4006: `init { Self(f: todo(), ...) }` at the start of the handler body. Not offered for an
+/// inner handler, whose init takes the parameters of its handler member (E4011).
+pub(super) fn missing_init(
+    hir: &Program,
+    module: ModuleId,
+    range: TextRange,
+    root: &SyntaxNode,
+    text: &str,
+) -> Option<Fix> {
+    let (_, handler) = handler_at(hir, module, range)?;
+    if handler.member.is_some() || handler.fields.is_empty() {
+        return None;
+    }
+    let fields: Vec<String> = handler
+        .fields
+        .iter()
+        .map(|f| format!("{}: todo()", f.name))
+        .collect();
+    let init = format!("init {{ Self({}) }}", fields.join(", "));
+    let list = item_list(root, range)?;
+    let open = list
+        .children_with_tokens()
+        .find(|e| e.kind() == SyntaxKind::L_BRACE)?;
+    let at = open.text_range().end();
+    let newline = newline(text);
+    let base = indent(text, list.text_range().start());
+    let inner = list
+        .children()
+        .next()
+        .map(|n| indent(text, n.text_range().start()))
+        .filter(|s| s.len() > base.len())
+        .unwrap_or_else(|| format!("{base}  "));
+    let rest = text[usize::from(at)..].trim_start_matches([' ', '\t']);
+    let mut inserted = format!("{newline}{inner}{init}");
+    if rest.starts_with('}') {
+        inserted.push_str(&format!("{newline}{base}"));
+    } else if !rest.starts_with('\n') && !rest.starts_with("\r\n") {
+        inserted.push_str(&format!("{newline}{inner}"));
+    }
+    let trimmed = TextSize::try_from(text[usize::from(at)..].len() - rest.len()).ok()?;
+    let replaced = if rest.starts_with(['}', '\n', '\r']) {
+        TextRange::empty(at)
+    } else {
+        TextRange::at(at, trimmed)
+    };
+    Some(("Add `init`".to_owned(), vec![(replaced, inserted)]))
+}
+
+/// The handler whose name is at `range`: the span of a handler's definition is its name.
+fn handler_at(hir: &Program, module: ModuleId, range: TextRange) -> Option<(DefId, &HandlerItem)> {
+    let span = Span { module, range };
+    hir.defs.iter().find_map(|(def, data)| {
+        if data.kind != DefKind::Handler || data.span != Some(span) {
+            return None;
+        }
+        match hir.item(def) {
+            Some(Item::Handler(h)) => Some((def, h)),
+            _ => None,
+        }
+    })
+}
+
+/// The operation named `name` among the effects after the handler's colon.
+fn declared_op(hir: &Program, handler: &HandlerItem, name: &str) -> Option<DefId> {
+    handler.effects.iter().find_map(|effect| {
+        let Res::Def(effect) = effect.res else {
+            return None;
+        };
+        let Some(Item::Effect(e)) = hir.item(effect) else {
+            return None;
+        };
+        e.ops.iter().copied().find(|&op| hir.defs[op].name == name)
+    })
+}
+
+/// The body of the handler declaration whose name is at `range`.
+fn item_list(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
+    root.descendants()
+        .filter(|n| n.kind() == SyntaxKind::HANDLER_DECL)
+        .find(|n| {
+            n.children_with_tokens()
+                .any(|e| e.kind() == SyntaxKind::TYPE_NAME && e.text_range() == range)
+        })?
+        .children()
+        .find(|n| n.kind() == SyntaxKind::ITEM_LIST)
+}

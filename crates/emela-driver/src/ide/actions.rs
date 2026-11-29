@@ -2,7 +2,9 @@
 //!
 //! Inserts inferred annotations (spec 4.5), generates impl stubs, and offers quick fixes.
 
+mod cleanup;
 mod edit;
+mod handlers;
 mod impls;
 mod quickfix;
 
