@@ -211,7 +211,9 @@ pub fn run_bytes_with_command(dir: &Path, bytes: &[u8], adjust: impl FnOnce(&mut
     command.arg("run").arg("-S").arg("p3=y");
     adjust(&mut command);
     command.arg("main.wasm").current_dir(dir);
-    let ran = run_with_timeout(command, Duration::from_secs(60)).expect("the program timed out");
+    let ran = run_with_timeout(command, Duration::from_secs(60))
+        .unwrap_or_else(|e| panic!("failed to run `{wt}`: {e}"))
+        .expect("the program timed out");
     Run {
         stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
@@ -225,21 +227,26 @@ pub fn run(name: &str, src: &str) -> Option<Run> {
     Some(run_bytes(&out_dir(name), &bytes))
 }
 
-pub fn run_with_timeout(mut command: Command, limit: Duration) -> Option<Output> {
+/// Runs `command` until it exits or `limit` elapses; returns `Ok(None)` on timeout.
+pub fn run_with_timeout(mut command: Command, limit: Duration) -> std::io::Result<Option<Output>> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
+        .spawn()?;
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(Some(_)) => return child.wait_with_output().map(Some),
             Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
+            Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Ok(None);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
             }
         }
     }

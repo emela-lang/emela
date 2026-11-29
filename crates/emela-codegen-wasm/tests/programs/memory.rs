@@ -648,17 +648,20 @@ fn main() {
 }
 "#,
     );
-    let env: Vec<String> = (0..20)
-        .map(|i| format!("EMELA_TEST_HUGE_{i}={}", "x".repeat(40 * 1024)))
-        .collect();
+    // Pass the values through the child process environment and inherit them by name (`--env NAME`),
+    // rather than `--env NAME=VALUE`: Windows caps a command line at 32,767 UTF-16 code units, and
+    // each value stays below 32 KiB so `GetEnvironmentVariableW` can read it.
+    let value = "x".repeat(25 * 1024);
+    let names: Vec<String> = (0..32).map(|i| format!("EMELA_TEST_HUGE_{i}")).collect();
     let run = run_bytes_with_command(
         &out_dir("memory-exhaustion-cabi-realloc"),
         &bytes,
         |command| {
             command.arg("-W").arg("max-memory-size=524288");
             command.arg("-W").arg("trap-on-grow-failure=n");
-            for entry in &env {
-                command.arg("--env").arg(entry);
+            for name in &names {
+                command.env(name, &value);
+                command.arg("--env").arg(name);
             }
         },
     );
