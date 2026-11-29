@@ -64,10 +64,33 @@ pub(super) fn quickfixes(
             Some(code::UNUSED_TYPE_PARAM) => {
                 unused_type_param(program, module, span.range, tree.syntax())
             }
+            Some(code::MISSING_HANDLER_OPS) => super::handlers::missing_operations(
+                program,
+                module,
+                span.range,
+                tree.syntax(),
+                text,
+            ),
+            Some(code::MISSING_INIT) => {
+                super::handlers::missing_init(&program.hir, module, span.range, tree.syntax(), text)
+            }
+            Some(code::UNREACHABLE_MATCH_ARM) => {
+                super::cleanup::unreachable_arm(tree.syntax(), span.range, text)
+            }
+            Some(code::UNUSED_DERIVE) => {
+                super::cleanup::unused_derive(tree.syntax(), span.range, text)
+            }
             _ => None,
         };
         if let Some((title, edits)) = edits {
             actions.push(fix(title, diagnostic, edits));
+        }
+        if diagnostic.code == Some(code::MISSING_PATTERN_FIELDS) {
+            actions.extend(
+                super::cleanup::missing_pattern_fields(program, module, span.range, tree.syntax())
+                    .into_iter()
+                    .map(|(title, edits)| fix(title, diagnostic, edits)),
+            );
         }
         if diagnostic.code == Some(code::UNDEFINED_NAME) {
             actions.extend(imports(
@@ -467,7 +490,7 @@ fn missing_arms(
     }
     Some((
         "Insert missing match arms".to_owned(),
-        vec![append(&list, SyntaxKind::MATCH_ARM, &arms, text)?],
+        vec![append(&list, Some(SyntaxKind::MATCH_ARM), &arms, text)?],
     ))
 }
 

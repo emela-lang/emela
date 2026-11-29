@@ -59,7 +59,7 @@ pub(super) fn insert_stubs(
     }
     Some((
         "Implement missing trait methods".to_owned(),
-        vec![append(&list, SyntaxKind::FN_DECL, &stubs, text)?],
+        vec![append(&list, Some(SyntaxKind::FN_DECL), &stubs, text)?],
     ))
 }
 

@@ -1,7 +1,7 @@
 ---
 title: Quick fixes for E4001, E4006, E3105, W3101 and W3301
 authors: [Alliana]
-status: accepted
+status: implemented
 issue:
 touches: [lsp.code-action]
 requires: []

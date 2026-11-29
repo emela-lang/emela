@@ -727,3 +727,158 @@ fn unused_type_parameter_in_the_body_is_not_removed() {
     assert!(analysis.diagnostics.iter().any(|d| d.code == Some("W3002")));
     assert!(fixes(text, "A]", &[]).is_empty());
 }
+
+/// The only quick fix of `code` at `at`, applied.
+fn fixed(text: &str, at: &str, code: &str, title: &str) -> String {
+    let actions: Vec<_> = fixes(text, at, &[])
+        .into_iter()
+        .filter(|a| a.diagnostics[0].code == Some(code))
+        .collect();
+    assert_eq!(actions.len(), 1, "{text}: {actions:?}");
+    assert_eq!(actions[0].title, title);
+    apply(text, &actions[0])
+}
+
+/// E4001 (`[lsp.code-action]`): the missing operations are added at the end of the handler body
+/// with the parameter names of the effect, `resume` for a suspend fn, and `todo()` as the body.
+#[test]
+fn missing_handler_operations_are_stubbed() {
+    let effect = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\neffect Log {\n  fn info(msg: String, level: Int) -> ()\n}\n";
+    for (handler, expected) in [
+        (
+            "handler Sys: Clock {}\n",
+            "handler Sys: Clock {\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n}\n",
+        ),
+        (
+            "handler Sys: Clock {\n  fn now() { 1 } # kept\n}\n",
+            "handler Sys: Clock {\n  fn now() { 1 } # kept\n  suspend fn sleep(ms, resume) { todo() }\n}\n",
+        ),
+        (
+            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n}\n",
+            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n",
+        ),
+    ] {
+        let text = format!("{effect}{handler}");
+        let name = handler["handler ".len()..]
+            .split([':', '('])
+            .next()
+            .unwrap();
+        let edited = fixed(&text, name, "E4001", "Implement missing operations");
+        assert_eq!(edited, format!("{effect}{expected}"));
+        assert_clean(&edited, &[]);
+    }
+}
+
+/// E4001 has no quick fix when only handler members are missing: they are not stubbed.
+#[test]
+fn missing_handler_members_are_not_stubbed() {
+    let text = "effect Files {\n  handler Open(path: String): Read\n}\neffect Read {\n  fn read() -> String\n}\nhandler Disk: Files {}\n";
+    let (analysis, _, _) = checked(text, &[]);
+    assert!(analysis.diagnostics.iter().any(|d| d.code == Some("E4001")));
+    assert!(fixes(text, "Disk", &[]).is_empty());
+}
+
+/// E4006 (`[lsp.code-action]`): an init that makes `Self` with `todo()` for each field is added
+/// at the start of the handler body.
+#[test]
+fn missing_init_is_added() {
+    let effect = "effect Log {\n  fn info(msg: String) -> ()\n}\n";
+    for (handler, expected) in [
+        (
+            "handler Count(n: Int, m: String): Log {\n  fn info(msg) { () }\n}\n",
+            "handler Count(n: Int, m: String): Log {\n  init { Self(n: todo(), m: todo()) }\n  fn info(msg) { () }\n}\n",
+        ),
+        (
+            "handler Count(n: Int): Log {}\n",
+            "handler Count(n: Int): Log {\n  init { Self(n: todo()) }\n}\n",
+        ),
+        (
+            "handler Count(n: Int): Log { fn info(msg) { () } }\n",
+            "handler Count(n: Int): Log {\n  init { Self(n: todo()) }\n  fn info(msg) { () } }\n",
+        ),
+        (
+            "handler Memory[S](value: S): Log {\n  fn info(msg) { () }\n}\n",
+            "handler Memory[S](value: S): Log {\n  init { Self(value: todo()) }\n  fn info(msg) { () }\n}\n",
+        ),
+    ] {
+        let text = format!("{effect}{handler}");
+        let at = if handler.contains("Count") {
+            "Count"
+        } else {
+            "Memory"
+        };
+        let edited = fixed(&text, at, "E4006", "Add `init`");
+        assert_eq!(edited, format!("{effect}{expected}"));
+    }
+}
+
+/// E3105 (`[lsp.code-action]`): `..` is added, or the missing fields are written as fields that
+/// bind their names.
+#[test]
+fn missing_pattern_fields_are_ignored_or_written() {
+    let decl = "type User(id: Int, name: String, age: Int)\n";
+    let text = format!("{decl}fn f(u: User) -> Int {{ u match {{ User(id:) -> id }} }}\n");
+    let actions: Vec<_> = fixes(&text, "User(id:)", &[])
+        .into_iter()
+        .filter(|a| a.diagnostics[0].code == Some("E3105"))
+        .collect();
+    let titles: Vec<_> = actions.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Ignore the remaining fields with `..`",
+            "Add missing fields `name:`, `age:`"
+        ]
+    );
+    let rest = apply(&text, &actions[0]);
+    assert!(rest.contains("User(id:, ..) -> id"), "{rest}");
+    assert_clean(&rest, &[]);
+    let all = apply(&text, &actions[1]);
+    assert!(all.contains("User(id:, name:, age:) -> id"), "{all}");
+    assert_clean(&all, &[]);
+}
+
+/// W3101 (`[lsp.code-action]`): an unreachable arm is removed with its line.
+#[test]
+fn unreachable_arms_are_removed() {
+    let text =
+        "fn f(x: Int) -> Int {\n  x match {\n    _ -> 1\n    1 -> {\n      2\n    }\n  }\n}\n";
+    let edited = fixed(text, "1 -> {", "W3101", "Remove unreachable arm");
+    assert_eq!(
+        edited,
+        "fn f(x: Int) -> Int {\n  x match {\n    _ -> 1\n  }\n}\n"
+    );
+    assert_clean(&edited, &[]);
+    let text = "error Timeout\nfn g() -> Int fails Timeout { fail Timeout }\nfn f() -> Int {\n  g() escape {\n    _ -> 0\n    Timeout -> 1\n  }\n}\n";
+    let edited = fixed(text, "Timeout -> 1", "W3101", "Remove unreachable arm");
+    assert!(!edited.contains("Timeout -> 1"), "{edited}");
+    assert!(edited.contains("    _ -> 0\n  }"), "{edited}");
+}
+
+/// W3301 (`[lsp.code-action]`): the trait is removed from `derive`, with the `,` next to it, and
+/// the clause with it when it is the only one.
+#[test]
+fn unused_derives_are_removed() {
+    for (text, at, title, expected) in [
+        (
+            "type User(id: Int) derive Show\n",
+            "Show",
+            "Remove `Show` from `derive`",
+            "type User(id: Int)\n",
+        ),
+        (
+            "type User(id: Int) derive Show, Eq\n",
+            "Show",
+            "Remove `Show` from `derive`",
+            "type User(id: Int) derive Eq\n",
+        ),
+        (
+            "type User(id: Int) derive Show, Eq\n",
+            "Eq",
+            "Remove `Eq` from `derive`",
+            "type User(id: Int) derive Show\n",
+        ),
+    ] {
+        assert_eq!(fixed(text, at, "W3301", title), expected);
+    }
+}
