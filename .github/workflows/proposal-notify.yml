@@ -1,0 +1,92 @@
+name: Proposal notify
+
+# Posts the decision on a proposal to Discord when its record (label `proposal-record`, opened by
+# the `Proposal record` workflow) is merged: an adoption for each proposal the record sets to
+# `accepted`, a rejection for each file it adds to `proposals/rejected/`, with the first paragraph
+# of "Decision". A proposal withdrawn without `/reject` has no record and posts nothing. The post
+# of a new proposal is made by the `Proposal label` workflow, which is the one that sees it first.
+#
+# The webhook is the secret `DISCORD_PROPOSAL_WEBHOOK`; without it the job posts nothing.
+
+on:
+  # `pull_request_target` keeps the job on the default branch's code. The job checks out only the
+  # default branch after the merge, never code chosen by the pull request.
+  pull_request_target:
+    types: [closed]
+
+jobs:
+  notify:
+    if: >-
+      github.event.pull_request.merged &&
+      contains(github.event.pull_request.labels.*.name, 'proposal-record')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+
+      - name: Post the decisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBHOOK: ${{ secrets.DISCORD_PROPOSAL_WEBHOOK }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SERVER: ${{ github.server_url }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "no DISCORD_PROPOSAL_WEBHOOK; nothing posted"
+            exit 0
+          fi
+          files="$(gh pr diff "$PR" --repo "$REPO" --name-only \
+            | grep -E '^proposals/(rejected/)?[^/]+\.md$' | grep -vE '^proposals/(README|TEMPLATE)\.md$' || true)"
+          for file in $files; do
+            [ -f "$file" ] || continue
+            # Prints the Discord payload, or nothing when the file records no decision.
+            python3 - "$file" > "$RUNNER_TEMP/payload.json" <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "scripts")
+          from spec import read_proposal, section_body
+
+          path = sys.argv[1]
+          meta, text = read_proposal(path)
+          status = meta.get("status")
+          if status not in ("accepted", "rejected"):
+              sys.exit(0)
+          slug = path.rsplit("/", 1)[1][:-3]
+          title = meta.get("title", slug)
+          server, repo, sha = os.environ["SERVER"], os.environ["REPO"], os.environ["SHA"]
+          pr = meta.get("pr") or os.environ["PR"]
+          span = section_body(text, "Decision")
+          decision = text[span[0]:span[1]].strip() if span else ""
+          reasons = " ".join(decision.split("\n\n", 1)[0].split())
+          if len(reasons) > 1000:
+              reasons = reasons[:999] + "…"
+          verb, color = {"accepted": ("Accepted", 0x0E8A16), "rejected": ("Rejected", 0xB60205)}[status]
+          print(json.dumps({
+              # Nothing in the text pings anyone, whatever the proposal says.
+              "allowed_mentions": {"parse": []},
+              "embeds": [{
+                  "title": f"{verb}: {title}"[:256],
+                  "url": f"{server}/{repo}/pull/{pr}",
+                  "description": reasons,
+                  "color": color,
+                  "fields": [
+                      {"name": "Proposal", "value": f"[`{slug}`]({server}/{repo}/blob/{sha}/{path})", "inline": True},
+                      {"name": "Pull request", "value": f"#{pr}", "inline": True},
+                  ],
+              }],
+          }, ensure_ascii=False))
+          PY
+            if [ ! -s "$RUNNER_TEMP/payload.json" ]; then
+              echo "$file records no decision; nothing posted"
+              continue
+            fi
+            curl -fsS -X POST -H 'Content-Type: application/json' \
+              --data @"$RUNNER_TEMP/payload.json" "$WEBHOOK"
+            echo "posted the decision on $file"
+          done
