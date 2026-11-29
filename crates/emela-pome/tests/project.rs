@@ -251,10 +251,7 @@ fn list_shows_the_tree_and_verify_finds_changed_files() {
         .cache()
         .dir(&p("github.com/acme/d"), &v("v1.2.0"))
         .join("src/lib.emel");
-    let _ = std::process::Command::new("chmod")
-        .args(["-R", "u+w"])
-        .arg(f.cache().root())
-        .status();
+    make_writable(f.cache().root());
     fs::write(&file, "tampered\n").unwrap();
     let problems = project.verify(&f).unwrap();
     assert_eq!(problems.len(), 1);

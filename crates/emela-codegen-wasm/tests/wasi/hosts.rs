@@ -166,8 +166,12 @@ fn env_indexes_many_names() {
     assert_eq!(run.stderr, expected, "{}", run.stderr);
 }
 
+#[cfg(unix)]
 #[test]
 fn env_never_observes_non_utf8_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
     // `get-environment` returns WIT `string`s, so a non-UTF-8 variable has no representation.
     // wasmtime 49 rejects the inherited environment before the program starts (a host may also
     // skip the variable or replace the bytes with U+FFFD); it must never reach `Env` as raw
@@ -175,13 +179,9 @@ fn env_never_observes_non_utf8_bytes() {
     if wasmtime().is_none() {
         return;
     }
-    #[cfg(unix)]
-    {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
 
-        let bytes = compile_checked(
-            r#"
+    let bytes = compile_checked(
+        r#"
 import Std.Env.{Env, SystemEnv}
 
 fn main() {
@@ -192,33 +192,32 @@ fn main() {
   }
 }
 "#,
+    );
+    let dir = out_dir("env-non-utf8");
+    let bad = OsStr::from_bytes(b"\xff");
+    let run = run_bytes_with_command(&dir, &bytes, |command| {
+        command
+            .arg("-S")
+            .arg("inherit-env=y")
+            .env("EMELA_TEST_SET", "ok")
+            .env("EMELA_TEST_UNICODE", "東京")
+            .env("EMELA_TEST_BAD", bad);
+    });
+    if run.code != 0 {
+        // The host refused the environment: nothing reached the program.
+        assert!(
+            run.stderr.to_lowercase().contains("utf-8"),
+            "unexpected failure: {}",
+            run.stderr
         );
-        let dir = out_dir("env-non-utf8");
-        let bad = OsStr::from_bytes(b"\xff");
-        let run = run_bytes_with_command(&dir, &bytes, |command| {
-            command
-                .arg("-S")
-                .arg("inherit-env=y")
-                .env("EMELA_TEST_SET", "ok")
-                .env("EMELA_TEST_UNICODE", "東京")
-                .env("EMELA_TEST_BAD", bad);
-        });
-        if run.code != 0 {
-            // The host refused the environment: nothing reached the program.
-            assert!(
-                run.stderr.to_lowercase().contains("utf-8"),
-                "unexpected failure: {}",
-                run.stderr
-            );
-        } else {
-            // A host that exposes a lossy value can only give a valid UTF-8 string.
-            assert!(
-                run.stderr == "None\nSome(\"ok\")\nSome(\"東京\")\n"
-                    || run.stderr == "Some(\"\u{FFFD}\")\nSome(\"ok\")\nSome(\"東京\")\n",
-                "{}",
-                run.stderr
-            );
-        }
+    } else {
+        // A host that exposes a lossy value can only give a valid UTF-8 string.
+        assert!(
+            run.stderr == "None\nSome(\"ok\")\nSome(\"東京\")\n"
+                || run.stderr == "Some(\"\u{FFFD}\")\nSome(\"ok\")\nSome(\"東京\")\n",
+            "{}",
+            run.stderr
+        );
     }
 }
 

@@ -63,6 +63,7 @@ const ERROR_NAME: &str = r#"fn error_name[E](body: fn() -> () fails E uses { Fil
 }"#;
 
 /// `path` as an Emela string literal.
+#[cfg(unix)]
 fn emela_path(path: &Path) -> String {
     let text = path.to_str().expect("the path is UTF-8");
     let mut out = String::from("\"");
