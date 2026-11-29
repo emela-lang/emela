@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-11-29 (Quick fixes for E4001, E4006, E3105, W3101 and W3301)
+
+- `[lsp.code-action]`: The language server offers quick fixes for five more diagnostics: E4001 stubs the missing operations of a handler with `todo()`, E4006 adds an init that makes `Self` with `todo()` for each field, E3105 adds `..` or the missing fields to a constructor pattern, W3101 removes an unreachable arm, and W3301 removes an unused trait from `derive`. Adopted in the proposal `lsp-quickfixes` (#983).
+
 ## 2026-11-29 (Go to the definitions in the bundled core and std)
 
 - `[lsp.navigation]`, `[lsp.bundled-source]`: `textDocument/definition` and `textDocument/typeDefinition` return locations in the bundled core and std. The server writes their sources, read-only, under `~/.emela/bundled/<version>/`, points into those files, and answers requests in an opened copy from the bundled modules. Adopted in the proposal `lsp-bundled-definition` (#893).
