@@ -83,6 +83,7 @@ Types are displayed as follows.
 - An effect set in a uses clause is always written with braces (`uses { A }`, `uses { A, B }`, `uses {}`), with effects first and set type parameters after them. In a set type argument of a named type, a set of one element is written as is (`Handler[E, Db]`). The `uses` clause is written after the `fails` clause.
 - If the return type of a function type with outer clauses is a function type, the return type is enclosed in parentheses (5.5). The type of a capability value is displayed as `use Logger`. `use` here names one capability value, and `uses` names a set; the two are not interchangeable.
 - Diagnostics for type mismatches do not show set variables that are not yet determined.
+- An Option is displayed with the suffix `?` (5.8). `Option[T]` whose T is not an Option is displayed as `T?`, and one whose T is an Option as `Option[...]` with T displayed by the same rule (`Option[Int?]`). A function type or the type of a capability before `?` is enclosed in parentheses (`(fn() -> Int)?`, `(use Db)?`). The form written in source is not kept.
 - A type that could not be checked (a type that could not be read, or a type whose name could not be resolved) is displayed as `{unknown}`. This type is treated as matching every type, so that errors do not pile up.
 
 ## 9.4 Typing rules `[type.rules]`

@@ -35,8 +35,8 @@ impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown wh
 | `fold` | `fold[A, B](xs: List[A], from: B, f: fn(B, A) -> B) -> B` | Emela | Folds from the front |
 | `length` | `length[A](xs: List[A]) -> Int` | Emela | The number of elements |
 | `is_empty` | `is_empty[A](xs: List[A]) -> Bool` | Emela | Whether the list is empty |
-| `get` | `get[A](xs: List[A], index: Int) -> Option[A]` | Emela | The element at `index` (0-based). `None` if out of range or negative |
-| `head` | `head[A](xs: List[A]) -> Option[A]` | Emela | The first element |
+| `get` | `get[A](xs: List[A], index: Int) -> A?` | Emela | The element at `index` (0-based). `None` if out of range or negative |
+| `head` | `head[A](xs: List[A]) -> A?` | Emela | The first element |
 | `tail` | `tail[A](xs: List[A]) -> List[A]` | Emela | The rest after the first element. Empty if the list is empty |
 | `reverse` | `reverse[A](xs: List[A]) -> List[A]` | Emela | Reverse order |
 | `append` | `append[A](xs: List[A], ys: List[A]) -> List[A]` | Emela | Joins two lists |
@@ -45,17 +45,17 @@ impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown wh
 | `partition` | `partition[A](xs: List[A], f: fn(A) -> Bool) -> (List[A], List[A])` | Emela | Splits into the True elements and the False elements |
 | `any` | `any[A](xs: List[A], f: fn(A) -> Bool) -> Bool` | Emela | Whether some element gives True (stops when one is found) |
 | `all` | `all[A](xs: List[A], f: fn(A) -> Bool) -> Bool` | Emela | Whether all give True (stops at False) |
-| `find` | `find[A](xs: List[A], f: fn(A) -> Bool) -> Option[A]` | Emela | The first element that gives True |
+| `find` | `find[A](xs: List[A], f: fn(A) -> Bool) -> A?` | Emela | The first element that gives True |
 | `range` | `range(from: Int, to: Int) -> List[Int]` | Emela | From `from` inclusive to `to` exclusive |
 | `zip` | `zip[A, B](xs: List[A], ys: List[B]) -> List[(A, B)]` | Emela | Pairs of elements at the same position. Truncated to the shorter list |
 | `unzip` | `unzip[A, B](xys: List[(A, B)]) -> (List[A], List[B])` | Emela | The sequences of the first and second components |
 | `enumerate` | `enumerate[A](xs: List[A]) -> List[(Int, A)]` | Emela | Pairs with an index starting from 0 |
 | `take` | `take[A](xs: List[A], n: Int) -> List[A]` | Emela | The first `n` elements. All of them if there are fewer; empty if `n` is not positive |
 | `drop` | `drop[A](xs: List[A], n: Int) -> List[A]` | Emela | The rest after the first `n` elements. All of them if `n` is not positive |
-| `last` | `last[A](xs: List[A]) -> Option[A]` | Emela | The last element |
-| `find_index` | `find_index[A](xs: List[A], f: fn(A) -> Bool) -> Option[Int]` | Emela | The index of the first element that gives True |
+| `last` | `last[A](xs: List[A]) -> A?` | Emela | The last element |
+| `find_index` | `find_index[A](xs: List[A], f: fn(A) -> Bool) -> Int?` | Emela | The index of the first element that gives True |
 | `flat_map` | `flat_map[A, B](xs: List[A], f: fn(A) -> List[B]) -> List[B]` | Emela | Joins the results of `f` for each element in order |
-| `filter_map` | `filter_map[A, B](xs: List[A], f: fn(A) -> Option[B]) -> List[B]` | Emela | The values for which `f` returned Some |
+| `filter_map` | `filter_map[A, B](xs: List[A], f: fn(A) -> B?) -> List[B]` | Emela | The values for which `f` returned Some |
 | `sort_by` | `sort_by[A](xs: List[A], f: fn(A, A) -> Ordering) -> List[A]` | Emela | Sorts in the order of `f`. A stable merge sort |
 | `sort` | `sort[A: Ord](xs: List[A]) -> List[A]` | Emela | Sorts in the Ord order (`sort_by(xs, Ord.compare)`). Stable |
 
@@ -65,12 +65,12 @@ impl (`[trait.builtin]`): `impl List[A: Eq]: Eq`, `impl List[A: Ord]: Ord`, `imp
 
 | Function | Signature | Implementation | Description |
 |---|---|---|---|
-| `map` | `map[A, B](opt: Option[A], f: fn(A) -> B) -> Option[B]` | Emela | Applies `f` to the contents |
-| `and_then` | `and_then[A, B](opt: Option[A], f: fn(A) -> Option[B]) -> Option[B]` | Emela | Applies `f`, which returns an Option, and flattens |
-| `or` | `or[A](opt: Option[A], default: A) -> A` | Emela | The contents, or `default` if `None` |
-| `is_some` | `is_some[A](opt: Option[A]) -> Bool` | Emela | Whether it is `Some` |
-| `is_none` | `is_none[A](opt: Option[A]) -> Bool` | Emela | Whether it is `None` |
-| `or_fail` | `or_fail[A, E](opt: Option[A], err: E) -> A fails E` | Emela | The contents, or fails with `err` if `None` (`[error.fail]`) |
+| `map` | `map[A, B](opt: A?, f: fn(A) -> B) -> B?` | Emela | Applies `f` to the contents |
+| `and_then` | `and_then[A, B](opt: A?, f: fn(A) -> B?) -> B?` | Emela | Applies `f`, which returns an Option, and flattens |
+| `or` | `or[A](opt: A?, default: A) -> A` | Emela | The contents, or `default` if `None` |
+| `is_some` | `is_some[A](opt: A?) -> Bool` | Emela | Whether it is `Some` |
+| `is_none` | `is_none[A](opt: A?) -> Bool` | Emela | Whether it is `None` |
+| `or_fail` | `or_fail[A, E](opt: A?, err: E) -> A fails E` | Emela | The contents, or fails with `err` if `None` (`[error.fail]`) |
 
 impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, `impl Option[A: Show]: Show`. Ord is `None < Some(_)`, and Show is `Some(1)`, `None`.
 
@@ -90,7 +90,7 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 | `join` | `join(parts: List[String], sep: String) -> String` | Emela | `@deprecated`, remains for one minor version. `List.join(parts, sep)` |
 | `trim` | `trim(s: String) -> String` | intrinsic | Removes leading and trailing White_Space |
 | `code_points` | `code_points(s: String) -> List[Int]` | intrinsic | A list of the code point values |
-| `from_code_point` | `from_code_point(n: Int) -> Option[String]` | intrinsic | `None` if not a scalar value |
+| `from_code_point` | `from_code_point(n: Int) -> String?` | intrinsic | `None` if not a scalar value |
 | `to_ascii_lowercase` | `to_ascii_lowercase(s: String) -> String` | Emela | Converts only A to Z into a to z |
 | `to_ascii_uppercase` | `to_ascii_uppercase(s: String) -> String` | Emela | Converts only a to z into A to Z |
 | `show_nested` | `show_nested[A: Show](value: A) -> String` | intrinsic | `@internal`. The representation of a value placed inside another value (`[trait.builtin]`). A String is enclosed in `"`, and anything else uses `Show.show`. Used by the Show impls in core |
@@ -113,7 +113,7 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 |---|---|---|---|
 | `to_string` | `to_string(n: Int) -> String` | intrinsic | A decimal string |
 | `parse` | `parse(s: String) -> Int fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `-` or `+`. Anything else and out-of-range values are `ParseError` |
-| `checked_add` | `checked_add(a: Int, b: Int) -> Option[Int]` | intrinsic | `None` on overflow |
+| `checked_add` | `checked_add(a: Int, b: Int) -> Int?` | intrinsic | `None` on overflow |
 | `bit_and` | `bit_and(a: Int, b: Int) -> Int` | intrinsic | Bitwise AND |
 | `bit_or` | `bit_or(a: Int, b: Int) -> Int` | intrinsic | Bitwise OR |
 | `bit_xor` | `bit_xor(a: Int, b: Int) -> Int` | intrinsic | Bitwise exclusive OR |
@@ -285,21 +285,21 @@ The value layer (`[lib.layers]`). An immutable sequence of bytes. Each byte is a
 |---|---|---|---|
 | `Bytes` | `opaque type Bytes` | intrinsic | A sequence of bytes |
 | `empty` | `empty() -> Bytes` | Emela | The sequence of no bytes |
-| `from_list` | `from_list(xs: List[Int]) -> Option[Bytes]` | intrinsic | The bytes in the order of `xs`. `None` if an element is outside 0 to 255 |
+| `from_list` | `from_list(xs: List[Int]) -> Bytes?` | intrinsic | The bytes in the order of `xs`. `None` if an element is outside 0 to 255 |
 | `to_list` | `to_list(b: Bytes) -> List[Int]` | intrinsic | The bytes in order |
 | `size` | `size(b: Bytes) -> Int` | intrinsic | The number of bytes |
 | `is_empty` | `is_empty(b: Bytes) -> Bool` | Emela | Whether there are no bytes |
-| `get` | `get(b: Bytes, index: Int) -> Option[Int]` | intrinsic | The byte at `index` (0-based). `None` if out of range or negative |
+| `get` | `get(b: Bytes, index: Int) -> Int?` | intrinsic | The byte at `index` (0-based). `None` if out of range or negative |
 | `slice` | `slice(b: Bytes, from: Int, to: Int) -> Bytes` | intrinsic | The bytes from `from` inclusive to `to` exclusive. Both are clamped to 0 to `size(b)`; empty if `from` is not less than `to` |
 | `append` | `append(a: Bytes, b: Bytes) -> Bytes` | Emela | The bytes of `a`, then those of `b` |
 | `concat` | `concat(parts: List[Bytes]) -> Bytes` | intrinsic | The bytes of all of them in order |
 | `encode_utf8` | `encode_utf8(s: String) -> Bytes` | intrinsic | The UTF-8 encoding of `s`. No BOM is added |
-| `decode_utf8` | `decode_utf8(b: Bytes) -> Option[String]` | Emela | The string that `b` encodes in UTF-8. `None` if `b` is not valid UTF-8. A leading BOM is kept as U+FEFF |
+| `decode_utf8` | `decode_utf8(b: Bytes) -> String?` | Emela | The string that `b` encodes in UTF-8. `None` if `b` is not valid UTF-8. A leading BOM is kept as U+FEFF |
 | `to_hex` | `to_hex(b: Bytes) -> String` | Emela | Two lowercase hexadecimal digits per byte, with no separator (`"89504e47"`) |
-| `from_hex` | `from_hex(s: String) -> Option[Bytes]` | Emela | The inverse of `to_hex`. Accepts uppercase and lowercase digits. `None` for an odd number of digits or any other character, including whitespace |
+| `from_hex` | `from_hex(s: String) -> Bytes?` | Emela | The inverse of `to_hex`. Accepts uppercase and lowercase digits. `None` for an odd number of digits or any other character, including whitespace |
 | `hex` | `hex(s: String) -> Bytes` | Emela | The bytes that `from_hex` reads from `s`. A defect if `from_hex` returns `None`. For constants written in the program (`const PNG_SIGNATURE = Bytes.hex("89504e47")`) |
 | `to_base64` | `to_base64(b: Bytes) -> String` | Emela | Base64 in the standard alphabet (`A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`) of RFC 4648 section 4, padded with `=` to a multiple of 4 characters |
-| `from_base64` | `from_base64(s: String) -> Option[Bytes]` | Emela | The inverse of `to_base64`. The padding is required. `None` for a length that is not a multiple of 4, misplaced padding, or any other character, including whitespace |
+| `from_base64` | `from_base64(s: String) -> Bytes?` | Emela | The inverse of `to_base64`. The padding is required. `None` for a length that is not a multiple of 4, misplaced padding, or any other character, including whitespace |
 
 - The defect message of `hex` is ``Bytes.hex was given a string that is not hexadecimal: "<s>"``, where `<s>` is shown as by inspect. In a const, the name of the const is prepended (`[data.const]`).
 - `size(encode_utf8(s)) == String.byte_size(s)`, and `decode_utf8(encode_utf8(s)) == Some(s)`, for every String `s`.
@@ -321,7 +321,7 @@ The value layer (`[lib.layers]`). An immutable sequence of fixed length, read by
 | `repeat` | `repeat[A](value: A, count: Int) -> Array[A]` | Emela | `count` copies of `value`. Empty if `count` is not positive |
 | `size` | `size[A](a: Array[A]) -> Int` | intrinsic | The number of elements |
 | `is_empty` | `is_empty[A](a: Array[A]) -> Bool` | Emela | Whether there are no elements |
-| `get` | `get[A](a: Array[A], index: Int) -> Option[A]` | intrinsic | The element at `index`. `None` if out of range or negative |
+| `get` | `get[A](a: Array[A], index: Int) -> A?` | intrinsic | The element at `index`. `None` if out of range or negative |
 | `set` | `set[A](a: Array[A], index: Int, value: A) -> Array[A]` | intrinsic | The elements of `a` with the one at `index` replaced by `value`. A defect if `index` is out of range or negative |
 | `slice` | `slice[A](a: Array[A], from: Int, to: Int) -> Array[A]` | intrinsic | The elements from `from` inclusive to `to` exclusive. Both are clamped to 0 to `size(a)`; empty if `from` is not less than `to` |
 | `append` | `append[A](a: Array[A], b: Array[A]) -> Array[A]` | Emela | The elements of `a`, then those of `b` |
@@ -330,11 +330,11 @@ The value layer (`[lib.layers]`). An immutable sequence of fixed length, read by
 | `map` | `map[A, B](a: Array[A], f: fn(A) -> B) -> Array[B]` | Emela | Applies `f` to each element, from the first |
 | `each` | `each[A](a: Array[A], f: fn(A) -> ()) -> ()` | Emela | Calls `f` on each element, from the first. Stops at the first failure |
 | `fold` | `fold[A, B](a: Array[A], from: B, f: fn(B, A) -> B) -> B` | Emela | Folds from the first element |
-| `find_index` | `find_index[A](a: Array[A], f: fn(A) -> Bool) -> Option[Int]` | Emela | The position of the first element that gives True |
+| `find_index` | `find_index[A](a: Array[A], f: fn(A) -> Bool) -> Int?` | Emela | The position of the first element that gives True |
 | `sort_by` | `sort_by[A](a: Array[A], f: fn(A, A) -> Ordering) -> Array[A]` | Emela | Sorts in the order of `f`. Stable, with the same result as `List.sort_by` |
 | `sort` | `sort[A: Ord](a: Array[A]) -> Array[A]` | Emela | Sorts in the Ord order (`sort_by(a, Ord.compare)`). Stable |
 | `lower_bound` | `lower_bound[A: Ord](a: Array[A], value: A) -> Int` | Emela | In an array sorted in the Ord order, the smallest position whose element is not less than `value`: the position where `value` would be inserted to keep the order. `size(a)` if every element is less |
-| `binary_search` | `binary_search[A: Ord](a: Array[A], value: A) -> Option[Int]` | Emela | In an array sorted in the Ord order, the smallest position whose element is equal to `value`. `None` if there is none |
+| `binary_search` | `binary_search[A: Ord](a: Array[A], value: A) -> Int?` | Emela | In an array sorted in the Ord order, the smallest position whose element is equal to `value`. `None` if there is none |
 
 - The defect message of `set` is ``Array.set was given position <index> in an array of size <size>``.
 - `lower_bound` bisects as follows, so its result is the same on every target even when `a` is not sorted. Start with `low = 0` and `high = size(a)`. While `low < high`, let `mid = (low + high) / 2`; if the element at `mid` is less than `value`, set `low = mid + 1`, otherwise set `high = mid`. The result is `low`. It compares O(log n) times.
@@ -354,8 +354,8 @@ A mapping from keys to values. Immutable and ordered by key (the Ord order) (`[l
 | `from_list` | `from_list[K: Ord, V](pairs: List[(K, V)]) -> Map[K, V]` | Emela | For a repeated key, the later value |
 | `insert` | `insert[K: Ord, V](m: Map[K, V], key: K, value: V) -> Map[K, V]` | Emela | Replaces an existing value |
 | `remove` | `remove[K: Ord, V](m: Map[K, V], key: K) -> Map[K, V]` | Emela | Unchanged if the key is absent |
-| `update` | `update[K: Ord, V](m: Map[K, V], key: K, f: fn(Option[V]) -> Option[V]) -> Map[K, V]` | Emela | Passes the current value to `f`. Removes the key on None |
-| `get` | `get[K: Ord, V](m: Map[K, V], key: K) -> Option[V]` | Emela | The value of the key |
+| `update` | `update[K: Ord, V](m: Map[K, V], key: K, f: fn(V?) -> V?) -> Map[K, V]` | Emela | Passes the current value to `f`. Removes the key on None |
+| `get` | `get[K: Ord, V](m: Map[K, V], key: K) -> V?` | Emela | The value of the key |
 | `contains` | `contains[K: Ord, V](m: Map[K, V], key: K) -> Bool` | Emela | Whether the key is present |
 | `size` | `size[K, V](m: Map[K, V]) -> Int` | Emela | The number of keys |
 | `is_empty` | `is_empty[K, V](m: Map[K, V]) -> Bool` | Emela | Whether the map is empty |
@@ -395,7 +395,7 @@ impl (`[trait.builtin]`): `impl Set[A: Eq]: Eq`, `impl Set[A: Show]: Show` (`Set
 | `Dynamic` | `enum Dynamic { Null, Bool(Bool), Number(Number), Text(String), Items(List[Dynamic]), Fields(Map[String, Dynamic]), Binary(Bytes) }` | A value in no particular format |
 | `Segment` | `enum Segment { Key(String), Index(Int) }` | A step of a path into a Dynamic |
 | `DecodeError` | `error DecodeError(expected: String, actual: Dynamic, path: List[Segment])` | Show writes the kind of `actual`, not its contents |
-| `Encode` | `trait Encode { fn to_dynamic(self) -> Dynamic; fn to_field(self) -> Option[Dynamic] }` | Derivable. `to_field` is the value written for a field of an object, and None leaves the key out; its default is `Some(to_dynamic(self))` |
+| `Encode` | `trait Encode { fn to_dynamic(self) -> Dynamic; fn to_field(self) -> Dynamic? }` | Derivable. `to_field` is the value written for a field of an object, and None leaves the key out; its default is `Some(to_dynamic(self))` |
 | `Decode` | `trait Decode { fn from_dynamic(d: Dynamic) -> Self fails DecodeError; fn from_dynamic_all(d: Dynamic) -> Self fails DecodeErrors; fn from_absent() -> Self fails DecodeError }` | Derivable, except for opaque types. `from_dynamic` stops at the first failure. `from_dynamic_all` reports every failure; its default fails with the one failure of `from_dynamic`. `from_absent` is the value of a field whose key is missing; its default is `from_dynamic(Null)` |
 | `DecodeErrors` | `error DecodeErrors(errors: List[DecodeError])` | Every failure of `from_dynamic_all`, in the order the parts were read. Never empty |
 | `Attempt` | `enum Attempt[A] { Decoded(A), Failed(List[DecodeError]) }` | The result of reading one part while collecting failures |
@@ -407,9 +407,9 @@ impl (`[trait.builtin]`): `impl Set[A: Eq]: Eq`, `impl Set[A: Show]: Show` (`Set
 | `index` | `index[A](n: Int, decoder) -> decoder` | Read the element `n` of Items. Fewer elements is a DecodeError |
 | `items` | `items(value: Dynamic, n: Int) -> List[Dynamic] fails DecodeError` | The elements of Items that has exactly `n` elements. Any other number is `DecodeError(expected: "n items", ...)` |
 | `field` | `field[A](value: Dynamic, name: String, decoder) -> A fails DecodeError` | Read the key `name` of Fields. A missing key is read as Null |
-| `lookup` | `lookup(value: Dynamic, name: String) -> Option[Dynamic] fails DecodeError` | The value of the key `name` of Fields, or None if the key is missing. A value that is not Fields is a DecodeError |
+| `lookup` | `lookup(value: Dynamic, name: String) -> Dynamic? fails DecodeError` | The value of the key `name` of Fields, or None if the key is missing. A value that is not Fields is a DecodeError |
 | `tag` | `tag(value: Dynamic) -> String fails DecodeError` | The `"tag"` of an enum written by Encode |
-| `object`, `variant` | `object(fields: List[(String, Dynamic)]) -> Dynamic`, `variant(tag: String, value: Option[Dynamic]) -> Dynamic` | Build Fields, and the form of an enum |
+| `object`, `variant` | `object(fields: List[(String, Dynamic)]) -> Dynamic`, `variant(tag: String, value: Dynamic?) -> Dynamic` | Build Fields, and the form of an enum |
 | `kind` | `kind(value: Dynamic) -> String` | `"null"`, `"bool"`, `"number"`, `"text"`, `"items"`, `"fields"` or `"binary"` |
 
 impl: Bool, Int, Int64, Float, String, Bytes, Instant, Duration, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K: ObjectKey, V]` have Encode and Decode; String has ObjectKey. Bytes is encoded as Binary, and its Decode reads only Binary. An Instant is encoded as Text of `Instant.to_string`, and decoded from Text with `Instant.parse`. A value that is not Text fails with `DecodeError(expected: "text", ...)`, and Text that `Instant.parse` does not read fails with `DecodeError(expected: "date-time", actual: the value, path: [])`. A Duration is encoded as Text of `Duration.to_string`, and decoded from Text with `Duration.parse`, which also reads the ISO 8601 form. A value that is not Text, including a Number, fails with `DecodeError(expected: "text", ...)`, and Text that `Duration.parse` does not read fails with `DecodeError(expected: "duration", actual: the value, path: [])`. `Array[A]` and `Set[A]` are encoded as Items in their order, and decoded from Items; the Decode of `Set[A]` drops repeated elements. The Decode of `List[A]`, `Array[A]`, `Set[A]` and `Map[K, V]` defines `from_dynamic_all` to read every element or value and collect their failures, and that of `Option[A]` to read its value with `from_dynamic_all`. A Float that is NaN or ±Infinity is encoded as Null. None is encoded as Null, and Null decodes as None. As a field of an object, None leaves the key out (`to_field`), and a missing key decodes as None (`from_absent`, by its default).
@@ -430,7 +430,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `OutOfRange` | `error OutOfRange(number: Number)` | A number that the target type cannot hold |
 | `parse` | `parse(s: String) -> Number fails ParseError` | Read a number in the JSON grammar. Fails also when the exponent is outside the range of Int |
 | `from_int`, `from_int64` | `from_int(n: Int) -> Number`, `from_int64(n: Int64) -> Number` | Exact |
-| `from_float` | `from_float(f: Float) -> Option[Number]` | None for NaN and ±Infinity |
+| `from_float` | `from_float(f: Float) -> Number?` | None for NaN and ±Infinity |
 | `to_int`, `to_int64` | `to_int(n: Number) -> Int fails OutOfRange`, `to_int64(n: Number) -> Int64 fails OutOfRange` | Fails for a number that is not an integer or is outside the range |
 | `to_float` | `to_float(n: Number) -> Float` | The nearest Float |
 | `to_string` | `to_string(n: Number) -> String` | In the JSON grammar. An integer of up to 21 digits is written in full, a short fraction with a point, the rest with an exponent |
@@ -443,7 +443,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `Field` | `type Field(name: String, shape: Shape)` | A field of a record or of named contents |
 | `Variant` | `type Variant(name: String, contents: Contents)` | A variant of an enum |
 | `Contents` | `enum Contents { NoFields, PositionalFields(List[Shape]), NamedFields(List[Field]) }` | The contents of a variant, in the form they are declared in |
-| `Shaped` | `trait Shaped { fn shape_in(proxy: Option[Self], visiting: List[String]) -> Shape; fn shape(proxy: Option[Self]) -> Shape }` | Derivable. `proxy` only carries the type. `visiting` holds the names of the records and enums being read around this one, innermost first. `shape` calls `shape_in` with an empty `visiting` |
+| `Shaped` | `trait Shaped { fn shape_in(proxy: Self?, visiting: List[String]) -> Shape; fn shape(proxy: Self?) -> Shape }` | Derivable. `proxy` only carries the type. `visiting` holds the names of the records and enums being read around this one, innermost first. `shape` calls `shape_in` with an empty `visiting` |
 | `visit` | `visit(name: String, visiting: List[String], build: fn(List[String]) -> Shape) -> Shape` | `Ref(name)` if `name` is in `visiting`, otherwise `build` with `name` added in front |
 | `of_value`, `of_parameter` | `of_value[A: Shaped](value: A) -> Shape`, `of_parameter[A: Shaped, B, E, R](f: fn(A) -> B fails E uses { R }) -> Shape` | The shape of the type of a value, and of the parameter of a function without calling it |
 | `annotate` | `annotate(shape: Shape, name: String, value: Dynamic) -> Shape` | Add the note `name` after the notes of `shape`, replacing a note of the same name |
@@ -452,7 +452,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `min_length`, `max_length` | `fn(shape: Shape, n: Int) -> Shape` | The notes `"min_length"` and `"max_length"`: the length of a string, counted in code points |
 | `min_items`, `max_items` | `fn(shape: Shape, n: Int) -> Shape` | The notes `"min_items"` and `"max_items"`: the number of items of a list |
 | `strip` | `strip(shape: Shape) -> Shape` | `shape` without its notes and names |
-| `note` | `note(shape: Shape, name: String) -> Option[Dynamic]` | The value of the note `name`, looking through names |
+| `note` | `note(shape: Shape, name: String) -> Dynamic?` | The value of the note `name`, looking through names |
 | `field_names` | `field_names(shape: Shape) -> List[String]` | The names of the fields of a record in declaration order, looking through notes and names; empty for any other shape |
 | `name_of` | `name_of(shape: Shape) -> String` | The name of the type as it is written (`Int`, `List[String]`, `Page[Member]`) |
 | `generic_name` | `generic_name(name: String, arguments: List[Shape]) -> String` | `name` followed by the names of `arguments` in brackets, or `name` alone without arguments |
@@ -524,10 +524,10 @@ The platform layer and the test layer (`[lib.layers]`). What the process has exa
 
 | Declaration | Contents | Description |
 |---|---|---|
-| `Args` | `effect Args { fn get(index: Int) -> Option[String]; fn list() -> List[String] }` | The arguments of the process, in order, without the name of the program. `list` returns all of them, and `get` the one at `index` (from 0), or `None` when `index` is out of range |
+| `Args` | `effect Args { fn get(index: Int) -> String?; fn list() -> List[String] }` | The arguments of the process, in order, without the name of the program. `list` returns all of them, and `get` the one at `index` (from 0), or `None` when `index` is out of range |
 | `SystemArgs` | `handler SystemArgs: Args` | The arguments given by the host. Has no state |
 | error | `InvalidInput`, `StdinFailure(message: String)` | InvalidInput when standard input is not valid UTF-8. StdinFailure when the host cannot read standard input; `message` is the host's text |
-| `Stdin` | `effect Stdin { suspend fn read_line() -> Option[String] fails InvalidInput \| StdinFailure; suspend fn read_text() -> String fails InvalidInput \| StdinFailure }` | Reads standard input as text (UTF-8). `read_line` returns the next line without its line terminator, and `None` at the end of the input. `read_text` returns the rest of the input, line terminators included, and `""` at the end of the input |
+| `Stdin` | `effect Stdin { suspend fn read_line() -> String? fails InvalidInput \| StdinFailure; suspend fn read_text() -> String fails InvalidInput \| StdinFailure }` | Reads standard input as text (UTF-8). `read_line` returns the next line without its line terminator, and `None` at the end of the input. `read_text` returns the rest of the input, line terminators included, and `""` at the end of the input |
 | `SystemStdin` | `handler SystemStdin: Stdin` | The standard input of the process. `process.stdin` on JS and file descriptor 0 on native. Requires Async. Has no state |
 | `StdinLines` | `type StdinLines(lines: List[String])` | The state of TestStdin: the lines not read yet |
 | `TestStdin` | `handler TestStdin: Stdin` | Kept in `State[StdinLines]` and resumes immediately. Does not raise InvalidInput or StdinFailure |
@@ -641,7 +641,7 @@ fn main() {
 
 | Declaration | Contents | Description |
 |---|---|---|
-| `Env` | `effect Env { fn get(name: String) -> Option[String] }` | The value of an environment variable. `None` if it is not set. An empty value is `Some("")` |
+| `Env` | `effect Env { fn get(name: String) -> String? }` | The value of an environment variable. `None` if it is not set. An empty value is `Some("")` |
 | `SystemEnv` | `handler SystemEnv: Env` | Reads `process.env` on JS and `getenv` on native. Has no state |
 
 - The System handler requires `ProcessHost` (`[effect.host]`).
@@ -663,7 +663,7 @@ Concurrency (`[task]`). Used with `import Std.Task.{Task}`.
 | `race` | `race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { Async, R }` | Emela | Takes the first one to finish and interrupts the rest |
 | `both` | `both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E uses { R }) -> (A, B) fails E uses { Async, R }` | Emela | Runs the two concurrently and returns a pair |
 | `map` | `map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B] fails E uses { Async, R }` | Emela | Applies `f` to each element concurrently |
-| `timeout` | `timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { Clock, Async, R }` | Emela | Waits up to `ms` milliseconds. If `f` does not finish in time, interrupts it and returns `None` |
+| `timeout` | `timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> A? fails E uses { Clock, Async, R }` | Emela | Waits up to `ms` milliseconds. If `f` does not finish in time, interrupts it and returns `None` |
 
 - `all` and `map` start all tasks first, then join them in the original order.
 - `timeout` starts a task that puts `Some(f())` into a Deferred and a task that waits ms with Clock and then puts None, and returns whichever was put first. Time is measured with the Clock handler at the call site, so inside TestClock it is measured in virtual time.
@@ -695,7 +695,7 @@ Used with `import Std.Deferred.{Deferred}` (`[task.deferred]`).
 
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
-| `Deferred` (effect) | `@intrinsic effect Deferred[A] { fn complete(value: A) -> Bool; suspend fn await() -> A; fn poll() -> Option[A] }` | built-in | A container that can be filled with a value only once |
+| `Deferred` (effect) | `@intrinsic effect Deferred[A] { fn complete(value: A) -> Bool; suspend fn await() -> A; fn poll() -> A? }` | built-in | A container that can be filled with a value only once |
 | `Deferred` (handler) | `@intrinsic handler Deferred[A]: Deferred[A]` | intrinsic | Makes an empty Deferred. Its release does nothing |
 
 ### Std.Semaphore (`std/semaphore.emel`) `[api.std.semaphore]`
@@ -710,8 +710,8 @@ Used with `import Std.Semaphore.{Semaphore}` (`[task.semaphore]`).
 | `NoPermits` | `error NoPermits` | Emela | TryPermits could not take the permits without waiting |
 | `with_permit` | `with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> A fails E uses { Async, R }` | Emela | `with_permits(s, 1, f)` |
 | `with_permits` | `with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A fails E uses { Async, R }` | Emela | Opens Permits of n, runs `f` in it, and gives them back however `f` ends |
-| `try_with_permit` | `try_with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { R }` | Emela | `try_with_permits(s, 1, f)` |
-| `try_with_permits` | `try_with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { R }` | Emela | Runs `f` only if n permits can be taken without waiting |
+| `try_with_permit` | `try_with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> A? fails E uses { R }` | Emela | `try_with_permits(s, 1, f)` |
+| `try_with_permits` | `try_with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A? fails E uses { R }` | Emela | Runs `f` only if n permits can be taken without waiting |
 
 ### Std.Queue (`std/queue.emel`) `[api.std.queue]`
 
@@ -719,7 +719,7 @@ Used with `import Std.Queue.{Queue}` (`[task.queue]`).
 
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
-| `Queue` (effect) | `@intrinsic effect Queue[A] { suspend fn offer(value: A) -> () fails QueueClosed; suspend fn take() -> A fails QueueClosed; fn try_offer(value: A) -> Bool; fn poll() -> Option[A]; fn size() -> Int; fn close() -> () }` | built-in | Values in order, up to a capacity |
+| `Queue` (effect) | `@intrinsic effect Queue[A] { suspend fn offer(value: A) -> () fails QueueClosed; suspend fn take() -> A fails QueueClosed; fn try_offer(value: A) -> Bool; fn poll() -> A?; fn size() -> Int; fn close() -> () }` | built-in | Values in order, up to a capacity |
 | `Queue` (handler) | `@intrinsic handler Queue[A](capacity: Int): Queue[A]` | intrinsic | Makes an empty queue. Its release does nothing |
 | `QueueClosed` | `error QueueClosed` | Emela | The queue is closed (and, for `take`, empty) |
 
@@ -736,7 +736,7 @@ The client effect, its errors, and the entry adapter for HTTP services. Requests
 | `get` | `get(url: String) -> Response fails ... uses { Http }` | Sends a GET |
 | `post` | `post(url: String, body: String) -> Response fails ... uses { Http }` | Sends a POST with a body |
 | `SystemHttp` | `handler SystemHttp: Http` | JS `fetch`. Follows redirects and does not store cookies. Requires Async |
-| `TestServer` | `type TestServer(respond: fn(Request, Int) -> Option[Response], sent: List[Request])` | The counterpart of TestHttp. `respond` takes a request and its count (from 0) |
+| `TestServer` | `type TestServer(respond: fn(Request, Int) -> Response?, sent: List[Request])` | The counterpart of TestHttp. `respond` takes a request and its count (from 0) |
 | `TestHttp` | `handler TestHttp: Http` | The state is `State[TestServer]`. Appends the request to `sent` and resumes immediately with the response from `respond`. `None` means ConnectionFailed |
 | `Incoming` | `@external type Incoming` | The request as the host handed it over. Used only when writing an export by hand |
 | `Outgoing` | `@external type Outgoing` | The response for the host to send |
@@ -774,7 +774,7 @@ fn fetches() {
 | `Request` | `type Request(method: Method, url: String, headers: List[(String, String)], body: String)` | A request. Headers are sent in the order written. The body is sent as UTF-8. Moved from `Std.Http` |
 | `new` | `new(method: Method, url: String) -> Request` | A request with no headers and no body. Formerly `Http.request` |
 | `add_header` | `add_header(req: Request, name: String, value: String) -> Request` | Appends a header at the end |
-| `header` | `header(req: Request, name: String) -> Option[String]` | The first value whose name matches. Case-insensitive (ASCII) |
+| `header` | `header(req: Request, name: String) -> String?` | The first value whose name matches. Case-insensitive (ASCII) |
 | `header_values` | `header_values(req: Request, name: String) -> List[String]` | All values whose name matches. Formerly `headers`, renamed because the field `headers` has the same name (E3109) |
 | `path` | `path(req: Request) -> String` | The path of `url`, without the query, as written (not decoded). `/` if empty |
 | `segments` | `segments(req: Request) -> List[String]` | The path split at `/`, without empty segments, each percent-decoded. A segment with a malformed `%` sequence, or whose decoded bytes are not UTF-8, is kept as written |
@@ -792,7 +792,7 @@ impl (`[trait.derive]`): Method and Request have `derive Eq, Show`.
 | `UnexpectedStatus` | `error UnexpectedStatus(status: Int, body: String)` | Not 2xx in `require_ok`. Moved from `Std.Http` |
 | `new` | `new(status: Int, body: String) -> Response` | A response without headers. Formerly `Http.response` |
 | `add_header` | `add_header(res: Response, name: String, value: String) -> Response` | Appends a header at the end |
-| `header` | `header(res: Response, name: String) -> Option[String]` | The first value whose name matches. Case-insensitive (ASCII). Moved from `Std.Http` |
+| `header` | `header(res: Response, name: String) -> String?` | The first value whose name matches. Case-insensitive (ASCII). Moved from `Std.Http` |
 | `header_values` | `header_values(res: Response, name: String) -> List[String]` | All values whose name matches. Moved from `Std.Http`. Formerly `headers`, renamed because the field `headers` has the same name (E3109) |
 | `require_ok` | `require_ok(res: Response) -> Response fails UnexpectedStatus` | Fails on anything other than 2xx. Moved from `Std.Http` |
 
@@ -821,7 +821,7 @@ The platform layer (`[lib.layers]`). A TCP client: it opens connections, reads a
 pub effect Tcp {
   suspend fn connect(host: String, port: Int) -> Connection
     fails HostNotFound | ConnectionRefused | TcpFailure
-  suspend fn read(conn: Connection, max: Int) -> Option[Bytes] fails ConnectionClosed | TcpFailure
+  suspend fn read(conn: Connection, max: Int) -> Bytes? fails ConnectionClosed | TcpFailure
   suspend fn write(conn: Connection, data: Bytes) -> () fails ConnectionClosed | TcpFailure
   suspend fn upgrade_tls(conn: Connection, server_name: String, verify: Verify) -> ()
     fails ConnectionClosed | TlsFailure | TcpFailure
@@ -895,9 +895,9 @@ The value layer (`[lib.layers]`). Pure functions that build path strings. Only `
 | Function | Signature | Implementation | Description |
 |---|---|---|---|
 | `join` | `join(a: String, b: String) -> String` | Emela | Joins with one `/` in between. `b` if `b` starts with `/`. If one is empty, the other |
-| `parent` | `parent(path: String) -> Option[String]` | Emela | The path without its last segment. `parent("/a")` is `Some("/")`. `None` for a single segment, `/`, or empty |
-| `file_name` | `file_name(path: String) -> Option[String]` | Emela | The last segment. `None` for `/`, empty, and paths that end in `.` or `..` |
-| `extension` | `extension(path: String) -> Option[String]` | Emela | The part of the file name after the last `.`. `None` if there is no `.`, if the only `.` is the leading one (`.bashrc`), or if the name ends in `.` |
+| `parent` | `parent(path: String) -> String?` | Emela | The path without its last segment. `parent("/a")` is `Some("/")`. `None` for a single segment, `/`, or empty |
+| `file_name` | `file_name(path: String) -> String?` | Emela | The last segment. `None` for `/`, empty, and paths that end in `.` or `..` |
+| `extension` | `extension(path: String) -> String?` | Emela | The part of the file name after the last `.`. `None` if there is no `.`, if the only `.` is the leading one (`.bashrc`), or if the name ends in `.` |
 
 - A segment is a non-empty part after splitting at `/`. Repeated `/` are also ignored (`Path.parent("a//b/")` is `Some("a")`).
 - If `a` ends in `/`, `join(a, b)` joins without adding `/`.

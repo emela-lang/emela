@@ -31,7 +31,7 @@ To detect overflow, use functions such as `Int.checked_add`. Dividing the minimu
 - A String is a sequence of Unicode scalar values (code points other than surrogates), and its internal encoding cannot be observed. A String never contains a surrogate or an invalid sequence: values received from a host are normalized at the boundary (12.4, 12.5). Lengths and `String.chars` count grapheme clusters, as below.
 - There is no API that takes a position as a number. Strings are traversed with functions such as `String.chars` and `String.split`.
 - `String.length` returns the number of characters as seen (the number of grapheme clusters). `String.length("👍")` is 1.
-- There is no character type. A single character is a String of length 1. To work with code points, use `String.code_points(s) -> List[Int]` and `String.from_code_point(n) -> Option[String]`.
+- There is no character type. A single character is a String of length 1. To work with code points, use `String.code_points(s) -> List[Int]` and `String.from_code_point(n) -> String?`.
 - Grapheme cluster boundaries change between Unicode versions. To make JS and WASM give the same results, the Unicode version used is fixed. Which version is still open (18.1 #18).
 - When the number of bytes is needed, use `String.byte_size`. It returns the number of bytes when encoded in UTF-8.
 - Strings are ordered lexicographically by code point (10.6).

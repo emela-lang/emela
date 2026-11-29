@@ -103,3 +103,22 @@ const DEFAULT_CONFIG = Config(port: 8080)
 - Type parameters are declared as `[A, B]` or `[Key, Value]`, and applied as in `List[Int]` and `Map[String, List[User]]`.
 - A bound is written `[A: Ord]` (Chapter 10).
 - A type constructor itself cannot be passed as a type argument (no higher-kinded types).
+
+## 5.8 The suffix `?` for Option `[data.option-suffix]`
+
+```emel
+fn find(users: List[User], id: Int) -> User? {
+  List.find(users, |u| u.id == id)
+}
+
+type Profile(name: String, bio: String?)
+```
+
+- In a type position, `T?` denotes `Option[T]`. The two are the same type, and nothing tells them apart: type checking, inference, the choice of an impl, and the exhaustiveness check treat `T?` as `Option[T]`.
+- `?` always denotes the `Option` of core (`core/option.emel`). It is not a name and is not resolved by name (4.6): in a module that defines its own type `Option`, `Option[Int]` is that type and `Int?` is the Option of core.
+- A value of type `T` is not a value of type `T?`. It is wrapped with `Some` (there is no implicit conversion, 9.6).
+- `?` is written immediately after the type it applies to, with no whitespace, comment or line break before it (17.4).
+- `?` applies to the type immediately before it. `fn() -> Int?` is a function that returns `Int?`; an Option of a function type is written in parentheses, `(fn() -> Int)?`. The type of a capability is also written in parentheses, `(use Db)?`; `use Db?` is a compile error (E1115).
+- At most one `?` is written on a type. `Int??`, and `(Int?)?`, are compile errors (E1114). An Option nested in an Option is written with `Option[...]` outside: `Option[Int?]`.
+- Both forms can be written, and `emela fmt` keeps the one written. By convention, an Option that is not nested is written `T?`, and a nested one `Option[T?]`. The standard library and the examples of this specification follow the convention.
+- `?` outside a type position (in an expression or a pattern) is a syntax error. There is no `?` operator (7.6).

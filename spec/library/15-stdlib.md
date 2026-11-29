@@ -72,8 +72,8 @@ pub fn empty[K, V]() -> Map[K, V]
 pub fn from_list[K: Ord, V](pairs: List[(K, V)]) -> Map[K, V] # for a repeated key, the later value
 pub fn insert[K: Ord, V](m: Map[K, V], key: K, value: V) -> Map[K, V] # replaces an existing value
 pub fn remove[K: Ord, V](m: Map[K, V], key: K) -> Map[K, V] # unchanged if the key is absent
-pub fn update[K: Ord, V](m: Map[K, V], key: K, f: fn(Option[V]) -> Option[V]) -> Map[K, V]
-pub fn get[K: Ord, V](m: Map[K, V], key: K) -> Option[V]
+pub fn update[K: Ord, V](m: Map[K, V], key: K, f: fn(V?) -> V?) -> Map[K, V]
+pub fn get[K: Ord, V](m: Map[K, V], key: K) -> V?
 pub fn contains[K: Ord, V](m: Map[K, V], key: K) -> Bool
 pub fn size[K, V](m: Map[K, V]) -> Int
 pub fn is_empty[K, V](m: Map[K, V]) -> Bool
@@ -111,7 +111,7 @@ pub fn union[A: Ord](a: Set[A], b: Set[A]) -> Set[A]
 - Console has two operations, `print_line(text: String) -> ()` (standard output) and `print_error_line(text: String) -> ()` (standard error). Both write with a trailing newline and do not fail. The system handler is `SystemConsole`.
 - Stdout and Stderr (`Std.Process`) each have two operations, `print(text: String) -> ()` and `print_line(text: String) -> ()`. `print_line` writes a trailing newline and `print` does not. They do not fail. The system handlers are `SystemStdout` and `SystemStderr`.
 - Random has two operations, `int() -> Int` (uniform over the whole range of Int) and `float() -> Float` (uniform over 0 inclusive to 1 exclusive), and they do not fail. The system handler SystemRandom draws from a cryptographically secure random source on JS (`crypto.getRandomValues`). Values in a range are provided separately as ordinary functions written on top of `int()`, and seedable pseudo-random numbers as pure values and functions.
-- Env has only the operation `get(name: String) -> Option[String]`, and it does not fail. An empty value (`NAME=`) is `Some("")`, and an unset variable is `None`.
+- Env has only the operation `get(name: String) -> String?`, and it does not fail. An empty value (`NAME=`) is `Some("")`, and an unset variable is `None`.
 - FileSystem (`Std.FileSystem`) handles only text (UTF-8). Reading and writing binary data as Bytes (`Std.Bytes`) is left to a later version. All operations are suspend fn (a synchronous API would stop every fiber while reading).
 
 ```emel
@@ -165,7 +165,7 @@ pub type Response(status: Int, headers: List[(String, String)], body: String)
 pub error UnexpectedStatus(status: Int, body: String)
 
 pub fn new(status: Int, body: String) -> Response # a response without headers
-pub fn header(res: Response, name: String) -> Option[String] # the first value, case-insensitive
+pub fn header(res: Response, name: String) -> String? # the first value, case-insensitive
 pub fn header_values(res: Response, name: String) -> List[String] # all values
 pub fn require_ok(res: Response) -> Response fails UnexpectedStatus # fails on anything other than 2xx
 
@@ -190,7 +190,7 @@ pub fn post(url: String, body: String) -> Response fails InvalidUrl | Connection
   - There is no timeout option. Write it with `Task.timeout` (11.4) or race. When a task waiting on send is interrupted, the request is aborted (the AbortSignal of 12.2).
   - encode_query converts each name and value to a UTF-8 byte sequence, replaces every byte other than ASCII letters and digits and `-` `_` `.` `!` `~` `*` `'` `(` `)` with `%` and two uppercase hexadecimal digits (percent-encoding), and then joins the `name=value` pairs with `&`. There is no type that splits a URL into parts.
   - The system handler SystemHttp uses JS `fetch` and is bundled in Platform. It does not store cookies and does not use the proxy environment variables.
-  - The test handler TestHttp keeps its state in `State[TestServer]` and resumes immediately. With `pub type TestServer(respond: fn(Request, Int) -> Option[Response], sent: List[Request])`, respond is a pure function that takes a request and its count (from 0) and returns a response; None means ConnectionFailed. The requests sent are appended to sent in order. InvalidUrl and ResponseNotText cannot be raised. Slow responses cannot be produced, and tests involving time rely on TestClock (15.2).
+  - The test handler TestHttp keeps its state in `State[TestServer]` and resumes immediately. With `pub type TestServer(respond: fn(Request, Int) -> Response?, sent: List[Request])`, respond is a pure function that takes a request and its count (from 0) and returns a response; None means ConnectionFailed. The requests sent are appended to sent in order. InvalidUrl and ResponseNotText cannot be raised. Slow responses cannot be produced, and tests involving time rely on TestClock (15.2).
 - `Std.Path` has pure functions that build path strings: `join(a, b)`, `parent(path)`, `file_name(path)`, and `extension(path)`. Only `/` is handled as a separator. The hosts of the JS target accept `/` as a separator on Windows as well. `parent`, `file_name`, and `extension` return an Option (`Path.parent("a.txt")` is None).
 - Values that go out of and come into a program are converted through `Dynamic` (`Std.Dynamic`), a value in no particular format: Null, Bool, Number, Text, Items, Fields and Binary. Encode turns a value into a Dynamic and Decode builds a value from one; both are derivable (`[trait.derive]`). A format only parses into and writes from Dynamic. JSON is provided by `Std.Json`; other formats (TOML, YAML) are provided outside std until they settle.
 - The shape of a type (`Std.Shape`) describes all the values of the type without a value: its fields, its variants and the types inside them. Shaped gives it and is derivable. A shape carries notes for its readers; `Std.Shape` names the notes it defines (`[api.std.shape]`), and a reader passes on the notes it does not know.

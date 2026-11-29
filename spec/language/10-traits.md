@@ -69,7 +69,7 @@ impl MyDate: Encode { ... }
 Show.show(user)
 user |> Show.show
 
-fn largest[A: Ord](xs: List[A]) -> Option[A] { ... }
+fn largest[A: Ord](xs: List[A]) -> A? { ... }
 ```
 
 - A trait function is called in the form `Trait.function(value)`. A function that takes `self` can also be called as `value.function()` when the trait is visible by name in the calling module (`[type.rules]`).

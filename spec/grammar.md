@@ -28,6 +28,7 @@ escape     = '\\' ( '"' | '\\' | "n" | "t" | "r" | "#" | "u{" hex_digit { hex_di
 literal    = int_lit | float_lit | string_lit
 ```
 
+- `?` is a token of its own. It is written only after a type (17.4).
 - `letter` and `digit` are limited to ASCII.
 - `char` is any character except `"`, `\`, and newline. `hex_digit` is `0` to `9`, `a` to `f`, and `A` to `F`.
 - `1..2` reads as `dec_lit ".." dec_lit`, and `1.x` reads as `dec_lit "." lower_name`. If no digit follows the decimal point, the literal is not a floating-point number.
@@ -119,16 +120,17 @@ The following restrictions apply outside the grammar.
 ## 17.4 Types `[grammar.type]`
 
 ```ebnf
-type       = type_ref [ "[" type_arg { "," type_arg } "]" ]
+type       = type_atom [ "?" ]                                (* Option; 5.8 *)
+           | "fn" "(" [ type { "," type } ] ")" "->" type
+             [ "fails" error_set ] [ "uses" effect_set ]
+           | "use" effect_item { "+" effect_item }            (* the type of a capability; 8.2 *)
+type_atom  = type_ref [ "[" type_arg { "," type_arg } "]" ]
            | upper_name                                       (* type parameter *)
                                                               (* a type parameter with a type name is written as a type_ref and told apart by name resolution *)
            | "Self"
            | "(" ")"                                          (* Unit *)
            | "(" type ")"                                     (* parentheses *)
            | "(" type "," type { "," type } ")"               (* tuple *)
-           | "fn" "(" [ type { "," type } ] ")" "->" type
-             [ "fails" error_set ] [ "uses" effect_set ]
-           | "use" effect_item { "+" effect_item }            (* the type of a capability; 8.2 *)
 type_ref   = [ module_path "." ] type_name
 
 type_arg   = type
@@ -140,6 +142,10 @@ error_item = type_ref | upper_name                            (* an error tag or
 effect_set = "{" [ effect_item { "," effect_item } ] "}" | type_ref | upper_name
 effect_item = type_ref [ "[" type { "," type } "]" ] | upper_name   (* an effect (type arguments allowed) or a set type parameter; they can be mixed *)
 ```
+
+- `?` follows its `type_atom` with no whitespace, comment or line break between them.
+- `?` after a `type_atom` that is itself an Option written with `?` (`Int??`, `(Int?)?`) is a compile error (E1114). `?` after the type of a capability (`use Db?`) is a compile error (E1115).
+- `?` is written only here. `?` anywhere else is a syntax error.
 
 ## 17.5 Expressions `[grammar.expr]`
 
