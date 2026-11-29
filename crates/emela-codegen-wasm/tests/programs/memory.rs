@@ -1110,3 +1110,154 @@ fn main() {
         "2000\nPoint(x: 1999, y: -1999)\n4000\nPoint(x: 0, y: 0)\n"
     );
 }
+
+#[test]
+fn growing_string_append_coalesces_freed_blocks() {
+    // Appending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
+    // 1.2 MiB (> LIMIT). Without coalescing in `G_FREE`, freed blocks > 256 B are never reused and
+    // linear memory grows quadratically into OOM.
+    run_limited(
+        "memory-growing-string-append",
+        r#"
+fn make_chunk(s: String, n: Int) -> String {
+  if n <= 0 { s } else { make_chunk(String.append(s, s), n - 1) }
+}
+
+fn build(acc: String, chunk: String, n: Int) -> String {
+  if n <= 0 { acc } else { build(String.append(acc, chunk), chunk, n - 1) }
+}
+
+fn main() {
+  chunk = make_chunk("a", 10)
+  out = build("", chunk, 50)
+  dbg(String.byte_size(out))
+}
+"#,
+        "51200\n",
+    );
+}
+
+#[test]
+fn growing_bytes_append_coalesces_freed_blocks() {
+    run_limited(
+        "memory-growing-bytes-append",
+        r#"
+import Std.Bytes
+import Std.Bytes.{Bytes}
+
+fn make_chunk(b: Bytes, n: Int) -> Bytes {
+  if n <= 0 { b } else { make_chunk(Bytes.append(b, b), n - 1) }
+}
+
+fn build(acc: Bytes, chunk: Bytes, n: Int) -> Bytes {
+  if n <= 0 { acc } else { build(Bytes.append(acc, chunk), chunk, n - 1) }
+}
+
+fn main() {
+  chunk = make_chunk(Bytes.encode_utf8("a"), 10)
+  out = build(Bytes.empty(), chunk, 50)
+  dbg(Bytes.size(out))
+}
+"#,
+        "51200\n",
+    );
+}
+
+#[test]
+fn growing_array_append_coalesces_freed_blocks() {
+    run_limited(
+        "memory-growing-array-append",
+        r#"
+import Std.Array
+import Std.Array.{Array}
+
+fn build(acc: Array[Int], chunk: Array[Int], n: Int) -> Array[Int] {
+  if n <= 0 { acc } else { build(Array.append(acc, chunk), chunk, n - 1) }
+}
+
+fn main() {
+  chunk = Array.repeat(0, 128)
+  out = build(Array.empty(), chunk, 50)
+  dbg(Array.size(out))
+}
+"#,
+        "6400\n",
+    );
+}
+
+#[test]
+fn small_allocations_split_coalesced_free_blocks() {
+    // Each step grows a > 256 B string via the `str_append` intrinsic (which frees no small
+    // objects into the size-class bins) and allocates a long-lived 32 B `Link` node. Once the
+    // handful of small strings from `make_chunk` are drained, all bins stay empty so `Link` falls
+    // through to `G_FREE`. Without splitting `G_FREE` blocks for small requests, each `Link` pins
+    // an entire coalesced multi-KiB block and the loop runs out of memory.
+    run_limited(
+        "memory-small-splits-large",
+        r#"
+enum Chain {
+  Empty
+  Link(Int, Chain)
+}
+
+fn make_chunk(s: String, n: Int) -> String {
+  if n <= 0 { s } else { make_chunk(String.append(s, s), n - 1) }
+}
+
+fn chain_len(xs: Chain, acc: Int) -> Int {
+  xs match {
+    Empty -> acc
+    Link(_, rest) -> chain_len(rest, acc + 1)
+  }
+}
+
+fn build(acc: String, chunk: String, xs: Chain, n: Int) -> (String, Chain) {
+  if n <= 0 {
+    (acc, xs)
+  } else {
+    next = String.append(acc, chunk)
+    build(next, chunk, Link(n, xs), n - 1)
+  }
+}
+
+fn main() {
+  chunk = make_chunk("a", 10)
+  (out, xs) = build("", chunk, Empty, 50)
+  dbg(String.byte_size(out))
+  dbg(chain_len(xs, 0))
+}
+"#,
+        "51200\n50\n",
+    );
+}
+
+#[test]
+fn coalescing_merges_both_left_and_right_neighbors() {
+    // Allocates three adjacent 64 KiB strings `a`, `b`, `c` (192 KiB total), frees the middle `b`
+    // first and then `a` (right-coalesce into `b`) and `c` (left-coalesce into `a..b`), then
+    // allocates a 160 KiB string `d`. With both directions coalescing, `d` reuses the merged
+    // 192 KiB block (peak ~260 KiB < LIMIT 384 KiB). Disabling either direction leaves at most
+    // 128 KiB contiguous, forcing `d` to bump past LIMIT into OOM.
+    run_limited(
+        "memory-coalesce-left-right",
+        r#"
+fn make_chunk(s: String, n: Int) -> String {
+  if n <= 0 { s } else { make_chunk(String.append(s, s), n - 1) }
+}
+
+fn main() {
+  half = make_chunk("a", 15)
+  a = String.append(half, half)
+  b = String.append(half, half)
+  c = String.append(half, half)
+  sb = String.byte_size(b)
+  sa = String.byte_size(a)
+  sc = String.byte_size(c)
+  d = String.join([half, half, half, half, half], "")
+  sd = String.byte_size(d)
+  dbg(sb + sa + sc + sd)
+}
+"#,
+        "360448\n",
+    );
+}
