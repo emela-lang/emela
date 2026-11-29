@@ -174,6 +174,7 @@ const MAX_COUNT: i32 = (1 << 28) - 1;
 /// The `error-code` discriminants this module maps (`wasi:filesystem/types`).
 const EC_ACCESS: i32 = 0;
 const EC_EXIST: i32 = 6;
+const EC_INVALID: i32 = 11;
 const EC_IS_DIRECTORY: i32 = 13;
 const EC_NO_ENTRY: i32 = 19;
 const EC_NOT_DIRECTORY: i32 = 23;
@@ -1013,6 +1014,40 @@ fn open(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const(p.buf as i32);
     ins.i32_load8_u(mem(0, 1));
     ins.if_(BlockType::Empty);
+    // On Windows, `open-at` with `create | truncate` on an existing directory can return
+    // `error-code::invalid` (Win32 ERROR_INVALID_PARAMETER); check with `stat-at` so write
+    // operations on a directory still report `IsADirectory` like JS and C.
+    ins.local_get(4);
+    ins.i32_const(OP_WRITE);
+    ins.i32_eq();
+    ins.i32_const((p.buf + 4) as i32);
+    ins.i32_load8_u(mem(0, 1));
+    ins.i32_const(EC_INVALID);
+    ins.i32_eq();
+    ins.i32_and();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.local_get(1);
+    ins.i32_const(1); // path-flags::symlink-follow
+    ins.call(b.rt("fs_stat"));
+    ins.i32_eqz();
+    ins.i32_const(p.ty as i32);
+    ins.i32_load(mem(0, 4));
+    ins.i32_const(DT_DIRECTORY);
+    ins.i32_eq();
+    ins.i32_and();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(p.err as i32);
+    ins.i32_const(E_IS_DIR);
+    ins.i32_store(mem(0, 4));
+    ins.else_();
+    ins.i32_const(p.err as i32);
+    ins.i32_const(E_FAILURE);
+    ins.i32_store(mem(0, 4));
+    ins.end();
+    ins.i32_const(-1);
+    ins.return_();
+    ins.end();
     ins.i32_const(p.err as i32);
     ins.i32_const((p.buf + 4) as i32);
     ins.local_get(4);
