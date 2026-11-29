@@ -76,8 +76,18 @@ impl Root {
     }
 
     fn copy(&self, rel: &str) -> String {
-        self.copies().join(rel).to_str().unwrap().to_owned()
+        uri_path(&self.copies().join(rel))
     }
+}
+
+/// The URI path component (after `file://`) of an OS path, as `super::uri` expects.
+fn uri_path(path: &Path) -> String {
+    emela_lsp::path_to_uri(path)
+        .unwrap()
+        .as_str()
+        .strip_prefix("file://")
+        .unwrap()
+        .to_owned()
 }
 
 impl Drop for Root {
@@ -87,18 +97,27 @@ impl Drop for Root {
 }
 
 fn make_writable(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return;
-        };
-        let mode = if meta.is_dir() { 0o755 } else { 0o644 };
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(path).unwrap().flatten() {
-                make_writable(&entry.path());
-            }
+        perms.set_mode(if meta.is_dir() { 0o755 } else { 0o644 });
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    let _ = std::fs::set_permissions(path, perms);
+    if meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            make_writable(&entry.path());
         }
     }
 }
@@ -434,7 +453,7 @@ fn a_copy_of_another_version_gets_no_answers() {
     std::fs::create_dir_all(other.parent().unwrap()).unwrap();
     let text = lib_text("std/console.emel");
     std::fs::write(&other, &text).unwrap();
-    let other = other.to_str().unwrap().to_owned();
+    let other = uri_path(&other);
     let mut client = start(&root, &[(MAIN, SRC)]);
     client.open(&other, 1, &text);
     let (line, column) = find(&text, "SystemConsole: Console", 15);

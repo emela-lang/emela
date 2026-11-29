@@ -56,11 +56,10 @@ fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> 
     }
     let text_of = |file: &Path| -> &str {
         if let Ok(path) = file.strip_prefix("<core>") {
-            let path = path.to_str().unwrap();
-            return core.iter().find(|(p, _)| *p == path).unwrap().1;
+            return core.iter().find(|(p, _)| Path::new(p) == path).unwrap().1;
         }
-        let path = file.strip_prefix("src").unwrap().to_str().unwrap();
-        files.iter().find(|(p, _)| *p == path).unwrap().1
+        let path = file.strip_prefix("src").unwrap();
+        files.iter().find(|(p, _)| Path::new(p) == path).unwrap().1
     };
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();

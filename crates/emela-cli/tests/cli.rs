@@ -163,10 +163,17 @@ fn new_application_runs() {
     );
     let command = run.command.unwrap_or_default();
     // The JS host is `EMELA_JS_HOST` when the tests run on another host (`[cmd.build]`).
+    // `shell_word` single-quotes arguments with characters outside its plain set (such as `\` on
+    // Windows or spaces in the path).
     let host = emela_driver::js_host_program();
+    let host = host.to_string_lossy();
+    let inner = command
+        .strip_prefix("running `")
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or_else(|| panic!("{command}"));
     assert!(
-        command.starts_with(&format!("running `{} ", host.display()))
-            && command.ends_with("main.mjs`"),
+        (inner.starts_with(&format!("{host} ")) || inner.starts_with(&format!("'{host}' ")))
+            && (inner.ends_with("main.mjs") || inner.ends_with("main.mjs'")),
         "{command}"
     );
 }
@@ -1388,6 +1395,7 @@ fn run_starts_a_js_host_that_is_new_enough_or_whose_version_is_unknown() {
     }
 }
 
+#[cfg(unix)]
 const W9101: &str = "warning[W9101]: EMELA_NODE is deprecated; use EMELA_JS_HOST";
 
 /// `EMELA_NODE` is still read when `EMELA_JS_HOST` is empty, with W9101; when `EMELA_JS_HOST` is
