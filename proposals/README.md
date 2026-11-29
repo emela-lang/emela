@@ -43,6 +43,7 @@ local draft ──> pull request: proposals/<slug>.md + spec/ (review)
 - A pull request that adds a proposal MUST change `spec/` (CI fails otherwise). The proposal holds the reasons (motivation, alternatives, prior art, open questions); the diff of `spec/` is the change itself, and the review comments on its lines. Give new sections a name in the heading, and keep the names of existing sections even if numbers shift. Do not edit `spec/history.md`: the record of the adoption writes it.
 - Do not fill in `pr`, `decided` or "Decision". The record of the decision writes them.
 - The label `proposal` is added automatically (`.github/workflows/proposal-label.yml`), so the author of a pull request from a fork does not need to set it.
+- The same workflow posts the new proposal to Discord. When the record of an adoption or a rejection is merged, the `Proposal notify` workflow (`.github/workflows/proposal-notify.yml`) posts the decision with the first paragraph of its reasons. A proposal withdrawn without `/reject` posts nothing.
 - Changes from the review are pushed as commits to the same pull request. When another proposal changes the same sections first, rebase onto `main`.
 - Pull requests that change only `proposals/` and `spec/` skip the build and the tests in CI.
 
