@@ -1,7 +1,7 @@
 ---
 title: Reading an offset with seconds in Instant.parse
 authors: [somnicattus]
-status: accepted
+status: implemented
 issue:
 touches: [api.std.instant]
 requires: []
