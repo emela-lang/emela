@@ -933,6 +933,38 @@ fn not_an_effect() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// E2106 (`[effect.use]`): calling an operation directly on an effect name suggests declaring an
+/// effect alias (`x <- Effect`), not the deprecated `(use Effect).op(...)` form.
+#[test]
+fn effect_operation_called_by_effect_name() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn direct_call() {
+  Logger.info("hi")
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let output = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(
+        output.contains("error[E2106]: expected module or trait, found effect `Logger`"),
+        "{output}"
+    );
+    assert!(
+        output.contains("help: declare an effect alias `x <- Logger` and call `x.op(...)`"),
+        "{output}"
+    );
+    assert!(!output.contains("(use "), "{output}");
+    assert_eq!(output.matches("error[").count(), 1, "{output}");
+}
+
 /// E5003 (`[ext.boundary]`): the R of a callback cannot contain an effect, since the host calls it
 /// without handlers; a callback that captures the capability of a named item can be passed.
 #[test]

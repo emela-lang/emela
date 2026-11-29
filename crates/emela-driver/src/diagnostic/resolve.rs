@@ -158,7 +158,7 @@ impl Diagnostic {
             } => {
                 if *found == "effect" && *expected == emela_resolve::Expected::ModuleOrTrait {
                     help = Some(format!(
-                        "call the operations of an effect through its capability: `(use {name}).op(...)`"
+                        "declare an effect alias `x <- {name}` and call `x.op(...)`"
                     ));
                 } else if *found == "module" {
                     help = Some(format!(
