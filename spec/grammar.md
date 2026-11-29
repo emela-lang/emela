@@ -179,7 +179,8 @@ arg        = expr | lower_name ":" [ expr ]
 
 if_expr    = "if" expr block [ "else" ( block | if_expr ) ]
 arm        = pattern [ "where" expr ] "->" expr
-with_expr  = "with" with_item { "," with_item } block
+with_expr  = "with" ( with_items | "(" with_items ")" ) block
+with_items = with_item { "," with_item }
 loop_expr  = "loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signature ] block   (* 6.8 *)
 loop_param = lower_name ":" [ expr ]
 with_item  = [ lower_name "=" ] supply [ "by" by_right ]                 (* by is in 8.9 *)
@@ -192,6 +193,7 @@ lambda_param = pattern [ ":" type ]
 - A statement that starts with `fn` followed by a lower_name is a local_fn (6.9). `fn` followed by `(` in an expression is a compile error (E1405).
 - Type parameters, attributes, `pub` and `suspend` on a local_fn are a compile error (E1213 for type parameters, E1212 for the rest).
 - Each element in the parentheses of a loop_expr is a name followed by `:`. Any other element is a syntax error (E1101): `loop go(0)` and `loop go(i)` cannot be written.
+- In a with_expr, at least one with_item is required in both forms (`with () { ... }` is a syntax error, E1101). A trailing comma is allowed in both forms (`[grammar.notation]`), and line breaks inside `with (...)` are removed by rule 2 of `[lex.continuation]`.
 - A doc comment can come before a local_fn on its own lines (2.2).
 - Inside the parameter list of a lambda, a `|` at bracket depth zero closes the list, and the `error_set` of a function type there has one item. Two or more items are written inside parentheses (`"(" type ")"`).
 - `||` in operand position is a lambda without parameters; after an operand it is the operator of `or_expr`.
