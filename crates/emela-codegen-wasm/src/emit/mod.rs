@@ -185,6 +185,14 @@ fn repr_code(r: Repr) -> i32 {
 
 // ---- global indices ----
 const G_HEAP: u32 = 0;
+/// Head of the free list for blocks larger than `MAX_CLASS` (256 bytes).
+///
+/// Invariants maintained by `alloc` and `free_large` (`runtime/alloc.rs`):
+/// - Every block on the list has size `> MAX_CLASS` and is a multiple of 8 bytes.
+/// - Blocks are ordered by ascending unsigned address (`prev < next`).
+/// - No two blocks on the list are adjacent (`prev + prev.size < next`).
+/// - Each free block stores its byte size at `[q + 0]` (non-zero, so never mistaken for static
+///   data with `rc == 0`) and its next-block pointer at `[q + 4]`.
 const G_FREE: u32 = 1;
 const G_DEFECT: u32 = 2;
 const G_FAILURE: u32 = 3;
