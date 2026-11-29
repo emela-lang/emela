@@ -1,7 +1,7 @@
 ---
 title: Go to the definitions in the bundled core and std
 authors: [Satoru314]
-status: accepted
+status: implemented
 issue:
 touches: [lsp.navigation, lsp.bundled-source]
 requires: []

@@ -418,9 +418,10 @@ fn definition_of_an_entry_adapter() {
     client.shutdown();
 }
 
-/// Definitions in the bundled core have no location to go to.
+/// Without a directory for the copies of the bundled core and std, their definitions have no
+/// location to go to (`[lsp.bundled-source]`).
 #[test]
-fn definition_of_core_is_null() {
+fn definition_of_core_is_null_without_copies() {
     let src = "fn main() {\n  List.map([1], |x| x)\n}\n";
     let files = [("/tmp/main.emel", src)];
     let mut client = Client::initialize(&files, None, Typecheck::default);

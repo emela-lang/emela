@@ -47,6 +47,41 @@ impl Analysis {
         &self.modules[id]
     }
 
+    /// The bundled modules that were read, as (path of the copy, source), in the order of the
+    /// module table. The path is [`crate::bundled_path`] (`[lsp.bundled-source]`).
+    pub fn bundled_sources(&self) -> Vec<(std::path::PathBuf, &str)> {
+        self.files
+            .iter()
+            .filter(|&(module, _)| self.modules.is_core(module))
+            .map(|(module, &file)| {
+                (
+                    crate::bundled_path(&self.module(module).name.to_string()),
+                    self.sources[file].text(),
+                )
+            })
+            .collect()
+    }
+
+    /// The path of the copy of the file's source, if the file is a bundled module.
+    pub fn bundled_path(&self, file: FileId) -> Option<std::path::PathBuf> {
+        let (module, _) = self.files.iter().find(|&(_, &f)| f == file)?;
+        self.modules
+            .is_core(module)
+            .then(|| crate::bundled_path(&self.module(module).name.to_string()))
+    }
+
+    /// The file of the bundled module whose copy is at `path` (relative to the directory of
+    /// copies), if there is one.
+    pub fn bundled_file(&self, path: &std::path::Path) -> Option<FileId> {
+        self.files
+            .iter()
+            .find(|&(module, _)| {
+                self.modules.is_core(module)
+                    && crate::bundled_path(&self.module(module).name.to_string()) == path
+            })
+            .map(|(_, &file)| file)
+    }
+
     /// Sets the experimental features of the project: its `[experimental]` and the flags.
     pub(crate) fn set_experimental(&mut self, features: Features) {
         self.experimental = features;
