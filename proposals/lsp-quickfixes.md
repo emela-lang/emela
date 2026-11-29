@@ -1,11 +1,13 @@
 ---
 title: Quick fixes for E4001, E4006, E3105, W3101 and W3301
 authors: [Alliana]
-status: draft
+status: accepted
 issue:
 touches: [lsp.code-action]
 requires: []
 related: []
+pr: 983
+decided: 2026-11-29
 ---
 
 # Quick fixes for E4001, E4006, E3105, W3101 and W3301
@@ -54,3 +56,5 @@ Only the language server changes. Existing quick fixes keep their titles and edi
 ## Open questions
 
 ## Decision
+
+Each of these diagnostics already determines the edit that resolves it: the help of E3105, E4006 and W3301 states it, the declaration of the effect fixes the operations a handler lacks for E4001, and an unreachable arm (W3101) can only be removed. The language server now offers these edits as quick fixes, so the most common of them, writing the operations of a new handler, no longer has to be typed by hand, as E3301 already did for the methods of an impl. Handler members are not stubbed: the init of an inner handler takes the parameters of its member and its fields cannot be guessed, so a stub would be E4011 or have meaningless fields. For E3105 both `..` and the missing fields are offered, because writing the fields is the fix when the arm is meant to read them. No diagnostic and no meaning of the language changes.
