@@ -182,7 +182,8 @@ arm        = pattern [ "where" expr ] "->" expr
 with_expr  = "with" with_item { "," with_item } block
 loop_expr  = "loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signature ] block   (* 6.8 *)
 loop_param = lower_name ":" [ expr ]
-with_item  = [ lower_name "=" ] supply [ "by" by_right ]                 (* by is in 8.9 *)
+with_item  = lower_name "=" supply                                    (* a named item; 8.3 *)
+           | supply [ "by" by_right ]                                 (* by is in 8.9 *)
 by_right   = supply
 lambda     = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr
 lambda_param = pattern [ ":" type ]
@@ -202,6 +203,7 @@ lambda_param = pattern [ ":" type ]
 - To call an operation of `use X` in place, wrap it in parentheses: `(use X).op(...)`. Writing `.` or `(` directly after `use X` is a compile error (E1108).
 - In an argument list, a positional argument cannot follow a named argument.
 - Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
+- The right of the `=` of a named item is a supply, and never an item with `by`: `x = E by L` and `x = L by P` are not with_items. A `by` after a named item is read and reported as E4105 (`[effect.with]`). Until 0.30, `x = L by P` where P makes a handler is accepted with W4203 (`[effect.label]`).
 - The type arguments on either side of `by` can be written when it names an effect (`State[Int] by Hits`, `Hits by State[Int]`), and on the right of `by` when it names a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Arguments can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).
