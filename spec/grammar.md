@@ -184,7 +184,7 @@ loop_expr  = "loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signa
 loop_param = lower_name ":" [ expr ]
 with_item  = lower_name "=" supply                                    (* a named item; 8.3 *)
            | supply [ "by" by_right ]                                 (* by is in 8.3, 8.9 *)
-by_right   = supply | lower_name | "self"
+by_right   = [ lower_name "=" ] supply | lower_name | "self"
 lambda     = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr
 lambda_param = pattern [ ":" type ]
 ```
@@ -204,6 +204,7 @@ lambda_param = pattern [ ":" type ]
 - In an argument list, a positional argument cannot follow a named argument.
 - Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
 - The right of the `=` of a named item is a supply, and never an item with `by`: `x = E by L`, `x = E by c` and `x = L by P` are not with_items. A `by` after a named item is read and reported as E4105 (`[effect.with]`). Until 0.30, `x = L by P` where P makes a handler is accepted with W4203 (`[effect.label]`).
+- After `by`, a `lower_name` followed by `=` names the handler that the supply makes (`E by c = P`, `L by c = P`, `[effect.with]`). `self` is a reserved word and cannot be the name.
 - The type arguments on either side of `by` can be written when it names an effect (`State[Int] by Hits`, `State[Int] by st`, `Hits by State[Int]`), and on the right of `by` when it names a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Arguments can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).
