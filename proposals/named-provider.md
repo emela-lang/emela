@@ -15,7 +15,7 @@ related: [effect-by-capability, effect-by-label, named-item-not-by-name, capabil
 - An item with `by` MAY open a handler and bind it to a name on the right of `by`: `with Clock by clock = FixedClock(0) { body }` and `with AuditLog by log = FileLog { body }`.
 - The item opens the handler once. Within the body, the name is the capability of that handler (`use Clock + ClockControl`, `use Console`), and the effect or label on the left of `by` is provided by name through the same handler.
 - The name is on the handler, not on the item: a named item still takes no item with `by` (`label-no-capability`, #1008). The item provides by name as an item without a name does, and binds the handler as a named item `c = P` does.
-- The right of `=` MUST make a handler: a handler (`H`, `H(arguments)`) or an item that opens a handler member (`F.M(arguments)`, `L2.M(arguments)`, `c2.M(arguments)`). A provider by name or a capability there (`E by c = E`, `L by c = E`, `L by c1 = c2`) is E4105: it makes no handler, so it is two items that share nothing (`L by E` with `c = E`, `L by c2` with `c1 = c2`), or provides an effect that is already provided (`E by c = E`).
+- The right of `=` MUST make a handler: a handler (`H`, `H(arguments)`) or an item that opens a handler member (`F.M(arguments)`, `L2.M(arguments)`, `c2.M(arguments)`). A provider by name or a capability there (`E by c = E`, `L by c = E`, `L by c1 = c2`) is E4105: it makes no handler, so it is two things that share nothing (`L by E` with `c = E`; `L by c2` with the statement `c1 = c2` in the body), or provides an effect that is already provided (`E by c = E`).
 
 ## Motivation
 
@@ -108,13 +108,13 @@ with AuditLog by log = FileLog {
 
 The form joins two things in one item: providing by name, and binding a name to the provider. It says something that two items cannot only when the item opens the handler: both uses then share one handler. When P opens a handler, two items open it twice.
 
-When the provider already exists, nothing is opened, and the form splits into two items with nothing to share:
+When the provider already exists, nothing is opened, and the form splits into two things with nothing to share:
 
 - `E by c = E` would provide E by the provider of E it already has, and bind c to it (`c = E`).
 - `L by c = E` (E an effect or a label) is `L by E` with `c = E`. Both refer to the provider of E in scope.
-- `E by c1 = c2` and `L by c1 = c2` are `E by c2` and `L by c2` (`effect-by-capability`, #1002) with `c1 = c2`. c1 would be another name for c2.
+- `E by c1 = c2` and `L by c1 = c2` are `E by c2` and `L by c2` (`effect-by-capability`, #1002) with the statement `c1 = c2` in the body, which binds another name to the same capability and can already be written.
 
-`c = E` and `c1 = c2` are not with items, and this form does not add them in a restricted shape. `c = E` and `c = L`, which bind a capability of the provider by name in scope, are the remaining direction of #889, and are left to a separate proposal: `x = E` is easily confused with a handler written without parentheses (`x = H`), so it is to follow #904, under which the items that a with opens are written with parentheses.
+`c1 = c2` needs no with: a capability is a value, and a statement in the body binds it to another name. `c = E` and `c = L`, which bind a capability of the provider by name in scope, have no such statement: an effect alias cannot be passed as an argument (E4404), and `use E` written as an expression is deprecated (W4401). They are not with items either, and this form does not add them in a restricted shape. They are the remaining direction of #889, and are left to a separate proposal: `x = E` is easily confused with a handler written without parentheses (`x = H`), so it is to follow #904, under which the items that a with opens are written with parentheses.
 
 ## Proposal
 
@@ -173,7 +173,7 @@ Purely additive. `E by c = P` and `L by c = P` are syntax errors (E1101) before 
 
 - **Nest withs (`with clock = FixedClock(0) { with Clock by clock { ... } }`)**: possible with `effect-by-capability` (#1002), and needs no new form. It cannot take part in the precedence or meet the requirements of other items of the same with, and it separates the handler from what it is provided as.
 - **Allow `x = L by P` again, typing x as `use E`**: `label-no-capability` (#1008) removed it. The name would be on the item, which provides L by name, while x would name the handler of P; and a named item provides nothing by name.
-- **Allow any provider on the right of `=` (`L by c = E`, `L by c1 = c2`)**: each is two items with nothing to share (`L by E` with `c = E`; `L by c2` with `c1 = c2`). It would add `c = E` and `c1 = c2` only inside an item with `by`, while they are not with items on their own.
+- **Allow any provider on the right of `=` (`L by c = E`, `L by c1 = c2`)**: each makes no handler, and is two things with nothing to share (`L by E` with `c = E`; `L by c2` with the statement `c1 = c2` in the body). It would add `c = E` only inside an item with `by`, while it is not a with item on its own.
 - **Restrict the form to labels**: the effect case is the one #863 left open (a capability passed as an argument while its effect is provided by name). Restricting it to labels keeps the nesting as the only way for an effect.
 - **Write the name after the item (`with Clock by FixedClock(0) as clock`)**: a second way to bind a name, used only here, beside `x =`. #732 rejected `as` for every named item.
 
