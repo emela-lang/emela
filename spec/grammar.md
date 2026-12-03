@@ -91,7 +91,7 @@ handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | handler_decl                                      (* inner handler; 8.4 *)
 
 layer_decl   = "layer" type_name "{" supply { sep supply } "}"
-supply       = type_ref [ "." type_name ] [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]
+supply       = type_ref [ "." type_name ] [ "[" type_arg { "," type_arg } "]" ] [ "(" [ args ] ")" ]
              | lower_name "." type_name "(" [ args ] ")"          (* a handler member of a capability; 8.3 *)
 
 trait_decl   = "trait" type_name [ ":" bound { "+" bound } ] "{" { trait_item NL } "}"
@@ -110,7 +110,7 @@ The following restrictions apply outside the grammar.
 - `opaque` can be applied only to type and enum.
 - Each parameter of init is a lower_name with a type (8.4).
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
-- The type arguments of a supply can be written only when it names a handler with type parameters.
+- The type arguments of a supply can be written when it names a handler with type parameters, or when it names an effect with type parameters on either side of `by` (`State[Int] by Hits`, `State[Int] by st`, `Hits by State[Int]`, `[effect.with]`, `[effect.label]`).
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
 - A handler_decl without a body, and an init without a block, are allowed only in a top-level handler_decl with `@intrinsic` in the bundled sources (a built-in handler, 3.5). Elsewhere the missing `{` is a syntax error (E1101).
 - An enum_decl has at least one variant. Never is the only type with no values.
@@ -182,8 +182,9 @@ arm        = pattern [ "where" expr ] "->" expr
 with_expr  = "with" with_item { "," with_item } block
 loop_expr  = "loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signature ] block   (* 6.8 *)
 loop_param = lower_name ":" [ expr ]
-with_item  = [ lower_name "=" ] supply [ "by" by_right ]                 (* by is in 8.9 *)
-by_right   = supply
+with_item  = lower_name "=" supply                                    (* a named item; 8.3 *)
+           | supply [ "by" by_right ]                                 (* by is in 8.3, 8.9 *)
+by_right   = [ lower_name "=" ] supply | lower_name | "self"
 lambda     = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr
 lambda_param = pattern [ ":" type ]
 ```
@@ -202,7 +203,9 @@ lambda_param = pattern [ ":" type ]
 - To call an operation of `use X` in place, wrap it in parentheses: `(use X).op(...)`. Writing `.` or `(` directly after `use X` is a compile error (E1108).
 - In an argument list, a positional argument cannot follow a named argument.
 - Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
-- The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Arguments can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
+- The right of the `=` of a named item is a supply, and never an item with `by`: `x = E by L`, `x = E by c` and `x = L by P` are not with_items. A `by` after a named item is read and reported as E4105 (`[effect.with]`). Until 0.30, `x = L by P` where P makes a handler is accepted with W4203 (`[effect.label]`).
+- After `by`, a `lower_name` followed by `=` names the handler that the supply makes (`E by c = P`, `L by c = P`, `[effect.with]`). `self` is a reserved word and cannot be the name.
+- The type arguments on either side of `by` can be written when it names an effect (`State[Int] by Hits`, `State[Int] by st`, `Hits by State[Int]`), and on the right of `by` when it names a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Arguments can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).
 - A `..expr` in a list literal can appear only once, at the end. `[x, y, ..rest]` is the list `rest` with `x` and `y` added in front. What follows `..` is not limited to a name and can be any expression (`[x, ..List.tail(xs)]`). `[..rest]` with no elements, and `..` in the middle or more than once (`[..a, ..b]`), cannot be written.
