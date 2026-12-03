@@ -1,11 +1,13 @@
 ---
 title: The costs of List operations
 authors: [somnicattus]
-status: draft
+status: accepted
 issue:
 touches: [api.list, lib.layers]
 requires: []
 related: [array, bytes]
+pr: 959
+decided: 2026-12-04
 ---
 
 # The costs of List operations
@@ -112,5 +114,6 @@ Nothing changes. The bounds were read from `crates/emela-core/lib/core/list.emel
 
 ## Open questions
 
-
 ## Decision
+
+The specification stated the costs of Map, Set, Bytes and Array but not of List, so building a list in front and reversing it once, and the quadratic time of adding at the end in each step, rested only on the implementation; `array` already relied on `List.tail` being O(1) with no rule to cite. Stating the costs as upper bounds in `[api.list]`, on every target, lets programs and teaching material rely on them without fixing the representation of List, and keeps every cost of List in one place instead of splitting those of the list expression and the list pattern into `[grammar.expr]` and `[fn.match]`. The promise that no operation uses deeper stack as the list grows is included, since otherwise a program that passes a long list cannot know whether it overflows; the three targets already meet it. A row in `[target.impl-hint]` was rejected because it is informative, and stating the representation normatively says more than programs need. The costs of `join` and Show depend on the costs of String, and are left to a proposal that states those.

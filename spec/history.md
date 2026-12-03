@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-12-04 (The costs of List operations)
+
+- `[api.list]`, `[lib.layers]`: State in `[api.list]` how long each operation on a List takes, on every target. Building `[x, ..rest]` and matching `[x, ..rest]` take O(1) whatever the length of `rest`, and share `rest` without copying it. `append(xs, ys)` takes O(length of `xs`) and shares `ys`. The functions that walk a list take O(n), and none of them uses deeper stack as the list grows. This is the property that makes "add each element in front and reverse once at the end" the way to build a list, and today the specification does not state it. `[lib.layers]`, which states the costs of Map and Set, points to the costs of List. Adopted in the proposal `list-costs` (#959).
+
 ## 2026-12-04 (Variants qualified by the name of their enum)
 
 - `[data.enum]`, `[module.resolution]`, `[diag.list]`: A variant can be written qualified by the name of its enum, with `.`: `Kind.Whitespace`, `PatKind.Wild`, `Lexer.Token.Word`. The variants of an enum are scoped under that enum, so two enums of one module MAY have variants with the same name. On the left of `.`, a module comes first: a name is looked up as an enum only when no module of that name is in scope. Every way of writing a variant that compiles now keeps its meaning. Adopted in the proposal `variant-qualified-by-type` (#987).
