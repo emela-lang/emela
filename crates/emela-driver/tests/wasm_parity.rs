@@ -1147,6 +1147,11 @@ fn main() {
         "call_order",
         include_str!("../../emela-codegen-c/tests/programs/call_order.emel"),
     ),
+    // `[api.list]`: the costs of List, and no deeper stack for a longer list.
+    (
+        "list_costs",
+        include_str!("../../emela-codegen-c/tests/programs/list_costs.emel"),
+    ),
     // `[task.semaphore]` and `[task.queue]`: the lines of waiting tasks, interruption while
     // waiting, and the end of the group.
     (

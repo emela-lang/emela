@@ -1,0 +1,137 @@
+# The costs of List (`[api.list]`), on every target.
+#
+# - None of the operations uses deeper stack as the list grows: each one runs on a list of a
+#   million elements.
+# - The operations that are O(1), or O(the second argument), whatever the length of the list run
+#   a hundred thousand times on that list. If one of them walked or copied the list, the program
+#   would take on the order of 10^11 steps and not finish.
+# - The functions that take `f` call it once per element, and `sort_by` calls it at most
+#   n log2 n times.
+
+import Std.State.{State}
+
+fn tick() -> () {
+  state <- State[Int]
+  state.update(|c| c + 1)
+}
+
+## `x`, after a call of `tick`.
+fn ticked[A](x: A) -> A {
+  tick()
+  x
+}
+
+## The number of calls of `tick` made by `body`.
+fn calls[A](body: fn() -> A uses { State[Int] }) -> Int {
+  (_, n) = State.run(0, body)
+  n
+}
+
+## Repeats `step` `times` times and adds up its results.
+fn repeat(times: Int, step: fn(Int) -> Int) -> Int {
+  loop go(i: 0, sum: 0) {
+    if i == times { sum } else { go(i + 1, sum + step(i)) }
+  }
+}
+
+## Builds `[0, 1, ..., n - 1]` with `[x, ..rest]`, adding in front.
+fn build(n: Int) -> List[Int] {
+  loop go(i: n, acc: []) {
+    if i == 0 { acc } else { go(i - 1, [i - 1, ..acc]) }
+  }
+}
+
+fn head_or(xs: List[Int], default: Int) -> Int {
+  xs match {
+    [x, ..] -> x
+    []      -> default
+  }
+}
+
+fn long() {
+  n = 1000000
+  xs = build(n)
+  ys = List.range(0, n)
+  dbg(xs == ys)
+  dbg(Ord.compare(xs, ys))
+  dbg(Ord.compare(xs, List.tail(ys)))
+  dbg(List.length(xs))
+  dbg(List.last(xs))
+  dbg(List.get(xs, n - 1))
+  dbg(List.length(List.take(xs, n - 1)))
+  dbg(List.head(List.drop(xs, n - 1)))
+  dbg(List.head(List.reverse(xs)))
+  dbg(List.last(List.map(xs, |x| x * 2)))
+  dbg(calls(|| List.each(xs, |_| tick())))
+  dbg(List.length(List.filter(xs, |x| x % 2 == 0)))
+  dbg(List.fold(xs, from: 0, f: |a, x| a + x))
+  (evens, odds) = List.partition(xs, |x| x % 2 == 0)
+  dbg((List.length(evens), List.length(odds)))
+  dbg(List.any(xs, |x| x == n - 1))
+  dbg(List.all(xs, |x| x >= 0))
+  dbg(List.find(xs, |x| x == n - 1))
+  dbg(List.find_index(xs, |x| x == n - 1))
+  dbg(List.last(List.filter_map(xs, |x| if x % 3 == 0 { Some(x) } else { None })))
+  pairs = List.zip(xs, ys)
+  dbg(List.last(pairs))
+  (firsts, seconds) = List.unzip(pairs)
+  dbg(firsts == seconds)
+  dbg(List.last(List.enumerate(xs)))
+  dbg(List.length(List.append(xs, ys)))
+  dbg(List.length(List.flatten([xs, ys, xs])))
+  dbg(List.length(List.flatten(List.map(xs, |x| [x]))))
+  dbg(List.length(List.flat_map(xs, |x| [x, x])))
+  dbg(List.head(List.sort(List.reverse(xs))))
+  dbg(List.last(List.sort_by(xs, |a, b| Ord.compare(b, a))))
+}
+
+fn constant() {
+  times = 100000
+  xs = build(1000000)
+  dbg(repeat(times, |i| head_or([i, ..xs], -1)))
+  dbg(repeat(times, |i| head_or([i, i + 1, ..xs], -1)))
+  dbg(repeat(times, |_| head_or(xs, -1)))
+  dbg(
+    repeat(
+      times,
+      |_| xs match {
+        [a, b, c, ..rest] -> a + b + c + head_or(rest, -1)
+        _                 -> -1
+      },
+    ),
+  )
+  dbg(repeat(times, |_| if List.is_empty(xs) { 0 } else { 1 }))
+  dbg(repeat(times, |_| List.head(xs).or(-1)))
+  dbg(repeat(times, |_| head_or(List.tail(xs), -1)))
+  dbg(repeat(times, |_| List.get(xs, 3).or(-1)))
+  dbg(repeat(times, |_| List.get(xs, -1).or(-1)))
+  dbg(repeat(times, |_| List.length(List.take(xs, 3))))
+  dbg(repeat(times, |_| List.length(List.take(xs, 0))))
+  dbg(repeat(times, |_| head_or(List.drop(xs, 3), -1)))
+  dbg(repeat(times, |_| head_or(List.drop(xs, -5), -1)))
+  dbg(repeat(times, |i| head_or(List.append([i], xs), -1)))
+  dbg(repeat(times, |_| List.length(List.range(5, 0))))
+  dbg(repeat(times, |_| if [0, 1, 2] == xs { 1 } else { 0 }))
+  dbg(repeat(times, |_| if [0, 1, 2] < xs { 1 } else { 0 }))
+}
+
+fn calls_of_f() {
+  n = 1024
+  xs = List.reverse(build(n))
+  dbg(calls(|| List.map(xs, |x| ticked(x))) == n)
+  dbg(calls(|| List.each(xs, |_| tick())) == n)
+  dbg(calls(|| List.filter(xs, |_| ticked(True))) == n)
+  dbg(calls(|| List.fold(xs, from: 0, f: |a, x| ticked(a + x))) == n)
+  dbg(calls(|| List.flat_map(xs, |x| ticked([x]))) == n)
+  dbg(calls(|| List.filter_map(xs, |x| ticked(Some(x)))) == n)
+  sorted = calls(|| List.sort_by(xs, |a, b| ticked(Ord.compare(a, b))))
+  # n log2 n, with n = 2^10.
+  dbg(sorted <= n * 10)
+  ()
+}
+
+fn main() {
+  long()
+  constant()
+  calls_of_f()
+}
