@@ -126,7 +126,7 @@ The combinators are written in plain Emela on top of `Task.Group` and `Deferred`
 | `race` | `race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { Async, R }` | Takes the first one to finish and interrupts the rest. If the first one to finish is an error, fails with that error |
 | `both` | `both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E uses { R }) -> (A, B) fails E uses { Async, R }` | Runs two functions of different types concurrently and returns a pair. If one fails, interrupts the other and fails |
 | `map` | `map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B] fails E uses { Async, R }` | Applies f to each element concurrently and collects the results in the original order |
-| `timeout` | `timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { Clock, Async, R }` | Waits for f for up to ms milliseconds. Some if it finishes in time, otherwise interrupts f and returns None. To make it a failure, add `Option.or_fail` |
+| `timeout` | `timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> A? fails E uses { Clock, Async, R }` | Waits for f for up to ms milliseconds. Some if it finishes in time, otherwise interrupts f and returns None. To make it a failure, add `Option.or_fail` |
 
 ```emel
 pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { Async, R } {
@@ -214,7 +214,7 @@ A Deferred is filled with a value only once, and passes it between tasks.
 pub effect Deferred[A] {
   fn complete(value: A) -> Bool
   suspend fn await() -> A
-  fn poll() -> Option[A]
+  fn poll() -> A?
 }
 
 @intrinsic
@@ -264,7 +264,7 @@ pub fn with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses
   with _held = s.Permits(n:) { f() }
 }
 
-pub fn try_with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> Option[A]
+pub fn try_with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A?
   fails E
   uses { R }
 {
@@ -303,7 +303,7 @@ pub effect Queue[A] {
   suspend fn offer(value: A) -> () fails QueueClosed
   suspend fn take() -> A fails QueueClosed
   fn try_offer(value: A) -> Bool
-  fn poll() -> Option[A]
+  fn poll() -> A?
   fn size() -> Int
   fn close() -> ()
 }

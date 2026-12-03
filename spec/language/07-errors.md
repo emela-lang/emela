@@ -28,7 +28,7 @@ fail NotFound(id:)
 When a type parameter is used both as the type of a value (`err: E`) and as an error set (`fails E`), that type parameter is inferred as a single error type. The same holds when the type of `e` is a type variable that is not yet determined: the type of `fn raise(err) { fail err }` is `∀ E, A. fn(E) -> A fails E`. Passing a type that is not an error to `fail`, and instantiating a type parameter for a single error type with a type that is not an error, are compile errors (E3202; for instantiation, the diagnostic points at the call). Passing a value of type Never to `fail` adds nothing to E.
 
 ```emel
-fn or_fail[A, E](opt: Option[A], err: E) -> A fails E {
+fn or_fail[A, E](opt: A?, err: E) -> A fails E {
   opt match {
     Some(a) -> a
     None    -> fail err
@@ -163,4 +163,4 @@ The wording of the messages, like the diagnostics in Appendix A, is not part of 
 
 ## 7.6 What Emela does not have `[error.not]`
 
-There is no Result type, `?` operator, try / catch, or mapError. Conversion from an Option to a failure is written with an ordinary function such as `Option.or_fail(opt, NotFound(id:))`.
+There is no Result type, `?` operator, try / catch, or mapError. The `?` written after a type (5.8) is part of the type, not an operator. Conversion from an Option to a failure is written with an ordinary function such as `Option.or_fail(opt, NotFound(id:))`.
