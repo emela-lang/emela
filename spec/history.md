@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-12-04 (Unsigned integer types UInt8, UInt and UInt64)
+
+- `[data.basic]`, `[lex.literal]`, `[fn.operator]`, `[trait.builtin]`, `[ext.boundary]`, `[lib.prelude]`, `[lib.api-rules]`, `[api.int]`, `[api.int64]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`, `[api.std.dynamic]`, `[api.std.dynamic.number]`, `[api.std.shape]`, `[target.number]`, `[target.js.value]`, `[target.native]`, `[diag.list]`: Add three unsigned integer types to core: `UInt8` (8 bits), `UInt` (32 bits) and `UInt64` (64 bits). Like `Int` and `Int64`, they are Prelude types with arithmetic operators, comparisons, and Eq, Ord and Show, and overflow wraps around modulo 2^n. Conversions are never implicit; they are core functions, including conversions that read the bits of a signed value as they are (`UInt.from_int_bits`). `Int` and `Int64` also get `checked_sub`, and `Int64` gets `checked_add`. Making the elements of `Bytes` `UInt8` is a separate proposal that requires this one. Adopted in the proposal `unsigned-int` (#1021).
+
 ## 2026-12-04 (Parenthesized item lists for with)
 
 - `[grammar.expr]`, `[effect.with]`, `[fmt.wrap]`: - A `with` expression MAY enclose its item list in parentheses (`with (item1, item2, ...) { body }`), both on a single line and across multiple lines. - Because rule 2 of `[lex.continuation]` treats line breaks inside `(` and `)` as continuations, parenthesized `with` item lists can span multiple lines and end with a trailing comma without changing lexical analysis. - A trailing comma is allowed in both forms (`with A, { ... }` and `with (A,) { ... }`), matching `[grammar.notation]`. - The formatter (`[fmt.wrap]`) collapses a `with` item list that fits on one line without parentheses or a trailing comma, and wraps a multi-item list that does not fit by enclosing it in parentheses, one item per line with a trailing comma. Adopted in the proposal `with-parenthesized-items` (#1000).
