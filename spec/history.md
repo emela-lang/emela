@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-12-04 (Parenthesized item lists for with)
+
+- `[grammar.expr]`, `[effect.with]`, `[fmt.wrap]`: - A `with` expression MAY enclose its item list in parentheses (`with (item1, item2, ...) { body }`), both on a single line and across multiple lines. - Because rule 2 of `[lex.continuation]` treats line breaks inside `(` and `)` as continuations, parenthesized `with` item lists can span multiple lines and end with a trailing comma without changing lexical analysis. - A trailing comma is allowed in both forms (`with A, { ... }` and `with (A,) { ... }`), matching `[grammar.notation]`. - The formatter (`[fmt.wrap]`) collapses a `with` item list that fits on one line without parentheses or a trailing comma, and wraps a multi-item list that does not fit by enclosing it in parentheses, one item per line with a trailing comma. Adopted in the proposal `with-parenthesized-items` (#1000).
+
 ## 2026-12-04 (The costs of List operations)
 
 - `[api.list]`, `[lib.layers]`: State in `[api.list]` how long each operation on a List takes, on every target. Building `[x, ..rest]` and matching `[x, ..rest]` take O(1) whatever the length of `rest`, and share `rest` without copying it. `append(xs, ys)` takes O(length of `xs`) and shares `ys`. The functions that walk a list take O(n), and none of them uses deeper stack as the list grows. This is the property that makes "add each element in front and reverse once at the end" the way to build a list, and today the specification does not state it. `[lib.layers]`, which states the costs of Map and Set, points to the costs of List. Adopted in the proposal `list-costs` (#959).

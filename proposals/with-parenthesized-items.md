@@ -1,11 +1,13 @@
 ---
 title: Parenthesized item lists for with
 authors: [somnicattus]
-status: draft
+status: accepted
 issue:
 touches: [grammar.expr, effect.with, fmt.wrap]
 requires: []
 related: [handler-init-arguments, unbound-member-item]
+pr: 1000
+decided: 2026-12-04
 ---
 
 # Parenthesized item lists for with
@@ -129,3 +131,5 @@ This proposal is purely additive:
 ## Open questions
 
 ## Decision
+
+A with that lists several items could not be broken across lines: under `[lex.continuation]` a line break between its items ends the statement, and `[fmt.wrap]` had no way to wrap a header past the line width. Named items, label items and per-with overrides cannot move into a layer, and layer parameters (#999) make headers longer, so the length cannot be avoided. The item list may now be enclosed in parentheses, where rule 2 of `[lex.continuation]` already continues lines, so the lexer does not change and the parentheses add no meaning. Allowing a break after a comma without parentheses, or separating items by line breaks as a layer does, was rejected: either needs the parser to skip line breaks outside `[lex.continuation]` and leaves `{` without a place that reads clearly, and the second also lets the statements after a missing `{` parse as items. Requiring parentheses on every with breaks existing code for no gain when there is one item. A trailing comma is accepted in both forms, as `[grammar.notation]` already states for every list. The formatter removes the parentheses when the header fits on one line and adds them only when a with of two or more items is wrapped, so each length has one canonical form.
