@@ -1,11 +1,13 @@
 ---
 title: Variants qualified by the name of their enum
 authors: [Allianaab2m]
-status: draft
+status: accepted
 issue:
 touches: [data.enum, module.resolution, diag.list]
 requires: []
 related: []
+pr: 987
+decided: 2026-12-04
 ---
 
 # Variants qualified by the name of their enum
@@ -118,3 +120,7 @@ Out of scope: constants qualified by their module (`Format.DEFAULT_WIDTH`, E1101
 - Haskell puts constructors in the module scope and imports them with their type (`import M (Kind(..))`).
 
 ## Open questions
+
+## Decision
+
+Variants were names of their module and could be qualified only by the module, so programs with many enums imported long lists of variants, and prefixed variant names by hand (`PWild`, `TPath`) to avoid E2103 between enums of one module. Scoping the variants under their enum lets them be written `E.V`, with the separator every other qualified name uses, and lets two enums of one module have variants with the same name; the unqualified form is an error (E2114) only where it is ambiguous. A module on the left of `.` always comes first, so every program that compiles now keeps its meaning and one rule decides what `X.` names. Looking up the enum first, or falling back to it when the module has no such name, was rejected: the first changes programs that compile now, and the second lets the name on the right decide what `X` names. `::` was rejected because the separator would depend on what the left side is. Constants qualified by their module, and resolving a variant from the expected type, are left to separate proposals.

@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-12-04 (Variants qualified by the name of their enum)
+
+- `[data.enum]`, `[module.resolution]`, `[diag.list]`: A variant can be written qualified by the name of its enum, with `.`: `Kind.Whitespace`, `PatKind.Wild`, `Lexer.Token.Word`. The variants of an enum are scoped under that enum, so two enums of one module MAY have variants with the same name. On the left of `.`, a module comes first: a name is looked up as an enum only when no module of that name is in scope. Every way of writing a variant that compiles now keeps its meaning. Adopted in the proposal `variant-qualified-by-type` (#987).
+
 ## 2026-11-29 (Quick fixes for E4001, E4006, E3105, W3101 and W3301)
 
 - `[lsp.code-action]`: The language server offers quick fixes for five more diagnostics: E4001 stubs the missing operations of a handler with `todo()`, E4006 adds an init that makes `Self` with `todo()` for each field, E3105 adds `..` or the missing fields to a constructor pattern, W3101 removes an unreachable arm, and W3301 removes an unused trait from `derive`. Adopted in the proposal `lsp-quickfixes` (#983).
