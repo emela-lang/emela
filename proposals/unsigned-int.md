@@ -1,11 +1,13 @@
 ---
 title: Unsigned integer types UInt8, UInt and UInt64
 authors: [Alliana]
-status: draft
+status: accepted
 issue:
 touches: [data.basic, lex.literal, fn.operator, trait.builtin, ext.boundary, lib.prelude, lib.api-rules, api.int, api.int64, api.uint8, api.uint, api.uint64, api.std.dynamic, api.std.dynamic.number, api.std.shape, target.number, target.js.value, target.native, diag.list]
 requires: []
 related: []
+pr: 1021
+decided: 2026-12-04
 ---
 
 # Unsigned integer types UInt8, UInt and UInt64
@@ -143,3 +145,5 @@ The three types are boundary types of external functions (`[ext.boundary]`, `[ta
 ## Open questions
 
 ## Decision
+
+There was no type for a byte or for 32-bit and 64-bit unsigned values: the elements of Bytes are Ints checked at run time, and hashes, random number generators and unsigned identifiers kept their bits in Int or Int64, where comparison, division, to_string and parse read them as signed. UInt8, UInt and UInt64 are added to core as Prelude types, which revises the plan in `bytes` to start fixed-width integers in x: they need literals and arithmetic operators, and a package outside core cannot give either, since there is no operator overloading. Overflow wraps around as it does for Int and Int64, so an operator means the same for every integer type, and checked_add and checked_sub detect overflow where it matters; Int and Int64 get checked_sub too. Unary minus on an unsigned type is E3003, since `0 - x` says the same thing explicitly. Conversions are placed only between neighbouring types so that their number does not grow with the square of the types, and the `*_bits` conversions read bits as they are for code ported from signed integers. Int8, Int16 and UInt16 are left out until there is packed storage that would give them a use, and Int32 is not added as a second name for Int. The three types are boundary types of external functions and have Encode, Decode and Shaped, with new Shape variants, which breaks exhaustive matches on Shape in a minor release. Making the elements of Bytes UInt8 is a separate proposal.
