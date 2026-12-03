@@ -1,7 +1,7 @@
 ---
 title: The costs of List operations
 authors: [somnicattus]
-status: accepted
+status: implemented
 issue:
 touches: [api.list, lib.layers]
 requires: []
