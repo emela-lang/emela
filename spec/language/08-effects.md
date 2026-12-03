@@ -114,9 +114,18 @@ with primary = PrimaryDb {
 with ConsoleLogger { greet(1) }
 
 with AppTest, FixedClock { greet(1) }
+
+with (
+  PostgresUsers(url: db_url),
+  WorkerKv(binding: kv),
+  log = ConsoleLogger,
+) {
+  run_server()
+}
 ```
 
 - `with H { body }` provides the effects that H implements within the body. Its value is the value of the body.
+- The item list of a with MAY be enclosed in parentheses (`with (H1, H2) { body }`), with the same meaning. Inside the parentheses, line breaks continue the list by rule 2 of `[lex.continuation]`. At least one item is required (`with () { ... }` is a syntax error, E1101). A trailing comma is allowed in both forms (`[grammar.expr]`).
 - Provided effects are removed from the R of the body. However, as with escape, they are not removed from opaque effect sets (such as the hidden set of a parameter's function type). The R of `fn run(f: fn() -> ()) { with ConsoleLogger { f() } }` remains the effect set of f (7.3).
 - To remove an effect precisely in the types as well, write the provided effect out in the function type (`uses { Logger, R }`; the same as `fails Timeout | E` for errors). An effect written out is outside the set variable, so with removes it.
 
