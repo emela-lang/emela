@@ -18,6 +18,9 @@ There is no index access syntax (`xs[0]`). An element is taken with a function s
 |---|---|
 | `Int` | 32-bit signed integer |
 | `Int64` | 64-bit signed integer |
+| `UInt8` | 8-bit unsigned integer (0 to 255) |
+| `UInt` | 32-bit unsigned integer (0 to 2^32 - 1) |
+| `UInt64` | 64-bit unsigned integer (0 to 2^64 - 1) |
 | `Float` | 64-bit floating-point number (IEEE 754 binary64) |
 | `Bool` | `True` or `False` |
 | `String` | A sequence of Unicode scalar values (code points other than surrogates) (Chapter 16) |

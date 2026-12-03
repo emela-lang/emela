@@ -39,7 +39,7 @@ From these rules, the meaning of `.` is clear from its left-hand side.
 
 | Kind | Form | Notes |
 |---|---|---|
-| Integer | `42` `1_000_000` `0xFF` `0b1010` | Int64 if the context requires Int64, otherwise Int. Never Float. `0x` is hexadecimal and `0b` is binary |
+| Integer | `42` `1_000_000` `0xFF` `0b1010` | The type the context requires if it is Int64, UInt8, UInt or UInt64, otherwise Int. Never Float. `0x` is hexadecimal and `0b` is binary |
 | Floating point | `3.14` `1.0e9` | Float |
 | String | `"hello"` `"""..."""` | `#{expression}` interpolates. The type of the expression MUST satisfy Show. The inside of `#{ }` is lexed as ordinary code and can contain comments and line breaks (a line break continues the line by 2.5). Enclosing in `"""` allows multiple lines |
 | List | `[1, 2, 3]` `[x, ..rest]` | `List[Int]`. A trailing `..expression` builds a list with the preceding elements prepended to it (17.5) |
@@ -50,7 +50,7 @@ Boolean values are not literals. They are `True` and `False`, the constructors o
 
 - A floating-point exponent can be attached only to the form with a decimal point (17.2). `1e9` cannot be written. Write `1.0e9`. A number immediately followed by a letter (`1e9` `3px`) is a lexical error, which is a compile error (E1004).
 - A string cannot span a line break (E1001). Write multiple lines with a `"""` string.
-- Hexadecimal and binary prefixes are lowercase only (`0x`, `0b`). Hexadecimal digits can be either uppercase or lowercase. There is no octal. An uppercase prefix (`0XFF`), an unsupported prefix (`0o17`), a prefix with no digits (`0x`), and a hexadecimal or binary fraction (`0x1.5`) are E1004, with the whole chunk counted as one mistake. A value outside the range of the context type (Int or Int64) is a compile error (E3004). A negative number is a unary minus expression, so the range check applies to the literal itself as a positive number. As a result, the minimum Int value `-2147483648` cannot be written as a literal (core provides a constant such as `Int.MIN`). Literals are not reinterpreted as two's complement (`0xFFFF_FFFF` cannot be written as an Int but can be written as an Int64).
+- Hexadecimal and binary prefixes are lowercase only (`0x`, `0b`). Hexadecimal digits can be either uppercase or lowercase. There is no octal. An uppercase prefix (`0XFF`), an unsupported prefix (`0o17`), a prefix with no digits (`0x`), and a hexadecimal or binary fraction (`0x1.5`) are E1004, with the whole chunk counted as one mistake. In type inference, an integer literal is a type variable constrained to one of Int, Int64, UInt8, UInt and UInt64, and it is Int if it is still undetermined when inference of the definition finishes. A value outside the range of the context type is a compile error (E3004). A negative number is a unary minus expression, so the range check applies to the literal itself as a positive number. As a result, the minimum Int value `-2147483648` cannot be written as a literal (core provides a constant such as `Int.MIN`). Literals are not reinterpreted as two's complement (`0xFFFF_FFFF` cannot be written as an Int but can be written as an Int64 or a UInt; `0xFF` can be written as a UInt8, and `256` cannot).
 - There are seven string escapes, listed below. Any other `\` is a compile error (E1007). The diagnostic points to the `\` and the one character after it.
 
 | Escape | Meaning |

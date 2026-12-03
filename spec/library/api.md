@@ -126,6 +126,7 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 | `to_string` | `to_string(n: Int) -> String` | intrinsic | A decimal string |
 | `parse` | `parse(s: String) -> Int fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `-` or `+`. Anything else and out-of-range values are `ParseError` |
 | `checked_add` | `checked_add(a: Int, b: Int) -> Option[Int]` | intrinsic | `None` on overflow |
+| `checked_sub` | `checked_sub(a: Int, b: Int) -> Option[Int]` | intrinsic | `a - b`. `None` on overflow (`checked_sub(-2147483647, 2)` is `None`) |
 | `bit_and` | `bit_and(a: Int, b: Int) -> Int` | intrinsic | Bitwise AND |
 | `bit_or` | `bit_or(a: Int, b: Int) -> Int` | intrinsic | Bitwise OR |
 | `bit_xor` | `bit_xor(a: Int, b: Int) -> Int` | intrinsic | Bitwise exclusive OR |
@@ -147,6 +148,7 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 | `from_int` | `from_int(n: Int) -> Int64` | intrinsic | Creates from an Int |
 | `to_string` | `to_string(n: Int64) -> String` | intrinsic | A decimal string. No suffix |
 | `to_int` | `to_int(n: Int64) -> Int` | intrinsic | Wraps around to the low 32 bits |
+| `checked_add` / `checked_sub` | `(a: Int64, b: Int64) -> Option[Int64]` | intrinsic | `a + b` / `a - b`. `None` on overflow |
 | `bit_and` / `bit_or` / `bit_xor` | `(a: Int64, b: Int64) -> Int64` | intrinsic | Bitwise operations |
 | `bit_not` | `bit_not(n: Int64) -> Int64` | intrinsic | Bitwise inversion |
 | `shift_left` | `shift_left(n: Int64, by: Int) -> Int64` | intrinsic | Left shift. 0 if `by` is 64 or more; a defect if negative |
@@ -156,6 +158,68 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 | `abs` | `abs(n: Int64) -> Int64` | Emela | The minimum value wraps around to itself |
 
 The shift rules are the same as for Int (`[api.int]`).
+
+### UInt8 (`core/uint8.emel`) `[api.uint8]`
+
+An 8-bit unsigned integer, 0 to 255 (`[target.number]`).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `to_int` | `to_int(n: UInt8) -> Int` | intrinsic | The same value as an Int |
+| `from_int` | `from_int(n: Int) -> Option[UInt8]` | intrinsic | The same value. `None` if `n` is outside 0 to 255 |
+| `from_int_bits` | `from_int_bits(n: Int) -> UInt8` | intrinsic | The low 8 bits of `n` (`from_int_bits(-1)` is 255, `from_int_bits(256)` is 0) |
+| `to_string` | `to_string(n: UInt8) -> String` | intrinsic | A decimal string |
+| `parse` | `parse(s: String) -> UInt8 fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `+`. Anything else, including `-`, and out-of-range values are `ParseError` |
+| `checked_add` / `checked_sub` | `(a: UInt8, b: UInt8) -> Option[UInt8]` | intrinsic | `a + b` / `a - b`. `None` if the result is outside 0 to 255 |
+| `bit_and` / `bit_or` / `bit_xor` | `(a: UInt8, b: UInt8) -> UInt8` | intrinsic | Bitwise operations |
+| `bit_not` | `bit_not(n: UInt8) -> UInt8` | intrinsic | Bitwise inversion |
+| `shift_left` | `shift_left(n: UInt8, by: Int) -> UInt8` | intrinsic | Left shift. 0 if `by` is 8 or more; a defect if negative |
+| `shift_right` | `shift_right(n: UInt8, by: Int) -> UInt8` | intrinsic | Logical right shift. 0 if `by` is 8 or more; a defect if negative |
+| `min` / `max` | `(a: UInt8, b: UInt8) -> UInt8` | Emela | The first argument if Equal |
+
+### UInt (`core/uint.emel`) `[api.uint]`
+
+A 32-bit unsigned integer, 0 to 2^32 - 1 (`[target.number]`).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `to_int64` | `to_int64(n: UInt) -> Int64` | intrinsic | The same value as an Int64 |
+| `from_int64` | `from_int64(n: Int64) -> Option[UInt]` | intrinsic | The same value. `None` if `n` is outside 0 to 2^32 - 1 |
+| `from_int_bits` | `from_int_bits(n: Int) -> UInt` | intrinsic | The 32 bits of `n` read as unsigned (`from_int_bits(-1)` is 4294967295) |
+| `to_int_bits` | `to_int_bits(n: UInt) -> Int` | intrinsic | The 32 bits of `n` read in two's complement (`to_int_bits(4294967295)` is -1) |
+| `to_string` | `to_string(n: UInt) -> String` | intrinsic | A decimal string |
+| `parse` | `parse(s: String) -> UInt fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `+`. Anything else, including `-`, and out-of-range values are `ParseError` |
+| `checked_add` / `checked_sub` | `(a: UInt, b: UInt) -> Option[UInt]` | intrinsic | `a + b` / `a - b`. `None` if the result is outside the range of UInt |
+| `bit_and` / `bit_or` / `bit_xor` | `(a: UInt, b: UInt) -> UInt` | intrinsic | Bitwise operations |
+| `bit_not` | `bit_not(n: UInt) -> UInt` | intrinsic | Bitwise inversion |
+| `shift_left` | `shift_left(n: UInt, by: Int) -> UInt` | intrinsic | Left shift. 0 if `by` is 32 or more; a defect if negative |
+| `shift_right` | `shift_right(n: UInt, by: Int) -> UInt` | intrinsic | Logical right shift. 0 if `by` is 32 or more; a defect if negative |
+| `min` / `max` | `(a: UInt, b: UInt) -> UInt` | Emela | The first argument if Equal |
+
+### UInt64 (`core/uint64.emel`) `[api.uint64]`
+
+A 64-bit unsigned integer, 0 to 2^64 - 1 (`[target.number]`).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `from_uint` | `from_uint(n: UInt) -> UInt64` | intrinsic | The same value as a UInt64 |
+| `to_uint` | `to_uint(n: UInt64) -> Option[UInt]` | intrinsic | The same value. `None` if `n` is 2^32 or more |
+| `from_int64` | `from_int64(n: Int64) -> Option[UInt64]` | intrinsic | The same value. `None` if `n` is negative |
+| `to_int64` | `to_int64(n: UInt64) -> Option[Int64]` | intrinsic | The same value. `None` if `n` is 2^63 or more |
+| `from_int64_bits` | `from_int64_bits(n: Int64) -> UInt64` | intrinsic | The 64 bits of `n` read as unsigned |
+| `to_int64_bits` | `to_int64_bits(n: UInt64) -> Int64` | intrinsic | The 64 bits of `n` read in two's complement |
+| `to_string` | `to_string(n: UInt64) -> String` | intrinsic | A decimal string. No suffix |
+| `parse` | `parse(s: String) -> UInt64 fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `+`. Anything else, including `-`, and out-of-range values are `ParseError` |
+| `checked_add` / `checked_sub` | `(a: UInt64, b: UInt64) -> Option[UInt64]` | intrinsic | `a + b` / `a - b`. `None` if the result is outside the range of UInt64 |
+| `bit_and` / `bit_or` / `bit_xor` | `(a: UInt64, b: UInt64) -> UInt64` | intrinsic | Bitwise operations |
+| `bit_not` | `bit_not(n: UInt64) -> UInt64` | intrinsic | Bitwise inversion |
+| `shift_left` | `shift_left(n: UInt64, by: Int) -> UInt64` | intrinsic | Left shift. 0 if `by` is 64 or more; a defect if negative |
+| `shift_right` | `shift_right(n: UInt64, by: Int) -> UInt64` | intrinsic | Logical right shift. 0 if `by` is 64 or more; a defect if negative |
+| `min` / `max` | `(a: UInt64, b: UInt64) -> UInt64` | Emela | The first argument if Equal |
+
+- The shift amount follows the rules of `[api.int]`: a negative amount is a defect, and it is not taken modulo the width. `shift_right` fills the high bits with 0, so there is no `shift_right_unsigned` and no `abs`.
+- `parse` treats whitespace, `_`, hexadecimal notation, a leading `-` (`-0` included), and values outside the range of the type as ParseError.
+- Conversions are placed only between neighbouring types (`[lib.api-rules]`): UInt8 and Int, UInt and Int64, UInt64 and UInt, and UInt64 and Int64. Other conversions go through them (`UInt64.from_uint(UInt.from_int_bits(n))`).
 
 ### Float (`core/float.emel`) `[api.float]`
 
@@ -414,7 +478,7 @@ impl (`[trait.builtin]`): `impl Set[A: Eq]: Eq`, `impl Set[A: Show]: Show` (`Set
 | `attempt`, `errors_of` | `attempt[A](f: fn() -> A fails DecodeErrors) -> Attempt[A]`, `errors_of[A](a: Attempt[A]) -> List[DecodeError]` | Keep the failures of `f` instead of failing, and read them back (empty for Decoded) |
 | `field_all`, `index_all` | `field_all[A](value: Dynamic, name: String, decoder) -> A fails DecodeErrors`, `index_all[A](n: Int, decoder) -> decoder` | `field` and `index` for a decoder that fails with DecodeErrors; the key or the position is added in front of the path of every failure |
 | `ObjectKey` | `trait ObjectKey: Ord { fn to_key(self) -> String; fn from_key(key: String) -> Self fails DecodeError }` | The keys of a Map written as Fields |
-| `string`, `bytes`, `bool`, `int`, `int64`, `float` | `fn(value: Dynamic) -> A fails DecodeError` | Read a value of a basic type. `bytes` reads only Binary. `int` and `int64` accept a number whose value is an integer (`1.0`, `1e3`) |
+| `string`, `bytes`, `bool`, `int`, `int64`, `uint8`, `uint`, `uint64`, `float` | `fn(value: Dynamic) -> A fails DecodeError` | Read a value of a basic type. `bytes` reads only Binary. The integer readers accept a number whose value is an integer in the range of the type (`1.0`, `1e3`) |
 | `list`, `optional`, `dict` | `fn(decoder) -> decoder` | Read Items, Null or a value, and Fields with each value read by `decoder` |
 | `index` | `index[A](n: Int, decoder) -> decoder` | Read the element `n` of Items. Fewer elements is a DecodeError |
 | `items` | `items(value: Dynamic, n: Int) -> List[Dynamic] fails DecodeError` | The elements of Items that has exactly `n` elements. Any other number is `DecodeError(expected: "n items", ...)` |
@@ -424,7 +488,7 @@ impl (`[trait.builtin]`): `impl Set[A: Eq]: Eq`, `impl Set[A: Show]: Show` (`Set
 | `object`, `variant` | `object(fields: List[(String, Dynamic)]) -> Dynamic`, `variant(tag: String, value: Option[Dynamic]) -> Dynamic` | Build Fields, and the form of an enum |
 | `kind` | `kind(value: Dynamic) -> String` | `"null"`, `"bool"`, `"number"`, `"text"`, `"items"`, `"fields"` or `"binary"` |
 
-impl: Bool, Int, Int64, Float, String, Bytes, Instant, Duration, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K: ObjectKey, V]` have Encode and Decode; String has ObjectKey. Bytes is encoded as Binary, and its Decode reads only Binary. An Instant is encoded as Text of `Instant.to_string`, and decoded from Text with `Instant.parse`. A value that is not Text fails with `DecodeError(expected: "text", ...)`, and Text that `Instant.parse` does not read fails with `DecodeError(expected: "date-time", actual: the value, path: [])`. A Duration is encoded as Text of `Duration.to_string`, and decoded from Text with `Duration.parse`, which also reads the ISO 8601 form. A value that is not Text, including a Number, fails with `DecodeError(expected: "text", ...)`, and Text that `Duration.parse` does not read fails with `DecodeError(expected: "duration", actual: the value, path: [])`. `Array[A]` and `Set[A]` are encoded as Items in their order, and decoded from Items; the Decode of `Set[A]` drops repeated elements. The Decode of `List[A]`, `Array[A]`, `Set[A]` and `Map[K, V]` defines `from_dynamic_all` to read every element or value and collect their failures, and that of `Option[A]` to read its value with `from_dynamic_all`. A Float that is NaN or ±Infinity is encoded as Null. None is encoded as Null, and Null decodes as None. As a field of an object, None leaves the key out (`to_field`), and a missing key decodes as None (`from_absent`, by its default).
+impl: Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Instant, Duration, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K: ObjectKey, V]` have Encode and Decode; the integer types are encoded as Number and decoded with the functions of the same names (`int`, `uint64`); String has ObjectKey. Bytes is encoded as Binary, and its Decode reads only Binary. An Instant is encoded as Text of `Instant.to_string`, and decoded from Text with `Instant.parse`. A value that is not Text fails with `DecodeError(expected: "text", ...)`, and Text that `Instant.parse` does not read fails with `DecodeError(expected: "date-time", actual: the value, path: [])`. A Duration is encoded as Text of `Duration.to_string`, and decoded from Text with `Duration.parse`, which also reads the ISO 8601 form. A value that is not Text, including a Number, fails with `DecodeError(expected: "text", ...)`, and Text that `Duration.parse` does not read fails with `DecodeError(expected: "duration", actual: the value, path: [])`. `Array[A]` and `Set[A]` are encoded as Items in their order, and decoded from Items; the Decode of `Set[A]` drops repeated elements. The Decode of `List[A]`, `Array[A]`, `Set[A]` and `Map[K, V]` defines `from_dynamic_all` to read every element or value and collect their failures, and that of `Option[A]` to read its value with `from_dynamic_all`. A Float that is NaN or ±Infinity is encoded as Null. None is encoded as Null, and Null decodes as None. As a field of an object, None leaves the key out (`to_field`), and a missing key decodes as None (`from_absent`, by its default).
 
 ### Std.Dynamic.Presence (`std/dynamic/presence.emel`) `[api.std.dynamic.presence]`
 
@@ -441,9 +505,9 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `Number` | `opaque type Number` | A decimal number of any size and precision: a sign, digits and an exponent. Two numbers that denote the same value are equal (`1.0` and `1e0`) |
 | `OutOfRange` | `error OutOfRange(number: Number)` | A number that the target type cannot hold |
 | `parse` | `parse(s: String) -> Number fails ParseError` | Read a number in the JSON grammar. Fails also when the exponent is outside the range of Int |
-| `from_int`, `from_int64` | `from_int(n: Int) -> Number`, `from_int64(n: Int64) -> Number` | Exact |
+| `from_int`, `from_int64`, `from_uint8`, `from_uint`, `from_uint64` | `from_int(n: Int) -> Number` and the same for each type | Exact |
 | `from_float` | `from_float(f: Float) -> Option[Number]` | None for NaN and ±Infinity |
-| `to_int`, `to_int64` | `to_int(n: Number) -> Int fails OutOfRange`, `to_int64(n: Number) -> Int64 fails OutOfRange` | Fails for a number that is not an integer or is outside the range |
+| `to_int`, `to_int64`, `to_uint8`, `to_uint`, `to_uint64` | `to_int(n: Number) -> Int fails OutOfRange` and the same for each type | Fails for a number that is not an integer or is outside the range |
 | `to_float` | `to_float(n: Number) -> Float` | The nearest Float |
 | `to_string` | `to_string(n: Number) -> String` | In the JSON grammar. An integer of up to 21 digits is written in full, a short fraction with a point, the rest with an exponent |
 
@@ -451,7 +515,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 
 | Declaration | Contents | Description |
 |---|---|---|
-| `Shape` | `enum Shape { Bool, Int, Int64, Float, String, Bytes, Any, List(Shape), Option(Shape), Map(key: Shape, value: Shape), Record(name: String, fields: List[Field]), Variants(name: String, variants: List[Variant]), Ref(String), Named(name: String, shape: Shape), Annotated(shape: Shape, notes: List[(String, Dynamic)]) }` | The shape of a type, without a value. The variants are named after the types they describe and are written with the module (`Shape.Int`, `Shape.List(Shape.String)`). `Any` is the shape of Dynamic. `Ref` is a record or enum that appears again inside itself. `Named` is a type known by its name with the shape of its contents (an opaque type). `Annotated` carries notes; a reader passes on the keys it does not know |
+| `Shape` | `enum Shape { Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Any, List(Shape), Option(Shape), Map(key: Shape, value: Shape), Record(name: String, fields: List[Field]), Variants(name: String, variants: List[Variant]), Ref(String), Named(name: String, shape: Shape), Annotated(shape: Shape, notes: List[(String, Dynamic)]) }` | The shape of a type, without a value. The variants are named after the types they describe and are written with the module (`Shape.Int`, `Shape.List(Shape.String)`). `Any` is the shape of Dynamic. `Ref` is a record or enum that appears again inside itself. `Named` is a type known by its name with the shape of its contents (an opaque type). `Annotated` carries notes; a reader passes on the keys it does not know |
 | `Field` | `type Field(name: String, shape: Shape)` | A field of a record or of named contents |
 | `Variant` | `type Variant(name: String, contents: Contents)` | A variant of an enum |
 | `Contents` | `enum Contents { NoFields, PositionalFields(List[Shape]), NamedFields(List[Field]) }` | The contents of a variant, in the form they are declared in |
@@ -469,7 +533,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `name_of` | `name_of(shape: Shape) -> String` | The name of the type as it is written (`Int`, `List[String]`, `Page[Member]`) |
 | `generic_name` | `generic_name(name: String, arguments: List[Shape]) -> String` | `name` followed by the names of `arguments` in brackets, or `name` alone without arguments |
 
-impl: Bool, Int, Int64, Float, String, Bytes, Instant, Duration, Dynamic, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K, V]` have Shaped. The shape of Instant is `Named("Instant", Shape.format(Shape.String, "date-time"))`. The shape of Duration is `Named("Duration", Shape.String)`. It has no `format` note, because the text that Encode writes (`1500ms`) is not an ISO 8601 duration. The shape of Bytes is `Bytes`, and the shapes of `Array[A]` and `Set[A]` are `List` of the shape of `A`. The impls of `List`, `Array`, `Set`, `Option` and `Map` pass `visiting` on to their type arguments.
+impl: Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Instant, Duration, Dynamic, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K, V]` have Shaped. The shape of Instant is `Named("Instant", Shape.format(Shape.String, "date-time"))`. The shape of Duration is `Named("Duration", Shape.String)`. It has no `format` note, because the text that Encode writes (`1500ms`) is not an ISO 8601 duration. The shape of Bytes is `Bytes`, and the shapes of `Array[A]` and `Set[A]` are `List` of the shape of `A`. The impls of `List`, `Array`, `Set`, `Option` and `Map` pass `visiting` on to their type arguments.
 
 The notes defined by `Std.Shape` are `"description"`, `"pattern"`, `"format"`, `"minimum"`, `"maximum"`, `"min_length"`, `"max_length"`, `"min_items"` and `"max_items"`, each with the value its function above writes. Notes are only described: the notes do not change which values a shape describes, and nothing in `Std.Shape` checks them. Other notes may be added with `annotate`.
 

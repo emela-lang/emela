@@ -2,7 +2,7 @@
 
 The native target makes an executable for the machine that runs the compiler. The compiler emits C and invokes the C compiler of that machine, which compiles and links it with the headers and the C library of that machine. The native target does not build for another OS or CPU. Passing `--target native` to `emela build`, `emela run` or `emela test` builds for this target.
 
-- The meaning of numbers and strings follows `[target.number]` and `[target.string]`. `+`, `-`, `*` and unary minus on Int and Int64 wrap around in two's complement, and `-2147483648 / -1` also wraps around (the remainder is 0).
+- The meaning of numbers and strings follows `[target.number]` and `[target.string]`. `+`, `-`, `*` and unary minus on Int and Int64 wrap around in two's complement, `+`, `-` and `*` on UInt8, UInt and UInt64 wrap around modulo 2^n, and `-2147483648 / -1` also wraps around (the remainder is 0).
 - Built-in functions that need the grapheme cluster tables are not available yet (`[target.native.unsupported]`).
 - External functions are declared with `@external(c, ...)`, and host functions are written in the form of `[ext.c-host]`. The language of the native target is `c` (`[ext.decl]`).
 - The C library of the OS is a dependency of every executable. The compiler does not read C headers and does not carry definitions of the types of the C library; the C compiler resolves them.
