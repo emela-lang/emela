@@ -70,6 +70,7 @@ enum Option[A] {
 ```
 
 - An enum is a closed sum type. Variants are not types; they are constructors that make values of the parent type. `fn f(c: Circle)` cannot be written.
+- The variants of an enum are names in the scope of the enum, and can be written qualified by it: `Shape.Circle(radius: 1.0)`, `Shape.Empty` (`[module.resolution]`). Two enums MAY have variants with the same name.
 - The contents of a variant take one of three forms: none, positional, or named. One enum MAY list variants of different forms.
 - One variant declaration cannot mix unnamed fields and named fields. If any field has a name, all fields have names (E1202). The rules at the call site (6.2) do not change.
 - Variants are separated by newlines or commas.
