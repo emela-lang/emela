@@ -14,8 +14,9 @@ The JS target assumes a host that runs on a server: Node 22 or later, or Bun 1.4
 |---|---|
 | Range of Int | -2,147,483,648 to 2,147,483,647 |
 | Range of Int64 | -2^63 to 2^63 - 1 |
-| Integer overflow | Wraps around in two's complement. Not a defect |
-| Integer division | Truncates toward zero. The sign of the remainder follows the dividend |
+| Range of UInt8, UInt and UInt64 | 0 to 2^8 - 1, 0 to 2^32 - 1, and 0 to 2^64 - 1 |
+| Integer overflow | Wraps around in two's complement, and modulo 2^n for the unsigned types of width n. Not a defect |
+| Integer division | Truncates toward zero. The sign of the remainder follows the dividend. Division of the unsigned types is unsigned |
 | Integer division by zero | defect |
 | Float | IEEE 754 binary64. Division by zero gives infinity or NaN as IEEE specifies. `%` is fmod (sign of the dividend) |
 | Type conversion | Never implicit. Written explicitly with functions such as `Int64.from_int` |
@@ -24,7 +25,9 @@ The JS target assumes a host that runs on a server: Node 22 or later, or Bun 1.4
 
 To detect overflow, use functions such as `Int.checked_add`. Dividing the minimum value by -1 (`-2147483648 / -1`) also overflows and wraps around.
 
-`Float.compare`, and `min` and `max` of Int, Int64 and Float, compare by a total order. For Float, this order differs from the operator `<`. `Float.compare` treats NaN as the largest value, two NaNs as Equal, and `0.0` and `-0.0` as Equal. `min` and `max` choose by this order, and return the first argument when the values are equal. Because NaN is the largest value, `Float.min` returns the other argument when exactly one is NaN (`Float.min(NaN, 1.0)` is `1.0`), and `Float.max` returns NaN (`Float.max(NaN, 1.0)` is NaN). `abs` wraps around at the minimum value and returns the minimum value.
+`Float.compare`, and `min` and `max` of Int, Int64, UInt8, UInt, UInt64 and Float, compare by a total order. For Float, this order differs from the operator `<`. `Float.compare` treats NaN as the largest value, two NaNs as Equal, and `0.0` and `-0.0` as Equal. `min` and `max` choose by this order, and return the first argument when the values are equal. Because NaN is the largest value, `Float.min` returns the other argument when exactly one is NaN (`Float.min(NaN, 1.0)` is `1.0`), and `Float.max` returns NaN (`Float.max(NaN, 1.0)` is NaN). `abs` wraps around at the minimum value and returns the minimum value.
+
+To detect overflow of subtraction, use functions such as `Int.checked_sub` and `UInt.checked_sub` (`UInt.checked_sub(1, 2)` is `None`).
 
 ## 16.2 Strings `[target.string]`
 

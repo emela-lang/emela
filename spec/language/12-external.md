@@ -81,7 +81,7 @@ An `@external type` with no fields is an opaque type that represents a host obje
 
 Only the following types can be used for the parameters and the return value of an external function.
 
-- Int, Int64, Float, Bool, String, Bytes (`Std.Bytes`), `()`
+- Int, Int64, UInt8, UInt, UInt64, Float, Bool, String, Bytes (`Std.Bytes`), `()`
 - `Array[A]` (`Std.Array`), where `A` is a boundary type other than a function type (so `Array[Array[Int]]` and `Array[Bytes]` are boundary types)
 - Types declared with `@external type`
 - Function types made only of the types above (callbacks)
@@ -100,6 +100,9 @@ For the language `c`, the types map to C types by the following table.
 |---|---|---|
 | Int | `int32_t` | `int32_t` |
 | Int64 | `int64_t` | `int64_t` |
+| UInt8 | `uint8_t` | `uint8_t` |
+| UInt | `uint32_t` | `uint32_t` |
+| UInt64 | `uint64_t` | `uint64_t` |
 | Float | `double` | `double` |
 | Bool | `bool` (C99 `_Bool`) | `bool` |
 | String | `const char *` (NUL-terminated UTF-8) | `char *` (NUL-terminated, allocated with `malloc`) |
@@ -124,7 +127,7 @@ For the language `c`, the types map to C types by the following table.
   ```
 
 - A returned `em_bytes` is copied into a Bytes, and `data` is freed with `free` right after the copy. `data` is allocated with `malloc`, or is NULL when `len` is 0. A NULL `data` with a `len` greater than 0 is a defect, with the message ``external function `f` returned NULL``. A `len` greater than 2^31 - 1, the largest size of a Bytes, is a defect, with the message ``external function `f` returned more bytes than a Bytes can hold``; the runtime frees `data` in this case too.
-- A C type not in the table, such as `int` or `uint64_t`, is converted to a type in the table by a small function written on the C side. The compiler does not guess the width of integers.
+- A C type not in the table, such as `int` or `uint16_t`, is converted to a type in the table by a small function written on the C side. The compiler does not guess the width of integers.
 - The native target does not support parameters and return values of function types. When the build target is `native` and an external function reachable from the entry point takes or returns a callback, it is a compile error (E5201). The form of callbacks (a pair of a function pointer and a context) and how long the C side can keep them are decided in 18.1 #38.
 - The native target does not support Array at the boundary yet. When the build target is `native` and an external function reachable from the entry, or an exported fn, takes or returns a type that contains an Array (`Array[Bytes]` included), it is a compile error (E5204). The C form of an Array is decided together with callbacks (18.1 #38).
 

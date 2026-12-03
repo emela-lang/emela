@@ -8,7 +8,7 @@ The Prelude is visible from every module without an import. It contains only pur
 
 | Category | Contents |
 |---|---|
-| Types | Int Int64 Float Bool String Never List Option Ordering |
+| Types | Int Int64 UInt8 UInt UInt64 Float Bool String Never List Option Ordering |
 | Constructors | True False Some None Less Equal Greater |
 | Traits | Eq Ord Show |
 | Functions | panic todo dbg inspect |
@@ -250,6 +250,6 @@ Functions in the standard library (core and std) are named according to the foll
   - The input is malformed: declare an error and fail (`Int.parse(s) -> Int fails ParseError`). There is no Option version; if one is wanted, convert with escape.
   - A failure in the outside world: list it in the `fails` of an effect operation and fail (8.1).
   - A precondition of the caller is broken: it is a defect.
-- Name patterns are as follows. `to_*` is a conversion that does not fail, `from_*` is a creation that does not fail, `parse` is a conversion from a string that can fail, and `is_*` is a test that returns Bool. The default value of an Option is `Option.or(opt, default)`, and chaining is `Option.and_then`.
+- Name patterns are as follows. `to_*` is a conversion that does not fail, `from_*` is a creation that does not fail, `parse` is a conversion from a string that can fail, and `is_*` is a test that returns Bool. `from_*_bits` and `to_*_bits` are conversions between integer types that do not fail and read the bits of the value as they are (two's complement for a signed type), keeping the low bits when the result is narrower (`UInt.from_int_bits(-1)` is the largest UInt). The default value of an Option is `Option.or(opt, default)`, and chaining is `Option.and_then`.
 - A conversion between two types is placed, in both directions together, in the module of the type added later (the dependent one) (`Int64.from_int` and `Int64.to_int`, `Instant.from_unix_milliseconds` and `Instant.to_unix_milliseconds`). This is because a basic type does not know the types added later. However, conversion to String is placed in each type's own module as `to_string`. The same conversion is not placed in both types.
-- The error that represents malformed input is the Prelude's `error ParseError(input: String)` (`Int.parse`, `Float.parse`). Conversion between Int and Float is in `Float.from_int`, and between Int and Int64 in `Int64.from_int` and `Int64.to_int`.
+- The error that represents malformed input is the Prelude's `error ParseError(input: String)` (`Int.parse`, `Float.parse`). Conversion between Int and Float is in `Float.from_int`, between Int and Int64 in `Int64.from_int` and `Int64.to_int`, and between an unsigned integer type and a neighbouring type in the module of the unsigned type (`UInt8.from_int`, `UInt.to_int64`, `UInt64.from_uint`; `[api.uint8]`, `[api.uint]`, `[api.uint64]`).

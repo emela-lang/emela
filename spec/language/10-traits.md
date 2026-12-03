@@ -168,19 +168,19 @@ Function types do not satisfy Eq, Ord or Show.
 
 Ord's `compare` is a total order, and it returns `Equal` only when `==` is True. Float cannot keep this promise, so it does not satisfy Ord.
 
-- Float's `<` `<=` `>` `>=` are built-in operators that do not go through Ord, and they follow IEEE 754 comparison (every comparison with `NaN` is False). Comparisons on Int, Int64, String and Bool give the same results as their Ord implementations.
+- Float's `<` `<=` `>` `>=` are built-in operators that do not go through Ord, and they follow IEEE 754 comparison (every comparison with `NaN` is False). Comparisons on Int, Int64, UInt8, UInt, UInt64, String and Bool give the same results as their Ord implementations.
 - Comparisons inside generic functions go through Ord. Float cannot be passed to a type parameter with `[A: Ord]`, so the same `<` never gives different answers inside and outside a generic function.
 - When a total order on Float is needed, pass `Float.compare` as a function (`List.sort_by(xs, Float.compare)`). It makes `NaN` the largest, and treats two `NaN`s, and `0.0` and `-0.0`, as Equal.
 
 The traits of primitive types, tuples, List and Option are as follows.
 
-- Int, Int64, String and Bool satisfy Eq, Ord and Show. Float satisfies Eq and Show, and does not satisfy Ord.
+- Int, Int64, UInt8, UInt, UInt64, String and Bool satisfy Eq, Ord and Show. Float satisfies Eq and Show, and does not satisfy Ord.
 - Tuples, List and Option satisfy a trait when their element types satisfy it (Eq of `List[A]` requires `A: Eq`). Ord compares lexicographically.
 - The compiler owns the implementations for primitive types and tuples. The implementations for List and Option are written as impls in the core source (`impl List[A: Eq]: Eq`).
 - Comparing and displaying a type that consists only of derived implementations MAY be executed by a process that walks the structure of the value instead of calling the generated impls. The result is the same.
 - Bool's Show is `True` / `False` (the constructor names).
 - The digits of Float's Show are the shortest sequence of decimal digits d₁d₂…dₖ that reads back into binary64 as the original value. If several candidates have the same length, the one closest to the original value is chosen. Writing the value as 0.d₁d₂…dₖ × 10ⁿ, decimal-point notation is used when -6 < n ≤ 21, and exponent notation is used otherwise (d₁.d₂…dₖ followed by `e` and the signed n − 1, with no decimal point when k is 1). Finite integral values get `.0` (`1.0`). Other values take forms such as `1e+21`, `-2.5e-8`, `Infinity` and `NaN`. WASM produces the same strings.
-- Int64's Show has no suffix.
+- The Show of Int64, UInt8, UInt and UInt64 is the decimal digits with no suffix.
 - String's Ord is the lexicographic order of Unicode code points (not the order of the encoding. 16.2).
 - Float's Eq follows IEEE 754 comparison. `NaN` is not equal even to itself, and `0.0 == -0.0`.
 - Float's `-0.0` is displayed as `0.0`.

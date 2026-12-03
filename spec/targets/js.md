@@ -40,6 +40,9 @@ The parameters and return values of external functions (`[ext.boundary]`) and of
 |---|---|
 | Int | number (an integer from -2^31 to 2^31 - 1) |
 | Int64 | bigint (-2^63 to 2^63 - 1) |
+| UInt8 | number (an integer from 0 to 255) |
+| UInt | number (an integer from 0 to 2^32 - 1) |
+| UInt64 | bigint (0 to 2^64 - 1) |
 | Float | number |
 | Bool | boolean |
 | String | string |
@@ -49,6 +52,7 @@ The parameters and return values of external functions (`[ext.boundary]`) and of
 | `@external type` | The host object itself |
 | Function type | A JS function. Its parameters and return value are converted by this table |
 
+- Where UInt8, UInt or UInt64 is expected from JS (the same places as for Bytes), the value MUST be a number that is an integer in the range of the type (a bigint for UInt64). Any other value is a defect with the message ``external function `f` returned a value outside the range of `UInt` `` (for an argument of a callback or of an exported fn, ``argument `x` of `f` is outside the range of `UInt` ``), with the name of the expected type.
 - A String received from the host is normalized as in `[ext.exception]`. The same applies to a String received as an argument of a callback.
 - Where Bytes is expected from JS (the return value of an external function, a value resolved by an external suspend fn, an argument of a callback, and an argument of an exported fn), the value MUST satisfy `instanceof Uint8Array`. Subclasses are accepted (a Node.js `Buffer`). Any other value, including an `ArrayBuffer`, another typed array, a `DataView` and a `Uint8Array` from another realm, is a defect with the message ``external function `f` returned a value that is not a `Uint8Array` `` (for an argument of a callback or of an exported fn, ``argument `x` of `f` is not a `Uint8Array` ``). Wrap other values with `new Uint8Array(...)` in the host code.
 - Only the bytes visible through the `Uint8Array` (from `byteOffset`, `byteLength` bytes) are copied, not the whole underlying `ArrayBuffer`.
