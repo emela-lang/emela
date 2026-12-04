@@ -160,7 +160,7 @@ impl Emitter<'_> {
                         w.assign(&result, &call("em_host_get", ["r"]));
                         w.stmt(&call("em_drop", ["r"]));
                     }
-                    _ => w.assign(&result, "r"),
+                    _ => w.assign(&result, &format!("{}r", ret_ty.to_c())),
                 }
                 w.ret(Some("w"));
             });
