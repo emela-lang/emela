@@ -1562,7 +1562,8 @@ fn prim(op: PrimOp, ty: PrimTy, a: &[String]) -> String {
         // An unsigned value is its bits in the signed C type of its representation
         // (`emela_lir::repr_of`). Unsigned arithmetic in C wraps modulo 2^n, so the operations
         // run on the unsigned type of the width and the result goes back as bits; a UInt8 keeps
-        // its low 8 bits. The divisor is not 0 (the Heap IR tests it first).
+        // its low 8 bits, taken while the value is unsigned so that it fits the signed type
+        // before the conversion. The divisor is not 0 (the Heap IR tests it first).
         PrimTy::U8 | PrimTy::U32 | PrimTy::U64 => {
             let (s, u) = if ty == PrimTy::U64 {
                 ("int64_t", "uint64_t")
@@ -1570,7 +1571,8 @@ fn prim(op: PrimOp, ty: PrimTy, a: &[String]) -> String {
                 ("int32_t", "uint32_t")
             };
             let mask = if ty == PrimTy::U8 { " & 0xFF" } else { "" };
-            let arith = |sym: &str| format!("(({s})((({u}){}) {sym} (({u}){})){mask})", a[0], a[1]);
+            let arith =
+                |sym: &str| format!("(({s})(((({u}){}) {sym} (({u}){})){mask}))", a[0], a[1]);
             match op {
                 PrimOp::Add => arith("+"),
                 PrimOp::Sub => arith("-"),

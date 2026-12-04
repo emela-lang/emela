@@ -754,12 +754,18 @@ await m.later().catch((e) => console.log(e.name, e.message));
 }
 
 /// `[target.js.value]`: a UInt8 or a UInt crosses as a number and a UInt64 as a bigint. One from JS
-/// (a return value, an argument of an exported fn or of a callback) that is not an integer in the
-/// range of the type, or not of the right JS type, is a defect that names the expected type.
+/// (a return value, an element of an Array, an argument of an exported fn or of a callback) that
+/// is not an integer in the range of the type (NaN and the infinities included), or not of the
+/// right JS type, is a defect that names the expected type. `-0` is read as 0.
 #[test]
 fn js_unsigned_values_are_checked_from_the_host() {
-    let main = r##"@external(js, "globalThis.hostByte")
+    let main = r##"import Std.Array.{Array}
+
+@external(js, "globalThis.hostByte")
 fn host_byte() -> UInt8 uses {}
+
+@external(js, "globalThis.hostLevels")
+fn host_levels() -> Array[UInt8] uses {}
 
 @external(js, "globalThis.hostWord")
 fn host_word() -> UInt uses {}
@@ -784,6 +790,9 @@ fn next(n: UInt64) -> UInt64 { n + 1 }
 
 @export(js, "applied")
 fn applied() -> UInt { apply(|n| n + 1) }
+
+@export(js, "levels")
+fn levels() -> Int { Array.size(host_levels()) }
 
 fn main() {
   ()
@@ -828,6 +837,16 @@ globalThis.apply = (f) => f(4294967294);
 show(() => m.applied());
 globalThis.apply = (f) => f(-1);
 show(() => m.applied());
+globalThis.hostByte = () => -0;
+show(() => Object.is(m.byte(), 0));
+globalThis.hostByte = () => NaN;
+show(() => m.byte());
+globalThis.hostWord = () => Infinity;
+show(() => m.word());
+globalThis.hostLevels = () => [0, 255];
+show(() => m.levels());
+globalThis.hostLevels = () => [0, 256];
+show(() => m.levels());
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
     let out = std::process::Command::new("node")
@@ -852,7 +871,12 @@ show(() => m.applied());
              18446744073709551615n\n\
              Defect argument `n` of `next` is outside the range of `UInt64`\n\
              4294967295\n\
-             Defect argument `1` of `apply` is outside the range of `UInt`\n",
+             Defect argument `1` of `apply` is outside the range of `UInt`\n\
+             true\n\
+             Defect external function `host_byte` returned a value outside the range of `UInt8`\n\
+             Defect external function `host_word` returned a value outside the range of `UInt`\n\
+             2\n\
+             Defect external function `host_levels` returned a value outside the range of `UInt8`\n",
             ""
         )
     );

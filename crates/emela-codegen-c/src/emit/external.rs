@@ -57,6 +57,17 @@ impl HostTy {
         }
     }
 
+    /// The cast that turns the bits of a value of this type back into the C type, for an unsigned
+    /// type; empty for the others. The inverse of [`HostTy::to_bits`].
+    pub(super) fn to_c(self) -> &'static str {
+        match self {
+            HostTy::UInt8 => "(uint8_t)",
+            HostTy::UInt => "(uint32_t)",
+            HostTy::UInt64 => "(uint64_t)",
+            _ => "",
+        }
+    }
+
     /// The suffixes of the names of the C parameters a value of this type takes, in order.
     pub(super) fn suffixes(self) -> &'static [&'static str] {
         match self {
@@ -193,7 +204,7 @@ impl Emitter<'_> {
                 }
                 HostTy::Bool => host_args.push(format!("({v} != 0)")),
                 HostTy::Handle => host_args.push(call("em_host_get", [&v])),
-                _ => host_args.push(v),
+                _ => host_args.push(format!("{}{v}", t.to_c())),
             }
         }
         let name = names::string_literal(display_name(&f.name).as_bytes());

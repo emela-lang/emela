@@ -475,7 +475,8 @@ fn g(a: UInt8, b: UInt, c: UInt64, n: Int) -> UInt {
 }
 
 /// Literal patterns of the unsigned types are compared as values, also beyond the range of Int64:
-/// an arm that repeats a value in another spelling is redundant (`[fn.match]`).
+/// an arm that repeats a value in another spelling is redundant (`[fn.match]`). A negative pattern
+/// is out of the range of an unsigned type (E3004, `[lex.literal]`).
 #[test]
 fn unsigned_literal_patterns() {
     insta::assert_snapshot!(run(r#"
@@ -492,6 +493,13 @@ fn level(a: UInt8) -> Int {
     0xFF -> 0
     255 -> 1
     _ -> 2
+  }
+}
+
+fn negative(b: UInt) -> Int {
+  b match {
+    -1 -> 0
+    _ -> 1
   }
 }
 "#));
