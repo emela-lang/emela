@@ -264,7 +264,7 @@ impl Diagnostic {
                 Some(code::NOT_NUMERIC),
                 if *integer {
                     format!(
-                        "expected an integer (`Int` or `Int64`), found {}",
+                        "expected an integer (`Int`, `Int64`, `UInt8`, `UInt` or `UInt64`), found {}",
                         show(found)
                     )
                 } else {
@@ -273,6 +273,11 @@ impl Diagnostic {
                         show(found)
                     )
                 },
+            ),
+            TypeDiagnosticKind::NegateUnsigned { ty } => (
+                Severity::Error,
+                Some(code::NOT_NUMERIC),
+                format!("unary minus cannot be applied to {}", show(ty)),
             ),
             TypeDiagnosticKind::IntLiteralOutOfRange { literal, ty } => (
                 Severity::Error,

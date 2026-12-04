@@ -11,6 +11,18 @@ pub fn int64(n: i64) -> Expr {
     Expr::Lit(Lit::Int64(n))
 }
 
+pub fn uint8(n: u8) -> Expr {
+    Expr::Lit(Lit::UInt8(n))
+}
+
+pub fn uint(n: u32) -> Expr {
+    Expr::Lit(Lit::UInt(n))
+}
+
+pub fn uint64(n: u64) -> Expr {
+    Expr::Lit(Lit::UInt64(n))
+}
+
 pub fn float(x: f64) -> Expr {
     Expr::Lit(Lit::Float(x))
 }

@@ -1,0 +1,87 @@
+# Functions on UInt (32-bit unsigned, 0 to 2^32 - 1). Arithmetic wraps around modulo 2^32
+# (`[target.number]`).
+#
+# `parse` is written in Emela over the private builtin `parse_or_none`, since a builtin cannot
+# fail.
+
+## The same value as an Int64.
+@intrinsic
+pub fn to_int64(n: UInt) -> Int64
+
+## The same value. `None` if `n` is outside 0 to 2^32 - 1.
+@intrinsic
+pub fn from_int64(n: Int64) -> Option[UInt]
+
+## The 32 bits of `n` read as unsigned: `UInt.from_int_bits(-1)` is 4294967295.
+@intrinsic
+pub fn from_int_bits(n: Int) -> UInt
+
+## The 32 bits of `n` read in two's complement: `UInt.to_int_bits(4294967295)` is -1.
+@intrinsic
+pub fn to_int_bits(n: UInt) -> Int
+
+## Decimal digits.
+@intrinsic
+pub fn to_string(n: UInt) -> String
+
+## Reads decimal digits, with an optional leading `+`: `UInt.parse("+42")` is 42. Fails with
+## `ParseError` if anything else is in `s` (including spaces and `-`), or if the value is outside
+## the range of UInt.
+pub fn parse(s: String) -> UInt fails ParseError {
+  parse_or_none(s) match {
+    Some(n) -> n
+    None    -> fail ParseError(input: s)
+  }
+}
+
+@intrinsic
+fn parse_or_none(s: String) -> Option[UInt]
+
+## `a + b`. `None` if the result is outside the range of UInt.
+@intrinsic
+pub fn checked_add(a: UInt, b: UInt) -> Option[UInt]
+
+## `a - b`. `None` if the result is below 0: `UInt.checked_sub(1, 2)` is `None`.
+@intrinsic
+pub fn checked_sub(a: UInt, b: UInt) -> Option[UInt]
+
+## Bitwise AND.
+@intrinsic
+pub fn bit_and(a: UInt, b: UInt) -> UInt
+
+## Bitwise OR.
+@intrinsic
+pub fn bit_or(a: UInt, b: UInt) -> UInt
+
+## Bitwise exclusive OR.
+@intrinsic
+pub fn bit_xor(a: UInt, b: UInt) -> UInt
+
+## Bitwise inversion.
+@intrinsic
+pub fn bit_not(n: UInt) -> UInt
+
+## 0 if `by` is 32 or more; a defect if `by` is negative.
+@intrinsic
+pub fn shift_left(n: UInt, by: Int) -> UInt
+
+## Logical shift: fills the high bits with 0. 0 if `by` is 32 or more; a defect if `by` is
+## negative.
+@intrinsic
+pub fn shift_right(n: UInt, by: Int) -> UInt
+
+## The first argument if they are equal.
+pub fn min(a: UInt, b: UInt) -> UInt {
+  a.compare(b) match {
+    Greater -> b
+    _       -> a
+  }
+}
+
+## The first argument if they are equal.
+pub fn max(a: UInt, b: UInt) -> UInt {
+  a.compare(b) match {
+    Less -> b
+    _    -> a
+  }
+}

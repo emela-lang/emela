@@ -1324,7 +1324,7 @@ impl<'a> BodyInfer<'a> {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
                 let ty = self.infer_expr(lhs);
                 self.check_expr(rhs, &ty);
-                self.require_numeric(&ty, span);
+                self.require_numeric(&ty, span, false);
                 ty
             }
             // Comparison: both sides have the same type, which satisfies Eq (`==`, `!=`) or Ord
@@ -1429,7 +1429,7 @@ impl<'a> BodyInfer<'a> {
             }
             UnaryOp::Neg => {
                 let ty = self.infer_expr(operand);
-                self.require_numeric(&ty, span);
+                self.require_numeric(&ty, span, true);
                 ty
             }
         }
@@ -1678,7 +1678,8 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
-    /// Integers get an Int-or-Int64 type variable, decided by context (spec 2.4).
+    /// Integers get a type variable bindable only to an integer type, decided by context
+    /// (`[lex.literal]`).
     fn lit_ty(&mut self, lit: &Literal, span: Span) -> Ty {
         match lit {
             Literal::Int(text) => {
@@ -1696,13 +1697,17 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
-    /// Requires `ty` to be Int, Int64 or Float (arithmetic operators, unary minus). Checked once
-    /// the body is inferred.
-    fn require_numeric(&mut self, ty: &Ty, span: Span) {
+    /// Requires `ty` to be an integer type or Float (arithmetic operators), or with `negate`, a
+    /// signed one (unary minus, `[fn.operator]`). Checked once the body is inferred.
+    fn require_numeric(&mut self, ty: &Ty, span: Span, negate: bool) {
         self.numbers.push(NumConstraint {
             ty: ty.clone(),
             span,
-            kind: NumKind::Numeric,
+            kind: if negate {
+                NumKind::Negate
+            } else {
+                NumKind::Numeric
+            },
             literal: None,
         });
     }
@@ -1721,8 +1726,15 @@ impl<'a> BodyInfer<'a> {
             };
             let ok = match (&ty, c.kind) {
                 (Ty::Error | Ty::Never, _) => continue,
-                (Ty::Prim(Prim::Int | Prim::Int64), _) => true,
-                (Ty::Prim(Prim::Float), NumKind::Numeric) => true,
+                (Ty::Prim(p), NumKind::Negate) if p.is_unsigned() => {
+                    self.diags.push(Diagnostic {
+                        span: Some(c.span),
+                        kind: DiagnosticKind::NegateUnsigned { ty: ty.clone() },
+                    });
+                    continue;
+                }
+                (Ty::Prim(p), _) if p.is_integer() => true,
+                (Ty::Prim(Prim::Float), NumKind::Numeric | NumKind::Negate) => true,
                 _ => false,
             };
             if !ok {
@@ -1785,10 +1797,12 @@ struct NumConstraint {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NumKind {
-    /// Int or Int64, for integer literals.
+    /// An integer type, for integer literals.
     Integer,
-    /// Int, Int64 or Float, for arithmetic operators and unary minus.
+    /// An integer type or Float, for arithmetic operators.
     Numeric,
+    /// Int, Int64 or Float, for unary minus (`[fn.operator]`).
+    Negate,
 }
 
 /// Whether an integer literal fits the type. In expressions negative numbers are unary minus, so
@@ -1798,6 +1812,9 @@ fn int_literal_fits(literal: &str, ty: &Ty) -> bool {
     let range = match ty {
         Ty::Prim(Prim::Int) => i32::MIN as i128..=i32::MAX as i128,
         Ty::Prim(Prim::Int64) => i64::MIN as i128..=i64::MAX as i128,
+        Ty::Prim(Prim::UInt8) => 0..=u8::MAX as i128,
+        Ty::Prim(Prim::UInt) => 0..=u32::MAX as i128,
+        Ty::Prim(Prim::UInt64) => 0..=u64::MAX as i128,
         _ => return true,
     };
     int_literal_value(literal).is_some_and(|n| range.contains(&n))

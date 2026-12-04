@@ -24,6 +24,10 @@ fn parse_or_none(s: String) -> Option[Int]
 @intrinsic
 pub fn checked_add(a: Int, b: Int) -> Option[Int]
 
+## `a - b`. `None` on overflow: `Int.checked_sub(-2147483647, 2)` is `None`.
+@intrinsic
+pub fn checked_sub(a: Int, b: Int) -> Option[Int]
+
 ## Reads as `flags.bit_and(MASK)`.
 @intrinsic
 pub fn bit_and(a: Int, b: Int) -> Int

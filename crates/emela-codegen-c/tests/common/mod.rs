@@ -24,11 +24,18 @@ use emela_codegen_c::{
 };
 use emela_core::Roots;
 
-/// The host side of `print`, and of `sleep` (`tests/programs/sleep.c`, a `suspend fn`).
+/// The host side of `print`, of `sleep` (`tests/programs/sleep.c`, a `suspend fn`), and of the
+/// functions of `tests/programs/unsigned.c`.
 pub const HELPER: &str = r#"#include <stdio.h>
 #include <stdint.h>
 #include "emela.h"
 void emela_test_print(const char *s) { puts(s); }
+uint8_t emela_test_half8(uint8_t n) { return n >> 1; }
+uint32_t emela_test_half32(uint32_t n) { return n >> 1; }
+uint64_t emela_test_half64(uint64_t n) { return n >> 1; }
+uint8_t emela_test_odd8(uint8_t n) { return (uint8_t)(n * 2 + 1); }
+uint32_t emela_test_odd32(uint32_t n) { return n * 2 + 1; }
+uint64_t emela_test_odd64(uint64_t n) { return n * 2 + 1; }
 static void emela_test_wake(em_task *task, void *ctx) { em_complete_int(task, (int32_t)(intptr_t)ctx); }
 void emela_test_sleep(int32_t ms, em_task *task) {
   em_after(ms, task, emela_test_wake, (void *)(intptr_t)ms);

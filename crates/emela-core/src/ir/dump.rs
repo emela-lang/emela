@@ -662,6 +662,9 @@ pub(crate) fn type_name(m: &Module, types: &TypeTable, ty: TypeId) -> String {
     match &types[ty] {
         Type::Int => "Int".into(),
         Type::Int64 => "Int64".into(),
+        Type::UInt8 => "UInt8".into(),
+        Type::UInt => "UInt".into(),
+        Type::UInt64 => "UInt64".into(),
         Type::Float => "Float".into(),
         Type::Bool => "Bool".into(),
         Type::String => "String".into(),
@@ -721,12 +724,15 @@ fn param_name(i: usize) -> String {
     char::from(b'A' + i as u8).to_string()
 }
 
-/// Int64 gets an `i64` suffix, and Float always has a decimal point or exponent. Bool is an IR
-/// builtin, so it prints as `true`, not Emela's `True`.
+/// Int64 gets an `i64` suffix and the unsigned types `u8`, `u32` and `u64`, and Float always has
+/// a decimal point or exponent. Bool is an IR builtin, so it prints as `true`, not Emela's `True`.
 fn lit_text(lit: &Lit) -> String {
     match lit {
         Lit::Int(n) => n.to_string(),
         Lit::Int64(n) => format!("{n}i64"),
+        Lit::UInt8(n) => format!("{n}u8"),
+        Lit::UInt(n) => format!("{n}u32"),
+        Lit::UInt64(n) => format!("{n}u64"),
         Lit::Float(x) => format!("{x:?}"),
         Lit::Bool(b) => b.to_string(),
         Lit::String(s) => format!("{s:?}"),
@@ -756,6 +762,9 @@ fn op_ty(ty: OpTy) -> &'static str {
     match ty {
         OpTy::Int => "Int",
         OpTy::Int64 => "Int64",
+        OpTy::UInt8 => "UInt8",
+        OpTy::UInt => "UInt",
+        OpTy::UInt64 => "UInt64",
         OpTy::Float => "Float",
         OpTy::Bool => "Bool",
         OpTy::String => "String",

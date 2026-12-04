@@ -273,6 +273,15 @@ const MODULES: &[RuntimeModule] = &[
         emit: alloc::emit,
         used: alloc::drop_block_used,
     },
+    // The unsigned integer types, appended last for the same reason: a program that does not use
+    // them keeps every function index (and the bytes) of the modules before this one.
+    RuntimeModule {
+        funcs: number::unsigned::FUNCS,
+        locals: number::unsigned::locals,
+        setup: no_setup,
+        emit: number::unsigned::emit,
+        used: number::unsigned::used,
+    },
 ];
 
 /// Reserves the runtime functions in the function index space.

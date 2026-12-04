@@ -1107,6 +1107,24 @@ fn main() {
 }
 "##,
     ),
+    // `[fn.operator]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`: shared with the C programs,
+    // so the three targets compute the same unsigned values.
+    (
+        "unsigned",
+        include_str!("../../emela-codegen-c/tests/programs/unsigned.emel"),
+    ),
+    (
+        "unsigned_div_zero",
+        include_str!("../../emela-codegen-c/tests/programs/unsigned_div_zero.emel"),
+    ),
+    (
+        "unsigned64_rem_zero",
+        include_str!("../../emela-codegen-c/tests/programs/unsigned64_rem_zero.emel"),
+    ),
+    (
+        "unsigned_shift_negative",
+        include_str!("../../emela-codegen-c/tests/programs/unsigned_shift_negative.emel"),
+    ),
     (
         "http_values",
         // Shared with the C programs, so the three targets run the same requests and responses.

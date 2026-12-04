@@ -104,6 +104,12 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::Int64ShiftLeft
         | Builtin::Int64ShiftRight
         | Builtin::Int64ShiftRightUnsigned
+        | Builtin::UInt8ShiftLeft
+        | Builtin::UInt8ShiftRight
+        | Builtin::UIntShiftLeft
+        | Builtin::UIntShiftRight
+        | Builtin::UInt64ShiftLeft
+        | Builtin::UInt64ShiftRight
         // NaN, infinities and values out of the range of Int (spec 16.1).
         | Builtin::FloatFloor
         | Builtin::FloatCeil
@@ -152,6 +158,7 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::IntToString
         | Builtin::IntParse
         | Builtin::IntCheckedAdd
+        | Builtin::IntCheckedSub
         | Builtin::IntBitAnd
         | Builtin::IntBitOr
         | Builtin::IntBitXor
@@ -163,6 +170,46 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::Int64BitOr
         | Builtin::Int64BitXor
         | Builtin::Int64BitNot
+        | Builtin::Int64CheckedAdd
+        | Builtin::Int64CheckedSub
+        // The conversions are total or give `None`, and the arithmetic wraps or gives `None`.
+        | Builtin::UInt8ToInt
+        | Builtin::UInt8FromInt
+        | Builtin::UInt8FromIntBits
+        | Builtin::UInt8ToString
+        | Builtin::UInt8Parse
+        | Builtin::UInt8CheckedAdd
+        | Builtin::UInt8CheckedSub
+        | Builtin::UInt8BitAnd
+        | Builtin::UInt8BitOr
+        | Builtin::UInt8BitXor
+        | Builtin::UInt8BitNot
+        | Builtin::UIntToInt64
+        | Builtin::UIntFromInt64
+        | Builtin::UIntFromIntBits
+        | Builtin::UIntToIntBits
+        | Builtin::UIntToString
+        | Builtin::UIntParse
+        | Builtin::UIntCheckedAdd
+        | Builtin::UIntCheckedSub
+        | Builtin::UIntBitAnd
+        | Builtin::UIntBitOr
+        | Builtin::UIntBitXor
+        | Builtin::UIntBitNot
+        | Builtin::UInt64FromUInt
+        | Builtin::UInt64ToUInt
+        | Builtin::UInt64FromInt64
+        | Builtin::UInt64ToInt64
+        | Builtin::UInt64FromInt64Bits
+        | Builtin::UInt64ToInt64Bits
+        | Builtin::UInt64ToString
+        | Builtin::UInt64Parse
+        | Builtin::UInt64CheckedAdd
+        | Builtin::UInt64CheckedSub
+        | Builtin::UInt64BitAnd
+        | Builtin::UInt64BitOr
+        | Builtin::UInt64BitXor
+        | Builtin::UInt64BitNot
         | Builtin::FloatToString
         | Builtin::FloatFromInt
         | Builtin::FloatParse
@@ -218,7 +265,10 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
 /// Whether an integer division or remainder needs a test for a zero divisor.
 fn needs_zero_test(op: PrimOp, ty: PrimTy, args: &[Operand]) -> bool {
     matches!(op, PrimOp::Div | PrimOp::Rem)
-        && matches!(ty, PrimTy::I32 | PrimTy::I64)
+        && matches!(
+            ty,
+            PrimTy::I32 | PrimTy::I64 | PrimTy::U8 | PrimTy::U32 | PrimTy::U64
+        )
         && !matches!(
             args.get(1),
             Some(Operand::Const(Const::Int(n))) if *n != 0
@@ -674,7 +724,7 @@ impl<'a> Explicit<'a> {
     fn zero_test(&mut self, ty: PrimTy, divisor: &Operand, stmts: &mut Vec<StmtId>) {
         let divisor = self.c.operand(&mut self.out, divisor);
         let zero = match ty {
-            PrimTy::I64 => Const::Int64(0),
+            PrimTy::I64 | PrimTy::U64 => Const::Int64(0),
             _ => Const::Int(0),
         };
         let z = self.out.vars.alloc(VarData {

@@ -8,8 +8,9 @@
 //!
 //! An external function becomes a wrapper that calls the host function. Thrown exceptions become
 //! defects (spec 12.5), lone surrogates in strings received from the host are replaced with
-//! U+FFFD (spec 12.5), and a Bytes received from the host is checked to be a `Uint8Array` and
-//! copied (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
+//! U+FFFD (spec 12.5), an unsigned integer received from the host is checked to be in the range of
+//! its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
+//! (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
 //! Promise the host returns, passing an AbortSignal as the last argument (spec 12.2).
 
 use emela_core::{
@@ -413,9 +414,10 @@ impl Emitter<'_> {
 
     /// The JS expression converting `v` (a JS expression, used once) of type `ty` across the
     /// boundary in direction `dir` (spec 12.4, 12.5). Strings from the host are made well formed,
-    /// Bytes and Arrays from the host are checked and copied, an Array's elements converted one by
-    /// one (`[target.js.value]`), and callbacks are wrapped to convert their arguments and
-    /// results; other values pass as is. `site` says what `v` is, for the defect message of a
+    /// unsigned integers from the host are checked to be in the range of their type, Bytes and
+    /// Arrays from the host are checked and copied, an Array's elements converted one by one
+    /// (`[target.js.value]`), and callbacks are wrapped to convert their arguments and results;
+    /// other values pass as is. `site` says what `v` is, for the defect message of a
     /// value that is not a `Uint8Array` or not an array (also when it is an element of an
     /// Array).
     fn convert(&mut self, ty: TypeId, v: &str, dir: Dir, depth: usize, site: &Site<'_>) -> String {
@@ -430,6 +432,30 @@ impl Emitter<'_> {
                     Site::Arg(f, x) => format!("argument `{x}` of `{f}` is not a `Uint8Array`"),
                 };
                 format!("{}({v}, {})", self.rt("$hostBytes"), js_string(&message))
+            }
+            (Type::UInt8 | Type::UInt | Type::UInt64, Dir::FromHost) => {
+                let (name, max) = match m.ty(ty) {
+                    Type::UInt8 => ("UInt8", "255"),
+                    Type::UInt => ("UInt", "4294967295"),
+                    _ => ("UInt64", ""),
+                };
+                let message = match site {
+                    Site::Return(f) => format!(
+                        "external function `{f}` returned a value outside the range of `{name}`"
+                    ),
+                    Site::Arg(f, x) => {
+                        format!("argument `{x}` of `{f}` is outside the range of `{name}`")
+                    }
+                };
+                if max.is_empty() {
+                    format!("{}({v}, {})", self.rt("$hostUint64"), js_string(&message))
+                } else {
+                    format!(
+                        "{}({v}, {max}, {})",
+                        self.rt("$hostUint"),
+                        js_string(&message)
+                    )
+                }
             }
             (Type::Array(elem), Dir::FromHost) => {
                 let message = match site {
