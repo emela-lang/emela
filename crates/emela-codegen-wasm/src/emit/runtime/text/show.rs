@@ -420,24 +420,39 @@ fn int_to_string(b: &mut Builder, ins: &mut InstructionSink) {
 }
 
 fn int64_to_string(b: &mut Builder, ins: &mut InstructionSink) {
+    int64_digits(b, ins, true);
+}
+
+/// The decimal digits of the `i64` in param 0, read in two's complement with a `-` if negative
+/// when `signed`, and as unsigned otherwise (`UInt64.to_string`). The locals are those of
+/// `int64_to_string`.
+pub(in crate::emit::runtime) fn int64_digits(
+    b: &mut Builder,
+    ins: &mut InstructionSink,
+    signed: bool,
+) {
     const NEG: u32 = 1;
     const I: u32 = 2;
     const P: u32 = 3;
     const LEN: u32 = 4;
     const J: u32 = 5;
     const U: u32 = 6;
-    ins.local_get(0);
-    ins.i64_const(0);
-    ins.i64_lt_s();
-    ins.local_set(NEG);
-    ins.local_get(NEG);
-    ins.if_(BlockType::Result(ValType::I64));
-    ins.i64_const(0);
-    ins.local_get(0);
-    ins.i64_sub();
-    ins.else_();
-    ins.local_get(0);
-    ins.end();
+    if signed {
+        ins.local_get(0);
+        ins.i64_const(0);
+        ins.i64_lt_s();
+        ins.local_set(NEG);
+        ins.local_get(NEG);
+        ins.if_(BlockType::Result(ValType::I64));
+        ins.i64_const(0);
+        ins.local_get(0);
+        ins.i64_sub();
+        ins.else_();
+        ins.local_get(0);
+        ins.end();
+    } else {
+        ins.local_get(0);
+    }
     ins.local_set(U);
     ins.i32_const((DIGITS64 + 24) as i32);
     ins.local_set(I);
@@ -465,16 +480,18 @@ fn int64_to_string(b: &mut Builder, ins: &mut InstructionSink) {
     ins.br(0);
     ins.end();
     ins.end();
-    ins.local_get(NEG);
-    ins.if_(BlockType::Empty);
-    ins.local_get(I);
-    ins.i32_const(1);
-    ins.i32_sub();
-    ins.local_set(I);
-    ins.local_get(I);
-    ins.i32_const(b'-' as i32);
-    ins.i32_store8(mem(0, 1));
-    ins.end();
+    if signed {
+        ins.local_get(NEG);
+        ins.if_(BlockType::Empty);
+        ins.local_get(I);
+        ins.i32_const(1);
+        ins.i32_sub();
+        ins.local_set(I);
+        ins.local_get(I);
+        ins.i32_const(b'-' as i32);
+        ins.i32_store8(mem(0, 1));
+        ins.end();
+    }
     ins.i32_const((DIGITS64 + 24) as i32);
     ins.local_get(I);
     ins.i32_sub();

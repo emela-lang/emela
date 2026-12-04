@@ -1,7 +1,7 @@
 ---
 title: Unsigned integer types UInt8, UInt and UInt64
 authors: [Alliana]
-status: accepted
+status: implemented
 issue:
 touches: [data.basic, lex.literal, fn.operator, trait.builtin, ext.boundary, lib.prelude, lib.api-rules, api.int, api.int64, api.uint8, api.uint, api.uint64, api.std.dynamic, api.std.dynamic.number, api.std.shape, target.number, target.js.value, target.native, diag.list]
 requires: []
@@ -113,8 +113,8 @@ The three types are boundary types of external functions (`[ext.boundary]`, `[ta
 
 ## Diagnostics
 
-- [ ] No new code. A literal out of range stays E3004.
-- [ ] E3003 also covers unary minus on an unsigned type (``unary minus cannot be applied to `UInt` ``). Where an integer is required, the message lists the five types (``expected an integer (`Int`, `Int64`, `UInt8`, `UInt` or `UInt64`), found `Float` ``).
+- [x] No new code. A literal out of range stays E3004.
+- [x] E3003 also covers unary minus on an unsigned type (``unary minus cannot be applied to `UInt` ``). Where an integer is required, the message lists the five types (``expected an integer (`Int`, `Int64`, `UInt8`, `UInt` or `UInt64`), found `Float` ``).
 
 ## Compatibility
 

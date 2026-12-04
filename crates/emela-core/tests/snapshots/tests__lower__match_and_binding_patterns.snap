@@ -84,6 +84,9 @@ enum Std.Shape.Shape {
   Bool
   Int
   Int64
+  UInt8
+  UInt
+  UInt64
   Float
   String
   Bytes
@@ -463,6 +466,18 @@ fn Int: Eq.eq(self%0: Int, other%1: Int) -> Bool {
 
 fn Int64: Eq.eq(self%0: Int64, other%1: Int64) -> Bool {
   (self%0 ==[Int64] other%1)
+}
+
+fn UInt8: Eq.eq(self%0: UInt8, other%1: UInt8) -> Bool {
+  (self%0 ==[UInt8] other%1)
+}
+
+fn UInt: Eq.eq(self%0: UInt, other%1: UInt) -> Bool {
+  (self%0 ==[UInt] other%1)
+}
+
+fn UInt64: Eq.eq(self%0: UInt64, other%1: UInt64) -> Bool {
+  (self%0 ==[UInt64] other%1)
 }
 
 fn Float: Eq.eq(self%0: Float, other%1: Float) -> Bool {

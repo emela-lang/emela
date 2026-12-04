@@ -77,16 +77,19 @@ pub fn bundled_path(module: &str) -> PathBuf {
 }
 
 /// Pushes one directory per segment of a module name and the file of the last one, each in
-/// lowercase with `_` before an inner capital (`FileSystem` is `file_system`).
+/// lowercase with `_` before an inner capital that follows a letter in lowercase or a digit
+/// (`FileSystem` is `file_system`, and `UInt8` is `uint8`, the file of `[api.uint8]`).
 fn push_module_path(path: &mut PathBuf, module: &str) {
     let segments: Vec<&str> = module.split('.').collect();
     for (i, segment) in segments.iter().enumerate() {
         let mut file = String::new();
-        for (j, c) in segment.chars().enumerate() {
-            if c.is_ascii_uppercase() && j > 0 {
+        let mut previous: Option<char> = None;
+        for c in segment.chars() {
+            if c.is_ascii_uppercase() && previous.is_some_and(|p| !p.is_ascii_uppercase()) {
                 file.push('_');
             }
             file.push(c.to_ascii_lowercase());
+            previous = Some(c);
         }
         if i + 1 == segments.len() {
             file.push_str(".emel");
@@ -758,5 +761,22 @@ mod tests {
             Path::new("src/main.emel")
         ));
         assert!(!same_path(Path::new("src/a.emel"), Path::new("src/b.emel")));
+    }
+
+    /// The copy of a bundled module is at the path of its source under `lib/`
+    /// (`[lsp.bundled-source]`), also for a name with consecutive capitals.
+    #[test]
+    fn bundled_paths_are_the_paths_of_the_sources() {
+        for (module, path) in [
+            ("List", "core/list.emel"),
+            ("Int64", "core/int64.emel"),
+            ("UInt8", "core/uint8.emel"),
+            ("UInt", "core/uint.emel"),
+            ("UInt64", "core/uint64.emel"),
+            ("Std.FileSystem", "std/file_system.emel"),
+            ("Std.Dynamic.Number", "std/dynamic/number.emel"),
+        ] {
+            assert_eq!(bundled_path(module), PathBuf::from(path), "{module}");
+        }
     }
 }

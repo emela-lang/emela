@@ -912,6 +912,15 @@ impl PrimOp {
 pub enum PrimTy {
     I32,
     I64,
+    /// UInt8: a value from 0 to 255 in an `i32`. `+`, `-` and `*` keep the low 8 bits; `/`, `%`
+    /// and the comparisons are those of `i32`, which agree on these values (`[fn.operator]`).
+    U8,
+    /// UInt: the 32 bits of the value in an `i32`. `+`, `-` and `*` are those of `i32`; `/`, `%`
+    /// and the comparisons are unsigned.
+    U32,
+    /// UInt64: the 64 bits of the value in an `i64`. `+`, `-` and `*` are those of `i64`; `/`,
+    /// `%` and the comparisons are unsigned.
+    U64,
     F64,
     String,
 }
@@ -919,8 +928,8 @@ pub enum PrimTy {
 impl PrimTy {
     pub fn repr(self) -> Repr {
         match self {
-            PrimTy::I32 => Repr::I32,
-            PrimTy::I64 => Repr::I64,
+            PrimTy::I32 | PrimTy::U8 | PrimTy::U32 => Repr::I32,
+            PrimTy::I64 | PrimTy::U64 => Repr::I64,
             PrimTy::F64 => Repr::F64,
             PrimTy::String => Repr::Ref,
         }
@@ -930,6 +939,9 @@ impl PrimTy {
         match self {
             PrimTy::I32 => "i32",
             PrimTy::I64 => "i64",
+            PrimTy::U8 => "u8",
+            PrimTy::U32 => "u32",
+            PrimTy::U64 => "u64",
             PrimTy::F64 => "f64",
             PrimTy::String => "string",
         }

@@ -490,7 +490,13 @@ impl Lower<'_> {
                 });
                 self.term(Term::Unreachable);
             }
-            Type::Int | Type::Int64 | Type::String | Type::Float => {
+            Type::Int
+            | Type::Int64
+            | Type::UInt8
+            | Type::UInt
+            | Type::UInt64
+            | Type::String
+            | Type::Float => {
                 let lit_of = |r: &Row| match r.test_on(v) {
                     Some(PatRef::P(Pat::Lit(lit))) => lit_const(lit),
                     _ => None,
@@ -503,7 +509,12 @@ impl Lower<'_> {
                         lits.push(c);
                     }
                 }
-                let switch = matches!(self.ty(ty), Type::Int | Type::Int64);
+                // An unsigned literal is held as its bits (`lit_val`). A switch only tests its
+                // keys for equality, which is the same on the bits.
+                let switch = matches!(
+                    self.ty(ty),
+                    Type::Int | Type::Int64 | Type::UInt8 | Type::UInt | Type::UInt64
+                );
                 let mut cases = Vec::new();
                 for lit in lits {
                     let sub: Vec<Row> = rows

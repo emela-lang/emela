@@ -363,7 +363,28 @@ em_ref em_box_value(const void *value, const em_desc *desc);
 em_ref em_int_to_string(int32_t n);
 em_ref em_int_parse(em_ref s);
 em_ref em_int_checked_add(int32_t a, int32_t b);
+em_ref em_int_checked_sub(int32_t a, int32_t b);
 em_ref em_int64_to_string(int64_t n);
+em_ref em_int64_checked_add(int64_t a, int64_t b);
+em_ref em_int64_checked_sub(int64_t a, int64_t b);
+/* The unsigned types (`[api.uint8]`, `[api.uint]`, `[api.uint64]`). A UInt8 or a UInt is held as
+ * its bits in an `int32_t`, and a UInt64 in an `int64_t`. */
+em_ref em_uint_to_string(int32_t n);
+em_ref em_uint64_to_string(int64_t n);
+/* `parse` of UInt8 and UInt: decimal digits with an optional `+`, at most `max`. */
+em_ref em_uint_parse(em_ref s, uint32_t max);
+em_ref em_uint64_parse(em_ref s);
+/* `Some(n)` if `lo <= n <= hi`, else `None`; for the conversions that give an Option. */
+em_ref em_int_in_range(int32_t n, int32_t lo, int32_t hi);
+em_ref em_int64_to_uint_in_range(int64_t n, int64_t lo, int64_t hi);
+/* `Some(n)` if `n` is not negative as an `int64_t`: `UInt64.from_int64` and `UInt64.to_int64`. */
+em_ref em_int64_if_nonnegative(int64_t n);
+em_ref em_uint64_to_uint(int64_t n);
+em_ref em_uint8_checked_add(int32_t a, int32_t b);
+em_ref em_uint_checked_add(int32_t a, int32_t b);
+em_ref em_uint_checked_sub(int32_t a, int32_t b);
+em_ref em_uint64_checked_add(int64_t a, int64_t b);
+em_ref em_uint64_checked_sub(int64_t a, int64_t b);
 em_ref em_float_to_string(double x);
 em_ref em_float_parse(em_ref s);
 int32_t em_float_floor(double x);

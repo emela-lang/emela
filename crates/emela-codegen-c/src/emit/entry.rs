@@ -141,7 +141,7 @@ impl Emitter<'_> {
                             &self.values,
                         )
                         .unwrap_or_else(|| "0".to_owned()),
-                        _ => a,
+                        _ => format!("{}{a}", t.to_bits()),
                     });
                 }
                 let value = call(&fname, &args);
@@ -160,7 +160,7 @@ impl Emitter<'_> {
                         w.assign(&result, &call("em_host_get", ["r"]));
                         w.stmt(&call("em_drop", ["r"]));
                     }
-                    _ => w.assign(&result, "r"),
+                    _ => w.assign(&result, &format!("{}r", ret_ty.to_c())),
                 }
                 w.ret(Some("w"));
             });

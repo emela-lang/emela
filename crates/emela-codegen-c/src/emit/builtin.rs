@@ -227,10 +227,29 @@ impl Emitter<'_> {
             Builtin::IntToString => named("em_int_to_string"),
             Builtin::IntParse => named("em_int_parse"),
             Builtin::IntCheckedAdd => named("em_int_checked_add"),
-            Builtin::IntBitAnd | Builtin::Int64BitAnd => format!("({} & {})", a[0], a[1]),
-            Builtin::IntBitOr | Builtin::Int64BitOr => format!("({} | {})", a[0], a[1]),
-            Builtin::IntBitXor | Builtin::Int64BitXor => format!("({} ^ {})", a[0], a[1]),
-            Builtin::IntBitNot | Builtin::Int64BitNot => format!("(~{})", a[0]),
+            Builtin::IntCheckedSub => named("em_int_checked_sub"),
+            // An unsigned value is its bits (`emela_lir::repr_of`), so the bitwise operations are
+            // those of the signed types, and inverting a UInt8 keeps its low 8 bits.
+            Builtin::IntBitAnd
+            | Builtin::Int64BitAnd
+            | Builtin::UInt8BitAnd
+            | Builtin::UIntBitAnd
+            | Builtin::UInt64BitAnd => format!("({} & {})", a[0], a[1]),
+            Builtin::IntBitOr
+            | Builtin::Int64BitOr
+            | Builtin::UInt8BitOr
+            | Builtin::UIntBitOr
+            | Builtin::UInt64BitOr => format!("({} | {})", a[0], a[1]),
+            Builtin::IntBitXor
+            | Builtin::Int64BitXor
+            | Builtin::UInt8BitXor
+            | Builtin::UIntBitXor
+            | Builtin::UInt64BitXor => format!("({} ^ {})", a[0], a[1]),
+            Builtin::IntBitNot
+            | Builtin::Int64BitNot
+            | Builtin::UIntBitNot
+            | Builtin::UInt64BitNot => format!("(~{})", a[0]),
+            Builtin::UInt8BitNot => format!("(~{} & 0xFF)", a[0]),
             Builtin::IntShiftLeft => named("em_ishl"),
             Builtin::IntShiftRight => named("em_ishr"),
             Builtin::IntShiftRightUnsigned => named("em_iushr"),
@@ -240,6 +259,43 @@ impl Emitter<'_> {
             Builtin::Int64ShiftLeft => named("em_lshl"),
             Builtin::Int64ShiftRight => named("em_lshr"),
             Builtin::Int64ShiftRightUnsigned => named("em_lushr"),
+            Builtin::Int64CheckedAdd => named("em_int64_checked_add"),
+            Builtin::Int64CheckedSub => named("em_int64_checked_sub"),
+            // A UInt8 is below 256, so shifting it left by 8 or more leaves no low bits, and
+            // shifting it right as a 32-bit value fills with 0.
+            Builtin::UInt8ShiftLeft => format!("(em_ishl({}, {}) & 0xFF)", a[0], a[1]),
+            Builtin::UInt8ShiftRight | Builtin::UIntShiftRight => named("em_iushr"),
+            Builtin::UIntShiftLeft => named("em_ishl"),
+            Builtin::UInt64ShiftLeft => named("em_lshl"),
+            Builtin::UInt64ShiftRight => named("em_lushr"),
+            Builtin::UInt8ToInt
+            | Builtin::UIntFromIntBits
+            | Builtin::UIntToIntBits
+            | Builtin::UInt64FromInt64Bits
+            | Builtin::UInt64ToInt64Bits => format!("({})", a[0]),
+            Builtin::UInt8FromInt => call("em_int_in_range", [a[0].as_str(), "0", "255"]),
+            Builtin::UInt8FromIntBits => format!("({} & 0xFF)", a[0]),
+            Builtin::UInt8ToString => named("em_int_to_string"),
+            Builtin::UInt8Parse => call("em_uint_parse", [a[0].as_str(), "255"]),
+            Builtin::UInt8CheckedAdd => named("em_uint8_checked_add"),
+            Builtin::UInt8CheckedSub | Builtin::UIntCheckedSub => named("em_uint_checked_sub"),
+            Builtin::UIntToInt64 | Builtin::UInt64FromUInt => {
+                format!("(int64_t)(uint32_t){}", a[0])
+            }
+            Builtin::UIntFromInt64 => call(
+                "em_int64_to_uint_in_range",
+                [a[0].as_str(), "0", "4294967295LL"],
+            ),
+            Builtin::UIntToString => named("em_uint_to_string"),
+            Builtin::UIntParse => call("em_uint_parse", [a[0].as_str(), "4294967295u"]),
+            Builtin::UIntCheckedAdd => named("em_uint_checked_add"),
+            Builtin::UInt64ToUInt => named("em_uint64_to_uint"),
+            // Not negative as an Int64 is below 2^63 as a UInt64.
+            Builtin::UInt64FromInt64 | Builtin::UInt64ToInt64 => named("em_int64_if_nonnegative"),
+            Builtin::UInt64ToString => named("em_uint64_to_string"),
+            Builtin::UInt64Parse => named("em_uint64_parse"),
+            Builtin::UInt64CheckedAdd => named("em_uint64_checked_add"),
+            Builtin::UInt64CheckedSub => named("em_uint64_checked_sub"),
             Builtin::FloatToString => named("em_float_to_string"),
             Builtin::FloatFromInt => format!("(double){}", a[0]),
             Builtin::FloatParse => named("em_float_parse"),

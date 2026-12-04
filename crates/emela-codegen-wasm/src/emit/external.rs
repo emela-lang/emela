@@ -54,8 +54,9 @@ impl<'m> Builder<'m> {
 
     fn host_val(&self, ty: TypeId) -> Option<ValType> {
         Some(match self.core().ty(ty) {
-            Type::Int | Type::Bool => ValType::I32,
-            Type::Int64 => ValType::I64,
+            // An unsigned value is its bits (`emela_lir::repr_of`).
+            Type::Int | Type::UInt8 | Type::UInt | Type::Bool => ValType::I32,
+            Type::Int64 | Type::UInt64 => ValType::I64,
             Type::Float => ValType::F64,
             _ => return None,
         })

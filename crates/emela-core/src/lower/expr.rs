@@ -5,7 +5,7 @@ use emela_resolve::hir::{
     Arg, Arm as HirArm, BinaryOp, Block, DefId, DefKind, ExprId, ExprKind, Item, Literal,
     LocalKind, PatId, PatKind, Res, Span, Stmt, StrPart as HirStrPart, UnaryOp, int_literal_value,
 };
-use emela_types::{Row, Tag, Ty};
+use emela_types::{Prim, Row, Tag, Ty};
 use la_arena::ArenaMap;
 
 use crate::ir::{
@@ -354,17 +354,19 @@ impl<'a> Lowerer<'a> {
         Expr::Lit(self.lit_value(self.expr_ty(id), lit))
     }
 
-    /// The type (Int or Int64) decides an integer's width. The range was checked by the type
-    /// checker (E3004).
+    /// The integer type decides an integer's width. The range was checked by the type checker
+    /// (E3004).
     pub(super) fn lit_value(&self, ty: &Ty, lit: &Literal) -> Lit {
         match lit {
             Literal::Int(text) => {
                 let n = int_literal_value(text)
                     .expect("an integer whose range the type checker checked");
-                if *ty == Ty::INT64 {
-                    Lit::Int64(n as i64)
-                } else {
-                    Lit::Int(n as i32)
+                match ty {
+                    Ty::Prim(Prim::Int64) => Lit::Int64(n as i64),
+                    Ty::Prim(Prim::UInt8) => Lit::UInt8(n as u8),
+                    Ty::Prim(Prim::UInt) => Lit::UInt(n as u32),
+                    Ty::Prim(Prim::UInt64) => Lit::UInt64(n as u64),
+                    _ => Lit::Int(n as i32),
                 }
             }
             Literal::Float(text) => Lit::Float(text.parse().expect("a float checked by the lexer")),

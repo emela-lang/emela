@@ -484,10 +484,15 @@ impl<'a, 't> Walker<'a, 't> {
             } => {
                 let mut summary = self.expr(lhs, mode);
                 summary.join_assign(self.expr(rhs, mode));
-                // A defect on a zero divisor. Int and Int64 only: Float division by zero is IEEE,
-                // and the minimum value divided by -1 wraps around (spec 16.1). The divisor is
-                // not inspected: this is not a constant folder.
-                if matches!(op, BinOp::Div | BinOp::Rem) && matches!(ty, OpTy::Int | OpTy::Int64) {
+                // A defect on a zero divisor. The integer types only: Float division by zero is
+                // IEEE, and the minimum value divided by -1 wraps around (spec 16.1). The divisor
+                // is not inspected: this is not a constant folder.
+                if matches!(op, BinOp::Div | BinOp::Rem)
+                    && matches!(
+                        ty,
+                        OpTy::Int | OpTy::Int64 | OpTy::UInt8 | OpTy::UInt | OpTy::UInt64
+                    )
+                {
                     summary.may_defect = true;
                 }
                 summary
@@ -653,6 +658,12 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
             | Builtin::Int64ShiftLeft
             | Builtin::Int64ShiftRight
             | Builtin::Int64ShiftRightUnsigned
+            | Builtin::UInt8ShiftLeft
+            | Builtin::UInt8ShiftRight
+            | Builtin::UIntShiftLeft
+            | Builtin::UIntShiftRight
+            | Builtin::UInt64ShiftLeft
+            | Builtin::UInt64ShiftRight
             // NaN, infinities and values out of the range of Int (spec 16.1).
             | Builtin::FloatFloor
             | Builtin::FloatCeil

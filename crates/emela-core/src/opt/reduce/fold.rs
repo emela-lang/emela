@@ -91,7 +91,9 @@ fn fold_expr(e: &Expr) -> Outcome {
     }
 }
 
-/// `lhs op rhs` on two literals, computed with wrapping for Int and Int64 (spec `[target.number]`).
+/// `lhs op rhs` on two literals, computed with wrapping for the integer types (spec
+/// `[target.number]`), and with unsigned division and comparison for the unsigned types
+/// (`[fn.operator]`).
 ///
 /// A division or remainder by zero is a defect at run time, not a value: it is left in the
 /// program, so a program that divides by zero still fails when it is built with the passes on.
@@ -102,6 +104,19 @@ fn fold_binary(op: BinOp, ty: OpTy, lhs: &Expr, rhs: &Expr) -> Outcome {
         }
         (OpTy::Int64, Expr::Lit(Lit::Int64(a)), Expr::Lit(Lit::Int64(b))) => {
             fold_int64(op, *a, *b).into_outcome()
+        }
+        (OpTy::UInt8, Expr::Lit(Lit::UInt8(a)), Expr::Lit(Lit::UInt8(b))) => {
+            fold_unsigned(op, u64::from(*a), u64::from(*b), 8, |n| Lit::UInt8(n as u8))
+                .into_outcome()
+        }
+        (OpTy::UInt, Expr::Lit(Lit::UInt(a)), Expr::Lit(Lit::UInt(b))) => {
+            fold_unsigned(op, u64::from(*a), u64::from(*b), 32, |n| {
+                Lit::UInt(n as u32)
+            })
+            .into_outcome()
+        }
+        (OpTy::UInt64, Expr::Lit(Lit::UInt64(a)), Expr::Lit(Lit::UInt64(b))) => {
+            fold_unsigned(op, *a, *b, 64, Lit::UInt64).into_outcome()
         }
         (OpTy::Bool, Expr::Lit(Lit::Bool(a)), Expr::Lit(Lit::Bool(b))) => {
             match compare_bool(op, *a, *b) {
@@ -176,6 +191,29 @@ fn fold_int64(op: BinOp, a: i64, b: i64) -> Value {
     }
 }
 
+/// `a op b` on two literals of the unsigned type of `bits` bits, held as `u64`: `+`, `-` and `*`
+/// wrap modulo 2^bits, and `/`, `%` and the comparisons are unsigned (`[fn.operator]`). `make`
+/// gives the literal of the type.
+fn fold_unsigned(op: BinOp, a: u64, b: u64, bits: u32, make: fn(u64) -> Lit) -> Value {
+    let mask = u64::MAX >> (64 - bits);
+    match op {
+        BinOp::Add => Value::Folded(make(a.wrapping_add(b) & mask)),
+        BinOp::Sub => Value::Folded(make(a.wrapping_sub(b) & mask)),
+        BinOp::Mul => Value::Folded(make(a.wrapping_mul(b) & mask)),
+        BinOp::Div if b == 0 => Value::Deopt,
+        BinOp::Rem if b == 0 => Value::Deopt,
+        BinOp::Div => Value::Folded(make(a / b)),
+        BinOp::Rem => Value::Folded(make(a % b)),
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            match compare(op, a, b) {
+                Some(value) => Value::Folded(Lit::Bool(value)),
+                None => Value::Keep,
+            }
+        }
+        BinOp::And | BinOp::Or => Value::Keep,
+    }
+}
+
 /// The comparison `a op b` of two ordered integers, or `None` for an operator that does not
 /// compare.
 fn compare<T: PartialOrd>(op: BinOp, a: T, b: T) -> Option<bool> {
@@ -220,7 +258,7 @@ fn fold_unary(op: UnOp, ty: OpTy, operand: &Expr) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{int, int64};
+    use crate::build::{int, int64, uint, uint8, uint64};
 
     fn binary(op: BinOp, ty: OpTy, lhs: Expr, rhs: Expr) -> Expr {
         Expr::Binary {
@@ -316,5 +354,54 @@ mod tests {
             fold_expr(&unary(UnOp::Neg, OpTy::Float, float(0.0))),
             Outcome::Folded(Expr::Lit(Lit::Float(v))) if v == 0.0 && v.is_sign_negative()
         ));
+    }
+
+    /// The unsigned types wrap modulo 2^n and divide and compare as unsigned (`[fn.operator]`).
+    #[test]
+    fn unsigned_arithmetic_wraps_and_compares_as_unsigned() {
+        let cases = [
+            (
+                binary(BinOp::Add, OpTy::UInt8, uint8(250), uint8(10)),
+                Lit::UInt8(4),
+            ),
+            (
+                binary(BinOp::Sub, OpTy::UInt8, uint8(0), uint8(1)),
+                Lit::UInt8(255),
+            ),
+            (
+                binary(BinOp::Mul, OpTy::UInt, uint(3_000_000_000), uint(3)),
+                Lit::UInt(410_065_408),
+            ),
+            (
+                binary(BinOp::Div, OpTy::UInt, uint(u32::MAX), uint(3)),
+                Lit::UInt(1_431_655_765),
+            ),
+            (
+                binary(BinOp::Sub, OpTy::UInt64, uint64(0), uint64(1)),
+                Lit::UInt64(u64::MAX),
+            ),
+            (
+                binary(BinOp::Rem, OpTy::UInt64, uint64(u64::MAX), uint64(10)),
+                Lit::UInt64(5),
+            ),
+            (
+                binary(BinOp::Gt, OpTy::UInt, uint(2_147_483_648), uint(1)),
+                Lit::Bool(true),
+            ),
+            (
+                binary(BinOp::Lt, OpTy::UInt64, uint64(u64::MAX), uint64(1)),
+                Lit::Bool(false),
+            ),
+        ];
+        for (e, expected) in cases {
+            assert!(
+                matches!(fold_expr(&e), Outcome::Folded(Expr::Lit(ref lit)) if *lit == expected),
+                "{e:?}"
+            );
+        }
+        for op in [BinOp::Div, BinOp::Rem] {
+            let e = binary(op, OpTy::UInt, uint(1), uint(0));
+            assert!(matches!(fold_expr(&e), Outcome::Deopt));
+        }
     }
 }

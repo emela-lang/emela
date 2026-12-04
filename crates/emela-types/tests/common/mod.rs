@@ -98,6 +98,9 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             "`{text}` not numeric (integer: {integer}): `{}`",
             found.display(cons)
         ),
+        DiagnosticKind::NegateUnsigned { ty } => {
+            format!("`{text}` unary minus on unsigned `{}`", ty.display(cons))
+        }
         DiagnosticKind::IntLiteralOutOfRange { literal, ty } => format!(
             "`{text}` integer literal `{literal}` out of range for `{}`",
             ty.display(cons)

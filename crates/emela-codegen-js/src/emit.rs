@@ -492,11 +492,16 @@ impl Emitter<'_> {
                         StrPart::Lit(text) => s.push_str(&template_escape(text)),
                         StrPart::Value(_, ty) => {
                             let v = vs.next().unwrap();
-                            // Interpolation embeds a String as is. Int and Int64 convert in the
-                            // template to the same string as `Show`. Anything else goes through
-                            // its show function.
+                            // Interpolation embeds a String as is. The integer types convert in
+                            // the template to the same string as `Show`. Anything else goes
+                            // through its show function.
                             let shown = match *ty {
-                                TypeId::INT | TypeId::INT64 | TypeId::STRING => v,
+                                TypeId::INT
+                                | TypeId::INT64
+                                | TypeId::UINT8
+                                | TypeId::UINT
+                                | TypeId::UINT64
+                                | TypeId::STRING => v,
                                 _ => self.show_call(ty, &v),
                             };
                             let _ = write!(s, "${{{shown}}}");
@@ -605,8 +610,8 @@ impl Emitter<'_> {
         let m = self.m;
         let t = m.ty(*ty);
         match t {
-            Type::Int => self.rt("$showInt").to_owned(),
-            Type::Int64 => self.rt("$showInt64").to_owned(),
+            Type::Int | Type::UInt8 | Type::UInt => self.rt("$showInt").to_owned(),
+            Type::Int64 | Type::UInt64 => self.rt("$showInt64").to_owned(),
             Type::Float => self.rt("$showFloat").to_owned(),
             Type::Bool => self.rt("$showBool").to_owned(),
             Type::String => self.rt("$showString").to_owned(),
@@ -755,6 +760,22 @@ impl Emitter<'_> {
             (OpTy::Int64, BinOp::Mul) => format!("BigInt.asIntN(64, {a} * {b})"),
             (OpTy::Int64, BinOp::Div) => format!("{}({a}, {b})", self.rt("$ldiv")),
             (OpTy::Int64, BinOp::Rem) => format!("{}({a}, {b})", self.rt("$lrem")),
+            // The unsigned types wrap modulo 2^n (`[fn.operator]`). A UInt8 or a UInt is a
+            // non-negative number, so `/`, `%` and the comparisons need no change other than the
+            // test for a zero divisor.
+            (OpTy::UInt8, BinOp::Add) => format!("(({a} + {b}) & 255)"),
+            (OpTy::UInt8, BinOp::Sub) => format!("(({a} - {b}) & 255)"),
+            (OpTy::UInt8, BinOp::Mul) => format!("(({a} * {b}) & 255)"),
+            (OpTy::UInt, BinOp::Add) => format!("(({a} + {b}) >>> 0)"),
+            (OpTy::UInt, BinOp::Sub) => format!("(({a} - {b}) >>> 0)"),
+            (OpTy::UInt, BinOp::Mul) => format!("(Math.imul({a}, {b}) >>> 0)"),
+            (OpTy::UInt8 | OpTy::UInt, BinOp::Div) => format!("{}({a}, {b})", self.rt("$udiv")),
+            (OpTy::UInt8 | OpTy::UInt, BinOp::Rem) => format!("{}({a}, {b})", self.rt("$urem")),
+            (OpTy::UInt64, BinOp::Add) => format!("BigInt.asUintN(64, {a} + {b})"),
+            (OpTy::UInt64, BinOp::Sub) => format!("BigInt.asUintN(64, {a} - {b})"),
+            (OpTy::UInt64, BinOp::Mul) => format!("BigInt.asUintN(64, {a} * {b})"),
+            (OpTy::UInt64, BinOp::Div) => format!("{}({a}, {b})", self.rt("$uldiv")),
+            (OpTy::UInt64, BinOp::Rem) => format!("{}({a}, {b})", self.rt("$ulrem")),
             (OpTy::Float, BinOp::Add) => cmp("+"),
             (OpTy::Float, BinOp::Sub) => cmp("-"),
             (OpTy::Float, BinOp::Mul) => cmp("*"),
@@ -768,7 +789,13 @@ impl Emitter<'_> {
                 format!("({}({a}, {b}) {} 0)", self.rt("$scmp"), cmp_op(op))
             }
             (
-                OpTy::Int | OpTy::Int64 | OpTy::Float | OpTy::Bool,
+                OpTy::Int
+                | OpTy::Int64
+                | OpTy::UInt8
+                | OpTy::UInt
+                | OpTy::UInt64
+                | OpTy::Float
+                | OpTy::Bool,
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
             ) => cmp(cmp_op(op)),
             _ => panic!("invalid IR: binary {op:?} cannot be applied to {ty:?}"),
@@ -1151,6 +1178,9 @@ fn lit_js(lit: &Lit) -> String {
         Lit::Int(n) => n.to_string(),
         Lit::Int64(n) if *n < 0 => format!("({n}n)"),
         Lit::Int64(n) => format!("{n}n"),
+        Lit::UInt8(n) => n.to_string(),
+        Lit::UInt(n) => n.to_string(),
+        Lit::UInt64(n) => format!("{n}n"),
         Lit::Float(x) if x.is_nan() => "NaN".to_owned(),
         Lit::Float(x) if x.is_infinite() => {
             if *x > 0.0 {

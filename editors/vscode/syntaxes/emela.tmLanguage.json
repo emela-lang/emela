@@ -267,7 +267,7 @@
           "name": "entity.name.namespace.emela"
         },
         {
-          "match": "\\b(Int|Int64|Float|Bool|String|Unit|List|Option|Result)\\b",
+          "match": "\\b(Int|Int64|UInt8|UInt|UInt64|Float|Bool|String|Unit|List|Option|Result)\\b",
           "name": "support.type.builtin.emela"
         },
         {

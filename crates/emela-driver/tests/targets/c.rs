@@ -1038,6 +1038,9 @@ int32_t add_again(int32_t a, int32_t b);
 char *greet(const char *name);
 bool is_even(int32_t n);
 int64_t widen(int32_t n);
+uint32_t next_word(uint32_t n);
+uint8_t next_byte(uint8_t n);
+uint64_t halve_long(uint64_t n);
 void *keep(void *h);
 void tick(void);
 
@@ -1048,6 +1051,8 @@ __attribute__((constructor)) static void before_main(void) {
   free(s);
   int x = 7;
   printf("%d %d %lld %d\n", is_even(3), is_even(4), (long long)widen(3), keep(&x) == &x);
+  printf("%lu %u %llu\n", (unsigned long)next_word(4294967294u), (unsigned)next_byte(255),
+         (unsigned long long)halve_long(18446744073709551615ull));
   fflush(stdout);
   tick();
 }
@@ -1071,6 +1076,15 @@ fn is_even(n: Int) -> Bool { n % 2 == 0 }
 @export(c, "widen")
 fn widen(n: Int) -> Int64 { Int64.from_int(n) }
 
+@export(c, "next_word")
+fn next_word(n: UInt) -> UInt { n + 1 }
+
+@export(c, "next_byte")
+fn next_byte(n: UInt8) -> UInt8 { n + 1 }
+
+@export(c, "halve_long")
+fn halve_long(n: UInt64) -> UInt64 { n / 2 }
+
 @export(c, "keep")
 fn keep(h: Handle) -> Handle { h }
 
@@ -1091,9 +1105,10 @@ fn main() {
 "##;
 
 /// `[target.native.export]`: each `@export(c, "name")` is a function with external linkage and the
-/// prototype of `[ext.boundary]`. Called before main, the first call starts the runtime. Called
-/// while a launch is running on the same thread (here, from a host function main called), it is a
-/// defect.
+/// prototype of `[ext.boundary]`, the unsigned types as `uint8_t`, `uint32_t` and `uint64_t` with
+/// the values above 2^31 and 2^63 intact. Called before main, the first call starts the runtime.
+/// Called while a launch is running on the same thread (here, from a host function main called),
+/// it is a defect.
 #[test]
 fn exported_functions_are_called_from_c() {
     if !have_cc() {
@@ -1122,7 +1137,10 @@ fn exported_functions_are_called_from_c() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(codes(&analysis), []);
     let output = output.unwrap();
-    assert_eq!(text(&output.stdout), "5 9\nhello, c\u{fffd}\n0 1 3 1\n");
+    assert_eq!(
+        text(&output.stdout),
+        "5 9\nhello, c\u{fffd}\n0 1 3 1\n4294967295 0 9223372036854775807\n"
+    );
     assert_eq!(
         text(&output.stderr),
         "\"tick\"\n\"main\"\ndefect: exported function `add` was called while Emela code is running\n"

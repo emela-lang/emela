@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\ntype UInt(value: Int)\n\nfn f(x: UInt) -> Int { x.value }\n\nfn g() -> UInt64 { 1 }\n\"#)"
+---
+f: fn(UInt) -> Int
+  x: UInt
+g: fn() -> UInt64
+resolve: `UInt` shadows the prelude's `UInt`

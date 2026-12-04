@@ -106,6 +106,9 @@ pub fn has_reference(core: &CoreModule, ty: TypeId) -> bool {
         // one kind of block with a length and bytes; neither holds a reference).
         Type::Int
         | Type::Int64
+        | Type::UInt8
+        | Type::UInt
+        | Type::UInt64
         | Type::Float
         | Type::Bool
         | Type::Unit
