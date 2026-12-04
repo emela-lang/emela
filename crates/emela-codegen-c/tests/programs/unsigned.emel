@@ -59,6 +59,17 @@ fn main() {
   dbg((x * 3, x / 7, x % 7, x + x, x < b))
   c = u64("18446744073709551615")
   dbg((c + 1, c * c, 0 - c, c / 10, c % 10, c > 9223372036854775808, c))
+  dbg(
+    (
+      a <= 250,
+      a >= 251,
+      x <= 2147483647,
+      x >= 2147483648,
+      c <= 1,
+      c >= 9223372036854775808,
+      x != b,
+    ),
+  )
   # Eq, Ord and Show, and patterns of literals.
   dbg((a == 250, b != 0, c.compare(1), Ord.compare(x, b), "#{a} #{b} #{c}"))
   ys: List[UInt] = [3000000000, 1, 2147483648]

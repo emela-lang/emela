@@ -474,6 +474,29 @@ fn g(a: UInt8, b: UInt, c: UInt64, n: Int) -> UInt {
 "#));
 }
 
+/// Literal patterns of the unsigned types are compared as values, also beyond the range of Int64:
+/// an arm that repeats a value in another spelling is redundant (`[fn.match]`).
+#[test]
+fn unsigned_literal_patterns() {
+    insta::assert_snapshot!(run(r#"
+fn name(c: UInt64) -> Int {
+  c match {
+    18446744073709551615 -> 0
+    0xFFFF_FFFF_FFFF_FFFF -> 1
+    _ -> 2
+  }
+}
+
+fn level(a: UInt8) -> Int {
+  a match {
+    0xFF -> 0
+    255 -> 1
+    _ -> 2
+  }
+}
+"#));
+}
+
 /// A type a module declares with the name of a Prelude unsigned type hides it
 /// (`[lib.prelude]`).
 #[test]

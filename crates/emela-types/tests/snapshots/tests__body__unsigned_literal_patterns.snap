@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\nfn name(c: UInt64) -> Int {\n  c match {\n    18446744073709551615 -> 0\n    0xFFFF_FFFF_FFFF_FFFF -> 1\n    _ -> 2\n  }\n}\n\nfn level(a: UInt8) -> Int {\n  a match {\n    0xFF -> 0\n    255 -> 1\n    _ -> 2\n  }\n}\n\"#)"
+---
+name: fn(UInt64) -> Int
+  c: UInt64
+level: fn(UInt8) -> Int
+  a: UInt8
+`0xFFFF_FFFF_FFFF_FFFF` warning: unreachable match arm
+`255` warning: unreachable match arm

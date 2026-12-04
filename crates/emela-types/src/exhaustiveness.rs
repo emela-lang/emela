@@ -66,7 +66,8 @@ impl Pat {
 /// Literal values are infinitely many, so literals alone can never be exhaustive.
 #[derive(Clone, Debug)]
 pub enum Lit {
-    Int(i64),
+    /// Wide enough for every integer type (UInt64 included) and for a negative pattern.
+    Int(i128),
     /// Compared by value (`0.0` and `-0.0` are equal). NaNs are equal to each other.
     Float(f64),
     Str(SmolStr),

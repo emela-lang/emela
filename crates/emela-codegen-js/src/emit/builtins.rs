@@ -49,6 +49,7 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::Int64ShiftRightUnsigned => "$lushr",
         Builtin::Int64CheckedAdd => "$lcheckedAdd",
         Builtin::Int64CheckedSub => "$lcheckedSub",
+        // The same number, as for `Float.from_int`.
         Builtin::UInt8ToInt => "$itof",
         Builtin::UInt8FromInt => "$u8FromInt",
         Builtin::UInt8FromIntBits => "$u8FromIntBits",
@@ -62,6 +63,7 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::UInt8BitNot => "$u8not",
         Builtin::UInt8ShiftLeft => "$u8shl",
         Builtin::UInt8ShiftRight => "$u8shr",
+        // The same value as a BigInt, as for `Int64.from_int`.
         Builtin::UIntToInt64 => "$itol",
         Builtin::UIntFromInt64 => "$uFromInt64",
         Builtin::UIntFromIntBits => "$uFromIntBits",

@@ -148,8 +148,9 @@ pub fn to_uint64(n: Number) -> UInt64 fails OutOfRange {
   }
 }
 
-# The decimal digits of `n` for the `parse` of an unsigned type with at most `longest` digits,
-# which checks the range. A normalized number has no trailing zeros in its digits, so a negative
+# The decimal digits of `n` for the `parse` of an unsigned type, which checks the range. An
+# exponent above `longest`, the number of digits of the largest value, is out of range before any
+# zeros are written. A normalized number has no trailing zeros in its digits, so a negative
 # exponent is a fraction; 0 is never negative.
 fn unsigned_digits(n: Number, longest: Int) -> String fails OutOfRange {
   if n.negative || n.exponent < 0 || n.exponent > longest {
