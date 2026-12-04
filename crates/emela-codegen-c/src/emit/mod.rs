@@ -1559,6 +1559,29 @@ fn prim(op: PrimOp, ty: PrimTy, a: &[String]) -> String {
                 _ => bin(op.symbol()),
             }
         }
+        // An unsigned value is its bits in the signed C type of its representation
+        // (`emela_lir::repr_of`). Unsigned arithmetic in C wraps modulo 2^n, so the operations
+        // run on the unsigned type of the width and the result goes back as bits; a UInt8 keeps
+        // its low 8 bits. The divisor is not 0 (the Heap IR tests it first).
+        PrimTy::U8 | PrimTy::U32 | PrimTy::U64 => {
+            let (s, u) = if ty == PrimTy::U64 {
+                ("int64_t", "uint64_t")
+            } else {
+                ("int32_t", "uint32_t")
+            };
+            let mask = if ty == PrimTy::U8 { " & 0xFF" } else { "" };
+            let arith = |sym: &str| format!("(({s})((({u}){}) {sym} (({u}){})){mask})", a[0], a[1]);
+            match op {
+                PrimOp::Add => arith("+"),
+                PrimOp::Sub => arith("-"),
+                PrimOp::Mul => arith("*"),
+                PrimOp::Div => format!("(({s})(({u}){} / ({u}){}))", a[0], a[1]),
+                PrimOp::Rem => format!("(({s})(({u}){} % ({u}){}))", a[0], a[1]),
+                PrimOp::Not => format!("(!{})", a[0]),
+                PrimOp::Neg => unreachable!("unary minus on an unsigned type is a compile error"),
+                _ => format!("(({u}){} {} ({u}){})", a[0], op.symbol(), a[1]),
+            }
+        }
         PrimTy::F64 => match op {
             PrimOp::Rem => format!("em_fmod({}, {})", a[0], a[1]),
             PrimOp::Neg => format!("(-{})", a[0]),

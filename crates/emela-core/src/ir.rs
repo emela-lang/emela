@@ -639,6 +639,9 @@ impl TypeId {
     pub const FIBER_SCOPE: TypeId = TypeId(8);
     pub const ANY: TypeId = TypeId(9);
     pub const BYTES: TypeId = TypeId(10);
+    pub const UINT8: TypeId = TypeId(11);
+    pub const UINT: TypeId = TypeId(12);
+    pub const UINT64: TypeId = TypeId(13);
 
     /// The position in the type table.
     pub fn index(self) -> usize {
@@ -663,6 +666,12 @@ impl std::fmt::Debug for TypeId {
 pub enum Type {
     Int,
     Int64,
+    /// 8-bit unsigned (`[data.basic]`).
+    UInt8,
+    /// 32-bit unsigned.
+    UInt,
+    /// 64-bit unsigned.
+    UInt64,
     Float,
     Bool,
     String,
@@ -835,10 +844,14 @@ impl Default for TypeTable {
             Type::FiberScope,
             Type::Any,
             Type::Bytes,
+            Type::UInt8,
+            Type::UInt,
+            Type::UInt64,
         ] {
             table.intern(t);
         }
         debug_assert_eq!(table.types[TypeId::BYTES.index()], Type::Bytes);
+        debug_assert_eq!(table.types[TypeId::UINT64.index()], Type::UInt64);
         table
     }
 }
@@ -1139,6 +1152,9 @@ pub enum Lit {
     /// 32-bit signed.
     Int(i32),
     Int64(i64),
+    UInt8(u8),
+    UInt(u32),
+    UInt64(u64),
     /// binary64．
     Float(f64),
     /// Bool is the Prelude enum `False | True` in source, but a builtin type in the IR
@@ -1919,11 +1935,15 @@ pub enum UnOp {
 }
 
 /// The operand type of an operation, used by backends to pick the meaning: the same operator
-/// means different things on Int (32-bit, wrapping), Int64 and Float.
+/// means different things on Int (32-bit, wrapping), Int64, the unsigned types (wrapping modulo
+/// 2^n, unsigned division and comparison, `[fn.operator]`) and Float.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpTy {
     Int,
     Int64,
+    UInt8,
+    UInt,
+    UInt64,
     Float,
     Bool,
     String,

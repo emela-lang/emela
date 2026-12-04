@@ -1,0 +1,219 @@
+# The unsigned integer types UInt8, UInt and UInt64 (`[data.basic]`, `[fn.operator]`,
+# `[api.uint8]`, `[api.uint]`, `[api.uint64]`). Shared with the WASM parity tests, so it uses only
+# the pure language and `dbg`.
+
+type Pixel(level: UInt8, id: UInt64) derive Eq, Ord, Show
+
+# The values come from `parse`, so the operations run on the target rather than being folded.
+fn u8(s: String) -> UInt8 {
+  UInt8.parse(s) escape { ParseError(_) -> 0 }
+}
+
+fn u32(s: String) -> UInt {
+  UInt.parse(s) escape { ParseError(_) -> 0 }
+}
+
+fn u64(s: String) -> UInt64 {
+  UInt64.parse(s) escape { ParseError(_) -> 0 }
+}
+
+fn p8(s: String) -> String {
+  UInt8.parse(s).to_string() escape { ParseError(_) -> "error" }
+}
+
+fn p32(s: String) -> String {
+  UInt.parse(s).to_string() escape { ParseError(_) -> "error" }
+}
+
+fn p64(s: String) -> String {
+  UInt64.parse(s).to_string() escape { ParseError(_) -> "error" }
+}
+
+fn name(c: UInt64) -> String {
+  c match {
+    18446744073709551615 -> "max"
+    0                    -> "zero"
+    _                    -> "other"
+  }
+}
+
+fn level(a: UInt8) -> String {
+  a match {
+    255 -> "full"
+    0   -> "none"
+    _   -> "some"
+  }
+}
+
+fn largest[A: Ord](xs: List[A], first: A) -> A {
+  xs.fold(first, |acc, x| if x > acc { x } else { acc })
+}
+
+fn main() {
+  # Arithmetic wraps around modulo 2^n; division, remainder and comparison are unsigned.
+  a = u8("250")
+  dbg((a + 10, a * 2, 0 - a, a / 7, a % 7, a > 3, a))
+  b = u32("4294967295")
+  dbg((b + 1, b * b, 0 - b, b / 3, b % 10, b > 2147483648, b))
+  x = u32("3000000000")
+  dbg((x * 3, x / 7, x % 7, x + x, x < b))
+  c = u64("18446744073709551615")
+  dbg((c + 1, c * c, 0 - c, c / 10, c % 10, c > 9223372036854775808, c))
+  # Eq, Ord and Show, and patterns of literals.
+  dbg((a == 250, b != 0, c.compare(1), Ord.compare(x, b), "#{a} #{b} #{c}"))
+  ys: List[UInt] = [3000000000, 1, 2147483648]
+  dbg(List.sort(ys))
+  zs: List[UInt64] = [18446744073709551615, 1]
+  dbg(largest(zs, 9223372036854775808))
+  dbg("#{Pixel(level: 200, id: c)}")
+  dbg(Pixel(level: 200, id: 1) < Pixel(level: 255, id: 0))
+  dbg((name(c), name(0), name(7), level(255), level(0), level(a)))
+  # UInt8.
+  dbg((UInt8.to_int(200), UInt8.from_int(256), UInt8.from_int(255), UInt8.from_int(-1)))
+  dbg((UInt8.from_int_bits(-1), UInt8.from_int_bits(256), UInt8.from_int_bits(300)))
+  dbg(
+    (
+      UInt8.checked_add(200, 100),
+      UInt8.checked_add(200, 55),
+      UInt8.checked_sub(1, 2),
+      UInt8.checked_sub(5, 2),
+    ),
+  )
+  dbg(
+    (
+      UInt8.bit_and(12, 10),
+      UInt8.bit_or(12, 10),
+      UInt8.bit_xor(12, 10),
+      UInt8.bit_not(0),
+      UInt8.bit_not(255),
+    ),
+  )
+  dbg(
+    (
+      UInt8.shift_left(1, 7),
+      UInt8.shift_left(1, 8),
+      UInt8.shift_left(255, 1),
+      UInt8.shift_right(128, 7),
+      UInt8.shift_right(255, 8),
+    ),
+  )
+  dbg((UInt8.min(3, 4), UInt8.max(3, 4)))
+  # UInt.
+  dbg(
+    (
+      UInt.to_int64(4294967295),
+      UInt.from_int64(Int64.from_int(-1)),
+      UInt.from_int64(4294967296),
+      UInt.from_int64(4294967295),
+    ),
+  )
+  dbg(
+    (
+      UInt.from_int_bits(-1),
+      UInt.from_int_bits(-2147483647 - 1),
+      UInt.to_int_bits(4294967295),
+      UInt.to_int_bits(2147483648),
+      UInt.to_int_bits(7),
+    ),
+  )
+  dbg(
+    (
+      UInt.checked_add(4294967295, 1),
+      UInt.checked_add(1, 2),
+      UInt.checked_sub(1, 2),
+      UInt.checked_sub(4294967295, 1),
+    ),
+  )
+  dbg(
+    (
+      UInt.bit_not(0),
+      UInt.bit_and(4294967295, 255),
+      UInt.bit_or(2147483648, 1),
+      UInt.bit_xor(4294967295, 1),
+    ),
+  )
+  dbg(
+    (
+      UInt.shift_left(1, 31),
+      UInt.shift_left(1, 32),
+      UInt.shift_left(4294967295, 4),
+      UInt.shift_right(4294967295, 28),
+      UInt.shift_right(4294967295, 32),
+    ),
+  )
+  dbg((UInt.min(4294967295, 1), UInt.max(4294967295, 1)))
+  # UInt64.
+  dbg((UInt64.from_uint(4294967295), UInt64.to_uint(4294967296), UInt64.to_uint(7)))
+  dbg(
+    (
+      UInt64.from_int64(Int64.from_int(-1)),
+      UInt64.from_int64(9223372036854775807),
+      UInt64.to_int64(9223372036854775808),
+      UInt64.to_int64(9223372036854775807),
+    ),
+  )
+  dbg(
+    (
+      UInt64.from_int64_bits(Int64.from_int(-1)),
+      UInt64.to_int64_bits(c),
+      UInt64.to_int64_bits(9223372036854775808),
+    ),
+  )
+  dbg(
+    (
+      UInt64.checked_add(c, 1),
+      UInt64.checked_add(1, 2),
+      UInt64.checked_sub(0, 1),
+      UInt64.checked_sub(c, c),
+    ),
+  )
+  dbg(
+    (
+      UInt64.bit_not(0),
+      UInt64.bit_and(c, 0xFF),
+      UInt64.bit_xor(c, 1),
+      UInt64.bit_or(9223372036854775808, 1),
+    ),
+  )
+  dbg(
+    (
+      UInt64.shift_left(1, 63),
+      UInt64.shift_left(1, 64),
+      UInt64.shift_left(c, 4),
+      UInt64.shift_right(c, 60),
+      UInt64.shift_right(c, 64),
+    ),
+  )
+  dbg((UInt64.min(c, 1), UInt64.max(c, 1)))
+  # Through the neighbouring types.
+  dbg(UInt64.from_uint(UInt.from_int_bits(-1)))
+  # checked_add and checked_sub of Int and Int64.
+  dbg((Int.checked_sub(-2147483647, 2), Int.checked_sub(5, 7)))
+  dbg((Int64.checked_add(9223372036854775807, 1), Int64.checked_add(1, 2)))
+  dbg((Int64.checked_sub(0 - 9223372036854775807, 2), Int64.checked_sub(1, 3)))
+  # parse: decimal digits and a leading `+`.
+  dbg(
+    (
+      p8("255"),
+      p8("256"),
+      p8("+7"),
+      p8("007"),
+      p8("-0"),
+      p8(""),
+      p8("+"),
+      p8(" 1"),
+      p8("1_0"),
+      p8("0xF"),
+    ),
+  )
+  dbg((p32("4294967295"), p32("4294967296"), p32("-1"), p32("+0")))
+  dbg(
+    (
+      p64("18446744073709551615"),
+      p64("18446744073709551616"),
+      p64("99999999999999999999"),
+      p64("-1"),
+    ),
+  )
+  ()
+}

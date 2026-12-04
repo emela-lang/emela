@@ -19,8 +19,8 @@
 //! Theory: let calculus (copy propagation) and weakening
 //! Equation: let x = v in e → e[x := v]        when v is a variable or a scalar literal
 //!           let x = v in e → e                when x is unused and v is trivial
-//! Preconditions: for the first form, v is an `Expr::Var` or a scalar literal (`Lit::Int`,
-//!                `Lit::Int64`, `Lit::Bool`, `Lit::Unit`, `Lit::Float`). A variable's top-level
+//! Preconditions: for the first form, v is an `Expr::Var` or a scalar literal (an integer,
+//!                `Lit::Bool`, `Lit::Unit`, `Lit::Float`). A variable's top-level
 //!                type carries no finalizer (see `has_finalizer`), and the variable is bound in
 //!                the same lambda as the `let` (see "Captures and closures"; a variable bound
 //!                outside that lambda is a free variable of it). For the second form, x has no
@@ -281,7 +281,16 @@ fn rewrite(m: &mut Module, e: &mut Expr, owners: &Owners, depth: u32, stats: &mu
 fn is_copy_value(m: &Module, e: &Expr, owners: &Owners, depth: u32) -> bool {
     match e {
         Expr::Var(v) => !has_finalizer(m, m.locals[*v].ty) && owners.of_local(*v) == depth,
-        Expr::Lit(Lit::Int(_) | Lit::Int64(_) | Lit::Bool(_) | Lit::Unit | Lit::Float(_)) => true,
+        Expr::Lit(
+            Lit::Int(_)
+            | Lit::Int64(_)
+            | Lit::UInt8(_)
+            | Lit::UInt(_)
+            | Lit::UInt64(_)
+            | Lit::Bool(_)
+            | Lit::Unit
+            | Lit::Float(_),
+        ) => true,
         _ => false,
     }
 }

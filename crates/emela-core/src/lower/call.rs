@@ -261,6 +261,9 @@ impl<'a> Lowerer<'a> {
                         self.module.ty(t),
                         Type::Int
                             | Type::Int64
+                            | Type::UInt8
+                            | Type::UInt
+                            | Type::UInt64
                             | Type::Float
                             | Type::Bool
                             | Type::String

@@ -7,6 +7,11 @@ use super::*;
 pub(super) enum HostTy {
     Int,
     Int64,
+    /// The unsigned types cross as the C unsigned types of their width; inside, a value is its
+    /// bits in the signed type of its representation (`emela_lir::repr_of`).
+    UInt8,
+    UInt,
+    UInt64,
     Float,
     Bool,
     String,
@@ -22,6 +27,9 @@ impl HostTy {
         match self {
             HostTy::Int => &["int32_t"],
             HostTy::Int64 => &["int64_t"],
+            HostTy::UInt8 => &["uint8_t"],
+            HostTy::UInt => &["uint32_t"],
+            HostTy::UInt64 => &["uint64_t"],
             HostTy::Float => &["double"],
             HostTy::Bool => &["bool"],
             HostTy::String => &["const char *"],
@@ -36,6 +44,16 @@ impl HostTy {
             HostTy::String => "char *",
             HostTy::Bytes => "em_bytes",
             other => other.params()[0],
+        }
+    }
+
+    /// The cast that turns a C value of this type into its bits in the representation, for an
+    /// unsigned type; empty for the others.
+    pub(super) fn to_bits(self) -> &'static str {
+        match self {
+            HostTy::UInt8 | HostTy::UInt => "(int32_t)",
+            HostTy::UInt64 => "(int64_t)",
+            _ => "",
         }
     }
 
@@ -126,6 +144,19 @@ impl Emitter<'_> {
             HostTy::Unit
         } else {
             match self.host_ty(f.ret) {
+                // `[ext.c-host]` has no completion function for an unsigned result, so an
+                // external `suspend fn` cannot return one on this target yet.
+                Some(HostTy::UInt8 | HostTy::UInt | HostTy::UInt64) if f.suspends => {
+                    let name = emela_lir::core_ty(self.core(), f.ret);
+                    self.errors.push(CError::new(
+                        CErrorKind::Unsupported,
+                        format!(
+                            "external suspend fn `{}` returns {name}, which target `native` cannot complete yet",
+                            f.name
+                        ),
+                    ));
+                    return;
+                }
                 Some(t) => t,
                 None => {
                     self.host_type_error(f, f.ret);
@@ -171,6 +202,9 @@ impl Emitter<'_> {
                 HostTy::Unit => "EM_HOST_UNIT",
                 HostTy::Int => "EM_HOST_INT",
                 HostTy::Int64 => "EM_HOST_INT64",
+                HostTy::UInt8 | HostTy::UInt | HostTy::UInt64 => {
+                    unreachable!("an external suspend fn with an unsigned result is rejected above")
+                }
                 HostTy::Float => "EM_HOST_FLOAT",
                 HostTy::Bool => "EM_HOST_BOOL",
                 HostTy::String => "EM_HOST_STRING",
@@ -213,7 +247,7 @@ impl Emitter<'_> {
             }
             HostTy::Bool => w.ret(Some(&format!("{host_call} ? 1 : 0"))),
             HostTy::Handle => w.ret(Some(&call("em_host_box", [host_call]))),
-            _ => w.ret(Some(&host_call)),
+            _ => w.ret(Some(&format!("{}{host_call}", ret_ty.to_bits()))),
         }
     }
 
@@ -222,6 +256,9 @@ impl Emitter<'_> {
         Some(match core.ty(ty) {
             Type::Int => HostTy::Int,
             Type::Int64 => HostTy::Int64,
+            Type::UInt8 => HostTy::UInt8,
+            Type::UInt => HostTy::UInt,
+            Type::UInt64 => HostTy::UInt64,
             Type::Float => HostTy::Float,
             Type::Bool => HostTy::Bool,
             Type::String => HostTy::String,

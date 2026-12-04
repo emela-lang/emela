@@ -1,0 +1,11 @@
+# The remainder of a UInt64 by zero is a defect (`[target.number]`).
+
+fn remainder(a: UInt64, b: UInt64) -> UInt64 {
+  a % b
+}
+
+fn main() {
+  dbg(remainder(18446744073709551615, 10))
+  dbg(remainder(1, 0))
+  ()
+}

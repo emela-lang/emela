@@ -1594,8 +1594,8 @@ impl Checker<'_> {
 /// The representation of a builtin's parameter or result type (`None` for a type parameter).
 fn sig_repr(s: Sig) -> Option<Repr> {
     Some(match s {
-        Sig::Int | Sig::Bool => Repr::I32,
-        Sig::Int64 => Repr::I64,
+        Sig::Int | Sig::UInt8 | Sig::UInt | Sig::Bool => Repr::I32,
+        Sig::Int64 | Sig::UInt64 => Repr::I64,
         Sig::Float => Repr::F64,
         // Option has a constructor with a field.
         Sig::String | Sig::Bytes | Sig::Array(_) | Sig::List(_) | Sig::Option(_) => Repr::Ref,

@@ -937,6 +937,119 @@ em_ref em_int_checked_add(int32_t a, int32_t b) {
   return em_some(w, false);
 }
 
+em_ref em_int_checked_sub(int32_t a, int32_t b) {
+  int64_t r = (int64_t)a - (int64_t)b;
+  if (r < -2147483648LL || r > 2147483647LL) return EM_NONE;
+  em_word w;
+  w.i = (int32_t)r;
+  return em_some(w, false);
+}
+
+static em_ref em_some_l(int64_t n) {
+  em_word w;
+  w.l = n;
+  return em_some(w, false);
+}
+
+static em_ref em_some_i(int32_t n) {
+  em_word w;
+  w.i = n;
+  return em_some(w, false);
+}
+
+em_ref em_int64_checked_add(int64_t a, int64_t b) {
+  if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) return EM_NONE;
+  return em_some_l(a + b);
+}
+
+em_ref em_int64_checked_sub(int64_t a, int64_t b) {
+  if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) return EM_NONE;
+  return em_some_l(a - b);
+}
+
+em_ref em_uint_to_string(int32_t n) {
+  char buf[16];
+  snprintf(buf, sizeof buf, "%" PRIu32, (uint32_t)n);
+  return em_str_cstr(buf);
+}
+
+em_ref em_uint64_to_string(int64_t n) {
+  char buf[24];
+  snprintf(buf, sizeof buf, "%" PRIu64, (uint64_t)n);
+  return em_str_cstr(buf);
+}
+
+/* Reads decimal digits with an optional leading `+` into `*out`, `false` if there are none, if
+ * anything else is in `s`, or if the value is above `max`. */
+static bool em_parse_unsigned(em_ref s, uint64_t max, uint64_t *out) {
+  const char *p = EM_STR_BYTES(s);
+  size_t n = EM_STR_LEN(s), i = 0;
+  if (i < n && p[i] == '+') i++;
+  if (i == n) return false;
+  uint64_t v = 0;
+  bool over = false;
+  for (; i < n; i++) {
+    if (p[i] < '0' || p[i] > '9') return false;
+    unsigned d = (unsigned)(p[i] - '0');
+    if (v > (max - d) / 10) over = true;
+    else v = v * 10 + d;
+  }
+  if (over) return false;
+  *out = v;
+  return true;
+}
+
+em_ref em_uint_parse(em_ref s, uint32_t max) {
+  uint64_t v;
+  if (!em_parse_unsigned(s, max, &v)) return EM_NONE;
+  return em_some_i((int32_t)(uint32_t)v);
+}
+
+em_ref em_uint64_parse(em_ref s) {
+  uint64_t v;
+  if (!em_parse_unsigned(s, UINT64_MAX, &v)) return EM_NONE;
+  return em_some_l((int64_t)v);
+}
+
+em_ref em_int_in_range(int32_t n, int32_t lo, int32_t hi) {
+  return n < lo || n > hi ? EM_NONE : em_some_i(n);
+}
+
+em_ref em_int64_to_uint_in_range(int64_t n, int64_t lo, int64_t hi) {
+  return n < lo || n > hi ? EM_NONE : em_some_i((int32_t)(uint32_t)n);
+}
+
+em_ref em_int64_if_nonnegative(int64_t n) { return n < 0 ? EM_NONE : em_some_l(n); }
+
+em_ref em_uint64_to_uint(int64_t n) {
+  return (uint64_t)n > UINT32_MAX ? EM_NONE : em_some_i((int32_t)(uint32_t)(uint64_t)n);
+}
+
+em_ref em_uint8_checked_add(int32_t a, int32_t b) {
+  int32_t r = a + b;
+  return r > 255 ? EM_NONE : em_some_i(r);
+}
+
+em_ref em_uint_checked_add(int32_t a, int32_t b) {
+  uint32_t r = (uint32_t)a + (uint32_t)b;
+  return r < (uint32_t)a ? EM_NONE : em_some_i((int32_t)r);
+}
+
+/* Also UInt8's: its values are those of a UInt below 256. */
+em_ref em_uint_checked_sub(int32_t a, int32_t b) {
+  return (uint32_t)a < (uint32_t)b ? EM_NONE : em_some_i((int32_t)((uint32_t)a - (uint32_t)b));
+}
+
+em_ref em_uint64_checked_add(int64_t a, int64_t b) {
+  uint64_t r = (uint64_t)a + (uint64_t)b;
+  return r < (uint64_t)a ? EM_NONE : em_some_l((int64_t)r);
+}
+
+em_ref em_uint64_checked_sub(int64_t a, int64_t b) {
+  return (uint64_t)a < (uint64_t)b ? EM_NONE
+                                   : em_some_l((int64_t)((uint64_t)a - (uint64_t)b));
+}
+
 /* Writes the decimal `s` produced by `%.*e` with one added to its last mantissa digit, in a
  * form `strtod` reads back (the exponent is not padded). `digits` holds the at most 17 digits
  * a binary64 needs. A carry turns 9...9 into 1.000... and raises the exponent by one (9.9e+05

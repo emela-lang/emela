@@ -160,6 +160,39 @@ pub fn int64(value: Dynamic) -> Int64 fails DecodeError {
   }
 }
 
+## Reads a number as a UInt8. Its value must be an integer from 0 to 255; `1.0` and `1e2` are
+## read.
+pub fn uint8(value: Dynamic) -> UInt8 fails DecodeError {
+  value match {
+    Number(n) -> n.to_uint8() escape {
+      OutOfRange(n) -> fail DecodeError(expected: "uint8", actual: value, path: [])
+    }
+    _ -> fail DecodeError(expected: "number", actual: value, path: [])
+  }
+}
+
+## Reads a number as a UInt. Its value must be an integer in the range of UInt; `1.0` and `1e3`
+## are read.
+pub fn uint(value: Dynamic) -> UInt fails DecodeError {
+  value match {
+    Number(n) -> n.to_uint() escape {
+      OutOfRange(n) -> fail DecodeError(expected: "uint", actual: value, path: [])
+    }
+    _ -> fail DecodeError(expected: "number", actual: value, path: [])
+  }
+}
+
+## Reads a number as a UInt64. Its value must be an integer in the range of UInt64; `1.0` and
+## `1e3` are read.
+pub fn uint64(value: Dynamic) -> UInt64 fails DecodeError {
+  value match {
+    Number(n) -> n.to_uint64() escape {
+      OutOfRange(n) -> fail DecodeError(expected: "uint64", actual: value, path: [])
+    }
+    _ -> fail DecodeError(expected: "number", actual: value, path: [])
+  }
+}
+
 ## Reads a number as the nearest Float.
 pub fn float(value: Dynamic) -> Float fails DecodeError {
   value match {
@@ -387,6 +420,42 @@ impl Int64: Encode {
 impl Int64: Decode {
   fn from_dynamic(d) {
     int64(d)
+  }
+}
+
+impl UInt8: Encode {
+  fn to_dynamic(self) {
+    Number.from_uint8(self) |> Number()
+  }
+}
+
+impl UInt8: Decode {
+  fn from_dynamic(d) {
+    uint8(d)
+  }
+}
+
+impl UInt: Encode {
+  fn to_dynamic(self) {
+    Number.from_uint(self) |> Number()
+  }
+}
+
+impl UInt: Decode {
+  fn from_dynamic(d) {
+    uint(d)
+  }
+}
+
+impl UInt64: Encode {
+  fn to_dynamic(self) {
+    Number.from_uint64(self) |> Number()
+  }
+}
+
+impl UInt64: Decode {
+  fn from_dynamic(d) {
+    uint64(d)
   }
 }
 

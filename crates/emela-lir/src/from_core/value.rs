@@ -361,6 +361,9 @@ impl<'s> Lower<'s> {
         match sig {
             Sig::Int => TypeId::INT,
             Sig::Int64 => TypeId::INT64,
+            Sig::UInt8 => TypeId::UINT8,
+            Sig::UInt => TypeId::UINT,
+            Sig::UInt64 => TypeId::UINT64,
             Sig::Float => TypeId::FLOAT,
             Sig::Bool => TypeId::BOOL,
             Sig::String => TypeId::STRING,
@@ -615,6 +618,10 @@ pub(super) fn lit_val(lit: &Lit) -> Val {
     let (c, ty) = match lit {
         Lit::Int(n) => (Const::Int(*n), TypeId::INT),
         Lit::Int64(n) => (Const::Int64(*n), TypeId::INT64),
+        // An unsigned constant is its bits in its representation (`repr_of`).
+        Lit::UInt8(n) => (Const::Int(i32::from(*n)), TypeId::UINT8),
+        Lit::UInt(n) => (Const::Int(*n as i32), TypeId::UINT),
+        Lit::UInt64(n) => (Const::Int64(*n as i64), TypeId::UINT64),
         Lit::Float(x) => (Const::Float(*x), TypeId::FLOAT),
         Lit::Bool(b) => (Const::Bool(*b), TypeId::BOOL),
         Lit::String(s) => (Const::String(s.clone()), TypeId::STRING),
@@ -642,6 +649,9 @@ pub(super) fn prim_ty(ty: OpTy) -> PrimTy {
     match ty {
         OpTy::Int | OpTy::Bool => PrimTy::I32,
         OpTy::Int64 => PrimTy::I64,
+        OpTy::UInt8 => PrimTy::U8,
+        OpTy::UInt => PrimTy::U32,
+        OpTy::UInt64 => PrimTy::U64,
         OpTy::Float => PrimTy::F64,
         OpTy::String | OpTy::Structural => PrimTy::String,
     }

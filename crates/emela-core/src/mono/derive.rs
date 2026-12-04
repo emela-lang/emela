@@ -573,6 +573,9 @@ fn prim_op(ty: &Type) -> Option<OpTy> {
     match ty {
         Type::Int => Some(OpTy::Int),
         Type::Int64 => Some(OpTy::Int64),
+        Type::UInt8 => Some(OpTy::UInt8),
+        Type::UInt => Some(OpTy::UInt),
+        Type::UInt64 => Some(OpTy::UInt64),
         Type::Float => Some(OpTy::Float),
         Type::Bool => Some(OpTy::Bool),
         Type::String => Some(OpTy::String),

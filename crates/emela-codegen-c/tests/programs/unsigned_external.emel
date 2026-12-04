@@ -1,0 +1,32 @@
+# UInt8, UInt and UInt64 are boundary types of external functions (`[ext.boundary]`): numbers and a
+# bigint on JS (`[target.js.value]`), `uint8_t`, `uint32_t` and `uint64_t` on C.
+
+@external(js, "./unsigned.mjs", "half8")
+@external(c, "./unsigned.c", "emela_test_half8")
+fn half8(n: UInt8) -> UInt8 uses {}
+
+@external(js, "./unsigned.mjs", "half32")
+@external(c, "./unsigned.c", "emela_test_half32")
+fn half32(n: UInt) -> UInt uses {}
+
+@external(js, "./unsigned.mjs", "half64")
+@external(c, "./unsigned.c", "emela_test_half64")
+fn half64(n: UInt64) -> UInt64 uses {}
+
+@external(js, "./unsigned.mjs", "odd8")
+@external(c, "./unsigned.c", "emela_test_odd8")
+fn odd8(n: UInt8) -> UInt8 uses {}
+
+@external(js, "./unsigned.mjs", "odd32")
+@external(c, "./unsigned.c", "emela_test_odd32")
+fn odd32(n: UInt) -> UInt uses {}
+
+@external(js, "./unsigned.mjs", "odd64")
+@external(c, "./unsigned.c", "emela_test_odd64")
+fn odd64(n: UInt64) -> UInt64 uses {}
+
+fn main() {
+  dbg((half8(255), half32(4294967295), half64(18446744073709551615)))
+  dbg((odd8(127), odd32(2147483647), odd64(9223372036854775807)))
+  ()
+}

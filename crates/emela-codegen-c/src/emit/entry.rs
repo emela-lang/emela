@@ -141,7 +141,7 @@ impl Emitter<'_> {
                             &self.values,
                         )
                         .unwrap_or_else(|| "0".to_owned()),
-                        _ => a,
+                        _ => format!("{}{a}", t.to_bits()),
                     });
                 }
                 let value = call(&fname, &args);

@@ -120,9 +120,11 @@ pub enum DiagnosticKind {
     /// Fields omitted without `..` in a pattern of a constructor with named fields (E3105, spec
     /// 6.5). `fields` lists all omitted fields in declaration order.
     MissingPatternFields { ctor: SmolStr, fields: Vec<SmolStr> },
-    /// E3003. With `integer`, Int or Int64 is required (integer literals); otherwise Int, Int64
-    /// or Float (arithmetic operators, spec 6.6).
+    /// E3003. With `integer`, an integer type is required (integer literals); otherwise an
+    /// integer type or Float (arithmetic operators, unary minus, `[fn.operator]`).
     NotNumeric { found: Ty, integer: bool },
+    /// E3003: unary minus on UInt8, UInt or UInt64 (`[fn.operator]`).
+    NegateUnsigned { ty: Ty },
     /// E3004, spec 2.4.
     IntLiteralOutOfRange { literal: SmolStr, ty: Ty },
     /// A field the constructor does not have in an update (E3106, spec 5.3).
