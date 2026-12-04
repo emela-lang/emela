@@ -2,8 +2,9 @@
 //! `Option` of an `i32` or an `i64`, which the lowering builds after it computes whether the
 //! result is in range, the reading of decimal digits, and the decimal digits of a UInt64.
 //!
-//! A value is held as its bits (`emela_lir::repr_of`). The module is trimmable: a program that uses
-//! none of these builtins keeps every function index (and the bytes) of the modules before it.
+//! A value is held as its bits (`emela_lir::repr_of`). The module is part of the output only when
+//! the program reaches one of [`implemented`] (`used`), so a program that uses none of them keeps
+//! the bytes it had before the module was added.
 
 use super::*;
 use emela_core::Builtin;

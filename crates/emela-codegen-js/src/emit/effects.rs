@@ -434,10 +434,11 @@ impl Emitter<'_> {
                 format!("{}({v}, {})", self.rt("$hostBytes"), js_string(&message))
             }
             (Type::UInt8 | Type::UInt | Type::UInt64, Dir::FromHost) => {
+                // The largest value of a UInt8 or a UInt, which are numbers; a UInt64 is a bigint.
                 let (name, max) = match m.ty(ty) {
-                    Type::UInt8 => ("UInt8", "255"),
-                    Type::UInt => ("UInt", "4294967295"),
-                    _ => ("UInt64", ""),
+                    Type::UInt8 => ("UInt8", Some("255")),
+                    Type::UInt => ("UInt", Some("4294967295")),
+                    _ => ("UInt64", None),
                 };
                 let message = match site {
                     Site::Return(f) => format!(
@@ -447,14 +448,13 @@ impl Emitter<'_> {
                         format!("argument `{x}` of `{f}` is outside the range of `{name}`")
                     }
                 };
-                if max.is_empty() {
-                    format!("{}({v}, {})", self.rt("$hostUint64"), js_string(&message))
-                } else {
-                    format!(
+                match max {
+                    Some(max) => format!(
                         "{}({v}, {max}, {})",
                         self.rt("$hostUint"),
                         js_string(&message)
-                    )
+                    ),
+                    None => format!("{}({v}, {})", self.rt("$hostUint64"), js_string(&message)),
                 }
             }
             (Type::Array(elem), Dir::FromHost) => {
