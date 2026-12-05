@@ -88,6 +88,7 @@ effect_ref   = type_ref [ "[" type { "," type } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
              | [ "suspend" ] "fn" lower_name "(" [ lower_name { "," lower_name } ] ")" block
+             | [ "suspend" ] "fn" lower_name "by" expr             (* delegation; 8.4 *)
              | handler_decl                                      (* inner handler; 8.4 *)
 
 layer_decl   = "layer" type_name "{" supply { sep supply } "}"
@@ -100,6 +101,7 @@ trait_item   = "fn" lower_name "(" [ params ] ")" [ signature ] [ block ]
 
 impl_decl    = "impl" type_ref [ type_params ] ":" type_ref "{" { impl_item NL } "}"
 impl_item    = "fn" lower_name "(" [ params ] ")" block
+             | "fn" lower_name "by" expr                           (* delegation; 10.2 *)
 ```
 
 The following restrictions apply outside the grammar.
