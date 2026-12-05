@@ -69,9 +69,11 @@
 //! same in both stages; this is a stage change, not a new rule. What differs is only which callees
 //! pass the preconditions. After monomorphisation a trait function's call is a call to a concrete
 //! impl function, and δ judges that function by the same size and shape rules as any other; before
-//! monomorphisation it is a dispatch entry and is left alone. Functions that still fail, suspend,
-//! contain `Loop`, `Use`, `With`, operations or evidence are rejected in both stages by the
-//! existing [`is_candidate`] and [`forbidden`] checks.
+//! monomorphisation it is a dispatch entry and is left alone. The call graph counts a trait call as
+//! a may-call to every impl, so an impl that calls back through the trait function is on a cycle
+//! and is not copied. Functions that still fail, suspend, contain `Loop`, `Use`, `With`, operations
+//! or evidence are rejected in both stages by the existing [`is_candidate`] and [`forbidden`]
+//! checks.
 //!
 //! The second stage's invariant is that its input is monomorphic and that its [`CoreFns`] map is
 //! rebuilt for the output function ids through `Monomorphized::origins`: each output function → the
@@ -713,11 +715,15 @@ fn copy_assert(
 }
 
 /// The direct calls in every function body, by the index of the caller and the callee.
+///
+/// A direct call of a trait function is an edge to every impl, as in the shared call graph
+/// (`crate::opt::analysis::callgraph`): before monomorphization the type of `Self` picks one. A
+/// derived impl has no function id before monomorphization, so it adds no edge.
 fn call_graph(m: &Module) -> Vec<Vec<usize>> {
     let mut graph = vec![Vec::new(); m.functions.len()];
     for (id, f) in m.functions.iter() {
         let mut calls = Vec::new();
-        collect_calls(&f.body, &mut calls);
+        collect_calls(m, &f.body, &mut calls);
         calls.sort_unstable();
         calls.dedup();
         graph[index(id)] = calls;
@@ -725,15 +731,30 @@ fn call_graph(m: &Module) -> Vec<Vec<usize>> {
     graph
 }
 
-fn collect_calls(e: &Expr, out: &mut Vec<usize>) {
-    if let Expr::Call {
-        callee: Callee::Direct { f, .. },
-        ..
-    } = e
-    {
-        out.push(index(*f));
+fn collect_calls(m: &Module, e: &Expr, out: &mut Vec<usize>) {
+    match e {
+        Expr::Call {
+            callee: Callee::Direct { f, .. },
+            ..
+        } => {
+            let mut targets = Vec::new();
+            crate::opt::analysis::callgraph::direct_targets(m, *f, &mut targets);
+            out.extend(targets.into_iter().map(index));
+        }
+        // A function value called at once is a direct call too, and it may name a trait function.
+        Expr::Call {
+            callee: Callee::Indirect(callee),
+            ..
+        } => {
+            if let Expr::Fn { f, .. } = callee.as_ref() {
+                let mut targets = Vec::new();
+                crate::opt::analysis::callgraph::direct_targets(m, *f, &mut targets);
+                out.extend(targets.into_iter().map(index));
+            }
+        }
+        _ => {}
     }
-    e.for_each_child(&mut |c| collect_calls(c, out));
+    e.for_each_child(&mut |c| collect_calls(m, c, out));
 }
 
 /// Which functions are in a cycle of `graph`: a component of more than one function, or a self
@@ -856,6 +877,40 @@ mod tests {
             },
         );
         assert!(!candidate(&m, f));
+    }
+
+    /// An impl that calls its trait function back may reach itself through dispatch, so it is on a
+    /// cycle of the call graph and is not copied.
+    #[test]
+    fn an_impl_that_calls_its_trait_function_is_not_a_candidate() {
+        let mut m = Module::new();
+        let trait_fn = m.declare("T.method", false);
+        m.define(trait_fn, Vec::new(), TypeId::UNIT, Expr::Lit(Lit::Unit));
+        let impl_fn = m.declare("S: T.method", false);
+        m.define(
+            impl_fn,
+            Vec::new(),
+            TypeId::UNIT,
+            Expr::Call {
+                callee: Callee::Direct {
+                    f: trait_fn,
+                    ty_args: Vec::new(),
+                },
+                args: Vec::new(),
+                fails: false,
+                suspends: false,
+            },
+        );
+        m.dispatch.insert(
+            trait_fn,
+            Dispatch {
+                impls: vec![(TypeId::UNIT, impl_fn)],
+                default: false,
+                structural: Vec::new(),
+                derived: None,
+            },
+        );
+        assert!(!candidate(&m, impl_fn));
     }
 
     #[test]
