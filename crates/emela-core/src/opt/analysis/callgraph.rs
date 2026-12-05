@@ -264,6 +264,15 @@ fn collect_calls(m: &Module, e: &Expr, out: &mut Vec<FnId>) {
             callee: Callee::Direct { f, .. },
             ..
         } => direct_targets(m, *f, out),
+        // A function value called at once is a direct call too, and it may name a trait function.
+        Expr::Call {
+            callee: Callee::Indirect(callee),
+            ..
+        } => {
+            if let Expr::Fn { f, .. } = callee.as_ref() {
+                direct_targets(m, *f, out);
+            }
+        }
         Expr::Fn { f, .. } => out.push(*f),
         _ => {}
     }
@@ -424,6 +433,41 @@ mod tests {
         assert_eq!(graph.callees[&impl_fn], vec![trait_fn, impl_fn]);
         assert_eq!(graph.callees[&caller], vec![trait_fn, impl_fn]);
         assert!(graph.is_recursive(impl_fn));
+        assert!(graph.reachable_from(caller).contains(&impl_fn));
+    }
+
+    /// A call of a trait function through an immediate function value is a may-call to its impl,
+    /// like a direct call.
+    #[test]
+    fn an_immediate_function_value_call_reaches_the_trait_impl() {
+        let mut m = Module::new();
+        let trait_fn = m.declare("T.method", false);
+        let impl_fn = m.declare("S: T.method", false);
+        let caller = m.declare("caller", false);
+        m.define(trait_fn, Vec::new(), TypeId::UNIT, Expr::Lit(Lit::Unit));
+        m.define(impl_fn, Vec::new(), TypeId::UNIT, call(trait_fn));
+        m.define(
+            caller,
+            Vec::new(),
+            TypeId::UNIT,
+            Expr::Call {
+                callee: Callee::Indirect(Box::new(value(trait_fn))),
+                args: Vec::new(),
+                fails: false,
+                suspends: false,
+            },
+        );
+        m.dispatch.insert(
+            trait_fn,
+            Dispatch {
+                impls: vec![(TypeId::UNIT, impl_fn)],
+                default: false,
+                structural: Vec::new(),
+                derived: None,
+            },
+        );
+        let graph = CallGraph::of_module(&m);
+        assert_eq!(graph.callees[&caller], vec![trait_fn, impl_fn]);
         assert!(graph.reachable_from(caller).contains(&impl_fn));
     }
 
