@@ -76,7 +76,10 @@
 use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
-use crate::ir::{Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, Module, OpTy, Pat, Type, TypeId};
+use crate::ir::{
+    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, Module, OpTy, Pat, Type, TypeId,
+    has_builtin_show,
+};
 
 use super::callgraph::direct_targets;
 use super::{Analysis, AnalysisId, Fact};
@@ -516,7 +519,7 @@ impl<'a, 't> Walker<'a, 't> {
             Expr::Builtin { op, ty_args, args } => {
                 let mut summary = self.join_exprs(args, mode);
                 summary.join_assign(builtin_summary(*op));
-                if matches!(op, Builtin::Inspect | Builtin::Dbg) && !basic_show(self.m, ty_args) {
+                if matches!(op, Builtin::Inspect | Builtin::Dbg) && !basic_show(ty_args) {
                     // Monomorphization turns `dbg` and `inspect` of a type whose Show needs an
                     // impl into a call of that impl. The impl is not visible here, a defect is not
                     // in the type, and an impl may not terminate.
@@ -691,13 +694,8 @@ impl<'a, 't> Walker<'a, 't> {
 /// Whether the first type argument of `dbg` or `inspect` is one of the basic types whose Show is
 /// built in. Any other type, including an open type parameter, needs a Show impl at
 /// monomorphization.
-fn basic_show(m: &Module, ty_args: &[TypeId]) -> bool {
-    ty_args.first().is_some_and(|&ty| {
-        matches!(
-            m.ty(ty),
-            Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::String | Type::Unit
-        )
-    })
+fn basic_show(ty_args: &[TypeId]) -> bool {
+    ty_args.first().is_some_and(|&ty| has_builtin_show(ty))
 }
 
 /// The function type of `e`, when the IR makes it visible without a type computation.

@@ -16,8 +16,8 @@ use std::collections::BTreeSet;
 
 use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, BinOp, Callee, CtorRef, Expr, FnId, Lit, Local, Module, OpTy, Pat, PreludeTraits, StrPart,
-    Type, TypeId,
+    Arm, BUILTIN_SHOW_TYPES, BinOp, Callee, CtorRef, Expr, FnId, Lit, Local, Module, OpTy, Pat,
+    PreludeTraits, StrPart, Type, TypeId,
 };
 
 /// The primitive types with their operand types and names. Float is not Ord.
@@ -69,19 +69,10 @@ pub(super) fn add(m: &mut Module, fns: &PreludeTraits) {
         }
     }
     if let Some(show) = fns.show {
-        for &(ty, _, name) in PRIMS {
+        for &(ty, name) in BUILTIN_SHOW_TYPES {
             let f = b.prim_show(ty, name);
             b.register(show, ty, f);
         }
-        let f = b.function(
-            &["x"],
-            TypeId::UNIT,
-            TypeId::STRING,
-            0,
-            "(): Show.show",
-            |_, _| Expr::Lit(Lit::String("()".to_owned())),
-        );
-        b.register(show, TypeId::UNIT, f);
         for &n in &lengths {
             let (ty, f) = b.tuple_show(n);
             b.register(show, ty, f);
@@ -201,6 +192,8 @@ impl Builder<'_> {
             |_, p| {
                 if ty == TypeId::STRING {
                     Expr::Var(p[0])
+                } else if ty == TypeId::UNIT {
+                    Expr::Lit(Lit::String("()".to_owned()))
                 } else {
                     Expr::Concat(vec![StrPart::Value(Expr::Var(p[0]), ty)])
                 }
@@ -370,5 +363,51 @@ fn if_(cond: Expr, then: Expr, else_: Expr) -> Expr {
         cond: Box::new(cond),
         then: Box::new(then),
         else_: Box::new(else_),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{BUILTIN_SHOW_TYPES, Dispatch, PreludeTraits, has_builtin_show};
+
+    /// The set is exactly the primitive types plus `()`, the types whose Show is interpolation.
+    #[test]
+    fn the_builtin_show_types_are_the_primitives_and_unit() {
+        for &(ty, _) in BUILTIN_SHOW_TYPES {
+            assert!(has_builtin_show(ty), "{ty:?}");
+        }
+        let mut m = Module::new();
+        let tuple = m.intern(Type::Tuple(vec![TypeId::INT]));
+        for ty in [
+            TypeId::NEVER,
+            TypeId::EVIDENCE,
+            TypeId::FIBER_SCOPE,
+            TypeId::ANY,
+            TypeId::BYTES,
+            tuple,
+        ] {
+            assert!(!has_builtin_show(ty), "{ty:?}");
+        }
+    }
+
+    /// Show's dispatch has one impl per type of the set and no other built-in impl.
+    #[test]
+    fn show_impls_cover_the_builtin_show_types() {
+        let mut m = Module::new();
+        let show = m.declare("Show.show", false);
+        m.define(show, Vec::new(), TypeId::UNIT, Expr::Lit(Lit::Unit));
+        m.dispatch.insert(show, Dispatch::default());
+        add(
+            &mut m,
+            &PreludeTraits {
+                eq: None,
+                compare: None,
+                show: Some(show),
+            },
+        );
+        let types: Vec<TypeId> = m.dispatch[&show].impls.iter().map(|&(ty, _)| ty).collect();
+        let expected: Vec<TypeId> = BUILTIN_SHOW_TYPES.iter().map(|&(ty, _)| ty).collect();
+        assert_eq!(types, expected);
     }
 }
