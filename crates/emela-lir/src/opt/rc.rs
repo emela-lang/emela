@@ -44,6 +44,13 @@
 //!   the paired `drop`. A view reads its value out of its base, so a root that owns a reference and
 //!   keeps it on every path keeps the value alive for the whole region.
 //!
+//! The pass records each such view in
+//! [`Function::rc_local_bases`](crate::ir::Function::rc_local_bases). The verifier's balance check
+//! accepts a borrowed use of a marked view without a reference of its own, and of no other view:
+//! the marker is the proof that the base's reference is what keeps the value alive. It is also
+//! why the relaxation does not depend on the flag: when the rule is off, no view is marked, and a
+//! view reference counting forgot to give a reference is still reported.
+//!
 //! A call consumes its arguments under the calling convention, so a region that contains a call
 //! that consumes the view (or the root) deopts: removing the `dup` would underflow the callee.
 //! Call-site borrow elision is not part of this rule; it needs the calling convention to change
@@ -63,7 +70,8 @@
 //!         prove the root unique and live; the view's definition is the statement before the dup.
 //! Postconditions: the module is still at Stage::RefCounted and passes the verifier: every
 //!         remaining `dup` has its `drop` on every path, and the variables of a removed pair are
-//!         still used and still owned by what owns them.
+//!         still used and still owned by what owns them. A pair the local-base rule removed leaves
+//!         its view in `Function::rc_local_bases`; the balance check reads the marker.
 //! Preserves: evaluation order, effects, failure landings, defect landings, the evidence tables,
 //!         drop points, `Suspend::saved`, and the order and count of the releases of `with` and of
 //!         the remaining drops. The `drop` of a pair cannot be the one that frees the value,
@@ -156,6 +164,10 @@ pub(crate) fn run(m: &mut Module, borrow: bool) -> Stats {
 struct Plan {
     /// The pairs removed, as the statements to unlink.
     remove: FxHashSet<StmtId>,
+    /// The view variables whose pair needed the local-base proof. The balance check may accept a
+    /// borrowed use of one of them without a reference; see
+    /// [`Function::rc_local_bases`](crate::ir::Function::rc_local_bases).
+    local_bases: FxHashSet<VarId>,
     /// Pairs, the counter's contribution.
     count: u32,
     /// The pairs that needed the local-base proof.
@@ -190,6 +202,7 @@ impl Plan {
         for (_, seq) in f.seqs.iter_mut() {
             seq.stmts.retain(|s| !self.remove.contains(s));
         }
+        f.rc_local_bases.extend(self.local_bases.iter().copied());
     }
 }
 
@@ -235,6 +248,7 @@ fn plan(m: &Module, f: &Function, ctx: Ctx<'_>) -> Plan {
             plan.remove.extend(drops);
             plan.count += 1;
             if guard.is_some() {
+                plan.local_bases.insert(v);
                 plan.borrowed += 1;
             }
         }
