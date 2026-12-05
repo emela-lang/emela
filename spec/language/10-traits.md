@@ -50,7 +50,7 @@ impl Pair[A: Eq, B: Eq]: Eq {
 - An impl of a type with type parameters writes the bounds on the type parameters in its head (`impl Map[K: Eq, V: Eq]: Eq`). Inside the impl, the functions of a trait can be used only on values of type parameters that have that bound (E3302 if the bound is not written).
 - The head can contain only the name of the type and a list of distinct type parameters. `impl List[Int]: Show` and `impl Pair[A, A]: Eq` cannot be written (E3303). A duplicate type parameter in the head, and a type parameter with the same name as an existing type (the Int in `impl List[Int]: Show`), are E3303, not E2103 or W2101, and the diagnostic points at the whole head. So for one pair of a type and a trait there is only one impl regardless of type arguments, and impls never overlap.
 - Writing `impl Show for User` or `impl[A: Eq] Box[A]: Eq` is a compile error (E1402), which shows the forms `impl User: Show` and `impl Box[A: Eq]: Eq`. The diagnostic points from `impl` to the end of the head (before the `{` of the body). The bounds of the leading type parameters are shown moved onto the type parameters of the same name after the type. If the type has no list of type parameters, the leading list is attached as it is (`impl[A: Eq] Box: Eq` is shown as `impl Box[A: Eq]: Eq`). The implementation continues checking with the rewritten head.
-- Parameter and return types are determined by the trait declaration, so they are not written. The number of parameters MUST be the same as in the declaration (E3101). Writing an fn with the same name twice in an impl is a compile error (E2103). Inside an impl fn, the type parameters of the impl head can be written, but the type parameters of the trait function itself cannot.
+- Parameter and return types are determined by the trait declaration, so they are not written. The number of parameters MUST be the same as in the declaration (E3101); an fn written with `by` (below) has none. Writing an fn with the same name twice in an impl is a compile error (E2103). Inside an impl fn, the type parameters of the impl head can be written, but the type parameters of the trait function itself cannot.
 - Every trait method without a default implementation MUST be implemented. If any is missing, it is a compile error (E3301) that lists all the missing methods.
 - The primary location of E3301 is the head of the impl (from `impl` to the end of the trait name, as in `impl User: Show`). It does not include the `{` of the body or the whitespace before it. The language server's quickfix (`[lsp.code-action]`) appears when the cursor is in this location.
 - For one pair of a type and a trait, there is only one implementation in the whole program (a second one is E3305).
@@ -62,6 +62,26 @@ type MyDate(inner: ThirdParty.Date)
 
 impl MyDate: Encode { ... }
 ```
+
+```emel
+impl MyFloat: Ord {
+  fn compare by compare_my_float
+}
+
+impl Wrapper: Service {
+  fn query by self.inner.query
+}
+```
+
+- An fn of an impl MAY be written `fn name by e`, without parameters and a body: it delegates to e. Let p1, ..., pn be the parameters of the trait function (p1 is `self` when it takes `self`). `fn name by e` is the fn whose body is one call with e as the callee. The call takes one of three forms, decided by e:
+  - A method reference: e is `recv.f`, recv is not a capability value, and the method call `recv.f(...)` finds a function by (2) or (3) of the method lookup (`[type.rules]`; more than one candidate is E3110, as for the call). The body is `recv.f(q1, ..., qk)`, where q1, ..., qk are p1, ..., pn without `self`.
+  - An operation: e is `x.op`, where x is a capability value (`[effect.use]`). The body is the operation call `x.op(p1, ..., pn)`.
+  - A function value: any other e, including a field of function type (found by (1) of the method lookup). The body is `(e)(p1, ..., pn)`.
+- A method reference and a function value do not overlap: outside `by`, `recv.f` where f is found by (2) or (3) is E3106 and makes no function value.
+- e is evaluated each time the fn is called. A method reference and an operation do not make a function value.
+- In e, `self` can be used only inside the recv of a method reference, when the trait function takes `self`. Anywhere else in e it is a compile error (E2108). An operation and a function value receive `self` as their first argument: `fn run by self.callback` would read as `self.callback(self, ...)`.
+- The body of a method reference or of an operation is checked as that call: a wrong number of arguments is E3101, and a type mismatch is E3001 (`fn compare by self.inner.compare` for `fn compare(self, other: Self)` passes `other: Self` where the type of `self.inner` is expected). For a function value, e is checked with the expected type `fn(P1, ..., Pn) -> T fails E uses R` of the trait function, with `Self` replaced by the type of the impl. The parameter and result types of e MUST be those types, and its E and R only need to be contained in E and R (`[type.rules]`). A function value with another number of parameters, including one without parameters, is a type mismatch (E3001).
+- The E and the R of the call and of the evaluation of e are those of the fn, and MUST be within the range of the trait declaration (`[trait.effects]`).
 
 ## 10.3 Calls and bounds `[trait.call]`
 
