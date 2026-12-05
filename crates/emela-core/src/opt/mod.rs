@@ -55,7 +55,8 @@
 //! - **The unswitch before the fusions.** It matches the bounds test the Option fusion built on
 //!   the previous sweep, and runs before that fusion again so it sees the test before the fusion
 //!   can reshape it. It runs before δ so that it sees the loop before a callee's body is copied
-//!   into it.
+//!   into it. It removes every test the function's copy budget affords, including the tests in the
+//!   loops it creates, so it does not need one sweep per test.
 //! - **The fusions before δ.** A fusion matches the call the source wrote (`List.fold`,
 //!   `Option.or`); expanding those functions first would dissolve the pattern. The pipeline laws
 //!   (`map_map`, `fold_map`, `filter_map`) come before the range laws, because the call they build
