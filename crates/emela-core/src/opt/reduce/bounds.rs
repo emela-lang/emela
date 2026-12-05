@@ -96,10 +96,10 @@
 //! reads the counter only inside the guard's then branch narrows it back to the smaller interval;
 //! a body that reads it in the else branch keeps the wider one and deopts.
 //!
-//! A loop nested in another gets one entry per round of the outer loop's fixed point. The rounds
-//! before the outer loop settles are narrower than any value the program can reach, so the rule
-//! takes the hull of every entry: it contains the entry of the settling round, which is the sound
-//! one. Taking a single entry could prove a bound from an early round that no longer holds.
+//! A loop nested in another is visited once per round of the outer loop's fixed point. The
+//! analysis publishes only the entry from the last visit, whose environment is that fixed point; a
+//! variable it cannot bound there has no entry. This rule therefore reads Top rather than an
+//! interval from an early round that is narrower than the values the program can reach.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -303,11 +303,9 @@ impl Context<'_> {
     /// `Top` when the loop has no recognised induction variable, or no fixed trip count. See the
     /// module documentation for why the interval includes the value that fails the guard.
     ///
-    /// A loop nested in another is transferred once per round of the outer loop's fixed point, so
-    /// it can have one entry per round. The rounds before the outer loop settles are narrower than
-    /// the program can reach; the entry of the settling round is the sound one, and the hull of
-    /// all entries contains it. Taking one entry would let an early round prove a bound the final
-    /// round does not.
+    /// [`ranges`] keeps only the entry from the last visit of a loop, so a nested loop's earlier
+    /// rounds are not present. The join below is a defensive union: the current analysis publishes
+    /// at most one entry per variable, and an entry without a trip count makes the variable Top.
     fn loop_interval(&self, var: Local) -> Interval {
         let mut interval = Interval::Bottom;
         let mut found = false;
