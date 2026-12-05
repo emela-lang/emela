@@ -436,8 +436,10 @@ fn latin1(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         ins.local_set(EXTRA);
     });
     ins.local_get(1);
+    ins.i64_extend_i32_u();
     ins.local_get(EXTRA);
-    ins.i32_add();
+    ins.i64_extend_i32_u();
+    ins.i64_add();
     ins.call(str_new);
     ins.local_set(S);
     ins.local_get(S);

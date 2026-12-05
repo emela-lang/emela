@@ -230,10 +230,12 @@ fn where_new(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_load(mem(DESC_NAMELEN, 4));
     ins.local_set(LEN);
     ins.local_get(PLEN);
+    ins.i64_extend_i32_u();
     ins.local_get(LEN);
-    ins.i32_add();
-    ins.i32_const(1);
-    ins.i32_add();
+    ins.i64_extend_i32_u();
+    ins.i64_add();
+    ins.i64_const(1);
+    ins.i64_add();
     let str_new = b.rt("str_new");
     ins.call(str_new);
     ins.local_set(S);

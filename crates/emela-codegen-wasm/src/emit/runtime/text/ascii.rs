@@ -53,6 +53,7 @@ fn ascii_case(b: &mut Builder, ins: &mut InstructionSink, lo: char, hi: char, de
     ins.i32_load(mem(HDR, 4));
     ins.local_set(N);
     ins.local_get(N);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
     ins.i32_const(0);
