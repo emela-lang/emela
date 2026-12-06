@@ -54,6 +54,7 @@ user = users.find(id)! # User fails AbsentError
 nums = results.map(|r| r!) # List[Int] fails ParseError
 
 # Combine multiple Option values (! to lift, ? to return to Option)
+city = { users.find(id)!.profile!.address!.city }? # Option[String]
 final_price = {
   item = items.find(item_id)!
   coupon = coupons.find(coupon_id)!
@@ -98,6 +99,13 @@ postfix = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args
 - A line break MUST NOT precede postfix `?` or `!`: `?` and `!` are not added to the continuation tokens of `[lex.continuation]`. A `!` at the start of a line always starts a new statement with unary logical negation.
 
 ### Meaning
+
+`!` (reflect, value to `fails`) and `?` (reify, expression `fails` to value) form a symmetric pair (`x!? == x`) over the three built-in two-branch sum types covering whether the success and failure branches carry data (`1 + E` is covered by `Result[(), E]`):
+
+| | Failure carries data (`E`) | Failure carries no data (`()`) |
+|---|---|---|
+| **Success carries data (`A`)** | `Result[A, E]` | `Option[A]` |
+| **Success carries no data (`()`)** | `Result[(), E]` | `Bool` |
 
 #### `!` (value to `fails`)
 
