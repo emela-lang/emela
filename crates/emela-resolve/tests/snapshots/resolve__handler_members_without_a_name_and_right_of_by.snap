@@ -1,0 +1,55 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "run(&[(\"main.emel\",\nr##\"effect ReadFile {\n  fn read(max: Int) -> Int\n}\n\neffect Files {\n  handler Open(path: String): ReadFile\n}\n\neffect Audit of Files\n\neffect Source of ReadFile\n\nfn open_in(fs: use Files, path: String) -> Int {\n  with Files.Open(path), fs.Open(\"b\"), Audit.Open(\"c\") {\n    (use ReadFile).read(1)\n  }\n}\n\nfn plugged(fs: use Files, path: String) -> Int {\n  with Source by Files.Open(path), s = Source by fs.Open(\"b\"), Source by Audit.Open(\"c\") {\n    s.read((use Source).read(1))\n  }\n}\n\"##,)])"
+---
+== Main (src/main.emel)
+effect Main.ReadFile
+  op Main.ReadFile.read
+    param max#0: Int
+    ret Int
+effect Main.Files
+  handler member Main.Files.Open: Main.ReadFile
+    param path#1: String
+effect Main.Audit
+  of Main.Files
+effect Main.Source
+  of Main.ReadFile
+fn Main.open_in
+  param fs#2: use Main.Files
+  param path#3: String
+  ret Int
+  body
+    block
+      with Main.Files.Open(..), fs#2.Open(..), Main.Files.Open (through Main.Audit)(..)
+        args
+          path#3
+        args
+          "b"
+        args
+          "c"
+        block
+          call
+            field .read
+              use Main.ReadFile
+            1
+fn Main.plugged
+  param fs#4: use Main.Files
+  param path#5: String
+  ret Int
+  body
+    block
+      with Main.Source by Main.Files.Open(..), s#6 = Main.Source by fs#4.Open(..), Main.Source by Main.Files.Open (through Main.Audit)(..)
+        args
+          path#5
+        args
+          "b"
+        args
+          "c"
+        block
+          call
+            field .read
+              s#6
+            call
+              field .read
+                use Main.Source
+              1

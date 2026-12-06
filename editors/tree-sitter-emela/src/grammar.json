@@ -4687,42 +4687,60 @@
                   "value": "by"
                 },
                 {
-                  "type": "FIELD",
-                  "name": "provider",
-                  "content": {
-                    "type": "SYMBOL",
-                    "name": "type_reference"
-                  }
-                },
-                {
                   "type": "CHOICE",
                   "members": [
                     {
-                      "type": "FIELD",
-                      "name": "type_arguments",
-                      "content": {
-                        "type": "SYMBOL",
-                        "name": "type_arguments"
-                      }
+                      "type": "SEQ",
+                      "members": [
+                        {
+                          "type": "FIELD",
+                          "name": "provider",
+                          "content": {
+                            "type": "SYMBOL",
+                            "name": "type_reference"
+                          }
+                        },
+                        {
+                          "type": "CHOICE",
+                          "members": [
+                            {
+                              "type": "FIELD",
+                              "name": "type_arguments",
+                              "content": {
+                                "type": "SYMBOL",
+                                "name": "type_arguments"
+                              }
+                            },
+                            {
+                              "type": "BLANK"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "CHOICE",
+                          "members": [
+                            {
+                              "type": "FIELD",
+                              "name": "arguments",
+                              "content": {
+                                "type": "SYMBOL",
+                                "name": "arguments"
+                              }
+                            },
+                            {
+                              "type": "BLANK"
+                            }
+                          ]
+                        }
+                      ]
                     },
                     {
-                      "type": "BLANK"
-                    }
-                  ]
-                },
-                {
-                  "type": "CHOICE",
-                  "members": [
-                    {
                       "type": "FIELD",
-                      "name": "arguments",
+                      "name": "provider",
                       "content": {
                         "type": "SYMBOL",
-                        "name": "arguments"
+                        "name": "member_supply"
                       }
-                    },
-                    {
-                      "type": "BLANK"
                     }
                   ]
                 }

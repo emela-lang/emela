@@ -316,6 +316,52 @@ fn make() { Counter(n: 1) }
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// Handler members on the right of `by` (`[effect.label]`): E4203 names the handler member as
+/// written without its arguments, and E4104 asks for the arguments of a member without a name
+/// and on the right of `by`.
+#[test]
+fn handler_members_right_of_by() {
+    let main = "effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Other {
+  fn other() -> Int
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+  handler Misc(): Other
+}
+
+effect Source of ReadFile
+
+fn first() -> Int uses { ReadFile } {
+  file <- ReadFile
+  file.read(1)
+}
+
+fn source() -> Int uses { Source } {
+  file <- Source
+  file.read(1)
+}
+
+fn f(fs: use Files) -> Int uses { Files } {
+  a = with Source by Files.Misc() { source() }
+  b = with Source by fs.Misc() { source() }
+  c = with Files.Open { first() }
+  d = with Source by Files.Open { source() }
+  a + b + c + d
+}
+";
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
+        "app",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// The messages of the diagnostics of handlers of several effects (E4012, E4012, E4403, and E2102,
 /// E4401, E4001, E4102, E4203 with several effects; `[effect.handler]`, `[effect.use]`,
 /// `[effect.layer]`, `[effect.label]`).
@@ -649,10 +695,10 @@ handler Late: Db {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`): an item without
-/// `x =`, a member in a layer and a bound layer (E4105), a member opened outside `with` and an
-/// init (E4106), an inner handler that does not fit its member (E4011), a missing member
-/// (E4001), and an init of a member without `suspend` that may suspend (E4303).
+/// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`): a member in a layer
+/// and a bound layer (E4105), a member opened outside `with` and an init (E4106), an inner
+/// handler that does not fit its member (E4011), a missing member (E4001), and an init of a
+/// member without `suspend` that may suspend (E4303).
 #[test]
 fn handler_members() {
     let main = "\
@@ -702,7 +748,6 @@ handler Sleepy: Files {
 
 fn f() -> () uses { Files } {
   x = Files.Open(\"a\")
-  with Files.Open(\"b\") { () }
   with y = App { () }
   ()
 }
@@ -1296,6 +1341,50 @@ fn declared() -> () uses { Async } {
     );
     let tasks = render(&analysis.diagnostics, &analysis.sources, false);
     insta::assert_snapshot!(format!("{fiber}\n{tasks}"));
+}
+
+/// `[effect.with]`: a named item that opens a handler member provides nothing by name, as every
+/// named item. E4301 names it on the way to the use by name, and the help to remove the name
+/// gives an item that provides the effect by name.
+#[test]
+fn bound_member_item_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r##"effect ReadFile {
+  fn read() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+handler MemFiles: Files {
+  handler Open(path: String): ReadFile {
+    init(path: String) { Self(path:) }
+
+    fn read() { self.path }
+  }
+}
+
+fn first_line() -> String uses { ReadFile } {
+  f <- ReadFile
+  f.read()
+}
+
+fn main() {
+  with MemFiles {
+    with f = Files.Open("in.txt") {
+      _ = first_line()
+    }
+  }
+}
+"##,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
 /// `[effect.with]`: a bound item provides nothing by name. E4301 names the bound item on the way

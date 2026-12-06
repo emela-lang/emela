@@ -1,0 +1,43 @@
+exit: 0
+--- stdout
+--- stderr
+"open MemFiles"
+"open a"
+"close a"
+2
+"open label"
+"close label"
+6
+"lock db"
+"execute db insert"
+6
+"unlock db"
+"open bb"
+"close bb"
+105
+-1
+"argument ccc"
+"open ccc"
+"close ccc"
+4
+"open dddd"
+"init Reading"
+"reading 1004"
+"close dddd"
+"open outer"
+"open src"
+"close src"
+19
+"close outer"
+"open named"
+"close named"
+6
+"close MemFiles"
+"open MemFiles"
+"open capability"
+"close capability"
+11
+"open by capability"
+"close by capability"
+23
+"close MemFiles"

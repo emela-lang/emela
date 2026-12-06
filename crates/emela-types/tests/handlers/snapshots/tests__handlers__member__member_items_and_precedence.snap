@@ -1,0 +1,12 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\nerror Bad\n\nfn arg() -> String fails Bad uses { Console } { \"a\" }\n\nhandler Plain: ReadFile {\n  fn read(max) { max }\n}\n\nhandler Counting: Console {\n  fn print_line(s) { _ = (use ReadFile).read(1) }\n}\n\nfn first() -> Int uses { ReadFile } { (use ReadFile).read(1) }\n\nfn overridden() {\n  with Files.Open(arg()), Plain { first() }\n}\n\nfn overriding() -> Int fails Missing uses { Files } {\n  with Plain, Files.Open(\"a\") { first() }\n}\n\nfn meets_after() -> () fails Missing uses { Files } {\n  with Files.Open(\"a\"), Counting { (use Console).print_line(\"x\") }\n}\n\nfn meets_before() -> () fails Missing uses { Files } {\n  with Counting, Files.Open(\"a\") { (use Console).print_line(\"x\") }\n}\n\nfn named() -> Int fails Missing uses { Files, ReadFile } {\n  with f = Files.Open(\"a\") { first() + f.read(1) }\n}\n\"#)"
+---
+arg: fn() -> String fails Bad uses { Console }
+first: fn() -> Int uses { ReadFile }
+overridden: fn() -> Int
+overriding: fn() -> Int fails Missing uses { Files }
+meets_after: fn() -> () fails Missing uses { Files }
+meets_before: fn() -> () fails Missing uses { Files }
+named: fn() -> Int fails Missing uses { ReadFile, Files }
+  f: use ReadFile

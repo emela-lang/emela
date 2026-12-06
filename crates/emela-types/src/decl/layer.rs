@@ -30,9 +30,10 @@ use crate::ty::{Row, RowElem, Tag, Ty, TyCons, substitute_bound};
 pub enum Supplier {
     Handler(DefId),
     Effect(Tag),
-    /// An item that opens a handler member (`x = Files.Open(p)`, `x = fs.Open(p)`,
-    /// `[effect.with]`). It provides nothing by name; `WithBind::effect` is the effect of the
-    /// capability it binds.
+    /// An item that opens a handler member (`Files.Open(p)`, `fs.Open(p)`, `x = Files.Open(p)`,
+    /// `[effect.with]`), or the right of `by` that opens one (`Source by Files.Open(p)`,
+    /// `[effect.label]`). It provides each effect of effects(M), or the label left of `by`; an
+    /// item bound to a name provides them only through that name ([`Entry::named`]).
     Member {
         member: DefId,
         provider: MemberProvider,
@@ -97,6 +98,22 @@ pub(crate) struct Insts {
     pub(crate) items: Vec<Vec<Ty>>,
     /// Per layer, per member.
     pub(crate) layers: FxHashMap<DefId, Vec<Vec<Ty>>>,
+    /// Per item of the `with`, the handler member it opens, once type inference has found it
+    /// ([`OpenedMember`]). Missing items open none, or one not found yet.
+    pub(crate) members: Vec<Option<OpenedMember>>,
+}
+
+/// The handler member that an item of a `with` opens (`[effect.with]`): what type inference
+/// found for `Files.Open(p)`, `fs.Open(p)` or the right of `by` that opens one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenedMember {
+    pub(crate) member: DefId,
+    pub(crate) provider: MemberProvider,
+    /// effects(M): the effects after the colon of the declaration of M (`[effect.decl]`), in
+    /// the order of the capability type that opening it gives (`Ty::cap`). Their type arguments
+    /// are those that the arguments of the item and the provider determine, as they resolve when
+    /// the item is inferred.
+    pub(crate) effects: Vec<Tag>,
 }
 
 impl Insts {
@@ -131,7 +148,13 @@ impl Insts {
         Insts {
             items: item_args,
             layers,
+            members: Vec::new(),
         }
+    }
+
+    /// The handler member that the `origin`-th item of the `with` opens.
+    pub(crate) fn member(&self, origin: usize) -> Option<&OpenedMember> {
+        self.members.get(origin).and_then(Option::as_ref)
     }
 
     fn of(&self, source: ArgsSource) -> &[Ty] {
@@ -319,6 +342,44 @@ pub(crate) fn with_entries(
 ) -> Vec<Entry> {
     let mut all = Vec::new();
     for (origin, item) in items.iter().enumerate() {
+        // An item that opens a handler member provides each effect of effects(M) as a handler of
+        // several effects does; `L by F.M(a)` provides L alone, through the effect of effects(M)
+        // that is the base of L (`[effect.with]`, `[effect.label]`).
+        if let Some(opened) = insts.member(origin) {
+            let supplier = Supplier::Member {
+                member: opened.member,
+                provider: opened.provider.clone(),
+                item: origin,
+            };
+            let own = match item.by {
+                Some(_) => match item.res {
+                    Res::Def(label)
+                        if sigs
+                            .label_base(label)
+                            .is_some_and(|base| opened.effects.contains(base)) =>
+                    {
+                        vec![Tag::new(label)]
+                    }
+                    // Not a label, or one that effects(M) does not serve (E4202, E4203).
+                    _ => continue,
+                },
+                None => opened.effects.clone(),
+            };
+            for effect in &own {
+                all.push(Entry {
+                    supplier: supplier.clone(),
+                    args: ArgsSource::Item(origin),
+                    effect: effect.clone(),
+                    span: item.span,
+                    origin,
+                    from_layer: false,
+                    named: true,
+                    own: own.clone(),
+                    ty_args: Vec::new(),
+                });
+            }
+            continue;
+        }
         let Res::Def(def) = item.res else {
             continue;
         };
@@ -510,6 +571,27 @@ pub(crate) fn check_with_items(
         let Some(base) = sigs.label_base(def) else {
             continue;
         };
+        // The right of `by` that opens a handler member serves the label through effects(M)
+        // (`[effect.label]`).
+        if let Some(opened) = insts.member(origin) {
+            if !opened.effects.contains(base) {
+                let provided: Vec<SmolStr> = opened
+                    .effects
+                    .iter()
+                    .map(|t| effect_name(&ty_table.cons, t))
+                    .collect();
+                diags.push(Diagnostic {
+                    span: Some(by_span),
+                    kind: DiagnosticKind::LabelMismatch {
+                        label: name(def),
+                        base: effect_name(&ty_table.cons, base),
+                        provider: member_as_written(program, item),
+                        provided: SmolStr::new(provided.join(" + ")),
+                    },
+                });
+            }
+            continue;
+        }
         let mut arg_diags = Vec::new();
         let by_res = by;
         let Some((_, provided)) = by_tag(
@@ -580,31 +662,63 @@ fn unmade_label_item(
     matches!(supplier, Supplier::Effect(_)).then(|| Tag::new(def))
 }
 
-/// Whether the `origin`-th item of a `with` initializes a handler: it names one, and no later
-/// item overrides it. The arguments of other items are not evaluated, and their E and R are not
-/// those of the `with` (`[effect.with]`).
+/// Whether the `origin`-th item of a `with` initializes a handler: it names one or opens a
+/// handler member, and no later item overrides it. The arguments of other items are not
+/// evaluated, and their E and R are not those of the `with` (`[effect.with]`).
 pub(crate) fn item_initialized(entries: &[Entry], origin: usize) -> bool {
-    entries
-        .iter()
-        .any(|e| e.origin == origin && !e.from_layer && e.handler().is_some())
+    entries.iter().any(|e| {
+        e.origin == origin
+            && !e.from_layer
+            && matches!(e.supplier, Supplier::Handler(_) | Supplier::Member { .. })
+    })
 }
 
-/// Whether an item of `with` opens a handler member (`x = Files.Open(p)`, `x = fs.Open(p)`,
-/// `[effect.with]`). It is not overridden by other items, and always evaluates its arguments.
+/// Whether an item of `with` opens a handler member (`Files.Open(p)`, `x = fs.Open(p)`,
+/// `[effect.with]`), also on the right of `by` (`Source by Files.Open(p)`, `[effect.label]`).
 pub(crate) fn is_member_item(program: &Program, item: &WithItem) -> bool {
-    item.cap.is_some()
-        || matches!(item.res, Res::Def(def) if program.defs[def].kind == DefKind::Member)
+    item.supplier_cap().is_some()
+        || matches!(item.supplier().0, Res::Def(def) if program.defs[def].kind == DefKind::Member)
+}
+
+/// The handler member that an item of `with` opens, as written without its arguments, for
+/// diagnostics and the hover (`[lsp.hover]`): `Files.Open`, `Audit.Open` through a label, and
+/// `fs.Open` through a capability.
+pub fn member_as_written(program: &Program, item: &WithItem) -> SmolStr {
+    if let Some((cap, member)) = item.supplier_cap() {
+        let cap = match program.exprs[*cap].kind {
+            emela_resolve::hir::ExprKind::Path(Res::Local(local)) => {
+                program.locals[local].name.clone()
+            }
+            _ => SmolStr::default(),
+        };
+        return SmolStr::new(format!("{cap}.{}", member.name));
+    }
+    let Res::Def(member) = item.supplier().0 else {
+        return SmolStr::default();
+    };
+    let owner = item.supplier_label().or(program.defs[member].parent);
+    match owner {
+        Some(owner) => SmolStr::new(format!(
+            "{}.{}",
+            program.defs[owner].name, program.defs[member].name
+        )),
+        None => program.defs[member].name.clone(),
+    }
 }
 
 /// Whether the arguments of the `origin`-th item of a `with` are evaluated: it initializes a
-/// handler ([`item_initialized`]) or opens a handler member.
+/// handler or opens a handler member ([`item_initialized`]). An item that opens a handler member
+/// that type inference has not found (an error elsewhere) counts as evaluated, so that its
+/// arguments are still checked.
 pub(crate) fn item_evaluated(
     program: &Program,
     entries: &[Entry],
     items: &[WithItem],
+    insts: &Insts,
     origin: usize,
 ) -> bool {
-    item_initialized(entries, origin) || is_member_item(program, &items[origin])
+    item_initialized(entries, origin)
+        || (is_member_item(program, &items[origin]) && insts.member(origin).is_none())
 }
 
 /// The arguments written on an item of a `with`, after the item and after the right of `by`.
@@ -628,7 +742,7 @@ pub(crate) fn evaluated_args(
     items
         .iter()
         .enumerate()
-        .filter(|&(i, _)| item_evaluated(program, &entries, items, i))
+        .filter(|&(i, _)| item_evaluated(program, &entries, items, insts, i))
         .flat_map(|(_, item)| item_args(item))
         .collect()
 }
@@ -750,7 +864,7 @@ pub(crate) fn check_layers(
             }
         }
 
-        // A layer has no names to bind, so it cannot open a handler member (`[effect.with]`).
+        // A handler member cannot be an item of a layer (`[effect.with]`).
         for m in &item.members {
             if let Res::Def(def) = m.res
                 && program.defs[def].kind == DefKind::Member

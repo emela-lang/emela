@@ -203,9 +203,9 @@ pub(crate) fn hover(
 }
 
 /// The line `capabilities: ...` (`[lsp.hover]`): the capabilities the type `ty` records, each by
-/// the variable of its named item, the handler of an item without a name, the parameter that
-/// received it, or `any` for a parameter of a quantified function type. Empty when it records
-/// none.
+/// the variable of its named item, the handler of an item without a name (the handler member as
+/// written without its arguments, for an item that opens one), the parameter that received it,
+/// or `any` for a parameter of a quantified function type. Empty when it records none.
 fn capabilities_line(program: &TypedProgram, ty: &Ty, params: &[TyParam]) -> String {
     let hir = &program.hir;
     let types = &program.types;
@@ -223,11 +223,22 @@ fn capabilities_line(program: &TypedProgram, ty: &Ty, params: &[TyParam]) -> Str
             match e {
                 RowElem::Cap(c) => match c.id {
                     CapId::Named { provider, effect } => {
-                        // The handler of the item that provides the effect by name.
+                        // The handler of the item that provides the effect by name; for an item
+                        // that opens a handler member, the member as written (`Files.Open`).
                         let handler = types.with_handlers.get(provider).and_then(|info| {
                             info.binds.iter().find_map(|b| match b.supplier {
                                 Supplier::Handler(h) if b.named && b.effect.def == effect => {
                                     Some(hir.defs[h].name.to_string())
+                                }
+                                Supplier::Member { item, .. }
+                                    if b.named && b.effect.def == effect =>
+                                {
+                                    let ExprKind::With { handlers, .. } = &hir.exprs[provider].kind
+                                    else {
+                                        return None;
+                                    };
+                                    let item = handlers.get(item)?;
+                                    Some(emela_types::member_as_written(hir, item).to_string())
                                 }
                                 _ => None,
                             })

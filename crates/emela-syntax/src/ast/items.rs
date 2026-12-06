@@ -499,8 +499,9 @@ impl LayerDecl {
     }
 }
 
-/// A handler, a layer or a label named as an item of `with` or `layer`, or on the right of
-/// `by`: a PATH, or a SUPPLY when the arguments of init are written (`WorkerKv(binding: "KV")`).
+/// A handler, a layer, a label or a handler member named as an item of `with` or `layer`, or on
+/// the right of `by`: a PATH, or a SUPPLY when the arguments of init are written
+/// (`WorkerKv(binding: "KV")`) or it opens a handler member of a capability (`fs.Open(path)`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Supply(SyntaxNode);
 

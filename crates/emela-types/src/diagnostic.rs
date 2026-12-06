@@ -238,11 +238,9 @@ pub enum DiagnosticKind {
         ops: Vec<SmolStr>,
         members: Vec<SmolStr>,
     },
-    /// A handler member written as an item of `with` without `x =` (E4105, `[effect.with]`).
-    UnboundMemberItem { member: SmolStr, effect: SmolStr },
-    /// A handler member whose init takes parameters, written as an item of `with` without
-    /// arguments (E4104, `[effect.with]`). `effect` is the effect as written: the label for
-    /// `Audit.Open`. `params` are the parameters' names.
+    /// A handler member whose init takes parameters, written as an item of `with` or on the
+    /// right of `by` without arguments (E4104, `[effect.with]`, `[effect.label]`). `effect` is
+    /// the effect as written: the label for `Audit.Open`. `params` are the parameters' names.
     MissingMemberArgs {
         member: SmolStr,
         effect: SmolStr,

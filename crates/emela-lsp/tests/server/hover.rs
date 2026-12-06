@@ -231,6 +231,80 @@ fn main() {
     client.shutdown();
 }
 
+/// `[lsp.hover]`: for an item without a name that opens a handler member, also on the right of
+/// `by`, the line `capabilities: ...` names the handler member as written without its arguments
+/// (`Files.Open`, `fs.Open`, `Audit.Open` through a label).
+#[test]
+fn hover_names_handler_member_items() {
+    let src = "effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+effect Audit of Files
+
+effect Source of ReadFile
+
+fn open_in(fs: use Files) -> Int uses { Files, Audit } {
+  a = with Files.Open(\"a\") {
+    p = use ReadFile
+    p.read(1)
+  }
+  b = with fs.Open(\"b\") {
+    q = use ReadFile
+    q.read(1)
+  }
+  c = with Audit.Open(\"c\") {
+    r = use ReadFile
+    r.read(1)
+  }
+  d = with Source by fs.Open(\"d\") {
+    s = use Source
+    s.read(1)
+  }
+  a + b + c + d
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 14, 4)),
+        "```emela
+p: use ReadFile
+capabilities: Files.Open
+```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 18, 4)),
+        "```emela
+q: use ReadFile
+capabilities: fs.Open
+```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 22, 4)),
+        "```emela
+r: use ReadFile
+capabilities: Audit.Open
+```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 26, 4)),
+        "```emela
+s: use Source
+capabilities: fs.Open
+```"
+    );
+    client.shutdown();
+}
+
 /// `[lsp.hover]`, `[effect.use]`: the type of a capability value is shown as written, `use E`, and
 /// the capabilities of the parameters in the R of a function by their names.
 #[test]

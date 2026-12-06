@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\neffect Log[T] {\n  fn put(x: T) -> ()\n}\n\neffect Store[T] {\n  handler Logger(): Log[T]\n}\n\neffect IntLog of Log[Int]\n\nfn logs() uses { IntLog } {\n  l <- IntLog\n  l.put(3)\n}\n\nfn puts() uses { Log[Int] } {\n  l <- Log[Int]\n  l.put(4)\n}\n\nfn by_effect() {\n  with IntLog by Store.Logger() { logs() }\n}\n\nfn named() {\n  with l = IntLog by Store.Logger() { l.put(1) }\n}\n\nfn without_a_name() {\n  with Store.Logger() { puts() }\n}\n\"#)"
+---
+logs: fn() -> () uses { IntLog }
+puts: fn() -> () uses { Log[Int] }
+by_effect: fn() -> () uses { Store[Int] }
+named: fn() -> () uses { Store[Int] }
+  l: use IntLog
+without_a_name: fn() -> () uses { Store[Int] }

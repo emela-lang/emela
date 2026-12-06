@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\neffect Query {\n  fn query(sql: String) -> Int\n}\n\neffect Execute {\n  fn execute(sql: String) -> ()\n}\n\neffect Db {\n  handler Lock(path: String): Query + Execute\n}\n\neffect Audit of Files\n\neffect Traced of ReadFile default\n\nfn first() -> Int uses { ReadFile } { (use ReadFile).read(1) }\n\nfn traced() -> Int uses { Traced } { (use Traced).read(2) }\n\nfn by_effect(path: String) {\n  with Files.Open(path) { first() }\n}\n\nfn by_capability(fs: use Files) {\n  with fs.Open(\"a\") { first() }\n}\n\nfn by_label() {\n  with Audit.Open(\"a\") { first() }\n}\n\nfn several() {\n  with Db.Lock(\"a\") {\n    (use Execute).execute(\"b\")\n    (use Query).query(\"c\")\n  }\n}\n\nfn with_default() {\n  with Files.Open(\"a\") { first() + traced() }\n}\n\nfn provided_here() {\n  with MemFiles, Files.Open(\"a\") { first() } escape {\n    Missing -> 0\n  }\n}\n\"#)"
+---
+first: fn() -> Int uses { ReadFile }
+traced: fn() -> Int uses { Traced }
+by_effect: fn(String) -> Int fails Missing uses { Files }
+  path: String
+by_capability: fn(use Files) -> Int fails Missing uses { fs }
+  fs: use Files
+by_label: fn() -> Int fails Missing uses { Audit }
+several: fn() -> Int uses { Db }
+with_default: fn() -> Int fails Missing uses { Files }
+provided_here: fn() -> Int

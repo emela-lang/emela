@@ -78,6 +78,28 @@ impl Dumper<'_> {
         }
     }
 
+    /// One side of an item of `with`: what it names, the label through which it names a handler
+    /// member, or the capability whose handler member it opens (`WithItem`).
+    fn supplied(
+        &mut self,
+        res: Res,
+        label: Option<DefId>,
+        cap: &Option<(ExprId, Label)>,
+    ) -> String {
+        if let Some((cap, name)) = cap {
+            let cap = match &self.program.exprs[*cap].kind {
+                ExprKind::Path(res) => self.res(*res),
+                _ => "?".to_owned(),
+            };
+            return format!("{cap}.{}", name.name);
+        }
+        let target = self.res(res);
+        match label {
+            Some(label) => format!("{target} (through {})", self.def(label)),
+            None => target,
+        }
+    }
+
     fn res_list(&mut self, items: &[(Res, Span)]) -> String {
         items
             .iter()
@@ -654,16 +676,7 @@ impl Dumper<'_> {
                 let names = handlers
                     .iter()
                     .map(|item| {
-                        let target = match &item.cap {
-                            Some((cap, name)) => {
-                                let cap = match &self.program.exprs[*cap].kind {
-                                    ExprKind::Path(res) => self.res(*res),
-                                    _ => "?".to_owned(),
-                                };
-                                format!("{cap}.{}", name.name)
-                            }
-                            None => self.res(item.res),
-                        };
+                        let target = self.supplied(item.res, item.label, &item.cap);
                         let bind = match item.bind {
                             Some(local) => format!("{} = ", self.local(local)),
                             None => String::new(),
@@ -672,7 +685,7 @@ impl Dumper<'_> {
                         let label = format!("{bind}{target}{ty_args}{}", parens(&item.args));
                         match item.by {
                             Some((by, _)) => {
-                                let by = self.res(by);
+                                let by = self.supplied(by, item.by_label, &item.by_cap);
                                 let by_args = self.ty_args(&item.by_args);
                                 format!("{label} by {by}{by_args}{}", parens(&item.by_init_args))
                             }

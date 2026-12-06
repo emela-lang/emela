@@ -1,0 +1,25 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\neffect Query {\n  fn query(sql: String) -> Int\n}\n\neffect Execute {\n  fn execute(sql: String) -> ()\n}\n\neffect Db {\n  handler Lock(path: String): Query + Execute\n}\n\neffect Source of ReadFile\n\neffect Reads of Query\n\neffect Traced of ReadFile default\n\nfn copy() -> Int uses { Source } {\n  file <- Source\n  file.read(1)\n}\n\nfn first() -> Int uses { ReadFile } {\n  file <- ReadFile\n  file.read(1)\n}\n\nfn by_effect(path: String) {\n  with Source by Files.Open(path) { copy() }\n}\n\nfn by_capability(fs: use Files) {\n  with Source by fs.Open(\"a\") { copy() }\n}\n\nfn not_by_name() {\n  with Source by Files.Open(\"a\") { copy() + first() }\n}\n\nfn of_several() {\n  with Reads by Db.Lock(\"a\") {\n    reads <- Reads\n    reads.query(\"b\")\n  }\n}\n\nfn named() {\n  with s = Source by Files.Open(\"a\") { s.read(1) + copy() }\n}\n\nfn mismatch() {\n  with Source by Db.Lock(\"a\") { copy() }\n}\n\nfn twice() {\n  with Source by Files.Open(\"a\"), Source by Files.Open(\"b\") { copy() }\n}\n\nfn unused() {\n  with Source by Files.Open(\"a\") { 0 }\n}\n\nfn traced() -> Int uses { Traced } {\n  file <- Traced\n  file.read(1)\n}\n\nfn no_default() {\n  with Source by Files.Open(\"a\") { copy() + traced() }\n}\n\nfn no_args() {\n  with Files.Open { first() }\n  with Source by Files.Open { copy() }\n}\n\"#)"
+---
+copy: fn() -> Int uses { Source }
+first: fn() -> Int uses { ReadFile }
+by_effect: fn(String) -> Int fails Missing uses { Files }
+  path: String
+by_capability: fn(use Files) -> Int fails Missing uses { fs }
+  fs: use Files
+not_by_name: fn() -> Int fails Missing uses { ReadFile, Files }
+of_several: fn() -> Int uses { Db }
+named: fn() -> Int fails Missing uses { Files, Source }
+  s: use Source
+mismatch: fn() -> Int uses { Source }
+twice: fn() -> Int fails Missing uses { Files }
+unused: fn() -> Int fails Missing uses { Files }
+traced: fn() -> Int uses { Traced }
+no_default: fn() -> Int fails Missing uses { Files, Traced }
+no_args: fn() -> Int fails Missing uses { Files }
+`Db.Lock` LabelMismatch { label: "Source", base: "ReadFile", provider: "Db.Lock", provided: "Query + Execute" }
+`Source by Files.Open("b")` LabelProvidedTwice { label: "Source" }
+`Source by Files.Open("a")` UnusedLabelProvider { label: "Source" }
+`Files.Open` MissingMemberArgs { member: "Open", effect: "Files", params: ["path"] }
+`Files.Open` MissingMemberArgs { member: "Open", effect: "Files", params: ["path"] }

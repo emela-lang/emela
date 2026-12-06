@@ -343,7 +343,10 @@ impl BodyInfer<'_> {
             &insts,
             &mut self.diags,
         );
-        // requires(H) instantiated with the type arguments of the item (`[type.rules]`).
+        // requires(H) instantiated with the type arguments of the item (`[type.rules]`). An item
+        // that opens a handler member requires the effect or the label that declares it, or the
+        // capability it is opened through (`[effect.with]`, `[dyn.with]`).
+        let opened = self.with_members.get(expr).cloned().unwrap_or_default();
         let deps: Vec<Row> = entries
             .iter()
             .map(|e| match &e.supplier {
@@ -355,7 +358,11 @@ impl BodyInfer<'_> {
                     self.instantiate_facts(deps, &e.ty_args, SetKind::Effects)
                 }
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
-                Supplier::Member { .. } => Row::empty(),
+                Supplier::Member { item, .. } => opened
+                    .iter()
+                    .find(|(i, _)| i == item)
+                    .map(|(_, f)| f.uses.clone())
+                    .unwrap_or_default(),
             })
             .collect();
         self.check_several_fits(expr, &entries, &body_row, &deps);
@@ -434,14 +441,8 @@ impl BodyInfer<'_> {
             }
             row.extend(&self.subtract(deps, &others));
         }
-        // An item that opens a handler member requires the effect that declares it, or the
-        // capability it is opened through; a provider of that effect in the same `with` meets it
-        // (`[effect.with]`, `[dyn.with]`).
-        for (_, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
-            row.extend(&self.subtract(&f.uses, &provided));
-        }
         let initialized: Vec<bool> = (0..items.len())
-            .map(|i| layer::item_evaluated(program, &entries, items, i))
+            .map(|i| layer::item_evaluated(program, &entries, items, &insts, i))
             .collect();
         for (rows, &init) in arg_rows.iter().zip(&initialized) {
             if init {
@@ -659,11 +660,11 @@ impl BodyInfer<'_> {
                 .filter(|(t, _)| body_row.contains(&RowElem::Tag(t.clone())))
                 .filter_map(|(t, i)| Some((t, order.iter().position(|&j| j == i)?)))
                 .collect();
-            let mut binds: Vec<WithBind> = order
+            let binds: Vec<WithBind> = order
                 .iter()
                 .map(|&i| WithBind {
                     effect: entries[i].effect.map_args(|a| self.ctx.resolve(a)),
-                    supplier: entries[i].supplier.clone(),
+                    supplier: self.resolve_supplier(&entries[i].supplier),
                     ty_args: entries[i]
                         .ty_args
                         .iter()
@@ -673,7 +674,6 @@ impl BodyInfer<'_> {
                     named: entries[i].named,
                 })
                 .collect();
-            self.place_member_items(expr, &entries, &order, &mut binds);
             self.with_handlers.insert(
                 expr,
                 WithInfo {
@@ -685,89 +685,21 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Puts the items of the `with` `expr` that open handler members into `binds`, the providers
-    /// in initialization order (`[dyn.with]`). An item that opens a member of an effect another
-    /// item of the same `with` provides comes after that item; otherwise items keep the order
-    /// they are written in.
-    fn place_member_items(
-        &mut self,
-        expr: ExprId,
-        entries: &[layer::Entry],
-        order: &[usize],
-        binds: &mut Vec<WithBind>,
-    ) {
-        let program = self.program;
-        let Some(opened) = self.with_members.get(expr).cloned() else {
-            return;
-        };
-        let ExprKind::With {
-            handlers: items, ..
-        } = &program.exprs[expr].kind
-        else {
-            return;
-        };
-        let mut members: Vec<(usize, WithBind, Option<usize>)> = Vec::new();
-        for (item, f) in opened {
-            let Some(member) = self.member_item(&items[item]) else {
-                continue;
-            };
-            // For an item that opens a handler member, the effect only names the capability it
-            // binds; with several effects, the first (its local has the whole type).
-            let effect = match self.ctx.resolve(&f.ret) {
-                Ty::Cap(tags, _) if !tags.is_empty() => tags[0].clone(),
-                _ => continue,
-            };
-            let (provider, after) = match &items[item].cap {
-                Some((cap, _)) => (layer::MemberProvider::Cap(*cap), None),
-                None => {
-                    let uses = self.ctx.resolve_row(&f.uses);
-                    let Some(tag) = uses.effect_tags().next().cloned() else {
-                        continue;
-                    };
-                    // The provider of the effect in the same `with`, by its place in `order`.
-                    let after = order.iter().position(|&i| {
-                        entries[i].named && self.ctx.same_tag(&entries[i].effect, &tag)
-                    });
-                    (layer::MemberProvider::Effect(tag), after)
-                }
-            };
-            members.push((
+    /// `supplier` with the type arguments of the effect whose handler member it opens resolved:
+    /// those of a provider with type parameters (`Store[T]`) are known only once sets are solved,
+    /// after the item is inferred (`[effect.handler]`).
+    fn resolve_supplier(&mut self, supplier: &Supplier) -> Supplier {
+        match supplier {
+            Supplier::Member {
+                member,
+                provider: layer::MemberProvider::Effect(tag),
                 item,
-                WithBind {
-                    effect,
-                    supplier: Supplier::Member {
-                        member,
-                        provider,
-                        item,
-                    },
-                    ty_args: Vec::new(),
-                    args: layer::ArgsSource::Item(item),
-                    named: false,
-                },
-                after,
-            ));
-        }
-        // Merge: take the earlier written of the next provider and the first member item whose
-        // provider is placed.
-        let providers = std::mem::take(binds);
-        let origins: Vec<usize> = order.iter().map(|&i| entries[i].origin).collect();
-        let mut next = 0;
-        while next < providers.len() || !members.is_empty() {
-            let ready = members
-                .iter()
-                .position(|(_, _, after)| after.is_none_or(|a| a < next));
-            let take_member = match (ready, origins.get(next)) {
-                (Some(m), Some(&origin)) => members[m].0 < origin,
-                (Some(_), None) => true,
-                (None, _) => false,
-            };
-            if take_member {
-                let (_, bind, _) = members.remove(ready.expect("a member item is ready"));
-                binds.push(bind);
-            } else {
-                binds.push(providers[next].clone());
-                next += 1;
-            }
+            } => Supplier::Member {
+                member: *member,
+                provider: layer::MemberProvider::Effect(tag.map_args(|a| self.ctx.resolve(a))),
+                item: *item,
+            },
+            supplier => supplier.clone(),
         }
     }
 

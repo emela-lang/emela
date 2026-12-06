@@ -377,9 +377,13 @@ impl BodyInfer<'_> {
                     &insts,
                 );
                 let mut row = Row::empty();
+                let evaluated: Vec<bool> = (0..handlers.len())
+                    .map(|i| {
+                        crate::decl::layer::item_evaluated(program, &entries, handlers, &insts, i)
+                    })
+                    .collect();
                 for (i, item) in handlers.iter().enumerate() {
-                    let initialized =
-                        crate::decl::layer::item_evaluated(program, &entries, handlers, i);
+                    let initialized = evaluated[i];
                     for arg in crate::decl::layer::item_args(item) {
                         let arg_row = self.expr_row(arg);
                         if initialized {
@@ -406,9 +410,12 @@ impl BodyInfer<'_> {
                         row.extend(&fails);
                     }
                 }
-                // Opening a handler member fails as its init may (`[type.rules]`).
-                for (_, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
-                    row.extend(&f.fails);
+                // Opening a handler member fails as its init may (`[type.rules]`), unless a later
+                // item overrides the item and it is not opened (`[effect.with]`).
+                for (i, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
+                    if evaluated[i] {
+                        row.extend(&f.fails);
+                    }
                 }
                 row
             }

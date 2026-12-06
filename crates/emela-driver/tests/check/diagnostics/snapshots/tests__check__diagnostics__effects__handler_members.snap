@@ -45,21 +45,12 @@ error[E4106]: handler member `Open` can only be opened in `with` or called in an
 ────╯
    = help: open it as an item of `with`: `with x = Files.Open(...) { ... }`
 
-error[E4105]: handler member `Open` must be bound to a name in `with`
-    ╭─[ src/main.emel:47:8 ]
-    │
- 47 │   with Files.Open("b") { () }
-    │        ─────┬────  
-    │             ╰────── 
-────╯
-   = help: bind it to a name: `x = Files.Open(...)`
-
 error[E4105]: layer `App` cannot be bound to a name: it provides more than one effect
-    ╭─[ src/main.emel:48:12 ]
+    ╭─[ src/main.emel:47:12 ]
     │
- 48 │   with y = App { () }
+ 47 │   with y = App { () }
     │            ─┬─  
     │             ╰─── 
 ────╯
 
-7 errors
+6 errors

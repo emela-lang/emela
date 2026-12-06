@@ -35,3 +35,15 @@ fn open_in(fs: use Files, path: String) -> Int {
     count(f)
   }
 }
+
+fn unbound(fs: use Files, path: String) -> Int {
+  with Files.Open(path), fs.Open("b"), Audit.Open("c") {
+    count()
+  }
+}
+
+fn on_the_right_of_by(fs: use Files, path: String) -> Int {
+  with Source by Files.Open(path), Sink by fs.Open("b"), s = Source by fs.Open("c") {
+    count(s)
+  }
+}
