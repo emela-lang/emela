@@ -184,9 +184,9 @@ impl<'a> Lowerer<'a> {
                     let value = super::member::tuple_get(pair, 0, 2, h_ty, &mut self.module);
                     // A handler member of several effects opens the tuple of their handlers
                     // (`[effect.handler]`): the tuple gets the release, and each handler in it is
-                    // marked released, as at an item of a handler of several effects. A named
-                    // item is the tuple; an item without a name, or the right of `by`, provides
-                    // the handler of its bind's effect (`[effect.with]`, `[effect.label]`).
+                    // marked released, as at an item of a handler of several effects. Each bind
+                    // refers to the handler of its effect; a name bound to the item is the tuple
+                    // unless it is bound through a label (below).
                     if let Type::Tuple(tys) = self.module.ty(h_ty).clone() {
                         binds.push(WithBind::cleanup(l, value, &op.name, release));
                         let n = tys.len();
@@ -202,15 +202,10 @@ impl<'a> Lowerer<'a> {
                             ));
                             parts.push(part);
                         }
-                        let bound = items.get(*item).is_some_and(|it| it.bind.is_some());
-                        if bound {
-                            locals.push(l);
-                        } else {
-                            let k = self.member_part(*member, &info.binds[i].effect);
-                            let own = self.module.local("h", handler_ty);
-                            binds.push(WithBind::new(own, Expr::Var(parts[k])));
-                            locals.push(own);
-                        }
+                        let k = self.member_part(*member, &info.binds[i].effect);
+                        let own = self.module.local("h", handler_ty);
+                        binds.push(WithBind::new(own, Expr::Var(parts[k])));
+                        locals.push(own);
                         opened_parts.push((*item, l, parts));
                         continue;
                     }
@@ -447,12 +442,15 @@ impl<'a> Lowerer<'a> {
             ));
         }
         // A name bound to an item is the handler value of that item (`[effect.with]`): the tuple
-        // of a handler of several effects.
+        // of a handler of several effects. Through a label (`x = L by H`), it is the capability
+        // of L, the handler of the bind's effect (`[effect.label]`).
         for (b, &l) in info.binds.iter().zip(&locals) {
             if let ArgsSource::Item(origin) = b.args
-                && let Some(local) = items.get(origin).and_then(|item| item.bind)
+                && let Some(item) = items.get(origin)
+                && let Some(local) = item.bind
             {
                 let value = match &b.supplier {
+                    _ if item.by.is_some() => l,
                     Supplier::Handler(h) => tuples
                         .iter()
                         .find(|(k, _, _)| *k == (*h, b.args))

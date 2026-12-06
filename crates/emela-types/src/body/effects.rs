@@ -649,12 +649,10 @@ impl BodyInfer<'_> {
                 .get(body)
                 .map(|r| self.ctx.resolve_row(r))
                 .unwrap_or_default();
-            // An item that opens a handler member of a label uses the label (`[effect.label]`).
-            let mut used = body_row.clone();
-            for (_, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
-                used.extend(&self.ctx.resolve_row(&f.uses));
-            }
-            self.unused_label_providers(&entries, &deps, &used);
+            // An item that opens a handler member of a label uses the label through its
+            // requirement in `deps`; an overridden one is not opened and uses nothing
+            // (`[effect.label]`, `[effect.with]`).
+            self.unused_label_providers(&entries, &deps, &body_row);
             let defaults = defaults
                 .into_iter()
                 .filter(|(t, _)| body_row.contains(&RowElem::Tag(t.clone())))

@@ -32,6 +32,10 @@ exit: 0
 "open named"
 "close named"
 6
+"lock named"
+"unlock named"
+6
+12
 "close MemFiles"
 "open MemFiles"
 "open capability"

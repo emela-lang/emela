@@ -28,6 +28,8 @@ effect Source of ReadFile
 
 effect Traced of ReadFile default
 
+effect Reads of Query
+
 handler MemFiles: Files {
   init {
     _ = dbg("open MemFiles")
@@ -63,6 +65,14 @@ handler MemFiles: Files {
 
 handler Plain: ReadFile {
   fn read(max) { 0 - max }
+}
+
+handler Ledger(path: String): Query + Execute {
+  init(path: String) { Self(path:) }
+
+  fn query(sql) { String.byte_size(sql) + String.byte_size(self.path) }
+
+  fn execute(sql) { _ = dbg("execute #{self.path} #{sql}") }
 }
 
 # Requires ReadFile, which an item that opens a handler member can meet.
@@ -128,6 +138,11 @@ fn main() {
       _ = dbg(with Source by Files.Open("src") { source() + first() })
     }
     _ = dbg(with s = Source by Files.Open("named") { s.read(1) })
+    # A name bound through a label is the capability of the label, not the tuple of the
+    # handlers that a handler member of several effects opens; nor that of a handler of several
+    # effects.
+    _ = dbg(with r = Reads by Files.Lock("named") { r.query("select") })
+    _ = dbg(with r = Reads by Ledger("ledger") { r.query("select") })
   }
   with fs = MemFiles {
     _ = dbg(through(fs))

@@ -413,12 +413,16 @@ fn provided_here() {
 /// items without a name (`[effect.with]`): a later item that provides the same effect overrides
 /// it, and then M is not opened (its init's E, its arguments' E and R, and the requirement of
 /// Files are not those of the `with`); it overrides an earlier item. Its effects meet the
-/// requirements of the other items of the same `with`, in either order (`[dyn.with]`). A named
-/// item that opens a handler member provides nothing by name.
+/// requirements of the other items of the same `with`, in either order (`[dyn.with]`). An
+/// overridden item does not use the label it opens M through, so W4201 for that label when
+/// nothing else uses it (`[effect.label]`). A named item that opens a handler member provides
+/// nothing by name.
 #[test]
 fn member_items_and_precedence() {
     insta::assert_snapshot!(run(r#"
 error Bad
+
+effect Audit of Files
 
 fn arg() -> String fails Bad uses { Console } { "a" }
 
@@ -462,6 +466,14 @@ fn meets_before() -> () fails Missing uses { Files } {
 
 fn named() -> Int fails Missing uses { Files, ReadFile } {
   with f = Files.Open("a") { first() + f.read(1) }
+}
+
+fn label_overridden() -> Int {
+  with Audit by MemFiles, Audit.Open("a"), Plain { first() }
+}
+
+fn label_used() -> Int fails Missing uses { Files } {
+  with Audit by Files, Audit.Open("a") { first() }
 }
 "#));
 }
