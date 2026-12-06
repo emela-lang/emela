@@ -87,7 +87,7 @@ handler_decl = "handler" type_name [ type_params ] [ "(" [ fields ] ")" ]
 effect_ref   = type_ref [ "[" type { "," type } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
-             | [ "suspend" ] "fn" lower_name "(" [ lower_name { "," lower_name } ] ")" block
+             | [ "suspend" ] "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
              | handler_decl                                      (* inner handler; 8.4 *)
 
 layer_decl   = "layer" type_name "{" supply { sep supply } "}"
@@ -99,7 +99,9 @@ trait_item   = "fn" lower_name "(" [ params ] ")" [ signature ] [ block ]
              | derive_rule                                    (* syntax not yet decided *)
 
 impl_decl    = "impl" type_ref [ type_params ] ":" type_ref "{" { impl_item NL } "}"
-impl_item    = "fn" lower_name "(" [ params ] ")" block
+impl_item    = "fn" lower_name "(" [ impl_param { "," impl_param } ] ")" block
+impl_param   = "self" | pat_param
+pat_param    = pattern [ ":" type ]                              (* 8.4, 10.2 *)
 ```
 
 The following restrictions apply outside the grammar.
