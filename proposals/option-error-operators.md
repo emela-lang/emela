@@ -267,6 +267,8 @@ Initial standard library derivations (limited to pure input parsing or conversio
   - This proposal uses `AbsentError` and `AssertionError` (meaning-based). Because `Std.Dynamic.Presence` defines a constructor `Absent` (`[api.std.dynamic.presence]`) and `assert` raises a defect rather than an error (`[test.assert]`), whether to use the constructor-based pair `NoneError` and `FalseError` instead.
 - **Names of the `!` and `?` operators in the specification and documentation**:
   - Candidates: `fail` / `escape` operator; `require` / `attempt` (or `require` / `escape`) operator; `unwrap` / `wrap` (or `reify`) operator; `match-fail` / `escape-wrap` operator.
+- **Whether to expose `EscapeToOption` and `EscapeToBool` publicly**:
+  - Instead of exposing all three marker traits in the Prelude, exposing only `EscapeToResult` for user `error` declarations while treating `AbsentError -> Option[A]` and `AssertionError -> Bool` as built-in rules would keep the Prelude smaller, remove `E3314`, and ensure user-defined errors never silently discard fields via `?` (callers wanting `Option` or `Bool` can write `expr?.ok()` or `expr?.is_ok()`).
 - **Future extensions (out of scope for this proposal)**:
   - Extending `!` to user-defined types (requires associated types) and `?` to user-defined container types (requires higher-kinded types or generic associated types).
   - Supporting `f()?` inside generic functions with `[E: EscapeToResult]` bounds by carrying the error tag identity in the trait dictionary.
