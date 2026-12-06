@@ -257,6 +257,8 @@ Initial standard library derivations (limited to pure input parsing or conversio
 
 - **Names of the Prelude default error types**:
   - This proposal uses `AbsentError` and `AssertionError` (meaning-based). Because `Std.Dynamic.Presence` defines a constructor `Absent` (`[api.std.dynamic.presence]`) and `assert` raises a defect rather than an error (`[test.assert]`), whether to use the constructor-based pair `NoneError` and `FalseError` instead.
+- **Names of the `!` and `?` operators in the specification and documentation**:
+  - Candidates: `fail` / `escape` operator; `require` / `attempt` (or `require` / `escape`) operator; `unwrap` / `wrap` (or `reify`) operator; `match-fail` / `escape-wrap` operator.
 - **Future extensions (out of scope for this proposal)**:
   - Extending `!` to user-defined types (requires associated types) and `?` to user-defined container types (requires higher-kinded types or generic associated types).
   - Supporting `f()?` inside generic functions with `[E: EscapeToResult]` bounds by carrying the error tag identity in the trait dictionary.
