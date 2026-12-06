@@ -181,6 +181,51 @@ fn callers() {
     ));
 }
 
+/// The R of the guards flows into the match or escape (`[type.rules]`: `Re ∪ Rgi ∪ Rei`), and
+/// from there into the function and its callers: E4301 under a written `uses {}`, and at `main`,
+/// which calls functions whose guards use the effect.
+#[test]
+fn guard_effects_flow_out() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Gate {
+  fn open(n: Int) -> Bool
+}
+
+error Bad(n: Int)
+
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+
+fn by_match(o: Option[Int]) -> Int {
+  o match {
+    Some(x) where (use Gate).open(x) -> x
+    _ -> 0
+  }
+}
+
+fn by_escape() -> Int {
+  fy(1) escape {
+    Bad(n:) where (use Gate).open(n) -> n
+    Bad(_) -> 0
+  }
+}
+
+fn declared(o: Option[Int]) -> Int uses {} {
+  o match {
+    Some(x) where (use Gate).open(x) -> x
+    _ -> 0
+  }
+}
+
+fn main() {
+  by_match(None)
+  by_escape()
+  ()
+}
+"#
+    ));
+}
+
 /// Omitting `use` on a function-typed parameter gives an invisible set variable that joins the
 /// caller's R (spec 9.2). Lambdas enclose their body's R. Type parameters in `use R` (spec 9.5).
 #[test]
