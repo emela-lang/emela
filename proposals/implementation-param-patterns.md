@@ -3,7 +3,7 @@ title: Parameters of fns in impls and handlers are patterns
 authors: [somnicattus]
 status: draft
 issue:
-touches: [grammar.decl, fn.decl, trait.impl, effect.handler, diag.list]
+touches: [grammar.decl, fn.decl, fn.block, type.fn, trait.impl, effect.handler, diag.list]
 requires: []
 related: []
 ---
@@ -12,7 +12,7 @@ related: []
 
 ## Summary
 
-A parameter of an fn in an impl or in a handler is written as a parameter of an anonymous function is: a pattern, optionally followed by its type (`fn insert((key, value), m)`, `fn on_event(_)`, `fn eq(self, other: Self)`). These fns implement a function declared elsewhere, a trait fn or an effect operation. The declaration gives the types of the parameters and the labels of named arguments, and the arguments reach the implementation by position. A name there is a label of nothing, so the reason that limits parameters to names does not apply to them. A type written on such a parameter MUST be the type that the declaration gives. The parameters of declarations (top-level fns, local fns, trait fns, effect operations, handler members, init) stay names.
+A parameter of an fn in an impl or in a handler is written as a parameter of an anonymous function is: a pattern, optionally followed by a type, which MUST be the type that the declaration gives (`fn insert((key, value), m)`, `fn on_event(_)`, `fn eq(self, other: Self)`). These fns implement a trait fn or an effect operation declared elsewhere, which gives the labels of named arguments, so their parameter names are labels of nothing and the reason that limits parameters to names does not apply. The parameters of declarations (top-level fns, local fns, trait fns, effect operations, handler members, init) stay names.
 
 ## Motivation
 
@@ -61,12 +61,17 @@ pat_param    = pattern [ ":" type ]                              (* 8.4, 10.2 *)
 - The last parameter of the implementation of a suspend fn, resume, is a pattern as the others. Its type is a function type, so only a name or `_` fits it. `_` means the same as a name the body does not use. A type written on it MUST be the type of resume (`fn(T) -> () fails {} uses {}`, `[effect.handler]`).
 - The labels of named arguments, the types of the parameters and the number of parameters stay as they are: given by the declaration in the trait or the effect. The return type is not written, as today.
 
-`[fn.decl]`: the parameters of fns in impls and handlers join those of anonymous functions as the places where a parameter can be a pattern. The sentence on parameters limited to names lists top-level fns, local fns, and operations of traits and effects, and gives as the reason for the others that an fn in an impl or a handler is called with the labels of the declaration it implements.
+`[fn.decl]`: the parameters of fns in impls and handlers join those of anonymous functions as the places where a parameter can be a pattern; the rule that a `|` closes the list stays a rule of anonymous functions. The sentence on parameters limited to names lists top-level fns, local fns, and operations of traits and effects, gives as its reason only that a parameter name is the label of a named argument, and gives as the reason for the others that an fn in an impl or a handler is called with the labels of the declaration it implements.
+
+`[fn.block]`: the rule that parameter patterns always match, stated there for anonymous functions, names fns in impls and handlers too.
+
+`[effect.handler]`: the type parameters of a handler are visible in the parameters of its operations as well as in their bodies, since a type can now be written there (`fn set(next: S)` in `handler Memory[S](value: S): State[S]`).
 
 ### Typing rules
 
 - Each pattern is checked against the type of the parameter at the same position in the declaration.
 - A type written after the pattern MUST be the type that the declaration gives (E3001). In an impl, `Self` and the type parameters of the impl head can be written in it, as today; the type parameters of the trait fn itself cannot.
+- In a function type written on such a parameter, an omitted `fails` or `uses` is inferred, as in a type annotation of an anonymous function's parameter (`[type.fn]`), and the declaration determines it. `fn apply(self, f: fn(Int) -> Int)` implements `fn apply(self, f: fn(Int) -> Int) -> Int` of a trait, where the omitted clauses of the declaration are empty; the compiler checks impls this way today.
 
 ## Diagnostics
 
@@ -84,9 +89,10 @@ A later feature that gives the names in an implementation a meaning (matching th
 
 ## Implementation
 
-- Parser: the parameter lists of impl_item and of the fns in handler_item read a pattern and an optional `: type`, with `self` allowed in an impl_item.
-- Types: the implementation is checked as an anonymous function whose parameter types come from the declaration; a written type is unified with the declared one, as for impls today. Exhaustiveness of each pattern uses the check of bindings (E3108).
-- Code generation: the same lowering as for the pattern parameters of anonymous functions.
+- `emela-syntax`: the parameter lists of impl_item and of the fns in handler_item read a pattern and an optional `: type`, with `self` allowed in an impl_item.
+- `emela-resolve`: a pattern parameter is lowered as one of an anonymous function is (`lambda_params` in `resolve/lower.rs`): a hidden parameter and a binding `pattern = parameter` at the head of the body, so the check of bindings reports E3108 and one binder for the list reports E2109.
+- `emela-types`: a written parameter type is lowered as a type annotation in a body and unified with the declared type. Impl fns do this today (`infer_fn`); the fns of handlers get the same check.
+- No change is expected in code generation, which sees the binding at the head of the body.
 
 ## Alternatives
 

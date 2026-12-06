@@ -36,7 +36,7 @@ The meaning of an omitted clause in a function type depends on where the type is
 | Position | Meaning when omitted |
 |---|---|
 | Inside a parameter type (at any depth: `f: fn(A) -> B`, `fs: List[fn(A) -> B]`) | Anything. A hidden set variable is placed for each omitted clause. Its errors and effects are added to the side that calls the function |
-| Return type, type annotation of a binding, type annotation of an anonymous function's parameter | Inferred from the body. It can refer to hidden set variables of the parameters (anonymous functions are not generalized, so they cannot place hidden set variables) |
+| Return type, type annotation of a binding, type annotation of an anonymous function's parameter or of a parameter of an fn in an impl or a handler | Inferred from the body, and on a parameter of an fn in an impl or a handler from the declaration it implements (8.4, 10.2). It can refer to hidden set variables of the parameters (anonymous functions are not generalized, so they cannot place hidden set variables) |
 | Inside a declaration (fields of type, enum, error, and handler; effect operations; Trait functions; const) | Empty. Only functions that do not fail and have no effects |
 
 To hold an effectful function inside a declaration, make it explicit with type parameters.
