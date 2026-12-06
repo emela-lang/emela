@@ -1,30 +1,40 @@
 ---
 source: crates/emela-types/tests/effects/sets.rs
-expression: "render_effects(r#\"\neffect Gate {\n  fn open(n: Int) -> Bool\n}\n\nerror Bad(n: Int)\n\nfn fy(n: Int) -> Int fails Bad { fail Bad(n:) }\n\nfn by_match(o: Option[Int]) -> Int {\n  o match {\n    Some(x) where (use Gate).open(x) -> x\n    _ -> 0\n  }\n}\n\nfn by_escape() -> Int {\n  fy(1) escape {\n    Bad(n:) where (use Gate).open(n) -> n\n    Bad(_) -> 0\n  }\n}\n\nfn declared(o: Option[Int]) -> Int uses {} {\n  o match {\n    Some(x) where (use Gate).open(x) -> x\n    _ -> 0\n  }\n}\n\nfn main() {\n  by_match(None)\n  by_escape()\n  ()\n}\n\"#)"
+expression: "render_effects(r#\"\neffect Gate {\n  fn open(n: Int) -> Bool\n}\n\nerror Bad(n: Int)\n\nfn fy(n: Int) -> Int fails Bad { fail Bad(n:) }\n\nfn by_match(o: Option[Int]) -> Int {\n  gate <- Gate\n  o match {\n    Some(x) where gate.open(x) -> x\n    _ -> 0\n  }\n}\n\nfn by_escape() -> Int {\n  gate <- Gate\n  fy(1) escape {\n    Bad(n:) where gate.open(n) -> n\n    Bad(_) -> 0\n  }\n}\n\nfn match_declared(o: Option[Int]) -> Int uses {} {\n  gate <- Gate\n  o match {\n    Some(x) where gate.open(x) -> x\n    _ -> 0\n  }\n}\n\nfn escape_declared() -> Int uses {} {\n  gate <- Gate\n  fy(1) escape {\n    Bad(n:) where gate.open(n) -> n\n    Bad(_) -> 0\n  }\n}\n\nfn calls_match() -> Int uses {} {\n  by_match(None)\n}\n\nfn calls_escape() -> Int uses {} {\n  by_escape()\n}\n\"#)"
 ---
 fy: fn(Int) -> Int fails Bad
 by_match: fn(Option[Int]) -> Int uses { Gate }
 by_escape: fn() -> Int uses { Gate }
-declared: fn(Option[Int]) -> Int
-main: fn() -> () uses { Gate }
-`use Gate` unhandled effects Gate (Declared)
-`by_match(None)` unhandled effects Gate (Main)
+match_declared: fn(Option[Int]) -> Int
+escape_declared: fn() -> Int
+calls_match: fn() -> Int
+calls_escape: fn() -> Int
+`gate` unhandled effects Gate (Declared)
+`gate` unhandled effects Gate (Declared)
+`by_match(None)` unhandled effects Gate (Declared)
+`by_escape()` unhandled effects Gate (Declared)
 --- R
-{   o match {     Some(x) where (use Gate).open(x) -> x     _ -> 0   } }: Gate
-o match {     Some(x) where (use Gate).open(x) -> x     _ -> 0   }: Gate
-(use Gate).open(x): Gate
-(use Gate).open: Gate
-use Gate: Gate
-{   fy(1) escape {     Bad(n:) where (use Gate).open(n) -> n     Bad(_) -> 0   } }: Gate
-fy(1) escape {     Bad(n:) where (use Gate).open(n) -> n     Bad(_) -> 0   }: Gate
-(use Gate).open(n): Gate
-(use Gate).open: Gate
-use Gate: Gate
-{   o match {     Some(x) where (use Gate).open(x) -> x     _ -> 0   } }: Gate
-o match {     Some(x) where (use Gate).open(x) -> x     _ -> 0   }: Gate
-(use Gate).open(x): Gate
-(use Gate).open: Gate
-use Gate: Gate
-{   by_match(None)   by_escape()   () }: Gate
+{   gate <- Gate   o match {     Some(x) where gate.open(x) -> x     _ -> 0   } }: Gate
+o match {     Some(x) where gate.open(x) -> x     _ -> 0   }: Gate
+gate.open(x): Gate
+gate.open: Gate
+gate: Gate
+{   gate <- Gate   fy(1) escape {     Bad(n:) where gate.open(n) -> n     Bad(_) -> 0   } }: Gate
+fy(1) escape {     Bad(n:) where gate.open(n) -> n     Bad(_) -> 0   }: Gate
+gate.open(n): Gate
+gate.open: Gate
+gate: Gate
+{   gate <- Gate   o match {     Some(x) where gate.open(x) -> x     _ -> 0   } }: Gate
+o match {     Some(x) where gate.open(x) -> x     _ -> 0   }: Gate
+gate.open(x): Gate
+gate.open: Gate
+gate: Gate
+{   gate <- Gate   fy(1) escape {     Bad(n:) where gate.open(n) -> n     Bad(_) -> 0   } }: Gate
+fy(1) escape {     Bad(n:) where gate.open(n) -> n     Bad(_) -> 0   }: Gate
+gate.open(n): Gate
+gate.open: Gate
+gate: Gate
+{   by_match(None) }: Gate
 by_match(None): Gate
+{   by_escape() }: Gate
 by_escape(): Gate

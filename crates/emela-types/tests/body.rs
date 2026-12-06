@@ -582,6 +582,44 @@ fn assert_never() -> () fails Boom {
 "#));
 }
 
+/// The expected type Bool of a guard, of the operand of `!` and of the expression of assert
+/// reaches the branches of an if and the last expression of a block inside them (`[type.rules]`),
+/// so the mismatch is reported there with `expected Bool`. Inferred first and compared with Bool
+/// afterwards, the mismatch would be reported at the second branch of the if, which the first
+/// branch made `expected Int`, or at the whole block.
+#[test]
+fn bool_positions_reach_inside() {
+    insta::assert_snapshot!(run(r#"
+error Bad(n: Int)
+
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+
+fn match_guard(o: Option[Int], c: Bool) -> Int {
+  o match {
+    Some(x) where if c { 1 } else { True } -> x
+    _ -> 0
+  }
+}
+
+fn escape_guard() -> Int fails Bad {
+  fy(1) escape {
+    Bad(n:) where {
+      m = n
+      m
+    } -> n
+  }
+}
+
+fn not_branch(c: Bool) -> Bool {
+  !if c { 2 } else { True }
+}
+
+fn assert_branch(c: Bool) {
+  assert if c { 3 } else { True }
+}
+"#));
+}
+
 #[test]
 fn record_update() {
     insta::assert_snapshot!(run(r#"

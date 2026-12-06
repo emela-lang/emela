@@ -182,8 +182,8 @@ fn callers() {
 }
 
 /// The R of the guards flows into the match or escape (`[type.rules]`: `Re ∪ Rgi ∪ Rei`), and
-/// from there into the function and its callers: E4301 under a written `uses {}`, and at `main`,
-/// which calls functions whose guards use the effect.
+/// from there into the function and its callers: E4301 inside a function with a written
+/// `uses {}`, and at a caller with `uses {}` of a function whose guard uses the effect.
 #[test]
 fn guard_effects_flow_out() {
     insta::assert_snapshot!(render_effects(
@@ -197,30 +197,43 @@ error Bad(n: Int)
 fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
 
 fn by_match(o: Option[Int]) -> Int {
+  gate <- Gate
   o match {
-    Some(x) where (use Gate).open(x) -> x
+    Some(x) where gate.open(x) -> x
     _ -> 0
   }
 }
 
 fn by_escape() -> Int {
+  gate <- Gate
   fy(1) escape {
-    Bad(n:) where (use Gate).open(n) -> n
+    Bad(n:) where gate.open(n) -> n
     Bad(_) -> 0
   }
 }
 
-fn declared(o: Option[Int]) -> Int uses {} {
+fn match_declared(o: Option[Int]) -> Int uses {} {
+  gate <- Gate
   o match {
-    Some(x) where (use Gate).open(x) -> x
+    Some(x) where gate.open(x) -> x
     _ -> 0
   }
 }
 
-fn main() {
+fn escape_declared() -> Int uses {} {
+  gate <- Gate
+  fy(1) escape {
+    Bad(n:) where gate.open(n) -> n
+    Bad(_) -> 0
+  }
+}
+
+fn calls_match() -> Int uses {} {
   by_match(None)
+}
+
+fn calls_escape() -> Int uses {} {
   by_escape()
-  ()
 }
 "#
     ));
