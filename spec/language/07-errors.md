@@ -16,6 +16,7 @@ error DbError(message: String) derive Show
 - An error declaration, like a type, defines a type and a constructor with the same name. `NotFound(id: 1)` is an ordinary value of type `NotFound`, and it MAY be bound to a variable, passed to a function, or put in a data structure.
 - Only a single error type can be handled as a value. A type for a value that is "either NotFound or DbError" cannot be made.
 - An error declaration can also have derive, like a type (10.5). An error that reaches main or a test is displayed with the Show of its type (13.3, 14.3).
+- Experimental (`option-error-operators`). An error declaration MAY derive at most one of `EscapeToResult`, `EscapeToOption`, and `EscapeToBool` (E3314 if more than one is derived), which enables postfix `?` to convert that error tag into `Result`, `Option`, or `Bool` (`[error.escape]`, `[type.rules]`).
 
 ## 7.2 fail `[error.fail]`
 
@@ -37,6 +38,8 @@ fn or_fail[A, E](opt: Option[A], err: E) -> A fails E {
 
 user = users.find(id) |> Option.or_fail(NotFound(id:)) # E = NotFound
 ```
+
+- Experimental (`option-error-operators`). Writing a type parameter as the second type argument of `Result` (`Result[A, E]`) also infers that type parameter as a single error type, even when it does not appear in a `fails` clause (`[api.result]`).
 
 ## 7.3 escape `[error.escape]`
 
@@ -103,6 +106,7 @@ fn retry[A, E](f: fn() -> A fails Timeout | E) -> A fails Timeout | E {
 ```
 
 - At the call site the set is determined, so escape in everyday code is always exact. The difference appears only inside generic functions that take functions.
+- Experimental (`option-error-operators`). Postfix `?` is a shorthand for `escape` when the error set `E` of `expr` contains exactly one concrete tag `T` that satisfies `EscapeToResult`, `EscapeToOption`, or `EscapeToBool` (0 matching tags is E3205; 2 or more is E3206). Only `T` is caught and removed from `E`; all other tags propagate, defects and interruptions are not caught, and nothing is removed from opaque set variables. `EscapeToResult` wraps normal completion in `Ok(v)` and the raised `T` in `Err(e)`; `EscapeToOption` wraps normal completion in `Some(v)` and `T` in `None`; `EscapeToBool` requires `expr` to have type `()` or `Never` (E3207) and produces `True` on normal completion or `False` when `T` is raised. Postfix `!` on a value of type `Option[A]`, `Result[A, E]`, or `Bool` is a shorthand for `match` followed by `fail`: `Some(v)` / `Ok(v)` produces `v`, `True` produces `()`, `None` fails with `AbsentError`, `Err(e)` fails with `e`, and `False` fails with `AssertionError`. On `Never`, postfix `!` evaluates to `Never` without adding an error (`[type.rules]`).
 
 ## 7.4 Rules for the fails annotation `[error.fails]`
 
@@ -163,4 +167,6 @@ The wording of the messages, like the diagnostics in Appendix A, is not part of 
 
 ## 7.6 What Emela does not have `[error.not]`
 
-There is no Result type, `?` operator, try / catch, or mapError. Conversion from an Option to a failure is written with an ordinary function such as `Option.or_fail(opt, NotFound(id:))`.
+There is no try / catch or mapError. Unless `option-error-operators` is enabled, there is no Result type or `?` operator, and conversion from an Option to a failure is written with an ordinary function such as `Option.or_fail(opt, NotFound(id:))`.
+
+- Experimental (`option-error-operators`). `Result[A, E]` (`[api.result]`) and postfix `?` / `!` are provided for local conversion between values and `fails`. Standard library APIs continue to use `fails` rather than returning `Result` (`[lib.api-rules]`).

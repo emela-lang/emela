@@ -154,7 +154,7 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 
 | Rank | Kind | Operators | Associativity |
 |---|---|---|---|
-| 1 | Postfix | `f(x)` `x.name` | |
+| 1 | Postfix | `f(x)` `x.name` `x?` `x!` | |
 | 2 | Unary | `!x` `-x` | |
 | 3 | Multiplicative | `*` `/` `%` | Left associative |
 | 4 | Additive | `+` `-` | Left associative |
@@ -172,6 +172,7 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 - The shift amount of the shift functions is Int, even in the versions for the other integer types. A negative shift amount is a defect. A shift amount at least the width of the type (8, 32 or 64) shifts out all bits: `shift_left` and `shift_right_unsigned` give 0, and `shift_right` gives 0 or -1 depending on the sign (the amount is not taken modulo the width). The result of `shift_right_unsigned` is read as a signed value (`Int.shift_right_unsigned(-1, 0)` is -1).
 - `==` and `!=` can be used on types that satisfy Eq, and ordering comparisons on types that satisfy Ord and on Float, which does not satisfy Ord and whose `<` `<=` `>` `>=` are built-in operators (`[trait.builtin]`).
 - The operand of `!` is a position with the expected type Bool (`[type.rules]`), so its type is Bool or Never. The type of `!x` is Bool.
+- Experimental (`option-error-operators`). Postfix `?` and `!` have Rank 1 precedence (tighter than unary `!x`, comparisons, and `|>`). Thus `!flag_opt!` parses as `!(flag_opt!)`, `count > 0!` as `count > (0!)`, `s |> Int.parse?` as `s |> (Int.parse?)`, and `users.find(id)! |> format_user` as `(users.find(id)!) |> format_user`. A line break MUST NOT precede postfix `?` or `!` (`[lex.continuation]`).
 - `a && b` is the same as `if a { b } else { False }`, and `a || b` is the same as `if a { True } else { b }` (`[fn.if]`). So the type of the whole is Bool, and the right side is evaluated only when the left side does not determine the result.
 - Operators cannot be defined for user-defined types. Write a function instead, such as `Money.add(a, b)`.
 - `+` cannot be used to concatenate strings. Use interpolation (`"#{a}#{b}"`) or `String.concat`.

@@ -45,5 +45,6 @@ An experimental feature is a part of the specification that is not yet stable. A
 
 | Name | Since | What it changes |
 |---|---|---|
+| `option-error-operators` | — | Postfix `!` and `?` operators, `Result[A, E]`, `AbsentError`, `AssertionError`, and `EscapeToResult` / `EscapeToOption` / `EscapeToBool` |
 
 Each proposal that adds an experimental feature adds a row.

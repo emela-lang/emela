@@ -22,8 +22,13 @@ This document defines the API of the `.emel` sources bundled with the compiler. 
 | `dbg` | `dbg[A](value: A) -> A` | intrinsic | Writes the debug representation to standard error and returns the value. Does not require Show. For a type that satisfies Show, the same as `inspect`; for a type that does not, the constructed form (values inside that satisfy Show use Show, functions are `<fn>`) |
 | `inspect` | `inspect[A: Show](value: A) -> String` | intrinsic | The debug representation. The result of the Show implementation; a String is enclosed in `"` even at the top level |
 | `ParseError` | `error ParseError(input: String)` | Emela | A malformed input to `Int.parse`, `Float.parse`, `Bool.parse`, `Instant.parse` (`[api.std.instant]`), `Duration.parse` (`[api.std.duration]`), `Number.parse` (`[api.std.dynamic.number]`), or `decode_query` (`[api.std.http.request]`). `input` is the whole input |
+| `Result` | Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` | Emela | A success value or a single error value (`[api.result]`). `E` MUST be a single error type (E3202) |
+| `AbsentError` | Experimental (`option-error-operators`). `error AbsentError` | Emela | Raised by postfix `!` on `None` (`[error.escape]`) |
+| `AssertionError` | Experimental (`option-error-operators`). `error AssertionError` | Emela | Raised by postfix `!` on `False` (`[error.escape]`) |
 
 impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown when it reaches main or a test; `[dyn.error]`).
+
+Experimental (`option-error-operators`). `ParseError` also has `derive EscapeToResult`; `AbsentError` has `derive Eq, Show, EscapeToOption`; `AssertionError` has `derive Eq, Show, EscapeToBool`.
 
 ### List (`core/list.emel`) `[api.list]`
 
@@ -85,6 +90,20 @@ impl (`[trait.builtin]`): `impl List[A: Eq]: Eq`, `impl List[A: Ord]: Ord`, `imp
 | `or_fail` | `or_fail[A, E](opt: Option[A], err: E) -> A fails E` | Emela | The contents, or fails with `err` if `None` (`[error.fail]`) |
 
 impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, `impl Option[A: Show]: Show`. Ord is `None < Some(_)`, and Show is `Some(1)`, `None`.
+
+### Result (`core/result.emel`) `[api.result]`
+
+Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` (`[api.prelude]`), where `E` MUST be a single error type (E3202). Only minimal conversion, extraction, and predicate functions are provided (`map`, `and_then`, and `map_err` are intentionally omitted).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `ok` | `ok[A, E](r: Result[A, E]) -> Option[A]` | Emela | `Some(v)` for `Ok(v)`, `None` for `Err(_)` |
+| `err` | `err[A, E](r: Result[A, E]) -> Option[E]` | Emela | `Some(e)` for `Err(e)`, `None` for `Ok(_)` |
+| `or` | `or[A, E](r: Result[A, E], default: A) -> A` | Emela | The `Ok` value, or `default` if `Err` |
+| `is_ok` | `is_ok[A, E](r: Result[A, E]) -> Bool` | Emela | Whether it is `Ok` |
+| `is_err` | `is_err[A, E](r: Result[A, E]) -> Bool` | Emela | Whether it is `Err` |
+
+impl (`[trait.builtin]`): `impl Result[A: Eq, E: Eq]: Eq`, `impl Result[A: Ord, E: Ord]: Ord`, `impl Result[A: Show, E: Show]: Show`. Ord is `Ok(_) < Err(_)`, and Show is `Ok(1)`, `Err(ParseError(input: "a"))`.
 
 ### String (`core/string.emel`) `[api.string]`
 
@@ -510,6 +529,8 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `to_int`, `to_int64`, `to_uint8`, `to_uint`, `to_uint64` | `to_int(n: Number) -> Int fails OutOfRange` and the same for each type | Fails for a number that is not an integer or is outside the range |
 | `to_float` | `to_float(n: Number) -> Float` | The nearest Float |
 | `to_string` | `to_string(n: Number) -> String` | In the JSON grammar. An integer of up to 21 digits is written in full, a short fraction with a point, the rest with an exponent |
+
+Experimental (`option-error-operators`). `OutOfRange` has `derive EscapeToResult`.
 
 ### Std.Shape (`std/shape.emel`) `[api.std.shape]`
 
