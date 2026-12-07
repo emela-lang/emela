@@ -5,6 +5,7 @@ use emela_resolve::hir::{DefId, DefKind, ExprId, Item, Res, Span, SupplyArgs, Wi
 use smol_str::SmolStr;
 
 use super::{BodyInfer, cap_effects_name, items, through_label};
+use crate::decl::layer::{MemberProvider, OpenedMember};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
@@ -13,10 +14,12 @@ impl BodyInfer<'_> {
     /// The arguments of init written on the items of a `with` (`[effect.with]`). Every item's
     /// arguments are checked, including those of a handler a later item overrides.
     ///
-    /// An item that opens a handler member (`x = Files.Open(p)`, `x = fs.Open(p)`) takes the
-    /// arguments of the member's init, and binds x to the capability of the effect the member
-    /// declares (`[effect.with]`). Another bound item binds x to the capability of the effect it
-    /// provides.
+    /// An item that opens a handler member (`Files.Open(p)`, `x = fs.Open(p)`, and the right of
+    /// `by` in `Source by Files.Open(p)`) takes the arguments of the member's init, and is
+    /// recorded with effects(M) ([`crate::decl::layer::OpenedMember`]), so that it provides them
+    /// as the other items do (`[effect.with]`, `[effect.label]`). Bound to x, it binds x to the
+    /// capability of effects(M), or of the label left of `by`. Another bound item binds x to the
+    /// capability of the effect it provides.
     ///
     /// The handler with type parameters that supplies an item is instantiated first
     /// (`body/items.rs`), so that the effects the item provides, the type of a name bound to it
@@ -26,12 +29,12 @@ impl BodyInfer<'_> {
         let insts: Vec<items::ItemInst> = items
             .iter()
             .map(|item| {
-                if crate::decl::layer::is_member_item(program, item) {
-                    return items::ItemInst::default();
-                }
                 // A label left of `by` takes no type arguments (E3101).
                 if item.by.is_some() && !item.ty_args.is_empty() {
                     self.instantiate_item(item.res, &item.ty_args, item.span, false);
+                }
+                if crate::decl::layer::is_member_item(program, item) {
+                    return items::ItemInst::default();
                 }
                 let (target, _) = item.supplier();
                 let span = item.by.map_or(item.span, |(_, s)| s);
@@ -68,7 +71,12 @@ impl BodyInfer<'_> {
             .map(|(i, item)| {
                 if let Some((f, member)) = self.infer_member_item(item) {
                     let ret = f.ret.clone();
-                    let args = match &item.args {
+                    // The label left of `by` takes no arguments.
+                    if item.by.is_some() {
+                        self.infer_supply_args(item.res, item.args.as_ref(), item.span, &[]);
+                    }
+                    let (_, supplied) = item.supplier();
+                    let args = match supplied {
                         Some(args) => {
                             let labels = self.sigs.get(member).map(|s| s.labels.clone());
                             self.check_args(
@@ -85,11 +93,11 @@ impl BodyInfer<'_> {
                             if !f.params.is_empty() {
                                 let labels = self.sigs.get(member).map(|s| s.labels.clone());
                                 self.diags.push(Diagnostic {
-                                    span: Some(item.span),
+                                    span: Some(item.supplier_span()),
                                     kind: DiagnosticKind::MissingMemberArgs {
                                         member: program.defs[member].name.clone(),
                                         effect: item
-                                            .label
+                                            .supplier_label()
                                             .map(|l| program.defs[l].name.clone())
                                             .unwrap_or_else(|| self.member_effect_name(member)),
                                         params: labels
@@ -103,8 +111,13 @@ impl BodyInfer<'_> {
                             Vec::new()
                         }
                     };
-                    // The capability of the item itself (`[effect.with]`).
+                    // The capability of the item itself (`[effect.with]`): of the label left of
+                    // `by` for `x = L by F.M(a)` (`[effect.label]`).
                     if let Some(local) = item.bind {
+                        let ret = match (item.by, item.res) {
+                            (Some(_), Res::Def(label)) => Ty::cap([Tag::new(label)], Row::empty()),
+                            _ => ret.clone(),
+                        };
                         let ty = match self.ctx.resolve(&ret) {
                             Ty::Cap(tags, _) if !tags.is_empty() => {
                                 let cap = self.item_cap(
@@ -120,6 +133,7 @@ impl BodyInfer<'_> {
                         self.set_local(local, ty);
                         self.member_bound.insert(local);
                     }
+                    self.record_member(expr, i, item, member, &f);
                     opened.push((i, f));
                     return args;
                 }
@@ -190,28 +204,76 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The handler member an item of `with` opens (`Files.Open(p)` or `fs.Open(p)`).
+    /// Records the handler member `member` that the `i`-th item of the `with` `expr` opens, with
+    /// effects(M) as they resolve now, after the arguments of the item are checked
+    /// ([`crate::decl::layer::OpenedMember`]). From then on the item provides them as the other
+    /// items do (`crate::decl::layer::with_entries`).
+    fn record_member(
+        &mut self,
+        expr: ExprId,
+        i: usize,
+        item: &WithItem,
+        member: DefId,
+        f: &crate::ty::FnTy,
+    ) {
+        let Ty::Cap(effects, _) = self.ctx.resolve(&f.ret) else {
+            return;
+        };
+        // On the right of `by`, the effect of the member that serves the label fits the label's
+        // underlying effect in one way only (`[effect.label]`), as for a handler with type
+        // parameters (`unify_with_label`).
+        if let (Some(_), Res::Def(label)) = (item.by, item.res)
+            && let Some(base) = self.sigs.label_base(label).cloned()
+            && let Some(tag) = effects.iter().find(|t| t.def == base.def)
+        {
+            self.ctx.same_tag(tag, &base);
+        }
+        let effects: Vec<Tag> = effects
+            .iter()
+            .map(|t| t.map_args(|a| self.ctx.resolve(a)))
+            .collect();
+        let provider = match item.supplier_cap() {
+            Some((cap, _)) => MemberProvider::Cap(*cap),
+            None => {
+                let uses = self.ctx.resolve_row(&f.uses);
+                let Some(tag) = uses.effect_tags().next().cloned() else {
+                    return;
+                };
+                MemberProvider::Effect(tag)
+            }
+        };
+        if let Some(inst) = self.item_insts.get_mut(expr).and_then(|v| v.get_mut(i)) {
+            inst.member = Some(OpenedMember {
+                member,
+                provider,
+                effects,
+            });
+        }
+    }
+
+    /// The handler member an item of `with` opens (`Files.Open(p)` or `fs.Open(p)`, also on the
+    /// right of `by`).
     pub(super) fn member_item(&self, item: &WithItem) -> Option<DefId> {
-        match (item.res, &item.cap) {
+        match (item.supplier().0, item.supplier_cap()) {
             (Res::Def(def), _) if self.program.defs[def].kind == DefKind::Member => Some(def),
             (_, Some((cap, _))) => self.member_opens.get(*cap).copied(),
             _ => None,
         }
     }
 
-    /// For an item of `with` that opens a handler member, the type of opening it
-    /// (`[type.rules]`): the parameters of the init, the capability opened, the member's E, and
-    /// the R that names the effect (`Files`) or the capability (`fs`). An item without `x =` is
-    /// E4105.
+    /// For an item of `with` that opens a handler member, also on the right of `by`, the type of
+    /// opening it (`[type.rules]`): the parameters of the init, the capability opened, the
+    /// member's E, and the R that names the effect (`Files`), the label (`Audit`) or the
+    /// capability (`fs`).
     pub(super) fn infer_member_item(
         &mut self,
         item: &WithItem,
     ) -> Option<(crate::ty::FnTy, DefId)> {
         let program = self.program;
-        let (ty, member) = match (item.res, &item.cap) {
+        let (ty, member) = match (item.supplier().0, item.supplier_cap()) {
             (Res::Def(member), _) if program.defs[member].kind == DefKind::Member => {
-                let ty = self.instantiate_def(member, item.span).0;
-                let ty = match item.label {
+                let ty = self.instantiate_def(member, item.supplier_span()).0;
+                let ty = match item.supplier_label() {
                     Some(label) => through_label(ty, label),
                     None => ty,
                 };
@@ -254,15 +316,6 @@ impl BodyInfer<'_> {
             }
             _ => return None,
         };
-        if item.bind.is_none() {
-            self.diags.push(Diagnostic {
-                span: Some(item.span),
-                kind: DiagnosticKind::UnboundMemberItem {
-                    member: program.defs[member].name.clone(),
-                    effect: self.member_effect_name(member),
-                },
-            });
-        }
         match ty {
             Ty::Fn(f) => Some((*f, member)),
             _ => None,

@@ -229,7 +229,8 @@ pub enum Expected {
     WithItem,
     /// The left of `by` in `with L by P`.
     Label,
-    /// The right of `by` in `with L by P`.
+    /// The right of `by` in `with L by P`: a handler, an effect, or a handler member
+    /// (`[effect.label]`). A handler member is not named in the message, as for `WithItem`.
     HandlerOrEffect,
     /// `fail e`, escape arms, the `fails` clause.
     Error,

@@ -271,7 +271,7 @@ impl Uses<'_> {
             }
             ExprKind::With { handlers, body } => {
                 for item in handlers {
-                    if let Some((cap, _)) = &item.cap {
+                    for (cap, _) in item.cap.iter().chain(&item.by_cap) {
                         self.expr(*cap, not_tail(NotTail::Used));
                     }
                     for args in [&item.args, &item.by_init_args].into_iter().flatten() {

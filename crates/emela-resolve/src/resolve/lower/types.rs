@@ -309,7 +309,10 @@ impl Lower<'_, '_> {
                 DefKind::Handler | DefKind::Layer | DefKind::Effect | DefKind::Member
             ),
             Expected::Label => kind == DefKind::Effect,
-            Expected::HandlerOrEffect => matches!(kind, DefKind::Handler | DefKind::Effect),
+            // A handler member opens a handler to plug into the label (`[effect.label]`).
+            Expected::HandlerOrEffect => {
+                matches!(kind, DefKind::Handler | DefKind::Effect | DefKind::Member)
+            }
             Expected::Trait => kind == DefKind::Trait,
             _ => true,
         };

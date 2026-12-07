@@ -1,0 +1,18 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4301]: effect `ReadFile` is not provided in `main`
+    ╭─[ main.emel:25:11 ]
+    │
+ 24 │     with f = Files.Open("in.txt") {
+    │              ─────┬────  
+    │                   ╰────── `f` is bound here
+ 25 │       _ = first_line()
+    │           ──────┬─────  
+    │                 ╰─────── 
+────╯
+   = note: `f` is a bound item, so it does not provide `ReadFile` by name
+   = help: remove `f =` to provide it by name, or call through `f`
+
+1 error

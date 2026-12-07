@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\neffect Slow {\n  suspend handler Open(path: String): ReadFile\n}\n\neffect Run {\n  fn run() -> Int\n}\n\nhandler Plain: ReadFile {\n  fn read(max) { max }\n}\n\nfn first() -> Int uses { ReadFile } {\n  file <- ReadFile\n  file.read(1)\n}\n\n# Slow, which is not Immediate, is in the R of the body.\nfn count() -> Int uses { Slow } { 0 }\n\nhandler Overridden: Run {\n  fn run() { with Slow.Open(\"a\"), Plain { first() + count() } }\n}\n\nhandler Opened: Run {\n  fn run() { with Plain, Slow.Open(\"a\") { first() } }\n}\n\neffect Source of ReadFile\n\nfn source() -> Int uses { Source } {\n  file <- Source\n  file.read(1)\n}\n\nhandler Labelled: Run {\n  fn run() { with Source by Slow.Open(\"a\") { source() } }\n}\n\"#)"
+---
+first: fn() -> Int uses { ReadFile }
+count: fn() -> Int uses { Slow }
+source: fn() -> Int uses { Source }
+`count()` SuspendingFnOp { op: "run", call: Fn { callee: Some("count"), effects: ["Slow"] } }
+`Slow.Open` SuspendingFnOp { op: "run", call: Member { effect: "Slow", member: "Open" } }
+`Source by Slow.Open("a")` SuspendingFnOp { op: "run", call: Member { effect: "Slow", member: "Open" } }

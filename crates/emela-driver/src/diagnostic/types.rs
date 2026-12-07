@@ -722,14 +722,6 @@ impl Diagnostic {
                     ),
                 )
             }
-            TypeDiagnosticKind::UnboundMemberItem { member, effect } => {
-                help = Some(format!("bind it to a name: `x = {effect}.{member}(...)`"));
-                (
-                    Severity::Error,
-                    Some(code::MEMBER_ITEM_FORM),
-                    format!("handler member `{member}` must be bound to a name in `with`"),
-                )
-            }
             TypeDiagnosticKind::MissingMemberArgs {
                 member,
                 effect,
