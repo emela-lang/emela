@@ -522,6 +522,104 @@ fn f(n: Int, name: String) -> String {
 "#));
 }
 
+/// A guard of a match or escape arm (`[fn.match]`), the operand of `!` (`[fn.operator]`) and the
+/// expression of assert (`[test.assert]`) are positions with the expected type Bool: another type
+/// is E3001, and Never is accepted. The type of `!x` is Bool.
+#[test]
+fn bool_positions() {
+    insta::assert_snapshot!(run(r#"
+error Boom
+error Bad(n: Int)
+
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+
+fn match_guard_int(o: Option[Int]) -> Int {
+  o match {
+    Some(x) where x -> 1
+    _ -> 0
+  }
+}
+
+fn match_guard_never(o: Option[Int]) -> Int fails Boom {
+  o match {
+    Some(x) where todo() -> x
+    Some(x) where fail Boom -> x
+    _ -> 0
+  }
+}
+
+fn escape_guard_int() -> Int fails Bad {
+  fy(1) escape { Bad(n:) where n -> 0 }
+}
+
+fn escape_guard_never() -> Int fails Bad | Boom {
+  fy(1) escape {
+    Bad(n:) where todo() -> n
+    Bad(n:) where fail Boom -> n
+  }
+}
+
+fn not_int() -> Bool {
+  a = !5
+  a
+}
+
+fn not_never(c: Bool) -> Bool fails Boom {
+  a = !c
+  b = !todo()
+  d = !(fail Boom)
+  a && b && d
+}
+
+fn assert_int() {
+  assert 7
+}
+
+fn assert_never() -> () fails Boom {
+  assert todo()
+  assert fail Boom
+}
+"#));
+}
+
+/// The expected type Bool of a guard, of the operand of `!` and of the expression of assert
+/// reaches the branches of an if and the last expression of a block inside them (`[type.rules]`),
+/// so the mismatch is reported there with `expected Bool`. Inferred first and compared with Bool
+/// afterwards, the mismatch would be reported at the second branch of the if, which the first
+/// branch made `expected Int`, or at the whole block.
+#[test]
+fn bool_positions_reach_inside() {
+    insta::assert_snapshot!(run(r#"
+error Bad(n: Int)
+
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+
+fn match_guard(o: Option[Int], c: Bool) -> Int {
+  o match {
+    Some(x) where if c { 1 } else { True } -> x
+    _ -> 0
+  }
+}
+
+fn escape_guard() -> Int fails Bad {
+  fy(1) escape {
+    Bad(n:) where {
+      m = n
+      m
+    } -> n
+  }
+}
+
+fn not_branch(c: Bool) -> Bool {
+  !if c { 2 } else { True }
+}
+
+fn assert_branch(c: Bool) {
+  assert if c { 3 } else { True }
+}
+"#));
+}
+
 #[test]
 fn record_update() {
     insta::assert_snapshot!(run(r#"

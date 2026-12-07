@@ -1,0 +1,64 @@
+---
+source: crates/emela-types/tests/errors.rs
+expression: "render_errors(r#\"\nerror Boom\nerror Oops\nerror Bad(n: Int)\n\nfn check(n: Int) -> Bool fails Oops { fail Oops }\nfn boom() -> Bool fails Boom { fail Boom }\nfn fy(n: Int) -> Int fails Bad { fail Bad(n:) }\nfn fb() -> Int fails Boom { fail Boom }\n\nfn match_unhandled(o: Option[Int]) -> Int {\n  o match {\n    Some(x) where check(x) -> x\n    _ -> 0\n  }\n}\n\nfn match_declared(o: Option[Int]) -> Int fails Oops {\n  o match {\n    Some(x) where check(x) -> x\n    _ -> 0\n  }\n}\n\nfn match_inferred(o: Option[Int]) {\n  o match {\n    Some(x) where check(x) -> x\n    _ -> 0\n  }\n}\n\nfn escape_unhandled() -> Int {\n  fy(1) escape {\n    Bad(n:) where check(n) -> n\n    Bad(_) -> 0\n  }\n}\n\nfn escape_declared() -> Int fails Oops {\n  fy(1) escape {\n    Bad(n:) where check(n) -> n\n    Bad(_) -> 0\n  }\n}\n\nfn escape_own_tag() -> Int {\n  fb() escape {\n    Boom where boom() -> 0\n    Boom -> 1\n  }\n}\n\nfn escape_wildcard() -> Int {\n  fy(1) escape {\n    Bad(n:) where check(n) -> n\n    _ -> 0\n  }\n}\n\"#)"
+---
+check: fn(Int) -> Bool fails Oops
+  n: Int
+boom: fn() -> Bool fails Boom
+fy: fn(Int) -> Int fails Bad
+  n: Int
+fb: fn() -> Int fails Boom
+match_unhandled: fn(Option[Int]) -> Int
+  o: Option[Int]
+  x: Int
+match_declared: fn(Option[Int]) -> Int fails Oops
+  o: Option[Int]
+  x: Int
+match_inferred: fn(Option[Int]) -> Int fails Oops
+  o: Option[Int]
+  x: Int
+escape_unhandled: fn() -> Int
+  n: Int
+escape_declared: fn() -> Int fails Oops
+  n: Int
+escape_own_tag: fn() -> Int
+escape_wildcard: fn() -> Int
+  n: Int
+`check(x)` unhandled errors Oops (fails written: false)
+`check(n)` unhandled errors Oops (fails written: false)
+`fb()` unhandled errors Boom (fails written: false)
+`check(n)` unhandled errors Oops (fails written: false)
+--- E
+{ fail Oops }: Oops
+fail Oops: Oops
+{ fail Boom }: Boom
+fail Boom: Boom
+{ fail Bad(n:) }: Bad
+fail Bad(n:): Bad
+{ fail Boom }: Boom
+fail Boom: Boom
+{   o match {     Some(x) where check(x) -> x     _ -> 0   } }: Oops
+o match {     Some(x) where check(x) -> x     _ -> 0   }: Oops
+check(x): Oops
+{   o match {     Some(x) where check(x) -> x     _ -> 0   } }: Oops
+o match {     Some(x) where check(x) -> x     _ -> 0   }: Oops
+check(x): Oops
+{   o match {     Some(x) where check(x) -> x     _ -> 0   } }: Oops
+o match {     Some(x) where check(x) -> x     _ -> 0   }: Oops
+check(x): Oops
+{   fy(1) escape {     Bad(n:) where check(n) -> n     Bad(_) -> 0   } }: Oops
+fy(1) escape {     Bad(n:) where check(n) -> n     Bad(_) -> 0   }: Oops
+fy(1): Bad
+check(n): Oops
+{   fy(1) escape {     Bad(n:) where check(n) -> n     Bad(_) -> 0   } }: Oops
+fy(1) escape {     Bad(n:) where check(n) -> n     Bad(_) -> 0   }: Oops
+fy(1): Bad
+check(n): Oops
+{   fb() escape {     Boom where boom() -> 0     Boom -> 1   } }: Boom
+fb() escape {     Boom where boom() -> 0     Boom -> 1   }: Boom
+fb(): Boom
+boom(): Boom
+{   fy(1) escape {     Bad(n:) where check(n) -> n     _ -> 0   } }: Oops
+fy(1) escape {     Bad(n:) where check(n) -> n     _ -> 0   }: Oops
+fy(1): Bad
+check(n): Oops

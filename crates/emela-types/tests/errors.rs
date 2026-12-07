@@ -390,6 +390,74 @@ fn local() -> Int {
     ));
 }
 
+/// The E of the guards flows into the match or escape (`[type.rules]`): `Ee ∪ Egi ∪ Eei` for
+/// match and `(Ee ∖ {Ti}) ∪ Egi ∪ Eei` for escape, so an escape does not catch an error of its
+/// own guards. With an arm `_`, the E of an escape is `Egi ∪ Eei`.
+#[test]
+fn guard_errors_flow_out() {
+    insta::assert_snapshot!(render_errors(
+        r#"
+error Boom
+error Oops
+error Bad(n: Int)
+
+fn check(n: Int) -> Bool fails Oops { fail Oops }
+fn boom() -> Bool fails Boom { fail Boom }
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+fn fb() -> Int fails Boom { fail Boom }
+
+fn match_unhandled(o: Option[Int]) -> Int {
+  o match {
+    Some(x) where check(x) -> x
+    _ -> 0
+  }
+}
+
+fn match_declared(o: Option[Int]) -> Int fails Oops {
+  o match {
+    Some(x) where check(x) -> x
+    _ -> 0
+  }
+}
+
+fn match_inferred(o: Option[Int]) {
+  o match {
+    Some(x) where check(x) -> x
+    _ -> 0
+  }
+}
+
+fn escape_unhandled() -> Int {
+  fy(1) escape {
+    Bad(n:) where check(n) -> n
+    Bad(_) -> 0
+  }
+}
+
+fn escape_declared() -> Int fails Oops {
+  fy(1) escape {
+    Bad(n:) where check(n) -> n
+    Bad(_) -> 0
+  }
+}
+
+fn escape_own_tag() -> Int {
+  fb() escape {
+    Boom where boom() -> 0
+    Boom -> 1
+  }
+}
+
+fn escape_wildcard() -> Int {
+  fy(1) escape {
+    Bad(n:) where check(n) -> n
+    _ -> 0
+  }
+}
+"#
+    ));
+}
+
 /// E of calls on the right of a pipe, and error type parameters (`or_fail`).
 #[test]
 fn pipes_and_error_type_params() {
