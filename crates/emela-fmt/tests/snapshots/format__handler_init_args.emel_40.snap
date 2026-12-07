@@ -15,20 +15,23 @@ layer AppLive {
 }
 
 fn main() {
-  with WorkerKv(
-    binding: "KV",
-    retries: 3,
-  ), AuditLog by FileLog(
-    path: "audit.log",
+  with (
+    WorkerKv(binding: "KV", retries: 3),
+    AuditLog by FileLog(
+      path: "audit.log",
+    ),
   ) { run() }
-  with AppLive, WorkerKv(
-    binding: name,
-    retries:,
+  with (
+    AppLive,
+    WorkerKv(binding: name, retries:),
   ) { run() }
-  with WorkerKv(
-    binding: "a long binding name that does not fit",
-    retries: 1000000,
-  ), AuditLog by FileLog(
-    path: "a/long/path/to/the/audit.log",
+  with (
+    WorkerKv(
+      binding: "a long binding name that does not fit",
+      retries: 1000000,
+    ),
+    AuditLog by FileLog(
+      path: "a/long/path/to/the/audit.log",
+    ),
   ) { run() }
 }

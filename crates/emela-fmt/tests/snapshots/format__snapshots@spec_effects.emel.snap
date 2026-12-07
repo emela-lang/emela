@@ -9,6 +9,14 @@ fn handlers() {
 
   with AppTest, FixedClock { greet(1) }
 
+  with (
+    PostgresUsers(url: db_url, pool_size: 16, timeout_ms: 5000),
+    WorkerKv(binding: kv),
+    log = ConsoleLogger,
+  ) {
+    run_server()
+  }
+
   with PrimaryDb {
     primary = use Db
     with ReplicaDb {
