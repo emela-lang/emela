@@ -246,8 +246,13 @@ fn arm(p: &mut Parser<'_>) {
     m.complete(p, MATCH_ARM);
 }
 
-/// `"with" with_item { "," with_item } block`,
+/// `"with" ( with_items | "(" with_items ")" ) block`, `with_items = with_item { "," with_item }`,
 /// `with_item = [ lower_name "=" ] supply [ "by" by_right ]`, `by_right = supply`
+///
+/// The parentheses around the item list, when written, are tokens of the WITH_EXPR itself, so
+/// the items are its child nodes in both forms. A trailing comma is accepted in both forms
+/// (`[grammar.notation]`). Inside the parentheses the lexer has already made line breaks
+/// continuations (`[lex.continuation]`).
 ///
 /// An item bound to a name (`src = Files.Open("in.txt")`, `[effect.with]`) is wrapped in a
 /// WITH_BIND that holds the name, `=` and the item. A handler member of a capability
@@ -255,6 +260,18 @@ fn arm(p: &mut Parser<'_>) {
 /// side of `by` (`Source by fs.Open(path)`, `[effect.label]`).
 fn with_expr(p: &mut Parser<'_>) {
     p.bump_kind(WITH_KW);
+    if p.eat(L_PAREN) {
+        with_items(p, R_PAREN);
+        p.expect(R_PAREN);
+    } else {
+        with_items(p, L_BRACE);
+    }
+    block_or_error(p);
+}
+
+/// `with_item { "," with_item } [ "," ]`, up to `end` (`)` or the `{` of the body), which is left
+/// for the caller. At least one item is read: an empty list reports the missing item (E1101).
+fn with_items(p: &mut Parser<'_>, end: SyntaxKind) {
     loop {
         let bind = (p.at(LOWER_NAME) && p.nth(1) == EQ).then(|| {
             let m = p.start();
@@ -285,11 +302,10 @@ fn with_expr(p: &mut Parser<'_>) {
         if let Some(m) = bind {
             m.complete(p, WITH_BIND);
         }
-        if !p.eat(COMMA) {
+        if !p.eat(COMMA) || p.at(end) {
             break;
         }
     }
-    block_or_error(p);
 }
 
 /// `"loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signature ] block`

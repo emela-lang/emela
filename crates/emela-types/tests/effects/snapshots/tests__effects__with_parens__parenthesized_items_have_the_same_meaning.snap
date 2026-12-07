@@ -1,0 +1,69 @@
+---
+source: crates/emela-types/tests/effects/with_parens.rs
+expression: bare
+---
+name: fn(String) -> String
+config_url: fn() -> String uses { Config }
+say: fn() -> () uses { Log }
+next: fn() -> Int uses { Count }
+get: fn() -> String uses { Kv }
+count: fn(String) -> Int
+case0: fn() -> ()
+case1: fn() -> Int
+case2: fn() -> String
+case3: fn() -> ()
+case4: fn() -> ()
+case5: fn() -> Int
+case6: fn() -> ()
+handler Tagged: use {}
+handler Quiet: use {}
+handler Loud: use {}
+handler Counter: use Log
+handler RemoteKv: use {}
+handler FakeKv: use {}
+layer AppLive: [Tagged, Counter] use {}
+with Loud, Quiet: init [Quiet]
+with Counter(start: count("c")), Tagged(tag: name("t")): init [Tagged, Counter]
+with RemoteKv(url: config_url()), FakeKv: init [FakeKv]
+with log = Tagged(tag: "n"), Quiet: init [Tagged, Quiet]
+with Audit by Tagged(tag: "a"): init [Audit by Tagged]
+with AppLive, Quiet: init [Quiet, Counter]
+with app = AppLive: init [Tagged, Counter]
+`AppLive` BoundLayer { layer: "AppLive" }
+--- R
+{     log <- Log     log.log("counter")     Self(start:)   }: Log
+log.log("counter"): Log
+log.log: Log
+log: Log
+{   config <- Config   config.url() }: Config
+config.url(): Config
+config.url: Config
+config: Config
+{   log <- Log   log.log("a") }: Log
+log.log("a"): Log
+log.log: Log
+log: Log
+{   count <- Count   count.next() }: Count
+count.next(): Count
+count.next: Count
+count: Count
+{   kv <- Kv   kv.get("k") }: Kv
+kv.get("k"): Kv
+kv.get: Kv
+kv: Kv
+{     say()   }: Log
+say(): Log
+{     next()   }: Count
+next(): Count
+config_url(): Config
+{     get()   }: Kv
+get(): Kv
+{     log.log("a")     say()   }: { Log, log }
+log.log("a"): log
+say(): Log
+{     audit <- Audit     audit.log("a")   }: Audit
+audit.log("a"): Audit
+audit.log: Audit
+audit: Audit
+{     next()   }: Count
+next(): Count

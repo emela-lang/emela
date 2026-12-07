@@ -1090,6 +1090,71 @@ fn run() {  # 補．ConsoleLogger だけでは Clock が残る
     ));
 }
 
+/// 8.3 The item list of a `with` in parentheses, one item per line with a trailing comma: the
+/// items provide their effects as without the parentheses, and the named item provides nothing
+/// by name.
+#[test]
+fn spec_8_3_with_parenthesized_items() {
+    insta::assert_snapshot!(render_bodies(
+        r##"
+effect Users {  # 補
+  fn find(id: Int) -> String
+}
+
+effect Kv {  # 補
+  fn get(key: String) -> String
+}
+
+effect Logger {  # 補
+  fn info(msg: String) -> ()
+}
+
+handler PostgresUsers(url: String): Users {  # 補
+  init(url: String, pool_size: Int, timeout_ms: Int) { Self(url:) }
+  fn find(id) { self.url }
+}
+
+handler WorkerKv(binding: String): Kv {  # 補
+  init(binding: String) { Self(binding:) }
+  fn get(key) { self.binding }
+}
+
+handler ConsoleLogger: Logger {  # 補
+  fn info(msg) { () }
+}
+
+fn run_server() -> String uses { Users, Kv } {  # 補
+  users <- Users
+  kv <- Kv
+  "#{users.find(1)} #{kv.get("k")}"
+}
+
+fn serve(db_url: String, kv: String) -> String {  # 補
+  with (
+    PostgresUsers(url: db_url, pool_size: 16, timeout_ms: 5000),
+    WorkerKv(binding: kv),
+    log = ConsoleLogger,
+  ) {
+    run_server()
+  }
+}
+
+fn serve_and_log(db_url: String, kv: String) -> String {  # 補．名前つきの項目は名前で何も与えない
+  with (
+    PostgresUsers(url: db_url, pool_size: 16, timeout_ms: 5000),
+    WorkerKv(binding: kv),
+    log = ConsoleLogger,
+  ) {
+    log.info("start")
+    logger <- Logger
+    logger.info("start")
+    run_server()
+  }
+}
+"##
+    ));
+}
+
 /// 8.3 `with` and invisible effect sets. `with` removes nothing from a parameter function's
 /// invisible set. Writing `uses { Logger, R }` lets `with` remove Logger and passes as
 /// `-> () uses { R }`.

@@ -1,0 +1,822 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/ok/with_parens.emel
+---
+ROOT@0..1630
+  COMMENT@0..95 "# The item list of a with in parentheses, on one line and across lines, and a trailing comma in"
+  NEWLINE@95..96 "\n"
+  COMMENT@96..141 "# both forms ([grammar.expr], [effect.with])."
+  NEWLINE@141..142 "\n"
+  FN_DECL@142..237
+    FN_KW@142..144 "fn"
+    WHITESPACE@144..145 " "
+    LOWER_NAME@145..153 "one_line"
+    PARAM_LIST@153..155
+      L_PAREN@153..154 "("
+      R_PAREN@154..155 ")"
+    WHITESPACE@155..156 " "
+    BLOCK_EXPR@156..237
+      L_BRACE@156..157 "{"
+      NEWLINE@157..158 "\n"
+      WHITESPACE@158..160 "  "
+      WITH_EXPR@160..199
+        WITH_KW@160..164 "with"
+        WHITESPACE@164..165 " "
+        L_PAREN@165..166 "("
+        PATH@166..173
+          TYPE_NAME@166..173 "AppBase"
+        COMMA@173..174 ","
+        WHITESPACE@174..175 " "
+        PATH@175..185
+          TYPE_NAME@175..185 "FixedClock"
+        R_PAREN@185..186 ")"
+        WHITESPACE@186..187 " "
+        BLOCK_EXPR@187..199
+          L_BRACE@187..188 "{"
+          WHITESPACE@188..189 " "
+          CALL_EXPR@189..197
+            NAME_REF@189..194
+              LOWER_NAME@189..194 "greet"
+            ARG_LIST@194..197
+              L_PAREN@194..195 "("
+              LITERAL@195..196
+                INT@195..196 "1"
+              R_PAREN@196..197 ")"
+          WHITESPACE@197..198 " "
+          R_BRACE@198..199 "}"
+      NEWLINE@199..200 "\n"
+      WHITESPACE@200..202 "  "
+      WITH_EXPR@202..235
+        WITH_KW@202..206 "with"
+        WHITESPACE@206..207 " "
+        L_PAREN@207..208 "("
+        PATH@208..221
+          TYPE_NAME@208..221 "ConsoleLogger"
+        R_PAREN@221..222 ")"
+        WHITESPACE@222..223 " "
+        BLOCK_EXPR@223..235
+          L_BRACE@223..224 "{"
+          WHITESPACE@224..225 " "
+          CALL_EXPR@225..233
+            NAME_REF@225..230
+              LOWER_NAME@225..230 "greet"
+            ARG_LIST@230..233
+              L_PAREN@230..231 "("
+              LITERAL@231..232
+                INT@231..232 "1"
+              R_PAREN@232..233 ")"
+          WHITESPACE@233..234 " "
+          R_BRACE@234..235 "}"
+      NEWLINE@235..236 "\n"
+      R_BRACE@236..237 "}"
+  NEWLINE@237..238 "\n"
+  NEWLINE@238..239 "\n"
+  FN_DECL@239..581
+    FN_KW@239..241 "fn"
+    WHITESPACE@241..242 " "
+    LOWER_NAME@242..254 "across_lines"
+    PARAM_LIST@254..282
+      L_PAREN@254..255 "("
+      PARAM@255..269
+        LOWER_NAME@255..261 "db_url"
+        COLON@261..262 ":"
+        WHITESPACE@262..263 " "
+        PATH_TYPE@263..269
+          PATH@263..269
+            TYPE_NAME@263..269 "String"
+      COMMA@269..270 ","
+      WHITESPACE@270..271 " "
+      PARAM@271..281
+        LOWER_NAME@271..273 "kv"
+        COLON@273..274 ":"
+        WHITESPACE@274..275 " "
+        PATH_TYPE@275..281
+          PATH@275..281
+            TYPE_NAME@275..281 "String"
+      R_PAREN@281..282 ")"
+    WHITESPACE@282..283 " "
+    BLOCK_EXPR@283..581
+      L_BRACE@283..284 "{"
+      NEWLINE@284..285 "\n"
+      WHITESPACE@285..287 "  "
+      WITH_EXPR@287..404
+        WITH_KW@287..291 "with"
+        WHITESPACE@291..292 " "
+        L_PAREN@292..293 "("
+        NEWLINE_CONT@293..294 "\n"
+        WHITESPACE@294..298 "    "
+        SUPPLY@298..324
+          PATH@298..311
+            TYPE_NAME@298..311 "PostgresUsers"
+          ARG_LIST@311..324
+            L_PAREN@311..312 "("
+            NAMED_ARG@312..323
+              LOWER_NAME@312..315 "url"
+              COLON@315..316 ":"
+              WHITESPACE@316..317 " "
+              NAME_REF@317..323
+                LOWER_NAME@317..323 "db_url"
+            R_PAREN@323..324 ")"
+        COMMA@324..325 ","
+        NEWLINE_CONT@325..326 "\n"
+        WHITESPACE@326..330 "    "
+        SUPPLY@330..351
+          PATH@330..338
+            TYPE_NAME@330..338 "WorkerKv"
+          ARG_LIST@338..351
+            L_PAREN@338..339 "("
+            NAMED_ARG@339..350
+              LOWER_NAME@339..346 "binding"
+              COLON@346..347 ":"
+              WHITESPACE@347..348 " "
+              NAME_REF@348..350
+                LOWER_NAME@348..350 "kv"
+            R_PAREN@350..351 ")"
+        COMMA@351..352 ","
+        NEWLINE_CONT@352..353 "\n"
+        WHITESPACE@353..357 "    "
+        WITH_BIND@357..376
+          LOWER_NAME@357..360 "log"
+          WHITESPACE@360..361 " "
+          EQ@361..362 "="
+          WHITESPACE@362..363 " "
+          PATH@363..376
+            TYPE_NAME@363..376 "ConsoleLogger"
+        COMMA@376..377 ","
+        NEWLINE_CONT@377..378 "\n"
+        WHITESPACE@378..380 "  "
+        R_PAREN@380..381 ")"
+        WHITESPACE@381..382 " "
+        BLOCK_EXPR@382..404
+          L_BRACE@382..383 "{"
+          NEWLINE@383..384 "\n"
+          WHITESPACE@384..388 "    "
+          CALL_EXPR@388..400
+            NAME_REF@388..398
+              LOWER_NAME@388..398 "run_server"
+            ARG_LIST@398..400
+              L_PAREN@398..399 "("
+              R_PAREN@399..400 ")"
+          NEWLINE@400..401 "\n"
+          WHITESPACE@401..403 "  "
+          R_BRACE@403..404 "}"
+      NEWLINE@404..405 "\n"
+      WHITESPACE@405..407 "  "
+      WITH_EXPR@407..498
+        WITH_KW@407..411 "with"
+        WHITESPACE@411..412 " "
+        L_PAREN@412..413 "("
+        NEWLINE_CONT@413..414 "\n"
+        WHITESPACE@414..418 "    "
+        SUPPLY@418..444
+          PATH@418..431
+            TYPE_NAME@418..431 "PostgresUsers"
+          ARG_LIST@431..444
+            L_PAREN@431..432 "("
+            NAMED_ARG@432..443
+              LOWER_NAME@432..435 "url"
+              COLON@435..436 ":"
+              WHITESPACE@436..437 " "
+              NAME_REF@437..443
+                LOWER_NAME@437..443 "db_url"
+            R_PAREN@443..444 ")"
+        COMMA@444..445 ","
+        NEWLINE_CONT@445..446 "\n"
+        WHITESPACE@446..450 "    "
+        SUPPLY@450..471
+          PATH@450..458
+            TYPE_NAME@450..458 "WorkerKv"
+          ARG_LIST@458..471
+            L_PAREN@458..459 "("
+            NAMED_ARG@459..470
+              LOWER_NAME@459..466 "binding"
+              COLON@466..467 ":"
+              WHITESPACE@467..468 " "
+              NAME_REF@468..470
+                LOWER_NAME@468..470 "kv"
+            R_PAREN@470..471 ")"
+        NEWLINE_CONT@471..472 "\n"
+        WHITESPACE@472..474 "  "
+        R_PAREN@474..475 ")"
+        WHITESPACE@475..476 " "
+        BLOCK_EXPR@476..498
+          L_BRACE@476..477 "{"
+          NEWLINE@477..478 "\n"
+          WHITESPACE@478..482 "    "
+          CALL_EXPR@482..494
+            NAME_REF@482..492
+              LOWER_NAME@482..492 "run_server"
+            ARG_LIST@492..494
+              L_PAREN@492..493 "("
+              R_PAREN@493..494 ")"
+          NEWLINE@494..495 "\n"
+          WHITESPACE@495..497 "  "
+          R_BRACE@497..498 "}"
+      NEWLINE@498..499 "\n"
+      WHITESPACE@499..501 "  "
+      WITH_EXPR@501..579
+        WITH_KW@501..505 "with"
+        WHITESPACE@505..506 " "
+        L_PAREN@506..507 "("
+        SUPPLY@507..533
+          PATH@507..520
+            TYPE_NAME@507..520 "PostgresUsers"
+          ARG_LIST@520..533
+            L_PAREN@520..521 "("
+            NAMED_ARG@521..532
+              LOWER_NAME@521..524 "url"
+              COLON@524..525 ":"
+              WHITESPACE@525..526 " "
+              NAME_REF@526..532
+                LOWER_NAME@526..532 "db_url"
+            R_PAREN@532..533 ")"
+        NEWLINE_CONT@533..534 "\n"
+        WHITESPACE@534..538 "    "
+        COMMA@538..539 ","
+        WHITESPACE@539..540 " "
+        SUPPLY@540..561
+          PATH@540..548
+            TYPE_NAME@540..548 "WorkerKv"
+          ARG_LIST@548..561
+            L_PAREN@548..549 "("
+            NAMED_ARG@549..560
+              LOWER_NAME@549..556 "binding"
+              COLON@556..557 ":"
+              WHITESPACE@557..558 " "
+              NAME_REF@558..560
+                LOWER_NAME@558..560 "kv"
+            R_PAREN@560..561 ")"
+        R_PAREN@561..562 ")"
+        WHITESPACE@562..563 " "
+        BLOCK_EXPR@563..579
+          L_BRACE@563..564 "{"
+          WHITESPACE@564..565 " "
+          CALL_EXPR@565..577
+            NAME_REF@565..575
+              LOWER_NAME@565..575 "run_server"
+            ARG_LIST@575..577
+              L_PAREN@575..576 "("
+              R_PAREN@576..577 ")"
+          WHITESPACE@577..578 " "
+          R_BRACE@578..579 "}"
+      NEWLINE@579..580 "\n"
+      R_BRACE@580..581 "}"
+  NEWLINE@581..582 "\n"
+  NEWLINE@582..583 "\n"
+  FN_DECL@583..719
+    FN_KW@583..585 "fn"
+    WHITESPACE@585..586 " "
+    LOWER_NAME@586..600 "trailing_comma"
+    PARAM_LIST@600..602
+      L_PAREN@600..601 "("
+      R_PAREN@601..602 ")"
+    WHITESPACE@602..603 " "
+    BLOCK_EXPR@603..719
+      L_BRACE@603..604 "{"
+      NEWLINE@604..605 "\n"
+      WHITESPACE@605..607 "  "
+      WITH_EXPR@607..639
+        WITH_KW@607..611 "with"
+        WHITESPACE@611..612 " "
+        PATH@612..625
+          TYPE_NAME@612..625 "ConsoleLogger"
+        COMMA@625..626 ","
+        WHITESPACE@626..627 " "
+        BLOCK_EXPR@627..639
+          L_BRACE@627..628 "{"
+          WHITESPACE@628..629 " "
+          CALL_EXPR@629..637
+            NAME_REF@629..634
+              LOWER_NAME@629..634 "greet"
+            ARG_LIST@634..637
+              L_PAREN@634..635 "("
+              LITERAL@635..636
+                INT@635..636 "1"
+              R_PAREN@636..637 ")"
+          WHITESPACE@637..638 " "
+          R_BRACE@638..639 "}"
+      NEWLINE@639..640 "\n"
+      WHITESPACE@640..642 "  "
+      WITH_EXPR@642..680
+        WITH_KW@642..646 "with"
+        WHITESPACE@646..647 " "
+        PATH@647..654
+          TYPE_NAME@647..654 "AppBase"
+        COMMA@654..655 ","
+        WHITESPACE@655..656 " "
+        PATH@656..666
+          TYPE_NAME@656..666 "FixedClock"
+        COMMA@666..667 ","
+        WHITESPACE@667..668 " "
+        BLOCK_EXPR@668..680
+          L_BRACE@668..669 "{"
+          WHITESPACE@669..670 " "
+          CALL_EXPR@670..678
+            NAME_REF@670..675
+              LOWER_NAME@670..675 "greet"
+            ARG_LIST@675..678
+              L_PAREN@675..676 "("
+              LITERAL@676..677
+                INT@676..677 "1"
+              R_PAREN@677..678 ")"
+          WHITESPACE@678..679 " "
+          R_BRACE@679..680 "}"
+      NEWLINE@680..681 "\n"
+      WHITESPACE@681..683 "  "
+      WITH_EXPR@683..717
+        WITH_KW@683..687 "with"
+        WHITESPACE@687..688 " "
+        L_PAREN@688..689 "("
+        PATH@689..702
+          TYPE_NAME@689..702 "ConsoleLogger"
+        COMMA@702..703 ","
+        R_PAREN@703..704 ")"
+        WHITESPACE@704..705 " "
+        BLOCK_EXPR@705..717
+          L_BRACE@705..706 "{"
+          WHITESPACE@706..707 " "
+          CALL_EXPR@707..715
+            NAME_REF@707..712
+              LOWER_NAME@707..712 "greet"
+            ARG_LIST@712..715
+              L_PAREN@712..713 "("
+              LITERAL@713..714
+                INT@713..714 "1"
+              R_PAREN@714..715 ")"
+          WHITESPACE@715..716 " "
+          R_BRACE@716..717 "}"
+      NEWLINE@717..718 "\n"
+      R_BRACE@718..719 "}"
+  NEWLINE@719..720 "\n"
+  NEWLINE@720..721 "\n"
+  COMMENT@721..766 "# Every kind of item, inside the parentheses."
+  NEWLINE@766..767 "\n"
+  FN_DECL@767..1143
+    FN_KW@767..769 "fn"
+    WHITESPACE@769..770 " "
+    LOWER_NAME@770..775 "items"
+    PARAM_LIST@775..807
+      L_PAREN@775..776 "("
+      PARAM@776..789
+        LOWER_NAME@776..778 "fs"
+        COLON@778..779 ":"
+        WHITESPACE@779..780 " "
+        CAP_TYPE@780..789
+          USE_KW@780..783 "use"
+          WHITESPACE@783..784 " "
+          PATH@784..789
+            TYPE_NAME@784..789 "Files"
+      COMMA@789..790 ","
+      WHITESPACE@790..791 " "
+      PARAM@791..806
+        LOWER_NAME@791..798 "in_path"
+        COLON@798..799 ":"
+        WHITESPACE@799..800 " "
+        PATH_TYPE@800..806
+          PATH@800..806
+            TYPE_NAME@800..806 "String"
+      R_PAREN@806..807 ")"
+    WHITESPACE@807..808 " "
+    BLOCK_EXPR@808..1143
+      L_BRACE@808..809 "{"
+      NEWLINE@809..810 "\n"
+      WHITESPACE@810..812 "  "
+      WITH_EXPR@812..1141
+        WITH_KW@812..816 "with"
+        WHITESPACE@816..817 " "
+        L_PAREN@817..818 "("
+        NEWLINE_CONT@818..819 "\n"
+        WHITESPACE@819..823 "    "
+        WITH_BIND@823..842
+          LOWER_NAME@823..830 "primary"
+          WHITESPACE@830..831 " "
+          EQ@831..832 "="
+          WHITESPACE@832..833 " "
+          PATH@833..842
+            TYPE_NAME@833..842 "PrimaryDb"
+        COMMA@842..843 ","
+        NEWLINE_CONT@843..844 "\n"
+        WHITESPACE@844..848 "    "
+        SUPPLY@848..871
+          PATH@848..854
+            TYPE_NAME@848..854 "Memory"
+          TYPE_ARG_LIST@854..859
+            L_BRACK@854..855 "["
+            PATH_TYPE@855..858
+              PATH@855..858
+                TYPE_NAME@855..858 "Int"
+            R_BRACK@858..859 "]"
+          ARG_LIST@859..871
+            L_PAREN@859..860 "("
+            NAMED_ARG@860..870
+              LOWER_NAME@860..867 "initial"
+              COLON@867..868 ":"
+              WHITESPACE@868..869 " "
+              LITERAL@869..870
+                INT@869..870 "0"
+            R_PAREN@870..871 ")"
+        COMMA@871..872 ","
+        NEWLINE_CONT@872..873 "\n"
+        WHITESPACE@873..877 "    "
+        WITH_BY@877..896
+          PATH@877..885
+            TYPE_NAME@877..885 "AuditLog"
+          WHITESPACE@885..886 " "
+          LOWER_NAME@886..888 "by"
+          WHITESPACE@888..889 " "
+          PATH@889..896
+            TYPE_NAME@889..896 "Console"
+        COMMA@896..897 ","
+        NEWLINE_CONT@897..898 "\n"
+        WHITESPACE@898..902 "    "
+        WITH_BY@902..920
+          PATH@902..906
+            TYPE_NAME@902..906 "Hits"
+          WHITESPACE@906..907 " "
+          LOWER_NAME@907..909 "by"
+          WHITESPACE@909..910 " "
+          SUPPLY@910..920
+            PATH@910..915
+              TYPE_NAME@910..915 "State"
+            TYPE_ARG_LIST@915..920
+              L_BRACK@915..916 "["
+              PATH_TYPE@916..919
+                PATH@916..919
+                  TYPE_NAME@916..919 "Int"
+              R_BRACK@919..920 "]"
+        COMMA@920..921 ","
+        NEWLINE_CONT@921..922 "\n"
+        WHITESPACE@922..926 "    "
+        WITH_BY@926..961
+          PATH@926..932
+            TYPE_NAME@926..932 "Source"
+          WHITESPACE@932..933 " "
+          LOWER_NAME@933..935 "by"
+          WHITESPACE@935..936 " "
+          SUPPLY@936..961
+            PATH@936..946
+              TYPE_NAME@936..941 "Files"
+              DOT@941..942 "."
+              TYPE_NAME@942..946 "Open"
+            ARG_LIST@946..961
+              L_PAREN@946..947 "("
+              NAMED_ARG@947..960
+                LOWER_NAME@947..951 "path"
+                COLON@951..952 ":"
+                WHITESPACE@952..953 " "
+                NAME_REF@953..960
+                  LOWER_NAME@953..960 "in_path"
+              R_PAREN@960..961 ")"
+        COMMA@961..962 ","
+        NEWLINE_CONT@962..963 "\n"
+        WHITESPACE@963..967 "    "
+        WITH_BIND@967..998
+          LOWER_NAME@967..970 "src"
+          WHITESPACE@970..971 " "
+          EQ@971..972 "="
+          WHITESPACE@972..973 " "
+          SUPPLY@973..998
+            PATH@973..983
+              TYPE_NAME@973..978 "Files"
+              DOT@978..979 "."
+              TYPE_NAME@979..983 "Open"
+            ARG_LIST@983..998
+              L_PAREN@983..984 "("
+              NAMED_ARG@984..997
+                LOWER_NAME@984..988 "path"
+                COLON@988..989 ":"
+                WHITESPACE@989..990 " "
+                NAME_REF@990..997
+                  LOWER_NAME@990..997 "in_path"
+              R_PAREN@997..998 ")"
+        COMMA@998..999 ","
+        NEWLINE_CONT@999..1000 "\n"
+        WHITESPACE@1000..1004 "    "
+        WITH_BIND@1004..1034
+          LOWER_NAME@1004..1007 "dst"
+          WHITESPACE@1007..1008 " "
+          EQ@1008..1009 "="
+          WHITESPACE@1009..1010 " "
+          SUPPLY@1010..1034
+            CAP_MEMBER@1010..1019
+              LOWER_NAME@1010..1012 "fs"
+              DOT@1012..1013 "."
+              TYPE_NAME@1013..1019 "Create"
+            ARG_LIST@1019..1034
+              L_PAREN@1019..1020 "("
+              NAMED_ARG@1020..1033
+                LOWER_NAME@1020..1024 "path"
+                COLON@1024..1025 ":"
+                WHITESPACE@1025..1026 " "
+                NAME_REF@1026..1033
+                  LOWER_NAME@1026..1033 "in_path"
+              R_PAREN@1033..1034 ")"
+        COMMA@1034..1035 ","
+        NEWLINE_CONT@1035..1036 "\n"
+        WHITESPACE@1036..1040 "    "
+        WITH_BY@1040..1072
+          PATH@1040..1044
+            TYPE_NAME@1040..1044 "Sink"
+          WHITESPACE@1044..1045 " "
+          LOWER_NAME@1045..1047 "by"
+          WHITESPACE@1047..1048 " "
+          SUPPLY@1048..1072
+            CAP_MEMBER@1048..1057
+              LOWER_NAME@1048..1050 "fs"
+              DOT@1050..1051 "."
+              TYPE_NAME@1051..1057 "Create"
+            ARG_LIST@1057..1072
+              L_PAREN@1057..1058 "("
+              NAMED_ARG@1058..1071
+                LOWER_NAME@1058..1062 "path"
+                COLON@1062..1063 ":"
+                WHITESPACE@1063..1064 " "
+                NAME_REF@1064..1071
+                  LOWER_NAME@1064..1071 "in_path"
+              R_PAREN@1071..1072 ")"
+        COMMA@1072..1073 ","
+        NEWLINE_CONT@1073..1074 "\n"
+        WHITESPACE@1074..1078 "    "
+        WITH_BIND@1078..1120
+          LOWER_NAME@1078..1083 "audit"
+          WHITESPACE@1083..1084 " "
+          EQ@1084..1085 "="
+          WHITESPACE@1085..1086 " "
+          WITH_BY@1086..1120
+            PATH@1086..1094
+              TYPE_NAME@1086..1094 "AuditLog"
+            WHITESPACE@1094..1095 " "
+            LOWER_NAME@1095..1097 "by"
+            WHITESPACE@1097..1098 " "
+            SUPPLY@1098..1120
+              PATH@1098..1105
+                TYPE_NAME@1098..1105 "FileLog"
+              ARG_LIST@1105..1120
+                L_PAREN@1105..1106 "("
+                NAMED_ARG@1106..1119
+                  LOWER_NAME@1106..1110 "path"
+                  COLON@1110..1111 ":"
+                  WHITESPACE@1111..1112 " "
+                  NAME_REF@1112..1119
+                    LOWER_NAME@1112..1119 "in_path"
+                R_PAREN@1119..1120 ")"
+        COMMA@1120..1121 ","
+        NEWLINE_CONT@1121..1122 "\n"
+        WHITESPACE@1122..1124 "  "
+        R_PAREN@1124..1125 ")"
+        WHITESPACE@1125..1126 " "
+        BLOCK_EXPR@1126..1141
+          L_BRACE@1126..1127 "{"
+          NEWLINE@1127..1128 "\n"
+          WHITESPACE@1128..1132 "    "
+          CALL_EXPR@1132..1137
+            NAME_REF@1132..1135
+              LOWER_NAME@1132..1135 "run"
+            ARG_LIST@1135..1137
+              L_PAREN@1135..1136 "("
+              R_PAREN@1136..1137 ")"
+          NEWLINE@1137..1138 "\n"
+          WHITESPACE@1138..1140 "  "
+          R_BRACE@1140..1141 "}"
+      NEWLINE@1141..1142 "\n"
+      R_BRACE@1142..1143 "}"
+  NEWLINE@1143..1144 "\n"
+  NEWLINE@1144..1145 "\n"
+  COMMENT@1145..1231 "# Line breaks inside the parentheses are continuations, also around `=`, `by` and `.`."
+  NEWLINE@1231..1232 "\n"
+  FN_DECL@1232..1430
+    FN_KW@1232..1234 "fn"
+    WHITESPACE@1234..1235 " "
+    LOWER_NAME@1235..1248 "breaks_inside"
+    PARAM_LIST@1248..1280
+      L_PAREN@1248..1249 "("
+      PARAM@1249..1262
+        LOWER_NAME@1249..1251 "fs"
+        COLON@1251..1252 ":"
+        WHITESPACE@1252..1253 " "
+        CAP_TYPE@1253..1262
+          USE_KW@1253..1256 "use"
+          WHITESPACE@1256..1257 " "
+          PATH@1257..1262
+            TYPE_NAME@1257..1262 "Files"
+      COMMA@1262..1263 ","
+      WHITESPACE@1263..1264 " "
+      PARAM@1264..1279
+        LOWER_NAME@1264..1271 "in_path"
+        COLON@1271..1272 ":"
+        WHITESPACE@1272..1273 " "
+        PATH_TYPE@1273..1279
+          PATH@1273..1279
+            TYPE_NAME@1273..1279 "String"
+      R_PAREN@1279..1280 ")"
+    WHITESPACE@1280..1281 " "
+    BLOCK_EXPR@1281..1430
+      L_BRACE@1281..1282 "{"
+      NEWLINE@1282..1283 "\n"
+      WHITESPACE@1283..1285 "  "
+      WITH_EXPR@1285..1428
+        WITH_KW@1285..1289 "with"
+        WHITESPACE@1289..1290 " "
+        L_PAREN@1290..1291 "("
+        NEWLINE_CONT@1291..1292 "\n"
+        WHITESPACE@1292..1296 "    "
+        WITH_BIND@1296..1333
+          LOWER_NAME@1296..1299 "src"
+          WHITESPACE@1299..1300 " "
+          EQ@1300..1301 "="
+          NEWLINE_CONT@1301..1302 "\n"
+          WHITESPACE@1302..1308 "      "
+          SUPPLY@1308..1333
+            PATH@1308..1318
+              TYPE_NAME@1308..1313 "Files"
+              DOT@1313..1314 "."
+              TYPE_NAME@1314..1318 "Open"
+            ARG_LIST@1318..1333
+              L_PAREN@1318..1319 "("
+              NAMED_ARG@1319..1332
+                LOWER_NAME@1319..1323 "path"
+                COLON@1323..1324 ":"
+                WHITESPACE@1324..1325 " "
+                NAME_REF@1325..1332
+                  LOWER_NAME@1325..1332 "in_path"
+              R_PAREN@1332..1333 ")"
+        COMMA@1333..1334 ","
+        NEWLINE_CONT@1334..1335 "\n"
+        WHITESPACE@1335..1339 "    "
+        WITH_BY@1339..1364
+          PATH@1339..1347
+            TYPE_NAME@1339..1347 "AuditLog"
+          NEWLINE_CONT@1347..1348 "\n"
+          WHITESPACE@1348..1354 "      "
+          LOWER_NAME@1354..1356 "by"
+          WHITESPACE@1356..1357 " "
+          PATH@1357..1364
+            TYPE_NAME@1357..1364 "Console"
+        COMMA@1364..1365 ","
+        NEWLINE_CONT@1365..1366 "\n"
+        WHITESPACE@1366..1370 "    "
+        WITH_BIND@1370..1407
+          LOWER_NAME@1370..1373 "dst"
+          WHITESPACE@1373..1374 " "
+          EQ@1374..1375 "="
+          WHITESPACE@1375..1376 " "
+          SUPPLY@1376..1407
+            CAP_MEMBER@1376..1392
+              LOWER_NAME@1376..1378 "fs"
+              NEWLINE_CONT@1378..1379 "\n"
+              WHITESPACE@1379..1385 "      "
+              DOT@1385..1386 "."
+              TYPE_NAME@1386..1392 "Create"
+            ARG_LIST@1392..1407
+              L_PAREN@1392..1393 "("
+              NAMED_ARG@1393..1406
+                LOWER_NAME@1393..1397 "path"
+                COLON@1397..1398 ":"
+                WHITESPACE@1398..1399 " "
+                NAME_REF@1399..1406
+                  LOWER_NAME@1399..1406 "in_path"
+              R_PAREN@1406..1407 ")"
+        COMMA@1407..1408 ","
+        NEWLINE_CONT@1408..1409 "\n"
+        WHITESPACE@1409..1411 "  "
+        R_PAREN@1411..1412 ")"
+        WHITESPACE@1412..1413 " "
+        BLOCK_EXPR@1413..1428
+          L_BRACE@1413..1414 "{"
+          NEWLINE@1414..1415 "\n"
+          WHITESPACE@1415..1419 "    "
+          CALL_EXPR@1419..1424
+            NAME_REF@1419..1422
+              LOWER_NAME@1419..1422 "run"
+            ARG_LIST@1422..1424
+              L_PAREN@1422..1423 "("
+              R_PAREN@1423..1424 ")"
+          NEWLINE@1424..1425 "\n"
+          WHITESPACE@1425..1427 "  "
+          R_BRACE@1427..1428 "}"
+      NEWLINE@1428..1429 "\n"
+      R_BRACE@1429..1430 "}"
+  NEWLINE@1430..1431 "\n"
+  NEWLINE@1431..1432 "\n"
+  COMMENT@1432..1488 "# A with in parentheses is an expression like any other."
+  NEWLINE@1488..1489 "\n"
+  FN_DECL@1489..1629
+    FN_KW@1489..1491 "fn"
+    WHITESPACE@1491..1492 " "
+    LOWER_NAME@1492..1500 "as_value"
+    PARAM_LIST@1500..1502
+      L_PAREN@1500..1501 "("
+      R_PAREN@1501..1502 ")"
+    WHITESPACE@1502..1503 " "
+    RET_TYPE@1503..1509
+      THIN_ARROW@1503..1505 "->"
+      WHITESPACE@1505..1506 " "
+      PATH_TYPE@1506..1509
+        PATH@1506..1509
+          TYPE_NAME@1506..1509 "Int"
+    WHITESPACE@1509..1510 " "
+    BLOCK_EXPR@1510..1629
+      L_BRACE@1510..1511 "{"
+      NEWLINE@1511..1512 "\n"
+      WHITESPACE@1512..1514 "  "
+      BINDING@1514..1587
+        NAME_REF@1514..1515
+          LOWER_NAME@1514..1515 "n"
+        WHITESPACE@1515..1516 " "
+        EQ@1516..1517 "="
+        WHITESPACE@1517..1518 " "
+        WITH_EXPR@1518..1587
+          WITH_KW@1518..1522 "with"
+          WHITESPACE@1522..1523 " "
+          L_PAREN@1523..1524 "("
+          SUPPLY@1524..1547
+            PATH@1524..1530
+              TYPE_NAME@1524..1530 "Memory"
+            TYPE_ARG_LIST@1530..1535
+              L_BRACK@1530..1531 "["
+              PATH_TYPE@1531..1534
+                PATH@1531..1534
+                  TYPE_NAME@1531..1534 "Int"
+              R_BRACK@1534..1535 "]"
+            ARG_LIST@1535..1547
+              L_PAREN@1535..1536 "("
+              NAMED_ARG@1536..1546
+                LOWER_NAME@1536..1543 "initial"
+                COLON@1543..1544 ":"
+                WHITESPACE@1544..1545 " "
+                LITERAL@1545..1546
+                  INT@1545..1546 "1"
+              R_PAREN@1546..1547 ")"
+          COMMA@1547..1548 ","
+          WHITESPACE@1548..1549 " "
+          WITH_BY@1549..1580
+            PATH@1549..1553
+              TYPE_NAME@1549..1553 "Hits"
+            WHITESPACE@1553..1554 " "
+            LOWER_NAME@1554..1556 "by"
+            WHITESPACE@1556..1557 " "
+            SUPPLY@1557..1580
+              PATH@1557..1563
+                TYPE_NAME@1557..1563 "Memory"
+              TYPE_ARG_LIST@1563..1568
+                L_BRACK@1563..1564 "["
+                PATH_TYPE@1564..1567
+                  PATH@1564..1567
+                    TYPE_NAME@1564..1567 "Int"
+                R_BRACK@1567..1568 "]"
+              ARG_LIST@1568..1580
+                L_PAREN@1568..1569 "("
+                NAMED_ARG@1569..1579
+                  LOWER_NAME@1569..1576 "initial"
+                  COLON@1576..1577 ":"
+                  WHITESPACE@1577..1578 " "
+                  LITERAL@1578..1579
+                    INT@1578..1579 "2"
+                R_PAREN@1579..1580 ")"
+          R_PAREN@1580..1581 ")"
+          WHITESPACE@1581..1582 " "
+          BLOCK_EXPR@1582..1587
+            L_BRACE@1582..1583 "{"
+            WHITESPACE@1583..1584 " "
+            LITERAL@1584..1585
+              INT@1584..1585 "1"
+            WHITESPACE@1585..1586 " "
+            R_BRACE@1586..1587 "}"
+      NEWLINE@1587..1588 "\n"
+      WHITESPACE@1588..1590 "  "
+      CALL_EXPR@1590..1623
+        NAME_REF@1590..1591
+          LOWER_NAME@1590..1591 "f"
+        ARG_LIST@1591..1623
+          L_PAREN@1591..1592 "("
+          LAMBDA_EXPR@1592..1622
+            PARAM_LIST@1592..1595
+              PIPE@1592..1593 "|"
+              PARAM@1593..1594
+                LOWER_NAME@1593..1594 "x"
+              PIPE@1594..1595 "|"
+            WHITESPACE@1595..1596 " "
+            WITH_EXPR@1596..1622
+              WITH_KW@1596..1600 "with"
+              WHITESPACE@1600..1601 " "
+              L_PAREN@1601..1602 "("
+              PATH@1602..1615
+                TYPE_NAME@1602..1615 "ConsoleLogger"
+              R_PAREN@1615..1616 ")"
+              WHITESPACE@1616..1617 " "
+              BLOCK_EXPR@1617..1622
+                L_BRACE@1617..1618 "{"
+                WHITESPACE@1618..1619 " "
+                NAME_REF@1619..1620
+                  LOWER_NAME@1619..1620 "x"
+                WHITESPACE@1620..1621 " "
+                R_BRACE@1621..1622 "}"
+          R_PAREN@1622..1623 ")"
+      NEWLINE@1623..1624 "\n"
+      WHITESPACE@1624..1626 "  "
+      NAME_REF@1626..1627
+        LOWER_NAME@1626..1627 "n"
+      NEWLINE@1627..1628 "\n"
+      R_BRACE@1628..1629 "}"
+  NEWLINE@1629..1630 "\n"
