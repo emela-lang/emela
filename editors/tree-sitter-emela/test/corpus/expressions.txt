@@ -599,3 +599,75 @@ fn f(o: Option[Int]) -> Int {
           (match_arm
             (wildcard)
             (integer)))))))
+
+==================
+With items in parentheses
+==================
+fn f(db_url: String) {
+  with (Db, Kv,) { run() }
+  with (
+    users = Users(url: db_url),
+    Audit by FileLog,
+  ) {
+    run()
+  }
+  with Db, Kv, { run() }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (block
+      (with_expression
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier))))
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier))))
+        (block
+          (call_expression
+            (identifier)
+            (arguments))))
+      (with_expression
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier))
+            (arguments
+              (named_argument
+                (identifier)
+                (identifier)))))
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))
+          (type_reference
+            (type_identifier)))
+        (block
+          (call_expression
+            (identifier)
+            (arguments))))
+      (with_expression
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier))))
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier))))
+        (block
+          (call_expression
+            (identifier)
+            (arguments)))))))
