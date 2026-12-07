@@ -732,7 +732,24 @@ cargo test
 ```
 
 The tests of the C and WASM targets need `cc` and Wasmtime 49 or later; without
-them, those tests are skipped. The language, the standard library, the targets
+them, those tests are skipped.
+
+The git hooks run through [hk](https://hk.jdx.dev), configured in
+[`hk.pkl`](hk.pkl). With [mise](https://mise.jdx.dev), set them up once:
+
+```sh
+mise install   # hk, pkl and the released emela, from mise.toml
+hk install     # registers the pre-commit and pre-push hooks
+```
+
+Before a commit, the hook checks and fixes the formatting of the staged Rust
+and Emela files (`cargo fmt`, `emela fmt`) and checks `spec/` and the Unicode
+tables; before a push, it runs `cargo clippy` as CI does. The tests are left to
+CI. `hk check --all` runs every check by hand, and `HK=0 git commit` skips the
+hooks once. `emela fmt` is the released version pinned in `mise.toml`, so it
+can lag behind a change to the formatter until the next release.
+
+The language, the standard library, the targets
 and the tools are specified in [`spec/`](spec/README.md), and a change of
 meaning goes through a proposal ([`proposals/README.md`](proposals/README.md)).
 [`AGENTS.md`](AGENTS.md) is the entry point for coding agents. The release
