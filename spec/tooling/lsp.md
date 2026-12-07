@@ -114,6 +114,7 @@ capabilities: x, y
 - A document opened under the directory of the version of the running server is the bundled module its path names. The server does not read its contents, does not check it as a single file, and publishes no diagnostics for it. definition, typeDefinition and hover in it answer from the bundled module. `didChange` for it is ignored. A document under the directory of another version gets no checks and no answers.
 - The copies are not included in references or symbols. Changes to them do not change the bundled core and std.
 - Only the language server writes the directory; other commands do not read or write it. Directories of older versions are not removed. `~/.emela/bundled/` can be removed as a whole, and the server writes it again on the next jump.
+- When `EMELA_LIB_DIR` is set (`[cmd.lib-dir]`), the server reads core and std from that directory when it starts, and the locations in core and std are the files in that directory. `~/.emela/bundled/` is neither read nor written. A document opened at the path of a bundled module in that directory is that module, under the same rules as a copy: the server does not check it as a single file, publishes no diagnostics for it, and ignores `didChange` for it. Changes to the files take effect when the server starts again.
 
 ## Symbols `[lsp.symbol]`
 
