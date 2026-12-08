@@ -111,7 +111,7 @@ The T, E, and R of each expression are determined as follows. Unless stated othe
 | `if c { a } else { b }` | The common type of a and b | Ec ∪ Ea ∪ Eb | Rc ∪ Ra ∪ Rb |
 | `e match { pi -> ei }` | The common type of the arms | Ee ∪ Egi ∪ Eei (gi are the guards of the arms) | Re ∪ Rgi ∪ Rei |
 | `e!` (Experimental `option-error-operators`) | `A` for `Option[A]` or `Result[A, F]`, `()` for `Bool`, `Never` for `Never` (otherwise, or if still an undetermined type variable after inference of the definition finishes, E3204) | Ee ∪ `{ AbsentError }` / `{ F }` / `{ AssertionError }` (unchanged for `Never`) | Re |
-| `e?` (Experimental `option-error-operators`) | `Result[A, T]`, `Option[A]`, or `Bool` (requiring `A` to be `()` or `Never`, E3207), where `T` is the unique concrete tag in Ee satisfying `EscapeTo*` (0 tags: E3205; 2+: E3206) | Ee ∖ `{ T }` | Re |
+| `e?` (Experimental `option-error-operators`) | `Result[A, T]` if `T` derives `EscapeToResult`, `Option[A]` if `T` is `AbsentError`, `Bool` if `T` is `AssertionError` (requiring `A` to be `()` or `Never`, E3207), where `T` is the unique concrete convertible tag in Ee (`[error.escape]`; 0 tags: E3205; 2+: E3206) | Ee ∖ `{ T }` | Re |
 
 - A call `f(a)` adds to R the elements of the R of f, with the set type parameter of each capability parameter replaced by the set of the corresponding argument.
 - An anonymous function and a local fn enclose the E and R of their bodies in their function types. They surface when the function is called. The R of the function is provided where the function is called, not where it is made. A reference to a local fn inside its own body has the type being inferred, and is not generalized.

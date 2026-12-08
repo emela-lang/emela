@@ -23,12 +23,12 @@ This document defines the API of the `.emel` sources bundled with the compiler. 
 | `inspect` | `inspect[A: Show](value: A) -> String` | intrinsic | The debug representation. The result of the Show implementation; a String is enclosed in `"` even at the top level |
 | `ParseError` | `error ParseError(input: String)` | Emela | A malformed input to `Int.parse`, `Float.parse`, `Bool.parse`, `Instant.parse` (`[api.std.instant]`), `Duration.parse` (`[api.std.duration]`), `Number.parse` (`[api.std.dynamic.number]`), or `decode_query` (`[api.std.http.request]`). `input` is the whole input |
 | `Result` | Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` | Emela | A success value or a single error value (`[api.result]`). `E` MUST be a single error type (E3202) |
-| `AbsentError` | Experimental (`option-error-operators`). `error AbsentError` | Emela | Raised by postfix `!` on `None` (`[error.escape]`) |
-| `AssertionError` | Experimental (`option-error-operators`). `error AssertionError` | Emela | Raised by postfix `!` on `False` (`[error.escape]`) |
+| `AbsentError` | Experimental (`option-error-operators`). `error AbsentError` | Emela | Raised by postfix `!` on `None`. Postfix `?` converts it into `None` (`[error.escape]`) |
+| `AssertionError` | Experimental (`option-error-operators`). `error AssertionError` | Emela | Raised by postfix `!` on `False`. Postfix `?` converts it into `False` (`[error.escape]`) |
 
 impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown when it reaches main or a test; `[dyn.error]`).
 
-Experimental (`option-error-operators`). `ParseError` also has `derive EscapeToResult`; `AbsentError` has `derive Eq, Show, EscapeToOption`; `AssertionError` has `derive Eq, Show, EscapeToBool`.
+Experimental (`option-error-operators`). `ParseError` also has `derive EscapeToResult`; `AbsentError` and `AssertionError` have `derive Eq, Show`.
 
 ### List (`core/list.emel`) `[api.list]`
 
