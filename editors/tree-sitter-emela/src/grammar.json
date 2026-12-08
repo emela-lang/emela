@@ -2230,6 +2230,22 @@
           }
         },
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "parameters",
+              "content": {
+                "type": "SYMBOL",
+                "name": "parameters"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "FIELD",
           "name": "body",
           "content": {
@@ -2253,8 +2269,17 @@
               "type": "SEQ",
               "members": [
                 {
-                  "type": "SYMBOL",
-                  "name": "supply"
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "supply"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "member_supply"
+                    }
+                  ]
                 },
                 {
                   "type": "REPEAT",
@@ -2275,8 +2300,17 @@
                         ]
                       },
                       {
-                        "type": "SYMBOL",
-                        "name": "supply"
+                        "type": "CHOICE",
+                        "members": [
+                          {
+                            "type": "SYMBOL",
+                            "name": "supply"
+                          },
+                          {
+                            "type": "SYMBOL",
+                            "name": "member_supply"
+                          }
+                        ]
                       }
                     ]
                   }
