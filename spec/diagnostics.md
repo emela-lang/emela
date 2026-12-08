@@ -261,3 +261,4 @@ The column Earlier lists the codes of the earlier bands that a code replaces; a 
 
 - Experimental (`option-error-operators`). For E3001, when prefix `!` receives `()` produced by a postfix `!` (as in `!(flag!)`), the help suggests `(!flag)!`. When the right operand of a comparison is a postfix `!` or `?` expression and the comparison is a type mismatch (as in `x == opt!` with `x: Option[Int]`), the help suggests applying the postfix operator to the parenthesized comparison (`(x == opt)!`).
 - Experimental (`option-error-operators`). E3202 is also reported when the second type argument of `Result` (`[api.result]`) is not a single error type.
+- Experimental (`option-error-operators`). For E3111, the label names postfix `!` as what runs after a call in its operand (`onto(..)!`), and names postfix `?` for a call in its operand, which is inside the target of an escape (`onto(..)?`).

@@ -3,7 +3,7 @@ title: Postfix ? and ! operators between values and fails
 authors: [somnicattus]
 status: draft
 issue:
-touches: [intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.decl, error.fail, error.escape, error.not, type.rules, trait.derive, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.result (new), api.std.dynamic.number, diag.list, fmt.space]
+touches: [intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.decl, error.fail, error.escape, error.not, type.rules, trait.derive, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.result (new), api.std.dynamic.number, fn.loop, dyn.order, diag.list, fmt.space]
 requires: []
 related: [escape-wildcard-arm, method-call]
 ---
@@ -143,6 +143,8 @@ expr match {
 
 On `Never`, `expr!` evaluates to `Never` without adding any error to `E`.
 
+`expr!` evaluates `expr` and then matches on its value (`[dyn.order]`). So the operand of `!` is not a tail position (`[fn.loop]`): in a loop expression `loop go(..) { .. }`, `go(..)!` is E3111, as `go(..) + 1` is.
+
 #### `?` (expression `fails` to value)
 
 One built-in marker trait, `EscapeToResult`, is added to the Prelude (`[trait.builtin]`, `[trait.derive]`). It has no methods, MUST NOT be implemented with `impl` (E3312), and MAY be attached only via `derive` on an `error` declaration (E3313):
@@ -166,6 +168,8 @@ When the error set `E` of `expr` contains exactly one concrete convertible tag `
     AssertionError -> False
   }
   ```
+
+`expr?` is evaluated as the escape around `expr` shown above (`[dyn.order]`). So the operand of `?` is not a tail position (`[fn.loop]`): `go(..)?` in a loop expression is E3111, as a call inside the target of an `escape` is, and the linter treats a call there as a call inside the target of an escape.
 
 Matching a non-`pub` error with postfix `?` counts as a requirement of its derived `EscapeToResult` for `W3301` (`[trait.derive]`). W3301 reports a derived implementation of a non-`pub` type that nothing requires, with the help to remove it from `derive`; for a non-`pub` `error Invalid(input: String) derive Show, EscapeToResult` matched only by `validate(s)?` (where `validate` fails `Invalid`), it would otherwise suggest removing `EscapeToResult`, and removing it makes that `?` E3205.
 
@@ -221,6 +225,7 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
 - [ ] `E3312` (existing): `impl` of `EscapeToResult`
 - [ ] `E3313`: `derive EscapeToResult` on a declaration other than `error`
 - [ ] `E3314`: `EscapeToResult` placed as a bound on an error set or effect set type parameter
+- [ ] `E3111` (existing): a call to the name of a loop expression in the operand of postfix `!` or `?`, with a label that names the operator
 
 ## Compatibility
 
@@ -237,7 +242,7 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
 ## Implementation
 
 - Lexer and parser: add postfix `?` and `!` to `postfix` in `[grammar.expr]`.
-- Type checker: check `!` against `Option`, `Result`, `Bool`, and `Never`; check `?` by counting concrete convertible tags in `E` and verifying `()` / `Never` for `AssertionError`; infer type parameters written as the second argument of `Result` as single error types and enforce single-error-type instantiation (`E3202`); enforce `derive` rules for `EscapeToResult` and count `?` uses for `W3301`.
+- Type checker: check `!` against `Option`, `Result`, `Bool`, and `Never`; treat the operands of `!` and `?` as positions that are not tail positions for E3111; check `?` by counting concrete convertible tags in `E` and verifying `()` / `Never` for `AssertionError`; infer type parameters written as the second argument of `Result` as single error types and enforce single-error-type instantiation (`E3202`); enforce `derive` rules for `EscapeToResult` and count `?` uses for `W3301`.
 - Lowering: desugar `expr!` to `match` + `fail` and `expr?` to `escape`. No target-specific run-time changes are required for JS, native, or WASM.
 
 ## Alternatives
