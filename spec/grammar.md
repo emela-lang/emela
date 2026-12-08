@@ -90,7 +90,7 @@ handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | [ "suspend" ] "fn" lower_name "(" [ lower_name { "," lower_name } ] ")" block
              | handler_decl                                      (* inner handler; 8.4 *)
 
-layer_decl   = "layer" type_name "{" supply { sep supply } "}"
+layer_decl   = "layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"
 supply       = type_ref [ "." type_name ] [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]
              | lower_name "." type_name "(" [ args ] ")"          (* a handler member of a capability; 8.3 *)
 
@@ -108,7 +108,7 @@ The following restrictions apply outside the grammar.
 - `fails` and `uses` are contextual keywords (3.2). Writing `use` in the place of `uses` is a compile error (E1404), and the diagnostic shows the rewrite.
 - A `qualified` annot_arg is allowed only as the argument of `@entry`.
 - `opaque` can be applied only to type and enum.
-- Each parameter of init is a lower_name with a type (8.4).
+- Each parameter of init or of a layer is a lower_name with a type (8.4, 8.5).
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
 - The type arguments of a supply can be written only when it names a handler with type parameters.
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
