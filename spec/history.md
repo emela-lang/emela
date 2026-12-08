@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-12-08 (Reading the bundled core and std from a directory for development)
+
+- `[cmd.lib-dir]`, `[cmd.doctor]`, `[lib.layers]`, `[lsp.bundled-source]`: A new environment variable `EMELA_LIB_DIR` names a directory that holds the sources of the bundled core and std. When it is set, every command reads core, std and their host files from that directory instead of the copies built into the compiler. It is meant for developing core and std: a change to a `.emel` file takes effect without building the compiler again. Adopted in the proposal `lib-dir` (#991).
+
 ## 2026-12-04 (Unsigned integer types UInt8, UInt and UInt64)
 
 - `[data.basic]`, `[lex.literal]`, `[fn.operator]`, `[trait.builtin]`, `[ext.boundary]`, `[lib.prelude]`, `[lib.api-rules]`, `[api.int]`, `[api.int64]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`, `[api.std.dynamic]`, `[api.std.dynamic.number]`, `[api.std.shape]`, `[target.number]`, `[target.js.value]`, `[target.native]`, `[diag.list]`: Add three unsigned integer types to core: `UInt8` (8 bits), `UInt` (32 bits) and `UInt64` (64 bits). Like `Int` and `Int64`, they are Prelude types with arithmetic operators, comparisons, and Eq, Ord and Show, and overflow wraps around modulo 2^n. Conversions are never implicit; they are core functions, including conversions that read the bits of a signed value as they are (`UInt.from_int_bits`). `Int` and `Int64` also get `checked_sub`, and `Int64` gets `checked_add`. Making the elements of `Bytes` `UInt8` is a separate proposal that requires this one. Adopted in the proposal `unsigned-int` (#1021).

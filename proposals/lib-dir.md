@@ -1,11 +1,13 @@
 ---
 title: Reading the bundled core and std from a directory for development
 authors: [Alliana]
-status: draft
+status: accepted
 issue:
 touches: [cmd.lib-dir, cmd.doctor, lib.layers, lsp.bundled-source]
 requires: []
 related: []
+pr: 991
+decided: 2026-12-08
 ---
 
 # Reading the bundled core and std from a directory for development
@@ -70,5 +72,6 @@ Additive. Without the variable nothing changes.
 
 ## Open questions
 
-
 ## Decision
+
+The sources of core and std are built into the compiler, so a change to a `.emel` file under `lib/` took effect only after the compiler was built again, both locally and in CI, where a pull request that changes only core, std and the laws built and tested the whole compiler although it needs only the laws and the examples. `EMELA_LIB_DIR` names a directory from which every command reads the bundled core and std and their host files, so a compiler already built from the base commit can check the sources of a pull request. The set of bundled modules stays fixed by the compiler, the sources keep every right of the bundled ones, and a missing or unreadable file is E9001 or E9002 without falling back to the built-in copies, so a run never silently checks sources other than those of the directory. No command warns while the variable is set, because the warning would appear in every run of the laws in CI and `emela doctor` already reports the value. Reading the source tree in debug builds was rejected because it builds the path of the checkout into the binary, so CI cannot use a binary built elsewhere. Installing core and std as files beside the compiler, or releasing std as a Pome, changes how the compiler is distributed and contradicts `[lib.layers]`, and neither is needed for this problem. The variable is for developing core and std, and its behavior may change in any release without deprecation.
