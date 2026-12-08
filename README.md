@@ -5,7 +5,7 @@ JavaScript, WebAssembly and C.
 
 ## Status
 
-The current release is **0.29.0**. Each release is listed in
+The current release is **0.29.1**. Each release is listed in
 [`CHANGELOG.md`](CHANGELOG.md). The 0.11 compiler lives on the
 [`legacy`](https://github.com/emela-lang/emela/tree/legacy) branch.
 
