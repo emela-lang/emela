@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-12-08 (Parameters of fns in impls and handlers are patterns)
+
+- `[grammar.decl]`, `[fn.decl]`, `[fn.block]`, `[type.fn]`, `[trait.impl]`, `[effect.handler]`, `[diag.list]`: A parameter of an fn in an impl or in a handler is written as a parameter of an anonymous function is: a pattern, optionally followed by a type, which MUST be the type that the declaration gives (`fn insert((key, value), m)`, `fn on_event(_)`, `fn eq(self, other: Self)`). These fns implement a trait fn or an effect operation declared elsewhere, which gives the labels of named arguments, so their parameter names are labels of nothing and the reason that limits parameters to names does not apply. The parameters of declarations (top-level fns, local fns, trait fns, effect operations, handler members, init) stay names. Adopted in the proposal `implementation-param-patterns` (#1030).
+
 ## 2026-12-08 (Reading the bundled core and std from a directory for development)
 
 - `[cmd.lib-dir]`, `[cmd.doctor]`, `[lib.layers]`, `[lsp.bundled-source]`: A new environment variable `EMELA_LIB_DIR` names a directory that holds the sources of the bundled core and std. When it is set, every command reads core, std and their host files from that directory instead of the copies built into the compiler. It is meant for developing core and std: a change to a `.emel` file takes effect without building the compiler again. Adopted in the proposal `lib-dir` (#991).
