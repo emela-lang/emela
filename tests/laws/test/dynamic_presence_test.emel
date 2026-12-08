@@ -4,18 +4,18 @@ import Std.Dynamic.Presence.{Absent, Null, Present, Presence}
 @test
 fn writes_a_field() {
   absent: Presence[String] = Absent
-  null: Presence[String] = Null
+  null_value: Presence[String] = Null
   assert absent.to_field() == None
-  assert null.to_field() == Some(Dynamic.Null)
+  assert null_value.to_field() == Some(Dynamic.Null)
   assert Present("a").to_field() == Some(Text("a"))
 }
 
 @test
 fn writes_absent_and_null_as_null_outside_a_field() {
   absent: Presence[String] = Absent
-  null: Presence[String] = Null
+  null_value: Presence[String] = Null
   assert absent.to_dynamic() == Dynamic.Null
-  assert null.to_dynamic() == Dynamic.Null
+  assert null_value.to_dynamic() == Dynamic.Null
   assert Present("a").to_dynamic() == Text("a")
 }
 
@@ -23,8 +23,8 @@ fn writes_absent_and_null_as_null_outside_a_field() {
 fn reads_a_value_null_and_a_missing_key() {
   value: Presence[String] = Decode.from_dynamic(Text("a"))
   assert value == Present("a")
-  null: Presence[String] = Decode.from_dynamic(Dynamic.Null)
-  assert null == Null
+  null_value: Presence[String] = Decode.from_dynamic(Dynamic.Null)
+  assert null_value == Null
   absent: Presence[String] = Decode.from_absent()
   assert absent == Absent
 }
