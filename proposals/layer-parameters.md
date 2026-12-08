@@ -1,11 +1,13 @@
 ---
 title: Parameters and handler members for layers
 authors: [somnicattus]
-status: draft
+status: accepted
 issue: 904
 touches: [effect.decl, effect.use, effect.with, effect.layer, grammar.decl, type.rules, dyn.with, lsp.hover, diag.list]
 requires: []
 related: [unbound-member-item, handler-init-arguments, handler-member]
+pr: 999
+decided: 2026-12-08
 ---
 
 # Parameters and handler members for layers
@@ -229,3 +231,5 @@ This proposal is purely additive:
 ## Open questions
 
 ## Decision
+
+The arguments of the items of a layer had to be pure, so a handler whose init needs a value known only at run time could not be bundled: it was left out of the layer or listed again after it at every with. A handler member could not be an item of a layer at all (E4105), for a reason that `unbound-member-item` removed: an item without a name now opens a handler member in a with. A layer now takes parameters, including capabilities, which the arguments of its items may refer to, and its items may open handler members through an effect (`E.M(...)`) or a capability parameter (`c.M(...)`). The arguments of a layer are evaluated once, before any init, and are not evaluated when every item expanded from the layer is overridden, as the arguments of an overridden handler are not; evaluating them always would make a layer differ from the handlers it expands to. The change is additive: a layer without parameters is opened as before, and parentheses for layers and handlers without parameters are left to #904. Label items, named items and type parameters in layers are left to later proposals, since each needs its own rules for expansion and overriding.
