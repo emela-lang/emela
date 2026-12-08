@@ -1,11 +1,13 @@
 ---
 title: More words reserved for the future
 authors: [somnicattus]
-status: draft
+status: accepted
 issue:
 touches: [kw.future, diag.list]
 requires: []
 related: []
+pr: 950
+decided: 2026-12-08
 ---
 
 # More words reserved for the future
@@ -157,3 +159,5 @@ The change breaks programs, so the words are reserved in a minor release (0.30).
 ## Open questions
 
 ## Decision
+
+A word reserved after programs use it as an identifier breaks them, and their callers too when the word is a parameter name, and there are no editions to soften that, so words are best reserved before anything uses them. `[kw.future]` already held words for syntax that is not planned (`var`, `mut`, `while`) without saying why; it now states that a word is kept for later syntax or for a diagnostic that shows how the same thing is written. `finally`, `break`, `continue`, `for`, `null`, `nil` and `typeof` are added, because the other words of their form are reserved already (`try` and `catch`, `in`) or because a mistaken use of them is also a valid use of a name, so only a reserved word leads every use to a diagnostic. `for` is kept although it can no longer label a named argument, since it belongs with `in`. Words whose mistaken form a diagnostic can recognize (`switch`, `extends`), words that later syntax can make contextual keywords (`is`, `dyn`, `become`), and words that std or core uses as names are not reserved. The words are reserved from 0.30, and until then each use as an identifier is the warning W1001.
