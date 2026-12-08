@@ -31,9 +31,9 @@ with AppLive, FixedClock: init [ConsoleLogger, EnvConfig, DbUsers, FixedClock]
 with ConsoleLogger, SilentLogger: init [SilentLogger]
 with PingPong: init [HPing, HPong]
 with LoopA: init []
-`SilentLogger` DuplicateLayerEffect { layer: "Dup", effect: "Logger", first: "ConsoleLogger", second: "SilentLogger" }
-`Base` DuplicateLayerEffect { layer: "DupNested", effect: "Logger", first: "ConsoleLogger", second: "ConsoleLogger" }
-`ConsoleLogger` DuplicateLayerEffect { layer: "Twice", effect: "Logger", first: "ConsoleLogger", second: "ConsoleLogger" }
+`SilentLogger` DuplicateLayerEffect { layer: "Dup", effect: "Logger", first: "ConsoleLogger", second: "SilentLogger", is_member: false }
+`Base` DuplicateLayerEffect { layer: "DupNested", effect: "Logger", first: "ConsoleLogger", second: "ConsoleLogger", is_member: false }
+`ConsoleLogger` DuplicateLayerEffect { layer: "Twice", effect: "Logger", first: "ConsoleLogger", second: "ConsoleLogger", is_member: false }
 `LoopA` LayerCycle { cycle: ["LoopA", "LoopB", "LoopA"] }
 `HPing` HandlerCycle { cycle: ["HPing", "HPong", "HPing"] }
 `main` MainValueDiscarded { ty: "String" }

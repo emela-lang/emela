@@ -140,6 +140,11 @@ impl BodyInfer<'_> {
             items: &self.item_insts,
             earlier: self.handler_facts.layer_ty_args,
             here: &self.layer_insts,
+            earlier_members: self.handler_facts.layer_members,
+            here_members: &self.layer_members,
+            earlier_caps: self.handler_facts.layer_cap_args,
+            here_caps: &self.layer_cap_args,
+            with_layer_caps: &self.with_layer_caps,
         }
     }
 
@@ -440,6 +445,12 @@ pub(crate) struct ItemsInsts<'a> {
     items: &'a crate::sparse::SparseMap<ExprId, Vec<ItemInst>>,
     earlier: &'a la_arena::ArenaMap<DefId, Vec<Vec<Ty>>>,
     here: &'a [(DefId, Vec<ItemInst>)],
+    earlier_members:
+        &'a la_arena::ArenaMap<DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>>,
+    here_members: &'a [(DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>)],
+    earlier_caps: &'a la_arena::ArenaMap<DefId, Vec<Vec<crate::ty::Row>>>,
+    here_caps: &'a [(DefId, Vec<Vec<crate::ty::Row>>)],
+    with_layer_caps: &'a crate::sparse::SparseMap<ExprId, Vec<Vec<crate::ty::Row>>>,
 }
 
 impl ItemsInsts<'_> {
@@ -456,11 +467,30 @@ impl ItemsInsts<'_> {
             let (_, insts) = self.here.iter().find(|(l, _)| *l == layer)?;
             Some(insts.iter().map(|i| i.args.clone()).collect())
         });
+        for &layer in insts.layers.keys() {
+            if let Some(members) = self.earlier_members.get(layer).cloned().or_else(|| {
+                self.here_members
+                    .iter()
+                    .find(|(l, _)| *l == layer)
+                    .map(|(_, m)| m.clone())
+            }) {
+                insts.layer_members.insert(layer, members);
+            }
+            if let Some(caps) = self.earlier_caps.get(layer).cloned().or_else(|| {
+                self.here_caps
+                    .iter()
+                    .find(|(l, _)| *l == layer)
+                    .map(|(_, c)| c.clone())
+            }) {
+                insts.layer_cap_args.insert(layer, caps);
+            }
+        }
         insts.members = self
             .items
             .get(expr)
             .map(|insts| insts.iter().map(|i| i.member.clone()).collect())
             .unwrap_or_default();
+        insts.with_layer_caps = self.with_layer_caps.get(expr).cloned().unwrap_or_default();
         insts
     }
 }

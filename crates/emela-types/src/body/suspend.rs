@@ -418,14 +418,27 @@ impl BodyInfer<'_> {
         items: &[WithItem],
         i: usize,
     ) -> Option<SuspendingCall> {
-        let member = self.member_item(&items[i])?;
         let insts = self.item_insts(expr, items);
         let entries =
             crate::decl::layer::with_entries(self.program, self.sigs, self.ty_table, items, &insts);
         if !crate::decl::layer::item_evaluated(self.program, &entries, items, &insts, i) {
             return None;
         }
-        self.suspending_member(member)
+        if let Some(member) = self.member_item(&items[i]) {
+            return self.suspending_member(member);
+        }
+        // A layer item may open a `suspend handler` member (`[effect.decl]`, `[effect.layer]`).
+        entries.iter().find_map(|e| {
+            if e.origin != i {
+                return None;
+            }
+            match e.supplier {
+                crate::decl::layer::Supplier::Member { member, .. } => {
+                    self.suspending_member(member)
+                }
+                _ => None,
+            }
+        })
     }
 
     /// Whether the body `body` of a suspend fn implementation uses `resume` (the local `resume`)

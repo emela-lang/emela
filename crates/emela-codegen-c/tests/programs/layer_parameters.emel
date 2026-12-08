@@ -1,0 +1,231 @@
+effect Db {
+  fn url() -> String
+}
+
+effect Cache {
+  fn info() -> String
+}
+
+effect ReadFile {
+  fn read() -> String
+}
+
+effect ScratchFile {
+  fn name() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+  handler Scratch(): ScratchFile
+}
+
+effect Store[A] {
+  fn get() -> A
+}
+
+handler StaticDb(url: String): Db {
+  init(url: String) {
+    _ = dbg("init StaticDb #{url}")
+    Self(url:)
+  }
+  release {
+    _ = dbg("release StaticDb #{self.url}")
+  }
+  fn url() { self.url }
+}
+
+handler StaticCache(info: String): Cache {
+  init(info: String) {
+    _ = dbg("init StaticCache #{info}")
+    Self(info:)
+  }
+  release {
+    _ = dbg("release StaticCache #{self.info}")
+  }
+  fn info() { self.info }
+}
+
+handler OuterFiles: Files {
+  init {
+    _ = dbg("init OuterFiles")
+    Self
+  }
+  release {
+    _ = dbg("release OuterFiles")
+  }
+  handler Open(path: String): ReadFile {
+    init(path: String) {
+      _ = dbg("open OuterFiles.Open #{path}")
+      Self(path:)
+    }
+    release {
+      _ = dbg("release OuterFiles.Open #{self.path}")
+    }
+    fn read() { "outer:#{self.path}" }
+  }
+  handler Scratch(): ScratchFile {
+    init {
+      _ = dbg("open OuterFiles.Scratch")
+      Self()
+    }
+    release {
+      _ = dbg("release OuterFiles.Scratch")
+    }
+    fn name() { "outer:scratch" }
+  }
+}
+
+handler InnerFiles: Files {
+  init {
+    _ = dbg("init InnerFiles")
+    Self
+  }
+  release {
+    _ = dbg("release InnerFiles")
+  }
+  handler Open(path: String): ReadFile {
+    init(path: String) {
+      _ = dbg("open InnerFiles.Open #{path}")
+      Self(path:)
+    }
+    release {
+      _ = dbg("release InnerFiles.Open #{self.path}")
+    }
+    fn read() { "inner:#{self.path}" }
+  }
+  handler Scratch(): ScratchFile {
+    init {
+      _ = dbg("open InnerFiles.Scratch")
+      Self()
+    }
+    release {
+      _ = dbg("release InnerFiles.Scratch")
+    }
+    fn name() { "inner:scratch" }
+  }
+}
+
+handler AltFiles: Files {
+  init {
+    _ = dbg("init AltFiles")
+    Self
+  }
+  release {
+    _ = dbg("release AltFiles")
+  }
+  handler Open(path: String): ReadFile {
+    init(path: String) {
+      _ = dbg("open AltFiles.Open #{path}")
+      Self(path:)
+    }
+    release {
+      _ = dbg("release AltFiles.Open #{self.path}")
+    }
+    fn read() { "alt:#{self.path}" }
+  }
+  handler Scratch(): ScratchFile {
+    init {
+      _ = dbg("open AltFiles.Scratch")
+      Self()
+    }
+    release {
+      _ = dbg("release AltFiles.Scratch")
+    }
+    fn name() { "alt:scratch" }
+  }
+}
+
+handler Memory[S](value: S): Store[S] {
+  init(initial: S) { Self(value: initial) }
+  fn get() { self.value }
+}
+
+layer EmptyParens() {
+  StaticDb(url: "empty")
+}
+
+layer AppLive(host: String, port: Int) {
+  StaticDb(url: "#{host}:#{port}")
+  StaticCache(info: "#{host}:#{port * 2}")
+}
+
+layer OuterLive(h: String) {
+  AppLive(host: h, port: 10)
+}
+
+layer InnerCap(f: use Files) {
+  f.Scratch()
+}
+
+layer AppFiles(conf: String, fs: use Files) {
+  InnerFiles
+  Files.Open(path: conf)
+  InnerCap(f: fs)
+}
+
+layer MemInt(n: Int) {
+  Memory(initial: n)
+}
+
+fn eval_host(tag: String) -> String {
+  _ = dbg("eval_host #{tag}")
+  tag
+}
+
+fn main() {
+  # 1. Argument evaluated once even when used by two items; init/release in order.
+  with AppLive(host: eval_host("once"), port: 5) {
+    db <- Db
+    cache <- Cache
+    _ = dbg(db.url())
+    _ = dbg(cache.info())
+  }
+
+  # 2. Nested parameterized layer and empty-parens layer.
+  with OuterLive(h: "nest") {
+    db <- Db
+    cache <- Cache
+    _ = dbg(db.url())
+    _ = dbg(cache.info())
+  }
+  with EmptyParens {
+    db <- Db
+    _ = dbg(db.url())
+  }
+
+  # 3. Partial override evaluates layer args; full override skips them.
+  with AppLive(host: eval_host("partial"), port: 1), StaticCache(info: "over") {
+    db <- Db
+    cache <- Cache
+    _ = dbg(db.url())
+    _ = dbg(cache.info())
+  }
+  with AppLive(host: eval_host("skipped"), port: 2), StaticDb(url: "d"), StaticCache(info: "c") {
+    db <- Db
+    cache <- Cache
+    _ = dbg(db.url())
+    _ = dbg(cache.info())
+  }
+
+  # 4. Handler members in a layer: E.M uses inner InnerFiles (or override), c.M uses outer cap.
+  with outer = OuterFiles {
+    with AppFiles(conf: "a.toml", fs: outer) {
+      rf <- ReadFile
+      sf <- ScratchFile
+      _ = dbg(rf.read())
+      _ = dbg(sf.name())
+    }
+    with AppFiles(conf: "b.toml", fs: outer), AltFiles {
+      rf <- ReadFile
+      sf <- ScratchFile
+      _ = dbg(rf.read())
+      _ = dbg(sf.name())
+    }
+  }
+
+  # 5. Generic handler inferred from layer parameter.
+  with MemInt(n: 42) {
+    s <- Store[Int]
+    _ = dbg(s.get())
+  }
+}

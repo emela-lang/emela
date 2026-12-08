@@ -459,7 +459,78 @@ fn hover_shows_stateful_handlers_and_layers() {
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 17, 7)),
-        "```emela\nlayer App { DbUsers }\nuses { Config }\n```"
+        "```emela\nlayer App { DbUsers }\ninit fails Down\nuses { Config }\n```"
+    );
+    client.shutdown();
+}
+
+/// `[lsp.hover]`, `[effect.layer]`: hover on a parameterized layer displays its parameter list,
+/// its handler member items without arguments (`Files.Open`, `fs.Scratch`), `init fails E` when
+/// any item's init can fail, and `uses { R }` listing capability parameters by name.
+#[test]
+fn hover_shows_layer_parameters_and_member_items() {
+    let src = "\
+error OpenErr
+
+effect ReadFile {
+  fn read() -> String
+}
+
+effect ScratchFile {
+  fn name() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile fails OpenErr
+  handler Scratch(): ScratchFile
+}
+
+handler MemFiles: Files {
+  handler Open(path: String): ReadFile {
+    init(path: String) { Self(path:) }
+    fn read() { self.path }
+  }
+  handler Scratch(): ScratchFile {
+    fn name() { \"scratch\" }
+  }
+}
+
+layer EmptyParens() {
+  MemFiles
+}
+
+layer AppFiles(conf: String, fs: use Files) {
+  MemFiles
+  Files.Open(path: conf)
+  fs.Scratch()
+}
+
+fn check_caps() -> String fails OpenErr {
+  with outer = MemFiles {
+    with AppFiles(conf: \"a.toml\", fs: outer) {
+      r = use ReadFile
+      r.read()
+    }
+  }
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 25, 8)),
+        "```emela\nlayer EmptyParens { MemFiles }\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 29, 8)),
+        "```emela\nlayer AppFiles(conf: String, fs: use Files) { MemFiles, Files.Open, fs.Scratch }\ninit fails OpenErr\nuses { fs }\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 38, 6)),
+        "```emela\nr: use ReadFile\ncapabilities: Files.Open\n```"
     );
     client.shutdown();
 }

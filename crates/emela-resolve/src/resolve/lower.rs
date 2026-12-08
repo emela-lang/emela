@@ -75,22 +75,36 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         ast::Item::Effect(e) => lower.effect_item(pending.def, &pending.children, e),
         ast::Item::Handler(h) => lower.handler_item(pending.def, pending.ctor, h),
         ast::Item::Layer(l) => {
+            lower.push_scope();
+            let params = lower.params(l.param_list(), LocalKind::Param);
             let members = l
                 .members()
                 .filter_map(|s| {
-                    let p = s.path()?;
-                    let res = lower.resolve_type_ns(&p, Expected::HandlerOrLayer);
-                    let args = lower.supply_args(&s, res);
-                    let ty_args = lower.type_arg_list(s.type_args());
+                    let sup = lower.supplied(&s, Expected::HandlerOrLayer)?;
+                    let mut res = sup.res;
+                    // Label handler members (`L.M(...)`) are not allowed in a layer (`[effect.layer]`).
+                    if let Some(label_def) = sup.label {
+                        lower.error(
+                            sup.span.range,
+                            DiagnosticKind::WrongKind {
+                                name: lower.r.def(label_def).name.clone(),
+                                expected: Expected::HandlerOrLayer,
+                                found: "effect",
+                            },
+                        );
+                        res = Res::Err;
+                    }
                     Some(LayerMember {
                         res,
-                        span: lower.span(p.syntax().text_range()),
-                        args,
-                        ty_args,
+                        span: sup.span,
+                        cap: sup.cap,
+                        args: sup.args,
+                        ty_args: sup.ty_args,
                     })
                 })
                 .collect();
-            Item::Layer(LayerItem { members })
+            lower.pop_scope();
+            Item::Layer(LayerItem { params, members })
         }
         ast::Item::Trait(t) => lower.trait_item(&pending.children, t),
         ast::Item::Impl(i) => lower.impl_item(pending.def, i),

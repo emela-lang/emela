@@ -13,6 +13,9 @@ use super::{
     mentions,
 };
 
+type LayerKey = (usize, Vec<(DefId, usize)>);
+type TupleEntry = ((DefId, usize, ArgsSource), Local, Vec<Local>);
+
 impl<'a> Lowerer<'a> {
     /// `with H1, ..., Hn { body }`（8.3，14.2）．
     ///
@@ -92,16 +95,111 @@ impl<'a> Lowerer<'a> {
                 written_args.insert(arg.value, l);
             }
         }
+        // Step 1 of `[dyn.with]` for items expanded from layers: evaluate nested layer arguments
+        // and each non-overridden expanded item's pure argument expressions with the layer's
+        // parameter values, before any `init` runs.
+        let mut layer_param_env: FxHashMap<LayerKey, Vec<Local>> = FxHashMap::default();
+        let mut layer_item_args: FxHashMap<LayerKey, Vec<Local>> = FxHashMap::default();
+        let mut layer_cap_receiver: FxHashMap<LayerKey, Local> = FxHashMap::default();
+        for bind in &info.binds {
+            if bind.layer_path.is_empty() {
+                continue;
+            }
+            let origin = bind.origin;
+            let root_key: LayerKey = (origin, Vec::new());
+            let mut cur_params = layer_param_env
+                .entry(root_key)
+                .or_insert_with(|| {
+                    self.types
+                        .with_args
+                        .get(id)
+                        .and_then(|v| v.get(origin))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|arg| written_args[arg])
+                        .collect()
+                })
+                .clone();
+            for step in 0..bind.layer_path.len() - 1 {
+                let (parent_layer, member_idx) = bind.layer_path[step];
+                let next_key: LayerKey = (origin, bind.layer_path[..=step].to_vec());
+                if let Some(existing) = layer_param_env.get(&next_key) {
+                    cur_params = existing.clone();
+                    continue;
+                }
+                let args: Vec<ExprId> = self
+                    .types
+                    .layer_args
+                    .get(parent_layer)
+                    .and_then(|ms| ms.get(member_idx))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .copied()
+                    .collect();
+                let mut next_params = Vec::with_capacity(args.len());
+                for arg in args {
+                    let f = self.layer_arg(parent_layer, arg);
+                    let call_args: Vec<Expr> = cur_params.iter().map(|&l| Expr::Var(l)).collect();
+                    let ty = self.ty(self.expr_ty(arg));
+                    let l = self.module.local("larg", ty);
+                    binds.push(WithBind::new(l, direct(f, call_args, false)));
+                    next_params.push(l);
+                }
+                layer_param_env.insert(next_key, next_params.clone());
+                cur_params = next_params;
+            }
+            let leaf_key: LayerKey = (origin, bind.layer_path.clone());
+            if !layer_item_args.contains_key(&leaf_key) {
+                let (leaf_layer, leaf_member) = *bind.layer_path.last().unwrap();
+                let args: Vec<ExprId> = self
+                    .types
+                    .layer_args
+                    .get(leaf_layer)
+                    .and_then(|ms| ms.get(leaf_member))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .copied()
+                    .collect();
+                let mut eval_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let f = self.layer_arg(leaf_layer, arg);
+                    let call_args: Vec<Expr> = cur_params.iter().map(|&l| Expr::Var(l)).collect();
+                    let ty = self.ty(self.expr_ty(arg));
+                    let l = self.module.local("larg", ty);
+                    binds.push(WithBind::new(l, direct(f, call_args, false)));
+                    eval_args.push(l);
+                }
+                layer_item_args.insert(leaf_key.clone(), eval_args);
+            }
+            if let Supplier::Member {
+                provider: emela_types::MemberProvider::Cap(cap_expr),
+                ..
+            } = &bind.supplier
+                && !layer_cap_receiver.contains_key(&leaf_key)
+                && let (leaf_layer, _) = *bind.layer_path.last().unwrap()
+                && let emela_resolve::hir::ExprKind::Path(Res::Local(param_local)) =
+                    hir.exprs[*cap_expr].kind
+                && let Some(Item::Layer(l_item)) = hir.item(leaf_layer)
+                && let Some(idx) = l_item.params.iter().position(|p| p.local == param_local)
+                && let Some(&cap_local) = cur_params.get(idx)
+            {
+                layer_cap_receiver.insert(leaf_key, cap_local);
+            }
+        }
         // A handler of several effects has a bind for each effect it provides. It is initialized
         // once, at its first bind (`[effect.with]`): the tuple of its handlers is bound with its
         // release as a cleanup, then each handler is taken from the tuple and bound so that it
         // is marked released when the `with` ends. Each bind of the handler refers to its own.
-        // (handler, where its arguments are) → the tuple and its handlers.
-        let mut tuples: Vec<((DefId, ArgsSource), Local, Vec<Local>)> = Vec::new();
+        // (handler, origin, where its arguments are) → the tuple and its handlers.
+        let mut tuples: Vec<TupleEntry> = Vec::new();
         // An item that opens a handler member of several effects has a bind for each of them,
         // and opens it once, at its first bind, as a handler of several effects is initialized
-        // (`[effect.with]`): the index of the item → the tuple it opened and the handlers in it.
-        let mut opened_parts: Vec<(usize, Local, Vec<Local>)> = Vec::new();
+        // (`[effect.with]`): (origin, where its arguments are) → the tuple it opened and the
+        // handlers in it.
+        let mut opened_parts: Vec<((usize, ArgsSource), Local, Vec<Local>)> = Vec::new();
         // The items of groups and backgrounds (`lower/fiber.rs`).
         let mut tasks: Vec<TaskItem> = Vec::new();
         for (i, (supplier, own)) in hs.iter().enumerate() {
@@ -111,7 +209,7 @@ impl<'a> Lowerer<'a> {
             if let Supplier::Handler(h) = supplier
                 && let Some((_, _, parts)) = tuples
                     .iter()
-                    .find(|(k, _, _)| *k == (*h, info.binds[i].args))
+                    .find(|(k, _, _)| *k == (*h, info.binds[i].origin, info.binds[i].args))
             {
                 let bind = &info.binds[i];
                 let part = parts[self.tuple_index(*h, &bind.ty_args, &bind.effect)];
@@ -127,9 +225,12 @@ impl<'a> Lowerer<'a> {
                 Supplier::Member {
                     member,
                     provider,
-                    item,
+                    item: _,
                 } => {
-                    if let Some((_, _, parts)) = opened_parts.iter().find(|(k, _, _)| k == item) {
+                    let open_key = (info.binds[i].origin, info.binds[i].args);
+                    if let Some((_, _, parts)) =
+                        opened_parts.iter().find(|(k, _, _)| *k == open_key)
+                    {
                         let part = parts[self.member_part(*member, &info.binds[i].effect)];
                         let l = self.module.local("h", handler_ty);
                         locals.push(l);
@@ -143,13 +244,21 @@ impl<'a> Lowerer<'a> {
                         .filter(|(_, n)| **n)
                         .map(|(((_, k), &l), _)| (k.clone(), l))
                         .collect();
+                    let cap_override = if info.binds[i].layer_path.is_empty() {
+                        None
+                    } else {
+                        layer_cap_receiver
+                            .get(&(info.binds[i].origin, info.binds[i].layer_path.clone()))
+                            .copied()
+                    };
                     let Some((value, effect, index)) =
-                        self.member_provider(*member, provider, &earlier)
+                        self.member_provider(*member, provider, &earlier, cap_override)
                     else {
                         return self.unsupported("handler member without a provider", span);
                     };
                     let op = self.module.effects[effect].ops[index].clone();
-                    let args = self.init_args(id, info.binds[i].args, &written_args);
+                    let args =
+                        self.bind_init_args(id, &info.binds[i], &written_args, &layer_item_args);
                     let pair = self.module.local("opened", op.ret);
                     let open = Expr::Call {
                         callee: Callee::Op {
@@ -206,7 +315,7 @@ impl<'a> Lowerer<'a> {
                         let own = self.module.local("h", handler_ty);
                         binds.push(WithBind::new(own, Expr::Var(parts[k])));
                         locals.push(own);
-                        opened_parts.push((*item, l, parts));
+                        opened_parts.push((open_key, l, parts));
                         continue;
                     }
                     locals.push(l);
@@ -234,7 +343,7 @@ impl<'a> Lowerer<'a> {
             // A built-in handler: its value binds the runtime object it makes, and its release
             // does nothing (`lower/builtin_handler.rs`).
             if self.is_builtin_handler(h) {
-                let args = self.init_args(id, info.binds[i].args, &written_args);
+                let args = self.bind_init_args(id, &info.binds[i], &written_args, &layer_item_args);
                 // A group or a background: the rest of the with runs in its run-time scope
                 // (`lower/fiber.rs`).
                 if let Some(background) = self.task_handler(own_id) {
@@ -362,7 +471,7 @@ impl<'a> Lowerer<'a> {
                     let parts = self.bind_tuple_parts(h, &bind.ty_args, target, None, &mut binds);
                     let part = parts[self.tuple_index(h, &bind.ty_args, &bind.effect)];
                     binds.push(WithBind::new(l, Expr::Var(part)));
-                    tuples.push(((h, info.binds[i].args), target, parts));
+                    tuples.push(((h, info.binds[i].origin, info.binds[i].args), target, parts));
                 }
                 continue;
             }
@@ -384,7 +493,8 @@ impl<'a> Lowerer<'a> {
                 .handler_fails
                 .get(h)
                 .is_some_and(|r| !r.is_empty());
-            let mut init_args = self.init_args(id, info.binds[i].args, &written_args);
+            let mut init_args =
+                self.bind_init_args(id, &info.binds[i], &written_args, &layer_item_args);
             // An init that opens handler members keeps their release in a cell; they are released
             // after the handler's release (`lower/member.rs`).
             let cell = self.init_opens(h).map(|s| {
@@ -431,7 +541,7 @@ impl<'a> Lowerer<'a> {
                 let parts = self.bind_tuple_parts(h, &bind.ty_args, target, Some(name), &mut binds);
                 let part = parts[self.tuple_index(h, &bind.ty_args, &bind.effect)];
                 binds.push(WithBind::new(l, Expr::Var(part)));
-                tuples.push(((h, info.binds[i].args), target, parts));
+                tuples.push(((h, info.binds[i].origin, info.binds[i].args), target, parts));
                 continue;
             }
             binds.push(WithBind::managed(
@@ -453,11 +563,11 @@ impl<'a> Lowerer<'a> {
                     _ if item.by.is_some() => l,
                     Supplier::Handler(h) => tuples
                         .iter()
-                        .find(|(k, _, _)| *k == (*h, b.args))
+                        .find(|(k, _, _)| *k == (*h, b.origin, b.args))
                         .map_or(l, |(_, all, _)| *all),
-                    Supplier::Member { item, .. } => opened_parts
+                    Supplier::Member { .. } => opened_parts
                         .iter()
-                        .find(|(k, _, _)| k == item)
+                        .find(|(k, _, _)| *k == (b.origin, b.args))
                         .map_or(l, |(_, all, _)| *all),
                     Supplier::Effect(_) => l,
                 };
@@ -540,17 +650,24 @@ impl<'a> Lowerer<'a> {
 
     /// The type of the argument `on_failure` of `Task.Background` at an item of the with `id`.
     pub(super) fn on_failure_ty(&self, id: ExprId, source: ArgsSource) -> Option<Ty> {
-        let ArgsSource::Item(i) = source else {
-            return None;
+        let arg = match source {
+            ArgsSource::Item(i) => self
+                .types
+                .with_args
+                .get(id)?
+                .get(i)?
+                .first()?
+                .as_ref()
+                .copied()?,
+            ArgsSource::Layer { layer, member } => self
+                .types
+                .layer_args
+                .get(layer)?
+                .get(member)?
+                .first()?
+                .as_ref()
+                .copied()?,
         };
-        let arg = self
-            .types
-            .with_args
-            .get(id)?
-            .get(i)?
-            .first()?
-            .as_ref()
-            .copied()?;
         Some(self.expr_ty(arg).clone())
     }
 
@@ -620,6 +737,27 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
+    /// The arguments of a handler's init or handler member at the `with` `id`, in parameter
+    /// order. Those written in the `with` are the locals they were bound to; those written in a
+    /// layer were pre-evaluated in step 1 of `[dyn.with]` into `layer_item_args`.
+    fn bind_init_args(
+        &mut self,
+        id: ExprId,
+        bind: &emela_types::WithBind,
+        written: &FxHashMap<ExprId, Local>,
+        layer_item_args: &FxHashMap<LayerKey, Vec<Local>>,
+    ) -> Vec<Expr> {
+        if !bind.layer_path.is_empty() {
+            return layer_item_args
+                .get(&(bind.origin, bind.layer_path.clone()))
+                .into_iter()
+                .flatten()
+                .map(|&l| Expr::Var(l))
+                .collect();
+        }
+        self.init_args(id, bind.args, written)
+    }
+
     /// The arguments of a handler's init at the `with` `id`, in parameter order. Those written in
     /// the `with` are the locals they were bound to; those written in a layer are computed by
     /// their own functions ([`Self::layer_arg`]).
@@ -654,16 +792,17 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The IR function computing the argument `arg` of an item of `layer`. The arguments in a
-    /// layer are pure (`[effect.layer]`), so each one becomes a const (spec 5.6): evaluated once,
-    /// at the first `with` that needs it. Lowering the expression at each `with` instead would
-    /// bind the locals in it (those of a lambda, say) more than once.
+    /// layer are pure (`[effect.layer]`). For a layer without parameters, each argument becomes a
+    /// const (spec 5.6); for a parameterized layer, it becomes a pure function taking the layer's
+    /// parameters, called in step 1 of `[dyn.with]` with the parameter values bound once.
     pub(super) fn layer_arg(&mut self, layer: DefId, arg: ExprId) -> FnId {
         if let Some(&f) = self.layer_args.get(&arg) {
             return f;
         }
         let name = format!("{}$arg{}", self.ir_name(layer), self.layer_args.len());
         let f = self.module.declare(&name, false);
-        self.module.functions[f].constant = true;
+        let is_const = matches!(self.hir.item(layer), Some(Item::Layer(l)) if l.params.is_empty());
+        self.module.functions[f].constant = is_const;
         self.layer_args.insert(arg, f);
         self.layer_arg_work.push((layer, arg));
         f
@@ -680,8 +819,17 @@ impl<'a> Lowerer<'a> {
         self.fn_name = self.module.functions[f].name.clone();
         self.current_def = Some(layer);
         self.spec = 0;
+        let mut params = Vec::new();
+        if let Some(Item::Layer(l)) = self.hir.item(layer) {
+            for p in &l.params {
+                let ty = self.ty(self.types.locals.get(p.local).unwrap_or(&Ty::Error));
+                let local = self.module.local(&self.hir.locals[p.local].name, ty);
+                self.locals.insert(p.local, local);
+                params.push(local);
+            }
+        }
         let ret = self.ty(self.expr_ty(arg));
         let body = self.expr(arg);
-        self.module.define(f, Vec::new(), ret, body);
+        self.module.define(f, params, ret, body);
     }
 }

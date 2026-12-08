@@ -1188,6 +1188,15 @@ fn visible_locals(
                     }
                 }
             }
+            Item::Layer(l) if !l.params.is_empty() => {
+                let params: Vec<_> = l.params.iter().map(|p| p.local).collect();
+                for m in &l.members {
+                    if let Some(args) = &m.args {
+                        add(params.clone(), args.span.range);
+                    }
+                    add(params.clone(), m.span.range);
+                }
+            }
             _ => {}
         }
     }

@@ -431,3 +431,376 @@ fn bound_unused() {
 "##
     ));
 }
+
+/// `[effect.layer]`, `[effect.with]`, `[type.rules]`: parameterized layers, nested layers,
+/// empty parentheses, pure expressions combining parameters, partial vs full override of layer
+/// arguments' E and R, and generic handler type argument inference from layer parameters.
+#[test]
+fn layer_parameters_and_overriding() {
+    let out = render_handlers(
+        r##"
+error BadUrl
+
+effect Env {
+  fn get(k: String) -> String fails BadUrl
+}
+
+effect Db {
+  fn url() -> String
+}
+
+effect Cache {
+  fn binding() -> String
+}
+
+effect Store[A] {
+  fn get() -> A
+}
+
+handler StaticDb(url: String): Db {
+  init(url: String) { Self(url:) }
+  fn url() { self.url }
+}
+
+handler StaticCache(binding: String): Cache {
+  init(binding: String) { Self(binding:) }
+  fn binding() { self.binding }
+}
+
+handler Memory[S](value: S): Store[S] {
+  init(initial: S) { Self(value: initial) }
+  fn get() { self.value }
+}
+
+layer EmptyParens() {
+  StaticDb(url: "default")
+}
+
+layer AppLive(host: String, port: Int, kv: String) {
+  StaticDb(url: "#{host}:#{port}")
+  StaticCache(binding: kv)
+}
+
+layer Outer(h: String) {
+  AppLive(host: h, port: 5432, kv: "k")
+}
+
+layer MemInt(n: Int) {
+  Memory(initial: n)
+}
+
+fn partial_override() -> String fails BadUrl uses { Env } {
+  with AppLive(host: (use Env).get("HOST"), port: 80, kv: "c"), StaticCache(binding: "override") {
+    "#{(use Db).url()}:#{(use Cache).binding()}"
+  }
+}
+
+fn full_override() -> String {
+  with AppLive(host: (use Env).get("HOST"), port: 80, kv: "c"), StaticDb(url: "x"), StaticCache(binding: "y") {
+    "#{(use Db).url()}:#{(use Cache).binding()}"
+  }
+}
+
+fn use_empty_parens() -> String {
+  with EmptyParens { (use Db).url() }
+}
+
+fn use_nested() -> String {
+  with Outer(h: "localhost") { (use Db).url() }
+}
+
+fn use_generic_inferred() -> Int {
+  with MemInt(n: 42) { (use Store[Int]).get() }
+}
+"##,
+    );
+    // Zero diagnostics at all: `full_override` has empty E and R because every item of AppLive is overridden!
+    let before_r = out.split("--- R\n").next().unwrap_or(&out);
+    let diag_lines: Vec<&str> = before_r.lines().filter(|l| l.starts_with('`')).collect();
+    assert!(
+        diag_lines.is_empty(),
+        "expected no diagnostics, got:\n{}",
+        diag_lines.join("\n")
+    );
+    assert!(
+        out.contains("partial_override: fn() -> String fails BadUrl uses { Env }\n"),
+        "unexpected partial_override:\n{out}"
+    );
+    assert!(
+        out.contains("full_override: fn() -> String\n"),
+        "full_override should have empty E and R:\n{out}"
+    );
+    assert!(
+        out.contains("use_empty_parens: fn() -> String\n"),
+        "unexpected use_empty_parens:\n{out}"
+    );
+    assert!(
+        out.contains("use_nested: fn() -> String\n"),
+        "unexpected use_nested:\n{out}"
+    );
+    assert!(
+        out.contains("use_generic_inferred: fn() -> Int\n"),
+        "unexpected use_generic_inferred:\n{out}"
+    );
+}
+
+/// `[effect.layer]`, `[effect.decl]`, `[type.rules]`: handler member items (`E.M(...)`, `E.M`,
+/// `c.M(...)`) in layers, capability parameter forwarding through nested layers, member init
+/// errors, and `suspend handler` member E4303 in a non-suspend operation.
+#[test]
+fn layer_handler_members_and_capabilities() {
+    let out = render_handlers(
+        r##"
+error OpenErr
+
+effect ReadFile {
+  fn read() -> String
+}
+
+effect ScratchFile {
+  fn name() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile fails OpenErr
+  handler Scratch(): ScratchFile
+}
+
+effect SyncOp {
+  fn run() -> ()
+}
+
+effect AsyncRes {
+  suspend handler Acquire(): ReadFile
+}
+
+handler MemFiles: Files {
+  handler Open(path: String): ReadFile {
+    init(path: String) { Self(path:) }
+    fn read() { self.path }
+  }
+  handler Scratch(): ScratchFile {
+    fn name() { "scratch" }
+  }
+}
+
+handler FixedRead: ReadFile {
+  fn read() { "fixed" }
+}
+
+layer InnerCap(f: use Files) {
+  f.Scratch()
+}
+
+layer AppFiles(conf: String, fs: use Files) {
+  MemFiles
+  Files.Open(path: conf)
+  InnerCap(f: fs)
+}
+
+layer UnmetFiles(conf: String) {
+  Files.Open(path: conf)
+}
+
+layer ZeroParamMember {
+  Files.Scratch
+}
+
+layer SusLayer {
+  AsyncRes.Acquire()
+}
+
+fn use_app_files() -> String fails OpenErr {
+  with outer = MemFiles {
+    with AppFiles(conf: "a.toml", fs: outer) {
+      "#{(use ReadFile).read()}:#{(use ScratchFile).name()}"
+    }
+  }
+}
+
+fn use_unmet() -> String fails OpenErr uses { Files } {
+  with UnmetFiles(conf: "b.toml") { (use ReadFile).read() }
+}
+
+fn use_zero_param() -> String uses { Files } {
+  with ZeroParamMember { (use ScratchFile).name() }
+}
+
+fn override_member_no_error() -> String {
+  with UnmetFiles(conf: "b.toml"), FixedRead { (use ReadFile).read() }
+}
+
+fn missing_open_err() -> String uses { Files } {
+  with UnmetFiles(conf: "b.toml") { (use ReadFile).read() }
+}
+
+handler BadSync: SyncOp {
+  fn run() {
+    with SusLayer { () }
+  }
+}
+
+handler OkSyncOverride: SyncOp {
+  fn run() {
+    with SusLayer, FixedRead { () }
+  }
+}
+"##,
+    );
+    assert!(
+        out.contains("use_app_files: fn() -> String fails OpenErr\n"),
+        "unexpected use_app_files:\n{out}"
+    );
+    assert!(
+        out.contains("use_unmet: fn() -> String fails OpenErr uses { Files }\n"),
+        "unexpected use_unmet:\n{out}"
+    );
+    assert!(
+        out.contains("use_zero_param: fn() -> String uses { Files }\n"),
+        "unexpected use_zero_param:\n{out}"
+    );
+    // `override_member_no_error` has neither `fails OpenErr` nor `uses { Files }` because `Files.Open` was overridden!
+    assert!(
+        out.contains("override_member_no_error: fn() -> String\n"),
+        "override_member_no_error should have empty E and R:\n{out}"
+    );
+    // `missing_open_err` omits `fails OpenErr`, so E3201 MUST be reported for the layer member's init error!
+    assert!(
+        out.contains("unhandled errors OpenErr"),
+        "missing E3201 for layer handler member init error:\n{out}"
+    );
+    // `BadSync` triggers SuspendingFnOp (E4303), while `OkSyncOverride` does not!
+    assert_eq!(
+        out.matches("SuspendingFnOp").count(),
+        1,
+        "expected exactly one SuspendingFnOp:\n{out}"
+    );
+}
+
+/// `[effect.layer]`, `[diag.list]`: errors for layer parameters and handler member items:
+/// E3006 (untyped param), E4104 (missing/unexpected layer args, missing member args), E4102
+/// (duplicate effect with handler member), E4101 (cycle with handler member), E3201/E4301
+/// (impure arg), E4403 (capability missing required effects).
+#[test]
+fn layer_parameters_and_member_errors() {
+    let out = render_handlers(
+        r#"
+error Boom
+
+effect EffA {
+  fn a() -> ()
+  handler MakeB(): EffB
+}
+
+effect EffB {
+  fn b() -> ()
+  handler MakeA(): EffA
+}
+
+effect ReadFile {
+  fn read() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+handler HandA: EffA {
+  fn a() { () }
+  handler MakeB(): EffB {
+    fn b() { () }
+  }
+}
+
+handler FixedRead: ReadFile {
+  fn read() { "x" }
+}
+
+fn failing() -> String fails Boom {
+  fail Boom
+}
+
+layer Untyped(x) {
+  HandA
+}
+
+layer NoParams {
+  HandA
+}
+
+layer NeedsParams(x: String) {
+  Files.Open(path: x)
+}
+
+layer DupWithMember {
+  FixedRead
+  Files.Open(path: "a")
+}
+
+layer DupMemberTwice {
+  Files.Open(path: "a")
+  Files.Open(path: "b")
+}
+
+layer CycleMember {
+  EffA.MakeB()
+  EffB.MakeA()
+}
+
+layer ImpureArg {
+  Files.Open(path: failing())
+}
+
+layer NeedsBoth(c: use Files + ReadFile) {
+  c.Open(path: "x")
+}
+
+fn bad_calls(fs: use Files) {
+  with NeedsParams { () }
+  with NoParams() { () }
+  with NeedsBoth(c: fs) { () }
+  with NeedsBoth { () }
+}
+"#,
+    );
+    let (before_r, after_r) = out.split_once("--- R\n").unwrap_or((&out, ""));
+    let diag_lines: Vec<&str> = before_r.lines().filter(|l| l.starts_with('`')).collect();
+    assert!(
+        !diag_lines.iter().any(|l| l.contains("'0")) && !after_r.contains("'0"),
+        "unbound capability param '0 should not leak when layer args are missing:\n{out}"
+    );
+    assert!(
+        out.contains("MissingLayerParamType { layer: \"Untyped\", param: \"x\" }"),
+        "missing E3006:\n{out}"
+    );
+    assert!(
+        out.contains("MissingLayerArgs { layer: \"NeedsParams\", params: [\"x\"] }"),
+        "missing E4104 MissingLayerArgs:\n{out}"
+    );
+    assert!(
+        out.contains("UnexpectedInitArgs { name: \"NoParams\", kind: \"layer\" }"),
+        "missing E4104 UnexpectedInitArgs:\n{out}"
+    );
+    assert!(
+        out.contains("DuplicateLayerEffect { layer: \"DupWithMember\", effect: \"ReadFile\", first: \"FixedRead\", second: \"Files.Open\", is_member: true }"),
+        "missing E4102 DupWithMember:\n{out}"
+    );
+    assert!(
+        out.contains("DuplicateLayerEffect { layer: \"DupMemberTwice\", effect: \"ReadFile\", first: \"Files.Open\", second: \"Files.Open\", is_member: true }"),
+        "missing E4102 DupMemberTwice:\n{out}"
+    );
+    assert!(
+        out.contains("HandlerCycle { cycle: [\"EffA.MakeB\", \"EffB.MakeA\", \"EffA.MakeB\"] }"),
+        "missing E4101 CycleMember:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "unhandled errors Boom (in the arguments of `Files.Open` in layer `ImpureArg`)"
+        ),
+        "missing E3201 ImpureArg:\n{out}"
+    );
+    assert!(
+        out.contains("MissingCapabilityEffects"),
+        "missing E4403:\n{out}"
+    );
+}

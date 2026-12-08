@@ -4,4 +4,4 @@ expression: "run(r#\"\nhandler FixedQuery: Query {\n  fn query(sql) { 7 }\n}\n\n
 ---
 overridden: fn() -> Int
 from_layer: fn() -> Int
-`FixedQuery` DuplicateLayerEffect { layer: "Both", effect: "Query", first: "SystemTx", second: "FixedQuery" }
+`FixedQuery` DuplicateLayerEffect { layer: "Both", effect: "Query", first: "SystemTx", second: "FixedQuery", is_member: false }

@@ -17,7 +17,7 @@ error[E3201]: unhandled error `Down`
     │                     ───┬──  
     │                        ╰──── 
 ────╯
-   = help: the arguments in a layer must be pure; to pass this value, list `WorkerKv` after the layer: `with Failing, WorkerKv(...) { ... }`
+   = help: the arguments in a layer must be pure; take the value as a parameter of `Failing`, or list `WorkerKv` after the layer: `with Failing, WorkerKv(...) { ... }`
 
 error[E4301]: arguments in layer `Reading` cannot use effect `Config`
     ╭─[ main.emel:32:22 ]
@@ -26,7 +26,7 @@ error[E4301]: arguments in layer `Reading` cannot use effect `Config`
     │                      ─────┬────  
     │                           ╰────── 
 ────╯
-   = help: the arguments in a layer must be pure; to pass this value, list `WorkerKv` after the layer: `with Reading, WorkerKv(...) { ... }`
+   = help: the arguments in a layer must be pure; take the value as a parameter of `Reading`, or list `WorkerKv` after the layer: `with Reading, WorkerKv(...) { ... }`
 
 error[E4104]: handler `WorkerKv` needs arguments for its `init`
     ╭─[ main.emel:36:3 ]

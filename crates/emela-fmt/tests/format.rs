@@ -119,6 +119,19 @@ fn 空のファイルとコメントだけのファイル() {
 }
 
 #[test]
+fn layer_params_and_member_items() {
+    let src = "layer AppBase() { EnvConfig }\n\nlayer AppLive(db_url: String, kv: String) {\n  AppBase\n  PostgresUsers(url: db_url)\n  WorkerKv(binding: kv)\n}\n\nlayer AppFiles(conf: String, fs: use Files) {\n  MemFiles\n  Files.Open(path: conf)\n  fs.Scratch()\n}\n";
+    let out = check("layer_params", src, 100);
+    assert_eq!(out, src);
+    // Narrow width breaks the parameter list with the same header rules as `fn`.
+    let narrow = check("layer_params_narrow", src, 30);
+    assert!(
+        narrow.contains("layer AppLive(\n  db_url: String,\n  kv: String,\n) {"),
+        "unexpected narrow output:\n{narrow}"
+    );
+}
+
+#[test]
 fn 改行は_lf_にそろえる() {
     assert_eq!(
         format("fn f() {\r\n  a\r\n}\r\n").unwrap(),

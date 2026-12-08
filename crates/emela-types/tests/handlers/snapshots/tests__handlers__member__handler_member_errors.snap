@@ -5,7 +5,7 @@ expression: "run(r#\"\nhandler Out: Console {\n  fn print_line(s) { () }\n}\n\nl
 f: fn() -> () fails Missing uses { Files }
   x: use ReadFile
   y: {unknown}
-`Files.Open` MemberInLayer { member: "Open", layer: "Bad" }
+`Files.Open` MissingMemberArgs { member: "Open", effect: "Files", params: ["path"] }
 `NoOpen` MissingHandlerOps { handler: "NoOpen", ops: [], members: ["Open"] }
 `Open` DuplicateHandlerOp { op: "Open" }
 `Open` InnerHandlerMismatch { handler: "Open", member: "Open", effect: "Files", reason: Params { params: "(path: String)", found: Some("(path: Int)") } }

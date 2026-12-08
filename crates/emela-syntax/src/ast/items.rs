@@ -493,7 +493,11 @@ impl LayerDecl {
     pub fn name(&self) -> Option<SyntaxToken> {
         name(&self.0)
     }
-    /// The handlers and layers listed, with the arguments of init.
+    /// The parameters of the layer (`(db_url: String, kv: String)`, `[effect.layer]`).
+    pub fn param_list(&self) -> Option<ParamList> {
+        child(&self.0)
+    }
+    /// The handlers, handler members, and layers listed, with their arguments.
     pub fn members(&self) -> impl Iterator<Item = Supply> {
         items(&self.0)
     }
@@ -942,7 +946,39 @@ mod tests {
             members[1].arg_list().unwrap().text().to_string(),
             "(binding: \"KV\")"
         );
+        assert!(app.param_list().is_none());
         assert!(Supply::cast(app.syntax().clone()).is_none());
+    }
+
+    #[test]
+    fn layer_parameters_and_member_items() {
+        let items = items(
+            "layer AppBase() { Env }\nlayer AppFiles(conf: String, fs: use Files) {\n  MemFiles\n  Files.Open(path: conf)\n  fs.Scratch()\n}",
+        );
+        let Item::Layer(base) = &items[0] else {
+            unreachable!()
+        };
+        assert_eq!(base.param_list().unwrap().params().count(), 0);
+        let Item::Layer(files) = &items[1] else {
+            unreachable!()
+        };
+        let params: Vec<_> = files
+            .param_list()
+            .unwrap()
+            .params()
+            .map(|p| p.name().unwrap().text().to_string())
+            .collect();
+        assert_eq!(params, ["conf", "fs"]);
+        let members: Vec<_> = files.members().collect();
+        assert_eq!(members.len(), 3);
+        assert_eq!(
+            members[1].path().unwrap().syntax().text().to_string(),
+            "Files.Open"
+        );
+        let (cap, member) = members[2].cap_member().unwrap();
+        assert_eq!(cap.text(), "fs");
+        assert_eq!(member.unwrap().text(), "Scratch");
+        assert_eq!(members[2].arg_list().unwrap().text().to_string(), "()");
     }
 
     #[test]
