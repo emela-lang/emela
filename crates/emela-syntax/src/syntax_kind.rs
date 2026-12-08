@@ -111,6 +111,8 @@ pub enum SyntaxKind {
     ///
     /// `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw`
     /// `async` `yield` `defer` `macro` `mod`
+    ///
+    /// The words of spec 3.3 that are reserved from 0.30 are `LOWER_NAME` until then (W1001).
     RESERVED_KW,
 
     // Punctuation
