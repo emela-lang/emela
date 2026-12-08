@@ -59,6 +59,18 @@ impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown wh
 | `sort_by` | `sort_by[A](xs: List[A], f: fn(A, A) -> Ordering) -> List[A]` | Emela | Sorts in the order of `f`. A stable merge sort |
 | `sort` | `sort[A: Ord](xs: List[A]) -> List[A]` | Emela | Sorts in the Ord order (`sort_by(xs, Ord.compare)`). Stable |
 
+- The operations on List take the following times on every target, with n the length of the first argument. A call of `f` counts as one step, apart from the steps inside `f`.
+  - Building `[x, ..rest]` is O(1) whatever the length of `rest`, and the result shares `rest` instead of copying it. Matching `[]`, `[x, ..rest]` or `[x, ..]` is O(1), and `rest` is bound to the rest of the list, not to a copy. A list expression or a list pattern that writes k elements (`[x1, ..., xk]`, `[x1, ..., xk, ..rest]`) is O(k), apart from evaluating the expressions and matching the patterns written for the elements.
+  - `is_empty`, `head` and `tail` are O(1).
+  - `get`, `take` and `drop` are O(the smaller of n and their second argument), and O(1) when that argument is not positive.
+  - `append(xs, ys)` is O(the length of `xs`), and the result shares `ys`.
+  - `flatten(xss)` and `flat_map(xs, f)` are O(n + the length of the result).
+  - `range(from, to)` is O(`to - from`), and O(1) when `to <= from`.
+  - `sort_by` calls `f`, and `sort` calls `Ord.compare`, O(n log n) times, and both take O(n log n).
+  - `==` and `Ord.compare` on two lists compare at most as many pairs of elements as the shorter list has.
+  - `length`, `last`, `reverse`, `map`, `each`, `filter`, `fold`, `partition`, `any`, `all`, `find`, `find_index`, `filter_map`, `zip`, `unzip` and `enumerate` are O(n).
+  - None of these operations uses deeper stack as the list grows. The stack used inside `f` is not counted.
+
 impl (`[trait.builtin]`): `impl List[A: Eq]: Eq`, `impl List[A: Ord]: Ord`, `impl List[A: Show]: Show`. Ord is lexicographic (if the common prefix is equal, the shorter list is smaller), and Show is `[1, 2, 3]`. The impls for basic types and tuples are held by the compiler.
 
 ### Option (`core/option.emel`) `[api.option]`
@@ -114,6 +126,7 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 | `to_string` | `to_string(n: Int) -> String` | intrinsic | A decimal string |
 | `parse` | `parse(s: String) -> Int fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `-` or `+`. Anything else and out-of-range values are `ParseError` |
 | `checked_add` | `checked_add(a: Int, b: Int) -> Option[Int]` | intrinsic | `None` on overflow |
+| `checked_sub` | `checked_sub(a: Int, b: Int) -> Option[Int]` | intrinsic | `a - b`. `None` on overflow (`checked_sub(-2147483647, 2)` is `None`) |
 | `bit_and` | `bit_and(a: Int, b: Int) -> Int` | intrinsic | Bitwise AND |
 | `bit_or` | `bit_or(a: Int, b: Int) -> Int` | intrinsic | Bitwise OR |
 | `bit_xor` | `bit_xor(a: Int, b: Int) -> Int` | intrinsic | Bitwise exclusive OR |
@@ -135,6 +148,7 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 | `from_int` | `from_int(n: Int) -> Int64` | intrinsic | Creates from an Int |
 | `to_string` | `to_string(n: Int64) -> String` | intrinsic | A decimal string. No suffix |
 | `to_int` | `to_int(n: Int64) -> Int` | intrinsic | Wraps around to the low 32 bits |
+| `checked_add` / `checked_sub` | `(a: Int64, b: Int64) -> Option[Int64]` | intrinsic | `a + b` / `a - b`. `None` on overflow |
 | `bit_and` / `bit_or` / `bit_xor` | `(a: Int64, b: Int64) -> Int64` | intrinsic | Bitwise operations |
 | `bit_not` | `bit_not(n: Int64) -> Int64` | intrinsic | Bitwise inversion |
 | `shift_left` | `shift_left(n: Int64, by: Int) -> Int64` | intrinsic | Left shift. 0 if `by` is 64 or more; a defect if negative |
@@ -144,6 +158,68 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 | `abs` | `abs(n: Int64) -> Int64` | Emela | The minimum value wraps around to itself |
 
 The shift rules are the same as for Int (`[api.int]`).
+
+### UInt8 (`core/uint8.emel`) `[api.uint8]`
+
+An 8-bit unsigned integer, 0 to 255 (`[target.number]`).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `to_int` | `to_int(n: UInt8) -> Int` | intrinsic | The same value as an Int |
+| `from_int` | `from_int(n: Int) -> Option[UInt8]` | intrinsic | The same value. `None` if `n` is outside 0 to 255 |
+| `from_int_bits` | `from_int_bits(n: Int) -> UInt8` | intrinsic | The low 8 bits of `n` (`from_int_bits(-1)` is 255, `from_int_bits(256)` is 0) |
+| `to_string` | `to_string(n: UInt8) -> String` | intrinsic | A decimal string |
+| `parse` | `parse(s: String) -> UInt8 fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `+`. Anything else, including `-`, and out-of-range values are `ParseError` |
+| `checked_add` / `checked_sub` | `(a: UInt8, b: UInt8) -> Option[UInt8]` | intrinsic | `a + b` / `a - b`. `None` if the result is outside 0 to 255 |
+| `bit_and` / `bit_or` / `bit_xor` | `(a: UInt8, b: UInt8) -> UInt8` | intrinsic | Bitwise operations |
+| `bit_not` | `bit_not(n: UInt8) -> UInt8` | intrinsic | Bitwise inversion |
+| `shift_left` | `shift_left(n: UInt8, by: Int) -> UInt8` | intrinsic | Left shift. 0 if `by` is 8 or more; a defect if negative |
+| `shift_right` | `shift_right(n: UInt8, by: Int) -> UInt8` | intrinsic | Logical right shift. 0 if `by` is 8 or more; a defect if negative |
+| `min` / `max` | `(a: UInt8, b: UInt8) -> UInt8` | Emela | The first argument if Equal |
+
+### UInt (`core/uint.emel`) `[api.uint]`
+
+A 32-bit unsigned integer, 0 to 2^32 - 1 (`[target.number]`).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `to_int64` | `to_int64(n: UInt) -> Int64` | intrinsic | The same value as an Int64 |
+| `from_int64` | `from_int64(n: Int64) -> Option[UInt]` | intrinsic | The same value. `None` if `n` is outside 0 to 2^32 - 1 |
+| `from_int_bits` | `from_int_bits(n: Int) -> UInt` | intrinsic | The 32 bits of `n` read as unsigned (`from_int_bits(-1)` is 4294967295) |
+| `to_int_bits` | `to_int_bits(n: UInt) -> Int` | intrinsic | The 32 bits of `n` read in two's complement (`to_int_bits(4294967295)` is -1) |
+| `to_string` | `to_string(n: UInt) -> String` | intrinsic | A decimal string |
+| `parse` | `parse(s: String) -> UInt fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `+`. Anything else, including `-`, and out-of-range values are `ParseError` |
+| `checked_add` / `checked_sub` | `(a: UInt, b: UInt) -> Option[UInt]` | intrinsic | `a + b` / `a - b`. `None` if the result is outside the range of UInt |
+| `bit_and` / `bit_or` / `bit_xor` | `(a: UInt, b: UInt) -> UInt` | intrinsic | Bitwise operations |
+| `bit_not` | `bit_not(n: UInt) -> UInt` | intrinsic | Bitwise inversion |
+| `shift_left` | `shift_left(n: UInt, by: Int) -> UInt` | intrinsic | Left shift. 0 if `by` is 32 or more; a defect if negative |
+| `shift_right` | `shift_right(n: UInt, by: Int) -> UInt` | intrinsic | Logical right shift. 0 if `by` is 32 or more; a defect if negative |
+| `min` / `max` | `(a: UInt, b: UInt) -> UInt` | Emela | The first argument if Equal |
+
+### UInt64 (`core/uint64.emel`) `[api.uint64]`
+
+A 64-bit unsigned integer, 0 to 2^64 - 1 (`[target.number]`).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `from_uint` | `from_uint(n: UInt) -> UInt64` | intrinsic | The same value as a UInt64 |
+| `to_uint` | `to_uint(n: UInt64) -> Option[UInt]` | intrinsic | The same value. `None` if `n` is 2^32 or more |
+| `from_int64` | `from_int64(n: Int64) -> Option[UInt64]` | intrinsic | The same value. `None` if `n` is negative |
+| `to_int64` | `to_int64(n: UInt64) -> Option[Int64]` | intrinsic | The same value. `None` if `n` is 2^63 or more |
+| `from_int64_bits` | `from_int64_bits(n: Int64) -> UInt64` | intrinsic | The 64 bits of `n` read as unsigned |
+| `to_int64_bits` | `to_int64_bits(n: UInt64) -> Int64` | intrinsic | The 64 bits of `n` read in two's complement |
+| `to_string` | `to_string(n: UInt64) -> String` | intrinsic | A decimal string. No suffix |
+| `parse` | `parse(s: String) -> UInt64 fails ParseError` | Emela (intrinsic inside) | Decimal digits and a leading `+`. Anything else, including `-`, and out-of-range values are `ParseError` |
+| `checked_add` / `checked_sub` | `(a: UInt64, b: UInt64) -> Option[UInt64]` | intrinsic | `a + b` / `a - b`. `None` if the result is outside the range of UInt64 |
+| `bit_and` / `bit_or` / `bit_xor` | `(a: UInt64, b: UInt64) -> UInt64` | intrinsic | Bitwise operations |
+| `bit_not` | `bit_not(n: UInt64) -> UInt64` | intrinsic | Bitwise inversion |
+| `shift_left` | `shift_left(n: UInt64, by: Int) -> UInt64` | intrinsic | Left shift. 0 if `by` is 64 or more; a defect if negative |
+| `shift_right` | `shift_right(n: UInt64, by: Int) -> UInt64` | intrinsic | Logical right shift. 0 if `by` is 64 or more; a defect if negative |
+| `min` / `max` | `(a: UInt64, b: UInt64) -> UInt64` | Emela | The first argument if Equal |
+
+- The shift amount follows the rules of `[api.int]`: a negative amount is a defect, and it is not taken modulo the width. `shift_right` fills the high bits with 0, so there is no `shift_right_unsigned` and no `abs`.
+- `parse` treats whitespace, `_`, hexadecimal notation, a leading `-` (`-0` included), and values outside the range of the type as ParseError.
+- Conversions are placed only between neighbouring types (`[lib.api-rules]`): UInt8 and Int, UInt and Int64, UInt64 and UInt, and UInt64 and Int64. Other conversions go through them (`UInt64.from_uint(UInt.from_int_bits(n))`).
 
 ### Float (`core/float.emel`) `[api.float]`
 
@@ -402,7 +478,7 @@ impl (`[trait.builtin]`): `impl Set[A: Eq]: Eq`, `impl Set[A: Show]: Show` (`Set
 | `attempt`, `errors_of` | `attempt[A](f: fn() -> A fails DecodeErrors) -> Attempt[A]`, `errors_of[A](a: Attempt[A]) -> List[DecodeError]` | Keep the failures of `f` instead of failing, and read them back (empty for Decoded) |
 | `field_all`, `index_all` | `field_all[A](value: Dynamic, name: String, decoder) -> A fails DecodeErrors`, `index_all[A](n: Int, decoder) -> decoder` | `field` and `index` for a decoder that fails with DecodeErrors; the key or the position is added in front of the path of every failure |
 | `ObjectKey` | `trait ObjectKey: Ord { fn to_key(self) -> String; fn from_key(key: String) -> Self fails DecodeError }` | The keys of a Map written as Fields |
-| `string`, `bytes`, `bool`, `int`, `int64`, `float` | `fn(value: Dynamic) -> A fails DecodeError` | Read a value of a basic type. `bytes` reads only Binary. `int` and `int64` accept a number whose value is an integer (`1.0`, `1e3`) |
+| `string`, `bytes`, `bool`, `int`, `int64`, `uint8`, `uint`, `uint64`, `float` | `fn(value: Dynamic) -> A fails DecodeError` | Read a value of a basic type. `bytes` reads only Binary. The integer readers accept a number whose value is an integer in the range of the type (`1.0`, `1e3`) |
 | `list`, `optional`, `dict` | `fn(decoder) -> decoder` | Read Items, Null or a value, and Fields with each value read by `decoder` |
 | `index` | `index[A](n: Int, decoder) -> decoder` | Read the element `n` of Items. Fewer elements is a DecodeError |
 | `items` | `items(value: Dynamic, n: Int) -> List[Dynamic] fails DecodeError` | The elements of Items that has exactly `n` elements. Any other number is `DecodeError(expected: "n items", ...)` |
@@ -412,7 +488,7 @@ impl (`[trait.builtin]`): `impl Set[A: Eq]: Eq`, `impl Set[A: Show]: Show` (`Set
 | `object`, `variant` | `object(fields: List[(String, Dynamic)]) -> Dynamic`, `variant(tag: String, value: Option[Dynamic]) -> Dynamic` | Build Fields, and the form of an enum |
 | `kind` | `kind(value: Dynamic) -> String` | `"null"`, `"bool"`, `"number"`, `"text"`, `"items"`, `"fields"` or `"binary"` |
 
-impl: Bool, Int, Int64, Float, String, Bytes, Instant, Duration, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K: ObjectKey, V]` have Encode and Decode; String has ObjectKey. Bytes is encoded as Binary, and its Decode reads only Binary. An Instant is encoded as Text of `Instant.to_string`, and decoded from Text with `Instant.parse`. A value that is not Text fails with `DecodeError(expected: "text", ...)`, and Text that `Instant.parse` does not read fails with `DecodeError(expected: "date-time", actual: the value, path: [])`. A Duration is encoded as Text of `Duration.to_string`, and decoded from Text with `Duration.parse`, which also reads the ISO 8601 form. A value that is not Text, including a Number, fails with `DecodeError(expected: "text", ...)`, and Text that `Duration.parse` does not read fails with `DecodeError(expected: "duration", actual: the value, path: [])`. `Array[A]` and `Set[A]` are encoded as Items in their order, and decoded from Items; the Decode of `Set[A]` drops repeated elements. The Decode of `List[A]`, `Array[A]`, `Set[A]` and `Map[K, V]` defines `from_dynamic_all` to read every element or value and collect their failures, and that of `Option[A]` to read its value with `from_dynamic_all`. A Float that is NaN or ±Infinity is encoded as Null. None is encoded as Null, and Null decodes as None. As a field of an object, None leaves the key out (`to_field`), and a missing key decodes as None (`from_absent`, by its default).
+impl: Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Instant, Duration, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K: ObjectKey, V]` have Encode and Decode; the integer types are encoded as Number and decoded with the functions of the same names (`int`, `uint64`); String has ObjectKey. Bytes is encoded as Binary, and its Decode reads only Binary. An Instant is encoded as Text of `Instant.to_string`, and decoded from Text with `Instant.parse`. A value that is not Text fails with `DecodeError(expected: "text", ...)`, and Text that `Instant.parse` does not read fails with `DecodeError(expected: "date-time", actual: the value, path: [])`. A Duration is encoded as Text of `Duration.to_string`, and decoded from Text with `Duration.parse`, which also reads the ISO 8601 form. A value that is not Text, including a Number, fails with `DecodeError(expected: "text", ...)`, and Text that `Duration.parse` does not read fails with `DecodeError(expected: "duration", actual: the value, path: [])`. `Array[A]` and `Set[A]` are encoded as Items in their order, and decoded from Items; the Decode of `Set[A]` drops repeated elements. The Decode of `List[A]`, `Array[A]`, `Set[A]` and `Map[K, V]` defines `from_dynamic_all` to read every element or value and collect their failures, and that of `Option[A]` to read its value with `from_dynamic_all`. A Float that is NaN or ±Infinity is encoded as Null. None is encoded as Null, and Null decodes as None. As a field of an object, None leaves the key out (`to_field`), and a missing key decodes as None (`from_absent`, by its default).
 
 ### Std.Dynamic.Presence (`std/dynamic/presence.emel`) `[api.std.dynamic.presence]`
 
@@ -429,9 +505,9 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `Number` | `opaque type Number` | A decimal number of any size and precision: a sign, digits and an exponent. Two numbers that denote the same value are equal (`1.0` and `1e0`) |
 | `OutOfRange` | `error OutOfRange(number: Number)` | A number that the target type cannot hold |
 | `parse` | `parse(s: String) -> Number fails ParseError` | Read a number in the JSON grammar. Fails also when the exponent is outside the range of Int |
-| `from_int`, `from_int64` | `from_int(n: Int) -> Number`, `from_int64(n: Int64) -> Number` | Exact |
+| `from_int`, `from_int64`, `from_uint8`, `from_uint`, `from_uint64` | `from_int(n: Int) -> Number` and the same for each type | Exact |
 | `from_float` | `from_float(f: Float) -> Option[Number]` | None for NaN and ±Infinity |
-| `to_int`, `to_int64` | `to_int(n: Number) -> Int fails OutOfRange`, `to_int64(n: Number) -> Int64 fails OutOfRange` | Fails for a number that is not an integer or is outside the range |
+| `to_int`, `to_int64`, `to_uint8`, `to_uint`, `to_uint64` | `to_int(n: Number) -> Int fails OutOfRange` and the same for each type | Fails for a number that is not an integer or is outside the range |
 | `to_float` | `to_float(n: Number) -> Float` | The nearest Float |
 | `to_string` | `to_string(n: Number) -> String` | In the JSON grammar. An integer of up to 21 digits is written in full, a short fraction with a point, the rest with an exponent |
 
@@ -439,7 +515,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 
 | Declaration | Contents | Description |
 |---|---|---|
-| `Shape` | `enum Shape { Bool, Int, Int64, Float, String, Bytes, Any, List(Shape), Option(Shape), Map(key: Shape, value: Shape), Record(name: String, fields: List[Field]), Variants(name: String, variants: List[Variant]), Ref(String), Named(name: String, shape: Shape), Annotated(shape: Shape, notes: List[(String, Dynamic)]) }` | The shape of a type, without a value. The variants are named after the types they describe and are written with the module (`Shape.Int`, `Shape.List(Shape.String)`). `Any` is the shape of Dynamic. `Ref` is a record or enum that appears again inside itself. `Named` is a type known by its name with the shape of its contents (an opaque type). `Annotated` carries notes; a reader passes on the keys it does not know |
+| `Shape` | `enum Shape { Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Any, List(Shape), Option(Shape), Map(key: Shape, value: Shape), Record(name: String, fields: List[Field]), Variants(name: String, variants: List[Variant]), Ref(String), Named(name: String, shape: Shape), Annotated(shape: Shape, notes: List[(String, Dynamic)]) }` | The shape of a type, without a value. The variants are named after the types they describe and are written with the module (`Shape.Int`, `Shape.List(Shape.String)`). `Any` is the shape of Dynamic. `Ref` is a record or enum that appears again inside itself. `Named` is a type known by its name with the shape of its contents (an opaque type). `Annotated` carries notes; a reader passes on the keys it does not know |
 | `Field` | `type Field(name: String, shape: Shape)` | A field of a record or of named contents |
 | `Variant` | `type Variant(name: String, contents: Contents)` | A variant of an enum |
 | `Contents` | `enum Contents { NoFields, PositionalFields(List[Shape]), NamedFields(List[Field]) }` | The contents of a variant, in the form they are declared in |
@@ -457,7 +533,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `name_of` | `name_of(shape: Shape) -> String` | The name of the type as it is written (`Int`, `List[String]`, `Page[Member]`) |
 | `generic_name` | `generic_name(name: String, arguments: List[Shape]) -> String` | `name` followed by the names of `arguments` in brackets, or `name` alone without arguments |
 
-impl: Bool, Int, Int64, Float, String, Bytes, Instant, Duration, Dynamic, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K, V]` have Shaped. The shape of Instant is `Named("Instant", Shape.format(Shape.String, "date-time"))`. The shape of Duration is `Named("Duration", Shape.String)`. It has no `format` note, because the text that Encode writes (`1500ms`) is not an ISO 8601 duration. The shape of Bytes is `Bytes`, and the shapes of `Array[A]` and `Set[A]` are `List` of the shape of `A`. The impls of `List`, `Array`, `Set`, `Option` and `Map` pass `visiting` on to their type arguments.
+impl: Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Instant, Duration, Dynamic, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K, V]` have Shaped. The shape of Instant is `Named("Instant", Shape.format(Shape.String, "date-time"))`. The shape of Duration is `Named("Duration", Shape.String)`. It has no `format` note, because the text that Encode writes (`1500ms`) is not an ISO 8601 duration. The shape of Bytes is `Bytes`, and the shapes of `Array[A]` and `Set[A]` are `List` of the shape of `A`. The impls of `List`, `Array`, `Set`, `Option` and `Map` pass `visiting` on to their type arguments.
 
 The notes defined by `Std.Shape` are `"description"`, `"pattern"`, `"format"`, `"minimum"`, `"maximum"`, `"min_length"`, `"max_length"`, `"min_items"` and `"max_items"`, each with the value its function above writes. Notes are only described: the notes do not change which values a shape describes, and nothing in `Std.Shape` checks them. Other notes may be added with `annotate`.
 
@@ -544,9 +620,9 @@ The platform layer and the test layer (`[lib.layers]`). What the process has exa
 | `exit_code_to_int` | `exit_code_to_int(code: ExitCode) -> Int` | The number of the exit code. Implemented in Emela |
 | `EXIT_SUCCESS` | `const EXIT_SUCCESS: ExitCode` | `exit_code(0)` |
 | `EXIT_FAILURE` | `const EXIT_FAILURE: ExitCode` | `exit_code(1)` |
-| `Process` | `layer Process { Platform, SystemArgs, SystemStdin, SystemStdout, SystemStderr, SystemEnv, SystemFileSystem, SystemTcp }` | Platform and the System handlers that need a process. Requires Async and ProcessHost (`[effect.host]`) |
+| `Process` | `layer Process { Platform, SystemArgs, SystemStdin, SystemStdout, SystemStderr, SystemEnv, SystemFileSystem, SystemTcp }` | Platform and the System handlers that need a process. Requires the host effect Async and the host kind ProcessHost (`[effect.host]`) |
 
-- The System handlers of this section require `ProcessHost` (`[effect.host]`).
+- The System handlers of this section require the host kind `ProcessHost` (`[effect.host-kind]`).
 
 Args:
 
@@ -644,7 +720,7 @@ fn main() {
 | `Env` | `effect Env { fn get(name: String) -> Option[String] }` | The value of an environment variable. `None` if it is not set. An empty value is `Some("")` |
 | `SystemEnv` | `handler SystemEnv: Env` | Reads `process.env` on JS and `getenv` on native. Has no state |
 
-- The System handler requires `ProcessHost` (`[effect.host]`).
+- The System handler requires the host kind `ProcessHost` (`[effect.host-kind]`).
 - `get` of SystemEnv sees only names set as environment variables of the process. Even on the JS host, it does not pick up names from the object prototype (such as `toString`) as values.
 
 ### Std.Task (`std/task.emel`) `[api.std.task]`
@@ -844,7 +920,7 @@ pub fn read_exact(conn: Connection, n: Int) -> Bytes fails ConnectionClosed | Tc
 - The release of `SystemTcp` closes the connections it opened that are still open. A connection can be used only inside the with of the handler that opened it. Passing a connection to an operation, `close` included, after that with has ended, or passing it to another handler than the one that opened it, is a defect (``a connection was used outside the with of the handler that opened it``).
 - Two concurrent `read`s on the same connection, or two concurrent `write`s, are a defect (``two reads of a connection ran at once``, ``two writes of a connection ran at once``). A `read` and a `write` on the same connection MAY run concurrently.
 - Tcp is not Immediate (`[type.effect-bound]`), so it cannot be used inside the callback of an external function.
-- `SystemTcp` requires ProcessHost (`[effect.host]`): a page of a web browser has no TCP. It uses `node:net` and `node:tls` on JS. On native it resolves names with `getaddrinfo` on another thread and waits on non-blocking sockets with `em_on_readable` and `em_on_writable` (`[ext.c-host]`). On WASM it uses `wasi:sockets@0.3.0`, and performs TLS inside the component (`[target.wasm.external]`). `upgrade_tls` has no native implementation yet, and calling it on native is a compile error (E5001).
+- `SystemTcp` requires the host kind ProcessHost (`[effect.host-kind]`): a page of a web browser has no TCP. It uses `node:net` and `node:tls` on JS. On native it resolves names with `getaddrinfo` on another thread and waits on non-blocking sockets with `em_on_readable` and `em_on_writable` (`[ext.c-host]`). On WASM it uses `wasi:sockets@0.3.0`, and performs TLS inside the component (`[target.wasm.external]`). `upgrade_tls` has no native implementation yet, and calling it on native is a compile error (E5001).
 
 impl (`[trait.derive]`): Every error has `derive Show` (their contents are shown when they reach main or a test; `[dyn.error]`).
 
@@ -867,7 +943,7 @@ The platform layer and the test layer (`[lib.layers]`). Handles only text (UTF-8
 | `TestFiles` | `type TestFiles(files: List[(String, String)], directories: List[String])` | The state of TestFileSystem. files is in path order. The ancestors of files and directories are also treated as directories |
 | `TestFileSystem` | `handler TestFileSystem: FileSystem` | Kept in `State[TestFiles]` and resumes immediately. Errors follow the same rules as SystemFileSystem. Does not raise FileAccessDenied, InvalidText, or FileSystemFailure |
 
-- The System handler requires `ProcessHost` (`[effect.host]`).
+- The System handler requires the host kind `ProcessHost` (`[effect.host-kind]`).
 - SystemFileSystem maps host errors as follows. ENOENT and ENOTDIR are FileNotFound, EACCES and EPERM are FileAccessDenied, and everything else is FileSystemFailure (message is the host's text). However, EISDIR in read_text, write_text, and append_text is IsADirectory; ENOTDIR in list_directory is NotADirectory; ENOTDIR and EEXIST in create_directory are NotADirectory; and ENOTEMPTY and EEXIST in remove are DirectoryNotEmpty.
 - exists and is_directory look at the target that a symbolic link points to. remove does not follow symbolic links and deletes the link itself.
 - An operation of FileSystem is not canceled partway when the waiting fiber is interrupted.
@@ -906,7 +982,7 @@ The value layer (`[lib.layers]`). Pure functions that build path strings. Only `
 
 | Declaration | Contents | Description |
 |---|---|---|
-| `Platform` | `layer Platform { SystemConsole, SystemClock, SystemRandom, SystemHttp }` | The System handlers that every host has. Requires no host effect other than Async. To replace some of them, list the replacements after it, as in `with Platform, TestClock { ... }` |
+| `Platform` | `layer Platform { SystemConsole, SystemClock, SystemRandom, SystemHttp }` | The System handlers that every host has. Requires no host kind. To replace some of them, list the replacements after it, as in `with Platform, TestClock { ... }` |
 
 - The order of the list has no meaning (`[effect.layer]`). SystemClock and SystemHttp require Async, so Async remains in the R of `with Platform { ... }`. In main and test functions, the runtime provides Async.
 

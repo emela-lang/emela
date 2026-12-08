@@ -130,7 +130,9 @@ fn opener() -> () fails Missing uses { Files } {
 "#));
 }
 
-/// E4105, E4106, E4011, E4001 and E4002 for handler members.
+/// E4105 (a handler member as an item of a layer, a bound layer), E4106, E4011, E4001 and E4002
+/// for handler members. An item without a name that opens a handler member is not E4105
+/// (`[effect.with]`).
 #[test]
 fn handler_member_errors() {
     insta::assert_snapshot!(run(r#"
@@ -238,6 +240,54 @@ fn g() -> () uses { Quick, Slow } {
 "#));
 }
 
+/// An item without a name that opens a `suspend handler` member, and the right of `by` that opens
+/// one, may suspend in the body of an fn operation (E4303, `[effect.decl]`). It does only when it
+/// is opened: a later item that overrides it leaves it unopened (`[effect.with]`), even where the
+/// body requires an effect that is not Immediate.
+#[test]
+fn suspending_member_items_without_a_name() {
+    insta::assert_snapshot!(run(r#"
+effect Slow {
+  suspend handler Open(path: String): ReadFile
+}
+
+effect Run {
+  fn run() -> Int
+}
+
+handler Plain: ReadFile {
+  fn read(max) { max }
+}
+
+fn first() -> Int uses { ReadFile } {
+  file <- ReadFile
+  file.read(1)
+}
+
+# Slow, which is not Immediate, is in the R of the body.
+fn count() -> Int uses { Slow } { 0 }
+
+handler Overridden: Run {
+  fn run() { with Slow.Open("a"), Plain { first() + count() } }
+}
+
+handler Opened: Run {
+  fn run() { with Plain, Slow.Open("a") { first() } }
+}
+
+effect Source of ReadFile
+
+fn source() -> Int uses { Source } {
+  file <- Source
+  file.read(1)
+}
+
+handler Labelled: Run {
+  fn run() { with Source by Slow.Open("a") { source() } }
+}
+"#));
+}
+
 /// An operation of a capability in a field of `self` is not required by name, but it counts as
 /// its effect for suspension: an fn operation that calls a suspend fn through a field is E4303.
 /// In release, a suspend fn called that way makes Async a requirement, so that the `with` shows
@@ -288,6 +338,272 @@ handler ClosingLocal(inner: use Slow): Console {
 
 fn closing_local(s: use Slow) -> () {
   with ClosingLocal(inner: s) { (use Console).print_line("x") }
+}
+"#));
+}
+
+/// An item without a name that opens a handler member provides effects(M) by name in the body
+/// (`[effect.with]`, `[type.rules]`): `(Re ∖ effects(M)) ∪ { E } ∪ Ra`, with `{ c }` for
+/// `c.M(a)` and `{ L }` for `L.M(a)` through a label. Both effects of a member of several
+/// effects are provided, and so is a label of effects(M) declared `default` (`[effect.label]`).
+/// The E of the init of M is the E of the `with`.
+#[test]
+fn member_items_without_a_name() {
+    insta::assert_snapshot!(run(r#"
+effect Query {
+  fn query(sql: String) -> Int
+}
+
+effect Execute {
+  fn execute(sql: String) -> ()
+}
+
+effect Db {
+  handler Lock(path: String): Query + Execute
+}
+
+effect Audit of Files
+
+effect Traced of ReadFile default
+
+fn first() -> Int uses { ReadFile } {
+  file <- ReadFile
+  file.read(1)
+}
+
+fn traced() -> Int uses { Traced } {
+  file <- Traced
+  file.read(2)
+}
+
+fn by_effect(path: String) {
+  with Files.Open(path) { first() }
+}
+
+fn by_capability(fs: use Files) {
+  with fs.Open("a") { first() }
+}
+
+fn by_label() {
+  with Audit.Open("a") { first() }
+}
+
+fn several() {
+  with Db.Lock("a") {
+    execute <- Execute
+    query <- Query
+    execute.execute("b")
+    query.query("c")
+  }
+}
+
+fn with_default() {
+  with Files.Open("a") { first() + traced() }
+}
+
+fn provided_here() {
+  with MemFiles, Files.Open("a") { first() } escape {
+    Missing -> 0
+  }
+}
+"#));
+}
+
+/// An item without a name that opens a handler member takes part in the precedence among the
+/// items without a name (`[effect.with]`): a later item that provides the same effect overrides
+/// it, and then M is not opened (its init's E, its arguments' E and R, and the requirement of
+/// Files are not those of the `with`); it overrides an earlier item. Its effects meet the
+/// requirements of the other items of the same `with`, in either order (`[dyn.with]`). An
+/// overridden item does not use the label it opens M through, so W4201 for that label when
+/// nothing else uses it (`[effect.label]`). A named item that opens a handler member provides
+/// nothing by name.
+#[test]
+fn member_items_and_precedence() {
+    insta::assert_snapshot!(run(r#"
+error Bad
+
+effect Audit of Files
+
+fn arg() -> String fails Bad uses { Console } { "a" }
+
+handler Plain: ReadFile {
+  fn read(max) { max }
+}
+
+handler Counting: Console {
+  fn print_line(s) {
+    file <- ReadFile
+    _ = file.read(1)
+  }
+}
+
+fn first() -> Int uses { ReadFile } {
+  file <- ReadFile
+  file.read(1)
+}
+
+fn overridden() {
+  with Files.Open(arg()), Plain { first() }
+}
+
+fn overriding() -> Int fails Missing uses { Files } {
+  with Plain, Files.Open("a") { first() }
+}
+
+fn meets_after() -> () fails Missing uses { Files } {
+  with Files.Open("a"), Counting {
+    console <- Console
+    console.print_line("x")
+  }
+}
+
+fn meets_before() -> () fails Missing uses { Files } {
+  with Counting, Files.Open("a") {
+    console <- Console
+    console.print_line("x")
+  }
+}
+
+fn named() -> Int fails Missing uses { Files, ReadFile } {
+  with f = Files.Open("a") { first() + f.read(1) }
+}
+
+fn label_overridden() -> Int {
+  with Audit by MemFiles, Audit.Open("a"), Plain { first() }
+}
+
+fn label_used() -> Int fails Missing uses { Files } {
+  with Audit by Files, Audit.Open("a") { first() }
+}
+"#));
+}
+
+/// `L by F.M(a)` and `L by c.M(a)` open M and plug the handler opened into L
+/// (`[effect.label]`, `[type.rules]`): the item provides only L, not effects(M) nor their labels
+/// declared `default`, and requires F or c. E4203 when
+/// effects(M) does not contain the underlying effect of L, E4204 for `by` written twice for L,
+/// W4201 when L is never used. `x = L by F.M(a)` binds x to a capability of L and provides
+/// nothing by name. A member with parameters written without arguments is E4104, without a name
+/// and on the right of `by`.
+#[test]
+fn member_items_right_of_by() {
+    insta::assert_snapshot!(run(r#"
+effect Query {
+  fn query(sql: String) -> Int
+}
+
+effect Execute {
+  fn execute(sql: String) -> ()
+}
+
+effect Db {
+  handler Lock(path: String): Query + Execute
+}
+
+effect Source of ReadFile
+
+effect Reads of Query
+
+effect Traced of ReadFile default
+
+fn copy() -> Int uses { Source } {
+  file <- Source
+  file.read(1)
+}
+
+fn first() -> Int uses { ReadFile } {
+  file <- ReadFile
+  file.read(1)
+}
+
+fn by_effect(path: String) {
+  with Source by Files.Open(path) { copy() }
+}
+
+fn by_capability(fs: use Files) {
+  with Source by fs.Open("a") { copy() }
+}
+
+fn not_by_name() {
+  with Source by Files.Open("a") { copy() + first() }
+}
+
+fn of_several() {
+  with Reads by Db.Lock("a") {
+    reads <- Reads
+    reads.query("b")
+  }
+}
+
+fn named() {
+  with s = Source by Files.Open("a") { s.read(1) + copy() }
+}
+
+fn mismatch() {
+  with Source by Db.Lock("a") { copy() }
+}
+
+fn twice() {
+  with Source by Files.Open("a"), Source by Files.Open("b") { copy() }
+}
+
+fn unused() {
+  with Source by Files.Open("a") { 0 }
+}
+
+fn traced() -> Int uses { Traced } {
+  file <- Traced
+  file.read(1)
+}
+
+fn no_default() {
+  with Source by Files.Open("a") { copy() + traced() }
+}
+
+fn no_args() {
+  with Files.Open { first() }
+  with Source by Files.Open { copy() }
+}
+"#));
+}
+
+/// `L by F.M(a)` where M belongs to an effect with type parameters that the arguments do not
+/// determine (`[effect.label]`): effects(M) fit the underlying effect of L, so the item provides L
+/// and requires F for the type arguments of L. Without a name, effects(M) fit the effects the body
+/// uses.
+#[test]
+fn member_items_right_of_by_with_type_parameters() {
+    insta::assert_snapshot!(run(r#"
+effect Log[T] {
+  fn put(x: T) -> ()
+}
+
+effect Store[T] {
+  handler Logger(): Log[T]
+}
+
+effect IntLog of Log[Int]
+
+fn logs() uses { IntLog } {
+  l <- IntLog
+  l.put(3)
+}
+
+fn puts() uses { Log[Int] } {
+  l <- Log[Int]
+  l.put(4)
+}
+
+fn by_effect() {
+  with IntLog by Store.Logger() { logs() }
+}
+
+fn named() {
+  with l = IntLog by Store.Logger() { l.put(1) }
+}
+
+fn without_a_name() {
+  with Store.Logger() { puts() }
 }
 "#));
 }

@@ -798,7 +798,7 @@ fn doctor(path: &Path, target: Option<TargetArg>, format: DoctorFormatArg) -> Ex
 
 fn lsp() -> ExitCode {
     // Use the same frontend as `check` so the diagnostics are the same.
-    match emela_lsp::run_stdio(Typecheck::default) {
+    match emela_lsp::run_stdio(VERSION, Typecheck::default) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("emela lsp: {err}");

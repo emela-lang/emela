@@ -29,7 +29,7 @@ where
         &mut self,
         params: &lsp::GotoDefinitionParams,
     ) -> Option<lsp::GotoDefinitionResponse> {
-        let at = self.check_at(&params.text_document_position_params)?;
+        let at = self.check_at_or_copy(&params.text_document_position_params)?;
         let target = F::type_definition(&at.program, &at.analysis, at.file, at.offset)?;
         Some(lsp::GotoDefinitionResponse::Scalar(
             self.location(&at.analysis, target)?,

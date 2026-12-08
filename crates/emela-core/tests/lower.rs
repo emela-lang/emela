@@ -202,6 +202,33 @@ fn range(from: Int, to: Int) -> List[Int] {
     insta::assert_snapshot!(dump(&m));
 }
 
+/// A loop expression is lowered as a local fn called in place: it becomes a function of the
+/// module that takes what it captures first, and its calls to itself come out as a loop
+/// (`[fn.loop]`).
+#[test]
+fn loop_exprs_are_lifted() {
+    let m = lower_files(&[(
+        "main.emel",
+        "\
+fn main() -> Int { count(10) }
+
+fn count(limit: Int) -> Int {
+  loop go(n: 0, acc: 0) {
+    if n == limit { acc } else { go(n + 1, acc + 1) }
+  }
+}
+",
+    )]);
+    let (_, go) = m
+        .functions
+        .iter()
+        .find(|(_, f)| f.name == "count$go")
+        .unwrap_or_else(|| panic!("{}", dump(&m)));
+    assert_eq!(go.params.len(), 3, "{}", dump(&m));
+    assert!(matches!(go.body, Expr::Loop { .. }), "{}", dump(&m));
+    insta::assert_snapshot!(dump(&m));
+}
+
 #[test]
 fn ctors_carry_field_names_and_types() {
     let m = lower_files(&[(
@@ -298,7 +325,7 @@ fn main() {
 fn area(s: Shape) -> Float {
   s match {
     Circle(r) -> r * r * 3.0
-    Rect(width: w, ..) if w > 10.0 -> 0.0
+    Rect(width: w, ..) where w > 10.0 -> 0.0
     Rect(width: w, height: h) -> w * h
     Empty -> 0.0
   }
@@ -429,7 +456,7 @@ fn classify(n: Int) -> String {
   n match {
     LIMIT -> \"limit\"
     0 -> \"zero\"
-    m if m > 100 -> \"big\"
+    m where m > 100 -> \"big\"
     _ -> \"other\"
   }
 }
@@ -471,7 +498,7 @@ fn find(id: Int) -> Int fails NotFound | Unauthorized {
 
 fn main() {
   a = find(1) escape {
-    NotFound(id:) if id > 5 -> id
+    NotFound(id:) where id > 5 -> id
     Unauthorized -> fail NotFound(id: 0)
   }
   b = Some(1) |> Option.or_fail(Unauthorized)
@@ -627,14 +654,14 @@ handler Pool(url: String, n: Int): Users {
   init {
     u = (use Config).url()
     if u == \"\" { fail Down }
-    Pool(n: 1, ..Pool(url: u, n: 0))
+    Self(url: u, n: 1)
   }
   release { dbg(self.url) }
   fn find(id) { self.url }
 }
 
 handler Spare: Users {
-  init { Spare }
+  init { Self }
   fn find(id) { \"spare\" }
 }
 
@@ -680,7 +707,7 @@ effect Execute {
 }
 
 handler Tx(conn: Int): Execute + Query {
-  init { Tx(conn: 1) }
+  init { Self(conn: 1) }
   release { dbg(self.conn) }
   fn query(sql) { self.conn }
   fn execute(sql) { () }
@@ -725,12 +752,12 @@ effect Users {
 }
 
 handler Env(url: String): Config {
-  init(url: String) { Env(url:) }
+  init(url: String) { Self(url:) }
   fn url() { self.url }
 }
 
 handler Pool(url: String): Users {
-  init(n: Int) { Pool(url: (use Config).url()) }
+  init(n: Int) { Self(url: (use Config).url()) }
   fn find(id) { self.url }
 }
 

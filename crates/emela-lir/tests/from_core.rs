@@ -144,9 +144,9 @@ enum Shape {
 
 fn describe(s: Shape, n: Int) -> String {
   (s, n) match {
-    (Circle(radius:), _) if radius > 10.0 -> \"big circle\"
+    (Circle(radius:), _) where radius > 10.0 -> \"big circle\"
     (Circle(_), 0) -> \"circle zero\"
-    (Group([Rect(w, _), ..rest]), k) if k > 1 -> \"group of rect\"
+    (Group([Rect(w, _), ..rest]), k) where k > 1 -> \"group of rect\"
     (Group([]), _) -> \"empty group\"
     (_, 1) -> \"one\"
     _ -> \"other\"
@@ -217,7 +217,7 @@ effect Pool {
 }
 
 handler Counted(n: Int): Pool {
-  init { Counted(n: 1) }
+  init { Self(n: 1) }
   release { dbg(self.n) }
   fn get() { self.n }
 }
@@ -326,7 +326,7 @@ effect Wait {
 }
 
 handler Later: Wait {
-  init { Later }
+  init { Self }
   release { (use Wait).wait() }
   suspend fn wait(resume) { resume(()) }
 }

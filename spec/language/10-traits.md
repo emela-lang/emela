@@ -50,7 +50,7 @@ impl Pair[A: Eq, B: Eq]: Eq {
 - An impl of a type with type parameters writes the bounds on the type parameters in its head (`impl Map[K: Eq, V: Eq]: Eq`). Inside the impl, the functions of a trait can be used only on values of type parameters that have that bound (E3302 if the bound is not written).
 - The head can contain only the name of the type and a list of distinct type parameters. `impl List[Int]: Show` and `impl Pair[A, A]: Eq` cannot be written (E3303). A duplicate type parameter in the head, and a type parameter with the same name as an existing type (the Int in `impl List[Int]: Show`), are E3303, not E2103 or W2101, and the diagnostic points at the whole head. So for one pair of a type and a trait there is only one impl regardless of type arguments, and impls never overlap.
 - Writing `impl Show for User` or `impl[A: Eq] Box[A]: Eq` is a compile error (E1402), which shows the forms `impl User: Show` and `impl Box[A: Eq]: Eq`. The diagnostic points from `impl` to the end of the head (before the `{` of the body). The bounds of the leading type parameters are shown moved onto the type parameters of the same name after the type. If the type has no list of type parameters, the leading list is attached as it is (`impl[A: Eq] Box: Eq` is shown as `impl Box[A: Eq]: Eq`). The implementation continues checking with the rewritten head.
-- Parameter and return types are determined by the trait declaration, so they are not written. The number of parameters MUST be the same as in the declaration (E3101). Writing an fn with the same name twice in an impl is a compile error (E2103). Inside an impl fn, the type parameters of the impl head can be written, but the type parameters of the trait function itself cannot.
+- Parameter and return types are determined by the trait declaration. The return type is not written. A parameter other than `self` is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives (E3001). The labels of named arguments in a call are the parameter names of the trait declaration, not those of the impl. The number of parameters MUST be the same as in the declaration (E3101). Writing an fn with the same name twice in an impl is a compile error (E2103). Inside an impl fn, the type parameters of the impl head can be written, but the type parameters of the trait function itself cannot.
 - Every trait method without a default implementation MUST be implemented. If any is missing, it is a compile error (E3301) that lists all the missing methods.
 - The primary location of E3301 is the head of the impl (from `impl` to the end of the trait name, as in `impl User: Show`). It does not include the `{` of the body or the whitespace before it. The language server's quickfix (`[lsp.code-action]`) appears when the cursor is in this location.
 - For one pair of a type and a trait, there is only one implementation in the whole program (a second one is E3305).
@@ -168,19 +168,19 @@ Function types do not satisfy Eq, Ord or Show.
 
 Ord's `compare` is a total order, and it returns `Equal` only when `==` is True. Float cannot keep this promise, so it does not satisfy Ord.
 
-- Float's `<` `<=` `>` `>=` are built-in operators that do not go through Ord, and they follow IEEE 754 comparison (every comparison with `NaN` is False). Comparisons on Int, Int64, String and Bool give the same results as their Ord implementations.
+- Float's `<` `<=` `>` `>=` are built-in operators that do not go through Ord, and they follow IEEE 754 comparison (every comparison with `NaN` is False). Comparisons on Int, Int64, UInt8, UInt, UInt64, String and Bool give the same results as their Ord implementations.
 - Comparisons inside generic functions go through Ord. Float cannot be passed to a type parameter with `[A: Ord]`, so the same `<` never gives different answers inside and outside a generic function.
 - When a total order on Float is needed, pass `Float.compare` as a function (`List.sort_by(xs, Float.compare)`). It makes `NaN` the largest, and treats two `NaN`s, and `0.0` and `-0.0`, as Equal.
 
 The traits of primitive types, tuples, List and Option are as follows.
 
-- Int, Int64, String and Bool satisfy Eq, Ord and Show. Float satisfies Eq and Show, and does not satisfy Ord.
+- Int, Int64, UInt8, UInt, UInt64, String and Bool satisfy Eq, Ord and Show. Float satisfies Eq and Show, and does not satisfy Ord.
 - Tuples, List and Option satisfy a trait when their element types satisfy it (Eq of `List[A]` requires `A: Eq`). Ord compares lexicographically.
 - The compiler owns the implementations for primitive types and tuples. The implementations for List and Option are written as impls in the core source (`impl List[A: Eq]: Eq`).
 - Comparing and displaying a type that consists only of derived implementations MAY be executed by a process that walks the structure of the value instead of calling the generated impls. The result is the same.
 - Bool's Show is `True` / `False` (the constructor names).
 - The digits of Float's Show are the shortest sequence of decimal digits d₁d₂…dₖ that reads back into binary64 as the original value. If several candidates have the same length, the one closest to the original value is chosen. Writing the value as 0.d₁d₂…dₖ × 10ⁿ, decimal-point notation is used when -6 < n ≤ 21, and exponent notation is used otherwise (d₁.d₂…dₖ followed by `e` and the signed n − 1, with no decimal point when k is 1). Finite integral values get `.0` (`1.0`). Other values take forms such as `1e+21`, `-2.5e-8`, `Infinity` and `NaN`. WASM produces the same strings.
-- Int64's Show has no suffix.
+- The Show of Int64, UInt8, UInt and UInt64 is the decimal digits with no suffix.
 - String's Ord is the lexicographic order of Unicode code points (not the order of the encoding. 16.2).
 - Float's Eq follows IEEE 754 comparison. `NaN` is not equal even to itself, and `0.0 == -0.0`.
 - Float's `-0.0` is displayed as `0.0`.

@@ -11,6 +11,7 @@ This appendix defines the externally visible behavior of the `emela` command. `e
 - `EMELA_NODE` is deprecated. When it is read, W9101 is reported, also when `EMELA_JS_HOST` is set and takes precedence. It is read until the minor version after the one that deprecates it.
 - For `js`, before starting the program, the command reads the version of the JS host by starting it with `--input-type=module -e` and a module that writes `bun <process.versions.bun>` when `process.versions.bun` is defined, and `node <process.versions.node>` otherwise. A host that wrote `bun` is Bun, and is compared with the minimum version of Bun that `[target]` requires; a host that wrote `node` is compared with the minimum version of Node. When the version is older than the minimum, it is E9101 and the program is not started: the message is ``` `<executable>` is <Host> <version>, but target `js` needs <Host> <minimum> or later ```, with the note `install Node.js 22 or later or Bun 1.4.3 or later, or set EMELA_JS_HOST to a newer JS host`. `<executable>` is the command of the JS host, `<Host>` is `Node` or `Bun`, `<version>` is the version written by the host, and `<minimum>` is the minimum that `[target]` gives for that host. If the version cannot be read, including when the host cannot be started, the program is started. The same check is made by `emela test` (`[cmd.test]`).
 - For `native`, the command writes the executable `main` and the header `emela.h` to the output directory, with other implementation-defined files (`[target.native.output]`). The C compiler is chosen as in `[target.native.cc]` (E9101, E9103).
+- `build` and `run` take the flag `--profile`, which makes a profiling build, and for `run` runs the program under a sampling profiler (`[cmd.profile]`). `check` does not take it.
 - The exit code is as follows.
   - 1 if the diagnostics include an error. 0 if there are only warnings.
   - When `run` reaches the program, the exit code of the program: 0, or the value of the `ExitCode` that `main` returned (`[dyn.error]`), when main ends with a value; 1 for an error (14.3); 101 for a defect (7.5); 130 for an interruption (14.5); 141 for a write to a closed standard output (`[api.std.process]`).
@@ -73,6 +74,43 @@ Diagnostics and help:
 - The form and destination of diagnostics are in Appendix A (`[diag]`).
 - The text of `--help` is written in English.
 
+## Profiling `[cmd.profile]`
+
+`emela build --profile`, `emela run --profile` and `emela test --profile` (`[cmd.test.target]`) make a profiling build of the program. `run` and `test` then run it under a sampling profiler of the operating system and report where its time goes, by Emela function.
+
+```
+emela build --profile [path]
+emela run --profile [path] [-- args...]
+emela test --profile [path] [filter]
+```
+
+Targets:
+
+- `--profile` is supported only with `--target native`. With another build target it is an error in the command-line arguments, reported in the same way as an unknown value of `--target`, and nothing is built.
+- It works on the platforms that the native target supports (`[target]`). The profiler is `sample` on macOS and `perf` on Linux.
+
+The profiling build:
+
+- The program is built as without `--profile`, at the same optimisation level, with these additions:
+  - The C compiler is also given the options that produce debug information and keep frame pointers (`[target.native.cc]`).
+  - The symbol of each function of the executable that comes from an Emela function starts with the path of that function in the program (`Main.fib`). What follows the path (how copies made by monomorphisation are told apart, for example) is unspecified. A profiler, a debugger or a backtrace started by the user shows these names without help from the command.
+- The program behaves as without `--profile`: its output and its exit code are the same (`[cmd.build]`, `[cmd.test.exit]`).
+- The output directory is the same as without `--profile`. A later build without `--profile` replaces the executable.
+- `build --profile` stops after building. `run --profile` and `test --profile` go on as follows.
+
+Running:
+
+- The command starts the program under the profiler, which samples the call stack at a fixed interval. The interval is implementation-defined. The profile MAY miss the first moments of the program, before the profiler is attached to it.
+- When the program ends, the command writes the profile to the output directory and prints a summary to standard error. It does so however the program ends (with a value, an error, a defect or an interruption), and the exit code is the exit code of the program.
+- When the profiler cannot be started, it is E9101. When it starts but fails, or the operating system does not allow it to sample the program, it is E9104. In both cases the exit code is 1.
+- A frame of the profile is an Emela function, named by its path in the program (`Main.fib`) and located at its definition. The profile does not need to resolve lines inside a function.
+- A function that the compiler inlined into another appears either as a frame of its own, marked as inlined, or counted in the function it was inlined into. Which inlining is shown as its own frame is implementation-defined.
+- Frames of the runtime and of the C library are counted, and each is named as one group (`<runtime>`, `<libc>`), not by its symbol.
+- The summary lists the functions with the most samples in which they are the innermost Emela frame (self time), with the number of samples, their share of all samples, the location of the function, and whether it was inlined. It also shows the total number of samples, and says so in one line when there are too few for the shares to mean much; the threshold is implementation-defined.
+- With `test --profile`, the whole test process is profiled as one run (`[target.native.run]`), and the summary also lists the elapsed time of each test, longest first. The output of the reporter (`[cmd.test.reporter]`) on standard output does not change.
+- The command MAY write other files next to the profile, to view it (a page for a browser, for example).
+- The names and formats of the profile and of these files, and the layout of the summary, are unspecified, and any version MAY change them. `--profile` is not an experimental feature (`[intro.experimental]`) and is not read from `Pome.toml`: it does not change the meaning of the program.
+
 ## emela doctor `[cmd.doctor]`
 
 - Reports, for each build target, whether the external programs it uses can be found and started and whether their versions are new enough, and reports the routes used to fetch Pomes. It installs nothing, changes no environment variables, and does not go to the network.
@@ -90,7 +128,7 @@ Diagnostics and help:
 - A program passes or fails with one of these reasons: it was not found, it could not be started, its version is older than required, or its version could not be read. A program whose version could not be read passes, as in `[target.wasm.run]`.
 - The Pome section reports the values in effect of `EMELA_POMEPROXY` and `EMELA_POMESUMDB`, the number of prefixes in `EMELA_POMEPRIVATE` (`[module.pome]`), and whether git starts. The prefixes themselves are not written, so that the output can be pasted into a public report. git is required when `EMELA_POMEPRIVATE` is set or when `direct` is the only entry of `EMELA_POMEPROXY`. The userinfo part of a URL (`user:token@`) is written as `***@`. Nothing is fetched and no proxy is contacted.
 - Output without `--format`, written to standard output:
-  - The first line is the same as `emela --version`, followed by a blank line.
+  - The first line is the same as `emela --version`. When `EMELA_LIB_DIR` is set (`[cmd.lib-dir]`), it is followed by a line `EMELA_LIB_DIR=<value>`. Then a blank line.
   - For each target in the order `js`, `native`, `wasm`, a line with the target's name, followed by ` (required)` when required. Under it, one line per program, indented by two spaces: `ok`, `missing`, `too-old` or `failed`, then the program's name and version and the executable resolved in parentheses, or a sentence that names the target and the program that it lacks. A program that fails is followed by a line with the help of the diagnostic that the command using it would report (E9101, E9101, E9101), aligned with the sentence.
   - Then a blank line and the Pome section in the same form.
   - Color is used under the same conditions as diagnostics (`[diag]`). When it is, the first of the two spaces before `ok` is written as `✓`, and the first of the two spaces before `missing`, `too-old` and `failed` as `✗`. Without color, the lines are as described above.
@@ -99,6 +137,7 @@ Diagnostics and help:
   ```json
   {
     "emela": "0.28.0+4e84642",
+    "lib_dir": null,
     "targets": [
       {
         "target": "wasm",
@@ -124,8 +163,18 @@ Diagnostics and help:
   }
   ```
 
-  `status` is one of `ok`, `missing`, `too-old` and `failed`. `executable` is the absolute path when the program was found, and the name that was looked up otherwise. Keys may be added in later versions; existing keys keep their meaning.
+  `lib_dir` is the value of `EMELA_LIB_DIR` when it is set, and `null` otherwise. `status` is one of `ok`, `missing`, `too-old` and `failed`. `executable` is the absolute path when the program was found, and the name that was looked up otherwise. Keys may be added in later versions; existing keys keep their meaning.
 - The exit code is 0 when every program of every required target passes and git passes when it is required, and 1 otherwise.
+
+## Core and std from a directory `[cmd.lib-dir]`
+
+- When the environment variable `EMELA_LIB_DIR` is set and not empty, its value names a directory, and every command reads the sources of the bundled core and std, together with the host files that their `@external` names (`.mjs`, `.c`), from that directory instead of the copies built into the compiler. A relative path is resolved against the current directory.
+- The directory has the layout of the bundled sources: `core/list.emel`, `std/console.emel`, `std/console.mjs`.
+- The set of bundled modules does not change. For each module that the compiler bundles, the command reads the file at that module's path; other files in the directory are not read. A module is added to core or std only by a change to the compiler.
+- The sources read from the directory are the bundled core and std in every respect: `@intrinsic` and `@internal` are allowed in them (3.5), and `emela --version` prints the same version.
+- A file of the directory that is missing is E9001, and one that cannot be read is E9002. The command does not fall back to the copies built into the compiler.
+- No command warns that the variable is set; `emela doctor` reports its value (`[cmd.doctor]`).
+- The variable is for developing core and std. Its behavior MAY change in any release without deprecation.
 
 ## emela fmt `[cmd.fmt]`
 

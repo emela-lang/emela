@@ -123,7 +123,7 @@ effect Name {
 }
 
 handler Res(label: String): Name {
-  init { Res(label: "res") }
+  init { Self(label: "res") }
   fn name() { self.label }
   release { dbg("release #{self.label}") }
 }
@@ -179,7 +179,7 @@ effect Name {
 }
 
 handler Res: Name {
-  init { Res }
+  init { Self }
   fn name() { "res" }
   release { dbg("release res") }
 }
@@ -231,7 +231,7 @@ effect Name {
 }
 
 handler Res: Name {
-  init { Res }
+  init { Self }
   fn name() { "res" }
   release { dbg("release res") }
 }
@@ -373,13 +373,13 @@ effect Name {
 }
 
 handler ResMiddle: Name {
-  init { ResMiddle }
+  init { Self }
   fn name() { "middle" }
   release { dbg("release middle") }
 }
 
 handler ResOuter: Name {
-  init { ResOuter }
+  init { Self }
   fn name() { "outer" }
   release { dbg("release outer") }
 }
@@ -436,7 +436,7 @@ effect Name {
 }
 
 handler Boom: Name {
-  init { Boom }
+  init { Self }
   fn name() { "boom" }
   release {
     dbg("release boom")
@@ -532,7 +532,7 @@ effect Name {
 }
 
 handler Res: Name {
-  init { Res }
+  init { Self }
   fn name() { "res" }
   release { dbg("release res") }
 }
@@ -583,26 +583,43 @@ fn many_suspension_points_run() {
     assert!(run.stderr.contains("\"release res\""), "{}", run.stderr);
 }
 
+/// Runs `f` on a thread with a 16 MiB stack.
+///
+/// The 1,000+ binding stress tests below recurse deeply through lowering and codegen in debug
+/// builds, which overflows Windows's default 1 MiB main-thread stack.
+fn with_large_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn test thread")
+        .join()
+        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
+
 #[test]
 fn a_thousand_suspension_points_compile() {
     // Compilation only: running it would spend the test budget in the engine's compiler.
-    let (src, _) = many_points(1000, false);
-    let bytes = to_wasm(&src).unwrap_or_else(|e| panic!("WASM compilation failed: {e:#?}"));
-    wasmparser::validate(&bytes).unwrap_or_else(|e| panic!("the module is not valid: {e}"));
+    with_large_stack(|| {
+        let (src, _) = many_points(1000, false);
+        let bytes = to_wasm(&src).unwrap_or_else(|e| panic!("WASM compilation failed: {e:#?}"));
+        wasmparser::validate(&bytes).unwrap_or_else(|e| panic!("the module is not valid: {e}"));
+    });
 }
 
 #[test]
 fn a_huge_state_machine_is_diagnosed() {
     // One block per state makes the engine's compile time and memory grow sharply, so a machine
     // past the limit is refused with a diagnostic instead of exhausting the compiler.
-    let (src, _) = many_points(1100, false);
-    let errors = to_wasm(&src).expect_err("a machine past the state limit must be refused");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.kind == WasmErrorKind::Unsupported
-                && error.message.contains("states")
-                && error.message.contains("limit")),
-        "{errors:#?}"
-    );
+    with_large_stack(|| {
+        let (src, _) = many_points(1100, false);
+        let errors = to_wasm(&src).expect_err("a machine past the state limit must be refused");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.kind == WasmErrorKind::Unsupported
+                    && error.message.contains("states")
+                    && error.message.contains("limit")),
+            "{errors:#?}"
+        );
+    });
 }

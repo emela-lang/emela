@@ -24,7 +24,7 @@ fn main() {
     _ -> 0
     Boom -> 1
   }
-  c = boom() escape { _ if a > 0 -> 0 }
+  c = boom() escape { _ where a > 0 -> 0 }
   d = boom() escape { e -> 0 }
   dbg((a, b, c, d))
 }
@@ -270,7 +270,7 @@ effect Pong {
 fn risky() -> () fails Boom { fail Boom }
 
 handler Counter(n: Int): Logger {
-  init { Counter(n: 0) }
+  init { Self(n: 0) }
   release { risky() }
   fn info(msg) { () }
 }
@@ -312,6 +312,52 @@ fn make() { Counter(n: 1) }
         )],
         "home/main.emel",
         &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// Handler members on the right of `by` (`[effect.label]`): E4203 names the handler member as
+/// written without its arguments, and E4104 asks for the arguments of a member without a name
+/// and on the right of `by`.
+#[test]
+fn handler_members_right_of_by() {
+    let main = "effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Other {
+  fn other() -> Int
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+  handler Misc(): Other
+}
+
+effect Source of ReadFile
+
+fn first() -> Int uses { ReadFile } {
+  file <- ReadFile
+  file.read(1)
+}
+
+fn source() -> Int uses { Source } {
+  file <- Source
+  file.read(1)
+}
+
+fn f(fs: use Files) -> Int uses { Files } {
+  a = with Source by Files.Misc() { source() }
+  b = with Source by fs.Misc() { source() }
+  c = with Files.Open { first() }
+  d = with Source by Files.Open { source() }
+  a + b + c + d
+}
+";
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
+        "app",
+        &mut Typecheck::default(),
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
@@ -514,7 +560,7 @@ effect Kv {
 }
 
 handler WorkerKv(binding: String): Kv {
-  init(binding: String, retries: Int) { WorkerKv(binding:) }
+  init(binding: String, retries: Int) { Self(binding:) }
   fn get(key) { self.binding }
 }
 
@@ -523,7 +569,7 @@ handler FakeKv: Kv {
 }
 
 handler Untyped(binding: String): Kv {
-  init(binding) { Untyped(binding:) }
+  init(binding) { Self(binding:) }
   fn get(key) { self.binding }
 }
 
@@ -649,10 +695,10 @@ handler Late: Db {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`): an item without
-/// `x =`, a member in a layer and a bound layer (E4105), a member opened outside `with` and an
-/// init (E4106), an inner handler that does not fit its member (E4011), a missing member
-/// (E4001), and an init of a member without `suspend` that may suspend (E4303).
+/// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`): a member in a layer
+/// and a bound layer (E4105), a member opened outside `with` and an init (E4106), an inner
+/// handler that does not fit its member (E4011), a missing member (E4001), and an init of a
+/// member without `suspend` that may suspend (E4303).
 #[test]
 fn handler_members() {
     let main = "\
@@ -702,7 +748,6 @@ handler Sleepy: Files {
 
 fn f() -> () uses { Files } {
   x = Files.Open(\"a\")
-  with Files.Open(\"b\") { () }
   with y = App { () }
   ()
 }
@@ -933,6 +978,38 @@ fn not_an_effect() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// E2106 (`[effect.use]`): calling an operation directly on an effect name suggests declaring an
+/// effect alias (`x <- Effect`), not the deprecated `(use Effect).op(...)` form.
+#[test]
+fn effect_operation_called_by_effect_name() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn direct_call() {
+  Logger.info("hi")
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let output = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(
+        output.contains("error[E2106]: expected module or trait, found effect `Logger`"),
+        "{output}"
+    );
+    assert!(
+        output.contains("help: declare an effect alias `x <- Logger` and call `x.op(...)`"),
+        "{output}"
+    );
+    assert!(!output.contains("(use "), "{output}");
+    assert_eq!(output.matches("error[").count(), 1, "{output}");
+}
+
 /// E5003 (`[ext.boundary]`): the R of a callback cannot contain an effect, since the host calls it
 /// without handlers; a callback that captures the capability of a named item can be passed.
 #[test]
@@ -1008,6 +1085,70 @@ fn forms() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// W4001, W4002, E4014 and E4015 (`[effect.handler]`): the name of a handler written for its
+/// value. The help of a record update lists every field; the help of a pattern reads a field. E4006
+/// names `Self` in its help.
+#[test]
+fn handler_value_by_name_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Counts {
+  fn get() -> Int
+}
+
+effect Files {
+  handler Open(path: String): Reader
+}
+
+effect Reader {
+  fn read() -> String
+}
+
+handler Counter(n: Int, m: Int): Counts {
+  init {
+    a = Counter(n: 1, m: 2)
+    Counter(n: 2, ..a)
+  }
+
+  fn get() {
+    self match {
+      Counter(n:, ..) -> n
+    }
+  }
+}
+
+handler Plain: Counts {
+  fn get() {
+    self match {
+      Plain -> 0
+    }
+  }
+}
+
+handler Fs: Files {
+  handler Open(p: String): Reader {
+    init(path: String) { Open(p: path) }
+
+    fn read() {
+      self match {
+        Open(p:) -> p
+      }
+    }
+  }
+}
+
+handler NoInit(n: Int): Counts {
+  fn get() { self.n }
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// The diagnostics of handlers with type parameters (`[effect.handler]`, `[effect.with]`,
 /// `[effect.layer]`): E4009, E4107, E1213, E4013, E3101 on an item, and the help of E4008 in the
 /// head of a handler.
@@ -1067,7 +1208,7 @@ handler Empty[A]: Cell[List[A]] {
 }
 
 handler Blank[A](xs: List[A]): Logger {
-  init() { Blank(xs: []) }
+  init() { Self(xs: []) }
   fn info(msg) { () }
 }
 
@@ -1200,6 +1341,50 @@ fn declared() -> () uses { Async } {
     );
     let tasks = render(&analysis.diagnostics, &analysis.sources, false);
     insta::assert_snapshot!(format!("{fiber}\n{tasks}"));
+}
+
+/// `[effect.with]`: a named item that opens a handler member provides nothing by name, as every
+/// named item. E4301 names it on the way to the use by name, and the help to remove the name
+/// gives an item that provides the effect by name.
+#[test]
+fn bound_member_item_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r##"effect ReadFile {
+  fn read() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+handler MemFiles: Files {
+  handler Open(path: String): ReadFile {
+    init(path: String) { Self(path:) }
+
+    fn read() { self.path }
+  }
+}
+
+fn first_line() -> String uses { ReadFile } {
+  f <- ReadFile
+  f.read()
+}
+
+fn main() {
+  with MemFiles {
+    with f = Files.Open("in.txt") {
+      _ = first_line()
+    }
+  }
+}
+"##,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
 /// `[effect.with]`: a bound item provides nothing by name. E4301 names the bound item on the way
@@ -1457,7 +1642,7 @@ pub effect Log {
 pub handler FileLog: Log {
   init {
     tagged("init", "open")
-    FileLog
+    Self
   }
   fn info(msg) {
     tagged("info", msg)

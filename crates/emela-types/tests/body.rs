@@ -313,7 +313,7 @@ enum Shape {
 
 fn area(s: Shape) -> Float {
   s match {
-    Circle(radius:) if True -> radius
+    Circle(radius:) where True -> radius
     Rect(w, h) -> w
     Empty -> panic("empty")
   }
@@ -345,7 +345,7 @@ fn f(o: Option[Int]) -> Int {
     None -> "none"
   }
   b = o match {
-    Some(x) if x -> 1
+    Some(x) where x -> 1
     "s" -> 2
   }
   1
@@ -522,6 +522,104 @@ fn f(n: Int, name: String) -> String {
 "#));
 }
 
+/// A guard of a match or escape arm (`[fn.match]`), the operand of `!` (`[fn.operator]`) and the
+/// expression of assert (`[test.assert]`) are positions with the expected type Bool: another type
+/// is E3001, and Never is accepted. The type of `!x` is Bool.
+#[test]
+fn bool_positions() {
+    insta::assert_snapshot!(run(r#"
+error Boom
+error Bad(n: Int)
+
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+
+fn match_guard_int(o: Option[Int]) -> Int {
+  o match {
+    Some(x) where x -> 1
+    _ -> 0
+  }
+}
+
+fn match_guard_never(o: Option[Int]) -> Int fails Boom {
+  o match {
+    Some(x) where todo() -> x
+    Some(x) where fail Boom -> x
+    _ -> 0
+  }
+}
+
+fn escape_guard_int() -> Int fails Bad {
+  fy(1) escape { Bad(n:) where n -> 0 }
+}
+
+fn escape_guard_never() -> Int fails Bad | Boom {
+  fy(1) escape {
+    Bad(n:) where todo() -> n
+    Bad(n:) where fail Boom -> n
+  }
+}
+
+fn not_int() -> Bool {
+  a = !5
+  a
+}
+
+fn not_never(c: Bool) -> Bool fails Boom {
+  a = !c
+  b = !todo()
+  d = !(fail Boom)
+  a && b && d
+}
+
+fn assert_int() {
+  assert 7
+}
+
+fn assert_never() -> () fails Boom {
+  assert todo()
+  assert fail Boom
+}
+"#));
+}
+
+/// The expected type Bool of a guard, of the operand of `!` and of the expression of assert
+/// reaches the branches of an if and the last expression of a block inside them (`[type.rules]`),
+/// so the mismatch is reported there with `expected Bool`. Inferred first and compared with Bool
+/// afterwards, the mismatch would be reported at the second branch of the if, which the first
+/// branch made `expected Int`, or at the whole block.
+#[test]
+fn bool_positions_reach_inside() {
+    insta::assert_snapshot!(run(r#"
+error Bad(n: Int)
+
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+
+fn match_guard(o: Option[Int], c: Bool) -> Int {
+  o match {
+    Some(x) where if c { 1 } else { True } -> x
+    _ -> 0
+  }
+}
+
+fn escape_guard() -> Int fails Bad {
+  fy(1) escape {
+    Bad(n:) where {
+      m = n
+      m
+    } -> n
+  }
+}
+
+fn not_branch(c: Bool) -> Bool {
+  !if c { 2 } else { True }
+}
+
+fn assert_branch(c: Bool) {
+  assert if c { 3 } else { True }
+}
+"#));
+}
+
 #[test]
 fn record_update() {
     insta::assert_snapshot!(run(r#"
@@ -632,7 +730,7 @@ fn area(s: Shape) -> Float {
 
 fn guarded(o: Option[Int]) -> Int {
   o match {
-    Some(x) if x > 0 -> x
+    Some(x) where x > 0 -> x
     None -> 0
   }
 }
@@ -693,7 +791,7 @@ fn f(o: Option[Int], n: Int) -> Int {
     _ -> 3
   }
   c = o match {
-    Some(x) if x > 0 -> x
+    Some(x) where x > 0 -> x
     Some(x) -> x
     None -> 0
   }
@@ -932,6 +1030,108 @@ fn f(x: Int) -> Int {
   b = sub(1)
   c = x.double()
   go(1)
+}
+"#));
+}
+
+/// A loop expression is a local fn called in place (`[fn.loop]`): its parameter types are
+/// inference variables that the initial values and the calls in the body determine, the initial
+/// values come before the body (a field access on a parameter needs no written type), the calls
+/// take positional or named arguments, a pipe into the name is a call, the type of the loop is
+/// its return type, and a type that nothing determines is given by the return type or by a
+/// binding with a type before the loop.
+#[test]
+fn loop_exprs() {
+    insta::assert_snapshot!(run(r#"
+type Point(x: Int, y: Int)
+
+pub fn range(from: Int, to: Int) -> List[Int] {
+  loop onto(to:, acc: []) {
+    if to <= from { acc } else { onto(to - 1, [to - 1, ..acc]) }
+  }
+}
+
+fn sum_x(ps: List[Point]) -> Int {
+  loop go(ps:, total: 0) {
+    ps match {
+      [] -> total
+      [p, ..rest] -> go(total: total + p.x, ps: rest)
+    }
+  }
+}
+
+fn field_of_init(p: Point) -> Int {
+  loop go(q: p, n: 3) {
+    if n == 0 { q.x } else { go(Point(x: q.x + 1, y: q.y), n - 1) }
+  }
+}
+
+fn piped(n: Int) -> Int {
+  loop go(i: n) {
+    if i <= 0 { i } else { i - 1 |> go }
+  }
+}
+
+fn empty_head() -> Int {
+  loop go() { 1 }
+}
+
+fn by_return_type() -> List[Point] {
+  loop go(acc: [], n: 0) -> List[Point] {
+    if n == 0 { acc } else { go(acc, n - 1) }
+  }
+}
+
+fn by_binding() -> Int {
+  empty: List[Point] = []
+  loop go(acc: empty) {
+    acc match {
+      [p, ..] -> p.y
+      [] -> 0
+    }
+  }
+}
+
+fn generic[A](xs: List[A]) -> Int {
+  loop go(ys: xs, n: 0) {
+    ys match {
+      [] -> n
+      [_, ..rest] -> go(rest, n + 1)
+    }
+  }
+}
+"#));
+}
+
+/// The initial values of a loop expression and the arguments of the calls to its name are checked
+/// as arguments of a call to it (`[fn.loop]`, `[fn.args]`): a parameter written twice is an
+/// argument given twice (E3104), a wrong type or label is reported with the loop's name, the
+/// body is checked against a written return type, and a method call does not find the name.
+#[test]
+fn loop_errors() {
+    insta::assert_snapshot!(run(r#"
+fn twice() -> Int {
+  loop go(a: 1, a: 2) { a }
+}
+
+fn mismatch(n: Int) -> Int {
+  loop go(i: n) { if i > 0 { go("a") } else { i } }
+}
+
+fn label(n: Int) -> Int {
+  loop go(i: n) { if i > 0 { go(j: 1) } else { i } }
+}
+
+fn count(n: Int) -> Int {
+  loop go(i: n) { if i > 0 { go(1, 2) } else { i } }
+}
+
+fn ret(n: Int) -> Int {
+  loop go(i: n) -> String { "a" }
+}
+
+fn method(n: Int) -> Int {
+  loop go(i: n) { if i > 0 { i.go() } else { i } }
 }
 "#));
 }

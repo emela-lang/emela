@@ -1,6 +1,6 @@
 # 3. Reserved words and attributes `[kw]`
 
-There are 25 reserved words, and none of them can be used as an identifier in any position. In addition, there are words that have meaning only in specific positions, and words reserved for the future.
+There are 26 reserved words, and none of them can be used as an identifier in any position. In addition, there are words that have meaning only in specific positions, and words reserved for the future.
 
 ## 3.1 Reserved words `[kw.reserved]`
 
@@ -8,7 +8,7 @@ There are 25 reserved words, and none of them can be used as an identifier in an
 |---|---|
 | Declarations | `fn` `type` `enum` `error` `const` `trait` `impl` `effect` `handler` `layer` `import` |
 | Modifiers | `pub` `opaque` `suspend` |
-| Expressions | `if` `else` `match` `fail` `escape` `use` `with` `assert` |
+| Expressions | `if` `else` `match` `where` `fail` `escape` `use` `with` `assert` `loop` |
 | Special names | `self` `Self` |
 | Reserved, not used yet | `as` |
 
@@ -31,7 +31,7 @@ The following words act as keywords only in the positions shown. In any other po
 
 The following words have no syntax, but they cannot be used as identifiers either. A word is kept here so that a later version can give it syntax, or a diagnostic that shows how the same thing is written, without breaking programs. A word can be kept here although no syntax for it is planned.
 
-`var` `return` `while` `loop` `let` `mut` `in` `where` `do` `try` `catch` `throw` `async` `yield` `defer` `macro` `mod` `finally` `break` `continue` `for` `null` `nil` `typeof`
+`var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw` `async` `yield` `defer` `macro` `mod` `finally` `break` `continue` `for` `null` `nil` `typeof`
 
 Until 0.30, `finally`, `break`, `continue`, `for`, `null`, `nil` and `typeof` can be used as identifiers, and each such use is reported with the warning W1001. From 0.30 they are reserved as the other words are.
 

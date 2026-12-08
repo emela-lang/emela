@@ -85,6 +85,29 @@ fn reads_the_forms_that_common_writers_produce() {
   reads("2025-10-12 12:04:05 +0900", at(1760238245000))
 }
 
+@test
+fn reads_offsets_with_seconds_from_common_writers() {
+  # 1880-01-01 00:00:00 in Asia/Tokyo (+09:18:59) = 1879-12-31T14:41:01Z
+  tokyo = at(-2840174339000)
+  # 1900-01-01 00:00:00 in Europe/Dublin (-00:25:21) = 1900-01-01T00:25:21Z
+  dublin = at(-2208987279000)
+  # Output of timestamptz in PostgreSQL (DateStyle ISO)
+  reads("1880-01-01 00:00:00+09:18:59", tokyo)
+  # to_json of a timestamptz in PostgreSQL, ISO_OFFSET_DATE_TIME in Java, %:z in Python,
+  # -07:00:00 in Go
+  reads("1880-01-01T00:00:00+09:18:59", tokyo)
+  # toString() of OffsetDateTime in Java (seconds of the time omitted when 00)
+  reads("1900-01-01T00:00-00:25:21", dublin)
+  # isoformat() of a Python datetime with ZoneInfo
+  reads("1900-01-01T00:00:00-00:25:21", dublin)
+  # xxxx and XXXX in Java, %z of strftime in Python, -070000 in Go
+  reads("1880-01-01T00:00:00+091859", tokyo)
+  reads("1900-01-01T00:00-002521", dublin)
+  assert Instant.parse("1880-01-01T00:00:00+09:18:59") == Instant.parse("1879-12-31T14:41:01Z")
+  assert Instant.parse("1900-01-01T00:00-00:25:21") == Instant.parse("1900-01-01T00:25:21Z")
+  assert Instant.parse("1880-01-01T00:00:00+091859") == Instant.parse("1879-12-31T14:41:01Z")
+}
+
 # --- The separator between the date and the time ---
 
 @test
@@ -144,19 +167,35 @@ fn z_in_either_case_and_a_zero_offset_are_the_offset_0() {
   reads("2025-10-12T03:04:05.678-0000", t())
   reads("2025-10-12T03:04:05.678+00", t())
   reads("2025-10-12T03:04:05.678-00", t())
+  reads("2025-10-12T03:04:05.678+00:00:00", t())
+  reads("2025-10-12T03:04:05.678-00:00:00", t())
+  reads("2025-10-12T03:04:05.678+000000", t())
+  reads("2025-10-12T03:04:05.678-000000", t())
 }
 
 @test
-fn a_numeric_offset_has_three_forms() {
+fn a_numeric_offset_has_five_forms() {
   reads("2025-10-12T12:04:05.678+09:00", t())
   reads("2025-10-12T12:04:05.678+0900", t())
   reads("2025-10-12T12:04:05.678+09", t())
+  reads("2025-10-12T12:04:05.678+09:00:00", t())
+  reads("2025-10-12T12:04:05.678+090000", t())
   reads("2025-10-11T22:04:05.678-05:00", t())
   reads("2025-10-11T22:04:05.678-0500", t())
   reads("2025-10-11T22:04:05.678-05", t())
+  reads("2025-10-11T22:04:05.678-05:00:00", t())
+  reads("2025-10-11T22:04:05.678-050000", t())
   reads("2025-10-12T08:34:05.678+05:30", t())
   reads("2025-10-12T08:34:05.678+0530", t())
   reads("2025-10-11T23:34:05.678-03:30", t())
+  reads("2025-10-12T12:23:04.678+09:18:59", t())
+  reads("2025-10-12T12:23:04.678+091859", t())
+  reads("2025-10-12T02:38:44.678-00:25:21", t())
+  reads("2025-10-12T02:38:44.678-002521", t())
+  reads("2025-10-12T03:04:06.678+00:00:01", t())
+  reads("2025-10-12T03:04:06.678+000001", t())
+  reads("2025-10-12T03:04:04.678-00:00:01", t())
+  reads("2025-10-12T03:04:04.678-000001", t())
 }
 
 @test
@@ -170,6 +209,8 @@ fn the_point_in_time_is_the_date_and_time_minus_the_offset() {
   # Across a leap day.
   reads("2024-03-01T05:00+09:00", at(1709236800000))
   reads("2024-02-29T20:00Z", at(1709236800000))
+  reads("2024-03-01T00:00:00+00:00:01", at(1709251199000))
+  reads("2024-03-01T00:00:00+000001", at(1709251199000))
 }
 
 @test
@@ -182,6 +223,12 @@ fn the_offset_is_read_with_either_separator() {
   reads("2025-10-12t12:04:05.678 +0900", t())
   reads("2025-10-12 12:04:05.678 +09", t())
   reads("2025-10-11 22:04:05.678 -05:00", t())
+  reads("2025-10-12T12:23:04.678 +09:18:59", t())
+  reads("2025-10-12t12:23:04.678 +091859", t())
+  reads("2025-10-12 12:23:04.678 +09:18:59", t())
+  reads("2025-10-12 02:38:44.678 -002521", t())
+  reads("1900-01-01 00:00 -00:25:21", at(-2208987279000))
+  reads("1900-01-01 00:00 -002521", at(-2208987279000))
 }
 
 @test
@@ -195,6 +242,8 @@ fn one_space_may_come_only_before_a_numeric_offset() {
   rejects("2025-10-12T12:04:05.678+ 09:00")
   rejects("2025-10-12T12:04:05.678+09 :00")
   rejects("2025-10-12T12:04:05.678+09: 00")
+  rejects("2025-10-12T12:23:04.678+09:18 :59")
+  rejects("2025-10-12T12:23:04.678+09:18: 59")
 }
 
 @test
@@ -218,10 +267,27 @@ fn a_malformed_offset_is_not_read() {
 }
 
 @test
-fn an_offset_with_seconds_is_not_read() {
-  rejects("2025-10-12T12:04:05.678+09:00:00")
-  rejects("2025-10-12T12:04:05.678+090000")
-  rejects("1900-01-01T00:00:00+09:18:59")
+fn a_malformed_offset_with_seconds_is_not_read() {
+  # Mixing colons and no colons within one offset.
+  rejects("1880-01-01T00:00:00+0918:59")
+  rejects("1880-01-01T00:00:00+09:1859")
+  # Wrong number of digits or trailing colon.
+  rejects("1880-01-01T00:00:00+09:18:")
+  rejects("1880-01-01T00:00:00+09:8:59")
+  rejects("1880-01-01T00:00:00+09:18:5")
+  rejects("1880-01-01T00:00:00+09:18:590")
+  rejects("1880-01-01T00:00:00+09185")
+  rejects("1880-01-01T00:00:00+0918590")
+  rejects("1880-01-01T00:00:00+091859:")
+  # No fraction of a second on the offset, and no field or text after the second.
+  rejects("1880-01-01T00:00:00+09:18:59.5")
+  rejects("1880-01-01T00:00:00+091859.5")
+  rejects("1880-01-01T00:00:00+09:18:59,5")
+  rejects("1880-01-01T00:00:00+091859,5")
+  rejects("1880-01-01T00:00:00+09:18:59:00")
+  rejects("1880-01-01T00:00:00+09:18:59Z")
+  rejects("1880-01-01T00:00:00+091859Z")
+  rejects("1880-01-01T00:00:00 09:18:59")
 }
 
 @test
@@ -236,19 +302,32 @@ fn names_of_time_zones_are_not_read() {
 }
 
 @test
-fn the_hour_of_the_offset_is_00_to_23_and_its_minute_is_00_to_59() {
+fn the_hour_of_the_offset_is_00_to_23_and_its_minute_and_second_are_00_to_59() {
   reads("2025-10-13T03:03:05.678+23:59", t())
   reads("2025-10-11T03:05:05.678-23:59", t())
   reads("2025-10-13T03:03:05.678+2359", t())
   reads("2025-10-13T02:04:05.678+23", t())
+  reads("2025-10-13T03:04:04.678+23:59:59", t())
+  reads("2025-10-11T03:04:06.678-23:59:59", t())
+  reads("2025-10-13T03:04:04.678+235959", t())
+  reads("2025-10-11T03:04:06.678-235959", t())
   rejects("2025-10-12T03:04:05.678+24:00")
   rejects("2025-10-12T03:04:05.678-24:00")
   rejects("2025-10-12T03:04:05.678+2400")
   rejects("2025-10-12T03:04:05.678+24")
+  rejects("2025-10-12T03:04:05.678+24:00:00")
+  rejects("2025-10-12T03:04:05.678-240000")
   rejects("2025-10-12T03:04:05.678+99")
   rejects("2025-10-12T03:04:05.678+09:60")
   rejects("2025-10-12T03:04:05.678-0960")
+  rejects("2025-10-12T03:04:05.678+09:60:00")
+  rejects("2025-10-12T03:04:05.678-096000")
   rejects("2025-10-12T03:04:05.678+00:99")
+  rejects("1880-01-01T00:00:00+09:18:60")
+  rejects("1880-01-01T00:00:00+091860")
+  rejects("1880-01-01T00:00:00-09:18:60")
+  rejects("1880-01-01T00:00:00-091860")
+  rejects("2025-10-12T03:04:05.678+00:00:99")
 }
 
 @test
@@ -264,20 +343,32 @@ fn every_offset_gives_the_same_point_in_time_in_the_years_0_to_9999() {
 fn same_point_at_every_offset(instants: Gen[Int64]) -> () {
   # Instants away from the ends of Int64, so that the date and time written stays in range.
   margin: Int64 = 86400000
-  points = Gen.pair(instants, Gen.int_between(-1439, 1439))
-  Property.check(points, |(raw, minutes)| {
+  points = Gen.pair(instants, Gen.int_between(-86399, 86399))
+  Property.check(points, |(raw, seconds)| {
     ms = Int64.max(int64_min() + margin, Int64.min(raw, int64_max() - margin))
-    local = at(ms + Int64.from_int(minutes) * 60000).to_string()
-    written = String.split(local, "Z") match {
+    sign = if seconds < 0 { "-" } else { "+" }
+    mag = Int.abs(seconds)
+    hh = two(mag / 3600)
+    mm = two(mag / 60 % 60)
+    ss = two(mag % 60)
+    local_sec = at(ms + Int64.from_int(seconds) * 1000).to_string()
+    written_sec = String.split(local_sec, "Z") match {
       [date_time, ..] -> date_time
-      []              -> local
+      []              -> local_sec
     }
-    sign = if minutes < 0 { "-" } else { "+" }
-    hh = two(Int.abs(minutes) / 60)
-    mm = two(Int.abs(minutes) % 60)
-    reads("#{written}#{sign}#{hh}:#{mm}", at(ms))
-    reads("#{written}#{sign}#{hh}#{mm}", at(ms))
-    reads("#{written} #{sign}#{hh}:#{mm}", at(ms))
+    reads("#{written_sec}#{sign}#{hh}:#{mm}:#{ss}", at(ms))
+    reads("#{written_sec}#{sign}#{hh}#{mm}#{ss}", at(ms))
+    reads("#{written_sec} #{sign}#{hh}:#{mm}:#{ss}", at(ms))
+    reads("#{written_sec} #{sign}#{hh}#{mm}#{ss}", at(ms))
+    minutes = seconds / 60
+    local_min = at(ms + Int64.from_int(minutes) * 60000).to_string()
+    written_min = String.split(local_min, "Z") match {
+      [date_time, ..] -> date_time
+      []              -> local_min
+    }
+    reads("#{written_min}#{sign}#{hh}:#{mm}", at(ms))
+    reads("#{written_min}#{sign}#{hh}#{mm}", at(ms))
+    reads("#{written_min} #{sign}#{hh}:#{mm}", at(ms))
   })
 }
 
@@ -491,6 +582,8 @@ fn only_ascii_digits_are_read() {
   rejects("2025-10-12T03:04:05.\u{ff16}Z")
   rejects("2025-10-12T03:04:0\u{665}Z")
   rejects("2025-10-12T12:04+0\u{669}:00")
+  rejects("2025-10-12T12:04+09:18:5\u{669}")
+  rejects("2025-10-12T12:04+09185\u{669}")
   rejects("+00202\u{665}-10-12T03:04Z")
   rejects("2025-1\u{665}-12T03:04Z")
   rejects("2025-10-1\u{665}T03:04Z")
@@ -544,6 +637,8 @@ fn a_year_with_a_sign_is_counted_from_the_year_0() {
 fn an_offset_crosses_the_year_0() {
   reads("0000-01-01T08:59:59.999+09:00", at(-62167219200001))
   reads("-000001-12-31T23:00-01:00", at(-62167219200000))
+  reads("0000-01-01T00:00:00.999+00:00:01", at(-62167219200001))
+  reads("-000001-12-31T23:59:59-00:00:01", at(-62167219200000))
 }
 
 @test
@@ -612,9 +707,13 @@ fn the_range_is_checked_after_the_offset_is_applied() {
     ("+00:01", "+292278994-08-17T07:13:55.807", "+292278994-08-17T07:13:55.808"),
     ("+09:00", "+292278994-08-17T16:12:55.807", "+292278994-08-17T16:12:55.808"),
     ("+23:59", "+292278994-08-18T07:11:55.807", "+292278994-08-18T07:11:55.808"),
+    ("+23:59:59", "+292278994-08-18T07:12:54.807", "+292278994-08-18T07:12:54.808"),
+    ("+235959", "+292278994-08-18T07:12:54.807", "+292278994-08-18T07:12:54.808"),
     ("-00:01", "+292278994-08-17T07:11:55.807", "+292278994-08-17T07:11:55.808"),
     ("-09:00", "+292278994-08-16T22:12:55.807", "+292278994-08-16T22:12:55.808"),
     ("-23:59", "+292278994-08-16T07:13:55.807", "+292278994-08-16T07:13:55.808"),
+    ("-23:59:59", "+292278994-08-16T07:12:56.807", "+292278994-08-16T07:12:56.808"),
+    ("-235959", "+292278994-08-16T07:12:56.807", "+292278994-08-16T07:12:56.808"),
   ]
   ends.each(|(offset, inside, outside)| {
     reads("#{inside}#{offset}", at(int64_max()))
@@ -624,9 +723,13 @@ fn the_range_is_checked_after_the_offset_is_applied() {
     ("+00:01", "-292275055-05-16T16:48:04.192", "-292275055-05-16T16:48:04.191"),
     ("+09:00", "-292275055-05-17T01:47:04.192", "-292275055-05-17T01:47:04.191"),
     ("+23:59", "-292275055-05-17T16:46:04.192", "-292275055-05-17T16:46:04.191"),
+    ("+23:59:59", "-292275055-05-17T16:47:03.192", "-292275055-05-17T16:47:03.191"),
+    ("+235959", "-292275055-05-17T16:47:03.192", "-292275055-05-17T16:47:03.191"),
     ("-00:01", "-292275055-05-16T16:46:04.192", "-292275055-05-16T16:46:04.191"),
     ("-09:00", "-292275055-05-16T07:47:04.192", "-292275055-05-16T07:47:04.191"),
     ("-23:59", "-292275055-05-15T16:48:04.192", "-292275055-05-15T16:48:04.191"),
+    ("-23:59:59", "-292275055-05-15T16:47:05.192", "-292275055-05-15T16:47:05.191"),
+    ("-235959", "-292275055-05-15T16:47:05.192", "-292275055-05-15T16:47:05.191"),
   ]
   starts.each(|(offset, inside, outside)| {
     reads("#{inside}#{offset}", at(int64_min()))
@@ -647,6 +750,9 @@ fn a_text_of_256_code_points_is_read() {
   s = "2025-10-12T03:04:05.678#{repeat("9", 232)}Z"
   assert s.code_points().length() == 256
   reads(s, t())
+  with_offset = "2025-10-12T12:23:04.678#{repeat("9", 224)}+09:18:59"
+  assert with_offset.code_points().length() == 256
+  reads(with_offset, t())
   year = "+#{repeat("0", 231)}2025-10-12T03:04:05.678Z"
   assert year.code_points().length() == 256
   reads(year, t())
@@ -657,6 +763,9 @@ fn a_text_of_257_code_points_fails() {
   s = "2025-10-12T03:04:05.678#{repeat("9", 233)}Z"
   assert s.code_points().length() == 257
   rejects(s)
+  with_offset = "2025-10-12T12:23:04.678#{repeat("9", 225)}+09:18:59"
+  assert with_offset.code_points().length() == 257
+  rejects(with_offset)
   year = "+#{repeat("0", 232)}2025-10-12T03:04:05.678Z"
   assert year.code_points().length() == 257
   rejects(year)

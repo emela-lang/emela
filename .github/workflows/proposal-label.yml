@@ -4,6 +4,11 @@ name: Proposal label
 # the author of a pull request from a fork, who cannot set labels, gets the same handling: the
 # `/accept` and `/reject` commands and the record of the decision (proposals/README.md, "Pull
 # request").
+#
+# It also posts the new proposal to Discord (secret `DISCORD_PROPOSAL_WEBHOOK`) once: when the pull
+# request is opened with a proposal, or when a later commit adds one to a pull request without the
+# label. This job posts it because a label added with GITHUB_TOKEN starts no other workflow. The
+# decision is posted by the `Proposal notify` workflow.
 
 on:
   # `pull_request_target` so that a pull request from a fork can be labeled. The job checks out
@@ -19,10 +24,13 @@ jobs:
       issues: write
     steps:
       - name: Label a pull request that adds a proposal
+        id: label
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'proposal') }}
         run: |
           added="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | select(.status == "added") | .filename' \
             | grep -E '^proposals/[^/]+\.md$' | grep -vE '^proposals/(README|TEMPLATE)\.md$' || true)"
@@ -30,6 +38,42 @@ jobs:
             echo "no new proposal"
             exit 0
           fi
+          # New when the pull request is opened with it, or when it gets the label for the first time.
+          if [ "$ACTION" = opened ] || [ "$LABELED" != true ]; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "slugs=$(echo "$added" | xargs -n1 basename | sed 's/\.md$//' | paste -sd, - | sed 's/,/, /g')" >> "$GITHUB_OUTPUT"
+          fi
           gh label create proposal --repo "$REPO" --color 5319E7 \
             --description "Adds a proposal (proposals/)" 2>/dev/null || true
           gh pr edit "$PR" --repo "$REPO" --add-label proposal
+
+      - name: Post the new proposal
+        if: steps.label.outputs.new == 'true'
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_PROPOSAL_WEBHOOK }}
+          TITLE: ${{ github.event.pull_request.title }}
+          URL: ${{ github.event.pull_request.html_url }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          SLUGS: ${{ steps.label.outputs.slugs }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "no DISCORD_PROPOSAL_WEBHOOK; nothing posted"
+            exit 0
+          fi
+          # The title and the author come from the pull request: they enter the payload only as JSON
+          # strings, and `allowed_mentions` keeps them from pinging anyone.
+          jq -n --arg title "${TITLE#proposal: }" --arg url "$URL" --arg pr "#$PR" \
+                --arg author "$AUTHOR" --arg slugs "$SLUGS" '{
+            allowed_mentions: {parse: []},
+            embeds: [{
+              title: ("New proposal: " + $title)[0:256],
+              url: $url,
+              color: 5446119,
+              fields: [
+                {name: "Proposal", value: ("`" + $slugs + "`"), inline: true},
+                {name: "Pull request", value: $pr, inline: true},
+                {name: "Author", value: $author, inline: true}
+              ]
+            }]
+          }' | curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$WEBHOOK"

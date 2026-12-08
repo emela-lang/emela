@@ -314,13 +314,38 @@ pub struct Dirs {
     pub repos: PathBuf,
 }
 
+/// Clears the read-only attribute on `path` and everything below it so cached files can be edited
+/// or removed on every platform.
+pub fn make_writable(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(perms.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    let _ = std::fs::set_permissions(path, perms);
+    if meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            make_writable(&entry.path());
+        }
+    }
+}
+
 // The cache is read-only; make it writable again so that the temporary directory can be removed.
 impl Drop for Dirs {
     fn drop(&mut self) {
-        let _ = Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(self._tmp.path())
-            .status();
+        make_writable(self._tmp.path());
     }
 }
 

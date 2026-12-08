@@ -87,6 +87,8 @@ pub enum SyntaxKind {
     ELSE_KW,
     /// `match`
     MATCH_KW,
+    /// `where`, before the guard of an arm (`[grammar.expr]`)
+    WHERE_KW,
     /// `fail`
     FAIL_KW,
     /// `escape`
@@ -97,6 +99,8 @@ pub enum SyntaxKind {
     WITH_KW,
     /// `assert`
     ASSERT_KW,
+    /// `loop`
+    LOOP_KW,
     /// `self`
     SELF_KW,
     /// `Self`
@@ -105,7 +109,7 @@ pub enum SyntaxKind {
     AS_KW,
     /// Words reserved for the future (spec 3.3). They have no syntax, so they share one kind.
     ///
-    /// `var` `return` `while` `loop` `let` `mut` `in` `where` `do` `try` `catch` `throw`
+    /// `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw`
     /// `async` `yield` `defer` `macro` `mod`
     RESERVED_KW,
 
@@ -380,9 +384,9 @@ pub enum SyntaxKind {
     MATCH_EXPR,
     /// The arms of `match` and `escape`. `{ A -> 1⏎ B -> 2 }`
     MATCH_ARM_LIST,
-    /// `Circle(r) if r > 0.0 -> r`
+    /// `Circle(r) where r > 0.0 -> r`
     MATCH_ARM,
-    /// `if r > 0.0`
+    /// `where r > 0.0`, or `if r > 0.0` (W1401)
     MATCH_GUARD,
     /// `with ConsoleLogger, FixedClock { ... }`
     WITH_EXPR,
@@ -400,6 +404,15 @@ pub enum SyntaxKind {
     ESCAPE_EXPR,
     /// `|n| n + 1`
     LAMBDA_EXPR,
+    /// `loop onto(to:, acc: []) -> List[Int] { ... }` (`[fn.loop]`). Children: `loop`, the
+    /// name, LOOP_PARAM_LIST, the signature as in FN_DECL (RET_TYPE, FAILS_CLAUSE, USES_CLAUSE),
+    /// and the body.
+    LOOP_EXPR,
+    /// `(to:, acc: [])`, the parameters of a loop expression with their initial values.
+    LOOP_PARAM_LIST,
+    /// `acc: []` `to:`. An element that does not start with a name and `:` (`0`, `i`) is still
+    /// read into a LOOP_PARAM, without the name, and validation reports it (E1101).
+    LOOP_PARAM,
     /// `(x: Int, f)`
     PARAM_LIST,
     /// `x: Int` `self`
@@ -463,11 +476,13 @@ impl SyntaxKind {
             IF_KW => "`if`",
             ELSE_KW => "`else`",
             MATCH_KW => "`match`",
+            WHERE_KW => "`where`",
             FAIL_KW => "`fail`",
             ESCAPE_KW => "`escape`",
             USE_KW => "`use`",
             WITH_KW => "`with`",
             ASSERT_KW => "`assert`",
+            LOOP_KW => "`loop`",
             SELF_KW => "`self`",
             SELF_TYPE_KW => "`Self`",
             AS_KW => "`as`",
@@ -557,7 +572,7 @@ mod tests {
     fn 記号と予約語は書いたとおりの綴りで呼ぶ() {
         let src = concat!(
             "fn type enum error const trait impl effect handler layer import pub opaque suspend ",
-            "if else match fail escape use with assert self Self as _ ",
+            "if else match where fail escape use with assert loop self Self as _ ",
             "( ) [ ] { } , . .. : = -> | |> + - * / % ! == != < <= <- > >= && || @ ",
             "\"#{x}\"\n\"\"\"\nt\n\"\"\"\n",
         );

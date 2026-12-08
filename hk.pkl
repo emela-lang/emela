@@ -1,0 +1,82 @@
+amends "hk:/Config.pkl"
+
+// Git hooks for this repository. They run only the fast checks that CI also runs
+// (.github/workflows/ci-rust.yml and ci-spec.yml); the test suite is left to CI.
+
+local fast = new Mapping<String, Step | Group> {
+  // Not Builtins.cargo_fmt: it passes the nearest Cargo.toml as --manifest-path, and the root one
+  // is a virtual manifest, for which `cargo fmt` fails with "Failed to find targets".
+  ["cargo-fmt"] = new Step {
+    glob = List("**/*.rs", "**/rustfmt.toml", "**/.rustfmt.toml")
+    check = "cargo fmt --all --check"
+    fix = "cargo fmt --all"
+    exclusive = true
+  }
+  // Uses the released `emela` pinned in mise.toml, not one built from this tree, so it stays fast;
+  // it can disagree with the tree until a change to crates/emela-fmt is released and the pin is
+  // updated. The .emel files under the other tests and test_data
+  // are inputs to the compiler's tests, some deliberately unformatted, so they are left out.
+  ["emela-fmt"] = new Step {
+    glob = List(
+      "examples/**/*.emel",
+      "crates/emela-core/lib/**/*.emel",
+      "tests/laws/**/*.emel",
+      "crates/emela-cli/tests/**/*.emel",
+    )
+    // A contributor without `emela` (not using mise) is told so and not blocked; CI still checks
+    // examples/.
+    check = "if command -v emela >/dev/null; then emela fmt --check {{files}}; else echo 'emela-fmt: emela is not on PATH, skipped' >&2; fi"
+    fix = "if command -v emela >/dev/null; then emela fmt {{files}}; else echo 'emela-fmt: emela is not on PATH, skipped' >&2; fi"
+  }
+  ["spec"] = new Step {
+    glob = List("spec/**", "proposals/*.md", "scripts/spec.py")
+    // Problems in the local drafts (proposals/drafts/, not committed) are left out: CI does not
+    // see them, so they must not block a commit.
+    check = """
+      out=$(python3 scripts/spec.py check | grep -v -e '^drafts/' -e ' problems$' || true)
+      [ -z "$out" ] || { printf '%s\\n' "$out"; exit 1; }
+      """
+    exclusive = true
+  }
+  ["unicode-tables"] = new Step {
+    glob = List(
+      "crates/emela-codegen-wasm/data/unicode/**",
+      "crates/emela-codegen-wasm/src/emit/runtime/text/unicode_tables.rs",
+      "scripts/gen-unicode-tables.py",
+    )
+    check = "python3 scripts/gen-unicode-tables.py --check"
+    fix = "python3 scripts/gen-unicode-tables.py"
+  }
+}
+
+local clippy = new Mapping<String, Step | Group> {
+  ["cargo-clippy"] = new Step {
+    glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock")
+    check = "cargo clippy --workspace --all-targets --locked --quiet -- -D warnings"
+    exclusive = true
+    env {
+      ["CARGO_TERM_PROGRESS_WHEN"] = "never"
+    }
+  }
+}
+
+hooks = new {
+  ["pre-commit"] {
+    fix = true
+    stash = "git"
+    steps = fast
+  }
+  ["pre-push"] {
+    steps = clippy
+  }
+  ["check"] {
+    steps = new {
+      ...fast
+      ...clippy
+    }
+  }
+  ["fix"] {
+    fix = true
+    steps = fast
+  }
+}

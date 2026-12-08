@@ -27,6 +27,7 @@ use lsp_types::request::{
 };
 use lsp_types::{self as lsp, Uri};
 
+use crate::bundled::{Bundled, Copies, Place};
 use crate::cache::{CheckCache, Checked};
 use crate::convert::{self, path_to_uri, uri_to_path};
 use crate::overlay::Overlay;
@@ -114,10 +115,12 @@ pub fn capabilities() -> lsp::ServerCapabilities {
 /// Performs the initialize handshake, then keeps publishing diagnostics until `exit`.
 ///
 /// `frontend` is called for every analysis to make a fresh frontend (pass the same one as
-/// `emela check`).
+/// `emela check`). `bundled` is where the copies of the bundled core and std go
+/// (`[lsp.bundled-source]`); without it, a definition in them is `null`.
 pub fn serve<Fs, F>(
     connection: &Connection,
     fs: Fs,
+    bundled: Option<Bundled>,
     frontend: impl FnMut() -> F,
 ) -> Result<(), Error>
 where
@@ -134,6 +137,7 @@ where
         receiver: connection.receiver.clone(),
     };
     let mut server = Server::new(handles, Overlay::new(fs), frontend);
+    server.copies = bundled.map(Copies::new);
     server.set_workspace(&params);
     if can_register_watchers(&params.capabilities) {
         server.register_watchers();
@@ -147,7 +151,8 @@ where
 /// [`serve`] waits on its connection; here the host passes each message from the client to
 /// [`Session::handle`] and gets back what the server sends. Analysis runs inside `handle`, after
 /// the message that changed a file, so diagnostics come back with it. The server does not ask the
-/// client to watch files.
+/// client to watch files, and writes no copies of the bundled core and std: a definition in them
+/// is `null`.
 pub struct Session<Fs, M, F: Frontend> {
     server: Server<Fs, M, F>,
     /// The client's ends of the channels: what the server sends is read from here.
@@ -272,6 +277,9 @@ struct Server<Fs, M, F: Frontend> {
     /// diagnostics go away, an empty array is sent. Compared by path because the same file can
     /// come with differently encoded URIs (`%` escapes).
     published: HashMap<PathBuf, Uri>,
+    /// The copies of the bundled core and std (`[lsp.bundled-source]`). `None` when the server
+    /// writes none.
+    copies: Option<Copies>,
 }
 
 impl<Fs, M, F> Server<Fs, M, F>
@@ -289,6 +297,7 @@ where
             workspace: Vec::new(),
             documents: HashMap::new(),
             published: HashMap::new(),
+            copies: None,
         }
     }
 
@@ -478,7 +487,7 @@ where
     /// containing the file on the spot. `null` for frontends without types, files that cannot be
     /// checked, and positions with nothing there.
     fn hover(&mut self, params: &lsp::HoverParams) -> Option<lsp::Hover> {
-        let at = self.check_at(&params.text_document_position_params)?;
+        let at = self.check_at_or_copy(&params.text_document_position_params)?;
         let index = at.analysis.sources[at.file].line_index();
         let info = F::hover(&at.program, &at.analysis, at.file, at.offset)?;
         Some(lsp::Hover {
@@ -676,13 +685,14 @@ where
         })
     }
 
-    /// Rechecks on the spot, like hover. `null` for definitions in the bundled core or without
-    /// source, and for positions without a name.
+    /// Rechecks on the spot, like hover. `null` for definitions without source, for positions
+    /// without a name, and for definitions in the bundled core and std when their copies cannot
+    /// be written.
     fn definition(
         &mut self,
         params: &lsp::GotoDefinitionParams,
     ) -> Option<lsp::GotoDefinitionResponse> {
-        let at = self.check_at(&params.text_document_position_params)?;
+        let at = self.check_at_or_copy(&params.text_document_position_params)?;
         let target = F::definition(&at.program, &at.analysis, at.file, at.offset)?;
         let location = self.location(&at.analysis, target)?;
         Some(lsp::GotoDefinitionResponse::Scalar(location))
@@ -744,6 +754,58 @@ where
         Some(links)
     }
 
+    /// [`Server::check_at`], or for a position in an opened copy of a bundled module, any check
+    /// and the bundled module's file in it (`[lsp.bundled-source]`). Only definition,
+    /// typeDefinition and hover answer in a copy.
+    fn check_at_or_copy(
+        &mut self,
+        position: &lsp::TextDocumentPositionParams,
+    ) -> Option<CheckedAt<F::Program>> {
+        let Some(rel) = self.copy_of(&position.text_document.uri) else {
+            return self.check_at(position);
+        };
+        let dir = self.copies.as_ref()?.dir()?;
+        // Every check reads the bundled modules, so a check of nothing gives them. Its root is
+        // the directory of copies, read shallowly as a single file's directory is, which holds
+        // no `.emel` of its own; the contents of the copies are not read.
+        let input = Input {
+            root: dir.clone(),
+            entry: None,
+            library_only: false,
+            base: dir,
+            single_file: true,
+            dependencies: Default::default(),
+            tests: None,
+            experimental: Vec::new(),
+        };
+        let Checked { analysis, program } = self.check(&input);
+        let program = program?;
+        let file = analysis.bundled_file(&rel)?;
+        let offset = convert::offset(analysis.sources[file].line_index(), position.position)?;
+        Some(CheckedAt {
+            analysis,
+            program,
+            file,
+            offset,
+        })
+    }
+
+    /// The path of the copy relative to the directory of copies, if the document is under the
+    /// directory of the running version.
+    fn copy_of(&self, uri: &Uri) -> Option<PathBuf> {
+        match self.place(&uri_to_path(uri)?) {
+            Place::Copy(rel) => Some(rel),
+            Place::Other | Place::Outside => None,
+        }
+    }
+
+    fn place(&self, path: &Path) -> Place {
+        match &self.copies {
+            Some(copies) => copies.place(path, |p| self.fs.normalize(p)),
+            None => Place::Outside,
+        }
+    }
+
     /// Checks the project containing the file (or just the file if it is standalone).
     fn check_at(
         &mut self,
@@ -783,18 +845,34 @@ where
         })
     }
 
-    /// The absolute path the driver uses.
+    /// The absolute path the driver uses. `None` under the directory of copies of the bundled
+    /// core and std, whose documents are not checked (`[lsp.bundled-source]`).
     fn path_of(&self, uri: &Uri) -> Option<PathBuf> {
         match self.documents.get(uri) {
             Some(document) => Some(document.path.clone()),
-            None => Some(self.fs.normalize(&uri_to_path(uri)?)),
+            None => {
+                let path = uri_to_path(uri)?;
+                if self.place(&path) != Place::Outside {
+                    return None;
+                }
+                Some(self.fs.normalize(&path))
+            }
         }
     }
 
+    /// A target in a bundled module is in its copy, which is written here the first time it is
+    /// needed (`[lsp.bundled-source]`). `None` if the copies cannot be written.
     fn location(&self, analysis: &Analysis, target: NavTarget) -> Option<lsp::Location> {
         let source = &analysis.sources[target.file];
+        let uri = match analysis.bundled_path(target.file) {
+            Some(rel) => {
+                let dir = self.copies.as_ref()?.ensure(&analysis.bundled_sources())?;
+                path_to_uri(&dir.join(rel))?
+            }
+            None => self.uri_of(source.path())?,
+        };
         Some(lsp::Location {
-            uri: self.uri_of(source.path())?,
+            uri,
             range: convert::range(source.line_index(), target.range),
         })
     }
@@ -890,11 +968,16 @@ where
             .any(|document| document.path == path)
     }
 
-    /// URIs other than `file:` are ignored.
+    /// URIs other than `file:` are ignored, and so are documents under the directory of copies
+    /// of the bundled core and std: their contents are not read and they are not checked
+    /// (`[lsp.bundled-source]`).
     fn open(&mut self, uri: Uri, version: i32, text: String) -> Step {
         let Some(path) = uri_to_path(&uri) else {
             return Step::Unchanged;
         };
+        if self.place(&path) != Place::Outside {
+            return Step::Unchanged;
+        }
         let path = match self.documents.get(&uri) {
             Some(document) => document.path.clone(),
             None => self.fs.normalize(&path),

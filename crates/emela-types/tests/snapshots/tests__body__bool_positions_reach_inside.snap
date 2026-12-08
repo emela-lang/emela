@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\nerror Bad(n: Int)\n\nfn fy(n: Int) -> Int fails Bad { fail Bad(n:) }\n\nfn match_guard(o: Option[Int], c: Bool) -> Int {\n  o match {\n    Some(x) where if c { 1 } else { True } -> x\n    _ -> 0\n  }\n}\n\nfn escape_guard() -> Int fails Bad {\n  fy(1) escape {\n    Bad(n:) where {\n      m = n\n      m\n    } -> n\n  }\n}\n\nfn not_branch(c: Bool) -> Bool {\n  !if c { 2 } else { True }\n}\n\nfn assert_branch(c: Bool) {\n  assert if c { 3 } else { True }\n}\n\"#)"
+---
+fy: fn(Int) -> Int fails Bad
+  n: Int
+match_guard: fn(Option[Int], Bool) -> Int
+  o: Option[Int]
+  c: Bool
+  x: Int
+escape_guard: fn() -> Int fails Bad
+  n: Int
+  m: Int
+not_branch: fn(Bool) -> Bool
+  c: Bool
+assert_branch: fn(Bool) -> ()
+  c: Bool
+`1` mismatch: expected `Bool`, found `Int`
+`m` mismatch: expected `Bool`, found `Int`
+`2` mismatch: expected `Bool`, found `Int`
+`3` mismatch: expected `Bool`, found `Int`

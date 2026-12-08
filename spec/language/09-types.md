@@ -36,7 +36,7 @@ The meaning of an omitted clause in a function type depends on where the type is
 | Position | Meaning when omitted |
 |---|---|
 | Inside a parameter type (at any depth: `f: fn(A) -> B`, `fs: List[fn(A) -> B]`) | Anything. A hidden set variable is placed for each omitted clause. Its errors and effects are added to the side that calls the function |
-| Return type, type annotation of a binding, type annotation of an anonymous function's parameter | Inferred from the body. It can refer to hidden set variables of the parameters (anonymous functions are not generalized, so they cannot place hidden set variables) |
+| Return type, type annotation of a binding, type annotation of an anonymous function's parameter or of a parameter of an fn in an impl or a handler | Inferred from the body, and on a parameter of an fn in an impl or a handler from the declaration it implements (8.4, 10.2). It can refer to hidden set variables of the parameters (anonymous functions are not generalized, so they cannot place hidden set variables) |
 | Inside a declaration (fields of type, enum, error, and handler; effect operations; Trait functions; const) | Empty. Only functions that do not fail and have no effects |
 
 To hold an effectful function inside a declaration, make it explicit with type parameters.
@@ -64,7 +64,7 @@ fn compose[A, B, C](f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
 | fails clause | "No errors" if there is a return type | Enforces exactly that set |
 | uses clause | R is always inferred (even when a return type is written) | Enforces exactly that set. The effects of calling parameter functions (hidden set variables) are added (as for E in 7.4), and so are the sets of the capabilities in the parameter types (9.4) |
 
-A local fn (6.9) follows the same table. Its E and R are inferred as part of the enclosing body, and its type is not generalized.
+A local fn (6.9) follows the same table. Its E and R are inferred as part of the enclosing body, and its type is not generalized. So does a loop expression (6.8), whose E and R are part of those of the enclosing body. The types of its parameters are inferred from their initial values and the calls to its name, and are not generalized.
 
 E and R usually do not appear in source. The LSP displays them.
 
@@ -97,16 +97,19 @@ The T, E, and R of each expression are determined as follows. Unless stated othe
 | `x.f(a)` (method call) | The return type of the function found, called as `M.f(x, a)` | Ex ∪ Ef ∪ Ea | Rx ∪ Rf ∪ Ra |
 | `C(fi: ei, ..r)` | The type of C (type arguments are determined from ei and the fields carried over from r) | Ei ∪ Er | Ri ∪ Rr |
 | `fail e` | Never | { the tag of e } | {} |
-| `e escape { Ti -> ei }` | The common type of the type of e and the types of the arms (Never disappears in the join) | (Ee ∖ {Ti}) ∪ Eei (Ti are the tags whose arm accepts every value. They are not removed from set variables. When there is an arm `_`, the E is Eei alone. 7.3) | Re ∪ Rei |
+| `e escape { Ti -> ei }` | The common type of the type of e and the types of the arms (Never disappears in the join) | (Ee ∖ {Ti}) ∪ Egi ∪ Eei (Ti are the tags whose arm accepts every value. They are not removed from set variables. gi are the guards of the arms. When there is an arm `_`, the E is Egi ∪ Eei. 7.3) | Re ∪ Rgi ∪ Rei |
 | `use X` | `use X`, a capability of the name X (0.29 only, 8.2) | {} | { X } |
 | `with H { e }` | The type of e | Ee ∪ (E of init) ∪ (E of the arguments of init) | (Re ∖ provides(H) ∖ the capabilities of the items) ∪ requires(H) ∪ (R of the arguments of init), where provides(H) is the effects of the items without a name (a named item provides nothing by name, 8.3) |
 | `with x = E.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | Re ∪ { E } ∪ Ra |
 | `with x = c.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | Re ∪ { c } ∪ Ra |
+| `with E.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | (Re ∖ effects(M)) ∪ { E } ∪ Ra |
+| `with c.M(a) { e }` | The type of e | Ee ∪ Ea ∪ (E of the init of M) | (Re ∖ effects(M)) ∪ { c } ∪ Ra |
 | `E.M(a)`, `c.M(a)` inside an init | `use F` (F is the effect of M) | Ea ∪ (E of the init of M) | { E } or { c }, ∪ Ra |
 | `\|x\| e` | `fn(..) -> T fails Ee uses { Re }`, where Re also has the capabilities in the types of the captured values | {} | {} |
 | `fn f(x: A) -> T { e }` (local fn, a statement) | Binds f to `fn(A) -> T fails Ee uses { Re }` | {} | {} |
+| `loop f(x: a) { e }` (6.8) | The type of e. In e, x has the type of a, and a call to f has the type, E and R of the loop expression being inferred | Ea ∪ Ee | Ra ∪ Re |
 | `if c { a } else { b }` | The common type of a and b | Ec ∪ Ea ∪ Eb | Rc ∪ Ra ∪ Rb |
-| `e match { pi -> ei }` | The common type of the arms | Ee ∪ Eei | Re ∪ Rei |
+| `e match { pi -> ei }` | The common type of the arms | Ee ∪ Egi ∪ Eei (gi are the guards of the arms) | Re ∪ Rgi ∪ Rei |
 
 - A call `f(a)` adds to R the elements of the R of f, with the set type parameter of each capability parameter replaced by the set of the corresponding argument.
 - An anonymous function and a local fn enclose the E and R of their bodies in their function types. They surface when the function is called. The R of the function is provided where the function is called, not where it is made. A reference to a local fn inside its own body has the type being inferred, and is not generalized.
@@ -120,15 +123,16 @@ The T, E, and R of each expression are determined as follows. Unless stated othe
 - The arguments of a call are checked in parameter order. At a position with an expected type (an argument, the return type, the type annotation of a binding), that type is passed first to the last expression of a block, each branch of if and match, list elements, and the parameters and body of an anonymous function. In `List.map(users, |u| u.name)`, the type of u is determined from users, which is checked first.
 - Never is treated as another type only at branch joins and at the top level of a position with an expected type. `List[Never]` and `List[Int]` do not match.
 - provides(H) is all the effects that H implements, and requires(H) is the union of the Rs of the init, the release, and the operation bodies of H. The provision and requirements of label items (`L`, `L by P`) and the provision of `default` labels are defined in 8.9. For a handler with type parameters, provides(H) and requires(H) are instantiated with the type arguments of the item (`[effect.with]`).
+- effects(M) is the effects after the colon of the declaration of the handler member M (`[effect.decl]`). In a with of several items, an item `E.M(a)` or `c.M(a)` without a name adds effects(M) to provides(H) and { E } or { c } to requires(H) in the row of `with H { e }`. An item `L by E.M(a)` or `L by c.M(a)` without a name adds { L } to provides(H) and { E } or { c } to requires(H) (8.9). A layer `L(a)` contributes the provides, requires, and init Es of its non-overridden expanded items (with its capability parameters substituted by the capability sets of the arguments in a), and adds Ea and Ra to the E and R of the with when at least one expanded item is not overridden (`[effect.with]`, `[effect.layer]`).
 - The E and the R of a function value only need to be contained in the E and the R of the expected function type. A function with a smaller E or R can be used as a function with a larger E or R. When functions with different Es or Rs are put together at a branch join or as list elements, the E and the R are their unions. The direction of containment is reversed inside the parameters of function types, is kept inside the elements of lists and tuples, and goes both ways (equality) inside the type arguments of named types.
 - When a function is passed to a parameter whose function type has two or more set type parameters in its fails (`fails E1 | E2`), the errors of the passed function that are not among the written-out tags go into the first set type parameter. This is an approximation, and later checks can report a compile error. The same applies to the uses clause (`uses { Quiet, R1, R2 }`).
 - E is represented as a union of tags and set variables. `∖ {Ti}` acts only on the tag part and leaves set variables as they are. Even if a set variable is later determined to be a concrete set, tags are not removed from it retroactively (an approximation that errs on the safe side).
 
 Capabilities (8.2, 8.3) are told apart in types and in R.
 
-- The elements of R are effects, declared labels and capabilities. Calling an operation of a capability adds that capability to R, and the with that made the capability removes it. A capability is not widened to its effect: an effect set that contains a capability is not included in an effect set that contains only the effect of the capability.
+- The elements of R are effects, declared labels, capabilities and host kinds (`[effect.host-kind]`). Calling an operation of a capability adds that capability to R, and the with that made the capability removes it. A capability is not widened to its effect: an effect set that contains a capability is not included in an effect set that contains only the effect of the capability.
 - A capability type `use E` records a set of capabilities of E. The set is not written in source. Unification takes the union of sets, as for R; there is no general subtyping. Calling an operation of a value whose type has a set adds every capability of the set to R.
-- A parameter of type `use E` gives the function a type parameter that ranges over sets of capabilities of E, decided at each call by the argument. Two parameters give two type parameters. The same holds for a capability-bound type of E written in a parameter type (`task: Task[A]`, `ts: List[Task[A]]`). The result of a function can be a capability type; its set comes from the parameters.
+- A parameter of type `use E` gives the function or layer a type parameter that ranges over sets of capabilities of E, decided at each call or opening of the layer by the argument. Two parameters give two type parameters. The same holds for a capability-bound type of E written in a parameter type (`task: Task[A]`, `ts: List[Task[A]]`). The result of a function can be a capability type; its set comes from the parameters.
 - The set of a capability type `use E` or a capability-bound type of E written in the result type of a function is the union of the sets of every capability of E in the parameter types (including those inside other types, `acc: List[use Db]`, and the hidden sets of fields). When no parameter has one, it is the name E. The set is decided by the signature, not by the body.
 - A capability type or a capability-bound type written in a field of a type, enum or error declaration (`type Pair(read: use Db, write: use Db)`, `error Leak(f: Task[Int])`) gives the declaration a hidden set type parameter for each place it is written. It is decided when a value is constructed, as a type argument is. An error records it in its tag in E, so an error whose field records a capability cannot leave the with that made the capability (8.6). The language server shows such a set as `C(read)`, by the name of the field.
 - `use E` or a capability-bound type written as a parameter of a function type (`fn(use ReadFile) -> String`, `fn(Task[Int]) -> ()`) is quantified at that function type. A closure checked against such a type receives an unknown set, which cannot be in its result. The set may be in its R, and is removed on the side that calls the closure. A closure without an expected type is not quantified: the set of its parameter is an ordinary set variable decided by its uses. A quantified type is never inferred; it is only checked against a written type.
@@ -149,7 +153,7 @@ fn on_click[R: Immediate](id: String, handler: fn() -> () uses { R }) -> ()
 Immediate is a built-in constraint that means "does not suspend, and completes on the spot when called". The compiler determines it automatically from declarations, and users never write implementations of it.
 
 - An effect is Immediate when it has no suspend fn, no suspend handler member, and is not Async.
-- An effect set is Immediate when all its elements are Immediate. The empty set is Immediate.
+- An effect set is Immediate when all its elements are Immediate. The empty set is Immediate. A host kind is Immediate (`[effect.host-kind]`).
 
 Only the places where suspension would cause problems (such as callbacks passed to external functions) require this constraint. Instead of marking call sites, type checking forbids suspension there.
 

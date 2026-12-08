@@ -1,0 +1,48 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4203]: label `Source` stands for `ReadFile`, but `Files.Misc` provides `Other`
+    ╭─[ src/main.emel:27:22 ]
+    │
+ 27 │   a = with Source by Files.Misc() { source() }
+    │                      ─────┬────  
+    │                           ╰────── 
+────╯
+
+error[E4301]: effect `Source` is not declared in `uses`
+    ╭─[ src/main.emel:27:37 ]
+    │
+ 27 │   a = with Source by Files.Misc() { source() }
+    │                                     ────┬───  
+    │                                         ╰───── 
+────╯
+   = help: add it to `uses` or provide it with `with`
+
+error[E4203]: label `Source` stands for `ReadFile`, but `fs.Misc` provides `Other`
+    ╭─[ src/main.emel:28:22 ]
+    │
+ 28 │   b = with Source by fs.Misc() { source() }
+    │                      ───┬───  
+    │                         ╰───── 
+────╯
+
+error[E4104]: handler member `Open` needs arguments
+    ╭─[ src/main.emel:29:12 ]
+    │
+ 29 │   c = with Files.Open { first() }
+    │            ─────┬────  
+    │                 ╰────── 
+────╯
+   = help: write `Files.Open(path: ...)`
+
+error[E4104]: handler member `Open` needs arguments
+    ╭─[ src/main.emel:30:22 ]
+    │
+ 30 │   d = with Source by Files.Open { source() }
+    │                      ─────┬────  
+    │                           ╰────── 
+────╯
+   = help: write `Files.Open(path: ...)`
+
+5 errors

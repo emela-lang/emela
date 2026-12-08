@@ -56,11 +56,10 @@ fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> 
     }
     let text_of = |file: &Path| -> &str {
         if let Ok(path) = file.strip_prefix("<core>") {
-            let path = path.to_str().unwrap();
-            return core.iter().find(|(p, _)| *p == path).unwrap().1;
+            return core.iter().find(|(p, _)| Path::new(p) == path).unwrap().1;
         }
-        let path = file.strip_prefix("src").unwrap().to_str().unwrap();
-        files.iter().find(|(p, _)| *p == path).unwrap().1
+        let path = file.strip_prefix("src").unwrap();
+        files.iter().find(|(p, _)| Path::new(p) == path).unwrap().1
     };
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();
@@ -261,10 +260,10 @@ enum Shape {
 
 fn area(shape: Shape) -> Float {
   shape match {
-    Circle(radius:) if radius > 0.0 -> 3.14 * radius * radius
-    Circle(_)                       -> 0.0
-    Rect(w, h)                      -> w * h
-    Empty                           -> 0.0
+    Circle(radius:) where radius > 0.0 -> 3.14 * radius * radius
+    Circle(_)                          -> 0.0
+    Rect(w, h)                         -> w * h
+    Empty                              -> 0.0
   }
 }
 
@@ -343,7 +342,7 @@ type Connection
 pub handler PostgresUsers(conn: Connection): Users {
   init {
     config = use Config
-    PostgresUsers(conn: pg_connect(config.db_url()))
+    Self(conn: pg_connect(config.db_url()))
   }
 
   release {
@@ -721,7 +720,7 @@ effect Counter {
   fn get() -> Int
 }
 handler Fixed(value: Int): Counter {
-  init { Fixed(value: 0) }
+  init { Self(value: 0) }
   fn get() {
     next = Fixed(value: 1, ..self)
     next.value
@@ -878,7 +877,7 @@ effect AuditKv of Kv
 const NAME: String = "KV"
 
 handler WorkerKv(binding: String): Kv {
-  init(binding: String, retries: Int) { WorkerKv(binding:) }
+  init(binding: String, retries: Int) { Self(binding:) }
   fn get(key) { self.binding }
 }
 
@@ -906,7 +905,7 @@ fn handler_init_argument_errors() {
 }
 
 handler WorkerKv(binding: String): Kv {
-  init(binding: String) { WorkerKv(binding:) }
+  init(binding: String) { Self(binding:) }
   fn get(key) { binding }
 }
 
@@ -1559,6 +1558,160 @@ fn local_fn_param_duplicates() {
     )]));
 }
 
+/// A loop expression is a local fn called in place with its initial values (`[fn.loop]`). The
+/// initial values are resolved outside the loop, so the parameters are not visible in them; the
+/// name is visible only in the body; a parameter, binding or local fn of the same name in the
+/// body hides it, and the name and the parameters hide a top-level fn of the same name
+/// (`[module.resolution]`).
+#[test]
+fn loop_scopes() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r##"fn range(from: Int, to: Int) -> List[Int] {
+  loop onto(to:, acc: []) {
+    if to <= from { acc } else { onto(to - 1, [to - 1, ..acc]) }
+  }
+}
+
+fn outer_values(a: Int) -> Int {
+  loop go(a: 1, b: a) { b }
+}
+
+fn hidden(n: Int) -> Int {
+  x = loop go(go: n) { go }
+  y = loop go(i: n) {
+    go = i
+    go
+  }
+  x + y
+}
+
+fn hides_top_level() -> Int {
+  loop range(from: 0) { from }
+}
+"##,
+    )]));
+}
+
+/// The name of a loop expression is not visible in its parentheses nor after it (`[fn.loop]`).
+#[test]
+fn loop_name_scope() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"fn f() -> Int {
+  a = loop go(i: go) { i }
+  b = loop again(i: 0) { i }
+  again(1)
+}
+"##,
+    )]));
+}
+
+/// The name of a loop expression can be written only as the callee of a call in tail position of
+/// its body (E3111), and not as a value (E3112, `[fn.loop]`). A pipe into it is a call; an
+/// `escape` or `with` around the whole loop does not count; a name that hides it is not checked.
+#[test]
+fn loop_name_uses() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"error Boom
+
+fn tail(n: Int, xs: List[Int]) -> Int {
+  a = loop go(i: n) {
+    if i > 0 { go(i - 1) } else { i }
+  }
+  b = loop go(i: n, acc: 0) {
+    xs match {
+      [] -> acc
+      _ where i > 0 && acc > 0 -> go(i - 1, acc + 1)
+      _ -> go(acc: 1, i: 0)
+    }
+  }
+  even = loop go(i: n) { i == 0 || i > 1 && go(i - 2) }
+  c = loop go(i: n) {
+    x = 1
+    { i |> go }
+  }
+  d = loop go(i: n) { (i - 1) |> go() } escape { Boom -> 0 }
+  e = loop go(i: n) {
+    go = |k| k
+    go(go(i))
+  }
+  a + b + c + d + e
+}
+
+fn not_tail(n: Int) -> Int {
+  a = loop go(i: n) { go(i) + 1 }
+  b = loop go(i: n) { go(go(i)) }
+  c = loop go(i: n) {
+    x = go(i)
+    x
+  }
+  d = loop go(i: n) {
+    go(i)
+    i
+  }
+  e = loop go(i: n) { !go(i) }
+  f = loop go(i: n) { go(i) |> g }
+  g = loop go(i: n) { if go(i) > 0 { 1 } else { 0 } }
+  a + b + c + d + e + f + g
+}
+
+fn not_tail_constructs(n: Int) -> Int {
+  a = loop go(i: n) { go(i) escape { Boom -> 0 } }
+  b = loop go(i: n) { boom() escape { Boom -> go(i) } }
+  c = loop go(i: n) { with Quiet { go(i) } }
+  d = loop go(i: n) { (|| go(i))() }
+  e = loop go(i: n) {
+    fn inner() -> Int { go(i) }
+    inner()
+  }
+  f = loop go(i: n) {
+    loop inner(j: i) { go(j) }
+  }
+  g = loop go(i: n) {
+    loop inner(j: go(i)) { j }
+  }
+  a + b + c + d + e + f + g
+}
+
+fn as_value(xs: List[Int]) -> Int {
+  a = loop go(i: 0) {
+    f = go
+    List.map(xs, go)
+    g(go:)
+    i
+  }
+  a
+}
+
+fn boom() -> Int fails Boom { fail Boom }
+fn g(go: Int) -> Int { go }
+handler Quiet: Log {
+  fn info() { () }
+}
+effect Log {
+  fn info() -> ()
+}
+"##,
+    )]));
+}
+
+/// A type written as an initial value (E2106), and a parameter written twice, which is reported
+/// by type inference as an argument given twice (E3104), not here (`[fn.loop]`).
+#[test]
+fn loop_head_errors() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"fn f() -> Int {
+  a = loop go(i: Int) { 1 }
+  b = loop go(a: 1, a: 2) { a }
+  a + b
+}
+"##,
+    )]));
+}
+
 /// The type of a capability `use E` (`[effect.use]`, `[grammar.type]`) names an effect or a label
 /// with its type arguments, wherever a type can be written.
 #[test]
@@ -1634,7 +1787,7 @@ effect Pool {
 }
 
 handler SystemTx(conn: Int): Query + Execute + State[Int] {
-  init(conn: Int) { SystemTx(conn:) }
+  init(conn: Int) { Self(conn:) }
   fn query(sql) { self.conn }
   fn execute(sql) { () }
   fn get() { self.conn }
@@ -1739,6 +1892,43 @@ fn open_in(fs: use Files, path: String) -> Int {
     )]));
 }
 
+/// Items that open a handler member without a name, and on the right of `by`
+/// (`[grammar.expr]`, `[effect.with]`, `[effect.label]`): `Files.Open` and `Audit.Open` (through
+/// a label) name the handler member, and `fs.Open` keeps the capability for type inference, on
+/// either side of `by`.
+#[test]
+fn handler_members_without_a_name_and_right_of_by() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r##"effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+effect Audit of Files
+
+effect Source of ReadFile
+
+fn open_in(fs: use Files, path: String) -> Int {
+  with Files.Open(path), fs.Open("b"), Audit.Open("c") {
+    file <- ReadFile
+    file.read(1)
+  }
+}
+
+fn plugged(fs: use Files, path: String) -> Int {
+  with Source by Files.Open(path), s = Source by fs.Open("b"), Source by Audit.Open("c") {
+    file <- Source
+    s.read(file.read(1))
+  }
+}
+"##,
+    )]));
+}
+
 /// A name that is not a handler member after an effect, and an inner handler named by its name
 /// outside its init.
 #[test]
@@ -1828,7 +2018,7 @@ handler Quiet: Logger {
   init {
     fs <- Files
     r = fs.Open("a")
-    Quiet
+    Self
   }
 
   fn info(msg) { () }
@@ -1892,7 +2082,7 @@ fn generic_handlers() {
 effect Hits of Store[Int]
 
 handler Memory[S: Eq](value: S): Store[S] {
-  init(value: S) { Memory(value:) }
+  init(value: S) { Self(value:) }
   fn get() {
     x: S = self.value
     x
@@ -1935,4 +2125,89 @@ fn external_effect_names() {
             "type External(x: Int)\n\nfn f(e: External) -> Int { e.x }\n",
         ),
     ]));
+}
+
+/// The name of a handler does not stand for its value (`[effect.handler]`). Inside its own init,
+/// a constructor or a record update with the name is W4001; a constructor pattern that names a
+/// handler is W4002, wherever it is written. `Self` is not reported. For an inner handler, the
+/// name is E4014 or E4015 instead of an undefined name (E2101), and so is a pattern of a handler
+/// without parentheses that has no constructor (E4015, in place of E2106). A pattern of a handler
+/// without parentheses that has init, and so a constructor, keeps its meaning (W4002).
+#[test]
+fn handler_value_by_name() {
+    let src = r##"effect Counts {
+  fn get() -> Int
+}
+
+effect Files {
+  handler Open(path: String): Reader
+}
+
+effect Reader {
+  fn read() -> String
+}
+
+handler Counter(n: Int, m: Int): Counts {
+  init {
+    a = Counter(n: 1, m: 2)
+    b = Counter(n: 2, ..a)
+    c = Self(n: 3, m: 4)
+    Counter(n:, m:) = b
+    f = || Counter(n: 5, m: 6)
+    c
+  }
+
+  fn get() {
+    self match {
+      Counter(n:, ..) -> n
+    }
+  }
+}
+
+handler Plain: Counts {
+  fn get() {
+    self match {
+      Plain -> 0
+    }
+  }
+}
+
+handler Started: Counts {
+  init { Started }
+
+  fn get() {
+    self match {
+      Started -> 0
+    }
+  }
+}
+
+handler Empty(): Counts {
+  init { Empty() }
+
+  fn get() {
+    self match {
+      Empty() -> 0
+    }
+  }
+}
+
+handler Fs: Files {
+  handler Open(p: String): Reader {
+    init(path: String) {
+      a = Open(p: path)
+      Open(p: "b", ..a)
+    }
+
+    fn read() {
+      self match {
+        Open(p:) -> p
+      }
+    }
+  }
+}
+"##;
+    let out = run_impl(&[("main.emel", src)], &[], true);
+    let diagnostics = out.split("== diagnostics\n").nth(1).unwrap_or_default();
+    insta::assert_snapshot!(diagnostics);
 }

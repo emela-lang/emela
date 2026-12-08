@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/handler_member.emel
 ---
-ROOT@0..853
+ROOT@0..1144
   EFFECT_DECL@0..160
     PUB_KW@0..3 "pub"
     WHITESPACE@3..4 " "
@@ -540,3 +540,220 @@ ROOT@0..853
       NEWLINE@850..851 "\n"
       R_BRACE@851..852 "}"
   NEWLINE@852..853 "\n"
+  NEWLINE@853..854 "\n"
+  FN_DECL@854..977
+    FN_KW@854..856 "fn"
+    WHITESPACE@856..857 " "
+    LOWER_NAME@857..864 "unbound"
+    PARAM_LIST@864..893
+      L_PAREN@864..865 "("
+      PARAM@865..878
+        LOWER_NAME@865..867 "fs"
+        COLON@867..868 ":"
+        WHITESPACE@868..869 " "
+        CAP_TYPE@869..878
+          USE_KW@869..872 "use"
+          WHITESPACE@872..873 " "
+          PATH@873..878
+            TYPE_NAME@873..878 "Files"
+      COMMA@878..879 ","
+      WHITESPACE@879..880 " "
+      PARAM@880..892
+        LOWER_NAME@880..884 "path"
+        COLON@884..885 ":"
+        WHITESPACE@885..886 " "
+        PATH_TYPE@886..892
+          PATH@886..892
+            TYPE_NAME@886..892 "String"
+      R_PAREN@892..893 ")"
+    WHITESPACE@893..894 " "
+    RET_TYPE@894..900
+      THIN_ARROW@894..896 "->"
+      WHITESPACE@896..897 " "
+      PATH_TYPE@897..900
+        PATH@897..900
+          TYPE_NAME@897..900 "Int"
+    WHITESPACE@900..901 " "
+    BLOCK_EXPR@901..977
+      L_BRACE@901..902 "{"
+      NEWLINE@902..903 "\n"
+      WHITESPACE@903..905 "  "
+      WITH_EXPR@905..975
+        WITH_KW@905..909 "with"
+        WHITESPACE@909..910 " "
+        SUPPLY@910..926
+          PATH@910..920
+            TYPE_NAME@910..915 "Files"
+            DOT@915..916 "."
+            TYPE_NAME@916..920 "Open"
+          ARG_LIST@920..926
+            L_PAREN@920..921 "("
+            NAME_REF@921..925
+              LOWER_NAME@921..925 "path"
+            R_PAREN@925..926 ")"
+        COMMA@926..927 ","
+        WHITESPACE@927..928 " "
+        SUPPLY@928..940
+          CAP_MEMBER@928..935
+            LOWER_NAME@928..930 "fs"
+            DOT@930..931 "."
+            TYPE_NAME@931..935 "Open"
+          ARG_LIST@935..940
+            L_PAREN@935..936 "("
+            STRING@936..939
+              STRING_QUOTE@936..937 "\""
+              STRING_TEXT@937..938 "b"
+              STRING_QUOTE@938..939 "\""
+            R_PAREN@939..940 ")"
+        COMMA@940..941 ","
+        WHITESPACE@941..942 " "
+        SUPPLY@942..957
+          PATH@942..952
+            TYPE_NAME@942..947 "Audit"
+            DOT@947..948 "."
+            TYPE_NAME@948..952 "Open"
+          ARG_LIST@952..957
+            L_PAREN@952..953 "("
+            STRING@953..956
+              STRING_QUOTE@953..954 "\""
+              STRING_TEXT@954..955 "c"
+              STRING_QUOTE@955..956 "\""
+            R_PAREN@956..957 ")"
+        WHITESPACE@957..958 " "
+        BLOCK_EXPR@958..975
+          L_BRACE@958..959 "{"
+          NEWLINE@959..960 "\n"
+          WHITESPACE@960..964 "    "
+          CALL_EXPR@964..971
+            NAME_REF@964..969
+              LOWER_NAME@964..969 "count"
+            ARG_LIST@969..971
+              L_PAREN@969..970 "("
+              R_PAREN@970..971 ")"
+          NEWLINE@971..972 "\n"
+          WHITESPACE@972..974 "  "
+          R_BRACE@974..975 "}"
+      NEWLINE@975..976 "\n"
+      R_BRACE@976..977 "}"
+  NEWLINE@977..978 "\n"
+  NEWLINE@978..979 "\n"
+  FN_DECL@979..1143
+    FN_KW@979..981 "fn"
+    WHITESPACE@981..982 " "
+    LOWER_NAME@982..1000 "on_the_right_of_by"
+    PARAM_LIST@1000..1029
+      L_PAREN@1000..1001 "("
+      PARAM@1001..1014
+        LOWER_NAME@1001..1003 "fs"
+        COLON@1003..1004 ":"
+        WHITESPACE@1004..1005 " "
+        CAP_TYPE@1005..1014
+          USE_KW@1005..1008 "use"
+          WHITESPACE@1008..1009 " "
+          PATH@1009..1014
+            TYPE_NAME@1009..1014 "Files"
+      COMMA@1014..1015 ","
+      WHITESPACE@1015..1016 " "
+      PARAM@1016..1028
+        LOWER_NAME@1016..1020 "path"
+        COLON@1020..1021 ":"
+        WHITESPACE@1021..1022 " "
+        PATH_TYPE@1022..1028
+          PATH@1022..1028
+            TYPE_NAME@1022..1028 "String"
+      R_PAREN@1028..1029 ")"
+    WHITESPACE@1029..1030 " "
+    RET_TYPE@1030..1036
+      THIN_ARROW@1030..1032 "->"
+      WHITESPACE@1032..1033 " "
+      PATH_TYPE@1033..1036
+        PATH@1033..1036
+          TYPE_NAME@1033..1036 "Int"
+    WHITESPACE@1036..1037 " "
+    BLOCK_EXPR@1037..1143
+      L_BRACE@1037..1038 "{"
+      NEWLINE@1038..1039 "\n"
+      WHITESPACE@1039..1041 "  "
+      WITH_EXPR@1041..1141
+        WITH_KW@1041..1045 "with"
+        WHITESPACE@1045..1046 " "
+        WITH_BY@1046..1072
+          PATH@1046..1052
+            TYPE_NAME@1046..1052 "Source"
+          WHITESPACE@1052..1053 " "
+          LOWER_NAME@1053..1055 "by"
+          WHITESPACE@1055..1056 " "
+          SUPPLY@1056..1072
+            PATH@1056..1066
+              TYPE_NAME@1056..1061 "Files"
+              DOT@1061..1062 "."
+              TYPE_NAME@1062..1066 "Open"
+            ARG_LIST@1066..1072
+              L_PAREN@1066..1067 "("
+              NAME_REF@1067..1071
+                LOWER_NAME@1067..1071 "path"
+              R_PAREN@1071..1072 ")"
+        COMMA@1072..1073 ","
+        WHITESPACE@1073..1074 " "
+        WITH_BY@1074..1094
+          PATH@1074..1078
+            TYPE_NAME@1074..1078 "Sink"
+          WHITESPACE@1078..1079 " "
+          LOWER_NAME@1079..1081 "by"
+          WHITESPACE@1081..1082 " "
+          SUPPLY@1082..1094
+            CAP_MEMBER@1082..1089
+              LOWER_NAME@1082..1084 "fs"
+              DOT@1084..1085 "."
+              TYPE_NAME@1085..1089 "Open"
+            ARG_LIST@1089..1094
+              L_PAREN@1089..1090 "("
+              STRING@1090..1093
+                STRING_QUOTE@1090..1091 "\""
+                STRING_TEXT@1091..1092 "b"
+                STRING_QUOTE@1092..1093 "\""
+              R_PAREN@1093..1094 ")"
+        COMMA@1094..1095 ","
+        WHITESPACE@1095..1096 " "
+        WITH_BIND@1096..1122
+          LOWER_NAME@1096..1097 "s"
+          WHITESPACE@1097..1098 " "
+          EQ@1098..1099 "="
+          WHITESPACE@1099..1100 " "
+          WITH_BY@1100..1122
+            PATH@1100..1106
+              TYPE_NAME@1100..1106 "Source"
+            WHITESPACE@1106..1107 " "
+            LOWER_NAME@1107..1109 "by"
+            WHITESPACE@1109..1110 " "
+            SUPPLY@1110..1122
+              CAP_MEMBER@1110..1117
+                LOWER_NAME@1110..1112 "fs"
+                DOT@1112..1113 "."
+                TYPE_NAME@1113..1117 "Open"
+              ARG_LIST@1117..1122
+                L_PAREN@1117..1118 "("
+                STRING@1118..1121
+                  STRING_QUOTE@1118..1119 "\""
+                  STRING_TEXT@1119..1120 "c"
+                  STRING_QUOTE@1120..1121 "\""
+                R_PAREN@1121..1122 ")"
+        WHITESPACE@1122..1123 " "
+        BLOCK_EXPR@1123..1141
+          L_BRACE@1123..1124 "{"
+          NEWLINE@1124..1125 "\n"
+          WHITESPACE@1125..1129 "    "
+          CALL_EXPR@1129..1137
+            NAME_REF@1129..1134
+              LOWER_NAME@1129..1134 "count"
+            ARG_LIST@1134..1137
+              L_PAREN@1134..1135 "("
+              NAME_REF@1135..1136
+                LOWER_NAME@1135..1136 "s"
+              R_PAREN@1136..1137 ")"
+          NEWLINE@1137..1138 "\n"
+          WHITESPACE@1138..1140 "  "
+          R_BRACE@1140..1141 "}"
+      NEWLINE@1141..1142 "\n"
+      R_BRACE@1142..1143 "}"
+  NEWLINE@1143..1144 "\n"

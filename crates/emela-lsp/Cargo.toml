@@ -16,3 +16,5 @@ serde_json.workspace = true
 line-index.workspace = true
 emela-resolve.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true

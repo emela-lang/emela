@@ -315,6 +315,65 @@ fn main() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// A guard written after `if` is W1401 at `if`, in a match arm and in an escape arm; the program
+/// keeps its meaning and has no error. A guard after `where` has no diagnostic, and `where` is
+/// not an identifier (`[grammar.expr]`, `[kw.reserved]`, `[diag.list]`).
+#[test]
+fn guard_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"error Boom(code: Int)
+
+fn f(o: Option[Int]) -> Int {
+  o match {
+    Some(x) if x > 0 -> x
+    Some(x) where x < 0 -> -x
+    _ -> 0
+  }
+}
+
+fn g() -> Int fails Boom {
+  fail Boom(code: 1)
+}
+
+fn h() -> Int {
+  g() escape {
+    Boom(code:) if code > 0 -> code
+    Boom(_) -> 0
+  }
+}
+
+fn main() {
+  dbg(f(Some(1)) + h())
+  ()
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    assert!(!analysis.has_errors());
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            "fn where() -> Int {\n  1\n}\n\nfn main() -> Int {\n  where = 1\n  0\n}\n",
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let codes: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(codes, [Some("E1101"), Some("E1102"), Some("E1109")]);
+}
+
 /// The old form of an anonymous function (E1405) shows its rewrite; an anonymous function before
 /// the last statement of a block is E1112; a line that starts with `||` gets a help on E1112 and
 /// on E3001 (`[fn.decl]`, `[fn.block]`, `[diag.list]`).
@@ -403,6 +462,98 @@ fn undeclared() {
     log.info("x")
   }
   say()
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The elements of the parentheses of a loop expression that are not a name followed by `:`
+/// (E1101), and a type written as an initial value (E1101 before `[`, E2106), each with its help
+/// (`[fn.loop]`, `[diag.list]`).
+#[test]
+fn loop_head_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"fn shorthand(i: Int) -> Int {
+  loop go(i) { 1 }
+}
+
+fn positional(x: Int) -> Int {
+  a = loop go(0) { 1 }
+  b = loop go(x + 1) { 1 }
+  a + b
+}
+
+fn typed() -> Int {
+  a = loop go(i: Int) { 1 }
+  b = loop go(xs: List[Int]) { 1 }
+  a + b
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The name of a loop expression called out of tail position (E3111, with the reason in the
+/// label), written as a value (E3112), and a parameter written twice (E3104), as the user sees
+/// them (`[fn.loop]`, `[diag.list]`).
+#[test]
+fn loop_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"error Timeout
+
+fn fetch() -> Int fails Timeout { fail Timeout }
+
+fn sum(xs: List[Int]) -> Int {
+  loop go(xs:) {
+    xs match {
+      [] -> 0
+      [x, ..rest] -> x + go(rest)
+    }
+  }
+}
+
+fn retry(n: Int) -> Int {
+  loop go(n:) {
+    fetch() escape { Timeout -> if n > 0 { go(n - 1) } else { 0 } }
+  }
+}
+
+fn statement(n: Int) -> Int {
+  loop go(i: n) {
+    go(i)
+    i
+  }
+}
+
+fn inside(n: Int) -> Int {
+  loop go(i: n) {
+    f = || go(i)
+    f()
+  }
+}
+
+fn as_value(xs: List[Int]) -> Int {
+  loop go(i: 0) {
+    ys = List.map(xs, go)
+    i
+  }
+}
+
+fn twice() -> Int {
+  loop go(a: 1, a: 2) { a }
 }
 "#,
         )],
@@ -552,4 +703,49 @@ fn unused_type_parameter_not_reported_for_a_broken_signature() {
     let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
     assert!(!codes.contains(&Some("W3002")), "{codes:?}");
     assert!(codes.contains(&Some("E2101")), "{codes:?}");
+}
+
+/// `match` binds more loosely than `&&` and `||` (`[fn.operator]`), so `a && k match { ... }`
+/// matches on `a && k`. When the right operand is not Bool, one E3001 is reported at it, with a
+/// note naming the scrutinee and a help that encloses the intended `match` in parentheses. The arm
+/// patterns are checked against the right operand, so they report no further E3001 and no W3101
+/// (`[diag.list]`).
+#[test]
+fn match_on_logical_operator() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"enum Kind { Aa, Bb }
+
+type Item(cap: Option[Int], res: Option[Int])
+
+fn g(a: Bool, k: Kind) -> Bool {
+  a && k match {
+    Aa -> True
+    Bb -> False
+  }
+}
+
+fn h(item: Item) -> Bool {
+  item.cap.is_some() || item.res match {
+    Some(n) -> n > 0
+    None -> False
+  }
+}
+
+fn both(a: Bool, b: Bool) -> Bool {
+  a && b match {
+    True -> False
+    False -> True
+  }
+}
+
+fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }

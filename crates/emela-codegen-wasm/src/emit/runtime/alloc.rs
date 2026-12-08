@@ -28,6 +28,7 @@ pub(super) const FUNCS: &[Sig] = &[
     ("heap_reserve", &[ValType::I64, ValType::I32], &[]),
     ("dup", &[ValType::I32], &[]),
     ("drop", &[ValType::I32], &[]),
+    ("free_large", &[ValType::I32, ValType::I32], &[]),
     ("tag", &[ValType::I32], &[ValType::I32]),
     ("is_error", &[ValType::I32, ValType::I32], &[ValType::I32]),
     ("ev_lookup", &[ValType::I32, ValType::I32], &[ValType::I32]),
@@ -40,10 +41,11 @@ pub(super) const DROP_BLOCK_FUNCS: &[Sig] = &[("drop_block", &[ValType::I32], &[
 
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
-        "alloc" => i32s(6),                        // need, cur, prev, next, p, idx
+        "alloc" => i32s(7),                        // need, cur, prev, next, p, idx, rem
         "heap_reserve" => vec![(1, ValType::I64)], // memory bytes, after the parameters
         "dup" => i32s(1),                          // rc
         "drop" => i32s(13),                        // rc..size, slot
+        "free_large" => i32s(3),                   // prev, cur, next
         "ev_lookup" => i32s(3),                    // count, i, e
         _ => Vec::new(),                           // other modules own their locals
     }
@@ -73,6 +75,7 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
         "heap_reserve" => heap_reserve(b, ins),
         "dup" => dup(ins),
         "drop" => drop_(b, ins),
+        "free_large" => free_large(ins),
         "drop_block" => drop_block(b, ins),
         "tag" => tag(ins),
         "is_error" => is_error(ins),
@@ -98,8 +101,10 @@ const ALLOC_CUR: u32 = 3;
 const ALLOC_PREV: u32 = 4;
 const ALLOC_NEXT: u32 = 5;
 const ALLOC_P: u32 = 6;
-/// The bin slot `alloc` searches from, and the bin slot a bump records: a static address.
+/// The bin slot `alloc` searches from, and the bin slot a bump or split records: a static address.
 const ALLOC_IDX: u32 = 7;
+/// Remainder byte size (`block_size - need`) when deciding whether to split a `G_FREE` block.
+const ALLOC_REM: u32 = 8;
 
 /// Where an object's header keeps its block: its size in bytes, or, for a block small enough
 /// for a bin, the address of the bin slot with bit 0 set (see [`free_raw`]).
@@ -139,9 +144,11 @@ fn count_offset(b: &Builder) -> u32 {
 /// smallest fitting block is taken. A block keeps the size class of its block when a smaller
 /// object reuses it, and `drop` gives the whole block back to that class.
 ///
-/// A request no bin can serve falls back to the first-fit list in `G_FREE`, then to the bump
-/// pointer (`G_HEAP`). In this backend an allocation failure is not a defect: [`heap_reserve`]
-/// traps before the bump pointer moves.
+/// A request no bin can serve falls back to the address-ordered first-fit list in `G_FREE`, then
+/// to the bump pointer (`G_HEAP`). If the chosen `G_FREE` block has more than [`MAX_CLASS`] bytes
+/// left over, `alloc` splits the tail off (keeping the prefix in `G_FREE` so the list order and
+/// links stay unchanged); otherwise it hands out the whole block. In this backend an allocation
+/// failure is not a defect: [`heap_reserve`] traps before the bump pointer moves.
 fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(0);
     ins.i32_const(8);
@@ -219,6 +226,47 @@ fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(ALLOC_NEED);
     ins.i32_ge_u();
     ins.if_(BlockType::Empty);
+    // Split from the tail whenever the remainder still belongs in `G_FREE` (> `MAX_CLASS`). This
+    // keeps `cur` at its existing position in `G_FREE` (preserving address order without relinking)
+    // and prevents a small request from pinning a large coalesced block.
+    ins.local_get(ALLOC_CUR);
+    ins.i32_load(mem(0, 4));
+    ins.local_get(ALLOC_NEED);
+    ins.i32_sub();
+    ins.local_set(ALLOC_REM);
+    ins.local_get(ALLOC_REM);
+    ins.i32_const(MAX_CLASS as i32);
+    ins.i32_gt_u();
+    ins.if_(BlockType::Empty);
+    ins.local_get(ALLOC_CUR);
+    ins.local_get(ALLOC_REM);
+    ins.i32_store(mem(0, 4));
+    ins.local_get(ALLOC_CUR);
+    ins.local_get(ALLOC_REM);
+    ins.i32_add();
+    ins.local_set(ALLOC_P);
+    ins.local_get(ALLOC_P);
+    ins.local_get(ALLOC_NEED);
+    ins.i32_const(MAX_CLASS as i32);
+    ins.i32_le_u();
+    ins.if_(BlockType::Result(ValType::I32));
+    bin_slot(b, ins, ALLOC_NEED, ALLOC_IDX);
+    ins.local_get(ALLOC_IDX);
+    ins.i32_const(1);
+    ins.i32_or();
+    ins.else_();
+    ins.local_get(ALLOC_NEED);
+    ins.end();
+    ins.i32_store(mem(SIZE_AT, 4));
+    ins.local_get(ALLOC_P);
+    ins.i32_const(1);
+    ins.i32_store(mem(0, 4));
+    ins.local_get(ALLOC_P);
+    ins.local_get(1);
+    ins.i32_store(mem(8, 4));
+    ins.local_get(ALLOC_P);
+    ins.return_();
+    ins.end();
     ins.local_get(ALLOC_CUR);
     ins.i32_load(mem(4, 4));
     ins.local_set(ALLOC_NEXT);
@@ -232,8 +280,8 @@ fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(ALLOC_NEXT);
     ins.i32_store(mem(4, 4));
     ins.end();
-    // The block keeps its own size, which can be more than this object needs: `drop` gives
-    // back the whole block, so reusing it does not shrink it.
+    // When the remainder does not exceed `MAX_CLASS`, hand out the whole block so `G_FREE` never
+    // holds a block of bin size; `drop` gives the full block back to `G_FREE`.
     ins.local_get(ALLOC_CUR);
     ins.local_get(ALLOC_CUR);
     ins.i32_load(mem(0, 4));
@@ -630,8 +678,8 @@ fn release_slot(ins: &mut InstructionSink, q: u32, i: u32, c: u32, crc: u32, pus
 }
 
 /// Gives `q` back as a free block. `size` is the block's size word: for a block with a bin, the
-/// address of the bin slot with bit 0 set; otherwise the size in bytes. A free block links the
-/// next block of its list through `aux`.
+/// address of the bin slot with bit 0 set; otherwise the size in bytes (`> MAX_CLASS`), which is
+/// inserted into the address-ordered `G_FREE` list by [`free_large`].
 fn free_raw(b: &Builder, ins: &mut InstructionSink, q: u32, size: u32) {
     /// The scratch local of `drop` for the bin slot.
     const SLOT: u32 = 13;
@@ -665,12 +713,108 @@ fn free_raw(b: &Builder, ins: &mut InstructionSink, q: u32, size: u32) {
     ins.else_();
     ins.local_get(q);
     ins.local_get(size);
-    ins.i32_store(mem(0, 4));
-    ins.local_get(q);
+    ins.call(rt(b, "free_large"));
+    ins.end();
+}
+
+/// Inserts a freed block `(q, size)` (`size > MAX_CLASS`, multiple of 8) into `G_FREE` in
+/// ascending unsigned address order and coalesces it with any adjacent predecessor and/or
+/// successor.
+///
+/// Maintains the `G_FREE` invariants documented on [`G_FREE`]: every block has size `> MAX_CLASS`,
+/// blocks are strictly ordered by unsigned address with no adjacent free blocks, `[q + 0]` stores
+/// the byte size, and `[q + 4]` stores the next pointer.
+fn free_large(ins: &mut InstructionSink) {
+    // Parameters 0 (`q`) and 1 (`size`); locals start at 2.
+    const PREV: u32 = 2;
+    const CUR: u32 = 3;
+    const NEXT: u32 = 4;
+
+    // Walk `G_FREE` until `cur == 0` or `cur >= q` (unsigned).
+    ins.i32_const(0);
+    ins.local_set(PREV);
     ins.global_get(G_FREE);
+    ins.local_set(CUR);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(CUR);
+    ins.i32_eqz();
+    ins.br_if(1);
+    ins.local_get(CUR);
+    ins.local_get(0);
+    ins.i32_ge_u();
+    ins.br_if(1);
+    ins.local_get(CUR);
+    ins.local_set(PREV);
+    ins.local_get(CUR);
+    ins.i32_load(mem(4, 4));
+    ins.local_set(CUR);
+    ins.br(0);
+    ins.end();
+    ins.end();
+
+    // Right coalesce: absorb `cur` when `q + size == cur`.
+    ins.local_get(CUR);
+    ins.local_set(NEXT);
+    ins.local_get(CUR);
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.local_get(1);
+    ins.i32_add();
+    ins.local_get(CUR);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.local_get(1);
+    ins.local_get(CUR);
+    ins.i32_load(mem(0, 4));
+    ins.i32_add();
+    ins.local_set(1);
+    ins.local_get(CUR);
+    ins.i32_load(mem(4, 4));
+    ins.local_set(NEXT);
+    ins.end();
+    ins.end();
+
+    // Left coalesce: absorb `q` (and `cur`, if merged above) into `prev` when
+    // `prev + prev.size == q`.
+    ins.local_get(PREV);
+    ins.if_(BlockType::Empty);
+    ins.local_get(PREV);
+    ins.local_get(PREV);
+    ins.i32_load(mem(0, 4));
+    ins.i32_add();
+    ins.local_get(0);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.local_get(PREV);
+    ins.local_get(PREV);
+    ins.i32_load(mem(0, 4));
+    ins.local_get(1);
+    ins.i32_add();
+    ins.i32_store(mem(0, 4));
+    ins.local_get(PREV);
+    ins.local_get(NEXT);
     ins.i32_store(mem(4, 4));
-    ins.local_get(q);
+    ins.return_();
+    ins.end();
+    ins.end();
+
+    // Not adjacent to `prev`: link `q` between `prev` and `next`.
+    ins.local_get(0);
+    ins.local_get(1);
+    ins.i32_store(mem(0, 4));
+    ins.local_get(0);
+    ins.local_get(NEXT);
+    ins.i32_store(mem(4, 4));
+    ins.local_get(PREV);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
     ins.global_set(G_FREE);
+    ins.else_();
+    ins.local_get(PREV);
+    ins.local_get(0);
+    ins.i32_store(mem(4, 4));
     ins.end();
 }
 

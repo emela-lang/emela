@@ -34,7 +34,7 @@ impl Lower<'_, '_> {
         self.expr(block.syntax())
     }
 
-    fn expr(&mut self, node: &SyntaxNode) -> ExprId {
+    pub(super) fn expr(&mut self, node: &SyntaxNode) -> ExprId {
         let range = node.text_range();
         let kind = match node.kind() {
             LITERAL => match node.first_token() {
@@ -62,6 +62,9 @@ impl Lower<'_, '_> {
                 Some(path) => {
                     self.member_label = None;
                     let res = self.ctor_path(&path, false);
+                    if let Res::Def(def) = res {
+                        self.handler_name_as_value(def, &path, range);
+                    }
                     let id = self.alloc_expr(ExprKind::Path(res), range);
                     if let Some(label) = self.member_label.take() {
                         self.r.set_member_label(id, label);
@@ -196,6 +199,10 @@ impl Lower<'_, '_> {
                 self.pop_scope();
                 ExprKind::With { handlers, body }
             }
+            LOOP_EXPR => {
+                let lp = ast::LoopExpr::cast(node.clone()).expect("LOOP_EXPR");
+                return self.loop_expr(&lp);
+            }
             LAMBDA_EXPR => {
                 self.push_scope();
                 let (params, lets) =
@@ -286,7 +293,7 @@ impl Lower<'_, '_> {
     }
 
     /// Starts a new region ([`Lower::region`]) and returns the one to go back to.
-    fn enter_region(&mut self) -> u32 {
+    pub(super) fn enter_region(&mut self) -> u32 {
         self.regions += 1;
         std::mem::replace(&mut self.region, self.regions)
     }
@@ -579,7 +586,10 @@ impl Lower<'_, '_> {
             match self.r.lookup(self.module, Ns::Ctor, &name) {
                 Some(def) => def,
                 None => {
-                    self.undefined_ctor(&name, range);
+                    if let Some(res) = self.inner_handler_name(path, &name, range, in_pattern) {
+                        return res;
+                    }
+                    self.undefined_ctor(path, &name, range, in_pattern);
                     return Res::Err;
                 }
             }
@@ -596,17 +606,136 @@ impl Lower<'_, '_> {
         if data.is_opaque && data.module != DefModule::Source(self.module) {
             let module = self.r.def_module_name(def);
             let kind = if in_pattern {
-                DiagnosticKind::OpaquePattern { name, module }
+                DiagnosticKind::OpaquePattern {
+                    name: name.clone(),
+                    module,
+                }
             } else {
-                DiagnosticKind::OpaqueConstruction { name, module }
+                DiagnosticKind::OpaqueConstruction {
+                    name: name.clone(),
+                    module,
+                }
             };
             self.error(range, kind);
+        }
+        if in_pattern && self.handler_of_ctor(def).is_some() {
+            self.error(
+                range,
+                DiagnosticKind::HandlerNamePattern {
+                    handler: name,
+                    deprecated: true,
+                    field: pattern_field(path),
+                },
+            );
         }
         self.refer(range, RefTarget::Def(def));
         Res::Def(def)
     }
 
-    fn undefined_ctor(&mut self, name: &SmolStr, range: TextRange) {
+    /// The handler whose constructor `def` is.
+    fn handler_of_ctor(&self, def: DefId) -> Option<DefId> {
+        let data = self.r.def(def);
+        let owner = data.parent.filter(|_| data.kind == DefKind::Ctor)?;
+        (self.r.def(owner).kind == DefKind::Handler).then_some(owner)
+    }
+
+    /// The name of an inner handler, which is in no scope (`[effect.handler]`). Inside its own
+    /// init, as a constructor, it is E4014 and resolves to its constructor, as `Self` does, so
+    /// that the rest of the init is checked; that is reported by [`Self::handler_name_as_value`].
+    /// As a constructor pattern inside the outer handler it is E4015.
+    fn inner_handler_name(
+        &mut self,
+        path: &ast::Path,
+        name: &SmolStr,
+        range: TextRange,
+        in_pattern: bool,
+    ) -> Option<Res> {
+        if in_pattern {
+            if !self.inner_names.contains(name) {
+                return None;
+            }
+            self.error(
+                range,
+                DiagnosticKind::HandlerNamePattern {
+                    handler: name.clone(),
+                    deprecated: false,
+                    field: pattern_field(path),
+                },
+            );
+            return Some(Res::Err);
+        }
+        let init = self.init_of.as_ref().filter(|i| i.inner)?;
+        if self.r.def(init.handler).name != *name {
+            return None;
+        }
+        let ctor = init.ctor;
+        self.refer(range, RefTarget::Def(ctor));
+        Some(Res::Def(ctor))
+    }
+
+    /// W4001 or E4014 (`[effect.handler]`) for the name of a handler written for its value inside
+    /// its own init. `def` is what `path` resolves to; `range` is the expression, which is the
+    /// callee of [`Self::call_update`] for a record update. Outside the init, a constructor of a
+    /// handler is E4005, reported by type inference.
+    fn handler_name_as_value(&mut self, def: DefId, path: &ast::Path, range: TextRange) {
+        let Some(init) = self.init_of.as_ref().filter(|i| i.ctor == def) else {
+            return;
+        };
+        let update = self
+            .call_update
+            .take_if(|(callee, _)| *callee == range)
+            .map(|(_, update)| {
+                let mut args: Vec<String> = update
+                    .written
+                    .iter()
+                    .map(|(_, text)| text.clone())
+                    .collect();
+                args.extend(
+                    init.fields
+                        .iter()
+                        .filter(|f| !update.written.iter().any(|(l, _)| l.as_ref() == Some(*f)))
+                        .map(|f| format!("{f}: {}.{f}", update.base)),
+                );
+                format!("Self({})", args.join(", "))
+            });
+        let Some(last) = path.segments().last() else {
+            return;
+        };
+        let (handler, name_range) = token_name(&last);
+        let deprecated = !init.inner;
+        self.error(
+            name_range,
+            DiagnosticKind::HandlerNameAsValue {
+                handler,
+                deprecated,
+                update,
+            },
+        );
+    }
+
+    fn undefined_ctor(
+        &mut self,
+        path: &ast::Path,
+        name: &SmolStr,
+        range: TextRange,
+        in_pattern: bool,
+    ) {
+        let handler = self
+            .r
+            .lookup(self.module, Ns::Type, name)
+            .filter(|def| self.r.def(*def).kind == DefKind::Handler);
+        // A handler without a constructor: without parentheses and without init.
+        if in_pattern && handler.is_some() {
+            self.error(
+                range,
+                DiagnosticKind::HandlerNamePattern {
+                    handler: name.clone(),
+                    deprecated: false,
+                    field: pattern_field(path),
+                },
+            );
+            return;
+        }
         // A type, effect or module name written as a value.
         let found = if let Some(def) = self.r.lookup(self.module, Ns::Type, name) {
             Some(self.r.def(def).kind.describe())
@@ -641,7 +770,12 @@ impl Lower<'_, '_> {
     }
 
     fn call(&mut self, node: &SyntaxNode) -> ExprKind {
+        let outer = self.call_update.take();
+        if self.init_of.is_some() {
+            self.call_update = call_update(node);
+        }
         let callee = self.child_expr(node, 0);
+        self.call_update = outer;
         let (args, spread) = match node.children().find(|c| c.kind() == ARG_LIST) {
             Some(list) => self.arg_list(&list),
             None => (Vec::new(), None),
@@ -664,6 +798,19 @@ impl Lower<'_, '_> {
             }
             None => ExprKind::Call { callee, args },
         }
+    }
+
+    /// The value of the shorthand `name:` of a named argument, short for `name: name`.
+    pub(super) fn punned_value(&mut self, name: &SmolStr, range: TextRange) -> ExprId {
+        let res = self.value(name, range, LOWER_NAME);
+        let value = match res {
+            Res::Local(local) => {
+                self.note_use_bound(local, false);
+                self.alias_use(local, range, false)
+            }
+            _ => None,
+        };
+        value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range))
     }
 
     /// The arguments in an ARG_LIST, and the expression after a trailing `..`.
@@ -690,19 +837,7 @@ impl Lower<'_, '_> {
                 // `NotFound(id:)` is short for `id: id`.
                 let (value, punned) = match arg.children().find(|c| is_expr(c.kind())) {
                     Some(e) => (self.expr(&e), false),
-                    None => {
-                        let res = self.value(&name, range, LOWER_NAME);
-                        let value = match res {
-                            Res::Local(local) => {
-                                self.note_use_bound(local, false);
-                                self.alias_use(local, range, false)
-                            }
-                            _ => None,
-                        };
-                        let value =
-                            value.unwrap_or_else(|| self.alloc_expr(ExprKind::Path(res), range));
-                        (value, true)
-                    }
+                    None => (self.punned_value(&name, range), true),
                 };
                 args.push(Arg {
                     label: Some(label),
@@ -744,32 +879,61 @@ impl Lower<'_, '_> {
             };
             let args = self.supply_args(&label, res);
             let ty_args = self.type_arg_list(label.type_args());
-            let mut by_init_args = None;
-            let mut by_args = Vec::new();
-            let by = supplies.next().and_then(|s| {
-                let p = s.path()?;
-                let res = self.resolve_type_ns(&p, Expected::HandlerOrEffect);
-                by_init_args = self.supply_args(&s, res);
-                by_args = self.type_arg_list(s.type_args());
-                Some((res, self.span(p.syntax().text_range())))
-            });
+            // The right of `by` is read as the left of an item (`[grammar.expr]`): a handler, an
+            // effect, or a handler member (`Source by Files.Open(p)`, `Source by fs.Open(p)`).
+            let by = supplies
+                .next()
+                .and_then(|s| self.supplied(&s, Expected::HandlerOrEffect));
+            let span = self.span(c.text_range());
+            let (by, by_args, by_init_args, by_label, by_cap) = match by {
+                Some(b) => ((b.res, b.name_span), b.ty_args, b.args, b.label, b.cap),
+                None => ((Res::Err, span), Vec::new(), None, None, None),
+            };
             return Some((
                 WithItem {
                     res,
-                    span: self.span(c.text_range()),
+                    span,
                     bind: None,
                     label: None,
                     cap: None,
                     args,
                     ty_args,
-                    by: Some(by.unwrap_or((Res::Err, self.span(c.text_range())))),
+                    by: Some(by),
                     by_args,
                     by_init_args,
+                    by_label,
+                    by_cap,
                 },
                 None,
             ));
         }
         let s = ast::Supply::cast(c.clone())?;
+        let item = self.supplied(&s, Expected::WithItem)?;
+        Some((
+            WithItem {
+                res: item.res,
+                span: item.span,
+                bind: None,
+                label: item.label,
+                cap: item.cap,
+                args: item.args,
+                ty_args: item.ty_args,
+                by: None,
+                by_args: Vec::new(),
+                by_init_args: None,
+                by_label: None,
+                by_cap: None,
+            },
+            None,
+        ))
+    }
+
+    /// What a supply names, as the left of an item of `with` (`expected` is
+    /// `Expected::WithItem`) or as the right of `by` (`Expected::HandlerOrEffect`): a handler, a
+    /// layer, an effect, or a handler member of an effect, of a label or of a capability
+    /// (`[effect.with]`, `[effect.label]`). `None` for a handler member of a capability without
+    /// the name of the member.
+    fn supplied(&mut self, s: &ast::Supply, expected: Expected) -> Option<Supplied> {
         // `fs.Open(path)`: the member is looked up in the effect of the capability by type
         // inference.
         if let Some((cap, member)) = s.cap_member() {
@@ -794,44 +958,34 @@ impl Lower<'_, '_> {
                     span: self.span(range),
                 }
             })?;
-            let args = self.supply_args(&s, Res::Err);
-            return Some((
-                WithItem {
-                    res: Res::Err,
-                    span: self.span(c.text_range()),
-                    bind: None,
-                    label: None,
-                    cap: Some((cap_expr, label)),
-                    args,
-                    ty_args: Vec::new(),
-                    by: None,
-                    by_args: Vec::new(),
-                    by_init_args: None,
-                },
-                None,
-            ));
+            let args = self.supply_args(s, Res::Err);
+            let name_span = TextRange::new(cap.text_range().start(), label.span.range.end());
+            return Some(Supplied {
+                res: Res::Err,
+                span: self.span(s.syntax().text_range()),
+                name_span: self.span(name_span),
+                label: None,
+                cap: Some((cap_expr, label)),
+                args,
+                ty_args: Vec::new(),
+            });
         }
         let p = s.path()?;
         self.member_label = None;
-        let res = self.resolve_type_ns(&p, Expected::WithItem);
+        let res = self.resolve_type_ns(&p, expected);
         let label = self.member_label.take();
-        let args = self.supply_args(&s, res);
+        let args = self.supply_args(s, res);
         let ty_args = self.type_arg_list(s.type_args());
-        Some((
-            WithItem {
-                res,
-                span: self.span(p.syntax().text_range()),
-                bind: None,
-                label,
-                cap: None,
-                args,
-                ty_args,
-                by: None,
-                by_args: Vec::new(),
-                by_init_args: None,
-            },
-            None,
-        ))
+        let span = self.span(p.syntax().text_range());
+        Some(Supplied {
+            res,
+            span,
+            name_span: span,
+            label,
+            cap: None,
+            args,
+            ty_args,
+        })
     }
 
     /// The arguments of init written on an item of `with` or `layer` (`WorkerKv(binding: "KV")`,
@@ -1337,6 +1491,7 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | WITH_EXPR
             | ESCAPE_EXPR
             | LAMBDA_EXPR
+            | LOOP_EXPR
     )
 }
 
@@ -1352,4 +1507,68 @@ fn is_pat(kind: SyntaxKind) -> bool {
             | TUPLE_PAT
             | LIST_PAT
     )
+}
+
+/// The record update `H(n: 2, ..a)` at `node`, a call, with the range of its callee
+/// ([`Lower::call_update`]).
+fn call_update(node: &SyntaxNode) -> Option<(TextRange, super::CallUpdate)> {
+    let callee = node.children().find(|c| is_expr(c.kind()))?;
+    let list = node.children().find(|c| c.kind() == ARG_LIST)?;
+    let mut written = Vec::new();
+    let mut base = None;
+    for arg in list.children() {
+        match arg.kind() {
+            SPREAD_ARG => base = arg.children().find(|c| is_expr(c.kind())),
+            NAMED_ARG => written.push((
+                child_token(&arg, LOWER_NAME).map(|t| token_name(&t).0),
+                arg.text().to_string(),
+            )),
+            k if is_expr(k) => written.push((None, arg.text().to_string())),
+            _ => {}
+        }
+    }
+    let base = base?;
+    let text = base.text().to_string();
+    let base = if base.kind() == NAME_REF {
+        text
+    } else {
+        format!("({text})")
+    };
+    Some((callee.text_range(), super::CallUpdate { written, base }))
+}
+
+/// The field that the help of E4015 and W4002 reads with `.`: the first one the pattern at
+/// `path` names, or `n`, as in the help that the specification gives (`[diag.list]`).
+fn pattern_field(path: &ast::Path) -> SmolStr {
+    let node = path.syntax().parent();
+    // `Counter(n:)` on the left of `=` is a call whose callee is the path.
+    let node = match node {
+        Some(n) if n.kind() == PATH_EXPR => n.parent(),
+        n => n,
+    };
+    node.into_iter()
+        .flat_map(|n| n.children())
+        .filter(|c| matches!(c.kind(), PAT_ARG_LIST | ARG_LIST))
+        .flat_map(|list| list.children())
+        .filter(|a| matches!(a.kind(), FIELD_PAT | NAMED_ARG))
+        .find_map(|a| child_token(&a, LOWER_NAME))
+        .map_or_else(|| SmolStr::new("n"), |t| token_name(&t).0)
+}
+
+/// What a supply names ([`Lower::supplied`]): the fields of [`WithItem`] for one side of `by`.
+struct Supplied {
+    res: Res,
+    /// Where the item is written: the whole of `fs.Open(p)` for a handler member of a
+    /// capability, and the path otherwise.
+    span: Span,
+    /// Where what it names is written, without the arguments: `fs.Open` and the path. The right
+    /// of `by` is reported here.
+    name_span: Span,
+    /// For a handler member named through a label (`Audit.Open(p)`), the label.
+    label: Option<DefId>,
+    /// For a handler member of a capability (`fs.Open(p)`), the capability expression and the
+    /// name of the member.
+    cap: Option<(ExprId, Label)>,
+    args: Option<SupplyArgs>,
+    ty_args: Vec<TypeId>,
 }

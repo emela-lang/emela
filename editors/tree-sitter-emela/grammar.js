@@ -26,7 +26,7 @@ const PREC = {
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
-  'if', 'else', 'match', 'fail', 'escape', 'use', 'with', 'assert',
+  'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
   'self',
 ];
 
@@ -529,7 +529,8 @@ module.exports = grammar({
 
     match_arm: $ => seq(
       field('pattern', $._pattern),
-      optional(seq('if', field('guard', $._expression))),
+      // Until 0.30 a guard may also be written after `if` (W1401, [grammar.expr]).
+      optional(seq(choice('where', 'if'), field('guard', $._expression))),
       '->',
       field('value', $._expression),
     ),
@@ -600,6 +601,7 @@ module.exports = grammar({
       $.block,
       $.if_expression,
       $.with_expression,
+      $.loop_expression,
     ),
 
     self: _ => 'self',
@@ -633,15 +635,36 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    // `src = Files.Open(path)`, `f = fs.Open(path)` ([effect.with]).
+    // `loop go(i: 0, acc:) -> T { ... }` ([fn.loop]). The parentheses hold named arguments: the
+    // parameters with their initial values.
+    loop_expression: $ => seq(
+      'loop',
+      field('name', $.identifier),
+      field('parameters', $.loop_parameters),
+      optional(seq('->', field('return_type', $._type))),
+      optional($.fails_clause),
+      optional($.uses_clause),
+      field('body', $.block),
+    ),
+
+    loop_parameters: $ => seq('(', commaSep($.named_argument), ')'),
+
+    // `src = Files.Open(path)`, `f = fs.Open(path)` ([effect.with]). The provider after `by` is
+    // read as the item before it: `Source by Files.Open(path)` and `Source by fs.Open(path)`
+    // ([effect.label]).
     with_item: $ => seq(
       optional(seq(field('name', $.identifier), '=')),
       choice($.supply, $.member_supply),
       optional(seq(
         'by',
-        field('provider', $.type_reference),
-        optional(field('type_arguments', $.type_arguments)),
-        optional(field('arguments', $.arguments)),
+        choice(
+          seq(
+            field('provider', $.type_reference),
+            optional(field('type_arguments', $.type_arguments)),
+            optional(field('arguments', $.arguments)),
+          ),
+          field('provider', $.member_supply),
+        ),
       )),
     ),
 

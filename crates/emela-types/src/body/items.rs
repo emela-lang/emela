@@ -46,6 +46,9 @@ pub(crate) struct ItemInst {
     pub(crate) in_layer: bool,
     /// E4107 has been reported for it.
     pub(crate) reported: bool,
+    /// The handler member that the item opens, once it is found
+    /// ([`crate::decl::layer::OpenedMember`]).
+    pub(crate) member: Option<crate::decl::layer::OpenedMember>,
 }
 
 impl BodyInfer<'_> {
@@ -121,6 +124,7 @@ impl BodyInfer<'_> {
             owner: self.current,
             in_layer,
             reported: false,
+            member: None,
         }
     }
 
@@ -272,7 +276,12 @@ impl BodyInfer<'_> {
                 let name = match &other.supplier {
                     Supplier::Handler(h) => self.program.defs[*h].name.clone(),
                     Supplier::Effect(t) => self.program.defs[t.def].name.clone(),
-                    Supplier::Member { member, .. } => self.program.defs[*member].name.clone(),
+                    Supplier::Member { item, .. } => match &self.program.exprs[expr].kind {
+                        emela_resolve::hir::ExprKind::With { handlers, .. } => {
+                            crate::decl::layer::member_as_written(self.program, &handlers[*item])
+                        }
+                        _ => SmolStr::default(),
+                    },
                 };
                 self.report_item(
                     expr,
@@ -440,13 +449,19 @@ impl ItemsInsts<'_> {
             .get(expr)
             .map(|insts| insts.iter().map(|i| i.args.clone()).collect())
             .unwrap_or_default();
-        Insts::new(self.program, items, args, |layer| {
+        let mut insts = Insts::new(self.program, items, args, |layer| {
             if let Some(args) = self.earlier.get(layer) {
                 return Some(args.clone());
             }
             let (_, insts) = self.here.iter().find(|(l, _)| *l == layer)?;
             Some(insts.iter().map(|i| i.args.clone()).collect())
-        })
+        });
+        insts.members = self
+            .items
+            .get(expr)
+            .map(|insts| insts.iter().map(|i| i.member.clone()).collect())
+            .unwrap_or_default();
+        insts
     }
 }
 

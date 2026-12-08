@@ -1,0 +1,31 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\nerror Boom\nerror Bad(n: Int)\n\nfn fy(n: Int) -> Int fails Bad { fail Bad(n:) }\n\nfn match_guard_int(o: Option[Int]) -> Int {\n  o match {\n    Some(x) where x -> 1\n    _ -> 0\n  }\n}\n\nfn match_guard_never(o: Option[Int]) -> Int fails Boom {\n  o match {\n    Some(x) where todo() -> x\n    Some(x) where fail Boom -> x\n    _ -> 0\n  }\n}\n\nfn escape_guard_int() -> Int fails Bad {\n  fy(1) escape { Bad(n:) where n -> 0 }\n}\n\nfn escape_guard_never() -> Int fails Bad | Boom {\n  fy(1) escape {\n    Bad(n:) where todo() -> n\n    Bad(n:) where fail Boom -> n\n  }\n}\n\nfn not_int() -> Bool {\n  a = !5\n  a\n}\n\nfn not_never(c: Bool) -> Bool fails Boom {\n  a = !c\n  b = !todo()\n  d = !(fail Boom)\n  a && b && d\n}\n\nfn assert_int() {\n  assert 7\n}\n\nfn assert_never() -> () fails Boom {\n  assert todo()\n  assert fail Boom\n}\n\"#)"
+---
+fy: fn(Int) -> Int fails Bad
+  n: Int
+match_guard_int: fn(Option[Int]) -> Int
+  o: Option[Int]
+  x: Int
+match_guard_never: fn(Option[Int]) -> Int fails Boom
+  o: Option[Int]
+  x: Int
+  x: Int
+escape_guard_int: fn() -> Int fails Bad
+  n: Int
+escape_guard_never: fn() -> Int fails Boom | Bad
+  n: Int
+  n: Int
+not_int: fn() -> Bool
+  a: Bool
+not_never: fn(Bool) -> Bool fails Boom
+  c: Bool
+  a: Bool
+  b: Bool
+  d: Bool
+assert_int: fn() -> ()
+assert_never: fn() -> () fails Boom
+`x` mismatch: expected `Bool`, found `Int`
+`n` mismatch: expected `Bool`, found `Int`
+`5` mismatch: expected `Bool`, found `Int`
+`7` mismatch: expected `Bool`, found `Int`

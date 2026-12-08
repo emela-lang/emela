@@ -420,9 +420,9 @@ fn array_to_list_still_boxes_each_element() {
 const LIMIT: u32 = 9 * 65536;
 
 /// Builds a 16 384-element `Array[Point]` by doubling a one-element array (no per-element box
-/// during construction), then reads the first 10 000 elements in a recursion that keeps each read
+/// during construction), then reads all 16 384 elements in a recursion that keeps each read
 /// value live across the recursive call. The boxed read holds one 32-byte box per live frame
-/// (320 KiB) in addition to the 256 KiB array; the inline read keeps two `i32` locals and fits.
+/// (512 KiB) in addition to the 256 KiB array; the inline read keeps two `i32` locals and fits.
 const READS_MEMORY: &str = r#"
 import Std.Array.{Array}
 
@@ -445,7 +445,7 @@ fn walk(a: Array[Point], i: Int, n: Int) -> Int {
 fn main() {
   a = double(Array.from_list([Point(x: 1, y: 2)]), 14)
   dbg(Array.size(a))
-  dbg(walk(a, 0, 10000))
+  dbg(walk(a, 0, 16384))
 }
 "#;
 
@@ -464,7 +464,7 @@ fn inline_reads_fit_where_the_boxed_reads_do_not() {
     let inline_run = run_limited("reads-memory-inline", &inline);
     assert_eq!(inline_run.code, 0, "inline: {}", inline_run.stderr);
     assert_eq!(
-        inline_run.stderr, "16384\n10000\n",
+        inline_run.stderr, "16384\n16384\n",
         "the inline read changed the values"
     );
 

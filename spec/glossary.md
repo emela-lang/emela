@@ -63,6 +63,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | system handler (`System*`) | 本物のハンドラ |
 | test handler (`Test*`) | テスト用のハンドラ |
 | effect set | 効果の集合 |
+| host effect (an effect whose only handler is the host: `Async`) | host effect |
+| host kind (a requirement that the host of a launch is of a kind: `ProcessHost`, `PageHost`). Not a kind (種) of a type parameter, and not a host type (`[ext.host-type]`): a host type is the type of a value of the host, and a host kind is an element of R | host の種類 |
 | error set | エラーの集合 |
 | set type parameter | 集合の型引数 |
 | hidden set variable | 見えない集合変数 |
@@ -82,6 +84,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | deriving | 導出 |
 | bound (`[A: Ord]`), constraint | 制約 |
 | anonymous function | 無名関数 |
+| loop expression, initial value (of a parameter of a loop expression) | loop 式、最初の値 |
 | function value | 関数の値 |
 | unwind, unwinding | 巻き戻す、巻き戻り |
 | yield (for fairness) | 譲渡 |

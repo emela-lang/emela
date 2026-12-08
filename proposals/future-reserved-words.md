@@ -116,7 +116,7 @@ The words added are reserved from 0.30, the next minor release. Until 0.30 they 
 
 > Until 0.30, `finally`, `break`, `continue`, `for`, `null`, `nil` and `typeof` can be used as identifiers, and each such use is reported with the warning W1001. From 0.30 they are reserved as the other words are.
 
-Besides `[kw.future]` and W1001 in `[diag.list]`, nothing changes: no syntax is added, this proposal changes neither `[kw.reserved]` nor the count of reserved words in `[kw]`, and `lower_name` in `[grammar.lex]` already excludes every reserved word; until 0.30 the note in `[kw.future]` lets the added words through. The loop expression (`loop-expression`, #909) also changes the list of `[kw.future]` (it moves `loop` to `[kw.reserved]`); whichever lands second is rebased onto the other.
+Besides `[kw.future]` and W1001 in `[diag.list]`, nothing changes: no syntax is added, this proposal changes neither `[kw.reserved]` nor the count of reserved words in `[kw]`, and `lower_name` in `[grammar.lex]` already excludes every reserved word; until 0.30 the note in `[kw.future]` lets the added words through. The list starts from the one after `loop-expression` (#909) and `match-guard-where` (#953), which moved `loop` and `where` out of `[kw.future]`.
 
 ## Diagnostics
 

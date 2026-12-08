@@ -5,7 +5,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 ## Input and output `[fmt.io]`
 
 - The line width is 100. Width is counted as display width, and a full-width character counts as 2. A line that does not fit because a string or name is long can exceed the width.
-- A file with a syntax error is not formatted. E1404 (`use` in the place of the uses clause) and E1405 (`fn(...)` in an expression) are not syntax errors here: the formatter rewrites them (`[fmt.signature]`, `[fmt.closure]`).
+- A file with a syntax error is not formatted. E1404 (`use` in the place of the uses clause), E1405 (`fn(...)` in an expression) and E1406 (a guard written after `if`) are not syntax errors here: the formatter rewrites them (`[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`).
 - The formatter re-reads the formatted result and confirms that it has no syntax error and that its token sequence and order of comments match the input, apart from these rewrites. If they do not match, it is an internal error, and the input is not rewritten.
 - Line endings are normalized to LF, trailing whitespace is removed, and the file ends with a single newline. An empty file is output empty.
 - The indentation and width cannot be changed. The formatting options the language server receives (`[lsp.formatting]`) do not change them either.
@@ -26,6 +26,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - A block or a sequence of arms (match, escape) stays on one line as long as it was written on one line in the original source (no line breaks, at most one statement or arm) and fits in the width. If the original spans multiple lines, it is formatted on multiple lines. An empty block is `{}`.
 - The blocks of if, else if, and else are broken together. If any of them is multiline, all of them are multiline.
 - A `}` followed by `else {` on the next line is normalized to `} else {` (rule 3 of `[lex.continuation]`). However, if the `}` is followed by a trailing comment, `else` is placed on the next line.
+- The formatter rewrites `if` before the guard of a match or escape arm (W1401, E1406) as `where`.
 - The `->` of match and escape arms is aligned only among the arms of the same sequence that fit on one line. If alignment makes some arm exceed the width, the arm with the longest head (pattern and guard) is excluded from alignment and alignment is redone. Arms that contain comments are not aligned.
 
 ## Wrapping `[fmt.wrap]`
@@ -39,6 +40,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - The formatter does not break after the `=` of a binding or after the `->` of an arm, because an expression at the start of a line starts a new statement.
 - For a postfix match or escape, when its left side is a pipeline and that pipeline is broken (the `|>` lines are lined up indented one level), `match {` or `escape {` is placed on the next line indented one level, and the arms are indented one more level. When the left-side pipeline fits on one line, when it breaks only inside a hugged anonymous function, or when the left side is not a pipeline, the construct continues on the same line, like `} match {`. When the pipeline fits on one line but adding `match {` exceeds the width, only `match {` is moved to the next line. A line starting with `match` continues the previous line by rule 1 of `[lex.continuation]`.
 - The inside of a string interpolation `#{ }` is not broken by width. Whitespace inside it is normalized. Only line breaks caused by comments and multiline blocks are kept.
+- The item list of a with expression (`[effect.with]`) is put on one line without parentheses and without a trailing comma (`with A, B {`) if the header up to `{` fits in the width and contains no comments or constructs that force a line break inside the list. When a with has two or more items and the header up to `{` does not fit, or when a comment inside `with (...)` forces a line break, the item list is enclosed in parentheses (`with (`), put one item per line with a trailing comma, and closed with `) {`. As for other sequences, no comma is added after a trailing comment when the original source has no comma. When a with has a single item whose arguments do not fit, the item's argument list is broken without adding parentheses around the item list.
 - A sequence or expression that contains a multiline string is always broken there.
 
 ## Anonymous functions `[fmt.closure]`

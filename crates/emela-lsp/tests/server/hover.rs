@@ -231,6 +231,80 @@ fn main() {
     client.shutdown();
 }
 
+/// `[lsp.hover]`: for an item without a name that opens a handler member, also on the right of
+/// `by`, the line `capabilities: ...` names the handler member as written without its arguments
+/// (`Files.Open`, `fs.Open`, `Audit.Open` through a label).
+#[test]
+fn hover_names_handler_member_items() {
+    let src = "effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+effect Audit of Files
+
+effect Source of ReadFile
+
+fn open_in(fs: use Files) -> Int uses { Files, Audit } {
+  a = with Files.Open(\"a\") {
+    p = use ReadFile
+    p.read(1)
+  }
+  b = with fs.Open(\"b\") {
+    q = use ReadFile
+    q.read(1)
+  }
+  c = with Audit.Open(\"c\") {
+    r = use ReadFile
+    r.read(1)
+  }
+  d = with Source by fs.Open(\"d\") {
+    s = use Source
+    s.read(1)
+  }
+  a + b + c + d
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 14, 4)),
+        "```emela
+p: use ReadFile
+capabilities: Files.Open
+```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 18, 4)),
+        "```emela
+q: use ReadFile
+capabilities: fs.Open
+```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 22, 4)),
+        "```emela
+r: use ReadFile
+capabilities: Audit.Open
+```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 26, 4)),
+        "```emela
+s: use Source
+capabilities: fs.Open
+```"
+    );
+    client.shutdown();
+}
+
 /// `[lsp.hover]`, `[effect.use]`: the type of a capability value is shown as written, `use E`, and
 /// the capabilities of the parameters in the R of a function by their names.
 #[test]
@@ -368,7 +442,7 @@ fn hover_shows_suspend_and_async() {
 /// the unmet dependencies; `self` shows the handler value's type.
 #[test]
 fn hover_shows_stateful_handlers_and_layers() {
-    let src = "error Down\n\neffect Config {\n  fn url() -> String\n}\n\neffect Users {\n  fn find(id: Int) -> String\n}\n\nfn connect(url: String) -> String fails Down { url }\n\nhandler DbUsers(conn: String): Users {\n  init { DbUsers(conn: connect((use Config).url())) }\n  fn find(id) { self.conn }\n}\n\nlayer App {\n  DbUsers\n}\n";
+    let src = "error Down\n\neffect Config {\n  fn url() -> String\n}\n\neffect Users {\n  fn find(id: Int) -> String\n}\n\nfn connect(url: String) -> String fails Down { url }\n\nhandler DbUsers(conn: String): Users {\n  init { Self(conn: connect((use Config).url())) }\n  fn find(id) { self.conn }\n}\n\nlayer App {\n  DbUsers\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -395,7 +469,7 @@ fn hover_shows_stateful_handlers_and_layers() {
 /// the arguments of a `with` item goes to its definition.
 #[test]
 fn handler_init_arguments() {
-    let src = "effect Kv {\n  fn get(key: String) -> String\n}\n\nconst NAME: String = \"KV\"\n\nhandler WorkerKv(binding: String): Kv {\n  init(binding: String, retries: Int) { WorkerKv(binding:) }\n  fn get(key) { self.binding }\n}\n\nfn main() {\n  with WorkerKv(binding: NAME, retries: 1) { (use Kv).get(\"a\") }\n}\n";
+    let src = "effect Kv {\n  fn get(key: String) -> String\n}\n\nconst NAME: String = \"KV\"\n\nhandler WorkerKv(binding: String): Kv {\n  init(binding: String, retries: Int) { Self(binding:) }\n  fn get(key) { self.binding }\n}\n\nfn main() {\n  with WorkerKv(binding: NAME, retries: 1) { (use Kv).get(\"a\") }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -456,7 +530,7 @@ fn generic_handlers_in_hover_and_inlay_hints() {
 effect Hits of Cell[Int]
 
 handler Memory[S](value: S): Cell[S] {
-  init(value: S) { Memory(value:) }
+  init(value: S) { Self(value:) }
   fn get() { self.value }
 }
 

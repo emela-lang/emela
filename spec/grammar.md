@@ -87,10 +87,10 @@ handler_decl = "handler" type_name [ type_params ] [ "(" [ fields ] ")" ]
 effect_ref   = type_ref [ "[" type { "," type } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
-             | [ "suspend" ] "fn" lower_name "(" [ lower_name { "," lower_name } ] ")" block
+             | [ "suspend" ] "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
              | handler_decl                                      (* inner handler; 8.4 *)
 
-layer_decl   = "layer" type_name "{" supply { sep supply } "}"
+layer_decl   = "layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"
 supply       = type_ref [ "." type_name ] [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]
              | lower_name "." type_name "(" [ args ] ")"          (* a handler member of a capability; 8.3 *)
 
@@ -99,7 +99,9 @@ trait_item   = "fn" lower_name "(" [ params ] ")" [ signature ] [ block ]
              | derive_rule                                    (* syntax not yet decided *)
 
 impl_decl    = "impl" type_ref [ type_params ] ":" type_ref "{" { impl_item NL } "}"
-impl_item    = "fn" lower_name "(" [ params ] ")" block
+impl_item    = "fn" lower_name "(" [ impl_param { "," impl_param } ] ")" block
+impl_param   = "self" | pat_param
+pat_param    = pattern [ ":" type ]                              (* 8.4, 10.2 *)
 ```
 
 The following restrictions apply outside the grammar.
@@ -108,7 +110,7 @@ The following restrictions apply outside the grammar.
 - `fails` and `uses` are contextual keywords (3.2). Writing `use` in the place of `uses` is a compile error (E1404), and the diagnostic shows the rewrite.
 - A `qualified` annot_arg is allowed only as the argument of `@entry`.
 - `opaque` can be applied only to type and enum.
-- Each parameter of init is a lower_name with a type (8.4).
+- Each parameter of init or of a layer is a lower_name with a type (8.4, 8.5).
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
 - The type arguments of a supply can be written only when it names a handler with type parameters.
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
@@ -171,17 +173,20 @@ primary    = literal | lower_name | upper_name | type_ref | "self" | "Self"
            | "(" expr ")"
            | "(" expr "," expr { "," expr } ")"
            | "[" [ expr { "," expr } [ "," ".." expr ] ] "]"
-           | block | if_expr | with_expr
+           | block | if_expr | with_expr | loop_expr
 
 args       = arg { "," arg } [ "," ".." expr ]
            | ".." expr
 arg        = expr | lower_name ":" [ expr ]
 
 if_expr    = "if" expr block [ "else" ( block | if_expr ) ]
-arm        = pattern [ "if" expr ] "->" expr
-with_expr  = "with" with_item { "," with_item } block
+arm        = pattern [ "where" expr ] "->" expr
+with_expr  = "with" ( with_items | "(" with_items ")" ) block
+with_items = with_item { "," with_item }
+loop_expr  = "loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signature ] block   (* 6.8 *)
+loop_param = lower_name ":" [ expr ]
 with_item  = [ lower_name "=" ] supply [ "by" by_right ]                 (* by is in 8.9 *)
-by_right   = type_ref [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]
+by_right   = supply
 lambda     = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr
 lambda_param = pattern [ ":" type ]
 ```
@@ -189,6 +194,8 @@ lambda_param = pattern [ ":" type ]
 - The body of a lambda is an `expr`, so it extends as far to the right as possible. A lambda is never followed by anything in the same expression; to call it or apply an operator to it, it is enclosed in parentheses.
 - A statement that starts with `fn` followed by a lower_name is a local_fn (6.9). `fn` followed by `(` in an expression is a compile error (E1405).
 - Type parameters, attributes, `pub` and `suspend` on a local_fn are a compile error (E1213 for type parameters, E1212 for the rest).
+- Each element in the parentheses of a loop_expr is a name followed by `:`. Any other element is a syntax error (E1101): `loop go(0)` and `loop go(i)` cannot be written.
+- In a with_expr, at least one with_item is required in both forms (`with () { ... }` is a syntax error, E1101). A trailing comma is allowed in both forms (`[grammar.notation]`), and line breaks inside `with (...)` are removed by rule 2 of `[lex.continuation]`.
 - A doc comment can come before a local_fn on its own lines (2.2).
 - Inside the parameter list of a lambda, a `|` at bracket depth zero closes the list, and the `error_set` of a function type there has one item. Two or more items are written inside parentheses (`"(" type ")"`).
 - `||` in operand position is a lambda without parameters; after an operand it is the operator of `or_expr`.
@@ -198,7 +205,8 @@ lambda_param = pattern [ ":" type ]
 - An effect_alias is a statement (8.2). Whether a statement is an effect_alias is decided by whether a lower_name is immediately followed by `<-`.
 - To call an operation of `use X` in place, wrap it in parentheses: `(use X).op(...)`. Writing `.` or `(` directly after `use X` is a compile error (E1108).
 - In an argument list, a positional argument cannot follow a named argument.
-- The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Arguments can be written only when it names a handler.
+- Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
+- The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Arguments can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).
 - A `..expr` in a list literal can appear only once, at the end. `[x, y, ..rest]` is the list `rest` with `x` and `y` added in front. What follows `..` is not limited to a name and can be any expression (`[x, ..List.tail(xs)]`). `[..rest]` with no elements, and `..` in the middle or more than once (`[..a, ..b]`), cannot be written.

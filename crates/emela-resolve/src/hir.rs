@@ -126,6 +126,12 @@ pub enum LocalKind {
     Binding,
     /// The name of a local fn (`[fn.local]`). Its parameters are [`LocalKind::Param`].
     LocalFn,
+    /// The name of a loop expression (`[fn.loop]`). The loop is lowered to a block that declares
+    /// a local fn of this name and calls it with the initial values as named arguments: `loop
+    /// go(i: 0) { body }` is `{ fn go(i) { body }⏎ go(i: 0) }`, with the parameter types left
+    /// out ([`Param::ty`] is `None`) and the span of the loop expression on the block and the
+    /// call. Its parameters are [`LocalKind::Param`].
+    Loop,
     /// The x of an effect alias `x <- E` (`[effect.use]`). It is not a value: each reference is
     /// lowered to its own `use E` ([`Program::alias_uses`]).
     EffectAlias,
@@ -444,12 +450,19 @@ pub struct WithItem {
     /// The type arguments written after `res` (`Memory[Int]`, `[effect.with]`). Empty when none
     /// are written. With `by`, they follow the label, which takes none.
     pub ty_args: Vec<TypeId>,
+    /// The right of `by` (`AuditLog by FileLog`, `[effect.label]`), with where it is written.
+    /// For a handler member of a capability (`Source by fs.Open(p)`), `Res::Err`; see `by_cap`.
     pub by: Option<(Res, Span)>,
     /// Type arguments of an effect or a handler with type parameters right of `by`
     /// (`Counter by State[Int]`, `Hits by Memory[Int](initial: 0)`).
     pub by_args: Vec<TypeId>,
     /// The arguments written after the right of `by` (`AuditLog by FileLog(path: "a.log")`).
     pub by_init_args: Option<SupplyArgs>,
+    /// As `label`, for a handler member named through a label right of `by`
+    /// (`Source by Audit.Open(p)`).
+    pub by_label: Option<DefId>,
+    /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
+    pub by_cap: Option<(ExprId, Label)>,
 }
 
 impl WithItem {
@@ -467,6 +480,29 @@ impl WithItem {
         match self.by {
             Some(_) => &self.by_args,
             None => &self.ty_args,
+        }
+    }
+
+    /// Where the supplier ([`Self::supplier`]) is written.
+    pub fn supplier_span(&self) -> Span {
+        self.by.map_or(self.span, |(_, span)| span)
+    }
+
+    /// The label through which the supplier names a handler member ([`Self::label`],
+    /// [`Self::by_label`]).
+    pub fn supplier_label(&self) -> Option<DefId> {
+        match self.by {
+            Some(_) => self.by_label,
+            None => self.label,
+        }
+    }
+
+    /// The capability whose handler member the supplier opens ([`Self::cap`],
+    /// [`Self::by_cap`]).
+    pub fn supplier_cap(&self) -> Option<&(ExprId, Label)> {
+        match self.by {
+            Some(_) => self.by_cap.as_ref(),
+            None => self.cap.as_ref(),
         }
     }
 }
@@ -1049,6 +1085,7 @@ impl Program {
             ExprKind::With { handlers, body } => {
                 for item in handlers {
                     out.extend(item.cap.as_ref().map(|(cap, _)| *cap));
+                    out.extend(item.by_cap.as_ref().map(|(cap, _)| *cap));
                     for args in [&item.args, &item.by_init_args].into_iter().flatten() {
                         out.extend(args.args.iter().map(|a| a.value));
                     }

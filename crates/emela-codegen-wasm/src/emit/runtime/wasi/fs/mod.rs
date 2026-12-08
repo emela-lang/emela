@@ -174,6 +174,7 @@ const MAX_COUNT: i32 = (1 << 28) - 1;
 /// The `error-code` discriminants this module maps (`wasi:filesystem/types`).
 const EC_ACCESS: i32 = 0;
 const EC_EXIST: i32 = 6;
+const EC_INVALID: i32 = 11;
 const EC_IS_DIRECTORY: i32 = 13;
 const EC_NO_ENTRY: i32 = 19;
 const EC_NOT_DIRECTORY: i32 = 23;
@@ -373,7 +374,7 @@ pub(in crate::emit::runtime) fn prepare(b: &mut Builder<'_>) {
     let ty = b.alloc_static(4);
     // A `descriptor-stat` is 104 bytes and sits at offset 8 of the `result` (alignment 8).
     let buf = b.alloc_static(128);
-    // path-flags, path pointer, path length, open-flags, descriptor-flags.
+    // self, path-flags, path pointer, path length, open-flags, descriptor-flags (20 bytes).
     let params = b.alloc_static(32);
     // 16 `directory-entry` records of 24 bytes.
     let dirbuf = b.alloc_static(24 * 16);
@@ -968,15 +969,17 @@ fn open(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         vec![ValType::I32],
     );
     let await_ = b.rt("fs_await");
-    // `open-at` is a method: the receiver comes first, then the five flat parameters. They do
-    // not fit the async limit, so the call takes a pointer to the whole area:
-    // `[self, path-flags, path.ptr, path.len, open-flags, flags]`.
+    // `open-at` is a method: the receiver comes first, then the four WIT parameters (`path`
+    // flattens to ptr + len). They do not fit the async limit, so the call takes a pointer to the
+    // canonical ABI record:
+    //   0: self (u32), 4: path-flags (u8), 8: path.ptr (u32), 12: path.len (u32),
+    //   16: open-flags (u8), 17: descriptor-flags (u8).
     ins.i32_const(p.params as i32);
     ins.local_get(0);
     ins.i32_store(mem(0, 4));
     ins.i32_const((p.params + 4) as i32);
     ins.i32_const(1); // path-flags::symlink-follow
-    ins.i32_store(mem(0, 4));
+    ins.i32_store8(mem(0, 1));
     ins.i32_const((p.params + 8) as i32);
     ins.local_get(1);
     ins.i32_const((HDR + 4) as i32);
@@ -988,10 +991,10 @@ fn open(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_store(mem(0, 4));
     ins.i32_const((p.params + 16) as i32);
     ins.local_get(2);
-    ins.i32_store(mem(0, 4));
-    ins.i32_const((p.params + 20) as i32);
+    ins.i32_store8(mem(0, 1));
+    ins.i32_const((p.params + 17) as i32);
     ins.local_get(3);
-    ins.i32_store(mem(0, 4));
+    ins.i32_store8(mem(0, 1));
     ins.i32_const(p.params as i32);
     ins.i32_const(p.buf as i32);
     ins.call(open_at);
@@ -1011,6 +1014,40 @@ fn open(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const(p.buf as i32);
     ins.i32_load8_u(mem(0, 1));
     ins.if_(BlockType::Empty);
+    // On Windows, `open-at` with `create | truncate` on an existing directory can return
+    // `error-code::invalid` (Win32 ERROR_INVALID_PARAMETER); check with `stat-at` so write
+    // operations on a directory still report `IsADirectory` like JS and C.
+    ins.local_get(4);
+    ins.i32_const(OP_WRITE);
+    ins.i32_eq();
+    ins.i32_const((p.buf + 4) as i32);
+    ins.i32_load8_u(mem(0, 1));
+    ins.i32_const(EC_INVALID);
+    ins.i32_eq();
+    ins.i32_and();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.local_get(1);
+    ins.i32_const(1); // path-flags::symlink-follow
+    ins.call(b.rt("fs_stat"));
+    ins.i32_eqz();
+    ins.i32_const(p.ty as i32);
+    ins.i32_load(mem(0, 4));
+    ins.i32_const(DT_DIRECTORY);
+    ins.i32_eq();
+    ins.i32_and();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(p.err as i32);
+    ins.i32_const(E_IS_DIR);
+    ins.i32_store(mem(0, 4));
+    ins.else_();
+    ins.i32_const(p.err as i32);
+    ins.i32_const(E_FAILURE);
+    ins.i32_store(mem(0, 4));
+    ins.end();
+    ins.i32_const(-1);
+    ins.return_();
+    ins.end();
     ins.i32_const(p.err as i32);
     ins.i32_const((p.buf + 4) as i32);
     ins.local_get(4);

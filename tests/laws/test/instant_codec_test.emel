@@ -63,6 +63,8 @@ fn decodes_text_with_parse() {
     "2025-10-12 12:04:05.678+09",
     "2025-10-12 12:04:05.6780000 +09:00",
     "2025-10-11T22:04:05.678-0500",
+    "2025-10-12T12:23:04.678+09:18:59",
+    "2025-10-12T12:23:04.678+091859",
   ]
   forms.each(|s| {
     decoded: Instant = Decode.from_dynamic(Text(s))
@@ -113,6 +115,8 @@ fn text_that_parse_does_not_read_fails_as_date_time() {
     "2025-10-12T03:04:05,678Z",
     " 2025-10-12T03:04:05.678Z",
     "+292278994-08-17T07:12:55.808Z",
+    "1880-01-01T00:00:00+0918:59",
+    "1880-01-01T00:00:00+09:18:60",
     "1760238245678",
   ]
   texts.each(|s| assert failure(Text(s)) == ("date-time", Text(s), []))
@@ -139,6 +143,12 @@ fn a_record_with_an_instant_field_goes_through_json() {
   assert decoded == event
   offset: Event = Json.decode("{\"name\":\"release\",\"at\":\"2025-10-12 12:04:05.678+09\"}")
   assert offset == event
+  offset_seconds: Event = Json.decode(
+    "{\"name\":\"release\",\"at\":\"1880-01-01T00:00:00+09:18:59\"}",
+  )
+  assert offset_seconds == Event(name: "release", at: at(-2840174339000))
+  offset_compact: Event = Json.decode("{\"name\":\"release\",\"at\":\"1900-01-01T00:00-002521\"}")
+  assert offset_compact == Event(name: "release", at: at(-2208987279000))
 }
 
 @test
