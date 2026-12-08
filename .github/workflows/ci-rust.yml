@@ -71,6 +71,11 @@ jobs:
           tool: cargo-nextest
       # Unpack into the checkout, where the tests were built: they start `target/debug/emela` by
       # the path built into them. The run on Bun unpacks over the first.
+      #
+      # The run on Bun leaves out the optimisation tests of emela-driver (`opt::`) except those
+      # named `*_on_js`: the others build for native C or WASM and never start the JS host, so on
+      # Bun they would only repeat the run on Node. They took about a fifth of the Bun run, and on
+      # one shard more than half of it.
       - name: Test on Node
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
@@ -82,7 +87,8 @@ jobs:
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
           --profile ci --partition "$PARTITION"
-          -E 'package(emela-driver) | package(emela-cli) | package(emela-codegen-wasm)'
+          -E '(package(emela-driver) | package(emela-cli) | package(emela-codegen-wasm))
+          - (binary_id(emela-driver::tests) & test(/^opt::/) & !test(/_on_js$/))'
 
   # Every test on macOS, on Node. The organization has few macOS runners, and the merge queue builds
   # several groups at once, so one runner builds the tests and runs them all. A pull request skips
