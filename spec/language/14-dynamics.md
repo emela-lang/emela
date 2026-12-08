@@ -9,6 +9,7 @@ Evaluation is strict and proceeds from left to right, and the initialization on 
 - match evaluates the scrutinee exactly once and tries the arms from top to bottom. A guard is evaluated after its pattern matches. Only the body of the arm that matches is evaluated. If no arm matches, it is a defect (type checking guarantees exhaustiveness, so this does not normally happen).
 - An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`). So `&&` and `||` do not evaluate the right side when the left side determines the result.
 - Experimental (`option-error-operators`). `expr!` evaluates `expr` and then matches on its value, and `expr?` is evaluated as the escape around `expr` that it stands for (`[error.escape]`).
+- Experimental (`ensure`). An ensure statement and the rest of its block are evaluated as an if or a match (`[fn.ensure]`). So only one of the rest and the else block is evaluated.
 
 ## 14.2 Running a with `[dyn.with]`
 

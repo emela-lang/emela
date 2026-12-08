@@ -14,6 +14,8 @@ There are 26 reserved words, and none of them can be used as an identifier in an
 
 `as` is reserved for import aliases. No syntax uses it yet.
 
+Experimental (`ensure`). `ensure` is also a reserved word, of the category Expressions. It starts an ensure statement (`[fn.ensure]`). Without the feature, it is an identifier.
+
 ## 3.2 Contextual keywords `[kw.contextual]`
 
 The following words act as keywords only in the positions shown. In any other position they are ordinary identifiers.
