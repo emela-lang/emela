@@ -3,7 +3,7 @@ title: Postfix ? and ! operators between values and fails
 authors: [somnicattus]
 status: draft
 issue:
-touches: [intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.decl, error.fail, error.escape, error.not, type.rules, trait.derive, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.result (new), api.std.dynamic.number, fn.loop, dyn.order, diag.list, fmt.space]
+touches: [glossary.terms, intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.decl, error.fail, error.escape, error.not, type.rules, trait.derive, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.result (new), api.std.dynamic.number, fn.loop, dyn.order, diag.list, fmt.space]
 requires: []
 related: [escape-wildcard-arm, method-call]
 ---
@@ -12,7 +12,7 @@ related: [escape-wildcard-arm, method-call]
 
 ## Summary
 
-Adds postfix `!` (converting `Option`, `Result`, and `Bool` values into `fails` via `match` and `fail`) and postfix `?` (converting a single convertible error of an expression via `escape`: an error that derives the built-in marker trait `EscapeToResult` into `Result`, `AbsentError` into `Option`, and `AssertionError` into `Bool`), together with a minimal Prelude `Result[A, E]` type and Prelude error types `AbsentError` and `AssertionError`. No new control-flow exit path, run-time change, associated types, or higher-kinded types are introduced. The feature lands as the experimental feature `option-error-operators` (`[intro.experimental]`).
+Adds postfix `!`, the divert operator (converting `Option`, `Result`, and `Bool` values into `fails` via `match` and `fail`), and postfix `?`, the rejoin operator (converting a single convertible error of an expression via `escape`: an error that derives the built-in marker trait `EscapeToResult` into `Result`, `AbsentError` into `Option`, and `AssertionError` into `Bool`), together with a minimal Prelude `Result[A, E]` type and Prelude error types `AbsentError` and `AssertionError`. No new control-flow exit path, run-time change, associated types, or higher-kinded types are introduced. The feature lands as the experimental feature `option-error-operators` (`[intro.experimental]`).
 
 ## Motivation
 
@@ -53,7 +53,7 @@ user = users.find(id)! # User fails AbsentError
 # Result -> fails (lossless round-trip back to the original error)
 nums = results.map(|r| r!) # List[Int] fails ParseError
 
-# Combine multiple Option values (! to lift, ? to return to Option)
+# Combine multiple Option values (! diverts each absence, ? rejoins them as one Option)
 city = { users.find(id)!.profile!.address!.city }? # Option[String]
 final_price = {
   item = items.find(item_id)!
@@ -101,14 +101,16 @@ postfix = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args
 
 ### Meaning
 
-`!` (reflect, value to `fails`) and `?` (reify, expression `fails` to value) form a symmetric pair (`x!? == x` for `Option` and `Bool`, and for `Result[A, F]` when `F` derives `EscapeToResult`) over the three built-in two-branch sum types covering whether the success and failure branches carry data (`1 + E` is covered by `Result[(), E]`):
+`!` (divert, value to `fails`) and `?` (rejoin, expression `fails` to value) form a symmetric pair (`x!? == x` for `Option` and `Bool`, and for `Result[A, F]` when `F` derives `EscapeToResult`) over the three built-in two-branch sum types covering whether the success and failure branches carry data (`1 + E` is covered by `Result[(), E]`):
 
 | | Failure carries data (`E`) | Failure carries no data (`()`) |
 |---|---|---|
 | **Success carries data (`A`)** | `Result[A, E]` | `Option[A]` |
 | **Success carries no data (`()`)** | `Result[(), E]` | `Bool` |
 
-#### `!` (value to `fails`)
+The names say where the absence of a value (`None`, `False` or `Err(e)`) ends. A value of one of these types holds its absence as data, on the path of normal completion. `!` diverts the absence out of that path into `fails`, where it becomes a branch of control flow, and `?` rejoins such a branch, a convertible error in `fails`, to normal completion as data, whether postfix `!` or a failing call raised it. Neither changes what it moves: `AbsentError` and `AssertionError` have no fields, so they carry in `fails` exactly what `None` and `False` carry as values (nothing), and `Err(e)` and the raised `e` carry the same `e`. This is why `x!?` gives back `x`.
+
+#### `!` (divert: value to `fails`)
 
 In this proposal, `!` applies to the built-in types `Option[A]`, `Result[A, E]`, and `Bool` (generalizing to user-defined types requires associated types and is left for future work).
 
@@ -145,7 +147,7 @@ On `Never`, `expr!` evaluates to `Never` without adding any error to `E`.
 
 `expr!` evaluates `expr` and then matches on its value (`[dyn.order]`). So the operand of `!` is not a tail position (`[fn.loop]`): in a loop expression `loop go(..) { .. }`, `go(..)!` is E3111, as `go(..) + 1` is.
 
-#### `?` (expression `fails` to value)
+#### `?` (rejoin: expression `fails` to value)
 
 One built-in marker trait, `EscapeToResult`, is added to the Prelude (`[trait.builtin]`, `[trait.derive]`). It has no methods, MUST NOT be implemented with `impl` (E3312), and MAY be attached only via `derive` on an `error` declaration (E3313):
 
@@ -266,6 +268,13 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
    - Two more marker traits would let any other error convert to `Option` or `Bool` with `?`, as `AbsentError` and `AssertionError` do by the built-in rule.
    - Rejected because a function whose failure is meant to become `None` or `False` can return `Option` or `Bool` instead of failing; raising an error only for `?` to turn it back into a value adds a step and discards the error's fields. The remaining use, leaving a block early, also needs to carry a value of the success type, which is a separate mechanism for a separate proposal.
    - Without them, no rule is needed for an error that derives two of the traits, and two tags that convert to the same type cannot occur together: `AbsentError` is the only tag that converts to `Option`, and `AssertionError` the only one that converts to `Bool`. So whether `?` should catch several such tags at once does not arise.
+9. **Other names for the operators**:
+   - `fail` / `escape` operator: these are already the names of the constructs that the operators expand to, so a sentence about the expansion becomes ambiguous ("the `fail` operator expands to a `fail`").
+   - `unwrap` / `wrap` operator: suggests that `!` always produces a value, while it may fail.
+   - `require` / `attempt` operator: names the intent at the use site (`!` requires the value to be present, and `?` attempts the expression). It does not extend to operators that give their own replacement for the absence, such as a fallback value or a given error (#1052): a "binary require" says nothing about what replaces the absence. `divert` / `rejoin` name the path where the absence ends, which a given replacement does not change.
+   - `reflect` / `reify` operator: names the conversion between control flow and data that `!` and `?` perform, but does not say which way the absence goes to a reader without that background.
+   - `match-fail` / `escape-wrap` operator: names the expansion rather than what the operator does to the absence.
+   - `merge` for `?`: `[glossary.terms]` already uses merge for `L by E`.
 
 ## Prior art
 
@@ -280,9 +289,6 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
 - **Names of the Prelude default error types**:
   - This proposal uses `AbsentError` and `AssertionError` (meaning-based). Because `Std.Dynamic.Presence` defines a constructor `Absent` (`[api.std.dynamic.presence]`) and `assert` raises a defect rather than an error (`[test.assert]`), whether to use the constructor-based pair `NoneError` and `FalseError` instead.
   - For the meaning-based pair: an error names what went wrong rather than the value that was produced instead, so `fails AbsentError` and a diagnostic naming `AbsentError` read as a description of the failure, and `users.find(id)!` raising `AbsentError` describes itself.
-- **Names of the `!` and `?` operators in the specification and documentation**:
-  - Candidates: `fail` / `escape` operator; `require` / `attempt` (or `require` / `escape`) operator; `unwrap` / `wrap` (or `reify`) operator; `match-fail` / `escape-wrap` operator.
-  - `fail` / `escape` are already the names of the constructs the operators expand to, so a sentence about the expansion becomes ambiguous ("the `fail` operator expands to a `fail`"). `unwrap` / `wrap` suggest that `!` always produces a value, while it may fail. `require` / `attempt` name the intent at the use site: `!` requires the value to be present, and `?` attempts the expression and gives its outcome as a value.
 - **Future extensions (out of scope for this proposal)**:
   - Extending `!` to user-defined types (requires associated types) and `?` to user-defined container types (requires higher-kinded types or generic associated types).
   - Supporting `f()?` inside generic functions with `[E: EscapeToResult]` bounds by carrying the error tag identity in the trait dictionary.
