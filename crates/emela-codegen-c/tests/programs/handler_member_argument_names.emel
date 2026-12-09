@@ -1,0 +1,39 @@
+# `[fn.args]`, `[effect.handler]`: inside an init, a handler member opened through a capability
+# takes the member's parameter names as argument names, written in any order (issue #1064).
+effect ReadFile {
+  fn read() -> Int
+}
+
+effect Files {
+  handler Open(path: String, max: Int): ReadFile
+}
+
+handler MemFiles: Files {
+  handler Open(path: String, size: Int): ReadFile {
+    init(path: String, max: Int) {
+      _ = dbg("open #{path}")
+      Self(path:, size: max)
+    }
+
+    fn read() { self.size }
+  }
+}
+
+handler Total(n: Int): ReadFile {
+  init {
+    with fs = MemFiles {
+      named = fs.Open(path: "a", max: 1)
+      reordered = fs.Open(max: 20, path: "b")
+      Self(n: named.read() + reordered.read())
+    }
+  }
+
+  fn read() { self.n }
+}
+
+fn main() {
+  with Total {
+    file <- ReadFile
+    _ = dbg(file.read())
+  }
+}
