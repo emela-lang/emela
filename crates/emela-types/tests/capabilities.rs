@@ -459,6 +459,60 @@ fn again(other: use Counter, c: use Counter, n: Int) {
 "#));
 }
 
+/// The capability parameters of the init of a handler member get fresh sets at each opening
+/// through a capability, which the arguments decide, as at a call (`[type.rules]`, #1065): an
+/// item of a with opens the member with a capability parameter or a capability of an enclosing
+/// with, and an init opens it twice with two capabilities. A capability of another effect is
+/// still E4403.
+#[test]
+fn member_capability_parameters() {
+    insta::assert_snapshot!(run(r#"
+effect Openers {
+  handler Open(src: use Counter): Logger
+}
+
+handler Opening: Openers {
+  handler Open(n: Int): Logger {
+    init(src: use Counter) { Self(n: src.next()) }
+    fn info(msg) { () }
+  }
+}
+
+fn as_item(c: use Counter) {
+  with o = Opening {
+    with l = o.Open(src: c) { l.info("") }
+  }
+}
+
+fn made_outside() {
+  with p = Plain {
+    with c = p.Open(1) {
+      with o = Opening {
+        with l = o.Open(c) { l.info("") }
+      }
+    }
+  }
+}
+
+handler Twice(n: Int): Logger {
+  init(os: use Openers, c: use Counter, d: use Counter) {
+    a = os.Open(c)
+    b = os.Open(d)
+    a.info("")
+    b.info("")
+    Self(n: 0)
+  }
+  fn info(msg) { () }
+}
+
+fn other_effect(log: use Logger) {
+  with o = Opening {
+    with l = o.Open(src: log) { l.info("") }
+  }
+}
+"#));
+}
+
 /// A callback passed to an external function cannot have a capability in its R: the host may
 /// keep it after the capability's with has ended (E5003). A parameter marked `@borrowed` may
 /// take one. `@borrowed` is written only on a parameter of function type of an external
