@@ -71,7 +71,7 @@ error[E2110]: effect `Clock` cannot be used as a type
     │                                                                       ──┬──  
     │                                                                         ╰──── 
 ────╯
-   = help: a capability cannot be passed around; take `use Clock` where it is needed, or pass a closure that captures it
+   = help: write `use Clock` for the type of a capability of `Clock`
 
 error[E3008]: expected a type, found a set: sets can only be passed to set type parameters
     ╭─[ main.emel:46:87 ]
