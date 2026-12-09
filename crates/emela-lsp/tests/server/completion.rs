@@ -352,17 +352,28 @@ handler Wrap[A](inner: use ReadFile): ReadFile {
   fn read() { self.inner.read() }
 }
 
+handler MemStore[A]: Store[A] {
+  handler Open(n: Int): ReadFile {
+    init(key: A) { Self(n: 1) }
+
+    fn read() { self.n }
+  }
+}
+
 effect Maker[A] {
-  handler Make(s: use Store[A], key: A): ReadFile
+  handler Make(key: A): ReadFile
 }
 
 handler Gen[A]: Maker[A] {
-  handler Make(inner: use ReadFile): ReadFile {
-    init(s: use Store[A], key: A) {
-      Self(inner: s.Open(key))
+  handler Make(n: Int): ReadFile {
+    init(key: A) {
+      with s = MemStore[A] {
+        file = s.Open(key)
+        Self(n: file.read())
+      }
     }
 
-    fn read() { self.inner.read() }
+    fn read() { self.n }
   }
 }
 ";
@@ -375,8 +386,9 @@ handler Gen[A]: Maker[A] {
 fn signature_help_and_labels_in_inits_of_generic_handlers() {
     let files = [("/app/Pome.toml", ""), (MAIN, GENERIC_MEMBER_MAIN)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
-    // In `Wrap[A]`, and in the inner handler `Make` of `Gen[A]`.
-    for (line, character) in [(10, 23), (23, 25)] {
+    // In `Wrap[A]`, through a capability parameter of its init, and in the inner handler `Make`
+    // of `Gen[A]`, through a capability that a with inside its init binds.
+    for (line, character) in [(10, 23), (32, 22)] {
         let (label, params, _) = client.signature(MAIN, line, character).unwrap();
         assert!(
             label.starts_with("Open(key: A) -> use ReadFile uses "),
