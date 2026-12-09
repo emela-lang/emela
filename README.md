@@ -194,7 +194,7 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | `emela doctor` | Reports whether the programs each target uses are installed; `--format json`                  |
 
 The language server reports diagnostics with quick fixes and offers hover
-(types, `fails`, `use` and `##` doc comments), inlay hints, completion,
+(types, `fails`, `uses` and `##` doc comments), inlay hints, completion,
 signature help, go to definition, type definition and implementation,
 references, rename, symbols, folding and selection ranges, semantic tokens,
 formatting, and code actions that write inferred annotations or impl stubs.
@@ -236,12 +236,12 @@ done
 ```
 
 Errors are values declared with `error`. A function's errors (`fails`) and
-effects (`use`) are part of its type and inferred unless written. `escape`
+effects (`uses`) are part of its type and inferred unless written. `escape`
 handles some errors and lets the rest propagate; an error that reaches `main`
 exits with status 1. This is [`examples/errors`](examples/errors):
 
 ```emela
-# Typed errors and effects. `fails` and `use` are inferred unless written.
+# Typed errors and effects. `fails` and `uses` are inferred unless written.
 
 import Std.Console.{Console, SystemConsole}
 
@@ -713,7 +713,7 @@ tag (`git = "https://github.com/emela-lang/emela.git", tag = "v0.27.1"`).
 | `emela-syntax`       | Lexer, parser, lossless syntax tree, error recovery                                         |
 | `emela-fmt`          | Formatter                                                                                   |
 | `emela-resolve`      | Module loading, imports, name resolution, `pub` / `opaque`, naming rules                    |
-| `emela-types`        | Type inference, `fails` / `use` inference, traits, exhaustiveness                           |
+| `emela-types`        | Type inference, `fails` / `uses` inference, traits, exhaustiveness                          |
 | `emela-core`         | Core IR and lowering: `derive`, tail-call loops, `layer` wiring; the bundled core and std   |
 | `emela-lir`          | The IRs below Core: the Flow IR (structured ANF) and the Heap IR (closures, RC, suspension) |
 | `emela-codegen-js`   | JavaScript output and the embedded JS runtime                                               |

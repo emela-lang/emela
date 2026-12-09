@@ -71,7 +71,7 @@ fn apply[A](f: fn() -> A) {
             " -> () uses { Logger }"
         )
     );
-    // With a return type present, only `use` is added, after the return type.
+    // With a return type present, only `uses` is added, after the return type.
     assert_eq!(
         client.code_actions(MAIN, (16, 5), (16, 5)),
         action(

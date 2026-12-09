@@ -1,6 +1,6 @@
 [package]
 name = "emela-types"
-description = "Type inference, fails and use inference, trait resolution, match exhaustiveness, capture sets"
+description = "Type inference, fails and uses inference, trait resolution, match exhaustiveness, capture sets"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
