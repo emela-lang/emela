@@ -263,15 +263,17 @@ pub error NoPermits
 
 pub fn with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A
   fails E
-  uses { Async, R }
-{
+  uses { Async, R } {
   with _held = s.Permits(n:) { f() }
 }
 
-pub fn try_with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> Option[A]
+pub fn try_with_permits[A, E, R](
+  s: use Semaphore,
+  n: Int,
+  f: fn() -> A fails E uses { R },
+) -> Option[A]
   fails E
-  uses { R }
-{
+  uses { R } {
   Some(with _held = s.TryPermits(n:) { f() }) escape {
     NoPermits -> None
   }
