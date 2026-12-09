@@ -57,7 +57,8 @@ import Std.Console.{Console}
 
 fn main() {
   with Platform {
-    (use Console).print_line("hi")
+    console <- Console
+    console.print_line("hi")
   }
 }
 ```

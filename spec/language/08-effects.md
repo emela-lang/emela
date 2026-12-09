@@ -29,15 +29,15 @@ effect Clock {
 - An effect MAY declare handler members (`handler Open(path: String): ReadFile fails ...`). A handler member is not an operation: it names a handler that every handler of the effect provides. Its parameters are the parameters of that handler's init, and its `fails` is the E of that init. The effect after the colon is the effect that the handler implements.
 - A handler member declared `suspend handler` may suspend when it is opened and when the handler opened is released. The init and the release of a handler that implements a handler member without `suspend` MUST satisfy the same condition as the body of an fn operation below (E4303).
 - The body of the implementation of a fn operation (one that is not a suspend fn) MUST satisfy one of the following (E4303). Either one alone guarantees that the body does not suspend.
-  - The R of the body is Immediate. A body that calls a suspend fn operation inside the with of a handler that resumes on the spot (`fn now() { with InstantClock { (use Clock).sleep(1) } ... }`) passes by this condition.
+  - The R of the body is Immediate. A body that calls a suspend fn operation inside the with of a handler that resumes on the spot (an implementation `fn now()` whose body, inside `with InstantClock { ... }`, declares `clock <- Clock` and calls `clock.sleep(1)`) passes by this condition.
   - The body contains no call that may suspend.
 - When the R of the body is not Immediate, E4303 is reported for each call that may suspend, at the position of that call. The search covers the subexpressions of the body, excluding the bodies of anonymous functions. A call inside an anonymous function counts as a call of a function value where that anonymous function is called.
 - Whether a call may suspend is determined as follows.
-  - A call of an operation (`clock.now()`, `(use Clock).now()`) is determined by the declaration of the operation. If it is a `suspend fn`, the call may suspend.
+  - A call of an operation (`clock.now()`) is determined by the declaration of the operation. If it is a `suspend fn`, the call may suspend.
   - A call of a function or a function value is determined by the R of the callee's type. If that R is not Immediate, the call may suspend. Calling a closure that captures a capability (`f = || clock.now()`) or an operation taken out as a value (`g = clock.now`) is also a call of a function value.
   - A call of an `@external suspend fn` may suspend.
   - Opening a handler member (`E.M(arguments)` or `x = E.M(arguments)` in a with, `L by E.M(arguments)`, as an item of a layer, or `E.M(arguments)` inside an init, 8.3, 8.4, 8.5, 8.9) is determined by the declaration of the handler member. If it is a `suspend handler`, it may suspend. For a with item (including one expanded from a layer), the end of the with, where the handler opened is released, may suspend too.
-- If the body contains no call that may suspend, its R is not restricted. The R of `fn now() { (use Clock).now() }` contains Clock, which becomes a requirement of the handler. Mixing `now` of the outer Clock and `sleep` inside an inner `with InstantClock` in the same body satisfies neither condition and is a compile error (E4303). Accepting it would require looking, for each call, at the innermost with that provides its effect, which makes the rule heavier, so this is not done. A call through a function is treated as possibly suspending even if that function calls only fn operations (`fn now() { stamp() }`, which calls `fn stamp() -> Instant uses { Clock }`, is a compile error (E4303)). That a function does not suspend is not inferred from its body. The implementations of fn operations in every handler are bound by the same rule, so a call of a fn operation does not suspend whichever handler it reaches.
+- If the body contains no call that may suspend, its R is not restricted. The R of an implementation `fn now()` whose body declares `clock <- Clock` and calls `clock.now()` contains Clock, which becomes a requirement of the handler. Mixing `now` of the outer Clock and `sleep` inside an inner `with InstantClock` in the same body satisfies neither condition and is a compile error (E4303). Accepting it would require looking, for each call, at the innermost with that provides its effect, which makes the rule heavier, so this is not done. A call through a function is treated as possibly suspending even if that function calls only fn operations (`fn now() { stamp() }`, which calls `fn stamp() -> Instant uses { Clock }`, is a compile error (E4303)). That a function does not suspend is not inferred from its body. The implementations of fn operations in every handler are bound by the same rule, so a call of a fn operation does not suspend whichever handler it reaches.
 - An operation that involves waiting (waiting on an `@external suspend fn`, calling a suspend operation) MUST be declared as a suspend fn on the effect side. Otherwise its implementation is a compile error (E4303). This is because the caller can learn whether a call suspends only from the effect's declaration. Only operation declarations of effects carry a mark of whether they suspend. Function signatures (`uses { Http }`) and calls do not.
 - An effect declared in source MUST have at least one operation or handler member (E4010). The effects without operations and handler members are the host effect Async (`[effect.host]`) and External (`[effect.external]`), which only the compiler declares. Host kinds have none either, and are not effects (`[effect.host-kind]`).
 
@@ -174,7 +174,7 @@ handler ConsoleLogger: Logger {
 
 handler PostgresUsers(conn: Connection): Users {
   init {
-    config = use Config
+    config <- Config
     Self(conn: pg_connect(config.db_url()))
   }
 
@@ -331,7 +331,7 @@ pub fn run[S, A, E, R](
 ```emel
 handler TestConsole: Console {
   fn print_line(text) {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.set(List.append(st.get(), [text]))
   }
   fn print_error_line(text) { () }

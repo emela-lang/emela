@@ -561,7 +561,7 @@ The mutable state of `[effect.state]`. `run` is a handler provided by the runtim
 import Std.State.{State}
 
 fn count() -> Int uses { State[Int] } {
-  st = use State[Int]
+  st <- State[Int]
   st.update(|n| n + 1)
   st.get()
 }
@@ -586,7 +586,8 @@ import Std.Console.{Console, SystemConsole}
 
 fn main() {
   with SystemConsole {
-    (use Console).print_line("hi")
+    console <- Console
+    console.print_line("hi")
   }
 }
 ```
@@ -672,10 +673,12 @@ import Std.Console.{Console}
 import Std.Process.{Args, Stdin, InvalidInput, StdinFailure}
 
 fn quote(prefix: String) -> () fails InvalidInput | StdinFailure uses { Console, Stdin } {
-  (use Stdin).read_line() match {
+  stdin <- Stdin
+  console <- Console
+  stdin.read_line() match {
     None -> ()
     Some(line) -> {
-      (use Console).print_line("#{prefix}#{line}")
+      console.print_line("#{prefix}#{line}")
       quote(prefix)
     }
   }
@@ -687,8 +690,9 @@ import Std.Process.{Process, Stdout}
 
 fn main() {
   with Process {
-    (use Stdout).print("Hello, ")
-    (use Stdout).print_line("alice!")
+    stdout <- Stdout
+    stdout.print("Hello, ")
+    stdout.print_line("alice!")
   }
 }
 ```
@@ -958,7 +962,8 @@ impl (`[trait.derive]`): TestFiles has `derive Eq, Show`. Every error has `deriv
 import Std.FileSystem.{FileSystem, FileNotFound}
 
 fn show(path: String) {
-  (use FileSystem).read_text(path) escape {
+  fs <- FileSystem
+  fs.read_text(path) escape {
     FileNotFound(..) -> ""
   }
 }
@@ -992,7 +997,8 @@ import Std.Console.{Console}
 
 fn main() {
   with Platform {
-    (use Console).print_line("hi")
+    console <- Console
+    console.print_line("hi")
   }
 }
 ```
@@ -1013,8 +1019,14 @@ fn greets() {
 
 @test
 fn waits() {
-  start = Instant.from_unix_milliseconds(Int64.from_int(0))
-  (_, end) = State.run(start, || with TestClock { (use Clock).sleep(1000) })
-  assert Instant.to_unix_milliseconds(end) == Int64.from_int(1000)
+  start = Instant.from_unix_milliseconds(0)
+  (_, end) = State.run(
+    start,
+    || with TestClock {
+      clock <- Clock
+      clock.sleep(1000)
+    },
+  )
+  assert Instant.to_unix_milliseconds(end) == 1000
 }
 ```
