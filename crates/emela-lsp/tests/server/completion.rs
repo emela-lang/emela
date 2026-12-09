@@ -283,6 +283,121 @@ fn signature_help_on_the_right_of_a_pipe() {
     client.shutdown();
 }
 
+const MEMBER_MAIN: &str = "effect ReadFile {
+  fn read() -> Int
+}
+
+effect Files {
+  handler Open(path: String, max: Int): ReadFile
+}
+
+handler Wrap(inner: use ReadFile): ReadFile {
+  init(fs: use Files) {
+    Self(inner: fs.Open())
+  }
+
+  fn read() { self.inner.read() }
+}
+
+handler ByName(inner: use ReadFile): ReadFile {
+  init {
+    Self(inner: Files.Open())
+  }
+
+  fn read() { self.inner.read() }
+}
+";
+
+/// A handler member opened inside an init through a capability (`fs.Open(`) has the signature
+/// help and the argument labels of the member, as when it is opened through the name of its
+/// effect (`Files.Open(`) (`[lsp.completion]`, issue #1069). Through the capability, it requires
+/// the capability, not the effect by name (`[effect.with]`).
+#[test]
+fn signature_help_and_labels_of_handler_members() {
+    let files = [("/app/Pome.toml", ""), (MAIN, MEMBER_MAIN)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    // Through a capability, and through the name of the effect.
+    for (line, character, by_name) in [(10, 24, false), (18, 27, true)] {
+        let (label, params, active) = client.signature(MAIN, line, character).unwrap();
+        assert!(
+            label.starts_with("Open(path: String, max: Int) -> use ReadFile uses "),
+            "{line}: {label}"
+        );
+        assert_eq!(
+            label.ends_with("uses { Files }"),
+            by_name,
+            "{line}: {label}"
+        );
+        assert_eq!(params, ["path: String", "max: Int"], "{line}");
+        assert_eq!(active, Some(0), "{line}");
+        let items = client.complete(MAIN, line, character).unwrap();
+        assert_eq!(labels(&items)[..2], ["path:", "max:"], "{line}");
+    }
+    client.shutdown();
+}
+
+const GENERIC_MEMBER_MAIN: &str = "effect ReadFile {
+  fn read() -> Int
+}
+
+effect Store[A] {
+  handler Open(key: A): ReadFile
+}
+
+handler Wrap[A](inner: use ReadFile): ReadFile {
+  init(s: use Store[A], key: A) {
+    Self(inner: s.Open(key))
+  }
+
+  fn read() { self.inner.read() }
+}
+
+effect Maker[A] {
+  handler Make(s: use Store[A], key: A): ReadFile
+}
+
+handler Gen[A]: Maker[A] {
+  handler Make(inner: use ReadFile): ReadFile {
+    init(s: use Store[A], key: A) {
+      Self(inner: s.Open(key))
+    }
+
+    fn read() { self.inner.read() }
+  }
+}
+";
+
+/// Inside the init of a handler with type parameters, and of an inner handler of one, the
+/// signature help and the argument labels of a handler member opened through a capability name
+/// the handler's type parameters as declared (`[lsp.completion]`). The set of the capability is
+/// not named after them.
+#[test]
+fn signature_help_and_labels_in_inits_of_generic_handlers() {
+    let files = [("/app/Pome.toml", ""), (MAIN, GENERIC_MEMBER_MAIN)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    // In `Wrap[A]`, and in the inner handler `Make` of `Gen[A]`.
+    for (line, character) in [(10, 23), (23, 25)] {
+        let (label, params, _) = client.signature(MAIN, line, character).unwrap();
+        assert!(
+            label.starts_with("Open(key: A) -> use ReadFile uses "),
+            "{line}: {label}"
+        );
+        assert!(!label.ends_with("uses { A }"), "{line}: {label}");
+        assert_eq!(params, ["key: A"], "{line}");
+        let items = client.complete(MAIN, line, character).unwrap();
+        assert_eq!(
+            items[0],
+            (
+                "key:".to_owned(),
+                lsp::CompletionItemKind::PROPERTY,
+                Some("A".to_owned())
+            ),
+            "{line}"
+        );
+    }
+    client.shutdown();
+}
+
 const CHAIN_MAIN: &str = "type Point(x: Int, y: Int)
 type Line(from: Point, to: Point)
 type Box[A](value: A)
