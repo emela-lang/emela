@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\neffect Counter {\n  fn next() -> Int\n}\n\neffect Source[T] {\n  fn get() -> T\n}\n\neffect Sources[T] {\n  handler Open(src: use Counter, v: T): Source[T]\n  handler Late(v: T, src: use Counter): Source[T]\n}\n\nhandler Mem[T]: Sources[T] {\n  handler Open(v: T, src: use Counter): Source[T] {\n    init(src: use Counter, v: T) { Self(v:, src:) }\n    fn get() { self.v }\n  }\n  handler Late(v: T): Source[T] {\n    init(v: T, src: use Counter) { Self(v:) }\n    fn get() { self.v }\n  }\n}\n\nhandler Strings: Sources[String] {\n  handler Open(v: String): Source[String] {\n    init(src: use Counter, v: String) { Self(v:) }\n    fn get() { self.v }\n  }\n  handler Late(v: String): Source[String] {\n    init(v: String, src: use Console) { Self(v:) }\n    fn get() { self.v }\n  }\n}\n\nfn opened(c: use Counter) -> Int {\n  with Mem[Int] {\n    with r = Sources.Open(c, 1) { r.get() }\n  }\n}\n\"#)"
+---
+opened: fn(use Counter) -> Int
+  c: use Counter
+  r: use Source[Int]
+`Late` InnerHandlerMismatch { handler: "Late", member: "Late", effect: "Sources", reason: Params { params: "(v: String, src: use Counter)", found: Some("(v: String, src: use Console)") } }

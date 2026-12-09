@@ -8,7 +8,7 @@ use super::{BodyInfer, HandlerBody, HandlerPart};
 use crate::decl::lower::is_intrinsic_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::SetKind;
-use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
+use crate::ty::{CapElem, CapId, ParamKind, Row, RowElem, Tag, Ty, substitute, substitute_bound};
 
 impl BodyInfer<'_> {
     /// Infers a handler's init, release and operation bodies (spec 8.4).
@@ -349,7 +349,10 @@ impl BodyInfer<'_> {
 
     /// The type of opening `member` as the handler `handler` implements it: the member's type
     /// with the effect's type parameters replaced with the type arguments of the effect of
-    /// `handler`'s outer handler (`[effect.handler]`).
+    /// `handler`'s outer handler (`[effect.handler]`). The set type parameters that follow them in
+    /// the member's scheme, those of the capabilities in the parameter types of the init, become
+    /// `Bound(0)` and on, as in the parameters of the init of `handler`
+    /// ([`crate::decl::signature::InitParams`]).
     pub(super) fn inner_member_ty(&self, handler: DefId, member: DefId) -> Option<crate::ty::FnTy> {
         let outer = self.program.defs[handler].parent?;
         let args = self
@@ -357,12 +360,32 @@ impl BodyInfer<'_> {
             .handler_effect_of(self.program, outer, member)
             .map(|t| t.args.clone())
             .unwrap_or_default();
-        match self
-            .sigs
-            .get(member)
-            .map(|s| substitute_bound(&s.scheme.ty, &args))
-        {
-            Some(Ty::Fn(f)) => Some(*f),
+        let sig = self.sigs.get(member)?;
+        let n = args.len().min(sig.scheme.params.len());
+        let mut tys = args[..n].to_vec();
+        let mut rows: Vec<Row> = tys
+            .iter()
+            .map(|a| match a {
+                Ty::Set(_, row) => row.clone(),
+                _ => Row::empty(),
+            })
+            .collect();
+        let mut sets = 0;
+        for p in &sig.scheme.params[n..] {
+            // A type parameter of the member's own is E1213 (`check_effect_params`) and stands
+            // for no type here, nor does a set type parameter.
+            tys.push(Ty::Error);
+            rows.push(match p.kind {
+                ParamKind::Set => {
+                    let row = Row::from_elems([RowElem::Bound(sets)]);
+                    sets += 1;
+                    row
+                }
+                ParamKind::Type => Row::empty(),
+            });
+        }
+        match substitute(&sig.scheme.ty, &tys, &rows) {
+            Ty::Fn(f) => Some(*f),
             _ => None,
         }
     }
