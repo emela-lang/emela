@@ -25,7 +25,7 @@ trait Decode {
 }
 ```
 
-- `self` is the first parameter, and its type is `Self` (the implementing type). Only trait and impl functions can take `self` as a parameter. `self` outside a handler, and `Self` outside a trait or impl except to construct the handler value in the init of a handler (`Self` or `Self(...)`, `[effect.handler]`), is a compile error (E2108).
+- `self` is the first parameter, and its type is `Self` (the implementing type). Only trait and impl functions can take `self` as a parameter. A `self` parameter of any other function, `self` in an expression that is neither in a function that takes `self` nor in a handler outside its init, and `Self` outside a trait or impl except to construct the handler value in the init of a handler (`Self` or `Self(...)`, `[effect.handler]`), are compile errors (E2108).
 - A trait function whose return type is omitted returns `()`.
 - A function can also be written without `self`. The expected return type determines which type's implementation is used.
 - A function with a body is a default implementation and can be omitted in an impl.
