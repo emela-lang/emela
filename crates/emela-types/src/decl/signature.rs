@@ -37,6 +37,8 @@ pub struct InitParams {
     /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with that runs
     /// the init decides them (`[effect.handler]`).
     pub caps: usize,
+    /// The parameter name for each capability set `Bound(0)` and on, for hover (`[lsp.hover]`).
+    pub cap_names: Vec<SmolStr>,
 }
 
 /// Also holds the effect tags that handlers implement and the parameters of their inits.
@@ -1493,10 +1495,16 @@ fn init_params(
             }
         })
         .collect();
+    let found = caps.found();
+    let cap_names = found
+        .iter()
+        .map(|(_, name)| crate::ty::cap_param_name(name).into())
+        .collect();
     InitParams {
         tys,
         labels: param_labels(program, params),
-        caps: caps.found().len(),
+        caps: found.len(),
+        cap_names,
     }
 }
 
