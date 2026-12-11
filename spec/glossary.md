@@ -67,6 +67,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | host kind (a requirement that the host of a launch is of a kind: `ProcessHost`, `PageHost`). Not a kind (種) of a type parameter, and not a host type (`[ext.host-type]`): a host type is the type of a value of the host, and a host kind is an element of R | host の種類 |
 | error set | エラーの集合 |
 | divert (postfix `!`), rejoin (postfix `?`) | 流出、還流 |
+| coalescing operator (`??`) | 合体演算子 |
 | set type parameter | 集合の型引数 |
 | hidden set variable | 見えない集合変数 |
 | opaque set | 中身の分からない集合 |
