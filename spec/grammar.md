@@ -166,7 +166,7 @@ unary      = ( "!" | "-" ) unary
            | "use" type_ref [ "[" type { "," type } "]" ]
            | lambda
            | postfix
-postfix    = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" | "?" | "!" }   (* "." type_name: a handler member, inside an init only; 8.4. "?" and "!": experimental option-error-operators *)
+postfix    = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" | "?" [ type_ref "?" ] | "!" }   (* "." type_name: a handler member, inside an init only; 8.4. "?" and "!": experimental option-error-operators *)
 
 primary    = literal | lower_name | upper_name | type_ref | "self" | "Self"
            | "(" ")"

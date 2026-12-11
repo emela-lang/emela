@@ -28,7 +28,7 @@ This document defines the API of the `.emel` sources bundled with the compiler. 
 
 impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown when it reaches main or a test; `[dyn.error]`).
 
-Experimental (`option-error-operators`). `ParseError` also has `derive EscapeToResult`; `AbsentError` and `AssertionError` have `derive Eq, Show`.
+Experimental (`option-error-operators`). `AbsentError` and `AssertionError` have `derive Eq, Show`.
 
 ### List (`core/list.emel`) `[api.list]`
 
@@ -529,8 +529,6 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `to_int`, `to_int64`, `to_uint8`, `to_uint`, `to_uint64` | `to_int(n: Number) -> Int fails OutOfRange` and the same for each type | Fails for a number that is not an integer or is outside the range |
 | `to_float` | `to_float(n: Number) -> Float` | The nearest Float |
 | `to_string` | `to_string(n: Number) -> String` | In the JSON grammar. An integer of up to 21 digits is written in full, a short fraction with a point, the rest with an exponent |
-
-Experimental (`option-error-operators`). `OutOfRange` has `derive EscapeToResult`.
 
 ### Std.Shape (`std/shape.emel`) `[api.std.shape]`
 

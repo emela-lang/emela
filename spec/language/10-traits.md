@@ -105,12 +105,10 @@ type User(id: Int, name: String, email: Email)
 - If the type of a field does not satisfy the trait, the trait cannot be derived (E3302). The diagnostic points at the trait name written in derive, and failures for the same type are combined into one. Ord cannot be derived for a type with a Float field, so if an order is needed, define it with a hand-written impl (10.6).
 - Types other than primitive types, tuples, List and Option satisfy none of Eq, Ord and Show unless a derive or an impl is written. Nothing is derived implicitly.
 - derive can be written on an opaque type. A derived Show shows the contents, so if you do not want to show them, use a hand-written impl (for a value of a type that does not satisfy Show, only dbg shows the contents. 10.6).
-- Eq, Ord and Show of the Prelude, Encode, Decode and ObjectKey of `Std.Dynamic`, and Shaped of `Std.Shape` can be derived, and the compiler owns the derivation rules. Writing a trait that is not derivable in derive is a compile error (E3302), including a user trait with one of these names.
-- Experimental (`option-error-operators`). `EscapeToResult` of the Prelude MAY also be derived, on `error` declarations only (deriving it on a non-`error` declaration is E3313).
+- Eq, Ord and Show of the Prelude, Encode, Decode and ObjectKey of `Std.Dynamic`, and Shaped of `Std.Shape` can be derived, and the compiler owns the derivation rules. Writing any other trait in derive is a compile error (E3302), including a user trait with one of these names.
 - Deriving for a type with type parameters generates an impl that puts the same bound on every type parameter (`enum Tree[A] { ... } derive Eq` is `impl Tree[A: Eq]: Eq`). The bound is added even if the type parameter does not appear in any field.
 - Supertraits are not derived implicitly. `derive Ord` needs a derive or an impl of Eq (E3302).
 - If an implementation derived for a non-`pub` type is not required anywhere in the program, W3301 is reported. Requirements are `==`, comparisons, interpolation, passing to a function with a bound, and comparing and displaying fields when deriving for another type. inspect also requires Show. The display of dbg and assert (10.6) does not require it, so it is not counted. For a `pub` type, other modules can use it, so the warning is not reported. Being required as a supertrait counts as a requirement (the Eq in `derive Eq, Ord` is not warned about even if Ord is not used, because removing it makes Ord E3302). A derivation that goes through itself when checking its own fields (a recursive type) is not counted. The warning points at the trait name written in derive. The warning is not reported for the derived Show of an error either, because it can be used to display an error that reaches main or a test (14.3).
-- Experimental (`option-error-operators`). Matching an error with postfix `?` counts as a requirement of its derived `EscapeToResult` for W3301. Without this rule, for a non-`pub` `error Invalid(input: String) derive Show, EscapeToResult` matched only by `validate(s)?` (where `validate` fails `Invalid`), W3301 would suggest removing `EscapeToResult` from `derive`, and removing it makes that `?` E3205. If neither a `?` nor a bound requires it, W3301 is reported at `EscapeToResult`.
 
 The derivations that the compiler owns come in three kinds. Letting trait authors write derivation rules is for a later version (18.1 #3). Writing an item that starts with `derive` in the body of a trait is a compile error (E1203).
 
@@ -144,13 +142,11 @@ trait Encode {
 | Show | String interpolation | Allowed |
 | Immediate | The effects do not suspend (9.5) | Not allowed (determined automatically) |
 | Capability | The type is a capability type `use E` (8.2) | Not allowed (determined automatically) |
-| EscapeToResult | Experimental (`option-error-operators`). Marks an error type that postfix `?` converts into `Result` (`[error.escape]`) | Not allowed via `impl` (E3312); attached via `derive` on `error` declarations only (10.5) |
 
 - Capability has no functions. It is satisfied only by `use E`, where E is an effect or a label, with its type arguments. A type that contains a capability type (`List[use Db]`, `(use Db, Int)`) and a function type do not satisfy it.
 - Capability is satisfied by capability types, not by capability-bound types (9.4). `[C: Capability]` is decided at each call with the set of the capability passed.
 - Capability can be put only on an ordinary type parameter. Putting it on an error set or effect set type parameter is a compile error (E4408).
 - An impl of Capability or Immediate is a compile error (E3312).
-- Experimental (`option-error-operators`). `EscapeToResult` has no methods. An `impl` of it is E3312. It MAY be used as a bound on ordinary type parameters (restricting them to single error types that satisfy it), and MUST NOT be placed on error set or effect set type parameters (E3314). Postfix `?` matches only concrete tags, so a type parameter bounded by `EscapeToResult` is not matched by `?`.
 
 The compiler owns the declarations of Eq, Ord and Show. Written in source form, they are as follows. `==` and `!=` call `eq`, `<`, `<=`, `>` and `>=` call `compare`, and interpolation calls `show`.
 

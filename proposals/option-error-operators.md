@@ -3,7 +3,7 @@ title: Postfix ? and ! operators between values and fails
 authors: [somnicattus]
 status: draft
 issue:
-touches: [glossary.terms, intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.decl, error.fail, error.escape, error.not, type.rules, trait.derive, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.result (new), api.std.dynamic.number, fn.loop, dyn.order, diag.list, fmt.space]
+touches: [glossary.terms, intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.fail, error.escape, error.not, type.rules, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.result (new), fn.loop, dyn.order, diag.list, fmt.space]
 requires: []
 related: [escape-wildcard-arm, method-call]
 ---
@@ -12,7 +12,7 @@ related: [escape-wildcard-arm, method-call]
 
 ## Summary
 
-Adds postfix `!`, the divert operator (converting `Option`, `Result`, and `Bool` values into `fails` via `match` and `fail`), and postfix `?`, the rejoin operator (converting a single convertible error of an expression via `escape`: an error that derives the built-in marker trait `EscapeToResult` into `Result`, `AbsentError` into `Option`, and `AssertionError` into `Bool`), together with a minimal Prelude `Result[A, E]` type and Prelude error types `AbsentError` and `AssertionError`. No new control-flow exit path, run-time change, associated types, or higher-kinded types are introduced. The feature lands as the experimental feature `option-error-operators` (`[intro.experimental]`).
+Adds postfix `!`, the divert operator (converting `Option`, `Result`, and `Bool` values into `fails` via `match` and `fail`), and postfix `?`, the rejoin operator, in two forms that convert one error of an expression via `escape`: `expr?` converts `AbsentError` into `Option` and `AssertionError` into `Bool`, and `expr?T?` converts the error `T` named between the two `?` into `Result`. A minimal Prelude `Result[A, E]` type and the Prelude error types `AbsentError` and `AssertionError` come with them. No new control-flow exit path, run-time change, marker trait, associated types, or higher-kinded types are introduced. The feature lands as the experimental feature `option-error-operators` (`[intro.experimental]`).
 
 ## Motivation
 
@@ -43,8 +43,8 @@ With postfix `!` on values and postfix `?` on expressions, standard library APIs
 
 ```emel
 # fails -> Result (collect failures without losing error details)
-res = Int.parse(s)?
-results = strings.map(|s| Int.parse(s)?) # List[Result[Int, ParseError]]
+res = Int.parse(s)?ParseError?
+results = strings.map(|s| Int.parse(s)?ParseError?) # List[Result[Int, ParseError]]
 errors = results.filter_map(Result.err)
 
 # Option -> fails
@@ -72,43 +72,49 @@ user = users.find(id)! escape { AbsentError -> fail NotFound(id:) }
 
 ### 3. Preventing accidental swallowing of unrelated errors
 
-An operator that unconditionally turns every error into a value would silently swallow failures that should propagate (such as `DbError`). Permitting `?` only on `AbsentError`, `AssertionError`, and errors that opt in via `derive EscapeToResult`, and only when exactly one such concrete tag is present, keeps unrelated errors propagating safely:
+An operator that unconditionally turns every error into a value would silently swallow failures that should propagate (such as `DbError`). `expr?` catches only `AbsentError` and `AssertionError`, the errors that postfix `!` raises, and only when exactly one of them is present; `expr?T?` catches only the error `T` that it names. Unrelated errors keep propagating:
 
 ```emel
 # find_user: fn(Int) -> Option[User] fails DbError
-# ? converts AbsentError; DbError does not derive EscapeToResult
+# ? converts AbsentError; DbError propagates
 user_name = {
   user = find_user(id)! # fails DbError | AbsentError
   user.name
 }? # Option[String] fails DbError
+
+# Std.Json.decode fails SyntaxError | DecodeError
+# ?SyntaxError? converts SyntaxError; DecodeError propagates
+parsed = Json.decode(text)?SyntaxError? # Result[A, SyntaxError] fails DecodeError, for the decoded type A
 ```
 
 ## Proposal
 
 ### Syntax
 
-Add postfix `?` and `!` to `postfix` in `[grammar.expr]` (Rank 1 in `[fn.operator]`):
+Add postfix `?`, `?T?`, and `!` to `postfix` in `[grammar.expr]` (Rank 1 in `[fn.operator]`):
 
 ```ebnf
-postfix = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" | "?" | "!" }
+postfix = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" | "?" [ type_ref "?" ] | "!" }
 ```
 
-- Because `block` is a `primary`, `{ ... }?` and `{ ... }!` parse without additional grammar rules.
-- Unary `!x` (Rank 2), comparison operators (Rank 5), and pipe `|>` (Rank 8) bind more loosely than `postfix` (Rank 1). Therefore `!flag_opt!` parses as `!(flag_opt!)`, `count > 0!` parses as `count > (0!)`, and `s |> Int.parse?` parses as `s |> (Int.parse?)`. To apply `!` to a negated or compared `Bool`, or `?` to a pipe expression, enclose the operand in parentheses: `(!is_empty)!`, `(count > 0)!`, `(s |> Int.parse)?`. Conversely, `users.find(id)! |> format_user` parses as `(users.find(id)!) |> format_user`.
-- `x == opt!` parses as `x == (opt!)`, not `(x == opt)!`. Both operands of a comparison have the same type, so for `opt: Option[A]` the first reading needs `x: A` and the second `x: Option[A]`: unless an operand has type `Never` (and its evaluation does not complete), at most one of them is well typed, so a comparison that compiles has only one possible reading. The same holds for `Result` and `Bool`, and for `?`: `x == e?` needs `x` to have the type that `?` produces (such as `Result[A, T]`), and `(x == e)?` needs `x: A`. When the written form is a type mismatch (`x == opt!` with `x: Option[Int]`), the help of E3001 suggests `(x == opt)!`.
-- No space is placed before postfix `?` or `!` (`[fmt.space]`).
-- A line break MUST NOT precede postfix `?` or `!`: `?` and `!` are not added to the continuation tokens of `[lex.continuation]`. A `!` at the start of a line always starts a new statement with unary logical negation.
+- In `?T?`, `T` is the name of an error type, written as in a fails clause (`?ParseError?`, `?Json.SyntaxError?`). Only the name is written: no fields, pattern, or guard. A name of another kind, including a type parameter, is E2106.
+- A type name after postfix `?` always starts `?T?`: an expression followed by a type name forms no other expression.
+- Because `block` is a `primary`, `{ ... }?`, `{ ... }?T?`, and `{ ... }!` parse without additional grammar rules.
+- Unary `!x` (Rank 2), comparison operators (Rank 5), and pipe `|>` (Rank 8) bind more loosely than `postfix` (Rank 1). Therefore `!flag_opt!` parses as `!(flag_opt!)`, `count > 0!` parses as `count > (0!)`, and `s |> Int.parse?ParseError?` parses as `s |> (Int.parse?ParseError?)`. To apply `!` to a negated or compared `Bool`, or `?` to a pipe expression, enclose the operand in parentheses: `(!is_empty)!`, `(count > 0)!`, `(s |> Int.parse)?ParseError?`. Conversely, `users.find(id)! |> format_user` parses as `(users.find(id)!) |> format_user`.
+- `x == opt!` parses as `x == (opt!)`, not `(x == opt)!`. Both operands of a comparison have the same type, so for `opt: Option[A]` the first reading needs `x: A` and the second `x: Option[A]`: unless an operand has type `Never` (and its evaluation does not complete), at most one of them is well typed, so a comparison that compiles has only one possible reading. The same holds for `Result` and `Bool`, and for `?`: `x == e?T?` needs `x` to have the type that `?T?` produces (`Result[A, T]`), and `(x == e)?T?` needs `x: A`. When the written form is a type mismatch (`x == opt!` with `x: Option[Int]`), the help of E3001 suggests `(x == opt)!`.
+- No space is placed before postfix `?` or `!`, or inside `?T?` (`[fmt.space]`).
+- A line break MUST NOT precede postfix `?` or `!`, or the name or the closing `?` of `?T?`: `?` and `!` are not added to the continuation tokens of `[lex.continuation]`. A `!` at the start of a line always starts a new statement with unary logical negation.
 
 ### Meaning
 
-`!` (divert, value to `fails`) and `?` (rejoin, expression `fails` to value) form a symmetric pair (`x!? == x` for `Option` and `Bool`, and for `Result[A, F]` when `F` derives `EscapeToResult`) over the three built-in two-branch sum types covering whether the success and failure branches carry data (`1 + E` is covered by `Result[(), E]`):
+`!` (divert, value to `fails`) and `?` (rejoin, expression `fails` to value) form a symmetric pair (`x!? == x` for `Option` and `Bool`, and `x!?F? == x` for `Result[A, F]` when `F` is a concrete error type, not a type parameter) over the three built-in two-branch sum types covering whether the success and failure branches carry data (`1 + E` is covered by `Result[(), E]`):
 
 | | Failure carries data (`E`) | Failure carries no data (`()`) |
 |---|---|---|
 | **Success carries data (`A`)** | `Result[A, E]` | `Option[A]` |
 | **Success carries no data (`()`)** | `Result[(), E]` | `Bool` |
 
-The names say where the absence of a value (`None`, `False` or `Err(e)`) ends. A value of one of these types holds its absence as data, on the path of normal completion. `!` diverts the absence out of that path into `fails`, where it becomes a branch of control flow, and `?` rejoins such a branch, a convertible error in `fails`, to normal completion as data, whether postfix `!` or a failing call raised it. Neither changes what it moves: `AbsentError` and `AssertionError` have no fields, so they carry in `fails` exactly what `None` and `False` carry as values (nothing), and `Err(e)` and the raised `e` carry the same `e`. This is why `x!?` gives back `x`.
+The names say where the absence of a value (`None`, `False` or `Err(e)`) ends. A value of one of these types holds its absence as data, on the path of normal completion. `!` diverts the absence out of that path into `fails`, where it becomes a branch of control flow, and `?` rejoins such a branch, an error in `fails`, to normal completion as data, whether postfix `!` or a failing call raised it. Neither changes what it moves: `AbsentError` and `AssertionError` have no fields, so they carry in `fails` exactly what `None` and `False` carry as values (nothing), and `Err(e)` and the raised `e` carry the same `e`. This is why `x!?` and `x!?F?` give back `x`.
 
 #### `!` (divert: value to `fails`)
 
@@ -149,45 +155,31 @@ On `Never`, `expr!` evaluates to `Never` without adding any error to `E`.
 
 #### `?` (rejoin: expression `fails` to value)
 
-One built-in marker trait, `EscapeToResult`, is added to the Prelude (`[trait.builtin]`, `[trait.derive]`). It has no methods, MUST NOT be implemented with `impl` (E3312), and MAY be attached only via `derive` on an `error` declaration (E3313):
+`?` has two forms. `expr?T?` converts the error `T` that it names into `Result`. `expr?` converts `AbsentError` or `AssertionError`, the errors that postfix `!` raises, into `Option` or `Bool`. Each form evaluates `expr` as the target of an `escape` expression (`[error.escape]`) that catches only that one error: all other tags in the error set `E` of `expr` propagate unchanged, defects and interruptions are not caught, and nothing is removed from opaque error set variables.
 
-```emel
-error MyParseError(input: String) derive Show, EscapeToResult
-```
+- `expr?T?` evaluates to `Ok(v)` on normal completion, or `Err(e)` where `e` is the raised `T` value. For `ParseError(input: String)`, `expr?ParseError?` is equivalent to `Ok(expr) escape { ParseError(input:) -> Err(ParseError(input:)) }`.
+- `expr?` catches `AbsentError` or `AssertionError` when exactly one of them is a concrete tag in `E`:
+  - `AbsentError`: evaluates to `Some(v)` on normal completion, or `None` when `AbsentError` is raised (`Some(expr) escape { AbsentError -> None }`).
+  - `AssertionError` (when `expr` has type `()` or `Never`): evaluates to `True` on normal completion, or `False` when `AssertionError` is raised:
+    ```emel
+    {
+      expr
+      True
+    } escape {
+      AssertionError -> False
+    }
+    ```
 
-The convertible errors are `AbsentError` and `AssertionError` of the Prelude and the error types that derive `EscapeToResult`. `AbsentError` and `AssertionError` derive no trait: `?` converts them by a built-in rule. Any other error converts only to `Result`, and only when it derives `EscapeToResult`, so `?` never discards the fields of an error.
+Any error type can be named in `?T?`. Naming it at the use site is what opts the error in, so no declaration needs to, and `Result` keeps every field of the error. Only `AbsentError` and `AssertionError`, which have no fields, become `None` and `False`, so `?` never discards the fields of an error.
 
-When the error set `E` of `expr` contains exactly one concrete convertible tag `T`, `expr?` evaluates `expr` and catches only `T` as an `escape` expression (`[error.escape]`). All other tags in `E` propagate unchanged, defects and interruptions are not caught, and nothing is removed from opaque error set variables.
-
-- `T` derives `EscapeToResult`: evaluates to `Ok(v)` on normal completion, or `Err(e)` where `e` is the raised `T` value (for example, for `ParseError(input:)` this is equivalent to `Ok(expr) escape { ParseError(input:) -> Err(ParseError(input:)) }`).
-- `T` is `AbsentError`: evaluates to `Some(v)` on normal completion, or `None` when `AbsentError` is raised (`Some(expr) escape { AbsentError -> None }`).
-- `T` is `AssertionError` (when `expr` has type `()` or `Never`): evaluates to `True` on normal completion, or `False` when `AssertionError` is raised:
-  ```emel
-  {
-    expr
-    True
-  } escape {
-    AssertionError -> False
-  }
-  ```
-
-`expr?` is evaluated as the escape around `expr` shown above (`[dyn.order]`). So the operand of `?` is not a tail position (`[fn.loop]`): `go(..)?` in a loop expression is E3111, as a call inside the target of an `escape` is, and the linter treats a call there as a call inside the target of an escape.
-
-Matching a non-`pub` error with postfix `?` counts as a requirement of its derived `EscapeToResult` for `W3301` (`[trait.derive]`). W3301 reports a derived implementation of a non-`pub` type that nothing requires, with the help to remove it from `derive`; for a non-`pub` `error Invalid(input: String) derive Show, EscapeToResult` matched only by `validate(s)?` (where `validate` fails `Invalid`), it would otherwise suggest removing `EscapeToResult`, and removing it makes that `?` E3205.
-
-Initial standard library derivations of `EscapeToResult` (limited to pure input parsing or conversion errors that are raised as a single error):
-
-- `ParseError` (`[api.prelude]`)
-- `OutOfRange` (`[api.std.dynamic.number]`)
-
-`SyntaxError` and `DecodeError` are not included initially because `Std.Json.decode` (`[api.std.json]`) raises `SyntaxError | DecodeError` together, which would make `Json.decode(text)?` ambiguous. `InvalidUrl` is not included because `Std.Http.send` (`[api.std.http]`) raises it alongside I/O errors.
+`expr?` and `expr?T?` are evaluated as the escape around `expr` shown above (`[dyn.order]`). So the operand of `?` is not a tail position (`[fn.loop]`): `go(..)?` and `go(..)?T?` in a loop expression are E3111, as a call inside the target of an `escape` is, and the linter treats a call there as a call inside the target of an escape.
 
 #### `Result[A, E]` (`core/result.emel`, `[api.result]`)
 
 `enum Result[A, E] { Ok(A), Err(E) }` and its constructors `Ok` and `Err` are added to the Prelude (`[lib.prelude]`, `[kw.non-keyword]`, `[api.prelude]`).
 
 - The second type argument `E` MUST be a single error type (instantiating it with a non-error type is E3202, `[error.fail]`). Writing a type parameter as the second type argument of `Result` (`Result[A, E]`) infers that type parameter as a single error type, even when it does not appear in a `fails` clause. This prevents non-`error` failure representations such as `Result[Int, String]` and keeps `Result` strictly paired with `fails`.
-- Standard library APIs continue to use `fails` rather than returning `Result` (`[lib.api-rules]`). `Result` exists for holding and collecting failures locally via `?`.
+- Standard library APIs continue to use `fails` rather than returning `Result` (`[lib.api-rules]`). `Result` exists for holding and collecting failures locally via `?T?`.
 - The `Result` module provides only the minimal conversion, extraction, and predicate functions (it intentionally omits `map`, `and_then`, and `map_err`):
   - `ok[A, E](r: Result[A, E]) -> Option[A]`
   - `err[A, E](r: Result[A, E]) -> Option[E]`
@@ -205,53 +197,55 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
    - If `expr : Never fails E uses R`, then `expr! : Never fails E uses R` (nothing is added to `E`).
    - Any other type is a compile error (`E3204`). If the type of `expr` is still an undetermined type variable after inference of the enclosing definition finishes, it is also `E3204`.
 
-2. **`expr?`**:
+2. **`expr?T?`**:
+   - Let `expr : A fails E uses R`. `T` MUST name an error type (`E2106` for a name of another kind, including a type parameter).
+   - `expr?T? : Result[A, T] fails E' uses R`, where `E'` is `E` with the tag `T` removed. As for an escape arm (`[error.escape]`), nothing is removed from opaque error set variables.
+   - If `E` contains no opaque set variable and does not contain `T`, the result is always `Ok`, and `W3201` is reported, as for an escape arm that handles an error the expression cannot raise.
+
+3. **`expr?`**:
    - Let `expr : A fails E uses R`.
-   - Let `S` be the set of concrete convertible error tags in `E` (`AbsentError`, `AssertionError`, and tags that derive `EscapeToResult`). Opaque error set variables and single-error type parameters are not included in `S`.
-   - `EscapeToResult` MAY appear as a trait bound on ordinary type parameters (restricting them to single error types that satisfy it), and MUST NOT be placed on error set or effect set type parameters (`E3314`). Because `?` matches only concrete tags, `f()?` inside a generic function with `[E: EscapeToResult]` is not supported in this proposal.
+   - Let `S` be the set of `AbsentError` and `AssertionError` that appear in `E` as concrete tags. Opaque error set variables and single-error type parameters are not included in `S`.
    - If `|S| == 1` (`S = {T}`), `T` is removed from `E` and the result type is:
-     - `Result[A, T]` when `T` derives `EscapeToResult`;
      - `Option[A]` when `T` is `AbsentError`;
      - `Bool` when `T` is `AssertionError`, requiring `A` to be `()` or `Never` (`E3207` otherwise).
-   - If `|S| == 0` (including when `E` contains only opaque set variables), it is a compile error (`E3205`).
-   - If `|S| >= 2`, it is a compile error (`E3206`), advising the use of `escape`.
+   - If `|S| == 0` (including when `E` contains only opaque set variables), it is a compile error (`E3205`). When `E` contains concrete tags, the help suggests `?T?` naming one of them (`Int.parse(s)?ParseError?`).
+   - If `|S| == 2`, it is a compile error (`E3206`), advising the use of `escape`.
 
 ## Diagnostics
 
 - [ ] `E3001` (existing): when prefix `!` receives `()` produced by a postfix `!` (as in `!(flag!)`), add a help suggesting `(!flag)!`; when the right operand of a comparison is a postfix `!` or `?` expression and the comparison is a type mismatch (as in `x == opt!` with `x: Option[Int]`), add a help suggesting `(x == opt)!`
+- [ ] `E2106` (existing): also reported when the name in `?T?` is not an error type, including a type parameter
 - [ ] `E3202` (existing): also reported when the second type argument of `Result` is not a single error type
 - [ ] `E3204`: operand of `!` is not `Option`, `Result`, `Bool`, or `Never` (with a help suggestion to add parentheses when `!` appears on the right-hand side of a comparison such as `count > 0!`)
-- [ ] `E3205`: operand of `?` has no concrete convertible error in its error set (`AbsentError`, `AssertionError`, or an error that derives `EscapeToResult`)
-- [ ] `E3206`: operand of `?` has two or more concrete convertible errors (ambiguous; suggests `escape`)
+- [ ] `E3205`: operand of `?` has neither `AbsentError` nor `AssertionError` as a concrete tag in its error set (with a help suggesting `?T?` when the error set has concrete tags)
+- [ ] `E3206`: operand of `?` has both `AbsentError` and `AssertionError` (ambiguous; suggests `escape`)
 - [ ] `E3207`: operand of `?` whose matched error is `AssertionError` does not have type `()` or `Never`
-- [ ] `E3312` (existing): `impl` of `EscapeToResult`
-- [ ] `E3313`: `derive EscapeToResult` on a declaration other than `error`
-- [ ] `E3314`: `EscapeToResult` placed as a bound on an error set or effect set type parameter
+- [ ] `W3201` (existing): also reported for `?T?` when the operand never raises `T`
 - [ ] `E3111` (existing): a call to the name of a loop expression in the operand of postfix `!` or `?`, with a label that names the operator
 
 ## Compatibility
 
 - `?` is currently unused in expressions, and `!` is only a prefix unary operator (`[grammar.expr]`). Not adding `?` or `!` to `[lex.continuation]` guarantees that a leading `!x` on a new line keeps its current meaning.
-- Enabling `option-error-operators` adds `Result`, `Ok`, `Err`, `AbsentError`, `AssertionError`, and `EscapeToResult` to the Prelude. Existing code that defines any of those names shadows the Prelude entry and receives `W2102`.
+- Enabling `option-error-operators` adds `Result`, `Ok`, `Err`, `AbsentError`, and `AssertionError` to the Prelude. Existing code that defines any of those names shadows the Prelude entry and receives `W2102`.
 - `Option.or_fail` (`[api.option]`) stays unchanged and coexists with `!`.
 - Introducing `Result[A, E]` revises `[error.not]`.
-- Because `!` targets built-in types and `?` uses a built-in marker trait via `derive` and built-in rules for two Prelude errors, no associated types or higher-kinded types are introduced.
+- Because `!` targets built-in types, `expr?` converts two Prelude errors by a built-in rule, and `?T?` names the error it converts, no marker trait, associated types, or higher-kinded types are introduced.
 - The feature lands behind `--experimental-option-error-operators` (`[intro.experimental]`).
 - Open proposals that use `?`:
-  - `option-type-suffix` (#989) writes `T?` for `Option[T]` in type positions. It does not conflict lexically, because that `?` follows a type and this one follows an expression, but it keeps the sentence "there is no `?` operator" in `[error.not]` and adds one to its new section; whichever of the two lands later revises those sentences. Under both proposals, `T?` always means `Option[T]`, while `expr?` has type `Result`, `Option`, or `Bool` depending on the matched error.
+  - `option-type-suffix` (#989) writes `T?` for `Option[T]` in type positions. It does not conflict lexically, because that `?` follows a type and this one follows an expression, but it keeps the sentence "there is no `?` operator" in `[error.not]` and adds one to its new section; whichever of the two lands later revises those sentences. Under both proposals, `T?` always means `Option[T]`, while `expr?` has type `Option` or `Bool` depending on the matched error, and `expr?T?` has type `Result`.
   - `predicate-function-names` (#619) allows `?` at the end of a function name. It conflicts lexically with this proposal on `foo?`, which this proposal reads as the name `foo` followed by postfix `?` (`[lex.name]` stays unchanged).
 
 ## Implementation
 
-- Lexer and parser: add postfix `?` and `!` to `postfix` in `[grammar.expr]`.
-- Type checker: check `!` against `Option`, `Result`, `Bool`, and `Never`; treat the operands of `!` and `?` as positions that are not tail positions for E3111; check `?` by counting concrete convertible tags in `E` and verifying `()` / `Never` for `AssertionError`; infer type parameters written as the second argument of `Result` as single error types and enforce single-error-type instantiation (`E3202`); enforce `derive` rules for `EscapeToResult` and count `?` uses for `W3301`.
-- Lowering: desugar `expr!` to `match` + `fail` and `expr?` to `escape`. No target-specific run-time changes are required for JS, native, or WASM.
+- Lexer and parser: add postfix `?`, `?T?`, and `!` to `postfix` in `[grammar.expr]`.
+- Type checker: check `!` against `Option`, `Result`, `Bool`, and `Never`; treat the operands of `!` and `?` as positions that are not tail positions for E3111; resolve the name in `?T?` to an error type (E2106) and report W3201 when the operand never raises it; check `?` by counting `AbsentError` and `AssertionError` among the concrete tags in `E` and verifying `()` / `Never` for `AssertionError`; infer type parameters written as the second argument of `Result` as single error types and enforce single-error-type instantiation (`E3202`).
+- Lowering: desugar `expr!` to `match` + `fail`, and `expr?` and `expr?T?` to `escape`. No target-specific run-time changes are required for JS, native, or WASM.
 
 ## Alternatives
 
-1. **Lifting function values (`f!` / `f?`, enabling point-free `strings.map(Int.parse?)`)**:
-   - Rejected because lifting function values introduces five separate complications: named arguments (`[fn.args]` gives function values no parameter names), method calls (`s.parse?()`), unresolvable ambiguity on higher-order failing expressions (`get_parser(fmt)?` where both the call and the returned function fail, which parentheses cannot disambiguate), evaluation timing of the function expression before closure creation, and polymorphism when lifting generic functions (`List.get!`).
-   - Restricting `!` to values and `?` to expressions avoids all five, while `strings.map(|s| Int.parse(s)?)` remains concise.
+1. **Lifting function values (`f!` / `f?`, enabling point-free `strings.map(Int.parse?ParseError?)`)**:
+   - Rejected because lifting function values introduces five separate complications: named arguments (`[fn.args]` gives function values no parameter names), method calls (`s.parse?()`), unresolvable ambiguity on higher-order failing expressions (`get_parser(fmt)?T?` where both the call and the returned function fail, which parentheses cannot disambiguate), evaluation timing of the function expression before closure creation, and polymorphism when lifting generic functions (`List.get!`).
+   - Restricting `!` to values and `?` to expressions avoids all five, while `strings.map(|s| Int.parse(s)?ParseError?)` remains concise.
 2. **Contextual error syntax `expr!(Err)`**:
    - Rejected because `opt!(1)` on `Option[fn(Int) -> Int]` is ambiguous between calling the unwrapped function and supplying an error value, and it duplicates `escape`.
 3. **Function-level early return for `?`**:
@@ -264,10 +258,10 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
    - Other ASCII symbols are opaque; keywords offer little brevity over `escape` and `Option.or_fail`.
 7. **Adding source-location fields to `AbsentError` / `AssertionError`**:
    - Rejected because tracking failure locations is a general concern for all errors, not specific to `Option` or `Bool`, and fieldless tags keep `escape { AbsentError -> ... }` concise.
-8. **`EscapeToOption` and `EscapeToBool` for other errors**:
-   - Two more marker traits would let any other error convert to `Option` or `Bool` with `?`, as `AbsentError` and `AssertionError` do by the built-in rule.
+8. **Converting other errors into `Option` or `Bool` with `?`**:
+   - A form such as `?T?` into `Option`, or marker traits `EscapeToOption` and `EscapeToBool` that an error derives, would let any other error convert to `Option` or `Bool`, as `AbsentError` and `AssertionError` do by the built-in rule.
    - Rejected because a function whose failure is meant to become `None` or `False` can return `Option` or `Bool` instead of failing; raising an error only for `?` to turn it back into a value adds a step and discards the error's fields. The remaining use, leaving a block early, also needs to carry a value of the success type, which is a separate mechanism for a separate proposal.
-   - Without them, no rule is needed for an error that derives two of the traits, and two tags that convert to the same type cannot occur together: `AbsentError` is the only tag that converts to `Option`, and `AssertionError` the only one that converts to `Bool`. So whether `?` should catch several such tags at once does not arise.
+   - Without them, `AbsentError` is the only tag that converts to `Option`, and `AssertionError` the only one that converts to `Bool`, so whether `?` should catch several tags that convert to the same type does not arise.
 9. **Other names for the operators**:
    - `fail` / `escape` operator: these are already the names of the constructs that the operators expand to, so a sentence about the expansion becomes ambiguous ("the `fail` operator expands to a `fail`").
    - `unwrap` / `wrap` operator: suggests that `!` always produces a value, while it may fail.
@@ -275,10 +269,20 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
    - `reflect` / `reify` operator: names the conversion between control flow and data that `!` and `?` perform, but does not say which way the absence goes to a reader without that background.
    - `match-fail` / `escape-wrap` operator: names the expansion rather than what the operator does to the absence.
    - `merge` for `?`: `[glossary.terms]` already uses merge for `L by E`.
+10. **A built-in marker trait `EscapeToResult` that an error derives, with `expr?` converting it into `Result`** (an earlier version of this proposal):
+    - `?` would find the one error in `E` that derives it by itself, so `Int.parse(s)?` would be `Result[Int, ParseError]`.
+    - Rejected because whether a failure should become a value is decided where it is caught, not where the error is declared. The declaring library cannot know it, and an API that raises two derived errors makes `?` ambiguous: `Std.Json.decode` raises `SyntaxError | DecodeError`, so neither could derive it, while `Json.decode(text)?SyntaxError?` names the one to convert. The trait also needs rules of its own: derivable on `error` declarations only, no `impl`, no bound on error set or effect set type parameters, and counting a `?` as a requirement for W3301. `Result` keeps the error's fields, so letting any error convert loses nothing, and the name at the use site tells the reader which error becomes `Err`.
+11. **A pattern between the two `?` (`?HttpError(status: 404)?`, with a guard)**:
+    - Rejected because a pattern that does not accept every value of the error leaves the tag in `E` (`[error.escape]`), and a guard can itself contain a postfix `?`, so the closing `?` would need a rule to be found. `escape` already handles some values of an error. Only a name is written, so a later version can allow a pattern there without changing what a program means.
+12. **`?T` without the closing `?`**:
+    - The name alone is enough for the grammar, but without the closing `?`, `x?ParseError.is_ok()` reads as if `.is_ok` belonged to `ParseError`, and `x?ParseError(input:)` would be a call of the `Result`, reported as a type error instead of a note that only a name is written. The closing `?` marks where the name ends.
+13. **One Prelude error for both `None` and `False`**:
+    - `Bool` has the shape of `Option[()]`, so `!` could raise one error on both `None` and `False`, and `?` could produce `Bool` for an operand of type `()` and `Option[A]` otherwise. A block could then mix both, as in `{ u = find(id)!; u.active!; u.name }?`, which is E3206 here.
+    - Rejected because the type of the result would depend on whether the operand has type `()`: `x!?` would not give back an `x: Option[()]`, an operand of type `Never` would need its own rule, and the type of the operand would have to be known before `?` is checked.
 
 ## Prior art
 
-- **Converting a throwing expression into an optional value** (Swift `try?`): converts a failing expression into `Optional` by catching every error into `nil`, whereas `?` here catches only a single convertible concrete error tag and preserves unrelated errors.
+- **Converting a throwing expression into an optional value** (Swift `try?`): converts a failing expression into `Optional` by catching every error into `nil`, whereas `?` here catches only `AbsentError` or `AssertionError`, and `?T?` only the error it names, preserving unrelated errors.
 - **Postfix `!` for unwrapping or asserting presence** (Swift `opt!` / `try!`, Kotlin `!!`, TypeScript `!`): crashes or throws an unchecked exception on failure, whereas `!` here raises a checked error in `fails`.
 - **Function-level early return with postfix `?`** (Rust `?`): propagates failure upward out of the enclosing function via the `Try` trait, the opposite direction of `?` here.
 - **Distinguishing absence and failure with `?` and `!` in types** (Zig `?T` and `!T`): uses `?` for optional values and `!` for error unions at the type level.
@@ -291,8 +295,8 @@ Initial standard library derivations of `EscapeToResult` (limited to pure input 
   - For the meaning-based pair: an error names what went wrong rather than the value that was produced instead, so `fails AbsentError` and a diagnostic naming `AbsentError` read as a description of the failure, and `users.find(id)!` raising `AbsentError` describes itself.
 - **Future extensions (out of scope for this proposal)**:
   - Extending `!` to user-defined types (requires associated types) and `?` to user-defined container types (requires higher-kinded types or generic associated types).
-  - Supporting `f()?` inside generic functions with `[E: EscapeToResult]` bounds by carrying the error tag identity in the trait dictionary.
+  - Supporting `?F?` for a single-error type parameter `F` inside generic functions, by carrying the identity of the error tag at run time.
+  - A pattern between the two `?` of `?T?` (Alternative 11).
   - Constrained polymorphic error handlers (e.g., logging all remaining errors that satisfy `Show`), which need trait bounds on error set type parameters and run-time dispatch (`[open.list]` #30 asks the corresponding question for effect set type parameters).
 
 ## Decision
-
