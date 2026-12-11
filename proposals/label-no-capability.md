@@ -26,9 +26,15 @@ related: [named-item-not-by-name, capability-identity, effect-alias]
 
 ## Motivation
 
-### A label splits one handler into two capability types
+### A label is a name for provision by name, and a capability is a value
 
-Since `named-item-not-by-name` (#863), a named item makes a capability and provides nothing by name. A named label item that makes a handler (`side = Side by ReplicaDb`) therefore provides nothing under the label either. The label changes only the type of x: x is a capability of `Side` (`use Side`), not of `Db`.
+A label is a name under which an effect is provided by name (`[effect.label]`). Code written with `uses { AuditLog }` does not choose its handler: it gets the provider that the caller plugs into AuditLog, separately from the provider of Console. The name is the only thing that tells the two providers apart, so the label is needed there.
+
+A capability chooses its handler by value. Its handler is the one passed, and type checking tells capabilities apart by identity (`capability-identity`, #732): in `with a = PrimaryDb { with b = ReplicaDb { copy(a, b) } }`, a and b both have the type `use Db`, and they are still different capabilities in types and in R. A capability needs no name to reach its handler.
+
+### All that `use L` does is split the type of a handler
+
+Since `named-item-not-by-name` (#863), a named item makes a capability and provides nothing by name. A named label item that makes a handler (`side = Side by ReplicaDb`) therefore provides nothing under the label either. It makes the same handler as `side = ReplicaDb`, and the only thing that `Side by` changes is the type of x: `use Side` instead of `use Db`.
 
 A capability of L and a capability of E cannot be passed for each other (`[effect.use]`: a capability can be passed to `use F1 + ... + Fm` only when every Fi is one of its effects, and L and E are different effects). The same handler gets two types that do not fit together:
 
@@ -58,13 +64,23 @@ fn main() {
 }
 ```
 
-Both errors are what the compiler (0.29.0) reports. Every function written for `use Db` refuses `side`, although `side` is ReplicaDb, and a function written for `use Side` accepts only capabilities made by the form `x = Side by ...`.
+Both errors are what the compiler (0.29.0) reports. Every function written for `use Db` refuses `side`, although `side` is ReplicaDb, and a function written for `use Side` accepts only capabilities made by the form `x = Side by ...`. Writing `side = ReplicaDb` avoids the split, and then nothing is left of what `Side by` did.
 
-### A label adds nothing to a capability
+### A role is told apart by a type that holds the capability
 
-A label is a name under which an effect is provided by name (`[effect.label]`): code written with `uses { AuditLog }` gets the provider that the caller plugs into AuditLog, separately from Console. The name is what tells the two providers apart, because code that uses an effect by name does not choose its handler.
+What a capability type of a label does give is a role checked at calls: `fn copy(from: use Primary, to: use Replica)` refuses swapped arguments, and `fn copy(from: use Db, to: use Db)` does not. Capability identity does not do this: it tells the capabilities apart in types and in R, but a parameter of type `use Db` accepts any of them.
 
-A capability does not need a name to tell its handler apart. Its handler is the one passed, and type checking tells capabilities apart by identity (`capability-identity`, #732): in `with a = PrimaryDb { with b = ReplicaDb { copy(a, b) } }`, a and b both have the type `use Db`, and they are still different capabilities in types and in R. A label on a capability adds no distinction that the capability does not already have. It only adds the split above.
+A type that holds the capability gives the same check without splitting the type of the capability:
+
+```emel
+type Primary(db: use Db)
+
+type Replica(db: use Db)
+
+fn copy(from: Primary, to: Replica) -> String { "#{from.db.name()} -> #{to.db.name()}" }
+```
+
+Passing `Replica(db: r)` for `from` is E3001 (0.29.0). The field `from.db` is still a capability of Db, so it can be passed to every function written for `use Db`. In both forms, the code that makes the value decides the role (`x = Primary by PgDb`, `Primary(db: p)`); the difference is that the role belongs to the type that holds the capability, not to the capability.
 
 ### `use L` has few sources, and loses one in 0.30
 
@@ -139,7 +155,7 @@ Programs that write `use L` in a type, or bind a label item that makes a handler
 ## Alternatives
 
 - **Let a capability of L be passed as `use E`**: removes half of the split, by a subtyping rule between capability types. A capability of E is still refused by `use L`, and the label of a bound item still provides nothing by name. The rule exists only for a form whose label does nothing.
-- **Keep `use L` as a role in signatures (`fn write(out: use AuditLog)`)**: a function that takes a capability chooses its handler through the argument, so the role is already named by the parameter. Keeping it costs the split. A program that needs a capability type that only some handlers have declares a separate effect.
+- **Keep `use L` to check roles in signatures (`fn copy(from: use Primary, to: use Replica)`)**: a type that holds the capability checks the same roles (`type Primary(db: use Db)`, Motivation), and its field still fits every function written for `use E`. Keeping `use L` keeps the split for a check that does not need it.
 - **Remove `use L` and keep `x = L by H`, typing x as `use E`**: x would be the same capability as with `x = H`, and the label would be written but do nothing. Two forms for one meaning.
 - **Remove only the bound label items, and keep `use L`**: from 0.30, no value has the type `use L`, since the expression `use L` is removed too.
 
