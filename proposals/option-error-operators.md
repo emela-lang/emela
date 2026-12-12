@@ -280,6 +280,7 @@ Only the E of the declaration itself is checked, not the fails of the function t
   - Extending `!` to user-defined types (requires associated types) and `?` to user-defined container types (requires higher-kinded types or generic associated types).
   - Supporting `?F?` for a single-error type parameter `F` inside generic functions, by carrying the identity of the error tag at run time.
   - A pattern between the two `?` of `?T?` (Alternative 11).
+  - Extending W3203 to the fails of the function types inside a public signature or a `pub` type, such as a returned function (`pub fn finder() -> fn(Int) -> User fails Option.Missing`). A warning added later breaks no program.
   - Constrained polymorphic error handlers (e.g., logging all remaining errors that satisfy `Show`), which need trait bounds on error set type parameters and run-time dispatch (`[open.list]` #30 asks the corresponding question for effect set type parameters).
 
 ## Implementation
