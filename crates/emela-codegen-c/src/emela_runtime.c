@@ -519,26 +519,8 @@ em_ref em_string_split(em_ref s, em_ref sep) {
   em_list_builder b = {NULL, NULL};
   size_t n = EM_STR_LEN(s), m = EM_STR_LEN(sep);
   const char *bytes = EM_STR_BYTES(s);
-  if (m == 0) {
-    /* Grapheme clusters (spec 16.2). Without the Unicode tables only ASCII text can be split
-     * exactly: every character is a cluster except CR LF, which is one. */
-    for (size_t i = 0; i < n; i++) {
-      if ((unsigned char)bytes[i] >= 0x80) {
-        /* A defect, so that the releases run and attempt can catch it (the Heap IR counts split
-         * among the builtins that may raise one). */
-        em_raise_cstr(
-            "`String.split` with an empty separator on non-ASCII text needs the Unicode grapheme "
-            "cluster tables, which target `native` does not support yet");
-        return NULL;
-      }
-    }
-    for (size_t i = 0; i < n;) {
-      size_t len = bytes[i] == '\r' && i + 1 < n && bytes[i + 1] == '\n' ? 2 : 1;
-      em_push_str(&b, bytes + i, len);
-      i += len;
-    }
-    return b.head;
-  }
+  /* Grapheme clusters (spec 16.2), the same as `String.chars`. */
+  if (m == 0) return em_string_chars(s);
   size_t start = 0;
   for (;;) {
     int64_t at = em_find(s, sep, start);

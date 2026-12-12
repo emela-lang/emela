@@ -3,8 +3,8 @@
 //! The check runs after monomorphisation from the entry, so it only sees what the entry reaches
 //! (`[target.native.unsupported]`).
 
-use emela_core::{Builtin, Type};
-use emela_lir::{Const, Function, Module, Operand, Stmt, Value};
+use emela_core::Type;
+use emela_lir::{Function, Module};
 
 use crate::{CError, CErrorKind};
 
@@ -18,11 +18,6 @@ pub(crate) fn unsupported(m: &Module) -> Vec<CError> {
                 external(m, f, &mut found);
             }
             continue;
-        }
-        for (_, stmt) in f.stmts.iter() {
-            if let Stmt::Let { value, .. } = stmt {
-                value_unsupported(value, &mut found);
-            }
         }
     }
     found.errors
@@ -67,26 +62,6 @@ fn external(m: &Module, f: &Function, found: &mut Found) {
             _ => {}
         }
     }
-}
-
-fn value_unsupported(value: &Value, found: &mut Found) {
-    let graphemes = |what: &str| {
-        format!(
-            "{what} needs the Unicode grapheme cluster tables, which target `native` does not support yet"
-        )
-    };
-    let Value::Builtin { op, args } = value else {
-        return;
-    };
-    let message = match op {
-        Builtin::StringLength => graphemes("`String.length`"),
-        Builtin::StringChars => graphemes("`String.chars`"),
-        Builtin::StringSplit if matches!(args.get(1), Some(Operand::Const(Const::String(s))) if s.is_empty()) => {
-            graphemes("`String.split` with an empty separator")
-        }
-        _ => return,
-    };
-    found.report(CErrorKind::Unsupported, message);
 }
 
 /// The source name of an IR function: without the suffixes of generated functions (`$closure0`)

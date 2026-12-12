@@ -114,9 +114,6 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::AssertFail
         // A position out of range (`[api.std.array]`).
         | Builtin::ArraySet
-        // Target c splits by grapheme clusters only ASCII text so far, and an empty separator
-        // that turns up at run time on other text is a defect there.
-        | Builtin::StringSplit
         // Calls the user's function once per element. A defect is not part of the function's
         // type, so a pure `f` can still raise one (spec 16), as it can through a closure call.
         | Builtin::ArrayMapRange => true,
@@ -127,6 +124,7 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::StringStartsWith
         | Builtin::StringEndsWith
         | Builtin::StringChars
+        | Builtin::StringSplit
         | Builtin::StringJoin
         | Builtin::StringTrim
         | Builtin::StringCodePoints

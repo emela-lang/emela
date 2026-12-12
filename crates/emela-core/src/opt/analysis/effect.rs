@@ -751,9 +751,6 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
             | Builtin::FloatTruncate
             // A position out of range (`[api.std.array]`).
             | Builtin::ArraySet
-            // Target c splits by grapheme clusters only ASCII text so far; an empty separator
-            // that turns up at run time on other text is a defect there.
-            | Builtin::StringSplit
             // The explicit defects.
             | Builtin::Panic
             | Builtin::Todo

@@ -15,19 +15,14 @@
 //! any other shortcut.
 //!
 //! A chain of two leaves is left alone: one `String.append` already copies once and allocates
-//! once, and interpolation lowers two pieces to one append for the same reason. A chain whose
-//! leaves are all the empty string literal is also left alone: the LIR normalization would turn
-//! it into the literal empty string, and the native target rejects a constant empty `String.split`
-//! separator at compile time while a separator that is empty at run time is a defect (or a split
-//! by character). That is the same reason the algebraic reduction does not fold an `if` whose
-//! taken arm is the literal empty string.
+//! once, and interpolation lowers two pieces to one append for the same reason.
 //!
 //! This is the body of the registry entry [`LawId::StringConcat`]; the registry's flags, order
 //! and budget are in [`super`], and the contract text of the law is beside its entry in
 //! [`super::law`].
 
 use crate::intrinsics::Builtin;
-use crate::ir::{Expr, Lit, Module, StrPart, TypeId};
+use crate::ir::{Expr, Module, StrPart, TypeId};
 use crate::opt::{CoreFns, PassStats, each_body};
 
 use super::LawRun;
@@ -35,13 +30,12 @@ use super::LawRun;
 /// Rewrites a chain of three or more `String.append` operands to one `Expr::Concat`.
 ///
 /// Preconditions: every leaf of the append tree is a String and the tree has at least three
-/// leaves; not every leaf is the empty string literal.
+/// leaves.
 /// Postconditions: the result is one `Expr::Concat` whose value parts are the leaves in
 /// left-to-right order; the intermediate appends and their strings are not made.
 /// Preserves: evaluation order, effects, failures, suspension points and drop points of the
 /// leaves, and the byte content of the result.
-/// Deopt: a single append, a two-leaf chain, and a chain whose leaves are all the empty string
-/// literal are left alone.
+/// Deopt: a single append and a two-leaf chain are left alone.
 /// Measures: [`Stats::string_concat`](crate::opt::Stats::string_concat) and one String per site
 /// in the C allocation report.
 pub(super) fn concat(m: &mut Module, _core_fns: &CoreFns) -> LawRun {
@@ -74,7 +68,7 @@ fn rewrite(e: &mut Expr, changed: &mut u32) {
 fn fuse(e: &Expr) -> Option<Expr> {
     let mut leaves = Vec::new();
     flatten(e, &mut leaves);
-    if leaves.len() < 3 || leaves.iter().all(is_empty_literal) {
+    if leaves.len() < 3 {
         return None;
     }
     Some(Expr::Concat(
@@ -101,9 +95,4 @@ fn flatten(e: &Expr, leaves: &mut Vec<Expr>) {
         }
     }
     leaves.push(e.clone());
-}
-
-/// Whether `e` is the literal empty string.
-fn is_empty_literal(e: &Expr) -> bool {
-    matches!(e, Expr::Lit(Lit::String(s)) if s.is_empty())
 }
