@@ -37,6 +37,7 @@
 //! | `fusion::run`: `range_map` | [`Stats::range_map`] | range fusion |
 //! | `fusion::run`: `string_concat` | [`Stats::string_concat`] | string builder (D5/PR-032) |
 //! | `reduce::bounds` | [`Stats::bounds`] | bounds-check elimination (A11/PR-040) |
+//! | `loop::invariant_vars` | [`Stats::invariant_vars`] | loop-invariant loop variables |
 //! | `reduce::delta` | [`Stats::delta`] | δ reduction (A8/PR-017) |
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
@@ -74,6 +75,12 @@
 //!   it here, before δ, keeps the condition in the exact shape the fusion wrote; the constant
 //!   folder and the algebraic laws would simplify a literal index's condition before the next
 //!   sweep. It stays off by default until its milestone measures it (A11/PR-040).
+//! - **Loop-invariant variables after the fusions and bounds-check elimination, before δ.** The
+//!   loops are all there by then: loopification builds its loops in lowering, before the first
+//!   sweep, and the range fusion has just built its own. Bounds-check elimination reads the loop
+//!   exactly as the fusion wrote it, so the rewrite waits for it. δ comes after, so a callee's
+//!   loop is already without its invariant variables when δ measures and copies it. The unswitch
+//!   of the next sweep sees the init of a removed variable as bound outside the loop.
 //! - **δ, then β.** δ expands the direct calls; β applies the linear lambdas that survived the
 //!   expansion and the ones a copy brought in. β runs after δ for that reason, and both run after
 //!   the fusions.
@@ -122,8 +129,9 @@
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
 //! `eta`, `iota`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
 //! implemented but off until their integrations; [`Rules::all`] turns every flag on and
-//! [`Rules::none`] turns every flag off. `loop::unswitch` is
-//! a loop transformation, not a reduction rule, and has no flag: it runs whatever the flags say.
+//! [`Rules::none`] turns every flag off. `loop::unswitch` and
+//! `loop::invariant_vars` are loop transformations, not reduction rules, and have no flag: they run
+//! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
 //!
 //! [`fusion::Laws::default`] turns on the five fusion laws that existed before D3/D5 and leaves the
@@ -251,8 +259,8 @@ impl RuleStats {
 /// [`Rules::default`] turns on every rule of the default pipeline. `bounds` (A11/PR-040) and
 /// `cse` (A12/PR-041) are implemented but stay off until their integrations. [`Rules::all`] turns
 /// every flag on, which the per-rule tests use, and [`Rules::none`] turns every flag off. The
-/// unswitch of [`r#loop`] and the fusion laws of [`fusion`] are not gated here; the unswitch has no
-/// flag, and the laws have their own.
+/// loop transformations of [`r#loop`] and the fusion laws of [`fusion`] are not gated here; the
+/// loop transformations have no flag, and the laws have their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rules {
     /// ζ reduction: `let x = v in e → e[x := v]` and the dead trivial let.
@@ -393,6 +401,9 @@ pub struct Stats {
     pub hoist: u32,
     /// `Option.or(Array.get(a, i), d)` rewritten to the internal `ArrayGetOr`.
     pub option_or: u32,
+    /// Loop variables removed by [`r#loop::invariant_vars`] because every `Recur` of their loop
+    /// passed them back unchanged.
+    pub invariant_vars: u32,
     /// `match Array.get(a, i) { Some(x) -> …; None -> … }` rewritten to a bounds test and a load.
     pub array_get_match: u32,
     /// `List.fold(List.range(lo, hi), init, f)` rewritten to a loop over an integer counter.
@@ -458,6 +469,7 @@ impl Stats {
     /// the sweep count alone; merging the results of two runs adds their sweeps.
     pub fn merge(&mut self, other: Stats) {
         self.hoist += other.hoist;
+        self.invariant_vars += other.invariant_vars;
         self.option_or += other.option_or;
         self.array_get_match += other.array_get_match;
         self.range_fold += other.range_fold;
@@ -489,6 +501,7 @@ impl Stats {
     /// a change either: a rule that declines every site did not rewrite the module.
     pub fn is_empty(&self) -> bool {
         self.hoist == 0
+            && self.invariant_vars == 0
             && self.option_or == 0
             && self.array_get_match == 0
             && self.range_fold == 0
@@ -542,9 +555,9 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, optimize: bool) -> Stats {
 ///
 /// The sequence is the order in the pipeline table above. A rule whose flag is off is skipped
 /// entirely, so its counter stays zero; a fusion law whose flag is off is skipped entirely too and
-/// contributes nothing. The unswitch has no flag and always runs. Like [`run`], this
-/// applies the whole sweep until it changes nothing and records the sweep count in
-/// [`Stats::passes`].
+/// contributes nothing. The loop transformations (the unswitch and the loop-invariant variables)
+/// have no flag and always run. Like [`run`], this applies the whole sweep until it changes nothing
+/// and records the sweep count in [`Stats::passes`].
 pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     let rules = options.rules;
     let laws = options.laws;
@@ -575,6 +588,10 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             sweep.deopt += done.deopt;
             check(m);
         }
+        // The loops lowering and the fusions built are all here, and bounds-check elimination
+        // has read the fused loops as they were written; δ copies the loops this leaves.
+        sweep.merge(r#loop::invariant_vars(m));
+        check(m);
         // δ keeps the inliner's place after the fusions, for the reason in the pipeline docs. β
         // runs after it so that it applies the lambdas that survive the expansion and the ones a
         // copy brought in.

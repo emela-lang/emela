@@ -20,8 +20,9 @@ to observable behaviour. Optimisation never appears in `spec/` as a guarantee.
 Core IR (target-neutral, before monomorphisation)
   1 reductions      β ζ η ι δ, constant folding, algebra
   2 fusion          range / map / fold / filter, Option and Array.get, strings
-  3 loops           unswitching; loop-invariant motion and induction
-                    variables are reserved
+  3 loops           unswitching, removal of loop-invariant loop variables;
+                    loop-invariant motion and induction variables are
+                    reserved
   4 analyses        effects and defects, uses, call graph, ranges
 Monomorphic Core IR (after monomorphisation)
   5 δ stage         one δ-only pass over the monomorphic copies: the rule of
@@ -132,7 +133,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the δ-only stage after monomorphisation. |
 | [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `delta`, `fold`, `algebra`, `bounds` and `cse`. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
-| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch; LICM and induction variables are reserved. |
+| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch and the removal of loop-invariant loop variables; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
