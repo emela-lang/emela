@@ -1,0 +1,239 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse(&src).debug_dump()
+input_file: crates/emela-syntax/test_data/parser/err/with_parens.emel
+---
+ROOT@0..491
+  COMMENT@0..77 "# E1101: a with lists at least one item, in parentheses too ([grammar.expr])."
+  NEWLINE@77..78 "\n"
+  FN_DECL@78..115
+    FN_KW@78..80 "fn"
+    WHITESPACE@80..81 " "
+    LOWER_NAME@81..86 "empty"
+    PARAM_LIST@86..88
+      L_PAREN@86..87 "("
+      R_PAREN@87..88 ")"
+    WHITESPACE@88..89 " "
+    BLOCK_EXPR@89..115
+      L_BRACE@89..90 "{"
+      NEWLINE@90..91 "\n"
+      WHITESPACE@91..93 "  "
+      WITH_EXPR@93..113
+        WITH_KW@93..97 "with"
+        WHITESPACE@97..98 " "
+        L_PAREN@98..99 "("
+        R_PAREN@99..100 ")"
+        WHITESPACE@100..101 " "
+        BLOCK_EXPR@101..113
+          L_BRACE@101..102 "{"
+          WHITESPACE@102..103 " "
+          CALL_EXPR@103..111
+            NAME_REF@103..108
+              LOWER_NAME@103..108 "greet"
+            ARG_LIST@108..111
+              L_PAREN@108..109 "("
+              LITERAL@109..110
+                INT@109..110 "1"
+              R_PAREN@110..111 ")"
+          WHITESPACE@111..112 " "
+          R_BRACE@112..113 "}"
+      NEWLINE@113..114 "\n"
+      R_BRACE@114..115 "}"
+  NEWLINE@115..116 "\n"
+  NEWLINE@116..117 "\n"
+  FN_DECL@117..160
+    FN_KW@117..119 "fn"
+    WHITESPACE@119..120 " "
+    LOWER_NAME@120..130 "only_comma"
+    PARAM_LIST@130..132
+      L_PAREN@130..131 "("
+      R_PAREN@131..132 ")"
+    WHITESPACE@132..133 " "
+    BLOCK_EXPR@133..160
+      L_BRACE@133..134 "{"
+      NEWLINE@134..135 "\n"
+      WHITESPACE@135..137 "  "
+      WITH_EXPR@137..158
+        WITH_KW@137..141 "with"
+        WHITESPACE@141..142 " "
+        L_PAREN@142..143 "("
+        COMMA@143..144 ","
+        R_PAREN@144..145 ")"
+        WHITESPACE@145..146 " "
+        BLOCK_EXPR@146..158
+          L_BRACE@146..147 "{"
+          WHITESPACE@147..148 " "
+          CALL_EXPR@148..156
+            NAME_REF@148..153
+              LOWER_NAME@148..153 "greet"
+            ARG_LIST@153..156
+              L_PAREN@153..154 "("
+              LITERAL@154..155
+                INT@154..155 "1"
+              R_PAREN@155..156 ")"
+          WHITESPACE@156..157 " "
+          R_BRACE@157..158 "}"
+      NEWLINE@158..159 "\n"
+      R_BRACE@159..160 "}"
+  NEWLINE@160..161 "\n"
+  NEWLINE@161..162 "\n"
+  FN_DECL@162..225
+    FN_KW@162..164 "fn"
+    WHITESPACE@164..165 " "
+    LOWER_NAME@165..178 "missing_close"
+    PARAM_LIST@178..180
+      L_PAREN@178..179 "("
+      R_PAREN@179..180 ")"
+    WHITESPACE@180..181 " "
+    BLOCK_EXPR@181..225
+      L_BRACE@181..182 "{"
+      NEWLINE@182..183 "\n"
+      WHITESPACE@183..185 "  "
+      WITH_EXPR@185..223
+        WITH_KW@185..189 "with"
+        WHITESPACE@189..190 " "
+        L_PAREN@190..191 "("
+        PATH@191..198
+          TYPE_NAME@191..198 "AppBase"
+        COMMA@198..199 ","
+        WHITESPACE@199..200 " "
+        PATH@200..210
+          TYPE_NAME@200..210 "FixedClock"
+        WHITESPACE@210..211 " "
+        BLOCK_EXPR@211..223
+          L_BRACE@211..212 "{"
+          WHITESPACE@212..213 " "
+          CALL_EXPR@213..221
+            NAME_REF@213..218
+              LOWER_NAME@213..218 "greet"
+            ARG_LIST@218..221
+              L_PAREN@218..219 "("
+              LITERAL@219..220
+                INT@219..220 "1"
+              R_PAREN@220..221 ")"
+          WHITESPACE@221..222 " "
+          R_BRACE@222..223 "}"
+      NEWLINE_CONT@223..224 "\n"
+      R_BRACE@224..225 "}"
+  NEWLINE@225..226 "\n"
+  NEWLINE@226..227 "\n"
+  FN_DECL@227..289
+    FN_KW@227..229 "fn"
+    WHITESPACE@229..230 " "
+    LOWER_NAME@230..240 "two_commas"
+    PARAM_LIST@240..242
+      L_PAREN@240..241 "("
+      R_PAREN@241..242 ")"
+    WHITESPACE@242..243 " "
+    BLOCK_EXPR@243..289
+      L_BRACE@243..244 "{"
+      NEWLINE@244..245 "\n"
+      WHITESPACE@245..247 "  "
+      WITH_EXPR@247..287
+        WITH_KW@247..251 "with"
+        WHITESPACE@251..252 " "
+        L_PAREN@252..253 "("
+        PATH@253..260
+          TYPE_NAME@253..260 "AppBase"
+        COMMA@260..261 ","
+        COMMA@261..262 ","
+        WHITESPACE@262..263 " "
+        PATH@263..273
+          TYPE_NAME@263..273 "FixedClock"
+        R_PAREN@273..274 ")"
+        WHITESPACE@274..275 " "
+        BLOCK_EXPR@275..287
+          L_BRACE@275..276 "{"
+          WHITESPACE@276..277 " "
+          CALL_EXPR@277..285
+            NAME_REF@277..282
+              LOWER_NAME@277..282 "greet"
+            ARG_LIST@282..285
+              L_PAREN@282..283 "("
+              LITERAL@283..284
+                INT@283..284 "1"
+              R_PAREN@284..285 ")"
+          WHITESPACE@285..286 " "
+          R_BRACE@286..287 "}"
+      NEWLINE@287..288 "\n"
+      R_BRACE@288..289 "}"
+  NEWLINE@289..290 "\n"
+  NEWLINE@290..291 "\n"
+  COMMENT@291..377 "# Outside parentheses, a line break after `,` ends the statement ([lex.continuation])."
+  NEWLINE@377..378 "\n"
+  FN_DECL@378..451
+    FN_KW@378..380 "fn"
+    WHITESPACE@380..381 " "
+    LOWER_NAME@381..401 "break_without_parens"
+    PARAM_LIST@401..403
+      L_PAREN@401..402 "("
+      R_PAREN@402..403 ")"
+    WHITESPACE@403..404 " "
+    BLOCK_EXPR@404..451
+      L_BRACE@404..405 "{"
+      NEWLINE@405..406 "\n"
+      WHITESPACE@406..408 "  "
+      WITH_EXPR@408..421
+        WITH_KW@408..412 "with"
+        WHITESPACE@412..413 " "
+        PATH@413..420
+          TYPE_NAME@413..420 "AppBase"
+        COMMA@420..421 ","
+      NEWLINE@421..422 "\n"
+      WHITESPACE@422..426 "    "
+      PATH_EXPR@426..436
+        PATH@426..436
+          TYPE_NAME@426..436 "FixedClock"
+      WHITESPACE@436..437 " "
+      ERROR@437..449
+        L_BRACE@437..438 "{"
+        WHITESPACE@438..439 " "
+        LOWER_NAME@439..444 "greet"
+        L_PAREN@444..445 "("
+        INT@445..446 "1"
+        R_PAREN@446..447 ")"
+        WHITESPACE@447..448 " "
+        R_BRACE@448..449 "}"
+      NEWLINE@449..450 "\n"
+      R_BRACE@450..451 "}"
+  NEWLINE@451..452 "\n"
+  NEWLINE@452..453 "\n"
+  FN_DECL@453..490
+    FN_KW@453..455 "fn"
+    WHITESPACE@455..456 " "
+    LOWER_NAME@456..464 "no_items"
+    PARAM_LIST@464..466
+      L_PAREN@464..465 "("
+      R_PAREN@465..466 ")"
+    WHITESPACE@466..467 " "
+    BLOCK_EXPR@467..490
+      L_BRACE@467..468 "{"
+      NEWLINE@468..469 "\n"
+      WHITESPACE@469..471 "  "
+      WITH_EXPR@471..488
+        WITH_KW@471..475 "with"
+        WHITESPACE@475..476 " "
+        BLOCK_EXPR@476..488
+          L_BRACE@476..477 "{"
+          WHITESPACE@477..478 " "
+          CALL_EXPR@478..486
+            NAME_REF@478..483
+              LOWER_NAME@478..483 "greet"
+            ARG_LIST@483..486
+              L_PAREN@483..484 "("
+              LITERAL@484..485
+                INT@484..485 "1"
+              R_PAREN@485..486 ")"
+          WHITESPACE@486..487 " "
+          R_BRACE@487..488 "}"
+      NEWLINE@488..489 "\n"
+      R_BRACE@489..490 "}"
+  NEWLINE@490..491 "\n"
+error[E1101]@99..100: expected type name
+error[E1101]@143..144: expected type name
+error[E1101]@211..212: expected `)`
+error[E1101]@261..262: expected type name
+error[E1101]@421..422: expected type name
+error[E1101]@421..422: expected `{`
+error[E1109]@437..438: expected newline or `}` after statement
+error[E1101]@476..477: expected type name

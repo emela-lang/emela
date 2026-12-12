@@ -420,27 +420,116 @@ impl Printer {
         out
     }
 
-    /// `with A, B { ... }`
+    /// `with A, B { ... }`, or, when the header does not fit, `with (` with one item per line and
+    /// a trailing comma, closed by `) {` (`[fmt.wrap]`).
+    ///
+    /// Two or more items are laid out in one group whose parentheses and trailing comma are
+    /// printed only when it breaks, so the header is on one line exactly when it fits up to `{`.
+    /// A single item is printed without parentheses, and its own argument list breaks as a call,
+    /// unless a comment in the source parentheses sits outside the item's own brackets: the
+    /// parentheses are then kept, because the comment ends its line and a line break between
+    /// the parts of a with outside parentheses ends the statement (`[lex.continuation]`).
     pub(super) fn with_expr(&mut self, node: &SyntaxNode) -> Doc {
-        let mut out = RcDoc::nil();
-        let mut prev = None;
+        let mut keyword = None;
+        let mut open = None;
+        let mut close = None;
+        let mut items: Vec<(SyntaxNode, Option<SyntaxToken>)> = Vec::new();
+        let mut body = None;
+        // The formatter refuses a file with syntax errors, so the children are `with`, an
+        // optional `(`, the items with their commas, an optional `)` and the body.
         for child in significant_children(node) {
-            if prev.is_some_and(|p| p != COMMA) && child.kind() == COMMA {
-                // No space before `,`.
-            } else if prev.is_some() {
-                out = out.append(self.space());
+            match child {
+                rowan::NodeOrToken::Token(t) => match t.kind() {
+                    L_PAREN => open = Some(t),
+                    R_PAREN => close = Some(t),
+                    COMMA => {
+                        if let Some(last) = items.last_mut() {
+                            last.1 = Some(t);
+                        }
+                    }
+                    _ => keyword = Some(t),
+                },
+                rowan::NodeOrToken::Node(n) if n.kind() == BLOCK_EXPR => body = Some(n),
+                rowan::NodeOrToken::Node(n) => items.push((n, None)),
             }
-            prev = Some(child.kind());
-            let doc = match child {
-                rowan::NodeOrToken::Token(t) => self.tok(&t),
-                rowan::NodeOrToken::Node(n) if n.kind() == BLOCK_EXPR => {
-                    self.block(&n).assemble(false).group()
+        }
+        let parenthesized = items.len() > 1 || open.as_ref().is_some_and(comment_between_items);
+
+        let mut out = keyword.map_or_else(RcDoc::nil, |t| self.tok(&t));
+        out = out.append(self.space());
+        let header = if parenthesized {
+            self.with_items_in_parens(open, items, close)
+        } else {
+            let mut doc = RcDoc::nil();
+            if let Some(t) = &open {
+                doc = doc.append(self.tok_as(t, RcDoc::nil()));
+            }
+            for (item, comma) in &items {
+                doc = doc.append(self.node(item));
+                if let Some(c) = comma {
+                    doc = doc.append(self.tok_as(c, RcDoc::nil()));
                 }
-                rowan::NodeOrToken::Node(n) => self.node(&n),
-            };
-            out = out.append(doc);
+            }
+            if let Some(t) = &close {
+                doc = doc.append(self.tok_as(t, RcDoc::nil()));
+            }
+            doc
+        };
+        out = out.append(header);
+        if let Some(body) = body {
+            out = out.append(self.space());
+            out = out.append(self.block(&body).assemble(false).group());
         }
         out
+    }
+
+    /// The item list of a with as one group: `A, B` when it fits, otherwise `(`, one item per
+    /// line with a trailing comma, and `)`. The parentheses are added when the source has none,
+    /// and printed only when the group breaks.
+    fn with_items_in_parens(
+        &mut self,
+        open: Option<SyntaxToken>,
+        items: Vec<(SyntaxNode, Option<SyntaxToken>)>,
+        close: Option<SyntaxToken>,
+    ) -> Doc {
+        let paren = |s: &str| text(s).flat_alt(RcDoc::nil());
+        let open_doc = match &open {
+            Some(t) => self.tok_as(t, paren("(")),
+            None => paren("("),
+        };
+        let n = items.len();
+        let mut inner = RcDoc::nil();
+        for (i, (item, comma)) in items.iter().enumerate() {
+            let brk = if i == 0 { self.line_() } else { self.line() };
+            let lead = match first_significant_token(item) {
+                Some(t) => self.leading_in_list(&t),
+                None => RcDoc::nil(),
+            };
+            inner = inner.append(brk).append(lead).append(self.node(item));
+            let last = i + 1 == n;
+            inner = match (comma, last) {
+                (Some(c), false) => inner.append(self.tok(c)),
+                (Some(c), true) => inner.append(self.tok_as(c, paren(","))),
+                // A comma cannot follow a trailing comment, which breaks the list anyway.
+                (None, true) if self.pending => inner,
+                (None, true) => inner.append(paren(",")),
+                (None, false) => inner,
+            };
+        }
+        if let Some(t) = &close {
+            let items = self.take_leading(t);
+            inner = inner.append(self.closing_comments(items, n > 0));
+        }
+        let end = self.line_();
+        let close_doc = match &close {
+            Some(t) => self.tok_as(t, paren(")")),
+            None => paren(")"),
+        };
+        open_doc
+            .append(inner.nest(INDENT))
+            .append(end)
+            .append(close_doc)
+            .group()
     }
 
     /// An anonymous function (`[fmt.closure]`), in parentheses where it is an operand.
@@ -970,6 +1059,26 @@ fn pipe_outside_brackets(ty: &SyntaxNode) -> bool {
             PIPE if depth == 0 => return true,
             _ => {}
         }
+    }
+    false
+}
+
+/// Whether a comment lies inside the parentheses that `open` starts around a with's item list,
+/// outside the brackets of its items: one that is printed between the items, or between the
+/// parts of an item (`log = # c` then `Console`).
+fn comment_between_items(open: &SyntaxToken) -> bool {
+    let mut depth = 0i32;
+    let mut token = open.next_token();
+    while let Some(t) = token {
+        match t.kind() {
+            L_PAREN | L_BRACK | L_BRACE | INTERP_START => depth += 1,
+            // The `)` that closes the item list.
+            R_PAREN | R_BRACK | R_BRACE | INTERP_END if depth == 0 => break,
+            R_PAREN | R_BRACK | R_BRACE | INTERP_END => depth -= 1,
+            COMMENT | DOC_COMMENT if depth == 0 => return true,
+            _ => {}
+        }
+        token = t.next_token();
     }
     false
 }

@@ -1,0 +1,13 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r##\"\neffect Users {  # 補\n  fn find(id: Int) -> String\n}\n\neffect Kv {  # 補\n  fn get(key: String) -> String\n}\n\neffect Logger {  # 補\n  fn info(msg: String) -> ()\n}\n\nhandler PostgresUsers(url: String): Users {  # 補\n  init(url: String, pool_size: Int, timeout_ms: Int) { Self(url:) }\n  fn find(id) { self.url }\n}\n\nhandler WorkerKv(binding: String): Kv {  # 補\n  init(binding: String) { Self(binding:) }\n  fn get(key) { self.binding }\n}\n\nhandler ConsoleLogger: Logger {  # 補\n  fn info(msg) { () }\n}\n\nfn run_server() -> String uses { Users, Kv } {  # 補\n  users <- Users\n  kv <- Kv\n  \"#{users.find(1)} #{kv.get(\"k\")}\"\n}\n\nfn serve(db_url: String, kv: String) -> String {  # 補\n  with (\n    PostgresUsers(url: db_url, pool_size: 16, timeout_ms: 5000),\n    WorkerKv(binding: kv),\n    log = ConsoleLogger,\n  ) {\n    run_server()\n  }\n}\n\nfn serve_and_log(db_url: String, kv: String) -> String {  # 補．名前つきの項目は名前で何も与えない\n  with (\n    PostgresUsers(url: db_url, pool_size: 16, timeout_ms: 5000),\n    WorkerKv(binding: kv),\n    log = ConsoleLogger,\n  ) {\n    log.info(\"start\")\n    logger <- Logger\n    logger.info(\"start\")\n    run_server()\n  }\n}\n\"##)"
+---
+run_server: fn() -> String uses { Users, Kv }
+serve: fn(String, String) -> String
+  db_url: String
+  kv: String
+  log: use Logger
+serve_and_log: fn(String, String) -> String uses { Logger }
+  db_url: String
+  kv: String
+  log: use Logger

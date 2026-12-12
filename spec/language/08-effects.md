@@ -116,7 +116,7 @@ with ConsoleLogger { greet(1) }
 with AppTest, FixedClock { greet(1) }
 
 with (
-  PostgresUsers(url: db_url),
+  PostgresUsers(url: db_url, pool_size: 16, timeout_ms: 5000),
   WorkerKv(binding: kv),
   log = ConsoleLogger,
 ) {

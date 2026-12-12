@@ -1,0 +1,26 @@
+# E1101: a with lists at least one item, in parentheses too ([grammar.expr]).
+fn empty() {
+  with () { greet(1) }
+}
+
+fn only_comma() {
+  with (,) { greet(1) }
+}
+
+fn missing_close() {
+  with (AppBase, FixedClock { greet(1) }
+}
+
+fn two_commas() {
+  with (AppBase,, FixedClock) { greet(1) }
+}
+
+# Outside parentheses, a line break after `,` ends the statement ([lex.continuation]).
+fn break_without_parens() {
+  with AppBase,
+    FixedClock { greet(1) }
+}
+
+fn no_items() {
+  with { greet(1) }
+}

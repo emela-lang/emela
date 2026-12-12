@@ -418,6 +418,30 @@ fn definition_of_an_entry_adapter() {
     client.shutdown();
 }
 
+/// The items of a with in parentheses across lines (`[effect.with]`) are resolved where they are
+/// written: a handler and a named item go to their definitions.
+#[test]
+fn definition_inside_with_items_in_parentheses() {
+    let main = "effect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Quiet: Log {\n  fn log(msg) { () }\n}\n\nfn main() {\n  with (\n    Quiet,\n    log = Quiet,\n  ) {\n    log.log(\"a\")\n  }\n}\n";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", main)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    // `Quiet` on line 10 and the `Quiet` of `log = Quiet` on line 11.
+    assert_eq!(
+        client.definition(MAIN, 10, 6),
+        location(MAIN, (4, 8), (4, 13))
+    );
+    assert_eq!(
+        client.definition(MAIN, 11, 12),
+        location(MAIN, (4, 8), (4, 13))
+    );
+    // `log` of `log.log` on line 13 goes to the named item.
+    assert_eq!(
+        client.definition(MAIN, 13, 5),
+        location(MAIN, (11, 4), (11, 7))
+    );
+    client.shutdown();
+}
+
 /// Without a directory for the copies of the bundled core and std, their definitions have no
 /// location to go to (`[lsp.bundled-source]`).
 #[test]

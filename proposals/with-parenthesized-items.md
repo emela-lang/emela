@@ -1,7 +1,7 @@
 ---
 title: Parenthesized item lists for with
 authors: [somnicattus]
-status: accepted
+status: implemented
 issue:
 touches: [grammar.expr, effect.with, fmt.wrap]
 requires: []
@@ -100,7 +100,7 @@ No change.
 
 ## Diagnostics
 
-- [ ] No new diagnostic code is added. An empty parenthesized item list (`with () { ... }`) or a missing `)` is a syntax error (E1101).
+- [x] No new diagnostic code is added. An empty parenthesized item list (`with () { ... }`) or a missing `)` is a syntax error (E1101).
 
 ## Compatibility
 

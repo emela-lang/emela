@@ -776,6 +776,92 @@ fn main() {
 }
 "##,
     ),
+    // `[effect.with]`: the item list in parentheses has the meaning of the list without them.
+    (
+        "with_parenthesized_items",
+        r##"
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+effect Count {
+  fn next() -> Int
+}
+
+handler Tagged(tag: String): Log {
+  init(tag: String) {
+    say("open #{tag}")
+    Self(tag:)
+  }
+
+  release {
+    say("close #{self.tag}")
+  }
+
+  fn log(msg) { say("#{self.tag}: #{msg}") }
+}
+
+handler Counter(start: Int): Count {
+  init(start: Int) {
+    log <- Log
+    log.log("counter from #{start}")
+    Self(start:)
+  }
+
+  release {
+    say("close counter")
+  }
+
+  fn next() { self.start + 1 }
+}
+
+fn say(s: String) { _ = dbg(s) }
+
+fn note(s: String) -> String {
+  say("arg #{s}")
+  s
+}
+
+fn report() uses { Log, Count } {
+  log <- Log
+  count <- Count
+  log.log("next #{count.next()}")
+}
+
+fn number(s: String, n: Int) -> Int {
+  say("arg #{s}")
+  n
+}
+
+# The item list in parentheses has the meaning of the list without them (`[effect.with]`): the
+# arguments are evaluated in the order the items are written, before any init runs; the inits
+# run in the order of the requirements and the releases in the reverse order (`[dyn.with]`); a
+# later item overrides an earlier one, whose arguments are not evaluated; and a named item
+# provides nothing by name.
+fn main() {
+  with (
+    Counter(start: number("one", 3)),
+    Tagged(tag: note("skipped")),
+    Tagged(tag: note("two")),
+  ) {
+    report()
+  }
+  # The same items without parentheses, with a trailing comma.
+  with Counter(start: number("one", 3)), Tagged(tag: note("skipped")), Tagged(tag: note("two")), {
+    report()
+  }
+  with (Tagged(tag: "outer")) {
+    with (
+      named = Tagged(tag: note("named")),
+      Counter(start: number("three", 7))
+    ) {
+      named.log("by the name")
+      report()
+    }
+  }
+}
+"##,
+    ),
     (
         "constants",
         r#"

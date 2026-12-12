@@ -1,0 +1,68 @@
+# The item list of a with in parentheses, on one line and across lines, and a trailing comma in
+# both forms ([grammar.expr], [effect.with]).
+fn one_line() {
+  with (AppBase, FixedClock) { greet(1) }
+  with (ConsoleLogger) { greet(1) }
+}
+
+fn across_lines(db_url: String, kv: String) {
+  with (
+    PostgresUsers(url: db_url),
+    WorkerKv(binding: kv),
+    log = ConsoleLogger,
+  ) {
+    run_server()
+  }
+  with (
+    PostgresUsers(url: db_url),
+    WorkerKv(binding: kv)
+  ) {
+    run_server()
+  }
+  with (PostgresUsers(url: db_url)
+    , WorkerKv(binding: kv)) { run_server() }
+}
+
+fn trailing_comma() {
+  with ConsoleLogger, { greet(1) }
+  with AppBase, FixedClock, { greet(1) }
+  with (ConsoleLogger,) { greet(1) }
+}
+
+# Every kind of item, inside the parentheses.
+fn items(fs: use Files, in_path: String) {
+  with (
+    primary = PrimaryDb,
+    Memory[Int](initial: 0),
+    AuditLog by Console,
+    Hits by State[Int],
+    Source by Files.Open(path: in_path),
+    src = Files.Open(path: in_path),
+    dst = fs.Create(path: in_path),
+    Sink by fs.Create(path: in_path),
+    audit = AuditLog by FileLog(path: in_path),
+  ) {
+    run()
+  }
+}
+
+# Line breaks inside the parentheses are continuations, also around `=`, `by` and `.`.
+fn breaks_inside(fs: use Files, in_path: String) {
+  with (
+    src =
+      Files.Open(path: in_path),
+    AuditLog
+      by Console,
+    dst = fs
+      .Create(path: in_path),
+  ) {
+    run()
+  }
+}
+
+# A with in parentheses is an expression like any other.
+fn as_value() -> Int {
+  n = with (Memory[Int](initial: 1), Hits by Memory[Int](initial: 2)) { 1 }
+  f(|x| with (ConsoleLogger) { x })
+  n
+}

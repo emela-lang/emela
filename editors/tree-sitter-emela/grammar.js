@@ -649,9 +649,11 @@ module.exports = grammar({
       optional(seq('else', field('alternative', choice($.block, $.if_expression)))),
     )),
 
+    // The item list may be enclosed in parentheses, where line breaks continue the list
+    // ([effect.with]). A trailing comma is allowed in both forms.
     with_expression: $ => seq(
       'with',
-      commaSep1($.with_item),
+      choice(commaSep1($.with_item), seq('(', commaSep1($.with_item), ')')),
       field('body', $.block),
     ),
 

@@ -167,6 +167,9 @@ fn verify(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
 /// - the rewrites of `[fmt.signature]`: the keyword of a uses clause is `uses` (the old `use`
 ///   included), and its set is in braces
 /// - the rewrite of `[fmt.block]`: the keyword of a guard is `where` (the old `if` included)
+/// - the parentheses around the item list of a with, and a comma after its last item
+///   (`[fmt.wrap]`): the formatter removes them where the header fits on one line and adds them
+///   where it wraps, and they do not change what the with means (`[effect.with]`)
 #[doc(hidden)]
 pub fn normalized_tokens(root: &SyntaxNode) -> Vec<(SyntaxKind, String)> {
     use SyntaxKind::*;
@@ -273,7 +276,28 @@ fn single_node_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
             }
         }
         SyntaxKind::LAMBDA_EXPR => lambda_tokens(node, out),
+        SyntaxKind::WITH_EXPR => with_tokens(node, out),
         _ => meaningful_tokens(node, out),
+    }
+}
+
+/// The tokens of a with without the parentheses around its item list and without a comma after
+/// its last item (see [`normalized_tokens`]).
+fn with_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
+    use SyntaxKind::*;
+    let children: Vec<_> = node
+        .children_with_tokens()
+        .filter(|e| !e.kind().is_trivia())
+        .collect();
+    for (i, child) in children.iter().enumerate() {
+        let next = children.get(i + 1).map(|e| e.kind());
+        match child {
+            rowan::NodeOrToken::Token(t) if matches!(t.kind(), L_PAREN | R_PAREN) => {}
+            rowan::NodeOrToken::Token(t)
+                if t.kind() == COMMA && matches!(next, Some(R_PAREN | BLOCK_EXPR)) => {}
+            rowan::NodeOrToken::Token(t) => out.extend(uses_clause_tokens(t)),
+            rowan::NodeOrToken::Node(n) => single_node_tokens(n, out),
+        }
     }
 }
 

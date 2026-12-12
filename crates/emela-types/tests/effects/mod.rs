@@ -22,6 +22,7 @@ mod layers;
 mod sets;
 mod suspend;
 mod type_params;
+mod with_parens;
 
 pub(super) fn render_effects(src: &str) -> String {
     render(src, false)

@@ -1,0 +1,27 @@
+exit: 0
+--- stdout
+arg one
+arg two
+open two
+two: counter from 3
+two: next 4
+close counter
+close two
+arg one
+arg two
+open two
+two: counter from 3
+two: next 4
+close counter
+close two
+open outer
+arg named
+arg three
+open named
+outer: counter from 7
+named: by the name
+outer: next 8
+close counter
+close named
+close outer
+--- stderr
