@@ -8,7 +8,7 @@
 
 use emela_core::{Builtin, CtorRef, EffectId, EnumId, External, FiberOp, TypeId};
 use la_arena::{Arena, Idx};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::repr::Repr;
 
@@ -162,6 +162,15 @@ pub struct Function {
     /// keys are statements of this function, and a copy that renumbers statements
     /// ([`heap::copy::compact`](crate::heap)) clears it.
     pub reuse: FxHashMap<StmtId, VarId>,
+    /// Heap IR, from [`rc`](crate::opt::rc)'s local-base rule (`LirRules::rc_borrow`): the view
+    /// variables whose `dup`/`drop` pair the rule removed because the base chain ends at a local
+    /// root that owns a reference for the whole region. The balance check accepts a borrowed use
+    /// of such a view without a reference of its own; a view that is not in the set needs one.
+    ///
+    /// The entries are variable IDs, so a copy that renumbers variables
+    /// ([`heap::copy::compact`](crate::heap)) remaps them; [`heap::copy::empty_like`](crate::heap)
+    /// copies the set for a copy that keeps the numbering.
+    pub rc_local_bases: FxHashSet<VarId>,
     /// Heap IR, from [`Stage::DefectsExplicit`]: whether a call may come back with a pending
     /// defect, so that calls to it need a defect landing. External functions may (a host
     /// exception is a defect, spec 12.5).
@@ -206,6 +215,7 @@ impl Function {
             env: None,
             drop_kinds: FxHashMap::default(),
             reuse: FxHashMap::default(),
+            rc_local_bases: FxHashSet::default(),
             defects: false,
             body: None,
             vars: Arena::new(),
