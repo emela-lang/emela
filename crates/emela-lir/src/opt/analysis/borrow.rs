@@ -11,23 +11,28 @@
 //!           [`Value::TupleGet`], [`Value::ListHead`], [`Value::ListTail`], [`Value::EnvGet`],
 //!           [`Value::EvLookup`], [`Value::AsError`], [`Value::Coerce`], [`Value::Tag`],
 //!           [`Value::ListIsEmpty`], [`Value::IsError`], a [`Stmt::Switch`] scrutinee, a
-//!           [`Value::Prim`], the index of `Array.set`, and the runtime operations that only read
-//!           (`concat`, `show_string`, `debug_print`, `retire`). A position of a direct call is a
-//!           read when the callee's parameter may be borrowed; the transfer crosses direct calls
-//!           that way. Every other use may keep a reference, so a parameter with it is not
-//!           borrowable: every other builtin argument (a builtin may store what it is given), the
-//!           array and the value of `Array.set` (the array may be written in place; the value is
-//!           stored in it), concurrency arguments, a defect message, `dup` and `drop`.
+//!           [`Value::Prim`], the index of `Array.set`, the array and the index of `Array.get`
+//!           and `Array.get_or`, the array of `Array.size`, the string of `String.length`,
+//!           `String.byte_size`, `String.code_points` and `String.chars`, both strings of
+//!           `String.contains`, `String.starts_with` and `String.ends_with`, and the runtime
+//!           operations that only read (`concat`, `show_string`, `debug_print`, `retire`). A
+//!           position of a direct call is a read when the callee's parameter may be borrowed; the
+//!           transfer crosses direct calls that way. Every other use may keep a reference, so a
+//!           parameter with it is not borrowable: every other builtin argument (a builtin may
+//!           store what it is given), the array and the value of `Array.set` (the array may be
+//!           written in place; the value is stored in it), the default of `Array.get_or` (it may
+//!           be the result), concurrency arguments, a defect message, `dup` and `drop`.
 //! Soundness: `Known(true)` means the callee neither takes the caller's reference nor makes a
 //!           second one, so the caller may keep its reference and the value stays uniquely owned
 //!           while the call runs. The analysis never marks a parameter borrowed when it may be
 //!           stored, returned, failed with, turned into a defect, captured, put into a container,
 //!           saved by a suspension frame, duplicated, dropped, passed to an indirect or operation
-//!           call, passed to an external function, passed to a builtin other than as the index of
-//!           `Array.set`, used as the array or the value of `Array.set`, or passed to a direct
-//!           callee at a position the callee does not borrow. A caller that reads a `Known(true)`
-//!           position may therefore leave out the `dup` without letting the callee keep the
-//!           caller's reference or a copy of it.
+//!           call, passed to an external function, passed to a builtin other than at one of the
+//!           read positions above (in neither runtime, C or WASM, does one of those builtins keep
+//!           the argument or return it), used as the array or the value of `Array.set` or the
+//!           default of `Array.get_or`, or passed to a direct callee at a position the callee
+//!           does not borrow. A caller that reads a `Known(true)` position may therefore leave out
+//!           the `dup` without letting the callee keep the caller's reference or a copy of it.
 //! Deopt (unknown): a consumer that gets `Unknown` leaves the `dup` and the ownership transfer as
 //!                  they are. It must not read `Unknown` as "borrowed".
 //! Consumers: borrow inference (C2/PR-026), rc cleanup (C1/PR-025) and Perceus reuse (C4/PR-042).
@@ -303,22 +308,15 @@ impl Walk<'_> {
                 }
             }
             Value::Builtin { op, args } => {
-                if *op == Builtin::ArraySet {
-                    // The runtime writes the array in place when its actual count is one, so the
-                    // array argument would be mutated through the caller's reference. The value is
-                    // stored in the array; the index is the only argument that is read.
-                    for (i, o) in args.iter().enumerate() {
-                        if i == 1 {
-                            continue;
-                        }
-                        if let Operand::Var(v) = o {
-                            self.blocked.insert(*v);
-                        }
+                // A builtin may store what it is given (the runtime dups what it keeps); the
+                // analysis does not know the shape of each one, except for the arguments
+                // `reads_argument` names.
+                for (i, o) in args.iter().enumerate() {
+                    if !reads_argument(*op, i)
+                        && let Operand::Var(v) = o
+                    {
+                        self.blocked.insert(*v);
                     }
-                } else {
-                    // A builtin may store what it is given (the runtime dups what it keeps); the
-                    // analysis does not know the shape of each one.
-                    self.keep(args);
                 }
             }
             // Containers, closures, evidence tables and handlers keep what is given to them.
@@ -410,5 +408,29 @@ impl Walk<'_> {
             // nothing is known about what it keeps.
             Callee::Indirect(_) | Callee::Op { .. } => self.keep(args),
         }
+    }
+}
+
+/// Whether argument `index` of the builtin is only read: in every runtime (C, WASM) the builtin
+/// keeps no reference to it, and its result is never that argument itself. The results here are a
+/// scalar, a new list or `Option` cell, or an element read out of an array, which the runtime dups.
+///
+/// `Array.get_or` returns its default when the index is out of range, so the default (argument 2)
+/// is not a read. `Array.set` writes its array in place when the array's actual count is one, so
+/// the array would be mutated through the caller's reference, and it stores its value; only its
+/// index is read.
+fn reads_argument(op: Builtin, index: usize) -> bool {
+    match op {
+        Builtin::ArraySet => index == 1,
+        // The array and the index; the default of `get_or` is argument 2.
+        Builtin::ArrayGet | Builtin::ArrayGetOr => index <= 1,
+        Builtin::ArraySize
+        | Builtin::StringLength
+        | Builtin::StringByteSize
+        | Builtin::StringCodePoints
+        | Builtin::StringChars => index == 0,
+        // Both strings are compared in place; the result is a Boolean.
+        Builtin::StringContains | Builtin::StringStartsWith | Builtin::StringEndsWith => index <= 1,
+        _ => false,
     }
 }
