@@ -153,7 +153,7 @@ fn defect_take(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(0);
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
-    ins.i32_const(0);
+    ins.i64_const(0);
     ins.call(rt(b, "str_new"));
     ins.local_set(0);
     ins.end();
