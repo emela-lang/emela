@@ -1305,7 +1305,7 @@ _Noreturn void em_unreachable(void) {
 
 /* ---- Constants ---- */
 
-bool em_const_enter(em_const *c, em_word *out) {
+bool em_const_enter_slow(em_const *c, em_word *out) {
   out->l = 0;
   switch (c->state) {
     case 2:
