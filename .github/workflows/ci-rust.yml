@@ -97,6 +97,8 @@ jobs:
   # The Linux jobs run every test, so this job leaves out what gives the same result on any OS, which
   # was about three fifths of its CPU time:
   # - the crates that only compile and check (`EXCLUDE`). Their test binaries are not built.
+  # - emela-playground, which compiles in the browser and starts no process. Building it also took a
+  #   build slot that `emela-cli` waited for.
   # - the optimisation tests of emela-driver (`opt::`). Whether a pass keeps the output of a program
   #   is a property of the compiler, not of the OS.
   # - the WASM tests. A WASI component runs the same under wasmtime on any OS.
@@ -118,6 +120,7 @@ jobs:
       EXCLUDE: >-
         --exclude emela-syntax --exclude emela-resolve --exclude emela-types --exclude emela-core
         --exclude emela-lir --exclude emela-fmt --exclude emela-codegen-js --exclude emela-codegen-wasm
+        --exclude emela-playground
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
