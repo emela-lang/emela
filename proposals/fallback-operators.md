@@ -30,6 +30,8 @@ The `escape` names the error that it replaces, which is always the one that the 
 user = users.find(id) ?? fail NotFound(id:)
 ```
 
+A public boundary is where a domain error is needed most: W3203 warns when the E of a public declaration has `Option.Missing` or `Bool.Unmet` (`[error.fails]`), because the `?` of a caller cannot tell which `!` raised it. This proposal adds `?? fail e` to the help of W3203.
+
 On a `Bool`, `||` already does this: `is_positive(val) || (fail OutOfRange(number: val))` fails with `OutOfRange` when `is_positive(val)` is `False`.
 
 ### 2. One error for a group of lookups
@@ -182,6 +184,7 @@ When `d` has type `Option[A]` for `x: Option[A]`, or `Result[A, G]` for `x: Resu
 
 - [ ] `E3208`: the left operand of `??` is not `Option`, `Result`, or `Never`. For `Bool`, the help suggests `flag || d` when `d` has type `Bool`, `flag || (fail e)` for `?? fail e`, and `if` otherwise. When postfix `?` applies to the left operand (`[error.escape]`) and gives a type that the operator takes, the help suggests `?` first (`expr? ?? d`), or `?T?` naming an error of the left operand (`expr?T? ?? d`)
 - [ ] `E3111` (existing): a call to the name of a loop expression in the left operand of `??`, with a label that names the operator
+- [ ] `W3203` (`option-error-operators`): the help suggests giving a named error in place of `!` with `opt ?? fail e` or `flag || (fail e)`, besides `escape`
 
 ## Compatibility
 
@@ -196,7 +199,7 @@ When `d` has type `Option[A]` for `x: Option[A]`, or `Result[A, G]` for `x: Resu
 ## Implementation
 
 - Lexer: token `??`. Parser: `??` in `pipe_expr`, with an optional `fail` at the start of its right operand.
-- Type checker: the rules above, with E3208 and its helps; the left operand of `??` is not a tail position for E3111.
+- Type checker: the rules above, with E3208 and its helps; the left operand of `??` is not a tail position for E3111; the help of W3203 names `?? fail e` and `|| (fail e)`.
 - Lowering: expand `??` into `match`, with `fail` in the arm of `?? fail e`. No target needs a change at run time.
 
 ## Alternatives
