@@ -29,7 +29,7 @@ Outside chapter 11, a handler can today keep the `resume` of each caller of a su
 
 ### Where it is needed
 
-- A manual virtual clock: tests call `advance(ms)`, and the tasks that sleep are woken in the order of their wake-up times. The std TestClock does this with the runtime function `when_stalled`, which is not public.
+- A manual virtual clock, in the part that wakes the sleeping tasks in the order of their wake-up times when a test calls `advance(ms)`. The rest of such a clock is not what a request queue does: waiting until every task that is going to sleep has done so before the time moves, and setting the time to each sleeper's own wake-up time as it wakes, need to know that no task can make progress. The std TestClock learns that from the runtime function `when_stalled`, which is not public, and a request queue does not tell it.
 - A mock whose order of responses the test controls (an Http handler for tests, for example).
 - A task that receives requests and answers them in an order different from the order of the requests, or answers several of them at once.
 
@@ -92,6 +92,7 @@ The rules are those of `[task.request-queue]` in the diff of `spec/`. In short:
 - A task interrupted while `take` waits for a request (while d is empty) leaves the line of tasks waiting to take, and takes no request, as for Queue.
 - An interrupted ask does not take its request back. A request waiting for room is not added (as an interrupted offer of a Queue adds nothing), but a request already in d stays there, closed, until it is taken. The task that takes requests sees every request that was added, and decides with `is_open` what to do with a closed one. A request can stand for work with effects (a write, a payment), and whether that work happens is then decided in one place, the task that takes requests, not by the timing of an interruption.
 - `d.reply(p, value)` returns True and resumes the task that asked if p is open. That task no longer waits, so an interruption that arrives before it resumes takes effect at its next suspension point, and the value is not lost. If p is closed, reply does nothing and returns False: a second reply, and a reply after the task that asked was interrupted, return False.
+- The tasks that asked resume in the order of the replies to them, whichever tasks replied. A task that replies in the order it chooses (the order of wake-up times, the order a test sets) is then sure that the tasks that asked run in that order.
 - `reply` and `is_open` of d take only pending requests taken from d. Another request queue's pending request is a defect: the types cannot catch it, since the parameter of an operation does not record a capability, and returning False would make the mistake look like a closed request. A compile-time check, a rule that the capability recorded in an argument of a capability-bound type of E must be the one the operation is called on, would concern every effect and is left for later.
 - `d.is_open(p)` tells whether p is open, so that the task that took p can skip work that no one waits for. Another task can run between it and a later reply, so the value of reply is what tells whether a reply arrived.
 - A request that is never replied to keeps its ask waiting, until the group of the task that asked ends, as for a Deferred that no one fills. A task that must not wait that long asks inside `Task.timeout` or `race`, whose interruption closes the request. This is the cancellation of a request: it is the asking side's, and it does not stop work the taking side has started.
@@ -124,7 +125,7 @@ fn run() -> Int fails RequestQueueClosed {
 }
 ```
 
-The core of a manual virtual clock. A sleeping task asks with its wake-up time; `advance` collects the requests, replies to the ones that are due in the order of their times, and keeps the others:
+The part of a manual virtual clock that a request queue does. A sleeping task asks with its wake-up time; `advance` collects the requests, replies to the ones that are due in the order of their times, and keeps the others. The tasks it wakes run in that order. It does not wait for tasks that have not asked yet, and it wakes every task that is due for the one time `now`, not each at its own time:
 
 ```emel
 ## Sleeps until the clock passes `at`.
@@ -139,20 +140,23 @@ fn advance(
   sleepers: List[Pending[Int, ()]],
   now: Int,
 ) -> List[Pending[Int, ()]] {
-  waiting = List.append(sleepers, drain(desk, []))
+  waiting = List.append(sleepers, drain(desk))
   (due, later) = List.partition(waiting, |p| p.request() <= now)
   List.sort_by(due, |a, b| Ord.compare(a.request(), b.request()))
     |> List.map(|p| desk.reply(p, ()))
   later
 }
 
-fn drain(desk: use RequestQueue[Int, ()], acc: List[Pending[Int, ()]]) -> List[Pending[Int, ()]] {
+## Takes every request left in `desk`.
+fn drain(desk: use RequestQueue[Int, ()]) -> List[Pending[Int, ()]] {
   desk.poll() match {
-    Some(p) -> drain(desk, List.append(acc, [p]))
-    None    -> acc
+    Some(p) -> [p, ..drain(desk)]
+    None    -> []
   }
 }
 ```
+
+A handler that keeps pending requests between calls of its operations cannot keep them in a State it requires: a capability-bound type written in a requirement (`sleepers <- State[List[Pending[Int, ()]]]`) does not record the capability that a field of the handler holds, so the pending requests taken through `self.desk` are not of that type (E3001). Such a handler holds only the request queue in a field, and a task keeps the pending requests in the parameters of a loop expression, whose types are inferred; the operations of the handler ask that task.
 
 Handing out only one side: the caller gets a function that can only ask.
 
@@ -181,6 +185,7 @@ The module is stable from the start, not an experimental feature (`[intro.experi
 ## Implementation
 
 - The runtime holds, for each request queue, the line of requests not taken yet, the lines of tasks waiting for room to ask and waiting to take, and, for each pending request, whether its ask still waits. It is the machinery of Queue (lines served in order; an interrupted task leaves its line) with one more step: the ask of a request stays waiting after the request is taken, until a reply or an interruption. `is_open` reads the state that `reply` needs anyway to return True or False.
+- The runtime resumes the tasks that asked in the order of the replies to them.
 - Every target (JS, wasm, native) implements it as an intrinsic, as it does Queue and Deferred.
 - The std TestClock could be rewritten with it instead of `when_stalled`; that is outside this proposal.
 
@@ -230,6 +235,7 @@ fn withdraw(ticket: Ticket[Q, A]) -> Bool
 - `issue`, `await` and `withdraw` are operations of `RequestQueue`, called through the capability (`desk.withdraw(t)`), not functions on `Ticket` (`t.withdraw()`). Withdrawing changes the state that the runtime holds for the request queue, and a function on a value that changed it would let anything holding the value change it without the capability, which is the Ref rejected in `[open.list]` #21. Only what reads a value without changing state is a function, as `request` is.
 - With tickets, a request no longer belongs to one waiting task: the task that holds the ticket and the tasks that await it can differ. A request then closes only by an operation, and two are needed: one that closes it and leaves it in the queue, and `withdraw`, which removes it if it is not taken yet and returns whether it did, so the task that withdraws learns whether it came in time.
 - `ask` is then `issue`, then `await`, closing the request if the task is interrupted while it waits; this has not been tried. `ask_or_withdraw` (above) could be written the same way with `withdraw` in place of closing, but tickets do not require it, and it does not require tickets.
+- With tickets, more than one task can await one ticket, so the rule that the tasks that asked resume in the order of the replies has to be restated for them.
 - It needs rules of its own (a ticket dropped without `await`, more than one `await`, whether `issue` waits for room), and none of the situations in Motivation needs to know whether a withdrawal came in time, so it is left for a later proposal. Adding it does not change the meaning of `ask`.
 
 ### Keep `resume`
@@ -242,7 +248,7 @@ Possible with Deferred and Queue, but hard to write correctly when tasks can be 
 
 ### Make `when_stalled` public
 
-It covers the virtual clock, but not a mock or an answering task that chooses its own order.
+It tells when no task can make progress, which a virtual clock needs and a request queue does not give. It does not let a task reply to one chosen waiting task, which a mock and an answering task that chooses its own order need. The two do different things; making `when_stalled` public is not part of this proposal.
 
 ## Prior art
 
