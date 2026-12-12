@@ -1,5 +1,6 @@
 ---
 source: crates/emela-lir/tests/heap.rs
+assertion_line: 438
 expression: "parts(&m, &[\"label\", \"show$Shape\", \"show$List\"])"
 ---
 fn label(s%0: ref (Shape), n%1: i32 (Int)) -> ref (String) {
@@ -54,6 +55,7 @@ fn show$List[Option[Int]](x%0: ref (List[Option[Int]])) -> ref (String) {
       dup t%7
       drop p%3
       s%8: ref (String) = call show$Option[Int](h%6)
+      drop h%6
       next%9: ref (List[String]) = list[s%8, ..rev%4]
       recur(t%7, next%9)
     }

@@ -47,13 +47,18 @@
 //! # The signature cost model (C2)
 //!
 //! The facts say when a borrow is safe; they do not say when it pays. Borrow inference keeps a
-//! position only if the function has a counted view whose base chain reaches the parameter and
-//! which is not consumed under the tentative signatures. Such a view is what reference counting
-//! would otherwise have to give its own `dup`/`drop` pair; when every view of the parameter is
-//! consumed (stored, returned, or passed at an owned position), borrowing the parameter only moves
-//! a drop from the callee to each caller and saves no work, so the position is cleared. Clearing a
-//! position can make a view consumed at a call site, which can clear the caller's own position, so
-//! the rule runs to a fixpoint.
+//! position if the function has a counted view whose base chain reaches the parameter and which is
+//! not consumed under the tentative signatures. Such a view is what reference counting would
+//! otherwise have to give its own `dup`/`drop` pair. It also keeps a position that no counted view
+//! reaches when some direct caller passes there a value it does not own (one of its counted views,
+//! or one of its own borrowed parameters): the owned convention would make that caller `dup` the
+//! argument for the call. When the function reads views of the parameter and consumes every one
+//! (stores, returns, or passes it at an owned position), the position is cleared even if a caller
+//! would `dup`, because the owned convention is what lets Perceus reuse the parameter's cell in
+//! place. Any other borrowed position only moves a drop from the callee to each caller and saves
+//! no work, so it is cleared too. Clearing a position can make a view consumed at a call site, or a
+//! caller's parameter owned, which can clear the caller's own position or the positions it
+//! justified, so the rule runs to a fixpoint.
 //!
 //! Soundness does not depend on the cost model: it only clears `true` slots of the facts, and the
 //! owned convention that replaces a cleared position is what the balance check (`rc_check`) already
