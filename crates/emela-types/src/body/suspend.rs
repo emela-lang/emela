@@ -594,7 +594,10 @@ impl Walker<'_> {
                     self.expr(arm.body, in_lambda);
                 }
             }
-            ExprKind::Fail(e) | ExprKind::Assert(e) => self.expr(*e, in_lambda),
+            ExprKind::Fail(e)
+            | ExprKind::Assert(e)
+            | ExprKind::Divert(e)
+            | ExprKind::Rejoin { expr: e, .. } => self.expr(*e, in_lambda),
             ExprKind::Update { ctor, fields, base } => {
                 self.expr(*ctor, in_lambda);
                 for field in fields {

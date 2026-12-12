@@ -130,7 +130,10 @@ fn eager_refs(program: &Program, expr: ExprId, out: &mut Vec<DefId>) {
         | ExprKind::Escape {
             expr: scrutinee, ..
         } => go(*scrutinee, out),
-        ExprKind::Fail(e) | ExprKind::Assert(e) => go(*e, out),
+        ExprKind::Fail(e)
+        | ExprKind::Assert(e)
+        | ExprKind::Divert(e)
+        | ExprKind::Rejoin { expr: e, .. } => go(*e, out),
         ExprKind::Update { ctor, fields, base } => {
             go(*ctor, out);
             for field in fields {

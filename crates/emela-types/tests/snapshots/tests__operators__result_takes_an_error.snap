@@ -1,0 +1,16 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nerror Timeout\n\nfn written() -> Result[Int, String] {\n  Ok(1)\n}\n\nfn made() {\n  Err(5)\n}\n\nfn mk[E](x: Int) -> Result[Int, E] {\n  Ok(x)\n}\n\nfn instantiated() -> Int {\n  mk(1) match {\n    Ok(n) -> n\n    Err(e) -> String.length(e)\n  }\n}\n\nfn fine() -> Result[Int, Timeout] {\n  Err(Timeout)\n}\n\"#)"
+---
+written: fn() -> Result[Int, {unknown}]
+made: ∀ A. fn() -> Result[A, Int]
+mk: ∀ E. fn(Int) -> Result[Int, E]
+  x: Int
+instantiated: fn() -> Int
+  n: Int
+  e: String
+fine: fn() -> Result[Int, Timeout]
+`String` ResultNotError { found: Prim(String) }
+`Err(5)` ResultNotError { found: Prim(Int) }
+`mk(1)` ResultNotError { found: Prim(String) }
+--- E

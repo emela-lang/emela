@@ -1,0 +1,78 @@
+# Functions on Result (`[api.result]`). Result itself is the Prelude enum (prelude.emel).
+# Experimental (`option-error-operators`): only the modules that enable it see this module's
+# type. Only conversion, extraction and predicates are provided; the standard library keeps
+# reporting failures with `fails` (`[lib.api-rules]`).
+
+## `Some(v)` for `Ok(v)`, `None` for `Err(_)`.
+pub fn ok[A, E](r: Result[A, E]) -> Option[A] {
+  r match {
+    Ok(v)  -> Some(v)
+    Err(_) -> None
+  }
+}
+
+## `Some(e)` for `Err(e)`, `None` for `Ok(_)`.
+pub fn err[A, E](r: Result[A, E]) -> Option[E] {
+  r match {
+    Ok(_)  -> None
+    Err(e) -> Some(e)
+  }
+}
+
+## The `Ok` value, or `default` if `Err`.
+pub fn or[A, E](r: Result[A, E], default: A) -> A {
+  r match {
+    Ok(v)  -> v
+    Err(_) -> default
+  }
+}
+
+## Whether it is `Ok`.
+pub fn is_ok[A, E](r: Result[A, E]) -> Bool {
+  r match {
+    Ok(_)  -> True
+    Err(_) -> False
+  }
+}
+
+## Whether it is `Err`.
+pub fn is_err[A, E](r: Result[A, E]) -> Bool {
+  r match {
+    Ok(_)  -> False
+    Err(_) -> True
+  }
+}
+
+# The built-in impls (`[trait.builtin]`). The values inside are compared and shown through their
+# own impls. Ord follows the order of declaration: `Ok(_) < Err(_)`.
+
+impl Result[A: Eq, E: Eq]: Eq {
+  fn eq(self, other) {
+    (self, other) match {
+      (Ok(x), Ok(y))   -> x.eq(y)
+      (Err(x), Err(y)) -> x.eq(y)
+      _                -> False
+    }
+  }
+}
+
+impl Result[A: Ord, E: Ord]: Ord {
+  fn compare(self, other) {
+    (self, other) match {
+      (Ok(x), Ok(y))   -> x.compare(y)
+      (Ok(_), Err(_))  -> Less
+      (Err(_), Ok(_))  -> Greater
+      (Err(x), Err(y)) -> x.compare(y)
+    }
+  }
+}
+
+## `Ok(1)`, `Err(ParseError(input: "a"))`. A String inside is quoted (`Ok("a")`).
+impl Result[A: Show, E: Show]: Show {
+  fn show(self) {
+    self match {
+      Ok(v)  -> "Ok(#{String.show_nested(v)})"
+      Err(e) -> "Err(#{String.show_nested(e)})"
+    }
+  }
+}

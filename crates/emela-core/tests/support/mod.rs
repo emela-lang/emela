@@ -15,6 +15,14 @@ use la_arena::ArenaMap;
 
 /// Resolves `files` (paths from `src` and sources) together with the bundled Prelude and core
 /// sources. The first file is the entry. Syntax and resolution errors are not allowed.
+/// The experimental features a test program enables, one per line `# experimental: <name>`.
+pub fn experimental_of(src: &str) -> Vec<String> {
+    src.lines()
+        .filter_map(|line| line.strip_prefix("# experimental: "))
+        .map(|name| name.trim().to_owned())
+        .collect()
+}
+
 pub fn resolve_files<'s>(
     files: &[(&str, &'s str)],
     core: &[(&str, &'s str)],
@@ -35,6 +43,15 @@ pub fn resolve_files<'s>(
         .find(|(_, m)| m.file == Path::new("src").join(files[0].0))
         .unwrap()
         .0;
+    // A test program enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`): it is a single file, without a `Pome.toml`.
+    let enabled: Vec<(ModuleId, Vec<String>)> = texts
+        .iter()
+        .map(|(id, text)| (id, experimental_of(text)))
+        .collect();
+    for (id, names) in enabled {
+        modules.set_features(id, names);
+    }
     for (name, text) in core {
         let (id, shadowed) =
             modules.add_core(ModuleName::parse(name), Path::new("<core>").join(name));

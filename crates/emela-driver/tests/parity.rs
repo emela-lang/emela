@@ -128,7 +128,17 @@ fn run_on(
     c: &mut CoreC,
     name: &str,
 ) -> Result<Outcome, Box<Analysis>> {
-    let input = Input::resolve(&OsFs, path).unwrap();
+    let mut input = Input::resolve(&OsFs, path).unwrap();
+    // A program enables experimental features with lines `# experimental: <name>`: it is a
+    // single file, without a `Pome.toml` (`[intro.experimental]`).
+    if path.is_file() {
+        input.experimental = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("# experimental: "))
+            .map(|name| name.trim().to_owned())
+            .collect();
+    }
     let options = RunOptions {
         out_dir: out_dir(&format!("{name}-{target}")),
         js_host: emela_driver::js_host_program(),

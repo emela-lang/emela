@@ -7,6 +7,11 @@ enum Option[A] {
   None
 }
 
+enum Prelude.Result[A, B] {
+  Ok(A)
+  Err(B)
+}
+
 enum Prelude.Ordering {
   Less
   Equal
@@ -15,6 +20,14 @@ enum Prelude.Ordering {
 
 error enum Prelude.ParseError {
   ParseError(input: String)
+}
+
+error enum Option.Missing {
+  Missing
+}
+
+error enum Bool.Unmet {
+  Unmet
 }
 
 enum Std.Duration.Duration {

@@ -35,6 +35,14 @@ pub fn resolve_main_with(
     let (main, _) = modules.iter().next().unwrap();
     let mut texts: ArenaMap<ModuleId, &str> = ArenaMap::default();
     texts.insert(main, src);
+    // `main.emel` enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`).
+    modules.set_features(
+        main,
+        src.lines()
+            .filter_map(|line| line.strip_prefix("# experimental: "))
+            .map(str::trim),
+    );
     for (name, text) in emela_core::core_sources().iter().chain(extra) {
         let (id, shadowed) =
             modules.add_core(ModuleName::parse(name), Path::new("<core>").join(name));

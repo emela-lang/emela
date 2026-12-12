@@ -1,0 +1,69 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/operators.rs
+expression: "rendered(\"\",\nr#\"enum Result {\n  Fine\n}\n\nfn main() {\n  a = Some(1)!\n  b = { Some(1)! }?\n  c = Int.parse(\"1\")?ParseError?\n  d: Option[Ok] = None\n  e = Option.Missing\n  f = Bool.Unmet\n  g = Fine\n  ()\n}\n\"#)"
+---
+error[E1109]: postfix `!` is an experimental operator
+   ╭─[ src/main.emel:6:14 ]
+   │
+ 6 │   a = Some(1)!
+   │              ┬  
+   │              ╰── 
+───╯
+   = note: experimental feature `option-error-operators`
+   = help: enable it with `option-error-operators = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-option-error-operators`
+
+error[E1109]: postfix `!` is an experimental operator
+   ╭─[ src/main.emel:7:16 ]
+   │
+ 7 │   b = { Some(1)! }?
+   │                ┬  
+   │                ╰── 
+───╯
+   = note: experimental feature `option-error-operators`
+   = help: enable it with `option-error-operators = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-option-error-operators`
+
+error[E1109]: postfix `?` is an experimental operator
+   ╭─[ src/main.emel:7:19 ]
+   │
+ 7 │   b = { Some(1)! }?
+   │                   ┬  
+   │                   ╰── 
+───╯
+   = note: experimental feature `option-error-operators`
+   = help: enable it with `option-error-operators = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-option-error-operators`
+
+error[E1109]: postfix `?` is an experimental operator
+   ╭─[ src/main.emel:8:21 ]
+   │
+ 8 │   c = Int.parse("1")?ParseError?
+   │                     ┬  
+   │                     ╰── 
+───╯
+   = note: experimental feature `option-error-operators`
+   = help: enable it with `option-error-operators = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-option-error-operators`
+
+error[E2101]: cannot find type `Ok` in this scope
+   ╭─[ src/main.emel:9:13 ]
+   │
+ 9 │   d: Option[Ok] = None
+   │             ─┬  
+   │              ╰── 
+───╯
+
+error[E2102]: module `Option` has no `Missing`
+    ╭─[ src/main.emel:10:14 ]
+    │
+ 10 │   e = Option.Missing
+    │              ───┬───  
+    │                 ╰───── 
+────╯
+
+error[E2102]: module `Bool` has no `Unmet`
+    ╭─[ src/main.emel:11:12 ]
+    │
+ 11 │   f = Bool.Unmet
+    │            ──┬──  
+    │              ╰──── 
+────╯
+
+7 errors

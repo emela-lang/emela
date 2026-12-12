@@ -449,3 +449,33 @@ fn each_pome_has_its_own_experimental_features() {
     assert!(enabled("Main").is_empty());
     assert!(enabled("List").is_empty());
 }
+
+/// `[intro.experimental]`, `[module.pome]`: what `option-error-operators` declares in the core is
+/// seen only by the Pomes that enable it. quince enables it and diverts into its own error; the
+/// project does not, so its postfix `?` is E1109 and `Result` is not found.
+#[test]
+fn option_error_operators_follow_each_pome() {
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", ""),
+        (
+            "app/src/main.emel",
+            "import Quince\n\nfn main() {\n  r: Result[Int, Quince.NoFirst] = Quince.first([1])?Quince.NoFirst?\n  ()\n}\n",
+        ),
+        ("deps/quince/Pome.toml", ""),
+        (
+            "deps/quince/src/lib.emel",
+            "pub error NoFirst\n\npub fn first(xs: List[Int]) -> Int fails NoFirst {\n  xs.get(0)! escape { Option.Missing -> fail NoFirst }\n}\n",
+        ),
+        ("deps/http-kit/Pome.toml", ""),
+        ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
+    ]);
+    let mut deps = dependencies(None, COMPILER);
+    deps.pomes[0].experimental = Features::new([emela_resolve::OPTION_ERROR_OPERATORS]);
+    assert_eq!(
+        diagnostics(&fs, deps),
+        [
+            "E2101 cannot find type `Result` in this scope",
+            "E1109 postfix `?` is an experimental operator",
+        ]
+    );
+}

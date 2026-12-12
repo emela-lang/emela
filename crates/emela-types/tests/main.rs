@@ -13,6 +13,7 @@ mod export;
 mod handlers;
 mod lower;
 mod methods;
+mod operators;
 mod signature;
 mod spec_examples;
 mod tables;
