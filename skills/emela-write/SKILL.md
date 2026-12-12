@@ -35,7 +35,7 @@ Your guesses about syntax and the standard library will often be wrong, because 
 
 1. `emela check`: read every diagnostic. Fix the first error first; later ones are often knock-on effects. When there is a `help:` line, do what it says.
 2. `emela fmt`: formats in place. Run it before you finish; the layout it produces is the expected one.
-3. `emela test`: runs every `@test` fn. `--reporter agent` prints only the failures and a summary line (it is the default when the environment variable `AI_AGENT` is set).
+3. `emela test`: runs every `@test` fn. `--reporter agent` prints only the failures and a summary line (it is the default when the environment variable `AI_AGENT` is set). The default target is `js`; `--target wasm` runs the tests on `wasmtime`, which must be on PATH (in GitHub Actions, `bytecodealliance/actions/wasmtime/setup@v1`).
 4. `emela run -- args...` for an application. It writes `running ...` to stderr before the program starts.
 
 Exit codes: `check` exits 1 when there is an error, 0 when there are only warnings. `run` exits 1 when an error reaches `main`, 101 on a defect (a `panic`, a failed `assert`).
@@ -57,9 +57,18 @@ Exit codes: `check` exits 1 when there is an error, 0 when there are only warnin
 | `let x = ...`, `x = x + 1` in a loop | `x = ...` binds once, inside a block. Rebinding the name shadows it. There is no `for`/`while`: use `List.map`/`List.fold`, recursion (self tail calls don't grow the stack), or `loop name(arg: init) { ... }` |
 | `PATH = "a.txt"` at the top level | `const PATH: String = "a.txt"` (the type is required) |
 | `Option.unwrap_or(o, d)`, `.unwrap()` | `Option.or(o, d)`, `Option.map`, `Option.and_then`, `Option.or_fail(o, SomeError)`, or `match` |
+| `Config.LIMIT`, `Int.MIN` | `import Config.{LIMIT}`, then `LIMIT`. A constant can't be written qualified by its module yet (E1101, #1099) |
+| `x \|> f == y` | `(x \|> f) == y`. `\|>` binds more loosely than comparisons, `&&` and `\|\|` |
+| `a` on one line, `\|\| b` on the next | `(a \|\| b)`, split inside the parentheses if it is long. A line that starts with `\|\|` is read as a lambda with no parameters (E1112), and a line can't end with `\|\|` or `&&` |
+| `xs \|> \|x\| f(x) escape { ... }` | `(xs \|> \|x\| f(x)) escape { ... }`. A lambda body runs to the end of the expression, so without the parentheses `escape` only handles failures inside the lambda |
+| `E ->` with the body on the next line | `E -> {`, the body, `}`. An arm's body starts on the same line as `->`, in `match` and `escape` alike |
+| `n if n > 0 -> ...` in a `match` | `n where n > 0 -> ...`. A guard after `if` is deprecated (W1401) |
+| `E(_)` for an error or variant with several fields | `E(..)` ignores all fields; `_` stands for one field |
+| `0xEDB88320` as an `Int` | `Int` is 32-bit signed, so literals from 2^31 up are E3004. Use `Int64`, or build the bits with `Int.shift_left` and `Int.bit_or` |
+| `uses { SystemConsole }` | `uses { Console }`: list effects, not handlers (E2106). The handler is chosen by `with` |
 | `a.cmp(b)`, `compare(a, b)` | `<`, `>`, `==` work on any `Ord`/`Eq` type, String included. For `List.sort_by(xs, f)`, `f` returns `Ordering`: `Ord.compare(a, b)`, `Less`, `Equal`, `Greater` |
 | `fn f(x: Int) -> Int { return x }` | The last expression is the result. There is no `return` |
-| `Exit`, `Encode`, `Map` without an import | The prelude is only: `Int Int64 UInt8 UInt UInt64 Float Bool String Never List Option Ordering`, `True False Some None Less Equal Greater`, `Eq Ord Show`, `panic todo dbg inspect`. Import everything else |
+| `Exit`, `Encode`, `Map` without an import | The prelude is only: `Int Int64 Float Bool String Never List Option Ordering`, `True False Some None Less Equal Greater`, `Eq Ord Show`, `panic todo dbg inspect`. Import everything else. `UInt8`, `UInt` and `UInt64` are specified but not in emela 0.29.x |
 
 Other forms you will need:
 
