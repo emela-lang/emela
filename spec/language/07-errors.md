@@ -143,6 +143,8 @@ The hidden set variable of a function that a parameter function receives (the in
 
 An error not included in the E of the declaration is E3201. The diagnostic points, for each error, at the first expression that raised it. The first expression is found by following, in written order, the subexpressions whose E contains that error, down to an expression that cannot be followed further (a `fail` or a call). Multiple errors raised from the same expression are reported as one.
 
+- Experimental (`option-error-operators`). Every postfix `!` raises the same `Option.Missing` or `Bool.Unmet`, so postfix `?` cannot tell one that a `!` in its operand raised from one that a called function let through (`[error.escape]`). When the E of a public declaration has either of them as a concrete tag, W3203 is reported: the E of a `pub fn` (its fails clause, or the E inferred when the clause is omitted, `[module.pub-signature]`), and the `fails` of a function of a `pub` trait (`[trait.effects]`) and of an operation or a handler member of a `pub` effect (`[effect.decl]`). Only the E of the declaration itself is checked, not the fails of the function types in its parameters or return type, and an error set type parameter is not a concrete tag.
+
 ## 7.5 defect `[error.defect]`
 
 A defect represents a mistake in the program or an unrecoverable abnormal condition. It does not appear in types and cannot be handled with escape.

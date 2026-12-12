@@ -3,7 +3,7 @@ title: Postfix ? and ! operators between values and fails
 authors: [somnicattus]
 status: draft
 issue:
-touches: [glossary.terms, intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.fail, error.escape, error.not, type.rules, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.option, api.bool, api.result (new), fn.loop, dyn.order, diag.list, fmt.space]
+touches: [glossary.terms, intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.fail, error.escape, error.fails, error.not, type.rules, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.option, api.bool, api.result (new), fn.loop, dyn.order, diag.list, fmt.space]
 requires: []
 related: [escape-wildcard-arm, method-call]
 ---
@@ -86,6 +86,8 @@ user_name = {
 # ?SyntaxError? converts SyntaxError; DecodeError propagates
 parsed = Json.decode(text)?SyntaxError? # Result[A, SyntaxError] fails DecodeError, for the decoded type A
 ```
+
+`?` tells errors apart only by their tags, and every postfix `!` raises the same `Option.Missing` or `Bool.Unmet`. So these two errors are kept out of the `fails` of public declarations (W3203), and the `!` and the `?` that pass them meet inside one module.
 
 ## Proposal
 
@@ -185,6 +187,34 @@ Any error type can be named in `?T?`. Naming it at the use site is what opts the
 
 `expr?` and `expr?T?` are evaluated as the escape around `expr` shown above (`[dyn.order]`). So the operand of `?` is not a tail position (`[fn.loop]`): `go(..)?` and `go(..)?T?` in a loop expression are E3111, as a call inside the target of an `escape` is, and the linter treats a call there as a call inside the target of an escape.
 
+#### Keeping `Option.Missing` and `Bool.Unmet` inside a module
+
+Every postfix `!` raises the same tag, so `?` cannot tell an `Option.Missing` that a `!` in its operand raised from one that a called function let through:
+
+```emel
+# A library lets the Option.Missing of its ! through a public function (W3203)
+pub fn primary_email(user: User) -> String fails Option.Missing {
+  user.emails.head()!.address
+}
+
+# The caller
+label = {
+  user = users.find(id)!
+  email = primary_email(user) # its Option.Missing also becomes None
+  "#{user.name} <#{email}>"
+}? # Option[String]: None for no user and for no email alike
+```
+
+W3203 is reported when the E of a public declaration has `Option.Missing` or `Bool.Unmet` as a concrete tag (`[error.fails]`):
+
+- the E of a `pub fn`: its fails clause, or the E inferred when the clause is omitted (`[module.pub-signature]`);
+- the `fails` of a function of a `pub` trait (`[trait.effects]`);
+- the `fails` of an operation or a handler member of a `pub` effect (`[effect.decl]`).
+
+The warning points at the tag in the fails clause, or at the name of a `pub fn` whose fails clause is omitted. Its help asks for the absence to be decided at the public boundary: return `Option` or `Bool`, or turn it into a named error with `escape` (`users.find(id)! escape { Option.Missing -> fail NotFound(id:) }`). The two errors then stay within the range where `!` and `?` pass them back and forth inside a module.
+
+Only the E of the declaration itself is checked, not the fails of the function types in its parameters or return type. A function type in a parameter belongs to a function that the caller supplies, whose own `!` may raise these errors for the callee to rejoin (`fn attempt[A](f: fn() -> A fails Option.Missing) -> Option[A] { f()? }`). An error set type parameter is not a concrete tag, so a function that passes the errors of its argument through (`fails E`) is not warned about. The standard library keeps both errors out of its public API (`[lib.api-rules]`).
+
 #### `Result[A, E]` (`core/result.emel`, `[api.result]`)
 
 `enum Result[A, E] { Ok(A), Err(E) }` and its constructors `Ok` and `Err` are added to the Prelude (`[lib.prelude]`, `[kw.non-keyword]`, `[api.prelude]`).
@@ -232,6 +262,7 @@ Any error type can be named in `?T?`. Naming it at the use site is what opts the
 - [ ] `E3206`: operand of `?` has both `Option.Missing` and `Bool.Unmet` (ambiguous; suggests `escape`)
 - [ ] `E3207`: operand of `?` whose matched error is `Bool.Unmet` does not have type `()` or `Never`
 - [ ] `W3201` (existing): also reported for `?T?` when the operand never raises `T`
+- [ ] `W3203`: the E of a `pub fn`, or the `fails` of a function of a `pub` trait or of an operation or handler member of a `pub` effect, has `Option.Missing` or `Bool.Unmet` as a concrete tag (`W3202` is taken by `named-error-sets`, #1077)
 - [ ] `E3111` (existing): a call to the name of a loop expression in the operand of postfix `!` or `?`, with a label that names the operator
 
 ## Compatibility
@@ -254,7 +285,7 @@ Any error type can be named in `?T?`. Naming it at the use site is what opts the
 ## Implementation
 
 - Lexer and parser: add postfix `?`, `?T?`, and `!` to `postfix` in `[grammar.expr]`.
-- Type checker: check `!` against `Option`, `Result`, `Bool`, and `Never`; treat the operands of `!` and `?` as positions that are not tail positions for E3111; resolve the name in `?T?` to an error type (E2106) and report W3201 when the operand never raises it; check `?` by counting `Option.Missing` and `Bool.Unmet` among the concrete tags in `E` and verifying `()` / `Never` for `Bool.Unmet`; infer type parameters written as the second argument of `Result` as single error types and enforce single-error-type instantiation (`E3202`).
+- Type checker: check `!` against `Option`, `Result`, `Bool`, and `Never`; treat the operands of `!` and `?` as positions that are not tail positions for E3111; resolve the name in `?T?` to an error type (E2106) and report W3201 when the operand never raises it; check `?` by counting `Option.Missing` and `Bool.Unmet` among the concrete tags in `E` and verifying `()` / `Never` for `Bool.Unmet`; infer type parameters written as the second argument of `Result` as single error types and enforce single-error-type instantiation (`E3202`); after inference, look for `Option.Missing` and `Bool.Unmet` among the concrete tags in the E of public declarations (W3203).
 - Lowering: desugar `expr!` to `match` + `fail`, and `expr?` and `expr?T?` to `escape`. No target-specific run-time changes are required for JS, native, or WASM.
 
 ## Alternatives
