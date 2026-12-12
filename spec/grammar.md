@@ -67,6 +67,7 @@ type_decl    = "type" type_name [ type_params ] [ "(" [ fields ] ")" ] [ "uses" 
 enum_decl    = "enum" type_name [ type_params ] [ "uses" effect_ref ] "{" variant { sep variant } "}" [ derive ]
 variant      = { annotation } type_name [ "(" ( fields | type { "," type } ) ")" ]
 error_decl   = "error" type_name [ "(" [ fields ] ")" ] [ derive ]
+             | "error" type_name "=" type_ref { "|" type_ref } [ derive ]   (* experimental named-error-sets; 7.1 *)
 fields       = field { "," field }
 field        = { annotation } lower_name ":" type
 derive       = "derive" type_ref { "," type_ref }
@@ -112,6 +113,7 @@ The following restrictions apply outside the grammar.
 - `fails` and `uses` are contextual keywords (3.2). Writing `use` in the place of `uses` is a compile error (E1404), and the diagnostic shows the rewrite.
 - A `qualified` annot_arg is allowed only as the argument of `@entry`.
 - `opaque` can be applied only to type and enum.
+- Experimental (`named-error-sets`). What follows the type_name of an error_decl tells its two forms apart: `=` declares a named error set, and anything else an error. Without the feature, `=` after the type_name is a syntax error (E1109).
 - Each parameter of init or of a layer is a lower_name with a type (8.4, 8.5).
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
 - The type arguments of a supply can be written only when it names a handler with type parameters.

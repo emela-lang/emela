@@ -90,6 +90,8 @@ A line break ends a statement. In the following cases, however, the previous lin
 4. The next line starts with `fails` or `uses`, and the next token on that line is a type name, an uppercase name, or `{`. The fails clause and the uses clause always have this form, because a set follows the keyword. No statement has it: as ordinary identifiers, `fails` and `uses` are never followed by a name or `{`. The rule therefore applies anywhere, including after the signature of a declaration without a body (an effect operation, an `@external` fn) and in the type annotation of a binding. The body's `{` is written on the last line of the signature.
 5. The next line starts with `|`, and the previous line ends inside the error set of a fails clause: `fails` followed by an error item (`[grammar.type]`), then zero or more `|` and error items, and nothing else before the line break (the `fails` may be on an earlier line that rule 4 or this rule continued). A line that ends this way is never a complete statement, so the `|` continues the error set. Otherwise a `|` at the start of a line starts an anonymous function.
 
+   Experimental (`named-error-sets`). Rule 5 also applies when the previous line ends inside the list of a named error set (`[error.decl]`): `error`, a type name and `=`, followed by an item, then zero or more `|` and items, and nothing else before the line break (the `error` may be on an earlier line that this rule continued). No declaration starts with `|`, so the `|` continues the list.
+
 ```emel
 pub fn get(url: String) -> Response
   fails InvalidUrl | ConnectionFailed | ResponseNotText

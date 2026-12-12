@@ -46,5 +46,6 @@ An experimental feature is a part of the specification that is not yet stable. A
 | Name | Since | What it changes |
 |---|---|---|
 | `option-error-operators` | 0.29.2 | Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, `Option.Missing`, and `Bool.Unmet` |
+| `named-error-sets` | — | The named error set `error F = A \| B` (7.1): a name for a set of errors in `fails`, and a type for a value of one of them, in match, escape, `fail` and derive |
 
 Each proposal that adds an experimental feature adds a row.
