@@ -181,9 +181,20 @@ typedef struct em_const {
   const char *name;
 } em_const;
 
+/* The part of `em_const_enter` that is not inline: every state, including 2. */
+bool em_const_enter_slow(em_const *c, em_word *out);
 /* Returns true if the caller must evaluate the const (state was 0, now 1). Otherwise the value
- * (dup'ed) or the defect is ready: `*out` has the value, or a defect is pending. */
-bool em_const_enter(em_const *c, em_word *out);
+ * (dup'ed) or the defect is ready: `*out` has the value, or a defect is pending. The generated
+ * accessor calls this at every reference to the const, so the common case (state 2, the value is
+ * ready) is inline and makes no call into the runtime. */
+static inline bool em_const_enter(em_const *c, em_word *out) {
+  if (c->state == 2) {
+    *out = c->value;
+    if (c->ref) em_dup(c->value.p);
+    return false;
+  }
+  return em_const_enter_slow(c, out);
+}
 /* After the evaluation: remembers the value, or the pending defect (annotated with the name). */
 void em_const_leave(em_const *c, em_word value);
 void em_const_release(em_const *c);
