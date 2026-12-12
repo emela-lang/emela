@@ -23,12 +23,8 @@ This document defines the API of the `.emel` sources bundled with the compiler. 
 | `inspect` | `inspect[A: Show](value: A) -> String` | intrinsic | The debug representation. The result of the Show implementation; a String is enclosed in `"` even at the top level |
 | `ParseError` | `error ParseError(input: String)` | Emela | A malformed input to `Int.parse`, `Float.parse`, `Bool.parse`, `Instant.parse` (`[api.std.instant]`), `Duration.parse` (`[api.std.duration]`), `Number.parse` (`[api.std.dynamic.number]`), or `decode_query` (`[api.std.http.request]`). `input` is the whole input |
 | `Result` | Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` | Emela | A success value or a single error value (`[api.result]`). `E` MUST be a single error type (E3202) |
-| `AbsentError` | Experimental (`option-error-operators`). `error AbsentError` | Emela | Raised by postfix `!` on `None`. Postfix `?` converts it into `None` (`[error.escape]`) |
-| `AssertionError` | Experimental (`option-error-operators`). `error AssertionError` | Emela | Raised by postfix `!` on `False`. Postfix `?` converts it into `False` (`[error.escape]`) |
 
 impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown when it reaches main or a test; `[dyn.error]`).
-
-Experimental (`option-error-operators`). `AbsentError` and `AssertionError` have `derive Eq, Show`.
 
 ### List (`core/list.emel`) `[api.list]`
 
@@ -91,6 +87,8 @@ impl (`[trait.builtin]`): `impl List[A: Eq]: Eq`, `impl List[A: Ord]: Ord`, `imp
 
 impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, `impl Option[A: Show]: Show`. Ord is `None < Some(_)`, and Show is `Some(1)`, `None`.
 
+Experimental (`option-error-operators`). The module also declares `pub error Missing derive Eq, Show`, which postfix `!` raises on `None` and postfix `?` converts into `None` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Option.Missing`.
+
 ### Result (`core/result.emel`) `[api.result]`
 
 Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` (`[api.prelude]`), where `E` MUST be a single error type (E3202). Only minimal conversion, extraction, and predicate functions are provided (`map`, `and_then`, and `map_err` are intentionally omitted).
@@ -137,6 +135,8 @@ impl (`[trait.builtin]`): `impl Result[A: Eq, E: Eq]: Eq`, `impl Result[A: Ord, 
 |---|---|---|---|
 | `to_string` | `to_string(b: Bool) -> String` | Emela | `"True"` / `"False"`, the same as Show |
 | `parse` | `parse(s: String) -> Bool fails ParseError` | Emela | Accepts only `"True"` / `"False"`. Different case, whitespace, and `0` / `1` are `ParseError` |
+
+Experimental (`option-error-operators`). The module also declares `pub error Unmet derive Eq, Show`, which postfix `!` raises on `False` and postfix `?` converts into `False` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Bool.Unmet`.
 
 ### Int (`core/int.emel`) `[api.int]`
 

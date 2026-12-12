@@ -18,7 +18,7 @@ Other functions are called qualified by their module name, as in `List.map`.
 - `dbg[A](value: A) -> A` writes the debug representation (10.6) of value to standard error as one line and returns value unchanged. It does not require Show. The output is a side effect, but as an exception for debugging it is not listed in R, and the function is treated as pure.
 - `inspect[A: Show](value: A) -> String` returns the result of the Show implementation. A String is enclosed in `"` (10.6).
 - Bool (`False < True`) and Ordering satisfy Eq, Ord, and Show. Option satisfies whatever `A` satisfies.
-- Experimental (`option-error-operators`). The Prelude also includes the type `Result` with constructors `Ok` and `Err`, and the error types `AbsentError` and `AssertionError` (`[api.prelude]`, `[api.result]`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do.
+- Experimental (`option-error-operators`). The Prelude also includes the type `Result` with constructors `Ok` and `Err` (`[api.prelude]`, `[api.result]`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do. The errors that postfix `!` raises, `Option.Missing` and `Bool.Unmet`, are in the modules `Option` and `Bool`, not in the Prelude (`[api.option]`, `[api.bool]`).
 
 ## 15.2 Four layers `[lib.layers]`
 
