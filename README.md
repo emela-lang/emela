@@ -50,6 +50,15 @@ This installs the latest release into `$HOME/.emela/bin`; set
 the `PATH`; `install.sh` does not cover Windows, and the native target does not
 run there.
 
+With Nix, the flake in this repository provides the prebuilt binary of the latest release
+(`emela`), a build from source (`emela-source`), and `overlays.default`, which adds `pkgs.emela`,
+`pkgs.emela-source` and `pkgs.emelaVersions."<version>"`:
+
+```sh
+nix run github:emela-lang/emela -- --version
+nix profile install github:emela-lang/emela
+```
+
 Syntax highlighting and language server setups for VS Code, Neovim, Zed and
 `bat` are under [`editors/`](editors); see
 [`docs/syntax-highlight.md`](docs/syntax-highlight.md).
