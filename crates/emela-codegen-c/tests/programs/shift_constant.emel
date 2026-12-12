@@ -1,0 +1,20 @@
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+fn ints(n: Int) -> String {
+  "#{Int.shift_left(n, 0)} #{Int.shift_left(n, 1)} #{Int.shift_left(n, 31)} #{Int.shift_left(n, 32)} / #{Int.shift_right(n, 0)} #{Int.shift_right(n, 1)} #{Int.shift_right(n, 31)} #{Int.shift_right(n, 32)} / #{Int.shift_right_unsigned(n, 0)} #{Int.shift_right_unsigned(n, 1)} #{Int.shift_right_unsigned(n, 31)} #{Int.shift_right_unsigned(n, 32)}"
+}
+
+fn longs(n: Int64) -> String {
+  "#{Int64.shift_left(n, 0)} #{Int64.shift_left(n, 1)} #{Int64.shift_left(n, 31)} #{Int64.shift_left(n, 63)} #{Int64.shift_left(n, 64)} / #{Int64.shift_right(n, 0)} #{Int64.shift_right(n, 1)} #{Int64.shift_right(n, 63)} #{Int64.shift_right(n, 64)} / #{Int64.shift_right_unsigned(n, 0)} #{Int64.shift_right_unsigned(n, 1)} #{Int64.shift_right_unsigned(n, 63)} #{Int64.shift_right_unsigned(n, 64)}"
+}
+
+fn main() {
+  List.each([0, 1, -1, 5, -5, 2147483647, -2147483647 - 1], |n| {
+    print(ints(n))
+    print(longs(Int64.from_int(n)))
+  })
+  print(longs(Int64.shift_left(Int64.from_int(1), 63)))
+  List.each([3], |n| print("#{Int.shift_left(n, -1)}"))
+}

@@ -233,6 +233,23 @@ impl Emitter<'_> {
             Builtin::IntBitOr | Builtin::Int64BitOr => format!("({} | {})", a[0], a[1]),
             Builtin::IntBitXor | Builtin::Int64BitXor => format!("({} ^ {})", a[0], a[1]),
             Builtin::IntBitNot | Builtin::Int64BitNot => format!("(~{})", a[0]),
+            // A constant amount below the width is the C operator: no negative amount to reject
+            // and no clamping to do. Left shifts and unsigned right shifts go through the unsigned
+            // type, where C defines every result.
+            Builtin::IntShiftLeft if const_amount(args, 32) => {
+                format!("(int32_t)((uint32_t){} << {})", a[0], a[1])
+            }
+            Builtin::IntShiftRight if const_amount(args, 32) => format!("({} >> {})", a[0], a[1]),
+            Builtin::IntShiftRightUnsigned if const_amount(args, 32) => {
+                format!("(int32_t)((uint32_t){} >> {})", a[0], a[1])
+            }
+            Builtin::Int64ShiftLeft if const_amount(args, 64) => {
+                format!("(int64_t)((uint64_t){} << {})", a[0], a[1])
+            }
+            Builtin::Int64ShiftRight if const_amount(args, 64) => format!("({} >> {})", a[0], a[1]),
+            Builtin::Int64ShiftRightUnsigned if const_amount(args, 64) => {
+                format!("(int64_t)((uint64_t){} >> {})", a[0], a[1])
+            }
             Builtin::IntShiftLeft => named("em_ishl"),
             Builtin::IntShiftRight => named("em_ishr"),
             Builtin::IntShiftRightUnsigned => named("em_iushr"),
@@ -310,4 +327,9 @@ impl Emitter<'_> {
         };
         Self::assign(cx, dst, &e);
     }
+}
+
+/// Whether the shift amount (the second argument) is a constant from 0 to below `width`.
+fn const_amount(args: &[Operand], width: i32) -> bool {
+    matches!(args.get(1), Some(Operand::Const(Const::Int(by))) if (0..width).contains(by))
 }

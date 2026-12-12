@@ -29,8 +29,8 @@ pub use build::FnBuilder;
 pub use dump::{core_ty, dump, dump_function};
 pub use from_core::{FromCoreError, from_core};
 pub use heap::{
-    builtin_may_defect, convert_closures, explicit_defects, fiber_may_defect, insert_rc,
-    may_suspend, state_machines,
+    builtin_call_may_defect, builtin_may_defect, convert_closures, explicit_defects,
+    fiber_may_defect, insert_rc, may_suspend, state_machines,
 };
 pub use ir::*;
 pub use opt::borrow_signature::{BorrowReport, insert_borrow_signature};
