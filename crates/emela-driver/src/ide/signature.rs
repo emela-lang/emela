@@ -200,8 +200,9 @@ pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Call
 /// In the body of an init, `Ty::Bound(i)` is a type parameter of the handler, or of its outer
 /// handler for an inner handler, and `RowElem::Bound(k)` is the set of a capability parameter of
 /// the init ([`emela_types::InitParams`]). The two are numbered apart, so the type parameters are
-/// moved after the sets to be named as declared, and the sets are shown as `'k`, not named after
-/// the type parameters. Elsewhere, the names are the type parameters of the enclosing fn or const.
+/// moved after the sets to be named as declared, and each set is named by its parameter
+/// (`uses { fs }`), as hover names it (`[lsp.hover]`). Elsewhere, the names are the type
+/// parameters of the enclosing fn or const.
 fn display_scope(program: &TypedProgram, expr: ExprId, ty: Ty) -> (Ty, Vec<TyParam>) {
     let hir = &program.hir;
     let types = &program.types;
@@ -227,15 +228,20 @@ fn display_scope(program: &TypedProgram, expr: ExprId, ty: Ty) -> (Ty, Vec<TyPar
             }
             _ => own,
         };
-        if params.is_empty() {
+        let cap_names = types
+            .sigs
+            .init_params(handler)
+            .map_or(&[][..], |p| p.cap_names.as_slice());
+        if params.is_empty() && cap_names.is_empty() {
             return (ty, Vec::new());
         }
-        let sets = types.sigs.init_params(handler).map_or(0, |p| p.caps);
+        let sets = cap_names.len();
         let moved: Vec<Ty> = (0..params.len())
             .map(|i| Ty::Bound((sets + i) as u32))
             .collect();
-        let names = (0..sets)
-            .map(|k| TyParam::set(format!("'{k}")))
+        let names = cap_names
+            .iter()
+            .map(|name| TyParam::set(name.clone()))
             .chain(params.iter().cloned())
             .collect();
         return (emela_types::substitute_bound(&ty, &moved), names);

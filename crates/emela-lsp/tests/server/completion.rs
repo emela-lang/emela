@@ -311,22 +311,19 @@ handler ByName(inner: use ReadFile): ReadFile {
 /// A handler member opened inside an init through a capability (`fs.Open(`) has the signature
 /// help and the argument labels of the member, as when it is opened through the name of its
 /// effect (`Files.Open(`) (`[lsp.completion]`, issue #1069). Through the capability, it requires
-/// the capability, not the effect by name (`[effect.with]`).
+/// the capability, not the effect by name (`[effect.with]`), and the capability is named by the
+/// parameter of the init (`uses { fs }`), as hover names it (`[lsp.hover]`).
 #[test]
 fn signature_help_and_labels_of_handler_members() {
     let files = [("/app/Pome.toml", ""), (MAIN, MEMBER_MAIN)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     // Through a capability, and through the name of the effect.
-    for (line, character, by_name) in [(10, 24, false), (18, 27, true)] {
+    for (line, character, uses) in [(10, 24, "fs"), (18, 27, "Files")] {
         let (label, params, active) = client.signature(MAIN, line, character).unwrap();
-        assert!(
-            label.starts_with("Open(path: String, max: Int) -> use ReadFile uses "),
-            "{line}: {label}"
-        );
         assert_eq!(
-            label.ends_with("uses { Files }"),
-            by_name,
-            "{line}: {label}"
+            label,
+            format!("Open(path: String, max: Int) -> use ReadFile uses {{ {uses} }}"),
+            "{line}"
         );
         assert_eq!(params, ["path: String", "max: Int"], "{line}");
         assert_eq!(active, Some(0), "{line}");
@@ -381,20 +378,20 @@ handler Gen[A]: Maker[A] {
 /// Inside the init of a handler with type parameters, and of an inner handler of one, the
 /// signature help and the argument labels of a handler member opened through a capability name
 /// the handler's type parameters as declared (`[lsp.completion]`). The set of the capability is
-/// not named after them.
+/// not named after them: a capability parameter of the init is named by the parameter.
 #[test]
 fn signature_help_and_labels_in_inits_of_generic_handlers() {
     let files = [("/app/Pome.toml", ""), (MAIN, GENERIC_MEMBER_MAIN)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     // In `Wrap[A]`, through a capability parameter of its init, and in the inner handler `Make`
     // of `Gen[A]`, through a capability that a with inside its init binds.
-    for (line, character) in [(10, 23), (32, 22)] {
+    for (line, character, uses) in [(10, 23, "s"), (32, 22, "s")] {
         let (label, params, _) = client.signature(MAIN, line, character).unwrap();
-        assert!(
-            label.starts_with("Open(key: A) -> use ReadFile uses "),
-            "{line}: {label}"
+        assert_eq!(
+            label,
+            format!("Open(key: A) -> use ReadFile uses {{ {uses} }}"),
+            "{line}"
         );
-        assert!(!label.ends_with("uses { A }"), "{line}: {label}");
         assert_eq!(params, ["key: A"], "{line}");
         let items = client.complete(MAIN, line, character).unwrap();
         assert_eq!(
