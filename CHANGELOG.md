@@ -7,6 +7,27 @@ bump may include breaking language changes while the language stabilizes).
 
 ## [Unreleased]
 
+## [0.29.2](https://github.com/emela-lang/emela/compare/v0.29.1...v0.29.2) - 2026-12-12
+
+### Added
+
+- with の項目の並びを括弧で囲み，複数行に書けるようにする ([#1053](https://github.com/emela-lang/emela/pull/1053)) (by @somnicattus)
+- parameters and handler members for layers ([#1055](https://github.com/emela-lang/emela/pull/1055)) (by @somnicattus)
+- 実験的機能 option-error-operators で後置 ! と ? を書けるようにする ([#1096](https://github.com/emela-lang/emela/pull/1096)) (by @Allianaab2m)
+- *(native)* count and split grapheme clusters ([#1093](https://github.com/emela-lang/emela/pull/1093)) (by @Allianaab2m)
+
+### Fixed
+
+- *(lsp)* handler と init・inner handler 内の hover で capability 仮引数名と型パラメータ名を示す ([#1076](https://github.com/emela-lang/emela/pull/1076)) (by @somnicattus)
+- *(types)* 型パラメータを持つ effect の handler member の capability 引数を，inner handler の init と同じ番号で比べる ([#1072](https://github.com/emela-lang/emela/pull/1072)) ([#1075](https://github.com/emela-lang/emela/pull/1075)) (by @somnicattus)
+- *(types)* init の中で capability を通して開く handler member に引数名を書ける ([#1064](https://github.com/emela-lang/emela/pull/1064)) ([#1068](https://github.com/emela-lang/emela/pull/1068)) (by @somnicattus)
+- *(fmt)* 幅を超える行でも空の引数列 `()` を2行に割らない ([#1094](https://github.com/emela-lang/emela/pull/1094)) (by @Allianaab2m)
+- *(lsp)* init の中で capability を通して開く handler member にシグネチャヘルプと引数名の補完を出す ([#1073](https://github.com/emela-lang/emela/pull/1073)) (by @somnicattus)
+
+### Other
+
+- *(core)* share the built-in Show type set ([#1028](https://github.com/emela-lang/emela/pull/1028)) (by @isoshigi)
+
 ## [0.29.1](https://github.com/emela-lang/emela/compare/v0.29.0...v0.29.1) - 2026-12-12
 
 ### Added
