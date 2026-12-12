@@ -49,6 +49,11 @@ fn largest[A: Ord](xs: List[A], first: A) -> A {
   xs.fold(first, |acc, x| if x > acc { x } else { acc })
 }
 
+# Show through the impl rather than interpolation: `Show.show` on a type parameter.
+fn shown[A: Show](x: A) -> String {
+  Show.show(x)
+}
+
 fn main() {
   # Arithmetic wraps around modulo 2^n; division, remainder and comparison are unsigned.
   a = u8("250")
@@ -77,6 +82,7 @@ fn main() {
   zs: List[UInt64] = [18446744073709551615, 1]
   dbg(largest(zs, 9223372036854775808))
   dbg("#{Pixel(level: 200, id: c)}")
+  dbg((Show.show(a), b.show(), shown(c), shown((a, b))))
   dbg(Pixel(level: 200, id: 1) < Pixel(level: 255, id: 0))
   dbg((name(c), name(0), name(7), level(255), level(0), level(a)))
   # UInt8.
