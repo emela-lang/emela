@@ -342,6 +342,101 @@ fn main() {
     }
 }
 
+/// A trait call in a generic function is resolved only at monomorphization. Before then the call
+/// may reach an impl that writes or divides, so the effect summary must include the impls and the
+/// law must decline the site (#856).
+#[test]
+fn a_trait_impl_that_writes_or_defects_deopts() {
+    let map_map = "\
+import Std.Array.{Array}
+
+trait Describe {
+  fn describe(self) -> Int {
+    0
+  }
+}
+
+type Cell2(v: Int)
+
+impl Cell2: Describe {
+  fn describe(self) {
+    dbg(\"d #{self.v}\")
+    10 / self.v
+  }
+}
+
+fn touch[A: Describe](x: A) -> A {
+  _ = x.describe()
+  x
+}
+
+fn measure[A: Describe](x: A) -> Int {
+  x.describe() + 100
+}
+
+fn run(a: Array[Cell2]) -> Array[Int] {
+  Array.map(Array.map(a, touch), measure)
+}
+
+fn main() {
+  dbg(run(Array.from_list([Cell2(v: 1), Cell2(v: 2)])))
+  ()
+}
+";
+    let fold_map = "\
+import Std.Array.{Array}
+
+trait Describe {
+  fn describe(self) -> Int {
+    0
+  }
+}
+
+type Cell2(v: Int)
+
+impl Cell2: Describe {
+  fn describe(self) {
+    dbg(\"d #{self.v}\")
+    10 / self.v
+  }
+}
+
+fn measure[A: Describe](x: A) -> Int {
+  x.describe() + 100
+}
+
+fn run(a: Array[Cell2]) -> Int {
+  Array.fold(Array.map(a, measure), 0, |acc, x| acc + x)
+}
+
+fn main() {
+  dbg(run(Array.from_list([Cell2(v: 1), Cell2(v: 2)])))
+  ()
+}
+";
+    for (id, source) in [
+        (LawId::ArrayMapMap, map_map),
+        (LawId::ArrayFoldMap, fold_map),
+    ] {
+        let (before, _) = fixture(source);
+        let (after, applied, stats) = apply(source, only(id));
+        assert_eq!(
+            applied,
+            0,
+            "{} fused a call whose impl is not quiet",
+            id.rule_id()
+        );
+        assert_eq!(stats.deopt, 1, "{}: {stats:?}", id.rule_id());
+        assert_eq!(counter(stats, id), 0, "{}", id.rule_id());
+        assert_eq!(
+            dump(&after),
+            dump(&before),
+            "{} changed the site",
+            id.rule_id()
+        );
+    }
+}
+
 /// A function value that is not a lambda literal or a top-level function has no visible body, so
 /// the law cannot prove it effect-free: a parameter deopts.
 #[test]
