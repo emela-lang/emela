@@ -20,13 +20,21 @@
 //!         and need not `dup` the argument. The B6 borrow facts prove that this is safe, but they
 //!         are only a necessary condition: a borrow also has to pay for itself. A borrowed
 //!         parameter saves the callee one drop and makes every caller keep its reference across
-//!         the call and drop it afterwards. It removes work only when the callee reads a counted
-//!         view out of the parameter (directly, or through other views) and does not consume that
-//!         view, because the owned convention would give the view its own `dup`/`drop` pair. When
-//!         every such view is consumed (stored, returned, or passed at an owned position), the
-//!         borrow only moves a drop and is cleared.
+//!         the call and drop it afterwards. It removes work in the callee when the callee reads
+//!         a counted view out of the parameter (directly, or through other views) and does not
+//!         consume that view, because the owned convention would give the view its own
+//!         `dup`/`drop` pair. It removes work at a call site when the caller passes a value it
+//!         does not own (one of its counted views, or one of its own borrowed parameters), because
+//!         the owned convention would make that caller `dup` the argument for the call. The second
+//!         reason counts only when the callee reads no counted view out of the parameter at all:
+//!         a callee that consumes every view it reads (stores, returns, or passes it at an owned
+//!         position) is one where the owned convention lets Perceus reuse the parameter's cell in
+//!         place, which outweighs a caller's `dup`. Any other position only moves a drop and is
+//!         cleared.
 //! Equation: keep a borrowed position  ⇒  ∃ counted view whose base chain reaches the parameter
-//!         and which no use consumes under the tentative signatures.
+//!         and which no use consumes under the tentative signatures, or no counted view reaches
+//!         the parameter and some direct call passes, at that position, a counted view of the
+//!         caller or a parameter the caller does not own under the tentative signatures.
 //! Preconditions: the module is at Stage::StateMachines; the borrow analysis answers `Known`; the
 //!         function has a body, is not exported, its value is never taken (no `FnRef`, no
 //!         `MakeClosure` of it), and it is not the environment slot of a lifted function.
@@ -48,12 +56,16 @@
 //!         passes owned arguments. A parameter position passed a counted argument at a call that
 //!         may suspend keeps the owned convention, because the caller's suspension frame was
 //!         built before this pass and does not save an argument the call leaves owned. A position
-//!         whose views are all consumed keeps the owned convention, because the borrow removes no
-//!         counting work. An external function has no body and no signature.
+//!         with views that are all consumed keeps the owned convention, because the borrow removes
+//!         no counting work and the owned parameter can be reused in place. A position with no
+//!         view that every caller passes an owned value keeps the owned convention, because the
+//!         borrow removes no `dup` at any call site. An external function has no body and no
+//!         signature.
 //! Budget: one borrow analysis of the module, one walk of every value to find the functions whose
 //!         value is taken, and the suspension cascade plus the C2 fixpoint. Each fixpoint round
-//!         walks the statements of every function with a borrowed position and clears at least one
-//!         slot, so there are at most as many rounds as borrowed slots.
+//!         walks the statements of every function once to collect the call sites that justify a
+//!         position and once more for the functions with a borrowed position, and clears at least
+//!         one slot, so there are at most as many rounds as borrowed slots.
 //! Measures: the signature is a fact, not a rewrite. [`BorrowReport`] counts the functions and
 //!         parameter slots of the final narrowed signature, and the call-site positions that
 //!         reference counting now borrows (the `dup`s it can remove);
@@ -277,18 +289,28 @@ pub fn insert_borrow_signature(m: &mut Module) -> BorrowReport {
 /// (C2).
 ///
 /// A borrowed parameter saves the callee one drop, but every caller then keeps its reference alive
-/// across the call and drops it afterwards. The borrow therefore pays only when the callee reads a
-/// counted view out of the parameter (directly, or through other views) and does not consume that
-/// view: under the owned convention the view would need its own `dup`/`drop` pair, and borrowing
-/// the base is what removes it. When every such view is consumed (stored, returned, passed at an
-/// owned position), the borrow moves a drop and removes nothing, so the position goes back to the
-/// owned convention.
+/// across the call and drops it afterwards. A position is kept when one of these holds:
+///
+/// - the callee reads a counted view out of the parameter (directly, or through other views) and
+///   does not consume that view: under the owned convention the view would need its own
+///   `dup`/`drop` pair, and borrowing the base is what removes it;
+/// - the callee reads no counted view out of the parameter at all, and some caller passes a value
+///   it does not own there ([`justified_by_callers`]): under the owned convention that caller
+///   would `dup` the argument for the call, and the borrow removes that `dup` and its `drop`.
+///
+/// A callee whose views of the parameter are all consumed (stored, returned, passed at an owned
+/// position) stays owned even when a caller would have to `dup`: the owned convention is what lets
+/// Perceus reuse the parameter's cell in place there, and that reuse saves more than the caller's
+/// pair. Any other position moves a drop and removes nothing, so it goes back to the owned
+/// convention.
 ///
 /// Only `true` slots are cleared, starting from the facts and the suspension cascade. Clearing a
-/// position can make a caller's view consumed at that call site, which can clear the caller's own
-/// position, so the rule repeats until no position changes. The number of positions is finite and
-/// every round clears at least one, so the loop terminates; the rounds are bounded by the total
-/// number of borrowed slots.
+/// position can make a caller's view consumed at that call site, or make a caller's parameter
+/// owned so that it no longer justifies its callee's position, which can clear more positions, so
+/// the rule repeats until no position changes. The callers' justification is recomputed every round
+/// from the tentative signatures; it only shrinks as slots are cleared. The number of positions is
+/// finite and every round clears at least one, so the loop terminates; the rounds are bounded by
+/// the total number of borrowed slots.
 fn clear_borrows_that_save_nothing(
     m: &mut Module,
     ids: &[FnId],
@@ -297,6 +319,7 @@ fn clear_borrows_that_save_nothing(
     // `value_uses` reads the tentative signatures to decide which call arguments are consumed.
     write_signatures(m, ids, signatures);
     loop {
+        let justified = justified_by_callers(m, ids, signatures);
         let mut to_clear: Vec<(FnId, Vec<usize>)> = Vec::new();
         for &id in ids {
             let f = &m.functions[id];
@@ -315,10 +338,20 @@ fn clear_borrows_that_save_nothing(
                 .iter()
                 .enumerate()
                 .filter(|&(i, _)| sig.get(i) == Some(&true))
-                .filter(|&(_, &p)| {
-                    !bases
+                .filter(|&(i, &p)| {
+                    let views: Vec<VarId> = bases
                         .keys()
-                        .any(|&view| !consumed.contains(&view) && reaches_base(&bases, view, p))
+                        .copied()
+                        .filter(|&view| reaches_base(&bases, view, p))
+                        .collect();
+                    // A view the callee reads and keeps: borrowing removes its `dup`/`drop`.
+                    if views.iter().any(|view| !consumed.contains(view)) {
+                        return false;
+                    }
+                    // A caller passes a value it does not own, and the callee stores nothing read
+                    // out of the parameter (a stored view is what the owned convention lets
+                    // Perceus reuse in place): borrowing removes the caller's `dup`.
+                    !(views.is_empty() && justified.contains(&(id, i)))
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -338,6 +371,55 @@ fn clear_borrows_that_save_nothing(
         }
         write_signatures(m, ids, signatures);
     }
+}
+
+/// The borrowed positions that some caller passes a value it does not own: one of its counted
+/// views, or one of its own borrowed parameters. Under the owned convention that caller would
+/// `dup` the argument for the call, so the borrow removes a `dup`/`drop` pair at that call site
+/// even when the callee reads no view out of the parameter.
+fn justified_by_callers(
+    m: &Module,
+    ids: &[FnId],
+    signatures: &FxHashMap<FnId, Vec<bool>>,
+) -> FxHashSet<(FnId, usize)> {
+    let mut out = FxHashSet::default();
+    for &caller_id in ids {
+        let caller = &m.functions[caller_id];
+        if caller.body.is_none() {
+            continue;
+        }
+        let views = view_bases(caller);
+        for (_, stmt) in caller.stmts.iter() {
+            let Stmt::Let {
+                value:
+                    Value::Call {
+                        callee: Callee::Direct(g),
+                        args,
+                        ..
+                    },
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            let Some(sig) = signatures.get(g) else {
+                continue;
+            };
+            let start = usize::from(m.functions[*g].env.is_some());
+            for (i, arg) in args.iter().enumerate().skip(start) {
+                let Operand::Var(v) = arg else {
+                    continue;
+                };
+                if sig.get(i) != Some(&true) || !crate::heap::rc::counted(caller, *v) {
+                    continue;
+                }
+                if views.contains_key(v) || !caller_owns(signatures, caller_id, caller, *v) {
+                    out.insert((*g, i));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The counted views of `f` and, for each, the variable it reads its value out of.
