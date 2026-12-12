@@ -300,7 +300,8 @@ impl Lower<'_, '_> {
             }
             Expected::Effect => matches!(kind, DefKind::Effect | DefKind::TypeParam),
             Expected::Error => matches!(kind, DefKind::Error | DefKind::TypeParam),
-            // A handler member in a layer is reported by type inference (E4105).
+            // Handlers, layers, and handler members (`E.M(...)`) are allowed in a layer
+            // (`[effect.layer]`).
             Expected::HandlerOrLayer => {
                 matches!(kind, DefKind::Handler | DefKind::Layer | DefKind::Member)
             }

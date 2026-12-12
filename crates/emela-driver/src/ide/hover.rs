@@ -233,12 +233,26 @@ fn capabilities_line(program: &TypedProgram, ty: &Ty, params: &[TyParam]) -> Str
                                 Supplier::Member { item, .. }
                                     if b.named && b.effect.def == effect =>
                                 {
-                                    let ExprKind::With { handlers, .. } = &hir.exprs[provider].kind
-                                    else {
-                                        return None;
-                                    };
-                                    let item = handlers.get(item)?;
-                                    Some(emela_types::member_as_written(hir, item).to_string())
+                                    match b.args {
+                                        emela_types::ArgsSource::Layer { layer, member } => Some(
+                                            emela_types::layer_member_as_written(
+                                                hir, layer, member,
+                                            )
+                                            .to_string(),
+                                        ),
+                                        emela_types::ArgsSource::Item(_) => {
+                                            let ExprKind::With { handlers, .. } =
+                                                &hir.exprs[provider].kind
+                                            else {
+                                                return None;
+                                            };
+                                            let item = handlers.get(item)?;
+                                            Some(
+                                                emela_types::member_as_written(hir, item)
+                                                    .to_string(),
+                                            )
+                                        }
+                                    }
                                 }
                                 _ => None,
                             })
@@ -852,22 +866,66 @@ fn param_binding_scope(
     None
 }
 
-/// `layer L { handlers in initialization order }`, plus `uses { R }` for dependencies unmet inside
-/// the layer (spec 8.5). `None` if `def` is not a layer.
+/// `layer L(p: T) { items in initialization order }`, plus `init fails E` when any item's init
+/// can fail, and `uses { R }` for dependencies unmet inside the layer (`[lsp.hover]`, spec 8.5).
+/// `None` if `def` is not a layer.
 pub(crate) fn layer_text(program: &TypedProgram, def: DefId) -> Option<String> {
     let hir = &program.hir;
     let types = &program.types;
+    let cons = &types.ty_table.cons;
     let layer = types.layers.get(def)?;
+    let params = types.sigs.layer_params(def).map(|p| {
+        let ps: Vec<String> = p
+            .labels
+            .iter()
+            .zip(&p.tys)
+            .map(|(l, ty)| {
+                format!(
+                    "{}: {}",
+                    l.as_deref().unwrap_or("_"),
+                    ty.display_with(cons, &[])
+                )
+            })
+            .collect();
+        format!("({})", ps.join(", "))
+    });
     let names: Vec<&str> = layer
-        .handlers
+        .items
         .iter()
-        .map(|&h| hir.defs[h].name.as_str())
+        .map(|item| match item {
+            emela_types::LayerHoverItem::Handler(h) => hir.defs[*h].name.as_str(),
+            emela_types::LayerHoverItem::Member(name) => name.as_str(),
+        })
         .collect();
-    let mut text = format!("layer {} {{ {} }}", hir.defs[def].name, names.join(", "));
+    let mut text = format!(
+        "layer {}{} {{ {} }}",
+        hir.defs[def].name,
+        params.unwrap_or_default(),
+        names.join(", ")
+    );
+    if !layer.fails.is_empty() {
+        text.push_str(&format!("\ninit fails {}", layer.fails.display(cons)));
+    }
     if !layer.uses.is_empty() {
+        let cap_names: Vec<emela_types::TyParam> = types
+            .sigs
+            .layer_params(def)
+            .map(|p| {
+                p.cap_names
+                    .iter()
+                    .map(|name| emela_types::TyParam {
+                        name: name.clone(),
+                        bounds: Vec::new(),
+                        traits: Vec::new(),
+                        kind: emela_types::ParamKind::Set,
+                        caps: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         text.push_str(&format!(
             "\nuses {}",
-            layer.uses.display_uses(&types.ty_table.cons, &[])
+            layer.uses.display_uses(cons, &cap_names)
         ));
     }
     Some(text)

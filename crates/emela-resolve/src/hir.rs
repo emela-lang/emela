@@ -799,7 +799,9 @@ pub struct HandlerOp {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayerItem {
-    /// Handlers or layers.
+    /// The parameters of the layer (`layer AppLive(db_url: String) { ... }`, `[effect.layer]`).
+    pub params: Vec<Param>,
+    /// Handlers, handler members, or layers.
     pub members: Vec<LayerMember>,
 }
 
@@ -807,7 +809,11 @@ pub struct LayerItem {
 pub struct LayerMember {
     pub res: Res,
     pub span: Span,
-    /// The arguments of the handler's init (`WorkerKv(binding: "KV")`).
+    /// A handler member of a capability parameter (`fs.Scratch()`, `[effect.layer]`). When set,
+    /// `res` is `Res::Err`, and type inference looks the member up in the capability's effect.
+    pub cap: Option<(ExprId, Label)>,
+    /// The arguments of the handler's init, handler member, or nested layer
+    /// (`WorkerKv(binding: "KV")`, `AppLive(db_url: url)`).
     pub args: Option<SupplyArgs>,
     /// The type arguments written (`InMemoryRepo[UserId, User]`, `[effect.layer]`). Empty when
     /// none are written.

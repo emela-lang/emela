@@ -1344,6 +1344,72 @@ fn catch_all_guarded(c: Bool) -> Int {
     ));
 }
 
+/// 8.5 `[effect.layer]`: parameterized layers and handler member items in layers.
+#[test]
+fn spec_8_5_layer() {
+    let out = render_bodies(
+        r#"
+effect Config {  # 補
+  fn get(k: String) -> String
+}
+effect Logger {  # 補
+  fn info(msg: String) -> ()
+}
+effect Clock {  # 補
+  fn now() -> Int
+}
+effect Users {  # 補
+  fn count() -> Int
+}
+effect Kv {  # 補
+  fn read(k: String) -> String
+}
+
+handler EnvConfig: Config {  # 補
+  fn get(k) { k }
+}
+handler ConsoleLogger: Logger {  # 補
+  fn info(msg) { () }
+}
+handler SystemClock: Clock {  # 補
+  fn now() { 0 }
+}
+handler PostgresUsers(url: String): Users {  # 補
+  init(url: String) { Self(url:) }
+  fn count() { 1 }
+}
+handler WorkerKv(binding: String): Kv {  # 補
+  init(binding: String) { Self(binding:) }
+  fn read(k) { self.binding }
+}
+
+fn read_db_url() -> String { "postgres://localhost/app" }  # 補
+fn run_server() -> () uses { Config, Logger, Clock, Users, Kv } { () }  # 補
+
+layer AppBase {
+  EnvConfig
+  ConsoleLogger
+  SystemClock
+}
+
+layer AppLive(db_url: String, kv: String) {
+  AppBase
+  PostgresUsers(url: db_url)
+  WorkerKv(binding: kv)
+}
+
+fn main() {
+  url = read_db_url()
+  with AppLive(db_url: url, kv: "cache") { run_server() }
+}
+"#,
+    );
+    assert!(
+        !out.contains("error") && !out.contains("Missing") && !out.contains("Mismatch"),
+        "spec 8.5 example should type-check cleanly:\n{out}"
+    );
+}
+
 /// 8.6 A closure whose R contains the capability of a named item, as the value of the `with`
 /// that made it, is E4405 (`[effect.escape]`). A closure used up inside the `with` is fine.
 #[test]

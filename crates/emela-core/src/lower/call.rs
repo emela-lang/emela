@@ -161,7 +161,7 @@ impl<'a> Lowerer<'a> {
                     _ => return Err(self.unsupported("handler member", span)),
                 },
             };
-            let Some((handler, effect, index)) = self.member_provider(member, &provider, &[])
+            let Some((handler, effect, index)) = self.member_provider(member, &provider, &[], None)
             else {
                 return Err(self.unsupported("handler member without a provider", span));
             };

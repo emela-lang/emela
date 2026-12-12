@@ -24,7 +24,8 @@ pub use check::export::{
 pub use check::program_types::{ProgramTypes, methods_of};
 pub use check::{CheckOptions, body_refs, check_program, check_program_with};
 pub use decl::layer::{
-    ArgsSource, LayerInfo, MemberProvider, Supplier, WithBind, WithInfo, member_as_written,
+    ArgsSource, LayerHoverItem, LayerInfo, LayerMemberOpened, MemberProvider, Supplier, WithBind,
+    WithInfo, layer_member_as_written, member_as_written,
 };
 pub use decl::lower::{TyTable, is_immediate_effect};
 pub use decl::signature::{InitParams, Signature, Signatures};

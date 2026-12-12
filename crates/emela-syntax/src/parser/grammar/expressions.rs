@@ -362,9 +362,9 @@ fn loop_param_list(p: &mut Parser<'_>) {
 }
 
 /// `lower_name "." type_name "(" [ args ] ")"`: a handler member of a capability as an item of
-/// `with` or on the right of `by` (`[grammar.expr]`). The arguments are required; without them,
-/// the error is reported and the item is still a SUPPLY.
-fn cap_member_supply(p: &mut Parser<'_>) {
+/// `with`, as an item of `layer`, or on the right of `by` (`[grammar.decl]`, `[grammar.expr]`).
+/// The arguments are required; without them, the error is reported and the item is still a SUPPLY.
+pub(super) fn cap_member_supply(p: &mut Parser<'_>) {
     let m = p.start();
     let c = p.start();
     p.bump_kind(LOWER_NAME);

@@ -13,7 +13,7 @@ handler Wrong: use {}
 handler Reads: use State[Int]
 `"x"` mismatch: expected `Int`, found `String`
 `value + 1` mismatch: expected `()`, found `Int`
-`One` DuplicateLayerEffect { layer: "Twice", effect: "State[Int]", first: "Zero", second: "One" }
+`One` DuplicateLayerEffect { layer: "Twice", effect: "State[Int]", first: "Zero", second: "One", is_member: false }
 --- R
 {     n = (use State[Int]).get()     ()   }: State[Int]
 (use State[Int]).get(): State[Int]

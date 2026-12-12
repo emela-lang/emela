@@ -113,6 +113,10 @@ pub(crate) struct BodyTypes {
     /// Layers → per member, the type arguments of a handler with type parameters
     /// (`[effect.layer]`).
     pub(crate) layer_ty_args: Vec<(DefId, Vec<Vec<Ty>>)>,
+    /// Layers → per member, the opened handler member if it is a handler member item.
+    pub(crate) layer_members: Vec<(DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>)>,
+    /// Layers → per member, the capability-set arguments passed to a nested layer.
+    pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
 }
 
 /// A handler operation body ([`BodyInfer::infer_handler`]), used when computing E and R.
@@ -166,6 +170,11 @@ pub(crate) struct HandlerFacts<'a> {
     pub(crate) fails: &'a ArenaMap<DefId, Row>,
     /// The type arguments of the members of layers (`[effect.layer]`).
     pub(crate) layer_ty_args: &'a ArenaMap<DefId, Vec<Vec<Ty>>>,
+    /// Opened handler members of layers inferred in earlier groups.
+    pub(crate) layer_members:
+        &'a ArenaMap<DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>>,
+    /// Capability-set arguments passed to nested layers inferred in earlier groups.
+    pub(crate) layer_cap_args: &'a ArenaMap<DefId, Vec<Vec<Row>>>,
 }
 
 /// State while inferring one group of definitions.
@@ -343,6 +352,12 @@ pub(crate) struct BodyInfer<'a> {
     /// Layers of this group → per member, the type arguments it gives a handler with type
     /// parameters.
     layer_insts: Vec<(DefId, Vec<items::ItemInst>)>,
+    /// Layers of this group → per member, the opened handler member if it is a handler member item.
+    layer_members: Vec<(DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>)>,
+    /// Layers of this group → per member, the capability-set arguments passed to a nested layer.
+    layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
+    /// `with` expressions → per item, the capability-set arguments passed to a parameterized layer.
+    with_layer_caps: SparseMap<ExprId, Vec<Vec<Row>>>,
     /// Effect sets required to be `Immediate` (`body/suspend.rs`).
     immediates: Vec<ImmediateObligation>,
     /// Types required to satisfy a trait by the constraints of instantiated type parameters,
@@ -478,6 +493,9 @@ impl<'a> BodyInfer<'a> {
             item_insts: SparseMap::new(),
             item_set_vars: Default::default(),
             layer_insts: Vec::new(),
+            layer_members: Vec::new(),
+            layer_cap_args: Vec::new(),
+            with_layer_caps: SparseMap::new(),
             immediates: Vec::new(),
             trait_obligations: Vec::new(),
             item_obligations: Vec::new(),
@@ -613,21 +631,40 @@ impl<'a> BodyInfer<'a> {
             return;
         }
         if let Some(Item::Layer(item)) = program.item(def) {
+            if let Some(params) = self.sigs.layer_params(def) {
+                let tys = params.tys.clone();
+                for (i, p) in item.params.iter().enumerate() {
+                    let ty = tys.get(i).cloned().unwrap_or(Ty::Error);
+                    self.set_local(p.local, ty);
+                }
+            }
             let mut insts = Vec::new();
+            let mut members = Vec::new();
+            let mut cap_args = Vec::new();
             let args = item
                 .members
                 .iter()
                 .map(|m| {
+                    if let Some((opened, args)) = self.infer_layer_member(m) {
+                        insts.push(items::ItemInst::default());
+                        members.push(opened);
+                        cap_args.push(Vec::new());
+                        return args;
+                    }
                     let mut inst = self.instantiate_item(m.res, &m.ty_args, m.span, true);
-                    let (args, _) =
+                    let (args, caps) =
                         self.infer_supply_args(m.res, m.args.as_ref(), m.span, &inst.args);
                     self.freeze(&mut inst);
                     insts.push(inst);
+                    members.push(None);
+                    cap_args.push(caps);
                     args
                 })
                 .collect();
             self.layer_args.push((def, args));
             self.layer_insts.push((def, insts));
+            self.layer_members.push((def, members));
+            self.layer_cap_args.push((def, cap_args));
             return;
         }
         let declared = match self.sigs.get(def) {
@@ -862,6 +899,45 @@ impl<'a> BodyInfer<'a> {
                 (layer, args)
             })
             .collect();
+        let layer_members = std::mem::take(&mut self.layer_members)
+            .into_iter()
+            .map(|(layer, members)| {
+                let members = members
+                    .into_iter()
+                    .map(|m| {
+                        m.map(|m| crate::decl::layer::LayerMemberOpened {
+                            member: m.member,
+                            provider: match m.provider {
+                                crate::decl::layer::MemberProvider::Effect(tag) => {
+                                    crate::decl::layer::MemberProvider::Effect(
+                                        tag.map_args(|a| self.ctx.resolve(a)),
+                                    )
+                                }
+                                p => p,
+                            },
+                            effects: m
+                                .effects
+                                .into_iter()
+                                .map(|t| t.map_args(|a| self.ctx.resolve(a)))
+                                .collect(),
+                            uses: self.ctx.resolve_row(&m.uses),
+                            fails: self.ctx.resolve_row(&m.fails),
+                        })
+                    })
+                    .collect();
+                (layer, members)
+            })
+            .collect();
+        let layer_cap_args = std::mem::take(&mut self.layer_cap_args)
+            .into_iter()
+            .map(|(layer, members)| {
+                let members = members
+                    .into_iter()
+                    .map(|rows| rows.iter().map(|r| self.ctx.resolve_row(r)).collect())
+                    .collect();
+                (layer, members)
+            })
+            .collect();
 
         let exprs = resolve_all(&mut self.ctx, &self.exprs);
         let mut errors = SparseMap::default();
@@ -923,6 +999,8 @@ impl<'a> BodyInfer<'a> {
             layer_args: self.layer_args,
             with_ty_args,
             layer_ty_args,
+            layer_members,
+            layer_cap_args,
         }
     }
 

@@ -299,11 +299,16 @@ impl Diagnostic {
                 )
             }
             DiagnosticKind::InvalidUpdateTarget { name, found } => {
-                help = Some(
-                    "only a type, an error, or a handler with fields (one constructor) can be updated"
-                        .to_owned(),
-                );
+                if !matches!(*found, "handler" | "layer") {
+                    help = Some(
+                        "only a type, an error, or a handler with fields (one constructor) can be updated"
+                            .to_owned(),
+                    );
+                }
                 let message = match name {
+                    Some(name) if matches!(*found, "handler" | "layer") => {
+                        format!("{found} `{name}` cannot be updated")
+                    }
                     Some(name) => format!("cannot update {found} `{name}` with `..`"),
                     None => format!("cannot update an {found} with `..`"),
                 };

@@ -1,6 +1,6 @@
 //! Declarations (spec 17.3).
 
-use super::expressions::{block, expr, supply};
+use super::expressions::{block, cap_member_supply, expr, supply};
 use super::types::{
     effect_type_args, effects_and_errors, old_uses_clause_on_next_line, path, ret_type, type_,
     uses_clause,
@@ -755,15 +755,20 @@ fn handler_decl(p: &mut Parser<'_>, m: Marker) {
     m.complete(p, HANDLER_DECL);
 }
 
-/// `"layer" type_name "{" supply { sep supply } "}"`
+/// `"layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"`
 fn layer_decl(p: &mut Parser<'_>, m: Marker) {
     p.bump_kind(LAYER_KW);
     decl_name(p, TYPE_NAME);
+    if p.at(L_PAREN) {
+        param_list(p);
+    }
     let list = p.start();
     if p.expect(L_BRACE) {
         separated_items(p, "handlers", |p, m| {
             m.abandon(p);
-            if p.at(TYPE_NAME) {
+            if p.at(LOWER_NAME) && p.nth(1) == DOT {
+                cap_member_supply(p);
+            } else if p.at(TYPE_NAME) {
                 supply(p);
             } else {
                 p.err_recover(

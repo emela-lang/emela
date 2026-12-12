@@ -385,6 +385,7 @@ impl Lowerer<'_> {
         member: DefId,
         provider: &emela_types::MemberProvider,
         earlier: &[(super::EffectKey, Local)],
+        cap_override: Option<Local>,
     ) -> Option<(Expr, crate::ir::EffectId, usize)> {
         let (value, tag) = match provider {
             emela_types::MemberProvider::Effect(tag) => {
@@ -399,7 +400,10 @@ impl Lowerer<'_> {
                 let Some(Ty::Cap(tags, _)) = self.types.exprs.get(*cap).cloned() else {
                     return None;
                 };
-                let value = self.expr(*cap);
+                let value = match cap_override {
+                    Some(l) => Expr::Var(l),
+                    None => self.expr(*cap),
+                };
                 self.cap_table(value, &tags, member)?
             }
         };

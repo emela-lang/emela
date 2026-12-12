@@ -1271,6 +1271,12 @@ fn main() {
         "member_items_without_a_name",
         include_str!("../../emela-codegen-c/tests/programs/member_items_without_a_name.emel"),
     ),
+    // `[effect.layer]`, `[dyn.with]`: parameterized layers, nested layers, partial/full
+    // overriding, and handler member items (`E.M(...)`, `c.M(...)`).
+    (
+        "layer_parameters",
+        include_str!("../../emela-codegen-c/tests/programs/layer_parameters.emel"),
+    ),
     // `[api.std.array]`: the same programs as the JS and C parity tests.
     (
         "array",

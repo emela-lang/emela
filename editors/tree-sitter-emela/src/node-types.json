@@ -1835,6 +1835,16 @@
             "named": true
           }
         ]
+      },
+      "parameters": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "parameters",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
@@ -2539,6 +2549,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "member_supply",
+          "named": true
+        },
         {
           "type": "supply",
           "named": true

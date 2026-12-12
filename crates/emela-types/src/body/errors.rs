@@ -423,6 +423,9 @@ impl BodyInfer<'_> {
                         );
                         row.extend(&fails);
                     }
+                    if let Some(fails) = &entry.member_fails {
+                        row.extend(fails);
+                    }
                 }
                 // Opening a handler member fails as its init may (`[type.rules]`), unless a later
                 // item overrides the item and it is not opened (`[effect.with]`).
@@ -979,16 +982,14 @@ impl BodyInfer<'_> {
     /// The layer item whose arguments are being reported.
     fn layer_arg(&self, layer: DefId, member: usize) -> LayerArg {
         let program = self.program;
-        let handler = match program.item(layer) {
-            Some(Item::Layer(item)) => match item.members[member].res {
-                Res::Def(h) => program.defs[h].name.clone(),
-                _ => SmolStr::new("?"),
-            },
-            _ => SmolStr::new("?"),
-        };
+        let handler = crate::decl::layer::layer_member_as_written(program, layer, member);
         LayerArg {
             layer: program.defs[layer].name.clone(),
-            handler,
+            handler: if handler.is_empty() {
+                SmolStr::new("?")
+            } else {
+                handler
+            },
         }
     }
 

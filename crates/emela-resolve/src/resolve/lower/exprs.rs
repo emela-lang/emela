@@ -1003,7 +1003,7 @@ impl Lower<'_, '_> {
     /// layer, an effect, or a handler member of an effect, of a label or of a capability
     /// (`[effect.with]`, `[effect.label]`). `None` for a handler member of a capability without
     /// the name of the member.
-    fn supplied(&mut self, s: &ast::Supply, expected: Expected) -> Option<Supplied> {
+    pub(super) fn supplied(&mut self, s: &ast::Supply, expected: Expected) -> Option<Supplied> {
         // `fs.Open(path)`: the member is looked up in the effect of the capability by type
         // inference.
         if let Some((cap, member)) = s.cap_member() {
@@ -1628,19 +1628,19 @@ fn pattern_field(path: &ast::Path) -> SmolStr {
 }
 
 /// What a supply names ([`Lower::supplied`]): the fields of [`WithItem`] for one side of `by`.
-struct Supplied {
-    res: Res,
+pub(super) struct Supplied {
+    pub(super) res: Res,
     /// Where the item is written: the whole of `fs.Open(p)` for a handler member of a
     /// capability, and the path otherwise.
-    span: Span,
+    pub(super) span: Span,
     /// Where what it names is written, without the arguments: `fs.Open` and the path. The right
     /// of `by` is reported here.
-    name_span: Span,
+    pub(super) name_span: Span,
     /// For a handler member named through a label (`Audit.Open(p)`), the label.
-    label: Option<DefId>,
+    pub(super) label: Option<DefId>,
     /// For a handler member of a capability (`fs.Open(p)`), the capability expression and the
     /// name of the member.
-    cap: Option<(ExprId, Label)>,
-    args: Option<SupplyArgs>,
-    ty_args: Vec<TypeId>,
+    pub(super) cap: Option<(ExprId, Label)>,
+    pub(super) args: Option<SupplyArgs>,
+    pub(super) ty_args: Vec<TypeId>,
 }

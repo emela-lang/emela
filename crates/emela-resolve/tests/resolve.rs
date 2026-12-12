@@ -2228,6 +2228,88 @@ handler Fs: Files {
     insta::assert_snapshot!(diagnostics);
 }
 
+/// `[effect.layer]`: layer parameters are in scope in the layer's item arguments and `c.M(...)`
+/// receivers; duplicate parameters are E2109; trailing `..` in layer arguments is E2111; label
+/// handler members (`L.M(...)`) are rejected in a layer.
+#[test]
+fn layer_parameters_and_member_items() {
+    let ok = run(&[(
+        "main.emel",
+        r##"effect ReadFile {
+  fn read() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+  handler Scratch(): ReadFile
+}
+
+handler MemFiles: Files {
+  handler Open(path: String): ReadFile {
+    init(path: String) { Self(path:) }
+    fn read() { self.path }
+  }
+  handler Scratch(): ReadFile {
+    init { Self }
+    fn read() { "" }
+  }
+}
+
+layer AppFiles(conf: String, fs: use Files) {
+  MemFiles
+  Files.Open(path: conf)
+  fs.Scratch()
+}
+"##,
+    )]);
+    assert!(
+        !ok.contains("== diagnostics"),
+        "expected no diagnostics, got:\n{ok}"
+    );
+    assert!(ok.contains("Main.Files.Open(..)"));
+    assert!(ok.contains("fs#4.Scratch(..)"));
+
+    let errs = run(&[(
+        "main.emel",
+        r##"effect ReadFile {
+  fn read() -> String
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+effect AuditFiles of Files
+
+layer Dup(x: String, x: Int) {
+  Files.Open(path: x)
+}
+
+layer LabelMember(p: String) {
+  AuditFiles.Open(path: p)
+}
+
+fn main() {
+  u = "a"
+  with LabelMember(p: u, ..u) { () }
+}
+"##,
+    )]);
+    let diags = errs.split("== diagnostics\n").nth(1).unwrap_or_default();
+    assert!(
+        diags.contains("`x` is bound twice"),
+        "missing E2109:\n{diags}"
+    );
+    assert!(
+        diags.contains("expected handler or layer, found effect `AuditFiles`"),
+        "missing label member error:\n{diags}"
+    );
+    assert!(
+        diags.contains("layer `LabelMember` cannot be updated"),
+        "missing E2111:\n{diags}"
+    );
+}
+
 /// Experimental `option-error-operators` (`[error.escape]`, `[fn.loop]`): `e!` and `e?` keep
 /// their operand, the `T` of `e?T?` is resolved as an error of a fails clause (a type parameter
 /// or another kind of name is E2106), and a call to the name of a loop expression in the operand

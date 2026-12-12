@@ -327,14 +327,15 @@ module.exports = grammar({
       optional($._modifiers),
       'layer',
       field('name', $.type_identifier),
+      optional(field('parameters', $.parameters)),
       field('body', $.supply_list),
     ),
 
     supply_list: $ => seq(
       '{',
       optional(seq(
-        $.supply,
-        repeat(seq(choice(',', $._newline), $.supply)),
+        choice($.supply, $.member_supply),
+        repeat(seq(choice(',', $._newline), choice($.supply, $.member_supply))),
         optional(choice(',', $._newline)),
       )),
       '}',
