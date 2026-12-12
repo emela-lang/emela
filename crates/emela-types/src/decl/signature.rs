@@ -37,6 +37,8 @@ pub struct InitParams {
     /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with that runs
     /// the init decides them (`[effect.handler]`).
     pub caps: usize,
+    /// The parameter name for each capability set `Bound(0)` and on, for hover (`[lsp.hover]`).
+    pub cap_names: Vec<SmolStr>,
 }
 
 /// Also holds the effect tags that handlers implement and the parameters of their inits.
@@ -407,7 +409,7 @@ impl Default for Signatures {
 /// inferred from the body, except for an external function, which has no body: there they are
 /// empty (`[ext.boundary]`, a hidden set variable is taken as empty). A fn with a body and no
 /// `uses` clause is `None` too, since R is inferred (spec 9.3). For a fn without a body
-/// (`@external`, `@intrinsic`), an omitted `use` means an empty R.
+/// (`@external`, `@intrinsic`), an omitted `uses` means an empty R.
 ///
 /// An external function has the External of its module in R and in the functions it returns
 /// ([`add_external`], `[effect.external]`).
@@ -796,7 +798,7 @@ fn op_signature(
         Row::from_elems((0..param_caps.len()).map(|i| RowElem::Bound((defs.len() + i) as u32)));
     // A task started through a built-in effect may use the effect itself (to start a sibling),
     // and that is provided by the same group, not from outside (`[task.group]`): a function-typed
-    // parameter whose `use` names the effect's set type parameter also gets the effect with its
+    // parameter whose `uses` names the effect's set type parameter also gets the effect with its
     // own type parameters (`start[A](f: fn() -> A fails E uses { TaskGroup[E, R], R })`).
     // Inclusion then only requires the task's `TaskGroup` arguments to be contained in the
     // group's.
@@ -1062,7 +1064,7 @@ fn own_tag(ty_table: &TyTable, effect: DefId, n: usize) -> Tag {
     Tag::with_args(effect, args)
 }
 
-/// Adds `own` to the `use` of a function type that names one of the effect's set type
+/// Adds `own` to the `uses` of a function type that names one of the effect's set type
 /// parameters (the first `n` scheme parameters).
 ///
 /// Without it, the task's `TaskGroup[?e, ?r]` would become a lower bound of `?r` itself: the
@@ -1493,10 +1495,16 @@ fn init_params(
             }
         })
         .collect();
+    let found = caps.found();
+    let cap_names = found
+        .iter()
+        .map(|(_, name)| crate::ty::cap_param_name(name).into())
+        .collect();
     InitParams {
         tys,
         labels: param_labels(program, params),
-        caps: caps.found().len(),
+        caps: found.len(),
+        cap_names,
     }
 }
 

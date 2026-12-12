@@ -1,7 +1,7 @@
 ---
 title: Guards, the operand of `!` and the expression of assert are positions with the expected type Bool
 authors: [somnicattus]
-status: accepted
+status: implemented
 issue:
 touches: [fn.match, fn.operator, test.assert, type.rules]
 requires: []

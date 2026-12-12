@@ -112,6 +112,7 @@ fn errors_are_classified_like_js_and_c() {
     dbg(outcome(|| fs.write_text("e/nowhere/x.txt", "x")))
     dbg(outcome(|| fs.write_text("e/sub", "x")))
     dbg(outcome(|| fs.append_text("e/nowhere/x.txt", "x")))
+    dbg(outcome(|| fs.append_text("e/sub", "x")))
     dbg(outcome(|| { _ = fs.list_directory("e/missing") }))
     dbg(outcome(|| { _ = fs.list_directory("e/f.txt") }))
     dbg(outcome(|| fs.create_directory("e/f.txt")))
@@ -128,9 +129,97 @@ fn errors_are_classified_like_js_and_c() {
     assert_eq!(
         run.stderr,
         "\"FileNotFound\"\n\"IsADirectory\"\n\"FileNotFound\"\n\"FileNotFound\"\n\
-         \"IsADirectory\"\n\"FileNotFound\"\n\"FileNotFound\"\n\"NotADirectory\"\n\
-         \"NotADirectory\"\n\"NotADirectory\"\n\"FileNotFound\"\n\"DirectoryNotEmpty\"\n"
+         \"IsADirectory\"\n\"FileNotFound\"\n\"IsADirectory\"\n\"FileNotFound\"\n\
+         \"NotADirectory\"\n\"NotADirectory\"\n\"NotADirectory\"\n\"FileNotFound\"\n\
+         \"DirectoryNotEmpty\"\n"
     );
+}
+
+/// `[async-lower][method]descriptor.open-at` receives its parameters through a canonical ABI
+/// record: `self` (u32 @ 0), `path-flags` (u8 @ 4), `path` (ptr/len @ 8, 12), `open-flags`
+/// (u8 @ 16), and `descriptor-flags` (u8 @ 17). Storing `open-flags` and `descriptor-flags` as
+/// 4-byte words at 16 and 20 zeroes byte 17 and leaves `flags` empty on every host.
+#[test]
+fn open_at_packs_flags_at_canonical_abi_offsets() {
+    use wasmparser::{Operator, Parser, Payload, TypeRef};
+
+    let bytes = compile_checked(
+        "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    _ = (use FileSystem).read_text(\"a.txt\")\n  }\n}\n",
+    );
+    let mut in_main = false;
+    let mut open_at_idx = None;
+    let mut checked = false;
+    for payload in Parser::new(0).parse_all(&bytes) {
+        match payload.unwrap() {
+            Payload::ModuleSection { .. } => in_main = true,
+            Payload::End(_) if in_main => break,
+            _ if !in_main => {}
+            Payload::ImportSection(reader) => {
+                let mut func_idx = 0u32;
+                for import in reader.into_imports() {
+                    let import = import.unwrap();
+                    if matches!(import.ty, TypeRef::Func(_)) {
+                        if import.module == "wasi:filesystem/types@0.3.0"
+                            && import.name == "[async-lower][method]descriptor.open-at"
+                        {
+                            open_at_idx = Some(func_idx);
+                        }
+                        func_idx += 1;
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let Some(target) = open_at_idx else {
+                    continue;
+                };
+                let ops: Vec<Operator<'_>> = body
+                    .get_operators_reader()
+                    .unwrap()
+                    .into_iter()
+                    .map(|op| op.unwrap())
+                    .collect();
+                let Some(call_pos) = ops.iter().position(
+                    |op| matches!(op, Operator::Call { function_index } if *function_index == target),
+                ) else {
+                    continue;
+                };
+                let Operator::I32Const { value: params } = ops[call_pos - 2] else {
+                    panic!("expected params base address before open-at call");
+                };
+                let has_store8 = |offset: i32, expected: fn(&Operator<'_>) -> bool| {
+                    ops[..call_pos]
+                        .windows(3)
+                        .any(|w| match (&w[0], &w[1], &w[2]) {
+                            (
+                                Operator::I32Const { value: addr },
+                                val,
+                                Operator::I32Store8 { memarg },
+                            ) => {
+                                (*addr as u32 as u64 + memarg.offset)
+                                    == (params + offset) as u32 as u64
+                                    && expected(val)
+                            }
+                            _ => false,
+                        })
+                };
+                assert!(
+                    has_store8(4, |op| matches!(op, Operator::I32Const { value: 1 })),
+                    "path-flags must be stored as u8 at params + 4"
+                );
+                assert!(
+                    has_store8(16, |op| matches!(op, Operator::LocalGet { local_index: 2 })),
+                    "open-flags must be stored as u8 at params + 16"
+                );
+                assert!(
+                    has_store8(17, |op| matches!(op, Operator::LocalGet { local_index: 3 })),
+                    "descriptor-flags must be stored as u8 at params + 17"
+                );
+                checked = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(checked, "did not find fs_open calling open-at");
 }
 
 #[test]

@@ -175,8 +175,8 @@ pub enum DiagnosticKind {
         deprecated: bool,
         field: SmolStr,
     },
-    /// An effect name in a type position (E2110). The type of a capability value cannot be
-    /// written in source (spec 8.2).
+    /// An effect name in a type position (E2110, spec 8.2). The type of a capability of the effect
+    /// is written `use E`, which the help suggests.
     EffectAsType { name: SmolStr },
     /// The same name bound twice in one pattern or parameter list (E2109).
     DuplicateBinding {
@@ -229,7 +229,8 @@ pub enum Expected {
     WithItem,
     /// The left of `by` in `with L by P`.
     Label,
-    /// The right of `by` in `with L by P`.
+    /// The right of `by` in `with L by P`: a handler, an effect, or a handler member
+    /// (`[effect.label]`). A handler member is not named in the message, as for `WithItem`.
     HandlerOrEffect,
     /// `fail e`, escape arms, the `fails` clause.
     Error,

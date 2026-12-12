@@ -435,6 +435,123 @@ fn main() {
     assert_eq!(stats.deopt, 1, "{stats:?}");
 }
 
+/// The declarations of the `uses { Config }` fusion: an effect with an operation, a handler for
+/// it, a step whose body looks pure but whose signature takes the evidence table, and a pure step.
+const CONFIG_HEADER: &str = "\
+effect Config {
+  fn url() -> String
+}
+
+handler Env: Config {
+  fn url() { \"db\" }
+}
+
+fn noisy(x: Int) -> Int uses { Config } {
+  x + 1
+}
+
+fn twice(x: Int) -> Int {
+  x * 2
+}
+";
+
+/// A step that uses an effect only by declaration still takes an evidence table. The composed
+/// lambda takes the table of the outer call and passes it on, so the law fuses the
+/// top-level-function shape and the lambda wrapper around it. `apply` verifies the result: the
+/// composed call passes one argument per parameter, which is what the issue saw go wrong.
+#[test]
+fn a_step_that_takes_an_evidence_table_is_fused() {
+    let map_map = format!(
+        "\
+{CONFIG_HEADER}
+fn run(xs: List[Int]) -> List[Int] uses {{ Config }} {{
+  List.map(List.map(xs, noisy), twice)
+}}
+
+fn main() {{
+  with Env {{ dbg(run([1, 2])) }}
+}}
+"
+    );
+    let fold_map = format!(
+        "\
+{CONFIG_HEADER}
+fn run(xs: List[Int]) -> Int uses {{ Config }} {{
+  List.fold(List.map(xs, noisy), 0, |a, b| a + b)
+}}
+
+fn main() {{
+  with Env {{ dbg(run([1, 2])) }}
+}}
+"
+    );
+    let map_map_lambda = format!(
+        "\
+{CONFIG_HEADER}
+fn run(xs: List[Int]) -> List[Int] uses {{ Config }} {{
+  List.map(List.map(xs, |x| noisy(x)), twice)
+}}
+
+fn main() {{
+  with Env {{ dbg(run([1, 2])) }}
+}}
+"
+    );
+    for (id, source) in [
+        (LawId::MapMap, map_map),
+        (LawId::FoldMap, fold_map),
+        (LawId::MapMap, map_map_lambda),
+    ] {
+        let (before, _) = fixture(&source);
+        let (after, applied, stats) = apply(&source, only(id));
+        assert_eq!(
+            applied,
+            1,
+            "{} did not fuse a step that takes an evidence table: {stats:?}",
+            id.rule_id()
+        );
+        assert_eq!(counter(stats, id), 1, "{}: {stats:?}", id.rule_id());
+        assert_ne!(
+            dump(&after),
+            dump(&before),
+            "{} left a fused step unchanged",
+            id.rule_id()
+        );
+    }
+}
+
+/// A step that declares a failure but whose body cannot fail cannot be called with `fails`
+/// false, which is the mark the composed call carries, so the law declines.
+#[test]
+fn a_step_that_declares_a_failure_deopts() {
+    let source = "\
+error Boom
+
+fn maybe(x: Int) -> Int fails Boom {
+  x + 1
+}
+
+fn twice(x: Int) -> Int {
+  x * 2
+}
+
+fn run(xs: List[Int]) -> List[Int] fails Boom {
+  List.map(List.map(xs, maybe), twice)
+}
+
+fn main() {
+  dbg(run([1, 2]) escape {
+    Boom -> [0]
+  })
+}
+";
+    let (before, _) = fixture(source);
+    let (after, applied, stats) = apply(source, only(LawId::MapMap));
+    assert_eq!(applied, 0, "the law fused a declared failure: {stats:?}");
+    assert!(stats.deopt >= 1, "{stats:?}");
+    assert_eq!(dump(&after), dump(&before));
+}
+
 /// The inner call is matched by identity, in the map lowering recorded, not by its name. A module
 /// cannot define a function called `List.map` (the module name `List` is reserved), so the way a
 /// same-named function could reach the IR is a lowering that did not record it as the bundles

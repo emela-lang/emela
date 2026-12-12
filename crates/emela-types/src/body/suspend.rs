@@ -14,7 +14,7 @@
 //!   must have no suspend fn and not be Async, and each set type parameter must have an
 //!   `Immediate` bound. Set variables not yet generalized get the `Immediate` bound when they are
 //!   generalized.
-//! - Invisible sets from an omitted `use` on a function-typed parameter of an external function
+//! - Invisible sets from an omitted `uses` on a function-typed parameter of an external function
 //!   carry an `Immediate` bound (callbacks must be Immediate, spec 9.5), so the same mechanism
 //!   checks them.
 //! - The body of an fn operation implementation must either have an Immediate R or contain no
@@ -315,8 +315,8 @@ impl BodyInfer<'_> {
                 // Opening a suspend handler member as an item of `with` may suspend, there and
                 // where the `with` ends (`[effect.decl]`).
                 if let ExprKind::With { handlers, .. } = &program.exprs[expr].kind {
-                    for item in handlers {
-                        if let Some(call) = self.suspending_member_item(item) {
+                    for (i, item) in handlers.iter().enumerate() {
+                        if let Some(call) = self.suspending_member_item(expr, handlers, i) {
                             self.diags.push(Diagnostic {
                                 span: Some(item.span),
                                 kind: report(call),
@@ -410,9 +410,21 @@ impl BodyInfer<'_> {
         })
     }
 
-    /// Why the item of `with` `item` may suspend: it opens a `suspend handler` member.
-    fn suspending_member_item(&self, item: &WithItem) -> Option<SuspendingCall> {
-        let member = self.member_item(item)?;
+    /// Why the `i`-th item of the `with` `expr` may suspend: it opens a `suspend handler` member,
+    /// and no later item overrides it (`[effect.with]`).
+    fn suspending_member_item(
+        &self,
+        expr: ExprId,
+        items: &[WithItem],
+        i: usize,
+    ) -> Option<SuspendingCall> {
+        let member = self.member_item(&items[i])?;
+        let insts = self.item_insts(expr, items);
+        let entries =
+            crate::decl::layer::with_entries(self.program, self.sigs, self.ty_table, items, &insts);
+        if !crate::decl::layer::item_evaluated(self.program, &entries, items, &insts, i) {
+            return None;
+        }
         self.suspending_member(member)
     }
 
@@ -730,8 +742,8 @@ impl BodyInfer<'_> {
                 // the with releases it (`[effect.decl]`).
                 let opened = state;
                 let after = self.after_resume(*body, resume, state);
-                for item in handlers {
-                    if let Some(call) = self.suspending_member_item(item)
+                for (i, item) in handlers.iter().enumerate() {
+                    if let Some(call) = self.suspending_member_item(expr, handlers, i)
                         && let Some((at, passed)) = opened.or(after)
                     {
                         self.diags.push(Diagnostic {

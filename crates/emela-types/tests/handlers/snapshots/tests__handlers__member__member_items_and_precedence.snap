@@ -1,0 +1,15 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "run(r#\"\nerror Bad\n\neffect Audit of Files\n\nfn arg() -> String fails Bad uses { Console } { \"a\" }\n\nhandler Plain: ReadFile {\n  fn read(max) { max }\n}\n\nhandler Counting: Console {\n  fn print_line(s) {\n    file <- ReadFile\n    _ = file.read(1)\n  }\n}\n\nfn first() -> Int uses { ReadFile } {\n  file <- ReadFile\n  file.read(1)\n}\n\nfn overridden() {\n  with Files.Open(arg()), Plain { first() }\n}\n\nfn overriding() -> Int fails Missing uses { Files } {\n  with Plain, Files.Open(\"a\") { first() }\n}\n\nfn meets_after() -> () fails Missing uses { Files } {\n  with Files.Open(\"a\"), Counting {\n    console <- Console\n    console.print_line(\"x\")\n  }\n}\n\nfn meets_before() -> () fails Missing uses { Files } {\n  with Counting, Files.Open(\"a\") {\n    console <- Console\n    console.print_line(\"x\")\n  }\n}\n\nfn named() -> Int fails Missing uses { Files, ReadFile } {\n  with f = Files.Open(\"a\") { first() + f.read(1) }\n}\n\nfn label_overridden() -> Int {\n  with Audit by MemFiles, Audit.Open(\"a\"), Plain { first() }\n}\n\nfn label_used() -> Int fails Missing uses { Files } {\n  with Audit by Files, Audit.Open(\"a\") { first() }\n}\n\"#)"
+---
+arg: fn() -> String fails Bad uses { Console }
+first: fn() -> Int uses { ReadFile }
+overridden: fn() -> Int
+overriding: fn() -> Int fails Missing uses { Files }
+meets_after: fn() -> () fails Missing uses { Files }
+meets_before: fn() -> () fails Missing uses { Files }
+named: fn() -> Int fails Missing uses { ReadFile, Files }
+  f: use ReadFile
+label_overridden: fn() -> Int
+label_used: fn() -> Int fails Missing uses { Files }
+`Audit by MemFiles` UnusedLabelProvider { label: "Audit" }

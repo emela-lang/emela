@@ -1,6 +1,7 @@
 //! Handler checks and stateful handlers.
 
 use super::{render_effects, render_handlers};
+use crate::common::render_bodies;
 
 /// Handler checks (spec 8.4): every operation implemented exactly once, parameter counts from the
 /// effect, operation body E within the declared fails. A handler with fields needs init.
@@ -303,6 +304,57 @@ fn outside() {
   with a = Files.Open("a"), Quiet {
     a.read(1)
   }
+}
+"#
+    ));
+}
+
+/// A handler member opened inside an init through a capability (`fs.Open(path: p)`) takes the
+/// member's parameter names as argument names, as when it is opened through the name of its
+/// effect (`[fn.args]`, `[effect.handler]`, issue #1064): written out of order, the arguments go
+/// to the parameters of those names, and a name the member does not have is E3103.
+#[test]
+fn handler_members_opened_through_a_capability_take_argument_names() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect ReadFile {
+  fn read() -> Int
+}
+
+effect Files {
+  handler Open(path: String, max: Int): ReadFile
+}
+
+handler Named(inner: use ReadFile): ReadFile {
+  init(fs: use Files) {
+    Self(inner: fs.Open(path: "kept", max: 1))
+  }
+
+  fn read() { self.inner.read() }
+}
+
+handler Reordered(inner: use ReadFile): ReadFile {
+  init(fs: use Files) {
+    Self(inner: fs.Open(max: 1, path: "kept"))
+  }
+
+  fn read() { self.inner.read() }
+}
+
+handler ByName(inner: use ReadFile): ReadFile {
+  init {
+    Self(inner: Files.Open(max: 1, path: "kept"))
+  }
+
+  fn read() { self.inner.read() }
+}
+
+handler Misnamed(inner: use ReadFile): ReadFile {
+  init(fs: use Files) {
+    Self(inner: fs.Open(pth: "kept", max: 1))
+  }
+
+  fn read() { self.inner.read() }
 }
 "#
     ));

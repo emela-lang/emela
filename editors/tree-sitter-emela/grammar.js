@@ -649,15 +649,22 @@ module.exports = grammar({
 
     loop_parameters: $ => seq('(', commaSep($.named_argument), ')'),
 
-    // `src = Files.Open(path)`, `f = fs.Open(path)` ([effect.with]).
+    // `src = Files.Open(path)`, `f = fs.Open(path)` ([effect.with]). The provider after `by` is
+    // read as the item before it: `Source by Files.Open(path)` and `Source by fs.Open(path)`
+    // ([effect.label]).
     with_item: $ => seq(
       optional(seq(field('name', $.identifier), '=')),
       choice($.supply, $.member_supply),
       optional(seq(
         'by',
-        field('provider', $.type_reference),
-        optional(field('type_arguments', $.type_arguments)),
-        optional(field('arguments', $.arguments)),
+        choice(
+          seq(
+            field('provider', $.type_reference),
+            optional(field('type_arguments', $.type_arguments)),
+            optional(field('arguments', $.arguments)),
+          ),
+          field('provider', $.member_supply),
+        ),
       )),
     ),
 

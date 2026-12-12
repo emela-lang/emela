@@ -101,13 +101,19 @@
 //!
 //! # Induction variables
 //!
-//! [`inductions`] reports an [`Induction`] for a loop variable when every one of its `Recur`
-//! arguments is `Var(x) + const` (or `const + Var(x)`, or `Var(x) - const`) with the same constant,
-//! and its initial interval is bounded. `iterations` is `Some(n)` only when the loop body is a
-//! `let*`-wrapped `if` whose continuation condition compares the variable with a point bound that
-//! does not depend on the loop, the step is not 0, there is exactly one `Recur` site, and the
+//! [`inductions`] reports at most one [`Induction`] per loop variable when every one of its
+//! `Recur` arguments is `Var(x) + const` (or `const + Var(x)`, or `Var(x) - const`) with the same
+//! constant, and its initial interval is a point. `iterations` is `Some(n)` only when the loop body
+//! is a `let*`-wrapped `if` whose continuation condition compares the variable with a point bound
+//! that does not depend on the loop, the step is not 0, there is exactly one `Recur` site, and the
 //! counter does not wrap before the guard fails. Otherwise `iterations` is `None` and only the
-//! step is promised. A variable whose step is not constant gets no entry at all.
+//! step is promised. A variable whose initial interval is not a point or whose step is not
+//! constant gets no entry, so a consumer treats it as Top.
+//!
+//! A loop nested in another is evaluated once per round of the enclosing loop's fixed point. Each
+//! evaluation replaces the entries of its variables, so the entry that remains is the one from the
+//! last (settled) round. The earlier rounds are narrower than any value the program can reach;
+//! they are not published. If the settled round cannot prove an entry, the variable has none.
 //!
 //! # Status
 //!
@@ -460,7 +466,8 @@ pub fn of_function(m: &Module, f: FnId) -> Fact<FnRanges> {
 
 /// The induction variables of the loops of `f`.
 ///
-/// `Known` with one entry per recognised induction variable; a loop whose step is not constant
+/// `Known` with at most one entry per loop variable, published from the last visit of its loop. A
+/// loop whose step is not constant, or whose initial interval is not a point at that visit,
 /// contributes nothing. See [`Induction`] for when `iterations` is `Some`.
 pub fn inductions(m: &Module, f: FnId) -> Fact<Vec<Induction>> {
     match of_function(m, f) {
@@ -813,6 +820,11 @@ impl<'a> Ctx<'a> {
     }
 
     /// Reports the induction variables of a loop whose fixed point is known.
+    ///
+    /// A loop nested in another is visited once per round of the enclosing fixed point. The visit
+    /// that remains is the last one, whose environment is that fixed point, so the entries of
+    /// earlier rounds are removed: a consumer must not see an interval narrower than the values
+    /// the program can reach. A variable the settled visit cannot prove gets no entry.
     fn record_inductions(
         &mut self,
         vars: &'a [Local],
@@ -821,9 +833,9 @@ impl<'a> Ctx<'a> {
         body: &'a Expr,
         pre_env: &Env,
     ) {
-        if sites.is_empty() {
-            return;
-        }
+        // Drop the entries of the previous visit of this loop. Keeping them would let a consumer
+        // combine an early, narrower round with the settled one.
+        self.inductions.retain(|entry| !vars.contains(&entry.var));
         for (index, var) in vars.iter().enumerate() {
             let init = init_intervals[index];
             if init.as_point().is_none() {

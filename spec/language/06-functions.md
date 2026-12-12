@@ -14,18 +14,18 @@ fn map[A, B](xs: List[A], f: fn(A) -> B) -> List[B] { ... }
 pub fn find(id: Int) -> User fails NotFound uses { Users } { ... }
 ```
 
-- In a top-level fn and a local fn (6.9), the parameter types are written (omitting them is a compile error (E3006)). In a loop expression (6.8) they are not written; they are inferred. In an anonymous function they can be omitted. The return type, `fails`, and `uses` can be omitted. The meaning when they are omitted is defined in 7.4 and 9.3.
+- In a top-level fn and a local fn (6.9), the parameter types are written (omitting them is a compile error (E3006)). In a loop expression (6.8) they are not written; they are inferred. In an anonymous function they can be omitted. In an fn in an impl or a handler they can be omitted as well, since the declaration of the trait or the effect gives them (10.2, 8.4). The return type, `fails`, and `uses` can be omitted. The meaning when they are omitted is defined in 7.4 and 9.3.
 - A call determines the type parameters of a top-level fn only from the type of the fn: the parameter types, the return type, the fails clause and the uses clause, including inside function types and in the type arguments of named types. When the return type, the fails clause or the uses clause is omitted, the inferred one is used (in `fn f[A](x: Int) { none: Option[A] = None; none }` the return type is inferred as `Option[A]`, so A appears in it). A type parameter that does not appear in the type of the fn is never determined, so the compiler warns (W3002) at that type parameter in the list. A bound (`[A: Show]`) and type annotations inside the body do not count as appearing. Ordinary type parameters and set type parameters are treated alike.
 - The body is a block, and the value of the last expression is the return value. There is no `return`.
 - An anonymous function is written `|x| x + 1`. The parameters are written between `|` and `|`, separated by `,` (`|acc, x| acc + x`). An anonymous function without parameters is written with the token `||` (`|| fetch(1)`). Parameter types can be omitted. There is no annotation of the return type.
 - The body is one expression and extends as far to the right as possible: it includes `|>`, binary operators, and postfix `match` and `escape`. It ends where an expression ends: at a `,` or a closing bracket, at the end of a statement, and at the end of an arm. A body of several statements is a block, `|x| { ... }`. A `{` after the parameter list always starts a block, because records and constructors are written with parentheses (5.1).
 - Since the body takes everything to its right, an anonymous function that is called, piped, or used as the left operand of an operator is enclosed in parentheses (`(|x| x + 1)(2)`).
 - `fn` is written only in declarations, local fns (6.9) and function types. `fn(...)` in an expression is a compile error (E1405).
-- A parameter of an anonymous function can be a pattern instead of a name (`|(key, value)| ...`, `|acc, _| acc`, `|Request(url:, ..)| url`). A type, when written, comes after the pattern (`|(a, b): (Int, Int)| a + b`).
+- A parameter of an anonymous function, and of an fn in an impl or a handler (10.2, 8.4), can be a pattern instead of a name (`|(key, value)| ...`, `|acc, _| acc`, `|Request(url:, ..)| url`). A type, when written, comes after the pattern (`|(a, b): (Int, Int)| a + b`).
   - A parameter pattern is limited, as for bindings, to patterns that always match (6.3, E3108).
-  - `|p| body` means the same as `|t| { p = t; body }`. Parameters are matched from left to right. Binding the same name in two parameters is a compile error (E2109).
-  - Inside the parameter list, a `|` at bracket depth zero closes the list. A parameter type whose error set has two or more items is enclosed in parentheses (`|f: (fn() -> Int fails Timeout | Refused)| f()`).
-  - The parameters of top-level fns, local fns, fns in impls and handlers, and operations of traits and effects are limited to names. This is because a parameter name also serves as the label of a named argument (6.2) and as the link to the declaration. Values of anonymous functions have no parameter names and are called by position only (6.2), so making a parameter a pattern loses nothing.
+  - `|p| body` means the same as `|t| { p = t; body }`, and `fn f(p) body` in an impl or a handler the same as `fn f(t) { p = t; body }`. Parameters are matched from left to right. Binding the same name in two parameters is a compile error (E2109).
+  - Inside the parameter list of an anonymous function, a `|` at bracket depth zero closes the list. A parameter type whose error set has two or more items is enclosed in parentheses (`|f: (fn() -> Int fails Timeout | Refused)| f()`).
+  - The parameters of top-level fns, local fns, and operations of traits and effects are limited to names. This is because a parameter name also serves as the label of a named argument (6.2). Values of anonymous functions have no parameter names and are called by position only (6.2), and an fn in an impl or a handler is called with the labels of the declaration it implements (10.2, 8.2), so making their parameters patterns loses nothing.
 
 - A top-level fn, a local fn, and a constructor with fields become function values when their names are written without calling them (`List.map(xs, Some)`).
 
@@ -59,7 +59,7 @@ pairs: List[(String, Int)] = List.zip(names, scores)
 
 - A binding is written `pattern = expr`. There is no declaration keyword. A local fn (6.9) is also a binding of its name.
 - Variables are immutable, and there is no reassignment. Binding the same name again makes the new binding visible from then on.
-- A binding pattern is limited to patterns that always match. The same holds for parameter patterns of anonymous functions (6.1). Matching that can fail is written with match. The check is the same as the exhaustiveness check (6.5), and the error shows examples of the missing patterns.
+- A binding pattern is limited to patterns that always match. The same holds for parameter patterns of anonymous functions and of fns in impls and handlers (6.1). Matching that can fail is written with match. The check is the same as the exhaustiveness check (6.5), and the error shows examples of the missing patterns.
 - The value of a block `{ ... }` is the value of its last expression.
 - Bindings inside a block are not generalized, and neither are local fns. Only top-level functions and consts are polymorphic.
 - A binding of an anonymous function (`f = |x| x + 1`) is not generalized, is called with positional arguments only (6.2), and cannot refer to itself, because the name is visible only after the binding.
@@ -154,7 +154,7 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 
 | Rank | Kind | Operators | Associativity |
 |---|---|---|---|
-| 1 | Postfix | `f(x)` `x.name` | |
+| 1 | Postfix | `f(x)` `x.name` `x?` `x!` | |
 | 2 | Unary | `!x` `-x` | |
 | 3 | Multiplicative | `*` `/` `%` | Left associative |
 | 4 | Additive | `+` `-` | Left associative |
@@ -164,12 +164,15 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 | 8 | Pipe | `\|>` | Left associative |
 | 9 | escape and match | `expr escape { ... }` `expr match { ... }` | Left associative |
 
-- Arithmetic operators can be used only on Int, Int64, and Float (otherwise E3003). Both sides MUST have the same type, and there is no implicit conversion.
+- Arithmetic operators can be used only on Int, Int64, UInt8, UInt, UInt64 and Float (otherwise E3003). Both sides MUST have the same type, and there is no implicit conversion.
+- Unary minus can be used only on Int, Int64 and Float. Unary minus on UInt8, UInt or UInt64 is a compile error (E3003); write `0 - x` instead.
+- On UInt8, UInt and UInt64, `+`, `-` and `*` wrap around modulo 2^n, where n is the width of the type (`0 - 1` is the largest value); `/` and `%` are the quotient and the remainder of unsigned division; and `<` `<=` `>` `>=` compare unsigned values.
 - If the type of an operand of an arithmetic operator or unary minus is still undetermined after inference of the definition finishes, it is Int. There are no type parameters that abstract over numeric types.
-- There are no bitwise operators. They are written with core functions (`Int.bit_and`, `Int.bit_or`, `Int.bit_xor`, `Int.bit_not`, `Int.shift_left`, `Int.shift_right` (sign-preserving), and `Int.shift_right_unsigned`; Int64 has the same ones). They can be written with a pipe, as in `flags |> Int.bit_and(MASK)`.
-- The shift amount of the shift functions is Int, even in the Int64 versions. A negative shift amount is a defect. A shift amount at least the width of the type (32 or 64) shifts out all bits: `shift_left` and `shift_right_unsigned` give 0, and `shift_right` gives 0 or -1 depending on the sign (the amount is not taken modulo the width). The result of `shift_right_unsigned` is read as a signed value (`Int.shift_right_unsigned(-1, 0)` is -1).
-- `==` and `!=` can be used on types that satisfy Eq, and ordering comparisons on types that satisfy Ord.
+- There are no bitwise operators. They are written with core functions (`Int.bit_and`, `Int.bit_or`, `Int.bit_xor`, `Int.bit_not`, `Int.shift_left`, `Int.shift_right` (sign-preserving), and `Int.shift_right_unsigned`; Int64 has the same ones, and UInt8, UInt and UInt64 have them without `shift_right_unsigned`, since their `shift_right` fills with 0). They can be written with a pipe, as in `flags |> Int.bit_and(MASK)`.
+- The shift amount of the shift functions is Int, even in the versions for the other integer types. A negative shift amount is a defect. A shift amount at least the width of the type (8, 32 or 64) shifts out all bits: `shift_left` and `shift_right_unsigned` give 0, and `shift_right` gives 0 or -1 depending on the sign (the amount is not taken modulo the width). The result of `shift_right_unsigned` is read as a signed value (`Int.shift_right_unsigned(-1, 0)` is -1).
+- `==` and `!=` can be used on types that satisfy Eq, and ordering comparisons on types that satisfy Ord and on Float, which does not satisfy Ord and whose `<` `<=` `>` `>=` are built-in operators (`[trait.builtin]`).
 - The operand of `!` is a position with the expected type Bool (`[type.rules]`), so its type is Bool or Never. The type of `!x` is Bool.
+- Experimental (`option-error-operators`). Postfix `?`, `?T?` and `!` have Rank 1 precedence (tighter than unary `!x`, comparisons, and `|>`). Thus `!flag_opt!` parses as `!(flag_opt!)`, `count > 0!` as `count > (0!)`, `s |> Int.parse?ParseError?` as `s |> (Int.parse?ParseError?)`, and `users.find(id)! |> format_user` as `(users.find(id)!) |> format_user`. Likewise `x == opt!` parses as `x == (opt!)`, not `(x == opt)!`. Both operands of a comparison have the same type, so for `opt: Option[A]` the first reading needs `x: A` and the second `x: Option[A]`; unless an operand has type Never, at most one of them is well typed, and the same holds for `?` and for `Result` and `Bool`. When the written form is a type mismatch, the help of E3001 suggests the parenthesized form. A line break MUST NOT precede postfix `?` or `!`, or the name or the closing `?` of `?T?` (`[lex.continuation]`).
 - `a && b` is the same as `if a { b } else { False }`, and `a || b` is the same as `if a { True } else { b }` (`[fn.if]`). So the type of the whole is Bool, and the right side is evaluated only when the left side does not determine the result.
 - Operators cannot be defined for user-defined types. Write a function instead, such as `Money.add(a, b)`.
 - `+` cannot be used to concatenate strings. Use interpolation (`"#{a}#{b}"`) or `String.concat`.
@@ -196,6 +199,8 @@ The tail positions are the following.
 - The body of each arm of a match in tail position, and the last expression of a block in tail position
 
 An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`), so both branches of an if in tail position and the right-hand side of `&&` and `||` in tail position are also tail positions.
+
+- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either, and the linter treats a call there as a call inside the target of an escape. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
 
 The following are not tail positions.
 

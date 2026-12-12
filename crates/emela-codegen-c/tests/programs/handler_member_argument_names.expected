@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+--- stderr
+"open a"
+"open b"
+21

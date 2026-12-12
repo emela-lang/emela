@@ -755,6 +755,61 @@ fn copy(src: use ReadFile, dst: use ReadFile + WriteFile) -> () {
       (unit))))
 
 ==================
+Handler members without a name and on the right of `by`
+==================
+fn f(fs: use Files) {
+  with Files.Open(p), fs.Open(p), Source by Files.Open(p), s = Sink by fs.Open(p) { () }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (capability_type
+          (type_reference
+            (type_identifier)))))
+    (block
+      (with_expression
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)
+              (type_identifier))
+            (arguments
+              (identifier))))
+        (with_item
+          (member_supply
+            (identifier)
+            (type_identifier)
+            (arguments
+              (identifier))))
+        (with_item
+          (supply
+            (type_reference
+              (type_identifier)))
+          (type_reference
+            (type_identifier)
+            (type_identifier))
+          (arguments
+            (identifier)))
+        (with_item
+          (identifier)
+          (supply
+            (type_reference
+              (type_identifier)))
+          (member_supply
+            (identifier)
+            (type_identifier)
+            (arguments
+              (identifier))))
+        (block
+          (unit))))))
+
+==================
 Capability-bound types and borrowed parameters
 ==================
 type Task[A] uses TaskGroup

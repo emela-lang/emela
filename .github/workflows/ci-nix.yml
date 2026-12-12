@@ -1,0 +1,25 @@
+name: CI / Nix
+
+# The flake (flake.nix, nix/). Called from ci.yml.
+#
+# Evaluates every output and builds the release binary package, which fetches the pinned tarballs
+# and checks their hashes in nix/versions.json. The source build is left out: it compiles the
+# whole compiler, which the Rust jobs already do.
+
+on:
+  workflow_call:
+
+jobs:
+  nix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - name: Evaluate the flake
+        run: nix flake check --no-build --all-systems
+      - name: Build the release binary package
+        run: nix build .#emela --print-build-logs

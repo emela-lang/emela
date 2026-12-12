@@ -377,9 +377,13 @@ impl BodyInfer<'_> {
                     &insts,
                 );
                 let mut row = Row::empty();
+                let evaluated: Vec<bool> = (0..handlers.len())
+                    .map(|i| {
+                        crate::decl::layer::item_evaluated(program, &entries, handlers, &insts, i)
+                    })
+                    .collect();
                 for (i, item) in handlers.iter().enumerate() {
-                    let initialized =
-                        crate::decl::layer::item_evaluated(program, &entries, handlers, i);
+                    let initialized = evaluated[i];
                     for arg in crate::decl::layer::item_args(item) {
                         let arg_row = self.expr_row(arg);
                         if initialized {
@@ -397,18 +401,25 @@ impl BodyInfer<'_> {
                             row.extend(&fails);
                             continue;
                         }
+                        // An error of init can record a capability init receives: it is the
+                        // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
+                        let rows = self.item_cap_rows(expr, entry.args);
                         let fails = self.instantiate_facts(
                             fails,
                             &entry.ty_args,
+                            &rows,
                             crate::ty::SetKind::Errors,
                         );
                         row.extend(&fails);
                     }
                 }
-                // Opening a handler member fails as its init may (`[type.rules]`).
-                for (_, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
-                    row.extend(&f.fails);
+                // Opening a handler member fails as its init may (`[type.rules]`), unless a later
+                // item overrides the item and it is not opened (`[effect.with]`).
+                for (i, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
+                    if evaluated[i] {
+                        row.extend(&f.fails);
+                    }
                 }
                 row
             }

@@ -247,12 +247,12 @@ fn arm(p: &mut Parser<'_>) {
 }
 
 /// `"with" with_item { "," with_item } block`,
-/// `with_item = [ lower_name "=" ] supply [ "by" by_right ]`,
-/// `by_right = type_ref [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]`, read as a supply
+/// `with_item = [ lower_name "=" ] supply [ "by" by_right ]`, `by_right = supply`
 ///
 /// An item bound to a name (`src = Files.Open("in.txt")`, `[effect.with]`) is wrapped in a
 /// WITH_BIND that holds the name, `=` and the item. A handler member of a capability
-/// (`fs.Open(path)`) is a SUPPLY whose first child is a CAP_MEMBER instead of a PATH.
+/// (`fs.Open(path)`) is a SUPPLY whose first child is a CAP_MEMBER instead of a PATH, on either
+/// side of `by` (`Source by fs.Open(path)`, `[effect.label]`).
 fn with_expr(p: &mut Parser<'_>) {
     p.bump_kind(WITH_KW);
     loop {
@@ -270,7 +270,9 @@ fn with_expr(p: &mut Parser<'_>) {
             if p.at_contextual_kw("by") {
                 let m = target.precede(p);
                 p.bump();
-                if p.at(TYPE_NAME) {
+                if p.at(LOWER_NAME) && p.nth(1) == DOT {
+                    cap_member_supply(p);
+                } else if p.at(TYPE_NAME) {
                     supply(p);
                 } else {
                     p.expect(TYPE_NAME);
@@ -344,8 +346,8 @@ fn loop_param_list(p: &mut Parser<'_>) {
 }
 
 /// `lower_name "." type_name "(" [ args ] ")"`: a handler member of a capability as an item of
-/// `with` (`[grammar.expr]`). The arguments are required; without them, the error is reported
-/// and the item is still a SUPPLY.
+/// `with` or on the right of `by` (`[grammar.expr]`). The arguments are required; without them,
+/// the error is reported and the item is still a SUPPLY.
 fn cap_member_supply(p: &mut Parser<'_>) {
     let m = p.start();
     let c = p.start();

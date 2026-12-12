@@ -155,34 +155,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
-        run: |
-          # Wait for the required checks, then add the pull request to the merge queue with the
-          # `enqueuePullRequest` mutation ("Merge when ready"). `gh pr merge` cannot be used: on a
-          # branch that requires the merge queue it always enables auto-merge, which the repository
-          # does not allow. `expectedHeadOid` makes the queue refuse a commit pushed after HEAD_OID.
-          sleep 20
-          for _ in $(seq 120); do
-            buckets="$(gh pr checks "$TARGET" --repo "$REPO" --required --json bucket \
-              --jq '[.[].bucket] | unique | join(" ")' 2>/dev/null || true)"
-            case " $buckets " in
-              *" fail "* | *" cancel "*) echo "::error::a required check failed: $buckets"; exit 1 ;;
-              "  " | *" pending "*) ;;
-              *)
-                id="$(gh pr view "$TARGET" --repo "$REPO" --json id --jq .id)"
-                # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-                gh api graphql -f id="$id" -f oid="$HEAD_OID" -f query='
-                  mutation($id: ID!, $oid: GitObjectID!) {
-                    enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) {
-                      mergeQueueEntry { state }
-                    }
-                  }'
-                exit 0
-                ;;
-            esac
-            sleep 15
-          done
-          echo "::error::the required checks did not finish in 30 minutes"
-          exit 1
+        run: scripts/ci/enqueue.sh "$TARGET" "$HEAD_OID"
 
       - name: Report a failure
         if: failure()

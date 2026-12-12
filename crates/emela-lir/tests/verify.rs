@@ -804,6 +804,37 @@ fn reference_counts() {
     assert_eq!(kinds(&m, &b.finish()), [ErrorKind::StageViolation]);
 }
 
+/// A view of a live local base may be borrowed without a reference only when reference counting
+/// recorded it in `rc_local_bases` for the local-base rule. An unmarked view is still reported, so
+/// the relaxation does not hide a missing reference when the rule is off or did not prove it.
+#[test]
+fn a_local_base_view_needs_the_marker_to_be_borrowed_without_a_reference() {
+    let (fx, mut m) = module();
+    m.stage = Stage::RefCounted;
+    let mut b = FnBuilder::new(&m.core, "local_base");
+    b.set_ret(TypeId::INT);
+    let root = b.assign(
+        "root",
+        fx.ints,
+        Value::List {
+            elems: vec![int(1), int(2)],
+            tail: None,
+        },
+    );
+    // The view owns no reference of its own; its base keeps the value alive while `t` is read.
+    let t = b.assign("t", fx.ints, Value::ListTail(root));
+    let h = b.assign("h", TypeId::INT, Value::ListHead(t));
+    b.stmt(Stmt::Drop(root));
+    b.term(Term::Return(Some(h.into())));
+    let mut f = b.finish();
+    assert_eq!(kinds(&m, &f), [ErrorKind::RcImbalance]);
+    f.rc_local_bases.insert(t);
+    assert!(
+        verify_function(&m, &f).is_empty(),
+        "a marked local-base view is kept alive by its base"
+    );
+}
+
 trait DropStmt {
     fn stmt_drop(&mut self, v: emela_lir::VarId);
 }

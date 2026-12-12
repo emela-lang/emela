@@ -25,17 +25,20 @@ The following words act as keywords only in the positions shown. In any other po
 | `derive` | The end of a type, enum, or error declaration, and the body of a trait |
 | `init` `release` | The body of a handler |
 | `of` `default` | Label declarations (8.9) |
-| `by` | with items (8.9) |
+| `by` | with items (8.9), and after the name of an fn in an impl or a handler (10.2, 8.4) |
 
 ## 3.3 Reserved for the future `[kw.future]`
 
-The following words have no syntax, but they cannot be used as identifiers either.
+The following words have no syntax, but they cannot be used as identifiers either. A word is kept here so that a later version can give it syntax, or a diagnostic that shows how the same thing is written, without breaking programs. A word can be kept here although no syntax for it is planned.
 
-`var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw` `async` `yield` `defer` `macro` `mod`
+`var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw` `async` `yield` `defer` `macro` `mod` `finally` `break` `continue` `for` `null` `nil` `typeof`
+
+Until 0.30, `finally`, `break`, `continue`, `for`, `null`, `nil` and `typeof` can be used as identifiers, and each such use is reported with the warning W1001. From 0.30 they are reserved as the other words are.
 
 ## 3.4 Not keywords `[kw.non-keyword]`
 
 - `True`, `False`, `Some`, and `None` are constructors of enums in the Prelude.
+- Experimental (`option-error-operators`). `Ok` and `Err` are constructors of `Result` in the Prelude (`[api.result]`).
 - `panic`, `todo`, and `dbg` are functions in the Prelude.
 - `resume` is the conventional name given to a handler parameter.
 - `Immediate`, `Async`, `Eq`, and similar names are the names of built-in Traits and effects.

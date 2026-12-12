@@ -1,0 +1,95 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+warning[W1001]: `nil` will be a reserved word
+   ╭─[ main.emel:1:10 ]
+   │
+ 1 │ type Box(nil: Int)
+   │          ─┬─  
+   │           ╰─── 
+───╯
+   = help: rename it; `nil` is reserved from 0.30
+
+warning[W1001]: `typeof` will be a reserved word
+   ╭─[ main.emel:3:4 ]
+   │
+ 3 │ fn typeof(for: Int) -> Int {
+   │    ───┬──  
+   │       ╰──── 
+───╯
+   = help: rename it; `typeof` is reserved from 0.30
+
+warning[W1001]: `for` will be a reserved word
+   ╭─[ main.emel:3:11 ]
+   │
+ 3 │ fn typeof(for: Int) -> Int {
+   │           ─┬─  
+   │            ╰─── 
+───╯
+   = help: rename it; `for` is reserved from 0.30
+
+warning[W1001]: `null` will be a reserved word
+   ╭─[ main.emel:4:3 ]
+   │
+ 4 │   null = Box(nil: for)
+   │   ──┬─  
+   │     ╰─── 
+───╯
+   = help: rename it; `null` is reserved from 0.30
+
+warning[W1001]: `nil` will be a reserved word
+   ╭─[ main.emel:4:14 ]
+   │
+ 4 │   null = Box(nil: for)
+   │              ─┬─  
+   │               ╰─── 
+───╯
+   = help: rename it; `nil` is reserved from 0.30
+
+warning[W1001]: `for` will be a reserved word
+   ╭─[ main.emel:4:19 ]
+   │
+ 4 │   null = Box(nil: for)
+   │                   ─┬─  
+   │                    ╰─── 
+───╯
+   = help: rename it; `for` is reserved from 0.30
+
+warning[W1001]: `null` will be a reserved word
+   ╭─[ main.emel:5:3 ]
+   │
+ 5 │   null.nil
+   │   ──┬─  
+   │     ╰─── 
+───╯
+   = help: rename it; `null` is reserved from 0.30
+
+warning[W1001]: `nil` will be a reserved word
+   ╭─[ main.emel:5:8 ]
+   │
+ 5 │   null.nil
+   │        ─┬─  
+   │         ╰─── 
+───╯
+   = help: rename it; `nil` is reserved from 0.30
+
+warning[W1001]: `typeof` will be a reserved word
+   ╭─[ main.emel:9:7 ]
+   │
+ 9 │   dbg(typeof(for: 1))
+   │       ───┬──  
+   │          ╰──── 
+───╯
+   = help: rename it; `typeof` is reserved from 0.30
+
+warning[W1001]: `for` will be a reserved word
+   ╭─[ main.emel:9:14 ]
+   │
+ 9 │   dbg(typeof(for: 1))
+   │              ─┬─  
+   │               ╰─── 
+───╯
+   = help: rename it; `for` is reserved from 0.30
+
+10 warnings

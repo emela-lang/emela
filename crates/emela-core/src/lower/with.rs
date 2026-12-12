@@ -66,9 +66,8 @@ impl<'a> Lowerer<'a> {
             }
             hs.push((bind.supplier.clone(), own));
         }
-        // Whether each provider provides its effect by name; an item that opens a handler member,
-        // or a bound item a later one overrides, is reached only through its name
-        // (`[effect.with]`).
+        // Whether each provider provides its effect by name; a bound item is reached only through
+        // its name (`[effect.with]`).
         let named: Vec<bool> = info.binds.iter().map(|b| b.named).collect();
         // Labels declared `default`, provided by the provider of their base (issue #255).
         let defaults: Vec<(EffectKey, usize)> = info
@@ -99,6 +98,10 @@ impl<'a> Lowerer<'a> {
         // is marked released when the `with` ends. Each bind of the handler refers to its own.
         // (handler, where its arguments are) → the tuple and its handlers.
         let mut tuples: Vec<((DefId, ArgsSource), Local, Vec<Local>)> = Vec::new();
+        // An item that opens a handler member of several effects has a bind for each of them,
+        // and opens it once, at its first bind, as a handler of several effects is initialized
+        // (`[effect.with]`): the index of the item → the tuple it opened and the handlers in it.
+        let mut opened_parts: Vec<(usize, Local, Vec<Local>)> = Vec::new();
         // The items of groups and backgrounds (`lower/fiber.rs`).
         let mut tasks: Vec<TaskItem> = Vec::new();
         for (i, (supplier, own)) in hs.iter().enumerate() {
@@ -122,8 +125,17 @@ impl<'a> Lowerer<'a> {
                 // Opening a handler member (`lower/member.rs`): the pair of the handler value and
                 // its release, then the handler value bound with that release.
                 Supplier::Member {
-                    member, provider, ..
+                    member,
+                    provider,
+                    item,
                 } => {
+                    if let Some((_, _, parts)) = opened_parts.iter().find(|(k, _, _)| k == item) {
+                        let part = parts[self.member_part(*member, &info.binds[i].effect)];
+                        let l = self.module.local("h", handler_ty);
+                        locals.push(l);
+                        binds.push(WithBind::new(l, Expr::Var(part)));
+                        continue;
+                    }
                     let earlier: Vec<(EffectKey, Local)> = hs[..i]
                         .iter()
                         .zip(&locals)
@@ -157,7 +169,6 @@ impl<'a> Lowerer<'a> {
                         _ => unreachable!("a member's operation returns a pair"),
                     };
                     let l = self.module.local("h", h_ty);
-                    locals.push(l);
                     let release = Expr::Call {
                         callee: Callee::Indirect(Box::new(super::member::tuple_get(
                             pair,
@@ -173,11 +184,14 @@ impl<'a> Lowerer<'a> {
                     let value = super::member::tuple_get(pair, 0, 2, h_ty, &mut self.module);
                     // A handler member of several effects opens the tuple of their handlers
                     // (`[effect.handler]`): the tuple gets the release, and each handler in it is
-                    // marked released, as at an item of a handler of several effects.
-                    if let Type::Tuple(parts) = self.module.ty(h_ty).clone() {
+                    // marked released, as at an item of a handler of several effects. Each bind
+                    // refers to the handler of its effect; a name bound to the item is the tuple
+                    // unless it is bound through a label (below).
+                    if let Type::Tuple(tys) = self.module.ty(h_ty).clone() {
                         binds.push(WithBind::cleanup(l, value, &op.name, release));
-                        let n = parts.len();
-                        for (k, ty) in parts.into_iter().enumerate() {
+                        let n = tys.len();
+                        let mut parts = Vec::with_capacity(n);
+                        for (k, ty) in tys.into_iter().enumerate() {
                             let part = self.module.local("h", ty);
                             let value = super::member::tuple_get(l, k, n, ty, &mut self.module);
                             binds.push(WithBind::managed(
@@ -186,9 +200,16 @@ impl<'a> Lowerer<'a> {
                                 &op.name,
                                 Expr::Lit(Lit::Unit),
                             ));
+                            parts.push(part);
                         }
+                        let k = self.member_part(*member, &info.binds[i].effect);
+                        let own = self.module.local("h", handler_ty);
+                        binds.push(WithBind::new(own, Expr::Var(parts[k])));
+                        locals.push(own);
+                        opened_parts.push((*item, l, parts));
                         continue;
                     }
+                    locals.push(l);
                     binds.push(WithBind::managed(l, value, &op.name, release));
                     continue;
                 }
@@ -421,17 +442,24 @@ impl<'a> Lowerer<'a> {
             ));
         }
         // A name bound to an item is the handler value of that item (`[effect.with]`): the tuple
-        // of a handler of several effects.
+        // of a handler of several effects. Through a label (`x = L by H`), it is the capability
+        // of L, the handler of the bind's effect (`[effect.label]`).
         for (b, &l) in info.binds.iter().zip(&locals) {
             if let ArgsSource::Item(origin) = b.args
-                && let Some(local) = items.get(origin).and_then(|item| item.bind)
+                && let Some(item) = items.get(origin)
+                && let Some(local) = item.bind
             {
                 let value = match &b.supplier {
+                    _ if item.by.is_some() => l,
                     Supplier::Handler(h) => tuples
                         .iter()
                         .find(|(k, _, _)| *k == (*h, b.args))
                         .map_or(l, |(_, all, _)| *all),
-                    _ => l,
+                    Supplier::Member { item, .. } => opened_parts
+                        .iter()
+                        .find(|(k, _, _)| k == item)
+                        .map_or(l, |(_, all, _)| *all),
+                    Supplier::Effect(_) => l,
                 };
                 self.locals.insert(local, value);
             }
@@ -533,6 +561,23 @@ impl<'a> Lowerer<'a> {
             Ty::Cap(tags, _) => tags,
             _ => unreachable!("a capability type"),
         }
+    }
+
+    /// The position of the handler of `effect` in the tuple of the handlers that the handler
+    /// member `member` of several effects opens: the order of effects(M) in `Ty::Cap`. For a
+    /// label (`L by F.M(a)`), that of its underlying effect (`[effect.label]`).
+    pub(super) fn member_part(&self, member: DefId, effect: &Tag) -> usize {
+        let base = self.types.sigs.base_of(effect).def;
+        let tags = match self.types.sigs.get(member).map(|s| &s.scheme.ty) {
+            Some(Ty::Fn(f)) => match &f.ret {
+                Ty::Cap(tags, _) => tags.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        tags.iter()
+            .position(|t| t.def == effect.def || t.def == base)
+            .expect("the bind's effect is one of the member's")
     }
 
     /// The position of the handler of `effect` in the tuple of the handlers of `handler`. For a

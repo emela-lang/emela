@@ -18,6 +18,9 @@ There is no index access syntax (`xs[0]`). An element is taken with a function s
 |---|---|
 | `Int` | 32-bit signed integer |
 | `Int64` | 64-bit signed integer |
+| `UInt8` | 8-bit unsigned integer (0 to 255) |
+| `UInt` | 32-bit unsigned integer (0 to 2^32 - 1) |
+| `UInt64` | 64-bit unsigned integer (0 to 2^64 - 1) |
 | `Float` | 64-bit floating-point number (IEEE 754 binary64) |
 | `Bool` | `True` or `False` |
 | `String` | A sequence of Unicode scalar values (code points other than surrogates) (Chapter 16) |
@@ -70,6 +73,7 @@ enum Option[A] {
 ```
 
 - An enum is a closed sum type. Variants are not types; they are constructors that make values of the parent type. `fn f(c: Circle)` cannot be written.
+- The variants of an enum are names in the scope of the enum, and can be written qualified by it: `Shape.Circle(radius: 1.0)`, `Shape.Empty` (`[module.resolution]`). Two enums MAY have variants with the same name.
 - The contents of a variant take one of three forms: none, positional, or named. One enum MAY list variants of different forms.
 - One variant declaration cannot mix unnamed fields and named fields. If any field has a name, all fields have names (E1202). The rules at the call site (6.2) do not change.
 - Variants are separated by newlines or commas.

@@ -24,7 +24,7 @@ use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
 use super::BodyInfer;
-use crate::decl::layer::{Entry, Insts, Supplier, handler_tags};
+use crate::decl::layer::{ArgsSource, Entry, Insts, Supplier, handler_tags};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, HandlerArgsReason};
 use crate::ty::{Row, RowElem, Tag, Ty, TyVar};
 
@@ -46,6 +46,9 @@ pub(crate) struct ItemInst {
     pub(crate) in_layer: bool,
     /// E4107 has been reported for it.
     pub(crate) reported: bool,
+    /// The handler member that the item opens, once it is found
+    /// ([`crate::decl::layer::OpenedMember`]).
+    pub(crate) member: Option<crate::decl::layer::OpenedMember>,
 }
 
 impl BodyInfer<'_> {
@@ -121,6 +124,7 @@ impl BodyInfer<'_> {
             owner: self.current,
             in_layer,
             reported: false,
+            member: None,
         }
     }
 
@@ -191,23 +195,43 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// The capability sets that the item `args` of the with `expr` gives the parameters of the
+    /// init it runs ([`Self::infer_supply_args`]), for [`Self::instantiate_facts`]. The arguments
+    /// of a handler expanded from a layer are written in the layer (`[effect.layer]`); no
+    /// capability set is placed for them here.
+    pub(super) fn item_cap_rows(&self, expr: ExprId, args: ArgsSource) -> Vec<Row> {
+        match args {
+            ArgsSource::Item(i) => self
+                .with_cap_rows
+                .get(expr)
+                .and_then(|items| items.get(i))
+                .cloned()
+                .unwrap_or_default(),
+            ArgsSource::Layer { .. } => Vec::new(),
+        }
+    }
+
     /// requires(H) (`uses`) or the E of init (`fails`) of `handler`, instantiated with the type
-    /// arguments of an item (`[type.rules]`). For a handler of an earlier group the set is known
-    /// and its type parameters are replaced. For one of this group it is a set variable not
-    /// solved yet: a fresh set variable stands for it, which contains its solution with the type
-    /// arguments placed once solved, as for a reference to a definition of the same group
-    /// (`InstanceSet`).
+    /// arguments of an item (`[type.rules]`) and with the capability sets `rows` that the item
+    /// gives the parameters of init (`Bound(i)`, [`crate::decl::signature::InitParams`]): a
+    /// capability received as an argument of init is the argument's capability at the item
+    /// (`[effect.handler]`). For a handler of an earlier group the set is known and its type
+    /// parameters and sets are replaced. For one of this group it is a set variable not solved
+    /// yet: a fresh set variable stands for it, which contains its solution with the type
+    /// arguments and sets placed once solved, as for a reference to a definition of the same
+    /// group (`InstanceSet`).
     pub(super) fn instantiate_facts(
         &mut self,
         facts: Row,
         ty_args: &[Ty],
+        rows: &[Row],
         kind: crate::ty::SetKind,
     ) -> Row {
-        if ty_args.is_empty() {
+        if ty_args.is_empty() && rows.is_empty() {
             return facts;
         }
         if facts.vars().next().is_none() {
-            return crate::decl::layer::instantiate_row(&facts, ty_args);
+            return crate::ty::substitute_row(&facts, ty_args, rows);
         }
         let v = self.ctx.new_row_var();
         self.instance_sets.push(super::InstanceSet {
@@ -215,7 +239,7 @@ impl BodyInfer<'_> {
             instance: v,
             kind,
             args: ty_args.to_vec(),
-            rows: Vec::new(),
+            rows: rows.to_vec(),
         });
         Row::var(v)
     }
@@ -272,7 +296,12 @@ impl BodyInfer<'_> {
                 let name = match &other.supplier {
                     Supplier::Handler(h) => self.program.defs[*h].name.clone(),
                     Supplier::Effect(t) => self.program.defs[t.def].name.clone(),
-                    Supplier::Member { member, .. } => self.program.defs[*member].name.clone(),
+                    Supplier::Member { item, .. } => match &self.program.exprs[expr].kind {
+                        emela_resolve::hir::ExprKind::With { handlers, .. } => {
+                            crate::decl::layer::member_as_written(self.program, &handlers[*item])
+                        }
+                        _ => SmolStr::default(),
+                    },
                 };
                 self.report_item(
                     expr,
@@ -440,13 +469,19 @@ impl ItemsInsts<'_> {
             .get(expr)
             .map(|insts| insts.iter().map(|i| i.args.clone()).collect())
             .unwrap_or_default();
-        Insts::new(self.program, items, args, |layer| {
+        let mut insts = Insts::new(self.program, items, args, |layer| {
             if let Some(args) = self.earlier.get(layer) {
                 return Some(args.clone());
             }
             let (_, insts) = self.here.iter().find(|(l, _)| *l == layer)?;
             Some(insts.iter().map(|i| i.args.clone()).collect())
-        })
+        });
+        insts.members = self
+            .items
+            .get(expr)
+            .map(|insts| insts.iter().map(|i| i.member.clone()).collect())
+            .unwrap_or_default();
+        insts
     }
 }
 

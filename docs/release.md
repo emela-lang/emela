@@ -18,15 +18,15 @@ VSCode 拡張（`editors/vscode`）は別に出す。下の「VSCode 拡張」�
 
 ### セットアップ（初回のみ）
 
-`release-plz.yml` の `notify-nix` は GitHub App のトークンで emela.nix に
-`repository_dispatch` を送る。
+`release-plz.yml` の `release-plz-pr` と `pin-nix` は GitHub App のトークンで PR を開く。
+GITHUB_TOKEN で開いた PR では CI が動かず、merge queue に入れないため。
 
 1. GitHub App を作る（Settings → Developer settings → GitHub Apps → New）。
-   - Repository permissions で **Contents: Read and write** を付与（`repository_dispatch` に要る）。
+   - Repository permissions で **Contents: Read and write** と **Pull requests: Read and write** を付与する。
    - Webhook は無効でよい。
 2. App の設定画面で **Private key** を生成し（Generate a private key）、
    ダウンロードした `.pem` を控える。**App ID** もメモする。
-3. App を emela.nix に Install する（Install App）。
+3. App をこのリポジトリに Install する（Install App）。
 4. このリポジトリに Secret を2つ登録する
    （Settings → Secrets and variables → Actions → New repository secret）。
    - `APP_ID`: App ID
@@ -47,7 +47,8 @@ VSCode 拡張（`editors/vscode`）は別に出す。下の「VSCode 拡張」�
       （タグを打つのは `emela-cli` パッケージだけ）。
    2. `build` が Linux と macOS で tarball を、Windows で zip を作り、Release に載せる。
    3. `publish-release` が下書きを公開する。
-   4. `notify-nix` が emela.nix に新しい版を知らせる。
+   4. `pin-nix` が tarball の hash を `nix/versions.json` に書く PR を開き、merge queue に入れる。
+      これが main に入ると、flake の `emela` がその版を取ってくる。手で pin し直すときは `nix/pin.sh vX.Y.Z`。
 
 ### バージョンの意味（v0.29.0 より後）
 
@@ -91,7 +92,7 @@ v0.29.0 までは `feat:` でも minor を上げていた。それより後は�
 3. GitHub Release を prerelease として作り（本文は `--generate-notes`）、
    2つの tarball と zip を載せる。同じタグの Release が既にあれば tarball を差し替える。
 
-emela.nix には知らせない（正式版だけ）。
+`nix/versions.json` には載せない（正式版だけ）。
 
 ### 出し方
 

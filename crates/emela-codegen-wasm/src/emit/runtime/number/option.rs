@@ -275,6 +275,7 @@ fn from_code_point(b: &mut Builder, ins: &mut InstructionSink) {
     ins.end();
     // A string of those bytes.
     ins.local_get(LEN);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
     ins.i32_const(0);

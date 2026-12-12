@@ -100,7 +100,7 @@ The names in a module are split into three namespaces (types, constructors, and 
 | Constructors | type constructors, enum variants, errors, handlers with fields |
 | Values | fn, const |
 
-- Which namespace is looked up depends on where the name is written. On the left of `.`, modules and Traits are looked up, and effects, only to name their handler members (`Files.Open`, 8.3). In a type position, only types are looked up. For a type name in an expression or a pattern, only constructors are looked up. This is why the module `Email` and the type `Email` in 4.4 do not collide.
+- Which namespace is looked up depends on where the name is written. On the left of `.`, modules and Traits are looked up, effects, only to name their handler members (`Files.Open`, 8.3), and enums, only to name their variants (`Kind.Whitespace`, 5.4). In a type position, only types are looked up. For a type name in an expression or a pattern, only constructors are looked up. This is why the module `Email` and the type `Email` in 4.4 do not collide.
 - A method call (`x.f(...)`, `[type.rules]`) looks up the functions of the module that defines the type of x without looking at the scope, so that module does not need to be imported. The functions of traits are looked up only in the traits that can be written unqualified in the calling module.
 - `import Email` alone does not make the type `Email` usable unqualified. Write `Email.Email`, or import it with `import Email.{Email}`.
 - A name on the left of `.` is looked up among the module's definitions and imports, and if not found, among the built-in modules and the Traits of the Prelude. If both a module and a Trait are found at the same level, it is a compile error (E2107). If both a module and an effect are found, `X.M` names the handler member M of the effect if it has one, and otherwise the definition M of the module.
@@ -108,7 +108,24 @@ The names in a module are split into three namespaces (types, constructors, and 
 - In the `import A.B.{x}` form, B is also brought into scope as a module. Each listed name imports the pub definitions with that name from every namespace that has it (for a type, the type and the constructor).
 - Imported names are not re-exported. Other modules can look up only the names that a module defines. Importing the same definition twice is not a duplicate.
 - Variants and type constructors follow the pub and opaque of their parent type. Variants can be imported individually by name.
-- A duplicate in the same namespace is a compile error (E2103). Declaring the same name twice among effect operations, trait functions, fields, or a list of type parameters is the same compile error. Two enums in the same module that have variants with the same name are duplicates, and so are `type Green` and a variant `Green`.
+- The variants of an enum are also names in the scope of that enum (5.4). `E.V` names the variant V of the enum E, in an expression and in a pattern, where E is written as in a type position (`Kind.Whitespace`, `Lexer.Token.Word`). Only a type name can follow an enum; a lower name after it is E2106. `E.V` where E has no variant V is E2102.
+- On the left of `.`, a module comes first. A name X on the left is looked up as an enum only when no module named X is in scope, the built-in modules included. When a module X is in scope, `X.Y` names the definition Y of that module, and an enum X in scope is not looked at. When that module has no Y and an enum X in scope has a variant Y, E2102 carries a help that names the form to write (`Lexer.Token.Word`, or the unqualified `Some` for an enum of the Prelude). The enums of the Prelude follow the same rule: `Ordering.Less` names the variant, and `Option.Some` names a definition Some of the built-in module `Option` (E2102).
+
+```emel
+import Hir.{PatKind}
+import Lexer.{Token}
+import Token
+
+fn main() {
+  p = PatKind.Wild # no module PatKind: the variant Wild of the enum PatKind
+  k = Token.Space # the definition Space of the module Token
+  t = Lexer.Token.Word # the variant Word of the enum Token of the module Lexer
+  ()
+}
+```
+
+- A duplicate in the same namespace is a compile error (E2103). Declaring the same name twice among effect operations, trait functions, fields, or a list of type parameters is the same compile error. Two enums in the same module MAY have variants with the same name; a variant does not collide with a variant of another enum. A variant still collides with any other constructor of the module (a type with fields, an error, a handler with fields) and with a type of the same name: `type Green` and a variant `Green` are duplicates.
+- When a name V is a variant of two or more enums of a module M that are visible at that place, the unqualified V and `M.V` are a compile error (E2114), and `import M.{V}` imports two different definitions with the same name (E2103). Variants that are not pub do not count outside their module. `E.V` is never ambiguous.
 - A built-in handler (marked `@intrinsic` in the bundled sources) MAY have the same name as the one effect it implements (`Deferred`, `Semaphore`, `Queue`, 11.8 to 11.10). The name refers to the handler in an item of a with or a layer and on the right of `by`, except as the E of `E.M(...)`, and to the effect everywhere else (a uses clause, `use E`, `x <- E`, `L of E`, `E.M(...)`). On the right of `by` it refers to the handler, so `L by Queue` plugs in a new queue and does not merge L into the outer Queue. A handler written by a user with the name of an effect in the same module is still E2103.
 - A module's definitions and imports MAY shadow a name with the same name in the Prelude. The compiler warns (W2102). This keeps existing code from breaking when names are added to the Prelude (the same idea as type parameters in 2.3).
 - Built-in modules (String, List, and so on) can be written on the left of `.` without an import. When a name X in a type position is found nowhere, and a built-in module X has a type X with the same name, the name resolves to that type (`Option[List[User]]` can be written without an import). This rule does not apply to source modules.

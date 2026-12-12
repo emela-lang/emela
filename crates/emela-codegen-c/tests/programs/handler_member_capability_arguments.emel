@@ -1,0 +1,56 @@
+effect Counter {
+  fn next() -> Int
+}
+
+handler Fixed(n: Int): Counter {
+  init(n: Int) { Self(n:) }
+  fn next() { self.n }
+}
+
+effect ReadFile {
+  fn read() -> Int
+}
+
+effect Files {
+  handler Open(src: use Counter): ReadFile
+}
+
+handler MemFiles: Files {
+  handler Open(first: Int, src: use Counter): ReadFile {
+    init(src: use Counter) {
+      first = src.next()
+      _ = dbg("open #{first}")
+      Self(first:, src:)
+    }
+    release { _ = dbg("close #{self.first}") }
+    fn read() { self.first * 10 + self.src.next() }
+  }
+}
+
+handler Reader(n: Int): ReadFile {
+  init(fs: use Files, c: use Counter, d: use Counter) {
+    a = fs.Open(c)
+    b = fs.Open(d)
+    Self(n: a.read() + b.read())
+  }
+  fn read() { self.n }
+}
+
+fn main() {
+  with c = Fixed(1) {
+    with d = Fixed(2) {
+      with fs = MemFiles {
+        # An item opens a handler member through a capability, with a capability as the
+        # argument of its init (#1065).
+        with r = fs.Open(src: c) {
+          _ = dbg(r.read())
+        }
+        # An init opens it twice through a capability, with two capabilities. The handlers it
+        # opened are released after it, in the reverse order of opening.
+        with r = Reader(fs:, c:, d:) {
+          _ = dbg(r.read())
+        }
+      }
+    }
+  }
+}

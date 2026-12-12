@@ -56,12 +56,17 @@ impl BodyInfer<'_> {
             }
             _ => self.infer_expr(callee),
         };
-        // Capability operations (`log.info(...)`) use the declared operation's parameter names as
-        // labels.
-        let (callee_name, labels) = match (callee_name, self.ops.get(callee)) {
-            (None, Some(&op)) => (
-                Some(&program.defs[op].name),
-                sigs.get(op).map(|sig| sig.labels.as_slice()),
+        // Capability operations (`log.info(...)`) and handler members opened through a capability
+        // (`fs.Open(...)`) use the parameter names of the declared operation or member as labels.
+        let through_cap = self
+            .ops
+            .get(callee)
+            .or_else(|| self.member_opens.get(callee))
+            .copied();
+        let (callee_name, labels) = match (callee_name, through_cap) {
+            (None, Some(def)) => (
+                Some(&program.defs[def].name),
+                sigs.get(def).map(|sig| sig.labels.as_slice()),
             ),
             _ => (callee_name, labels),
         };

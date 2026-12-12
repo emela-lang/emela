@@ -1261,3 +1261,164 @@ fn main() {
         "360448\n",
     );
 }
+
+/// The largest byte length `str_new` accepts: the allocator sizes the block in an i32, so a
+/// length above this would wrap the block size (issue #859).
+const MAX_STR_BYTES: i64 = u32::MAX as i64 - 64;
+
+#[test]
+fn string_lengths_are_checked_and_summed_in_64_bits() {
+    // Interpolation of three pieces lowers to one concatenation, so `main` calls `str_new` with
+    // the sum of their lengths. `str_append` is emitted for every program, and the Bytes import
+    // makes `bytes_concat` reachable.
+    const SRC: &str = r#"
+import Std.Bytes.{Bytes}
+
+fn main() {
+  xs = List.range(0, 40)
+  n = List.length(xs)
+  dbg("value #{n + 1}!")
+  dbg(Bytes.to_hex(Bytes.concat([Bytes.hex("00ff"), Bytes.hex("10")])))
+}
+"#;
+    let bytes = compile_checked(SRC);
+    let core = core_module(&bytes);
+
+    // `str_new` compares the i64 length with the maximum before it sizes the block, and its
+    // branch writes the out-of-memory line and traps. A length that no wasm32 string can hold
+    // must not reach `alloc`.
+    let (str_new_body, ops) = core
+        .bodies
+        .iter()
+        .enumerate()
+        .find(|(_, ops)| {
+            ops.iter()
+                .any(|op| matches!(op, Operator::I64Const { value } if *value == MAX_STR_BYTES))
+        })
+        .expect("no function compares a string length with the maximum");
+    let max = ops
+        .iter()
+        .position(|op| matches!(op, Operator::I64Const { value } if *value == MAX_STR_BYTES))
+        .unwrap();
+    assert_eq!(
+        ops.get(max + 1),
+        Some(&Operator::I64GtU),
+        "the string length is not compared unsigned in 64 bits"
+    );
+    assert!(matches!(ops.get(max + 2), Some(Operator::If { .. })));
+    let trap = (max..)
+        .find(|&i| ops.get(i) == Some(&Operator::Unreachable))
+        .expect("a length above the maximum does not trap");
+    assert!(
+        ops[max..trap]
+            .iter()
+            .any(|op| matches!(op, Operator::Call { .. })),
+        "the length check does not write the out-of-memory line before it traps"
+    );
+
+    let str_new = core.imports.len() as u32 + u32::try_from(str_new_body).unwrap();
+
+    // No call of `str_new` gets an i32 length, above all not the result of an i32 addition: that
+    // is the wrap the check exists for.
+    for body in &core.bodies {
+        for (i, op) in body.iter().enumerate() {
+            if !matches!(op, Operator::Call { function_index } if *function_index == str_new) {
+                continue;
+            }
+            let Some(previous) = i.checked_sub(1).and_then(|i| body.get(i)) else {
+                continue;
+            };
+            assert!(
+                !matches!(
+                    previous,
+                    Operator::I32Add
+                        | Operator::I32Const { .. }
+                        | Operator::I32Load { .. }
+                        | Operator::I32Sub
+                ),
+                "a string length is pushed as an i32: {previous:?}"
+            );
+        }
+    }
+    let i64_add_before_str_new = |ops: &[Operator<'_>]| {
+        ops.iter().enumerate().any(|(i, op)| {
+            matches!(op, Operator::Call { function_index } if *function_index == str_new)
+                && ops.get(i - 1) == Some(&Operator::I64Add)
+        })
+    };
+
+    // A total passed from a local (`str_join`, `bytes_concat`) is the local set from an `i64.add`:
+    // the validator proves that local is an i64, so the sum cannot have wrapped in the i32 an
+    // offset is kept in.
+    let mut local_totals = 0;
+    for body in &core.bodies {
+        for (i, op) in body.iter().enumerate() {
+            if !matches!(op, Operator::Call { function_index } if *function_index == str_new) {
+                continue;
+            }
+            let Some(Operator::LocalGet { local_index }) = body.get(i - 1) else {
+                continue;
+            };
+            local_totals += 1;
+            let add = (0..i - 1)
+                .rev()
+                .find(|&j| body.get(j) == Some(&Operator::I64Add))
+                .expect("a string total passed from a local is not summed in i64");
+            assert_eq!(
+                body.get(add + 1),
+                Some(&Operator::LocalSet {
+                    local_index: *local_index
+                }),
+                "the local passed to `str_new` is not the i64 sum"
+            );
+        }
+    }
+    assert!(
+        local_totals >= 2,
+        "`String.join` and `Bytes.concat` do not both pass an i64 total"
+    );
+
+    // `str_append` sums the two part lengths in 64 bits before it makes the result; it copies in
+    // place with `memory.copy` rather than through `copy_range`.
+    assert!(
+        core.bodies.iter().any(|ops| {
+            i64_add_before_str_new(ops)
+                && ops
+                    .iter()
+                    .any(|op| matches!(op, Operator::MemoryCopy { .. }))
+        }),
+        "`str_append` does not sum the part lengths in 64 bits"
+    );
+
+    // The inlined concatenation reads each part's length, extends it and adds it in 64 bits, then
+    // calls `str_new` with the total. It copies the parts through `copy_range`, a runtime body
+    // that only loads the ranges and runs `memory.copy`.
+    let copy_range = core
+        .bodies
+        .iter()
+        .position(|ops| {
+            ops.iter()
+                .any(|op| matches!(op, Operator::MemoryCopy { .. }))
+                && !ops
+                    .iter()
+                    .any(|op| matches!(op, Operator::LocalSet { .. } | Operator::Call { .. }))
+        })
+        .map(|body| core.imports.len() as u32 + u32::try_from(body).unwrap())
+        .expect("no function copies a range");
+    assert!(
+        core.bodies.iter().any(|ops| {
+            i64_add_before_str_new(ops)
+                && ops.iter().any(
+                    |op| matches!(op, Operator::Call { function_index } if *function_index == copy_range),
+                )
+        }),
+        "the concatenation does not sum the part lengths in 64 bits"
+    );
+
+    // The normal path still prints the string.
+    if wasmtime().is_some() {
+        let run = run_bytes(&out_dir("memory-string-lengths"), &bytes);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert_eq!(run.stderr, "\"value 41!\"\n\"00ff10\"\n");
+    }
+}

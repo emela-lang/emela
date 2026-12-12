@@ -1892,6 +1892,43 @@ fn open_in(fs: use Files, path: String) -> Int {
     )]));
 }
 
+/// Items that open a handler member without a name, and on the right of `by`
+/// (`[grammar.expr]`, `[effect.with]`, `[effect.label]`): `Files.Open` and `Audit.Open` (through
+/// a label) name the handler member, and `fs.Open` keeps the capability for type inference, on
+/// either side of `by`.
+#[test]
+fn handler_members_without_a_name_and_right_of_by() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r##"effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+}
+
+effect Audit of Files
+
+effect Source of ReadFile
+
+fn open_in(fs: use Files, path: String) -> Int {
+  with Files.Open(path), fs.Open("b"), Audit.Open("c") {
+    file <- ReadFile
+    file.read(1)
+  }
+}
+
+fn plugged(fs: use Files, path: String) -> Int {
+  with Source by Files.Open(path), s = Source by fs.Open("b"), Source by Audit.Open("c") {
+    file <- Source
+    s.read(file.read(1))
+  }
+}
+"##,
+    )]));
+}
+
 /// A name that is not a handler member after an effect, and an inner handler named by its name
 /// outside its init.
 #[test]

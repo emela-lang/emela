@@ -16,6 +16,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - Consecutive blank lines are collapsed into one. Blank lines at the start and end of a file, a block, or a sequence of arms are removed. Blank lines inside sequences such as arguments are also removed.
 - Blank lines between top-level declarations are kept as in the original source (0 or 1). No blank lines are added.
 - One space is placed before and after operators, after `,`, and after `:`. No space is placed before `:`, inside parentheses, or before and after `.` and `..`. Only the braces of an effect set get spaces inside (`uses { Io, Clock }`).
+- Experimental (`option-error-operators`). No space is placed before postfix `?` or `!`, or inside `?T?` (`x?ParseError?`).
 - The space between `-` and a number in a pattern is removed (`[fn.match]`).
 - The shorthand of named arguments and field patterns (`id:`) is kept as is. `id: id` is not rewritten to the shorthand either.
 - The `=` of bindings is not aligned, because adding one line would make the surrounding lines part of the diff.
@@ -40,6 +41,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - The formatter does not break after the `=` of a binding or after the `->` of an arm, because an expression at the start of a line starts a new statement.
 - For a postfix match or escape, when its left side is a pipeline and that pipeline is broken (the `|>` lines are lined up indented one level), `match {` or `escape {` is placed on the next line indented one level, and the arms are indented one more level. When the left-side pipeline fits on one line, when it breaks only inside a hugged anonymous function, or when the left side is not a pipeline, the construct continues on the same line, like `} match {`. When the pipeline fits on one line but adding `match {` exceeds the width, only `match {` is moved to the next line. A line starting with `match` continues the previous line by rule 1 of `[lex.continuation]`.
 - The inside of a string interpolation `#{ }` is not broken by width. Whitespace inside it is normalized. Only line breaks caused by comments and multiline blocks are kept.
+- The item list of a with expression (`[effect.with]`) is put on one line without parentheses and without a trailing comma (`with A, B {`) if the header up to `{` fits in the width and contains no comments or constructs that force a line break inside the list. When a with has two or more items and the header up to `{` does not fit, or when a comment inside `with (...)` forces a line break, the item list is enclosed in parentheses (`with (`), put one item per line with a trailing comma, and closed with `) {`. As for other sequences, no comma is added after a trailing comment when the original source has no comma. When a with has a single item whose arguments do not fit, the item's argument list is broken without adding parentheses around the item list.
 - A sequence or expression that contains a multiline string is always broken there.
 
 ## Anonymous functions `[fmt.closure]`
@@ -75,6 +77,7 @@ pub fn get(url: String) -> Response
 - The heads of declarations follow the same rules as fn. Sequences of type parameters, arguments, and fields are written directly after the name, and everything else is separated by one space.
 - Attributes are placed one per line. The inside of `@external(js, "x")` is formatted by the same rules as an argument sequence. A field attribute (`@json("n") name: String`) is placed on the same line as the field.
 - The bodies of enum variants, layer handlers, effect, handler, trait, and impl are put one item per line with the separating commas removed if they span multiple lines in the original source (the form in the example of `[data.enum]`). If the original is on one line, they keep the `{ Red, Green, Blue }` form as long as they fit, and become multiline otherwise. Up to one blank line between items is kept.
+- An fn written with `by` (`fn compare by compare_my_float`) is put on one line if it fits. A line break after `by` would end the item (`[lex.continuation]`), so the formatter does not break after `by`, as after the `=` of a binding (`[fmt.wrap]`): an expression that does not fit is broken inside it by the rules of `[fmt.wrap]`.
 - `derive` is placed on the next line, indented one level, if it was written on the next line in the original source. If it was written on the same line and does not fit, it is moved to the next line.
 - Field types of a type and trailing comments of variants are not aligned.
 - The name list of an import `.{Json, decode}` has no spaces inside the braces (the form in the example of `[module.import]`).

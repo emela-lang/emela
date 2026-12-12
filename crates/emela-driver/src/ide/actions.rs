@@ -141,7 +141,7 @@ fn insert_annotations(
     if parts.is_empty() {
         return None;
     }
-    // Where to insert: the return type and fails go after the parameter list; use goes after the
+    // Where to insert: the return type and fails go after the parameter list; uses goes after the
     // fails clause or return type.
     let node = f.syntax();
     let end_of = |kind: SyntaxKind| {

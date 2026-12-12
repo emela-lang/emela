@@ -722,14 +722,6 @@ impl Diagnostic {
                     ),
                 )
             }
-            TypeDiagnosticKind::UnboundMemberItem { member, effect } => {
-                help = Some(format!("bind it to a name: `x = {effect}.{member}(...)`"));
-                (
-                    Severity::Error,
-                    Some(code::MEMBER_ITEM_FORM),
-                    format!("handler member `{member}` must be bound to a name in `with`"),
-                )
-            }
             TypeDiagnosticKind::MissingMemberArgs {
                 member,
                 effect,
@@ -1384,7 +1376,7 @@ impl Diagnostic {
             ),
             TypeDiagnosticKind::EffectAsType { name } => {
                 help = Some(format!(
-                    "a capability cannot be passed around; take `use {name}` where it is needed, or pass a closure that captures it"
+                    "write `use {name}` for the type of a capability of `{name}`"
                 ));
                 (
                     Severity::Error,

@@ -1125,6 +1125,12 @@ fn main() {
         "match_guard",
         include_str!("../../emela-codegen-c/tests/programs/match_guard.emel"),
     ),
+    // `[effect.with]`, `[effect.label]`: items that open a handler member without a name and on
+    // the right of `by`, the same program as the JS and C parity tests.
+    (
+        "member_items_without_a_name",
+        include_str!("../../emela-codegen-c/tests/programs/member_items_without_a_name.emel"),
+    ),
     // `[api.std.array]`: the same programs as the JS and C parity tests.
     (
         "array",
@@ -1146,6 +1152,11 @@ fn main() {
     (
         "call_order",
         include_str!("../../emela-codegen-c/tests/programs/call_order.emel"),
+    ),
+    // `[api.list]`: the costs of List, and no deeper stack for a longer list.
+    (
+        "list_costs",
+        include_str!("../../emela-codegen-c/tests/programs/list_costs.emel"),
     ),
     // `[task.semaphore]` and `[task.queue]`: the lines of waiting tasks, interruption while
     // waiting, and the end of the group.

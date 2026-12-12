@@ -1,0 +1,151 @@
+# Items of `with` that open a handler member without a name and on the right of `by`
+# (`[effect.with]`, `[effect.label]`, `[dyn.with]`).
+
+effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Query {
+  fn query(sql: String) -> Int
+}
+
+effect Execute {
+  fn execute(sql: String) -> ()
+}
+
+effect Files {
+  handler Open(path: String): ReadFile
+  handler Lock(path: String): Query + Execute
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Audit of Files
+
+effect Source of ReadFile
+
+effect Traced of ReadFile default
+
+effect Reads of Query
+
+handler MemFiles: Files {
+  init {
+    _ = dbg("open MemFiles")
+    Self
+  }
+
+  release { _ = dbg("close MemFiles") }
+
+  handler Open(path: String, size: Int): ReadFile {
+    init(path: String) {
+      _ = dbg("open #{path}")
+      Self(path:, size: String.byte_size(path))
+    }
+
+    release { _ = dbg("close #{self.path}") }
+
+    fn read(max) { self.size + max }
+  }
+
+  handler Lock(path: String): Query + Execute {
+    init(path: String) {
+      _ = dbg("lock #{path}")
+      Self(path:)
+    }
+
+    release { _ = dbg("unlock #{self.path}") }
+
+    fn query(sql) { String.byte_size(sql) }
+
+    fn execute(sql) { _ = dbg("execute #{self.path} #{sql}") }
+  }
+}
+
+handler Plain: ReadFile {
+  fn read(max) { 0 - max }
+}
+
+handler Ledger(path: String): Query + Execute {
+  init(path: String) { Self(path:) }
+
+  fn query(sql) { String.byte_size(sql) + String.byte_size(self.path) }
+
+  fn execute(sql) { _ = dbg("execute #{self.path} #{sql}") }
+}
+
+# Requires ReadFile, which an item that opens a handler member can meet.
+handler Reading(n: Int): Logger {
+  init {
+    _ = dbg("init Reading")
+    file <- ReadFile
+    Self(n: file.read(1000))
+  }
+
+  fn info(msg) { _ = dbg("#{msg} #{self.n}") }
+}
+
+fn first() -> Int uses { ReadFile } {
+  file <- ReadFile
+  file.read(1)
+}
+
+fn source() -> Int uses { Source } {
+  file <- Source
+  file.read(10)
+}
+
+fn traced() -> Int uses { Traced } {
+  file <- Traced
+  file.read(100)
+}
+
+fn path(p: String) -> String {
+  _ = dbg("argument #{p}")
+  p
+}
+
+fn through(fs: use Files) -> Int {
+  with fs.Open("capability") { first() }
+}
+
+fn main() {
+  with MemFiles {
+    _ = dbg(with Files.Open("a") { first() })
+    with Audit by Files {
+      _ = dbg(with Audit.Open("label") { first() })
+    }
+    with Files.Lock("db") {
+      execute <- Execute
+      query <- Query
+      execute.execute("insert")
+      _ = dbg(query.query("select"))
+    }
+    # A label declared `default` is provided with the effect.
+    _ = dbg(with Files.Open("bb") { first() + traced() })
+    # A later item overrides the member item, which is not opened and whose arguments are not
+    # evaluated; the member item overrides an earlier one.
+    _ = dbg(with Files.Open(path("over")), Plain { first() })
+    _ = dbg(with Plain, Files.Open(path("ccc")) { first() })
+    # The member item meets the requirement of another item, which is initialized after it.
+    with Reading, Files.Open("dddd") {
+      logger <- Logger
+      logger.info("reading")
+    }
+    # Plugged into a label: only the label is provided.
+    with Files.Open("outer") {
+      _ = dbg(with Source by Files.Open("src") { source() + first() })
+    }
+    _ = dbg(with s = Source by Files.Open("named") { s.read(1) })
+    # A name bound through a label is the capability of the label, not the tuple of the
+    # handlers that a handler member of several effects opens; nor that of a handler of several
+    # effects.
+    _ = dbg(with r = Reads by Files.Lock("named") { r.query("select") })
+    _ = dbg(with r = Reads by Ledger("ledger") { r.query("select") })
+  }
+  with fs = MemFiles {
+    _ = dbg(through(fs))
+    _ = dbg(with Source by fs.Open("by capability") { source() })
+  }
+}

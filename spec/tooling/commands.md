@@ -128,7 +128,7 @@ Running:
 - A program passes or fails with one of these reasons: it was not found, it could not be started, its version is older than required, or its version could not be read. A program whose version could not be read passes, as in `[target.wasm.run]`.
 - The Pome section reports the values in effect of `EMELA_POMEPROXY` and `EMELA_POMESUMDB`, the number of prefixes in `EMELA_POMEPRIVATE` (`[module.pome]`), and whether git starts. The prefixes themselves are not written, so that the output can be pasted into a public report. git is required when `EMELA_POMEPRIVATE` is set or when `direct` is the only entry of `EMELA_POMEPROXY`. The userinfo part of a URL (`user:token@`) is written as `***@`. Nothing is fetched and no proxy is contacted.
 - Output without `--format`, written to standard output:
-  - The first line is the same as `emela --version`, followed by a blank line.
+  - The first line is the same as `emela --version`. When `EMELA_LIB_DIR` is set (`[cmd.lib-dir]`), it is followed by a line `EMELA_LIB_DIR=<value>`. Then a blank line.
   - For each target in the order `js`, `native`, `wasm`, a line with the target's name, followed by ` (required)` when required. Under it, one line per program, indented by two spaces: `ok`, `missing`, `too-old` or `failed`, then the program's name and version and the executable resolved in parentheses, or a sentence that names the target and the program that it lacks. A program that fails is followed by a line with the help of the diagnostic that the command using it would report (E9101, E9101, E9101), aligned with the sentence.
   - Then a blank line and the Pome section in the same form.
   - Color is used under the same conditions as diagnostics (`[diag]`). When it is, the first of the two spaces before `ok` is written as `✓`, and the first of the two spaces before `missing`, `too-old` and `failed` as `✗`. Without color, the lines are as described above.
@@ -137,6 +137,7 @@ Running:
   ```json
   {
     "emela": "0.28.0+4e84642",
+    "lib_dir": null,
     "targets": [
       {
         "target": "wasm",
@@ -162,8 +163,18 @@ Running:
   }
   ```
 
-  `status` is one of `ok`, `missing`, `too-old` and `failed`. `executable` is the absolute path when the program was found, and the name that was looked up otherwise. Keys may be added in later versions; existing keys keep their meaning.
+  `lib_dir` is the value of `EMELA_LIB_DIR` when it is set, and `null` otherwise. `status` is one of `ok`, `missing`, `too-old` and `failed`. `executable` is the absolute path when the program was found, and the name that was looked up otherwise. Keys may be added in later versions; existing keys keep their meaning.
 - The exit code is 0 when every program of every required target passes and git passes when it is required, and 1 otherwise.
+
+## Core and std from a directory `[cmd.lib-dir]`
+
+- When the environment variable `EMELA_LIB_DIR` is set and not empty, its value names a directory, and every command reads the sources of the bundled core and std, together with the host files that their `@external` names (`.mjs`, `.c`), from that directory instead of the copies built into the compiler. A relative path is resolved against the current directory.
+- The directory has the layout of the bundled sources: `core/list.emel`, `std/console.emel`, `std/console.mjs`.
+- The set of bundled modules does not change. For each module that the compiler bundles, the command reads the file at that module's path; other files in the directory are not read. A module is added to core or std only by a change to the compiler.
+- The sources read from the directory are the bundled core and std in every respect: `@intrinsic` and `@internal` are allowed in them (3.5), and `emela --version` prints the same version.
+- A file of the directory that is missing is E9001, and one that cannot be read is E9002. The command does not fall back to the copies built into the compiler.
+- No command warns that the variable is set; `emela doctor` reports its value (`[cmd.doctor]`).
+- The variable is for developing core and std. Its behavior MAY change in any release without deprecation.
 
 ## emela fmt `[cmd.fmt]`
 

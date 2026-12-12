@@ -56,9 +56,9 @@
 //! function type has a `fails` or `uses` clause, the return type is parenthesized so it is clear
 //! which function the clause belongs to (spec 5.5).
 //!
-//! Capability value types (`Ty::Cap`) cannot be written in source, so they are shown as the
-//! expression that creates them, `use Logger`. Effects with type arguments are shown as
-//! `State[Int]`, both in sets and as capability values (spec 8.1).
+//! Capability value types (`Ty::Cap`) are shown as they are written in source, `use Logger` or
+//! `use Logger + Db` (`[effect.use]`). Effects with type arguments are shown as `State[Int]`, both
+//! in sets and as capability values (spec 8.1).
 
 use std::fmt;
 use std::ops::Index;

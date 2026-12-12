@@ -29,17 +29,17 @@ effect Clock {
 - An effect MAY declare handler members (`handler Open(path: String): ReadFile fails ...`). A handler member is not an operation: it names a handler that every handler of the effect provides. Its parameters are the parameters of that handler's init, and its `fails` is the E of that init. The effect after the colon is the effect that the handler implements.
 - A handler member declared `suspend handler` may suspend when it is opened and when the handler opened is released. The init and the release of a handler that implements a handler member without `suspend` MUST satisfy the same condition as the body of an fn operation below (E4303).
 - The body of the implementation of a fn operation (one that is not a suspend fn) MUST satisfy one of the following (E4303). Either one alone guarantees that the body does not suspend.
-  - The R of the body is Immediate. A body that calls a suspend fn operation inside the with of a handler that resumes on the spot (`fn now() { with InstantClock { (use Clock).sleep(1) } ... }`) passes by this condition.
+  - The R of the body is Immediate. A body that calls a suspend fn operation inside the with of a handler that resumes on the spot (`fn now() { with InstantClock { clock <- Clock; clock.sleep(1) } ... }`) passes by this condition.
   - The body contains no call that may suspend.
 - When the R of the body is not Immediate, E4303 is reported for each call that may suspend, at the position of that call. The search covers the subexpressions of the body, excluding the bodies of anonymous functions. A call inside an anonymous function counts as a call of a function value where that anonymous function is called.
 - Whether a call may suspend is determined as follows.
-  - A call of an operation (`clock.now()`, `(use Clock).now()`) is determined by the declaration of the operation. If it is a `suspend fn`, the call may suspend.
+  - A call of an operation (`clock.now()`) is determined by the declaration of the operation. If it is a `suspend fn`, the call may suspend.
   - A call of a function or a function value is determined by the R of the callee's type. If that R is not Immediate, the call may suspend. Calling a closure that captures a capability (`f = || clock.now()`) or an operation taken out as a value (`g = clock.now`) is also a call of a function value.
   - A call of an `@external suspend fn` may suspend.
-  - Opening a handler member (`E.M(arguments)` or `x = E.M(arguments)` in a with, `L by E.M(arguments)`, or `E.M(arguments)` inside an init, 8.3, 8.4, 8.9) is determined by the declaration of the handler member. If it is a `suspend handler`, it may suspend. For a with item, the end of the with, where the handler opened is released, may suspend too.
-- If the body contains no call that may suspend, its R is not restricted. The R of `fn now() { (use Clock).now() }` contains Clock, which becomes a requirement of the handler. Mixing `now` of the outer Clock and `sleep` inside an inner `with InstantClock` in the same body satisfies neither condition and is a compile error (E4303). Accepting it would require looking, for each call, at the innermost with that provides its effect, which makes the rule heavier, so this is not done. A call through a function is treated as possibly suspending even if that function calls only fn operations (`fn now() { stamp() }`, which calls `fn stamp() -> Instant uses { Clock }`, is a compile error (E4303)). That a function does not suspend is not inferred from its body. The implementations of fn operations in every handler are bound by the same rule, so a call of a fn operation does not suspend whichever handler it reaches.
+  - Opening a handler member (`E.M(arguments)` or `x = E.M(arguments)` in a with, `L by E.M(arguments)`, as an item of a layer, or `E.M(arguments)` inside an init, 8.3, 8.4, 8.5, 8.9) is determined by the declaration of the handler member. If it is a `suspend handler`, it may suspend. For a with item (including one expanded from a layer), the end of the with, where the handler opened is released, may suspend too.
+- If the body contains no call that may suspend, its R is not restricted. The R of `fn now() { clock <- Clock; clock.now() }` contains Clock, which becomes a requirement of the handler. Mixing `now` of the outer Clock and `sleep` inside an inner `with InstantClock` in the same body satisfies neither condition and is a compile error (E4303). Accepting it would require looking, for each call, at the innermost with that provides its effect, which makes the rule heavier, so this is not done. A call through a function is treated as possibly suspending even if that function calls only fn operations (`fn now() { stamp() }`, which calls `fn stamp() -> Instant uses { Clock }`, is a compile error (E4303)). That a function does not suspend is not inferred from its body. The implementations of fn operations in every handler are bound by the same rule, so a call of a fn operation does not suspend whichever handler it reaches.
 - An operation that involves waiting (waiting on an `@external suspend fn`, calling a suspend operation) MUST be declared as a suspend fn on the effect side. Otherwise its implementation is a compile error (E4303). This is because the caller can learn whether a call suspends only from the effect's declaration. Only operation declarations of effects carry a mark of whether they suspend. Function signatures (`uses { Http }`) and calls do not.
-- An effect declared in source MUST have at least one operation or handler member (E4010). The effects without operations and handler members are the host effects (`[effect.host]`) and External (`[effect.external]`), which only the compiler declares.
+- An effect declared in source MUST have at least one operation or handler member (E4010). The effects without operations and handler members are the host effect Async (`[effect.host]`) and External (`[effect.external]`), which only the compiler declares. Host kinds have none either, and are not effects (`[effect.host-kind]`).
 
 ## 8.2 use `[effect.use]`
 
@@ -74,8 +74,8 @@ with PrimaryDb {
 }
 ```
 
-- `use X` is an expression that returns a value representing the capability of effect X. It can appear anywhere in a function.
-- Operations can be called only through a capability value, in the form `log.info(...)`. There is no form that calls them directly by effect name (`Logger.info(...)`).
+- `use X` written as an expression (deprecated, above) returns a value representing the capability of effect X, and can appear anywhere in a function.
+- Operations can be called only through an effect alias or a capability value, in the form `log.info(...)`. There is no form that calls them directly by effect name (`Logger.info(...)`).
 - Writing an operation of a capability value without calling it, as `log.info`, gives a function value. The capability value is evaluated at that position (`c.op` where c is a capability value resolves at the position where it is written), and the type of the function value contains the capability's effect (as for a closure that captures a capability).
 - Calling an operation of a capability adds that capability to R. The with that made the capability removes it from R. Whether a call may suspend (E4303) is decided by the effect of the capability.
 - A capability is not widened to its effect. An effect set that contains a capability is not included in an effect set that contains only the effect of the capability.
@@ -90,7 +90,7 @@ with PrimaryDb {
 - `use E` satisfies the built-in trait Capability (10.6). A type parameter with `[C: Capability]` accepts a capability of any effect.
 - The type of a capability of several effects is written `use E1 + ... + En`. A capability can be passed to a parameter of type `use F1 + ... + Fm` when every Fi is one of the Ej. Only the operations of the Fi can be called through the parameter. There is no way to recover the other effects from it. Passing a capability that does not have some Fi is a compile error (E4403).
 - A property that a type has to guarantee, such as contents that do not change or exclusive access, is expressed by a separate effect that no handler implements together with an effect that breaks the property.
-- On a capability c of an effect E that has handler members, `c.M(arguments)` opens the handler member M of the handler that provides c. It can be written only as an item of a with (`c.M(arguments)` or `x = c.M(arguments)`, 8.3), on the right of `by` (`L by c.M(arguments)`, 8.9) and inside an init (8.4).
+- On a capability c of an effect E that has handler members, `c.M(arguments)` opens the handler member M of the handler that provides c. It can be written only as an item of a with (`c.M(arguments)` or `x = c.M(arguments)`, 8.3), as an item of a layer (8.5), on the right of `by` (`L by c.M(arguments)`, 8.9) and inside an init (8.4).
 - Writing an operation that the capability value's effect does not have is a compile error (E4401). The labels of named arguments are the parameter names in the effect's operation declaration.
 - The effect set R of a function that contains `use X` includes X. Even when written inside a branch, X is in the R of the whole function.
 - Calls carry no mark (such as await or `!`) that indicates side effects or suspension. Suspend operations are written in the same form as ordinary calls.
@@ -114,9 +114,18 @@ with primary = PrimaryDb {
 with ConsoleLogger { greet(1) }
 
 with AppTest, FixedClock { greet(1) }
+
+with (
+  PostgresUsers(url: db_url),
+  WorkerKv(binding: kv),
+  log = ConsoleLogger,
+) {
+  run_server()
+}
 ```
 
 - `with H { body }` provides the effects that H implements within the body. Its value is the value of the body.
+- The item list of a with MAY be enclosed in parentheses (`with (H1, H2) { body }`), with the same meaning. Inside the parentheses, line breaks continue the list by rule 2 of `[lex.continuation]`. At least one item is required (`with () { ... }` is a syntax error, E1101). A trailing comma is allowed in both forms (`[grammar.expr]`).
 - Provided effects are removed from the R of the body. However, as with escape, they are not removed from opaque effect sets (such as the hidden set of a parameter's function type). The R of `fn run(f: fn() -> ()) { with ConsoleLogger { f() } }` remains the effect set of f (7.3).
 - To remove an effect precisely in the types as well, write the provided effect out in the function type (`uses { Logger, R }`; the same as `fails Timeout | E` for errors). An effect written out is outside the set variable, so with removes it.
 
@@ -126,24 +135,25 @@ fn run[R](f: fn() -> () uses { Logger, R }) -> () uses { R } {
 }
 ```
 - The requirements of handlers listed in the same with can be satisfied by an item without a name in the same with that provides a different effect. A named item provides nothing by name (below), so it does not satisfy those requirements. A requirement on the handler's own effect is satisfied by the outer side. A cycle among the requirements of handlers in the same with is a compile error.
-- H is a handler or a layer. Items that open a handler member (`E.M(arguments)`, `c.M(arguments)`, below) and label items (`L`, `L by P`, 8.9) can also be written. When several items without a name are listed with commas, a later one takes precedence for the same effect. However, an explicit `L by P` takes precedence over provision through `default` (8.9) regardless of order. A layer is expanded into its handlers before being listed. A handler or an item that opens a handler member is not even initialized when a later item overrides it (the E of its init is not included in the E of the with). A named item (`x = Item`, below) provides nothing by name, so it is never overridden, and it is always initialized.
-- An item can be written as `H(arguments)`. The arguments are evaluated outside the with, in the order the items are written, before any init runs. The effects provided by the items of the same with cannot be used in the arguments. The E and R of the arguments of a handler that is not overridden are added to the E and R of the with. The arguments of a handler overridden by a later item are not evaluated, and their E and R are not included in the E and R of the with; they are still resolved and type-checked.
+- H is a handler or a layer. Items that open a handler member (`E.M(arguments)`, `c.M(arguments)`, below) and label items (`L`, `L by P`, 8.9) can also be written. When several items without a name are listed with commas, a later one takes precedence for the same effect. However, an explicit `L by P` takes precedence over provision through `default` (8.9) regardless of order. A layer is expanded into its items (handlers and handler members) before being listed. A handler or an item that opens a handler member is not even initialized when a later item overrides it (the E of its init is not included in the E of the with). A named item (`x = Item`, below) provides nothing by name, so it is never overridden, and it is always initialized.
+- An item can be written as `H(arguments)`. The arguments are evaluated outside the with, in the order the items are written, before any init runs. The effects provided by the items of the same with cannot be used in the arguments. The E and R of the arguments of a handler that is not overridden are added to the E and R of the with. The arguments of a handler overridden by a later item are not evaluated, and their E and R are not included in the E and R of the with; they are still resolved and type-checked. A layer that takes parameters is written as `L(arguments)` (8.5); its arguments are evaluated outside the with in the same way, once per item even when several items of the layer refer to the same parameter. When every item expanded from the layer is overridden by later items of the same with, the layer's arguments are not evaluated and their E and R are not included in the E and R of the with (they are still resolved and type-checked); if at least one expanded item is not overridden, all of the layer's arguments are evaluated and their E and R are included.
 - For a handler with type parameters (`[effect.handler]`), an item determines its type arguments once, at the position of the item, as a call determines the type arguments of a function; the handler is not polymorphic inside the body. They are inferred from the arguments of init; for an item without a name, from the R of the body, by the unification that removes the effects the item provides (`[effect.decl]`), and from the requirements of the other items of the same with that the item satisfies; and, for `x = Item`, from how x is used. They MAY be written after the name (`with Memory[Int](initial: 0)`, `with InMemoryRepo[UserId, User]`). Writing type arguments for a handler without type parameters, or a wrong number of them, is a compile error (E3101). The bounds of the type parameters are checked at the item (E3302).
 - Type arguments of an item that are not determined are a compile error (E4107). This is decided when the inference of the enclosing top-level declaration ends: a type argument left as a variable that appears in the type of the declaration is generalized with it (`fn peek() { with x = Pass { x.get() } }` is `∀ S. fn() -> S uses { State[S] }`), and only one that does not appear there is E4107.
 - When the R of the body, together with the requirements of the other items of the same with, has two or more effects that unify with an effect that an item without a name provides (`State[List[Int]]` and `State[List[String]]` in the body of `with Empty`), and the arguments of init do not narrow them to one, it is a compile error (E4107). The item does not pick one of them.
-- Whether a later item without a name overrides an earlier one for the same effect is decided only with the effects whose type arguments are determined by the arguments of init or written. If an effect of an item without a name whose type arguments are not determined unifies with an effect provided by another item without a name of the same with (including the handlers of a layer), it is a compile error (E4107); the type arguments are written (`with AppLive, InMemoryRepo[UserId, User]`).
+- Whether a later item without a name overrides an earlier one for the same effect is decided only with the effects whose type arguments are determined by the arguments of init or written. If an effect of an item without a name whose type arguments are not determined unifies with an effect provided by another item without a name of the same with (including the items of a layer), it is a compile error (E4107); the type arguments are written (`with AppLive, InMemoryRepo[UserId, User]`).
 - The type arguments of an item are fixed at the position of the with, outside its body. They cannot contain a capability made inside the body.
+- The type arguments of `Task.Group` and `Task.Background` can contain the capabilities of the named items written before them in the same with, and not of those written after them (`[task.group]`, `[task.background]`).
 - `use X` refers to the handler that the innermost with providing X by name provides, as seen from the position where it is written. If the same function has no such with, it refers to the one passed from the caller.
 - The handlers that the calls inside an anonymous function or a local fn need are passed by the side that calls the function. The withs that enclose the function do not provide them. A capability value that the function captures keeps referring to its handler. This is because the R of these functions is enclosed in their types (9.4) and does not appear in the R of the enclosing function.
 - A loop expression (`[fn.loop]`) is not one of these functions. It runs where it is written, its R is part of the R of the enclosing function (9.4), and the withs that enclose it provide its handlers.
 - The capability of a named item keeps referring to its handler even if an inner with overrides the same effect.
-- The R of main MUST be empty except for the host effects that main is given (Async and ProcessHost, `[effect.host]`). main is the fn named `main` in the entry module. If the entry has no main, `emela run` reports a compile error (E2009). Something named `main` that is not a fn (such as a const) does not count as main. `emela build` MAY produce output even without main. The R MUST be empty even if a uses clause is written. The R of the value of a const is also empty. The same holds for an `@export` fn (`[ext.export]`).
+- The R of main MUST be empty except for what main is given by the host: the host effect Async and the host kind ProcessHost (`[effect.host]`). main is the fn named `main` in the entry module. If the entry has no main, `emela run` reports a compile error (E2009). Something named `main` that is not a fn (such as a const) does not count as main. `emela build` MAY produce output even without main. The R MUST be empty even if a uses clause is written. The R of the value of a const is also empty. The same holds for an `@export` fn (`[ext.export]`).
 - The return type of main is `()` or `ExitCode` (`[api.std.process]`); another type, other than Never, is W3001 (`[dyn.error]`). This is separate from the rule on R above.
 - Each item of a with runs its init and makes a capability. Leaving the with releases it, and the capability ends.
 - An item can be written as `x = Item` (a named item). Within the body, x is bound to the capability of the item (of type `use F`, 8.2), and refers to the handler of that item even when another item of the same with provides the same effect. An item without a name provides its effect by name only. A named item provides nothing by name: the effects that the body uses by name (through the R of a function the body calls, or through an effect alias) are provided by the withs that enclose this with, or by the caller. The rule holds for every item that can be bound: a handler (`x = H`), a handler member (`x = E.M(...)`, `x = c.M(...)`) and a label plugged into a handler or a handler member (`x = L by H`, `x = L by E.M(...)`). To provide an effect by name, the item is written without a name.
 - `E.M(arguments)`, where E is an effect and M one of its handler members, can be written as an item, without a name or as `x = E.M(arguments)`. It calls the init of M of the innermost handler that provides E by name at that position. `c.M(arguments)`, where c is a capability of E, calls the init of M of the handler that provides c. The arguments are treated as for `H(arguments)`. The item requires E (or c), not the requirements of the inner handler. Both forms can also be written on the right of `by`, to plug the handler opened into a label (`L by E.M(arguments)`, 8.9).
 - An item that opens a handler member M provides the effects after the colon of the declaration of M (`[effect.decl]`). Without a name, it provides them by name as an item of a handler does: it takes part in the precedence among the items without a name, it can meet the requirements of the other items of the same with, and it provides the labels of those effects declared `default` (8.9).
-- A handler member cannot be an item of a layer, and a layer cannot be bound (`with x = AppLayer` is a compile error), since it provides more than one effect.
+- A layer cannot be bound (`with x = AppLayer` is a compile error, E4105), since it provides more than one effect.
 - A label item that makes no handler cannot be bound (E4105): `x = L`, and `x = L by P` where P is the underlying effect of L or another label of it. Such an item only refers to a handler that the item does not make, and a named item provides nothing by name, so the item would do nothing but fix x to that handler. To use the label in the body, the item is written without a name, and the body declares an effect alias (`with AuditLog by Console { audit <- AuditLog; ... }`, `[effect.use]`).
 - A handler that implements several effects provides all of them. Its init and release run once.
 
@@ -165,7 +175,7 @@ handler ConsoleLogger: Logger {
 
 handler PostgresUsers(conn: Connection): Users {
   init {
-    config = use Config
+    config <- Config
     Self(conn: pg_connect(config.db_url()))
   }
 
@@ -185,13 +195,13 @@ handler SystemClock: Clock {
 ```
 
 - A handler is written as `handler Name: Effect`. The colon means that the left side satisfies the right side (the same as `[A: Ord]`, `trait Ord: Eq`, and `impl User: Show` (10.2)). Writing `handler H implements E` is a compile error (E1403), and the diagnostic shows the form `handler H: E`. The diagnostic points at the `implements` token.
-- A handler is a declaration, and it implements each operation of the effects after its colon exactly once (`handler SystemTx(conn: Connection): Query + Execute`). All of them share the same `self`. Listing two effects that have an operation of the same name is a compile error (E4012). Listing the same effect twice is a compile error (E4012). The types of an operation's parameters and return value are determined by the effect's declaration, so they are not written. The number of parameters MUST be the same as in the declaration. A missing operation is a compile error (E4001, which lists all missing operations), implementing the same operation twice is a compile error (E4002), and a different number of parameters is a compile error (E3101). Implementing an operation that the effect does not have is a compile error (E2102).
-- Whether an operation has `suspend` MUST match the effect's declaration (E4004). When it does not match, the number of parameters and the body are checked according to the form of the implementation.
+- A handler is a declaration, and it implements each operation of the effects after its colon exactly once (`handler SystemTx(conn: Connection): Query + Execute`). All of them share the same `self`. Listing two effects that have an operation of the same name is a compile error (E4012). Listing the same effect twice is a compile error (E4012). The types of an operation's parameters and return value are determined by the effect's declaration. The return type is not written. A parameter is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives, and on resume the type of resume given below (E3001). The labels of named arguments in a call are the parameter names of the effect's declaration (8.2), not those of the handler. The number of parameters MUST be the same as in the declaration; an operation written with `by` (below) has none. A missing operation is a compile error (E4001, which lists all missing operations), implementing the same operation twice is a compile error (E4002), and a different number of parameters is a compile error (E3101). Implementing an operation that the effect does not have is a compile error (E2102).
+- Whether an operation has `suspend` MUST match the effect's declaration (E4004). When it does not match, the number of parameters and the body are checked according to the form of the implementation; an operation written with `by` is checked according to whether `suspend` is written on it.
 - The E of an operation's body MUST be contained in the `fails` of the operation's declaration. requires(H) (9.4) is the union of the Rs of init, release, and the operation bodies, after the External of the module of H is removed from each (`[effect.external]`).
 - A handler with state declares fields after its name. Fields are referenced through `self`, as in `self.conn`.
 - A handler MAY declare type parameters after its name, before its fields (`handler Memory[S](value: S): State[S]`). Type parameters are limited to ordinary types. A type parameter that appears only in the fails or uses of a function type would be a set, so it is a compile error (E4009). A type parameter MAY have bounds (`[K: Eq]`), and the functions of the bounds can be called in the handler. The type arguments are determined at each item of a with, a layer, or the right of `by` (`[effect.with]`, `[effect.layer]`, `[effect.label]`).
 - Each type parameter of a handler MUST appear in the effects after its colon, in the type of a field, or in the type of a parameter of its init (E4013). A type parameter that appears only in the bodies of init, release or the operations, or nowhere, is an error: the type of a handler cannot be written in a type position, so such a parameter would tell nothing apart.
-- The type parameters of a handler are visible in its fields, in the effects after its colon, and in its init, release, operation bodies and inner handlers.
+- The type parameters of a handler are visible in its fields, in the effects after its colon, and in its init, release, operations (their parameters and bodies) and inner handlers.
 - The type of a handler value with type parameters is the handler applied to them (`self: Memory[S]`). init returns a value of that type: inside the init of `Memory[S]`, `Self(value: 1)` does not have the type `Memory[S]` and is a type mismatch (E3001).
 - An inner handler cannot declare type parameters (E1213). It can use the type parameters of its outer handler.
 - `init` runs once when entering the with and returns the handler value. It is required for a handler with fields (E4006). A handler without fields can also have init and release. The init of a handler without fields returns the value `Self` for a handler without parentheses, and `Self()` for `handler H()`. self cannot be used inside init (because the value has not been made yet). In the operations of a handler without state, self is still the handler value and its type is the handler type (`ConsoleLogger`), as in a handler with state. It has no fields to access (E3106).
@@ -201,7 +211,7 @@ handler SystemClock: Clock {
   - a constructor or a record update inside the init of the handler (`PostgresUsers(conn: ...)`, `ConsoleLogger`, `H()`, `Counter(n: 2, ..a)`): W4001, then E4014. A constructor is rewritten by replacing the name with `Self`, and a record update by listing every field in `Self(...)` (`Self(n: 2, m: a.m)`).
   - a constructor pattern that names the handler, wherever it is written (`Counter(n:)`, `Counter(..)`, `H()`): W4002, then E4015. A pattern of a handler always matches; the fields are read with `.` instead (`self.n`).
 - For an inner handler, a constructor, a record update or a constructor pattern with its name is a compile error (E4014, E4015) without a deprecation. So is a constructor pattern that names a handler without parentheses and without init (`Plain`, E4015), which has no value to match. A handler without parentheses that has init is matched by its name with W4002 until 0.30, as the other handlers.
-- The `use` expressions and the effect aliases inside `init` are the requirements of the handler. The effect can be named by an effect alias (`config <- Config`), or the capability value can be bound and used (`config = use Config`) or written inside an expression (`(use Config).db_url()`). All of them become requirements. There is no syntax for writing requirements in the handler's header.
+- The effect aliases inside `init` are the requirements of the handler (`config <- Config`). So are the `use` expressions, which are deprecated (W4401, `[effect.use]`): until 0.30, the capability value can still be bound and used (`config = use Config`) or written inside an expression (`(use Config).db_url()`). There is no syntax for writing requirements in the handler's header.
 - `init` MAY take parameters (`init(url: String) { ... }`). Their types MUST be written. Arguments are passed by writing `H(url: ...)` as an item of a with or a layer, or on the right side of `by` (`[effect.with]`, `[effect.layer]`, `[effect.label]`). A handler whose init takes no parameters cannot be given arguments, and `H()` cannot be written for it.
 - A field of a handler can have the type `use E`. The capability it holds belongs to a with that encloses the with of the handler, because the arguments of init are evaluated outside the with (`[effect.with]`). Calling its operations through `self` does not make its effect a requirement of the handler. In an operation body, it counts for whether the body may suspend; in release, calling a suspend fn that way makes Async a requirement of the handler (8.2).
 - The set of a field of a capability type or a capability-bound type (9.4) is decided when an item of a with runs the init.
@@ -231,33 +241,71 @@ handler RemoteLog: Logger {
 }
 ```
 
-## 8.5 layer `[effect.layer]`
-
 ```emel
-layer AppLive {
-  EnvConfig
-  ConsoleLogger
-  SystemClock
-  PostgresUsers # uses Config in init
+handler ConsoleLogger: Logger {
+  fn info by console_log
 }
 
-fn main() {
-  with AppLive { run_server() }
+handler LoggingRepo(inner: use Repo): Repo {
+  init(inner: use Repo) { Self(inner: inner) }
+
+  fn query by self.inner.query
+
+  fn get(id) {
+    log <- Logger
+    log.info("get #{id}")
+    self.inner.get(id)
+  }
+}
+
+handler LoggingTcp(inner: use Tcp): Tcp {
+  init(inner: use Tcp) { Self(inner: inner) }
+
+  suspend fn read by self.inner.read
+  suspend fn write by self.inner.write
 }
 ```
 
-- A layer is a declaration that gives a name to a bundle of handlers. It lists handlers or other layers.
-- The order of the list has no meaning. The compiler determines the initialization order from requires(H) (the R of init, release, and operation bodies; 9.4), and release runs in the reverse order. This is because effects used by operation bodies and release are also provided by handlers initialized earlier (14.2). Where the requirements do not determine the order, the written order is kept.
-- An item of a layer can be written as `H(arguments)`. The arguments are limited to pure expressions (E and R are empty), as for the right-hand side of a const (`[data.const]`): `use` and `fail` cannot be written, and function calls can. The order of the items has no meaning, so arguments with E or R would have no defined order of evaluation. To pass a value that is not pure, list the handler after the layer in the with (`with AppLive, WorkerKv(binding: name) { ... }`).
-- The type arguments of a handler with type parameters listed in a layer are determined from the arguments of its init. If they are not, they MUST be written (`InMemoryRepo[UserId, User]`); otherwise it is a compile error (E4107). A layer has no body to infer them from, and E4102 compares effects including their type arguments.
-- A layer in which two handlers provide the same effect is a compile error (E4102), and layers that include each other are a compile error (E4103). The error is reported only once, at the layer declaration.
-  - E4102 is reported at the position of the member that brought in the second handler. Listing the same handler twice is also E4102. For effects with type parameters, only effects that are the same including type arguments are counted, and the message shows them in the form `State[Int]`.
-- A handler that implements several effects counts as providing each of them for E4102.
+- An operation of a handler or of an inner handler MAY be written `fn name by e` or `suspend fn name by e`, without parameters and a body: it delegates to e. Let p1, ..., pn be the parameters of the operation's declaration. The body is one call with e as the callee, in the three forms of `[trait.impl]` (a method reference, an operation and a function value), with p1, ..., pn as the arguments; an operation has no `self` parameter, so a method reference also passes all of them. In e, `self` is the capability of the handler, as in an operation body, and in an inner handler it is the inner handler. e is evaluated each time the operation is called.
+- The body of a method reference or of an operation is checked as that call (E3101, E3001). For a function value, e is checked with the expected type `fn(P1, ..., Pn) -> T fails E uses R` given by the operation's declaration, where R is left unconstrained: the parameter and result types of e MUST be those types (E3001, also for another number of parameters), its E only needs to be contained in E, and its R is not limited by the expected type.
+- The E and the R of the call and of the evaluation of e are those of the operation body. So delegating to an operation of a capability held in a field (`fn query by self.inner.query`) calls it through `self` and does not make its effect a requirement of the handler (`[effect.use]`), and the E4303 check applies to the delegation of an fn operation.
+- `suspend fn name by e` is the implementation `suspend fn name(p1, ..., pn, resume) { resume(b) }`, where b is the call above. resume is called directly, so the delegation does not add Async to the requirements of the handler (8.7); b adds it when it calls an `@external suspend fn`. When b fails or is interrupted, resume is not called, and the error or the interruption propagates as from any other implementation (`[dyn.suspend]`).
+
+## 8.5 layer `[effect.layer]`
+
+```emel
+layer AppBase {
+  EnvConfig
+  ConsoleLogger
+  SystemClock
+}
+
+layer AppLive(db_url: String, kv: String) {
+  AppBase
+  PostgresUsers(url: db_url)
+  WorkerKv(binding: kv)
+}
+
+fn main() {
+  url = read_db_url()
+  with AppLive(db_url: url, kv: "cache") { run_server() }
+}
+```
+
+- A layer is a declaration that bundles items to be opened together when the layer is opened in a with or in another layer. It lists handlers, handler members (`E.M(arguments)`, `E.M` when M takes no parameters, or `c.M(arguments)` through a capability parameter of the layer), or other layers. Named items (`x = Item`) and label items (`L`, `L by P`, `L.M(...)`) cannot be written in a layer.
+- A layer MAY declare parameters after its name (`layer AppLive(db_url: String, kv: String) { ... }`). Each parameter MUST have a concrete type (E3006); duplicate parameter names are a compile error (E2109). Empty parentheses (`layer AppBase() { ... }`) are allowed and mean the same as omitting them. A layer with parameters MUST be given arguments when written as an item of a with or of another layer (E4104); a layer without parameters cannot be given arguments, including `AppBase()` (E4104). Arguments are passed as in a function call (`[fn.args]`), and a trailing `..` in the arguments is a compile error (E2111). A parameter MAY have a capability type (`use E`) or a capability-bound type, giving the layer a capability set parameter decided at each with or nested layer where the layer is opened (`[type.rules]`).
+- The order of the list has no meaning. The compiler determines the initialization order from requires(H) (the R of init, release, and operation bodies; 9.4) and `{ E }` or `{ c }` for handler member items, and release runs in the reverse order. This is because effects used by operation bodies and release are also provided by handlers initialized earlier (14.2). Where the requirements do not determine the order, the written order is kept.
+- An item of a layer can be written with arguments (`H(arguments)`, `E.M(arguments)`, `c.M(arguments)`, or a nested layer `L(arguments)`). The arguments are limited to pure expressions (E and R are empty), as for the right-hand side of a const (`[data.const]`): `use` and `fail` cannot be written, and function calls and references to the layer's parameters (including pure expressions combining them) can. The order of the items has no meaning, so arguments with E or R would have no defined order of evaluation. To pass a value that is not pure, take it as a parameter of the layer, or list the handler after the layer in the with (`with AppBase, WorkerKv(binding: name) { ... }`).
+- A handler member item in a layer (`E.M(arguments)` or `c.M(arguments)`) provides `effects(M)` by name and requires `{ E }` or `{ c }`, as an unbound handler member item does in a with (`[effect.with]`). Because a layer is expanded into its items in a with, `E.M(arguments)` opens M of the innermost handler that provides E by name at that with (including an item from the same layer, another layer, or a later item that overrides the layer's provider of E), and `c.M(arguments)` opens M of the handler that provides the capability passed for c.
+- The type arguments of a handler with type parameters listed in a layer are determined from the arguments of its init (including references to the layer's parameters). If they are not, they MUST be written (`InMemoryRepo[UserId, User]`); otherwise it is a compile error (E4107). A layer has no body to infer them from, and E4102 compares effects including their type arguments.
+- A layer in which two items (handlers or handler members) provide the same effect is a compile error (E4102), and layers that include each other are a compile error (E4103). The error is reported only once, at the layer declaration.
+  - E4102 is reported at the position of the member that brought in the second provider. Listing the same handler or handler member twice is also E4102. For effects with type parameters, only effects that are the same including type arguments are counted, and the message shows them in the form `State[Int]`.
+- A handler that implements several effects, or a handler member whose declaration lists several effects, counts as providing each of them for E4102.
   - E4103 is reported once, at the position of the layer defined first in the cycle.
-  - A cycle in handler requirements (E4101) is reported at the position of the layer member.
+  - A cycle in item requirements (E4101) is reported at the position of the layer member.
   - Duplication and cycles that occur only within a nested layer are reported in the inner layer and are not repeated in the outer layer. In a with, too, cycles that occur only within one layer are not reported.
 - A requirement not satisfied within the layer is not a compile error and remains in the R of the with (the same as requires(H) in 8.3). The R MUST be empty in main and tests, so it becomes a compile error there. A layer that receives some of its requirements from outside can be written.
-- To replace only some handlers, list them after the layer, as in `with AppTest, FixedClock { ... }`.
+- To replace only some items, list them after the layer, as in `with AppTest, FixedClock { ... }`.
 
 ## 8.6 Capabilities must not leak `[effect.escape]`
 
@@ -280,7 +328,7 @@ fn make_greeter() {
 
 ## 8.7 Async `[effect.async]`
 
-- Async is a host effect (`[effect.host]`) that represents "being resumed later". The rules of `[effect.host]` apply: only the host provides it, `handler H: Async` is a compile error (E4003), and `use Async` is a compile error (E4402).
+- Async is the host effect (`[effect.host]`) that represents "being resumed later". The rules of `[effect.host]` apply: only the host provides it, `handler H: Async` is a compile error (E4003), and `use Async` is a compile error (E4402).
 - The means of calling `resume` later (callbacks of external functions, `@external suspend fn`, starting a task, 11.2, 11.3) require Async. Therefore SystemClock requires Async, and Async remains in the R of `with SystemClock { ... }`.
 - When the body of a suspend fn implementation uses `resume` in any way other than calling it directly (`resume(v)`), the compiler assumes that resume may be called later and adds Async to the handler's requirements. Uses other than direct calls include storing it in a variable, capturing it in a closure, and passing it as an argument. Calling an `@external suspend fn` also adds Async. This decision is purely syntactic and errs on the safe side.
 - A handler that resumes on the spot (such as the test handler InstantClock) does not require Async. `with InstantClock { ... }` does not actually suspend, and Async does not appear in the types either.
@@ -314,7 +362,7 @@ pub fn run[S, A, E, R](
 ```emel
 handler TestConsole: Console {
   fn print_line(text) {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.set(List.append(st.get(), [text]))
   }
   fn print_error_line(text) { () }
@@ -368,23 +416,27 @@ fn main() {
 
 ## 8.10 Host effects `[effect.host]`
 
-- A host effect is an effect whose only handler is the host. `Async` (`[effect.async]`), `ProcessHost` and `PageHost` are the host effects.
-  - `Async`: the host can resume a computation later.
+- A host effect is an effect whose only handler is the host. `Async` (`[effect.async]`) is the host effect: the host can resume a computation later.
+- Host kinds (`[effect.host-kind]`) are provided in the same way, and the following rules hold for both.
+- Users cannot write a handler for a host effect or a host kind. `handler H: Async` and `handler H: ProcessHost` are compile errors (E4003), and such a handler provides nothing even when written in a with. `use` of a host effect or a host kind is a compile error (E4402).
+- They enter R only through what host functions need. Calling an `@external suspend fn` adds Async (`[effect.async]`). Calling an external function declared with `uses { ProcessHost }` or `uses { PageHost }` adds that host kind (`[ext.call]`). A handler whose init, release or operation bodies make such calls requires them (requires(H) in `[effect.handler]`), so they remain in the R of a with that lists the handler, or a layer that contains it.
+- A with does not remove a host effect or a host kind. Only the entry of a launch provides them.
+
+| Entry | Host effects provided | Host kinds provided |
+|---|---|---|
+| `main` (`[effect.with]`) | Async | ProcessHost |
+| A test function (`[test.constraints]`) | Async | ProcessHost |
+| An `@export` fn that is not an entry adapter (`[ext.export]`) | Async | None |
+| An entry adapter (`[ext.entry]`) | Async | The host kind the adapter declares, if any |
+
+### 8.10.1 Host kinds `[effect.host-kind]`
+
+- A host kind is a requirement that the host of a launch is of a kind. `ProcessHost` and `PageHost` are the host kinds.
   - `ProcessHost`: the host is a process of the operating system, with arguments, standard input and output, environment variables and a file system.
   - `PageHost`: the host is a page of a web browser.
-- Users cannot write a handler for a host effect. `handler H: ProcessHost` is a compile error (E4003), and that handler provides nothing even when written in a with. `use` of a host effect is a compile error (E4402). A host effect can be written in a uses clause (`fn f() uses { ProcessHost }`).
-- A host effect enters R only through what host functions need. Calling an `@external suspend fn` adds Async (`[effect.async]`). Calling an external function declared with `uses { ProcessHost }` or `uses { PageHost }` adds that host effect (`[ext.call]`). A handler whose init, release or operation bodies make such calls requires the host effect (requires(H) in `[effect.handler]`), so the host effect remains in the R of a with that lists the handler, or a layer that contains it.
-- A with does not remove a host effect. Only the entry of a launch provides host effects.
-
-| Entry | Host effects provided |
-|---|---|
-| `main` (`[effect.with]`) | Async, ProcessHost |
-| A test function (`[test.constraints]`) | Async, ProcessHost |
-| An `@export` fn that is not an entry adapter (`[ext.export]`) | Async |
-| An entry adapter (`[ext.entry]`) | Async, and the host effect the adapter declares |
-
-- `ProcessHost` and `PageHost` are Immediate (`[type.effect-bound]`).
-- Host effects do not name targets. A program whose entry type checks runs on every target that supports that entry (`[target]`).
+- A host kind is not an effect. It has no operations and no handler, and no meaning at run time: it decides only which entries type check. It is an element of R, as effects, labels and capabilities are (`[type.rules]`), and is written in a uses clause (`fn f() uses { ProcessHost }`). It is provided as a host effect is (`[effect.host]`).
+- A host kind is Immediate (`[type.effect-bound]`).
+- Host kinds do not name targets. A program whose entry type checks runs on every target that supports that entry (`[target]`). A target and a kind of host are independent: the js target runs in a process and in a page, and code that requires `ProcessHost` runs on every target.
 
 ## 8.11 External `[effect.external]`
 
@@ -401,7 +453,7 @@ pub handler FileLog: Log {
 
 - Every module has one effect `External`, which stands for the host side effects of external functions. Written in a module, `External` names the External of that module; the Externals of two modules are different effects. In another module, the External of M is written `M.External`. It can be written wherever an effect can, except in the declaration of an external function.
 - The name `External` is treated as a name of the Prelude (`[module.resolution]`). A definition or an import named `External` in a module shadows it (W2102). In that module, `External` names the definition or the import, and the built-in External of that module has no name: it is not written, and is only inferred. In another module, `M.External` names that definition of M, and the built-in External of M has no name there either.
-- Every external function, except one declared with `uses {}` that is not a `suspend fn`, has in its type the External of the module that declares it (`[ext.call]`). External is not written in the declaration. A call, or a reference as a value, adds that External, in the module that declares the function and in any other module that refers to it (an `@external` fn MAY be pub, `[ext.decl]`). A function value that refers to such an external function, or calls one, has that External in the uses of its type. The functions that such an external function returns have that External, and the host effects in its uses clause, in their uses: the return type when it is a function type, and the return types of those function types in turn. The parameters of those function types are callbacks, and follow `[ext.boundary]`.
+- Every external function, except one declared with `uses {}` that is not a `suspend fn`, has in its type the External of the module that declares it (`[ext.call]`). External is not written in the declaration. A call, or a reference as a value, adds that External, in the module that declares the function and in any other module that refers to it (an `@external` fn MAY be pub, `[ext.decl]`). A function value that refers to such an external function, or calls one, has that External in the uses of its type. The functions that such an external function returns have that External, and the host kinds in its uses clause, in their uses: the return type when it is a function type, and the return types of those function types in turn. The parameters of those function types are callbacks, and follow `[ext.boundary]`.
 - The External of a module M is removed from the R of the init, the release and the operation bodies of the handlers declared in M, inner handlers included (`[effect.handler]`). It is not removed from the types of the anonymous functions and local fns written inside those bodies. No other place removes it: a with does not, and an entry does not.
 - As a result, a value that calls an external function can be carried wherever its type allows, other modules included, and Emela code calls it only inside the handlers of its module. Outside them, only the host calls it, as a callback passed to one of the external functions of the module: by a handler of the module or, for one declared with `uses {}` that is not a `suspend fn`, wherever that function is called (`[ext.call]`). Which handler of the module, and which instance, calls it is not restricted; the state of an instance is reached through `self` (`[effect.handler]`).
 - A handler for External is a compile error (E4003), `use External` is a compile error (E4402), and External cannot be listed in a with or a layer.

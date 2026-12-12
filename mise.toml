@@ -1,0 +1,6 @@
+# Tools for working on this repository. `mise install` installs them; hk.pkl uses them for the
+# git hooks (see "Contributing" in README.md).
+[tools]
+"github:emela-lang/emela" = "0.29.0"
+hk = "2.15.0"
+pkl = "0.33.1"
