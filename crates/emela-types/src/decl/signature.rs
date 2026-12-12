@@ -37,7 +37,8 @@ pub struct InitParams {
     /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with (or nested
     /// layer) that runs the init or opens the layer decides them.
     pub caps: usize,
-    /// The parameter name for each capability set `Bound(0)` and on, for hover (`[lsp.hover]`).
+    /// The parameter name for each capability set `Bound(0)` and on, for hover and signature help
+    /// (`[lsp.hover]`, `[lsp.completion]`).
     pub cap_names: Vec<SmolStr>,
 }
 
