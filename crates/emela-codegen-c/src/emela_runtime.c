@@ -439,6 +439,45 @@ em_ref em_string_append(em_ref a, em_ref b) {
   return s;
 }
 
+/* The usable size of a malloc block, so that a String knows how far it can grow in place. Zero
+ * where the C library does not say: such a String is always reallocated to the exact length
+ * doubled, which keeps an append loop linear. */
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#define EM_USABLE_SIZE(p) malloc_size(p)
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#define EM_USABLE_SIZE(p) malloc_usable_size(p)
+#else
+#define EM_USABLE_SIZE(p) ((size_t)0)
+#endif
+
+/* `a` followed by `b`, consuming `a` (the caller drops its reference to `a` here). A uniquely
+ * owned heap `a` (count 1) is grown in place: its block is extended geometrically, so a loop that
+ * appends to an accumulator copies each byte a constant number of times. A shared or static `a`
+ * is copied as `em_string_append` does and then released. `b` is borrowed. */
+em_ref em_string_append_owned(em_ref a, em_ref b) {
+  size_t na = EM_STR_LEN(a), nb = EM_STR_LEN(b);
+  if (nb == 0) return a;
+  if (a->hdr.u.h.rc != 1 || na == 0) {
+    em_ref s = em_string_append(a, b);
+    em_drop(a);
+    return s;
+  }
+  size_t need = sizeof(em_hdr) + sizeof(em_word) + na + nb + 1;
+  size_t have = EM_USABLE_SIZE(a);
+  if (have < need) {
+    size_t grow = sizeof(em_hdr) + sizeof(em_word) + 2 * (na + nb) + 1;
+    em_ref s = realloc(a, grow);
+    if (s == NULL) em_out_of_memory();
+    a = s;
+  }
+  memcpy(EM_STR_BYTES(a) + na, EM_STR_BYTES(b), nb);
+  a->slots[0].l = (int64_t)(na + nb);
+  EM_STR_BYTES(a)[na + nb] = '\0';
+  return a;
+}
+
 /* The parts joined in order: their byte lengths are added up once, one String is allocated and
  * each part is copied into it. At most one non-empty part gives a reference to a part, as
  * `em_string_append` does, so that empty parts allocate nothing. The bytes are copied as they
@@ -1620,6 +1659,57 @@ static void em_vec_free(em_vec *v) {
   v->len = v->cap = 0;
 }
 
+/* A vector whose elements remember their position, so that one is taken out in constant time and
+ * the others keep their order: the run's fibers and a scope's children, of which a program may
+ * have many thousands, each removed once. A removed element leaves a hole (NULL), which readers
+ * skip; `live` counts the elements that are not holes. The holes are squeezed out on a push once
+ * they are the majority, which keeps the order and updates the positions, and costs constant
+ * time per removal on average. `at` is the offset of the `size_t` position field in an element. */
+typedef struct em_ivec {
+  void **items;
+  size_t len, cap, live;
+} em_ivec;
+
+#define EM_IVEC_AT(x, at) (*(size_t *)((char *)(x) + (at)))
+
+static void em_ivec_push(em_ivec *v, void *x, size_t at) {
+  if (v->len > 16 && v->live * 2 < v->len) {
+    size_t k = 0;
+    for (size_t i = 0; i < v->len; i++) {
+      void *y = v->items[i];
+      if (y == NULL) continue;
+      EM_IVEC_AT(y, at) = k;
+      v->items[k++] = y;
+    }
+    v->len = k;
+  }
+  if (v->len == v->cap) {
+    size_t cap = v->cap == 0 ? 8 : v->cap * 2;
+    void **items = realloc(v->items, cap * sizeof(void *));
+    if (items == NULL) em_out_of_memory();
+    v->items = items;
+    v->cap = cap;
+  }
+  EM_IVEC_AT(x, at) = v->len;
+  v->items[v->len++] = x;
+  v->live++;
+}
+
+/* Takes `x` out, if it is in `v`. */
+static void em_ivec_remove(em_ivec *v, void *x, size_t at) {
+  size_t i = EM_IVEC_AT(x, at);
+  if (i < v->len && v->items[i] == x) {
+    v->items[i] = NULL;
+    v->live--;
+  }
+}
+
+static void em_ivec_free(em_ivec *v) {
+  free(v->items);
+  v->items = NULL;
+  v->len = v->cap = v->live = 0;
+}
+
 /* Calls the closure `f` with no arguments, or with `a`, returning a value of `repr`. */
 static em_word em_call0(em_ref f, int32_t repr) {
   em_fnptr fn = em_closure_fn(f);
@@ -1946,6 +2036,8 @@ typedef struct em_watch {
 struct em_fiber {
   /* The handle (`Task[A]`), which owns this structure. */
   em_ref self;
+  /* Its positions in the run's `fibers` and in its scope's `children` (`em_ivec`). */
+  size_t root_at, scope_at;
   em_root *root;
   /* The scope it was forked into (its object counted), or NULL for the root fiber. */
   em_scope *scope;
@@ -1978,7 +2070,7 @@ struct em_scope {
   em_fiber *fiber;
   int depth;
   /* Children that have not ended (not counted: the run's list counts them). */
-  em_vec children;
+  em_ivec children;
   /* No more starts (a group only): the body ended or a task failed. A background does not close
    * (`[task.background]`). */
   bool closed;
@@ -2067,7 +2159,7 @@ struct em_root {
   em_queue later;
   em_wait *first_wait, *last_wait;
   /* Fibers that have not ended (counted). */
-  em_vec fibers;
+  em_ivec fibers;
   int64_t pauses;
 };
 
@@ -2298,14 +2390,14 @@ static em_fiber *em_fiber_new(em_root *r, em_scope *scope) {
   if (scope != NULL) em_dup(scope->self);
   f->budget = EM_BUDGET;
   f->listed = true;
-  em_vec_push(&r->fibers, f);
+  em_ivec_push(&r->fibers, f, offsetof(em_fiber, root_at));
   return f;
 }
 
 static void em_fiber_fin(em_ref o) {
   em_fiber *f = em_fiber_of(o);
   if (f->scope != NULL) {
-    if (!f->ended) em_vec_remove(&f->scope->children, f);
+    if (!f->ended) em_ivec_remove(&f->scope->children, f, offsetof(em_fiber, scope_at));
     em_drop(f->scope->self);
   }
   if (f->ended) em_input_drop(f->result);
@@ -2375,7 +2467,9 @@ static void em_interrupt_fiber(em_fiber *f, em_scope *target) {
   if (f->waiting != NULL) {
     em_scope *s = f->waiting;
     s->interrupted = true;
-    for (size_t i = 0; i < s->children.len; i++) em_interrupt_fiber(s->children.items[i], NULL);
+    for (size_t i = 0; i < s->children.len; i++) {
+    if (s->children.items[i] != NULL) em_interrupt_fiber(s->children.items[i], NULL);
+  }
   }
   if (f->holds > 0) return;
   em_wait *w = f->wait;
@@ -2430,7 +2524,7 @@ static void em_fiber_finish(em_fiber *f, em_input in) {
   }
   if (f->listed) {
     f->listed = false;
-    em_vec_remove(&f->root->fibers, f);
+    em_ivec_remove(&f->root->fibers, f, offsetof(em_fiber, root_at));
     em_drop(f->self);
   }
 }
@@ -3590,6 +3684,7 @@ static void em_root_interrupt(em_root *r) {
   if (r->over) return;
   for (size_t i = 0; i < r->fibers.len; i++) {
     em_fiber *f = r->fibers.items[i];
+    if (f == NULL) continue;
     if (!f->unwinding && !em_vec_has(&f->pending, NULL)) em_vec_push(&f->pending, NULL);
   }
   em_vec waits = {NULL, 0, 0};
@@ -3658,10 +3753,11 @@ void em_run(em_word (*entry)(void), int32_t repr) {
   }
   for (size_t i = 0; i < r->fibers.len; i++) {
     em_fiber *f = r->fibers.items[i];
+    if (f == NULL) continue;
     f->listed = false;
     em_drop(f->self);
   }
-  em_vec_free(&r->fibers);
+  em_ivec_free(&r->fibers);
   free(r->queue.items);
   free(r->later.items);
   em_root_cur = prev;
@@ -3980,7 +4076,7 @@ static void em_scope_fin(em_ref o) {
   em_scope *s = em_scope_of(o);
   em_drop(s->first);
   em_wait_unref(s->closer);
-  em_vec_free(&s->children);
+  em_ivec_free(&s->children);
   em_rt_free(s);
 }
 
@@ -3997,18 +4093,20 @@ static void em_scope_failed(em_scope *s, em_ref cause) {
   s->first = cause;
   if (s->background) return;
   s->closed = true;
-  for (size_t i = 0; i < s->children.len; i++) em_interrupt_fiber(s->children.items[i], NULL);
+  for (size_t i = 0; i < s->children.len; i++) {
+    if (s->children.items[i] != NULL) em_interrupt_fiber(s->children.items[i], NULL);
+  }
   if (!s->body_done) em_interrupt_fiber(s->fiber, s);
 }
 
 static void em_scope_child_ended(em_scope *s, em_fiber *child) {
-  em_vec_remove(&s->children, child);
+  em_ivec_remove(&s->children, child, offsetof(em_fiber, scope_at));
   em_ref cause = child->cause;
   if (cause != NULL && cause->slots[0].i != EM_CAUSE_INTERRUPT) {
     em_dup(cause);
     em_scope_failed(s, cause);
   }
-  if (s->children.len == 0 && s->closer != NULL) {
+  if (s->children.live == 0 && s->closer != NULL) {
     em_wait *w = s->closer;
     s->closer = NULL;
     em_cont(w, em_in_value(em_zero(), false));
@@ -4079,9 +4177,11 @@ static em_word em_scope_body_done(em_ref so, int32_t repr, em_input in) {
   }
   if (s->background && (interrupted || f->pending.len > 0)) s->interrupted = true;
   if (!s->background || interrupted || f->pending.len > 0) {
-    for (size_t i = 0; i < s->children.len; i++) em_interrupt_fiber(s->children.items[i], NULL);
+    for (size_t i = 0; i < s->children.len; i++) {
+    if (s->children.items[i] != NULL) em_interrupt_fiber(s->children.items[i], NULL);
   }
-  if (s->children.len == 0) return em_scope_finish(so, in);
+  }
+  if (s->children.live == 0) return em_scope_finish(so, in);
   f->holds++;
   if (s->background) f->waiting = s;
   em_wait *w = em_wait_new(EM_WAIT_FIBER, true);
@@ -4169,7 +4269,7 @@ em_ref em_fiber_fork(em_ref so, em_ref fn) {
   }
   em_root *r = em_root_cur;
   em_fiber *child = em_fiber_new(r, s);
-  em_vec_push(&s->children, child);
+  em_ivec_push(&s->children, child, offsetof(em_fiber, scope_at));
   if (s->background && em_scope_interrupted(s)) em_vec_push(&child->pending, NULL);
   em_job job = em_job_of(EM_JOB_BEGIN, NULL);
   em_dup(child->self);
@@ -4300,7 +4400,7 @@ em_ref em_deferred_poll(em_ref o, int32_t repr) {
 
 /* ---- Semaphore and Queue (`[task.semaphore]`, `[task.queue]`) ----
  *
- * Fibers wait in first-in first-out lines (`em_vec` of `em_line_entry`). A fiber given what it
+ * Fibers wait in first-in first-out lines (`em_line` of `em_line_entry`). A fiber given what it
  * waits for (permits, a value, the news that the queue is closed) is taken out of the line and
  * woken with `em_cont_served`. A fiber interrupted while it waits leaves its line when its wait is
  * dropped (`em_wait::leave`). Each operation that serves others holds its object meanwhile, since
@@ -4314,11 +4414,22 @@ typedef struct em_line_entry {
   bool ref;
 } em_line_entry;
 
+/* A first-in first-out line: the entries from `head` to `v.len`. Taking the front moves `head`
+ * instead of moving the rest, so a line or a queue of many entries costs constant time per entry;
+ * the taken prefix is squeezed out once it is most of the array. */
+typedef struct em_line {
+  em_vec v;
+  size_t head;
+} em_line;
+
+static size_t em_line_len(const em_line *l) { return l->v.len - l->head; }
+static em_line_entry *em_line_front(const em_line *l) { return l->v.items[l->head]; }
+
 typedef struct em_semaphore {
   em_ref self;
   int32_t permits;
   int32_t free;
-  em_vec line;
+  em_line line;
 } em_semaphore;
 
 typedef struct em_qcell {
@@ -4326,35 +4437,44 @@ typedef struct em_qcell {
   int32_t capacity;
   bool closed;
   /* Values, front first. */
-  em_vec items;
+  em_line items;
   /* Fibers waiting to take (only while `items` is empty) and to offer (only while it is full;
    * their entries hold the values). */
-  em_vec takers;
-  em_vec offerers;
+  em_line takers;
+  em_line offerers;
 } em_qcell;
 
 static em_semaphore *em_semaphore_of(em_ref o) { return (em_semaphore *)o->slots[0].h; }
 static em_qcell *em_qcell_of(em_ref o) { return (em_qcell *)o->slots[0].h; }
 
-static em_line_entry *em_line_shift(em_vec *v) {
-  em_line_entry *e = v->items[0];
-  memmove(v->items, v->items + 1, (v->len - 1) * sizeof(void *));
-  v->len--;
+static em_line_entry *em_line_shift(em_line *l) {
+  em_line_entry *e = l->v.items[l->head++];
+  if (l->head == l->v.len) {
+    l->head = 0;
+    l->v.len = 0;
+  } else if (l->head > 32 && l->head * 2 > l->v.len) {
+    memmove(l->v.items, l->v.items + l->head, (l->v.len - l->head) * sizeof(void *));
+    l->v.len -= l->head;
+    l->head = 0;
+  }
   return e;
 }
 
-static em_line_entry *em_line_push(em_vec *v, em_wait *w, int32_t n, em_word value, bool ref) {
+/* Adds the entry `e` at the end. */
+static void em_line_append(em_line *l, em_line_entry *e) { em_vec_push(&l->v, e); }
+
+static em_line_entry *em_line_push(em_line *l, em_wait *w, int32_t n, em_word value, bool ref) {
   em_line_entry *e = em_rt_alloc(sizeof(em_line_entry));
   e->w = w;
   e->n = n;
   e->value = value;
   e->ref = ref;
-  em_vec_push(v, e);
+  em_line_append(l, e);
   return e;
 }
 
 /* Suspends the current fiber in the line `v` of `owner`. */
-static void em_line_wait(em_vec *v, em_ref owner, void (*leave)(em_wait *), int32_t n,
+static void em_line_wait(em_line *v, em_ref owner, void (*leave)(em_wait *), int32_t n,
                          em_word value, bool ref) {
   em_wait *w = em_wait_new(EM_WAIT_FIBER, false);
   em_wait_ref(w);
@@ -4366,12 +4486,14 @@ static void em_line_wait(em_vec *v, em_ref owner, void (*leave)(em_wait *), int3
 }
 
 /* Takes the entry of `w` out of `v`; false if it is not there. Drops a value it holds. */
-static bool em_line_remove(em_vec *v, em_wait *w) {
-  for (size_t i = 0; i < v->len; i++) {
+static bool em_line_remove(em_line *l, em_wait *w) {
+  em_vec *v = &l->v;
+  for (size_t i = l->head; i < v->len; i++) {
     em_line_entry *e = v->items[i];
     if (e->w != w) continue;
     memmove(v->items + i, v->items + i + 1, (v->len - i - 1) * sizeof(void *));
     v->len--;
+    if (l->head == v->len) l->head = v->len = 0;
     if (e->ref) em_drop(e->value.p);
     em_wait_unref(w);
     em_rt_free(e);
@@ -4380,14 +4502,15 @@ static bool em_line_remove(em_vec *v, em_wait *w) {
   return false;
 }
 
-static void em_line_free(em_vec *v) {
-  for (size_t i = 0; i < v->len; i++) {
-    em_line_entry *e = v->items[i];
+static void em_line_free(em_line *l) {
+  for (size_t i = l->head; i < l->v.len; i++) {
+    em_line_entry *e = l->v.items[i];
     if (e->ref) em_drop(e->value.p);
     em_wait_unref(e->w);
     em_rt_free(e);
   }
-  em_vec_free(v);
+  em_vec_free(&l->v);
+  l->head = 0;
 }
 
 static em_word em_word_i32(int32_t i) {
@@ -4420,8 +4543,8 @@ static void em_semaphore_fin(em_ref o) {
 /* Gives permits to the fibers at the front of the line while enough are free for the first. */
 static void em_semaphore_serve(em_semaphore *s) {
   em_dup(s->self);
-  while (s->line.len > 0) {
-    em_line_entry *e = s->line.items[0];
+  while (em_line_len(&s->line) > 0) {
+    em_line_entry *e = em_line_front(&s->line);
     if (e->n > s->free) break;
     em_line_shift(&s->line);
     s->free -= e->n;
@@ -4476,7 +4599,7 @@ void em_semaphore_acquire(em_ref o, int32_t n) {
   if (em_interrupt_here()) return;
   em_semaphore *s = em_semaphore_of(o);
   if (em_semaphore_defect(s, n, "Permits")) return;
-  if (s->line.len == 0 && s->free >= n) {
+  if (em_line_len(&s->line) == 0 && s->free >= n) {
     s->free -= n;
     return;
   }
@@ -4486,7 +4609,7 @@ void em_semaphore_acquire(em_ref o, int32_t n) {
 int32_t em_semaphore_try_acquire(em_ref o, int32_t n) {
   em_semaphore *s = em_semaphore_of(o);
   if (em_semaphore_defect(s, n, "TryPermits")) return 0;
-  if (s->line.len > 0 || s->free < n) return 0;
+  if (em_line_len(&s->line) > 0 || s->free < n) return 0;
   s->free -= n;
   return 1;
 }
@@ -4506,12 +4629,12 @@ int32_t em_semaphore_available(em_ref o) {
 
 static void em_qcell_fin(em_ref o) {
   em_qcell *q = em_qcell_of(o);
-  for (size_t i = 0; i < q->items.len; i++) {
-    em_line_entry *e = q->items.items[i];
+  for (size_t i = q->items.head; i < q->items.v.len; i++) {
+    em_line_entry *e = q->items.v.items[i];
     if (e->ref) em_drop(e->value.p);
     em_rt_free(e);
   }
-  em_vec_free(&q->items);
+  em_vec_free(&q->items.v);
   em_line_free(&q->takers);
   em_line_free(&q->offerers);
   em_rt_free(q);
@@ -4520,7 +4643,7 @@ static void em_qcell_fin(em_ref o) {
 /* Adds `value` (owned): to the first fiber waiting to take, or at the end. The caller has checked
  * that it fits. */
 static void em_qcell_put(em_qcell *q, em_word value, bool ref) {
-  if (q->takers.len == 0) {
+  if (em_line_len(&q->takers) == 0) {
     em_line_push(&q->items, NULL, 0, value, ref);
     return;
   }
@@ -4537,11 +4660,11 @@ static em_ref em_qcell_shift(em_qcell *q) {
   em_line_entry *e = em_line_shift(&q->items);
   em_ref some = em_some(e->value, e->ref);
   em_rt_free(e);
-  if (q->offerers.len > 0) {
+  if (em_line_len(&q->offerers) > 0) {
     em_line_entry *o = em_line_shift(&q->offerers);
     em_wait *w = o->w;
     o->w = NULL;
-    em_vec_push(&q->items, o);
+    em_line_append(&q->items, o);
     em_cont_served(w, em_in_value(em_word_i32(1), false));
     em_wait_unref(w);
   }
@@ -4574,7 +4697,7 @@ em_word em_queue_offer(em_ref o, em_word value, int32_t repr) {
   if (q->closed) return em_word_i32(0);
   bool ref = repr == EM_REPR_REF;
   if (ref) em_dup(value.p);
-  if (q->items.len < (size_t)q->capacity) {
+  if (em_line_len(&q->items) < (size_t)q->capacity) {
     em_dup(o);
     em_qcell_put(q, value, ref);
     em_drop(o);
@@ -4589,7 +4712,7 @@ em_word em_queue_take(em_ref o, int32_t repr) {
   (void)repr;
   if (em_interrupt_here()) return em_zero();
   em_qcell *q = em_qcell_of(o);
-  if (q->items.len > 0) {
+  if (em_line_len(&q->items) > 0) {
     em_dup(o);
     em_ref some = em_qcell_shift(q);
     em_drop(o);
@@ -4602,7 +4725,7 @@ em_word em_queue_take(em_ref o, int32_t repr) {
 
 int32_t em_queue_try_offer(em_ref o, em_word value, int32_t repr) {
   em_qcell *q = em_qcell_of(o);
-  if (q->closed || q->items.len >= (size_t)q->capacity) return 0;
+  if (q->closed || em_line_len(&q->items) >= (size_t)q->capacity) return 0;
   bool ref = repr == EM_REPR_REF;
   if (ref) em_dup(value.p);
   em_dup(o);
@@ -4614,7 +4737,7 @@ int32_t em_queue_try_offer(em_ref o, em_word value, int32_t repr) {
 em_ref em_queue_poll(em_ref o, int32_t repr) {
   (void)repr;
   em_qcell *q = em_qcell_of(o);
-  if (q->items.len == 0) return EM_NONE;
+  if (em_line_len(&q->items) == 0) return EM_NONE;
   em_dup(o);
   em_ref some = em_qcell_shift(q);
   em_drop(o);
@@ -4623,7 +4746,7 @@ em_ref em_queue_poll(em_ref o, int32_t repr) {
 
 int32_t em_queue_size(em_ref o) {
   em_qcell *q = em_qcell_of(o);
-  return (int32_t)q->items.len;
+  return (int32_t)em_line_len(&q->items);
 }
 
 /* The fibers waiting to take or to offer stop with QueueClosed. */
@@ -4632,14 +4755,14 @@ void em_queue_close(em_ref o) {
   if (q->closed) return;
   q->closed = true;
   em_dup(o);
-  while (q->takers.len > 0) {
+  while (em_line_len(&q->takers) > 0) {
     em_line_entry *e = em_line_shift(&q->takers);
     em_wait *w = e->w;
     em_rt_free(e);
     em_cont_served(w, em_in_value(em_word_ref(EM_NONE), true));
     em_wait_unref(w);
   }
-  while (q->offerers.len > 0) {
+  while (em_line_len(&q->offerers) > 0) {
     em_line_entry *e = em_line_shift(&q->offerers);
     if (e->ref) em_drop(e->value.p);
     em_wait *w = e->w;
@@ -4690,6 +4813,7 @@ static void em_close_stdout(void) {
   if (r != NULL && !r->over) {
     for (size_t i = 0; i < r->fibers.len; i++) {
       em_fiber *f = r->fibers.items[i];
+      if (f == NULL) continue;
       if (f != em_cur) em_interrupt_fiber(f, NULL);
     }
   }

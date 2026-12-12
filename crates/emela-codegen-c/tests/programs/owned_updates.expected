@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+--- stderr
+Array.from_list([0, 0, 0, 0, 0])
+Array.from_list([0, 2, 4, 6, 8])
+Array.from_list([0, 2, 4, 6, 8])
+Array.from_list([0, 2, 4, 6, 8])
+Array.from_list([1, 1, 2, 3])
+"x"
+"x01234"
+"x01234012"
+"x01234"
+[0, 6, 12, 18, 24]
+18
