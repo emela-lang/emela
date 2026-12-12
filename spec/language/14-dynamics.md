@@ -31,6 +31,7 @@ Evaluation is strict and proceeds from left to right, and the initialization on 
 ## 14.3 Error propagation `[dyn.error]`
 
 - `fail e` ends the expressions being evaluated, one after another outward. When it reaches the innermost escape that has an arm matching the tag of e, that arm is evaluated, and its result is the value of the escape expression.
+- Experimental (`named-error-sets`). An arm `F(p)` for a named error set F matches the tag of e when the tag is a member of F and e, as a value of F, matches `p` (7.3).
 - When a with is left on the way, step 3 of 14.2 runs.
 - When main ends normally, the program exits with exit code 0, and the return value is discarded without being shown. The exception is a main whose return type is `ExitCode` (`[api.std.process]`): the program exits with the exit code of the value. To see a value, use `dbg`.
 - The return type of main SHOULD be `()` or `ExitCode`. A main whose return type is none of `()`, `ExitCode` and Never is W3001; it still runs, and its value is discarded as above.

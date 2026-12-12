@@ -28,6 +28,7 @@ pub fn find(id: Int) -> User fails NotFound uses { Users } { ... }
   - The parameters of top-level fns, local fns, and operations of traits and effects are limited to names. This is because a parameter name also serves as the label of a named argument (6.2). Values of anonymous functions have no parameter names and are called by position only (6.2), and an fn in an impl or a handler is called with the labels of the declaration it implements (10.2, 8.2), so making their parameters patterns loses nothing.
 
 - A top-level fn, a local fn, and a constructor with fields become function values when their names are written without calling them (`List.map(xs, Some)`).
+- Experimental (`named-error-sets`). The name of a named error set F written without a call is also a function value, of type `fn(T) -> F`, where T is a member of F or a named error set whose members are all members of F (7.1): `List.map(timeouts, DbFailure)`.
 
 ## 6.2 Arguments and argument names `[fn.args]`
 
@@ -147,6 +148,7 @@ load(id) match {
 - A const pattern is matched with `==` but does not require Eq (it is not E3302).
 - In a list pattern, the forms with only the rest (`[..]`, `[..rest]`) cannot be written. They mean the same as `_` and `rest`, so they are not needed.
 - The arms of escape (7.3) MAY handle only some of the errors, so exhaustiveness is not required. Only redundant arms are warned about.
+- Experimental (`named-error-sets`). A value of a named error set F (7.1) is matched by the constructor patterns of the members of F. A match on a value of F is exhaustive when its arms cover the values of every member, and the examples of missing patterns are those of the members (`Closed`, `QueryFailed(_, _)`). A member that cannot be written where the match is (E2104) is shown as `_`, as the hidden constructors of an opaque type are. A pattern `G(p)`, where G is a named error set whose members are all members of F (F itself included), matches a value that holds a member of G and matches `p` against it as a value of G; for exhaustiveness and redundancy it counts as patterns for each member of G with the values that `p` matches. A constructor pattern of an error that is not a member of F, and `G(p)` for a G with a member outside F, do not have the type F (E3001). Besides an escape arm (7.3), `G(p)` is a pattern only for a value whose type is a named error set, at any depth (`Aggregate(errors: [Transient(t), ..])`), because only there is which member the value holds decided at run time. For a value of any other type, including a member of G, it is E3001.
 
 ## 6.6 Operators `[fn.operator]`
 

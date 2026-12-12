@@ -79,6 +79,7 @@ pub fn get(url: String) -> Response
 - The bodies of enum variants, layer handlers, effect, handler, trait, and impl are put one item per line with the separating commas removed if they span multiple lines in the original source (the form in the example of `[data.enum]`). If the original is on one line, they keep the `{ Red, Green, Blue }` form as long as they fit, and become multiline otherwise. Up to one blank line between items is kept.
 - An fn written with `by` (`fn compare by compare_my_float`) is put on one line if it fits. A line break after `by` would end the item (`[lex.continuation]`), so the formatter does not break after `by`, as after the `=` of a binding (`[fmt.wrap]`): an expression that does not fit is broken inside it by the rules of `[fmt.wrap]`.
 - `derive` is placed on the next line, indented one level, if it was written on the next line in the original source. If it was written on the same line and does not fit, it is moved to the next line.
+- Experimental (`named-error-sets`). A named error set is written `error F = A | B` with one space around `=` and each `|`. The `|` sequence is not broken, as the `|` sequence of `fails` is not (`[fmt.signature]`); a sequence written over several lines (`[lex.continuation]`) is put on one line.
 - Field types of a type and trailing comments of variants are not aligned.
 - The name list of an import `.{Json, decode}` has no spaces inside the braces (the form in the example of `[module.import]`).
 

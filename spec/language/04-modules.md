@@ -136,6 +136,7 @@ fn main() {
 - The name and the parameters of a loop expression are bound in the value namespace inside its body only (`[fn.loop]`). Inside the body they hide a top-level fn, a const or an import of the same name.
 - `self` is visible inside the operations and the release of a handler. It is not visible inside init (because init is the side that creates the handler value). A handler with fields has a constructor with the same name, and init can write `PostgresUsers(conn: ...)`.
 - The top-level constructor pattern of an escape arm is limited to errors (E2106). `_` is allowed (7.3). A variable passes name resolution but is a compile error in type checking (E3203, 7.3).
+- Experimental (`named-error-sets`). A named error set (7.1) is in the types namespace and the constructors namespace, as an error is. It is also allowed as the top-level constructor pattern of an escape arm (7.3) and in a `fails` clause (7.4).
 - If a name in an import list is not found, it is E2102. If it is found but none of the definitions are pub, it is E2104.
 - Importing two different definitions with the same name is E2103.
 - When `M.x` looks up a definition that is not pub, E2104 is reported, and checking continues as if the name resolved to that definition.
