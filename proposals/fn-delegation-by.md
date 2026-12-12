@@ -1,11 +1,13 @@
 ---
 title: Function-level delegation with by in impl and handler
 authors: [somnicattus]
-status: draft
+status: accepted
 issue:
 touches: [kw.contextual, trait.impl, effect.handler, type.rules, grammar.decl, fmt.decl, diag.list]
 requires: []
 related: []
+pr: 1029
+decided: 2026-12-12
 ---
 
 # Function-level delegation with by in impl and handler
@@ -252,3 +254,5 @@ A default implementation in a `trait` and an ordinary top-level `fn` declare the
 ## Open questions
 
 ## Decision
+
+A method of an impl or an operation of a handler that only forwards had to write its parameters three times, in the declaration, the implementation and the call, and every forwarding implementation had to be rewritten when the declaration gained or reordered a parameter. fn name by e takes the parameters from the declaration and makes the body one call with e as the callee, so its meaning is that of the call e(p1, ..., pn) and follows the existing rules for method calls, operation calls and function values; suspend fn name by e wraps the call in resume, so the delegation adds no Async. A method reference (self.conn.find_user) is accepted on the right of by only, since a callee written there is always called and makes no function value; it is evaluated at each call, and a later proposal that makes method references values elsewhere keeps that. Allowing only function values on the right was rejected, because a method of a field could then be delegated in an impl but not in a handler. Delegating a whole type, impl or handler was rejected, because a delegate's calls to its own methods would not reach the overriding ones, and a method added to the trait or effect would be taken over without intent; delegation starts at a single function, on which whole delegation can be built later.
