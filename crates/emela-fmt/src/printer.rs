@@ -353,6 +353,11 @@ impl Printer {
         };
         let end_break = if braces && n > 0 {
             self.line()
+        } else if n == 0 {
+            // An empty sequence has no element to put on its own line (`[fmt.wrap]`), so `()`
+            // never breaks, not even when its line does not fit. A comment inside it starts
+            // `closing` with a hard line break, which ends on its own line already.
+            RcDoc::nil()
         } else {
             self.line_()
         };
