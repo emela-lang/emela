@@ -195,8 +195,8 @@ handler SystemClock: Clock {
 ```
 
 - A handler is written as `handler Name: Effect`. The colon means that the left side satisfies the right side (the same as `[A: Ord]`, `trait Ord: Eq`, and `impl User: Show` (10.2)). Writing `handler H implements E` is a compile error (E1403), and the diagnostic shows the form `handler H: E`. The diagnostic points at the `implements` token.
-- A handler is a declaration, and it implements each operation of the effects after its colon exactly once (`handler SystemTx(conn: Connection): Query + Execute`). All of them share the same `self`. Listing two effects that have an operation of the same name is a compile error (E4012). Listing the same effect twice is a compile error (E4012). The types of an operation's parameters and return value are determined by the effect's declaration. The return type is not written. A parameter is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives, and on resume the type of resume given below (E3001). The labels of named arguments in a call are the parameter names of the effect's declaration (8.2), not those of the handler. The number of parameters MUST be the same as in the declaration. A missing operation is a compile error (E4001, which lists all missing operations), implementing the same operation twice is a compile error (E4002), and a different number of parameters is a compile error (E3101). Implementing an operation that the effect does not have is a compile error (E2102).
-- Whether an operation has `suspend` MUST match the effect's declaration (E4004). When it does not match, the number of parameters and the body are checked according to the form of the implementation.
+- A handler is a declaration, and it implements each operation of the effects after its colon exactly once (`handler SystemTx(conn: Connection): Query + Execute`). All of them share the same `self`. Listing two effects that have an operation of the same name is a compile error (E4012). Listing the same effect twice is a compile error (E4012). The types of an operation's parameters and return value are determined by the effect's declaration. The return type is not written. A parameter is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives, and on resume the type of resume given below (E3001). The labels of named arguments in a call are the parameter names of the effect's declaration (8.2), not those of the handler. The number of parameters MUST be the same as in the declaration; an operation written with `by` (below) has none. A missing operation is a compile error (E4001, which lists all missing operations), implementing the same operation twice is a compile error (E4002), and a different number of parameters is a compile error (E3101). Implementing an operation that the effect does not have is a compile error (E2102).
+- Whether an operation has `suspend` MUST match the effect's declaration (E4004). When it does not match, the number of parameters and the body are checked according to the form of the implementation; an operation written with `by` is checked according to whether `suspend` is written on it.
 - The E of an operation's body MUST be contained in the `fails` of the operation's declaration. requires(H) (9.4) is the union of the Rs of init, release, and the operation bodies, after the External of the module of H is removed from each (`[effect.external]`).
 - A handler with state declares fields after its name. Fields are referenced through `self`, as in `self.conn`.
 - A handler MAY declare type parameters after its name, before its fields (`handler Memory[S](value: S): State[S]`). Type parameters are limited to ordinary types. A type parameter that appears only in the fails or uses of a function type would be a set, so it is a compile error (E4009). A type parameter MAY have bounds (`[K: Eq]`), and the functions of the bounds can be called in the handler. The type arguments are determined at each item of a with, a layer, or the right of `by` (`[effect.with]`, `[effect.layer]`, `[effect.label]`).
@@ -240,6 +240,36 @@ handler RemoteLog: Logger {
   }
 }
 ```
+
+```emel
+handler ConsoleLogger: Logger {
+  fn info by console_log
+}
+
+handler LoggingRepo(inner: use Repo): Repo {
+  init(inner: use Repo) { Self(inner: inner) }
+
+  fn query by self.inner.query
+
+  fn get(id) {
+    log <- Logger
+    log.info("get #{id}")
+    self.inner.get(id)
+  }
+}
+
+handler LoggingTcp(inner: use Tcp): Tcp {
+  init(inner: use Tcp) { Self(inner: inner) }
+
+  suspend fn read by self.inner.read
+  suspend fn write by self.inner.write
+}
+```
+
+- An operation of a handler or of an inner handler MAY be written `fn name by e` or `suspend fn name by e`, without parameters and a body: it delegates to e. Let p1, ..., pn be the parameters of the operation's declaration. The body is one call with e as the callee, in the three forms of `[trait.impl]` (a method reference, an operation and a function value), with p1, ..., pn as the arguments; an operation has no `self` parameter, so a method reference also passes all of them. In e, `self` is the capability of the handler, as in an operation body, and in an inner handler it is the inner handler. e is evaluated each time the operation is called.
+- The body of a method reference or of an operation is checked as that call (E3101, E3001). For a function value, e is checked with the expected type `fn(P1, ..., Pn) -> T fails E uses R` given by the operation's declaration, where R is left unconstrained: the parameter and result types of e MUST be those types (E3001, also for another number of parameters), its E only needs to be contained in E, and its R is not limited by the expected type.
+- The E and the R of the call and of the evaluation of e are those of the operation body. So delegating to an operation of a capability held in a field (`fn query by self.inner.query`) calls it through `self` and does not make its effect a requirement of the handler (`[effect.use]`), and the E4303 check applies to the delegation of an fn operation.
+- `suspend fn name by e` is the implementation `suspend fn name(p1, ..., pn, resume) { resume(b) }`, where b is the call above. resume is called directly, so the delegation does not add Async to the requirements of the handler (8.7); b adds it when it calls an `@external suspend fn`. When b fails or is interrupted, resume is not called, and the error or the interruption propagates as from any other implementation (`[dyn.suspend]`).
 
 ## 8.5 layer `[effect.layer]`
 
