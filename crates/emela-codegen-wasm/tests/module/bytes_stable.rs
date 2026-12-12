@@ -82,8 +82,8 @@ fn main() {
   dbg(String.trim("  hi  "))
 }
 "#,
-        24243,
-        0xc686_4b0c_eea1_48eb,
+        24235,
+        0x6e26_bbc2_227f_88ae,
     ),
     (
         "floats",
