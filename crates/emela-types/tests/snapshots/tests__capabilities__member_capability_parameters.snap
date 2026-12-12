@@ -1,0 +1,18 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\neffect Openers {\n  handler Open(src: use Counter): Logger\n}\n\nhandler Opening: Openers {\n  handler Open(n: Int): Logger {\n    init(src: use Counter) { Self(n: src.next()) }\n    fn info(msg) { () }\n  }\n}\n\nfn as_item(c: use Counter) {\n  with o = Opening {\n    with l = o.Open(src: c) { l.info(\"\") }\n  }\n}\n\nfn made_outside() {\n  with p = Plain {\n    with c = p.Open(1) {\n      with o = Opening {\n        with l = o.Open(c) { l.info(\"\") }\n      }\n    }\n  }\n}\n\nhandler Twice(n: Int): Logger {\n  init(os: use Openers, c: use Counter, d: use Counter) {\n    a = os.Open(c)\n    b = os.Open(d)\n    a.info(\"\")\n    b.info(\"\")\n    Self(n: 0)\n  }\n  fn info(msg) { () }\n}\n\nfn other_effect(log: use Logger) {\n  with o = Opening {\n    with l = o.Open(src: log) { l.info(\"\") }\n  }\n}\n\"#)"
+---
+as_item: fn(use Counter) -> ()
+  c: use Counter
+  o: use Openers
+  l: use Logger
+made_outside: fn() -> ()
+  p: use Counters
+  c: use Counter
+  o: use Openers
+  l: use Logger
+other_effect: fn(use Logger) -> ()
+  log: use Logger
+  o: use Openers
+  l: use Logger
+`log` MissingCapabilityEffects { expected: "use Counter", found: "use Logger", missing: ["Counter"] }

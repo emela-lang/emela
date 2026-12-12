@@ -23,3 +23,9 @@ exit: 0
 "close MemFiles"
 "quiet bound"
 "LOUD by name"
+"open MemFiles"
+"open w"
+5
+"close wrapped"
+"close w"
+"close MemFiles"
