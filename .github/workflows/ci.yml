@@ -65,7 +65,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-emela.yml
 
-  # The specification and the adoption of proposals.
+  # The specification.
   spec:
     needs: changes
     if: needs.changes.outputs.spec == 'true'

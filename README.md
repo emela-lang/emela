@@ -23,7 +23,7 @@ The current release is **0.29.1**. Each release is listed in
 | 0.29    | `Std.Task` (task groups and background tasks in place of fibers), effect aliases `x <- Effect`, capabilities told apart in types and in R, handlers with type parameters, `[C: Capability]`, the `External` of a module for external functions, `Std.Tcp` on JS, `Instant.parse` and `Duration.parse`, an optimising pipeline for the IR, diagnostic codes in bands of 1000; the target `c` is removed |
 
 The language specification is in [`spec/`](spec/README.md). Changes to it are
-proposed in [`proposals/`](proposals/README.md). The
+proposed in [emela-lang/spec](https://github.com/emela-lang/spec). The
 [`emela-lang/specification`](https://github.com/emela-lang/specification)
 repository describes the 0.1x language, not the 0.20 series.
 
@@ -701,7 +701,7 @@ Set.from_list(["a", "b"])
 ## Known limitations
 
 - `Std.Tcp` runs on JS only so far: on native and WASM, calling its
-  operations is E5001 ([`tcp`](proposals/tcp.md) is implemented in steps).
+  operations is E5001 ([`tcp`](https://github.com/emela-lang/spec/blob/main/proposals/tcp.md) is implemented in steps).
 - `FileSystem` and `Http` handle UTF-8 text only; `Std.Bytes` exists, but they
   do not read or write it yet.
 - Only `Eq`, `Ord`, `Show`, `Encode`, `Decode`, `ObjectKey` and `Shaped` can be
@@ -786,6 +786,6 @@ can lag behind a change to the formatter until the next release.
 
 The language, the standard library, the targets
 and the tools are specified in [`spec/`](spec/README.md), and a change of
-meaning goes through a proposal ([`proposals/README.md`](proposals/README.md)).
+meaning goes through a proposal ([emela-lang/spec](https://github.com/emela-lang/spec)).
 [`AGENTS.md`](AGENTS.md) is the entry point for coding agents. The release
 steps are in [`docs/release.md`](docs/release.md).

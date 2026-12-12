@@ -2,10 +2,10 @@
 name: emela-spec
 description: Look up the Emela specification (spec/) quickly and answer while keeping normative text, open questions and proposals under discussion apart. Use when asked how the Emela language, its standard library, targets or tools behave, before designing or implementing, and before writing a proposal. Triggers include "what does the spec say", "仕様では", "spec では", "仕様を確認", a section name such as "[effect.handler]", and "emela-spec".
 license: Apache-2.0
-compatibility: Requires ripgrep (rg), the emela CLI and Node.js. Run from the root of the emela repository (github.com/emela-lang/emela); it reads spec/, proposals/ and tools/spec there.
+compatibility: Requires ripgrep (rg), the emela CLI and Node.js. Run from the root of the emela repository (github.com/emela-lang/emela); it reads spec/ and tools/spec there (copies of those of emela-lang/spec), and proposals in emela-lang/spec.
 metadata:
   repository: github.com/emela-lang/emela
-  version: "3"
+  version: "4"
 ---
 
 # emela-spec: look up the specification
@@ -41,18 +41,21 @@ The specification is in `spec/`. Every section has a stable name (`[effect.handl
 
 3. Check the state of those sections.
 
+   Proposals are in [emela-lang/spec](https://github.com/emela-lang/spec). With a clone of it next to this repository:
+
    ```sh
-   scripts/spec proposals effect.handler       # local drafts and decided proposals touching it
-   gh pr list --label proposal --search "effect.handler"   # proposals under review
+   emela run tools/spec -- --root ../spec proposals effect.handler   # local drafts and decided proposals touching it
+   gh pr list --repo emela-lang/spec --label proposal --search "effect.handler"   # proposals under review
+   gh pr list --label spec-mirror   # changes of emela-lang/spec not yet copied to spec/ here
    ```
 
-   - A proposal in `proposals/` is in the text: its pull request changed `spec/`. One in `proposals/rejected/` was rejected, with the reasons in "Decision".
+   - A proposal in `proposals/` of emela-lang/spec is in the text: it was adopted, and its change is in `spec/`. One in `proposals/rejected/` was rejected, and one in `proposals/vetoed/` was vetoed after its adoption, with the reasons in "Decision".
    - Local drafts and open proposal pull requests (`status: draft`) are not decisions. Do not mix them into the answer.
 
 4. Look at the implementation only when the question is about it: rustdoc and comments in the crates refer to sections by name.
 
    ```sh
-   scripts/spec refs effect.handler    # where the name is referred to in crates and proposals
+   scripts/spec refs effect.handler    # where the name is referred to in spec/ and the crates
    ```
 
 5. If unsure whether the specification or the implementation is right, check with the compiler: put an empty `Pome.toml` and `src/main.emel` in a temporary directory outside the repository and run `emela check` or `emela run`. If they differ, report both.
@@ -71,5 +74,5 @@ The specification is in `spec/`. Every section has a stable name (`[effect.handl
 
 ## When you find a gap
 
-- Observable behavior that the specification does not cover, an inconsistency inside the specification, or a reference to a section that does not exist: mention it at the end of the answer. To fix it, use the `emela-proposal` skill, or fix it directly if the answer is already fixed by the rest of the specification (`spec/README.md`, "Changing the specification").
-- `scripts/spec check` finds duplicate names, references to missing sections, and errors in proposal front matter.
+- Observable behavior that the specification does not cover, an inconsistency inside the specification, or a reference to a section that does not exist: mention it at the end of the answer. To fix it, write a proposal in emela-lang/spec (its `emela-proposal` skill), or fix it in a pull request to emela-lang/spec without a proposal if the answer is already fixed by the rest of the specification (`spec/README.md`, "Changing the specification").
+- `scripts/spec check` finds duplicate names, references to missing sections, and Japanese text in the specification.

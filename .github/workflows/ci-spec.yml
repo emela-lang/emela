@@ -1,6 +1,10 @@
 name: CI / Spec
 
-# The specification and the adoption of proposals. Called from ci.yml.
+# The copy of the specification and of the tool that checks it. Called from ci.yml.
+#
+# spec/ and tools/spec are copies of those of emela-lang/spec, which the `Mirror` workflow there
+# updates in a pull request on the branch `spec-mirror`. Any other pull request that changes them
+# fails here: change emela-lang/spec instead.
 
 on:
   workflow_call:
@@ -9,6 +13,23 @@ jobs:
   spec:
     runs-on: ubuntu-latest
     steps:
+      - name: Refuse changes to the copy
+        if: >-
+          github.event_name == 'pull_request' &&
+          !(github.event.pull_request.head.ref == 'spec-mirror' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            endsWith(github.event.pull_request.user.login, '[bot]'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          changed="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' \
+            | grep -E '^(spec|tools/spec)/' | sort -u || true)"
+          if [ -n "$changed" ]; then
+            echo "::error::spec/ and tools/spec are copies of emela-lang/spec; make the change there. Changed here: $(echo $changed)"
+            exit 1
+          fi
       - uses: actions/checkout@v7
       # tools/spec is an Emela program, built with the released compiler that mise.toml pins.
       - uses: emela-lang/setup-emela@v1
@@ -16,28 +37,5 @@ jobs:
           version: 0.29.0
       - name: Test the spec tool
         run: emela test tools/spec
-      - name: Check section names and proposals
+      - name: Check section names and references
         run: scripts/spec check
-
-  # A pull request that adds a proposal changes spec/ and waits for the author's `/accept`
-  # (scripts/ci/proposal-adopted.sh). The `Proposal decision` workflow runs the job again after
-  # `/accept`. The merge queue skips it: a pull request enters the queue only after it passed here,
-  # and leaves the queue when a commit is pushed.
-  proposal-adopted:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-      - name: Require the author's /accept for a proposal being added
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BOT: emela-bot[bot]
-        run: scripts/ci/proposal-adopted.sh
