@@ -1277,6 +1277,29 @@ export function $lrem(a, b) {
   return a % b;
 }
 
+// Division and remainder on UInt8 and UInt, which are non-negative numbers: the quotient of two
+// integers below 2^32 is never rounded up to the next integer, so `Math.trunc` gives it.
+export function $udiv(a, b) {
+  if (b === 0) throw new $Defect("division by zero");
+  return Math.trunc(a / b);
+}
+
+export function $urem(a, b) {
+  if (b === 0) throw new $Defect("division by zero");
+  return a % b;
+}
+
+// Division and remainder on UInt64, a non-negative BigInt.
+export function $uldiv(a, b) {
+  if (b === 0n) throw new $Defect("division by zero");
+  return a / b;
+}
+
+export function $ulrem(a, b) {
+  if (b === 0n) throw new $Defect("division by zero");
+  return a % b;
+}
+
 // A List is a chain of cons cells `{ h, t }`, and the empty list is `null`.
 export function $list(items, tail = null) {
   let list = tail;
@@ -1700,6 +1723,21 @@ export function $hostBytes(b, message) {
   return new Uint8Array(b);
 }
 
+// A UInt8 or a UInt from the host (`[target.js.value]`): a number that is an integer in the range
+// of the type. `+ 0` turns -0 into 0.
+export function $hostUint(v, max, message) {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > max) {
+    throw new $Defect(message);
+  }
+  return v + 0;
+}
+
+// A UInt64 from the host: a bigint from 0 to 2^64 - 1.
+export function $hostUint64(v, message) {
+  if (typeof v !== "bigint" || v < 0n || v > 18446744073709551615n) throw new $Defect(message);
+  return v;
+}
+
 // ---- Array (`[api.std.array]`) ----
 //
 // An Array is a JS `Array` that nothing changes after it is made (`[target.js.value]`). The
@@ -1804,6 +1842,138 @@ export function $ltoi(n) {
 export function $icheckedAdd(a, b) {
   const r = a + b;
   return r > 2147483647 || r < -2147483648 ? $None : { $tag: 0, $0: r };
+}
+
+export function $icheckedSub(a, b) {
+  const r = a - b;
+  return r > 2147483647 || r < -2147483648 ? $None : { $tag: 0, $0: r };
+}
+
+export function $lcheckedAdd(a, b) {
+  const r = a + b;
+  return BigInt.asIntN(64, r) === r ? { $tag: 0, $0: r } : $None;
+}
+
+export function $lcheckedSub(a, b) {
+  const r = a - b;
+  return BigInt.asIntN(64, r) === r ? { $tag: 0, $0: r } : $None;
+}
+
+// ---- The unsigned integer types (`[api.uint8]`, `[api.uint]`, `[api.uint64]`) ----
+// A UInt8 or a UInt is a number from 0 to the largest value, and a UInt64 a BigInt.
+
+export function $u8FromInt(n) {
+  return n >= 0 && n <= 255 ? { $tag: 0, $0: n } : $None;
+}
+
+export function $u8FromIntBits(n) {
+  return n & 255;
+}
+
+export function $u8checkedAdd(a, b) {
+  const r = a + b;
+  return r > 255 ? $None : { $tag: 0, $0: r };
+}
+
+// For UInt8 and UInt: the difference of two values is exact, and below 0 only on overflow.
+export function $ucheckedSub(a, b) {
+  const r = a - b;
+  return r < 0 ? $None : { $tag: 0, $0: r };
+}
+
+export function $u8not(a) {
+  return ~a & 255;
+}
+
+export function $u8shl(a, by) {
+  return $shiftBy(by) >= 8 ? 0 : (a << by) & 255;
+}
+
+export function $u8shr(a, by) {
+  return $shiftBy(by) >= 8 ? 0 : a >>> by;
+}
+
+export function $uFromInt64(n) {
+  return n >= 0n && n <= 4294967295n ? { $tag: 0, $0: Number(n) } : $None;
+}
+
+export function $uFromIntBits(n) {
+  return n >>> 0;
+}
+
+export function $uToIntBits(n) {
+  return n | 0;
+}
+
+export function $ucheckedAdd(a, b) {
+  const r = a + b;
+  return r > 4294967295 ? $None : { $tag: 0, $0: r };
+}
+
+export function $uand(a, b) {
+  return (a & b) >>> 0;
+}
+
+export function $uor(a, b) {
+  return (a | b) >>> 0;
+}
+
+export function $uxor(a, b) {
+  return (a ^ b) >>> 0;
+}
+
+export function $unot(a) {
+  return ~a >>> 0;
+}
+
+export function $ushl(a, by) {
+  return $shiftBy(by) >= 32 ? 0 : (a << by) >>> 0;
+}
+
+export function $ushr(a, by) {
+  return $shiftBy(by) >= 32 ? 0 : a >>> by;
+}
+
+export function $ulToUInt(n) {
+  return n <= 4294967295n ? { $tag: 0, $0: Number(n) } : $None;
+}
+
+export function $ulFromInt64(n) {
+  return n >= 0n ? { $tag: 0, $0: n } : $None;
+}
+
+export function $ulToInt64(n) {
+  return n <= 9223372036854775807n ? { $tag: 0, $0: n } : $None;
+}
+
+export function $ulFromInt64Bits(n) {
+  return BigInt.asUintN(64, n);
+}
+
+export function $ulToInt64Bits(n) {
+  return BigInt.asIntN(64, n);
+}
+
+export function $ulcheckedAdd(a, b) {
+  const r = a + b;
+  return BigInt.asUintN(64, r) === r ? { $tag: 0, $0: r } : $None;
+}
+
+export function $ulcheckedSub(a, b) {
+  const r = a - b;
+  return r < 0n ? $None : { $tag: 0, $0: r };
+}
+
+export function $ulnot(a) {
+  return BigInt.asUintN(64, ~a);
+}
+
+export function $ulshl(a, by) {
+  return $shiftBy(by) >= 64 ? 0n : BigInt.asUintN(64, a << BigInt(by));
+}
+
+export function $ulshr(a, by) {
+  return $shiftBy(by) >= 64 ? 0n : a >> BigInt(by);
 }
 
 // Float to Int. A defect if the rounded result is out of Int range or NaN. `| 0` turns -0 into 0.
@@ -1918,6 +2088,28 @@ export function $iparse(s) {
   const n = Number(s);
   if (n < -2147483648 || n > 2147483647) return $None;
   return { $tag: 0, $0: n | 0 };
+}
+
+// `parse` of UInt8, UInt and UInt64 (`[api.uint8]`): decimal digits with an optional `+`, within
+// the range of the type. `None` otherwise.
+const $unsignedDigits = /^\+?[0-9]+$/;
+
+export function $u8parse(s) {
+  if (!$unsignedDigits.test(s)) return $None;
+  const n = Number(s);
+  return n > 255 ? $None : { $tag: 0, $0: n };
+}
+
+export function $uparse(s) {
+  if (!$unsignedDigits.test(s)) return $None;
+  const n = Number(s);
+  return n > 4294967295 ? $None : { $tag: 0, $0: n };
+}
+
+export function $ulparse(s) {
+  if (!$unsignedDigits.test(s)) return $None;
+  const n = BigInt(s.startsWith("+") ? s.slice(1) : s);
+  return n > 18446744073709551615n ? $None : { $tag: 0, $0: n };
 }
 
 // `Float.parse` (spec 15.3): the forms `Float.to_string` writes. `None` otherwise.

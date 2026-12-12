@@ -1039,6 +1039,9 @@ impl TyTable {
             DefKind::BuiltinType => match data.name.as_str() {
                 "Int" => Ty::INT,
                 "Int64" => Ty::INT64,
+                "UInt8" => Ty::UINT8,
+                "UInt" => Ty::UINT,
+                "UInt64" => Ty::UINT64,
                 "Float" => Ty::FLOAT,
                 "String" => Ty::STRING,
                 "Never" => Ty::Never,

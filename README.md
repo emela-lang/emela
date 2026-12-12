@@ -390,7 +390,8 @@ layer `Std.Process.Process` that adds the ones that need a process,
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
 `TestClock`, `TestFileSystem`, `TestHttp`, `TestStdin`, `TestStdout` and
 `TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
-`String`, `Int`, `Int64`, `Float`, `Bool`) need no import.
+`String`, `Int`, `Int64`, `UInt8`, `UInt`, `UInt64`, `Float`, `Bool`) need no
+import.
 Every function is listed in [`spec/library/api.md`](spec/library/api.md);
 `emela doc --std` writes the same as HTML.
 

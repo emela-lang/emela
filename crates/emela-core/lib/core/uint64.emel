@@ -1,0 +1,95 @@
+# Functions on UInt64 (64-bit unsigned, 0 to 2^64 - 1). Arithmetic wraps around modulo 2^64
+# (`[target.number]`).
+#
+# `parse` is written in Emela over the private builtin `parse_or_none`, since a builtin cannot
+# fail.
+
+## The same value as a UInt64.
+@intrinsic
+pub fn from_uint(n: UInt) -> UInt64
+
+## The same value. `None` if `n` is 2^32 or more.
+@intrinsic
+pub fn to_uint(n: UInt64) -> Option[UInt]
+
+## The same value. `None` if `n` is negative.
+@intrinsic
+pub fn from_int64(n: Int64) -> Option[UInt64]
+
+## The same value. `None` if `n` is 2^63 or more.
+@intrinsic
+pub fn to_int64(n: UInt64) -> Option[Int64]
+
+## The 64 bits of `n` read as unsigned.
+@intrinsic
+pub fn from_int64_bits(n: Int64) -> UInt64
+
+## The 64 bits of `n` read in two's complement.
+@intrinsic
+pub fn to_int64_bits(n: UInt64) -> Int64
+
+## Decimal digits. No suffix is added.
+@intrinsic
+pub fn to_string(n: UInt64) -> String
+
+## Reads decimal digits, with an optional leading `+`: `UInt64.parse("+42")` is 42. Fails with
+## `ParseError` if anything else is in `s` (including spaces and `-`), or if the value is outside
+## the range of UInt64.
+pub fn parse(s: String) -> UInt64 fails ParseError {
+  parse_or_none(s) match {
+    Some(n) -> n
+    None    -> fail ParseError(input: s)
+  }
+}
+
+@intrinsic
+fn parse_or_none(s: String) -> Option[UInt64]
+
+## `a + b`. `None` if the result is outside the range of UInt64.
+@intrinsic
+pub fn checked_add(a: UInt64, b: UInt64) -> Option[UInt64]
+
+## `a - b`. `None` if the result is below 0.
+@intrinsic
+pub fn checked_sub(a: UInt64, b: UInt64) -> Option[UInt64]
+
+## Bitwise AND.
+@intrinsic
+pub fn bit_and(a: UInt64, b: UInt64) -> UInt64
+
+## Bitwise OR.
+@intrinsic
+pub fn bit_or(a: UInt64, b: UInt64) -> UInt64
+
+## Bitwise exclusive OR.
+@intrinsic
+pub fn bit_xor(a: UInt64, b: UInt64) -> UInt64
+
+## Bitwise inversion.
+@intrinsic
+pub fn bit_not(n: UInt64) -> UInt64
+
+## 0 if `by` is 64 or more; a defect if `by` is negative.
+@intrinsic
+pub fn shift_left(n: UInt64, by: Int) -> UInt64
+
+## Logical shift: fills the high bits with 0. 0 if `by` is 64 or more; a defect if `by` is
+## negative.
+@intrinsic
+pub fn shift_right(n: UInt64, by: Int) -> UInt64
+
+## The first argument if they are equal.
+pub fn min(a: UInt64, b: UInt64) -> UInt64 {
+  a.compare(b) match {
+    Greater -> b
+    _       -> a
+  }
+}
+
+## The first argument if they are equal.
+pub fn max(a: UInt64, b: UInt64) -> UInt64 {
+  a.compare(b) match {
+    Less -> b
+    _    -> a
+  }
+}

@@ -1444,6 +1444,9 @@ fn prim_op_ty(ty: &Ty) -> Option<OpTy> {
     match ty {
         Ty::Prim(Prim::Int) => Some(OpTy::Int),
         Ty::Prim(Prim::Int64) => Some(OpTy::Int64),
+        Ty::Prim(Prim::UInt8) => Some(OpTy::UInt8),
+        Ty::Prim(Prim::UInt) => Some(OpTy::UInt),
+        Ty::Prim(Prim::UInt64) => Some(OpTy::UInt64),
         Ty::Prim(Prim::Float) => Some(OpTy::Float),
         Ty::Prim(Prim::Bool) => Some(OpTy::Bool),
         Ty::Prim(Prim::String) => Some(OpTy::String),

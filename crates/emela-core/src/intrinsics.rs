@@ -61,6 +61,8 @@ pub enum Builtin {
     IntParse,
     /// `Int.checked_add`. `None` on overflow.
     IntCheckedAdd,
+    /// `Int.checked_sub`. `None` on overflow.
+    IntCheckedSub,
     IntBitAnd,
     IntBitOr,
     IntBitXor,
@@ -84,6 +86,79 @@ pub enum Builtin {
     Int64ShiftLeft,
     Int64ShiftRight,
     Int64ShiftRightUnsigned,
+    /// `Int64.checked_add`. `None` on overflow.
+    Int64CheckedAdd,
+    /// `Int64.checked_sub`. `None` on overflow.
+    Int64CheckedSub,
+
+    // UInt8 (`[api.uint8]`). Arithmetic wraps modulo 2^8; shifts as in `[api.int]`, and
+    // `shift_right` fills the high bits with 0.
+    /// `UInt8.to_int`: the same value.
+    UInt8ToInt,
+    /// `UInt8.from_int`. `None` outside 0 to 255.
+    UInt8FromInt,
+    /// `UInt8.from_int_bits`: the low 8 bits.
+    UInt8FromIntBits,
+    UInt8ToString,
+    /// The body of `UInt8.parse`. Reads only decimal digits with an optional leading `+`;
+    /// anything else, or out of range, is `None`.
+    UInt8Parse,
+    /// `UInt8.checked_add`. `None` if the result is outside 0 to 255.
+    UInt8CheckedAdd,
+    /// `UInt8.checked_sub`. `None` if the result is below 0.
+    UInt8CheckedSub,
+    UInt8BitAnd,
+    UInt8BitOr,
+    UInt8BitXor,
+    UInt8BitNot,
+    UInt8ShiftLeft,
+    UInt8ShiftRight,
+
+    // UInt (`[api.uint]`). Arithmetic wraps modulo 2^32.
+    /// `UInt.to_int64`: the same value.
+    UIntToInt64,
+    /// `UInt.from_int64`. `None` outside 0 to 2^32 - 1.
+    UIntFromInt64,
+    /// `UInt.from_int_bits`: the 32 bits read as unsigned.
+    UIntFromIntBits,
+    /// `UInt.to_int_bits`: the 32 bits read in two's complement.
+    UIntToIntBits,
+    UIntToString,
+    /// The body of `UInt.parse`, as for [`Builtin::UInt8Parse`].
+    UIntParse,
+    UIntCheckedAdd,
+    UIntCheckedSub,
+    UIntBitAnd,
+    UIntBitOr,
+    UIntBitXor,
+    UIntBitNot,
+    UIntShiftLeft,
+    UIntShiftRight,
+
+    // UInt64 (`[api.uint64]`). Arithmetic wraps modulo 2^64.
+    /// `UInt64.from_uint`: the same value.
+    UInt64FromUInt,
+    /// `UInt64.to_uint`. `None` if 2^32 or more.
+    UInt64ToUInt,
+    /// `UInt64.from_int64`. `None` if negative.
+    UInt64FromInt64,
+    /// `UInt64.to_int64`. `None` if 2^63 or more.
+    UInt64ToInt64,
+    /// `UInt64.from_int64_bits`: the 64 bits read as unsigned.
+    UInt64FromInt64Bits,
+    /// `UInt64.to_int64_bits`: the 64 bits read in two's complement.
+    UInt64ToInt64Bits,
+    UInt64ToString,
+    /// The body of `UInt64.parse`, as for [`Builtin::UInt8Parse`].
+    UInt64Parse,
+    UInt64CheckedAdd,
+    UInt64CheckedSub,
+    UInt64BitAnd,
+    UInt64BitOr,
+    UInt64BitXor,
+    UInt64BitNot,
+    UInt64ShiftLeft,
+    UInt64ShiftRight,
 
     // Float. Converting to Int is a defect if the result is NaN or outside the range of Int. This
     // follows the trap of WASM's `i32.trunc_f64_s`, and keeps NaN from silently becoming 0.
@@ -196,6 +271,9 @@ pub fn is_runtime_handler(module: &str, name: &str) -> bool {
 pub enum Sig {
     Int,
     Int64,
+    UInt8,
+    UInt,
+    UInt64,
     Float,
     Bool,
     String,
@@ -228,6 +306,9 @@ impl Sig {
         match self {
             Sig::Int => Ty::INT,
             Sig::Int64 => Ty::INT64,
+            Sig::UInt8 => Ty::UINT8,
+            Sig::UInt => Ty::UINT,
+            Sig::UInt64 => Ty::UINT64,
             Sig::Float => Ty::FLOAT,
             Sig::Bool => Ty::BOOL,
             Sig::String => Ty::STRING,
@@ -297,6 +378,9 @@ const fn info(
 const S: Option<&str> = Some("String");
 const I: Option<&str> = Some("Int");
 const L: Option<&str> = Some("Int64");
+const U8: Option<&str> = Some("UInt8");
+const U: Option<&str> = Some("UInt");
+const U64: Option<&str> = Some("UInt64");
 const F: Option<&str> = Some("Float");
 const B: Option<&str> = Some("Std.Bytes");
 const A: Option<&str> = Some("Std.Array");
@@ -329,6 +413,7 @@ impl Builtin {
         Builtin::IntToString,
         Builtin::IntParse,
         Builtin::IntCheckedAdd,
+        Builtin::IntCheckedSub,
         Builtin::IntBitAnd,
         Builtin::IntBitOr,
         Builtin::IntBitXor,
@@ -346,6 +431,51 @@ impl Builtin {
         Builtin::Int64ShiftLeft,
         Builtin::Int64ShiftRight,
         Builtin::Int64ShiftRightUnsigned,
+        Builtin::Int64CheckedAdd,
+        Builtin::Int64CheckedSub,
+        Builtin::UInt8ToInt,
+        Builtin::UInt8FromInt,
+        Builtin::UInt8FromIntBits,
+        Builtin::UInt8ToString,
+        Builtin::UInt8Parse,
+        Builtin::UInt8CheckedAdd,
+        Builtin::UInt8CheckedSub,
+        Builtin::UInt8BitAnd,
+        Builtin::UInt8BitOr,
+        Builtin::UInt8BitXor,
+        Builtin::UInt8BitNot,
+        Builtin::UInt8ShiftLeft,
+        Builtin::UInt8ShiftRight,
+        Builtin::UIntToInt64,
+        Builtin::UIntFromInt64,
+        Builtin::UIntFromIntBits,
+        Builtin::UIntToIntBits,
+        Builtin::UIntToString,
+        Builtin::UIntParse,
+        Builtin::UIntCheckedAdd,
+        Builtin::UIntCheckedSub,
+        Builtin::UIntBitAnd,
+        Builtin::UIntBitOr,
+        Builtin::UIntBitXor,
+        Builtin::UIntBitNot,
+        Builtin::UIntShiftLeft,
+        Builtin::UIntShiftRight,
+        Builtin::UInt64FromUInt,
+        Builtin::UInt64ToUInt,
+        Builtin::UInt64FromInt64,
+        Builtin::UInt64ToInt64,
+        Builtin::UInt64FromInt64Bits,
+        Builtin::UInt64ToInt64Bits,
+        Builtin::UInt64ToString,
+        Builtin::UInt64Parse,
+        Builtin::UInt64CheckedAdd,
+        Builtin::UInt64CheckedSub,
+        Builtin::UInt64BitAnd,
+        Builtin::UInt64BitOr,
+        Builtin::UInt64BitXor,
+        Builtin::UInt64BitNot,
+        Builtin::UInt64ShiftLeft,
+        Builtin::UInt64ShiftRight,
         Builtin::FloatToString,
         Builtin::FloatFromInt,
         Builtin::FloatParse,
@@ -400,6 +530,7 @@ impl Builtin {
             Builtin::IntToString => info(I, "to_string", &[Int], String),
             Builtin::IntParse => info(I, "parse_or_none", &[String], Option(&Int)),
             Builtin::IntCheckedAdd => info(I, "checked_add", &[Int, Int], Option(&Int)),
+            Builtin::IntCheckedSub => info(I, "checked_sub", &[Int, Int], Option(&Int)),
             Builtin::IntBitAnd => info(I, "bit_and", &[Int, Int], Int),
             Builtin::IntBitOr => info(I, "bit_or", &[Int, Int], Int),
             Builtin::IntBitXor => info(I, "bit_xor", &[Int, Int], Int),
@@ -419,6 +550,55 @@ impl Builtin {
             Builtin::Int64ShiftRightUnsigned => {
                 info(L, "shift_right_unsigned", &[Int64, Int], Int64)
             }
+            Builtin::Int64CheckedAdd => info(L, "checked_add", &[Int64, Int64], Option(&Int64)),
+            Builtin::Int64CheckedSub => info(L, "checked_sub", &[Int64, Int64], Option(&Int64)),
+            Builtin::UInt8ToInt => info(U8, "to_int", &[UInt8], Int),
+            Builtin::UInt8FromInt => info(U8, "from_int", &[Int], Option(&UInt8)),
+            Builtin::UInt8FromIntBits => info(U8, "from_int_bits", &[Int], UInt8),
+            Builtin::UInt8ToString => info(U8, "to_string", &[UInt8], String),
+            Builtin::UInt8Parse => info(U8, "parse_or_none", &[String], Option(&UInt8)),
+            Builtin::UInt8CheckedAdd => info(U8, "checked_add", &[UInt8, UInt8], Option(&UInt8)),
+            Builtin::UInt8CheckedSub => info(U8, "checked_sub", &[UInt8, UInt8], Option(&UInt8)),
+            Builtin::UInt8BitAnd => info(U8, "bit_and", &[UInt8, UInt8], UInt8),
+            Builtin::UInt8BitOr => info(U8, "bit_or", &[UInt8, UInt8], UInt8),
+            Builtin::UInt8BitXor => info(U8, "bit_xor", &[UInt8, UInt8], UInt8),
+            Builtin::UInt8BitNot => info(U8, "bit_not", &[UInt8], UInt8),
+            Builtin::UInt8ShiftLeft => info(U8, "shift_left", &[UInt8, Int], UInt8),
+            Builtin::UInt8ShiftRight => info(U8, "shift_right", &[UInt8, Int], UInt8),
+            Builtin::UIntToInt64 => info(U, "to_int64", &[UInt], Int64),
+            Builtin::UIntFromInt64 => info(U, "from_int64", &[Int64], Option(&UInt)),
+            Builtin::UIntFromIntBits => info(U, "from_int_bits", &[Int], UInt),
+            Builtin::UIntToIntBits => info(U, "to_int_bits", &[UInt], Int),
+            Builtin::UIntToString => info(U, "to_string", &[UInt], String),
+            Builtin::UIntParse => info(U, "parse_or_none", &[String], Option(&UInt)),
+            Builtin::UIntCheckedAdd => info(U, "checked_add", &[UInt, UInt], Option(&UInt)),
+            Builtin::UIntCheckedSub => info(U, "checked_sub", &[UInt, UInt], Option(&UInt)),
+            Builtin::UIntBitAnd => info(U, "bit_and", &[UInt, UInt], UInt),
+            Builtin::UIntBitOr => info(U, "bit_or", &[UInt, UInt], UInt),
+            Builtin::UIntBitXor => info(U, "bit_xor", &[UInt, UInt], UInt),
+            Builtin::UIntBitNot => info(U, "bit_not", &[UInt], UInt),
+            Builtin::UIntShiftLeft => info(U, "shift_left", &[UInt, Int], UInt),
+            Builtin::UIntShiftRight => info(U, "shift_right", &[UInt, Int], UInt),
+            Builtin::UInt64FromUInt => info(U64, "from_uint", &[UInt], UInt64),
+            Builtin::UInt64ToUInt => info(U64, "to_uint", &[UInt64], Option(&UInt)),
+            Builtin::UInt64FromInt64 => info(U64, "from_int64", &[Int64], Option(&UInt64)),
+            Builtin::UInt64ToInt64 => info(U64, "to_int64", &[UInt64], Option(&Int64)),
+            Builtin::UInt64FromInt64Bits => info(U64, "from_int64_bits", &[Int64], UInt64),
+            Builtin::UInt64ToInt64Bits => info(U64, "to_int64_bits", &[UInt64], Int64),
+            Builtin::UInt64ToString => info(U64, "to_string", &[UInt64], String),
+            Builtin::UInt64Parse => info(U64, "parse_or_none", &[String], Option(&UInt64)),
+            Builtin::UInt64CheckedAdd => {
+                info(U64, "checked_add", &[UInt64, UInt64], Option(&UInt64))
+            }
+            Builtin::UInt64CheckedSub => {
+                info(U64, "checked_sub", &[UInt64, UInt64], Option(&UInt64))
+            }
+            Builtin::UInt64BitAnd => info(U64, "bit_and", &[UInt64, UInt64], UInt64),
+            Builtin::UInt64BitOr => info(U64, "bit_or", &[UInt64, UInt64], UInt64),
+            Builtin::UInt64BitXor => info(U64, "bit_xor", &[UInt64, UInt64], UInt64),
+            Builtin::UInt64BitNot => info(U64, "bit_not", &[UInt64], UInt64),
+            Builtin::UInt64ShiftLeft => info(U64, "shift_left", &[UInt64, Int], UInt64),
+            Builtin::UInt64ShiftRight => info(U64, "shift_right", &[UInt64, Int], UInt64),
             Builtin::FloatToString => info(F, "to_string", &[Float], String),
             Builtin::FloatFromInt => info(F, "from_int", &[Int], Float),
             Builtin::FloatParse => info(F, "parse_or_none", &[String], Option(&Float)),

@@ -1,0 +1,20 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\nfn take(n: UInt) -> UInt { n }\n\nfn f() -> UInt8 {\n  a: UInt8 = 255\n  b: UInt8 = 256\n  c: UInt8 = 0xFF\n  d: UInt = 0xFFFF_FFFF\n  e: UInt = 4294967296\n  g: UInt64 = 18446744073709551615\n  h: UInt64 = 18446744073709551616\n  i = take(42)\n  j: List[UInt64] = [1, 2]\n  k = 7\n  a\n}\n\"#)"
+---
+take: fn(UInt) -> UInt
+  n: UInt
+f: fn() -> UInt8
+  a: UInt8
+  b: UInt8
+  c: UInt8
+  d: UInt
+  e: UInt
+  g: UInt64
+  h: UInt64
+  i: UInt
+  j: List[UInt64]
+  k: Int
+`256` integer literal `256` out of range for `UInt8`
+`4294967296` integer literal `4294967296` out of range for `UInt`
+`18446744073709551616` integer literal `18446744073709551616` out of range for `UInt64`
