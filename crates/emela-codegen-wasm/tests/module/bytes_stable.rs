@@ -159,8 +159,8 @@ fn main() {
   dbg(Float.from_int(7) % Float.from_int(2) > 0.5)
 }
 "#,
-        13517,
-        0xc6f9_aadc_7d60_a142,
+        13469,
+        0x3319_5c4c_5d93_9be1,
     ),
 ];
 

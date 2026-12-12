@@ -683,3 +683,116 @@ fn main() {
         panic!("the Heap IR verifies:\n{}", lines.join("\n"));
     }
 }
+
+/// For each shift in the function named `name`: the constant amount (`None` for a variable) and
+/// whether the call has a defect landing, sorted.
+fn shift_landings(m: &Module, name: &str) -> Vec<(Option<i32>, bool)> {
+    use emela_core::Builtin;
+    let (_, f) = m
+        .functions
+        .iter()
+        .find(|(_, f)| f.name == name)
+        .unwrap_or_else(|| panic!("no function {name}"));
+    let mut out = Vec::new();
+    for (_, stmt) in f.stmts.iter() {
+        let Stmt::Let {
+            value: Value::Builtin { op, args },
+            on_defect,
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        if !matches!(
+            op,
+            Builtin::IntShiftLeft
+                | Builtin::IntShiftRight
+                | Builtin::IntShiftRightUnsigned
+                | Builtin::Int64ShiftLeft
+                | Builtin::Int64ShiftRight
+                | Builtin::Int64ShiftRightUnsigned
+        ) {
+            continue;
+        }
+        let by = match args.get(1) {
+            Some(emela_lir::Operand::Const(emela_lir::Const::Int(by))) => Some(*by),
+            _ => None,
+        };
+        out.push((by, on_defect.is_some()));
+    }
+    out.sort_unstable();
+    out
+}
+
+/// `[api.int]`: a shift raises a defect only for a negative amount, so a shift by a constant
+/// amount that is not negative (one at or above the width included) has no defect landing, while
+/// a negative amount and a variable amount keep theirs. (Without the Core optimisations, `-1`
+/// reaches the Heap IR as the negation of a literal, a variable.)
+#[test]
+fn a_shift_by_a_constant_amount_that_is_not_negative_has_no_defect_landing() {
+    let m = program(
+        "\
+fn shifts(x: Int, y: Int64, by: Int) -> Int {
+  a = Int.shift_right(x, 24)
+  b = Int.shift_left(x, 0)
+  c = Int.shift_right_unsigned(x, 40)
+  d = Int64.to_int(Int64.shift_left(y, 63))
+  e = Int.shift_left(x, -1)
+  f = Int.shift_right(x, by)
+  a + b + c + d + e + f
+}
+
+fn main() -> Int {
+  shifts(1, Int64.from_int(2), 3)
+}
+",
+    );
+    assert_eq!(
+        shift_landings(&m, "shifts"),
+        [
+            (None, true),
+            (None, true),
+            (Some(0), false),
+            (Some(24), false),
+            (Some(40), false),
+            (Some(63), false),
+        ]
+    );
+}
+
+/// `[api.int]`: the classification itself, on constant amounts the programs above cannot reach
+/// without the Core optimisations (a negative literal), at the bounds of the widths.
+#[test]
+fn a_shift_may_defect_only_for_an_amount_that_may_be_negative() {
+    use emela_core::Builtin;
+    use emela_lir::{Const, Operand, VarId, builtin_call_may_defect};
+    let int = |by: i32| {
+        [
+            Operand::Const(Const::Int(7)),
+            Operand::Const(Const::Int(by)),
+        ]
+    };
+    for op in [
+        Builtin::IntShiftLeft,
+        Builtin::IntShiftRight,
+        Builtin::IntShiftRightUnsigned,
+        Builtin::Int64ShiftLeft,
+        Builtin::Int64ShiftRight,
+        Builtin::Int64ShiftRightUnsigned,
+    ] {
+        for by in [0, 1, 31, 32, 63, 64, i32::MAX] {
+            assert!(!builtin_call_may_defect(op, &int(by)), "{op:?} by {by}");
+        }
+        for by in [-1, i32::MIN] {
+            assert!(builtin_call_may_defect(op, &int(by)), "{op:?} by {by}");
+        }
+        let var = [
+            Operand::Const(Const::Int(7)),
+            Operand::Var(VarId::from_raw(la_arena::RawIdx::from_u32(0))),
+        ];
+        assert!(builtin_call_may_defect(op, &var), "{op:?} by a variable");
+    }
+    // Other builtins keep their classification whatever their arguments.
+    assert!(builtin_call_may_defect(Builtin::Panic, &int(0)));
+    assert!(!builtin_call_may_defect(Builtin::IntBitAnd, &int(0)));
+}
