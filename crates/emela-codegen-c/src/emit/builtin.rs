@@ -14,12 +14,14 @@ impl Emitter<'_> {
         let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
         let named = |name: &str| call(name, &a);
         let e = match op {
+            Builtin::StringLength => named("em_string_length"),
             Builtin::StringByteSize => named("em_string_byte_size"),
             Builtin::StringAppend => named("em_string_append"),
             Builtin::StringContains => named("em_string_contains"),
             Builtin::StringStartsWith => named("em_string_starts_with"),
             Builtin::StringEndsWith => named("em_string_ends_with"),
             Builtin::StringSplit => named("em_string_split"),
+            Builtin::StringChars => named("em_string_chars"),
             Builtin::StringJoin => named("em_string_join"),
             Builtin::StringTrim => named("em_string_trim"),
             Builtin::StringCodePoints => named("em_string_code_points"),
@@ -294,9 +296,7 @@ impl Emitter<'_> {
                 }
                 return;
             }
-            Builtin::StringLength
-            | Builtin::StringChars
-            | Builtin::Panic
+            Builtin::Panic
             | Builtin::Todo
             | Builtin::AssertFail
             | Builtin::Dbg

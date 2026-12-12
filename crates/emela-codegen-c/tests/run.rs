@@ -8,6 +8,8 @@
 //! all of them cannot be.
 
 mod common;
+#[path = "../../emela-codegen-wasm/tests/common/grapheme_break_test.rs"]
+mod grapheme_break_test;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,12 +20,8 @@ use libtest_mimic::{Arguments, Trial};
 
 fn main() -> ExitCode {
     let mut trials = vec![
-        Trial::test("grapheme_builtins_are_rejected", || {
-            grapheme_builtins_are_rejected();
-            Ok(())
-        }),
-        Trial::test("split_by_graphemes_at_run_time_is_a_defect", || {
-            split_by_graphemes_at_run_time_is_a_defect();
+        Trial::test("official_grapheme_break_test", || {
+            official_grapheme_break_test();
             Ok(())
         }),
         Trial::test("callbacks_to_c_are_rejected", || {
@@ -107,63 +105,70 @@ fn error_of(src: &str) -> (CErrorKind, String) {
     (errors[0].kind, errors[0].message.clone())
 }
 
-fn grapheme_builtins_are_rejected() {
-    assert_eq!(
-        error_of("fn main() { print(Int.to_string(String.length(\"a\"))) }\n"),
-        (
-            CErrorKind::Unsupported,
-            "`String.length` needs the Unicode grapheme cluster tables, which target `native` does not support yet".into()
-        )
-    );
-    assert_eq!(
-        error_of("fn main() { print(String.join(String.split(\"ab\", \"\"), \",\")) }\n").1,
-        "`String.split` with an empty separator needs the Unicode grapheme cluster tables, which target `native` does not support yet"
-    );
+/// A string literal for an Emela source: everything outside printable ASCII is escaped.
+fn literal(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '#' => out.push_str("\\#"),
+            ' '..='~' => out.push(c),
+            _ => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+        }
+    }
+    out.push('"');
+    out
 }
 
-/// An empty separator that turns up at run time splits ASCII text by characters, and is a defect
-/// on other text (C has no grapheme cluster tables yet): releases run and `Exit.attempt` catches
-/// it.
-fn split_by_graphemes_at_run_time_is_a_defect() {
+/// Every case of the official `GraphemeBreakTest.txt` (Unicode 17.0.0), the file the WASM
+/// runtime is tested with: `String.length`, `String.chars` and `String.split(s, "")` (with the
+/// separator known only at run time) agree with the graphemes of the case. A failing case prints
+/// its index.
+fn official_grapheme_break_test() {
     if cc().is_none() {
         return;
     }
-    let src = r#"
-fn sep(n: Int) -> String { if n == 0 { "" } else { "," } }
-
-effect Name {
-  fn name() -> String
-}
-
-handler Res: Name {
-  init { Self }
-  fn name() { "res" }
-  release { print("release res") }
-}
-
-fn main() -> () uses { Async } {
-  print(String.join(String.split("abc", sep(0)), "|"))
-  r = Exit.attempt(|| String.split("aé", sep(0)))
-  r match {
-    Success(_) -> print("split")
-    Failure(c) -> print(Cause.to_string(c))
-  }
-  with Res { print(String.join(String.split("é", sep(0)), "|")) }
-}
-"#;
-    let src = format!(
-        "import Std.Exit.{{Exit, Success, Failure}}\nimport Std.Cause.{{Cause}}\n{PRELUDE}{src}"
-    );
-    let got = run("split_defect", &src).expect("cc is available");
-    let message = "`String.split` with an empty separator on non-ASCII text needs the Unicode \
-                   grapheme cluster tables, which target `native` does not support yet";
-    assert_eq!(
-        (got.code, got.stdout.as_str(), got.stderr.as_str()),
-        (
-            101,
-            format!("a|b|c\ndefect: {message}\nrelease res\n").as_str(),
-            format!("defect: {message}\n").as_str()
-        )
+    let cases = grapheme_break_test::cases();
+    let mut src = String::from(concat!(
+        "fn sep(n: Int) -> String { if n < 0 { \",\" } else { \"\" } }\n\n",
+        "fn check(n: Int, s: String, want: String, len: Int) {\n",
+        "  got = String.join(String.chars(s), \"\\u{1f}\")\n",
+        "  split = String.join(String.split(s, sep(n)), \"\\u{1f}\")\n",
+        "  if got == want && split == want && String.length(s) == len {\n",
+        "    ()\n",
+        "  } else {\n",
+        "    print(Int.to_string(n))\n",
+        "  }\n",
+        "}\n\n",
+        "fn main() {\n",
+    ));
+    for (i, graphemes) in cases.iter().enumerate() {
+        src.push_str(&format!(
+            "  check({i}, {}, {}, {})\n",
+            literal(&graphemes.concat()),
+            literal(&graphemes.join("\u{1f}")),
+            graphemes.len()
+        ));
+    }
+    src.push_str("}\n");
+    let got = run("grapheme_break_test", &format!("{PRELUDE}{src}")).expect("cc is available");
+    let failed: Vec<String> = got
+        .stdout
+        .lines()
+        .map(|line| {
+            let n: usize = line.parse().expect("a case index");
+            format!("case {n}: {:?}", cases[n])
+        })
+        .collect();
+    assert!(
+        got.code == 0 && got.stderr.is_empty() && failed.is_empty(),
+        "exit {}, stderr {:?}, {} of {} cases failed:\n{}",
+        got.code,
+        got.stderr,
+        failed.len(),
+        cases.len(),
+        failed.join("\n")
     );
 }
 

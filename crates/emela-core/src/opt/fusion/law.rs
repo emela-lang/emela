@@ -474,9 +474,9 @@ pub(super) const LAWS: &[Law] = &[
         equation: "String.append(…String.append(a, b)…) → concat([a, b, …]) \
                    (the internal Expr::Concat that interpolation already lowers to, which the LIR \
                    builds as one RuntimeOp::Concat)",
-        preconditions: "Every leaf of the append tree is a String, the tree has at least three \
-                        leaves, and not every leaf is the empty string literal. The leaves are \
-                        collected left to right, which is the order the appends evaluate them in.",
+        preconditions: "Every leaf of the append tree is a String and the tree has at least three \
+                        leaves. The leaves are collected left to right, which is the order the \
+                        appends evaluate them in.",
         postconditions: "The result has the bytes of the leaves in order, and the intermediate \
                          strings are not made: the runtime adds up the lengths, allocates one \
                          String and copies each leaf into it. All leaves are evaluated before the \
@@ -484,11 +484,8 @@ pub(super) const LAWS: &[Law] = &[
         preserves: "Evaluation order, effects, failures, suspension points and drop points of the \
                     leaves, and the byte content of the result. A leaf is evaluated exactly once, \
                     in the order it had in the append tree.",
-        deopt: "A single append or a chain of two leaves (one append already allocates once), and a \
-                chain whose leaves are all the empty string literal: lowering it would make the \
-                literal empty string, and the native target rejects a constant empty String.split \
-                separator at compile time while a separator empty at run time is a defect or a \
-                split by character. A dynamic chain is not matched.",
+        deopt: "A single append or a chain of two leaves (one append already allocates once). A \
+                dynamic chain is not matched.",
         budget: "One concat per site: the intermediate appends and their allocations are removed. \
                  The per-sweep budget is that of the registry.",
         measures: "Stats::string_concat; one String per site in the C allocation report (the form \

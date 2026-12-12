@@ -42,6 +42,7 @@ local fast = new Mapping<String, Step | Group> {
     glob = List(
       "crates/emela-codegen-wasm/data/unicode/**",
       "crates/emela-codegen-wasm/src/emit/runtime/text/unicode_tables.rs",
+      "crates/emela-codegen-c/src/emela_unicode_tables.c",
       "scripts/gen-unicode-tables.py",
     )
     check = "python3 scripts/gen-unicode-tables.py --check"
