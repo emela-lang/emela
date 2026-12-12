@@ -38,6 +38,7 @@ Until 0.30, `finally`, `break`, `continue`, `for`, `null`, `nil` and `typeof` ca
 ## 3.4 Not keywords `[kw.non-keyword]`
 
 - `True`, `False`, `Some`, and `None` are constructors of enums in the Prelude.
+- Experimental (`option-error-operators`). `Ok` and `Err` are constructors of `Result` in the Prelude (`[api.result]`).
 - `panic`, `todo`, and `dbg` are functions in the Prelude.
 - `resume` is the conventional name given to a handler parameter.
 - `Immediate`, `Async`, `Eq`, and similar names are the names of built-in Traits and effects.

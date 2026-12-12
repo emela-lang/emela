@@ -18,6 +18,7 @@ Other functions are called qualified by their module name, as in `List.map`.
 - `dbg[A](value: A) -> A` writes the debug representation (10.6) of value to standard error as one line and returns value unchanged. It does not require Show. The output is a side effect, but as an exception for debugging it is not listed in R, and the function is treated as pure.
 - `inspect[A: Show](value: A) -> String` returns the result of the Show implementation. A String is enclosed in `"` (10.6).
 - Bool (`False < True`) and Ordering satisfy Eq, Ord, and Show. Option satisfies whatever `A` satisfies.
+- Experimental (`option-error-operators`). The Prelude also includes the type `Result` with constructors `Ok` and `Err` (`[api.prelude]`, `[api.result]`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do. The errors that postfix `!` raises, `Option.Missing` and `Bool.Unmet`, are in the modules `Option` and `Bool`, not in the Prelude (`[api.option]`, `[api.bool]`).
 
 ## 15.2 Four layers `[lib.layers]`
 
@@ -249,6 +250,8 @@ Functions in the standard library (core and std) are named according to the foll
 - How a function reports that something did not work depends on the situation.
   - Not found, or out of range: return an Option (`List.get`, `List.find`, `Env.get`).
   - The input is malformed: declare an error and fail (`Int.parse(s) -> Int fails ParseError`). There is no Option version; if one is wanted, convert with escape.
+  - Experimental (`option-error-operators`). Standard library APIs continue to use `fails` rather than returning `Result`; `Result[A, E]` is for holding or collecting failures locally via postfix `?T?`, which names the error to convert at the use site (`Int.parse(s)?ParseError?`).
+  - Experimental (`option-error-operators`). Public APIs do not have `Option.Missing` or `Bool.Unmet` in their `fails` (W3203, `[error.fails]`): an absence is returned as `Option` or `Bool`, or reported with a named error.
   - A failure in the outside world: list it in the `fails` of an effect operation and fail (8.1).
   - A precondition of the caller is broken: it is a defect.
 - Name patterns are as follows. `to_*` is a conversion that does not fail, `from_*` is a creation that does not fail, `parse` is a conversion from a string that can fail, and `is_*` is a test that returns Bool. `from_*_bits` and `to_*_bits` are conversions between integer types that do not fail and read the bits of the value as they are (two's complement for a signed type), keeping the low bits when the result is narrower (`UInt.from_int_bits(-1)` is the largest UInt). The default value of an Option is `Option.or(opt, default)`, and chaining is `Option.and_then`.

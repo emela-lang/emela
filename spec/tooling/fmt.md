@@ -16,6 +16,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - Consecutive blank lines are collapsed into one. Blank lines at the start and end of a file, a block, or a sequence of arms are removed. Blank lines inside sequences such as arguments are also removed.
 - Blank lines between top-level declarations are kept as in the original source (0 or 1). No blank lines are added.
 - One space is placed before and after operators, after `,`, and after `:`. No space is placed before `:`, inside parentheses, or before and after `.` and `..`. Only the braces of an effect set get spaces inside (`uses { Io, Clock }`).
+- Experimental (`option-error-operators`). No space is placed before postfix `?` or `!`, or inside `?T?` (`x?ParseError?`).
 - The space between `-` and a number in a pattern is removed (`[fn.match]`).
 - The shorthand of named arguments and field patterns (`id:`) is kept as is. `id: id` is not rewritten to the shorthand either.
 - The `=` of bindings is not aligned, because adding one line would make the surrounding lines part of the diff.

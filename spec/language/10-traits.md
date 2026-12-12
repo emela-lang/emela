@@ -196,6 +196,7 @@ The traits of primitive types, tuples, List and Option are as follows.
 
 - Int, Int64, UInt8, UInt, UInt64, String and Bool satisfy Eq, Ord and Show. Float satisfies Eq and Show, and does not satisfy Ord.
 - Tuples, List and Option satisfy a trait when their element types satisfy it (Eq of `List[A]` requires `A: Eq`). Ord compares lexicographically.
+- Experimental (`option-error-operators`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do (`[api.result]`).
 - The compiler owns the implementations for primitive types and tuples. The implementations for List and Option are written as impls in the core source (`impl List[A: Eq]: Eq`).
 - Comparing and displaying a type that consists only of derived implementations MAY be executed by a process that walks the structure of the value instead of calling the generated impls. The result is the same.
 - Bool's Show is `True` / `False` (the constructor names).
