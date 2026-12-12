@@ -316,3 +316,60 @@ pub effect Store {
 "#
     ));
 }
+
+/// `[lib.api-rules]`: the public functions of the standard library report failures with `fails`,
+/// not by returning `Result`, so `Result` appears in no public signature of the bundled core
+/// outside the Prelude and its own module. `Option.Missing` and `Bool.Unmet` stay out of their
+/// `fails` as well ([`core_has_no_w3203`]).
+#[test]
+fn core_public_signatures_have_no_result() {
+    use emela_resolve::hir::{DefModule, Item};
+    use emela_types::Ty;
+
+    let (program, _, _) = resolve_main("");
+    let types = check_program(&program);
+    let result = program
+        .prelude_def("Result")
+        .and_then(|d| types.ty_table.con(d))
+        .expect("the Prelude declares Result");
+    let mut found = Vec::new();
+    for (def, item) in program.items.iter() {
+        let data = &program.defs[def];
+        let DefModule::Source(module) = data.module else {
+            continue;
+        };
+        let items = &program.modules[module];
+        let name = items.name.to_string();
+        if !items.is_core || !data.is_pub || name == "Prelude" || name == "Result" {
+            continue;
+        }
+        if !matches!(item, Item::Fn(_)) {
+            continue;
+        }
+        let Some(sig) = types.sigs.get(def) else {
+            continue;
+        };
+        let mut mentions = false;
+        sig.scheme.ty.visit(&mut |t| {
+            mentions |= matches!(t, Ty::Named(con, _) if *con == result);
+        });
+        if mentions {
+            found.push(format!("{name}.{}", data.name));
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
+}
+
+/// W3203 holds for the bundled core too: it sees every experimental feature.
+#[test]
+fn core_has_no_w3203() {
+    let (program, module, _) = resolve_main("");
+    let types = check_program(&program);
+    let found: Vec<_> = types
+        .diags
+        .iter()
+        .filter(|d| d.span.is_some_and(|s| s.module != module))
+        .filter(|d| matches!(d.kind, emela_types::DiagnosticKind::PublicAbsence { .. }))
+        .collect();
+    assert!(found.is_empty(), "{found:?}");
+}
