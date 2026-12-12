@@ -520,7 +520,9 @@ impl BodyInfer<'_> {
                         params: params.labels.iter().flatten().cloned().collect(),
                     },
                 });
-                (Vec::new(), Vec::new())
+                // No argument gives a capability: the parameters' sets are empty, so that
+                // items of the layer do not leave unbound `Bound(i)` where the layer is used.
+                (Vec::new(), vec![Row::empty(); params.caps])
             }
             (None, Some(args)) => {
                 if let Res::Def(def) = target {

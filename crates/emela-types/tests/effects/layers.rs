@@ -804,3 +804,213 @@ fn bad_calls(fs: use Files) {
         "missing E4403:\n{out}"
     );
 }
+
+/// `[effect.layer]`, `[effect.handler]`, `[type.rules]`: capability parameters passed through a
+/// parameterized layer (and nested layers) to a handler's `init` are substituted into
+/// `requires(H)`, init `fails`, and `LayerInfo.uses` instead of leaking unbound `'0`.
+#[test]
+fn layer_handler_init_capability_substitution() {
+    let out = render_handlers(
+        r##"
+error ReadErr
+
+effect Files {
+  fn read() -> String fails ReadErr
+}
+
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+effect Cache {
+  fn get() -> String
+}
+
+handler MemFiles: Files {
+  fn read() { "ok" }
+}
+
+handler NoopLog: Log {
+  fn log(msg) { () }
+}
+
+handler Wrap(cached: String): Cache {
+  init(fs: use Files) {
+    s = fs.read()
+    Self(cached: s)
+  }
+  fn get() { self.cached }
+}
+
+layer Wrapped(fs: use Files) {
+  Wrap(fs:)
+}
+
+layer Outer(fs: use Files) {
+  Wrapped(fs:)
+}
+
+layer OuterSwapped(log: use Log, fs: use Files) {
+  Wrapped(fs:)
+}
+
+fn direct_layer() -> String fails ReadErr {
+  with fs = MemFiles {
+    with Wrapped(fs:) { (use Cache).get() }
+  }
+}
+
+fn nested_layer() -> String fails ReadErr {
+  with fs = MemFiles {
+    with Outer(fs:) { (use Cache).get() }
+  }
+}
+
+fn swapped_nested_layer() -> String fails ReadErr {
+  with log = NoopLog, fs = MemFiles {
+    with OuterSwapped(log:, fs:) { (use Cache).get() }
+  }
+}
+
+fn forwarded_cap(fs: use Files) -> String fails ReadErr {
+  with Wrapped(fs:) { (use Cache).get() }
+}
+"##,
+    );
+    let before_r = out.split("--- R\n").next().unwrap_or(&out);
+    let diag_lines: Vec<&str> = before_r.lines().filter(|l| l.starts_with('`')).collect();
+    assert!(
+        diag_lines.is_empty(),
+        "expected no diagnostics, got:\n{}",
+        diag_lines.join("\n")
+    );
+    assert!(
+        out.contains("direct_layer: fn() -> String fails ReadErr\n"),
+        "unexpected direct_layer:\n{out}"
+    );
+    assert!(
+        out.contains("nested_layer: fn() -> String fails ReadErr\n"),
+        "unexpected nested_layer:\n{out}"
+    );
+    assert!(
+        out.contains("swapped_nested_layer: fn() -> String fails ReadErr\n"),
+        "unexpected swapped_nested_layer:\n{out}"
+    );
+    assert!(
+        out.contains("forwarded_cap: fn(use Files) -> String fails ReadErr uses { fs }\n"),
+        "unexpected forwarded_cap:\n{out}"
+    );
+    // `OuterSwapped`'s `fs` is capability parameter 1, so `LayerInfo.uses` must substitute
+    // `Wrap`'s `Bound(0)` to `Bound(1)` rather than leaving `'0`.
+    assert!(
+        out.contains("layer OuterSwapped: [Wrap] use '1\n"),
+        "expected OuterSwapped LayerInfo.uses to be '1:\n{out}"
+    );
+}
+
+/// `[effect.layer]`, `[effect.handler]`, `[type.rules]`: missing capability, missing init error,
+/// and missing layer/init arguments for a handler taking a capability parameter inside a layer.
+#[test]
+fn layer_handler_init_capability_errors() {
+    let out = render_handlers(
+        r##"
+error ReadErr
+
+effect Files {
+  fn read() -> String fails ReadErr
+}
+
+effect Cache {
+  fn get() -> String
+}
+
+handler MemFiles: Files {
+  fn read() { "ok" }
+}
+
+handler Wrap(cached: String): Cache {
+  init(fs: use Files) {
+    s = fs.read()
+    Self(cached: s)
+  }
+  fn get() { self.cached }
+}
+
+layer Wrapped(fs: use Files) {
+  Wrap(fs:)
+}
+
+layer MissingWrapArgs {
+  Wrap
+}
+
+fn run_pure(f: fn() -> String fails ReadErr uses {}) -> String fails ReadErr {
+  f()
+}
+
+fn missing_effect() -> String fails ReadErr uses {} {
+  with Wrapped(fs: use Files) { (use Cache).get() }
+}
+
+fn missing_cap() -> String fails ReadErr {
+  with fs = MemFiles {
+    run_pure(|| { with Wrapped(fs:) { (use Cache).get() } })
+  }
+}
+
+fn missing_init_err() -> String {
+  with fs = MemFiles {
+    with Wrapped(fs:) { (use Cache).get() }
+  }
+}
+
+fn missing_layer_args() -> String fails ReadErr {
+  with Wrapped { (use Cache).get() }
+}
+"##,
+    );
+    let before_r = out.split("--- R\n").next().unwrap_or(&out);
+    let diag_lines: Vec<&str> = before_r.lines().filter(|l| l.starts_with('`')).collect();
+    assert!(
+        !diag_lines.iter().any(|l| l.contains("'0")),
+        "unbound '0 should not leak into diagnostics:\n{}",
+        diag_lines.join("\n")
+    );
+    // `missing_effect` must report `Files`, not `'0`.
+    assert!(
+        diag_lines
+            .iter()
+            .any(|l| l.contains("unhandled effects Files")),
+        "expected E4301 naming `Files`:\n{}",
+        diag_lines.join("\n")
+    );
+    // `missing_cap` must report `fs`, not `'0`.
+    assert!(
+        diag_lines
+            .iter()
+            .any(|l| l.contains("expected `uses {}`, found `uses { fs }`")),
+        "expected effect set mismatch naming `fs`:\n{}",
+        diag_lines.join("\n")
+    );
+    // `missing_init_err` must report `ReadErr` propagated from `Wrap.init`.
+    assert!(
+        diag_lines
+            .iter()
+            .any(|l| l.contains("unhandled errors ReadErr")),
+        "expected E3201 for ReadErr:\n{}",
+        diag_lines.join("\n")
+    );
+    // `missing_layer_args` reports E4104 without leaking `'0`.
+    assert!(
+        diag_lines
+            .iter()
+            .any(|l| l.contains("MissingLayerArgs { layer: \"Wrapped\", params: [\"fs\"] }")),
+        "expected E4104 MissingLayerArgs:\n{}",
+        diag_lines.join("\n")
+    );
+    // `MissingWrapArgs` has no capability parameters; its `LayerInfo.uses` must not keep `'0`.
+    assert!(
+        out.contains("layer MissingWrapArgs: [Wrap] use {}\n"),
+        "expected MissingWrapArgs LayerInfo.uses to be empty:\n{out}"
+    );
+}

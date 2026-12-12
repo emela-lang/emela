@@ -87,6 +87,10 @@ pub(crate) struct Entry {
     /// The type arguments of a handler with type parameters (`[effect.with]`): `effect` and
     /// `own` are instantiated with them. Empty otherwise.
     pub(crate) ty_args: Vec<Ty>,
+    /// For a handler expanded from a layer, the capability-set arguments passed to its `init`
+    /// (`Bound(i)`), composed with the capability-set arguments of enclosing layers
+    /// (`[effect.layer]`). Empty for direct `with` items (which read `with_cap_rows`).
+    pub(crate) cap_rows: Vec<Row>,
     /// For items expanded from a layer, the chain of `(layer, member)` steps down to this item.
     pub(crate) layer_path: Vec<(DefId, usize)>,
     /// For a handler member expanded from a layer, its requirement (`{ E }` or `{ cap }`) after
@@ -121,7 +125,7 @@ pub(crate) struct Insts {
     pub(crate) members: Vec<Option<OpenedMember>>,
     /// Per layer, per member, the handler member it opens (if it is a handler member item).
     pub(crate) layer_members: FxHashMap<DefId, Vec<Option<LayerMemberOpened>>>,
-    /// Per layer, per member, the capability-set arguments passed to a nested layer.
+    /// Per layer, per member, the capability-set arguments passed to a handler or nested layer.
     pub(crate) layer_cap_args: FxHashMap<DefId, Vec<Vec<Row>>>,
     /// Per item of the `with`, the capability-set arguments passed to a parameterized layer.
     pub(crate) with_layer_caps: Vec<Vec<Row>>,
@@ -378,7 +382,8 @@ pub(crate) fn flatten_defs(program: &Program, layer: DefId) -> Vec<DefId> {
     out
 }
 
-/// Composes `outer_subst` with the capability-set arguments `args` passed to a nested layer.
+/// Composes `outer_subst` with the capability-set arguments `args` passed to a handler or nested
+/// layer.
 fn compose_cap_subst(outer_subst: Option<&[Row]>, args: &[Row]) -> Option<Vec<Row>> {
     match outer_subst {
         None => Some(args.to_vec()),
@@ -579,6 +584,7 @@ pub(crate) fn with_entries(
                     named: true,
                     own: own.clone(),
                     ty_args: Vec::new(),
+                    cap_rows: Vec::new(),
                     layer_path: Vec::new(),
                     member_uses: None,
                     member_fails: None,
@@ -624,6 +630,7 @@ pub(crate) fn with_entries(
                 named: true,
                 own: vec![Tag::new(def)],
                 ty_args,
+                cap_rows: Vec::new(),
                 layer_path: Vec::new(),
                 member_uses: None,
                 member_fails: None,
@@ -646,6 +653,7 @@ pub(crate) fn with_entries(
                         named: true,
                         own: own.clone(),
                         ty_args: ty_args.to_vec(),
+                        cap_rows: Vec::new(),
                         layer_path: Vec::new(),
                         member_uses: None,
                         member_fails: None,
@@ -680,6 +688,18 @@ pub(crate) fn with_entries(
                     match f.kind {
                         FlatKind::Handler(handler) => {
                             let ty_args = insts.of(f.args);
+                            let cap_rows = match f.args {
+                                ArgsSource::Layer { layer, member } => {
+                                    let args = insts
+                                        .layer_cap_args
+                                        .get(&layer)
+                                        .and_then(|v| v.get(member))
+                                        .map_or(&[][..], Vec::as_slice);
+                                    compose_cap_subst(f.cap_subst.as_deref(), args)
+                                        .unwrap_or_default()
+                                }
+                                ArgsSource::Item(_) => Vec::new(),
+                            };
                             let own = handler_tags(sigs, ty_table, handler, ty_args);
                             for effect in &own {
                                 all.push(Entry {
@@ -692,6 +712,7 @@ pub(crate) fn with_entries(
                                     named: true,
                                     own: own.clone(),
                                     ty_args: ty_args.to_vec(),
+                                    cap_rows: cap_rows.clone(),
                                     layer_path: f.path.clone(),
                                     member_uses: None,
                                     member_fails: None,
@@ -705,6 +726,10 @@ pub(crate) fn with_entries(
                                 item: origin,
                             };
                             let uses = apply_cap_subst(&opened.uses, f.cap_subst.as_deref());
+                            let fails = f.cap_subst.as_deref().map_or_else(
+                                || opened.fails.clone(),
+                                |s| crate::ty::substitute_row(&opened.fails, &[], s),
+                            );
                             let own = opened.effects;
                             for effect in &own {
                                 all.push(Entry {
@@ -717,9 +742,10 @@ pub(crate) fn with_entries(
                                     named: true,
                                     own: own.clone(),
                                     ty_args: Vec::new(),
+                                    cap_rows: Vec::new(),
                                     layer_path: f.path.clone(),
                                     member_uses: Some(uses.clone()),
-                                    member_fails: Some(opened.fails.clone()),
+                                    member_fails: Some(fails.clone()),
                                 });
                             }
                         }
@@ -738,6 +764,7 @@ pub(crate) fn with_entries(
                         named: true,
                         own: vec![base.clone()],
                         ty_args: Vec::new(),
+                        cap_rows: Vec::new(),
                         layer_path: Vec::new(),
                         member_uses: None,
                         member_fails: None,
@@ -1123,7 +1150,8 @@ pub struct LayerInfo {
 /// Checks layer declarations and returns their expansions. `handler_uses` and `handler_fails`
 /// hold the dependencies and init errors of handlers already inferred, `layer_ty_args` the type
 /// arguments of the members of each layer (`[effect.layer]`), `layer_members` the opened handler
-/// member items, and `layer_cap_args` the capability-set arguments passed to nested layers.
+/// member items, and `layer_cap_args` the capability-set arguments passed to handlers or nested
+/// layers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_layers(
     program: &Program,
@@ -1192,6 +1220,16 @@ pub(crate) fn check_layers(
                             .map_or(&[][..], Vec::as_slice),
                         ArgsSource::Item(_) => &[],
                     };
+                    let cap_rows = match f.args {
+                        ArgsSource::Layer { layer, member } => {
+                            let args = layer_cap_args
+                                .get(layer)
+                                .and_then(|v| v.get(member))
+                                .map_or(&[][..], Vec::as_slice);
+                            compose_cap_subst(f.cap_subst.as_deref(), args).unwrap_or_default()
+                        }
+                        ArgsSource::Item(_) => Vec::new(),
+                    };
                     let own = handler_tags(sigs, ty_table, handler, ty_args);
                     // A handler of several effects counts as providing each of them (E4102,
                     // `[effect.layer]`).
@@ -1221,6 +1259,7 @@ pub(crate) fn check_layers(
                             named: true,
                             own: own.clone(),
                             ty_args: ty_args.to_vec(),
+                            cap_rows: cap_rows.clone(),
                             layer_path: f.path.clone(),
                             member_uses: None,
                             member_fails: None,
@@ -1240,6 +1279,10 @@ pub(crate) fn check_layers(
                         item: f.origin,
                     };
                     let uses = apply_cap_subst(&opened.uses, f.cap_subst.as_deref());
+                    let fails = f.cap_subst.as_deref().map_or_else(
+                        || opened.fails.clone(),
+                        |s| crate::ty::substitute_row(&opened.fails, &[], s),
+                    );
                     let own = opened.effects;
                     for effect in own.iter().cloned() {
                         if let Some(first) = entries.iter().find(|e| e.effect == effect) {
@@ -1267,9 +1310,10 @@ pub(crate) fn check_layers(
                             named: true,
                             own: own.clone(),
                             ty_args: Vec::new(),
+                            cap_rows: Vec::new(),
                             layer_path: f.path.clone(),
                             member_uses: Some(uses.clone()),
-                            member_fails: Some(opened.fails.clone()),
+                            member_fails: Some(fails.clone()),
                         });
                     }
                 }
@@ -1281,7 +1325,7 @@ pub(crate) fn check_layers(
             .map(|e| match &e.supplier {
                 Supplier::Handler(h) => handler_uses
                     .get(*h)
-                    .map(|r| instantiate_row(r, &e.ty_args))
+                    .map(|r| instantiate_row(r, &e.ty_args, &e.cap_rows))
                     .unwrap_or_default(),
                 Supplier::Member { .. } => e.member_uses.clone().unwrap_or_default(),
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
@@ -1311,7 +1355,7 @@ pub(crate) fn check_layers(
             match &e.supplier {
                 Supplier::Handler(h) => {
                     if let Some(f) = handler_fails.get(*h) {
-                        let f = instantiate_row(f, &e.ty_args);
+                        let f = instantiate_row(f, &e.ty_args, &e.cap_rows);
                         fails.extend(&f);
                     }
                 }
@@ -1356,13 +1400,13 @@ pub(crate) fn check_layers(
     out
 }
 
-/// requires(H) of a handler with type parameters, instantiated with the type arguments of an
-/// item (`[type.rules]`). As is without them.
-pub(crate) fn instantiate_row(row: &Row, ty_args: &[Ty]) -> Row {
-    if ty_args.is_empty() {
+/// requires(H) or init E of a handler, instantiated with the type arguments and capability-set
+/// arguments of an item (`[type.rules]`). As is without them.
+pub(crate) fn instantiate_row(row: &Row, ty_args: &[Ty], cap_rows: &[Row]) -> Row {
+    if ty_args.is_empty() && cap_rows.is_empty() {
         return row.clone();
     }
-    crate::ty::substitute_row(row, ty_args, &[])
+    crate::ty::substitute_row(row, ty_args, cap_rows)
 }
 
 /// The effect name for diagnostics; `State[Int]` if it has type arguments.

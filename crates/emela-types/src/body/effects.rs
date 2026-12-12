@@ -363,7 +363,7 @@ impl BodyInfer<'_> {
                         return row;
                     }
                     let deps = self.handler_deps(*h);
-                    let rows = self.item_cap_rows(expr, e.args);
+                    let rows = self.item_cap_rows(expr, e);
                     self.instantiate_facts(deps, &e.ty_args, &rows, SetKind::Effects)
                 }
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
