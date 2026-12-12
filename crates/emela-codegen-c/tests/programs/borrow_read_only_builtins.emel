@@ -1,0 +1,38 @@
+# Parameters that are only passed to builtins that read them (`Array.get`,
+# `Array.size`, `String.length`, `String.contains` and the rest) are
+# borrowable. Each array and string stays live in `main` after the calls, so a
+# wrong count shows up as a leak or a use after free.
+
+import Std.Array.{Array}
+
+fn last(a: Array[String]) -> Option[String] {
+  Array.get(a, Array.size(a) - 1)
+}
+
+fn at_or(a: Array[String], i: Int, d: String) -> String {
+  Option.or(Array.get(a, i), d)
+}
+
+fn measure(s: String, t: String) -> Int {
+  if String.contains(s, t) && String.starts_with(s, t) == String.ends_with(s, t) {
+    String.length(s) + String.byte_size(t)
+  } else {
+    List.length(String.chars(s)) + List.length(String.code_points(t))
+  }
+}
+
+fn main() {
+  a = Array.from_list([String.append("x", "y"), String.append("z", "w")])
+  dbg(last(a))
+  dbg(last(a))
+  d = String.append("d", "e")
+  dbg(at_or(a, 0, d))
+  dbg(at_or(a, 5, d))
+  dbg(d)
+  s = String.append("ab", "ab")
+  t = String.append("a", "b")
+  dbg(measure(s, t))
+  dbg(measure(t, s))
+  dbg((a, s, t))
+  ()
+}
