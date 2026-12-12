@@ -18,6 +18,7 @@ struct Fixture {
     list_pair: TypeId,
     thunk: TypeId,
     array_pair: TypeId,
+    option_pair: TypeId,
 }
 
 impl Fixture {
@@ -35,12 +36,15 @@ impl Fixture {
             sets: None,
         });
         let array_pair = core.intern(Type::Array(pair));
+        let option = core.option_enum();
+        let option_pair = core.intern(Type::Enum(option, vec![pair]));
         Fixture {
             m: Module::new(core),
             pair,
             list_pair,
             thunk,
             array_pair,
+            option_pair,
         }
     }
 
@@ -259,6 +263,153 @@ fn the_array_argument_of_array_set_is_not_borrowable() {
         vec![false, true, false],
         "the array is written in place and the value is stored in it; only the index is read"
     );
+}
+
+/// The runtime only reads the array of `Array.get` and `Array.size`: the result is a new `Option`
+/// cell or a scalar, and the element read out of the array is owned once more.
+#[test]
+fn the_array_of_array_get_and_array_size_is_borrowable() {
+    let mut fx = Fixture::new();
+    let (array, option) = (fx.array_pair, fx.option_pair);
+    let (id, _) = fx.build("last", |b| {
+        b.set_ret(option);
+        let a = b.param("a", array);
+        let n = b.assign(
+            "n",
+            TypeId::INT,
+            Value::Builtin {
+                op: Builtin::ArraySize,
+                args: vec![a.into()],
+            },
+        );
+        let r = b.assign(
+            "r",
+            option,
+            Value::Builtin {
+                op: Builtin::ArrayGet,
+                args: vec![a.into(), n.into()],
+            },
+        );
+        b.term(Term::Return(Some(r.into())));
+    });
+    assert_eq!(fx.params(id), vec![true]);
+}
+
+/// A read through `Array.get` does not make up for another use that keeps the array.
+#[test]
+fn an_array_read_by_array_get_and_also_set_or_stored_is_not_borrowable() {
+    let mut fx = Fixture::new();
+    let (pair, array, option) = (fx.pair, fx.array_pair, fx.option_pair);
+    let (set, _) = fx.build("get_then_set", |b| {
+        b.set_ret(array);
+        let a = b.param("a", array);
+        let v = b.param("v", pair);
+        b.assign(
+            "r",
+            option,
+            Value::Builtin {
+                op: Builtin::ArrayGet,
+                args: vec![a.into(), int(0)],
+            },
+        );
+        let s = b.assign(
+            "s",
+            array,
+            Value::Builtin {
+                op: Builtin::ArraySet,
+                args: vec![a.into(), int(0), v.into()],
+            },
+        );
+        b.term(Term::Return(Some(s.into())));
+    });
+    assert_eq!(fx.params(set), vec![false, false]);
+
+    let arrays = fx.m.core.list(array);
+    let (store, _) = fx.build("get_then_store", |b| {
+        b.set_ret(arrays);
+        let a = b.param("a", array);
+        b.assign(
+            "r",
+            option,
+            Value::Builtin {
+                op: Builtin::ArrayGet,
+                args: vec![a.into(), int(0)],
+            },
+        );
+        let xs = b.assign(
+            "xs",
+            arrays,
+            Value::List {
+                elems: vec![a.into()],
+                tail: None,
+            },
+        );
+        b.term(Term::Return(Some(xs.into())));
+    });
+    assert_eq!(fx.params(store), vec![false]);
+}
+
+/// `Array.get_or` gives back its default when the index is out of range, so the default may be
+/// the result; the array is only read.
+#[test]
+fn the_default_of_array_get_or_is_not_borrowable() {
+    let mut fx = Fixture::new();
+    let (pair, array) = (fx.pair, fx.array_pair);
+    let (id, _) = fx.build("get_or", |b| {
+        b.set_ret(pair);
+        let a = b.param("a", array);
+        let i = b.param("i", TypeId::INT);
+        let d = b.param("d", pair);
+        let r = b.assign(
+            "r",
+            pair,
+            Value::Builtin {
+                op: Builtin::ArrayGetOr,
+                args: vec![a.into(), i.into(), d.into()],
+            },
+        );
+        b.term(Term::Return(Some(r.into())));
+    });
+    assert_eq!(fx.params(id), vec![true, true, false]);
+}
+
+/// Both strings of `String.contains` are compared in place, as is the string of `String.length`;
+/// a builtin outside the list (`String.append` may return either argument) keeps its arguments.
+#[test]
+fn strings_only_read_by_string_builtins_are_borrowable() {
+    let mut fx = Fixture::new();
+    let (id, _) = fx.build("has", |b| {
+        b.set_ret(TypeId::BOOL);
+        let s = b.param("s", TypeId::STRING);
+        let t = b.param("t", TypeId::STRING);
+        let u = b.param("u", TypeId::STRING);
+        b.assign(
+            "n",
+            TypeId::INT,
+            Value::Builtin {
+                op: Builtin::StringLength,
+                args: vec![s.into()],
+            },
+        );
+        b.assign(
+            "w",
+            TypeId::STRING,
+            Value::Builtin {
+                op: Builtin::StringAppend,
+                args: vec![u.into(), u.into()],
+            },
+        );
+        let r = b.assign(
+            "r",
+            TypeId::BOOL,
+            Value::Builtin {
+                op: Builtin::StringContains,
+                args: vec![s.into(), t.into()],
+            },
+        );
+        b.term(Term::Return(Some(r.into())));
+    });
+    assert_eq!(fx.params(id), vec![true, true, false]);
 }
 
 #[test]

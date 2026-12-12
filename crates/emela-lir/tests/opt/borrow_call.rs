@@ -513,6 +513,44 @@ fn main() {
     check(&m);
 }
 
+/// Builtins that only read an argument (`Array.get`, `Array.size`, `String.length`,
+/// `String.contains`) leave the parameter borrowable; whatever signature inference keeps, the
+/// counting stays balanced.
+#[test]
+fn read_only_builtins_keep_their_arguments_borrowable_and_balanced() {
+    let src = "\
+import Std.Array.{Array}
+
+fn last(a: Array[Int]) -> Option[Int] {
+  Array.get(a, Array.size(a) - 1)
+}
+
+fn has(s: String, t: String) -> Int {
+  if String.contains(s, t) { String.length(s) } else { 0 }
+}
+
+fn main() {
+  a = Array.from_list([1, 2])
+  x = last(a)
+  y = last(a)
+  s = \"abc\"
+  dbg((x, y, a, has(s, \"b\"), has(s, \"z\"), s))
+}
+";
+    let mut m = staged(src);
+    let last = function(&m, "last");
+    let has = function(&m, "has");
+    let facts = borrow::analyze(&m)
+        .known()
+        .expect("a well-formed module has borrow facts");
+    assert_eq!(facts.borrowed_params[&last], vec![true]);
+    assert_eq!(facts.borrowed_params[&has], vec![true, true]);
+
+    insert_borrow_signature(&mut m);
+    insert_rc(&mut m);
+    check(&m);
+}
+
 /// A list parameter that the function only reads. A list is a heap reference on both backends, so
 /// the call-site `dup` that the flag removes is visible in the emitted code as well as here.
 const LIST_FIRST: &str = "\
