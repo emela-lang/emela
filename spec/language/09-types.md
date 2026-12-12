@@ -117,6 +117,7 @@ The T, E, and R of each expression are determined as follows. Unless stated othe
 
 - A call `f(a)` adds to R the elements of the R of f, with the set type parameter of each capability parameter replaced by the set of the corresponding argument.
 - Experimental (`named-error-sets`). When the type of e is a named error set F (7.1), the E of `fail e` is the members of F (7.2). In escape, an arm `F(p)` counts, for each member of F, as an arm for that member that accepts the values `p` matches (7.3).
+- Experimental (`named-error-sets`). When the name in `e?T?` is a named error set F (7.1), the type is `Result[A, F]` and the E is Ee ∖ members(F), not removed from set variables, as for an escape arm `F(f)` (7.3).
 - An anonymous function and a local fn enclose the E and R of their bodies in their function types. They surface when the function is called. The R of the function is provided where the function is called, not where it is made. A reference to a local fn inside its own body has the type being inferred, and is not generalized.
 - Never can form a common type with any type. Even if one branch of an if or a match is a fail, the type of the whole is the type of the other branch.
 - When there is no expected type and the types of the branches do not match, the type of the first branch is reported as the expected type and the type of a later branch as the actual type (E3001), and checking continues with the type of the first branch as the type of the whole.

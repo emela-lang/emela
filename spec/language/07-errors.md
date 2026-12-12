@@ -147,6 +147,16 @@ fn attempt(sql: String) -> Option[DbFailure] {
 - Experimental (`named-error-sets`). For removing tags, an arm `F(p)` counts as an arm for each member of F with the values that `p` matches. A member is removed when the arms without guards together handle all its values, as for any error: an arm `F(f)` or `F(_)` without a guard removes every member of F, and an arm with a guard removes nothing. Nothing is removed from an opaque set variable.
 - Experimental (`named-error-sets`). At run time an arm `F(p)` handles a member of F that reaches it from an opaque set variable as well, because a member has one type and the value is a value of F whichever member it is.
 - Experimental (`named-error-sets`). W3201 and W3101 apply to an arm `F(p)` as to the arms for the members it counts as: W3201 when the original expression can raise none of the members whose values `p` can match (`DbFailure(Timeout(_))` where only Closed can be raised), and W3101 when the arms above it cover every value that it matches (`DbFailure(Timeout(ms: 1))` below `Timeout(ms: 1)`). An arm for a member below an arm `F(f)` without a guard is redundant (W3101).
+- Experimental (`named-error-sets`). In `expr?T?` (`option-error-operators`), `T` MAY also name a named error set F. `expr?F?` is `Ok(expr) escape { F(f) -> Err(f) }`: it has type `Result[A, F]`, and it removes from the concrete tags of E every member of F that E has, as the arm `F(f)` does, and nothing from an opaque set variable. At run time it also catches a member of F that reaches it from an opaque set variable. As for `?T?`, W3201 is reported when E contains no opaque set variable and no member of F, and not when it contains only some of them: with `fn ping() -> () fails Timeout`, `ping()?DbFailure?` has type `Result[(), DbFailure]` without a warning.
+- Experimental (`named-error-sets`). `expr?T?` that names a member of F, and `expr?`, read a named error set in E as its members (7.4): with `fails DbFailure`, `?Timeout?` gives `Result[A, Timeout]` and leaves `Closed | QueryFailed` in E, and `expr?` finds `Option.Missing` or `Bool.Unmet` among the members of a named error set as among the other concrete tags.
+
+```emel
+# find_user(id: Int) -> User fails DbFailure | NotFound
+# A failure of DbFailure becomes Err(f); NotFound still propagates
+fn lookup(id: Int) -> Result[User, DbFailure] fails NotFound {
+  find_user(id)?DbFailure?
+}
+```
 
 ## 7.4 Rules for the fails annotation `[error.fails]`
 
@@ -183,6 +193,7 @@ The hidden set variable of a function that a parameter function receives (the in
 An error not included in the E of the declaration is E3201. The diagnostic points, for each error, at the first expression that raised it. The first expression is found by following, in written order, the subexpressions whose E contains that error, down to an expression that cannot be followed further (a `fail` or a call). Multiple errors raised from the same expression are reported as one.
 
 - Experimental (`option-error-operators`). Every postfix `!` raises the same `Option.Missing` or `Bool.Unmet`, so postfix `?` cannot tell one that a `!` in its operand raised from one that a called function let through (`[error.escape]`). When the E of a public declaration has either of them as a concrete tag, W3203 is reported: the E of a `pub fn` (its fails clause, or the E inferred when the clause is omitted, `[module.pub-signature]`), and the `fails` of a function of a `pub` trait (`[trait.effects]`) and of an operation or a handler member of a `pub` effect (`[effect.decl]`). Only the E of the declaration itself is checked, not the fails of the function types in its parameters or return type, and an error set type parameter is not a concrete tag.
+- Experimental (`named-error-sets`). W3203 also finds `Option.Missing` and `Bool.Unmet` among the members of a named error set that a fails clause writes (7.1), and then points at the name of the named error set.
 
 ## 7.5 defect `[error.defect]`
 

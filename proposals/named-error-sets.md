@@ -5,7 +5,7 @@ status: draft
 issue:
 touches: [intro.experimental, lex.continuation, grammar.decl, module.resolution, fn.decl, fn.match, error.decl, error.fail, error.escape, error.fails, type.inference, type.rules, trait.derive, trait.builtin, dyn.error, fmt.decl, lsp.hover, diag.list]
 requires: []
-related: [variant-qualified-by-type]
+related: [variant-qualified-by-type, option-error-operators]
 ---
 
 # Named error sets, an error declaration that is a set of errors and a type
@@ -18,7 +18,7 @@ Adds a form of the error declaration, `error F = A | B`, which names a set of ex
 error DbFailure = Timeout | Closed | QueryFailed
 ```
 
-The name stands for the set in a `fails` clause (`fails DbFailure` is `fails Timeout | Closed | QueryFailed`), and it is also a type: a value of `DbFailure` is a value of one of its member errors. `DbFailure(t)` makes a value of `DbFailure` from a value `t` of a member. An escape arm `DbFailure(f)` handles every member error at once and binds it as one value, `fail f` raises the member error that `f` holds, and `match` on `f` takes it apart with the constructors of the member errors. No new tag is introduced: the tags in E are still those of the member errors, so handling one of them (`Timeout(_)`) removes exactly that tag.
+The name stands for the set in a `fails` clause (`fails DbFailure` is `fails Timeout | Closed | QueryFailed`), and it is also a type: a value of `DbFailure` is a value of one of its member errors. `DbFailure(t)` makes a value of `DbFailure` from a value `t` of a member. An escape arm `DbFailure(f)` handles every member error at once and binds it as one value, `fail f` raises the member error that `f` holds, and `match` on `f` takes it apart with the constructors of the member errors. With `option-error-operators`, `expr?DbFailure?` turns the member errors into `Err(f)` of a `Result[A, DbFailure]`. No new tag is introduced: the tags in E are still those of the member errors, so handling one of them (`Timeout(_)`) removes exactly that tag.
 
 A value of "one of several errors" has no type today (`[error.decl]`), which is why an escape arm cannot bind a variable (`[error.escape]`). A named error set gives that value a type, for the sets of errors that a program names, and only for those.
 
@@ -172,6 +172,30 @@ error Failure = UserErrors | OrderErrors # members: Users.NotFound, Orders.NotFo
 - An arm `F(p)` handles at run time any member error that reaches it, including one inside an opaque set variable (`[dyn.error]`). This is sound because a member error has one type, and the value is a value of `F` whichever member it is.
 - W3201: an arm `F(p)` when the original expression can raise none of the members whose values `p` can match (`DbFailure(Timeout(_))` where only Closed can be raised). W3101: an arm `F(p)` when the arms above it cover every value that it matches (`DbFailure(Timeout(ms: 1))` below `Timeout(ms: 1)`), and an arm for a member below an arm `F(f)` without a guard.
 
+#### `?F?` (`option-error-operators`)
+
+`option-error-operators` (`[error.escape]`) names in `expr?T?` the one error `T` that it converts into `Result[A, T]`, and accepts only the name of an error type there (E2106 otherwise). With this proposal the name MAY also be a named error set:
+
+```emel
+error Timeout(ms: Int)
+error Closed
+error QueryFailed(sql: String)
+error DbFailure = Timeout | Closed | QueryFailed
+
+# find_user(id: Int) -> User fails DbFailure | NotFound
+fn lookup(id: Int) -> Result[User, DbFailure] fails NotFound {
+  find_user(id)?DbFailure?
+}
+```
+
+- `expr?F?` is `Ok(expr) escape { F(f) -> Err(f) }`. It has type `Result[A, F]`, and it removes from E what the arm `F(f)` removes (typing rule 5): every member of `F` that is a concrete tag of E, and nothing from an opaque set variable. At run time it also catches a member that reaches it from an opaque set variable (`[dyn.error]`).
+- W3201 is reported as for `?T?`, when E contains no opaque set variable and no member of `F`. A member that E lacks is no reason for a warning: with `fn ping() -> () fails Timeout`, `ping()?DbFailure?` has type `Result[(), DbFailure]` and no warning.
+- `Result[A, F]` is not E3202: the second type parameter of `Result` stands for a single error type, which `F` MAY instantiate (typing rule 4). `r!` on it raises the member that the value holds, and adds the members of `F` to E (typing rule 1).
+- `?T?` that names a member of `F` is unchanged, because `fails F` is the members of `F`: on `find_user(id)`, `?Timeout?` gives `Result[User, Timeout]` and leaves `Closed | QueryFailed | NotFound` in E.
+- `expr?`, which converts `Option.Missing` or `Bool.Unmet`, finds them among the members of a named error set as among the other concrete tags, so E3205 and E3206 count them after a named error set is replaced by its members.
+- W3203, which `option-error-operators` reports when the E of a public declaration has `Option.Missing` or `Bool.Unmet`, finds them among the members of a named error set that the fails clause writes in the same way, and points at the name of the named error set.
+- These rules belong to `named-error-sets`; `?T?` itself exists only where `option-error-operators` is enabled. A module that enables `option-error-operators` but not `named-error-sets` MAY write `?F?` for a named error set of a dependency, by the rule for Pomes with different settings (above).
+
 #### derive
 
 A named error set `F` MAY derive the traits that a type MAY derive (`[trait.derive]`), with its items in the place of the types of fields:
@@ -204,10 +228,10 @@ Let `members(F)` be the members of the named error set `F`.
 4. A type parameter `T` for a single error type MAY be instantiated with `F`; `fails T` then becomes `fails members(F)`.
 5. In `expr escape { arms }` with `expr : A fails E`, an arm `F(p)` matches `p` at type `F`, and counts, for each `M ∈ members(F)`, as an arm for `M` that handles the values of `M` that `p` matches. A concrete tag `M` of E is removed when the arms without guards handle all values of `M`, so an arm `F(f)` or `F(_)` without a guard removes `members(F) ∩ E` from the concrete tags of E.
 6. In `f match { arms }` with `f : F`, an arm whose pattern is a constructor of `T ∈ members(F)` matches the values of `T`, and an arm `G(p)` with `members(G) ⊆ members(F)` matches the values of `members(G)` that `p` matches at type `G`. The arms are exhaustive when they cover every value of every member.
+7. With `option-error-operators`, `expr?F?` with `expr : A fails E` has type `Result[A, F]`, and removes `members(F) ∩ E` from the concrete tags of E, as an arm `F(f)` without a guard does (rule 5).
 
 ### Not in this proposal
 
-- **Converting with `?`** (`option-error-operators`, #1034, not yet decided): if #1034 is adopted, `Result[A, F]` and `r!` work with a named error set without change, because the second type parameter of `Result` stands for a single error type, which `F` MAY instantiate (typing rule 4), and `r!` raises the member as it is. `expr?`, which converts `Option.Missing` or `Bool.Unmet`, finds them among the members of `F` as among other concrete tags, so it does not change either. `expr?T?` converts the one error `T` that it names into `Result[A, T]`. With a named error set, `expr?F?` would be `Ok(expr) escape { F(f) -> Err(f) }`, of type `Result[A, F]`: it removes the members of `F` from E as that arm does (typing rule 5), and reports W3201 when `expr` can raise no member of `F`. #1034 accepts only the name of an error type there (E2106 otherwise), so whichever of the two proposals lands later adds `F`. W3203, which #1034 reports when the E of a public declaration has `Option.Missing` or `Bool.Unmet`, finds them among the members of a named error set in the same way, and points at the `F` that the fails clause writes.
 - **Named error sets in the standard library** (`Std.Json.decode` raises `SyntaxError | DecodeError`): naming a set changes no signature's meaning, because `fails F` is the members of `F`, so it can be added later without breaking programs. Left to a separate proposal.
 - **Implicit conversion from a member to `F`**: if it is added later, it could be stated as a bound rather than as subtyping. The requirement on the argument of `F(e)` and of the function value `F` (its type is a member of `F`, checked once it is determined) is a constraint of that kind, which the compiler determines as it determines the built-in traits Immediate and Capability (`[trait.builtin]`). A later proposal could let a position that expects `F` accept a value whose type satisfies it. It would have to account for this: converting a value to `F` changes which implementations and methods apply to it, not the value, so the conversion changes what an expression means. `encode([Timeout(ms: 1)])` writes `[{"ms": 1}]` for a `List[Timeout]` and `[{"tag": "Timeout", "value": [{"ms": 1}]}]` for a `List[DbFailure]`, a derived Ord orders the values by the items of `F` instead of by the Ord of the member, and where a value can be of either type, as an argument whose type is a type parameter bounded by Encode, inference would choose between them.
 - **An item qualified by its named error set** (`DbFailure.Timeout(ms: 1)` for `DbFailure(Timeout(ms: 1))`, and `Failure.UserErrors.NotFound(id: 1)` through an item): it would follow variants qualified by the name of their enum (`variant-qualified-by-type`, accepted, not yet implemented: #1018), and is left until they are, together with completion after `F.` in the language server. The items, which give the names, are already decided by this proposal.
@@ -225,9 +249,12 @@ Let `members(F)` be the members of the named error set `F`.
 - [ ] `W3202`: a `fail` whose operand is a call `F(e)`, when `F` has a member that the type of `e` does not have, which adds every member of `F` where `fail e` adds only the errors of the type of `e`
 - [ ] `E2106` (existing): a name after `=` that is neither an error nor a named error set
 - [ ] `W3201`, `W3101` (existing): arms `F(p)` in escape, and arms `G(p)` in match
+- [ ] `W3201` (existing): `expr?F?` when E contains no opaque set variable and no member of `F`
+- [ ] `E2106`, `E3202` (existing): not reported for a named error set in `?T?` and as the second type argument of `Result`
+- [ ] `W3203` (existing): `Option.Missing` or `Bool.Unmet` among the members of a named error set in a fails clause, pointing at its name
 - [ ] `E3302`, `E3305`, `E3311`, `W3301` (existing): derive for a named error set, with the items in the place of fields
 
-The codes E3204 to E3209 and W3203 are left to the open proposals `option-error-operators` (#1034) and `fallback-operators` (#1052), which add codes there.
+The codes E3204 to E3207 and W3203 are those of `option-error-operators`, and E3208 is used by the open proposal `fallback-operators` (#1052).
 
 ## Compatibility
 
@@ -240,7 +267,7 @@ The codes E3204 to E3209 and W3203 are left to the open proposals `option-error-
 
 - Syntax: parse `error F = A | B` and its items, behind the feature.
 - Resolution: resolve the items and the members; `F` is a type, a name of an error set, a pattern head in escape and match, and a constructor (called, or as a function value).
-- Type checking: expand `F` in error sets; check items and members (cycles, names of items, items that share a member, capabilities); `F(e)` and the function value `F`, with a deferred check of the argument type; `fail f`, with W3202 on `fail F(e)`; escape arms `F(p)`; `match` on `F` by member constructors, with exhaustiveness over members.
+- Type checking: expand `F` in error sets; check items and members (cycles, names of items, items that share a member, capabilities); `F(e)` and the function value `F`, with a deferred check of the argument type; `fail f`, with W3202 on `fail F(e)`; escape arms `F(p)`; `match` on `F` by member constructors, with exhaustiveness over members; a named error set in `?T?`, as the arm `F(f)`, and W3203 on its members.
 - Run time: a value of `F` is the member error value itself. Every target already gives an error value a descriptor that says which error it is (JS: `$tag` holds the descriptor, `emela-codegen-js/src/emit/errors.rs`; native: the descriptor holds the error's enum id, `emela-codegen-c/src/emit/value.rs`; wasm: the descriptor holds the enum index of an error value, `emela-codegen-wasm/src/emit/mod.rs`), which is what `fail err` of a type parameter relies on. So `F(e)` is the identity, `fail f` raises `f` as it is, an arm `F(p)` tests the descriptor against the members of `F`, and `match` on `F` tests the descriptor as an escape arm does.
 - derive: generate the implementations of the enum described above over the member values, without building an enum value at run time: the item a value goes through is found from the descriptor of the member.
 
