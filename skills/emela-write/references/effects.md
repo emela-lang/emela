@@ -1,0 +1,133 @@
+# Effects, handlers and capabilities
+
+An effect is an interface of operations. A handler implements it. A `with` opens handlers around a block, and code inside gets a capability for an effect with `name <- Effect`. A function's `uses { ... }` lists the effects it needs; it is inferred when you leave it out.
+
+## Calling operations
+
+```emela
+fn greet() {
+  console <- Console          # a statement, at the start of a block
+  console.print_line("hi")
+}
+```
+
+- Not `Console.print_line(...)` (E2106) and not `(use Console).print_line(...)` (deprecated, W4401).
+- An effect with type parameters needs them: `state <- State[Int]` (E4008 otherwise).
+- Import the effect by name: `import Std.Console.{Console}`.
+
+## Declaring an effect and a handler
+
+```emela
+pub effect Store {
+  fn get(key: String) -> Option[String]
+  fn put(key: String, value: String) -> ()
+}
+
+pub handler MemoryStore: Store {
+  fn get(key) {                       # no types on operation parameters (E1208)
+    state <- State[Map[String, String]]
+    Map.get(state.get(), key)
+  }
+
+  fn put(key, value) {
+    state <- State[Map[String, String]]
+    state.update(|m| Map.insert(m, key, value))
+  }
+}
+```
+
+- An operation may declare `fails E`, but never `uses` (E1211).
+- A handler does not write `uses` either. What its bodies use (here `State[...]`) becomes a requirement of the handler, satisfied by whatever encloses the `with` that opens it. `emela doc` shows these requirements as `uses { ... }` under the handler; that line is not source syntax.
+- A handler can have fields and `init`/`release` blocks for setup and teardown:
+
+  ```emela
+  handler PrefixStore(prefix: String): Store {
+    init {
+      config <- Config
+      Self(prefix: config.prefix())   # builds the handler's value
+    }
+
+    release {
+      console <- Console
+      console.print_line("closing #{self.prefix}")
+    }
+
+    fn get(key) { Some("#{self.prefix}/#{key}") }
+
+    fn put(key, value) { () }
+  }
+  ```
+
+## Opening handlers
+
+```emela
+fn main() {
+  with SystemConsole, MemoryStore {
+    store <- Store
+    ...
+  }
+}
+```
+
+- Several handlers in one `with`, separated by commas. A later handler for the same effect wins.
+- `with Process { ... }` opens the system handlers a CLI needs (console, args, stdin, files, env, TCP). `with Platform { ... }` opens the ones that don't need a process.
+- `layer Name { H1 H2 }` names a bundle of handlers, opened like a handler.
+
+## State
+
+`State[S]` is the effect for a mutable value; `State.run(initial, || body)` provides it and returns `(result, final_state)`.
+
+```emela
+import Std.State.{State}
+
+fn bump() -> Int uses { State[Int] } {
+  state <- State[Int]
+  state.update(|n| n + 1)
+  state.get()
+}
+
+@test
+fn bumps_twice() {
+  (last, final) = State.run(0, || {
+    bump()
+    bump()
+  })
+  assert last == 2
+  assert final == 2
+}
+```
+
+Handlers that keep data (`MemoryStore` above, `TestConsole`, `TestFileSystem`) require a `State`, so tests wrap the `with` in `State.run`:
+
+```emela
+@test
+fn put_then_get() {
+  (got, _) = State.run(Map.empty(), || {
+    with MemoryStore {
+      store <- Store
+      store.put("a", "1")
+      store.get("a")
+    }
+  })
+  assert got == Some("1")
+}
+```
+
+## Testing with handlers
+
+Write the logic against the effect, and open a different handler in tests:
+
+```emela
+handler NoUsers: Users {
+  fn find(id) { fail NotFound(id:) }
+}
+
+@test
+fn unknown_users_get_the_guest_greeting() {
+  with NoUsers {
+    assert greeting_or_guest(1) == "Hello, guest!"
+  }
+}
+```
+
+The std test handlers (`TestConsole`, `TestFileSystem`, `TestHttp`, ...) are listed in each module's generated doc with an example.
