@@ -98,7 +98,7 @@ fn main() {
 }
 "#,
         22673,
-        0x00cb_9b2b_d0ee_1e40,
+        0x3f43_715c_0a09_6cf6,
     ),
     (
         "platform_console",
@@ -113,7 +113,7 @@ fn main() {
 }
 "#,
         36681,
-        0xb03c_8d65_b4fb_fb83,
+        0xfd77_028e_0864_6e3a,
     ),
     (
         "state_and_options",
@@ -133,7 +133,7 @@ fn main() {
 }
 "#,
         16106,
-        0x89cf_2c71_af9f_e279,
+        0x8ee5_fb28_dee7_7aaa,
     ),
     (
         "numeric",

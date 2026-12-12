@@ -362,6 +362,8 @@ enum RawToken {
     Percent,
     #[token("!")]
     Bang,
+    #[token("?")]
+    Question,
     #[token("==")]
     Eq2,
     #[token("!=")]
@@ -420,6 +422,7 @@ impl From<RawToken> for SyntaxKind {
             R::Slash => K::SLASH,
             R::Percent => K::PERCENT,
             R::Bang => K::BANG,
+            R::Question => K::QUESTION,
             R::Eq2 => K::EQ2,
             R::Neq => K::NEQ,
             R::Lt => K::LT,

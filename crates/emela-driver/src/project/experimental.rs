@@ -47,13 +47,22 @@ pub struct Feature {
 /// Every feature the compiler knows, in the order of the table of `[intro.experimental]`. A
 /// feature that becomes stable or is removed stays here with its [`Stage`], so that its name is
 /// still accepted with W2304.
-pub const FEATURES: &[Feature] = &[Feature {
-    name: CAPTURE_CHECKING,
-    since: "0.28.0",
-    stage: Stage::Removed,
-    summary: "Removed in 0.29: the types tell capabilities apart, and a capability that leaves \
-              the with that made it is E4405",
-}];
+pub const FEATURES: &[Feature] = &[
+    Feature {
+        name: CAPTURE_CHECKING,
+        since: "0.28.0",
+        stage: Stage::Removed,
+        summary: "Removed in 0.29: the types tell capabilities apart, and a capability that \
+                  leaves the with that made it is E4405",
+    },
+    Feature {
+        name: emela_resolve::OPTION_ERROR_OPERATORS,
+        since: "0.29.2",
+        stage: Stage::Experimental,
+        summary: "Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, `Option.Missing`, and \
+                  `Bool.Unmet`",
+    },
+];
 
 /// `capture-checking`, removed in 0.29 (`[effect.escape]`): its name is accepted with W2304.
 pub const CAPTURE_CHECKING: &str = "capture-checking";

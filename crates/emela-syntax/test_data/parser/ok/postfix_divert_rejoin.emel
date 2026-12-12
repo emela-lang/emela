@@ -1,0 +1,18 @@
+fn f() {
+  user = users.find(id)!
+  city = { users.find(id)!.profile!.address!.city }?
+  res = Int.parse(s)?ParseError?
+  parsed = Json.decode(text)?Json.SyntaxError?
+  nums = results.map(|r| r!)
+  inputs.each(|x| is_valid(x)!)
+  not = !flag_opt!
+  more = count > 0!
+  piped = s |> Int.parse?ParseError?
+  formatted = users.find(id)! |> format_user
+  same = x == opt!
+  wrapped = (count > 0)!
+  ok = res?ParseError?.is_ok()
+  twice = r!?ParseError?
+  user = users.find(id)! escape { Option.Missing -> fail NotFound(id:) }
+  bad = x?E?
+}

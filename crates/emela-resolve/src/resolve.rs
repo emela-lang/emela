@@ -355,6 +355,10 @@ impl<'a> Resolver<'a> {
                 items: Vec::new(),
                 is_core: self.modules.is_core(module),
                 traits: Vec::new(),
+                option_error_operators: self.modules.is_core(module)
+                    || self
+                        .modules
+                        .has_feature(module, crate::OPTION_ERROR_OPERATORS),
             },
         );
     }
@@ -798,7 +802,10 @@ impl<'a> Resolver<'a> {
         let mut shadowing: Vec<(TextRange, SmolStr)> = Vec::new();
         for ns in NAMESPACES {
             for (name, entry) in &self.scopes[module].names[ns as usize] {
-                if (self.prelude[ns as usize].contains_key(name) || name == EXTERNAL)
+                let shadows = self.prelude[ns as usize]
+                    .get(name)
+                    .is_some_and(|&def| !self.hidden_experimental(module, def));
+                if (shadows || name == EXTERNAL)
                     && let Some(range) = entry.range
                 {
                     shadowing.push((range, name.clone()));
@@ -822,7 +829,40 @@ impl<'a> Resolver<'a> {
             .get(ns, name)
             .map(|e| e.target)
             .or_else(|| self.external_named(module, ns, name))
-            .or_else(|| self.prelude[ns as usize].get(name).copied())
+            .or_else(|| {
+                self.prelude[ns as usize]
+                    .get(name)
+                    .copied()
+                    .filter(|&def| !self.hidden_experimental(module, def))
+            })
+    }
+
+    /// Whether `def` is a definition of the bundled core that only the experimental feature
+    /// `option-error-operators` provides, and `module` does not enable it (`[intro.experimental]`):
+    /// `Result`, `Ok` and `Err` of the Prelude (`[api.result]`), `Option.Missing`
+    /// (`[api.option]`) and `Bool.Unmet` (`[api.bool]`). The core itself always sees them.
+    pub(crate) fn hidden_experimental(&self, module: ModuleId, def: DefId) -> bool {
+        if self.modules.is_core(module)
+            || self
+                .modules
+                .has_feature(module, crate::OPTION_ERROR_OPERATORS)
+        {
+            return false;
+        }
+        let data = &self.program.defs[def];
+        let DefModule::Source(owner) = data.module else {
+            return false;
+        };
+        if !self.modules.is_core(owner) {
+            return false;
+        }
+        let names: &[&str] = match self.modules[owner].name.segments() {
+            [m] if m == crate::PRELUDE => &["Result", "Ok", "Err"],
+            [m] if m == "Option" => &["Missing"],
+            [m] if m == "Bool" => &["Unmet"],
+            _ => return false,
+        };
+        names.contains(&data.name.as_str())
     }
 
     /// The External of `module` if `name` is `External` in the type namespace.
@@ -973,7 +1013,8 @@ impl<'a> Resolver<'a> {
                             .is_none()
                             .then(|| self.external_named(target, ns, name))
                             .flatten()
-                    });
+                    })
+                    .filter(|&def| !self.hidden_experimental(module, def));
                 let module_name = self.modules[target].name.clone();
                 match found {
                     Some(def) => {
@@ -1101,6 +1142,11 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+    }
+
+    /// The module table.
+    pub(crate) fn modules(&self) -> &ModuleMap {
+        self.modules
     }
 
     /// Whether `module` is part of the bundled core.

@@ -1,7 +1,7 @@
 ---
 title: Postfix ? and ! operators between values and fails
 authors: [somnicattus]
-status: accepted
+status: implemented
 issue:
 touches: [glossary.terms, intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.fail, error.escape, error.fails, error.not, type.rules, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.option, api.bool, api.result (new), fn.loop, dyn.order, diag.list, fmt.space]
 requires: []
@@ -256,16 +256,16 @@ Only the E of the declaration itself is checked, not the fails of the function t
 
 ## Diagnostics
 
-- [ ] `E3001` (existing): when prefix `!` receives `()` produced by a postfix `!` (as in `!(flag!)`), add a help suggesting `(!flag)!`; when the right operand of a comparison is a postfix `!` or `?` expression and the comparison is a type mismatch (as in `x == opt!` with `x: Option[Int]`), add a help suggesting `(x == opt)!`
-- [ ] `E2106` (existing): also reported when the name in `?T?` is not an error type, including a type parameter
-- [ ] `E3202` (existing): also reported when the second type argument of `Result` is not a single error type
-- [ ] `E3204`: operand of `!` is not `Option`, `Result`, `Bool`, or `Never` (with a help suggestion to add parentheses when `!` appears on the right-hand side of a comparison such as `count > 0!`)
-- [ ] `E3205`: operand of `?` has neither `Option.Missing` nor `Bool.Unmet` as a concrete tag in its error set (with a help suggesting `?T?` when the error set has concrete tags)
-- [ ] `E3206`: operand of `?` has both `Option.Missing` and `Bool.Unmet` (ambiguous; suggests `escape`)
-- [ ] `E3207`: operand of `?` whose matched error is `Bool.Unmet` does not have type `()` or `Never`
-- [ ] `W3201` (existing): also reported for `?T?` when the operand never raises `T`
-- [ ] `W3203`: the E of a `pub fn`, or the `fails` of a function of a `pub` trait or of an operation or handler member of a `pub` effect, has `Option.Missing` or `Bool.Unmet` as a concrete tag (`W3202` is taken by `named-error-sets`, #1077)
-- [ ] `E3111` (existing): a call to the name of a loop expression in the operand of postfix `!` or `?`, with a label that names the operator
+- [x] `E3001` (existing): when prefix `!` receives `()` produced by a postfix `!` (as in `!(flag!)`), add a help suggesting `(!flag)!`; when the right operand of a comparison is a postfix `!` or `?` expression and the comparison is a type mismatch (as in `x == opt!` with `x: Option[Int]`), add a help suggesting `(x == opt)!`
+- [x] `E2106` (existing): also reported when the name in `?T?` is not an error type, including a type parameter
+- [x] `E3202` (existing): also reported when the second type argument of `Result` is not a single error type
+- [x] `E3204`: operand of `!` is not `Option`, `Result`, `Bool`, or `Never` (with a help suggestion to add parentheses when `!` appears on the right-hand side of a comparison such as `count > 0!`)
+- [x] `E3205`: operand of `?` has neither `Option.Missing` nor `Bool.Unmet` as a concrete tag in its error set (with a help suggesting `?T?` when the error set has concrete tags)
+- [x] `E3206`: operand of `?` has both `Option.Missing` and `Bool.Unmet` (ambiguous; suggests `escape`)
+- [x] `E3207`: operand of `?` whose matched error is `Bool.Unmet` does not have type `()` or `Never`
+- [x] `W3201` (existing): also reported for `?T?` when the operand never raises `T`
+- [x] `W3203`: the E of a `pub fn`, or the `fails` of a function of a `pub` trait or of an operation or handler member of a `pub` effect, has `Option.Missing` or `Bool.Unmet` as a concrete tag (`W3202` is taken by `named-error-sets`, #1077)
+- [x] `E3111` (existing): a call to the name of a loop expression in the operand of postfix `!` or `?`, with a label that names the operator
 
 ## Compatibility
 

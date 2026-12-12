@@ -377,9 +377,11 @@ impl Printer {
         match node.kind() {
             PAREN_EXPR if exprs::paren_or_chain(node).is_some() => self.paren_or_chain(node),
             PATH | PATH_TYPE | TYPE_VAR | SELF_TYPE | NAME_REF | PATH_EXPR | UNDERSCORE_EXPR
-            | PAREN_EXPR | FIELD_EXPR | PREFIX_EXPR | REST_EXPR | LITERAL | PAREN_TYPE
-            | SPREAD_ARG | WILDCARD_PAT | IDENT_PAT | CONST_PAT | LITERAL_PAT | VARIANT_PAT
-            | REST_PAT | ANNOTATION | ANNOT_PATH | CAP_MEMBER => self.seq(node, |_, _| false),
+            | PAREN_EXPR | FIELD_EXPR | PREFIX_EXPR | DIVERT_EXPR | REJOIN_EXPR | REST_EXPR
+            | LITERAL | PAREN_TYPE | SPREAD_ARG | WILDCARD_PAT | IDENT_PAT | CONST_PAT
+            | LITERAL_PAT | VARIANT_PAT | REST_PAT | ANNOTATION | ANNOT_PATH | CAP_MEMBER => {
+                self.seq(node, |_, _| false)
+            }
             // `src = Files.Open(path)` in `with` (`[effect.with]`).
             WITH_BIND => self.seq(node, |_, _| true),
             TYPE_ARG_LIST | PARAM_TYPE_LIST | UNIT_TYPE | TUPLE_TYPE | TYPE_PARAM_LIST

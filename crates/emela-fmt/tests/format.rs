@@ -356,7 +356,19 @@ fn rebreak(src: &str, seeds: &[u8]) -> String {
                 && !matches!(
                     k,
                     PIPE_GT | STRING_QUOTE | TRIPLE_QUOTE | STRING_TEXT | INTERP_START
-                ) =>
+                )
+                // A line break never precedes postfix `?` and `!`, nor the name or the closing
+                // `?` of `?T?` (`[fn.operator]`): one there changes the reading.
+                && !(k == QUESTION
+                    || (k == BANG
+                        && matches!(
+                            prev,
+                            Some(
+                                R_PAREN | R_BRACK | R_BRACE | LOWER_NAME | UPPER_NAME
+                                    | TYPE_NAME | INT | FLOAT | STRING_QUOTE | BANG | QUESTION
+                            )
+                        ))
+                    || (prev == Some(QUESTION) && matches!(k, TYPE_NAME | UPPER_NAME))) =>
             {
                 out.push('\n');
                 out.push_str(text);

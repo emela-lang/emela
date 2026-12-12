@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nfn int(x: Int) -> Int {\n  x!\n}\n\nfn unit() {\n  ()!\n}\n\nfn undetermined() {\n  f = |x| x!\n  ()\n}\n\"#)"
+---
+int: fn(Int) -> Int
+  x: Int
+unit: fn() -> {unknown}
+undetermined: fn() -> ()
+  x: ?1
+  f: fn(?1) -> {unknown}
+`x!` DivertOperand { found: Prim(Int) }
+`()!` DivertOperand { found: Prim(Unit) }
+`x!` DivertOperand { found: Var(TyVar(1)) }
+--- E

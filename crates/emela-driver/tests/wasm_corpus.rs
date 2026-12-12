@@ -138,7 +138,22 @@ type Outcome = (i32, String, String);
 
 /// Runs `src` on the WASM target, or returns the diagnostics that stopped it.
 fn run_wasm(name: &str, src: &str) -> Result<Outcome, Box<Analysis>> {
-    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", src)]);
+    // A program enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`).
+    let manifest: String = src
+        .lines()
+        .filter_map(|line| line.strip_prefix("# experimental: "))
+        .fold(String::new(), |mut out, name| {
+            if out.is_empty() {
+                out.push_str("[experimental]\n");
+            }
+            out.push_str(&format!("{} = true\n", name.trim()));
+            out
+        });
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", manifest.as_str()),
+        ("app/src/main.emel", src),
+    ]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = RunOptions {
         out_dir: out_dir("corpus", name),

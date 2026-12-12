@@ -1,0 +1,39 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nerror Timeout\n\nfn nothing(s: String) -> Int fails ParseError {\n  Int.parse(s)?\n}\n\nfn no_error() {\n  1?\n}\n\nfn both(o: Option[Int], b: Bool) {\n  {\n    x = o!\n    b!\n    x\n  }?\n}\n\nfn unmet_value(b: Bool) {\n  {\n    b!\n    1\n  }?\n}\n\nfn never_raised(s: String) -> Result[Int, Timeout] fails ParseError {\n  Int.parse(s)?Timeout?\n}\n\"#)"
+---
+nothing: fn(String) -> Int fails ParseError
+  s: String
+no_error: fn() -> {unknown}
+both: fn(Option[Int], Bool) -> {unknown}
+  o: Option[Int]
+  b: Bool
+  x: Int
+unmet_value: fn(Bool) -> Bool
+  b: Bool
+never_raised: fn(String) -> Result[Int, Timeout] fails ParseError
+  s: String
+`Int.parse(s)?` RejoinNothing { errors: ["ParseError"] }
+`1?` RejoinNothing { errors: [] }
+`{
+    x = o!
+    b!
+    x
+  }?` RejoinAmbiguous
+`{
+    b!
+    1
+  }?` RejoinUnmetValue { found: Prim(Int) }
+`Timeout` RejoinUnraised { error: "Timeout" }
+--- E
+{   Int.parse(s)? }: ParseError
+Int.parse(s)?: ParseError
+Int.parse(s): ParseError
+{     x = o!     b!     x   }: Option.Missing | Bool.Unmet
+o!: Option.Missing
+b!: Bool.Unmet
+{     b!     1   }: Bool.Unmet
+b!: Bool.Unmet
+{   Int.parse(s)?Timeout? }: ParseError
+Int.parse(s)?Timeout?: ParseError
+Int.parse(s): ParseError

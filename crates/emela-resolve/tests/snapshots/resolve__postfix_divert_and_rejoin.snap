@@ -1,0 +1,73 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "run(&[(\"main.emel\",\nr#\"# experimental: option-error-operators\nerror Boom\ntype User(id: Int)\n\nfn f[E](o: Option[Int], g: fn() -> Int fails Boom) {\n  a = o!\n  b = { o! }?\n  c = g()?Boom?\n  d = g()?User?\n  e = g()?E?\n  loop go(i: 0) {\n    if i > 3 { Some(i) } else { go(i + 1)? }\n  }\n}\n\"#,),\n(\"off.emel\", \"fn h(o: Option[Int]) {\\n  { o! }?\\n}\\n\"),])"
+---
+== Main (src/main.emel)
+error Main.Boom
+type Main.User
+  field id: Int
+  ctor Main.User.User
+fn Main.f
+  type-param Main.f.E
+  param o#0: Option[Int]
+  param g#1: fn() -> Int fails {Main.Boom}
+  body
+    block
+      let a#2 =
+        divert !
+          o#0
+      let b#3 =
+        rejoin ?
+          block
+            divert !
+              o#0
+      let c#4 =
+        rejoin ?Main.Boom?
+          call
+            g#1
+      let d#5 =
+        rejoin ?<error>?
+          call
+            g#1
+      let e#6 =
+        rejoin ?<error>?
+          call
+            g#1
+      block
+        loop go#7(i#8)
+          block
+            if
+              Gt
+                i#8
+                3
+              block
+                call
+                  Option.Some
+                  i#8
+            else
+              block
+                rejoin ?
+                  call
+                    go#7
+                    Add
+                      i#8
+                      1
+        call
+          go#7
+          i:
+            0
+== Off (src/off.emel)
+fn Off.h
+  param o#0: Option[Int]
+  body
+    block
+      rejoin ?
+        block
+          divert !
+            o#0
+== diagnostics
+error src/main.emel@172..176 `User`: expected an error, found type `User`
+error src/main.emel@188..189 `E`: expected an error, found type parameter `E`
+error src/main.emel@241..250 `go(i + 1)`: call to `go` is not in tail position
+error src/off.emel@28..29 `!`: postfix `!` is an experimental operator
+error src/off.emel@31..32 `?`: postfix `?` is an experimental operator

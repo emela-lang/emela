@@ -1,0 +1,29 @@
+exit: 0
+--- stdout
+first
+second
+Some("user 1 and user 2")
+first
+None
+first
+second
+None
+check 1
+check 2
+True
+check 1
+check -2
+False
+Ok(12)
+Err(ParseError(input: "x"))
+Ok("found 1")
+Err(NotFound(id: -1))
+Err(NotFound(id: 0))
+Ok(8)
+(Some(7), None, 0)
+(True, False)
+(True, False, False, Err(Timeout))
+(Some("user 1"), None, True, False, Err(Timeout))
+"missing"
+defect: bad user 1
+--- stderr

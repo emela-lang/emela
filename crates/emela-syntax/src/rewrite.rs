@@ -223,7 +223,7 @@ pub fn needs_parens(node: &SyntaxNode) -> bool {
     let first = parent.children().next().as_ref() == Some(node);
     match parent.kind() {
         BIN_EXPR | PREFIX_EXPR => true,
-        CALL_EXPR | FIELD_EXPR | MATCH_EXPR | ESCAPE_EXPR => first,
+        CALL_EXPR | FIELD_EXPR | DIVERT_EXPR | REJOIN_EXPR | MATCH_EXPR | ESCAPE_EXPR => first,
         _ => false,
     }
 }

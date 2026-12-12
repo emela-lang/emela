@@ -1,0 +1,45 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/operators.rs
+expression: "rendered(ENABLED,\nr#\"fn compared(x: Option[Int], o: Option[Int]) -> Bool fails Option.Missing {\n  x == o!\n}\n\nfn compared_rejoin(x: Int, o: Option[Int]) -> Bool {\n  x == { o! }?\n}\n\nfn count(n: Int) -> Bool {\n  n > 0!\n}\n\nfn negated(flag: Bool) -> Bool fails Bool.Unmet {\n  !flag!\n}\n\nfn main() {\n  ()\n}\n\"#)"
+---
+error[E3001]: type mismatch: expected `Option[Int]`, found `Int`
+   ╭─[ src/main.emel:2:8 ]
+   │
+ 2 │   x == o!
+   │        ─┬  
+   │         ╰── 
+───╯
+   = note: experimental feature `option-error-operators`
+   = help: `!` applies to the right operand only; to apply it to the comparison, write `(x == o)!`
+
+error[E3001]: type mismatch: expected `Int`, found `Option[Int]`
+   ╭─[ src/main.emel:6:8 ]
+   │
+ 6 │   x == { o! }?
+   │        ───┬───  
+   │           ╰───── 
+───╯
+   = note: experimental feature `option-error-operators`
+   = help: `?` applies to the right operand only; to apply it to the comparison, write `(x == { o! })?`
+
+error[E3204]: cannot apply `!` to value of type `Int`
+    ╭─[ src/main.emel:10:7 ]
+    │
+ 10 │   n > 0!
+    │       ─┬  
+    │        ╰── 
+────╯
+   = note: experimental feature `option-error-operators`
+   = help: `!` applies to the right operand only; to apply it to the comparison, write `(n > 0)!`
+
+error[E3001]: type mismatch: expected `Bool`, found `()`
+    ╭─[ src/main.emel:14:4 ]
+    │
+ 14 │   !flag!
+    │    ──┬──  
+    │      ╰──── 
+────╯
+   = note: experimental feature `option-error-operators`
+   = help: postfix `!` applies before prefix `!`; to negate first, write `(!flag)!`
+
+4 errors

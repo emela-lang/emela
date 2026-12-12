@@ -122,6 +122,9 @@ pub struct ModuleMap {
     project_dev_dependencies: FxHashMap<SmolStr, PackageId>,
     /// The project's modules under the test root ([`ModuleMap::add_test_root`]).
     tests: Vec<ModuleId>,
+    /// The experimental features enabled for each module (`[intro.experimental]`), set by the
+    /// driver from the `Pome.toml` of the Pome the module belongs to and the flags of the command.
+    features: FxHashMap<ModuleId, Vec<SmolStr>>,
 }
 
 /// Index of a dependency in [`ModuleMap`].
@@ -365,6 +368,23 @@ impl ModuleMap {
 
     pub fn is_core(&self, id: ModuleId) -> bool {
         self.core.contains(&id)
+    }
+
+    /// Sets the experimental features enabled for a module (`[intro.experimental]`).
+    pub fn set_features<S: Into<SmolStr>>(
+        &mut self,
+        id: ModuleId,
+        features: impl IntoIterator<Item = S>,
+    ) {
+        self.features
+            .insert(id, features.into_iter().map(Into::into).collect());
+    }
+
+    /// Whether the experimental feature `name` is enabled for a module ([`Self::set_features`]).
+    pub fn has_feature(&self, id: ModuleId, name: &str) -> bool {
+        self.features
+            .get(&id)
+            .is_some_and(|names| names.iter().any(|n| n == name))
     }
 
     fn insert(&mut self, data: ModuleData) -> ModuleId {

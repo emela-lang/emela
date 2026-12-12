@@ -17,3 +17,8 @@ pub fn parse(s: String) -> Bool fails ParseError {
     _       -> fail ParseError(input: s)
   }
 }
+
+# Experimental (`option-error-operators`): only the modules that enable it see `Bool.Unmet`.
+## The unmet condition that postfix `!` diverts from a `False` into `fails`, and that postfix `?`
+## turns back into `False` (`[error.escape]`). Public functions do not fail with it (W3203).
+pub error Unmet derive Eq, Show

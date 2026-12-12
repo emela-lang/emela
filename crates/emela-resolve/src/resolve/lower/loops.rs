@@ -269,6 +269,16 @@ impl Uses<'_> {
                     self.expr(arm.body, not_tail(NotTail::EscapeArm));
                 }
             }
+            ExprKind::Divert(operand) => self.expr(*operand, not_tail(NotTail::Divert)),
+            ExprKind::Rejoin {
+                expr: operand,
+                error,
+            } => self.expr(
+                *operand,
+                not_tail(NotTail::Rejoin {
+                    named: error.is_some(),
+                }),
+            ),
             ExprKind::With { handlers, body } => {
                 for item in handlers {
                     for (cap, _) in item.cap.iter().chain(&item.by_cap) {

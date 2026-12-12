@@ -363,13 +363,21 @@ impl TyTable {
         let mut def_of = ArenaMap::default();
         let bool_def = program.prelude_def("Bool");
         let sets = decl_sets(program);
+        let absence = program.absence_errors();
 
         for (def, data) in program.defs.iter() {
+            // `Option.Missing` and `Bool.Unmet` are written with their modules, outside the
+            // Prelude, so they are shown with them (`[api.option]`, `[api.bool]`).
+            let name = if absence.contains(def) {
+                crate::decl::builtin::qualified_name(program, def)
+            } else {
+                data.name.clone()
+            };
             let kind = match data.kind {
                 DefKind::Type => TyConKind::Type,
                 DefKind::Enum => TyConKind::Enum,
                 DefKind::Error => {
-                    cons.set_tag_name(def, data.name.clone());
+                    cons.set_tag_name(def, name.clone());
                     TyConKind::Error
                 }
                 // The External of a module is shown with its module (`Log.External`,
@@ -393,7 +401,7 @@ impl TyTable {
             }
 
             let id = cons.alloc(TyConData {
-                name: data.name.clone(),
+                name,
                 kind,
                 params: decl_params(program, def, sets.get(def).map_or(&[], Vec::as_slice)),
             });
@@ -1049,6 +1057,7 @@ impl TyTable {
                 let Some(&id) = self.by_def.get(def) else {
                     return Ty::Error;
                 };
+                let type_args = args;
                 let mut args: Vec<Ty> = args
                     .iter()
                     .enumerate()
@@ -1057,6 +1066,25 @@ impl TyTable {
                         None => self.lower_in(program, scope, a, positive, diags),
                     })
                     .collect();
+                // The second type argument of `Result` is a single error type (E3202,
+                // `[api.result]`). A type parameter written there stands for one.
+                if program.prelude_def("Result") == Some(def)
+                    && let (Some(e), Some(&written)) = (args.get(1), type_args.get(1))
+                {
+                    let is_error = match e {
+                        Ty::Named(con, _) => self.cons[*con].kind == TyConKind::Error,
+                        Ty::Prim(_) | Ty::Tuple(_) | Ty::List(_) | Ty::Fn(_) | Ty::Cap(..) => false,
+                        _ => true,
+                    };
+                    if !is_error {
+                        diags.push(Diagnostic {
+                            span: program.types[written].span,
+                            kind: DiagnosticKind::ResultNotError { found: e.clone() },
+                        });
+                        // Reported once, here: what is made against this type is not again.
+                        args[1] = Ty::Error;
+                    }
+                }
                 self.hidden_args(scope, def, &mut args);
                 Ty::named(id, args)
             }

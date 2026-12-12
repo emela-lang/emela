@@ -1,0 +1,26 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/postfix_divert_rejoin.emel
+---
+# Experimental `option-error-operators`: no space before postfix `!` and `?`, nor inside `?T?`
+# (`[fmt.space]`).
+fn f() {
+  user = users.find(id)!
+  city = { users.find(id)!.profile!.address!.city }?
+  res = Int.parse(s)?ParseError?
+  parsed = Json.decode(text)?Json.SyntaxError?
+  nums = results.map(|r| r!)
+  not = !flag_opt!
+  more = count > 0!
+  piped = s |> Int.parse?ParseError?
+  wrapped = (count > 0)!
+  ok = res?ParseError?.is_ok()
+  twice = r!?ParseError?
+  final_price = {
+    item = items.find(item_id)!
+    coupon = coupons.find(coupon_id)!
+    item.price - coupon.discount
+  }?
+  long = some_long_function_name(first_argument, second_argument)!.another_field_name!.third!
+}
