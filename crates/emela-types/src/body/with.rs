@@ -65,10 +65,12 @@ impl BodyInfer<'_> {
         let entries =
             crate::decl::layer::with_entries(program, self.sigs, self.ty_table, items, &insts_now);
         let mut opened = Vec::new();
+        let mut cap_rows = Vec::with_capacity(items.len());
         let args = items
             .iter()
             .enumerate()
             .map(|(i, item)| {
+                cap_rows.push(Vec::new());
                 if let Some((f, member)) = self.infer_member_item(item) {
                     let ret = f.ret.clone();
                     // The label left of `by` takes no arguments.
@@ -170,7 +172,7 @@ impl BodyInfer<'_> {
                     self.set_local(local, ty);
                 }
                 let ty_args = &insts[i].args;
-                match item.by {
+                let (args, rows) = match item.by {
                     // The label left of `by` takes no arguments.
                     Some((by, by_span)) => {
                         self.infer_supply_args(item.res, item.args.as_ref(), item.span, &[]);
@@ -179,10 +181,13 @@ impl BodyInfer<'_> {
                     None => {
                         self.infer_supply_args(item.res, item.args.as_ref(), item.span, ty_args)
                     }
-                }
+                };
+                cap_rows[i] = rows;
+                args
             })
             .collect();
         self.with_args.insert(expr, args);
+        self.with_cap_rows.insert(expr, cap_rows);
         // The arguments of init may have determined the type arguments; only then does the item
         // take part in overriding (`[effect.with]`).
         for (i, inst) in insts.iter().enumerate() {
@@ -324,8 +329,10 @@ impl BodyInfer<'_> {
 
     /// Checks the arguments written after `target` (`WorkerKv(binding: "KV")`) against the
     /// parameters of its init, as the arguments of a call (`[effect.handler]`, spec 6.2), and
-    /// returns them reordered by parameter. A handler whose init takes parameters needs them
-    /// (E4104); anything else takes none (E4104). `span` is where `target` is written.
+    /// returns them reordered by parameter, with the capability sets the item gives the
+    /// parameters (`Bound(i)` of [`crate::decl::signature::InitParams`]). A handler whose init
+    /// takes parameters needs them (E4104); anything else takes none (E4104). `span` is where
+    /// `target` is written.
     ///
     /// For a handler with type parameters, the types of the parameters are instantiated with
     /// `ty_args`, the type arguments of the item (`[effect.with]`).
@@ -335,7 +342,7 @@ impl BodyInfer<'_> {
         args: Option<&SupplyArgs>,
         span: Span,
         ty_args: &[Ty],
-    ) -> Vec<Option<ExprId>> {
+    ) -> (Vec<Option<ExprId>>, Vec<Row>) {
         let program = self.program;
         let sigs = self.sigs;
         let handler = match target {
@@ -351,7 +358,7 @@ impl BodyInfer<'_> {
         });
         let params = handler.zip(instantiated.as_ref());
         match (params, args) {
-            (None, None) => Vec::new(),
+            (None, None) => (Vec::new(), Vec::new()),
             (Some((h, params)), None) => {
                 self.diags.push(Diagnostic {
                     span: Some(span),
@@ -360,7 +367,9 @@ impl BodyInfer<'_> {
                         params: params.labels.iter().flatten().cloned().collect(),
                     },
                 });
-                Vec::new()
+                // No argument gives a capability: the parameters' sets are empty, so that
+                // requires(H) does not name them (`Bound(i)`) where the item is.
+                (Vec::new(), vec![Row::empty(); params.caps])
             }
             (None, Some(args)) => {
                 if let Res::Def(def) = target {
@@ -381,7 +390,7 @@ impl BodyInfer<'_> {
                 for arg in &args.args {
                     self.infer_expr(arg.value);
                 }
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
             (Some((h, params)), Some(args)) => {
                 // The item decides the capability sets of the parameters.
@@ -393,13 +402,14 @@ impl BodyInfer<'_> {
                     .iter()
                     .map(|t| substitute(t, &[], &rows))
                     .collect();
-                self.check_args(
+                let args = self.check_args(
                     Some(&program.defs[h].name),
                     Some(&params.labels),
                     &tys,
                     &args.args,
                     args.span,
-                )
+                );
+                (args, rows)
             }
         }
     }

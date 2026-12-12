@@ -374,6 +374,34 @@ fn main() {
     assert_eq!(codes, [Some("E1101"), Some("E1102"), Some("E1109")]);
 }
 
+/// Until 0.30, a word added to `[kw.future]` written as an identifier keeps its meaning and is
+/// W1001 at the word, with a help that names the release: in a declaration, a parameter, a
+/// field, a local and a use. The program has no error (`[kw.future]`, `[diag.list]`).
+#[test]
+fn future_reserved_name_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"type Box(nil: Int)
+
+fn typeof(for: Int) -> Int {
+  null = Box(nil: for)
+  null.nil
+}
+
+fn main() {
+  dbg(typeof(for: 1))
+  ()
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    assert!(!analysis.has_errors());
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// The old form of an anonymous function (E1405) shows its rewrite; an anonymous function before
 /// the last statement of a block is E1112; a line that starts with `||` gets a help on E1112 and
 /// on E3001 (`[fn.decl]`, `[fn.block]`, `[diag.list]`).

@@ -1,0 +1,379 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/ok/future_reserved_names.emel
+---
+ROOT@0..580
+  COMMENT@0..88 "# Until 0.30, the words added to [kw.future] are names, and each use as an identifier is"
+  NEWLINE@88..89 "\n"
+  COMMENT@89..179 "# reported with W1001 at the word: a declaration, a parameter, a field, a local and a use."
+  NEWLINE@179..180 "\n"
+  IMPORT@180..197
+    IMPORT_KW@180..186 "import"
+    WHITESPACE@186..187 " "
+    PATH@187..190
+      TYPE_NAME@187..190 "Lib"
+    IMPORT_LIST@190..197
+      DOT@190..191 "."
+      L_BRACE@191..192 "{"
+      LOWER_NAME@192..196 "null"
+      R_BRACE@196..197 "}"
+  NEWLINE@197..198 "\n"
+  NEWLINE@198..199 "\n"
+  TYPE_DECL@199..217
+    TYPE_KW@199..203 "type"
+    WHITESPACE@203..204 " "
+    TYPE_NAME@204..207 "Box"
+    FIELD_LIST@207..217
+      L_PAREN@207..208 "("
+      FIELD@208..216
+        LOWER_NAME@208..211 "nil"
+        COLON@211..212 ":"
+        WHITESPACE@212..213 " "
+        PATH_TYPE@213..216
+          PATH@213..216
+            TYPE_NAME@213..216 "Int"
+      R_PAREN@216..217 ")"
+  NEWLINE@217..218 "\n"
+  NEWLINE@218..219 "\n"
+  EFFECT_DECL@219..253
+    EFFECT_KW@219..225 "effect"
+    WHITESPACE@225..226 " "
+    TYPE_NAME@226..230 "Loop"
+    WHITESPACE@230..231 " "
+    ITEM_LIST@231..253
+      L_BRACE@231..232 "{"
+      NEWLINE@232..233 "\n"
+      WHITESPACE@233..235 "  "
+      OP_SIG@235..251
+        FN_KW@235..237 "fn"
+        WHITESPACE@237..238 " "
+        LOWER_NAME@238..243 "break"
+        PARAM_LIST@243..245
+          L_PAREN@243..244 "("
+          R_PAREN@244..245 ")"
+        WHITESPACE@245..246 " "
+        RET_TYPE@246..251
+          THIN_ARROW@246..248 "->"
+          WHITESPACE@248..249 " "
+          UNIT_TYPE@249..251
+            L_PAREN@249..250 "("
+            R_PAREN@250..251 ")"
+      NEWLINE@251..252 "\n"
+      R_BRACE@252..253 "}"
+  NEWLINE@253..254 "\n"
+  NEWLINE@254..255 "\n"
+  HANDLER_DECL@255..303
+    HANDLER_KW@255..262 "handler"
+    WHITESPACE@262..263 " "
+    TYPE_NAME@263..267 "Skip"
+    COLON@267..268 ":"
+    WHITESPACE@268..269 " "
+    HANDLER_EFFECT@269..273
+      PATH@269..273
+        TYPE_NAME@269..273 "Loop"
+    WHITESPACE@273..274 " "
+    ITEM_LIST@274..303
+      L_BRACE@274..275 "{"
+      NEWLINE@275..276 "\n"
+      WHITESPACE@276..278 "  "
+      FN_DECL@278..301
+        FN_KW@278..280 "fn"
+        WHITESPACE@280..281 " "
+        LOWER_NAME@281..286 "break"
+        PARAM_LIST@286..288
+          L_PAREN@286..287 "("
+          R_PAREN@287..288 ")"
+        WHITESPACE@288..289 " "
+        BLOCK_EXPR@289..301
+          L_BRACE@289..290 "{"
+          NEWLINE@290..291 "\n"
+          WHITESPACE@291..295 "    "
+          UNIT_EXPR@295..297
+            L_PAREN@295..296 "("
+            R_PAREN@296..297 ")"
+          NEWLINE@297..298 "\n"
+          WHITESPACE@298..300 "  "
+          R_BRACE@300..301 "}"
+      NEWLINE@301..302 "\n"
+      R_BRACE@302..303 "}"
+  NEWLINE@303..304 "\n"
+  NEWLINE@304..305 "\n"
+  FN_DECL@305..579
+    FN_KW@305..307 "fn"
+    WHITESPACE@307..308 " "
+    LOWER_NAME@308..316 "continue"
+    PARAM_LIST@316..340
+      L_PAREN@316..317 "("
+      PARAM@317..325
+        LOWER_NAME@317..320 "for"
+        COLON@320..321 ":"
+        WHITESPACE@321..322 " "
+        PATH_TYPE@322..325
+          PATH@322..325
+            TYPE_NAME@322..325 "Int"
+      COMMA@325..326 ","
+      WHITESPACE@326..327 " "
+      PARAM@327..339
+        LOWER_NAME@327..334 "finally"
+        COLON@334..335 ":"
+        WHITESPACE@335..336 " "
+        PATH_TYPE@336..339
+          PATH@336..339
+            TYPE_NAME@336..339 "Box"
+      R_PAREN@339..340 ")"
+    WHITESPACE@340..341 " "
+    RET_TYPE@341..347
+      THIN_ARROW@341..343 "->"
+      WHITESPACE@343..344 " "
+      PATH_TYPE@344..347
+        PATH@344..347
+          TYPE_NAME@344..347 "Int"
+    WHITESPACE@347..348 " "
+    BLOCK_EXPR@348..579
+      L_BRACE@348..349 "{"
+      NEWLINE@349..350 "\n"
+      WHITESPACE@350..352 "  "
+      BINDING@352..370
+        NAME_REF@352..356
+          LOWER_NAME@352..356 "null"
+        WHITESPACE@356..357 " "
+        EQ@357..358 "="
+        WHITESPACE@358..359 " "
+        FIELD_EXPR@359..370
+          NAME_REF@359..366
+            LOWER_NAME@359..366 "finally"
+          DOT@366..367 "."
+          LOWER_NAME@367..370 "nil"
+      NEWLINE@370..371 "\n"
+      WHITESPACE@371..373 "  "
+      LOCAL_FN@373..406
+        FN_KW@373..375 "fn"
+        WHITESPACE@375..376 " "
+        LOWER_NAME@376..379 "nil"
+        PARAM_LIST@379..387
+          L_PAREN@379..380 "("
+          PARAM@380..386
+            LOWER_NAME@380..381 "x"
+            COLON@381..382 ":"
+            WHITESPACE@382..383 " "
+            PATH_TYPE@383..386
+              PATH@383..386
+                TYPE_NAME@383..386 "Int"
+          R_PAREN@386..387 ")"
+        WHITESPACE@387..388 " "
+        RET_TYPE@388..394
+          THIN_ARROW@388..390 "->"
+          WHITESPACE@390..391 " "
+          PATH_TYPE@391..394
+            PATH@391..394
+              TYPE_NAME@391..394 "Int"
+        WHITESPACE@394..395 " "
+        BLOCK_EXPR@395..406
+          L_BRACE@395..396 "{"
+          NEWLINE@396..397 "\n"
+          WHITESPACE@397..401 "    "
+          NAME_REF@401..402
+            LOWER_NAME@401..402 "x"
+          NEWLINE@402..403 "\n"
+          WHITESPACE@403..405 "  "
+          R_BRACE@405..406 "}"
+      NEWLINE@406..407 "\n"
+      WHITESPACE@407..409 "  "
+      BINDING@409..426
+        NAME_REF@409..410
+          LOWER_NAME@409..410 "b"
+        WHITESPACE@410..411 " "
+        EQ@411..412 "="
+        WHITESPACE@412..413 " "
+        CALL_EXPR@413..426
+          PATH_EXPR@413..416
+            PATH@413..416
+              TYPE_NAME@413..416 "Box"
+          ARG_LIST@416..426
+            L_PAREN@416..417 "("
+            NAMED_ARG@417..425
+              LOWER_NAME@417..420 "nil"
+              COLON@420..421 ":"
+              WHITESPACE@421..422 " "
+              NAME_REF@422..425
+                LOWER_NAME@422..425 "for"
+            R_PAREN@425..426 ")"
+      NEWLINE@426..427 "\n"
+      WHITESPACE@427..429 "  "
+      BINDING@429..450
+        NAME_REF@429..430
+          LOWER_NAME@429..430 "f"
+        WHITESPACE@430..431 " "
+        EQ@431..432 "="
+        WHITESPACE@432..433 " "
+        LAMBDA_EXPR@433..450
+          PARAM_LIST@433..440
+            PIPE@433..434 "|"
+            PARAM@434..439
+              LOWER_NAME@434..439 "break"
+            PIPE@439..440 "|"
+          WHITESPACE@440..441 " "
+          BIN_EXPR@441..450
+            NAME_REF@441..446
+              LOWER_NAME@441..446 "break"
+            WHITESPACE@446..447 " "
+            PLUS@447..448 "+"
+            WHITESPACE@448..449 " "
+            LITERAL@449..450
+              INT@449..450 "1"
+      NEWLINE@450..451 "\n"
+      WHITESPACE@451..453 "  "
+      CALL_EXPR@453..466
+        NAME_REF@453..456
+          LOWER_NAME@453..456 "dbg"
+        ARG_LIST@456..466
+          L_PAREN@456..457 "("
+          STRING@457..465
+            STRING_QUOTE@457..458 "\""
+            INTERP@458..464
+              INTERP_START@458..460 "#{"
+              NAME_REF@460..463
+                LOWER_NAME@460..463 "for"
+              INTERP_END@463..464 "}"
+            STRING_QUOTE@464..465 "\""
+          R_PAREN@465..466 ")"
+      NEWLINE@466..467 "\n"
+      WHITESPACE@467..469 "  "
+      MATCH_EXPR@469..577
+        CALL_EXPR@469..479
+          PATH_EXPR@469..473
+            PATH@469..473
+              TYPE_NAME@469..473 "Some"
+          ARG_LIST@473..479
+            L_PAREN@473..474 "("
+            NAME_REF@474..478
+              LOWER_NAME@474..478 "null"
+            R_PAREN@478..479 ")"
+        WHITESPACE@479..480 " "
+        MATCH_KW@480..485 "match"
+        WHITESPACE@485..486 " "
+        MATCH_ARM_LIST@486..577
+          L_BRACE@486..487 "{"
+          NEWLINE@487..488 "\n"
+          WHITESPACE@488..492 "    "
+          MATCH_ARM@492..536
+            VARIANT_PAT@492..504
+              PATH@492..496
+                TYPE_NAME@492..496 "Some"
+              PAT_ARG_LIST@496..504
+                L_PAREN@496..497 "("
+                IDENT_PAT@497..503
+                  LOWER_NAME@497..503 "typeof"
+                R_PAREN@503..504 ")"
+            WHITESPACE@504..505 " "
+            THIN_ARROW@505..507 "->"
+            WHITESPACE@507..508 " "
+            BIN_EXPR@508..536
+              BIN_EXPR@508..527
+                NAME_REF@508..514
+                  LOWER_NAME@508..514 "typeof"
+                WHITESPACE@514..515 " "
+                PLUS@515..516 "+"
+                WHITESPACE@516..517 " "
+                CALL_EXPR@517..527
+                  NAME_REF@517..520
+                    LOWER_NAME@517..520 "nil"
+                  ARG_LIST@520..527
+                    L_PAREN@520..521 "("
+                    FIELD_EXPR@521..526
+                      NAME_REF@521..522
+                        LOWER_NAME@521..522 "b"
+                      DOT@522..523 "."
+                      LOWER_NAME@523..526 "nil"
+                    R_PAREN@526..527 ")"
+              WHITESPACE@527..528 " "
+              PLUS@528..529 "+"
+              WHITESPACE@529..530 " "
+              CALL_EXPR@530..536
+                NAME_REF@530..531
+                  LOWER_NAME@530..531 "f"
+                ARG_LIST@531..536
+                  L_PAREN@531..532 "("
+                  NAME_REF@532..535
+                    LOWER_NAME@532..535 "for"
+                  R_PAREN@535..536 ")"
+          NEWLINE@536..537 "\n"
+          WHITESPACE@537..541 "    "
+          MATCH_ARM@541..573
+            VARIANT_PAT@541..545
+              PATH@541..545
+                TYPE_NAME@541..545 "None"
+            WHITESPACE@545..546 " "
+            THIN_ARROW@546..548 "->"
+            WHITESPACE@548..549 " "
+            CALL_EXPR@549..573
+              NAME_REF@549..557
+                LOWER_NAME@549..557 "continue"
+              ARG_LIST@557..573
+                L_PAREN@557..558 "("
+                NAMED_ARG@558..562
+                  LOWER_NAME@558..561 "for"
+                  COLON@561..562 ":"
+                COMMA@562..563 ","
+                WHITESPACE@563..564 " "
+                NAMED_ARG@564..572
+                  LOWER_NAME@564..571 "finally"
+                  COLON@571..572 ":"
+                R_PAREN@572..573 ")"
+          NEWLINE@573..574 "\n"
+          WHITESPACE@574..576 "  "
+          R_BRACE@576..577 "}"
+      NEWLINE@577..578 "\n"
+      R_BRACE@578..579 "}"
+  NEWLINE@579..580 "\n"
+warning[W1001]@192..196: `null` will be a reserved word
+  = help: rename it; `null` is reserved from 0.30
+warning[W1001]@208..211: `nil` will be a reserved word
+  = help: rename it; `nil` is reserved from 0.30
+warning[W1001]@238..243: `break` will be a reserved word
+  = help: rename it; `break` is reserved from 0.30
+warning[W1001]@281..286: `break` will be a reserved word
+  = help: rename it; `break` is reserved from 0.30
+warning[W1001]@308..316: `continue` will be a reserved word
+  = help: rename it; `continue` is reserved from 0.30
+warning[W1001]@317..320: `for` will be a reserved word
+  = help: rename it; `for` is reserved from 0.30
+warning[W1001]@327..334: `finally` will be a reserved word
+  = help: rename it; `finally` is reserved from 0.30
+warning[W1001]@352..356: `null` will be a reserved word
+  = help: rename it; `null` is reserved from 0.30
+warning[W1001]@359..366: `finally` will be a reserved word
+  = help: rename it; `finally` is reserved from 0.30
+warning[W1001]@367..370: `nil` will be a reserved word
+  = help: rename it; `nil` is reserved from 0.30
+warning[W1001]@376..379: `nil` will be a reserved word
+  = help: rename it; `nil` is reserved from 0.30
+warning[W1001]@417..420: `nil` will be a reserved word
+  = help: rename it; `nil` is reserved from 0.30
+warning[W1001]@422..425: `for` will be a reserved word
+  = help: rename it; `for` is reserved from 0.30
+warning[W1001]@434..439: `break` will be a reserved word
+  = help: rename it; `break` is reserved from 0.30
+warning[W1001]@441..446: `break` will be a reserved word
+  = help: rename it; `break` is reserved from 0.30
+warning[W1001]@460..463: `for` will be a reserved word
+  = help: rename it; `for` is reserved from 0.30
+warning[W1001]@474..478: `null` will be a reserved word
+  = help: rename it; `null` is reserved from 0.30
+warning[W1001]@497..503: `typeof` will be a reserved word
+  = help: rename it; `typeof` is reserved from 0.30
+warning[W1001]@508..514: `typeof` will be a reserved word
+  = help: rename it; `typeof` is reserved from 0.30
+warning[W1001]@517..520: `nil` will be a reserved word
+  = help: rename it; `nil` is reserved from 0.30
+warning[W1001]@523..526: `nil` will be a reserved word
+  = help: rename it; `nil` is reserved from 0.30
+warning[W1001]@532..535: `for` will be a reserved word
+  = help: rename it; `for` is reserved from 0.30
+warning[W1001]@549..557: `continue` will be a reserved word
+  = help: rename it; `continue` is reserved from 0.30
+warning[W1001]@558..561: `for` will be a reserved word
+  = help: rename it; `for` is reserved from 0.30
+warning[W1001]@564..571: `finally` will be a reserved word
+  = help: rename it; `finally` is reserved from 0.30

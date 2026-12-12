@@ -69,9 +69,10 @@ syntax keyword emelaRepeat      loop
 syntax keyword emelaSelf        self Self
 
 " `as` is reserved without syntax in 0.20, and the words of spec 3.3 have no syntax at all.
-" Writing any of them is an error.
+" Writing any of them is an error. Until 0.30, `finally`, `break`, `continue`, `for`, `null`,
+" `nil` and `typeof` are names with the warning W1001; they are shown as reserved already.
 syntax keyword emelaReserved as var return while let mut in do try catch throw async
-      \ yield defer macro mod
+      \ yield defer macro mod finally break continue for null nil typeof
 
 " Contextual words (spec 3.2). They are keywords only in the position shown; elsewhere they are
 " ordinary names. In each pattern, the word would be a syntax error as a name.

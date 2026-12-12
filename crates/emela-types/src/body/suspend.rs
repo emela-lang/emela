@@ -14,7 +14,7 @@
 //!   must have no suspend fn and not be Async, and each set type parameter must have an
 //!   `Immediate` bound. Set variables not yet generalized get the `Immediate` bound when they are
 //!   generalized.
-//! - Invisible sets from an omitted `use` on a function-typed parameter of an external function
+//! - Invisible sets from an omitted `uses` on a function-typed parameter of an external function
 //!   carry an `Immediate` bound (callbacks must be Immediate, spec 9.5), so the same mechanism
 //!   checks them.
 //! - The body of an fn operation implementation must either have an Immediate R or contain no

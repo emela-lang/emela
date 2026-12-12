@@ -1,0 +1,29 @@
+# Until 0.30, the words added to [kw.future] are names, and each use as an identifier is
+# reported with W1001 at the word: a declaration, a parameter, a field, a local and a use.
+import Lib.{null}
+
+type Box(nil: Int)
+
+effect Loop {
+  fn break() -> ()
+}
+
+handler Skip: Loop {
+  fn break() {
+    ()
+  }
+}
+
+fn continue(for: Int, finally: Box) -> Int {
+  null = finally.nil
+  fn nil(x: Int) -> Int {
+    x
+  }
+  b = Box(nil: for)
+  f = |break| break + 1
+  dbg("#{for}")
+  Some(null) match {
+    Some(typeof) -> typeof + nil(b.nil) + f(for)
+    None -> continue(for:, finally:)
+  }
+}

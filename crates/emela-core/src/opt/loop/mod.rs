@@ -9,7 +9,9 @@
 //! - **Unswitching**: an `if` inside a loop whose condition is invariant is lifted around the loop,
 //!   so the test runs once. [`unswitch`] performs it for the bounds test that
 //!   [`super::fusion`]'s `array_get_match` builds for `match Array.get(a, i)`, and copies the load
-//!   the test guards out of the loop with it.
+//!   the test guards out of the loop with it. One call removes every invariant bounds test the
+//!   per-function copy budget can afford, including the tests in the loops a previous unswitch
+//!   created, so the pass reaches its own fixed point inside that call.
 //!
 //! Two transformations are reserved for later work:
 //!
@@ -30,7 +32,8 @@
 //! Preconditions: an `if` in a loop body whose condition is the bounds test of a fused
 //!                `Array.get` on an array variable bound outside the loop and an index that is a
 //!                variable bound outside or a literal, whose then branch starts with the matching
-//!                `ArrayLoadUnchecked`, and whose body is no larger than [`MAX_UNSWITCH_NODES`].
+//!                `ArrayLoadUnchecked`, and whose body is no larger than [`MAX_UNSWITCH_NODES`] and
+//!                fits the function's remaining copy budget.
 //! Postconditions: only one of the two loops runs, and only when the loop ran at least one
 //!                 iteration does the branch's work happen, so a program's results, effects,
 //!                 failures and suspension points are unchanged. The load the test guards is
@@ -39,15 +42,21 @@
 //!            order of `with`. The test is a comparison and a length read, so running it once
 //!            instead of once per iteration changes nothing. No drop point moves except the one the
 //!            unswitch is for: the reference the loaded element held is taken once and released
-//!            after the loop instead of once per iteration. That changes the memory use and the
-//!            moment a program runs out of memory, which are implementation-defined
-//!            (`[effect.handler]`); everything a program can observe through its results, its
-//!            effects, its failures and its `with` releases is the same.
+//!            after the loop instead of once per iteration. That reference is the loaded value's
+//!            ordinary reference; the releases of `with` and the drops of values with finalizers do
+//!            not move, because this pass does not duplicate or remove them. The changed moment the
+//!            reference is released changes the memory use and when a program runs out of memory,
+//!            which are implementation-defined (`[effect.handler]`); everything a program can
+//!            observe through its results, its effects, its failures and its `with` releases is the
+//!            same.
 //! Deopt: a condition that is not the shape the fusion builds, or whose array or index is bound
 //!        inside the loop; a body over the size budget, where duplicating the loop would cost
-//!        more than the test it removes.
+//!        more than the test it removes, or one the function's remaining budget cannot afford.
 //! Budget: at most [`MAX_UNSWITCH_NODES`] expressions in the loop body, because the body is
-//!         copied into both arms of the `if`.
+//!         copied into both arms of the `if`. The copies also count against
+//!         [`MAX_UNSWITCHED_NODES`], the size the whole function body may reach; one call spends
+//!         that budget on every test it can afford and then stops, so a function with many
+//!         invariant tests cannot grow past the cap or take one sweep per test.
 //! Measures: [`crate::opt::Stats::hoist`]; `matmul` (the row of `a` in its `dot`), and the loops
 //!           of the C target's by-value-record programs that read a fixed position of a record
 //!           array.
@@ -67,41 +76,77 @@ use crate::opt::{PassStats, each_body};
 /// left, and stops before a body whose copy would be a function of its own.
 const MAX_UNSWITCH_NODES: usize = 160;
 
+/// The most expressions a function body may have after unswitching, including every loop the pass
+/// copies. A call spends the room left to this cap, `MAX_UNSWITCHED_NODES - count(body)`, on the
+/// tests it can afford and stops when none fits. The cap is absolute and per function: a later
+/// sweep may shrink the body with another pass and leave room for one more test, but the function
+/// still cannot grow past the cap. So `k` invariant `Array.get` tests no longer cost `2^k` loops
+/// over `k` sweeps.
+///
+/// 1024 is about six copies of a maximal 160-expression loop body by the cap (the copies compound,
+/// so far fewer in practice), while the bodies the pass is for still fit with room: `matmul`'s
+/// `dot` is about 55 expressions and a two-deep record read about 110. It bounds a function at
+/// roughly a thousand expressions, which is small enough that a program with many tests stops
+/// unswitching instead of doubling its output, and large enough not to change what the pass does
+/// on the loops it was written for.
+const MAX_UNSWITCHED_NODES: usize = 1024;
+
 /// Lifts the bounds test of a fused `Array.get` out of every loop it is invariant in.
 ///
 /// See the module docs for the contract. The pass has to see the `match Array.get` that
 /// [`super::fusion`]'s `array_get_match` turned into a bounds test on the previous sweep, and it
 /// runs before δ so that it sees the loop before a callee's body is copied into it.
+///
+/// The budget belongs to the function body and is shared by every unswitch in this call, including
+/// the ones in the loops an earlier unswitch created, so the recursion below removes every test it
+/// can afford before returning. No test waits for a sweep of its own because an earlier unswitch
+/// copied the loop it is in.
 pub(in crate::opt) fn unswitch(m: &mut Module) -> PassStats {
     let mut changed = 0;
-    each_body(m, &mut |_, e| rewrite(e, &mut changed));
+    each_body(m, &mut |_, e| {
+        let mut budget = MAX_UNSWITCHED_NODES.saturating_sub(count(e));
+        rewrite(e, &mut budget, &mut changed);
+    });
     PassStats {
         hoist: changed,
         ..PassStats::default()
     }
 }
 
-fn rewrite(e: &mut Expr, changed: &mut u32) {
-    crate::tail::for_each_child_mut(e, &mut |c| rewrite(c, changed));
+/// Rewrites the loops in `e`, taking their copies from `budget`.
+///
+/// A loop is unswitched after its children (the loops nested in it), and the two loops the
+/// replacement creates are visited as well: they are copies the recursion above never saw, and
+/// each may still hold an invariant test. This is what makes one call reach the pass's fixed
+/// point.
+fn rewrite(e: &mut Expr, budget: &mut usize, changed: &mut u32) {
+    crate::tail::for_each_child_mut(e, &mut |c| rewrite(c, budget, changed));
     if !matches!(e, Expr::Loop { .. }) {
         return;
     }
-    if let Some(unswitched) = unswitch_loop(e) {
+    if let Some(unswitched) = unswitch_loop(e, budget) {
         *changed += 1;
         *e = unswitched;
+        crate::tail::for_each_child_mut(e, &mut |c| rewrite(c, budget, changed));
     }
 }
 
 /// `loop { if c { A } else { B } }` as `if c { loop { A } } else { loop { B } }`, when `c` is the
 /// bounds test of a fused `Array.get` on a variable and an index bound outside the loop, and the
 /// load the test guards leaves the loop with it.
-fn unswitch_loop(e: &mut Expr) -> Option<Expr> {
+///
+/// `budget` is the number of expressions the function may still gain. A body larger than it is
+/// left alone, and a successful replacement subtracts the net size it added: the new `if` and its
+/// two loops, less the one loop it replaced. That keeps the function within
+/// [`MAX_UNSWITCHED_NODES`] and leaves the next call the same budget, so the pass is idempotent.
+fn unswitch_loop(e: &mut Expr, budget: &mut usize) -> Option<Expr> {
     let Expr::Loop { vars, inits, body } = e else {
         return None;
     };
     let mut bound: FxHashSet<Local> = vars.iter().copied().collect();
     bound_locals(body, &mut bound);
-    if count(body) > MAX_UNSWITCH_NODES {
+    let size = count(body);
+    if size > MAX_UNSWITCH_NODES || size > *budget {
         return None;
     }
     let test = find_test(body, &bound)?;
@@ -117,7 +162,7 @@ fn unswitch_loop(e: &mut Expr) -> Option<Expr> {
     // The test holds in the then branch, so the load it guards runs in bounds whether or not the
     // loop runs: it can leave the loop.
     hoist_guarded_load(&mut then_loop, test.array, &test.index, test.value);
-    Some(Expr::If {
+    let mut replaced = Expr::If {
         cond: test.cond,
         then: Box::new(then_loop),
         else_: Box::new(Expr::Loop {
@@ -125,7 +170,19 @@ fn unswitch_loop(e: &mut Expr) -> Option<Expr> {
             inits: inits.clone(),
             body: Box::new(else_body),
         }),
-    })
+    };
+    // `size` is the body's size and bounds the net growth, which is the part of the body outside
+    // the test that both copies keep. Subtract what this replacement actually added so that the
+    // budget tracks the function's final size and a second call declines the same tests.
+    let new_size = count(&mut replaced);
+    let growth = new_size.saturating_sub(count(e));
+    // The admission check above bounds the body, but the `if` and the hoisted load add a little
+    // over the copy itself. Charge that too, so the function body never goes past the cap.
+    if growth > *budget {
+        return None;
+    }
+    *budget -= growth;
+    Some(replaced)
 }
 
 /// The parts of the `if` that [`unswitch_loop`] moves.

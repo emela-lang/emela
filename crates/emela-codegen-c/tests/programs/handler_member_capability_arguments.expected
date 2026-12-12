@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+--- stderr
+"open 1"
+11
+"close 1"
+"open 1"
+"open 2"
+33
+"close 2"
+"close 1"

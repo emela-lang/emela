@@ -318,6 +318,10 @@ pub(crate) struct BodyInfer<'a> {
     /// `with` expressions → per item, the arguments of init reordered by parameter
     /// ([`Self::infer_supply_args`]). Empty for an item without them.
     with_args: SparseMap<ExprId, Vec<Vec<Option<ExprId>>>>,
+    /// `with` expressions → per item, the capability sets that the item gives the parameters of
+    /// the init it runs ([`Self::infer_supply_args`]): requires(H) names them as `Bound(i)`.
+    /// Empty for an item without them.
+    with_cap_rows: SparseMap<ExprId, Vec<Vec<Row>>>,
     /// Layers → per member, the arguments of init reordered by parameter.
     layer_args: Vec<(DefId, Vec<Vec<Option<ExprId>>>)>,
     /// `with` expressions → per item, the type arguments it gives a handler with type
@@ -457,6 +461,7 @@ impl<'a> BodyInfer<'a> {
             withs: Vec::new(),
             with_handlers: SparseMap::new(),
             with_args: SparseMap::new(),
+            with_cap_rows: SparseMap::new(),
             layer_args: Vec::new(),
             item_insts: SparseMap::new(),
             item_set_vars: Default::default(),
@@ -602,7 +607,8 @@ impl<'a> BodyInfer<'a> {
                 .iter()
                 .map(|m| {
                     let mut inst = self.instantiate_item(m.res, &m.ty_args, m.span, true);
-                    let args = self.infer_supply_args(m.res, m.args.as_ref(), m.span, &inst.args);
+                    let (args, _) =
+                        self.infer_supply_args(m.res, m.args.as_ref(), m.span, &inst.args);
                     self.freeze(&mut inst);
                     insts.push(inst);
                     args

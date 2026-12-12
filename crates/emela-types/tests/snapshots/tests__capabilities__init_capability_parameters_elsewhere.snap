@@ -1,0 +1,24 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\nerror Bad(c: use Counter)\n\nhandler Failing(n: Int): Logger {\n  init(c: use Counter) {\n    if c.next() > 0 { fail Bad(c:) } else { Self(n: 0) }\n  }\n  fn info(msg) { () }\n}\n\nfn failing(c: use Counter) {\n  with h = Failing(c:) { h.info(\"\") }\n}\n\nfn leaking() {\n  with p = Plain {\n    with c = p.Open(1) {\n      with h = Failing(c:) { h.info(\"\") }\n    }\n  }\n}\n\neffect Audit of Logger\n\nhandler Counted(n: Int): Logger {\n  init(c: use Counter) { Self(n: c.next()) }\n  fn info(msg) { () }\n}\n\nfn by_label(other: use Counter, c: use Counter) {\n  with Audit by Counted(c:) {\n    a <- Audit\n    a.info(\"\")\n  }\n}\n\nfn missing(d: use Counter) {\n  with a = Counted { a.info(\"\") }\n}\n\nhandler Again(n: Int, c: use Counter): Logger {\n  init(c: use Counter, n: Int) { Self(n: n + c.next(), c:) }\n  fn info(msg) {\n    if self.n < 10 { again(self.c, self.c, self.n) } else { () }\n  }\n}\n\nfn again(other: use Counter, c: use Counter, n: Int) {\n  with r = Again(c:, n:) { r.info(\"\") }\n}\n\"#)"
+---
+failing: fn(use Counter) -> () fails Bad uses { c }
+  c: use Counter
+  h: use Logger
+leaking: fn() -> () fails Bad
+  p: use Counters
+  c: use Counter
+  h: use Logger
+by_label: fn(use Counter, use Counter) -> () uses { c }
+  other: use Counter
+  c: use Counter
+missing: fn(use Counter) -> ()
+  d: use Counter
+  a: use Logger
+again: fn(use Counter, use Counter, Int) -> () uses { c }
+  other: use Counter
+  c: use Counter
+  n: Int
+  r: use Logger
+`with h = Failing(c:) { h.info("") }` CapabilityLeak { cap: "c", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 699..708 }) }
+`Counted` MissingInitArgs { handler: "Counted", params: ["c"] }

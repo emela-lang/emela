@@ -5,7 +5,7 @@ JavaScript, WebAssembly and C.
 
 ## Status
 
-The current release is **0.29.0**. Each release is listed in
+The current release is **0.29.1**. Each release is listed in
 [`CHANGELOG.md`](CHANGELOG.md). The 0.11 compiler lives on the
 [`legacy`](https://github.com/emela-lang/emela/tree/legacy) branch.
 
@@ -49,6 +49,15 @@ This installs the latest release into `$HOME/.emela/bin`; set
 [releases](https://github.com/emela-lang/emela/releases) and put `emela.exe` on
 the `PATH`; `install.sh` does not cover Windows, and the native target does not
 run there.
+
+With Nix, the flake in this repository provides the prebuilt binary of the latest release
+(`emela`), a build from source (`emela-source`), and `overlays.default`, which adds `pkgs.emela`,
+`pkgs.emela-source` and `pkgs.emelaVersions."<version>"`:
+
+```sh
+nix run github:emela-lang/emela -- --version
+nix profile install github:emela-lang/emela
+```
 
 Syntax highlighting and language server setups for VS Code, Neovim, Zed and
 `bat` are under [`editors/`](editors); see
@@ -120,11 +129,12 @@ fn main() {
   # "1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz"
   List.range(1, 16)
     |> List.map(fizzbuzz)
-    |> String.join(" ")
+    |> List.join(" ")
     |> dbg
 
   dbg(Email.parse("alice@example.com") |> Option.map(Email.to_string)) # Some("alice@example.com")
   dbg(Email.parse("not an email")) # None
+  ()
 }
 
 # Run with `emela test`.
@@ -193,7 +203,7 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | `emela doctor` | Reports whether the programs each target uses are installed; `--format json`                  |
 
 The language server reports diagnostics with quick fixes and offers hover
-(types, `fails`, `use` and `##` doc comments), inlay hints, completion,
+(types, `fails`, `uses` and `##` doc comments), inlay hints, completion,
 signature help, go to definition, type definition and implementation,
 references, rename, symbols, folding and selection ranges, semantic tokens,
 formatting, and code actions that write inferred annotations or impl stubs.
@@ -210,16 +220,17 @@ imported. This is [`examples/hello`](examples/hello):
 ```emela
 import Std.Console.{Console, SystemConsole}
 
+# `greet` uses Console, so its caller has to provide one with `with`.
 fn greet(name: String) {
-  console = use Console
+  console <- Console
   console.print_line("Hello, #{name}!")
 }
 
 fn main() {
   with SystemConsole {
-    console = use Console
+    console <- Console
     console.print_line("hi")
-    List.map(["Emela", "world"], greet)
+    List.each(["Emela", "world"], greet)
     console.print_error_line("done")
   }
 }
@@ -234,17 +245,17 @@ done
 ```
 
 Errors are values declared with `error`. A function's errors (`fails`) and
-effects (`use`) are part of its type and inferred unless written. `escape`
+effects (`uses`) are part of its type and inferred unless written. `escape`
 handles some errors and lets the rest propagate; an error that reaches `main`
 exits with status 1. This is [`examples/errors`](examples/errors):
 
 ```emela
-# Typed errors and effects. `fails` and `use` are inferred unless written.
+# Typed errors and effects. `fails` and `uses` are inferred unless written.
 
 import Std.Console.{Console, SystemConsole}
 
-error NotFound(id: Int)
-error Invalid(reason: String)
+error NotFound(id: Int) derive Show
+error Invalid(reason: String) derive Show
 
 type User(id: Int, name: String)
 
@@ -263,10 +274,11 @@ handler SampleUsers: Users {
   }
 }
 
-# Inferred: fails NotFound | Invalid, use Users.
+# Inferred: fails NotFound | Invalid, uses { Users }.
 fn greeting(id: Int) {
   if id < 0 { fail Invalid(reason: "negative id") }
-  user = (use Users).find(id)
+  users <- Users
+  user = users.find(id)
   "Hello, #{user.name}!"
 }
 
@@ -279,7 +291,7 @@ fn greeting_or_guest(id: Int) {
 
 fn main() {
   with SystemConsole, SampleUsers {
-    console = use Console
+    console <- Console
     console.print_line(greeting_or_guest(1))
     console.print_line(greeting_or_guest(3))
     console.print_line(greeting_or_guest(-1))
@@ -325,9 +337,9 @@ import Std.Clock.{Clock, SystemClock}
 import Std.Instant.{Instant}
 
 fn countdown(n: Int) {
-  console = use Console
-  clock = use Clock
-  List.map(List.range(0, n), |i| {
+  console <- Console
+  clock <- Clock
+  List.each(List.range(0, n), |i| {
     clock.sleep(100)
     console.print_line("#{n - i}")
   })
@@ -482,7 +494,7 @@ strings. From [`examples/notes`](examples/notes):
 ```emela
 ## Appends `text` as a line to `notes/<day>.txt` and returns the number of lines in it.
 fn note(day: String, text: String) {
-  fs = use FileSystem
+  fs <- FileSystem
   fs.create_directory(DIR)
   path = Path.join(DIR, "#{day}.txt")
   fs.append_text(path, "#{text}\n")
@@ -491,7 +503,8 @@ fn note(day: String, text: String) {
 
 ## The text of `notes/<day>.txt`, or a message if there is none.
 fn show(day: String) {
-  (use FileSystem).read_text(Path.join(DIR, "#{day}.txt")) escape {
+  fs <- FileSystem
+  fs.read_text(Path.join(DIR, "#{day}.txt")) escape {
     FileNotFound(path:) -> "no notes in #{path}"
   }
 }
@@ -538,7 +551,8 @@ each request, and it is still an ordinary fn that tests call directly. From
 @entry(Http.serve)
 pub fn app(request: Request) -> Response fails NotANumber {
   with Platform {
-    (use Console).print_line("#{request.method} #{Request.path(request)}")
+    console <- Console
+    console.print_line("#{request.method} #{Request.path(request)}")
     route(request)
   }
 }
@@ -562,7 +576,8 @@ When `main` returns an `ExitCode`, the program exits with it:
 import Std.Process.{Args, Process, Stderr, Stdin, Stdout}
 
 fn count(word: String, n: Int) {
-  (use Stdin).read_line() match {
+  stdin <- Stdin
+  stdin.read_line() match {
     None       -> n
     Some(line) -> count(word, if String.contains(line, word) { n + 1 } else { n })
   }
@@ -570,13 +585,16 @@ fn count(word: String, n: Int) {
 
 fn main() {
   with Process {
-    (use Args).get(0) match {
+    args <- Args
+    stderr <- Stderr
+    stdout <- Stdout
+    args.get(0) match {
       None -> {
-        (use Stderr).print_line("usage: count <word>")
+        stderr.print_line("usage: count <word>")
         Process.exit_code(2)
       }
       Some(word) -> {
-        (use Stdout).print_line("#{count(word, 0)}")
+        stdout.print_line("#{count(word, 0)}")
         Process.exit_code(0)
       }
     }
@@ -646,6 +664,7 @@ fn main() {
   dbg(by_priority) # Map.from_list([(Low, 1), (High, 2)])
 
   dbg(Set.from_list(["b", "a", "b"])) # Set.from_list(["a", "b"])
+  ()
 }
 
 @test
@@ -703,7 +722,7 @@ tag (`git = "https://github.com/emela-lang/emela.git", tag = "v0.27.1"`).
 | `emela-syntax`       | Lexer, parser, lossless syntax tree, error recovery                                         |
 | `emela-fmt`          | Formatter                                                                                   |
 | `emela-resolve`      | Module loading, imports, name resolution, `pub` / `opaque`, naming rules                    |
-| `emela-types`        | Type inference, `fails` / `use` inference, traits, exhaustiveness                           |
+| `emela-types`        | Type inference, `fails` / `uses` inference, traits, exhaustiveness                          |
 | `emela-core`         | Core IR and lowering: `derive`, tail-call loops, `layer` wiring; the bundled core and std   |
 | `emela-lir`          | The IRs below Core: the Flow IR (structured ANF) and the Heap IR (closures, RC, suspension) |
 | `emela-codegen-js`   | JavaScript output and the embedded JS runtime                                               |

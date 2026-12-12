@@ -115,8 +115,8 @@ fn main() {
 
   # Eq, Ord and Show of Presence; the order is Absent, Null, Present.
   absent: Presence[Int] = Absent
-  null: Presence[Int] = Null
-  dbg(absent < null && null < Present(0))
+  null_value: Presence[Int] = Null
+  dbg(absent < null_value && null_value < Present(0))
   dbg(Present(1) == Present(1))
   dbg(Present(1).show())
 

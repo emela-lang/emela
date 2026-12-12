@@ -88,6 +88,7 @@ effect_ref   = type_ref [ "[" type { "," type } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
              | [ "suspend" ] "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
+             | [ "suspend" ] "fn" lower_name "by" expr             (* delegation; 8.4 *)
              | handler_decl                                      (* inner handler; 8.4 *)
 
 layer_decl   = "layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"
@@ -100,6 +101,7 @@ trait_item   = "fn" lower_name "(" [ params ] ")" [ signature ] [ block ]
 
 impl_decl    = "impl" type_ref [ type_params ] ":" type_ref "{" { impl_item NL } "}"
 impl_item    = "fn" lower_name "(" [ impl_param { "," impl_param } ] ")" block
+             | "fn" lower_name "by" expr                           (* delegation; 10.2 *)
 impl_param   = "self" | pat_param
 pat_param    = pattern [ ":" type ]                              (* 8.4, 10.2 *)
 ```
@@ -166,7 +168,7 @@ unary      = ( "!" | "-" ) unary
            | "use" type_ref [ "[" type { "," type } "]" ]
            | lambda
            | postfix
-postfix    = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" }   (* "." type_name: a handler member, inside an init only; 8.4 *)
+postfix    = primary { "(" [ args ] ")" | "." lower_name | "." type_name "(" [ args ] ")" | "?" [ type_ref "?" ] | "!" }   (* "." type_name: a handler member, inside an init only; 8.4. "?" and "!": experimental option-error-operators *)
 
 primary    = literal | lower_name | upper_name | type_ref | "self" | "Self"
            | "(" ")"

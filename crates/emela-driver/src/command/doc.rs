@@ -1,5 +1,5 @@
 //! API documentation (`emela doc`). Collects the `pub` declarations of each module (spec 4.3)
-//! with their `##` doc comments (spec 2.2) and signatures, including fails and use (spec 9.2),
+//! with their `##` doc comments (spec 2.2) and signatures, including fails and uses (spec 9.2),
 //! so that people adding a dependency can see what each function uses.
 //!
 //! The HIR does not keep doc comments, so each module is parsed again and its declarations are

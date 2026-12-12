@@ -172,9 +172,13 @@ call s:Expect('"quoted" ## not', '##', 'emelaString')
 call s:Expect('after = 1', '1', 'emelaNumber')
 
 " Contextual words used as names
-call s:Expect('for = 2', 'for', '')
-call s:Expect('fails = for', 'fails', '')
-call s:Expect('fails = for', 'for', '')
+call s:Expect('uses = 2', 'uses', '')
+call s:Expect('fails = uses', 'fails', '')
+call s:Expect('fails = uses', 'uses', '')
+
+" A word reserved from 0.30 (spec 3.3) is shown as reserved already, although until 0.30 it is
+" a name with the warning W1001.
+call s:Expect('null = 3', 'null', 'emelaReserved')
 
 " Expressions
 call s:Expect('r = x escape', 'escape', 'emelaException')

@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Res};
+use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, Res};
 use emela_types::{Ty, TyParam};
 use line_index::TextSize;
 
@@ -145,13 +145,29 @@ pub(crate) fn without_piped<T>(
     labels
 }
 
-/// The callee's name, type, type parameters and labels. Looks at definitions (functions,
-/// constructors), effect operations, then the type of any other expression.
+/// The callee's name, type, type parameters and labels. Looks at handler members opened through
+/// a capability, definitions (functions, constructors), effect operations, then the type of any
+/// other expression.
 pub(crate) type Callee = (String, Ty, Vec<TyParam>, Vec<Option<smol_str::SmolStr>>);
 
 pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Callee> {
     let hir = &program.hir;
     let types = &program.types;
+    // A handler member opened through a capability (`fs.Open(p)`) requires the capability, not
+    // its effect by name (`[effect.with]`): the type is that of the expression, whose R is the
+    // set of the capability, with the member's name and parameter names.
+    if let ExprKind::Field { .. } = hir.exprs[callee].kind
+        && let Some(&member) = types.members.get(callee)
+        && let Some(ty) = types.exprs.get(callee)
+    {
+        let labels = types
+            .sigs
+            .get(member)
+            .map(|sig| sig.labels.clone())
+            .unwrap_or_default();
+        let (ty, params) = display_scope(program, callee, ty.clone());
+        return Some((hir.defs[member].name.to_string(), ty, params, labels));
+    }
     let def = callee_def(program, callee);
     if let Some(def) = def
         && let Some(sig) = types.sigs.get(def)
@@ -175,22 +191,73 @@ pub(crate) fn callee_type(program: &TypedProgram, callee: ExprId) -> Option<Call
             ExprKind::Path(Res::Local(local)) => types.locals.get(*local).cloned(),
             _ => None,
         })?;
-    let params = crate::ide::hover::enclosing_def(
-        program,
-        hir.exprs[callee].span.module,
-        hir.exprs[callee].span.range.start(),
-    )
-    .and_then(|def| types.sigs.get(def))
-    .map(|sig| sig.scheme.params.clone())
-    .unwrap_or_default();
+    let (ty, params) = display_scope(program, callee, ty);
     Some((name, ty, params, Vec::new()))
 }
 
-/// The definition of a named callee, including capability operations.
+/// The type `ty` of the expression `expr`, and the names of its `Bound(i)`.
+///
+/// In the body of an init, `Ty::Bound(i)` is a type parameter of the handler, or of its outer
+/// handler for an inner handler, and `RowElem::Bound(k)` is the set of a capability parameter of
+/// the init ([`emela_types::InitParams`]). The two are numbered apart, so the type parameters are
+/// moved after the sets to be named as declared, and the sets are shown as `'k`, not named after
+/// the type parameters. Elsewhere, the names are the type parameters of the enclosing fn or const.
+fn display_scope(program: &TypedProgram, expr: ExprId, ty: Ty) -> (Ty, Vec<TyParam>) {
+    let hir = &program.hir;
+    let types = &program.types;
+    let span = hir.exprs[expr].span;
+    let inside = |body: ExprId| {
+        let b = hir.exprs[body].span;
+        b.module == span.module && b.range.contains_range(span.range)
+    };
+    let init_of = hir
+        .defs
+        .iter()
+        .filter(|&(def, _)| {
+            matches!(hir.item(def), Some(Item::Handler(h)) if h.init.is_some_and(inside))
+        })
+        .min_by_key(|(_, data)| data.span.map_or(u32::MAX.into(), |s| s.range.len()))
+        .map(|(def, _)| def);
+    if let Some(handler) = init_of {
+        let own = types.ty_table.handler_params(handler);
+        // An inner handler is read with the type parameters of its outer handler.
+        let params = match hir.defs[handler].parent {
+            Some(outer) if own.is_empty() && matches!(hir.item(outer), Some(Item::Handler(_))) => {
+                types.ty_table.handler_params(outer)
+            }
+            _ => own,
+        };
+        if params.is_empty() {
+            return (ty, Vec::new());
+        }
+        let sets = types.sigs.init_params(handler).map_or(0, |p| p.caps);
+        let moved: Vec<Ty> = (0..params.len())
+            .map(|i| Ty::Bound((sets + i) as u32))
+            .collect();
+        let names = (0..sets)
+            .map(|k| TyParam::set(format!("'{k}")))
+            .chain(params.iter().cloned())
+            .collect();
+        return (emela_types::substitute_bound(&ty, &moved), names);
+    }
+    let params = crate::ide::hover::enclosing_def(program, span.module, span.range.start())
+        .and_then(|def| types.sigs.get(def))
+        .map(|sig| sig.scheme.params.clone())
+        .unwrap_or_default();
+    (ty, params)
+}
+
+/// The definition of a named callee, including capability operations and handler members opened
+/// through a capability inside an init (`fs.Open(p)`).
 pub(crate) fn callee_def(program: &TypedProgram, callee: ExprId) -> Option<DefId> {
+    let types = &program.types;
     match &program.hir.exprs[callee].kind {
         ExprKind::Path(Res::Def(def)) => Some(*def),
-        ExprKind::Field { .. } => program.types.ops.get(callee).copied(),
+        ExprKind::Field { .. } => types
+            .ops
+            .get(callee)
+            .or_else(|| types.members.get(callee))
+            .copied(),
         _ => None,
     }
 }
