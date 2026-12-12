@@ -153,19 +153,17 @@ fn if_on_a_literal_takes_its_arm() {
     assert!(main.contains("@dbg[Int](4)"), "{main}");
 }
 
-/// An `if` whose selected arm is the literal empty string is not folded: the native target rejects
-/// a constant empty separator at compile time (`[target.native.unsupported]`), while a separator
-/// that is empty at run time is a run-time defect, so the `if` has to stay. The site is a deopt.
+/// An `if` whose selected arm is the literal empty string folds like any other.
 #[test]
-fn an_empty_string_arm_is_not_folded() {
+fn an_empty_string_arm_is_folded() {
     let (ir, stats) = main_ir("dbg(if True { \"\" } else { \",\" })");
-    assert_eq!(stats.algebra, 0, "{stats:?}");
-    assert!(stats.deopt >= 1, "{stats:?}");
+    assert!(stats.algebra >= 1, "{stats:?}");
+    assert_eq!(stats.deopt, 0, "{stats:?}");
     let main = main_only(&ir);
-    assert!(main.contains("if "), "{main}");
+    assert!(!main.contains("if "), "{main}");
 }
 
-/// Only the empty string is held back: an `if` with any other string arm folds to that arm.
+/// An `if` with a string arm folds to that arm.
 #[test]
 fn a_non_empty_string_arm_is_folded() {
     let (ir, stats) = main_ir("dbg(if True { \"a\" } else { \"b\" })");

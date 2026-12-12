@@ -10,13 +10,6 @@
 //! so it may only be dropped when it is trivial ([`subst::is_trivial`]) — otherwise its effect,
 //! failure, suspension or defect would disappear with it.
 //!
-//! An `if` whose taken arm is the literal empty string is deliberately not reduced, even though
-//! the condition is a literal. The native target rejects a constant empty separator at compile
-//! time (`[target.native.unsupported]`, `String.split` with an empty separator), while a
-//! separator that is empty at run time is a run-time defect (or, on ASCII text, a split by
-//! character). Folding the `if` would turn that run-time behaviour into a compile error, so the
-//! `if` stays; the deopt is counted and a driver test builds the program.
-//!
 //! # Contract
 //!
 //! ```text
@@ -25,13 +18,12 @@
 //!         are not evaluated
 //! Equation: true && e → e, false && e → false, e && true → e, e && false → false (e trivial),
 //!           false || e → e, true || e → true, e || false → e, e || true → true (e trivial),
-//!           if true then a else b → a, if false then a else b → b (the taken arm is not ""),
+//!           if true then a else b → a, if false then a else b → b,
 //!           !!e → e
 //! Preconditions: `&&` and `||` are `OpTy::Bool` and evaluate their right side only when the left
 //!                side does not decide the result. The left side of `e && false` or `e || true`
-//!                is `subst::is_trivial`. An `if` condition is a Bool literal, and the arm it
-//!                selects is not the literal empty string. Both nodes of `!!e` are `UnOp::Not`
-//!                of `OpTy::Bool`.
+//!                is `subst::is_trivial`. An `if` condition is a Bool literal. Both nodes of
+//!                `!!e` are `UnOp::Not` of `OpTy::Bool`.
 //! Postconditions: the operation or `if` and its constant operand or literal condition are gone;
 //!                 the remaining expression is the side that was already there, unchanged and of
 //!                 the same type. A second run changes nothing.
@@ -39,10 +31,7 @@
 //!            side was either a literal, never evaluated because of the short-circuit, or trivial
 //!            by the precondition.
 //! Deopt: `e && false` and `e || true` whose left side is not trivial keep the evaluation of
-//!        that side; an `if` whose taken arm is the literal empty string stays, because the
-//!        native target rejects a constant empty separator at compile time while an empty
-//!        separator at run time is a run-time defect. Such sites are counted in
-//!        `RuleStats::deopt`. A condition that is not a Bool literal, a `Not` whose type is not
+//!        that side. Such sites are counted in `RuleStats::deopt`. A condition that is not a Bool literal, a `Not` whose type is not
 //!        Bool, and an `&&`/`||` whose operand type is not Bool are not candidates.
 //! Budget: strictly smaller: one operation or `if` node and its constant operand or literal
 //!         condition disappear, and no subexpression is copied.
@@ -127,14 +116,9 @@ fn law(e: &Expr) -> Outcome {
             (_, Some(true)) => Outcome::Deopt,
             _ => Outcome::Keep,
         },
-        // An arm that is the literal empty string is not selected. The native target rejects a
-        // constant empty separator at compile time (`[target.native.unsupported]`), while a
-        // separator that is empty at run time is a run-time defect: replacing the `if` by the
-        // literal would turn that run-time defect into a compile error.
         Expr::If { cond, then, else_ } => match bool_lit(cond) {
-            Some(true) if !is_empty_string(then) => Outcome::Rewritten((**then).clone()),
-            Some(false) if !is_empty_string(else_) => Outcome::Rewritten((**else_).clone()),
-            Some(_) => Outcome::Deopt,
+            Some(true) => Outcome::Rewritten((**then).clone()),
+            Some(false) => Outcome::Rewritten((**else_).clone()),
             None => Outcome::Keep,
         },
         // `!!e` is `e`: both are Bool, and nothing is evaluated between the two `!`s.
@@ -157,11 +141,6 @@ fn law(e: &Expr) -> Outcome {
 /// A Bool literal expression.
 fn bool_expr(value: bool) -> Expr {
     Expr::Lit(Lit::Bool(value))
-}
-
-/// Whether `e` is the literal empty string.
-fn is_empty_string(e: &Expr) -> bool {
-    matches!(e, Expr::Lit(Lit::String(s)) if s.is_empty())
 }
 
 /// The Bool literal `e` is, if it is one.
@@ -206,17 +185,16 @@ mod tests {
         Expr::Lit(Lit::String(s.to_owned()))
     }
 
-    /// The guard is on the arm the condition selects, not on both arms: the untaken arm's empty
-    /// string is dead code and does not stop the fold.
+    /// A literal condition selects its arm whatever the arm is, the empty string included.
     #[test]
-    fn only_the_selected_arm_is_guarded() {
+    fn a_literal_condition_selects_any_arm() {
         assert!(matches!(
             law(&if_(bool(true), string(""), string(","))),
-            Outcome::Deopt
+            Outcome::Rewritten(Expr::Lit(Lit::String(s))) if s.is_empty()
         ));
         assert!(matches!(
             law(&if_(bool(false), string(","), string(""))),
-            Outcome::Deopt
+            Outcome::Rewritten(Expr::Lit(Lit::String(s))) if s.is_empty()
         ));
         assert!(matches!(
             law(&if_(bool(true), string("a"), string(""))),

@@ -29,15 +29,15 @@ effect Clock {
 - An effect MAY declare handler members (`handler Open(path: String): ReadFile fails ...`). A handler member is not an operation: it names a handler that every handler of the effect provides. Its parameters are the parameters of that handler's init, and its `fails` is the E of that init. The effect after the colon is the effect that the handler implements.
 - A handler member declared `suspend handler` may suspend when it is opened and when the handler opened is released. The init and the release of a handler that implements a handler member without `suspend` MUST satisfy the same condition as the body of an fn operation below (E4303).
 - The body of the implementation of a fn operation (one that is not a suspend fn) MUST satisfy one of the following (E4303). Either one alone guarantees that the body does not suspend.
-  - The R of the body is Immediate. A body that calls a suspend fn operation inside the with of a handler that resumes on the spot (`fn now() { with InstantClock { (use Clock).sleep(1) } ... }`) passes by this condition.
+  - The R of the body is Immediate. A body that calls a suspend fn operation inside the with of a handler that resumes on the spot (`fn now() { with InstantClock { clock <- Clock; clock.sleep(1) } ... }`) passes by this condition.
   - The body contains no call that may suspend.
 - When the R of the body is not Immediate, E4303 is reported for each call that may suspend, at the position of that call. The search covers the subexpressions of the body, excluding the bodies of anonymous functions. A call inside an anonymous function counts as a call of a function value where that anonymous function is called.
 - Whether a call may suspend is determined as follows.
-  - A call of an operation (`clock.now()`, `(use Clock).now()`) is determined by the declaration of the operation. If it is a `suspend fn`, the call may suspend.
+  - A call of an operation (`clock.now()`) is determined by the declaration of the operation. If it is a `suspend fn`, the call may suspend.
   - A call of a function or a function value is determined by the R of the callee's type. If that R is not Immediate, the call may suspend. Calling a closure that captures a capability (`f = || clock.now()`) or an operation taken out as a value (`g = clock.now`) is also a call of a function value.
   - A call of an `@external suspend fn` may suspend.
   - Opening a handler member (`E.M(arguments)` or `x = E.M(arguments)` in a with, `L by E.M(arguments)`, as an item of a layer, or `E.M(arguments)` inside an init, 8.3, 8.4, 8.5, 8.9) is determined by the declaration of the handler member. If it is a `suspend handler`, it may suspend. For a with item (including one expanded from a layer), the end of the with, where the handler opened is released, may suspend too.
-- If the body contains no call that may suspend, its R is not restricted. The R of `fn now() { (use Clock).now() }` contains Clock, which becomes a requirement of the handler. Mixing `now` of the outer Clock and `sleep` inside an inner `with InstantClock` in the same body satisfies neither condition and is a compile error (E4303). Accepting it would require looking, for each call, at the innermost with that provides its effect, which makes the rule heavier, so this is not done. A call through a function is treated as possibly suspending even if that function calls only fn operations (`fn now() { stamp() }`, which calls `fn stamp() -> Instant uses { Clock }`, is a compile error (E4303)). That a function does not suspend is not inferred from its body. The implementations of fn operations in every handler are bound by the same rule, so a call of a fn operation does not suspend whichever handler it reaches.
+- If the body contains no call that may suspend, its R is not restricted. The R of `fn now() { clock <- Clock; clock.now() }` contains Clock, which becomes a requirement of the handler. Mixing `now` of the outer Clock and `sleep` inside an inner `with InstantClock` in the same body satisfies neither condition and is a compile error (E4303). Accepting it would require looking, for each call, at the innermost with that provides its effect, which makes the rule heavier, so this is not done. A call through a function is treated as possibly suspending even if that function calls only fn operations (`fn now() { stamp() }`, which calls `fn stamp() -> Instant uses { Clock }`, is a compile error (E4303)). That a function does not suspend is not inferred from its body. The implementations of fn operations in every handler are bound by the same rule, so a call of a fn operation does not suspend whichever handler it reaches.
 - An operation that involves waiting (waiting on an `@external suspend fn`, calling a suspend operation) MUST be declared as a suspend fn on the effect side. Otherwise its implementation is a compile error (E4303). This is because the caller can learn whether a call suspends only from the effect's declaration. Only operation declarations of effects carry a mark of whether they suspend. Function signatures (`uses { Http }`) and calls do not.
 - An effect declared in source MUST have at least one operation or handler member (E4010). The effects without operations and handler members are the host effect Async (`[effect.host]`) and External (`[effect.external]`), which only the compiler declares. Host kinds have none either, and are not effects (`[effect.host-kind]`).
 
@@ -74,8 +74,8 @@ with PrimaryDb {
 }
 ```
 
-- `use X` is an expression that returns a value representing the capability of effect X. It can appear anywhere in a function.
-- Operations can be called only through a capability value, in the form `log.info(...)`. There is no form that calls them directly by effect name (`Logger.info(...)`).
+- `use X` written as an expression (deprecated, above) returns a value representing the capability of effect X, and can appear anywhere in a function.
+- Operations can be called only through an effect alias or a capability value, in the form `log.info(...)`. There is no form that calls them directly by effect name (`Logger.info(...)`).
 - Writing an operation of a capability value without calling it, as `log.info`, gives a function value. The capability value is evaluated at that position (`c.op` where c is a capability value resolves at the position where it is written), and the type of the function value contains the capability's effect (as for a closure that captures a capability).
 - Calling an operation of a capability adds that capability to R. The with that made the capability removes it from R. Whether a call may suspend (E4303) is decided by the effect of the capability.
 - A capability is not widened to its effect. An effect set that contains a capability is not included in an effect set that contains only the effect of the capability.
@@ -142,6 +142,7 @@ fn run[R](f: fn() -> () uses { Logger, R }) -> () uses { R } {
 - When the R of the body, together with the requirements of the other items of the same with, has two or more effects that unify with an effect that an item without a name provides (`State[List[Int]]` and `State[List[String]]` in the body of `with Empty`), and the arguments of init do not narrow them to one, it is a compile error (E4107). The item does not pick one of them.
 - Whether a later item without a name overrides an earlier one for the same effect is decided only with the effects whose type arguments are determined by the arguments of init or written. If an effect of an item without a name whose type arguments are not determined unifies with an effect provided by another item without a name of the same with (including the items of a layer), it is a compile error (E4107); the type arguments are written (`with AppLive, InMemoryRepo[UserId, User]`).
 - The type arguments of an item are fixed at the position of the with, outside its body. They cannot contain a capability made inside the body.
+- The type arguments of `Task.Group` and `Task.Background` can contain the capabilities of the named items written before them in the same with, and not of those written after them (`[task.group]`, `[task.background]`).
 - `use X` refers to the handler that the innermost with providing X by name provides, as seen from the position where it is written. If the same function has no such with, it refers to the one passed from the caller.
 - The handlers that the calls inside an anonymous function or a local fn need are passed by the side that calls the function. The withs that enclose the function do not provide them. A capability value that the function captures keeps referring to its handler. This is because the R of these functions is enclosed in their types (9.4) and does not appear in the R of the enclosing function.
 - A loop expression (`[fn.loop]`) is not one of these functions. It runs where it is written, its R is part of the R of the enclosing function (9.4), and the withs that enclose it provide its handlers.
@@ -174,7 +175,7 @@ handler ConsoleLogger: Logger {
 
 handler PostgresUsers(conn: Connection): Users {
   init {
-    config = use Config
+    config <- Config
     Self(conn: pg_connect(config.db_url()))
   }
 
@@ -194,8 +195,8 @@ handler SystemClock: Clock {
 ```
 
 - A handler is written as `handler Name: Effect`. The colon means that the left side satisfies the right side (the same as `[A: Ord]`, `trait Ord: Eq`, and `impl User: Show` (10.2)). Writing `handler H implements E` is a compile error (E1403), and the diagnostic shows the form `handler H: E`. The diagnostic points at the `implements` token.
-- A handler is a declaration, and it implements each operation of the effects after its colon exactly once (`handler SystemTx(conn: Connection): Query + Execute`). All of them share the same `self`. Listing two effects that have an operation of the same name is a compile error (E4012). Listing the same effect twice is a compile error (E4012). The types of an operation's parameters and return value are determined by the effect's declaration. The return type is not written. A parameter is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives, and on resume the type of resume given below (E3001). The labels of named arguments in a call are the parameter names of the effect's declaration (8.2), not those of the handler. The number of parameters MUST be the same as in the declaration. A missing operation is a compile error (E4001, which lists all missing operations), implementing the same operation twice is a compile error (E4002), and a different number of parameters is a compile error (E3101). Implementing an operation that the effect does not have is a compile error (E2102).
-- Whether an operation has `suspend` MUST match the effect's declaration (E4004). When it does not match, the number of parameters and the body are checked according to the form of the implementation.
+- A handler is a declaration, and it implements each operation of the effects after its colon exactly once (`handler SystemTx(conn: Connection): Query + Execute`). All of them share the same `self`. Listing two effects that have an operation of the same name is a compile error (E4012). Listing the same effect twice is a compile error (E4012). The types of an operation's parameters and return value are determined by the effect's declaration. The return type is not written. A parameter is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives, and on resume the type of resume given below (E3001). The labels of named arguments in a call are the parameter names of the effect's declaration (8.2), not those of the handler. The number of parameters MUST be the same as in the declaration; an operation written with `by` (below) has none. A missing operation is a compile error (E4001, which lists all missing operations), implementing the same operation twice is a compile error (E4002), and a different number of parameters is a compile error (E3101). Implementing an operation that the effect does not have is a compile error (E2102).
+- Whether an operation has `suspend` MUST match the effect's declaration (E4004). When it does not match, the number of parameters and the body are checked according to the form of the implementation; an operation written with `by` is checked according to whether `suspend` is written on it.
 - The E of an operation's body MUST be contained in the `fails` of the operation's declaration. requires(H) (9.4) is the union of the Rs of init, release, and the operation bodies, after the External of the module of H is removed from each (`[effect.external]`).
 - A handler with state declares fields after its name. Fields are referenced through `self`, as in `self.conn`.
 - A handler MAY declare type parameters after its name, before its fields (`handler Memory[S](value: S): State[S]`). Type parameters are limited to ordinary types. A type parameter that appears only in the fails or uses of a function type would be a set, so it is a compile error (E4009). A type parameter MAY have bounds (`[K: Eq]`), and the functions of the bounds can be called in the handler. The type arguments are determined at each item of a with, a layer, or the right of `by` (`[effect.with]`, `[effect.layer]`, `[effect.label]`).
@@ -210,7 +211,7 @@ handler SystemClock: Clock {
   - a constructor or a record update inside the init of the handler (`PostgresUsers(conn: ...)`, `ConsoleLogger`, `H()`, `Counter(n: 2, ..a)`): W4001, then E4014. A constructor is rewritten by replacing the name with `Self`, and a record update by listing every field in `Self(...)` (`Self(n: 2, m: a.m)`).
   - a constructor pattern that names the handler, wherever it is written (`Counter(n:)`, `Counter(..)`, `H()`): W4002, then E4015. A pattern of a handler always matches; the fields are read with `.` instead (`self.n`).
 - For an inner handler, a constructor, a record update or a constructor pattern with its name is a compile error (E4014, E4015) without a deprecation. So is a constructor pattern that names a handler without parentheses and without init (`Plain`, E4015), which has no value to match. A handler without parentheses that has init is matched by its name with W4002 until 0.30, as the other handlers.
-- The `use` expressions and the effect aliases inside `init` are the requirements of the handler. The effect can be named by an effect alias (`config <- Config`), or the capability value can be bound and used (`config = use Config`) or written inside an expression (`(use Config).db_url()`). All of them become requirements. There is no syntax for writing requirements in the handler's header.
+- The effect aliases inside `init` are the requirements of the handler (`config <- Config`). So are the `use` expressions, which are deprecated (W4401, `[effect.use]`): until 0.30, the capability value can still be bound and used (`config = use Config`) or written inside an expression (`(use Config).db_url()`). There is no syntax for writing requirements in the handler's header.
 - `init` MAY take parameters (`init(url: String) { ... }`). Their types MUST be written. Arguments are passed by writing `H(url: ...)` as an item of a with or a layer, or on the right side of `by` (`[effect.with]`, `[effect.layer]`, `[effect.label]`). A handler whose init takes no parameters cannot be given arguments, and `H()` cannot be written for it.
 - A field of a handler can have the type `use E`. The capability it holds belongs to a with that encloses the with of the handler, because the arguments of init are evaluated outside the with (`[effect.with]`). Calling its operations through `self` does not make its effect a requirement of the handler. In an operation body, it counts for whether the body may suspend; in release, calling a suspend fn that way makes Async a requirement of the handler (8.2).
 - The set of a field of a capability type or a capability-bound type (9.4) is decided when an item of a with runs the init.
@@ -239,6 +240,36 @@ handler RemoteLog: Logger {
   }
 }
 ```
+
+```emel
+handler ConsoleLogger: Logger {
+  fn info by console_log
+}
+
+handler LoggingRepo(inner: use Repo): Repo {
+  init(inner: use Repo) { Self(inner: inner) }
+
+  fn query by self.inner.query
+
+  fn get(id) {
+    log <- Logger
+    log.info("get #{id}")
+    self.inner.get(id)
+  }
+}
+
+handler LoggingTcp(inner: use Tcp): Tcp {
+  init(inner: use Tcp) { Self(inner: inner) }
+
+  suspend fn read by self.inner.read
+  suspend fn write by self.inner.write
+}
+```
+
+- An operation of a handler or of an inner handler MAY be written `fn name by e` or `suspend fn name by e`, without parameters and a body: it delegates to e. Let p1, ..., pn be the parameters of the operation's declaration. The body is one call with e as the callee, in the three forms of `[trait.impl]` (a method reference, an operation and a function value), with p1, ..., pn as the arguments; an operation has no `self` parameter, so a method reference also passes all of them. In e, `self` is the capability of the handler, as in an operation body, and in an inner handler it is the inner handler. e is evaluated each time the operation is called.
+- The body of a method reference or of an operation is checked as that call (E3101, E3001). For a function value, e is checked with the expected type `fn(P1, ..., Pn) -> T fails E uses R` given by the operation's declaration, where R is left unconstrained: the parameter and result types of e MUST be those types (E3001, also for another number of parameters), its E only needs to be contained in E, and its R is not limited by the expected type.
+- The E and the R of the call and of the evaluation of e are those of the operation body. So delegating to an operation of a capability held in a field (`fn query by self.inner.query`) calls it through `self` and does not make its effect a requirement of the handler (`[effect.use]`), and the E4303 check applies to the delegation of an fn operation.
+- `suspend fn name by e` is the implementation `suspend fn name(p1, ..., pn, resume) { resume(b) }`, where b is the call above. resume is called directly, so the delegation does not add Async to the requirements of the handler (8.7); b adds it when it calls an `@external suspend fn`. When b fails or is interrupted, resume is not called, and the error or the interruption propagates as from any other implementation (`[dyn.suspend]`).
 
 ## 8.5 layer `[effect.layer]`
 
@@ -331,7 +362,7 @@ pub fn run[S, A, E, R](
 ```emel
 handler TestConsole: Console {
   fn print_line(text) {
-    st = use State[List[String]]
+    st <- State[List[String]]
     st.set(List.append(st.get(), [text]))
   }
   fn print_error_line(text) { () }

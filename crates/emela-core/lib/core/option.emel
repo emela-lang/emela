@@ -84,3 +84,8 @@ impl Option[A: Show]: Show {
     }
   }
 }
+
+# Experimental (`option-error-operators`): only the modules that enable it see `Option.Missing`.
+## The absence that postfix `!` diverts from a `None` into `fails`, and that postfix `?` turns
+## back into `None` (`[error.escape]`). Public functions do not fail with it (W3203).
+pub error Missing derive Eq, Show

@@ -154,7 +154,7 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 
 | Rank | Kind | Operators | Associativity |
 |---|---|---|---|
-| 1 | Postfix | `f(x)` `x.name` | |
+| 1 | Postfix | `f(x)` `x.name` `x?` `x!` | |
 | 2 | Unary | `!x` `-x` | |
 | 3 | Multiplicative | `*` `/` `%` | Left associative |
 | 4 | Additive | `+` `-` | Left associative |
@@ -170,8 +170,9 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 - If the type of an operand of an arithmetic operator or unary minus is still undetermined after inference of the definition finishes, it is Int. There are no type parameters that abstract over numeric types.
 - There are no bitwise operators. They are written with core functions (`Int.bit_and`, `Int.bit_or`, `Int.bit_xor`, `Int.bit_not`, `Int.shift_left`, `Int.shift_right` (sign-preserving), and `Int.shift_right_unsigned`; Int64 has the same ones, and UInt8, UInt and UInt64 have them without `shift_right_unsigned`, since their `shift_right` fills with 0). They can be written with a pipe, as in `flags |> Int.bit_and(MASK)`.
 - The shift amount of the shift functions is Int, even in the versions for the other integer types. A negative shift amount is a defect. A shift amount at least the width of the type (8, 32 or 64) shifts out all bits: `shift_left` and `shift_right_unsigned` give 0, and `shift_right` gives 0 or -1 depending on the sign (the amount is not taken modulo the width). The result of `shift_right_unsigned` is read as a signed value (`Int.shift_right_unsigned(-1, 0)` is -1).
-- `==` and `!=` can be used on types that satisfy Eq, and ordering comparisons on types that satisfy Ord.
+- `==` and `!=` can be used on types that satisfy Eq, and ordering comparisons on types that satisfy Ord and on Float, which does not satisfy Ord and whose `<` `<=` `>` `>=` are built-in operators (`[trait.builtin]`).
 - The operand of `!` is a position with the expected type Bool (`[type.rules]`), so its type is Bool or Never. The type of `!x` is Bool.
+- Experimental (`option-error-operators`). Postfix `?`, `?T?` and `!` have Rank 1 precedence (tighter than unary `!x`, comparisons, and `|>`). Thus `!flag_opt!` parses as `!(flag_opt!)`, `count > 0!` as `count > (0!)`, `s |> Int.parse?ParseError?` as `s |> (Int.parse?ParseError?)`, and `users.find(id)! |> format_user` as `(users.find(id)!) |> format_user`. Likewise `x == opt!` parses as `x == (opt!)`, not `(x == opt)!`. Both operands of a comparison have the same type, so for `opt: Option[A]` the first reading needs `x: A` and the second `x: Option[A]`; unless an operand has type Never, at most one of them is well typed, and the same holds for `?` and for `Result` and `Bool`. When the written form is a type mismatch, the help of E3001 suggests the parenthesized form. A line break MUST NOT precede postfix `?` or `!`, or the name or the closing `?` of `?T?` (`[lex.continuation]`).
 - `a && b` is the same as `if a { b } else { False }`, and `a || b` is the same as `if a { True } else { b }` (`[fn.if]`). So the type of the whole is Bool, and the right side is evaluated only when the left side does not determine the result.
 - Operators cannot be defined for user-defined types. Write a function instead, such as `Money.add(a, b)`.
 - `+` cannot be used to concatenate strings. Use interpolation (`"#{a}#{b}"`) or `String.concat`.
@@ -198,6 +199,8 @@ The tail positions are the following.
 - The body of each arm of a match in tail position, and the last expression of a block in tail position
 
 An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`), so both branches of an if in tail position and the right-hand side of `&&` and `||` in tail position are also tail positions.
+
+- Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either, and the linter treats a call there as a call inside the target of an escape. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
 
 The following are not tail positions.
 

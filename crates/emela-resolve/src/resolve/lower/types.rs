@@ -135,7 +135,7 @@ impl Lower<'_, '_> {
     }
 
     /// Uppercase names in type positions. Only type parameters are looked up.
-    fn type_var(&mut self, node: &SyntaxNode) -> Res {
+    pub(super) fn type_var(&mut self, node: &SyntaxNode) -> Res {
         let Some(token) = child_token(node, UPPER_NAME) else {
             return Res::Err;
         };

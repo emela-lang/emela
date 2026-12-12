@@ -1,0 +1,56 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/operators.rs
+expression: "rendered(ENABLED,\nr#\"type User(id: Int)\n\nfn not_an_error(s: String) -> Int {\n  Int.parse(s)?User?\n}\n\nfn type_param[E](s: String, e: E) -> Int fails E {\n  Int.parse(s)?E?\n}\n\nfn diverted(o: Option[Int]) -> Int fails Option.Missing {\n  loop go(i: 0) -> Option[Int] fails Option.Missing {\n    if i > 3 { o } else { Some(go(i + 1)!) }\n  }!\n}\n\nfn rejoined(o: Option[Int]) -> Int {\n  loop go(i: 0) -> Int fails Option.Missing {\n    if i > 3 { o! } else { Option.or(go(i + 1)?, 0) }\n  } escape { Option.Missing -> 0 }\n}\n\nfn rejoined_named(s: String) -> Int {\n  loop go(i: 0) -> Int fails ParseError {\n    if i > 3 { Int.parse(s) } else { Result.or(go(i + 1)?ParseError?, 0) }\n  } escape { ParseError(_) -> 0 }\n}\n\nfn main() {\n  ()\n}\n\"#)"
+---
+error[E2106]: expected an error, found type `User`
+   ╭─[ src/main.emel:4:16 ]
+   │
+ 4 │   Int.parse(s)?User?
+   │                ──┬─  
+   │                  ╰─── 
+───╯
+   = note: experimental feature `option-error-operators`
+
+error[E2106]: expected an error, found type parameter `E`
+   ╭─[ src/main.emel:8:16 ]
+   │
+ 8 │   Int.parse(s)?E?
+   │                ┬  
+   │                ╰── 
+───╯
+   = note: experimental feature `option-error-operators`
+
+error[E3111]: call to `go` is not in tail position
+    ╭─[ src/main.emel:13:32 ]
+    │
+ 13 │     if i > 3 { o } else { Some(go(i + 1)!) }
+    │                                ────┬┬────  
+    │                                    ╰─────── 
+    │                                     │      
+    │                                     ╰────── postfix `!` matches on its result
+────╯
+   = note: experimental feature `option-error-operators`
+
+error[E3111]: call to `go` is not in tail position
+    ╭─[ src/main.emel:19:38 ]
+    │
+ 19 │     if i > 3 { o! } else { Option.or(go(i + 1)?, 0) }
+    │                                      ────┬┬────  
+    │                                          ╰─────── 
+    │                                           │      
+    │                                           ╰────── it is inside the target of the escape that this `?` stands for
+────╯
+   = note: experimental feature `option-error-operators`
+
+error[E3111]: call to `go` is not in tail position
+    ╭─[ src/main.emel:25:48 ]
+    │
+ 25 │     if i > 3 { Int.parse(s) } else { Result.or(go(i + 1)?ParseError?, 0) }
+    │                                                ────┬─────┬──────────  
+    │                                                    ╰────────────────── 
+    │                                                          │            
+    │                                                          ╰──────────── it is inside the target of the escape that this `?T?` stands for
+────╯
+   = note: experimental feature `option-error-operators`
+
+5 errors

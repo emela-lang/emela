@@ -1,0 +1,418 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/ok/postfix_divert_rejoin.emel
+---
+ROOT@0..537
+  FN_DECL@0..536
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..536
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      BINDING@11..33
+        NAME_REF@11..15
+          LOWER_NAME@11..15 "user"
+        WHITESPACE@15..16 " "
+        EQ@16..17 "="
+        WHITESPACE@17..18 " "
+        DIVERT_EXPR@18..33
+          CALL_EXPR@18..32
+            FIELD_EXPR@18..28
+              NAME_REF@18..23
+                LOWER_NAME@18..23 "users"
+              DOT@23..24 "."
+              LOWER_NAME@24..28 "find"
+            ARG_LIST@28..32
+              L_PAREN@28..29 "("
+              NAME_REF@29..31
+                LOWER_NAME@29..31 "id"
+              R_PAREN@31..32 ")"
+          BANG@32..33 "!"
+      NEWLINE@33..34 "\n"
+      WHITESPACE@34..36 "  "
+      BINDING@36..86
+        NAME_REF@36..40
+          LOWER_NAME@36..40 "city"
+        WHITESPACE@40..41 " "
+        EQ@41..42 "="
+        WHITESPACE@42..43 " "
+        REJOIN_EXPR@43..86
+          BLOCK_EXPR@43..85
+            L_BRACE@43..44 "{"
+            WHITESPACE@44..45 " "
+            FIELD_EXPR@45..83
+              DIVERT_EXPR@45..78
+                FIELD_EXPR@45..77
+                  DIVERT_EXPR@45..69
+                    FIELD_EXPR@45..68
+                      DIVERT_EXPR@45..60
+                        CALL_EXPR@45..59
+                          FIELD_EXPR@45..55
+                            NAME_REF@45..50
+                              LOWER_NAME@45..50 "users"
+                            DOT@50..51 "."
+                            LOWER_NAME@51..55 "find"
+                          ARG_LIST@55..59
+                            L_PAREN@55..56 "("
+                            NAME_REF@56..58
+                              LOWER_NAME@56..58 "id"
+                            R_PAREN@58..59 ")"
+                        BANG@59..60 "!"
+                      DOT@60..61 "."
+                      LOWER_NAME@61..68 "profile"
+                    BANG@68..69 "!"
+                  DOT@69..70 "."
+                  LOWER_NAME@70..77 "address"
+                BANG@77..78 "!"
+              DOT@78..79 "."
+              LOWER_NAME@79..83 "city"
+            WHITESPACE@83..84 " "
+            R_BRACE@84..85 "}"
+          QUESTION@85..86 "?"
+      NEWLINE@86..87 "\n"
+      WHITESPACE@87..89 "  "
+      BINDING@89..119
+        NAME_REF@89..92
+          LOWER_NAME@89..92 "res"
+        WHITESPACE@92..93 " "
+        EQ@93..94 "="
+        WHITESPACE@94..95 " "
+        REJOIN_EXPR@95..119
+          CALL_EXPR@95..107
+            FIELD_EXPR@95..104
+              PATH_EXPR@95..98
+                PATH@95..98
+                  TYPE_NAME@95..98 "Int"
+              DOT@98..99 "."
+              LOWER_NAME@99..104 "parse"
+            ARG_LIST@104..107
+              L_PAREN@104..105 "("
+              NAME_REF@105..106
+                LOWER_NAME@105..106 "s"
+              R_PAREN@106..107 ")"
+          QUESTION@107..108 "?"
+          PATH@108..118
+            TYPE_NAME@108..118 "ParseError"
+          QUESTION@118..119 "?"
+      NEWLINE@119..120 "\n"
+      WHITESPACE@120..122 "  "
+      BINDING@122..166
+        NAME_REF@122..128
+          LOWER_NAME@122..128 "parsed"
+        WHITESPACE@128..129 " "
+        EQ@129..130 "="
+        WHITESPACE@130..131 " "
+        REJOIN_EXPR@131..166
+          CALL_EXPR@131..148
+            FIELD_EXPR@131..142
+              PATH_EXPR@131..135
+                PATH@131..135
+                  TYPE_NAME@131..135 "Json"
+              DOT@135..136 "."
+              LOWER_NAME@136..142 "decode"
+            ARG_LIST@142..148
+              L_PAREN@142..143 "("
+              NAME_REF@143..147
+                LOWER_NAME@143..147 "text"
+              R_PAREN@147..148 ")"
+          QUESTION@148..149 "?"
+          PATH@149..165
+            TYPE_NAME@149..153 "Json"
+            DOT@153..154 "."
+            TYPE_NAME@154..165 "SyntaxError"
+          QUESTION@165..166 "?"
+      NEWLINE@166..167 "\n"
+      WHITESPACE@167..169 "  "
+      BINDING@169..195
+        NAME_REF@169..173
+          LOWER_NAME@169..173 "nums"
+        WHITESPACE@173..174 " "
+        EQ@174..175 "="
+        WHITESPACE@175..176 " "
+        CALL_EXPR@176..195
+          FIELD_EXPR@176..187
+            NAME_REF@176..183
+              LOWER_NAME@176..183 "results"
+            DOT@183..184 "."
+            LOWER_NAME@184..187 "map"
+          ARG_LIST@187..195
+            L_PAREN@187..188 "("
+            LAMBDA_EXPR@188..194
+              PARAM_LIST@188..191
+                PIPE@188..189 "|"
+                PARAM@189..190
+                  LOWER_NAME@189..190 "r"
+                PIPE@190..191 "|"
+              WHITESPACE@191..192 " "
+              DIVERT_EXPR@192..194
+                NAME_REF@192..193
+                  LOWER_NAME@192..193 "r"
+                BANG@193..194 "!"
+            R_PAREN@194..195 ")"
+      NEWLINE@195..196 "\n"
+      WHITESPACE@196..198 "  "
+      CALL_EXPR@198..227
+        FIELD_EXPR@198..209
+          NAME_REF@198..204
+            LOWER_NAME@198..204 "inputs"
+          DOT@204..205 "."
+          LOWER_NAME@205..209 "each"
+        ARG_LIST@209..227
+          L_PAREN@209..210 "("
+          LAMBDA_EXPR@210..226
+            PARAM_LIST@210..213
+              PIPE@210..211 "|"
+              PARAM@211..212
+                LOWER_NAME@211..212 "x"
+              PIPE@212..213 "|"
+            WHITESPACE@213..214 " "
+            DIVERT_EXPR@214..226
+              CALL_EXPR@214..225
+                NAME_REF@214..222
+                  LOWER_NAME@214..222 "is_valid"
+                ARG_LIST@222..225
+                  L_PAREN@222..223 "("
+                  NAME_REF@223..224
+                    LOWER_NAME@223..224 "x"
+                  R_PAREN@224..225 ")"
+              BANG@225..226 "!"
+          R_PAREN@226..227 ")"
+      NEWLINE@227..228 "\n"
+      WHITESPACE@228..230 "  "
+      BINDING@230..246
+        NAME_REF@230..233
+          LOWER_NAME@230..233 "not"
+        WHITESPACE@233..234 " "
+        EQ@234..235 "="
+        WHITESPACE@235..236 " "
+        PREFIX_EXPR@236..246
+          BANG@236..237 "!"
+          DIVERT_EXPR@237..246
+            NAME_REF@237..245
+              LOWER_NAME@237..245 "flag_opt"
+            BANG@245..246 "!"
+      NEWLINE@246..247 "\n"
+      WHITESPACE@247..249 "  "
+      BINDING@249..266
+        NAME_REF@249..253
+          LOWER_NAME@249..253 "more"
+        WHITESPACE@253..254 " "
+        EQ@254..255 "="
+        WHITESPACE@255..256 " "
+        BIN_EXPR@256..266
+          NAME_REF@256..261
+            LOWER_NAME@256..261 "count"
+          WHITESPACE@261..262 " "
+          GT@262..263 ">"
+          WHITESPACE@263..264 " "
+          DIVERT_EXPR@264..266
+            LITERAL@264..265
+              INT@264..265 "0"
+            BANG@265..266 "!"
+      NEWLINE@266..267 "\n"
+      WHITESPACE@267..269 "  "
+      BINDING@269..303
+        NAME_REF@269..274
+          LOWER_NAME@269..274 "piped"
+        WHITESPACE@274..275 " "
+        EQ@275..276 "="
+        WHITESPACE@276..277 " "
+        BIN_EXPR@277..303
+          NAME_REF@277..278
+            LOWER_NAME@277..278 "s"
+          WHITESPACE@278..279 " "
+          PIPE_GT@279..281 "|>"
+          WHITESPACE@281..282 " "
+          REJOIN_EXPR@282..303
+            FIELD_EXPR@282..291
+              PATH_EXPR@282..285
+                PATH@282..285
+                  TYPE_NAME@282..285 "Int"
+              DOT@285..286 "."
+              LOWER_NAME@286..291 "parse"
+            QUESTION@291..292 "?"
+            PATH@292..302
+              TYPE_NAME@292..302 "ParseError"
+            QUESTION@302..303 "?"
+      NEWLINE@303..304 "\n"
+      WHITESPACE@304..306 "  "
+      BINDING@306..348
+        NAME_REF@306..315
+          LOWER_NAME@306..315 "formatted"
+        WHITESPACE@315..316 " "
+        EQ@316..317 "="
+        WHITESPACE@317..318 " "
+        BIN_EXPR@318..348
+          DIVERT_EXPR@318..333
+            CALL_EXPR@318..332
+              FIELD_EXPR@318..328
+                NAME_REF@318..323
+                  LOWER_NAME@318..323 "users"
+                DOT@323..324 "."
+                LOWER_NAME@324..328 "find"
+              ARG_LIST@328..332
+                L_PAREN@328..329 "("
+                NAME_REF@329..331
+                  LOWER_NAME@329..331 "id"
+                R_PAREN@331..332 ")"
+            BANG@332..333 "!"
+          WHITESPACE@333..334 " "
+          PIPE_GT@334..336 "|>"
+          WHITESPACE@336..337 " "
+          NAME_REF@337..348
+            LOWER_NAME@337..348 "format_user"
+      NEWLINE@348..349 "\n"
+      WHITESPACE@349..351 "  "
+      BINDING@351..367
+        NAME_REF@351..355
+          LOWER_NAME@351..355 "same"
+        WHITESPACE@355..356 " "
+        EQ@356..357 "="
+        WHITESPACE@357..358 " "
+        BIN_EXPR@358..367
+          NAME_REF@358..359
+            LOWER_NAME@358..359 "x"
+          WHITESPACE@359..360 " "
+          EQ2@360..362 "=="
+          WHITESPACE@362..363 " "
+          DIVERT_EXPR@363..367
+            NAME_REF@363..366
+              LOWER_NAME@363..366 "opt"
+            BANG@366..367 "!"
+      NEWLINE@367..368 "\n"
+      WHITESPACE@368..370 "  "
+      BINDING@370..392
+        NAME_REF@370..377
+          LOWER_NAME@370..377 "wrapped"
+        WHITESPACE@377..378 " "
+        EQ@378..379 "="
+        WHITESPACE@379..380 " "
+        DIVERT_EXPR@380..392
+          PAREN_EXPR@380..391
+            L_PAREN@380..381 "("
+            BIN_EXPR@381..390
+              NAME_REF@381..386
+                LOWER_NAME@381..386 "count"
+              WHITESPACE@386..387 " "
+              GT@387..388 ">"
+              WHITESPACE@388..389 " "
+              LITERAL@389..390
+                INT@389..390 "0"
+            R_PAREN@390..391 ")"
+          BANG@391..392 "!"
+      NEWLINE@392..393 "\n"
+      WHITESPACE@393..395 "  "
+      BINDING@395..423
+        NAME_REF@395..397
+          LOWER_NAME@395..397 "ok"
+        WHITESPACE@397..398 " "
+        EQ@398..399 "="
+        WHITESPACE@399..400 " "
+        CALL_EXPR@400..423
+          FIELD_EXPR@400..421
+            REJOIN_EXPR@400..415
+              NAME_REF@400..403
+                LOWER_NAME@400..403 "res"
+              QUESTION@403..404 "?"
+              PATH@404..414
+                TYPE_NAME@404..414 "ParseError"
+              QUESTION@414..415 "?"
+            DOT@415..416 "."
+            LOWER_NAME@416..421 "is_ok"
+          ARG_LIST@421..423
+            L_PAREN@421..422 "("
+            R_PAREN@422..423 ")"
+      NEWLINE@423..424 "\n"
+      WHITESPACE@424..426 "  "
+      BINDING@426..448
+        NAME_REF@426..431
+          LOWER_NAME@426..431 "twice"
+        WHITESPACE@431..432 " "
+        EQ@432..433 "="
+        WHITESPACE@433..434 " "
+        REJOIN_EXPR@434..448
+          DIVERT_EXPR@434..436
+            NAME_REF@434..435
+              LOWER_NAME@434..435 "r"
+            BANG@435..436 "!"
+          QUESTION@436..437 "?"
+          PATH@437..447
+            TYPE_NAME@437..447 "ParseError"
+          QUESTION@447..448 "?"
+      NEWLINE@448..449 "\n"
+      WHITESPACE@449..451 "  "
+      BINDING@451..521
+        NAME_REF@451..455
+          LOWER_NAME@451..455 "user"
+        WHITESPACE@455..456 " "
+        EQ@456..457 "="
+        WHITESPACE@457..458 " "
+        ESCAPE_EXPR@458..521
+          DIVERT_EXPR@458..473
+            CALL_EXPR@458..472
+              FIELD_EXPR@458..468
+                NAME_REF@458..463
+                  LOWER_NAME@458..463 "users"
+                DOT@463..464 "."
+                LOWER_NAME@464..468 "find"
+              ARG_LIST@468..472
+                L_PAREN@468..469 "("
+                NAME_REF@469..471
+                  LOWER_NAME@469..471 "id"
+                R_PAREN@471..472 ")"
+            BANG@472..473 "!"
+          WHITESPACE@473..474 " "
+          ESCAPE_KW@474..480 "escape"
+          WHITESPACE@480..481 " "
+          MATCH_ARM_LIST@481..521
+            L_BRACE@481..482 "{"
+            WHITESPACE@482..483 " "
+            MATCH_ARM@483..519
+              VARIANT_PAT@483..497
+                PATH@483..497
+                  TYPE_NAME@483..489 "Option"
+                  DOT@489..490 "."
+                  TYPE_NAME@490..497 "Missing"
+              WHITESPACE@497..498 " "
+              THIN_ARROW@498..500 "->"
+              WHITESPACE@500..501 " "
+              FAIL_EXPR@501..519
+                FAIL_KW@501..505 "fail"
+                WHITESPACE@505..506 " "
+                CALL_EXPR@506..519
+                  PATH_EXPR@506..514
+                    PATH@506..514
+                      TYPE_NAME@506..514 "NotFound"
+                  ARG_LIST@514..519
+                    L_PAREN@514..515 "("
+                    NAMED_ARG@515..518
+                      LOWER_NAME@515..517 "id"
+                      COLON@517..518 ":"
+                    R_PAREN@518..519 ")"
+            WHITESPACE@519..520 " "
+            R_BRACE@520..521 "}"
+      NEWLINE@521..522 "\n"
+      WHITESPACE@522..524 "  "
+      BINDING@524..534
+        NAME_REF@524..527
+          LOWER_NAME@524..527 "bad"
+        WHITESPACE@527..528 " "
+        EQ@528..529 "="
+        WHITESPACE@529..530 " "
+        REJOIN_EXPR@530..534
+          NAME_REF@530..531
+            LOWER_NAME@530..531 "x"
+          QUESTION@531..532 "?"
+          TYPE_VAR@532..533
+            UPPER_NAME@532..533 "E"
+          QUESTION@533..534 "?"
+      NEWLINE@534..535 "\n"
+      R_BRACE@535..536 "}"
+  NEWLINE@536..537 "\n"

@@ -4,7 +4,7 @@ use emela_resolve::hir::{DefId, DefKind, DefModule, ExprId, ExprKind, Item, Res,
 use emela_types::{Tag, Ty};
 
 use crate::intrinsics::Builtin;
-use crate::ir::{Expr, FnId, FnType, Lit, Local, Type, TypeId};
+use crate::ir::{Expr, FnId, FnType, Lit, Local, TypeId, has_builtin_show};
 use crate::named;
 
 use super::{Call, Lowerer, StateRun, Target, has_bound};
@@ -256,17 +256,7 @@ impl<'a> Lowerer<'a> {
                 };
                 // Monomorphization turns it into a call of `Show.show` (`Module::traits`), and
                 // `dbg` and `inspect` call it for a type with a written Show impl (spec 10.6).
-                let basic = ty_args.first().is_some_and(|&t| {
-                    matches!(
-                        self.module.ty(t),
-                        Type::Int
-                            | Type::Int64
-                            | Type::Float
-                            | Type::Bool
-                            | Type::String
-                            | Type::Unit
-                    )
-                });
+                let basic = ty_args.first().is_some_and(|&t| has_builtin_show(t));
                 if op == Builtin::ShowNested
                     || matches!(op, Builtin::Dbg | Builtin::Inspect) && !basic
                 {

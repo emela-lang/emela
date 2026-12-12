@@ -27,6 +27,7 @@ mod const_cycle;
 pub(crate) mod entry_main;
 pub(crate) mod export;
 pub(crate) mod program_types;
+mod public_absence;
 mod scc;
 mod unused_type_params;
 
@@ -241,6 +242,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         &mut types.diags,
     );
     crate::check::unused_type_params::check(program, &sigs, &mut types.diags);
+    public_absence::check(program, &sigs, &types.ty_table.cons, &mut types.diags);
     types.layers = layer::check_layers(
         program,
         &sigs,
@@ -472,7 +474,10 @@ fn collect_expr_refs(program: &Program, expr: ExprId, out: &mut Refs) {
                 go(arm.body, out);
             }
         }
-        ExprKind::Fail(e) | ExprKind::Assert(e) => go(*e, out),
+        ExprKind::Fail(e)
+        | ExprKind::Assert(e)
+        | ExprKind::Divert(e)
+        | ExprKind::Rejoin { expr: e, .. } => go(*e, out),
         ExprKind::Update { ctor, fields, base } => {
             go(*ctor, out);
             for field in fields {

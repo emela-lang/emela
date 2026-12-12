@@ -30,6 +30,14 @@
 //! to `MakeClosure` destinations: an unperformed operation body was emitted while the Flow-IR
 //! walk used for imports pruned it. Both decisions now read this one analysis.
 //!
+//! The deferral is sound only while the closure value is used nowhere but the operation slots. A
+//! variable that also reaches an indirect call, another value (a capture, a container, another
+//! handler) or a terminator can run the body by that use, so it is not treated as an operation
+//! slot: the body is `called`, not deferred. The analysis counts every use of the variable and
+//! compares it with the number of handler slot mentions ([`handler_ops_of`]). Two handler slots
+//! that name the same variable are still both operation slots, so the variable keeps both
+//! operations.
+//!
 //! The entry's reachable functions decide which calls the target does not support yet (the
 //! suspending-call check) and which host interfaces the emitted component imports. The
 //! target-specific policy stays in the backend: [`Reachability::externals`] is every reachable
@@ -39,7 +47,9 @@ use emela_core::EffectId;
 use la_arena::Arena;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::ir::{Callee, FnId, Function, Module, Operand, SeqId, Stmt, Term, Value, VarId};
+use crate::ir::{
+    Callee, FnId, Function, Module, Operand, SeqId, Stmt, SwitchOn, Term, Value, VarId,
+};
 
 /// A sequence of statements in a function: a function body or a closure body nested in it.
 type Body = (FnId, SeqId);
@@ -302,6 +312,10 @@ impl Walk<'_> {
 /// ([`Value::Coerce`], an `if` arm, a `block`, a loop's result). The scan follows the slot back to
 /// the variables that actually make the closure, so the walk can defer the body under the right
 /// operation whichever shape the value has.
+///
+/// A variable is only treated this way when all its uses are handler slots, or copies and
+/// temporaries that carry such a slot ([`deferrable`]). If it is used anywhere else (an indirect
+/// call, another value, a terminator), that use reaches the body and the body is not deferred.
 fn handler_ops_of(f: &Function) -> FxHashMap<VarId, Vec<Op>> {
     // The statement defining each variable of the function (parameters and loop variables have
     // none, so the walk cannot follow them; a handler operation is always a `let` in practice).
@@ -311,6 +325,8 @@ fn handler_ops_of(f: &Function) -> FxHashMap<VarId, Vec<Op>> {
             defs.insert(dst, stmt);
         }
     }
+    let (uses, slot_uses) = use_counts(f);
+    let safe = deferrable(f, &defs, &uses, &slot_uses);
     let mut ops: FxHashMap<VarId, Vec<Op>> = FxHashMap::default();
     for (_, stmt) in f.stmts.iter() {
         let Stmt::Let {
@@ -325,17 +341,157 @@ fn handler_ops_of(f: &Function) -> FxHashMap<VarId, Vec<Op>> {
         for (index, &slot) in slots.iter().enumerate() {
             let op = (*effect, index);
             let mut seen = FxHashSet::default();
-            closure_vars(f, &defs, slot, op, &mut ops, &mut seen);
+            closure_vars(f, &defs, &safe, slot, op, &mut ops, &mut seen);
         }
     }
     ops
 }
 
-/// Adds `op` to every variable whose defining value makes the closure `var` denotes, following
-/// copies and temporaries.
+/// The uses of every variable of `f`, and how many of those uses are handler operation slots.
+///
+/// Every use that can run the body a value names counts: the variables of every [`Value`], the
+/// operands of [`Stmt`] and [`Term`], and the operations of a [`Value::Handler`] (also counted in
+/// the slot map). A `dup`/`drop` only changes a reference count, and a [`Suspend::saved`] moves a
+/// reference into a frame; neither runs a body, so neither counts.
+///
+/// [`Suspend::saved`]: crate::ir::Suspend::saved
+fn use_counts(f: &Function) -> (FxHashMap<VarId, usize>, FxHashMap<VarId, usize>) {
+    fn add(map: &mut FxHashMap<VarId, usize>, v: VarId) {
+        *map.entry(v).or_default() += 1;
+    }
+    fn add_operand(map: &mut FxHashMap<VarId, usize>, o: &Operand) {
+        if let Operand::Var(v) = o {
+            add(map, *v);
+        }
+    }
+
+    let mut uses: FxHashMap<VarId, usize> = FxHashMap::default();
+    let mut slots: FxHashMap<VarId, usize> = FxHashMap::default();
+    for (_, stmt) in f.stmts.iter() {
+        match stmt {
+            Stmt::Let { value, .. } => value.for_each_var(|v| add(&mut uses, v)),
+            Stmt::If { cond, .. } => add_operand(&mut uses, cond),
+            Stmt::Switch { on, .. } => match on {
+                SwitchOn::Tag(v) | SwitchOn::Lit(v) => add(&mut uses, *v),
+            },
+            Stmt::Loop { inits, .. } => {
+                for o in inits {
+                    add_operand(&mut uses, o);
+                }
+            }
+            Stmt::Block { .. } | Stmt::Protect { .. } | Stmt::Dup(_) | Stmt::Drop(_) => {}
+        }
+    }
+    for (_, seq) in f.seqs.iter() {
+        match &seq.term {
+            Term::Yield(Some(o)) | Term::Return(Some(o)) | Term::Fail(o) => {
+                add_operand(&mut uses, o);
+            }
+            Term::Break { value: Some(o), .. } => add_operand(&mut uses, o),
+            Term::Recur(args) => {
+                for o in args {
+                    add_operand(&mut uses, o);
+                }
+            }
+            Term::Defect(msg, _) => add_operand(&mut uses, msg),
+            Term::Yield(None)
+            | Term::Return(None)
+            | Term::Break { value: None, .. }
+            | Term::Unwind
+            | Term::Unreachable => {}
+        }
+    }
+    // A handler value names each operation closure once; count those separately from the other
+    // uses, so that a variable used only as an operation slot is told apart.
+    for (_, stmt) in f.stmts.iter() {
+        if let Stmt::Let {
+            value: Value::Handler { ops, .. },
+            ..
+        } = stmt
+        {
+            for &v in ops {
+                add(&mut slots, v);
+            }
+        }
+    }
+    (uses, slots)
+}
+
+/// The variables whose every use is a handler operation slot or carries a value into one of these
+/// variables through a copy or a temporary.
+///
+/// Start from the variables whose uses are all handler slots. A safe variable's defining copy or
+/// temporary uses one source variable; that use is accounted for, and makes the source safe when
+/// it has no other use. Repeating this reaches a `MakeClosure` variable only when every path from
+/// it to the handler is such a copy, and no other use can run its body.
+fn deferrable(
+    f: &Function,
+    defs: &FxHashMap<VarId, &Stmt>,
+    uses: &FxHashMap<VarId, usize>,
+    slot_uses: &FxHashMap<VarId, usize>,
+) -> FxHashSet<VarId> {
+    let mut safe: FxHashSet<VarId> = slot_uses
+        .iter()
+        .filter(|&(&v, &n)| n > 0 && uses.get(&v).copied().unwrap_or(0) == n)
+        .map(|(&v, _)| v)
+        .collect();
+    // The uses of each variable that a safe variable accounts for through a copy or a temporary.
+    let mut carried: FxHashMap<VarId, usize> = FxHashMap::default();
+    let mut work: Vec<VarId> = safe.iter().copied().collect();
+    while let Some(var) = work.pop() {
+        for source in passthrough_sources(f, defs, var) {
+            let n = carried.entry(source).or_default();
+            *n += 1;
+            let slots = slot_uses.get(&source).copied().unwrap_or(0);
+            let total = uses.get(&source).copied().unwrap_or(0);
+            if slots + *n == total && safe.insert(source) {
+                work.push(source);
+            }
+        }
+    }
+    safe
+}
+
+/// The variables whose values a copy or temporary at the definition of `var` carries: the base of
+/// a [`Value::Coerce`], or the value its arms, block or loop yield.
+fn passthrough_sources(f: &Function, defs: &FxHashMap<VarId, &Stmt>, var: VarId) -> Vec<VarId> {
+    let Some(stmt) = defs.get(&var) else {
+        return Vec::new();
+    };
+    match stmt {
+        Stmt::Let {
+            value: Value::Coerce(base),
+            ..
+        } => vec![*base],
+        Stmt::If { then, else_, .. } => yield_sources(f, [*then, *else_]),
+        Stmt::Switch { cases, default, .. } => yield_sources(
+            f,
+            cases.iter().map(|c| c.body).chain(default.iter().copied()),
+        ),
+        Stmt::Block { body, .. } | Stmt::Loop { body, .. } | Stmt::Protect { body, .. } => {
+            yield_sources(f, [*body])
+        }
+        Stmt::Let { .. } | Stmt::Dup(_) | Stmt::Drop(_) => Vec::new(),
+    }
+}
+
+/// The variables the `yield` terminators of `seqs` give.
+fn yield_sources(f: &Function, seqs: impl IntoIterator<Item = SeqId>) -> Vec<VarId> {
+    seqs.into_iter()
+        .filter_map(|seq| match &f.seqs[seq].term {
+            Term::Yield(Some(Operand::Var(v))) => Some(*v),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Adds `op` to `var` when its defining value makes the closure it denotes, following copies and
+/// temporaries. Only a variable that is [`deferrable`] is marked: a use outside the handler slots
+/// reaches the body, so it must not be deferred.
 fn closure_vars(
     f: &Function,
     defs: &FxHashMap<VarId, &Stmt>,
+    safe: &FxHashSet<VarId>,
     var: VarId,
     op: Op,
     ops: &mut FxHashMap<VarId, Vec<Op>>,
@@ -347,49 +503,22 @@ fn closure_vars(
     let Some(stmt) = defs.get(&var) else {
         return;
     };
-    match stmt {
-        Stmt::Let { value, .. } => match value {
-            Value::Closure(_) | Value::MakeClosure { .. } | Value::FnRef(_) => {
-                let entry = ops.entry(var).or_default();
-                if !entry.contains(&op) {
-                    entry.push(op);
-                }
-            }
-            Value::Coerce(base) => closure_vars(f, defs, *base, op, ops, seen),
-            _ => {}
-        },
-        Stmt::If { then, else_, .. } => {
-            for seq in [*then, *else_] {
-                closure_vars_at_yield(f, defs, seq, op, ops, seen);
+    if let Stmt::Let { value, .. } = stmt
+        && matches!(
+            value,
+            Value::Closure(_) | Value::MakeClosure { .. } | Value::FnRef(_)
+        )
+    {
+        if safe.contains(&var) {
+            let entry = ops.entry(var).or_default();
+            if !entry.contains(&op) {
+                entry.push(op);
             }
         }
-        Stmt::Switch { cases, default, .. } => {
-            for case in cases {
-                closure_vars_at_yield(f, defs, case.body, op, ops, seen);
-            }
-            if let Some(default) = default {
-                closure_vars_at_yield(f, defs, *default, op, ops, seen);
-            }
-        }
-        // The value of a block, a loop or a protected body leaves through its end (`yield`).
-        Stmt::Block { body, .. } | Stmt::Loop { body, .. } | Stmt::Protect { body, .. } => {
-            closure_vars_at_yield(f, defs, *body, op, ops, seen);
-        }
-        Stmt::Dup(_) | Stmt::Drop(_) => {}
+        return;
     }
-}
-
-/// [`closure_vars`] for the value a sequence yields.
-fn closure_vars_at_yield(
-    f: &Function,
-    defs: &FxHashMap<VarId, &Stmt>,
-    seq: SeqId,
-    op: Op,
-    ops: &mut FxHashMap<VarId, Vec<Op>>,
-    seen: &mut FxHashSet<VarId>,
-) {
-    if let Term::Yield(Some(Operand::Var(var))) = &f.seqs[seq].term {
-        closure_vars(f, defs, *var, op, ops, seen);
+    for source in passthrough_sources(f, defs, var) {
+        closure_vars(f, defs, safe, source, op, ops, seen);
     }
 }
 

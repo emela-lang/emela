@@ -53,6 +53,12 @@ pub enum NotTail {
     EscapeTarget,
     /// The body of an arm of an `escape`.
     EscapeArm,
+    /// The operand of postfix `!`, whose match runs after it (Experimental
+    /// `option-error-operators`).
+    Divert,
+    /// The operand of postfix `?` (`?T?` when `named`), inside the target of the escape it stands
+    /// for (Experimental `option-error-operators`).
+    Rejoin { named: bool },
     /// The body of a `with`, whose handlers' release runs after it.
     WithBody,
     /// The body of an anonymous function.
@@ -175,8 +181,8 @@ pub enum DiagnosticKind {
         deprecated: bool,
         field: SmolStr,
     },
-    /// An effect name in a type position (E2110). The type of a capability value cannot be
-    /// written in source (spec 8.2).
+    /// An effect name in a type position (E2110, spec 8.2). The type of a capability of the effect
+    /// is written `use E`, which the help suggests.
     EffectAsType { name: SmolStr },
     /// The same name bound twice in one pattern or parameter list (E2109).
     DuplicateBinding {
@@ -200,6 +206,13 @@ pub enum DiagnosticKind {
     ShadowedByTypeParam { name: SmolStr },
     /// A module definition or import hides a Prelude name of the same name (W2102).
     ShadowsPrelude { name: SmolStr },
+    /// Postfix `!` or `?` (`op`) in a module that does not enable the experimental feature
+    /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
+    /// operator, so the driver reports it as the end of a statement that was expected (E1109).
+    DisabledOperator { op: &'static str },
+    /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name
+    /// of another kind (E2106, Experimental `option-error-operators`, `[error.escape]`).
+    RejoinNotError { name: SmolStr, found: &'static str },
     /// An impl head that is not a type name with distinct type parameters (E3303, spec 10.2):
     /// `impl List[Int]: Show`, `impl Pair[A, A]: Eq`. `head` is the head as written.
     ImplHead { head: SmolStr },
@@ -451,6 +464,12 @@ impl fmt::Display for DiagnosticKind {
             }
             DiagnosticKind::ShadowsPrelude { name } => {
                 write!(f, "`{name}` shadows the prelude's `{name}`")
+            }
+            DiagnosticKind::DisabledOperator { op } => {
+                write!(f, "postfix `{op}` is an experimental operator")
+            }
+            DiagnosticKind::RejoinNotError { name, found } => {
+                write!(f, "expected an error, found {found} `{name}`")
             }
             DiagnosticKind::ImplHead { head } => write!(
                 f,

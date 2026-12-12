@@ -67,11 +67,12 @@ impl BodyInfer<'_> {
         let entries =
             crate::decl::layer::with_entries(program, self.sigs, self.ty_table, items, &insts_now);
         let mut opened = Vec::new();
-        let mut layer_caps = Vec::with_capacity(items.len());
+        let mut cap_rows = Vec::with_capacity(items.len());
         let args = items
             .iter()
             .enumerate()
             .map(|(i, item)| {
+                cap_rows.push(Vec::new());
                 if let Some((f, member)) = self.infer_member_item(item) {
                     let ret = f.ret.clone();
                     // The label left of `by` takes no arguments.
@@ -138,7 +139,6 @@ impl BodyInfer<'_> {
                     }
                     self.record_member(expr, i, item, member, &f);
                     opened.push((i, f));
-                    layer_caps.push(Vec::new());
                     return args;
                 }
                 if let Res::Def(def) = item.res
@@ -174,7 +174,7 @@ impl BodyInfer<'_> {
                     self.set_local(local, ty);
                 }
                 let ty_args = &insts[i].args;
-                let (args, caps) = match item.by {
+                let (args, rows) = match item.by {
                     // The label left of `by` takes no arguments.
                     Some((by, by_span)) => {
                         self.infer_supply_args(item.res, item.args.as_ref(), item.span, &[]);
@@ -184,14 +184,15 @@ impl BodyInfer<'_> {
                         self.infer_supply_args(item.res, item.args.as_ref(), item.span, ty_args)
                     }
                 };
-                layer_caps.push(caps);
+                cap_rows[i] = rows;
                 args
             })
             .collect();
         self.with_args.insert(expr, args);
-        if layer_caps.iter().any(|c| !c.is_empty()) {
-            self.with_layer_caps.insert(expr, layer_caps);
+        if cap_rows.iter().any(|c| !c.is_empty()) {
+            self.with_layer_caps.insert(expr, cap_rows.clone());
         }
+        self.with_cap_rows.insert(expr, cap_rows);
         // The arguments of init may have determined the type arguments; only then does the item
         // take part in overriding (`[effect.with]`).
         for (i, inst) in insts.iter().enumerate() {
@@ -457,9 +458,10 @@ impl BodyInfer<'_> {
     /// Checks the arguments written after `target` (`WorkerKv(binding: "KV")` or
     /// `AppLive(db_url: url)`) against the parameters of its init or of the layer, as the
     /// arguments of a call (`[effect.handler]`, `[effect.layer]`, spec 6.2), and returns them
-    /// reordered by parameter together with the instantiated capability-set rows. A handler
-    /// whose init takes parameters or a layer with parameters needs them (E4104); anything else
-    /// takes none (E4104). `span` is where `target` is written.
+    /// reordered by parameter, with the capability sets the item gives the parameters (`Bound(i)`
+    /// of [`crate::decl::signature::InitParams`]). A handler whose init takes parameters or a
+    /// layer with parameters needs them (E4104); anything else takes none (E4104). `span` is
+    /// where `target` is written.
     ///
     /// For a handler with type parameters, the types of the parameters are instantiated with
     /// `ty_args`, the type arguments of the item (`[effect.with]`).
@@ -506,7 +508,9 @@ impl BodyInfer<'_> {
                         params: params.labels.iter().flatten().cloned().collect(),
                     },
                 });
-                (Vec::new(), Vec::new())
+                // No argument gives a capability: the parameters' sets are empty, so that
+                // requires(H) does not name them (`Bound(i)`) where the item is.
+                (Vec::new(), vec![Row::empty(); params.caps])
             }
             (Some((Target::Layer(l), params)), None) => {
                 self.diags.push(Diagnostic {

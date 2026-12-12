@@ -36,9 +36,7 @@ fn build(a: String, b: String) -> String {
 }
 ";
 
-/// A chain whose leaves are all the empty string literal. Fusing it would make the literal empty
-/// string, which changes the native target's compile-time rejection of a constant empty
-/// `String.split` separator.
+/// A chain whose leaves are all the empty string literal.
 const ALL_EMPTY: &str = "\
 fn sep() -> String {
   String.append(String.append(\"\", \"\"), \"\")
@@ -49,7 +47,7 @@ fn main() {
 }
 ";
 
-/// A chain with an empty literal and a value: only the all-empty chain is held back.
+/// A chain with an empty literal and a value.
 const EMPTY_AND_VALUE: &str = "\
 fn build(s: String) -> String {
   String.append(String.append(\"\", s), \"\")
@@ -192,24 +190,20 @@ fn a_two_leaf_chain_is_left_alone() {
     assert_eq!(dump(&m), before);
 }
 
-/// A chain whose leaves are all the empty string literal stays an append chain: fusing it would
-/// make the literal empty string, which changes the native target's compile-time diagnostic for
-/// an empty `String.split` separator.
+/// A chain whose leaves are all the empty string literal fuses like any other; the LIR then
+/// makes it the literal empty string.
 #[test]
-fn an_all_empty_chain_is_left_alone() {
+fn an_all_empty_chain_fuses() {
     let mut m = fixture(ALL_EMPTY);
-    let before = function_dump(&m, "sep");
-    assert!(before.contains("@String.append"), "{before}");
-    assert!(!before.contains("concat("), "{before}");
-
     let (applied, stats) = apply(&mut m, only_string());
-    assert_eq!(applied, 0, "{stats:?}");
-    assert_eq!(stats.deopt, 0, "{stats:?}");
-    assert_eq!(function_dump(&m, "sep"), before);
+    assert_eq!(applied, 1, "{stats:?}");
+    let ir = function_dump(&m, "sep");
+    assert!(ir.contains("concat("), "{ir}");
+    assert!(!ir.contains("@String.append"), "{ir}");
 }
 
-/// Only the all-empty chain is held back: an empty part next to a value still becomes one concat,
-/// and the LIR drops the empty part as it does for interpolation.
+/// An empty part next to a value becomes part of one concat, and the LIR drops the empty part as
+/// it does for interpolation.
 #[test]
 fn an_empty_part_next_to_a_value_still_fuses() {
     let mut m = fixture(EMPTY_AND_VALUE);

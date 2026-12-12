@@ -1,0 +1,36 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nerror Timeout\n\nfn of_option(o: Option[Int]) {\n  o!\n}\n\nfn of_result(r: Result[String, Timeout]) {\n  r!\n}\n\nfn of_bool(b: Bool) {\n  b!\n}\n\nfn of_never() -> Int {\n  panic(\"no\")!\n}\n\nfn of_param[E](r: Result[Int, E]) {\n  r!\n}\n\nfn decided_later(xs: List[Option[Int]]) {\n  first = |o| o!\n  first(xs.get(0)!)\n}\n\nfn chained(users: List[Option[Option[Int]]]) {\n  users.get(0)!!!\n}\n\"#)"
+---
+of_option: fn(Option[Int]) -> Int fails Option.Missing
+  o: Option[Int]
+of_result: fn(Result[String, Timeout]) -> String fails Timeout
+  r: Result[String, Timeout]
+of_bool: fn(Bool) -> () fails Bool.Unmet
+  b: Bool
+of_never: fn() -> Int
+of_param: ∀ E. fn(Result[Int, E]) -> Int fails E
+  r: Result[Int, '0]
+decided_later: fn(List[Option[Int]]) -> Int fails Option.Missing
+  xs: List[Option[Int]]
+  o: Option[Int]
+  first: fn(Option[Int]) -> Int fails Option.Missing
+chained: fn(List[Option[Option[Int]]]) -> Int fails Option.Missing
+  users: List[Option[Option[Int]]]
+--- E
+{   o! }: Option.Missing
+o!: Option.Missing
+{   r! }: Timeout
+r!: Timeout
+{   b! }: Bool.Unmet
+b!: Bool.Unmet
+{   r! }: '0
+r!: '0
+{   first = |o| o!   first(xs.get(0)!) }: Option.Missing
+o!: Option.Missing
+first(xs.get(0)!): Option.Missing
+xs.get(0)!: Option.Missing
+{   users.get(0)!!! }: Option.Missing
+users.get(0)!!!: Option.Missing
+users.get(0)!!: Option.Missing
+users.get(0)!: Option.Missing

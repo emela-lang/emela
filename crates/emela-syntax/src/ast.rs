@@ -320,8 +320,9 @@ impl Expr {
             BLOCK_EXPR => Expr::BlockExpr(BlockExpr(node)),
             IF_EXPR => Expr::IfExpr(IfExpr(node)),
             PATH_EXPR | UNDERSCORE_EXPR | UNIT_EXPR | PAREN_EXPR | TUPLE_EXPR | LIST_EXPR
-            | REST_EXPR | FIELD_EXPR | PREFIX_EXPR | USE_EXPR | FAIL_EXPR | ASSERT_EXPR
-            | MATCH_EXPR | WITH_EXPR | ESCAPE_EXPR | LAMBDA_EXPR | LOOP_EXPR => Expr::Other(node),
+            | REST_EXPR | FIELD_EXPR | PREFIX_EXPR | DIVERT_EXPR | REJOIN_EXPR | USE_EXPR
+            | FAIL_EXPR | ASSERT_EXPR | MATCH_EXPR | WITH_EXPR | ESCAPE_EXPR | LAMBDA_EXPR
+            | LOOP_EXPR => Expr::Other(node),
             _ => return None,
         })
     }

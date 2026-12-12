@@ -35,6 +35,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       spec: ${{ steps.filter.outputs.spec }}
       grammar: ${{ steps.filter.outputs.grammar }}
+      nix: ${{ steps.filter.outputs.nix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,6 +74,12 @@ jobs:
       contents: read
       pull-requests: read
 
+  # The flake: its outputs evaluate and the pinned release tarballs match their hashes.
+  nix:
+    needs: changes
+    if: needs.changes.outputs.nix == 'true'
+    uses: ./.github/workflows/ci-nix.yml
+
   # Not part of `ci-ok`: the grammar is an editor aid, so a change to the syntax is not held back
   # until the grammar follows it. A failure here shows the drift on the pull request.
   grammar:
@@ -84,7 +91,7 @@ jobs:
   # counts as passed; a failed or cancelled one does not.
   ci-ok:
     if: always()
-    needs: [changes, build, rust, emela, spec]
+    needs: [changes, build, rust, emela, spec, nix]
     runs-on: ubuntu-latest
     steps:
       - name: Sum up the jobs

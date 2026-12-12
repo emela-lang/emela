@@ -1,0 +1,5 @@
+---
+source: crates/emela-types/tests/effects/handlers.rs
+expression: "render_bodies(r#\"\neffect ReadFile {\n  fn read() -> Int\n}\n\neffect Files {\n  handler Open(path: String, max: Int): ReadFile\n}\n\nhandler Named(inner: use ReadFile): ReadFile {\n  init(fs: use Files) {\n    Self(inner: fs.Open(path: \"kept\", max: 1))\n  }\n\n  fn read() { self.inner.read() }\n}\n\nhandler Reordered(inner: use ReadFile): ReadFile {\n  init(fs: use Files) {\n    Self(inner: fs.Open(max: 1, path: \"kept\"))\n  }\n\n  fn read() { self.inner.read() }\n}\n\nhandler ByName(inner: use ReadFile): ReadFile {\n  init {\n    Self(inner: Files.Open(max: 1, path: \"kept\"))\n  }\n\n  fn read() { self.inner.read() }\n}\n\nhandler Misnamed(inner: use ReadFile): ReadFile {\n  init(fs: use Files) {\n    Self(inner: fs.Open(pth: \"kept\", max: 1))\n  }\n\n  fn read() { self.inner.read() }\n}\n\"#)"
+---
+`pth` UnknownLabel { callee: "Open", label: "pth" }

@@ -93,3 +93,23 @@ fn 長い属性の引数を先読みしても止まらない() {
         );
     }
 }
+
+/// `for` in the old impl head `impl Show for User` is E1402 and not W1001; a `for` written as a
+/// name in the body of the same impl is W1001 (`[kw.future]`, `[trait.impl]`, `[diag.list]`).
+#[test]
+fn 古い_impl_の頭の_for_には_w1001_を出さない() {
+    let parse = parse("impl Show for User {\n  fn show(for) {\n    \"\"\n  }\n}\n");
+    let dump = parse.debug_dump();
+    let errors: Vec<_> = parse.diagnostics().iter().map(|d| d.code).collect();
+    assert_eq!(errors, [DiagnosticCode::OldImplHead], "{dump}");
+    let warnings: Vec<_> = parse
+        .warnings()
+        .iter()
+        .map(|d| (d.code, d.range.start()))
+        .collect();
+    assert_eq!(
+        warnings,
+        [(DiagnosticCode::FutureReservedName, 31.into())],
+        "{dump}"
+    );
+}

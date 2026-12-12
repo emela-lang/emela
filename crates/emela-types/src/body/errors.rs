@@ -310,23 +310,7 @@ impl BodyInfer<'_> {
                 } else {
                     inner_row
                 };
-                let mut row = Row::empty();
-                for e in self.ctx.resolve_row(&inner_row).elems() {
-                    match e {
-                        RowElem::Tag(t) if tags.contains(&t.def) => {}
-                        // Replace the set variable with one whose solution excludes the caught
-                        // tags.
-                        RowElem::Var(v) if !tags.is_empty() => {
-                            let d = self.ctx.new_row_var();
-                            let minus = tags.iter().map(|&t| RowElem::Tag(Tag::new(t))).collect();
-                            self.row_diffs.push((d, *v, minus));
-                            row.insert(RowElem::Var(d));
-                        }
-                        // Nothing is removed from set type parameters or error type parameters
-                        // (spec 7.3).
-                        e => row.insert(e.clone()),
-                    }
-                }
+                let mut row = self.without_tags(&inner_row, &tags);
                 for arm in arms {
                     if let Some(guard) = arm.guard {
                         row.append(self.expr_row(guard));
@@ -340,6 +324,32 @@ impl BodyInfer<'_> {
                     wildcard,
                 });
                 row
+            }
+            // `e!` fails as `e` does, and with the absence it diverts (`[type.rules]`).
+            ExprKind::Divert(inner) => {
+                let mut row = self.expr_row(*inner);
+                row.append(self.divert_row(*inner));
+                row
+            }
+            // `e?` and `e?T?` stand for an escape around `e` that catches one error
+            // (`[error.escape]`). `e?` removes both `Option.Missing` and `Bool.Unmet`: where it
+            // type-checks only one of them is in the E of `e`, so this removes that one.
+            ExprKind::Rejoin { expr: inner, error } => {
+                let inner_row = self.expr_row(*inner);
+                let tags = match error {
+                    Some((Res::Def(t), span)) => {
+                        self.named_rejoins.push((*inner, *span, *t));
+                        vec![*t]
+                    }
+                    // A name that is not an error (E2106): treat everything as caught so that
+                    // errors do not cascade.
+                    Some(_) => return self.record_row(expr, Row::empty()),
+                    None => {
+                        let absence = self.program.absence_errors();
+                        absence.missing.into_iter().chain(absence.unmet).collect()
+                    }
+                };
+                self.without_tags(&inner_row, &tags)
             }
             ExprKind::Fail(inner) => {
                 let mut row = self.expr_row(*inner);
@@ -401,10 +411,14 @@ impl BodyInfer<'_> {
                             row.extend(&fails);
                             continue;
                         }
+                        // An error of init can record a capability init receives: it is the
+                        // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
+                        let rows = self.item_cap_rows(expr, entry.args);
                         let fails = self.instantiate_facts(
                             fails,
                             &entry.ty_args,
+                            &rows,
                             crate::ty::SetKind::Errors,
                         );
                         row.extend(&fails);
@@ -432,8 +446,33 @@ impl BodyInfer<'_> {
                 Row::empty()
             }
         };
+        self.record_row(expr, row)
+    }
+
+    /// Records the E of `expr` ([`Self::expr_row`]).
+    fn record_row(&mut self, expr: ExprId, row: Row) -> Row {
         self.expr_rows.insert(expr, row.clone());
         row
+    }
+
+    /// `row` without the tags `tags`, as an `escape` that fully catches them leaves it
+    /// (`[error.escape]`). A set variable is replaced with one whose solution excludes them.
+    /// Nothing is removed from set type parameters or error type parameters (spec 7.3).
+    pub(super) fn without_tags(&mut self, row: &Row, tags: &[DefId]) -> Row {
+        let mut out = Row::empty();
+        for e in self.ctx.resolve_row(row).elems() {
+            match e {
+                RowElem::Tag(t) if tags.contains(&t.def) => {}
+                RowElem::Var(v) if !tags.is_empty() => {
+                    let d = self.ctx.new_row_var();
+                    let minus = tags.iter().map(|&t| RowElem::Tag(Tag::new(t))).collect();
+                    self.row_diffs.push((d, *v, minus));
+                    out.insert(RowElem::Var(d));
+                }
+                e => out.insert(e.clone()),
+            }
+        }
+        out
     }
 
     fn rows_of(&mut self, exprs: &[ExprId]) -> Row {
@@ -1369,7 +1408,10 @@ impl BodyInfer<'_> {
                     out.push(arm.body);
                 }
             }
-            ExprKind::Fail(e) | ExprKind::Assert(e) => out.push(*e),
+            ExprKind::Fail(e)
+            | ExprKind::Assert(e)
+            | ExprKind::Divert(e)
+            | ExprKind::Rejoin { expr: e, .. } => out.push(*e),
             ExprKind::Update { ctor, fields, base } => {
                 out.push(*ctor);
                 out.extend(fields.iter().map(|f| f.value));
@@ -1426,6 +1468,28 @@ impl BodyInfer<'_> {
     /// be generalized), since it may be caught at run time. Arms below `_` are not looked at: they
     /// are W3101 instead (`[error.escape]`).
     fn check_unraised(&mut self) {
+        // `?T?` on an operand that never raises `T`, as for an escape arm.
+        for (inner, span, tag) in std::mem::take(&mut self.named_rejoins) {
+            let Some(row) = self.expr_rows.get(inner).cloned() else {
+                continue;
+            };
+            let row = self.ctx.resolve_row(&row);
+            if row.elems().iter().any(|e| !matches!(e, RowElem::Tag(_)))
+                || row.tags().any(|t| t.def == tag)
+            {
+                continue;
+            }
+            let error = self
+                .ty_table
+                .cons
+                .tag_name(tag)
+                .cloned()
+                .unwrap_or_else(|| self.program.defs[tag].name.clone());
+            self.diags.push(Diagnostic {
+                span: Some(span),
+                kind: DiagnosticKind::RejoinUnraised { error },
+            });
+        }
         for Escape {
             inner,
             caught,

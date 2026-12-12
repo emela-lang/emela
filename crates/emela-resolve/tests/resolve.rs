@@ -61,6 +61,22 @@ fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> 
         let path = file.strip_prefix("src").unwrap();
         files.iter().find(|(p, _)| Path::new(p) == path).unwrap().1
     };
+    // A source enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`).
+    let enabled: Vec<_> = modules
+        .iter()
+        .map(|(id, data)| {
+            let names: Vec<String> = text_of(&data.file)
+                .lines()
+                .filter_map(|line| line.strip_prefix("# experimental: "))
+                .map(|name| name.trim().to_owned())
+                .collect();
+            (id, names)
+        })
+        .collect();
+    for (id, names) in enabled {
+        modules.set_features(id, names);
+    }
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();
     for (id, data) in modules.iter() {
@@ -2292,4 +2308,33 @@ fn main() {
         diags.contains("layer `LabelMember` cannot be updated"),
         "missing E2111:\n{diags}"
     );
+}
+
+/// Experimental `option-error-operators` (`[error.escape]`, `[fn.loop]`): `e!` and `e?` keep
+/// their operand, the `T` of `e?T?` is resolved as an error of a fails clause (a type parameter
+/// or another kind of name is E2106), and a call to the name of a loop expression in the operand
+/// is E3111. Without the feature, each operator is reported (E1109 in the driver).
+#[test]
+fn postfix_divert_and_rejoin() {
+    insta::assert_snapshot!(run(&[
+        (
+            "main.emel",
+            r#"# experimental: option-error-operators
+error Boom
+type User(id: Int)
+
+fn f[E](o: Option[Int], g: fn() -> Int fails Boom) {
+  a = o!
+  b = { o! }?
+  c = g()?Boom?
+  d = g()?User?
+  e = g()?E?
+  loop go(i: 0) {
+    if i > 3 { Some(i) } else { go(i + 1)? }
+  }
+}
+"#,
+        ),
+        ("off.emel", "fn h(o: Option[Int]) {\n  { o! }?\n}\n"),
+    ]));
 }

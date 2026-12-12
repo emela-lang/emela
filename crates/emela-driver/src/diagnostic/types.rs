@@ -13,6 +13,11 @@ use crate::diagnostic::code;
 use crate::source::FileId;
 use crate::target::Target;
 
+/// The note of the diagnostics of the experimental feature `option-error-operators`
+/// (`[intro.experimental]`).
+pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
+    "experimental feature `option-error-operators`";
+
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
     pub fn from_capability_leak(
@@ -1391,7 +1396,7 @@ impl Diagnostic {
             ),
             TypeDiagnosticKind::EffectAsType { name } => {
                 help = Some(format!(
-                    "a capability cannot be passed around; take `use {name}` where it is needed, or pass a closure that captures it"
+                    "write `use {name}` for the type of a capability of `{name}`"
                 ));
                 (
                     Severity::Error,
@@ -1528,6 +1533,83 @@ impl Diagnostic {
                 Some(code::AUTO_TRAIT_IMPL),
                 format!("`{trait_name}` is determined automatically and cannot be implemented"),
             ),
+            TypeDiagnosticKind::DivertOperand { found } => {
+                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                (
+                    Severity::Error,
+                    Some(code::DIVERT_OPERAND),
+                    format!("cannot apply `!` to value of type {}", show(found)),
+                )
+            }
+            TypeDiagnosticKind::RejoinNothing { errors } => {
+                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                help = errors.first().map(|e| {
+                    format!("to convert `{e}` into `Result`, write `?{e}?`")
+                });
+                let set = if errors.is_empty() {
+                    "{}".to_owned()
+                } else {
+                    errors.join(" | ")
+                };
+                (
+                    Severity::Error,
+                    Some(code::REJOIN_NOTHING),
+                    format!("no error in `fails {set}` can be escaped with `?`"),
+                )
+            }
+            TypeDiagnosticKind::RejoinAmbiguous => {
+                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                help = Some(
+                    "say what each of them becomes with `escape { Option.Missing -> ...; \
+                     Bool.Unmet -> ... }`"
+                        .to_owned(),
+                );
+                (
+                    Severity::Error,
+                    Some(code::REJOIN_AMBIGUOUS),
+                    "ambiguous `?`: errors `Option.Missing` and `Bool.Unmet` both support `?`"
+                        .to_owned(),
+                )
+            }
+            TypeDiagnosticKind::RejoinUnmetValue { found } => {
+                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                (
+                    Severity::Error,
+                    Some(code::REJOIN_UNMET_VALUE),
+                    format!("`?` on `Bool.Unmet` requires `()`, found {}", show(found)),
+                )
+            }
+            TypeDiagnosticKind::RejoinUnraised { error } => {
+                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                (
+                    Severity::Warning,
+                    Some(code::UNRAISED_ERROR),
+                    format!("error `{error}` is never raised here"),
+                )
+            }
+            TypeDiagnosticKind::ResultNotError { found } => {
+                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                (
+                    Severity::Error,
+                    Some(code::NOT_AN_ERROR),
+                    format!(
+                        "expected an error type as the second type argument of `Result`, found {}",
+                        show(found)
+                    ),
+                )
+            }
+            TypeDiagnosticKind::PublicAbsence { error, decl } => {
+                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                help = Some(
+                    "return `Option` or `Bool`, or turn it into a named error with `escape`"
+                        .to_owned(),
+                );
+                (
+                    Severity::Warning,
+                    Some(code::PUBLIC_ABSENCE),
+                    format!("error `{error}` is in the public signature of `{decl}`"),
+                )
+            }
         };
         let mut out = Diagnostic::new(severity, message);
         if let Some(code) = code {

@@ -33,7 +33,8 @@ pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "bytes_to_list" => i32s(5),   // head, last, i, n, cell
         "bytes_get" => i32s(1),       // cell
         "bytes_slice" => i32s(2),     // n, from
-        "bytes_concat" => i32s(3),    // total, p, out
+        // total (i64), p, out, pos
+        "bytes_concat" => vec![(1, ValType::I64), (3, ValType::I32)],
         _ => Vec::new(),
     }
 }
@@ -119,6 +120,7 @@ fn bytes_from_list(b: &mut Builder, ins: &mut InstructionSink) {
     ins.end();
     ins.end();
     ins.local_get(N);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(OUT);
     ins.i32_const(0);
@@ -262,12 +264,15 @@ fn bytes_slice(b: &mut Builder, ins: &mut InstructionSink) {
     ins.call(rt(b, "str_slice"));
 }
 
-/// `Bytes.concat(parts)`: one pass for the total size, then one that copies.
+/// `Bytes.concat(parts)`: one pass for the total size, then one that copies. The total is summed
+/// in i64, because the parts can add up past 2^32 and `str_new` refuses a length no wasm32 string
+/// can hold (issue #859).
 fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     const TOTAL: u32 = 1;
     const P: u32 = 2;
     const OUT: u32 = 3;
-    ins.i32_const(0);
+    const POS: u32 = 4;
+    ins.i64_const(0);
     ins.local_set(TOTAL);
     ins.local_get(0);
     ins.local_set(P);
@@ -280,7 +285,8 @@ fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(P);
     ins.i32_load(mem(HDR, 4));
     ins.i32_load(mem(HDR, 4));
-    ins.i32_add();
+    ins.i64_extend_i32_u();
+    ins.i64_add();
     ins.local_set(TOTAL);
     ins.local_get(P);
     ins.i32_load(mem(HDR + 8, 4));
@@ -291,9 +297,9 @@ fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(TOTAL);
     ins.call(rt(b, "str_new"));
     ins.local_set(OUT);
-    // TOTAL counts the bytes copied so far from here on.
+    // `POS` counts the bytes copied so far from here on.
     ins.i32_const(0);
-    ins.local_set(TOTAL);
+    ins.local_set(POS);
     ins.local_get(0);
     ins.local_set(P);
     ins.block(BlockType::Empty);
@@ -303,7 +309,7 @@ fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     ins.br_if(1);
     // copy_range(dst, dst_off, src, src_off, len)
     ins.local_get(OUT);
-    ins.local_get(TOTAL);
+    ins.local_get(POS);
     ins.local_get(P);
     ins.i32_load(mem(HDR, 4));
     ins.i32_const(0);
@@ -311,12 +317,12 @@ fn bytes_concat(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_load(mem(HDR, 4));
     ins.i32_load(mem(HDR, 4));
     ins.call(rt(b, "copy_range"));
-    ins.local_get(TOTAL);
+    ins.local_get(POS);
     ins.local_get(P);
     ins.i32_load(mem(HDR, 4));
     ins.i32_load(mem(HDR, 4));
     ins.i32_add();
-    ins.local_set(TOTAL);
+    ins.local_set(POS);
     ins.local_get(P);
     ins.i32_load(mem(HDR + 8, 4));
     ins.local_set(P);

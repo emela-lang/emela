@@ -1,4 +1,4 @@
-# Typed errors and effects. `fails` and `use` are inferred unless written.
+# Typed errors and effects. `fails` and `uses` are inferred unless written.
 
 import Std.Console.{Console, SystemConsole}
 

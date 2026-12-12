@@ -1,0 +1,55 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nerror Timeout\nerror DbError\n\nfn find_user(id: Int) -> Option[String] fails DbError { Some(\"a\") }\n\nfn check(x: Int) -> () fails Bool.Unmet { (x > 0)! }\n\nfn named(s: String) {\n  Int.parse(s)?ParseError?\n}\n\nfn named_keeps_others(s: String) -> Result[Int, ParseError] fails Timeout {\n  {\n    n = Int.parse(s)\n    if n > 1 { fail Timeout } else { n }\n  }?ParseError?\n}\n\nfn option(o: Option[Int], p: Option[Int]) {\n  {\n    a = o!\n    b = p!\n    a + b\n  }?\n}\n\nfn keeps_db_error(id: Int) {\n  {\n    user = find_user(id)!\n    user\n  }?\n}\n\nfn boolean(xs: List[Int]) {\n  xs.filter(|x| check(x)?)\n}\n\nfn unmet_never(b: Bool) {\n  {\n    b!\n    todo()\n  }?\n}\n\nfn round_trip(o: Option[Int], b: Bool, r: Result[Int, Timeout]) {\n  (o!?, b!?, r!?Timeout?)\n}\n\"#)"
+---
+find_user: fn(Int) -> Option[String] fails DbError
+  id: Int
+check: fn(Int) -> () fails Bool.Unmet
+  x: Int
+named: fn(String) -> Result[Int, ParseError]
+  s: String
+named_keeps_others: fn(String) -> Result[Int, ParseError] fails Timeout
+  s: String
+  n: Int
+option: fn(Option[Int], Option[Int]) -> Option[Int]
+  o: Option[Int]
+  p: Option[Int]
+  a: Int
+  b: Int
+keeps_db_error: fn(Int) -> Option[String] fails DbError
+  id: Int
+  user: String
+boolean: fn(List[Int]) -> List[Int]
+  xs: List[Int]
+  x: Int
+unmet_never: fn(Bool) -> Bool
+  b: Bool
+round_trip: fn(Option[Int], Bool, Result[Int, Timeout]) -> (Option[Int], Bool, Result[Int, Timeout])
+  o: Option[Int]
+  b: Bool
+  r: Result[Int, Timeout]
+--- E
+{ (x > 0)! }: Bool.Unmet
+(x > 0)!: Bool.Unmet
+Int.parse(s): ParseError
+{   {     n = Int.parse(s)     if n > 1 { fail Timeout } else { n }   }?ParseError? }: Timeout
+{     n = Int.parse(s)     if n > 1 { fail Timeout } else { n }   }?ParseError?: Timeout
+{     n = Int.parse(s)     if n > 1 { fail Timeout } else { n }   }: Timeout | ParseError
+Int.parse(s): ParseError
+if n > 1 { fail Timeout } else { n }: Timeout
+{ fail Timeout }: Timeout
+fail Timeout: Timeout
+{     a = o!     b = p!     a + b   }: Option.Missing
+o!: Option.Missing
+p!: Option.Missing
+{   {     user = find_user(id)!     user   }? }: DbError
+{     user = find_user(id)!     user   }?: DbError
+{     user = find_user(id)!     user   }: DbError | Option.Missing
+find_user(id)!: DbError | Option.Missing
+find_user(id): DbError
+check(x): Bool.Unmet
+{     b!     todo()   }: Bool.Unmet
+b!: Bool.Unmet
+o!: Option.Missing
+b!: Bool.Unmet
+r!: Timeout

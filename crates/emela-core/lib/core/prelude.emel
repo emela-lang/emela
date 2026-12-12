@@ -18,6 +18,16 @@ pub enum Option[A] {
   None
 }
 
+# Experimental (`option-error-operators`): only the modules that enable it see `Result`, `Ok` and
+# `Err` (`[api.result]`). `E` is a single error type (E3202). Its functions and its Eq, Ord and Show
+# are in result.emel.
+## A success value (`Ok`) or one error value (`Err`). Postfix `?T?` makes one from the error
+## `T` of an expression, and postfix `!` turns it back into the value or the failure.
+pub enum Result[A, E] {
+  Ok(A)
+  Err(E)
+}
+
 ## The result of a comparison (`Ord.compare`).
 pub enum Ordering {
   Less

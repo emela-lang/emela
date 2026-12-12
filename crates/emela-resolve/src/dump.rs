@@ -681,6 +681,20 @@ impl Dumper<'_> {
                 self.line(depth, "fail");
                 self.expr(depth + 1, *e);
             }
+            ExprKind::Divert(e) => {
+                self.line(depth, "divert !");
+                self.expr(depth + 1, *e);
+            }
+            ExprKind::Rejoin { expr, error } => {
+                match error {
+                    Some((res, _)) => {
+                        let res = self.res(*res);
+                        self.line(depth, format!("rejoin ?{res}?"));
+                    }
+                    None => self.line(depth, "rejoin ?"),
+                }
+                self.expr(depth + 1, *expr);
+            }
             ExprKind::Assert(e) => {
                 self.line(depth, "assert");
                 self.expr(depth + 1, *e);

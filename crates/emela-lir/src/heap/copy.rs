@@ -351,6 +351,9 @@ pub(crate) fn empty_like(f: &Function) -> Function {
     out.drop_kinds = f.drop_kinds.clone();
     // The reuse map is keyed by statement and variable IDs too.
     out.reuse = f.reuse.clone();
+    // The local-base markers are keyed by variable IDs: a copy that keeps the numbering keeps
+    // them, like the maps above. `compact` renumbers the variables and remaps them instead.
+    out.rc_local_bases = f.rc_local_bases.clone();
     out
 }
 
@@ -365,6 +368,14 @@ pub(crate) fn compact(f: &Function) -> Function {
     let mut c = Copier::new(f);
     out.params = f.params.iter().map(|&p| c.fresh(&mut out, p)).collect();
     out.body = f.body.map(|b| c.seq(&mut out, b));
+    // Unlike the maps keyed by statements, the local-base markers are keyed by variables and stay
+    // meaningful: follow the old-to-new variable map. A marker whose variable the body no longer
+    // reaches is dropped with the variable.
+    out.rc_local_bases = f
+        .rc_local_bases
+        .iter()
+        .filter_map(|&v| c.vars.get(&v).copied())
+        .collect();
     out
 }
 

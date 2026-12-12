@@ -1,0 +1,19 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nfn attempt[A](f: fn() -> A fails Option.Missing) -> Option[A] {\n  f()?\n}\n\nfn passes[E](f: fn() -> Int fails E | Option.Missing) -> Option[Int] fails E {\n  f()?\n}\n\nfn only_set[E](f: fn() -> Int fails E) -> Int fails E {\n  f()?\n}\n\"#)"
+---
+attempt: ∀ A, R(f). fn(fn() -> A fails Option.Missing uses { R(f) }) -> Option[A] uses { R(f) }
+  f: fn() -> '0 fails Option.Missing uses { '1 }
+passes: ∀ E, R(f). fn(fn() -> Int fails Option.Missing | E uses { R(f) }) -> Option[Int] fails E uses { R(f) }
+  f: fn() -> Int fails Option.Missing | '0 uses { '1 }
+only_set: ∀ E, R(f). fn(fn() -> Int fails E uses { R(f) }) -> Int fails E uses { R(f) }
+  f: fn() -> Int fails '0 uses { '1 }
+`f()?` RejoinNothing { errors: [] }
+--- E
+f(): Option.Missing
+{   f()? }: '0
+f()?: '0
+f(): Option.Missing | '0
+{   f()? }: '0
+f()?: '0
+f(): '0

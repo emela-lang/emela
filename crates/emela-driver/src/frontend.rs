@@ -441,6 +441,25 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
                 if at_or_line && out.code == Some(crate::diagnostic::code::TYPE_MISMATCH) {
                     return out.with_help(emela_syntax::rewrite::OR_AT_LINE_START_HELP);
                 }
+                let postfix = matches!(
+                    out.code,
+                    Some(
+                        crate::diagnostic::code::TYPE_MISMATCH
+                            | crate::diagnostic::code::DIVERT_OPERAND
+                    )
+                );
+                if postfix
+                    && let Some(s) = d.span
+                    && let Some(parse) = self.parse_of(s.module)
+                    && let Some(help) = postfix_operator_help(parse, s.range)
+                {
+                    let out = if out.code == Some(crate::diagnostic::code::TYPE_MISMATCH) {
+                        out.with_note(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE)
+                    } else {
+                        out
+                    };
+                    return out.with_help(help);
+                }
                 if let (emela_types::DiagnosticKind::MatchOnLogical(m), Some(rhs)) =
                     (&d.kind, d.span)
                 {
@@ -665,6 +684,66 @@ fn last_lambda_after_or_line(parse: &Parse, range: line_index::TextRange) -> boo
                 == Some(&lambda)
     });
     last_in_block && emela_syntax::rewrite::starts_line_with_or(&lambda)
+}
+
+/// The help of E3001 and E3204 at a postfix `!` or `?` that binds more tightly than what the
+/// program meant (Experimental `option-error-operators`, `[fn.operator]`, `[diag.list]`):
+///
+/// - the right operand of a comparison (`x == opt!`, `count > 0!`): apply the operator to the
+///   parenthesized comparison, `(x == opt)!`;
+/// - the operand of prefix `!` (`!flag!`, where `flag!` is `()`): `(!flag)!`.
+///
+/// `None` elsewhere, or when the source is not on one line.
+fn postfix_operator_help(parse: &Parse, range: line_index::TextRange) -> Option<String> {
+    use emela_syntax::SyntaxKind::*;
+    let root = parse.syntax();
+    let element = root.covering_element(range);
+    let node = match element.as_node() {
+        Some(n) => n.clone(),
+        None => element.as_token()?.parent()?,
+    };
+    let node = node
+        .ancestors()
+        .find(|n| n.text_range() == range && matches!(n.kind(), DIVERT_EXPR | REJOIN_EXPR))?;
+    let operand = node.first_child()?;
+    // The operator as written: `!`, `?` or `?T?`.
+    let op = root
+        .text()
+        .slice(line_index::TextRange::new(
+            operand.text_range().end(),
+            node.text_range().end(),
+        ))
+        .to_string();
+    let parent = node.parent()?;
+    let text = |r: line_index::TextRange| {
+        let t = root.text().slice(r).to_string();
+        (!t.contains('\n')).then_some(t)
+    };
+    match parent.kind() {
+        BIN_EXPR => {
+            let is_comparison = parent
+                .children_with_tokens()
+                .any(|e| matches!(e.kind(), EQ2 | NEQ | LT | LTEQ | GT | GTEQ));
+            let rhs = parent.children().nth(1)?;
+            if !is_comparison || rhs != node {
+                return None;
+            }
+            let compared = text(line_index::TextRange::new(
+                parent.text_range().start(),
+                operand.text_range().end(),
+            ))?;
+            Some(format!(
+                "`{op}` applies to the right operand only; to apply it to the comparison, write `({compared}){op}`"
+            ))
+        }
+        PREFIX_EXPR if op == "!" && parent.first_token()?.kind() == BANG => {
+            let operand = text(operand.text_range())?;
+            Some(format!(
+                "postfix `!` applies before prefix `!`; to negate first, write `(!{operand})!`"
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// The note and help of E3001 at the right operand of `&&` or `||` that is the scrutinee of a

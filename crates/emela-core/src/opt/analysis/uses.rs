@@ -8,8 +8,9 @@
 //!                   omits a local says the local has no use.
 //! Transfer: count every occurrence of a local as a value, a callee, an argument, a field base, a
 //!           pattern guard's free variable, a release body and so on; a binder is not a use.
-//! Soundness: a count is the number of evaluations of the local's value on the paths the analysis
-//!            covers, and never under-counts a use of a local in the function.
+//! Soundness: a count is the number of syntactic occurrences (reads) of the local in the function's
+//!            tree, and never under-counts a read. A read in a loop or a lambda is one occurrence
+//!            even though it may be evaluated many times.
 //! Deopt (unknown): a consumer that gets `Unknown` does not remove or duplicate a binding. In
 //!                  particular, the β reduction does not assume a function is linear.
 //! Consumers: β and δ reduction (linearity), dead-let and dead-code removal, the bounds and CSE
@@ -25,9 +26,11 @@
 //! reaches a guard and a body, which is where a pattern-bound local is read.
 //!
 //! A read inside a nested lambda, inside a `with` release, or inside any other child expression
-//! still reads the local, so it is counted: the analysis answers "how many reads are in this
-//! function's tree", not "how many reads happen on one path". The count is therefore an upper
-//! bound on the number of evaluations of the value, which is what linearity needs.
+//! still reads the local, so it is counted: the analysis answers "how many syntactic reads are in
+//! this function's tree", not "how many reads happen on one path" or "how many times the value is
+//! evaluated". A read in a loop or a lambda is one occurrence even though the loop or the lambda
+//! may evaluate it many times. β's linearity needs exactly one syntactic occurrence, which is the
+//! count this analysis gives.
 //!
 //! # Order
 //!

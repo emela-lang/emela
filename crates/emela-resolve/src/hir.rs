@@ -402,6 +402,17 @@ pub enum ExprKind {
         arms: Vec<Arm>,
     },
     Fail(ExprId),
+    /// `e!`, the divert operator (Experimental `option-error-operators`, `[error.escape]`): a
+    /// match on the value of `e`, an Option, a Result or a Bool, that fails on its absence.
+    Divert(ExprId),
+    /// `e?` and `e?T?`, the rejoin operator (Experimental `option-error-operators`,
+    /// `[error.escape]`): an escape around `e` that catches one error. `error` is the `T` of
+    /// `e?T?` with where it is written, `Res::Err` when it names no error type (E2106); `None`
+    /// for `e?`.
+    Rejoin {
+        expr: ExprId,
+        error: Option<(Res, Span)>,
+    },
     Assert(ExprId),
     /// A record update `C(f: e, ..base)` (spec 5.3). `ctor` refers to the constructor of
     /// something with a single constructor (a type, an error, or a handler with fields).
@@ -876,6 +887,9 @@ pub struct ModuleItems {
     /// in braces, and the Prelude's it does not shadow. A method call looks up the functions of
     /// these traits only (`[type.rules]`). Sorted by definition.
     pub traits: Vec<DefId>,
+    /// The module enables the experimental feature `option-error-operators`, or is part of the
+    /// bundled core (`[intro.experimental]`).
+    pub option_error_operators: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -966,6 +980,22 @@ pub struct EntryExport {
     pub span: Span,
 }
 
+/// [`Program::absence_errors`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AbsenceErrors {
+    /// `Option.Missing`.
+    pub missing: Option<DefId>,
+    /// `Bool.Unmet`.
+    pub unmet: Option<DefId>,
+}
+
+impl AbsenceErrors {
+    /// Whether `def` is one of them.
+    pub fn contains(&self, def: DefId) -> bool {
+        self.missing == Some(def) || self.unmet == Some(def)
+    }
+}
+
 /// Used by type inference to look up built-in types and constructors.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Prelude {
@@ -974,6 +1004,28 @@ pub struct Prelude {
 }
 
 impl Program {
+    /// The definition `name` of the bundled core module `module` (`Option.Missing`). `None` when
+    /// the core was not read.
+    pub fn core_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.modules
+            .values()
+            .find(|m| m.is_core && m.name.segments() == [module])?
+            .items
+            .iter()
+            .copied()
+            .find(|&def| self.defs[def].name == name)
+    }
+
+    /// `Option.Missing` and `Bool.Unmet`, the errors that postfix `!` raises on `None` and
+    /// `False` and that postfix `?` catches (Experimental `option-error-operators`,
+    /// `[error.escape]`).
+    pub fn absence_errors(&self) -> AbsenceErrors {
+        AbsenceErrors {
+            missing: self.core_def("Option", "Missing"),
+            unmet: self.core_def("Bool", "Unmet"),
+        }
+    }
+
     /// Constructors such as `Some` can be looked up too.
     pub fn prelude_def(&self, name: &str) -> Option<DefId> {
         self.prelude
@@ -1082,7 +1134,10 @@ impl Program {
                     out.push(arm.body);
                 }
             }
-            ExprKind::Fail(e) | ExprKind::Assert(e) => out.push(*e),
+            ExprKind::Fail(e)
+            | ExprKind::Assert(e)
+            | ExprKind::Divert(e)
+            | ExprKind::Rejoin { expr: e, .. } => out.push(*e),
             ExprKind::Update { ctor, fields, base } => {
                 out.push(*ctor);
                 out.extend(fields.iter().map(|f| f.value));

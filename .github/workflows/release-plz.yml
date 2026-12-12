@@ -197,32 +197,63 @@ jobs:
           }' <<< "$release")
           curl -fsS -H "Content-Type: application/json" -d "$payload" "$DISCORD_WEBHOOK_URL"
 
-  notify-nix:
-    name: Notify emela.nix
-    # Runs only once the release is public (assets uploaded, undrafted), so the
-    # overlay's `nix run .#update` can fetch the tarballs and pin their hashes.
+  # Records the hashes of the new tarballs in nix/versions.json, so the flake's `emela` package
+  # fetches this release. Runs once the release is public, opens a pull request with the App token
+  # (checks do not run on one opened with GITHUB_TOKEN) and adds it to the merge queue.
+  pin-nix:
+    name: Pin the release for Nix
     needs: [release-plz-release, publish-release]
     if: needs.release-plz-release.outputs.tag != ''
     runs-on: ubuntu-latest
-    # No GITHUB_TOKEN scopes needed: the cross-repo call uses the App token.
+    # The App token does the writing.
     permissions: {}
     steps:
-      - name: "Mint token for emela.nix (GitHub App: emela-bot)"
+      - name: "Mint token for the pin PR (GitHub App: emela-bot)"
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: emela-lang
-          repositories: emela.nix
-
-      - name: Dispatch emela-release event
-        uses: peter-evans/repository-dispatch@v4
+          repositories: emela
+      - name: Checkout repository
+        uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           token: ${{ steps.app-token.outputs.token }}
-          repository: emela-lang/emela.nix
-          event-type: emela-release
-          client-payload: '{"version": "${{ needs.release-plz-release.outputs.tag }}"}'
+      - name: Pin the release
+        env:
+          TAG: ${{ needs.release-plz-release.outputs.tag }}
+        run: nix/pin.sh "$TAG"
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-plz-release.outputs.tag }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          branch="nix-pin/$TAG"
+          message="chore(nix): pin $TAG"
+          id="$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add nix/versions.json
+          git commit -m "$message"
+          git push --force origin "HEAD:$branch"
+          url="$(gh pr list --repo "$REPO" --head "$branch" --state open --json url --jq '.[0].url // empty')"
+          if [ -z "$url" ]; then
+            url="$(gh pr create --repo "$REPO" --base "$BASE" --head "$branch" --title "$message" \
+              --body "Records the hashes of the $TAG tarballs in \`nix/versions.json\`. Opened and merged by the \`Release-plz\` workflow.")"
+          fi
+          echo "TARGET=$url" >> "$GITHUB_ENV"
+          echo "HEAD_OID=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Add the pull request to the merge queue
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: scripts/ci/enqueue.sh "$TARGET" "$HEAD_OID"
 
   release-plz-pr:
     name: Release-plz PR

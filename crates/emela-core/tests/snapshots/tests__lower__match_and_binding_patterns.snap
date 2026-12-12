@@ -17,6 +17,11 @@ enum Option[A] {
   None
 }
 
+enum Prelude.Result[A, B] {
+  Ok(A)
+  Err(B)
+}
+
 enum Prelude.Ordering {
   Less
   Equal
@@ -25,6 +30,14 @@ enum Prelude.Ordering {
 
 error enum Prelude.ParseError {
   ParseError(input: String)
+}
+
+error enum Option.Missing {
+  Missing
+}
+
+error enum Bool.Unmet {
+  Unmet
 }
 
 enum Std.Duration.Duration {
@@ -353,6 +366,14 @@ fn Option.Option: Eq.eq[A](self%0: Option[A], other%1: Option[A]) -> Bool {
   match (self%0, other%1) {
     (Option.Some(x%2), Option.Some(y%3)) -> Eq.eq[A](x%2, y%3)
     (Option.None, Option.None) -> true
+    _ -> false
+  }
+}
+
+fn Result.Result: Eq.eq[A, B](self%0: Prelude.Result[A, B], other%1: Prelude.Result[A, B]) -> Bool {
+  match (self%0, other%1) {
+    (Prelude.Result.Ok(x%2), Prelude.Result.Ok(y%3)) -> Eq.eq[A](x%2, y%3)
+    (Prelude.Result.Err(x%4), Prelude.Result.Err(y%5)) -> Eq.eq[B](x%4, y%5)
     _ -> false
   }
 }

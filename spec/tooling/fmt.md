@@ -16,6 +16,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - Consecutive blank lines are collapsed into one. Blank lines at the start and end of a file, a block, or a sequence of arms are removed. Blank lines inside sequences such as arguments are also removed.
 - Blank lines between top-level declarations are kept as in the original source (0 or 1). No blank lines are added.
 - One space is placed before and after operators, after `,`, and after `:`. No space is placed before `:`, inside parentheses, or before and after `.` and `..`. Only the braces of an effect set get spaces inside (`uses { Io, Clock }`).
+- Experimental (`option-error-operators`). No space is placed before postfix `?` or `!`, or inside `?T?` (`x?ParseError?`).
 - The space between `-` and a number in a pattern is removed (`[fn.match]`).
 - The shorthand of named arguments and field patterns (`id:`) is kept as is. `id: id` is not rewritten to the shorthand either.
 - The `=` of bindings is not aligned, because adding one line would make the surrounding lines part of the diff.
@@ -76,6 +77,7 @@ pub fn get(url: String) -> Response
 - The heads of declarations follow the same rules as fn. Sequences of type parameters, arguments, and fields are written directly after the name, and everything else is separated by one space.
 - Attributes are placed one per line. The inside of `@external(js, "x")` is formatted by the same rules as an argument sequence. A field attribute (`@json("n") name: String`) is placed on the same line as the field.
 - The bodies of enum variants, layer handlers, effect, handler, trait, and impl are put one item per line with the separating commas removed if they span multiple lines in the original source (the form in the example of `[data.enum]`). If the original is on one line, they keep the `{ Red, Green, Blue }` form as long as they fit, and become multiline otherwise. Up to one blank line between items is kept.
+- An fn written with `by` (`fn compare by compare_my_float`) is put on one line if it fits. A line break after `by` would end the item (`[lex.continuation]`), so the formatter does not break after `by`, as after the `=` of a binding (`[fmt.wrap]`): an expression that does not fit is broken inside it by the rules of `[fmt.wrap]`.
 - `derive` is placed on the next line, indented one level, if it was written on the next line in the original source. If it was written on the same line and does not fit, it is moved to the next line.
 - Field types of a type and trailing comments of variants are not aligned.
 - The name list of an import `.{Json, decode}` has no spaces inside the braces (the form in the example of `[module.import]`).

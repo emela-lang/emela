@@ -581,6 +581,140 @@ fn main() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Trait dispatch
+// ---------------------------------------------------------------------------------------------
+
+/// A trait function's summary joins every impl, not only the default body. Before monomorphization
+/// the type of `Self` is not known, so a call may reach the impl that writes to stderr and divides.
+#[test]
+fn a_trait_function_summary_joins_its_impls() {
+    let m = module(
+        "\
+trait Describe {
+  fn describe(self) -> Int {
+    0
+  }
+}
+
+type Cell2(v: Int)
+
+impl Cell2: Describe {
+  fn describe(self) {
+    dbg(\"d #{self.v}\")
+    10 / self.v
+  }
+}
+
+fn describe_it[A: Describe](x: A) -> Int {
+  x.describe()
+}
+
+fn main() {
+  dbg(describe_it(Cell2(v: 1)))
+}
+",
+    );
+    assert_eq!(
+        summary(&m, "Describe.describe"),
+        only(true, false, false, true, false),
+        "the default body is pure, but the impl writes and divides"
+    );
+    assert_eq!(
+        summary(&m, "describe_it"),
+        only(true, false, false, true, false),
+        "a caller through the generic bound joins the same impls"
+    );
+    assert_eq!(
+        summary(&m, "Cell2: Describe.describe"),
+        only(true, false, false, true, false),
+        "the impl's own summary is unchanged"
+    );
+}
+
+/// A `dbg` or `inspect` whose type argument is not basic is shown by a Show impl at
+/// monomorphization. The impl is not visible here, so the summary cannot prove it quiet.
+#[test]
+fn inspect_and_a_non_basic_dbg_may_defect_and_diverge() {
+    let m = module(
+        "\
+type User(name: String) derive Show
+
+fn look(x: User) -> String {
+  inspect(x)
+}
+
+fn tell(x: User) {
+  _ = dbg(x)
+}
+
+fn inspect_int(x: Int) -> String {
+  inspect(x)
+}
+
+fn main() {
+  dbg(look(User(name: \"a\")))
+  tell(User(name: \"b\"))
+  dbg(inspect_int(1))
+}
+",
+    );
+    let look = summary(&m, "look");
+    assert!(
+        look.may_defect && look.may_diverge,
+        "inspect summarizes an invisible Show impl: {look:?}"
+    );
+    let tell = summary(&m, "tell");
+    assert!(
+        tell.may_use_effect && tell.may_defect && tell.may_diverge,
+        "a non-basic dbg writes and calls an invisible Show impl: {tell:?}"
+    );
+    assert_eq!(
+        summary(&m, "inspect_int"),
+        EffectSummary::pure(),
+        "a basic type is shown without an impl"
+    );
+}
+
+/// An impl that calls its trait function back through dispatch is on a cycle, so both the trait
+/// function and the impl may diverge.
+#[test]
+fn a_trait_impl_recursion_through_dispatch_diverges() {
+    let m = module(
+        "\
+trait Count {
+  fn count(self) -> Int {
+    0
+  }
+}
+
+type Box2(v: Int)
+
+impl Box2: Count {
+  fn count(self) {
+    if self.v > 0 {
+      1 + Count.count(self)
+    } else {
+      self.v
+    }
+  }
+}
+
+fn main() {
+  dbg(Count.count(Box2(v: 1)))
+}
+",
+    );
+    assert!(
+        summary(&m, "Count.count").may_diverge,
+        "the dispatch entry reaches its recursive impl"
+    );
+    assert!(
+        summary(&m, "Box2: Count.count").may_diverge,
+        "the impl calls the trait function back"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // The module map
 // ---------------------------------------------------------------------------------------------
 

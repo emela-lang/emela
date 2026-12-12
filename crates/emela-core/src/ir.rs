@@ -646,6 +646,25 @@ impl TypeId {
     }
 }
 
+/// The types whose Show is built in, with the name of their impl, in registration order.
+///
+/// Their Show is interpolation: no user impl is called, so `dbg` and `inspect` of these types need
+/// no dispatch. The ids are the fixed primitive ids, so [`has_builtin_show`] tests a [`TypeId`]
+/// without the module's type table.
+pub(crate) const BUILTIN_SHOW_TYPES: &[(TypeId, &str)] = &[
+    (TypeId::INT, "Int"),
+    (TypeId::INT64, "Int64"),
+    (TypeId::FLOAT, "Float"),
+    (TypeId::BOOL, "Bool"),
+    (TypeId::STRING, "String"),
+    (TypeId::UNIT, "()"),
+];
+
+/// Whether `ty` is one of the types whose Show is built in ([`BUILTIN_SHOW_TYPES`]).
+pub(crate) fn has_builtin_show(ty: TypeId) -> bool {
+    BUILTIN_SHOW_TYPES.iter().any(|&(t, _)| t == ty)
+}
+
 impl std::fmt::Debug for TypeId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "TypeId({})", self.0)

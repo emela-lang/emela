@@ -1,0 +1,99 @@
+# experimental: option-error-operators
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+error NotFound(id: Int) derive Show
+error Timeout derive Eq, Ord, Show
+
+## Prints `label` when the operand is evaluated (`[dyn.order]`).
+fn trace[A](label: String, value: A) -> A {
+  print(label)
+  value
+}
+
+fn find(id: Int) -> Option[String] {
+  if id > 0 { Some("user #{id}") } else { None }
+}
+
+fn lookup(id: Int) -> String fails NotFound | Timeout {
+  if id == 0 { fail Timeout }
+  if id < 0 { fail NotFound(id:) }
+  "found #{id}"
+}
+
+## `!` diverts each absence, `?` rejoins them as one Option. The second lookup is not evaluated
+## once the first is absent.
+fn both(a: Int, b: Int) -> Option[String] {
+  {
+    x = trace("first", find(a))!
+    y = trace("second", find(b))!
+    "#{x} and #{y}"
+  }?
+}
+
+fn checked(n: Int) -> () fails Bool.Unmet {
+  (n > 0)!
+}
+
+## `{ e; True } escape { Bool.Unmet -> False }`: the elements after the first unmet one are not
+## checked.
+fn all_positive(xs: List[Int]) -> Bool {
+  xs.each(|x| {
+    print("check #{x}")
+    checked(x)
+  })?
+}
+
+fn parsed(s: String) -> Result[Int, ParseError] {
+  Int.parse(s)?ParseError?
+}
+
+## `?NotFound?` catches only NotFound; Timeout keeps propagating.
+fn keeps_timeout(id: Int) -> Result[String, NotFound] fails Timeout {
+  lookup(id)?NotFound?
+}
+
+fn show[A, E](e: Exit[A, E]) -> String {
+  e match {
+    Success(_) -> "Success"
+    Failure(c) -> Cause.to_string(c)
+  }
+}
+
+fn main() -> () uses { Async } {
+  print(inspect(both(1, 2)))
+  print(inspect(both(0, 2)))
+  print(inspect(both(1, 0)))
+  print(inspect(all_positive([1, 2])))
+  print(inspect(all_positive([1, -2, 3])))
+  print(inspect(parsed("12")))
+  print(inspect(parsed("x")))
+  for_id = |id| keeps_timeout(id) escape { Timeout -> Err(NotFound(id: 0)) }
+  print(inspect(for_id(1)))
+  print(inspect(for_id(-1)))
+  print(inspect(for_id(0)))
+  r = parsed("7")
+  print(inspect({ r! + 1 }?ParseError?))
+  print(inspect((Result.ok(r), Result.err(r), Result.or(parsed("y"), 0))))
+  print(inspect((Result.is_ok(r), Result.is_err(r))))
+  ok: Result[Int, Timeout] = Ok(1)
+  err: Result[Int, Timeout] = Err(Timeout)
+  print(inspect((ok < err, ok == err, Ok(2) < ok, err)))
+  print(inspect((find(1)!?, find(0)!?, True!?, False!?, err!?Timeout?)))
+  print(inspect(find(0)! escape { Option.Missing -> "missing" }))
+  ## A defect is not an error, so `?` does not catch it (`[error.escape]`).
+  print(
+    show(
+      Exit.attempt(
+        || {
+          x = find(1)!
+          panic("bad #{x}")
+        }?,
+      ),
+    ),
+  )
+}

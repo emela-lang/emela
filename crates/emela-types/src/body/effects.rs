@@ -158,10 +158,17 @@ impl BodyInfer<'_> {
                         );
                     }
                     // The requirements of the inner handlers are the outer handler's; they are
-                    // provided where the outer handler is (`[effect.handler]`).
+                    // provided where the outer handler is (`[effect.handler]`). The capabilities
+                    // that the init of an inner handler receives (`Bound(i)`) are the arguments
+                    // given where the member is opened, not where the outer handler is: they are
+                    // not the outer handler's parameters of the same index.
                     if let Some(Item::Handler(item)) = program.item(def) {
                         for &inner in &item.inner {
                             let row = self.handler_deps(inner);
+                            let caps = self.sigs.init_params(inner).map_or(0, |p| p.caps);
+                            let params: Vec<RowElem> =
+                                (0..caps as u32).map(RowElem::Bound).collect();
+                            let row = self.subtract_elems(&row, &params);
                             self.ctx.add_subset_of(
                                 SetKind::Effects,
                                 row,
@@ -343,8 +350,9 @@ impl BodyInfer<'_> {
             &insts,
             &mut self.diags,
         );
-        // requires(H) instantiated with the type arguments of the item (`[type.rules]`). An item
-        // that opens a handler member requires the effect or the label that declares it, or the
+        // requires(H) instantiated with the type arguments of the item, and with the capability
+        // sets that the arguments of init give its parameters (`[type.rules]`). An item that
+        // opens a handler member requires the effect or the label that declares it, or the
         // capability it is opened through (`[effect.with]`, `[dyn.with]`).
         let opened = self.with_members.get(expr).cloned().unwrap_or_default();
         let deps: Vec<Row> = entries
@@ -355,7 +363,8 @@ impl BodyInfer<'_> {
                         return row;
                     }
                     let deps = self.handler_deps(*h);
-                    self.instantiate_facts(deps, &e.ty_args, SetKind::Effects)
+                    let rows = self.item_cap_rows(expr, e.args);
+                    self.instantiate_facts(deps, &e.ty_args, &rows, SetKind::Effects)
                 }
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
                 Supplier::Member { item, .. } => e

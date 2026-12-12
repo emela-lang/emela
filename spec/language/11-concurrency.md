@@ -76,7 +76,10 @@ fn crawl[E, R](tasks: use TaskGroup[E, { Http, Async, R }], url: String) -> () {
 ```emel
 with tasks = Task.Group {
   with PostgresUsers {
-    tasks.start(|| (use Users).find(1)) # error[E4301]: effect `Users` is not provided
+    tasks.start(|| { # error[E4301]: effect `Users` is not provided
+      users <- Users
+      users.find(1)
+    })
   }
   ()
 }
@@ -191,9 +194,10 @@ pub fn raise[A, E](c: Cause[E]) -> A fails E # Fail fails, Die is a defect
 
 ```emel
 tasks.start(|| {
+  console <- Console
   Exit.attempt(|| handle(conn)) match {
-    Success(_) -> ()
-    Failure(cause) -> (use Console).print_error_line(Cause.to_string(cause))
+    Success(_)     -> ()
+    Failure(cause) -> console.print_error_line(Cause.to_string(cause))
   }
 })
 ```
@@ -259,15 +263,17 @@ pub error NoPermits
 
 pub fn with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A
   fails E
-  uses { Async, R }
-{
+  uses { Async, R } {
   with _held = s.Permits(n:) { f() }
 }
 
-pub fn try_with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> Option[A]
+pub fn try_with_permits[A, E, R](
+  s: use Semaphore,
+  n: Int,
+  f: fn() -> A fails E uses { R },
+) -> Option[A]
   fails E
-  uses { R }
-{
+  uses { R } {
   Some(with _held = s.TryPermits(n:) { f() }) escape {
     NoPermits -> None
   }

@@ -61,8 +61,9 @@ fn literals() {
     "quoted" ## not a comment
     """
   after = 1
-  for = 2
-  fails = for
+  uses = 2
+  fails = uses
+  null = 3
   r = x escape { NotFound(_) -> fail Other }
   assert self == Self
   waited = ready.await() + d.await()

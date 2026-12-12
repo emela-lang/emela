@@ -1,11 +1,13 @@
 ---
 title: Parameters of fns in impls and handlers are patterns
 authors: [somnicattus]
-status: draft
+status: accepted
 issue:
 touches: [grammar.decl, fn.decl, fn.block, type.fn, trait.impl, effect.handler, diag.list]
 requires: []
 related: []
+pr: 1030
+decided: 2026-12-08
 ---
 
 # Parameters of fns in impls and handlers are patterns
@@ -109,3 +111,5 @@ None cited. The proposal follows from the rule of `[fn.decl]` itself.
 ## Open questions
 
 ## Decision
+
+`[fn.decl]` limited the parameters of fns in impls and handlers to names because a parameter name is the label of a named argument, but these fns implement a trait fn or an effect operation declared elsewhere, whose parameter names are the labels; the names in the implementation are never looked up from outside it. Their parameters are now written as those of an anonymous function: a pattern that always matches (E3108), optionally followed by a type that MUST be the type the declaration gives (E3001). A parameter is then a name exactly when its name is a label, an unused parameter can be `_`, and the check of written types that the compiler makes for impls is stated and extended to handlers. Every program that compiles now keeps its meaning. Requiring the names of the declaration was rejected because it gives the names a meaning they do not need and breaks implementations that rename a parameter, and patterns without types were rejected because they would make these parameters differ from those of an anonymous function and reject types the compiler accepts today.

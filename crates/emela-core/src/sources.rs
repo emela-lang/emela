@@ -19,6 +19,7 @@ const SOURCES: &[(&str, &str)] = &[
     (PRELUDE, include_str!("../lib/core/prelude.emel")),
     ("List", include_str!("../lib/core/list.emel")),
     ("Option", include_str!("../lib/core/option.emel")),
+    ("Result", include_str!("../lib/core/result.emel")),
     ("String", include_str!("../lib/core/string.emel")),
     ("Int", include_str!("../lib/core/int.emel")),
     ("Int64", include_str!("../lib/core/int64.emel")),
