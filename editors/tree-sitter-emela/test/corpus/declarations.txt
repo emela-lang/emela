@@ -1029,3 +1029,56 @@ pub handler Background: Spawn {
             (identifier)
             (type_reference
               (type_identifier))))))))
+
+==================
+Layer with parameters and handler members
+==================
+
+layer AppBase() {
+  EnvConfig
+}
+
+layer AppFiles(conf: String, fs: use Files) {
+  MemFiles
+  Files.Open(path: conf)
+  fs.Scratch()
+}
+
+---
+
+(source_file
+  (layer_declaration
+    (type_identifier)
+    (parameters)
+    (supply_list
+      (supply
+        (type_reference
+          (type_identifier)))))
+  (layer_declaration
+    (type_identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (capability_type
+          (type_reference
+            (type_identifier)))))
+    (supply_list
+      (supply
+        (type_reference
+          (type_identifier)))
+      (supply
+        (type_reference
+          (type_identifier)
+          (type_identifier))
+        (arguments
+          (named_argument
+            (identifier)
+            (identifier))))
+      (member_supply
+        (identifier)
+        (type_identifier)
+        (arguments)))))

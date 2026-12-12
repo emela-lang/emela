@@ -1,7 +1,7 @@
 ---
 title: Parameters and handler members for layers
 authors: [somnicattus]
-status: accepted
+status: implemented
 issue: 904
 touches: [effect.decl, effect.use, effect.with, effect.layer, grammar.decl, type.rules, dyn.with, lsp.hover, diag.list]
 requires: []
@@ -183,14 +183,14 @@ A `layer` is a declaration that bundles items to be opened together when the lay
 
 ## Diagnostics
 
-- [ ] **E2111**: extended to cover a trailing `..` in the arguments of a layer item (`with AppLive(db_url: u, ..x)`), with the message ``layer `AppLive` cannot be updated``.
-- [ ] **E3006**: extended to cover a parameter of a `layer` without a type annotation, with the message ``parameter `db_url` of layer `AppLive` needs a type``.
-- [ ] **E3201 / E4301**: the help for an impure argument inside a layer item is updated to suggest taking the value as a parameter of the layer (as well as listing the handler after the layer): ``= help: the arguments in a layer must be pure; take the value as a parameter of `AppLive`, or list `WorkerKv` after the layer: `with AppLive, WorkerKv(...) { ... }` ``.
-- [ ] **E4102**: covers handler member items (`E.M(...)`, `c.M(...)`) in a layer alongside handlers, showing the member without its arguments (`Files.Open`, `fs.Scratch`) in the message.
-- [ ] **E4104**: extended to cover a `layer` with parameters written without arguments (``layer `AppLive` needs arguments``, help: ``= help: write `AppLive(db_url: ..., kv: ...)` ``), and a handler member with parameters written without arguments as an item of a `layer` (`E.M`), while keeping ``layer `AppBase` takes no arguments`` for a layer without parameters written with arguments (including `AppBase()`).
-- [ ] **E4105**: the case of a handler member written as an item of a layer is removed, with its message ``handler member `Open` cannot be an item of layer `App` ``. The other cases (a layer bound to a name, a label item that makes no handler bound to a name) are unchanged.
-- [ ] **E4106**: description updated from "outside an item of with and an init" to "outside an item of a with or a layer and an init".
-- [ ] **E3101, E3103, E3104, E3001, E2109, E4403**: apply to layer parameters and layer arguments in the same way as to function and `init` parameters and arguments.
+- [x] **E2111**: extended to cover a trailing `..` in the arguments of a layer item (`with AppLive(db_url: u, ..x)`), with the message ``layer `AppLive` cannot be updated``.
+- [x] **E3006**: extended to cover a parameter of a `layer` without a type annotation, with the message ``parameter `db_url` of layer `AppLive` needs a type``.
+- [x] **E3201 / E4301**: the help for an impure argument inside a layer item is updated to suggest taking the value as a parameter of the layer (as well as listing the handler after the layer): ``= help: the arguments in a layer must be pure; take the value as a parameter of `AppLive`, or list `WorkerKv` after the layer: `with AppLive, WorkerKv(...) { ... }` ``.
+- [x] **E4102**: covers handler member items (`E.M(...)`, `c.M(...)`) in a layer alongside handlers, showing the member without its arguments (`Files.Open`, `fs.Scratch`) in the message.
+- [x] **E4104**: extended to cover a `layer` with parameters written without arguments (``layer `AppLive` needs arguments``, help: ``= help: write `AppLive(db_url: ..., kv: ...)` ``), and a handler member with parameters written without arguments as an item of a `layer` (`E.M`), while keeping ``layer `AppBase` takes no arguments`` for a layer without parameters written with arguments (including `AppBase()`).
+- [x] **E4105**: the case of a handler member written as an item of a layer is removed, with its message ``handler member `Open` cannot be an item of layer `App` ``. The other cases (a layer bound to a name, a label item that makes no handler bound to a name) are unchanged.
+- [x] **E4106**: description updated from "outside an item of with and an init" to "outside an item of a with or a layer and an init".
+- [x] **E3101, E3103, E3104, E3001, E2109, E4403**: apply to layer parameters and layer arguments in the same way as to function and `init` parameters and arguments.
 
 No new diagnostic code is added.
 

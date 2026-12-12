@@ -28,24 +28,27 @@ pub struct Signature {
     pub labels: Vec<Option<SmolStr>>,
 }
 
-/// The parameters of a handler's init (`init(binding: String)`, `[effect.handler]`). Handlers
-/// are not generic, so the types are concrete.
+/// The parameters of a handler's init (`init(binding: String)`, `[effect.handler]`) or of a
+/// layer (`layer AppLive(db_url: String)`, `[effect.layer]`).
 #[derive(Clone, Debug, Default)]
 pub struct InitParams {
     pub tys: Vec<Ty>,
     pub labels: Vec<Option<SmolStr>>,
-    /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with that runs
-    /// the init decides them (`[effect.handler]`).
+    /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with (or nested
+    /// layer) that runs the init or opens the layer decides them.
     pub caps: usize,
     /// The parameter name for each capability set `Bound(0)` and on, for hover (`[lsp.hover]`).
     pub cap_names: Vec<SmolStr>,
 }
 
-/// Also holds the effect tags that handlers implement and the parameters of their inits.
+/// Also holds the effect tags that handlers implement and the parameters of their inits and of
+/// layers.
 pub struct Signatures {
     by_def: ArenaMap<DefId, Signature>,
     /// Handler → the parameters of its init. Absent for a handler whose init takes none.
     init_params: ArenaMap<DefId, InitParams>,
+    /// Layer → its parameters (`[effect.layer]`). Absent for a layer that declares none.
+    layer_params: ArenaMap<DefId, InitParams>,
     /// Handler → the effects it implements and their type arguments (`H: State[Int]`, spec 8.1),
     /// in the order written (`[effect.handler]`). Host effects, built-in effects, labels
     /// (E4003), unknown effects and an effect listed a second time (E4012) are left out; a
@@ -64,6 +67,7 @@ impl Signatures {
         Signatures {
             by_def: ArenaMap::default(),
             init_params: ArenaMap::default(),
+            layer_params: ArenaMap::default(),
             handler_effects: ArenaMap::default(),
             label_bases: ArenaMap::default(),
             default_labels: ArenaMap::default(),
@@ -88,6 +92,11 @@ impl Signatures {
     /// The parameters of a handler's init. `None` if it takes none (or has no init).
     pub fn init_params(&self, handler: DefId) -> Option<&InitParams> {
         self.init_params.get(handler)
+    }
+
+    /// The parameters of a layer (`[effect.layer]`). `None` if it declares none.
+    pub fn layer_params(&self, layer: DefId) -> Option<&InitParams> {
+        self.layer_params.get(layer)
     }
 
     /// The effect a label stands for. `None` for effects that are not labels.
@@ -268,6 +277,13 @@ impl Signatures {
                     }
                     None
                 }
+                Some(Item::Layer(item)) => {
+                    if !item.params.is_empty() {
+                        let params = layer_params(program, ty_table, def, &item.params, diags);
+                        sigs.layer_params.insert(def, params);
+                    }
+                    None
+                }
                 _ => None,
             };
 
@@ -290,6 +306,7 @@ fn check_borrowed(program: &Program, def: DefId, diags: &mut Vec<Diagnostic>) {
         Some(Item::Fn(f) | Item::TraitFn(f)) => (f.sig.params.iter().collect(), f.is_external),
         Some(Item::Op(o)) => (o.sig.params.iter().collect(), false),
         Some(Item::Member(m)) => (m.sig.params.iter().collect(), false),
+        Some(Item::Layer(l)) => (l.params.iter().collect(), false),
         Some(Item::Handler(h)) => (
             h.init_params
                 .iter()
@@ -1496,15 +1513,69 @@ fn init_params(
         })
         .collect();
     let found = caps.found();
-    let cap_names = found
-        .iter()
-        .map(|(_, name)| crate::ty::cap_param_name(name).into())
-        .collect();
     InitParams {
         tys,
         labels: param_labels(program, params),
         caps: found.len(),
-        cap_names,
+        cap_names: cap_param_names(found),
+    }
+}
+
+/// Strips the `C(...)` wrapper that `FieldCaps` puts around field capability names so hover
+/// displays layer and init capability parameters by their parameter names (`[lsp.hover]`).
+fn cap_param_names(found: Vec<(Vec<Tag>, SmolStr)>) -> Vec<SmolStr> {
+    found
+        .into_iter()
+        .map(|(_, name)| crate::ty::cap_param_name(&name).into())
+        .collect()
+}
+
+/// The parameters of a layer (`[effect.layer]`). Their types MUST be written (E3006); a missing
+/// one becomes `Ty::Error`. Capability types (`use E`) and capability-bound types give the layer
+/// capability set parameters `Bound(i)`, decided at each `with` or nested `layer`.
+fn layer_params(
+    program: &Program,
+    ty_table: &TyTable,
+    layer: DefId,
+    params: &[Param],
+    diags: &mut Vec<Diagnostic>,
+) -> InitParams {
+    let mut caps = FieldCaps::finding(None, 0);
+    let tys = params
+        .iter()
+        .map(|p| match p.ty {
+            Some(ty) => {
+                caps.start_field(program.locals[p.local].name.clone());
+                let mut scope = Scope {
+                    params: &[],
+                    kinds: &[],
+                    omitted: Omitted::Fields(&mut caps),
+                    sets: false,
+                    self_ty: None,
+                    result_caps: None,
+                    quant: None,
+                };
+                ty_table.lower_in(program, &mut scope, ty, true, diags)
+            }
+            None => {
+                let local = &program.locals[p.local];
+                diags.push(Diagnostic {
+                    span: Some(local.span),
+                    kind: DiagnosticKind::MissingLayerParamType {
+                        layer: program.defs[layer].name.clone(),
+                        param: local.name.clone(),
+                    },
+                });
+                Ty::Error
+            }
+        })
+        .collect();
+    let found = caps.found();
+    InitParams {
+        tys,
+        labels: param_labels(program, params),
+        caps: found.len(),
+        cap_names: cap_param_names(found),
     }
 }
 

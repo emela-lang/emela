@@ -4,7 +4,7 @@ use emela_resolve::ModuleId;
 use emela_resolve::hir::{DefId, DefKind, ExprId, LocalId, PatId, Program, Span};
 use la_arena::ArenaMap;
 
-use crate::decl::layer::LayerInfo;
+use crate::decl::layer::{LayerInfo, LayerMemberOpened};
 use crate::decl::lower::TyTable;
 use crate::decl::methods::{candidate_traits, defining_module, erase_args, takes_self, trait_fns};
 use crate::decl::signature::Signatures;
@@ -123,6 +123,12 @@ pub struct ProgramTypes {
     /// Layers → per member, the type arguments of a handler with type parameters
     /// (`[effect.layer]`). Empty for other members.
     pub layer_ty_args: ArenaMap<DefId, Vec<Vec<Ty>>>,
+    /// Layers → per member, the handler member opened if the member is a handler member item
+    /// (`E.M(...)`, `c.M(...)`, `[effect.layer]`).
+    pub layer_members: ArenaMap<DefId, Vec<Option<LayerMemberOpened>>>,
+    /// Layers → per member, the capability-set arguments instantiated when checking that member's
+    /// arguments (used for nested layers; empty for members without capability parameters).
+    pub layer_cap_args: ArenaMap<DefId, Vec<Vec<Row>>>,
     /// Supertraits and impls (spec 10.1–10.2).
     pub traits: Traits,
     pub diags: Vec<Diagnostic>,

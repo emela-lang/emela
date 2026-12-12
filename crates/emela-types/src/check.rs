@@ -120,6 +120,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         layer_args: ArenaMap::default(),
         with_ty_args: ArenaMap::default(),
         layer_ty_args: ArenaMap::default(),
+        layer_members: ArenaMap::default(),
+        layer_cap_args: ArenaMap::default(),
         traits,
         diags,
     };
@@ -134,6 +136,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
                 uses: &types.handler_uses,
                 fails: &types.handler_fails,
                 layer_ty_args: &types.layer_ty_args,
+                layer_members: &types.layer_members,
+                layer_cap_args: &types.layer_cap_args,
             },
             &closed,
             &builtins,
@@ -216,6 +220,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
                 .map(|(id, args)| (id, args.clone())),
         );
         types.layer_ty_args.extend(body.layer_ty_args);
+        types.layer_members.extend(body.layer_members);
+        types.layer_cap_args.extend(body.layer_cap_args);
         types.diags.extend(body.diags);
     }
 
@@ -242,7 +248,10 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         &sigs,
         &types.ty_table,
         &types.handler_uses,
+        &types.handler_fails,
         &types.layer_ty_args,
+        &types.layer_members,
+        &types.layer_cap_args,
         &mut types.diags,
     );
     types.sigs = sigs;
@@ -292,15 +301,13 @@ fn groups(program: &Program, sigs: &Signatures) -> Vec<Vec<DefId>> {
     let mut edges: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
     for &def in &nodes {
         let body = body_refs_and_methods(program, def);
-        // A layer written in `with` becomes edges to its handlers (spec 8.5).
+        // A layer written in `with` becomes edges to the layer itself, its nested layers, and
+        // its handlers (spec 8.5).
         let mut refs: Vec<DefId> = body
             .defs
             .into_iter()
             .flat_map(|(r, _)| match program.item(r) {
-                Some(Item::Layer(_)) => layer::flatten(program, r)
-                    .into_iter()
-                    .map(|f| f.handler)
-                    .collect(),
+                Some(Item::Layer(_)) => layer::flatten_defs(program, r),
                 _ => vec![r],
             })
             .collect();
@@ -365,12 +372,15 @@ fn body_refs_and_methods(program: &Program, def: DefId) -> Refs {
         }
         Some(Item::Const(item)) => collect_expr_refs(program, item.value, &mut out),
         Some(Item::Layer(item)) => {
-            for arg in item
-                .members
-                .iter()
-                .flat_map(|m| m.args.iter().flat_map(|a| &a.args))
-            {
-                collect_expr_refs(program, arg.value, &mut out);
+            for m in &item.members {
+                if let Res::Def(d) = m.res
+                    && matches!(program.item(d), Some(Item::Layer(_) | Item::Handler(_)))
+                {
+                    out.defs.push((d, m.span));
+                }
+                for arg in m.args.iter().flat_map(|a| &a.args) {
+                    collect_expr_refs(program, arg.value, &mut out);
+                }
             }
         }
         Some(Item::Handler(item)) => {

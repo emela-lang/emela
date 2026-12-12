@@ -2,13 +2,14 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-error[E4105]: handler member `Open` cannot be an item of layer `Bad`
+error[E4104]: handler member `Open` needs arguments
     ╭─[ src/main.emel:22:3 ]
     │
  22 │   Files.Open
     │   ─────┬────  
     │        ╰────── 
 ────╯
+   = help: write `Files.Open(path: ...)`
 
 error[E4001]: handler `NoOpen` does not implement handler member `Open`
     ╭─[ src/main.emel:25:9 ]

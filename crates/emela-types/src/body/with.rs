@@ -1,11 +1,13 @@
 //! The items of a `with` and of a layer: handlers, handler members and bound items, and the
 //! arguments of their init (`[effect.with]`, `[effect.layer]`).
 
-use emela_resolve::hir::{DefId, DefKind, ExprId, Item, Res, Span, SupplyArgs, WithItem};
+use emela_resolve::hir::{
+    DefId, DefKind, ExprId, Item, LayerMember, Res, Span, SupplyArgs, WithItem,
+};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, cap_effects_name, items, through_label};
-use crate::decl::layer::{MemberProvider, OpenedMember};
+use crate::decl::layer::{LayerMemberOpened, MemberProvider, OpenedMember};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
@@ -187,6 +189,9 @@ impl BodyInfer<'_> {
             })
             .collect();
         self.with_args.insert(expr, args);
+        if cap_rows.iter().any(|c| !c.is_empty()) {
+            self.with_layer_caps.insert(expr, cap_rows.clone());
+        }
         self.with_cap_rows.insert(expr, cap_rows);
         // The arguments of init may have determined the type arguments; only then does the item
         // take part in overriding (`[effect.with]`).
@@ -327,12 +332,136 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Checks the arguments written after `target` (`WorkerKv(binding: "KV")`) against the
-    /// parameters of its init, as the arguments of a call (`[effect.handler]`, spec 6.2), and
-    /// returns them reordered by parameter, with the capability sets the item gives the
-    /// parameters (`Bound(i)` of [`crate::decl::signature::InitParams`]). A handler whose init
-    /// takes parameters needs them (E4104); anything else takes none (E4104). `span` is where
-    /// `target` is written.
+    /// Checks a handler member item inside a layer (`E.M(args)` or `c.M(args)`, `[effect.layer]`).
+    /// Returns `None` if `m` is not a handler member item.
+    pub(super) fn infer_layer_member(
+        &mut self,
+        m: &LayerMember,
+    ) -> Option<(Option<LayerMemberOpened>, Vec<Option<ExprId>>)> {
+        let program = self.program;
+        let is_member = m.cap.is_some()
+            || matches!(m.res, Res::Def(def) if program.defs[def].kind == DefKind::Member);
+        if !is_member {
+            return None;
+        }
+        let found: Option<(crate::ty::FnTy, DefId)> = match (m.res, m.cap.as_ref()) {
+            (Res::Def(member), _) if program.defs[member].kind == DefKind::Member => {
+                match self.instantiate_def(member, m.span).0 {
+                    Ty::Fn(f) => Some((*f, member)),
+                    _ => None,
+                }
+            }
+            (_, Some((cap, name))) => {
+                let cap_ty = self.infer_expr(*cap);
+                let tags = match self.ctx.shallow_resolve(&cap_ty) {
+                    Ty::Cap(tags, _) => tags,
+                    Ty::Error => None?,
+                    ty => {
+                        let ty = self.ctx.resolve(&ty);
+                        self.diags.push(Diagnostic {
+                            span: Some(name.span),
+                            kind: DiagnosticKind::NoFieldOrFunction {
+                                ty,
+                                name: name.name.clone(),
+                            },
+                        });
+                        None?
+                    }
+                };
+                let found = tags.iter().find_map(|t| {
+                    program
+                        .effect_member(t.def, &name.name)
+                        .map(|m| (t.clone(), m))
+                });
+                let Some((tag, member)) = found else {
+                    self.diags.push(Diagnostic {
+                        span: Some(name.span),
+                        kind: DiagnosticKind::UnknownOperation {
+                            effect: cap_effects_name(program, &tags),
+                            op: name.name.clone(),
+                        },
+                    });
+                    for arg in m.args.iter().flat_map(|a| &a.args) {
+                        self.infer_expr(arg.value);
+                    }
+                    return Some((None, Vec::new()));
+                };
+                self.member_opens.insert(*cap, member);
+                match self.cap_member_ty(*cap, &tag, member) {
+                    Ty::Fn(f) => Some((*f, member)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some((f, member)) = found else {
+            for arg in m.args.iter().flat_map(|a| &a.args) {
+                self.infer_expr(arg.value);
+            }
+            return Some((None, Vec::new()));
+        };
+        let args = match m.args.as_ref() {
+            Some(args) => {
+                let labels = self.sigs.get(member).map(|s| s.labels.clone());
+                self.check_args(
+                    Some(&program.defs[member].name),
+                    labels.as_deref(),
+                    &f.params,
+                    &args.args,
+                    args.span,
+                )
+            }
+            None => {
+                if !f.params.is_empty() {
+                    let labels = self.sigs.get(member).map(|s| s.labels.clone());
+                    self.diags.push(Diagnostic {
+                        span: Some(m.span),
+                        kind: DiagnosticKind::MissingMemberArgs {
+                            member: program.defs[member].name.clone(),
+                            effect: self.member_effect_name(member),
+                            params: labels.unwrap_or_default().into_iter().flatten().collect(),
+                        },
+                    });
+                }
+                Vec::new()
+            }
+        };
+        let opened = match self.ctx.resolve(&f.ret) {
+            Ty::Cap(effects, _) => {
+                let effects: Vec<Tag> = effects
+                    .iter()
+                    .map(|t| t.map_args(|a| self.ctx.resolve(a)))
+                    .collect();
+                let provider = match m.cap.as_ref() {
+                    Some((cap, _)) => Some(MemberProvider::Cap(*cap)),
+                    None => {
+                        let uses = self.ctx.resolve_row(&f.uses);
+                        uses.effect_tags()
+                            .next()
+                            .cloned()
+                            .map(MemberProvider::Effect)
+                    }
+                };
+                provider.map(|provider| LayerMemberOpened {
+                    member,
+                    provider,
+                    effects,
+                    uses: f.uses.clone(),
+                    fails: f.fails.clone(),
+                })
+            }
+            _ => None,
+        };
+        Some((opened, args))
+    }
+
+    /// Checks the arguments written after `target` (`WorkerKv(binding: "KV")` or
+    /// `AppLive(db_url: url)`) against the parameters of its init or of the layer, as the
+    /// arguments of a call (`[effect.handler]`, `[effect.layer]`, spec 6.2), and returns them
+    /// reordered by parameter, with the capability sets the item gives the parameters (`Bound(i)`
+    /// of [`crate::decl::signature::InitParams`]). A handler whose init takes parameters or a
+    /// layer with parameters needs them (E4104); anything else takes none (E4104). `span` is
+    /// where `target` is written.
     ///
     /// For a handler with type parameters, the types of the parameters are instantiated with
     /// `ty_args`, the type arguments of the item (`[effect.with]`).
@@ -345,31 +474,53 @@ impl BodyInfer<'_> {
     ) -> (Vec<Option<ExprId>>, Vec<Row>) {
         let program = self.program;
         let sigs = self.sigs;
-        let handler = match target {
-            Res::Def(def) if matches!(program.item(def), Some(Item::Handler(_))) => Some(def),
+        enum Target {
+            Handler(DefId),
+            Layer(DefId),
+        }
+        let target_kind = match target {
+            Res::Def(def) if matches!(program.item(def), Some(Item::Handler(_))) => {
+                Some(Target::Handler(def))
+            }
+            Res::Def(def) if matches!(program.item(def), Some(Item::Layer(_))) => {
+                Some(Target::Layer(def))
+            }
             _ => None,
         };
-        let instantiated = handler.and_then(|h| sigs.init_params(h)).map(|p| {
-            let mut p = p.clone();
-            if !ty_args.is_empty() {
-                p.tys = p.tys.iter().map(|t| substitute_bound(t, ty_args)).collect();
-            }
-            p
+        let instantiated = target_kind.as_ref().and_then(|t| match t {
+            Target::Handler(h) => sigs.init_params(*h).map(|p| {
+                let mut p = p.clone();
+                if !ty_args.is_empty() {
+                    p.tys = p.tys.iter().map(|t| substitute_bound(t, ty_args)).collect();
+                }
+                p
+            }),
+            Target::Layer(l) => sigs.layer_params(*l).cloned(),
         });
-        let params = handler.zip(instantiated.as_ref());
+        let params = target_kind.as_ref().zip(instantiated.as_ref());
         match (params, args) {
             (None, None) => (Vec::new(), Vec::new()),
-            (Some((h, params)), None) => {
+            (Some((Target::Handler(h), params)), None) => {
                 self.diags.push(Diagnostic {
                     span: Some(span),
                     kind: DiagnosticKind::MissingInitArgs {
-                        handler: program.defs[h].name.clone(),
+                        handler: program.defs[*h].name.clone(),
                         params: params.labels.iter().flatten().cloned().collect(),
                     },
                 });
                 // No argument gives a capability: the parameters' sets are empty, so that
                 // requires(H) does not name them (`Bound(i)`) where the item is.
                 (Vec::new(), vec![Row::empty(); params.caps])
+            }
+            (Some((Target::Layer(l), params)), None) => {
+                self.diags.push(Diagnostic {
+                    span: Some(span),
+                    kind: DiagnosticKind::MissingLayerArgs {
+                        layer: program.defs[*l].name.clone(),
+                        params: params.labels.iter().flatten().cloned().collect(),
+                    },
+                });
+                (Vec::new(), Vec::new())
             }
             (None, Some(args)) => {
                 if let Res::Def(def) = target {
@@ -392,7 +543,10 @@ impl BodyInfer<'_> {
                 }
                 (Vec::new(), Vec::new())
             }
-            (Some((h, params)), Some(args)) => {
+            (Some((t, params)), Some(args)) => {
+                let def = match t {
+                    Target::Handler(d) | Target::Layer(d) => *d,
+                };
                 // The item decides the capability sets of the parameters.
                 let rows: Vec<Row> = (0..params.caps)
                     .map(|_| Row::var(self.ctx.new_row_var()))
@@ -402,14 +556,14 @@ impl BodyInfer<'_> {
                     .iter()
                     .map(|t| substitute(t, &[], &rows))
                     .collect();
-                let args = self.check_args(
-                    Some(&program.defs[h].name),
+                let checked = self.check_args(
+                    Some(&program.defs[def].name),
                     Some(&params.labels),
                     &tys,
                     &args.args,
                     args.span,
                 );
-                (args, rows)
+                (checked, rows)
             }
         }
     }

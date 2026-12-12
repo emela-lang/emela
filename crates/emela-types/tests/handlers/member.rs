@@ -130,9 +130,9 @@ fn opener() -> () fails Missing uses { Files } {
 "#));
 }
 
-/// E4105 (a handler member as an item of a layer, a bound layer), E4106, E4011, E4001 and E4002
-/// for handler members. An item without a name that opens a handler member is not E4105
-/// (`[effect.with]`).
+/// E4104 (a handler member with parameters written without arguments in a layer), E4105 (a bound
+/// layer), E4106, E4011, E4001 and E4002 for handler members. An item without a name that opens a
+/// handler member is not E4105 (`[effect.with]`, `[effect.layer]`).
 #[test]
 fn handler_member_errors() {
     insta::assert_snapshot!(run(r#"

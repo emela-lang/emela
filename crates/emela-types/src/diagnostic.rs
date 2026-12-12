@@ -160,6 +160,8 @@ pub enum DiagnosticKind {
     MissingLocalFnParamType { param: SmolStr },
     /// A parameter of a handler's init without a type (E3006, `[effect.handler]`).
     MissingInitParamType { handler: SmolStr, param: SmolStr },
+    /// A parameter of a layer without a type (E3006, `[effect.layer]`).
+    MissingLayerParamType { layer: SmolStr, param: SmolStr },
     /// E3102, spec 6.5. `missing` holds examples of missing values (`Rect(_, _)`).
     NonExhaustiveMatch { missing: Vec<SmolStr> },
     /// A binding pattern that can fail (E3108, spec 6.3). `missing` holds examples of values that
@@ -269,8 +271,6 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         params: Vec<SmolStr>,
     },
-    /// A handler member written as an item of a layer (E4105, `[effect.with]`).
-    MemberInLayer { member: SmolStr, layer: SmolStr },
     /// A layer bound to a name in `with` (E4105, `[effect.with]`): it provides more than one
     /// effect.
     BoundLayer { layer: SmolStr },
@@ -336,6 +336,12 @@ pub enum DiagnosticKind {
         handler: SmolStr,
         params: Vec<SmolStr>,
     },
+    /// A layer with parameters, written without arguments as an item of a `with` or of another
+    /// `layer` (E4104, `[effect.layer]`). `params` are the parameters' names.
+    MissingLayerArgs {
+        layer: SmolStr,
+        params: Vec<SmolStr>,
+    },
     /// Arguments written for something that takes none (E4104, `[effect.handler]`): a handler
     /// whose init takes no parameters (`with H()` included), a layer, or a label. `kind` names
     /// what it is (`handler`, `layer`, `label`).
@@ -345,13 +351,15 @@ pub enum DiagnosticKind {
         handler: SmolStr,
         errors: Vec<SmolStr>,
     },
-    /// Two handlers in a layer provide the same effect (E4102, spec 8.5). `first` is the one
-    /// listed first. If the same handler is listed twice, `first` and `second` are the same.
+    /// Two items (handlers or handler members) in a layer provide the same effect (E4102,
+    /// `[effect.layer]`). `first` is the one listed first. If the same handler or handler member
+    /// is listed twice, `first` and `second` are the same, and `is_member` distinguishes them.
     DuplicateLayerEffect {
         layer: SmolStr,
         effect: SmolStr,
         first: SmolStr,
         second: SmolStr,
+        is_member: bool,
     },
     /// Layers include each other in a cycle (E4103, spec 8.5). `cycle` names the layers along the
     /// cycle, repeating the first one at the end.

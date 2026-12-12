@@ -695,10 +695,10 @@ handler Late: Db {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`): a member in a layer
-/// and a bound layer (E4105), a member opened outside `with` and an init (E4106), an inner
-/// handler that does not fit its member (E4011), a missing member (E4001), and an init of a
-/// member without `suspend` that may suspend (E4303).
+/// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`, `[effect.layer]`): a
+/// member without arguments in a layer (E4104), a bound layer (E4105), a member opened outside
+/// `with` and an init (E4106), an inner handler that does not fit its member (E4011), a missing
+/// member (E4001), and an init of a member without `suspend` that may suspend (E4303).
 #[test]
 fn handler_members() {
     let main = "\

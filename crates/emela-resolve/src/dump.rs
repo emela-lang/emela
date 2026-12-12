@@ -314,14 +314,25 @@ impl Dumper<'_> {
                     .map(|m| {
                         let parens = if m.args.is_some() { "(..)" } else { "" };
                         let ty_args = self.ty_args(&m.ty_args);
-                        format!("{}{ty_args}{parens}", self.res(m.res))
+                        if let Some((cap, label)) = &m.cap {
+                            format!("{}{parens}", self.cap_member_str(*cap, label))
+                        } else {
+                            format!("{}{ty_args}{parens}", self.res(m.res))
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.line(0, format!("layer {name}{flags} {{ {members} }}"));
+                if !l.params.is_empty() {
+                    self.params(1, &l.params);
+                }
                 for m in &l.members {
                     if let Some(args) = &m.args {
-                        let target = self.res(m.res);
+                        let target = if let Some((cap, label)) = &m.cap {
+                            self.cap_member_str(*cap, label)
+                        } else {
+                            self.res(m.res)
+                        };
                         self.line(1, format!("args {target}"));
                         self.args(2, &args.args);
                     }
@@ -392,6 +403,14 @@ impl Dumper<'_> {
             };
             self.line(depth, format!("type-param {name}{bounds}"));
         }
+    }
+
+    fn cap_member_str(&mut self, cap: ExprId, label: &Label) -> String {
+        let cap = match self.program.exprs[cap].kind {
+            ExprKind::Path(res) => self.res(res),
+            _ => "?".to_owned(),
+        };
+        format!("{cap}.{}", label.name)
     }
 
     fn params(&mut self, depth: usize, params: &[Param]) {

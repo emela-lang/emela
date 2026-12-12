@@ -367,10 +367,15 @@ impl BodyInfer<'_> {
                     self.instantiate_facts(deps, &e.ty_args, &rows, SetKind::Effects)
                 }
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
-                Supplier::Member { item, .. } => opened
-                    .iter()
-                    .find(|(i, _)| i == item)
-                    .map(|(_, f)| f.uses.clone())
+                Supplier::Member { item, .. } => e
+                    .member_uses
+                    .clone()
+                    .or_else(|| {
+                        opened
+                            .iter()
+                            .find(|(i, _)| i == item)
+                            .map(|(_, f)| f.uses.clone())
+                    })
                     .unwrap_or_default(),
             })
             .collect();
@@ -679,6 +684,8 @@ impl BodyInfer<'_> {
                         .collect(),
                     args: entries[i].args,
                     named: entries[i].named,
+                    origin: entries[i].origin,
+                    layer_path: entries[i].layer_path.clone(),
                 })
                 .collect();
             self.with_handlers.insert(

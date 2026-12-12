@@ -6,6 +6,7 @@
   (local_function)
   (loop_expression)
   (handler_init)
+  (layer_declaration)
   (lambda)
   (block)
   (match_arm)
