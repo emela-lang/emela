@@ -158,7 +158,7 @@ expr       = "fail" expr
            | "assert" expr
            | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }
 
-pipe_expr  = or_expr  { "|>" or_expr }
+pipe_expr  = or_expr  { "|>" or_expr | "??" [ "fail" ] or_expr }   (* "??": experimental option-error-operators *)
 or_expr    = and_expr { "||" and_expr }
 and_expr   = cmp_expr { "&&" cmp_expr }
 cmp_expr   = add_expr [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) add_expr ]
@@ -201,6 +201,7 @@ lambda_param = pattern [ ":" type ]
 - A doc comment can come before a local_fn on its own lines (2.2).
 - Inside the parameter list of a lambda, a `|` at bracket depth zero closes the list, and the `error_set` of a function type there has one item. Two or more items are written inside parentheses (`"(" type ")"`).
 - `||` in operand position is a lambda without parameters; after an operand it is the operator of `or_expr`.
+- Experimental (`option-error-operators`). `??` is one token, read by longest match: `x??? d` is `x`, `??`, `?`, `d`, a syntax error (E1101), written `x? ?? d`, and `x?T??0` is `x`, `?`, `T`, `??`, `0`, written `x?T? ?? 0`. The right operand of `??` MAY start with `fail` (`x ?? fail e`), whose operand is then an `or_expr`.
 
 - When the last statement of a block is an expression, its value is the value of the block. When the last statement is a binding, the value of the block is `()`. The last statement cannot be a local_fn (E1214).
 - Whether a statement is a binding or an expression is decided by whether a sequence that reads as a pattern is immediately followed by `=` or `:`.

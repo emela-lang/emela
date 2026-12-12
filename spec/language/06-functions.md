@@ -162,6 +162,7 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 | 6 | Logical and | `&&` | Left associative, short-circuit evaluation |
 | 7 | Logical or | `\|\|` | Left associative, short-circuit evaluation |
 | 8 | Pipe | `\|>` | Left associative |
+| 8 | Coalescing (experimental `option-error-operators`) | `x ?? d` `x ?? fail e` | Left associative together with `\|>`, short-circuit evaluation |
 | 9 | escape and match | `expr escape { ... }` `expr match { ... }` | Left associative |
 
 - Arithmetic operators can be used only on Int, Int64, UInt8, UInt, UInt64 and Float (otherwise E3003). Both sides MUST have the same type, and there is no implicit conversion.
@@ -173,6 +174,7 @@ The precedence is as follows. Operators higher in the table bind more tightly.
 - `==` and `!=` can be used on types that satisfy Eq, and ordering comparisons on types that satisfy Ord and on Float, which does not satisfy Ord and whose `<` `<=` `>` `>=` are built-in operators (`[trait.builtin]`).
 - The operand of `!` is a position with the expected type Bool (`[type.rules]`), so its type is Bool or Never. The type of `!x` is Bool.
 - Experimental (`option-error-operators`). Postfix `?`, `?T?` and `!` have Rank 1 precedence (tighter than unary `!x`, comparisons, and `|>`). Thus `!flag_opt!` parses as `!(flag_opt!)`, `count > 0!` as `count > (0!)`, `s |> Int.parse?ParseError?` as `s |> (Int.parse?ParseError?)`, and `users.find(id)! |> format_user` as `(users.find(id)!) |> format_user`. Likewise `x == opt!` parses as `x == (opt!)`, not `(x == opt)!`. Both operands of a comparison have the same type, so for `opt: Option[A]` the first reading needs `x: A` and the second `x: Option[A]`; unless an operand has type Never, at most one of them is well typed, and the same holds for `?` and for `Result` and `Bool`. When the written form is a type mismatch, the help of E3001 suggests the parenthesized form. A line break MUST NOT precede postfix `?` or `!`, or the name or the closing `?` of `?T?` (`[lex.continuation]`).
+- Experimental (`option-error-operators`). The coalescing operator `x ?? d` has Rank 8, the rank of `|>`, and associates to the left together with it, so a pipeline is read from left to right: `x |> f ?? d |> g` is `((x |> f) ?? d) |> g`. Thus `xs |> List.first ?? 0` parses as `(xs |> List.first) ?? 0` and `opt ?? d |> f` as `(opt ?? d) |> f`, while `x ?? 0 > n` parses as `x ?? (0 > n)`. `a ?? b ?? c` is `(a ?? b) ?? c`, where `a ?? b` has type `Option[A]` when `a` and `b` both have it (`[type.rules]`). The right operand of `??` MAY start with `fail` without parentheses: `x ?? fail e` is `x ?? (fail e)`, and the operand of that `fail` is an `or_expr`, so `x ?? fail e |> f` is `(x ?? fail e) |> f`. The right operand is evaluated only when the left operand is `None` or `Err(_)` (`[error.escape]`).
 - `a && b` is the same as `if a { b } else { False }`, and `a || b` is the same as `if a { True } else { b }` (`[fn.if]`). So the type of the whole is Bool, and the right side is evaluated only when the left side does not determine the result.
 - Operators cannot be defined for user-defined types. Write a function instead, such as `Money.add(a, b)`.
 - `+` cannot be used to concatenate strings. Use interpolation (`"#{a}#{b}"`) or `String.concat`.
@@ -201,6 +203,7 @@ The tail positions are the following.
 An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`), so both branches of an if in tail position and the right-hand side of `&&` and `||` in tail position are also tail positions.
 
 - Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either, and the linter treats a call there as a call inside the target of an escape. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
+- Experimental (`option-error-operators`). `x ?? d` is evaluated as a match (`[error.escape]`), so `d` of an `x ?? d` in tail position is also a tail position. `x`, the scrutinee, is not, and neither is `e` in `x ?? fail e`, the operand of a `fail`. A call to the name of a loop expression in `x` or in that `e` is E3111.
 
 The following are not tail positions.
 
