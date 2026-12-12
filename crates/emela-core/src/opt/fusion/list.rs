@@ -1327,3 +1327,255 @@ fn fuse_filter_map(
     };
     Some(Outcome::Rewritten(with_lets(&bindings, reverse_call)))
 }
+
+/// Rewrites `List.fold(List.filter(xs, p), init, g)` to
+/// `List.fold(xs, init, λa, x. if p(x) { g(a, x) } else { a })`.
+///
+/// Preconditions: the callee is the bundled core `List.fold` ([`CoreFn::ListFold`]) with its four
+/// type arguments and four arguments, and its `xs` argument is a direct call of the bundled core
+/// `List.filter` ([`CoreFn::ListFilter`]) with its three type arguments and three arguments;
+/// neither call fails or suspends. `p` and `g` are a lambda literal or a reference to a top-level
+/// function, the fold's instantiated step type is pure, and their bodies are [`quiet`]. Among `p`,
+/// `g` and `init`, at most one may stop the program.
+/// Postconditions: the result is the last accumulator of folding `g` over the elements of `xs` for
+/// which `p` holds, in order, or `init` when there is none. For each element `p` is called first,
+/// and `g` only when `p` holds; the filtered list is not made.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points, for the
+/// reason in [`fold_map`]: the original calls every `p` before `init` and the first `g`, and the
+/// fused form interleaves them, which is unobservable when they are quiet and at most one may stop.
+/// Deopt: the same refusals as [`fold_map`], with `List.filter` as the inner call.
+/// Measures: a filter followed by a fold (the filtered list's cons cells and its reverse pass).
+pub(super) fn fold_filter(m: &mut Module, core_fns: &CoreFns) -> LawRun {
+    let run = compose_all(m, core_fns, fuse_fold_filter);
+    LawRun {
+        applied: run.applied,
+        stats: PassStats {
+            fold_filter: run.applied,
+            deopt: run.deopt,
+            ..PassStats::default()
+        },
+    }
+}
+
+fn fuse_fold_filter(
+    m: &mut Module,
+    e: &Expr,
+    core_fns: &CoreFns,
+    summaries: &EffectSummaries,
+) -> Option<Outcome> {
+    let outer = core_call(e, core_fns, CoreFn::ListFold, 4, 4)?;
+    let filter = core_call(&outer.args[0], core_fns, CoreFn::ListFilter, 3, 3)?;
+    if outer.fails
+        || outer.suspends
+        || filter.fails
+        || filter.suspends
+        || !is_value(&filter.args[2])
+    {
+        return Some(Outcome::Declined);
+    }
+    let (a, b) = (filter.ty_args[0], outer.ty_args[1]);
+    if outer.ty_args[0] != a {
+        return Some(Outcome::Declined);
+    }
+    let step_ty = param_type(m, *outer.f, 2, outer.ty_args);
+    if !pure_step(m, step_ty) {
+        return Some(Outcome::Declined);
+    }
+    let (p_value, g_value) = (&filter.args[1], &outer.args[2]);
+    let (Some(p_summary), Some(g_summary)) = (
+        function_summary(m, p_value, summaries),
+        function_summary(m, g_value, summaries),
+    ) else {
+        return Some(Outcome::Declined);
+    };
+    let moving = u32::from(restless(p_summary))
+        + u32::from(restless(g_summary))
+        + u32::from(!effect::of_expr_in(m, &outer.args[1], summaries).is_pure());
+    if !quiet(p_summary) || !quiet(g_summary) || moving > 1 {
+        return Some(Outcome::Declined);
+    }
+    let mut bindings = Vec::new();
+    let (Some(p_step), Some(g_step)) = (
+        step(m, p_value, &mut bindings),
+        step(m, g_value, &mut bindings),
+    ) else {
+        return Some(Outcome::Declined);
+    };
+    let Type::Fn(ft) = m.ty(step_ty) else {
+        return Some(Outcome::Declined);
+    };
+    if ft.params != [b, a] || ft.ret != b {
+        return Some(Outcome::Declined);
+    }
+    let acc = m.local("acc", b);
+    let x = m.local("x", a);
+    let (params, ev) = composed_params(m, step_ty, vec![acc, x]);
+    let body = Expr::If {
+        cond: Box::new(p_step.call(vec![Expr::Var(x)], ev)),
+        then: Box::new(g_step.call(vec![Expr::Var(acc), Expr::Var(x)], ev)),
+        else_: Box::new(Expr::Var(acc)),
+    };
+    let lambda = Expr::Lambda {
+        params,
+        ty: step_ty,
+        body: Box::new(body),
+        suspends: false,
+    };
+    if nodes(&lambda) > nodes(p_value) + nodes(g_value) + COMPOSE_OVERHEAD {
+        return Some(Outcome::Declined);
+    }
+    let call = Expr::Call {
+        callee: Callee::Direct {
+            f: *outer.f,
+            ty_args: outer.ty_args.to_vec(),
+        },
+        args: vec![
+            filter.args[0].clone(),
+            outer.args[1].clone(),
+            lambda,
+            outer.args[3].clone(),
+        ],
+        fails: false,
+        suspends: false,
+    };
+    Some(Outcome::Rewritten(with_lets(&bindings, call)))
+}
+
+/// Rewrites `List.filter(List.map(xs, f), p)` to one fold that maps each element and keeps it when
+/// `p` holds of the mapped value.
+///
+/// The equation is
+/// `List.filter(List.map(xs, f), p)` →
+/// `List.reverse(List.fold(xs, [], λacc, x. let y = f(x); if p(y) { [y, ..acc] } else { acc }))`.
+///
+/// Preconditions: the callee is the bundled core `List.filter` ([`CoreFn::ListFilter`]) with its
+/// three type arguments and three arguments, and its `xs` argument is a direct call of the bundled
+/// core `List.map` ([`CoreFn::ListMap`]) with its four type arguments and three arguments; neither
+/// call fails or suspends. `f` and `p` are a lambda literal or a reference to a top-level
+/// function, the fold's instantiated step type is pure, their bodies are [`quiet`], and at most one
+/// of them is [`restless`]. The module has a non-suspending `List.fold` and a `List.reverse`.
+/// Postconditions: the result is the list of `f(x)` for each element `x` of `xs` for which
+/// `p(f(x))` holds, in the order of `xs`. For each element `f` is called first and then `p`; the
+/// mapped list is not made.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points, for the
+/// reason in [`map_map`].
+/// Deopt: the same refusals as [`filter_map`], with the two calls swapped.
+/// Measures: a map followed by a filter (the mapped list's cons cells and its reverse pass).
+pub(super) fn map_filter(m: &mut Module, core_fns: &CoreFns) -> LawRun {
+    let run = compose_all(m, core_fns, fuse_map_filter);
+    LawRun {
+        applied: run.applied,
+        stats: PassStats {
+            map_filter: run.applied,
+            deopt: run.deopt,
+            ..PassStats::default()
+        },
+    }
+}
+
+fn fuse_map_filter(
+    m: &mut Module,
+    e: &Expr,
+    core_fns: &CoreFns,
+    summaries: &EffectSummaries,
+) -> Option<Outcome> {
+    let outer = core_call(e, core_fns, CoreFn::ListFilter, 3, 3)?;
+    let map = core_call(&outer.args[0], core_fns, CoreFn::ListMap, 4, 3)?;
+    if outer.fails || outer.suspends || map.fails || map.suspends || !is_value(&map.args[2]) {
+        return Some(Outcome::Declined);
+    }
+    let (a, b) = (map.ty_args[0], map.ty_args[1]);
+    if outer.ty_args[0] != b {
+        return Some(Outcome::Declined);
+    }
+    let Some(fold) = core_fn(m, core_fns, CoreFn::ListFold) else {
+        return Some(Outcome::Declined);
+    };
+    let Some(reverse) = core_fn(m, core_fns, CoreFn::ListReverse) else {
+        return Some(Outcome::Declined);
+    };
+    let list_b = m.list(b);
+    let fold_ty = vec![a, list_b, outer.ty_args[1], outer.ty_args[2]];
+    let step_ty = param_type(m, fold, 2, &fold_ty);
+    if !pure_step(m, step_ty) {
+        return Some(Outcome::Declined);
+    }
+    let (f_value, p_value) = (&map.args[1], &outer.args[1]);
+    let (Some(f_summary), Some(p_summary)) = (
+        function_summary(m, f_value, summaries),
+        function_summary(m, p_value, summaries),
+    ) else {
+        return Some(Outcome::Declined);
+    };
+    if !quiet(f_summary) || !quiet(p_summary) || (restless(f_summary) && restless(p_summary)) {
+        return Some(Outcome::Declined);
+    }
+    let mut bindings = Vec::new();
+    let (Some(f_step), Some(p_step)) = (
+        step(m, f_value, &mut bindings),
+        step(m, p_value, &mut bindings),
+    ) else {
+        return Some(Outcome::Declined);
+    };
+    let Type::Fn(ft) = m.ty(step_ty) else {
+        return Some(Outcome::Declined);
+    };
+    if ft.params != [list_b, a] || ft.ret != list_b {
+        return Some(Outcome::Declined);
+    }
+    let acc = m.local("acc", list_b);
+    let x = m.local("x", a);
+    let y = m.local("y", b);
+    let (params, ev) = composed_params(m, step_ty, vec![acc, x]);
+    let keep = Expr::List {
+        elem: b,
+        elems: vec![Expr::Var(y)],
+        tail: Some(Box::new(Expr::Var(acc))),
+    };
+    let body = Expr::Let {
+        var: y,
+        value: Box::new(f_step.call(vec![Expr::Var(x)], ev)),
+        body: Box::new(Expr::If {
+            cond: Box::new(p_step.call(vec![Expr::Var(y)], ev)),
+            then: Box::new(keep),
+            else_: Box::new(Expr::Var(acc)),
+        }),
+    };
+    let lambda = Expr::Lambda {
+        params,
+        ty: step_ty,
+        body: Box::new(body),
+        suspends: false,
+    };
+    if nodes(&lambda) > nodes(f_value) + nodes(p_value) + COMPOSE_OVERHEAD {
+        return Some(Outcome::Declined);
+    }
+    let fold_call = Expr::Call {
+        callee: Callee::Direct {
+            f: fold,
+            ty_args: fold_ty,
+        },
+        args: vec![
+            map.args[0].clone(),
+            Expr::List {
+                elem: b,
+                elems: Vec::new(),
+                tail: None,
+            },
+            lambda,
+            outer.args[2].clone(),
+        ],
+        fails: false,
+        suspends: false,
+    };
+    let reverse_call = Expr::Call {
+        callee: Callee::Direct {
+            f: reverse,
+            ty_args: vec![b],
+        },
+        args: vec![fold_call],
+        fails: false,
+        suspends: false,
+    };
+    Some(Outcome::Rewritten(with_lets(&bindings, reverse_call)))
+}

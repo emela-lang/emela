@@ -218,11 +218,10 @@ fn main() {
 // Defects
 // ---------------------------------------------------------------------------------------------
 
-/// Integer division and remainder may defect. The divisor is not inspected: `a / 2` is as
-/// conservative as `a / b`, because the analysis is not a constant folder. Float division follows
-/// IEEE (no defect).
+/// Integer division and remainder by a divisor that may be zero may defect; a literal divisor other
+/// than zero cannot. Float division follows IEEE (no defect).
 #[test]
-fn integer_division_may_defect_even_by_a_literal() {
+fn integer_division_may_defect_unless_by_a_nonzero_literal() {
     let m = module(
         "\
 fn divide(a: Int, b: Int) -> Int {
@@ -247,11 +246,16 @@ fn main() {
 }
 ",
     );
-    for name in ["divide", "halve", "remainder"] {
+    assert_eq!(
+        summary(&m, "divide"),
+        only(false, false, false, true, false),
+        "divide may divide by zero"
+    );
+    for name in ["halve", "remainder"] {
         assert_eq!(
             summary(&m, name),
-            only(false, false, false, true, false),
-            "{name} may divide by zero"
+            EffectSummary::pure(),
+            "{name} divides by a literal other than zero"
         );
     }
     assert_eq!(
@@ -268,7 +272,7 @@ fn an_int64_division_may_defect_and_a_float_division_does_not() {
         op: BinOp::Div,
         ty,
         lhs: Box::new(Expr::Lit(Lit::Int64(1))),
-        rhs: Box::new(Expr::Lit(Lit::Int64(2))),
+        rhs: Box::new(Expr::Lit(Lit::Int64(0))),
     };
     let m = Module::new();
     assert!(effect::of_expr(&m, &div(OpTy::Int64)).may_defect);

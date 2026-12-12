@@ -1,0 +1,235 @@
+//! Tests for compile-time evaluation on the monomorphic Core IR (`emela_core::opt::ceval`).
+//!
+//! A closed pure expression is replaced by its value; anything the interpreter must not or cannot
+//! decide (an effect, a defect, an unbounded loop) stays as it was, so the program behaves the same.
+
+use crate::support;
+
+use emela_core::{Expr, Lit, Module, dump};
+use support::lower_files_mono_with_stats;
+
+/// The body of the function named `name`.
+fn body<'m>(m: &'m Module, name: &str) -> &'m Expr {
+    let (_, f) = m
+        .functions
+        .iter()
+        .find(|(_, f)| f.name == name)
+        .unwrap_or_else(|| panic!("no function `{name}`"));
+    &f.body
+}
+
+/// Whether `e` contains the literal `lit`.
+fn has_lit(e: &Expr, lit: &Lit) -> bool {
+    if matches!(e, Expr::Lit(l) if l == lit) {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found |= has_lit(c, lit));
+    found
+}
+
+/// The number of nodes of `e` that satisfy `pred`.
+fn count(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> usize {
+    let mut n = usize::from(pred(e));
+    e.for_each_child(&mut |c| n += count(c, pred));
+    n
+}
+
+/// Whether `e` calls anything.
+fn has_call(e: &Expr) -> bool {
+    if matches!(e, Expr::Call { .. }) {
+        return true;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found |= has_call(c));
+    found
+}
+
+/// A naive Fibonacci of a literal is its value: the interpreter remembers the calls, so the
+/// exponential recursion costs the number of distinct calls.
+#[test]
+fn a_call_with_literal_arguments_becomes_its_value() {
+    let files = [(
+        "main.emel",
+        "\
+fn fib(n: Int) -> Int {
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn main() {
+  dbg(fib(40))
+  ()
+}
+",
+    )];
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.ceval >= 1, "{stats:?}");
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(102_334_155)), "{}", dump(&m));
+    assert!(!has_call(main), "{}", dump(&m));
+}
+
+/// Wrapping arithmetic, strings, records and lists are evaluated with the targets' semantics, and
+/// a binding whose value is known and no longer read disappears.
+#[test]
+fn data_and_wrapping_arithmetic_are_evaluated_as_the_targets_do() {
+    let files = [(
+        "main.emel",
+        "\
+type Pt(x: Int, y: Int)
+
+fn step(p: Pt) -> Pt {
+  Pt(x: p.x * 65599 + p.y, y: p.x - 1)
+}
+
+fn go(p: Pt, i: Int) -> Pt {
+  if i == 0 { p } else { go(step(p), i - 1) }
+}
+
+fn main() {
+  p = go(Pt(x: 1, y: 2), 100)
+  dbg(\"#{p.x} #{p.y}\")
+  dbg(List.map([1, 2, 3], |x| x * 2))
+  ()
+}
+",
+    )];
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.ceval >= 2, "{stats:?}");
+    let main = body(&m, "main");
+    assert!(!has_call(main), "{}", dump(&m));
+}
+
+/// A division by zero is a defect at run time; the interpreter stops and the expression stays, so
+/// the program still raises it.
+#[test]
+fn an_expression_that_raises_a_defect_stays() {
+    let files = [(
+        "main.emel",
+        "\
+fn half(n: Int, d: Int) -> Int {
+  n / d
+}
+
+fn main() {
+  dbg(half(10, 0))
+  ()
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let divisions = |m: &Module| {
+        m.functions
+            .iter()
+            .map(|(_, f)| {
+                count(&f.body, &|e| {
+                    matches!(
+                        e,
+                        Expr::Binary {
+                            op: emela_core::BinOp::Div,
+                            ..
+                        }
+                    )
+                })
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(divisions(&m), 1, "{}", dump(&m));
+}
+
+/// Output is an effect: `dbg` inside the evaluated function stops the interpreter.
+#[test]
+fn an_expression_with_output_stays() {
+    let files = [(
+        "main.emel",
+        "\
+fn noisy(n: Int) -> Int {
+  dbg(n)
+  n + 1
+}
+
+fn main() {
+  dbg(noisy(1))
+  ()
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let dbgs: usize = m
+        .functions
+        .iter()
+        .map(|(_, f)| {
+            count(&f.body, &|e| {
+                matches!(
+                    e,
+                    Expr::Builtin {
+                        op: emela_core::Builtin::Dbg,
+                        ..
+                    }
+                )
+            })
+        })
+        .sum();
+    assert_eq!(dbgs, 2, "{}", dump(&m));
+}
+
+/// A loop that does not end within the fuel stays a loop.
+#[test]
+fn a_loop_over_the_fuel_stays() {
+    let files = [(
+        "main.emel",
+        "\
+fn spin(i: Int) -> Int {
+  if i == 0 - 1 { i } else { spin(i + 1) }
+}
+
+fn main() {
+  dbg(spin(0))
+  ()
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(has_call(body(&m, "main")), "{}", dump(&m));
+}
+
+/// `--no-opt` evaluates nothing.
+#[test]
+fn no_opt_evaluates_nothing() {
+    let files = [(
+        "main.emel",
+        "\
+fn main() {
+  dbg(1 + 2)
+  ()
+}
+",
+    )];
+    let (_, stats) = lower_files_mono_with_stats(&files, "c", false);
+    assert_eq!(stats.ceval, 0, "{stats:?}");
+}
+
+/// The length of ASCII text counts CR LF as one grapheme cluster, as the targets do; text outside
+/// ASCII is left to the runtime.
+#[test]
+fn string_length_follows_the_grapheme_rules() {
+    let files = [(
+        "main.emel",
+        "\
+fn len(s: String) -> Int {
+  String.length(s)
+}
+
+fn main() {
+  dbg(len(\"a\\r\\nb\"))
+  dbg(len(\"e\\u{301}\"))
+  ()
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(3)), "{}", dump(&m));
+    assert!(!has_lit(main, &Lit::Int(4)), "{}", dump(&m));
+    assert!(!has_lit(main, &Lit::Int(2)), "{}", dump(&m));
+}

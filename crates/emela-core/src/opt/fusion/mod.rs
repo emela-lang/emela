@@ -58,6 +58,7 @@ use crate::ir::Module;
 use crate::opt::{CoreFns, PassStats, Stats};
 
 mod array;
+mod forward;
 mod law;
 mod list;
 mod option;
@@ -116,6 +117,10 @@ pub struct Laws {
     pub fold_map: bool,
     /// `List.map(List.filter(xs, p), f)` to one traversal. Off in [`Laws::default`] (D3/PR-030).
     pub filter_map: bool,
+    /// `List.fold(List.filter(xs, p), init, g)` to one traversal.
+    pub fold_filter: bool,
+    /// `List.filter(List.map(xs, f), p)` to one traversal.
+    pub map_filter: bool,
     /// `Array.map(Array.map(a, f), g)` to one traversal. Off in [`Laws::default`] (D4/PR-031).
     pub array_map_map: bool,
     /// `Array.fold(Array.map(a, f), init, g)` to one traversal. Off in [`Laws::default`]
@@ -142,6 +147,8 @@ impl Laws {
             map_map: true,
             fold_map: true,
             filter_map: true,
+            fold_filter: true,
+            map_filter: true,
             array_map_map: true,
             array_fold_map: true,
             range_fold: true,
@@ -160,6 +167,8 @@ impl Laws {
             map_map: false,
             fold_map: false,
             filter_map: false,
+            fold_filter: false,
+            map_filter: false,
             array_map_map: false,
             array_fold_map: false,
             range_fold: false,
@@ -178,6 +187,8 @@ impl Laws {
             LawId::MapMap => self.map_map,
             LawId::FoldMap => self.fold_map,
             LawId::FilterMap => self.filter_map,
+            LawId::FoldFilter => self.fold_filter,
+            LawId::MapFilter => self.map_filter,
             LawId::ArrayMapMap => self.array_map_map,
             LawId::ArrayFoldMap => self.array_fold_map,
             LawId::RangeFold => self.range_fold,
@@ -190,24 +201,14 @@ impl Laws {
 }
 
 impl Default for Laws {
-    /// The five laws the pipeline ran before the registry on, the newer laws and the reserved one
-    /// off: `Options::default()` is the pipeline from before the registry. `string_concat`
-    /// (D5/PR-032), the D3/PR-030 laws and the D4/PR-031 laws are implemented but new, so they are
-    /// opt-in.
+    /// Every implemented law on. The laws that were opt-in when they were added (`string_concat`,
+    /// the D3/PR-030 pipeline laws and the D4/PR-031 array laws) have run on the corpus and the
+    /// differential tests since, so the default pipeline runs them too. The reserved law has no
+    /// body and never runs.
     fn default() -> Self {
         Self {
-            option_or: true,
-            array_get_match: true,
-            map_map: false,
-            fold_map: false,
-            filter_map: false,
-            array_map_map: false,
-            array_fold_map: false,
-            range_fold: true,
-            range_map_array: true,
-            range_map: true,
             array_pipeline: false,
-            string_concat: false,
+            ..Self::all()
         }
     }
 }
@@ -236,6 +237,12 @@ pub fn run_with_budget(
     budget: u32,
 ) -> u32 {
     let mut applied = 0;
+    if budget > 0 {
+        let mut forwarded = 0;
+        crate::opt::each_body(m, &mut |_, e| forwarded += forward::forward(e, core_fns));
+        applied += forwarded;
+        stats.forward += forwarded;
+    }
     for law in self::laws() {
         let Some(body) = law.body() else {
             // Reserved: no body, whatever the flag says.

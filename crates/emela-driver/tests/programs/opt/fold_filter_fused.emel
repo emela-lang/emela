@@ -1,0 +1,21 @@
+# A mutation pair for the fold∘filter law: `List.fold(List.filter(xs, p), init, g)` is the law's
+# input, and `fold_filter_expanded.emel` is the same program as one hand-written fold whose step
+# tests each element, which builds no filtered list. Both must print the same on every target.
+
+fn even(x: Int) -> Bool {
+  x % 2 == 0
+}
+
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn total(xs: List[Int]) -> Int {
+  List.fold(List.filter(xs, even), 0, add)
+}
+
+fn main() {
+  dbg(total([1, 2, 3, 4]))
+  dbg(total([]))
+  ()
+}

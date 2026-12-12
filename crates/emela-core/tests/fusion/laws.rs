@@ -145,6 +145,28 @@ const FILTER_MAP_INPUT: &str =
 const FILTER_MAP_EXPANDED: &str =
     include_str!("../../../emela-driver/tests/programs/opt/filter_map_expanded.emel");
 
+/// `List.fold(List.filter(xs, p), init, g)`, the left-hand side of `fold_filter`.
+///
+/// This is the driver's mutation pair `fold_filter_fused.emel` / `fold_filter_expanded.emel`.
+const FOLD_FILTER_INPUT: &str =
+    include_str!("../../../emela-driver/tests/programs/opt/fold_filter_fused.emel");
+
+/// The hand-written expansion of [`FOLD_FILTER_INPUT`]: one fold whose step tests each element,
+/// with no filtered list.
+const FOLD_FILTER_EXPANDED: &str =
+    include_str!("../../../emela-driver/tests/programs/opt/fold_filter_expanded.emel");
+
+/// `List.filter(List.map(xs, f), p)`, the left-hand side of `map_filter`.
+///
+/// This is the driver's mutation pair `map_filter_fused.emel` / `map_filter_expanded.emel`.
+const MAP_FILTER_INPUT: &str =
+    include_str!("../../../emela-driver/tests/programs/opt/map_filter_fused.emel");
+
+/// The hand-written expansion of [`MAP_FILTER_INPUT`]: one pass that maps and tests each element,
+/// with no mapped list.
+const MAP_FILTER_EXPANDED: &str =
+    include_str!("../../../emela-driver/tests/programs/opt/map_filter_expanded.emel");
+
 /// `Array.map(Array.map(a, f), g)`, the left-hand side of `array_map_map`.
 ///
 /// This is the driver's mutation pair `array_map_map_fused.emel` /
@@ -185,7 +207,7 @@ struct Case {
 }
 
 /// The cases, one per implemented law, in pipeline order.
-const CASES: [Case; 10] = [
+const CASES: [Case; 12] = [
     Case {
         id: LawId::OptionOr,
         input: OPTION_OR_INPUT,
@@ -208,11 +230,25 @@ const CASES: [Case; 10] = [
         expansion: Some(MAP_MAP_EXPANDED),
     },
     Case {
+        id: LawId::FoldFilter,
+        input: FOLD_FILTER_INPUT,
+        entry: "total",
+        fused: &["fn(", "even(", "add("],
+        expansion: Some(FOLD_FILTER_EXPANDED),
+    },
+    Case {
         id: LawId::FoldMap,
         input: FOLD_MAP_INPUT,
         entry: "total",
         fused: &["fn(", "add("],
         expansion: Some(FOLD_MAP_EXPANDED),
+    },
+    Case {
+        id: LawId::MapFilter,
+        input: MAP_FILTER_INPUT,
+        entry: "evens_after_inc",
+        fused: &["fn(", "List.reverse"],
+        expansion: Some(MAP_FILTER_EXPANDED),
     },
     Case {
         id: LawId::FilterMap,
@@ -308,6 +344,8 @@ fn only(id: LawId) -> Laws {
         LawId::MapMap => laws.map_map = true,
         LawId::FoldMap => laws.fold_map = true,
         LawId::FilterMap => laws.filter_map = true,
+        LawId::FoldFilter => laws.fold_filter = true,
+        LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
@@ -324,6 +362,8 @@ fn counter(stats: Stats, id: LawId) -> u32 {
         LawId::MapMap => stats.map_map,
         LawId::FoldMap => stats.fold_map,
         LawId::FilterMap => stats.filter_map,
+        LawId::FoldFilter => stats.fold_filter,
+        LawId::MapFilter => stats.map_filter,
         LawId::ArrayMapMap => stats.array_map_map,
         LawId::ArrayFoldMap => stats.array_fold_map,
         LawId::RangeFold => stats.range_fold,

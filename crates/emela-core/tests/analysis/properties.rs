@@ -213,7 +213,7 @@ fn h(a: Int) -> Int { g(a) }
 fn main() { dbg(h(1)) }
 ",
             "\
-fn g(a: Int) -> Int { a / 2 }
+fn g(a: Int) -> Int { a / a }
 fn h(a: Int) -> Int { g(a) }
 fn main() { dbg(h(1)) }
 ",

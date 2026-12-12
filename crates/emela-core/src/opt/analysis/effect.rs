@@ -47,9 +47,9 @@
 //!
 //! # Conservatism
 //!
-//! - The analysis is not a constant folder. `x / 2` and `x / 0` both set `may_defect`: the divisor
-//!   is not inspected. Only the operand type decides whether a division is checked (Int and Int64;
-//!   Float division by zero is IEEE, not a defect).
+//! - The analysis is not a constant folder. A literal divisor other than zero (`x / 2`) does not set
+//!   `may_defect`; any other divisor (`x / 0`, `x / y`) does. Only the operand type decides whether
+//!   a division is checked (Int and Int64; Float division by zero is IEEE, not a defect).
 //! - A call through a function value uses the value's function type for the three facts it carries
 //!   (its E, its R and whether it takes the evidence table). The body is not visible, so
 //!   `may_defect` and `may_diverge` stay true and an unknown callee type falls back to
@@ -77,7 +77,7 @@ use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, Module, OpTy, Pat, Type, TypeId,
+    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, Lit, Module, OpTy, Pat, Type, TypeId,
     has_builtin_show,
 };
 
@@ -564,9 +564,16 @@ impl<'a, 't> Walker<'a, 't> {
                 let mut summary = self.expr(lhs, mode);
                 summary.join_assign(self.expr(rhs, mode));
                 // A defect on a zero divisor. Int and Int64 only: Float division by zero is IEEE,
-                // and the minimum value divided by -1 wraps around (spec 16.1). The divisor is
-                // not inspected: this is not a constant folder.
-                if matches!(op, BinOp::Div | BinOp::Rem) && matches!(ty, OpTy::Int | OpTy::Int64) {
+                // and the minimum value divided by -1 wraps around (spec 16.1). A literal divisor
+                // other than zero cannot raise it; any other divisor may.
+                let nonzero_literal = matches!(
+                    rhs.as_ref(),
+                    Expr::Lit(Lit::Int(n)) if *n != 0
+                ) || matches!(rhs.as_ref(), Expr::Lit(Lit::Int64(n)) if *n != 0);
+                if matches!(op, BinOp::Div | BinOp::Rem)
+                    && matches!(ty, OpTy::Int | OpTy::Int64)
+                    && !nonzero_literal
+                {
                     summary.may_defect = true;
                 }
                 summary
