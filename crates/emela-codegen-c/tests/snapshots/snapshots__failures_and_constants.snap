@@ -11,16 +11,13 @@ extern void emela_test_print(const char *);
 static void e0_main(void);
 static void e1_print(em_ref v0);
 static em_ref e2_find(em_ref v0);
-static em_ref e3_DEFAULT_init(void);
-static em_ref e3_DEFAULT(void);
-static em_ref e4_name_Missing(em_ref v0);
+static em_ref e3_name_Missing(em_ref v0);
 
 static struct { em_hdr hdr; int64_t len; char bytes[2]; } em_s0 = {EM_STATIC_HDR(&em_desc_string), 1, "a"};
-static struct { em_hdr hdr; int64_t len; char bytes[1]; } em_s1 = {EM_STATIC_HDR(&em_desc_string), 0, ""};
+static struct { em_hdr hdr; int64_t len; char bytes[5]; } em_s1 = {EM_STATIC_HDR(&em_desc_string), 4, "none"};
+static struct { em_hdr hdr; int64_t len; char bytes[1]; } em_s2 = {EM_STATIC_HDR(&em_desc_string), 0, ""};
 static const uint8_t em_r0[] = {1};
-static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, 0, "Missing", e4_name_Missing, em_r0};
-static struct { em_hdr hdr; int64_t len; char bytes[5]; } em_s2 = {EM_STATIC_HDR(&em_desc_string), 4, "none"};
-static em_const em_c3 = {0, {0}, true, NULL, "DEFAULT"};
+static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, 0, "Missing", e3_name_Missing, em_r0};
 static struct { em_hdr hdr; int64_t len; char bytes[8]; } em_s3 = {EM_STATIC_HDR(&em_desc_string), 7, "Missing"};
 
 /* main */
@@ -32,7 +29,6 @@ static void e0_main(void) {
   em_ref v4 = 0;
   em_ref v5 = 0;
   em_ref v6 = 0;
-  em_ref v7 = 0;
   {
     {
       v1 = e2_find(((em_ref)&em_s0));
@@ -42,48 +38,44 @@ static void e0_main(void) {
         v2 = v0;
         goto s1_end;
       }
-      v5 = v1;
-      goto s6_end;
+      v4 = v1;
+      goto s5_end;
     }
     s1_end:;
     {
       v3 = em_is_error(v2, 0);
       if (v3) {
         em_drop(v2);
-        v4 = e3_DEFAULT();
-        if (em_defect != NULL) {
-          return;
-        }
-        v5 = v4;
-        goto s6_end;
+        v4 = ((em_ref)&em_s1);
+        goto s5_end;
       } else {
       }
-      goto s5_end;
+      goto s4_end;
     }
-    s5_end:;
+    s4_end:;
     em_failure = v2;
     return;
   }
-  s6_end:;
-  e1_print(v5);
+  s5_end:;
+  e1_print(v4);
   if (em_defect != NULL) {
-    em_drop(v5);
+    em_drop(v4);
     return;
   }
-  em_drop(v5);
-  v7 = e2_find(((em_ref)&em_s1));
+  em_drop(v4);
+  v6 = e2_find(((em_ref)&em_s2));
   if (em_failure != NULL) {
-    v6 = em_failure;
+    v5 = em_failure;
     em_failure = NULL;
-    em_failure = v6;
+    em_failure = v5;
     return;
   }
-  e1_print(v7);
+  e1_print(v6);
   if (em_defect != NULL) {
-    em_drop(v7);
+    em_drop(v6);
     return;
   }
-  em_drop(v7);
+  em_drop(v6);
   return;
 }
 
@@ -99,7 +91,7 @@ static void e1_print(em_ref v0) {
 static em_ref e2_find(em_ref v0) {
   int32_t v1 = 0;
   em_ref v2 = 0;
-  v1 = em_str_eq(v0, ((em_ref)&em_s1));
+  v1 = em_str_eq(v0, ((em_ref)&em_s2));
   if (v1) {
     v2 = em_alloc(&em_d0, 1);
     v2->slots[0] = (em_word){.p = v0};
@@ -110,28 +102,13 @@ static em_ref e2_find(em_ref v0) {
   return v0;
 }
 
-/* DEFAULT */
-static em_ref e3_DEFAULT_init(void) {
-  return ((em_ref)&em_s2);
-}
-static em_ref e3_DEFAULT(void) {
-  em_word w;
-  if (!em_const_enter(&em_c3, &w)) return w.p;
-  em_ref v = e3_DEFAULT_init();
-  w.l = 0;
-  w.p = v;
-  em_const_leave(&em_c3, w);
-  return v;
-}
-
 /* name$Missing */
-static em_ref e4_name_Missing(em_ref v0) {
+static em_ref e3_name_Missing(em_ref v0) {
   em_drop(v0);
   return ((em_ref)&em_s3);
 }
 
 static void em_cleanup(void) {
-  em_const_release(&em_c3);
 }
 
 static em_word e0_main_entry(void) {
