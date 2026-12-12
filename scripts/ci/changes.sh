@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Decides which groups of CI jobs a change needs, and writes `code`, `spec` and `grammar`
+# Decides which groups of CI jobs a change needs, and writes `code`, `spec`, `grammar` and `nix`
 # (each `true` or `false`) to $GITHUB_OUTPUT.
 #
 # Reads EVENT (the event name) and, for `merge_group`, QUEUE_BASE (the base commit of the group).
@@ -16,7 +16,7 @@ case "$EVENT" in
     base="$QUEUE_BASE"
     ;;
   *)
-    printf 'code=true\nspec=false\ngrammar=false\n' >> "$out"
+    printf 'code=true\nspec=false\ngrammar=false\nnix=false\n' >> "$out"
     exit 0
     ;;
 esac
@@ -36,9 +36,11 @@ flag() {
   fi
 }
 
-# Anything but the files that no build or test reads.
-flag code -v '(\.md$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/)'
+# Anything but the files that no build or test reads. The flake has its own jobs.
+flag code -v '(\.md$|^nix/|^flake\.(nix|lock)$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/)'
 # The specification, the proposals and the script that checks them.
 flag spec '^(spec/|proposals/|scripts/spec\.py$)'
 # The tree-sitter grammar, its editor queries, and the Emela files it must parse.
 flag grammar '^editors/(tree-sitter-emela|zed|nvim)/|\.emel$'
+# The flake and what it packages.
+flag nix '^(nix/|flake\.(nix|lock)$|rust-toolchain\.toml$)'
