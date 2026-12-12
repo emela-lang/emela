@@ -18,7 +18,8 @@
 //! ```text
 //! Rule ID: delta
 //! Theory: δ reduction in the lambda calculus, with a cost model
-//! Equation: f v → [v/x]body(f), with fresh locals and the call's type arguments
+//! Equation: f v → [v/x]body(f), with fresh locals and the call's type arguments; c → l for a
+//!           const `c` whose initializer is the literal `l`
 //! Preconditions: a direct call to a function that is small, non-recursive (no path back to itself
 //!                in the call graph), neither failing nor suspending, and whose body has no Fail,
 //!                Escape, With, Handler, Provide (but the empty table), Use, Op call, Fiber or
@@ -30,14 +31,16 @@
 //! Postconditions: the call is the callee's body with fresh locals and the call's type arguments;
 //!                 each argument is evaluated once, left to right, into the fresh local of its
 //!                 parameter before the body runs. The callee stays in the module. A second run of
-//!                 the same stage changes nothing.
+//!                 the same stage changes nothing. A reference to a literal const is that literal.
 //! Preserves: evaluation order, effects, failures, suspension points, drop points and evidence. The
 //!            arguments are evaluated where they were, once each; the body runs where the call was.
 //!            Since the callee cannot fail and has no `with`, no release order can change.
-//! Deopt: a call that is indirect, to an external function or a const, to a compiler-generated
-//!        helper (a name with `$`), in a cycle, too large, to a bundled collection function, to a
-//!        trait function (including a derived impl; before monomorphisation, where dispatch is
-//!        still a map), or whose copy would exceed the expansion budget is left as a call.
+//! Deopt: a call that is indirect, to an external function, to a const whose initializer is not a
+//!        literal, to a compiler-generated helper (a name with `$`), in a cycle, too large, to a
+//!        bundled collection function, to a trait function (including a derived impl; before
+//!        monomorphisation, where dispatch is still a map), or whose copy would exceed the
+//!        expansion budget is left as a call. A reference to a const whose initializer is a
+//!        literal is replaced by the literal (see "Consts").
 //! Budget: at most [`MAX_PARAMS`] parameters (the evidence table counts), a callee body of at most
 //!         [`MAX_CALLEE_NODES`] nodes, and at most [`MAX_EXPANDED_NODES`] nodes per call site. A
 //!         site over the per-call budget is abandoned whole, and the same deterministic sweep
@@ -85,14 +88,23 @@
 //! δ runs after the fusions: a fusion recognises the call the source wrote (`List.fold`,
 //! `Option.or`), and expanding those functions first would dissolve the pattern.
 //!
-//! # What is not implemented: `const c = e`
+//! # Consts
 //!
-//! The plan's δ equation also names a limited expansion of a const. This rule does not do it:
-//! [`is_candidate`] deopts `func.constant`. A const's value is evaluated once, at the first
-//! reference, and a reference goes through the function's zero-argument entry point, which is a
-//! runtime cell with a guard (`crate::tail::loopify_function` refuses to rewrite a constant for the
-//! same reason). Expanding the initializer at each use would evaluate it more than once and bypass
-//! the guard, so a const stays a call.
+//! The plan's δ equation also names a limited expansion of a const, and this rule does only the
+//! narrowest one. A const's value is evaluated once, at the first reference, and a reference goes
+//! through the function's zero-argument entry point, which is a runtime cell with a guard
+//! (`crate::tail::loopify_function` refuses to rewrite a constant for the same reason). Expanding
+//! an arbitrary initializer at each use would evaluate it more than once and bypass the guard, so
+//! [`is_candidate`] deopts `func.constant` and such a const stays a call.
+//!
+//! The exception is a const whose initializer is a literal (`const GCB_CR = 1`). Evaluating it
+//! cannot raise a defect, cannot refer to the const itself and gives the same value every time, so
+//! the cell and its guard are not observable, and a reference to it is replaced by the literal.
+//! Every other const, a computed initializer and one that refers to itself included, stays a call.
+//! The literal consts are read before the walk: [`crate::opt::each_body`] takes each body out while
+//! it is rewritten, so a const's own body is not visible from inside it. The const itself stays in
+//! the module. A replaced reference counts in `applied`, the same as an expansion: it is a
+//! definition replaced by its body.
 //!
 //! # Deopt and the module arenas
 //!
@@ -108,7 +120,7 @@
 //! The rule fills [`crate::opt::RuleStats`] only; the pipeline adds `applied` to
 //! [`crate::opt::Stats::delta`], the counter that was called `inline` before A10/PR-019. A direct
 //! call whose callee [`is_candidate`] rejected for a
-//! reason a caller can act on (a const, a `$` helper, a cycle, a body over the size limit, ...),
+//! reason a caller can act on (a const whose initializer is not a literal, a `$` helper, a cycle, a body over the size limit, ...),
 //! and a candidate call abandoned by the budget or by a malformed arity, are recorded in
 //! [`crate::opt::RuleStats::deopt`]. Calls to bundled, external and trait functions are not
 //! counted: they are left as calls by design, so counting every `List.fold` call would drown the
@@ -117,7 +129,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::{
-    Arm, Assert, AssertCond, Callee, Expr, FnId, Local, Module, Pat, Release, StrPart, TypeId,
+    Arm, Assert, AssertCond, Callee, Expr, FnId, Lit, Local, Module, Pat, Release, StrPart, TypeId,
     WithBind,
 };
 use crate::opt::{CoreFns, RuleStats};
@@ -164,8 +176,26 @@ pub(in crate::opt) fn delta(m: &mut Module, core_fns: &CoreFns) -> RuleStats {
     }
     let mut changed = 0;
     let mut deopt = 0;
+    // Read before the walk: `each_body` takes each body out while it is rewritten, so a const's
+    // own body is not visible from inside it.
+    let literal_consts: FxHashMap<FnId, Lit> = m
+        .functions
+        .iter()
+        .filter_map(|(id, f)| match &f.body {
+            Expr::Lit(lit) if f.constant && f.params.is_empty() => Some((id, lit.clone())),
+            _ => None,
+        })
+        .collect();
     crate::opt::each_body(m, &mut |m, body| {
-        rewrite(m, body, &candidates, &rejected, &mut changed, &mut deopt)
+        rewrite(
+            m,
+            body,
+            &candidates,
+            &rejected,
+            &literal_consts,
+            &mut changed,
+            &mut deopt,
+        )
     });
     RuleStats {
         applied: changed,
@@ -262,12 +292,28 @@ fn rewrite(
     e: &mut Expr,
     candidates: &FxHashSet<FnId>,
     rejected: &FxHashSet<FnId>,
+    literal_consts: &FxHashMap<FnId, Lit>,
     changed: &mut u32,
     deopt: &mut u32,
 ) {
     crate::tail::for_each_child_mut(e, &mut |c| {
-        rewrite(m, c, candidates, rejected, changed, deopt)
+        rewrite(m, c, candidates, rejected, literal_consts, changed, deopt)
     });
+    // A const whose initializer is a literal: evaluating it cannot raise a defect or refer to
+    // itself, and it gives the same value every time, so the guarded cell is not observable and
+    // the reference is the literal.
+    if let Expr::Call {
+        callee: Callee::Direct { f, .. },
+        args,
+        ..
+    } = e
+        && args.is_empty()
+        && let Some(lit) = literal_consts.get(f)
+    {
+        *e = Expr::Lit(lit.clone());
+        *changed += 1;
+        return;
+    }
     let Expr::Call {
         callee: Callee::Direct { f, .. },
         fails,

@@ -6,7 +6,8 @@
 //! hand-built module. A test that asserts the exact δ count runs with only δ on, so another rule
 //! (β, ζ or folding) cannot remove the shape or change the count.
 //!
-//! The interesting half is what must not change: a const (whose entry point is a runtime cell), an
+//! The interesting half is what must not change: a const whose initializer is not a literal (whose
+//! entry point is a runtime cell), an
 //! indirect call, a compiler-generated `$` helper and a trait or derived impl stay calls, and a
 //! site over the expansion budget is left whole rather than copied in part.
 
@@ -107,10 +108,11 @@ fn main() {
     assert!(dump(&m).contains("*[Int] 2"), "{}", dump(&m));
 }
 
-/// A const is not expanded: its value is evaluated once, through a zero-argument entry point that
-/// guards the runtime cell. Copying the initializer to each reference would evaluate it again.
+/// A reference to a const whose initializer is a literal is the literal: evaluating it cannot
+/// raise a defect or refer to the const, and it gives the same value every time, so the guarded
+/// cell is not observable. The replacement counts as a δ step, and the const stays in the module.
 #[test]
-fn a_const_is_not_expanded() {
+fn a_literal_const_reference_is_the_literal() {
     let files = [(
         "main.emel",
         "\
@@ -121,15 +123,79 @@ fn main() {
 }
 ",
     )];
+    let mut m = lower_files(&files);
+    let stats = delta_only(&mut m);
+    let limit = function(&m, "LIMIT");
+    assert!(m.functions[limit].constant, "{}", dump(&m));
+    assert_eq!(calls_anywhere(&m, limit), 0, "{}", dump(&m));
+    let main = function(&m, "main");
+    let mut literal = false;
+    find_int(&m.functions[main].body, 3, &mut literal);
+    assert!(literal, "{}", dump(&m));
+    assert_eq!(stats.delta, 1, "{stats:?}");
+    assert_eq!(stats.deopt, 0, "{stats:?}");
+}
+
+/// A const whose initializer is computed is not expanded: its value is evaluated once, through a
+/// zero-argument entry point that guards the runtime cell. Copying the initializer to each
+/// reference would evaluate it again. `fact` is recursive, so no other rule turns the initializer
+/// into a literal.
+#[test]
+fn a_computed_const_stays_a_call() {
+    let files = [(
+        "main.emel",
+        "\
+fn fact(n: Int) -> Int {
+  if n == 0 { 1 } else { n * fact(n - 1) }
+}
+
+const LIMIT: Int = fact(5)
+
+fn main() {
+  dbg(LIMIT)
+}
+",
+    )];
     let (m, stats) = lower_files_with_stats(&files, true);
     let limit = function(&m, "LIMIT");
     assert!(m.functions[limit].constant, "{}", dump(&m));
     assert_eq!(calls_anywhere(&m, limit), 1, "{}", dump(&m));
-    assert_eq!(stats.delta, 0, "{stats:?}");
     assert!(
         stats.deopt > 0,
         "the call to the const is a deopt: {stats:?}"
     );
+}
+
+/// A const that refers to itself is not a literal, so both the reference in `main` and the one in
+/// its own initializer stay calls through the guarded entry point, which raises the defect at run
+/// time (the runtime tests of the driver and the C backend pin the message).
+#[test]
+fn a_self_referring_const_stays_a_call() {
+    let files = [(
+        "main.emel",
+        "\
+const A: Int = if True { A } else { 0 }
+
+fn main() {
+  dbg(A)
+}
+",
+    )];
+    let (m, _) = lower_files_with_stats(&files, true);
+    let a = function(&m, "A");
+    let main = function(&m, "main");
+    assert_eq!(calls_in(&m, a, a), 1, "{}", dump(&m));
+    assert_eq!(calls_in(&m, main, a), 1, "{}", dump(&m));
+}
+
+/// Whether `e` contains the integer literal `value`.
+fn find_int(e: &Expr, value: i32, found: &mut bool) {
+    if let Expr::Lit(Lit::Int(n)) = e
+        && *n == value
+    {
+        *found = true;
+    }
+    e.for_each_child(&mut |c| find_int(c, value, found));
 }
 
 /// An indirect call is not expanded, whichever function contains it. `apply` itself is direct and
