@@ -12,7 +12,7 @@ related: []
 
 ## Summary
 
-Adds the coalescing operator `??` on values to the experimental feature `option-error-operators` (`[intro.experimental]`). `x ?? d` gives the fallback value `d` when `x` is `None` or `Err(_)`, and `x ?? fail e` fails with the error `e` there instead: the right operand of `??` may start with `fail` without parentheses. Both are shorthands for `match` that evaluate their right operand only when it is used. With postfix `?` and `?T?`, which turn the error of an expression into a value, they also apply to an expression that fails: `expr? ?? d`, `expr?T? ?? d`, and `expr? ?? fail e`. On a `Bool`, `||` already gives a fallback (`flag || d`) and a given error (`flag || (fail e)`), so `??` does not take a `Bool`.
+Adds the coalescing operator `??` on values to the experimental feature `option-error-operators` (`[intro.experimental]`). `x ?? d` gives the fallback value `d` when `x` is `None` or `Err(_)`, and `x ?? fail e` fails with the error `e` there instead: the right operand of `??` may start with `fail` without parentheses. Both are shorthands for `match` that evaluate their right operand only when it is used. With postfix `?` and `?T?`, which turn the error of an expression into a value, they also apply to an expression that fails: `expr? ?? d`, `expr?T? ?? d`, and `expr? ?? fail e`. On a `Bool`, `||` already gives a fallback (`flag || d`) and `if` a given error (`if !flag { fail e }`), so `??` does not take a `Bool`.
 
 ## Motivation
 
@@ -32,7 +32,7 @@ user = users.find(id) ?? fail NotFound(id:)
 
 A public boundary is where a domain error is needed most: W3203 warns when the E of a public declaration has `Option.Missing` or `Bool.Unmet` (`[error.fails]`), because the `?` of a caller cannot tell which `!` raised it. This proposal adds `?? fail e` to the help of W3203.
 
-On a `Bool`, `||` already does this: `is_positive(val) || (fail OutOfRange(number: val))` fails with `OutOfRange` when `is_positive(val)` is `False`.
+On a `Bool`, `if` already does this: `if !is_positive(val) { fail OutOfRange(number: val) }` fails with `OutOfRange` when `is_positive(val)` is `False`.
 
 ### 2. One error for a group of lookups
 
@@ -69,7 +69,7 @@ port = env.get("PORT") match {
 ### What the current specification already allows
 
 - `Option.or_fail(opt, err)` (`[api.option]`) gives the same result as `opt ?? fail err`, except that `err` is evaluated first. Constructing an error is usually cheap, so for one `Option` value `?? fail` is a notation. What it adds is `Result`, an expression that fails through `expr? ?? fail e`, and a form that sits in the same expressions as postfix `!` and `?` without a pipe.
-- On a `Bool`, `flag || (fail e)` already fails with `e` when `flag` is `False`: `fail e` has type `Never`, which `||` takes as its right operand. The parentheses are needed because `fail` starts an `expr`, not an `and_expr` (Open questions).
+- On a `Bool`, `if !flag { fail e }` already fails with `e` when `flag` is `False` (`[fn.if]`), and this proposal suggests that form. `flag || (fail e)` fails in the same case: `fail e` has type `Never`, which `||` takes as its right operand. The parentheses are needed because `fail` starts an `expr`, not an `and_expr` (Open questions).
 - `Option.or` and `Result.or` give the same result as `??` when the fallback is a value that is already computed. They stay unchanged next to the operator: as ordinary functions they can be passed as function values without writing an anonymous function.
 
 ### The reasons `option-error-operators` gives against `expr!(Err)`
@@ -90,7 +90,7 @@ The operator acts on a value. Together with postfix `!` and `?` of `option-error
 
 - `??` is the coalescing operator. Its right operand says where the absence ends: a value rejoins it to normal completion, and `fail e` diverts it into `fails`.
 - `Option.Missing` and `Bool.Unmet` have no fields, so they carry in `fails` what `None` and `False` carry as values: nothing. The postfix operators therefore lose nothing. `??` replaces an absence that carries nothing, except an `Err(_)`, whose error it discards, as `Result.or` does.
-- On a `Bool`, `||` is the replacement: `flag || d` gives `d` on `False`, and `flag || (fail e)` fails with `e`, so `??` does not take a `Bool` (Alternative 6).
+- On a `Bool`, `flag || d` gives `d` on `False`, and `if !flag { fail e }` fails with `e`, so `??` does not take a `Bool` (Alternative 6).
 
 With postfix `?` and `?T?`, which rejoin one error in the `fails` of an expression as a value (`Option.Missing` as `None`, `Bool.Unmet` as `False`, the named `T` as `Err(_)`), `??` writes each of the four combinations of where the absence is and what replaces it:
 
@@ -100,7 +100,7 @@ With postfix `?` and `?T?`, which rejoin one error in the `fails` of an expressi
 | An error in the `fails` of an expression | `expr? ?? d`, `expr?T? ?? d` | `expr? ?? fail e`, `expr?T? ?? fail e` |
 
 - `Err(_)` in the row "A value" is usually a failure that `?T?` turned into a `Result`: standard library APIs fail rather than return `Result` (`[lib.api-rules]`). So `Int.parse(s)?ParseError? ?? 0` gives `0`, and `Int.parse(s)?ParseError? ?? fail Invalid(input: s)` fails with `Invalid`, in place of a `ParseError`. The name in `?T?` says which error is discarded.
-- The cases that a cell leaves out are written otherwise: `||` to give a value or an error on `False`, `escape` for an error that the new error needs to look at, and `escape` for an expression whose `fails` has both `Option.Missing` and `Bool.Unmet`.
+- The cases that a cell leaves out are written otherwise: `||` to give a value on `False` and `if` to give an error, `escape` for an error that the new error needs to look at, and `escape` for an expression whose `fails` has both `Option.Missing` and `Bool.Unmet`.
 
 ```emel
 user = users.find(id) ?? fail NotFound(id:)
@@ -163,7 +163,7 @@ On `Result[A, F]`, `Ok(v)` produces `v`, and `Err(_)` produces `d` or fails with
 When `d` has type `Option[A]` for `x: Option[A]`, or `Result[A, G]` for `x: Result[A, F]`, `x ?? d` keeps the value of `x` instead of taking out its contents: `Some(v)` produces `Some(v)`, `Ok(v)` produces `Ok(v)`, and `None` and `Err(_)` produce `d`. This is what lets `a ?? b ?? c`, read `(a ?? b) ?? c`, give the contents of the first of `a` and `b` that is present, or `c`.
 
 - `x` is evaluated first, and `d` or `e` only when `x` is `None` or `Err(_)` (`[dyn.order]`).
-- `??` does not apply to `Bool` (E3208): `flag || d` already gives `d` on `False`, `flag || (fail e)` fails with `e`, and `if !flag { d }` runs `d` on `False` for its errors and effects (Alternative 6).
+- `??` does not apply to `Bool` (E3208): `flag || d` already gives `d` on `False`, and `if !flag { ... }` runs its block on `False`, for a given error (`if !flag { fail e }`) or for the errors and effects of a fallback (Alternative 6).
 - The operand of `fail` in `x ?? fail e` is an error value, as for any `fail` (`[error.fail]`): a value that is not of an error type is E3202.
 - When `x` has type `Never`, the whole has type `Never`, and `d` or `e` is never evaluated.
 - The left operand is a value, not an expression that fails: when it is neither `Option`, `Result` nor `Never`, it is E3208. When postfix `?` applies to it and gives a type that the operator takes, the help suggests `?` first (`expr? ?? d`), or `?T?` naming an error of the left operand (`expr?T? ?? d`).
@@ -182,9 +182,9 @@ When `d` has type `Option[A]` for `x: Option[A]`, or `Result[A, G]` for `x: Resu
 
 ## Diagnostics
 
-- [ ] `E3208`: the left operand of `??` is not `Option`, `Result`, or `Never`. For `Bool`, the help suggests `flag || d` when `d` has type `Bool`, `flag || (fail e)` for `?? fail e`, and `if` otherwise. When postfix `?` applies to the left operand (`[error.escape]`) and gives a type that the operator takes, the help suggests `?` first (`expr? ?? d`), or `?T?` naming an error of the left operand (`expr?T? ?? d`)
+- [ ] `E3208`: the left operand of `??` is not `Option`, `Result`, or `Never`. For `Bool`, the help suggests `flag || d` when `d` has type `Bool`, `if !flag { fail e }` for `?? fail e`, and `if` otherwise. When postfix `?` applies to the left operand (`[error.escape]`) and gives a type that the operator takes, the help suggests `?` first (`expr? ?? d`), or `?T?` naming an error of the left operand (`expr?T? ?? d`)
 - [ ] `E3111` (existing): a call to the name of a loop expression in the left operand of `??`, with a label that names the operator
-- [ ] `W3203` (`option-error-operators`): the help suggests giving a named error in place of `!` with `opt ?? fail e` or `flag || (fail e)`, besides `escape`
+- [ ] `W3203` (`option-error-operators`): the help suggests giving a named error in place of `!` with `opt ?? fail e` or `if !flag { fail e }`, besides `escape`
 
 ## Compatibility
 
@@ -199,14 +199,14 @@ When `d` has type `Option[A]` for `x: Option[A]`, or `Result[A, G]` for `x: Resu
 ## Implementation
 
 - Lexer: token `??`. Parser: `??` in `pipe_expr`, with an optional `fail` at the start of its right operand.
-- Type checker: the rules above, with E3208 and its helps; the left operand of `??` is not a tail position for E3111; the help of W3203 names `?? fail e` and `|| (fail e)`.
+- Type checker: the rules above, with E3208 and its helps; the left operand of `??` is not a tail position for E3111; the help of W3203 names `?? fail e` and `if !flag { fail e }`.
 - Lowering: expand `??` into `match`, with `fail` in the arm of `?? fail e`. No target needs a change at run time.
 
 ## Alternatives
 
 1. **A separate binary divert operator `!!` (`x !! e`)** (an earlier version of this proposal):
    - `x !! e` would fail with `e` in place of `None`, `False` or `Err(_)`, pairing with postfix `!` as `??` pairs with postfix `?`: the first character would say where the absence ends, and a doubled character that the operator is given what replaces it.
-   - Rejected because of its lexical costs, which `?? fail e` does not have: `!!` at the start of a line is two unary `!` and starts a new statement, so a given error could not end a pipeline broken before each operator; `opt!!` would read as `opt` followed by `!!`, so postfix `!` twice is `(opt!)!`; `!!x` would be two unary `!` in operand position and the binary operator after an operand; and `x!!! e` would read as `x !! (!e)`. `?? fail e` needs only an optional `fail` in the grammar, and `??` at the start of a line continues the previous one. On a `Bool`, which `!!` would also take, `flag || (fail e)` writes the same.
+   - Rejected because of its lexical costs, which `?? fail e` does not have: `!!` at the start of a line is two unary `!` and starts a new statement, so a given error could not end a pipeline broken before each operator; `opt!!` would read as `opt` followed by `!!`, so postfix `!` twice is `(opt!)!`; `!!x` would be two unary `!` in operand position and the binary operator after an operand; and `x!!! e` would read as `x !! (!e)`. `?? fail e` needs only an optional `fail` in the grammar, and `??` at the start of a line continues the previous one. On a `Bool`, which `!!` would also take, `if !flag { fail e }` writes the same.
    - `!!` on an expression that fails (`expr !! e` in place of the `Option.Missing` or `Bool.Unmet` that `expr` raises) was rejected before that, because only postfix `!` raises those two errors, so the left operand would almost always be `x!` or a block of `!`.
 2. **Four operators `??`, `!!`, `?!` and `!?`, one for each combination**:
    - `expr ?! e` would fail with `e` in place of a failure, and `expr !? d` would give `d` in place of one.
@@ -222,7 +222,7 @@ When `d` has type `Option[A]` for `x: Option[A]`, or `Result[A, G]` for `x: Resu
    - At the rank of `|>` without the typing rule for a right operand of type `Option[A]`: the chain `a ?? b ?? c` would be a type error, and would be written `a ?? (b ?? c)`.
    - At the rank of `||`, left associative together with it: left open (Open questions).
 6. **`??` on `Bool`**:
-   - Rejected because `||` already is the fallback of a `Bool`. Taking `True` as `Some(())` and `False` as `None`, `flag ?? d` with `d: Bool` would be what the typing rule for a right operand of type `Option[A]` gives: `flag` when it is `True`, and `d` otherwise. That is `flag || d`, which evaluates `d` only when needed (`[fn.operator]`). Taking out the contents instead, as postfix `!` does, `d` would have to be `()`, and `flag ?? d` would be `if !flag { d }`. A given error is `flag || (fail e)`.
+   - Rejected because `||` already is the fallback of a `Bool`. Taking `True` as `Some(())` and `False` as `None`, `flag ?? d` with `d: Bool` would be what the typing rule for a right operand of type `Option[A]` gives: `flag` when it is `True`, and `d` otherwise. That is `flag || d`, which evaluates `d` only when needed (`[fn.operator]`). Taking out the contents instead, as postfix `!` does, `d` would have to be `()`, and `flag ?? d` would be `if !flag { d }`. A given error is `if !flag { fail e }`.
    - In the same reading, `a && b` is `{ a!; b! }?` when neither operand raises `Option.Missing`: `&&` continues while the values are present, as the statements of a block do, and `||` gives what replaces an absent one.
 7. **Functions only (`Option.or`, `Option.or_fail`, a new `Bool.or_fail`)**:
    - They evaluate the fallback before the call, and need a pipe or nested calls inside `!` and `?` chains.
@@ -247,6 +247,6 @@ When `d` has type `Option[A]` for `x: Option[A]`, or `Result[A, G]` for `x: Resu
 ## Open questions
 
 - **Whether `??` takes the rank of `||` instead of `|>`**: this proposal gives it Rank 8, the rank of `|>`, so that a fallback can end a pipeline. At Rank 7, left associative together with `||` (`or_expr = and_expr { "||" and_expr | "??" [ "fail" ] and_expr }`), `??` would share the rank of `||`, the fallback of a `Bool` (Alternative 6). `|>` would stay the only operator of Rank 8, `opt ?? d |> f` would still be `(opt ?? d) |> f`, and `x ?? a || b` would be `(x ?? a) || b` rather than `x ?? (a || b)`. In exchange, a fallback could not end a pipeline without parentheses: `xs |> List.first ?? 0` would be `xs |> (List.first ?? 0)`, a type error (E3208), written `(xs |> List.first) ?? 0` instead, and `x |> f ?? d |> g` would be `x |> (f ?? d) |> g`.
-- **Whether the right operand of `||`, and that of `&&`, may also start with `fail`**: `flag || fail e` is E1102 today, and is written `flag || (fail e)`. Allowing `"||" [ "fail" ] and_expr` would write a given error on a `Bool` as `?? fail e` writes it on an `Option` or a `Result`, with no change to typing: `fail e` has type `Never`, which `||` already takes. `"&&" [ "fail" ] cmp_expr` would come with it: `banned && fail Banned(id:)` fails with `Banned` when `banned` is `True`, the case that `||` writes negated (`!banned || fail Banned(id:)`). Its value is `False` whenever it completes, so it is written as a statement, whose value is discarded (`[fn.block]`); `banned && (fail e)` is accepted today, so typing does not change either. Whether they belong to the experimental feature or to the language without it is part of the question. `ensure` (#1054) also writes the `||` form, as a statement that ends the block (`ensure c else { fail e }`).
+- **Whether the right operand of `||`, and that of `&&`, may also start with `fail`**: `flag || fail e` is E1102 today, and is written `flag || (fail e)`. Allowing `"||" [ "fail" ] and_expr` would write a given error on a `Bool` as `?? fail e` writes it on an `Option` or a `Result`, with no change to typing: `fail e` has type `Never`, which `||` already takes. `"&&" [ "fail" ] cmp_expr` would come with it: `banned && fail Banned(id:)` fails with `Banned` when `banned` is `True`, the case that `||` writes negated (`!banned || fail Banned(id:)`). Its value is `False` whenever it completes, so it is written as a statement, whose value is discarded (`[fn.block]`); `banned && (fail e)` is accepted today, so typing does not change either. Whether they belong to the experimental feature or to the language without it is part of the question. The author prefers `if` for both (`if !flag { fail e }`, `if banned { fail e }`), the form of `[fn.if]`, so the helps of this proposal suggest `if`, and dropping the parentheses would mainly serve code that already writes `||` or `&&` there. `ensure` (#1054) also writes the `||` form, as a statement that ends the block (`ensure c else { fail e }`).
 
 ## Decision
