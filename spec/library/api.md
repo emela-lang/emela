@@ -822,6 +822,18 @@ Used with `import Std.Queue.{Queue}` (`[task.queue]`).
 | `Queue` (handler) | `@intrinsic handler Queue[A](capacity: Int): Queue[A]` | intrinsic | Makes an empty queue. Its release does nothing |
 | `QueueClosed` | `error QueueClosed` | Emela | The queue is closed (and, for `take`, empty) |
 
+### Std.RequestQueue (`std/request_queue.emel`) `[api.std.request-queue]`
+
+Used with `import Std.RequestQueue.{RequestQueue}` (`[task.request-queue]`).
+
+| Declaration | Signature | Implementation | Description |
+|---|---|---|---|
+| `RequestQueue` (effect) | `@intrinsic effect RequestQueue[Q, A] { suspend fn ask(request: Q) -> A fails RequestQueueClosed; suspend fn take() -> Pending[Q, A] fails RequestQueueClosed; fn poll() -> Option[Pending[Q, A]]; fn reply(to: Pending[Q, A], value: A) -> Bool; fn is_open(pending: Pending[Q, A]) -> Bool; fn size() -> Int; fn close() -> () }` | built-in | Requests in order, up to a capacity, each waiting for one reply. `size` is the number of requests not taken |
+| `RequestQueue` (handler) | `@intrinsic handler RequestQueue[Q, A](capacity: Int): RequestQueue[Q, A]` | intrinsic | Makes an empty request queue. Its release does nothing |
+| `Pending` | `@external type Pending[Q, A] uses RequestQueue[Q, A]` | runtime | A request taken from a request queue, open or closed. A capability-bound type of RequestQueue: cannot leave the with of the request queue |
+| `request` | `request[Q, A](pending: Pending[Q, A]) -> Q` | intrinsic | The value the request was asked with |
+| `RequestQueueClosed` | `error RequestQueueClosed` | Emela | The request queue is closed (and, for `take`, empty) |
+
 ### Std.Http (`std/http.emel`, `std/http.mjs`) `[api.std.http]`
 
 The client effect, its errors, and the entry adapter for HTTP services. Requests and responses are in `[api.std.http.request]` and `[api.std.http.response]`. Requests and responses are values, and the functions on top of send can be tested without a handler.

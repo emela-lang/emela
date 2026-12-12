@@ -1,8 +1,8 @@
 # 11. Concurrency `[task]`
 
-The unit of concurrent work is the task. A task is started only through the capability of a with item that bounds its lifetime: `Task.Group` for tasks whose results are awaited, and `Task.Background` for tasks whose results are not. There is no dedicated syntax for asynchrony or concurrency (async, await). The tools are in `Std.Task` (Task, TaskGroup, Spawn, Group, Background), `Std.Deferred`, `Std.Semaphore`, `Std.Queue`, `Std.Exit` and `Std.Cause`.
+The unit of concurrent work is the task. A task is started only through the capability of a with item that bounds its lifetime: `Task.Group` for tasks whose results are awaited, and `Task.Background` for tasks whose results are not. There is no dedicated syntax for asynchrony or concurrency (async, await). The tools are in `Std.Task` (Task, TaskGroup, Spawn, Group, Background), `Std.Deferred`, `Std.Semaphore`, `Std.Queue`, `Std.RequestQueue`, `Std.Exit` and `Std.Cause`.
 
-The handlers `Group`, `Background`, `Deferred`, `Semaphore` and `Queue`, and `join` and `attempt`, are `@intrinsic` and implemented by the runtime, because they need operations that cannot be written in Emela:
+The handlers `Group`, `Background`, `Deferred`, `Semaphore`, `Queue` and `RequestQueue`, and `join`, `attempt` and `request`, are `@intrinsic` and implemented by the runtime, because they need operations that cannot be written in Emela:
 
 - Interrupting a task and unwinding the releases of the withs along the way (11.5). An Emela continuation can only be resumed once with `resume(v)`, and there is no way to discard a waiting continuation and unwind it.
 - Receiving a task's defect, stopping its siblings, and turning it into a value with attempt (11.6). A defect can be observed only at a boundary (7.5).
@@ -340,3 +340,60 @@ with jobs = Queue(capacity: 100), tasks = Task.Group {
   - `try_offer` returns False.
 - Its release does nothing, for the reason given for Deferred (11.8).
 - A Queue is a mutable container (14.6). dbg shows the capability as `<queue>`.
+
+## 11.11 RequestQueue `[task.request-queue]`
+
+A RequestQueue passes requests between tasks in order, and each request waits for one reply. The task that takes a request replies to it when it chooses, so requests can be replied to in an order other than the order they were asked in.
+
+```emel
+@intrinsic
+pub effect RequestQueue[Q, A] {
+  suspend fn ask(request: Q) -> A fails RequestQueueClosed
+  suspend fn take() -> Pending[Q, A] fails RequestQueueClosed
+  fn poll() -> Option[Pending[Q, A]]
+  fn reply(to: Pending[Q, A], value: A) -> Bool
+  fn is_open(pending: Pending[Q, A]) -> Bool
+  fn size() -> Int
+  fn close() -> ()
+}
+
+@intrinsic
+pub handler RequestQueue[Q, A](capacity: Int): RequestQueue[Q, A]
+
+@external
+pub type Pending[Q, A] uses RequestQueue[Q, A]
+
+@intrinsic
+pub fn request[Q, A](pending: Pending[Q, A]) -> Q
+
+pub error RequestQueueClosed
+```
+
+```emel
+with desk = RequestQueue(capacity: 10), tasks = Task.Group {
+  tasks.start(|| serve(desk))
+  answer = desk.ask(question)
+}
+```
+
+- `with d = RequestQueue(capacity: c)` makes an empty request queue that holds up to c requests that are not taken, closed ones included. c less than 1 is a defect (`request queue needs a capacity of at least 1, but got 0`). Its type arguments are inferred (`[effect.with]`), or written (`RequestQueue[Query, Answer](capacity: 100)`).
+- `d.ask(request)` adds a request with the value request at the end of d, and waits until the request is replied to. The value of the reply is the value of the call. While d holds c requests, it first waits for room.
+- `d.take()` removes the request at the front of d and returns it as a pending request, a value of `Pending[Q, A]`. While d is empty, it waits. `d.poll()` removes the request at the front and returns it as `Some`, or returns `None` if d is empty. poll does not suspend.
+- Tasks that wait for room to ask and tasks that wait to take are each served in the order they started to wait. A request asked while tasks wait to take goes to the first of them. When a request is taken while tasks wait for room to ask, the request of the first of them is added at the end. The requests therefore come out in the order their asks started.
+- `p.request()` is the value p was asked with.
+- A request is open while its ask waits for the reply. It closes when it is replied to, and when the task that asked is interrupted while it waits. Nothing else closes it.
+- `d.reply(p, value)` replies to p and returns True if p is open. The task that asked resumes at a later suspension point of the task that replied (11.1), with value as the value of its ask. It no longer waits, so an interruption that arrives before it resumes takes effect at its next suspension point, and the value is not lost. If p is closed, reply does nothing and returns False: a second reply to the same pending request, and a reply after the task that asked was interrupted, return False. reply does not suspend.
+- p MUST be a pending request taken from d. Giving `reply` or `is_open` of d a pending request taken from another request queue is a defect (``a pending request of another request queue was given to `reply` ``, with `is_open` in place of `reply` for is_open). The types do not tell the two apart: the type of the parameter of an operation does not record a capability.
+- `d.is_open(p)` is True if p is open, and False otherwise. It does not suspend. It lets the task that took p skip work for a request that no one waits for any more. Another task can run between `is_open` and a later reply, so `is_open` cannot be used to check and reply atomically; the value of reply tells whether the reply reached the task that asked.
+- A task interrupted while `take` waits for a request (while d is empty) leaves the line of tasks waiting to take, and takes no request. A task interrupted while it waits for room to ask leaves that line, and its request is not added. A task interrupted while its request is in d or taken does not take the request back: the request closes, and it stays in d until it is taken, so the task that takes requests sees every request that was added and decides with `is_open` what to do with a closed one. The interruption takes effect there (11.5).
+- A request that is never replied to keeps its ask waiting. The task that asked is interrupted when its group ends, as a task waiting on a Deferred that no one fills is (11.8). A task that must not wait that long asks inside `Task.timeout` or `race` (11.4); when they interrupt the ask, its request closes.
+- ask fails only with RequestQueueClosed. The task that takes a request cannot make the ask fail: an answer that can be a failure is a value of A, such as an enum with a variant for success and variants for failures.
+- `d.size()` is the number of requests in d, closed ones included.
+- `d.close()` closes d. Closing a closed request queue does nothing. After d is closed:
+  - the requests already in d stay, and `take` and `poll` return them in order; the asks that wait for replies keep waiting, whether their requests are in d or taken;
+  - `take` on d when it is empty fails with RequestQueueClosed, and so do the tasks waiting to take when d is closed;
+  - `ask` fails with RequestQueueClosed and adds nothing, and so do the tasks waiting for room to ask when d is closed; their requests are not added;
+  - `reply` and `is_open` work as before.
+- `Pending[Q, A]` is a capability-bound type of `RequestQueue[Q, A]` (9.4): a pending request lives only while the capability of d does, and cannot leave the with of d (8.6). Inside it, a pending request is a value: it can be kept in State, held in a list, and passed to another task.
+- Its release does nothing, for the reason given for Deferred (11.8).
+- A RequestQueue is a mutable container (14.6). dbg shows the capability as `<request queue>`, and a pending request as `<external Pending>` (10.6).

@@ -40,6 +40,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | unwind | 巻き戻す（継続） | Running releases while a computation is abandoned |
 | semaphore, permit | セマフォ、許可 | A Semaphore and what a task takes from it to run ([task.semaphore]) |
 | queue, capacity, close (a queue) | キュー、容量、閉じる | A Queue, how many values it holds, and saying no more values will come ([task.queue]) |
+| request queue, ask, take (a request), reply, pending request | 依頼キュー、依頼する、依頼の受け取り、返事、返事待ちの依頼 | A RequestQueue, putting a request in it and waiting for the reply, taking a request out of it, replying to a request, and a request taken from a request queue, open or closed ([task.request-queue]) |
 | wrap around | 巻き戻る（整数のあふれ） | Two's complement overflow ([target.number]) |
 | requirement | 依存（ハンドラ） | See requires(H) above |
 | version requirement | 要求（Pome の version） | The minimum version a `Pome.toml` asks for ([module.pome]) |
