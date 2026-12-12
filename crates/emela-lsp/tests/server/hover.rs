@@ -639,3 +639,124 @@ fn hover_shows_mixed_effect_sets() {
     );
     client.shutdown();
 }
+
+/// Hover on a handler whose init takes capability parameters lists those sets by parameter name in
+/// `uses { ... }`, without colliding with the handler's type parameters (`[lsp.hover]`, #1067,
+/// #1074). Inside an inner handler, the outer handler's type parameters are shown by name.
+#[test]
+fn hover_in_handler_init_and_inner_handlers() {
+    let src = "effect Files {
+  fn size() -> Int
+}
+
+effect Log {
+  fn info(m: String) -> ()
+}
+
+handler Plain(n: Int): Log {
+  init(fs: use Files) { Self(n: fs.size()) }
+  fn info(m) { () }
+}
+
+effect ReadFile {
+  fn read() -> Int
+}
+
+effect Cell[A] {
+  fn get() -> A
+}
+
+effect Store[A] {
+  handler Open(key: A): ReadFile
+}
+
+handler Wrap[A](inner: use ReadFile, key: A): ReadFile {
+  init(s: use Store[A], key: A) {
+    c <- Cell[A]
+    _ = c.get()
+    Self(inner: s.Open(key), key:)
+  }
+
+  fn read() { self.inner.read() }
+}
+
+effect Maker[A] {
+  handler Make(key: A): ReadFile
+}
+
+handler Gen[A]: Maker[A] {
+  handler Make(key: A): ReadFile {
+    init(key: A) {
+      k = key
+      Self(key: k)
+    }
+
+    fn read() { 0 }
+  }
+}
+
+fn use_wrap(store: use Store[Int]) -> Int uses { store, Cell[Int] } {
+  with w = Wrap(s: store, key: 1) { w.read() }
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    // Non-generic handler: init capability parameter is named `fs`, not `'0`.
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 8, 9)),
+        "```emela\nhandler Plain(n: Int): Log\ninit(fs: use Files)\nuses { fs }\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 9, 8)),
+        "```emela\nfs: use Files\ncapabilities: fs\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 9, 40)),
+        "```emela\nInt\nuses { fs }\n```"
+    );
+    // Generic handler: `uses` names both `Cell[A]` (type param `A`) and `s` (init cap param).
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 25, 9)),
+        "```emela\nhandler Wrap[A](inner: use ReadFile, key: A): ReadFile\ninit(s: use Store[A], key: A)\nuses { Cell[A], s }\n```"
+    );
+    // On a `with` item: type arguments are substituted, init capability param keeps its name.
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 51, 12)),
+        "```emela\nhandler Wrap[Int](inner: use ReadFile, key: Int): ReadFile\ninit(s: use Store[Int], key: Int)\nuses { Cell[Int], s }\n```"
+    );
+    // Inside `Wrap[A]`'s init: `s.Open` shows `A` for the type param and `s` for the cap set.
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 29, 19)),
+        "```emela\nfn(A) -> use ReadFile uses { s }\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 29, 25)),
+        "```emela\nkey: A\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 26, 7)),
+        "```emela\ns: use Store[A]\ncapabilities: s\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 26, 25)),
+        "```emela\nkey: A\n```"
+    );
+    // Inside an inner handler of `Gen[A]`: `A` is named by the outer handler's type parameter.
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 41, 10)),
+        "```emela\nkey: A\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 42, 6)),
+        "```emela\nk: A\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 42, 11)),
+        "```emela\nkey: A\n```"
+    );
+    client.shutdown();
+}
