@@ -4,7 +4,7 @@
 //! a loop, or change the counter that a loop walks, so their contracts name the loop they apply to
 //! and the evaluations they move instead of an equation between expressions.
 //!
-//! The module has one implemented transformation:
+//! The module has two implemented transformations:
 //!
 //! - **Unswitching**: an `if` inside a loop whose condition is invariant is lifted around the loop,
 //!   so the test runs once. [`unswitch`] performs it for the bounds test that
@@ -12,6 +12,10 @@
 //!   the test guards out of the loop with it. One call removes every invariant bounds test the
 //!   per-function copy budget can afford, including the tests in the loops a previous unswitch
 //!   created, so the pass reaches its own fixed point inside that call.
+//! - **Loop-invariant variables**: a loop variable that every `Recur` of its loop passes back as
+//!   itself is removed, and the loop body reads its init instead. [`invariant_vars`] performs it
+//!   for every loop, the ones loopification builds and the ones the fusion laws build; its
+//!   contract is in [`invariant`].
 //!
 //! Two transformations are reserved for later work:
 //!
@@ -69,6 +73,10 @@ use rustc_hash::FxHashSet;
 use crate::intrinsics::Builtin;
 use crate::ir::{BinOp, Expr, Lit, Local, Module, OpTy};
 use crate::opt::{PassStats, each_body};
+
+mod invariant;
+
+pub(in crate::opt) use invariant::invariant_vars;
 
 /// The largest loop body the pass unswitches, in expressions. The body is copied once, so the
 /// budget keeps a function from doubling its size for a test that is cheap next to it. It fits
