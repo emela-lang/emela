@@ -163,7 +163,7 @@ trait Encode {
 | Immediate | The effects do not suspend (9.5) | Not allowed (determined automatically) |
 | Capability | The type is a capability type `use E` (8.2) | Not allowed (determined automatically) |
 
-- Capability has no functions. It is satisfied only by `use E`, where E is an effect or a label, with its type arguments. A type that contains a capability type (`List[use Db]`, `(use Db, Int)`) and a function type do not satisfy it.
+- Capability has no functions. It is satisfied only by `use E`, where E is an effect, with its type arguments (a label has no capabilities, `[effect.label]`). A type that contains a capability type (`List[use Db]`, `(use Db, Int)`) and a function type do not satisfy it.
 - Capability is satisfied by capability types, not by capability-bound types (9.4). `[C: Capability]` is decided at each call with the set of the capability passed.
 - Capability can be put only on an ordinary type parameter. Putting it on an error set or effect set type parameter is a compile error (E4408).
 - An impl of Capability or Immediate is a compile error (E3312).
