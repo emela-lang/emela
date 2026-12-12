@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Look up the specification (`spec/`) and check proposals (`proposals/`) of this repository.
+# The tool is the Emela program in tools/spec; run `scripts/spec` without arguments for its usage.
+root=$(cd "$(dirname "$0")/.." && pwd)
+exec emela run "$root/tools/spec" -- --root "$root" "$@"

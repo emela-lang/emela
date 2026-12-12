@@ -1,0 +1,194 @@
+# The text of a proposal: its front matter between two lines `---`, and its sections `## ...`.
+
+import Text
+
+## A value of the front matter: one string, or a list written `[a, b]`.
+pub enum Value {
+  Scalar(String)
+  Items(List[String])
+}
+
+fn front_lines(lines: List[String]) -> List[String] {
+  lines match {
+    ["---", ..rest] -> List.find_index(rest, |l| l == "---")
+      |> Option.map(|end| List.take(rest, end))
+      |> Option.or([])
+    _ -> []
+  }
+}
+
+fn parse_value(raw: String) -> Value {
+  # A comment starts at a `#` after white space, so `emela-lang/emela#380` is a value.
+  v = String.trim(List.head(String.split(raw, " #")) |> Option.or(""))
+  if String.starts_with(v, "[") && String.ends_with(v, "]") {
+    inner = Text.drop_last_chars(Text.drop_chars(v, 1), 1)
+    Items(
+      String.split(inner, ",")
+        |> List.map(|x| Text.unquote(String.trim(x)))
+        |> List.filter(|x| x != ""),
+    )
+  } else {
+    Scalar(Text.unquote(v))
+  }
+}
+
+## The fields of the front matter of `text`, in order.
+pub fn meta(text: String) -> List[(String, Value)] {
+  front_lines(String.split(text, "\n"))
+    |> List.filter_map(|line| {
+      String.split(line, ":") match {
+        [key, first, ..rest] -> Some(
+          (String.trim(key), parse_value(List.join(List.append([first], rest), ":"))),
+        )
+        _ -> None
+      }
+    })
+}
+
+## Whether `text` starts with a front matter.
+pub fn has_front_matter(text: String) -> Bool {
+  String.starts_with(text, "---\n") && List.length(front_lines(String.split(text, "\n"))) > 0
+}
+
+## The string of the field `key`, or `""` when it is missing or a list.
+pub fn scalar(fields: List[(String, Value)], key: String) -> String {
+  List.find(fields, |(k, _)| k == key) match {
+    Some((_, Scalar(v))) -> v
+    _                    -> ""
+  }
+}
+
+## The list of the field `key`, or `[]` when it is missing or a string.
+pub fn items(fields: List[(String, Value)], key: String) -> List[String] {
+  List.find(fields, |(k, _)| k == key) match {
+    Some((_, Items(vs))) -> vs
+    _                    -> []
+  }
+}
+
+## The names in `touches`, without the mark `(new)`.
+pub fn touched(fields: List[(String, Value)]) -> List[String] {
+  items(fields, "touches") |> List.map(|t| String.trim(List.join(String.split(t, "(new)"), "")))
+}
+
+## The span of the section `## heading`: the index of its heading line, and the index of the line
+## where its body ends (the next `## ` heading, or the number of lines).
+fn section_span(lines: List[String], heading: String) -> Option[(Int, Int)] {
+  List.find_index(lines, |l| l == "## #{heading}") |> Option.map(|at| {
+    after = List.drop(lines, at + 1)
+    end = List.find_index(after, |l| String.starts_with(l, "## "))
+      |> Option.map(|k| at + 1 + k)
+      |> Option.or(List.length(lines))
+    (at, end)
+  })
+}
+
+## The lines of the body of the section `## heading`, or `None` when there is no such section.
+pub fn section_lines(text: String, heading: String) -> Option[List[String]] {
+  lines = String.split(text, "\n")
+  section_span(lines, heading)
+    |> Option.map(|(at, end)| List.take(List.drop(lines, at + 1), end - at - 1))
+}
+
+## Whether the section "Open questions" has an item (a line `- ` followed by text).
+pub fn has_open_questions(text: String) -> Bool {
+  section_lines(text, "Open questions")
+    |> Option.or([])
+    |> List.any(|line| {
+      String.starts_with(line, "- ")
+        && (String.chars(line) match {
+          [_, _, c, ..] -> c != " " && c != "\t"
+          _             -> False
+        })
+    })
+}
+
+## `text` with `key: value` in the front matter, replacing the field or adding it at the end of the
+## front matter. An empty `value` is written `key:`.
+pub fn set_field(text: String, key: String, value: String) -> String {
+  line = if value == "" { "#{key}:" } else { "#{key}: #{value}" }
+  lines = String.split(text, "\n")
+  n = List.length(front_lines(lines))
+  front = List.take(List.drop(lines, 1), n)
+  rest = List.drop(lines, n + 1)
+  fields = if List.any(front, |l| String.starts_with(l, "#{key}:")) {
+    List.map(front, |l| if String.starts_with(l, "#{key}:") { line } else { l })
+  } else {
+    List.append(front, [line])
+  }
+  List.join(List.flatten([["---"], fields, rest]), "\n")
+}
+
+## `text` with `body` as the body of the section `## heading`, adding the section at the end when
+## it is missing. An empty `body` leaves the section empty.
+pub fn set_section(text: String, heading: String, body: String) -> String {
+  lines = String.split(text, "\n")
+  middle = if body == "" { [""] } else { ["", body, ""] }
+  section_span(lines, heading) match {
+    Some((at, end)) -> List.join(
+      List.flatten([List.take(lines, at + 1), middle, List.drop(lines, end)]),
+      "\n",
+    )
+    None -> String.concat([trim_end_newlines(text), "\n\n## #{heading}\n\n", body, "\n"])
+  }
+}
+
+fn trim_end_newlines(text: String) -> String {
+  if String.ends_with(text, "\n") { trim_end_newlines(Text.drop_last_chars(text, 1)) } else { text }
+}
+
+## The section "Summary" on one line.
+pub fn summary(text: String) -> String {
+  section_lines(text, "Summary") |> Option.or([]) |> List.join("\n") |> Text.words |> List.join(" ")
+}
+
+## Whether `pr` names a pull request: its number in this repository (`380`), or a number in a named
+## repository (`emela-lang/emela#380`).
+pub fn is_pr(pr: String) -> Bool {
+  String.split(pr, "#") match {
+    [n]       -> Text.is_digits(n)
+    [repo, n] -> String.contains(repo, "/") && Text.is_digits(n)
+    _         -> False
+  }
+}
+
+const SAMPLE: String = "---\ntitle: \"A: b\"\nstatus: draft # a comment\npr: emela-lang/emela#380\ntouches: [effect.handler, ext.c-host (new)]\nrequires: []\n---\n\n# A\n\n## Summary\n\nOne\nline.\n\n## Open questions\n\n- Which?\n\n## Decision\n"
+
+@test
+fn the_front_matter_is_read() {
+  fields = meta(SAMPLE)
+  assert scalar(fields, "title") == "A: b"
+  assert scalar(fields, "status") == "draft"
+  assert scalar(fields, "pr") == "emela-lang/emela#380"
+  assert touched(fields) == ["effect.handler", "ext.c-host"]
+  assert items(fields, "requires") == []
+  assert scalar(fields, "missing") == ""
+}
+
+@test
+fn sections_are_read_and_written() {
+  assert summary(SAMPLE) == "One line."
+  assert has_open_questions(SAMPLE)
+  cleared = set_section(SAMPLE, "Open questions", "")
+  assert !has_open_questions(cleared)
+  decided = set_section(cleared, "Decision", "Because.")
+  assert section_lines(decided, "Decision") == Some(["", "Because.", ""])
+  assert String.contains(decided, "## Open questions\n\n## Decision\n\nBecause.\n")
+}
+
+@test
+fn fields_are_replaced_or_added() {
+  t = set_field(set_field(SAMPLE, "status", "accepted"), "decided", "2026-12-13")
+  fields = meta(t)
+  assert scalar(fields, "status") == "accepted"
+  assert scalar(fields, "decided") == "2026-12-13"
+  assert String.starts_with(t, "---\ntitle:")
+}
+
+@test
+fn pull_requests_are_numbers_or_named() {
+  assert is_pr("380")
+  assert is_pr("emela-lang/emela#380")
+  assert !is_pr("")
+  assert !is_pr("#380")
+}

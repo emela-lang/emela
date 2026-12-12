@@ -1,0 +1,603 @@
+# Look up the Emela specification (`spec/`) and check proposals (`proposals/`).
+#
+# Sections are found by their stable names, the `` `[effect.handler]` `` at the end of a heading.
+# The tool reads `spec/` and `proposals/` under the directory given with `--root` (the current
+# directory by default), so it serves both emela-lang/emela and emela-lang/rfc. Paths of a decision
+# file and of a proposal given by path are read from the current directory.
+
+import Std.FileSystem.{FileSystem}
+import Std.Map
+import Std.Path
+import Std.Process.{Process, Args, Stdout, Stderr, ExitCode, EXIT_SUCCESS, EXIT_FAILURE}
+import Proposal
+import Sections
+import Sections.{Section}
+import Text
+
+const USAGE: List[String] = [
+  "usage: spec [--root DIR] COMMAND",
+  "",
+  "  index [PREFIX]                 list stable names, numbers and titles",
+  "  show NAME...                   print sections (up to the next heading of the same or higher level)",
+  "  refs NAME                      where a name is referred to (spec, proposals, code)",
+  "  proposals [NAME]               list proposals, or those touching NAME",
+  "  check                          check stable names and proposals for consistency",
+  "  ready SLUG                     check that proposals/SLUG.md can be adopted as it stands",
+  "  accept SLUG FILE DATE PR       record the adoption of proposals/SLUG.md, with the reasons in FILE",
+  "  reject PROPOSAL FILE DATE PR   record the rejection of the proposal in the file PROPOSAL",
+  "                                 (as it stood when its pull request was closed) in proposals/rejected/",
+  "  veto SLUG FILE DATE            move the adopted proposals/SLUG.md to proposals/vetoed/, with the",
+  "                                 reasons in FILE",
+  "  history PROPOSAL DATE PR       add the adoption of the proposal in the file PROPOSAL to",
+  "                                 spec/history.md",
+  "  set SLUG KEY VALUE             set KEY of the front matter of proposals/SLUG.md",
+]
+
+## A proposal file: its path under `proposals/`, its front matter and text, and whether it is a
+## local draft (not committed).
+type Entry(file: String, fields: List[(String, Proposal.Value)], text: String, local: Bool)
+
+fn main() {
+  with Process {
+    args <- Args
+    run(args.list())
+  }
+}
+
+fn run(args: List[String]) {
+  args match {
+    ["--root", root, ..rest] -> command(root, rest)
+    _                        -> command(".", args)
+  }
+}
+
+fn command(root: String, args: List[String]) {
+  args match {
+    ["index"]                          -> index(root, "")
+    ["index", prefix]                  -> index(root, prefix)
+    ["show", name, ..names]            -> show(root, List.append([name], names))
+    ["refs", name]                     -> refs(root, name)
+    ["proposals"]                      -> list_proposals(root, None)
+    ["proposals", name]                -> list_proposals(root, Some(name))
+    ["check"]                          -> check(root)
+    ["ready", slug]                    -> ready(root, slug)
+    ["accept", slug, file, date, pr]   -> accept(root, slug, file, date, pr)
+    ["reject", source, file, date, pr] -> reject(root, source, file, date, pr)
+    ["veto", slug, file, date]         -> veto(root, slug, file, date)
+    ["history", source, date, pr]      -> history(root, source, date, pr)
+    ["set", slug, key, value]          -> set(root, slug, key, value)
+    _                                  -> complain(List.join(USAGE, "\n"))
+  }
+}
+
+fn say(line: String) -> () {
+  stdout <- Stdout
+  stdout.print_line(line)
+}
+
+fn complain(message: String) -> ExitCode {
+  stderr <- Stderr
+  stderr.print_line(message)
+  EXIT_FAILURE
+}
+
+fn strip_name(name: String) -> String {
+  String.code_points(name)
+    |> List.filter(|c| c != 91 && c != 93 && c != 96)
+    |> List.filter_map(String.from_code_point)
+    |> String.concat
+}
+
+# Files
+
+## The files under `dir` (relative to `root`) that `keep` accepts, in the order of a walk from the
+## top: the files of a directory by name, then its subdirectories by name. Directories that start
+## with `.`, and those named in `skip`, are not entered.
+fn walk(root: String, dir: String, skip: List[String], keep: fn(String) -> Bool) {
+  fs <- FileSystem
+  (files, dirs) = entries(root, dir, fs.list_directory(Path.join(root, dir)), skip, [], [])
+  List.append(List.filter(files, keep), walk_all(root, dirs, skip, keep, []))
+}
+
+fn walk_all(
+  root: String,
+  dirs: List[String],
+  skip: List[String],
+  keep: fn(String) -> Bool,
+  acc: List[List[String]],
+) {
+  dirs match {
+    [] -> List.flatten(List.reverse(acc))
+    [dir, ..rest] -> walk_all(
+      root,
+      rest,
+      skip,
+      keep,
+      List.append([walk(root, dir, skip, keep)], acc),
+    )
+  }
+}
+
+fn entries(
+  root: String,
+  dir: String,
+  names: List[String],
+  skip: List[String],
+  files: List[String],
+  dirs: List[String],
+) {
+  fs <- FileSystem
+  names match {
+    [] -> (List.reverse(files), List.reverse(dirs))
+    [name, ..rest] -> {
+      path = Path.join(dir, name)
+      if !fs.is_directory(Path.join(root, path)) {
+        entries(root, dir, rest, skip, List.append([path], files), dirs)
+      } else if String.starts_with(name, ".") || List.any(skip, |s| s == name) {
+        entries(root, dir, rest, skip, files, dirs)
+      } else {
+        entries(root, dir, rest, skip, files, List.append([path], dirs))
+      }
+    }
+  }
+}
+
+fn read_all(root: String, paths: List[String], acc: List[(String, String)]) {
+  fs <- FileSystem
+  paths match {
+    [] -> List.reverse(acc)
+    [path, ..rest] -> read_all(
+      root,
+      rest,
+      List.append([(path, fs.read_text(Path.join(root, path)))], acc),
+    )
+  }
+}
+
+## The files of `spec/` with their text.
+fn spec_docs(root: String) {
+  read_all(root, walk(root, "spec", [], |p| String.ends_with(p, ".md")), [])
+}
+
+fn sections(docs: List[(String, String)]) -> List[Section] {
+  List.flat_map(docs, |(path, text)| Sections.sections_of(path, text))
+}
+
+## The proposals in `proposals/`, the rejected and vetoed ones in their directories, and the local
+## drafts in `proposals/drafts/`.
+fn proposals(root: String) {
+  List.flatten(
+    [
+      proposals_in(root, "", False),
+      proposals_in(root, "rejected/", False),
+      proposals_in(root, "vetoed/", False),
+      proposals_in(root, "drafts/", True),
+    ],
+  )
+}
+
+fn proposals_in(root: String, sub: String, local: Bool) {
+  fs <- FileSystem
+  dir = Path.join(root, "proposals/#{sub}")
+  if !fs.is_directory(dir) {
+    []
+  } else {
+    names = fs.list_directory(dir)
+      |> List.filter(|f| String.ends_with(f, ".md") && f != "README.md" && f != "TEMPLATE.md")
+    read_all(root, List.map(names, |f| "proposals/#{sub}#{f}"), [])
+      |> List.filter(|(path, _)| !fs.is_directory(Path.join(root, path)))
+      |> List.map(|(path, text)| {
+        Entry(file: Text.drop_chars(path, 10), fields: Proposal.meta(text), text:, local:)
+      })
+  }
+}
+
+fn slug_of(file: String) -> String {
+  name = Path.file_name(file) |> Option.or(file)
+  Text.drop_last_chars(name, 3)
+}
+
+# Commands
+
+fn index(root: String, prefix: String) {
+  sections(spec_docs(root))
+    |> List.filter(|s| String.starts_with(s.name, prefix))
+    |> each_line(|s| {
+      "#{Text.spaces(2 * (s.level - 1))}[#{s.name}]  #{s.title}  (#{s.path}:#{s.start + 1})"
+    })
+  EXIT_SUCCESS
+}
+
+fn each_line[A](xs: List[A], f: fn(A) -> String) -> () {
+  xs match {
+    [] -> ()
+    [x, ..rest] -> {
+      say(f(x))
+      each_line(rest, f)
+    }
+  }
+}
+
+fn show(root: String, names: List[String]) {
+  docs = spec_docs(root)
+  table = Map.from_list(List.map(sections(docs), |s| (s.name, s)))
+  show_each(docs, table, List.map(names, strip_name))
+}
+
+fn show_each(docs: List[(String, String)], table: Map.Map[String, Section], names: List[String]) {
+  names match {
+    [] -> EXIT_SUCCESS
+    [name, ..rest] -> Map.get(table, name) match {
+      None -> {
+        chapter = List.head(String.split(name, ".")) |> Option.or(name)
+        complain("no section named [#{name}]; try `spec index #{chapter}`")
+      }
+      Some(s) -> {
+        text = List.find(docs, |(p, _)| p == s.path) |> Option.map(|(_, t)| t) |> Option.or("")
+        lines = List.take(List.drop(String.split(text, "\n"), s.start), s.end - s.start)
+        say("<!-- #{s.path}:#{s.start + 1} -->")
+        say(String.trim(List.join(lines, "\n")))
+        say("")
+        show_each(docs, table, rest)
+      }
+    }
+  }
+}
+
+fn refs(root: String, raw: String) {
+  fs <- FileSystem
+  needle = "[#{strip_name(raw)}]"
+  dirs = ["spec", "proposals", "crates"] |> List.filter(|d| fs.is_directory(Path.join(root, d)))
+  keep = |p| (
+    String.ends_with(p, ".md") || String.ends_with(p, ".rs") || String.ends_with(p, ".emel")
+  )
+  paths = List.flat_map(dirs, |d| walk(root, d, ["target", "node_modules", "drafts"], keep))
+  read_all(root, paths, [])
+    |> List.flat_map(|(path, text)| {
+      String.split(text, "\n")
+        |> List.enumerate
+        |> List.filter(|(_, line)| String.contains(line, needle))
+        |> List.map(|(i, line)| "#{path}:#{i + 1}:#{line}")
+    })
+    |> each_line(|line| line)
+  EXIT_SUCCESS
+}
+
+fn list_proposals(root: String, name: Option[String]) {
+  proposals(root)
+    |> List.filter(|e| {
+      name match {
+        None    -> True
+        Some(n) -> List.any(Proposal.touched(e.fields), |t| t == strip_name(n))
+      }
+    })
+    |> each_line(|e| {
+      state = if e.local { "local" } else { status_or(e.fields, "?") }
+      pr = Proposal.scalar(e.fields, "pr")
+      shown = if pr == "" { "-" } else if Text.is_digits(pr) { "##{pr}" } else { pr }
+      "#{Text.pad(shown, 6)} #{Text.pad(state, 11)}  #{Proposal.scalar(e.fields, "title")}  (#{e.file})"
+    })
+  EXIT_SUCCESS
+}
+
+fn status_or(fields: List[(String, Proposal.Value)], missing: String) -> String {
+  s = Proposal.scalar(fields, "status")
+  if s == "" { missing } else { s }
+}
+
+fn quoted(s: String) -> String {
+  if s == "" { "None" } else { "'#{s}'" }
+}
+
+## The status a proposal has in each directory.
+fn expected_status(file: String) -> Option[String] {
+  if String.starts_with(file, "rejected/") {
+    Some("rejected")
+  } else if String.starts_with(file, "vetoed/") {
+    Some("vetoed")
+  } else {
+    None
+  }
+}
+
+fn check(root: String) {
+  docs = spec_docs(root)
+  secs = sections(docs)
+  (names, duplicates) = List.fold(secs, (Map.empty(), []), |acc, s| {
+    (seen, problems) = acc
+    here = "#{s.path}:#{s.start + 1}"
+    next = Map.get(seen, s.name) match {
+      Some(there) -> List.append(problems, ["duplicate name [#{s.name}]: #{there} and #{here}"])
+      None        -> problems
+    }
+    (Map.insert(seen, s.name, here), next)
+  })
+  entries = proposals(root)
+  slugs = Map.from_list(List.map(entries, |e| (slug_of(e.file), ())))
+  committed = Map.from_list(
+    List.filter_map(entries, |e| if e.local { None } else { Some((slug_of(e.file), ())) }),
+  )
+  own = List.flat_map(entries, |e| proposal_problems(e, names))
+  links = List.flat_map(entries, |e| link_problems(e, slugs, committed))
+  japanese = List.flat_map(docs, |(path, text)| {
+    if Path.file_name(path) == Some("glossary.md") {
+      []
+    } else {
+      String.split(text, "\n")
+        |> List.enumerate
+        |> List.filter(|(_, line)| Text.has_japanese(line))
+        |> List.map(|(i, _)| "#{path}:#{i + 1}: Japanese text in the specification")
+    }
+  })
+  # A name without a dot that is not a chapter head is a TOML table (`[external]`), not a section.
+  heads = Map.filter(names, |n, _| !String.contains(n, "."))
+  dangling = List.flat_map(docs, |(path, text)| {
+    String.split(text, "\n")
+      |> List.enumerate
+      |> List.flat_map(|(i, line)| {
+        Sections.refs_in(line)
+          |> List.filter(
+            |r| !Map.contains(names, r) && (String.contains(r, ".") || Map.contains(heads, r)),
+          )
+          |> List.map(|r| "#{path}:#{i + 1}: refers to [#{r}], which does not exist")
+      })
+  })
+  problems = List.flatten([duplicates, own, links, japanese, dangling])
+  each_line(problems, |p| p)
+  say(
+    "#{Map.size(names)} sections, #{Map.size(slugs)} proposals, #{List.length(problems)} problems",
+  )
+  if List.is_empty(problems) { EXIT_SUCCESS } else { EXIT_FAILURE }
+}
+
+fn proposal_problems(e: Entry, names: Map.Map[String, String]) -> List[String] {
+  status = Proposal.scalar(e.fields, "status")
+  kept = expected_status(e.file)
+  wrong_status = kept match {
+    Some(want) -> if status == want {
+      []
+    } else {
+      ["#{e.file}: a proposal in #{want}/ has `status: #{want}`, not #{quoted(status)}"]
+    }
+    None -> if status == "draft" || status == "accepted" || status == "implemented" {
+      []
+    } else {
+      ["#{e.file}: unknown status #{quoted(status)}"]
+    }
+  }
+  # A proposal is merged with `status: draft`; the record of its adoption fills in `pr`.
+  no_pr = if !e.local && status != "draft" && !Proposal.is_pr(Proposal.scalar(e.fields, "pr")) {
+    ["#{e.file}: an #{status} proposal needs the number of its pull request in `pr`"]
+  } else {
+    []
+  }
+  # A rejected or vetoed proposal is kept as it was; the sections it named may never have existed.
+  touches = if Option.is_some(kept) {
+    []
+  } else {
+    Proposal.items(e.fields, "touches")
+      |> List.filter(|t| !String.contains(t, "(new)") && !Map.contains(names, t))
+      |> List.map(
+        |t| "#{e.file}: touches [#{t}], which is not in spec/ (mark a new section with `(new)`)",
+      )
+  }
+  open = if (status == "accepted" || status == "implemented")
+    && Proposal.has_open_questions(e.text) {
+    ["#{e.file}: #{status} with open questions left"]
+  } else {
+    []
+  }
+  List.flatten([wrong_status, no_pr, touches, open])
+}
+
+fn link_problems(
+  e: Entry,
+  slugs: Map.Map[String, ()],
+  committed: Map.Map[String, ()],
+) -> List[String] {
+  # A proposal in the repository can refer only to proposals in the repository: local drafts are
+  # not committed, so CI would not see them.
+  known = if e.local { slugs } else { committed }
+  place = if e.local {
+    "a proposal"
+  } else {
+    "a proposal in proposals/ (local drafts are not committed)"
+  }
+  ["requires", "related"] |> List.flat_map(|key| {
+    Proposal.items(e.fields, key)
+      |> List.filter(|r| !Map.contains(known, r))
+      |> List.map(|r| "#{e.file}: #{key} '#{r}' is not the slug of #{place}")
+  })
+}
+
+## Why the proposal `text` cannot be adopted as it stands.
+fn ready_problems(text: String) -> List[String] {
+  status = Proposal.scalar(Proposal.meta(text), "status")
+  not_draft = if status == "draft" { [] } else { ["it is #{quoted(status)}, not draft"] }
+  open = if Proposal.has_open_questions(text) {
+    ["it still has open questions; settle them, or move them out of the proposal"]
+  } else {
+    []
+  }
+  lines = String.split(text, "\n")
+    |> List.enumerate
+    |> List.filter(|(_, line)| Text.has_japanese(line))
+    |> List.map(|(i, _)| Int.to_string(i + 1))
+  japanese = if List.is_empty(lines) {
+    []
+  } else {
+    ["it has Japanese text on lines #{List.join(lines, ", ")}; an adopted proposal is in English"]
+  }
+  List.flatten([not_draft, open, japanese])
+}
+
+fn proposal_path(slug: String) -> String {
+  "proposals/#{slug}.md"
+}
+
+fn read_proposal(root: String, slug: String) {
+  fs <- FileSystem
+  path = Path.join(root, proposal_path(slug))
+  if fs.exists(path) && !fs.is_directory(path) { Some(fs.read_text(path)) } else { None }
+}
+
+fn read_decision(file: String) {
+  fs <- FileSystem
+  decision = String.trim(fs.read_text(file))
+  if decision == "" { None } else { Some(decision) }
+}
+
+fn write(root: String, path: String, text: String) {
+  fs <- FileSystem
+  fs.write_text(Path.join(root, path), text)
+}
+
+fn ready(root: String, slug: String) {
+  read_proposal(root, slug) match {
+    None -> complain("no proposal #{proposal_path(slug)}")
+    Some(text) -> {
+      problems = ready_problems(text)
+      each_line(problems, |p| "#{proposal_path(slug)}: #{p}")
+      if List.is_empty(problems) { EXIT_SUCCESS } else { EXIT_FAILURE }
+    }
+  }
+}
+
+## Record the adoption of a merged proposal: its front matter and "Decision". Its pull request
+## already changed `spec/`.
+fn accept(root: String, slug: String, file: String, date: String, pr: String) {
+  read_proposal(root, slug) match {
+    None -> complain("no proposal #{proposal_path(slug)}")
+    Some(text) -> {
+      problems = ready_problems(text)
+      if !List.is_empty(problems) {
+        complain("#{proposal_path(slug)}: #{List.join(problems, "; ")}")
+      } else {
+        read_decision(file) match {
+          None -> complain("the decision is empty: write the reasons")
+          Some(decision) -> {
+            recorded = text
+              |> Proposal.set_field("status", "accepted")
+              |> Proposal.set_field("pr", pr)
+              |> Proposal.set_field("decided", date)
+              |> Proposal.set_section("Open questions", "")
+              |> Proposal.set_section("Decision", decision)
+            write(root, proposal_path(slug), recorded)
+            say("recorded the adoption of #{proposal_path(slug)} on #{date}")
+            EXIT_SUCCESS
+          }
+        }
+      }
+    }
+  }
+}
+
+## Record a rejection: the proposal as it stood when its pull request was closed, with the reasons,
+## in `proposals/rejected/`. The specification does not change.
+fn reject(root: String, source: String, file: String, date: String, pr: String) {
+  fs <- FileSystem
+  read_decision(file) match {
+    None -> complain("the decision is empty: write the reasons")
+    Some(decision) -> {
+      text = fs.read_text(source)
+      if !Proposal.has_front_matter(text) {
+        complain("#{source} has no front matter")
+      } else {
+        slug = slug_of(source)
+        fs.create_directory(Path.join(root, "proposals/rejected"))
+        # The same slug may be proposed and rejected again; each rejection keeps its own file.
+        first = "proposals/rejected/#{slug}.md"
+        path = if fs.exists(Path.join(root, first)) {
+          "proposals/rejected/#{slug}-#{pr}.md"
+        } else {
+          first
+        }
+        recorded = text
+          |> Proposal.set_field("status", "rejected")
+          |> Proposal.set_field("pr", pr)
+          |> Proposal.set_field("decided", date)
+          |> Proposal.set_section("Decision", decision)
+        write(root, path, recorded)
+        say("recorded the rejection in #{path}")
+        EXIT_SUCCESS
+      }
+    }
+  }
+}
+
+## Record the veto of an adopted proposal by the language's author: the proposal moves to
+## `proposals/vetoed/`, and the reasons follow the record of its adoption in "Decision".
+fn veto(root: String, slug: String, file: String, date: String) {
+  fs <- FileSystem
+  read_proposal(root, slug) match {
+    None -> complain("no proposal #{proposal_path(slug)}")
+    Some(text) -> {
+      status = Proposal.scalar(Proposal.meta(text), "status")
+      if status != "accepted" {
+        complain("#{proposal_path(slug)} is #{quoted(status)}; only an accepted proposal is vetoed")
+      } else {
+        read_decision(file) match {
+          None -> complain("the decision is empty: write the reasons")
+          Some(reasons) -> {
+            adopted = Proposal.section_lines(text, "Decision")
+              |> Option.or([])
+              |> List.join("\n")
+              |> String.trim
+            vetoed = "Vetoed by the language's author on #{date}.\n\n#{reasons}"
+            decision = if adopted == "" { vetoed } else { "#{adopted}\n\n#{vetoed}" }
+            fs.create_directory(Path.join(root, "proposals/vetoed"))
+            path = "proposals/vetoed/#{slug}.md"
+            write(
+              root,
+              path,
+              text
+                |> Proposal.set_field("status", "vetoed")
+                |> Proposal.set_section("Decision", decision),
+            )
+            fs.remove(Path.join(root, proposal_path(slug)))
+            say("recorded the veto in #{path}")
+            EXIT_SUCCESS
+          }
+        }
+      }
+    }
+  }
+}
+
+## Add the adoption of the proposal in the file `source` to `spec/history.md`, before its first
+## entry.
+fn history(root: String, source: String, date: String, pr: String) {
+  fs <- FileSystem
+  text = fs.read_text(source)
+  fields = Proposal.meta(text)
+  slug = slug_of(source)
+  title = Proposal.scalar(fields, "title")
+  names = Proposal.touched(fields) |> List.map(|t| "`[#{t}]`") |> List.join(", ")
+  link = if Text.is_digits(pr) { "##{pr}" } else { pr }
+  entry = [
+    "## #{date} (#{if title == "" { slug } else { title }})",
+    "",
+    "- #{names}: #{Proposal.summary(text)} Adopted in the proposal `#{slug}` (#{link}).",
+    "",
+  ]
+  lines = String.split(fs.read_text(Path.join(root, "spec/history.md")), "\n")
+  at = List.find_index(lines, |l| String.starts_with(l, "## ")) |> Option.or(List.length(lines))
+  write(
+    root,
+    "spec/history.md",
+    List.join(List.flatten([List.take(lines, at), entry, List.drop(lines, at)]), "\n"),
+  )
+  say("recorded the adoption of #{slug} in spec/history.md on #{date}")
+  EXIT_SUCCESS
+}
+
+fn set(root: String, slug: String, key: String, value: String) {
+  read_proposal(root, slug) match {
+    None -> complain("no proposal #{proposal_path(slug)}")
+    Some(text) -> {
+      write(root, proposal_path(slug), Proposal.set_field(text, key, value))
+      say("set #{key} of #{proposal_path(slug)}")
+      EXIT_SUCCESS
+    }
+  }
+}

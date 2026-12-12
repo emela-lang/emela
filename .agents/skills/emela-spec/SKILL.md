@@ -2,7 +2,7 @@
 name: emela-spec
 description: Look up the Emela specification (spec/) quickly and answer while keeping normative text, open questions and proposals under discussion apart. Use when asked how the Emela language, its standard library, targets or tools behave, before designing or implementing, and before writing a proposal. Triggers include "what does the spec say", "仕様では", "spec では", "仕様を確認", a section name such as "[effect.handler]", and "emela-spec".
 license: Apache-2.0
-compatibility: Requires python3, ripgrep (rg) and the emela CLI. Run from the root of the emela repository (github.com/emela-lang/emela); it reads spec/, proposals/ and scripts/spec.py there.
+compatibility: Requires ripgrep (rg), the emela CLI and Node.js. Run from the root of the emela repository (github.com/emela-lang/emela); it reads spec/, proposals/ and tools/spec there.
 metadata:
   repository: github.com/emela-lang/emela
   version: "3"
@@ -10,14 +10,14 @@ metadata:
 
 # emela-spec: look up the specification
 
-The specification is in `spec/`. Every section has a stable name (`[effect.handler]`). The rules are in `spec/README.md`, the terms and requirement keywords (RFC 2119) in `spec/glossary.md`. Look things up with `scripts/spec.py`, run from the repository root.
+The specification is in `spec/`. Every section has a stable name (`[effect.handler]`). The rules are in `spec/README.md`, the terms and requirement keywords (RFC 2119) in `spec/glossary.md`. Look things up with `scripts/spec`, run from the repository root.
 
 ## Steps
 
 1. Find the place. List a chapter by its prefix, or search for a word.
 
    ```sh
-   scripts/spec.py index effect             # the sections of chapter 8
+   scripts/spec index effect             # the sections of chapter 8
    rg -n 'handler' spec --glob '*.md' -l    # by word
    ```
 
@@ -36,13 +36,13 @@ The specification is in `spec/`. Every section has a stable name (`[effect.handl
 2. Read only the sections that matter. Do not read everything.
 
    ```sh
-   scripts/spec.py show effect.handler effect.with
+   scripts/spec show effect.handler effect.with
    ```
 
 3. Check the state of those sections.
 
    ```sh
-   scripts/spec.py proposals effect.handler       # local drafts and decided proposals touching it
+   scripts/spec proposals effect.handler       # local drafts and decided proposals touching it
    gh pr list --label proposal --search "effect.handler"   # proposals under review
    ```
 
@@ -52,7 +52,7 @@ The specification is in `spec/`. Every section has a stable name (`[effect.handl
 4. Look at the implementation only when the question is about it: rustdoc and comments in the crates refer to sections by name.
 
    ```sh
-   scripts/spec.py refs effect.handler    # where the name is referred to in crates and proposals
+   scripts/spec refs effect.handler    # where the name is referred to in crates and proposals
    ```
 
 5. If unsure whether the specification or the implementation is right, check with the compiler: put an empty `Pome.toml` and `src/main.emel` in a temporary directory outside the repository and run `emela check` or `emela run`. If they differ, report both.
@@ -72,4 +72,4 @@ The specification is in `spec/`. Every section has a stable name (`[effect.handl
 ## When you find a gap
 
 - Observable behavior that the specification does not cover, an inconsistency inside the specification, or a reference to a section that does not exist: mention it at the end of the answer. To fix it, use the `emela-proposal` skill, or fix it directly if the answer is already fixed by the rest of the specification (`spec/README.md`, "Changing the specification").
-- `scripts/spec.py check` finds duplicate names, references to missing sections, and errors in proposal front matter.
+- `scripts/spec check` finds duplicate names, references to missing sections, and errors in proposal front matter.

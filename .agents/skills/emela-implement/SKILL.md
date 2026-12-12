@@ -2,7 +2,7 @@
 name: emela-implement
 description: Implement an adopted proposal (proposals/<slug>.md with status accepted) in the Emela compiler, tools and standard library, following the specification in spec/. Writes the tests from the rules of the specification first, implements crate by crate, assigns diagnostic codes, and opens a pull request that sets the proposal to implemented. Use when asked to implement a proposal or a decided change of the specification. Triggers include "implement the proposal", "proposal を実装して", "実装して" with a proposal's slug or pull request number, and "emela-implement".
 license: Apache-2.0
-compatibility: Requires python3, ripgrep (rg), cargo, cargo-nextest, node, a C compiler, wasmtime and the GitHub CLI (gh). Run from the root of the emela repository (github.com/emela-lang/emela).
+compatibility: Requires ripgrep (rg), the emela CLI, cargo, cargo-nextest, node, a C compiler, wasmtime and the GitHub CLI (gh). Run from the root of the emela repository (github.com/emela-lang/emela).
 metadata:
   repository: github.com/emela-lang/emela
   version: "1"
@@ -10,7 +10,7 @@ metadata:
 
 # emela-implement: implement an adopted proposal
 
-The specification in `spec/` is what is implemented. The proposal tells you why and where; `spec/` tells you what. Look up the specification with the `emela-spec` skill and `scripts/spec.py`. The process around proposals is in `proposals/README.md`.
+The specification in `spec/` is what is implemented. The proposal tells you why and where; `spec/` tells you what. Look up the specification with the `emela-spec` skill and `scripts/spec`. The process around proposals is in `proposals/README.md`.
 
 Talk with the person who asked in the language they use. Code, comments, rustdoc, commit bodies that quote the specification, and anything written into `spec/` are in English.
 
@@ -28,8 +28,8 @@ Talk with the person who asked in the language they use. Code, comments, rustdoc
 2. Read every section in `touches` from `spec/`, and the sections they refer to:
 
    ```sh
-   scripts/spec.py show effect.handler effect.with
-   scripts/spec.py refs effect.handler    # where the implementation already refers to it
+   scripts/spec show effect.handler effect.with
+   scripts/spec refs effect.handler    # where the implementation already refers to it
    ```
 
 3. Make a list of the rules: one line per normative sentence (MUST, MUST NOT, "is a compile error", an order of evaluation, a value). Each rule becomes at least one test in step 2. Keep the list in the pull request description.
@@ -81,7 +81,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo nextest run --workspace --locked
 cargo build --bin emela --locked
-scripts/spec.py check
+scripts/spec check
 ```
 
 And the examples and the laws, as in `.github/workflows/ci.yml` (`examples` and `laws` jobs): `emela fmt --check`, `emela check`, `emela test` on JS and C in each `examples/*` and in `tests/laws`.
