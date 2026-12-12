@@ -35,7 +35,7 @@ Your guesses about syntax and the standard library will often be wrong, because 
 
 1. `emela check`: read every diagnostic. Fix the first error first; later ones are often knock-on effects. When there is a `help:` line, do what it says.
 2. `emela fmt`: formats in place. Run it before you finish; the layout it produces is the expected one.
-3. `emela test`: runs every `@test` fn.
+3. `emela test`: runs every `@test` fn. `--reporter agent` prints only the failures and a summary line (it is the default when the environment variable `AI_AGENT` is set).
 4. `emela run -- args...` for an application. It writes `running ...` to stderr before the program starts.
 
 Exit codes: `check` exits 1 when there is an error, 0 when there are only warnings. `run` exits 1 when an error reaches `main`, 101 on a defect (a `panic`, a failed `assert`).

@@ -63,6 +63,21 @@ Syntax highlighting and language server setups for VS Code, Neovim, Zed and
 `bat` are under [`editors/`](editors); see
 [`docs/syntax-highlight.md`](docs/syntax-highlight.md).
 
+### Coding agents
+
+The skill [`emela-write`](skills/emela-write) teaches a coding agent to write, check and test
+Emela programs. It is in the [Agent Skills](https://agentskills.io/specification) format. Install
+it with [APM](https://github.com/microsoft/apm), pinned to the tag of the release that
+`emela --version` shows:
+
+```sh
+apm install emela-lang/emela/skills/emela-write#v<version>
+```
+
+Without APM, copy [`skills/emela-write`](skills/emela-write) into the skills directory of your
+agent (`.claude/skills/` for Claude Code, `.agents/skills/` for agents that read it). The skill on
+`main` follows the unreleased language, so take it from the tag of your release.
+
 ## A tour
 
 A project is a directory with a `Pome.toml` (empty is fine) and its sources under
