@@ -395,6 +395,6 @@ with desk = RequestQueue(capacity: 10), tasks = Task.Group {
   - `take` on d when it is empty fails with RequestQueueClosed, and so do the tasks waiting to take when d is closed;
   - `ask` fails with RequestQueueClosed and adds nothing, and so do the tasks waiting for room to ask when d is closed; their requests are not added;
   - `reply` and `is_open` work as before.
-- `Pending[Q, A]` is a capability-bound type of `RequestQueue[Q, A]` (9.4): a pending request lives only while the capability of d does, and cannot leave the with of d (8.6). Inside it, a pending request is a value: it can be kept in State, held in a list, and passed to another task.
+- `Pending[Q, A]` is a capability-bound type of `RequestQueue[Q, A]` (9.4): a pending request lives only while the capability of d does, and cannot leave the with of d (8.6). Inside it, a pending request is a value: it can be held in a list or in the parameters of a loop expression, and passed to another task, through a Queue or in a function that the task runs.
 - Its release does nothing, for the reason given for Deferred (11.8).
 - A RequestQueue is a mutable container (14.6). dbg shows the capability as `<request queue>`, and a pending request as `<external Pending>` (10.6).

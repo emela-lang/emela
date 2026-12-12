@@ -156,7 +156,7 @@ fn drain(desk: use RequestQueue[Int, ()]) -> List[Pending[Int, ()]] {
 }
 ```
 
-A handler that keeps pending requests between calls of its operations cannot keep them in a State it requires: a capability-bound type written in a requirement (`sleepers <- State[List[Pending[Int, ()]]]`) does not record the capability that a field of the handler holds, so the pending requests taken through `self.desk` are not of that type (E3001). Such a handler holds only the request queue in a field, and a task keeps the pending requests in the parameters of a loop expression, whose types are inferred; the operations of the handler ask that task.
+A pending request cannot be kept in State, in a function or in a handler. The type of a State is written in its alias (`sleepers <- State[List[Pending[Int, ()]]]`), and a capability-bound type written there does not record the capability of the request queue, so the pending requests taken through it are not of that type (E3001). A list, the parameters of a loop expression, and a Queue whose type arguments are inferred hold them, since their types are inferred. So a handler that keeps pending requests between calls of its operations holds only the request queue in a field, and a task keeps the pending requests in the parameters of a loop expression, whose types are inferred; the operations of the handler ask that task.
 
 Handing out only one side: the caller gets a function that can only ask.
 
