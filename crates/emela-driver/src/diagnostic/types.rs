@@ -1376,7 +1376,7 @@ impl Diagnostic {
             ),
             TypeDiagnosticKind::EffectAsType { name } => {
                 help = Some(format!(
-                    "a capability cannot be passed around; take `use {name}` where it is needed, or pass a closure that captures it"
+                    "write `use {name}` for the type of a capability of `{name}`"
                 ));
                 (
                     Severity::Error,
