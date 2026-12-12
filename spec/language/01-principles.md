@@ -46,5 +46,6 @@ An experimental feature is a part of the specification that is not yet stable. A
 | Name | Since | What it changes |
 |---|---|---|
 | `option-error-operators` | 0.29.2 | Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, `Option.Missing`, and `Bool.Unmet` |
+| `ensure` | — | The ensure statement (`[fn.ensure]`) and the reserved word `ensure` |
 
 Each proposal that adds an experimental feature adds a row.

@@ -28,6 +28,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 - The blocks of if, else if, and else are broken together. If any of them is multiline, all of them are multiline.
 - A `}` followed by `else {` on the next line is normalized to `} else {` (rule 3 of `[lex.continuation]`). However, if the `}` is followed by a trailing comment, `else` is placed on the next line.
 - The formatter rewrites `if` before the guard of a match or escape arm (W1401, E1406) as `where`.
+- Experimental (`ensure`). The formatter writes the `else` of an ensure statement on the line where the condition, or the value and the guard, end, after one space, as it writes `} else {`. However, if that line ends with a trailing comment, `else` is placed on the next line. The else block follows the first item of this section. A long ensure statement is broken only by the rules of `[fmt.wrap]` inside the condition, the value or the guard, and inside the else block: the formatter does not break before `where` or `else`, or after `=`.
 - The `->` of match and escape arms is aligned only among the arms of the same sequence that fit on one line. If alignment makes some arm exceed the width, the arm with the longest head (pattern and guard) is excluded from alignment and alignment is redone. Arms that contain comments are not aligned.
 
 ## Wrapping `[fmt.wrap]`
