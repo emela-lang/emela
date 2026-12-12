@@ -126,20 +126,20 @@ pub(in crate::opt) fn zeta(m: &mut Module) -> RuleStats {
 /// One depth identifies one lambda: a local read at depth `d` is bound either by a binder of the
 /// lambda at depth `d` (or by a `let` etc. in its body), or at a smaller depth, and two different
 /// lambdas on the same path have different depths.
-struct Owners {
+pub(in crate::opt) struct Owners {
     depth: FxHashMap<Local, u32>,
 }
 
 impl Owners {
     /// Collects the binder depth of every local that some lambda of `body` binds.
-    fn of(body: &Expr) -> Owners {
+    pub(in crate::opt) fn of(body: &Expr) -> Owners {
         let mut depth = FxHashMap::default();
         collect_binders(body, 0, &mut depth);
         Owners { depth }
     }
 
     /// The depth of the lambda that binds `l`; 0 for a local bound outside every lambda.
-    fn of_local(&self, l: Local) -> u32 {
+    pub(in crate::opt) fn of_local(&self, l: Local) -> u32 {
         self.depth.get(&l).copied().unwrap_or(0)
     }
 }
@@ -301,7 +301,7 @@ fn is_refused_copy(m: &Module, value: &Expr, owners: &Owners, depth: u32) -> boo
 /// them runs that finalizer, so the last drop of such a value is a point the pass keeps where it
 /// is (plan §3.1). The check reads the top-level type only; an aggregate's elements are not
 /// inspected (see the module docs).
-fn has_finalizer(m: &Module, ty: TypeId) -> bool {
+pub(in crate::opt) fn has_finalizer(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.ty(ty),
         Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any

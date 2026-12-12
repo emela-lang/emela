@@ -778,3 +778,60 @@ fn many_invariant_bounds_tests_stay_within_the_copy_budget() {
         assert_eq!(dump(&m), once, "k={k}: the second run changed the dump");
     }
 }
+
+/// A parameter that every self tail call passes back unchanged is not a loop variable after the
+/// pipeline: the array of a binary search is read as the parameter, while the bounds the calls
+/// change stay loop variables (`loop.invariant_var`).
+#[test]
+fn an_invariant_parameter_is_not_a_loop_variable() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn search(xs: Array[Int], key: Int, lo: Int, hi: Int) -> Int {
+  if lo >= hi {
+    lo
+  } else {
+    mid = (lo + hi) / 2
+    if (Array.get(xs, mid) |> Option.or(0)) < key {
+      search(xs, key, mid + 1, hi)
+    } else {
+      search(xs, key, lo, mid)
+    }
+  }
+}
+
+fn main() {
+  dbg(search(Array.from_list([1, 3, 5, 7]), 5, 0, 4))
+}
+",
+    )];
+    let (m, stats) = lower_and_run(&files, Rules::none());
+    assert_eq!(stats.invariant_vars, 2, "{stats:?}");
+    let ir = dump(&m);
+    let search = ir.split("fn search").nth(1).expect("search is in the dump");
+    let search = search.split("\nfn ").next().unwrap();
+    let header = search
+        .lines()
+        .find(|l| l.trim_start().starts_with("loop("))
+        .expect("search is loopified");
+    // `lo` and `hi` are changed by one of the two calls each, so they stay; `xs` and `key` are
+    // passed back unchanged by both and are read as the parameters.
+    assert!(
+        header.contains("= lo%") && header.contains("= hi%"),
+        "{search}"
+    );
+    assert!(
+        !header.contains("xs") && !header.contains("key"),
+        "{search}"
+    );
+    assert!(search.contains("(xs%0, mid"), "{search}");
+    assert!(
+        search
+            .lines()
+            .filter(|l| l.contains("recur("))
+            .all(|l| l.matches(", ").count() == 1),
+        "every recur passes the two loop variables only: {search}"
+    );
+}

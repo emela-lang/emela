@@ -46,3 +46,6 @@ pub(super) use eta::eta;
 pub(super) use fold::fold;
 pub(super) use iota::iota;
 pub(super) use zeta::zeta;
+// The guards of ζ's copy, which the loop-invariant variable rewrite of [`crate::opt::r#loop`] applies
+// to the same kind of copy.
+pub(in crate::opt) use zeta::{Owners, has_finalizer};
