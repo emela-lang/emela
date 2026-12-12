@@ -417,6 +417,25 @@ fn 補間の中は幅で折らない() {
     }
 }
 
+/// An empty sequence has no element to put on its own line (`[fmt.wrap]`), so `()` is never
+/// broken, even when the line it is on does not fit. The sequence that does not fit breaks instead.
+#[test]
+fn 空の引数列は割らない() {
+    let expected = "fn main() {\n  chars = [\n    List.range(0x20, 0x7F),\n    [0xE9, 0x3042, 0x1F600],\n    List.range(0x00, 0x20),\n    [0x7F],\n  ].flatten().map(|c| c + 1)\n  dbg(chars)\n}\n";
+    let one_line = "fn main() {\n  chars = [List.range(0x20, 0x7F), [0xE9, 0x3042, 0x1F600], List.range(0x00, 0x20), [0x7F]].flatten().map(|c| c + 1)\n  dbg(chars)\n}\n";
+    assert_eq!(format(one_line).unwrap(), expected);
+    // A line starting with `.` continues the previous one (`[lex.continuation]`).
+    let before_dot = "fn main() {\n  chars = [List.range(0x20, 0x7F), [0xE9, 0x3042, 0x1F600], List.range(0x00, 0x20), [0x7F]]\n    .flatten()\n    .map(|c| c + 1)\n  dbg(chars)\n}\n";
+    assert_eq!(format(before_dot).unwrap(), expected);
+    // With nothing else to break, the line is left over the width.
+    let long = format!("fn main() {{\n  x = {}.f()\n}}\n", "a".repeat(100));
+    assert_eq!(format(&long).unwrap(), long);
+    for width in WIDTHS {
+        let out = format_with_width("fn main() {\n  aaaa.f().g()\n}\n", *width).unwrap();
+        assert!(!out.contains("(\n"), "width {width}:\n{out}");
+    }
+}
+
 /// Changes indentation and the amount of whitespace between tokens, but not where newlines are.
 fn reshuffle(src: &str, seeds: &[u8]) -> String {
     let tokens = emela_syntax::lex(src).tokens;
@@ -478,7 +497,19 @@ fn rebreak(src: &str, seeds: &[u8]) -> String {
                 && !matches!(
                     k,
                     PIPE_GT | STRING_QUOTE | TRIPLE_QUOTE | STRING_TEXT | INTERP_START
-                ) =>
+                )
+                // A line break never precedes postfix `?` and `!`, nor the name or the closing
+                // `?` of `?T?` (`[fn.operator]`): one there changes the reading.
+                && !(k == QUESTION
+                    || (k == BANG
+                        && matches!(
+                            prev,
+                            Some(
+                                R_PAREN | R_BRACK | R_BRACE | LOWER_NAME | UPPER_NAME
+                                    | TYPE_NAME | INT | FLOAT | STRING_QUOTE | BANG | QUESTION
+                            )
+                        ))
+                    || (prev == Some(QUESTION) && matches!(k, TYPE_NAME | UPPER_NAME))) =>
             {
                 out.push('\n');
                 out.push_str(text);

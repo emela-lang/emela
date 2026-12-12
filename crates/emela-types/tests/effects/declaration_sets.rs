@@ -2,7 +2,7 @@
 
 use super::render_effects;
 
-/// Declaration type parameters used in fails and use (`type Handler[E, R]` in spec 9.2). The kind
+/// Declaration type parameters used in fails and uses (`type Handler[E, R]` in spec 9.2). The kind
 /// of a type parameter is decided by where it is used. A type argument position takes one tag of
 /// the right kind or a set type parameter. Constructor calls infer E and R from the field
 /// functions, and calling a field function puts its E and R on the caller.

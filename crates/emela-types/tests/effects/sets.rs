@@ -143,8 +143,8 @@ fn wrong() {
     ));
 }
 
-/// A written `use` clause is exactly that set (spec 9.3); a larger body R is E4301. A function
-/// type with `use {}` accepts only functions without effects (spec 9.2).
+/// A written `uses` clause is exactly that set (spec 9.3); a larger body R is E4301. A function
+/// type with `uses {}` accepts only functions without effects (spec 9.2).
 #[test]
 fn declared_uses() {
     insta::assert_snapshot!(render_effects(
@@ -239,8 +239,9 @@ fn calls_escape() -> Int uses {} {
     ));
 }
 
-/// Omitting `use` on a function-typed parameter gives an invisible set variable that joins the
-/// caller's R (spec 9.2). Lambdas enclose their body's R. Type parameters in `use R` (spec 9.5).
+/// Omitting `uses` on a function-typed parameter gives an invisible set variable that joins the
+/// caller's R (spec 9.2). Lambdas enclose their body's R. Type parameters in `uses { R }`
+/// (spec 9.5).
 #[test]
 fn hidden_and_named_sets() {
     insta::assert_snapshot!(render_effects(
@@ -339,7 +340,7 @@ fn test_outside() -> () uses { Logger } {
     ));
 }
 
-/// `use { Quiet, R }` mixing an effect and a set type parameter (spec 8.3, 17.4), handled like the
+/// `uses { Quiet, R }` mixing an effect and a set type parameter (spec 8.3, 17.4), handled like the
 /// error case `fails Timeout | E` (spec 7.4). The listed effect is removed by `with` and the set
 /// type parameter remains. R gets the R of the passed function minus Quiet.
 #[test]

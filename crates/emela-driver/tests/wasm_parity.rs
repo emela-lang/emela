@@ -53,6 +53,60 @@ fn main() -> ExitCode {
 /// `string_graphemes` is skipped unless Node's ICU is Unicode 17.x: the JS target segments with
 /// the host's `Intl.Segmenter`, while WASM uses the vendored Unicode 17.0.0 tables (spec 18.1 #18).
 const PROGRAMS: &[(&str, &str)] = &[
+    // Experimental `option-error-operators`: postfix `!` is a match and `fail`, and `?` an
+    // `escape` (`[error.escape]`, `[dyn.order]`); `Result` and its functions and impls.
+    (
+        "option_error_operators",
+        r##"# experimental: option-error-operators
+error Timeout derive Eq, Ord, Show
+
+fn find(id: Int) -> Option[Int] {
+  if id > 0 { Some(dbg(id * 10)) } else { None }
+}
+
+fn both(a: Int, b: Int) -> Option[Int] {
+  {
+    x = find(a)!
+    y = find(b)!
+    x + y
+  }?
+}
+
+fn checked(n: Int) -> () fails Bool.Unmet {
+  (dbg(n) > 0)!
+}
+
+fn all_positive(xs: List[Int]) -> Bool {
+  xs.each(|x| checked(x))?
+}
+
+fn slow(n: Int) -> Int fails Timeout | ParseError {
+  if n > 9 { fail Timeout }
+  Int.parse("#{n}x")
+}
+
+fn main() {
+  dbg(both(1, 2))
+  dbg(both(0, 2))
+  dbg(both(1, 0))
+  dbg(all_positive([1, 2]))
+  dbg(all_positive([1, -2, 3]))
+  dbg(Int.parse("12")?ParseError?)
+  dbg(Int.parse("x")?ParseError?)
+  dbg(slow(1)?ParseError? escape { Timeout -> Ok(0) })
+  dbg(slow(10)?ParseError? escape { Timeout -> Ok(0) })
+  r = Int.parse("7")?ParseError?
+  dbg({ r! + 1 }?ParseError?)
+  dbg((Result.ok(r), Result.err(r), Result.or(r, 0), Result.is_ok(r), Result.is_err(r)))
+  ok: Result[Int, Timeout] = Ok(1)
+  err: Result[Int, Timeout] = Err(Timeout)
+  dbg((ok < err, ok == err, Ok(2) < ok, err, err!?Timeout?))
+  dbg((find(1)!?, find(0)!?, True!?, False!?))
+  dbg(find(0)! escape { Option.Missing -> -1 })
+  ()
+}
+"##,
+    ),
     // `[dyn.error]`: the exit code that main returns, after its output (`[target.wasm.output]`).
     (
         "exit_code",
@@ -1666,7 +1720,22 @@ fn run_on_with_wasm_options(
     target: Target,
     wasm_options: WasmOptions,
 ) -> Result<Outcome, Box<Analysis>> {
-    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", src)]);
+    // A program enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`).
+    let manifest: String = src
+        .lines()
+        .filter_map(|line| line.strip_prefix("# experimental: "))
+        .fold(String::new(), |mut out, name| {
+            if out.is_empty() {
+                out.push_str("[experimental]\n");
+            }
+            out.push_str(&format!("{} = true\n", name.trim()));
+            out
+        });
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", manifest.as_str()),
+        ("app/src/main.emel", src),
+    ]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = RunOptions {
         out_dir: out_dir(&format!("{name}-{target}")),

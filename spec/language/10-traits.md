@@ -25,7 +25,7 @@ trait Decode {
 }
 ```
 
-- `self` is the first parameter, and its type is `Self` (the implementing type). Only trait and impl functions can take `self` as a parameter. `self` outside a handler and `Self` outside a trait or impl is a compile error (E2108).
+- `self` is the first parameter, and its type is `Self` (the implementing type). Only trait and impl functions can take `self` as a parameter. A `self` parameter of any other function, `self` in an expression that is neither in a function that takes `self` nor in a handler outside its init, and `Self` as a type outside a trait or impl are compile errors (E2108). `Self` as a value is written only to construct the handler value in the init of a handler (`Self` or `Self(...)`, `[effect.handler]`). Elsewhere in a handler it is a compile error (E4005), and outside a handler, including in a trait or impl, it is E2108.
 - A trait function whose return type is omitted returns `()`.
 - A function can also be written without `self`. The expected return type determines which type's implementation is used.
 - A function with a body is a default implementation and can be omitted in an impl.
@@ -50,7 +50,7 @@ impl Pair[A: Eq, B: Eq]: Eq {
 - An impl of a type with type parameters writes the bounds on the type parameters in its head (`impl Map[K: Eq, V: Eq]: Eq`). Inside the impl, the functions of a trait can be used only on values of type parameters that have that bound (E3302 if the bound is not written).
 - The head can contain only the name of the type and a list of distinct type parameters. `impl List[Int]: Show` and `impl Pair[A, A]: Eq` cannot be written (E3303). A duplicate type parameter in the head, and a type parameter with the same name as an existing type (the Int in `impl List[Int]: Show`), are E3303, not E2103 or W2101, and the diagnostic points at the whole head. So for one pair of a type and a trait there is only one impl regardless of type arguments, and impls never overlap.
 - Writing `impl Show for User` or `impl[A: Eq] Box[A]: Eq` is a compile error (E1402), which shows the forms `impl User: Show` and `impl Box[A: Eq]: Eq`. The diagnostic points from `impl` to the end of the head (before the `{` of the body). The bounds of the leading type parameters are shown moved onto the type parameters of the same name after the type. If the type has no list of type parameters, the leading list is attached as it is (`impl[A: Eq] Box: Eq` is shown as `impl Box[A: Eq]: Eq`). The implementation continues checking with the rewritten head.
-- Parameter and return types are determined by the trait declaration. The return type is not written. A parameter other than `self` is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives (E3001). The labels of named arguments in a call are the parameter names of the trait declaration, not those of the impl. The number of parameters MUST be the same as in the declaration (E3101). Writing an fn with the same name twice in an impl is a compile error (E2103). Inside an impl fn, the type parameters of the impl head can be written, but the type parameters of the trait function itself cannot.
+- Parameter and return types are determined by the trait declaration. The return type is not written. A parameter other than `self` is a pattern, as a parameter of an anonymous function is (6.1), and its type can be written after it. A written type MUST be the type that the declaration gives (E3001). The labels of named arguments in a call are the parameter names of the trait declaration, not those of the impl. The number of parameters MUST be the same as in the declaration (E3101); an fn written with `by` (below) has none. Writing an fn with the same name twice in an impl is a compile error (E2103). Inside an impl fn, the type parameters of the impl head can be written, but the type parameters of the trait function itself cannot.
 - Every trait method without a default implementation MUST be implemented. If any is missing, it is a compile error (E3301) that lists all the missing methods.
 - The primary location of E3301 is the head of the impl (from `impl` to the end of the trait name, as in `impl User: Show`). It does not include the `{` of the body or the whitespace before it. The language server's quickfix (`[lsp.code-action]`) appears when the cursor is in this location.
 - For one pair of a type and a trait, there is only one implementation in the whole program (a second one is E3305).
@@ -62,6 +62,26 @@ type MyDate(inner: ThirdParty.Date)
 
 impl MyDate: Encode { ... }
 ```
+
+```emel
+impl MyFloat: Ord {
+  fn compare by compare_my_float
+}
+
+impl Wrapper: Service {
+  fn query by self.inner.query
+}
+```
+
+- An fn of an impl MAY be written `fn name by e`, without parameters and a body: it delegates to e. Let p1, ..., pn be the parameters of the trait function (p1 is `self` when it takes `self`). `fn name by e` is the fn whose body is one call with e as the callee. The call takes one of three forms, decided by e:
+  - A method reference: e is `recv.f`, recv is not a capability value, and the method call `recv.f(...)` finds a function by (2) or (3) of the method lookup (`[type.rules]`; more than one candidate is E3110, as for the call). The body is `recv.f(q1, ..., qk)`, where q1, ..., qk are p1, ..., pn without `self`.
+  - An operation: e is `x.op`, where x is a capability value (`[effect.use]`). The body is the operation call `x.op(p1, ..., pn)`.
+  - A function value: any other e, including a field of function type (found by (1) of the method lookup). The body is `(e)(p1, ..., pn)`.
+- A method reference and a function value do not overlap: outside `by`, `recv.f` where f is found by (2) or (3) is E3106 and makes no function value.
+- e is evaluated each time the fn is called. A method reference and an operation do not make a function value.
+- In e, `self` can be used only inside the recv of a method reference, when the trait function takes `self`. Anywhere else in e it is a compile error (E2108). An operation and a function value receive `self` as their first argument: `fn run by self.callback` would read as `self.callback(self, ...)`.
+- The body of a method reference or of an operation is checked as that call: a wrong number of arguments is E3101, and a type mismatch is E3001 (`fn compare by self.inner.compare` for `fn compare(self, other: Self)` passes `other: Self` where the type of `self.inner` is expected). For a function value, e is checked with the expected type `fn(P1, ..., Pn) -> T fails E uses R` of the trait function, with `Self` replaced by the type of the impl. The parameter and result types of e MUST be those types, and its E and R only need to be contained in E and R (`[type.rules]`). A function value with another number of parameters, including one without parameters, is a type mismatch (E3001).
+- The E and the R of the call and of the evaluation of e are those of the fn, and MUST be within the range of the trait declaration (`[trait.effects]`).
 
 ## 10.3 Calls and bounds `[trait.call]`
 
@@ -76,7 +96,7 @@ fn largest[A: Ord](xs: List[A]) -> Option[A] { ... }
 - A bound is written `[A: Ord]`. Multiple bounds are written `[A: Ord + Show]`. Supertraits are also written `trait A: B + C`.
 - Where a definition with a bounded type parameter is referred to, the compiler checks that the instantiated type satisfies the bound. If not, E3302 is reported at the reference. The same applies when the definition is referred to as a value, not called.
 - A bound includes its supertraits. Inside a function with `[A: Ord]`, `==` can be used on values of `A`. There is no need to also write `[A: Ord + Eq]`.
-- `==` and `!=` use the implementation of Eq, comparisons use Ord, and string interpolation and inspect use Show. If the type does not satisfy the trait, it is E3302. The diagnostic points at the operator expression for `==` and comparisons, and at the embedded value for interpolation. Function types do not satisfy Eq, so `==` on function values is also a compile error. dbg, the display of an assert failure, and the display of an error that reaches main do not require Show (10.6).
+- `==` and `!=` use the implementation of Eq, comparisons use Ord (except on Float, whose comparisons are built-in operators, `[trait.builtin]`), and string interpolation and inspect use Show. If the type does not satisfy the trait, it is E3302. The diagnostic points at the operator expression for `==` and comparisons, and at the embedded value for interpolation. Function types do not satisfy Eq, so `==` on function values is also a compile error. dbg, the display of an assert failure, and the display of an error that reaches main do not require Show (10.6).
 - A function that has no Self in its parameters and has Self only in its return type (`Parse.parse(s)`) selects the impl from the result type. The result type MAY be inferred from how the result is used in the function (Int for `Parse.parse(s) + 1`). If it is not determined within the function, it is a compile error (E3307) that asks for a type annotation (`n: Int = Parse.parse(s)`). No default type is chosen. The diagnostic is reported at the reference. When the result of an fn without a written return type is `Parse.parse(text)` as it is, Self is not generalized to a type parameter and it is also E3307 (an unbounded type parameter cannot select an impl). The same applies when it is only referred to as a value (`f = Parse.parse`).
 
 ## 10.4 Errors and effects of trait functions `[trait.effects]`
@@ -176,6 +196,7 @@ The traits of primitive types, tuples, List and Option are as follows.
 
 - Int, Int64, UInt8, UInt, UInt64, String and Bool satisfy Eq, Ord and Show. Float satisfies Eq and Show, and does not satisfy Ord.
 - Tuples, List and Option satisfy a trait when their element types satisfy it (Eq of `List[A]` requires `A: Eq`). Ord compares lexicographically.
+- Experimental (`option-error-operators`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do (`[api.result]`).
 - The compiler owns the implementations for primitive types and tuples. The implementations for List and Option are written as impls in the core source (`impl List[A: Eq]: Eq`).
 - Comparing and displaying a type that consists only of derived implementations MAY be executed by a process that walks the structure of the value instead of calling the generated impls. The result is the same.
 - Bool's Show is `True` / `False` (the constructor names).

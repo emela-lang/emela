@@ -167,6 +167,36 @@ fn reports_an_unknown_experimental_feature() {
     client.shutdown();
 }
 
+/// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?` as the commands
+/// do: with `option-error-operators` enabled in `[experimental]`, a program that uses them has
+/// no diagnostics; without it, each is E1109.
+#[test]
+fn checks_with_the_experimental_features_of_the_project() {
+    let program = "fn first(xs: List[Int]) -> Option[Int] {\n  { xs.get(0)! + 1 }?\n}\n";
+    // On disk, a broken program, so that opening the good one publishes again.
+    let enabled = [
+        (
+            "/app/Pome.toml",
+            "[experimental]\noption-error-operators = true\n",
+        ),
+        ("/app/src/main.emel", "const X = \"\\q\"\n"),
+    ];
+    let client = Client::initialize(&enabled, Some("/app"), Typecheck::default);
+    assert_eq!(codes(&client.diagnostics()), ["E1007"]);
+    client.open("/app/src/main.emel", 1, program);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/src/main.emel"));
+    assert_eq!(codes(&published), Vec::<String>::new());
+    client.shutdown();
+
+    let disabled = [("/app/Pome.toml", ""), ("/app/src/main.emel", program)];
+    let client = Client::initialize(&disabled, Some("/app"), Typecheck::default);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/src/main.emel"));
+    assert_eq!(codes(&published), ["E1109", "E1109"]);
+    client.shutdown();
+}
+
 #[test]
 fn close_reverts_to_disk() {
     let files = [

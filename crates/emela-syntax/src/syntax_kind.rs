@@ -111,6 +111,8 @@ pub enum SyntaxKind {
     ///
     /// `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw`
     /// `async` `yield` `defer` `macro` `mod`
+    ///
+    /// The words of spec 3.3 that are reserved from 0.30 are `LOWER_NAME` until then (W1001).
     RESERVED_KW,
 
     // Punctuation
@@ -154,6 +156,8 @@ pub enum SyntaxKind {
     PERCENT,
     /// `!`
     BANG,
+    /// `?` (postfix, `[grammar.expr]`)
+    QUESTION,
     /// `==`
     EQ2,
     /// `!=`
@@ -360,6 +364,13 @@ pub enum SyntaxKind {
     FIELD_EXPR,
     /// `!valid` `-x`
     PREFIX_EXPR,
+    /// `users.find(id)!`, the divert operator (Experimental `option-error-operators`,
+    /// `[error.escape]`).
+    DIVERT_EXPR,
+    /// `{ ... }?` `Int.parse(s)?ParseError?`, the rejoin operator (Experimental
+    /// `option-error-operators`, `[error.escape]`). Children: the operand, `?`, and for `?T?`
+    /// the PATH of `T` and the closing `?`.
+    REJOIN_EXPR,
     /// `a + b` `xs |> f`
     BIN_EXPR,
     /// `use Logger`
@@ -507,6 +518,7 @@ impl SyntaxKind {
             SLASH => "`/`",
             PERCENT => "`%`",
             BANG => "`!`",
+            QUESTION => "`?`",
             EQ2 => "`==`",
             NEQ => "`!=`",
             LT => "`<`",
@@ -573,7 +585,7 @@ mod tests {
         let src = concat!(
             "fn type enum error const trait impl effect handler layer import pub opaque suspend ",
             "if else match where fail escape use with assert loop self Self as _ ",
-            "( ) [ ] { } , . .. : = -> | |> + - * / % ! == != < <= <- > >= && || @ ",
+            "( ) [ ] { } , . .. : = -> | |> + - * / % ! ? == != < <= <- > >= && || @ ",
             "\"#{x}\"\n\"\"\"\nt\n\"\"\"\n",
         );
         let mut seen = BTreeSet::new();

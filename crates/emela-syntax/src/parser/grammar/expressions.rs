@@ -519,6 +519,35 @@ fn postfix_ops(p: &mut Parser<'_>, mut lhs: CompletedMarker) -> CompletedMarker 
                 }
                 lhs = m.complete(p, FIELD_EXPR);
             }
+            // Postfix `!` and `?` (`[grammar.expr]`). A line break never precedes them
+            // (`[fn.operator]`): a `!` at the start of a line starts a new statement with prefix
+            // `!`, and a `?` there is not an expression.
+            BANG if !p.at_line_start() => {
+                let m = lhs.precede(p);
+                p.bump();
+                lhs = m.complete(p, DIVERT_EXPR);
+            }
+            QUESTION if !p.at_line_start() => {
+                let m = lhs.precede(p);
+                p.bump();
+                // A name after `?` always starts `?T?`. An upper name is read too, so that a type
+                // parameter there is reported by name resolution (E2106).
+                if matches!(p.current(), TYPE_NAME | UPPER_NAME) && !p.at_line_start() {
+                    if p.at(TYPE_NAME) {
+                        path(p);
+                    } else {
+                        let v = p.start();
+                        p.bump();
+                        v.complete(p, TYPE_VAR);
+                    }
+                    if p.at(QUESTION) && !p.at_line_start() {
+                        p.bump();
+                    } else {
+                        p.error(DiagnosticCode::ExpectedToken, "expected `?`");
+                    }
+                }
+                lhs = m.complete(p, REJOIN_EXPR);
+            }
             _ => return lhs,
         }
     }

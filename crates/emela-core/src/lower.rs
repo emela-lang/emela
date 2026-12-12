@@ -46,6 +46,7 @@ mod handler;
 mod host;
 mod local_fn;
 mod member;
+mod operators;
 mod suspend;
 mod traits;
 mod types;

@@ -352,13 +352,16 @@ fn hover_type(
     }
 
     // Type parameters of the enclosing definition (names of `Bound(i)` in body types): those of
-    // a handler in its bodies (`self: Memory[S]`, `[lsp.hover]`).
+    // a handler in its bodies (`self: Memory[S]`, `[lsp.hover]`). Inside `init`, `RowElem::Bound`
+    // numbers `init`'s capability sets from 0 separately from the handler's type parameters.
     let owner = enclosing_def(program, module, offset);
-    let params: Vec<TyParam> = match owner.and_then(|def| types.sigs.get(def)) {
-        Some(sig) => sig.scheme.params.clone(),
-        None => enclosing_handler(program, module, offset)
-            .map(|h| types.ty_table.handler_params(h).to_vec())
-            .unwrap_or_default(),
+    let scope = match owner.and_then(|def| types.sigs.get(def)) {
+        Some(sig) => DisplayScope::from_params(sig.scheme.params.clone()),
+        None => match enclosing_handler(program, module, offset) {
+            Some((h, true)) => DisplayScope::for_init(program, h),
+            Some((h, false)) => DisplayScope::for_handler(program, h),
+            None => DisplayScope::empty(),
+        },
     };
 
     // Local binding sites (parameters, binding patterns).
@@ -379,24 +382,20 @@ fn hover_type(
         {
             let ty = types.locals.get(local)?;
             // A parameter's binding site is outside the body: the type parameters are those of
-            // its function.
-            let params = match hir.defs.iter().find(|(d, _)| {
-                matches!(hir.item(*d), Some(Item::Fn(f)) if f.sig.params.iter().any(|p| p.local == local))
-            }) {
-                Some((def, _)) if params.is_empty() => types
-                    .sigs
-                    .get(def)
-                    .map(|sig| sig.scheme.params.clone())
-                    .unwrap_or_default(),
-                _ => params,
+            // its function or handler.
+            let scope = if scope.params.is_empty() {
+                param_binding_scope(program, local).unwrap_or(scope)
+            } else {
+                scope
             };
+            let ty = scope.shift_ty(ty);
             Some(HoverInfo {
                 range: data.span.range,
                 contents: code(&format!(
                     "{}: {}{}",
                     data.name,
-                    ty.display_with(cons, &params),
-                    capabilities_line(program, ty, &params),
+                    ty.display_with(cons, &scope.params),
+                    capabilities_line(program, &ty, &scope.params),
                 )),
             })
         }
@@ -412,16 +411,16 @@ fn hover_type(
                     )
                 }
                 ExprKind::Path(Res::Local(local)) => {
-                    let ty = types.locals.get(*local)?;
+                    let ty = scope.shift_ty(types.locals.get(*local)?);
                     format!(
                         "{}: {}{}",
                         hir.locals[*local].name,
-                        ty.display_with(cons, &params),
-                        capabilities_line(program, ty, &params),
+                        ty.display_with(cons, &scope.params),
+                        capabilities_line(program, &ty, &scope.params),
                     )
                 }
                 _ => {
-                    let ty = types.exprs.get(expr)?;
+                    let ty = scope.shift_ty(types.exprs.get(expr)?);
                     // Suspend operations on capability values (`clock.sleep`).
                     let prefix = types
                         .ops
@@ -429,16 +428,24 @@ fn hover_type(
                         .map_or("", |&op| suspend_prefix(hir, op));
                     let mut text = format!(
                         "{prefix}{}{}",
-                        ty.display_with(cons, &params),
-                        capabilities_line(program, ty, &params)
+                        ty.display_with(cons, &scope.params),
+                        capabilities_line(program, &ty, &scope.params)
                     );
                     let errors = types.errors.get(expr).cloned().unwrap_or_else(Row::empty);
                     if !errors.is_empty() {
-                        text.push_str(&format!("\nfails {}", errors.display_with(cons, &params)));
+                        let errors = scope.shift_row(&errors);
+                        text.push_str(&format!(
+                            "\nfails {}",
+                            errors.display_with(cons, &scope.params)
+                        ));
                     }
                     let effects = types.effects.get(expr).cloned().unwrap_or_else(Row::empty);
                     if !effects.is_empty() {
-                        text.push_str(&format!("\nuses {}", effects.display_uses(cons, &params)));
+                        let effects = scope.shift_row(&effects);
+                        text.push_str(&format!(
+                            "\nuses {}",
+                            effects.display_uses(cons, &scope.params)
+                        ));
                     }
                     text
                 }
@@ -566,7 +573,16 @@ pub(crate) fn handler_text(
         && !deps.is_empty()
     {
         let deps = deps.map_tys(inst);
-        text.push_str(&format!("\nuses {}", deps.display_uses(cons, bound)));
+        let cap_names = types
+            .sigs
+            .init_params(def)
+            .map_or(&[][..], |p| p.cap_names.as_slice());
+        let scope = DisplayScope::with_caps(cap_names, bound);
+        let deps = scope.shift_row(&deps);
+        text.push_str(&format!(
+            "\nuses {}",
+            deps.display_uses(cons, &scope.params)
+        ));
     }
     Some(text)
 }
@@ -695,13 +711,13 @@ pub(crate) fn item_args_in(
     out
 }
 
-/// The handler whose init, release or operation bodies contain `offset`; the innermost one for
-/// an inner handler.
+/// The handler whose init, release or operation bodies contain `offset`, and whether `offset` is
+/// inside its `init`; the innermost one for an inner handler.
 fn enclosing_handler(
     program: &TypedProgram,
     module: emela_resolve::ModuleId,
     offset: TextSize,
-) -> Option<DefId> {
+) -> Option<(DefId, bool)> {
     let hir = &program.hir;
     let inside = |e: emela_resolve::hir::ExprId| {
         let span = hir.exprs[e].span;
@@ -711,17 +727,129 @@ fn enclosing_handler(
         .iter()
         .filter_map(|(def, _)| match hir.item(def) {
             Some(Item::Handler(h)) => {
-                let mut bodies = h.init.into_iter().chain(h.release.map(|(_, b)| b));
-                let hit = bodies.any(inside) || h.ops.iter().filter_map(|o| o.body).any(inside);
-                hit.then_some(def)
+                if h.init.is_some_and(inside) {
+                    Some((def, true))
+                } else if h.release.is_some_and(|(_, b)| inside(b))
+                    || h.ops.iter().filter_map(|o| o.body).any(inside)
+                {
+                    Some((def, false))
+                } else {
+                    None
+                }
             }
             _ => None,
         })
-        .min_by_key(|&def| {
+        .min_by_key(|&(def, _)| {
             hir.defs[def]
                 .span
                 .map_or(u32::MAX.into(), |s| s.range.len())
         })
+}
+
+/// How `Ty::Bound(i)` and `RowElem::Bound(k)` are named when displaying a type or set.
+///
+/// Inside a handler's `init` (and in `handler_uses`), `RowElem::Bound(k)` numbers `init`'s
+/// capability sets from 0 while `Ty::Bound(i)` numbers the handler's type parameters from 0
+/// independently. Placing the capability set names first and shifting `Ty::Bound(i)` by
+/// `ty_offset` keeps the two index spaces separate in [`Ty::display_with`] and
+/// [`Row::display_uses`].
+struct DisplayScope {
+    params: Vec<TyParam>,
+    ty_offset: u32,
+}
+
+impl DisplayScope {
+    fn empty() -> Self {
+        DisplayScope {
+            params: Vec::new(),
+            ty_offset: 0,
+        }
+    }
+
+    fn from_params(params: Vec<TyParam>) -> Self {
+        DisplayScope {
+            params,
+            ty_offset: 0,
+        }
+    }
+
+    fn with_caps(cap_names: &[smol_str::SmolStr], ty_params: &[TyParam]) -> Self {
+        let mut params: Vec<TyParam> = cap_names
+            .iter()
+            .map(|name| TyParam::set(name.clone()))
+            .collect();
+        params.extend(ty_params.iter().cloned());
+        DisplayScope {
+            params,
+            ty_offset: cap_names.len() as u32,
+        }
+    }
+
+    fn for_handler(program: &TypedProgram, handler: DefId) -> Self {
+        let outer = program.hir.outermost_handler(handler);
+        Self::from_params(program.types.ty_table.handler_params(outer).to_vec())
+    }
+
+    fn for_init(program: &TypedProgram, handler: DefId) -> Self {
+        let outer = program.hir.outermost_handler(handler);
+        let ty_params = program.types.ty_table.handler_params(outer);
+        let cap_names = program
+            .types
+            .sigs
+            .init_params(handler)
+            .map_or(&[][..], |p| p.cap_names.as_slice());
+        Self::with_caps(cap_names, ty_params)
+    }
+
+    fn shift_ty(&self, ty: &Ty) -> Ty {
+        shift_ty_bound(ty, self.ty_offset)
+    }
+
+    fn shift_row(&self, row: &Row) -> Row {
+        if self.ty_offset == 0 {
+            row.clone()
+        } else {
+            row.map_tys(|t| shift_ty_bound(t, self.ty_offset))
+        }
+    }
+}
+
+fn shift_ty_bound(ty: &Ty, offset: u32) -> Ty {
+    if offset == 0 {
+        return ty.clone();
+    }
+    match ty {
+        Ty::Bound(i) => Ty::Bound(i + offset),
+        _ => ty.map_children(|c| shift_ty_bound(c, offset)),
+    }
+}
+
+/// The display scope for a parameter's binding site (outside the body of its fn or handler).
+fn param_binding_scope(
+    program: &TypedProgram,
+    local: emela_resolve::hir::LocalId,
+) -> Option<DisplayScope> {
+    let hir = &program.hir;
+    for (def, _) in hir.defs.iter() {
+        match hir.item(def) {
+            Some(Item::Fn(f)) if f.sig.params.iter().any(|p| p.local == local) => {
+                let sig = program.types.sigs.get(def)?;
+                return Some(DisplayScope::from_params(sig.scheme.params.clone()));
+            }
+            Some(Item::Handler(h)) if h.init_params.iter().any(|p| p.local == local) => {
+                return Some(DisplayScope::for_init(program, def));
+            }
+            Some(Item::Handler(h))
+                if h.ops
+                    .iter()
+                    .any(|op| op.params.iter().any(|p| p.local == local)) =>
+            {
+                return Some(DisplayScope::for_handler(program, def));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `layer L { handlers in initialization order }`, plus `uses { R }` for dependencies unmet inside

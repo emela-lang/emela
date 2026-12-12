@@ -41,6 +41,11 @@ pub use suggest::best_match;
 /// Its contents are [`hir::Prelude`].
 pub const PRELUDE: &str = "Prelude";
 
+/// The experimental feature of postfix `!` and `?` (`[intro.experimental]`). The bundled core
+/// declares `Result`, `Option.Missing` and `Bool.Unmet` for it, and name resolution hides them
+/// from the modules that do not enable it ([`ModuleMap::set_features`]).
+pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
+
 /// The namespace of the bundled std modules (`Std.Console`, spec 15.2). `std.emel` and `std/`
 /// cannot be placed directly under the source root (spec 4.1).
 pub const STD: &str = "Std";

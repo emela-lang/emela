@@ -1,0 +1,34 @@
+---
+source: crates/emela-types/tests/operators.rs
+expression: "render(r#\"\nerror NotFound\n\npub fn written(o: Option[Int]) -> Int fails Option.Missing | NotFound {\n  o!\n}\n\npub fn inferred(b: Bool) {\n  b!\n}\n\nfn private(o: Option[Int]) -> Int fails Option.Missing {\n  o!\n}\n\npub fn takes(f: fn() -> Int fails Option.Missing) -> Option[Int] {\n  f()?\n}\n\npub fn passes[E](f: fn() -> Int fails E) -> Int fails E {\n  f()\n}\n\npub fn decided(o: Option[Int]) -> Int fails NotFound {\n  o! escape { Option.Missing -> fail NotFound }\n}\n\npub trait Lookup {\n  fn lookup(self) -> Int fails Option.Missing\n}\n\npub effect Store {\n  fn get(key: String) -> Int fails Bool.Unmet\n}\n\"#)"
+---
+written: fn(Option[Int]) -> Int fails NotFound | Option.Missing
+  o: Option[Int]
+inferred: fn(Bool) -> () fails Bool.Unmet
+  b: Bool
+private: fn(Option[Int]) -> Int fails Option.Missing
+  o: Option[Int]
+takes: ∀ R(f). fn(fn() -> Int fails Option.Missing uses { R(f) }) -> Option[Int] uses { R(f) }
+  f: fn() -> Int fails Option.Missing uses { '0 }
+passes: ∀ E, R(f). fn(fn() -> Int fails E uses { R(f) }) -> Int fails E uses { R(f) }
+  f: fn() -> Int fails '0 uses { '1 }
+decided: fn(Option[Int]) -> Int fails NotFound
+  o: Option[Int]
+`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "written" }
+`inferred` PublicAbsence { error: "Bool.Unmet", decl: "inferred" }
+`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "lookup" }
+`Bool.Unmet` PublicAbsence { error: "Bool.Unmet", decl: "get" }
+--- E
+{   o! }: Option.Missing
+o!: Option.Missing
+{   b! }: Bool.Unmet
+b!: Bool.Unmet
+{   o! }: Option.Missing
+o!: Option.Missing
+f(): Option.Missing
+{   f() }: '0
+f(): '0
+{   o! escape { Option.Missing -> fail NotFound } }: NotFound
+o! escape { Option.Missing -> fail NotFound }: NotFound
+o!: Option.Missing
+fail NotFound: NotFound

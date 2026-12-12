@@ -44,6 +44,15 @@ handler TracedFiles: Files {
   }
 }
 
+handler Wrapped(inner: use ReadFile, first: Int): ReadFile {
+  init(fs: use Files) {
+    opened = fs.Open("w")
+    Self(inner: opened, first: opened.read(0))
+  }
+  release { _ = dbg("close wrapped") }
+  fn read(max) { self.first + self.inner.read(max) }
+}
+
 handler Quiet: Logger {
   fn info(msg) { _ = dbg("quiet #{msg}") }
 }
@@ -83,5 +92,12 @@ fn main() {
   with quiet = Quiet, Loud {
     quiet.info("bound")
     (use Logger).info("by name")
+  }
+  # An init opens a handler member through a capability it takes, and keeps it: the item
+  # requires that capability (#949). The member opened is released after the handler.
+  with fs = MemFiles {
+    with w = Wrapped(fs:) {
+      _ = dbg(count(w))
+    }
   }
 }

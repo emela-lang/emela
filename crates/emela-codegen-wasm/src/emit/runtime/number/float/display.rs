@@ -646,6 +646,7 @@ pub(super) fn to_string(b: &mut Builder, ins: &mut InstructionSink) {
     ins.end();
     // ---- the string ----
     ins.local_get(J);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(UP);
     ins.i32_const(0);

@@ -90,9 +90,23 @@ jobs:
           -E '(package(emela-driver) | package(emela-cli) | package(emela-codegen-wasm))
           - (binary_id(emela-driver::tests) & test(/^opt::/) & !test(/_on_js$/))'
 
-  # Every test on macOS, on Node. The organization has few macOS runners, and the merge queue builds
-  # several groups at once, so one runner builds the tests and runs them all. A pull request skips
-  # it; a push to main only builds, to refill the cache.
+  # The tests whose result can depend on the OS, on macOS, on Node. The organization has few macOS
+  # runners, and the merge queue builds several groups at once, so one runner builds the tests and
+  # runs them. A pull request skips it; a push to main only builds, to refill the cache.
+  #
+  # The Linux jobs run every test, so this job leaves out what gives the same result on any OS, which
+  # was about three fifths of its CPU time:
+  # - the crates that only compile and check (`EXCLUDE`). Their test binaries are not built.
+  # - emela-playground, which compiles in the browser and starts no process. Building it also took a
+  #   build slot that `emela-cli` waited for.
+  # - the optimisation tests of emela-driver (`opt::`). Whether a pass keeps the output of a program
+  #   is a property of the compiler, not of the OS.
+  # - the WASM tests. A WASI component runs the same under wasmtime on any OS.
+  # - the codegen programs of `emela-driver::parity`. They compare C with JS run live; on macOS the
+  #   C side is still checked by `emela-codegen-c::run`, against the output of JS that is recorded
+  #   in the repository, with the leak check and the sanitizers.
+  # What stays is what reaches the C compiler, the C runtime, the file system, processes and the
+  # network: the native target, `emela run` and `emela test`, the CLI, Pome and the LSP.
   macos:
     if: github.event_name != 'pull_request'
     runs-on: macos-latest
@@ -103,6 +117,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # As in ci-build.yml: the compiler under test runs a third as long at opt-level 1.
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      EXCLUDE: >-
+        --exclude emela-syntax --exclude emela-resolve --exclude emela-types --exclude emela-core
+        --exclude emela-lir --exclude emela-fmt --exclude emela-codegen-js --exclude emela-codegen-wasm
+        --exclude emela-playground
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -112,6 +130,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26
+      # Some tests that stay still build for WASM (the CLI's target selection, for one).
       - uses: bytecodealliance/actions/wasmtime/setup@v1
         with:
           version: 49.0.3
@@ -120,7 +139,12 @@ jobs:
           tool: cargo-nextest
       - name: Test
         if: github.event_name != 'push'
-        run: cargo nextest run --workspace --locked --profile ci
+        run: >-
+          cargo nextest run --workspace $EXCLUDE --locked --profile ci
+          -E 'all()
+          - (binary_id(emela-driver::tests) & (test(/^opt::/) | test(/^targets::wasm/)))
+          - binary_id(emela-driver::wasm_parity) - binary_id(emela-driver::wasm_corpus)
+          - (binary_id(emela-driver::parity) & test(/^codegen_programs_run_the_same_on_js_and_c/))'
       - name: Build the tests
         if: github.event_name == 'push'
-        run: cargo nextest run --workspace --locked --profile ci --no-run
+        run: cargo nextest run --workspace $EXCLUDE --locked --profile ci --no-run

@@ -43,6 +43,7 @@ mod items;
 mod lambdas;
 mod members;
 mod methods;
+mod operators;
 mod patterns;
 mod refs;
 mod suspend;
@@ -272,6 +273,14 @@ pub(crate) struct BodyInfer<'a> {
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
     /// check.
     escapes: Vec<errors::Escape>,
+    /// Postfix `!` whose operand's type was not known where it was inferred
+    /// ([`Self::finish_diverts`]).
+    pending_diverts: Vec<operators::PendingDivert>,
+    /// Postfix `?`, whose result is checked once the error sets are solved
+    /// ([`Self::check_rejoins`]).
+    rejoins: Vec<operators::Rejoin>,
+    /// `?T?`: the operand, where `T` is written and `T`, for the W3201 check.
+    named_rejoins: Vec<(ExprId, Span, DefId)>,
     /// The call on the right side of a pipe `x |> f(a)` → the pipe expression, where its
     /// arguments are recorded (`body/effects.rs`).
     piped_calls: SparseMap<ExprId, ExprId>,
@@ -318,6 +327,10 @@ pub(crate) struct BodyInfer<'a> {
     /// `with` expressions → per item, the arguments of init reordered by parameter
     /// ([`Self::infer_supply_args`]). Empty for an item without them.
     with_args: SparseMap<ExprId, Vec<Vec<Option<ExprId>>>>,
+    /// `with` expressions → per item, the capability sets that the item gives the parameters of
+    /// the init it runs ([`Self::infer_supply_args`]): requires(H) names them as `Bound(i)`.
+    /// Empty for an item without them.
+    with_cap_rows: SparseMap<ExprId, Vec<Vec<Row>>>,
     /// Layers → per member, the arguments of init reordered by parameter.
     layer_args: Vec<(DefId, Vec<Vec<Option<ExprId>>>)>,
     /// `with` expressions → per item, the type arguments it gives a handler with type
@@ -438,6 +451,9 @@ impl<'a> BodyInfer<'a> {
             local_binder: SparseMap::default(),
             with_stack: Vec::new(),
             escapes: Vec::new(),
+            pending_diverts: Vec::new(),
+            rejoins: Vec::new(),
+            named_rejoins: Vec::new(),
             cap_provenance: FxHashMap::default(),
             expr_effects: SparseMap::new(),
             ops: SparseMap::new(),
@@ -457,6 +473,7 @@ impl<'a> BodyInfer<'a> {
             withs: Vec::new(),
             with_handlers: SparseMap::new(),
             with_args: SparseMap::new(),
+            with_cap_rows: SparseMap::new(),
             layer_args: Vec::new(),
             item_insts: SparseMap::new(),
             item_set_vars: Default::default(),
@@ -602,7 +619,8 @@ impl<'a> BodyInfer<'a> {
                 .iter()
                 .map(|m| {
                     let mut inst = self.instantiate_item(m.res, &m.ty_args, m.span, true);
-                    let args = self.infer_supply_args(m.res, m.args.as_ref(), m.span, &inst.args);
+                    let (args, _) =
+                        self.infer_supply_args(m.res, m.args.as_ref(), m.span, &inst.args);
                     self.freeze(&mut inst);
                     insts.push(inst);
                     args
@@ -788,6 +806,8 @@ impl<'a> BodyInfer<'a> {
             }
         }
         self.check_numbers();
+        // After the literals take their default types: `0!` is an Int.
+        self.finish_diverts();
         self.check_known_selves();
         self.check_traits();
         // Compute and solve the error and effect sets (`body/errors.rs`, `body/effects.rs`).
@@ -796,6 +816,8 @@ impl<'a> BodyInfer<'a> {
         self.trait_obligations = std::mem::take(&mut self.item_obligations);
         self.check_traits();
         self.solve_errors();
+        self.check_rejoins();
+        self.check_result_errors();
         self.check_leaks();
         self.check_immediates();
         self.check_fn_op_bodies();
@@ -984,6 +1006,11 @@ impl<'a> BodyInfer<'a> {
             ExprKind::Match { scrutinee, arms } => self.infer_match(*scrutinee, arms, expected),
             ExprKind::Binary { op, lhs, rhs } => self.infer_binary(expr, *op, *lhs, *rhs, e.span),
             ExprKind::Unary { op, operand } => self.infer_unary(*op, *operand, e.span),
+            ExprKind::Divert(operand) => self.infer_divert(expr, *operand),
+            ExprKind::Rejoin {
+                expr: operand,
+                error,
+            } => self.infer_rejoin(expr, *operand, error.as_ref()),
             ExprKind::Lambda { params, body } => {
                 self.infer_lambda(expr, params, *body, e.span, expected)
             }

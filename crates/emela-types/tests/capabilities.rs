@@ -331,6 +331,188 @@ fn main() {
 "#));
 }
 
+/// The capabilities that an init receives as arguments are in its R when it calls their
+/// operations or opens their handler members, and so in requires(H). An item of a with that runs
+/// the init requires, in place of those parameters, the capabilities its arguments give
+/// (`[effect.handler]`, `[type.rules]`, #949): the with that made them removes them, and a
+/// capability parameter of the caller stays in the caller's R. A capability that the init of an
+/// inner handler receives is not a requirement of the outer handler: `unused` does not require
+/// `c`.
+#[test]
+fn init_capability_parameters() {
+    insta::assert_snapshot!(run(r#"
+effect Openers {
+  handler Open(src: use Counter): Logger
+}
+
+handler Unused(n: Int): Openers {
+  init(c: use Counter) { Self(n: 0) }
+
+  handler Open(n: Int): Logger {
+    init(src: use Counter) { Self(n: src.next()) }
+    fn info(msg) { () }
+  }
+}
+
+fn unused(c: use Counter) {
+  with o = Unused(c:) { () }
+}
+
+handler Counted(n: Int): Logger {
+  init(c: use Counter) { Self(n: c.next()) }
+  fn info(msg) { () }
+}
+
+handler Opened(c: use Counter): Logger {
+  init(cs: use Counters) { Self(c: cs.Open(1)) }
+  fn info(msg) { () }
+}
+
+handler OpenedThenUsed(n: Int): Logger {
+  init(cs: use Counters) {
+    c = cs.Open(1)
+    Self(n: c.next())
+  }
+  fn info(msg) { () }
+}
+
+fn passed(c: use Counter, cs: use Counters) {
+  with a = Counted(c:), b = Opened(cs:), d = OpenedThenUsed(cs:) {
+    a.info("")
+    b.info("")
+    d.info("")
+  }
+}
+
+fn provided_here() {
+  with p = Plain {
+    with c = p.Open(1) {
+      with a = Counted(c:), b = Opened(cs: p), d = OpenedThenUsed(cs: p) {
+        a.info("")
+        b.info("")
+        d.info("")
+      }
+    }
+  }
+}
+"#));
+}
+
+/// The capabilities that an init receives are the arguments' capabilities at the item in the
+/// other places too (#949): an error of init that records one carries the argument's capability
+/// out of the with (E4405 when the with made it, `[effect.escape]`); a handler on the right of
+/// `by` takes its arguments as an item does; an item missing the arguments of init (E4104) requires
+/// none of them; and in a group of a handler and a fn that open each other, the fn requires the
+/// capability it passes, not its capability parameter of the same index.
+#[test]
+fn init_capability_parameters_elsewhere() {
+    insta::assert_snapshot!(run(r#"
+error Bad(c: use Counter)
+
+handler Failing(n: Int): Logger {
+  init(c: use Counter) {
+    if c.next() > 0 { fail Bad(c:) } else { Self(n: 0) }
+  }
+  fn info(msg) { () }
+}
+
+fn failing(c: use Counter) {
+  with h = Failing(c:) { h.info("") }
+}
+
+fn leaking() {
+  with p = Plain {
+    with c = p.Open(1) {
+      with h = Failing(c:) { h.info("") }
+    }
+  }
+}
+
+effect Audit of Logger
+
+handler Counted(n: Int): Logger {
+  init(c: use Counter) { Self(n: c.next()) }
+  fn info(msg) { () }
+}
+
+fn by_label(other: use Counter, c: use Counter) {
+  with Audit by Counted(c:) {
+    a <- Audit
+    a.info("")
+  }
+}
+
+fn missing(d: use Counter) {
+  with a = Counted { a.info("") }
+}
+
+handler Again(n: Int, c: use Counter): Logger {
+  init(c: use Counter, n: Int) { Self(n: n + c.next(), c:) }
+  fn info(msg) {
+    if self.n < 10 { again(self.c, self.c, self.n) } else { () }
+  }
+}
+
+fn again(other: use Counter, c: use Counter, n: Int) {
+  with r = Again(c:, n:) { r.info("") }
+}
+"#));
+}
+
+/// The capability parameters of the init of a handler member get fresh sets at each opening
+/// through a capability, which the arguments decide, as at a call (`[type.rules]`, #1065): an
+/// item of a with opens the member with a capability parameter or a capability of an enclosing
+/// with, and an init opens it twice with two capabilities. A capability of another effect is
+/// still E4403.
+#[test]
+fn member_capability_parameters() {
+    insta::assert_snapshot!(run(r#"
+effect Openers {
+  handler Open(src: use Counter): Logger
+}
+
+handler Opening: Openers {
+  handler Open(n: Int): Logger {
+    init(src: use Counter) { Self(n: src.next()) }
+    fn info(msg) { () }
+  }
+}
+
+fn as_item(c: use Counter) {
+  with o = Opening {
+    with l = o.Open(src: c) { l.info("") }
+  }
+}
+
+fn made_outside() {
+  with p = Plain {
+    with c = p.Open(1) {
+      with o = Opening {
+        with l = o.Open(c) { l.info("") }
+      }
+    }
+  }
+}
+
+handler Twice(n: Int): Logger {
+  init(os: use Openers, c: use Counter, d: use Counter) {
+    a = os.Open(c)
+    b = os.Open(d)
+    a.info("")
+    b.info("")
+    Self(n: 0)
+  }
+  fn info(msg) { () }
+}
+
+fn other_effect(log: use Logger) {
+  with o = Opening {
+    with l = o.Open(src: log) { l.info("") }
+  }
+}
+"#));
+}
+
 /// A callback passed to an external function cannot have a capability in its R: the host may
 /// keep it after the capability's with has ended (E5003). A parameter marked `@borrowed` may
 /// take one. `@borrowed` is written only on a parameter of function type of an external

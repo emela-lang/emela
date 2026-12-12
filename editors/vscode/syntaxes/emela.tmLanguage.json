@@ -250,7 +250,7 @@
         },
         {
           "comment": "Reserved words without syntax ([kw.reserved], [kw.future]).",
-          "match": "\\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|yield|defer|macro|mod)\\b",
+          "match": "\\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|yield|defer|macro|mod|finally|break|continue|for|null|nil|typeof)\\b",
           "name": "invalid.illegal.reserved.emela"
         }
       ]

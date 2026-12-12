@@ -1,0 +1,40 @@
+---
+source: crates/emela-core/tests/lower.rs
+expression: "mine.join(\"\\n\\n\")"
+---
+fn rejoin(o%0: Option[Int], b%1: Bool) -> (Option[Int], Bool, Prelude.Result[Int, Late]) {
+  ({
+    Option.Some[Int](match o%0 {
+      Option.Some(v%2) -> v%2
+      Option.None -> fail Option.Missing.Missing
+    })
+  } escape {
+    Option.Missing.Missing -> Option.None[Int]
+  }, {
+    let done%3: () = match b%1 {
+      true -> ()
+      false -> fail Bool.Unmet.Unmet
+    }
+    true
+  } escape {
+    Bool.Unmet.Unmet -> false
+  }, {
+    Prelude.Result.Ok[Int, Late](late(2)?)
+  } escape {
+    Late.Late(after: f%4) -> Prelude.Result.Err[Int, Late](Late.Late(after: f%4))
+  })
+}
+
+fn divert(o%0: Option[Int], r%1: Prelude.Result[Int, Late], b%2: Bool) -> Int fails {
+  let _%3: () = match b%2 {
+    true -> ()
+    false -> fail Bool.Unmet.Unmet
+  }
+  (match o%0 {
+    Option.Some(v%4) -> v%4
+    Option.None -> fail Option.Missing.Missing
+  } +[Int] match r%1 {
+    Prelude.Result.Ok(v%5) -> v%5
+    Prelude.Result.Err(e%6) -> fail e%6
+  })
+}

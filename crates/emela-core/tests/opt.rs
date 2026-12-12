@@ -671,3 +671,110 @@ fn main() {
     );
     assert_eq!(sum.matches("loop(").count(), 2, "{sum}");
 }
+
+/// A program with `k` loop-invariant `Array.get` bounds tests in one loop body (issue #858).
+fn many_invariant_gets(k: usize) -> String {
+    let params: Vec<String> = (0..k).map(|i| format!("j{i}: Int")).collect();
+    let mut body = String::new();
+    let mut sum = String::from("acc");
+    for i in 0..k {
+        body.push_str(&format!(
+            "    x{i} = Array.get(a, j{i}) match {{\n      Some(v) -> v\n      None -> {i}\n    }}\n"
+        ));
+        sum.push_str(&format!(" + x{i}"));
+    }
+    let args: Vec<String> = (0..k)
+        .map(|i| {
+            if i % 2 == 0 {
+                i.to_string()
+            } else {
+                "-1".to_owned()
+            }
+        })
+        .collect();
+    format!(
+        "\
+import Std.Array.{{Array}}
+
+fn many(a: Array[Int], {}, n: Int) -> Int {{
+  List.fold(List.range(0, n), 0, |acc, _| {{
+{}    {}
+  }})
+}}
+
+fn main() {{
+  a = Array.from_list([1, 2, 3])
+  dbg(many(a, {}, 3))
+  ()
+}}
+",
+        params.join(", "),
+        body,
+        sum,
+        args.join(", ")
+    )
+}
+
+/// Issue #858: with `k` loop-invariant bounds tests, the unswitch used to remove one test per
+/// sweep and copy the loop for each, so the sweep created `2^k` loops and needed `k + 1` sweeps.
+/// At `k = 6, 7, 8` the debug compiler hit the `MAX_PASSES` convergence assert, and the release
+/// compiler stopped after 8 sweeps with an output that had doubled for every test.
+///
+/// The pass now spends an absolute per-function copy budget and processes the loops an unswitch
+/// creates in the same call, so it reaches its own fixed point without one sweep per test. The
+/// run converges, the dump stays bounded, and a second run changes nothing.
+///
+/// ζ is on because `array_get_match` binds the array and the index in `let`s inside the loop body;
+/// ζ is what removes those copies so that the unswitch can see the names as bound outside the
+/// loop. That is the same reason [`a_bounds_test_of_a_loop_leaves_it`] and
+/// [`a_fixed_record_read_leaves_the_loop`] run ζ. Every other reduction stays off; the unswitch
+/// has no flag and runs in either case.
+#[test]
+fn many_invariant_bounds_tests_stay_within_the_copy_budget() {
+    for k in [6usize, 7, 8] {
+        let source = many_invariant_gets(k);
+        let files = [("main.emel", source.as_str())];
+        let mut m = lower_files_with(&files, false);
+        let mut ids: CoreFns = Default::default();
+        for (id, kind) in core_fns(&m) {
+            ids.insert(id, kind);
+        }
+        let options = emela_core::opt::Options {
+            rules: Rules {
+                zeta: true,
+                ..Rules::none()
+            },
+            ..emela_core::opt::Options::default()
+        };
+        let first = opt::run_with(&mut m, &ids, options);
+        assert!(first.hoist > 0, "k={k}: nothing was unswitched: {first:?}");
+        assert!(
+            first.passes < 8,
+            "k={k}: the pipeline did not converge quickly: {first:?}"
+        );
+        assert!(
+            emela_core::verify(&m).is_ok(),
+            "k={k}: the unswitched IR does not verify"
+        );
+        let once = dump(&m);
+        let loops = once.matches("loop(").count();
+        // `2^8` would be 256 copies; the absolute copy budget stops at a small multiple of the
+        // loops the program already had.
+        assert!(loops <= 32, "k={k}: {loops} loops in the dump: {once}");
+        assert!(
+            once.lines().count() < 2000,
+            "k={k}: the dump grew to {} lines",
+            once.lines().count()
+        );
+        let second = opt::run_with(&mut m, &ids, options);
+        assert!(
+            second.is_empty(),
+            "k={k}: a second run changed the IR again: {second:?}"
+        );
+        assert_eq!(
+            second.passes, 1,
+            "k={k}: a run at the fixed point takes one sweep: {second:?}"
+        );
+        assert_eq!(dump(&m), once, "k={k}: the second run changed the dump");
+    }
+}

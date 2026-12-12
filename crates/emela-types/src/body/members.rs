@@ -304,14 +304,28 @@ impl BodyInfer<'_> {
         self.opened_in_init(expr, member, ty)
     }
 
-    /// The type of opening `member` through the capability `cap` of `tag`.
+    /// The type of opening `member` through the capability `cap` of `tag`. The effect's type
+    /// parameters are the capability's type arguments. The set type parameters that follow them,
+    /// those of the capabilities in the parameter types of the init, get fresh sets at each
+    /// opening, which the arguments decide, as at a call (`[type.rules]`).
     pub(super) fn cap_member_ty(&mut self, cap: ExprId, tag: &Tag, member: DefId) -> Ty {
         let args = self.sigs.base_of(tag).args.clone();
-        let Some(Ty::Fn(f)) = self
-            .sigs
-            .get(member)
-            .map(|sig| substitute_bound(&sig.scheme.ty, &args))
-        else {
+        let sigs = self.sigs;
+        let Some(Ty::Fn(f)) = sigs.get(member).map(|sig| {
+            let n = args.len().min(sig.scheme.params.len());
+            let (fresh, fresh_rows) = self.ctx.fresh_args(&sig.scheme.params[n..]);
+            let mut tys = args[..n].to_vec();
+            let mut rows: Vec<Row> = tys
+                .iter()
+                .map(|a| match a {
+                    Ty::Set(_, row) => row.clone(),
+                    _ => Row::empty(),
+                })
+                .collect();
+            tys.extend(fresh);
+            rows.extend(fresh_rows);
+            substitute(&sig.scheme.ty, &tys, &rows)
+        }) else {
             return Ty::Error;
         };
         let uses = self.receiver_uses(cap, tag);

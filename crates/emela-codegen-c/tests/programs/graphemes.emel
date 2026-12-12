@@ -1,0 +1,28 @@
+# String.length, String.chars and String.split with an empty separator count and split grapheme
+# clusters (spec 16.2): combining marks, emoji with modifiers and ZWJ sequences, flags, Indic
+# conjuncts, Hangul and CR LF are one character each.
+
+fn sep(n: Int) -> String { if n == 0 { "" } else { "," } }
+
+fn show(s: String) -> () {
+  dbg(String.length(s))
+  dbg(String.chars(s))
+  dbg(String.split(s, sep(0)))
+  ()
+}
+
+fn main() {
+  show("")
+  show("abc")
+  show("a\r\nb")
+  show("e\u{301}")
+  show("👍🏽!")
+  show("👨\u{200d}👩\u{200d}👧\u{200d}👦")
+  show("🇯🇵🇺🇸\u{1f1e6}")
+  show("क्षत्रिय")
+  show("한글\u{1100}\u{1161}\u{11a8}")
+  show("日本語")
+  dbg(String.split("", ""))
+  dbg(String.split("é,ü", sep(1)))
+  ()
+}

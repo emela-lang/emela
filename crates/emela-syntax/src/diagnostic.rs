@@ -15,9 +15,9 @@ pub struct Diagnostic {
 ///
 /// Bands (spec `[diag.bands]`): E10xx lexical, E11xx syntax of expressions, patterns and types,
 /// E12xx syntax of declarations, E13xx syntax of attributes, E14xx forms that are no longer
-/// written. W14xx are warnings about forms that are deprecated: they are not syntax errors, and
-/// [`crate::Parse`] keeps them apart from the errors. A code names one kind of mistake; the
-/// message tells its forms apart.
+/// written. W1xxx are warnings in the same subjects (W10xx a name that will be a reserved word,
+/// W14xx a form that is deprecated): they are not syntax errors, and [`crate::Parse`] keeps them
+/// apart from the errors. A code names one kind of mistake; the message tells its forms apart.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiagnosticCode {
@@ -114,6 +114,9 @@ pub enum DiagnosticCode {
     /// The guard of a match or escape arm written after `if` instead of `where`
     /// (`[grammar.expr]`). A warning until 0.30; from 0.30 the same form is the error E1406.
     GuardAfterIf,
+    /// A word that is reserved from 0.30 (`[kw.future]`) written as an identifier. A warning
+    /// until 0.30; from 0.30 the word is a reserved word and the use is a syntax error.
+    FutureReservedName,
 }
 
 impl DiagnosticCode {
@@ -165,13 +168,14 @@ impl DiagnosticCode {
             Self::UnusedLocalFn => "E1214",
             Self::LeftArrow => "E1113",
             Self::GuardAfterIf => "W1401",
+            Self::FutureReservedName => "W1001",
         }
     }
 
     /// Whether the code is a warning (`W` codes). A warning does not stop formatting or
     /// checking.
     pub const fn is_warning(self) -> bool {
-        matches!(self, Self::GuardAfterIf)
+        matches!(self, Self::GuardAfterIf | Self::FutureReservedName)
     }
 }
 

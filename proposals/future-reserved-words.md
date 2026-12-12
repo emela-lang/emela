@@ -1,7 +1,7 @@
 ---
 title: More words reserved for the future
 authors: [somnicattus]
-status: accepted
+status: implemented
 issue:
 touches: [kw.future, diag.list]
 requires: []
@@ -123,8 +123,10 @@ Besides `[kw.future]` and W1001 in `[diag.list]`, nothing changes: no syntax is 
 ## Diagnostics
 
 - [ ] From 0.30, a word added to `[kw.future]` written as an identifier gets the diagnostics that the words already there get (E1101 where a name is expected, E1102 where an expression is expected).
-- [ ] W1001 (new): until 0.30, a word added to `[kw.future]` written as an identifier, in any position (a declaration, a parameter, a field, a local, a use), except `for` in the old impl head, which E1402 reports. The written form keeps its meaning. At the word. The help is ``= help: rename it; `null` is reserved from 0.30``. The message is `` `null` will be a reserved word``.
+- [x] W1001 (new): until 0.30, a word added to `[kw.future]` written as an identifier, in any position (a declaration, a parameter, a field, a local, a use), except `for` in the old impl head, which E1402 reports. The written form keeps its meaning. At the word. The help is ``= help: rename it; `null` is reserved from 0.30``. The message is `` `null` will be a reserved word``.
 - This proposal adds no diagnostic that names the word and shows how the same thing is written (for `null`, `None`). A later proposal can add one for each word without breaking programs, because the word is reserved.
+
+The move of the words to the reserved words and the removal of W1001 are implemented in the pull request that makes 0.30.
 
 ## Compatibility
 

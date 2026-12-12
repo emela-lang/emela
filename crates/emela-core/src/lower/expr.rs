@@ -327,26 +327,40 @@ impl<'a> Lowerer<'a> {
                 arms: arms.iter().map(|arm| self.arm(arm)).collect(),
             },
             ExprKind::Fail(inner) => {
-                // An error reaching the entry is shown by its Show, through the impls if any
-                // are written (monomorphization's `error_display`, spec 14.3).
-                let shown = match self.expr_ty(*inner) {
+                match self.expr_ty(*inner) {
                     Ty::Named(con, _) => {
                         let def = self.types.ty_table.def(*con);
-                        let traits = &self.types.traits;
-                        hir.prelude_def("Show").is_some_and(|show| {
-                            traits.impl_of(show, def).is_some()
-                                || traits.derived(show, def).is_some()
-                        })
+                        self.note_failure_shown(Some(def));
                     }
-                    _ => true,
-                };
-                if shown {
-                    self.prelude_trait_fn_id("Show", "show");
+                    _ => {
+                        self.prelude_trait_fn_id("Show", "show");
+                    }
                 }
                 Expr::Fail(Box::new(self.expr(*inner)))
             }
+            ExprKind::Divert(operand) => self.divert(*operand, e.span),
+            ExprKind::Rejoin {
+                expr: operand,
+                error,
+            } => self.rejoin(id, *operand, error.as_ref(), e.span),
             ExprKind::Use { .. } => self.use_(id, e.span),
             ExprKind::With { handlers, body } => self.with(id, handlers, *body, e.span),
+        }
+    }
+
+    /// An error reaching the entry is shown by its Show, through the impls if any are written
+    /// (monomorphization's `error_display`, spec 14.3), so failing with the error `def` needs
+    /// `Show.show` when it has one.
+    pub(super) fn note_failure_shown(&mut self, def: Option<DefId>) {
+        let hir = self.hir;
+        let traits = &self.types.traits;
+        let shown = def.is_none_or(|def| {
+            hir.prelude_def("Show").is_some_and(|show| {
+                traits.impl_of(show, def).is_some() || traits.derived(show, def).is_some()
+            })
+        });
+        if shown {
+            self.prelude_trait_fn_id("Show", "show");
         }
     }
 

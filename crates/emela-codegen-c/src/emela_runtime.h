@@ -267,6 +267,8 @@ int64_t em_lushr(int64_t a, int32_t by);
 int32_t em_str_eq(em_ref a, em_ref b);
 /* Code point order (the same as UTF-8 byte order): negative, 0 or positive. */
 int32_t em_str_cmp(em_ref a, em_ref b);
+/* `String.length`: the number of grapheme clusters (emela_unicode.c). */
+int32_t em_string_length(em_ref s);
 int32_t em_string_byte_size(em_ref s);
 em_ref em_string_append(em_ref a, em_ref b);
 /* The parts joined in order in one allocation (at least two): each part is borrowed and the result
@@ -276,6 +278,8 @@ int32_t em_string_contains(em_ref s, em_ref sub);
 int32_t em_string_starts_with(em_ref s, em_ref prefix);
 int32_t em_string_ends_with(em_ref s, em_ref suffix);
 em_ref em_string_split(em_ref s, em_ref sep);
+/* `String.chars`: one String per grapheme cluster (emela_unicode.c). */
+em_ref em_string_chars(em_ref s);
 em_ref em_string_join(em_ref parts, em_ref sep);
 em_ref em_string_trim(em_ref s);
 em_ref em_string_code_points(em_ref s);

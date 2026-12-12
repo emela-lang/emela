@@ -22,6 +22,7 @@ This document defines the API of the `.emel` sources bundled with the compiler. 
 | `dbg` | `dbg[A](value: A) -> A` | intrinsic | Writes the debug representation to standard error and returns the value. Does not require Show. For a type that satisfies Show, the same as `inspect`; for a type that does not, the constructed form (values inside that satisfy Show use Show, functions are `<fn>`) |
 | `inspect` | `inspect[A: Show](value: A) -> String` | intrinsic | The debug representation. The result of the Show implementation; a String is enclosed in `"` even at the top level |
 | `ParseError` | `error ParseError(input: String)` | Emela | A malformed input to `Int.parse`, `Float.parse`, `Bool.parse`, `Instant.parse` (`[api.std.instant]`), `Duration.parse` (`[api.std.duration]`), `Number.parse` (`[api.std.dynamic.number]`), or `decode_query` (`[api.std.http.request]`). `input` is the whole input |
+| `Result` | Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` | Emela | A success value or a single error value (`[api.result]`). `E` MUST be a single error type (E3202) |
 
 impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown when it reaches main or a test; `[dyn.error]`).
 
@@ -86,6 +87,22 @@ impl (`[trait.builtin]`): `impl List[A: Eq]: Eq`, `impl List[A: Ord]: Ord`, `imp
 
 impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, `impl Option[A: Show]: Show`. Ord is `None < Some(_)`, and Show is `Some(1)`, `None`.
 
+Experimental (`option-error-operators`). The module also declares `pub error Missing derive Eq, Show`, which postfix `!` raises on `None` and postfix `?` converts into `None` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Option.Missing`.
+
+### Result (`core/result.emel`) `[api.result]`
+
+Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` (`[api.prelude]`), where `E` MUST be a single error type (E3202). Only minimal conversion, extraction, and predicate functions are provided (`map`, `and_then`, and `map_err` are intentionally omitted).
+
+| Function | Signature | Implementation | Description |
+|---|---|---|---|
+| `ok` | `ok[A, E](r: Result[A, E]) -> Option[A]` | Emela | `Some(v)` for `Ok(v)`, `None` for `Err(_)` |
+| `err` | `err[A, E](r: Result[A, E]) -> Option[E]` | Emela | `Some(e)` for `Err(e)`, `None` for `Ok(_)` |
+| `or` | `or[A, E](r: Result[A, E], default: A) -> A` | Emela | The `Ok` value, or `default` if `Err` |
+| `is_ok` | `is_ok[A, E](r: Result[A, E]) -> Bool` | Emela | Whether it is `Ok` |
+| `is_err` | `is_err[A, E](r: Result[A, E]) -> Bool` | Emela | Whether it is `Err` |
+
+impl (`[trait.builtin]`): `impl Result[A: Eq, E: Eq]: Eq`, `impl Result[A: Ord, E: Ord]: Ord`, `impl Result[A: Show, E: Show]: Show`. Ord is `Ok(_) < Err(_)`, and Show is `Ok(1)`, `Err(ParseError(input: "a"))`.
+
 ### String (`core/string.emel`) `[api.string]`
 
 | Function | Signature | Implementation | Description |
@@ -118,6 +135,8 @@ impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, 
 |---|---|---|---|
 | `to_string` | `to_string(b: Bool) -> String` | Emela | `"True"` / `"False"`, the same as Show |
 | `parse` | `parse(s: String) -> Bool fails ParseError` | Emela | Accepts only `"True"` / `"False"`. Different case, whitespace, and `0` / `1` are `ParseError` |
+
+Experimental (`option-error-operators`). The module also declares `pub error Unmet derive Eq, Show`, which postfix `!` raises on `False` and postfix `?` converts into `False` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Bool.Unmet`.
 
 ### Int (`core/int.emel`) `[api.int]`
 
@@ -561,7 +580,7 @@ The mutable state of `[effect.state]`. `run` is a handler provided by the runtim
 import Std.State.{State}
 
 fn count() -> Int uses { State[Int] } {
-  st = use State[Int]
+  st <- State[Int]
   st.update(|n| n + 1)
   st.get()
 }
@@ -586,7 +605,8 @@ import Std.Console.{Console, SystemConsole}
 
 fn main() {
   with SystemConsole {
-    (use Console).print_line("hi")
+    console <- Console
+    console.print_line("hi")
   }
 }
 ```
@@ -672,10 +692,12 @@ import Std.Console.{Console}
 import Std.Process.{Args, Stdin, InvalidInput, StdinFailure}
 
 fn quote(prefix: String) -> () fails InvalidInput | StdinFailure uses { Console, Stdin } {
-  (use Stdin).read_line() match {
+  stdin <- Stdin
+  console <- Console
+  stdin.read_line() match {
     None -> ()
     Some(line) -> {
-      (use Console).print_line("#{prefix}#{line}")
+      console.print_line("#{prefix}#{line}")
       quote(prefix)
     }
   }
@@ -687,8 +709,9 @@ import Std.Process.{Process, Stdout}
 
 fn main() {
   with Process {
-    (use Stdout).print("Hello, ")
-    (use Stdout).print_line("alice!")
+    stdout <- Stdout
+    stdout.print("Hello, ")
+    stdout.print_line("alice!")
   }
 }
 ```
@@ -958,7 +981,8 @@ impl (`[trait.derive]`): TestFiles has `derive Eq, Show`. Every error has `deriv
 import Std.FileSystem.{FileSystem, FileNotFound}
 
 fn show(path: String) {
-  (use FileSystem).read_text(path) escape {
+  fs <- FileSystem
+  fs.read_text(path) escape {
     FileNotFound(..) -> ""
   }
 }
@@ -992,7 +1016,8 @@ import Std.Console.{Console}
 
 fn main() {
   with Platform {
-    (use Console).print_line("hi")
+    console <- Console
+    console.print_line("hi")
   }
 }
 ```
@@ -1013,8 +1038,14 @@ fn greets() {
 
 @test
 fn waits() {
-  start = Instant.from_unix_milliseconds(Int64.from_int(0))
-  (_, end) = State.run(start, || with TestClock { (use Clock).sleep(1000) })
-  assert Instant.to_unix_milliseconds(end) == Int64.from_int(1000)
+  start = Instant.from_unix_milliseconds(0)
+  (_, end) = State.run(
+    start,
+    || with TestClock {
+      clock <- Clock
+      clock.sleep(1000)
+    },
+  )
+  assert Instant.to_unix_milliseconds(end) == 1000
 }
 ```

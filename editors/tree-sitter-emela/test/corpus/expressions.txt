@@ -600,6 +600,66 @@ fn f(o: Option[Int]) -> Int {
             (wildcard)
             (integer)))))))
 
+================================================================================
+Postfix divert and rejoin
+================================================================================
+
+fn f() {
+  a = users.find(id)!.name
+  b = { o! }?
+  c = Int.parse(s)?Json.ParseError?
+  d = !flag!
+  e = count > 0!
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (binding
+        (identifier)
+        (field_expression
+          (divert_expression
+            (call_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (arguments
+                (identifier))))
+          (identifier)))
+      (binding
+        (identifier)
+        (rejoin_expression
+          (block
+            (divert_expression
+              (identifier)))))
+      (binding
+        (identifier)
+        (rejoin_expression
+          (call_expression
+            (field_expression
+              (type_identifier)
+              (identifier))
+            (arguments
+              (identifier)))
+          (type_reference
+            (type_identifier)
+            (type_identifier))))
+      (binding
+        (identifier)
+        (unary_expression
+          (divert_expression
+            (identifier))))
+      (binding
+        (identifier)
+        (binary_expression
+          (identifier)
+          (divert_expression
+            (integer)))))))
+
 ==================
 With items in parentheses
 ==================

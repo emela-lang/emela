@@ -96,6 +96,7 @@ impl Diagnostic {
         };
         let mut label = None;
         let mut help = None;
+        let mut note = None;
         let (severity, code, message) = match &diagnostic.kind {
             DiagnosticKind::UndefinedName {
                 name,
@@ -289,7 +290,7 @@ impl Diagnostic {
             }
             DiagnosticKind::EffectAsType { name } => {
                 help = Some(format!(
-                    "a capability cannot be passed around; take `use {name}` where it is needed, or pass a closure that captures it"
+                    "write `use {name}` for the type of a capability of `{name}`"
                 ));
                 (
                     Severity::Error,
@@ -345,6 +346,29 @@ impl Diagnostic {
                 code::SHADOWS_PRELUDE,
                 format!("`{name}` shadows the prelude's `{name}`"),
             ),
+            // Without the feature the grammar has no postfix `!` or `?`: the statement was
+            // expected to end before it (E1109, `[intro.experimental]`).
+            DiagnosticKind::RejoinNotError { name, found } => {
+                note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                (
+                    Severity::Error,
+                    code::WRONG_KIND_OF_NAME,
+                    format!("expected an error, found {found} `{name}`"),
+                )
+            }
+            DiagnosticKind::DisabledOperator { op } => {
+                let feature = emela_resolve::OPTION_ERROR_OPERATORS;
+                help = Some(format!(
+                    "enable it with `{feature} = true` in the `[experimental]` of `Pome.toml`, \
+                     or with `--experimental-{feature}`"
+                ));
+                note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                (
+                    Severity::Error,
+                    emela_syntax::DiagnosticCode::ExpectedStatementEnd.as_str(),
+                    format!("postfix `{op}` is an experimental operator"),
+                )
+            }
             DiagnosticKind::ImplHead { head } => (
                 Severity::Error,
                 code::IMPL_HEAD,
@@ -369,6 +393,14 @@ impl Diagnostic {
                         "the arms of this `escape` can run after it".to_owned()
                     }
                     NotTail::EscapeArm => "it is in an arm of this `escape`".to_owned(),
+                    NotTail::Divert => "postfix `!` matches on its result".to_owned(),
+                    NotTail::Rejoin { named: false } => {
+                        "it is inside the target of the escape that this `?` stands for".to_owned()
+                    }
+                    NotTail::Rejoin { named: true } => {
+                        "it is inside the target of the escape that this `?T?` stands for"
+                            .to_owned()
+                    }
                     NotTail::WithBody => "the release of this `with` runs after it".to_owned(),
                     NotTail::Lambda => "it is inside this anonymous function".to_owned(),
                     NotTail::LocalFn => "it is inside this local function".to_owned(),
@@ -376,6 +408,9 @@ impl Diagnostic {
                     NotTail::Used => "its result is used here".to_owned(),
                 };
                 label = first_here(&Some(*at)).map(|span| (span, why));
+                if matches!(reason, NotTail::Divert | NotTail::Rejoin { .. }) {
+                    note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
+                }
                 (
                     Severity::Error,
                     code::LOOP_CALL_NOT_TAIL,
@@ -399,6 +434,9 @@ impl Diagnostic {
             .at(location);
         if let Some((span, message)) = label {
             out = out.with_label(span, message);
+        }
+        if let Some(note) = note {
+            out = out.with_note(note);
         }
         if let Some(help) = help {
             out = out.with_help(help);

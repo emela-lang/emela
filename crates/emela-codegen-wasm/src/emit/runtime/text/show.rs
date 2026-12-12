@@ -94,6 +94,7 @@ fn show_string(b: &mut Builder, ins: &mut InstructionSink) {
     ins.end();
     ins.end();
     ins.local_get(N);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
     // Opening quote.
@@ -389,6 +390,7 @@ fn int_to_string(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_sub();
     ins.local_set(LEN);
     ins.local_get(LEN);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
     ins.i32_const(0);
@@ -480,6 +482,7 @@ fn int64_to_string(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_sub();
     ins.local_set(LEN);
     ins.local_get(LEN);
+    ins.i64_extend_i32_u();
     ins.call(rt(b, "str_new"));
     ins.local_set(P);
     ins.i32_const(0);

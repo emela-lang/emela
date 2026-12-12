@@ -1,0 +1,43 @@
+effect Counter {
+  fn next() -> Int
+}
+
+handler Fixed(n: Int): Counter {
+  init(n: Int) { Self(n:) }
+  fn next() { self.n }
+}
+
+effect Source[T] {
+  fn get() -> (T, Int)
+}
+
+effect Sources[T] {
+  handler Open(src: use Counter, v: T): Source[T]
+}
+
+handler Mem[T]: Sources[T] {
+  handler Open(v: T, src: use Counter): Source[T] {
+    init(src: use Counter, v: T) { Self(v:, src:) }
+    fn get() { (self.v, self.src.next()) }
+  }
+}
+
+handler MemS: Sources[String] {
+  handler Open(v: String, src: use Counter): Source[String] {
+    init(src: use Counter, v: String) { Self(v: "#{v}!", src:) }
+    fn get() { (self.v, self.src.next()) }
+  }
+}
+
+fn main() {
+  # The init of an inner handler takes the capability parameters of a handler member of an
+  # effect with type parameters, with a type parameter and with a type argument (#1072).
+  with c = Fixed(3) {
+    with Mem[Int] {
+      with r = Sources.Open(c, 1) { _ = dbg(r.get()) }
+    }
+    with MemS {
+      with r = Sources.Open(src: c, v: "s") { _ = dbg(r.get()) }
+    }
+  }
+}

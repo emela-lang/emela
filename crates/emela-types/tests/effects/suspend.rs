@@ -94,7 +94,7 @@ fn test_waits() {
 }
 
 /// Async is a built-in effect (spec 8.7). Handlers for it cannot be written (E4003), nor can
-/// `use Async` (E4402). It may appear in use clauses.
+/// `use Async` (E4402). It may appear in uses clauses.
 #[test]
 fn async_effect() {
     insta::assert_snapshot!(render_effects(

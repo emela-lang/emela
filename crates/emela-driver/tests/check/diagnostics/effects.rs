@@ -1010,6 +1010,64 @@ fn direct_call() {
     assert_eq!(output.matches("error[").count(), 1, "{output}");
 }
 
+/// E2110 (`[effect.use]`): an effect name in a type position suggests the capability type
+/// `use Effect`, which can be written wherever a type can. Name resolution reports the type of the
+/// parameter and type lowering the type argument, so the two cases cover both. Capabilities can be
+/// passed around, so the help does not say they cannot, and it does not suggest the deprecated
+/// `use Effect` expression.
+#[test]
+fn effect_as_type_suggests_capability_type() {
+    let src = |log: &str, dbs: &str| {
+        format!(
+            r#"effect Logger {{
+  fn info(msg: String) -> ()
+}}
+
+effect Db {{
+  fn query(sql: String) -> String
+}}
+
+fn param(log: {log}) -> () {{ () }}
+
+fn arg(dbs: List[{dbs}]) -> () {{ () }}
+"#
+        )
+    };
+    let bad = src("Logger", "Db");
+    let analysis = check_files(
+        &[("home/main.emel", bad.as_str())],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let output = render(&analysis.diagnostics, &analysis.sources, false);
+    for effect in ["Logger", "Db"] {
+        assert!(
+            output.contains(&format!(
+                "error[E2110]: effect `{effect}` cannot be used as a type"
+            )),
+            "{output}"
+        );
+        assert!(
+            output.contains(&format!(
+                "help: write `use {effect}` for the type of a capability of `{effect}`"
+            )),
+            "{output}"
+        );
+    }
+    assert!(!output.contains("cannot be passed around"), "{output}");
+    assert_eq!(output.matches("error[").count(), 2, "{output}");
+
+    // Following the help gives a program without diagnostics.
+    let fixed = src("use Logger", "use Db");
+    let analysis = check_files(
+        &[("home/main.emel", fixed.as_str())],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    let output = render(&analysis.diagnostics, &analysis.sources, false);
+    assert_eq!(output, "", "{output}");
+}
+
 /// E5003 (`[ext.boundary]`): the R of a callback cannot contain an effect, since the host calls it
 /// without handlers; a callback that captures the capability of a named item can be passed.
 #[test]

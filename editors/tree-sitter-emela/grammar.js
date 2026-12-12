@@ -497,6 +497,8 @@ module.exports = grammar({
       $.use_expression,
       $.call_expression,
       $.field_expression,
+      $.divert_expression,
+      $.rejoin_expression,
       $.lambda,
       $._primary_expression,
     ),
@@ -571,6 +573,23 @@ module.exports = grammar({
       field('value', $._expression),
       '.',
       field('field', choice($.identifier, $.type_identifier)),
+    )),
+
+    // Postfix `!` and `?` / `?T?` (Experimental `option-error-operators`, [grammar.expr]). A line
+    // break never precedes them: the scanner does not continue a line that starts with `!` or `?`
+    // ([lex.continuation]).
+    divert_expression: $ => prec(PREC.postfix, seq(
+      field('value', $._expression),
+      field('operator', '!'),
+    )),
+
+    rejoin_expression: $ => prec.right(PREC.postfix, seq(
+      field('value', $._expression),
+      field('operator', '?'),
+      optional(seq(
+        field('error', choice($.type_reference, $.constant_identifier)),
+        '?',
+      )),
     )),
 
     arguments: $ => seq(

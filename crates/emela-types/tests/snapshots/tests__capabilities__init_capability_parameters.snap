@@ -1,0 +1,19 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\neffect Openers {\n  handler Open(src: use Counter): Logger\n}\n\nhandler Unused(n: Int): Openers {\n  init(c: use Counter) { Self(n: 0) }\n\n  handler Open(n: Int): Logger {\n    init(src: use Counter) { Self(n: src.next()) }\n    fn info(msg) { () }\n  }\n}\n\nfn unused(c: use Counter) {\n  with o = Unused(c:) { () }\n}\n\nhandler Counted(n: Int): Logger {\n  init(c: use Counter) { Self(n: c.next()) }\n  fn info(msg) { () }\n}\n\nhandler Opened(c: use Counter): Logger {\n  init(cs: use Counters) { Self(c: cs.Open(1)) }\n  fn info(msg) { () }\n}\n\nhandler OpenedThenUsed(n: Int): Logger {\n  init(cs: use Counters) {\n    c = cs.Open(1)\n    Self(n: c.next())\n  }\n  fn info(msg) { () }\n}\n\nfn passed(c: use Counter, cs: use Counters) {\n  with a = Counted(c:), b = Opened(cs:), d = OpenedThenUsed(cs:) {\n    a.info(\"\")\n    b.info(\"\")\n    d.info(\"\")\n  }\n}\n\nfn provided_here() {\n  with p = Plain {\n    with c = p.Open(1) {\n      with a = Counted(c:), b = Opened(cs: p), d = OpenedThenUsed(cs: p) {\n        a.info(\"\")\n        b.info(\"\")\n        d.info(\"\")\n      }\n    }\n  }\n}\n\"#)"
+---
+unused: fn(use Counter) -> ()
+  c: use Counter
+  o: use Openers
+passed: fn(use Counter, use Counters) -> () uses { c, cs }
+  c: use Counter
+  cs: use Counters
+  a: use Logger
+  b: use Logger
+  d: use Logger
+provided_here: fn() -> ()
+  p: use Counters
+  c: use Counter
+  a: use Logger
+  b: use Logger
+  d: use Logger

@@ -30,6 +30,66 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// Reports postfix `op` (its token `kind`) in a module that does not enable the experimental
+    /// feature `option-error-operators` (`[intro.experimental]`). The operator is still lowered,
+    /// so that the rest is checked as if the feature were enabled.
+    fn check_operator_enabled(&mut self, node: &SyntaxNode, kind: SyntaxKind, op: &'static str) {
+        if self.r.is_core(self.module)
+            || self
+                .r
+                .modules()
+                .has_feature(self.module, crate::OPTION_ERROR_OPERATORS)
+        {
+            return;
+        }
+        if let Some(token) = child_token(node, kind) {
+            self.error(token.text_range(), DiagnosticKind::DisabledOperator { op });
+        }
+    }
+
+    /// The `T` of `e?T?` (`[error.escape]`), resolved as an error of a fails clause. A type
+    /// parameter is not an error type there (E2106): which error it stands for is not known
+    /// where the escape runs. `None` for `e?`.
+    fn rejoin_error(&mut self, node: &SyntaxNode) -> Option<(Res, Span)> {
+        let name = node
+            .children()
+            .find(|c| matches!(c.kind(), PATH | TYPE_VAR))?;
+        let range = name.text_range();
+        let count = self.r.diagnostic_count();
+        let res = match name.kind() {
+            PATH => match ast::Path::cast(name.clone()) {
+                Some(path) => self.resolve_type_ns(&path, Expected::Error),
+                None => Res::Err,
+            },
+            _ => self.type_var(&name),
+        };
+        // A name of another kind is reported as the name of `?T?`, which belongs to the
+        // experimental feature.
+        for d in self.r.diagnostics_since(count) {
+            if let DiagnosticKind::WrongKind { name, found, .. } = &d.kind {
+                d.kind = DiagnosticKind::RejoinNotError {
+                    name: name.clone(),
+                    found,
+                };
+            }
+        }
+        let res = match res {
+            Res::Def(def) if self.r.def(def).kind == DefKind::TypeParam => {
+                let text = name.text().to_string();
+                self.error(
+                    range,
+                    DiagnosticKind::RejoinNotError {
+                        name: text.into(),
+                        found: DefKind::TypeParam.describe(),
+                    },
+                );
+                Res::Err
+            }
+            res => res,
+        };
+        Some((res, self.span(range)))
+    }
+
     pub(super) fn block(&mut self, block: &ast::BlockExpr) -> ExprId {
         self.expr(block.syntax())
     }
@@ -139,6 +199,16 @@ impl Lower<'_, '_> {
                 ExprKind::Fail(self.child_expr(node, 0))
             }
             ASSERT_EXPR => ExprKind::Assert(self.child_expr(node, 0)),
+            DIVERT_EXPR => {
+                self.check_operator_enabled(node, BANG, "!");
+                ExprKind::Divert(self.child_expr(node, 0))
+            }
+            REJOIN_EXPR => {
+                self.check_operator_enabled(node, QUESTION, "?");
+                let expr = self.child_expr(node, 0);
+                let error = self.rejoin_error(node);
+                ExprKind::Rejoin { expr, error }
+            }
             BLOCK_EXPR => {
                 self.push_scope();
                 let block = self.block_body(node);
@@ -1481,6 +1551,8 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | CALL_EXPR
             | FIELD_EXPR
             | PREFIX_EXPR
+            | DIVERT_EXPR
+            | REJOIN_EXPR
             | BIN_EXPR
             | USE_EXPR
             | FAIL_EXPR

@@ -1,0 +1,11 @@
+fn f() {
+  a = x
+  !flag
+  b = x
+  ?
+  c = x?ParseError
+  d = (x
+  !)
+  e = x?ParseError
+  ?
+}

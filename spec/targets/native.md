@@ -3,7 +3,6 @@
 The native target makes an executable for the machine that runs the compiler. The compiler emits C and invokes the C compiler of that machine, which compiles and links it with the headers and the C library of that machine. The native target does not build for another OS or CPU. Passing `--target native` to `emela build`, `emela run` or `emela test` builds for this target.
 
 - The meaning of numbers and strings follows `[target.number]` and `[target.string]`. `+`, `-`, `*` and unary minus on Int and Int64 wrap around in two's complement, `+`, `-` and `*` on UInt8, UInt and UInt64 wrap around modulo 2^n, and `-2147483648 / -1` also wraps around (the remainder is 0).
-- Built-in functions that need the grapheme cluster tables are not available yet (`[target.native.unsupported]`).
 - External functions are declared with `@external(c, ...)`, and host functions are written in the form of `[ext.c-host]`. The language of the native target is `c` (`[ext.decl]`).
 - The C library of the OS is a dependency of every executable. The compiler does not read C headers and does not carry definitions of the types of the C library; the C compiler resolves them.
 - The emitted C and the runtime include only headers of C11 and of POSIX.1-2008. The bundled C sources of std MAY use headers specific to one OS, guarded so that each source compiles on every supported platform (`[target]`).
@@ -53,12 +52,6 @@ The native target makes an executable for the machine that runs the compiler. Th
 Only the functions reachable from the entry point are checked. Unreachable ones are not a compile error even if they contain unsupported constructs.
 
 - An external function that takes or returns a callback is E5201. The message is ``external function `f` takes a callback, which target `native` does not support yet`` (`returns a callback` when it returns one).
-- The following built-in functions, which need the grapheme cluster tables, are a compile error with no code. The message has the form `` `String.length` needs the Unicode grapheme cluster tables, which target `native` does not support yet ``.
-  - `String.length`
-  - `String.chars`
-  - `String.split` whose separator is a constant empty string (`` `String.split` with an empty separator ``)
-- These errors have no location.
-- A `String.split` whose separator turns out to be the empty string at run time splits correctly at each grapheme cluster if the string is ASCII only (in ASCII, the sequence CR LF is one grapheme cluster, and every other character is one each). If the string contains a non-ASCII character, it is a defect (`` `String.split` with an empty separator on non-ASCII text needs the Unicode grapheme cluster tables, which target `native` does not support yet ``). This defect can be caught with `Exit.attempt`, and the releases of the withs on the way also run.
 - An external function without `@external(c, ...)` (the language of the native target, `[ext.decl]`) is E5001 if it is reachable from the entry point. One that is emitted without being reachable is a defect (``external function `f` is not available on this target``) when called (`[ext.decl]`).
 - HTTP services (`[lib.http-service]`). `@entry(Http.serve)` is a compile error when the target is `native` (E5203).
 

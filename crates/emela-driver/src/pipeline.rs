@@ -438,6 +438,25 @@ pub fn check<F: Frontend>(
             ));
         }
     }
+    // Name resolution hides what an experimental feature declares in the core from the modules
+    // that do not enable it (`[intro.experimental]`).
+    let features: Vec<(ModuleId, Vec<String>)> = analysis
+        .modules
+        .iter()
+        .map(|(id, _)| {
+            (
+                id,
+                analysis
+                    .experimental(id)
+                    .iter()
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        })
+        .collect();
+    for (id, names) in features {
+        analysis.modules.set_features(id, names);
+    }
     if let Some(entry) = &input.entry {
         analysis.entry = analysis
             .modules

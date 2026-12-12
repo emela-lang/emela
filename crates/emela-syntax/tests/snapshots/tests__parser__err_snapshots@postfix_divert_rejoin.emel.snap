@@ -1,0 +1,106 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse(&src).debug_dump()
+input_file: crates/emela-syntax/test_data/parser/err/postfix_divert_rejoin.emel
+---
+ROOT@0..95
+  FN_DECL@0..94
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..4 "f"
+    PARAM_LIST@4..6
+      L_PAREN@4..5 "("
+      R_PAREN@5..6 ")"
+    WHITESPACE@6..7 " "
+    BLOCK_EXPR@7..94
+      L_BRACE@7..8 "{"
+      NEWLINE@8..9 "\n"
+      WHITESPACE@9..11 "  "
+      BINDING@11..16
+        NAME_REF@11..12
+          LOWER_NAME@11..12 "a"
+        WHITESPACE@12..13 " "
+        EQ@13..14 "="
+        WHITESPACE@14..15 " "
+        NAME_REF@15..16
+          LOWER_NAME@15..16 "x"
+      NEWLINE@16..17 "\n"
+      WHITESPACE@17..19 "  "
+      PREFIX_EXPR@19..24
+        BANG@19..20 "!"
+        NAME_REF@20..24
+          LOWER_NAME@20..24 "flag"
+      NEWLINE@24..25 "\n"
+      WHITESPACE@25..27 "  "
+      BINDING@27..32
+        NAME_REF@27..28
+          LOWER_NAME@27..28 "b"
+        WHITESPACE@28..29 " "
+        EQ@29..30 "="
+        WHITESPACE@30..31 " "
+        NAME_REF@31..32
+          LOWER_NAME@31..32 "x"
+      NEWLINE@32..33 "\n"
+      WHITESPACE@33..35 "  "
+      ERROR@35..36
+        QUESTION@35..36 "?"
+      NEWLINE@36..37 "\n"
+      WHITESPACE@37..39 "  "
+      BINDING@39..55
+        NAME_REF@39..40
+          LOWER_NAME@39..40 "c"
+        WHITESPACE@40..41 " "
+        EQ@41..42 "="
+        WHITESPACE@42..43 " "
+        REJOIN_EXPR@43..55
+          NAME_REF@43..44
+            LOWER_NAME@43..44 "x"
+          QUESTION@44..45 "?"
+          PATH@45..55
+            TYPE_NAME@45..55 "ParseError"
+      NEWLINE@55..56 "\n"
+      WHITESPACE@56..58 "  "
+      BINDING@58..64
+        NAME_REF@58..59
+          LOWER_NAME@58..59 "d"
+        WHITESPACE@59..60 " "
+        EQ@60..61 "="
+        WHITESPACE@61..62 " "
+        PAREN_EXPR@62..64
+          L_PAREN@62..63 "("
+          NAME_REF@63..64
+            LOWER_NAME@63..64 "x"
+      NEWLINE_CONT@64..65 "\n"
+      WHITESPACE@65..67 "  "
+      PREFIX_EXPR@67..68
+        BANG@67..68 "!"
+      ERROR@68..69
+        R_PAREN@68..69 ")"
+      NEWLINE@69..70 "\n"
+      WHITESPACE@70..72 "  "
+      BINDING@72..88
+        NAME_REF@72..73
+          LOWER_NAME@72..73 "e"
+        WHITESPACE@73..74 " "
+        EQ@74..75 "="
+        WHITESPACE@75..76 " "
+        REJOIN_EXPR@76..88
+          NAME_REF@76..77
+            LOWER_NAME@76..77 "x"
+          QUESTION@77..78 "?"
+          PATH@78..88
+            TYPE_NAME@78..88 "ParseError"
+      NEWLINE@88..89 "\n"
+      WHITESPACE@89..91 "  "
+      ERROR@91..92
+        QUESTION@91..92 "?"
+      NEWLINE@92..93 "\n"
+      R_BRACE@93..94 "}"
+  NEWLINE@94..95 "\n"
+error[E1102]@35..36: expected expression
+error[E1101]@55..56: expected `?`
+error[E1101]@67..68: expected `)`
+error[E1102]@68..69: expected expression
+error[E1109]@68..69: expected newline or `}` after statement
+error[E1101]@88..89: expected `?`
+error[E1102]@91..92: expected expression
