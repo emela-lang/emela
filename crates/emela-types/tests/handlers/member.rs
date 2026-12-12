@@ -607,3 +607,53 @@ fn without_a_name() {
 }
 "#));
 }
+
+/// The init of an inner handler takes the capability parameters of a handler member of an effect
+/// with type parameters as the member declares them (`[effect.handler]`, #1072): with the type
+/// parameter of the handler, with a type argument, and after another parameter. A capability of
+/// another effect is still E4011.
+#[test]
+fn capability_parameters_of_members_with_type_parameters() {
+    insta::assert_snapshot!(run(r#"
+effect Counter {
+  fn next() -> Int
+}
+
+effect Source[T] {
+  fn get() -> T
+}
+
+effect Sources[T] {
+  handler Open(src: use Counter, v: T): Source[T]
+  handler Late(v: T, src: use Counter): Source[T]
+}
+
+handler Mem[T]: Sources[T] {
+  handler Open(v: T, src: use Counter): Source[T] {
+    init(src: use Counter, v: T) { Self(v:, src:) }
+    fn get() { self.v }
+  }
+  handler Late(v: T): Source[T] {
+    init(v: T, src: use Counter) { Self(v:) }
+    fn get() { self.v }
+  }
+}
+
+handler Strings: Sources[String] {
+  handler Open(v: String): Source[String] {
+    init(src: use Counter, v: String) { Self(v:) }
+    fn get() { self.v }
+  }
+  handler Late(v: String): Source[String] {
+    init(v: String, src: use Console) { Self(v:) }
+    fn get() { self.v }
+  }
+}
+
+fn opened(c: use Counter) -> Int {
+  with Mem[Int] {
+    with r = Sources.Open(c, 1) { r.get() }
+  }
+}
+"#));
+}
