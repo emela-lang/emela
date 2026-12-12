@@ -1,11 +1,13 @@
 ---
 title: Postfix ? and ! operators between values and fails
 authors: [somnicattus]
-status: draft
+status: accepted
 issue:
 touches: [glossary.terms, intro.experimental, kw.non-keyword, grammar.expr, fn.operator, error.fail, error.escape, error.fails, error.not, type.rules, trait.builtin, lib.prelude, lib.api-rules, api.prelude, api.option, api.bool, api.result (new), fn.loop, dyn.order, diag.list, fmt.space]
 requires: []
 related: [escape-wildcard-arm, method-call]
+pr: 1034
+decided: 2026-12-12
 ---
 
 # Postfix `?` and `!` operators between values and fails
@@ -348,3 +350,5 @@ Only the E of the declaration itself is checked, not the fails of the function t
 ## Open questions
 
 ## Decision
+
+Code that needed the other representation of a failure had to write it by hand: a local enum and an escape arm per error to hold a failure as a value, and nested `Option.and_then` to combine several Option values, because the standard library gives each operation one form (`fails` for an error, Option for absence). Postfix `!` diverts the absence held by an Option, a Result or a Bool into `fails`, and postfix `?` rejoins one error to normal completion as a value: `expr?` catches `Option.Missing` or `Bool.Unmet`, the errors that `!` raises, and `expr?T?` catches the error `T` it names into `Result[A, T]`. Both are defined by `match`, `fail` and `escape`, so they add no control-flow path, and every other tag keeps propagating. A marker trait that an error derives to opt into `Result` was rejected, because whether a failure becomes a value is decided where it is caught, not where the error is declared, and an API raising two such errors made `?` ambiguous. Errors in the Prelude (`AbsentError` and `AssertionError`, or `NoneError` and `FalseError`) were rejected for `Option.Missing` and `Bool.Unmet` in the modules of their types: they shadow no program's names, overlap neither `Std.Dynamic.Presence.Absent` nor the defect of `assert`, and say which type's absence they carry. Because `?` tells errors apart only by their tags, W3203 keeps these two errors out of the `fails` of public declarations, so the `!` and the `?` that pass them meet inside one module. `?F?` for a type parameter, `!` and `?` on user-defined types, and `?F?` for a named error set are left to later proposals.
