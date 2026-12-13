@@ -1838,6 +1838,7 @@ effect Bad {
   handler OpenExt(): External
   handler OpenDef(): Deferred[Int]
   handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenMix(): Query + Audit
   handler OpenDup(): Query + Query
   handler OpenClash(): Query + Reader
 }

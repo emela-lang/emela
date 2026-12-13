@@ -1068,7 +1068,6 @@ fn member_signature(
         quant: None,
     };
     let owner_is_intrinsic = effect.is_some_and(|e| is_intrinsic_effect(program, e));
-    let member_span = program.defs[member].span;
     let member_name = program.defs[member].name.clone();
     let owner_name = effect
         .map(|e| program.defs[e].name.clone())
@@ -1076,7 +1075,8 @@ fn member_signature(
     // The effects after the `:` follow the same rules as the head of a handler (`[effect.decl]`,
     // `[effect.handler]`): effects that no handler can implement are E4003 (except built-in
     // effects opened by a built-in effect, as `Semaphore.Permits` opens `Permit`), and repeated
-    // effects or clashing operation/member names are E4012.
+    // effects or clashing operation/member names are E4012. All of these are reported at the
+    // effect written.
     let mut tags: Vec<Tag> = Vec::with_capacity(item.effects.len());
     for effect_ref in &item.effects {
         let Res::Def(f) = effect_ref.res else {
@@ -1084,7 +1084,7 @@ fn member_signature(
         };
         if is_label(program, f) {
             diags.push(Diagnostic {
-                span: member_span,
+                span: Some(effect_ref.span),
                 kind: DiagnosticKind::HandlerOfLabel {
                     handler: member_name.clone(),
                     label: program.defs[f].name.clone(),
@@ -1096,7 +1096,7 @@ fn member_signature(
         }
         if program.is_provided_by_host(f) {
             diags.push(Diagnostic {
-                span: member_span,
+                span: Some(effect_ref.span),
                 kind: DiagnosticKind::HostEffectHandler {
                     handler: member_name.clone(),
                     effect: program.defs[f].name.clone(),
@@ -1108,7 +1108,7 @@ fn member_signature(
         if is_intrinsic_effect(program, f) && !owner_is_intrinsic {
             let name = program.defs[f].name.clone();
             diags.push(Diagnostic {
-                span: member_span,
+                span: Some(effect_ref.span),
                 kind: DiagnosticKind::IntrinsicHandler {
                     handler: member_name.clone(),
                     provider: builtins
