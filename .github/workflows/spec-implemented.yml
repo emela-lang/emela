@@ -1,0 +1,69 @@
+name: Spec implemented
+
+# When an implementation issue (label `implementation`) is closed as completed, sets the proposal it
+# names (`proposals/<slug>.md` in its body) to `implemented` in emela-lang/spec. From then on the
+# language's author no longer vetoes it (the README of emela-lang/spec, "Veto"). An issue closed as
+# not planned changes nothing.
+
+on:
+  issues:
+    types: [closed]
+
+jobs:
+  implemented:
+    if: >-
+      contains(github.event.issue.labels.*.name, 'implementation') &&
+      github.event.issue.state_reason == 'completed'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Find the proposal
+        id: proposal
+        env:
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          slug="$(printf '%s\n' "$BODY" | grep -oE 'proposals/[a-z0-9-]+\.md' | head -n1 | sed 's|proposals/||; s|\.md$||')"
+          if [ -z "$slug" ]; then echo "the issue names no proposal"; fi
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+
+      - name: "Mint token (GitHub App: emela-bot)"
+        if: steps.proposal.outputs.slug != ''
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: emela-lang
+          repositories: spec
+
+      - uses: actions/checkout@v7
+        if: steps.proposal.outputs.slug != ''
+        with:
+          repository: emela-lang/spec
+          path: spec
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true
+
+      - uses: emela-lang/setup-emela@v1
+        if: steps.proposal.outputs.slug != ''
+        with:
+          version: 0.29.0
+
+      - name: Set the proposal to implemented
+        if: steps.proposal.outputs.slug != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          SLUG: ${{ steps.proposal.outputs.slug }}
+        run: |
+          cd spec
+          if ! grep -qx 'status: accepted' "proposals/$SLUG.md" 2>/dev/null; then
+            echo "proposals/$SLUG.md is not an accepted proposal in emela-lang/spec; nothing to do"
+            exit 0
+          fi
+          emela run tools/spec -- set "$SLUG" status implemented
+          id="$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git commit -am "docs(proposal): $SLUG を implemented にする" -m "emela-lang/emela#${{ github.event.issue.number }}"
+          git push origin HEAD:main
