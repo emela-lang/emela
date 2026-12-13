@@ -1,6 +1,6 @@
 # Revision history `[history]`
 
-This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
+This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
 ## 2026-12-13 (Unsigned integer types as the experimental feature unsigned-int)
 
