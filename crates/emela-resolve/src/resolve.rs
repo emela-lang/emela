@@ -359,8 +359,6 @@ impl<'a> Resolver<'a> {
                     || self
                         .modules
                         .has_feature(module, crate::OPTION_ERROR_OPERATORS),
-                unsigned_int: self.modules.is_core(module)
-                    || self.modules.has_feature(module, crate::UNSIGNED_INT),
             },
         );
     }
@@ -658,17 +656,6 @@ impl<'a> Resolver<'a> {
             let Some(target) = self.modules.lookup_from(module, &name) else {
                 continue;
             };
-            if let [single] = name.segments()
-                && self.modules.is_core(target)
-                && self.hidden_core_module(module, single)
-            {
-                self.error(
-                    module,
-                    path.syntax().text_range(),
-                    DiagnosticKind::UndefinedModule { name },
-                );
-                continue;
-            }
             // Each path prefix points to the module of that name (the `Http` of
             // `import Http.Client`).
             for (i, segment) in segments.iter().enumerate() {
@@ -720,8 +707,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .filter_map(|&ns| {
                 let entry = self.scopes[target].get(ns, &name)?;
-                (!entry.imported && !self.hidden_experimental(module, entry.target))
-                    .then_some((ns, entry.target))
+                (!entry.imported).then_some((ns, entry.target))
             })
             .collect();
         if found.is_empty() {
@@ -851,30 +837,32 @@ impl<'a> Resolver<'a> {
             })
     }
 
-    /// Whether `def` is a definition of the bundled core that only an experimental feature
-    /// provides, and `module` does not enable it (`[intro.experimental]`,
-    /// [`crate::experimental_feature`]). The core itself always sees them.
+    /// Whether `def` is a definition of the bundled core that only the experimental feature
+    /// `option-error-operators` provides, and `module` does not enable it (`[intro.experimental]`):
+    /// `Result`, `Ok` and `Err` of the Prelude (`[api.result]`), `Option.Missing`
+    /// (`[api.option]`) and `Bool.Unmet` (`[api.bool]`). The core itself always sees them.
     pub(crate) fn hidden_experimental(&self, module: ModuleId, def: DefId) -> bool {
-        if self.modules.is_core(module) {
+        if self.modules.is_core(module)
+            || self
+                .modules
+                .has_feature(module, crate::OPTION_ERROR_OPERATORS)
+        {
             return false;
         }
         let data = &self.program.defs[def];
-        let feature = match data.module {
-            DefModule::Prelude => crate::experimental_feature(None, &data.name),
-            DefModule::Source(owner) if self.modules.is_core(owner) => {
-                crate::experimental_feature(Some(self.modules[owner].name.segments()), &data.name)
-            }
-            _ => None,
+        let DefModule::Source(owner) = data.module else {
+            return false;
         };
-        feature.is_some_and(|feature| !self.modules.has_feature(module, feature))
-    }
-
-    /// Whether the bundled core module `name` is one that only `unsigned-int` provides, and
-    /// `module` does not enable it (`[intro.experimental]`).
-    fn hidden_core_module(&self, module: ModuleId, name: &str) -> bool {
-        crate::UNSIGNED_INT_MODULES.contains(&name)
-            && !self.modules.is_core(module)
-            && !self.modules.has_feature(module, crate::UNSIGNED_INT)
+        if !self.modules.is_core(owner) {
+            return false;
+        }
+        let names: &[&str] = match self.modules[owner].name.segments() {
+            [m] if m == crate::PRELUDE => &["Result", "Ok", "Err"],
+            [m] if m == "Option" => &["Missing"],
+            [m] if m == "Bool" => &["Unmet"],
+            _ => return false,
+        };
+        names.contains(&data.name.as_str())
     }
 
     /// The External of `module` if `name` is `External` in the type namespace.
@@ -945,10 +933,7 @@ impl<'a> Resolver<'a> {
             (Some(m), None) => Some(DotLeft::Module(m)),
             (None, Some(t)) => Some(self.dot_left_def(t, range)),
             (None, None) => {
-                if let Some(core) = self
-                    .core_module(name)
-                    .filter(|_| !self.hidden_core_module(module, name))
-                {
+                if let Some(core) = self.core_module(name) {
                     Some(DotLeft::Module(ModRef::Source(core)))
                 } else if self.builtin_modules.contains(name) {
                     Some(DotLeft::Module(ModRef::Builtin(name.clone())))
@@ -984,8 +969,7 @@ impl<'a> Resolver<'a> {
             self.modules
                 .iter()
                 .filter(|&(id, _)| self.modules.is_core(id))
-                .map(|(_, m)| m.name.last().clone())
-                .filter(|name| !self.hidden_core_module(module, name)),
+                .map(|(_, m)| m.name.last().clone()),
         );
         candidates.extend(self.candidates(module, Ns::Type).into_iter().filter(|n| {
             self.lookup(module, Ns::Type, n)
@@ -1114,9 +1098,6 @@ impl<'a> Resolver<'a> {
         name: &SmolStr,
     ) -> Option<DefId> {
         if let Some(core) = self.core_module(name) {
-            if self.hidden_core_module(module, name) {
-                return None;
-            }
             return self.scopes[core]
                 .get(Ns::Type, name)
                 .filter(|e| !e.imported && self.program.defs[e.target].is_pub)

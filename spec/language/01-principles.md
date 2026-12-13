@@ -46,6 +46,5 @@ An experimental feature is a part of the specification that is not yet stable. A
 | Name | Since | What it changes |
 |---|---|---|
 | `option-error-operators` | 0.29.2 | Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, `Option.Missing`, and `Bool.Unmet` |
-| `unsigned-int` | 0.29.2 | The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, the functions of `Std.Dynamic` and `Std.Dynamic.Number` for them, and the variants of `Shape` for them (`[data.basic]`) |
 
 Each proposal that adds an experimental feature adds a row.

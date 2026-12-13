@@ -65,9 +65,8 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         name: emela_resolve::UNSIGNED_INT,
         since: "0.29.2",
-        stage: Stage::Experimental,
-        summary: "The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, \
-                  and the functions of std and the variants of `Shape` for them",
+        stage: Stage::Stable,
+        summary: "Stable in 0.30: the unsigned integer types `UInt8`, `UInt` and `UInt64`",
     },
 ];
 

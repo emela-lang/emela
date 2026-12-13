@@ -18,17 +18,14 @@ There is no index access syntax (`xs[0]`). An element is taken with a function s
 |---|---|
 | `Int` | 32-bit signed integer |
 | `Int64` | 64-bit signed integer |
-| `UInt8` | Experimental (`unsigned-int`). 8-bit unsigned integer (0 to 255) |
-| `UInt` | Experimental (`unsigned-int`). 32-bit unsigned integer (0 to 2^32 - 1) |
-| `UInt64` | Experimental (`unsigned-int`). 64-bit unsigned integer (0 to 2^64 - 1) |
+| `UInt8` | 8-bit unsigned integer (0 to 255) |
+| `UInt` | 32-bit unsigned integer (0 to 2^32 - 1) |
+| `UInt64` | 64-bit unsigned integer (0 to 2^64 - 1) |
 | `Float` | 64-bit floating-point number (IEEE 754 binary64) |
 | `Bool` | `True` or `False` |
 | `String` | A sequence of Unicode scalar values (code points other than surrogates) (Chapter 16) |
 | `()` | Unit. Its only value is `()` |
 | `Never` | A type with no values. The type of `fail` and `panic` |
-
-- Experimental (`unsigned-int`). In a module whose Pome does not enable the feature, the names that the feature declares are not found, as if they were not declared: the Prelude types `UInt8`, `UInt` and `UInt64`, the core modules of the same names (`[api.uint8]`, `[api.uint]`, `[api.uint64]`), the functions of `Std.Dynamic` and `Std.Dynamic.Number` for them (`[api.std.dynamic]`, `[api.std.dynamic.number]`), and the variants `UInt8`, `UInt` and `UInt64` of `Shape` (`[api.std.shape]`). A module's own definition of one of these names does not shadow the Prelude (no W2102).
-- Experimental (`unsigned-int`). Only the names are hidden. A value of these types that such a module gets from a module of another Pome (a return value, a field, an element) has its type as usual: it can be bound, passed, returned and compared, and an integer literal gets that type from its context (`[lex.literal]`).
 
 ## 5.3 type `[data.type]`
 

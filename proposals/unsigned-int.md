@@ -1,7 +1,7 @@
 ---
 title: Unsigned integer types UInt8, UInt and UInt64
 authors: [Alliana]
-status: accepted
+status: implemented
 issue:
 touches: [intro.experimental, data.basic, lex.literal, fn.operator, trait.builtin, ext.boundary, lib.prelude, lib.api-rules, api.int, api.int64, api.uint8, api.uint, api.uint64, api.std.dynamic, api.std.dynamic.number, api.std.shape, target.number, target.js.value, target.native, ext.c-host, diag.list]
 requires: []

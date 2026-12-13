@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
 
+## 2026-12-13 (Unsigned integer types become stable)
+
+- `[intro.experimental]`, `[data.basic]`, `[lib.prelude]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`, `[api.std.dynamic]`, `[api.std.dynamic.number]`, `[api.std.shape]`, `[ext.c-host]`: The experimental feature `unsigned-int` becomes stable in 0.30.0. Every module sees UInt8, UInt and UInt64, their core modules, the functions of std for them and the variants of `Shape`, so a match that covers `Shape` without the unsigned variants stops compiling. The name `unsigned-int` is accepted with W2304 for at least one minor version. Completes the proposal `unsigned-int` (#1021).
+
 ## 2026-12-13 (Unsigned integer types as the experimental feature unsigned-int)
 
 - `[intro.experimental]`, `[data.basic]`, `[lib.prelude]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`, `[api.std.dynamic]`, `[api.std.dynamic.number]`, `[api.std.shape]`, `[ext.c-host]`: The unsigned integer types UInt8, UInt and UInt64 land in 0.29.2 as the experimental feature `unsigned-int`, and become stable in 0.30.0. A module whose Pome does not enable the feature does not find the Prelude types, the core modules `UInt8`, `UInt` and `UInt64`, the functions of `Std.Dynamic` and `Std.Dynamic.Number` for them, or the variants `UInt8`, `UInt` and `UInt64` of `Shape`, and its matches on `Shape` do not count those variants. Only the names are hidden: a value of these types from another Pome is typed and passed as usual. On the native target, an external `suspend fn` that returns UInt8, UInt or UInt64 completes with `em_complete_uint8`, `em_complete_uint` or `em_complete_uint64` (#1026). Amends the proposal `unsigned-int` (#1021).
