@@ -1,0 +1,31 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\nfn f(a: UInt8, b: UInt, c: UInt64, n: Int) -> Bool {\n  p = a + 1\n  q = b * b - 3\n  r = c / 2 % 7\n  s = a < 3 && b >= 1 && c != 0\n  t = 0 - b\n  s\n}\n\nfn g(a: UInt8, b: UInt, c: UInt64, n: Int) -> UInt {\n  p = -a\n  q = -b\n  r = -c\n  s: UInt = -1\n  t = b + n\n  u = b + a\n  b\n}\n\"#)"
+---
+f: fn(UInt8, UInt, UInt64, Int) -> Bool
+  a: UInt8
+  b: UInt
+  c: UInt64
+  n: Int
+  p: UInt8
+  q: UInt
+  r: UInt64
+  s: Bool
+  t: UInt
+g: fn(UInt8, UInt, UInt64, Int) -> UInt
+  a: UInt8
+  b: UInt
+  c: UInt64
+  n: Int
+  p: UInt8
+  q: UInt
+  r: UInt64
+  s: UInt
+  t: UInt
+  u: UInt
+`-a` unary minus on unsigned `UInt8`
+`-b` unary minus on unsigned `UInt`
+`-c` unary minus on unsigned `UInt64`
+`-1` unary minus on unsigned `UInt`
+`n` mismatch: expected `UInt`, found `Int`
+`a` mismatch: expected `UInt`, found `UInt8`

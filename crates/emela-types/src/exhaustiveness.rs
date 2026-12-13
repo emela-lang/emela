@@ -66,7 +66,8 @@ impl Pat {
 /// Literal values are infinitely many, so literals alone can never be exhaustive.
 #[derive(Clone, Debug)]
 pub enum Lit {
-    Int(i64),
+    /// Wide enough for every integer type (UInt64 included) and for a negative pattern.
+    Int(i128),
     /// Compared by value (`0.0` and `-0.0` are equal). NaNs are equal to each other.
     Float(f64),
     Str(SmolStr),
@@ -113,6 +114,10 @@ pub enum TyShape<T> {
 pub struct VariantShape<T> {
     pub name: SmolStr,
     pub fields: Vec<T>,
+    /// The module being checked does not see this variant: it belongs to an experimental feature
+    /// the module does not enable (`[intro.experimental]`). The check does not count it, so it is
+    /// never a missing value; a value of it that reaches the match is a defect (`[dyn.order]`).
+    pub hidden: bool,
 }
 
 /// Implemented by type inference.
@@ -335,7 +340,10 @@ impl<C: CtorTable> Cx<'_, C> {
 /// Builds constructors that partition all values of the type, from the column's head patterns.
 fn split_ctors<'p, T>(shape: &TyShape<T>, heads: impl Iterator<Item = &'p Pat>) -> Vec<Ctor<'p>> {
     match shape {
-        TyShape::Enum(variants) => (0..variants.len()).map(Ctor::Variant).collect(),
+        TyShape::Enum(variants) => (0..variants.len())
+            .filter(|&v| !variants[v].hidden)
+            .map(Ctor::Variant)
+            .collect(),
         TyShape::Tuple(_) => vec![Ctor::Tuple],
         TyShape::List(_) => {
             // Take n longer than the longest fixed length and at least the longest `[.., ..]`

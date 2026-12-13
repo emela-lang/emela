@@ -215,7 +215,7 @@ contexts:
     # `List.map`, `Http.Client.get`: a type name on the left of `.` is a module.
     - match: '\b{{type_name}}(?=\.[A-Za-z_])'
       scope: entity.name.namespace.emela
-    - match: '\b(Int|Int64|Float|Bool|String|Unit|List|Option|Result)\b'
+    - match: '\b(Int|Int64|UInt8|UInt|UInt64|Float|Bool|String|Unit|List|Option|Result)\b'
       scope: support.type.builtin.emela
     # An uppercase name: a const or a type parameter.
     - match: '\b{{constant_name}}'

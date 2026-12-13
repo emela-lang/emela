@@ -36,7 +36,9 @@ impl std::fmt::Display for Repr {
 
 /// The representation of a value of the Core type.
 ///
-/// - Int, Bool → `i32`; Int64 → `i64`; Float → `f64`; `()`, Never → none
+/// - Int, UInt8, UInt, Bool → `i32`; Int64, UInt64 → `i64`; Float → `f64`; `()`, Never → none.
+///   An unsigned value is held as its bits (UInt 4294967295 is the `i32` -1); the operations of
+///   [`PrimTy::U8`], [`PrimTy::U32`] and [`PrimTy::U64`] read them as unsigned
 /// - String, Bytes, List, Array, tuples, functions, handlers, evidence tables, cells, fiber scopes, Any → `ref`
 /// - An enum whose constructors all take no arguments → `i32` (the tag); other enums → `ref`.
 ///   Error enums are always `ref` (errors of different enums must be told apart at run time), and
@@ -46,8 +48,8 @@ impl std::fmt::Display for Repr {
 /// A type parameter is not expected after monomorphisation; it is treated as `ref` (boxed).
 pub fn repr_of(core: &emela_core::Module, ty: TypeId) -> Repr {
     match core.ty(ty) {
-        Type::Int | Type::Bool => Repr::I32,
-        Type::Int64 => Repr::I64,
+        Type::Int | Type::UInt8 | Type::UInt | Type::Bool => Repr::I32,
+        Type::Int64 | Type::UInt64 => Repr::I64,
         Type::Float => Repr::F64,
         // A set type argument (`Type::Set`) is not the type of a value.
         Type::Unit | Type::Never | Type::Set(_) => Repr::Void,

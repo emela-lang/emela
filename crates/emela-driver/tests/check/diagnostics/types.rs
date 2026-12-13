@@ -777,3 +777,39 @@ fn main() {}
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// E3003 for a non-numeric operand and for unary minus on an unsigned integer type
+/// (`[fn.operator]`, `[diag.list]`). E3004 checks a literal against the unsigned type its context
+/// requires (`[lex.literal]`).
+#[test]
+fn numeric_operand_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[
+            ("home/Pome.toml", "[experimental]\nunsigned-int = true\n"),
+            (
+                "home/src/main.emel",
+                r#"fn number(s: String) -> String {
+  s + s
+}
+
+fn negate(a: UInt8, b: UInt, c: UInt64) -> UInt {
+  p = -a
+  r = -c
+  -b
+}
+
+fn ranges() -> UInt8 {
+  b: UInt = 4294967296
+  256
+}
+
+fn main() {}
+"#,
+            ),
+        ],
+        "home",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

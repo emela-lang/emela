@@ -13,6 +13,9 @@
 //! Emela                 JS
 //! Int                   number, wrapped to 32 bits after every operation
 //! Int64                 BigInt, wrapped with BigInt.asIntN(64, …)
+//! UInt8                 number from 0 to 255, wrapped with & 255
+//! UInt                  number from 0 to 2^32 - 1, wrapped with >>> 0
+//! UInt64                BigInt from 0 to 2^64 - 1, wrapped with BigInt.asUintN(64, …)
 //! Float                 number
 //! Bool                  boolean
 //! String                string

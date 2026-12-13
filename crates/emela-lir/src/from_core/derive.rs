@@ -90,6 +90,9 @@ impl Lower<'_> {
         match self.ty(ty).clone() {
             Type::Int => builtin(self, Builtin::IntToString),
             Type::Int64 => builtin(self, Builtin::Int64ToString),
+            Type::UInt8 => builtin(self, Builtin::UInt8ToString),
+            Type::UInt => builtin(self, Builtin::UIntToString),
+            Type::UInt64 => builtin(self, Builtin::UInt64ToString),
             Type::Float => builtin(self, Builtin::FloatToString),
             Type::Bool => {
                 if let Operand::Const(Const::Bool(b)) = x {
@@ -164,8 +167,9 @@ impl Lower<'_> {
             ))
         };
         match self.ty(ty).clone() {
-            Type::Int | Type::Bool => prim(self, PrimTy::I32),
-            Type::Int64 => prim(self, PrimTy::I64),
+            // Equality of an unsigned value is equality of its bits.
+            Type::Int | Type::UInt8 | Type::UInt | Type::Bool => prim(self, PrimTy::I32),
+            Type::Int64 | Type::UInt64 => prim(self, PrimTy::I64),
             Type::Float => prim(self, PrimTy::F64),
             Type::String => prim(self, PrimTy::String),
             // An enum of constructors without fields is its tag.

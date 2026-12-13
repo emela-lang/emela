@@ -306,6 +306,9 @@ impl<'a> Typer<'a> {
         match sig {
             Sig::Int => TypeId::INT,
             Sig::Int64 => TypeId::INT64,
+            Sig::UInt8 => TypeId::UINT8,
+            Sig::UInt => TypeId::UINT,
+            Sig::UInt64 => TypeId::UINT64,
             Sig::Float => TypeId::FLOAT,
             Sig::Bool => TypeId::BOOL,
             Sig::String => TypeId::STRING,
@@ -427,6 +430,9 @@ pub fn lit_type(lit: &Lit) -> TypeId {
     match lit {
         Lit::Int(_) => TypeId::INT,
         Lit::Int64(_) => TypeId::INT64,
+        Lit::UInt8(_) => TypeId::UINT8,
+        Lit::UInt(_) => TypeId::UINT,
+        Lit::UInt64(_) => TypeId::UINT64,
         Lit::Float(_) => TypeId::FLOAT,
         Lit::Bool(_) => TypeId::BOOL,
         Lit::String(_) => TypeId::STRING,
@@ -439,6 +445,9 @@ pub fn op_ty_type(ty: OpTy) -> TypeId {
     match ty {
         OpTy::Int => TypeId::INT,
         OpTy::Int64 => TypeId::INT64,
+        OpTy::UInt8 => TypeId::UINT8,
+        OpTy::UInt => TypeId::UINT,
+        OpTy::UInt64 => TypeId::UINT64,
         OpTy::Float => TypeId::FLOAT,
         OpTy::Bool => TypeId::BOOL,
         OpTy::String => TypeId::STRING,

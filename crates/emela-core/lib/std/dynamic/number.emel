@@ -69,6 +69,21 @@ pub fn from_int64(n: Int64) -> Number {
   read(n.to_string())
 }
 
+## The number `n`, exactly.
+pub fn from_uint8(n: UInt8) -> Number {
+  read(n.to_string())
+}
+
+## The number `n`, exactly.
+pub fn from_uint(n: UInt) -> Number {
+  read(n.to_string())
+}
+
+## The number `n`, exactly: also the largest UInt64, since a number has no limit on its digits.
+pub fn from_uint64(n: UInt64) -> Number {
+  read(n.to_string())
+}
+
 ## `None` for NaN and the infinities, which no number can hold.
 pub fn from_float(f: Float) -> Option[Number] {
   s = f.to_string()
@@ -112,6 +127,38 @@ pub fn to_int64(n: Number) -> Int64 fails OutOfRange {
   if n.negative { below } else { -below }
 }
 
+## `n` as a UInt8. Fails if `n` is not an integer or is outside 0 to 255.
+pub fn to_uint8(n: Number) -> UInt8 fails OutOfRange {
+  UInt8.parse(unsigned_digits(n, 3)) escape {
+    ParseError(..) -> fail OutOfRange(n)
+  }
+}
+
+## `n` as a UInt. Fails if `n` is not an integer or is outside the range of UInt.
+pub fn to_uint(n: Number) -> UInt fails OutOfRange {
+  UInt.parse(unsigned_digits(n, 10)) escape {
+    ParseError(..) -> fail OutOfRange(n)
+  }
+}
+
+## `n` as a UInt64. Fails if `n` is not an integer or is outside the range of UInt64.
+pub fn to_uint64(n: Number) -> UInt64 fails OutOfRange {
+  UInt64.parse(unsigned_digits(n, 20)) escape {
+    ParseError(..) -> fail OutOfRange(n)
+  }
+}
+
+# The decimal digits of `n` for the `parse` of an unsigned type, which checks the range. An
+# exponent above `longest`, the number of digits of the largest value, is out of range before any
+# zeros are written. A normalized number has no trailing zeros in its digits, so a negative
+# exponent is a fraction; 0 is never negative.
+fn unsigned_digits(n: Number, longest: Int) -> String fails OutOfRange {
+  if n.negative || n.exponent < 0 || n.exponent > longest {
+    fail OutOfRange(n)
+  }
+  "#{n.digits}#{zeros(n.exponent)}"
+}
+
 ## The Float nearest to `n`.
 pub fn to_float(n: Number) -> Float {
   Float.parse(n.to_string()) escape {
@@ -146,7 +193,7 @@ fn zeros(count: Int) -> String {
   List.range(0, count).map(|_| "0").join("")
 }
 
-# Reads what `Int.to_string`, `Int64.to_string` and `Float.to_string` write, which is always in
+# Reads what the `to_string` of the integer types and `Float.to_string` write, which is always in
 # the grammar of `parse`.
 fn read(s: String) -> Number {
   parse(s) escape {

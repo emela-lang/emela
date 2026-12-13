@@ -463,6 +463,9 @@ fn is_pure_operator(op: BinOp, ty: OpTy) -> bool {
 enum Key {
     LitInt(i32),
     LitInt64(i64),
+    LitUInt8(u8),
+    LitUInt(u32),
+    LitUInt64(u64),
     LitFloat(u64),
     LitBool(bool),
     LitString(String),
@@ -485,6 +488,9 @@ fn key_of(e: &Expr) -> Option<Key> {
     match e {
         Expr::Lit(Lit::Int(v)) => Some(Key::LitInt(*v)),
         Expr::Lit(Lit::Int64(v)) => Some(Key::LitInt64(*v)),
+        Expr::Lit(Lit::UInt8(v)) => Some(Key::LitUInt8(*v)),
+        Expr::Lit(Lit::UInt(v)) => Some(Key::LitUInt(*v)),
+        Expr::Lit(Lit::UInt64(v)) => Some(Key::LitUInt64(*v)),
         Expr::Lit(Lit::Float(v)) => Some(Key::LitFloat(v.to_bits())),
         Expr::Lit(Lit::Bool(v)) => Some(Key::LitBool(*v)),
         Expr::Lit(Lit::String(v)) => Some(Key::LitString(v.clone())),

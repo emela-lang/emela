@@ -127,6 +127,9 @@ impl<'a> Lowerer<'a> {
                 return match p {
                     Prim::Int => TypeId::INT,
                     Prim::Int64 => TypeId::INT64,
+                    Prim::UInt8 => TypeId::UINT8,
+                    Prim::UInt => TypeId::UINT,
+                    Prim::UInt64 => TypeId::UINT64,
                     Prim::Float => TypeId::FLOAT,
                     Prim::Bool => TypeId::BOOL,
                     Prim::String => TypeId::STRING,

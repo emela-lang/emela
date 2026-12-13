@@ -8,7 +8,7 @@ The Prelude is visible from every module without an import. It contains only pur
 
 | Category | Contents |
 |---|---|
-| Types | Int Int64 UInt8 UInt UInt64 Float Bool String Never List Option Ordering |
+| Types | Int Int64 Float Bool String Never List Option Ordering |
 | Constructors | True False Some None Less Equal Greater |
 | Traits | Eq Ord Show |
 | Functions | panic todo dbg inspect |
@@ -19,6 +19,7 @@ Other functions are called qualified by their module name, as in `List.map`.
 - `inspect[A: Show](value: A) -> String` returns the result of the Show implementation. A String is enclosed in `"` (10.6).
 - Bool (`False < True`) and Ordering satisfy Eq, Ord, and Show. Option satisfies whatever `A` satisfies.
 - Experimental (`option-error-operators`). The Prelude also includes the type `Result` with constructors `Ok` and `Err` (`[api.prelude]`, `[api.result]`). `Result[A, E]` satisfies `Eq`, `Ord`, or `Show` when both `A` and `E` do. The errors that postfix `!` raises, `Option.Missing` and `Bool.Unmet`, are in the modules `Option` and `Bool`, not in the Prelude (`[api.option]`, `[api.bool]`).
+- Experimental (`unsigned-int`). The Prelude also includes the types `UInt8`, `UInt` and `UInt64` (`[data.basic]`). They satisfy Eq, Ord and Show (`[trait.builtin]`).
 
 ## 15.2 Four layers `[lib.layers]`
 

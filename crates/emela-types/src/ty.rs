@@ -73,6 +73,12 @@ pub enum Prim {
     /// 32-bit.
     Int,
     Int64,
+    /// 8-bit unsigned (`[data.basic]`).
+    UInt8,
+    /// 32-bit unsigned.
+    UInt,
+    /// 64-bit unsigned.
+    UInt64,
     Float,
     Bool,
     String,
@@ -85,11 +91,27 @@ impl Prim {
         match self {
             Prim::Int => "Int",
             Prim::Int64 => "Int64",
+            Prim::UInt8 => "UInt8",
+            Prim::UInt => "UInt",
+            Prim::UInt64 => "UInt64",
             Prim::Float => "Float",
             Prim::Bool => "Bool",
             Prim::String => "String",
             Prim::Unit => "()",
         }
+    }
+
+    /// The five integer types, the types an integer literal can have (`[lex.literal]`).
+    pub fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Prim::Int | Prim::Int64 | Prim::UInt8 | Prim::UInt | Prim::UInt64
+        )
+    }
+
+    /// UInt8, UInt and UInt64, on which unary minus is not defined (`[fn.operator]`).
+    pub fn is_unsigned(self) -> bool {
+        matches!(self, Prim::UInt8 | Prim::UInt | Prim::UInt64)
     }
 }
 
@@ -342,6 +364,9 @@ impl Ty {
 
     pub const INT: Ty = Ty::Prim(Prim::Int);
     pub const INT64: Ty = Ty::Prim(Prim::Int64);
+    pub const UINT8: Ty = Ty::Prim(Prim::UInt8);
+    pub const UINT: Ty = Ty::Prim(Prim::UInt);
+    pub const UINT64: Ty = Ty::Prim(Prim::UInt64);
     pub const FLOAT: Ty = Ty::Prim(Prim::Float);
     pub const BOOL: Ty = Ty::Prim(Prim::Bool);
     pub const STRING: Ty = Ty::Prim(Prim::String);

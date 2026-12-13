@@ -6,8 +6,8 @@
 //! settled the types ([`crate::body`]).
 
 use emela_resolve::hir::{
-    Arg, Arm, DefId, ExprId, ExprKind, Item, Literal, PatId, PatKind, Program, Res, UnaryOp,
-    int_literal_value,
+    Arg, Arm, DefId, DefModule, ExprId, ExprKind, Item, Literal, PatId, PatKind, Program, Res,
+    UnaryOp, int_literal_value,
 };
 use smol_str::SmolStr;
 
@@ -23,6 +23,9 @@ pub(crate) struct Shapes<'a> {
     pub(crate) program: &'a Program,
     pub(crate) ty_table: &'a TyTable,
     pub(crate) sigs: &'a Signatures,
+    /// The module whose matches are checked sees the definitions of `unsigned-int`
+    /// (`ModuleItems::unsigned_int`). Otherwise the variants of the feature are hidden.
+    pub(crate) unsigned_int: bool,
 }
 
 impl CtorTable for Shapes<'_> {
@@ -99,10 +102,26 @@ impl Shapes<'_> {
             Some(Ty::Fn(f)) => f.params.iter().map(|p| substitute_bound(p, args)).collect(),
             _ => Vec::new(),
         };
+        let name = self.program.defs[ctor].name.clone();
         VariantShape {
-            name: self.program.defs[ctor].name.clone(),
+            hidden: !self.unsigned_int && self.experimental(ctor),
+            name,
             fields,
         }
+    }
+
+    /// Whether `ctor` is a variant of the bundled core that only `unsigned-int` provides
+    /// ([`emela_resolve::experimental_feature`]).
+    fn experimental(&self, ctor: DefId) -> bool {
+        let data = &self.program.defs[ctor];
+        let DefModule::Source(owner) = data.module else {
+            return false;
+        };
+        self.program.modules.get(owner).is_some_and(|items| {
+            items.is_core
+                && emela_resolve::experimental_feature(Some(items.name.segments()), &data.name)
+                    == Some(emela_resolve::UNSIGNED_INT)
+        })
     }
 
     /// Parts that do not fit the type (the type checker has reported them) become wildcards so
@@ -305,9 +324,10 @@ impl Shapes<'_> {
     }
 }
 
-/// Out-of-range integers (reported by the type checker) that still fit in i64 are compared as
-/// values, as a positive `0xFFFF_FFFF` written for an Int is, so two arms with the same such value
-/// are still redundant. Only those beyond i64 become values that overlap nothing.
+/// Integers are compared as values, also out-of-range ones (reported by the type checker), as a
+/// positive `0xFFFF_FFFF` written for an Int is, so two arms with the same such value are still
+/// redundant, and `0xFF` and `255` are the same UInt8. Only those beyond i128, which no integer
+/// type holds, become values that overlap nothing.
 ///
 /// `negative` is for a const's unary minus; a pattern's literal carries its own `-` in its text
 /// (spec 6.5). The value is read with `int_literal_value`, the same function the range check and
@@ -316,7 +336,7 @@ fn lit_value(lit: &Literal, negative: bool) -> Lit {
     match lit {
         Literal::Int(text) => {
             let n = int_literal_value(text).map(|n| if negative { -n } else { n });
-            match n.and_then(|n| i64::try_from(n).ok()) {
+            match n {
                 Some(n) => Lit::Int(n),
                 None => Lit::Str(SmolStr::new(format!("\u{0}int {text}"))),
             }

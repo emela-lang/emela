@@ -360,7 +360,13 @@ impl Context<'_> {
         let (type_lo, type_hi) = match ty {
             OpTy::Int => (i32::MIN as i128, i32::MAX as i128),
             OpTy::Int64 => (i64::MIN as i128, i64::MAX as i128),
-            OpTy::Float | OpTy::Bool | OpTy::String | OpTy::Structural => return,
+            OpTy::UInt8
+            | OpTy::UInt
+            | OpTy::UInt64
+            | OpTy::Float
+            | OpTy::Bool
+            | OpTy::String
+            | OpTy::Structural => return,
         };
         let op = if truth { *op } else { negate(*op) };
         let left = ranges::of_expr(self.m, lhs, env);

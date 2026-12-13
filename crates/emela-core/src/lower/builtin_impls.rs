@@ -6,8 +6,8 @@
 //! only makes types from these by substitution, so no other length can reach a trait function.
 //!
 //! - Eq is `==` on the primitive types (IEEE 754 for Float), and element by element on tuples.
-//! - Ord is `compare` from `<` and `==` on Int, Int64 and String, `False < True` on Bool, and
-//!   lexicographic on tuples. Float has none.
+//! - Ord is `compare` from `<` and `==` on the integer types and String, `False < True` on Bool,
+//!   and lexicographic on tuples. Float has none.
 //! - Show is the show of interpolation on the primitive types, the String itself for a String,
 //!   and `(1, "a")` on tuples, with each element shown through its own Show and a String element
 //!   quoted (`Builtin::ShowNested`).
@@ -24,6 +24,9 @@ use crate::ir::{
 const PRIMS: &[(TypeId, OpTy, &str)] = &[
     (TypeId::INT, OpTy::Int, "Int"),
     (TypeId::INT64, OpTy::Int64, "Int64"),
+    (TypeId::UINT8, OpTy::UInt8, "UInt8"),
+    (TypeId::UINT, OpTy::UInt, "UInt"),
+    (TypeId::UINT64, OpTy::UInt64, "UInt64"),
     (TypeId::FLOAT, OpTy::Float, "Float"),
     (TypeId::BOOL, OpTy::Bool, "Bool"),
     (TypeId::STRING, OpTy::String, "String"),

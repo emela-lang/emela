@@ -1,0 +1,118 @@
+import Std.Dynamic.{Dynamic, Decode, DecodeError, Encode, Number, Text}
+import Std.Dynamic.Number.{OutOfRange}
+import Std.Dynamic.Number
+import Std.Json
+import Std.Shape.{Shape, Shaped, UInt8, UInt, UInt64}
+
+# A Number of Dynamic from the text of a JSON number.
+fn number(s: String) -> Dynamic {
+  Number(Number.parse(s) escape { ParseError(..) -> panic("not a number: #{s}") })
+}
+
+# What `Number.to_uint8` gives for the text of a JSON number: the value, or `out of range`.
+fn to_uint8(s: String) -> String {
+  n = Number.parse(s) escape { ParseError(..) -> panic("not a number: #{s}") }
+  "#{n.to_uint8()}" escape { OutOfRange(..) -> "out of range" }
+}
+
+fn to_uint(s: String) -> String {
+  n = Number.parse(s) escape { ParseError(..) -> panic("not a number: #{s}") }
+  "#{n.to_uint()}" escape { OutOfRange(..) -> "out of range" }
+}
+
+fn to_uint64(s: String) -> String {
+  n = Number.parse(s) escape { ParseError(..) -> panic("not a number: #{s}") }
+  "#{n.to_uint64()}" escape { OutOfRange(..) -> "out of range" }
+}
+
+# The `expected` of the DecodeError of `read` on `value`, or "" if it reads the value.
+fn expected[A](read: fn(Dynamic) -> A fails DecodeError, value: Dynamic) -> String {
+  {
+    read(value)
+    ""
+  } escape {
+    DecodeError(expected:, ..) -> expected
+  }
+}
+
+@test
+fn numbers_hold_unsigned_values_exactly() {
+  max8: UInt8 = 255
+  max32: UInt = 4294967295
+  max64: UInt64 = 18446744073709551615
+  assert Number.from_uint8(max8).to_string() == "255"
+  assert Number.from_uint(max32).to_string() == "4294967295"
+  assert Number.from_uint64(max64).to_string() == "18446744073709551615"
+  assert Number.from_uint64(max64).to_uint64() == max64
+  assert Number.from_uint(max32).to_uint() == max32
+  assert Number.from_uint8(max8).to_uint8() == max8
+  assert Number.from_uint(7) == Number.from_int(7)
+}
+
+@test
+fn numbers_out_of_range_fail() {
+  assert to_uint8("255.0") == "255"
+  assert to_uint8("256") == "out of range"
+  assert to_uint8("-1") == "out of range"
+  assert to_uint8("1.5") == "out of range"
+  assert to_uint("1e3") == "1000"
+  assert to_uint("-0") == "0"
+  assert to_uint("4294967296") == "out of range"
+  assert to_uint("-1") == "out of range"
+  assert to_uint64("18446744073709551615") == "18446744073709551615"
+  assert to_uint64("18446744073709551616") == "out of range"
+  assert to_uint64("1e20") == "out of range"
+  assert to_uint64("-1") == "out of range"
+  assert to_uint64("0.5") == "out of range"
+}
+
+@test
+fn the_readers_take_integers_in_range() {
+  assert number("200").uint8() == 200
+  assert number("4294967295").uint() == 4294967295
+  assert number("18446744073709551615").uint64() == 18446744073709551615
+  assert expected(Dynamic.uint8, number("200")) == ""
+  assert expected(Dynamic.uint8, number("256")) == "uint8"
+  assert expected(Dynamic.uint, number("-1")) == "uint"
+  assert expected(Dynamic.uint64, number("1.5")) == "uint64"
+  assert expected(Dynamic.uint, Text("1")) == "number"
+}
+
+type Record(level: UInt8, hash: UInt, id: UInt64)
+  derive Eq, Encode, Decode, Shaped
+
+@test
+fn json_writes_and_reads_the_largest_values() {
+  r = Record(level: 255, hash: 4294967295, id: 18446744073709551615)
+  text = Json.encode(r)
+  assert text == "{\"hash\":4294967295,\"id\":18446744073709551615,\"level\":255}"
+  back: Record = Json.decode(text) escape { _ -> panic("did not decode") }
+  assert back == r
+}
+
+@test
+fn decoding_out_of_range_fails() {
+  failed = {
+    r: Record = Json.decode("{\"level\":256,\"hash\":0,\"id\":0}")
+    False
+  } escape {
+    DecodeError(..) -> True
+    _               -> False
+  }
+  assert failed
+}
+
+@test
+fn the_shapes_of_the_unsigned_types() {
+  level: UInt8 = 1
+  hash: UInt = 1
+  id: UInt64 = 18446744073709551615
+  assert Shape.of_value(level) == UInt8
+  assert Shape.of_value(hash) == UInt
+  assert Shape.of_value(id) == UInt64
+  assert Shape.name_of(UInt8) == "UInt8"
+  assert Shape.name_of(UInt) == "UInt"
+  assert Shape.name_of(UInt64) == "UInt64"
+  p: Option[Record] = None
+  assert Shaped.shape(p).field_names() == ["level", "hash", "id"]
+}

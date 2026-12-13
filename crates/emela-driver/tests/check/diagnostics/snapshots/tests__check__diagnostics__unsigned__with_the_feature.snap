@@ -1,0 +1,21 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/unsigned.rs
+expression: "rendered(ENABLED,\n&format!(r#\"import Std.Dynamic\nimport Std.Dynamic.Number\nimport Std.Shape.{{Shape}}\n\ntype UInt(n: Int)\n\n{SHAPE_MATCH}\nfn main() {{\n  a: UInt8 = 1\n  b = UInt8.parse(\"1\")\n  c = Dynamic.uint\n  d = Number.from_uint64\n  e = Shape.UInt\n  f = UInt(1)\n  ()\n}}\n\"#))"
+---
+warning[W2102]: `UInt` shadows the prelude's `UInt`
+   ╭─[ src/main.emel:5:6 ]
+   │
+ 5 │ type UInt(n: Int)
+   │      ──┬─  
+   │        ╰─── 
+───╯
+
+error[E3102]: non-exhaustive match: patterns `UInt8`, `UInt`, `UInt64` not covered
+   ╭─[ src/main.emel:8:3 ]
+   │
+ 8 │   s match {
+   │   ┬  
+   │   ╰── 
+───╯
+
+1 error, 1 warning

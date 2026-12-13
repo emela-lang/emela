@@ -1,0 +1,83 @@
+# Functions on UInt8 (8-bit unsigned, 0 to 255). Arithmetic wraps around modulo 2^8
+# (`[target.number]`).
+#
+# `parse` is written in Emela over the private builtin `parse_or_none`, since a builtin cannot
+# fail.
+
+## The same value as an Int.
+@intrinsic
+pub fn to_int(n: UInt8) -> Int
+
+## The same value. `None` if `n` is outside 0 to 255.
+@intrinsic
+pub fn from_int(n: Int) -> Option[UInt8]
+
+## The low 8 bits of `n`: `UInt8.from_int_bits(-1)` is 255, and `UInt8.from_int_bits(256)` is 0.
+@intrinsic
+pub fn from_int_bits(n: Int) -> UInt8
+
+## Decimal digits.
+@intrinsic
+pub fn to_string(n: UInt8) -> String
+
+## Reads decimal digits, with an optional leading `+`: `UInt8.parse("+42")` is 42. Fails with
+## `ParseError` if anything else is in `s` (including spaces and `-`), or if the value is outside
+## 0 to 255.
+pub fn parse(s: String) -> UInt8 fails ParseError {
+  parse_or_none(s) match {
+    Some(n) -> n
+    None    -> fail ParseError(input: s)
+  }
+}
+
+@intrinsic
+fn parse_or_none(s: String) -> Option[UInt8]
+
+## `a + b`. `None` if the result is above 255.
+@intrinsic
+pub fn checked_add(a: UInt8, b: UInt8) -> Option[UInt8]
+
+## `a - b`. `None` if the result is below 0.
+@intrinsic
+pub fn checked_sub(a: UInt8, b: UInt8) -> Option[UInt8]
+
+## Bitwise AND.
+@intrinsic
+pub fn bit_and(a: UInt8, b: UInt8) -> UInt8
+
+## Bitwise OR.
+@intrinsic
+pub fn bit_or(a: UInt8, b: UInt8) -> UInt8
+
+## Bitwise exclusive OR.
+@intrinsic
+pub fn bit_xor(a: UInt8, b: UInt8) -> UInt8
+
+## Bitwise inversion: `255 - n`.
+@intrinsic
+pub fn bit_not(n: UInt8) -> UInt8
+
+## 0 if `by` is 8 or more; a defect if `by` is negative.
+@intrinsic
+pub fn shift_left(n: UInt8, by: Int) -> UInt8
+
+## Logical shift: fills the high bits with 0. 0 if `by` is 8 or more; a defect if `by` is
+## negative.
+@intrinsic
+pub fn shift_right(n: UInt8, by: Int) -> UInt8
+
+## The first argument if they are equal.
+pub fn min(a: UInt8, b: UInt8) -> UInt8 {
+  a.compare(b) match {
+    Greater -> b
+    _       -> a
+  }
+}
+
+## The first argument if they are equal.
+pub fn max(a: UInt8, b: UInt8) -> UInt8 {
+  a.compare(b) match {
+    Less -> b
+    _    -> a
+  }
+}

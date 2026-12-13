@@ -609,6 +609,230 @@ impl<'m> Builder<'m> {
                 ins.i32_wrap_i64();
                 self.assign(cx, ins, dst, Repr::I32);
             }
+            // The checked arithmetic and the conversions that give an Option compute whether the
+            // result is in range and the result, then build the Option (`runtime/number/
+            // unsigned.rs`). An unsigned value is its bits (`emela_lir::repr_of`).
+            IntCheckedSub => {
+                let r = cx.scratch(Repr::I64, 0);
+                self.operand(cx, ins, &args[0]);
+                ins.i64_extend_i32_s();
+                self.operand(cx, ins, &args[1]);
+                ins.i64_extend_i32_s();
+                ins.i64_sub();
+                ins.local_set(r);
+                self.option_of(cx, ins, dst, Repr::I32, |_, _, ins| {
+                    // In the range of Int exactly when `r - i32::MIN` is below 2^32 as unsigned.
+                    ins.local_get(r);
+                    ins.i64_const(1 << 31);
+                    ins.i64_add();
+                    ins.i64_const(u32::MAX as i64);
+                    ins.i64_le_u();
+                    ins.local_get(r);
+                    ins.i32_wrap_i64();
+                });
+            }
+            Int64CheckedAdd | Int64CheckedSub => {
+                let r = cx.scratch(Repr::I64, 0);
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[1]);
+                if op == Int64CheckedAdd {
+                    ins.i64_add();
+                } else {
+                    ins.i64_sub();
+                }
+                ins.local_set(r);
+                self.option_of(cx, ins, dst, Repr::I64, |b, cx, ins| {
+                    // Two's complement overflows when the sign of the result is wrong: for
+                    // `a + b`, when it differs from both; for `a - b`, when `a` and `b` differ in
+                    // sign and the result differs from `a`.
+                    b.operand(cx, ins, &args[0]);
+                    ins.local_get(r);
+                    ins.i64_xor();
+                    if op == Int64CheckedAdd {
+                        b.operand(cx, ins, &args[1]);
+                        ins.local_get(r);
+                    } else {
+                        b.operand(cx, ins, &args[0]);
+                        b.operand(cx, ins, &args[1]);
+                    }
+                    ins.i64_xor();
+                    ins.i64_and();
+                    ins.i64_const(0);
+                    ins.i64_ge_s();
+                    ins.local_get(r);
+                });
+            }
+            UInt8ToInt | UIntFromIntBits | UIntToIntBits => {
+                self.operand(cx, ins, &args[0]);
+                self.assign(cx, ins, dst, Repr::I32);
+            }
+            UInt64FromInt64Bits | UInt64ToInt64Bits => {
+                self.operand(cx, ins, &args[0]);
+                self.assign(cx, ins, dst, Repr::I64);
+            }
+            UInt8FromIntBits => {
+                self.operand(cx, ins, &args[0]);
+                ins.i32_const(0xFF);
+                ins.i32_and();
+                self.assign(cx, ins, dst, Repr::I32);
+            }
+            UIntToInt64 | UInt64FromUInt => {
+                self.operand(cx, ins, &args[0]);
+                ins.i64_extend_i32_u();
+                self.assign(cx, ins, dst, Repr::I64);
+            }
+            UInt8FromInt => self.option_of(cx, ins, dst, Repr::I32, |b, cx, ins| {
+                b.operand(cx, ins, &args[0]);
+                ins.i32_const(0xFF);
+                ins.i32_le_u();
+                b.operand(cx, ins, &args[0]);
+            }),
+            UIntFromInt64 | UInt64ToUInt => {
+                self.option_of(cx, ins, dst, Repr::I32, |b, cx, ins| {
+                    b.operand(cx, ins, &args[0]);
+                    ins.i64_const(u32::MAX as i64);
+                    ins.i64_le_u();
+                    b.operand(cx, ins, &args[0]);
+                    ins.i32_wrap_i64();
+                })
+            }
+            // Not negative as an Int64 is below 2^63 as a UInt64.
+            UInt64FromInt64 | UInt64ToInt64 => {
+                self.option_of(cx, ins, dst, Repr::I64, |b, cx, ins| {
+                    b.operand(cx, ins, &args[0]);
+                    ins.i64_const(0);
+                    ins.i64_ge_s();
+                    b.operand(cx, ins, &args[0]);
+                })
+            }
+            UInt8CheckedAdd => {
+                let r = cx.scratch(Repr::I32, 0);
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[1]);
+                ins.i32_add();
+                ins.local_set(r);
+                self.option_of(cx, ins, dst, Repr::I32, |_, _, ins| {
+                    ins.local_get(r);
+                    ins.i32_const(0xFF);
+                    ins.i32_le_u();
+                    ins.local_get(r);
+                });
+            }
+            UIntCheckedAdd | UInt64CheckedAdd => {
+                let wide = op == UInt64CheckedAdd;
+                let repr = if wide { Repr::I64 } else { Repr::I32 };
+                let r = cx.scratch(repr, 0);
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[1]);
+                if wide {
+                    ins.i64_add();
+                } else {
+                    ins.i32_add();
+                }
+                ins.local_set(r);
+                // The sum wrapped exactly when it is below an operand.
+                self.option_of(cx, ins, dst, repr, |b, cx, ins| {
+                    ins.local_get(r);
+                    b.operand(cx, ins, &args[0]);
+                    if wide {
+                        ins.i64_ge_u();
+                    } else {
+                        ins.i32_ge_u();
+                    }
+                    ins.local_get(r);
+                });
+            }
+            UInt8CheckedSub | UIntCheckedSub | UInt64CheckedSub => {
+                let wide = op == UInt64CheckedSub;
+                let repr = if wide { Repr::I64 } else { Repr::I32 };
+                self.option_of(cx, ins, dst, repr, |b, cx, ins| {
+                    b.operand(cx, ins, &args[0]);
+                    b.operand(cx, ins, &args[1]);
+                    if wide {
+                        ins.i64_ge_u();
+                    } else {
+                        ins.i32_ge_u();
+                    }
+                    b.operand(cx, ins, &args[0]);
+                    b.operand(cx, ins, &args[1]);
+                    if wide {
+                        ins.i64_sub();
+                    } else {
+                        ins.i32_sub();
+                    }
+                });
+            }
+            UInt8Parse | UIntParse | UInt64Parse => {
+                let (max, wide) = match op {
+                    UInt8Parse => (0xFF, 0),
+                    UIntParse => (u32::MAX as i64, 0),
+                    _ => (-1, 1),
+                };
+                let Some(ty) = dst.map(|d| cx.f.vars[d].ty) else {
+                    self.internal(format!("`parse` without a destination in {}", cx.f.name));
+                    return;
+                };
+                let Some((some, none, _)) = self.option_parts(ty) else {
+                    self.internal(format!(
+                        "`parse` does not return an Option in {}",
+                        cx.f.name
+                    ));
+                    return;
+                };
+                self.operand(cx, ins, &args[0]);
+                ins.i64_const(max);
+                ins.i32_const(wide);
+                ins.i32_const(some as i32);
+                ins.i32_const(none as i32);
+                let f = self.rt("uint_parse");
+                ins.call(f);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
+            UInt8ToString => {
+                self.operand(cx, ins, &args[0]);
+                let f = self.rt("int_to_string");
+                ins.call(f);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
+            UIntToString | UInt64ToString => {
+                self.operand(cx, ins, &args[0]);
+                if op == UIntToString {
+                    ins.i64_extend_i32_u();
+                }
+                let f = self.rt("uint64_to_string");
+                ins.call(f);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
+            UInt8BitAnd | UIntBitAnd | UInt64BitAnd => self.bit(ins, dst, args, cx, "and"),
+            UInt8BitOr | UIntBitOr | UInt64BitOr => self.bit(ins, dst, args, cx, "or"),
+            UInt8BitXor | UIntBitXor | UInt64BitXor => self.bit(ins, dst, args, cx, "xor"),
+            UInt8BitNot | UIntBitNot => {
+                self.operand(cx, ins, &args[0]);
+                ins.i32_const(if op == UInt8BitNot { 0xFF } else { -1 });
+                ins.i32_xor();
+                self.assign(cx, ins, dst, Repr::I32);
+            }
+            UInt64BitNot => {
+                self.operand(cx, ins, &args[0]);
+                ins.i64_const(-1);
+                ins.i64_xor();
+                self.assign(cx, ins, dst, Repr::I64);
+            }
+            // A UInt8 is below 256: shifted left by 8 or more it has no low bits left, and shifted
+            // right as a 32-bit value it fills with 0.
+            UInt8ShiftLeft => {
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[1]);
+                let f = self.rt("ishl");
+                ins.call(f);
+                ins.i32_const(0xFF);
+                ins.i32_and();
+                self.assign(cx, ins, dst, Repr::I32);
+            }
+            UIntShiftLeft => self.shift(cx, ins, dst, args, "ishl"),
+            UInt8ShiftRight | UIntShiftRight => self.shift(cx, ins, dst, args, "iushr"),
+            UInt64ShiftLeft => self.shift64(cx, ins, dst, args, "lshl"),
+            UInt64ShiftRight => self.shift64(cx, ins, dst, args, "lushr"),
             FloatFromInt => {
                 self.operand(cx, ins, &args[0]);
                 ins.f64_convert_i32_s();
@@ -912,6 +1136,39 @@ impl<'m> Builder<'m> {
         ins.i32_const(some as i32);
         ins.i32_const(none as i32);
         let f = self.rt(name);
+        ins.call(f);
+        self.assign(cx, ins, dst, Repr::Ref);
+    }
+
+    /// Builds an `Option` of an `i32` or an `i64` (`repr`) in `dst`: `push` leaves on the stack
+    /// whether the value is present (an `i32`) and the value.
+    fn option_of(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        dst: Option<VarId>,
+        repr: Repr,
+        push: impl FnOnce(&mut Self, &mut FnCtx, &mut InstructionSink),
+    ) {
+        let Some(ty) = dst.map(|d| cx.f.vars[d].ty) else {
+            self.internal(format!("an Option without a destination in {}", cx.f.name));
+            return;
+        };
+        let Some((some, none, _)) = self.option_parts(ty) else {
+            self.internal(format!(
+                "a builtin does not return an Option in {}",
+                cx.f.name
+            ));
+            return;
+        };
+        push(self, cx, ins);
+        ins.i32_const(some as i32);
+        ins.i32_const(none as i32);
+        let f = self.rt(if repr == Repr::I64 {
+            "opt_i64"
+        } else {
+            "opt_i32"
+        });
         ins.call(f);
         self.assign(cx, ins, dst, Repr::Ref);
     }

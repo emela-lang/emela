@@ -479,6 +479,7 @@ impl<'a> Verifier<'a> {
                 let t = self.sub(Seg::Name("operand"), operand);
                 match op {
                     UnOp::Neg => {
+                        // Unary minus on an unsigned type is a compile error (`[fn.operator]`).
                         if !matches!(ty, OpTy::Int | OpTy::Int64 | OpTy::Float) {
                             self.error("negation of a non-number".to_owned());
                         }

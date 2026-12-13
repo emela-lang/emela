@@ -62,6 +62,13 @@ pub const FEATURES: &[Feature] = &[
         summary: "Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, `Option.Missing`, and \
                   `Bool.Unmet`",
     },
+    Feature {
+        name: emela_resolve::UNSIGNED_INT,
+        since: "0.29.2",
+        stage: Stage::Experimental,
+        summary: "The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, \
+                  and the functions of std and the variants of `Shape` for them",
+    },
 ];
 
 /// `capture-checking`, removed in 0.29 (`[effect.escape]`): its name is accepted with W2304.

@@ -56,6 +56,14 @@ const SKIPPED: &[Skipped] = &[
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
         programs: &["suspend_external"],
     },
+    // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
+    // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
+    Skipped {
+        feature: "custom external host",
+        reason: "the program's own external functions have no WASM host",
+        expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
+        programs: &["unsigned_external"],
+    },
 ];
 
 /// `exit: N`, `--- stdout`, `--- stderr`: the format the C corpus test parses.

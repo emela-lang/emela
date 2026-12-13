@@ -17,8 +17,8 @@ use smol_str::SmolStr;
 
 pub use crate::ty::SetKind;
 use crate::ty::{
-    CapElem, ParamKind, Prim, Row, RowElem, RowVar, Scheme, Tag, Ty, TyConId, TyParam, TyVar,
-    TyVarValue, param_name, set_param_name, substitute,
+    CapElem, ParamKind, Row, RowElem, RowVar, Scheme, Tag, Ty, TyConId, TyParam, TyVar, TyVarValue,
+    param_name, set_param_name, substitute,
 };
 
 /// An inclusion constraint `sub ⊆ sup`.
@@ -100,7 +100,8 @@ impl Variance {
 pub struct InferCtx {
     table: InPlaceUnificationTable<TyVar>,
     errors: Vec<TypeError>,
-    /// Type variables of integer literals. They can only be bound to Int or Int64 (spec 2.4).
+    /// Type variables of integer literals. They can only be bound to an integer type
+    /// ([`Prim::is_integer`], `[lex.literal]`).
     int_vars: Vec<TyVar>,
     next_row_var: u32,
     subsets: Vec<Subset>,
@@ -373,8 +374,8 @@ impl InferCtx {
         self.row_solution = Some(solution);
     }
 
-    /// A type variable for an integer literal, bindable only to Int or Int64. Type variables
-    /// unified with it inherit the same constraint.
+    /// A type variable for an integer literal, bindable only to an integer type
+    /// ([`Prim::is_integer`]). Type variables unified with it inherit the same constraint.
     pub fn new_int_var(&mut self) -> Ty {
         let v = self.fresh_var();
         self.int_vars.push(v);
@@ -742,7 +743,8 @@ impl InferCtx {
             }
             (Ty::Var(v), t) | (t, Ty::Var(v)) => {
                 if self.is_int_var(*v)
-                    && !matches!(t, Ty::Prim(Prim::Int | Prim::Int64) | Ty::Error)
+                    && !matches!(t, Ty::Prim(p) if p.is_integer())
+                    && !matches!(t, Ty::Error)
                 {
                     return Err(mismatch(&e, &a));
                 }

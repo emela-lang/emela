@@ -3,7 +3,7 @@ title: Unsigned integer types UInt8, UInt and UInt64
 authors: [Alliana]
 status: accepted
 issue:
-touches: [data.basic, lex.literal, fn.operator, trait.builtin, ext.boundary, lib.prelude, lib.api-rules, api.int, api.int64, api.uint8, api.uint, api.uint64, api.std.dynamic, api.std.dynamic.number, api.std.shape, target.number, target.js.value, target.native, diag.list]
+touches: [intro.experimental, data.basic, lex.literal, fn.operator, trait.builtin, ext.boundary, lib.prelude, lib.api-rules, api.int, api.int64, api.uint8, api.uint, api.uint64, api.std.dynamic, api.std.dynamic.number, api.std.shape, target.number, target.js.value, target.native, ext.c-host, diag.list]
 requires: []
 related: []
 pr: 1021
@@ -113,13 +113,15 @@ The three types are boundary types of external functions (`[ext.boundary]`, `[ta
 
 ## Diagnostics
 
-- [ ] No new code. A literal out of range stays E3004.
-- [ ] E3003 also covers unary minus on an unsigned type (``unary minus cannot be applied to `UInt` ``). Where an integer is required, the message lists the five types (``expected an integer (`Int`, `Int64`, `UInt8`, `UInt` or `UInt64`), found `Float` ``).
+- [x] No new code. A literal out of range stays E3004.
+- [x] E3003 also covers unary minus on an unsigned type (``unary minus cannot be applied to `UInt` ``). Where an integer is required, the message lists the five types (``expected an integer (`Int`, `Int64`, `UInt8`, `UInt` or `UInt64`), found `Float` ``).
 
 ## Compatibility
 
 - Existing programs keep their meaning. An integer literal whose type is not determined is still `Int`.
 - `Shape` gains variants, so code that matches `Shape` exhaustively stops compiling. The change lands in a minor release.
+- Until then, the types land in 0.29.2 as the experimental feature `unsigned-int` (`[intro.experimental]`), and become stable in 0.30.0. A module whose Pome does not enable the feature does not find the names it declares: the Prelude types, the core modules `UInt8`, `UInt` and `UInt64`, the functions of std for them, and the variants of `Shape`. Its matches on `Shape` do not count those variants, so no program that compiles now stops compiling. Only the names are hidden: a value of these types from a Pome that enables the feature is typed and passed as usual (`[data.basic]`).
+- On the native target, an external `suspend fn` that returns one of the types completes with `em_complete_uint8`, `em_complete_uint` or `em_complete_uint64` (`[ext.c-host]`, #1026).
 - A type a module declares with the name `UInt8`, `UInt` or `UInt64` hides the Prelude type, as it does for the existing Prelude types.
 
 ## Implementation
