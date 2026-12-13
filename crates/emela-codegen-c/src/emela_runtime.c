@@ -3232,6 +3232,12 @@ static const char *em_complete_name(int32_t got) {
       return "em_complete_int";
     case EM_HOST_INT64:
       return "em_complete_int64";
+    case EM_HOST_UINT8:
+      return "em_complete_uint8";
+    case EM_HOST_UINT:
+      return "em_complete_uint";
+    case EM_HOST_UINT64:
+      return "em_complete_uint64";
     case EM_HOST_FLOAT:
       return "em_complete_float";
     case EM_HOST_BOOL:
@@ -3406,6 +3412,26 @@ void em_complete_int64(em_task *t, int64_t v) {
   em_word w;
   w.l = v;
   em_complete(t, "em_complete_int64", EM_HOST_INT64, w, NULL, 0);
+}
+
+/* An unsigned value is kept as its bits in the signed type of its representation (UInt8 and UInt
+ * in 32 bits, UInt64 in 64). */
+void em_complete_uint8(em_task *t, uint8_t v) {
+  em_word w = em_zero();
+  w.i = (int32_t)v;
+  em_complete(t, "em_complete_uint8", EM_HOST_UINT8, w, NULL, 0);
+}
+
+void em_complete_uint(em_task *t, uint32_t v) {
+  em_word w = em_zero();
+  w.i = (int32_t)v;
+  em_complete(t, "em_complete_uint", EM_HOST_UINT, w, NULL, 0);
+}
+
+void em_complete_uint64(em_task *t, uint64_t v) {
+  em_word w;
+  w.l = (int64_t)v;
+  em_complete(t, "em_complete_uint64", EM_HOST_UINT64, w, NULL, 0);
 }
 
 void em_complete_float(em_task *t, double v) {

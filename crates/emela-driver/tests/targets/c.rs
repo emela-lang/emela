@@ -1116,7 +1116,11 @@ fn exported_functions_are_called_from_c() {
     }
     let dir = out_dir("export-project");
     std::fs::create_dir_all(dir.join("src")).unwrap();
-    std::fs::write(dir.join("Pome.toml"), "").unwrap();
+    std::fs::write(
+        dir.join("Pome.toml"),
+        "[experimental]\nunsigned-int = true\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("src/main.emel"), EXPORT_EMEL).unwrap();
     std::fs::write(dir.join("src/host.c"), EXPORT_C).unwrap();
     let input = Input::resolve(&OsFs, &dir).unwrap();

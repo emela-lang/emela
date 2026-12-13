@@ -446,6 +446,9 @@ enum {
   EM_HOST_STRING = 5,
   EM_HOST_HANDLE = 6,
   EM_HOST_BYTES = 7,
+  EM_HOST_UINT8 = 8,
+  EM_HOST_UINT = 9,
+  EM_HOST_UINT64 = 10,
 };
 
 em_task *em_task_new(int32_t kind, const char *function);

@@ -69,6 +69,9 @@ typedef void (*em_callback)(em_task *task, void *ctx);
 /* Completes the task with the value (the return type of the external function). */
 void em_complete_int(em_task *task, int32_t value);
 void em_complete_int64(em_task *task, int64_t value);
+void em_complete_uint8(em_task *task, uint8_t value);
+void em_complete_uint(em_task *task, uint32_t value);
+void em_complete_uint64(em_task *task, uint64_t value);
 void em_complete_float(em_task *task, double value);
 void em_complete_bool(em_task *task, bool value);
 /* `value` is a NUL-terminated UTF-8 string allocated with `malloc`; the runtime copies and frees

@@ -6,3 +6,6 @@ export const half64 = (n) => n / 2n;
 export const odd8 = (n) => n * 2 + 1;
 export const odd32 = (n) => n * 2 + 1;
 export const odd64 = (n) => n * 2n + 1n;
+export const later8 = async (n) => n;
+export const later32 = async (n) => n;
+export const later64 = async (n) => n;

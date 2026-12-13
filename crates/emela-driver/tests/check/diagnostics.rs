@@ -9,6 +9,7 @@ mod exports;
 mod operators;
 mod project;
 mod types;
+mod unsigned;
 
 /// The diagnostics of checking `path`, but W4401: most programs here still write `use E` as an
 /// expression (deprecated, `[effect.use]`). [`check_files_with_deprecated`] keeps them.

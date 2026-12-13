@@ -155,19 +155,6 @@ impl Emitter<'_> {
             HostTy::Unit
         } else {
             match self.host_ty(f.ret) {
-                // `[ext.c-host]` has no completion function for an unsigned result, so an
-                // external `suspend fn` cannot return one on this target yet.
-                Some(HostTy::UInt8 | HostTy::UInt | HostTy::UInt64) if f.suspends => {
-                    let name = emela_lir::core_ty(self.core(), f.ret);
-                    self.errors.push(CError::new(
-                        CErrorKind::Unsupported,
-                        format!(
-                            "external suspend fn `{}` returns {name}, which target `native` cannot complete yet",
-                            f.name
-                        ),
-                    ));
-                    return;
-                }
                 Some(t) => t,
                 None => {
                     self.host_type_error(f, f.ret);
@@ -213,9 +200,9 @@ impl Emitter<'_> {
                 HostTy::Unit => "EM_HOST_UNIT",
                 HostTy::Int => "EM_HOST_INT",
                 HostTy::Int64 => "EM_HOST_INT64",
-                HostTy::UInt8 | HostTy::UInt | HostTy::UInt64 => {
-                    unreachable!("an external suspend fn with an unsigned result is rejected above")
-                }
+                HostTy::UInt8 => "EM_HOST_UINT8",
+                HostTy::UInt => "EM_HOST_UINT",
+                HostTy::UInt64 => "EM_HOST_UINT64",
                 HostTy::Float => "EM_HOST_FLOAT",
                 HostTy::Bool => "EM_HOST_BOOL",
                 HostTy::String => "EM_HOST_STRING",

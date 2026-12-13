@@ -1,5 +1,8 @@
+# experimental: unsigned-int
 # UInt8, UInt and UInt64 are boundary types of external functions (`[ext.boundary]`): numbers and a
-# bigint on JS (`[target.js.value]`), `uint8_t`, `uint32_t` and `uint64_t` on C.
+# bigint on JS (`[target.js.value]`), `uint8_t`, `uint32_t` and `uint64_t` on C. An external
+# `suspend fn` that returns one completes with `em_complete_uint8`, `em_complete_uint` or
+# `em_complete_uint64` on C (`[ext.c-host]`), and with a Promise on JS.
 
 @external(js, "./unsigned.mjs", "half8")
 @external(c, "./unsigned.c", "emela_test_half8")
@@ -25,8 +28,34 @@ fn odd32(n: UInt) -> UInt uses {}
 @external(c, "./unsigned.c", "emela_test_odd64")
 fn odd64(n: UInt64) -> UInt64 uses {}
 
+@external(js, "./unsigned.mjs", "later8")
+@external(c, "./unsigned.c", "emela_test_later8")
+suspend fn later8(n: UInt8) -> UInt8
+
+@external(js, "./unsigned.mjs", "later32")
+@external(c, "./unsigned.c", "emela_test_later32")
+suspend fn later32(n: UInt) -> UInt
+
+@external(js, "./unsigned.mjs", "later64")
+@external(c, "./unsigned.c", "emela_test_later64")
+suspend fn later64(n: UInt64) -> UInt64
+
+effect Wait {
+  suspend fn values() -> (UInt8, UInt, UInt64)
+}
+
+handler Waits: Wait {
+  suspend fn values(resume) {
+    resume((later8(255), later32(4294967295), later64(18446744073709551615)))
+  }
+}
+
 fn main() {
   dbg((half8(255), half32(4294967295), half64(18446744073709551615)))
   dbg((odd8(127), odd32(2147483647), odd64(9223372036854775807)))
+  with Waits {
+    wait <- Wait
+    dbg(wait.values())
+  }
   ()
 }
