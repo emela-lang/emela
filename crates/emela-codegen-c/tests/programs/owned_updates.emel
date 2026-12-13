@@ -1,0 +1,49 @@
+# Writes that the backends may make in place, checked against the values a copy would give. An
+# array a loop fills with `Array.set` may be written in place only after the loop has copied it: the
+# array the loop started from stays as it was. A string an accumulator appends to may grow in place
+# only while nothing else holds it.
+import Std.Array.{Array}
+
+fn fill(a: Array[Int], i: Int, n: Int) -> Array[Int] {
+  if i >= n { a } else { fill(Array.set(a, i, i * 2), i + 1, n) }
+}
+
+# The read after the write must see the new value; the read before it the old one.
+fn shift_right(a: Array[Int], i: Int) -> Array[Int] {
+  if i <= 0 {
+    a
+  } else {
+    prev = Array.get(a, i - 1) match {
+      Some(x) -> x
+      None -> 0
+    }
+    shift_right(Array.set(a, i, prev), i - 1)
+  }
+}
+
+fn build(i: Int, n: Int, acc: String) -> String {
+  if i >= n { acc } else { build(i + 1, n, "#{acc}#{i}") }
+}
+
+fn main() {
+  zeros = Array.repeat(0, 5)
+  filled = fill(zeros, 0, 5)
+  dbg(zeros)
+  dbg(filled)
+  dbg(fill(filled, 0, 3))
+  dbg(filled)
+  dbg(shift_right(Array.from_list([1, 2, 3, 4]), 3))
+
+  start = "x"
+  grown = build(0, 5, start)
+  dbg(start)
+  dbg(grown)
+  dbg(build(0, 3, grown))
+  dbg(grown)
+
+  dbg(List.range(0, 10) |> List.map(|x| x * 3) |> List.filter(|x| x % 2 == 0))
+  xs = List.range(0, 10)
+  ys = List.map(xs, |x| x + 1)
+  dbg(List.fold(List.filter(ys, |x| x % 3 == 0), 0, |a, x| a + x))
+  ()
+}

@@ -3,6 +3,7 @@
 mod algebra;
 mod beta;
 mod bounds;
+mod ceval;
 mod cse;
 mod delta;
 mod eta;

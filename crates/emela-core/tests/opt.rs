@@ -390,8 +390,9 @@ fn main() {
     assert_eq!(stats.map_range, 0, "{stats:?}");
 }
 
-/// A user's `from_list` or `map` and a `let`-bound range are not the shape: the fusion matches the
-/// bundled `Array.from_list` builtin and a direct `List.range` call.
+/// A user's `from_list` or `map` and a range bound to a `let` read twice are not the shape: the
+/// fusion matches the bundled `Array.from_list` builtin and a direct `List.range` call, and a
+/// binding is forwarded only to its single read.
 #[test]
 fn a_users_from_list_and_map_are_not_map_range() {
     let files = [(
@@ -410,12 +411,65 @@ fn map(xs: List[Int], f: fn(Int) -> Int) -> List[Int] {
 fn main() {
   dbg(from_list(map([1, 2], |x| x)))
   xs = List.range(0, 3)
+  dbg(List.length(xs))
   dbg(Array.size(Array.from_list(List.map(xs, |x| x * 2))))
 }
 ",
     )];
     let (_, stats) = lower_files_with_stats(&files, true);
     assert_eq!(stats.map_range, 0, "{stats:?}");
+}
+
+/// A producer bound to a `let` and read once, by the first evaluation after it, is forwarded to
+/// that read, so the pipeline it starts is fused as if it were written nested.
+#[test]
+fn a_let_bound_range_read_once_is_forwarded_and_fused() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn main() {
+  xs = List.range(0, 3)
+  ys = List.map(xs, |x| x * 2)
+  dbg(Array.size(Array.from_list(ys)))
+}
+",
+    )];
+    let (_, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 2, "{stats:?}");
+    assert_eq!(stats.map_range, 1, "{stats:?}");
+}
+
+/// A binding whose read comes after an evaluation that may be observed (here a `dbg`) is not
+/// forwarded: the producer would move past it.
+#[test]
+fn a_let_read_after_an_observable_evaluation_is_not_forwarded() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn main() {
+  xs = List.range(0, 3)
+  dbg(Array.size(Array.from_list(List.map(xs, |x| dbg(x)))))
+}
+",
+    )];
+    let (_, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 1, "{stats:?}");
+    let files = [(
+        "main.emel",
+        "\
+fn main() {
+  xs = List.range(0, 3)
+  dbg(1)
+  dbg(List.length(xs))
+}
+",
+    )];
+    let (_, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.forward, 0, "{stats:?}");
 }
 
 /// The passes run before monomorphisation, so the element type of a generic `Array[A]` is still

@@ -282,6 +282,7 @@ int32_t em_str_cmp(em_ref a, em_ref b);
 int32_t em_string_length(em_ref s);
 int32_t em_string_byte_size(em_ref s);
 em_ref em_string_append(em_ref a, em_ref b);
+em_ref em_string_append_owned(em_ref a, em_ref b);
 /* The parts joined in order in one allocation (at least two): each part is borrowed and the result
  * is owned. At most one non-empty part returns a reference to that part, as `em_string_append`. */
 em_ref em_string_concat(const em_ref *parts, size_t n);

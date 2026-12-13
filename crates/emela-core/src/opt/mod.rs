@@ -30,6 +30,8 @@
 //! | `fusion::run`: `map_map` | [`Stats::map_map`] | map fusion (D3/PR-030) |
 //! | `fusion::run`: `fold_map` | [`Stats::fold_map`] | map fusion (D3/PR-030) |
 //! | `fusion::run`: `filter_map` | [`Stats::filter_map`] | filter fusion (D3/PR-030) |
+//! | `fusion::run`: `fold_filter` | [`Stats::fold_filter`] | filter fusion |
+//! | `fusion::run`: `map_filter` | [`Stats::map_filter`] | filter fusion |
 //! | `fusion::run`: `array_map_map` | [`Stats::array_map_map`] | array fusion (D4/PR-031) |
 //! | `fusion::run`: `array_fold_map` | [`Stats::array_fold_map`] | array fusion (D4/PR-031) |
 //! | `fusion::run`: `range_fold` | [`Stats::range_fold`] | range fusion |
@@ -230,6 +232,7 @@ use rustc_hash::FxHashMap;
 use crate::ir::{Expr, FnId, Lit, Module};
 
 pub mod analysis;
+pub mod ceval;
 pub mod fusion;
 pub mod r#loop;
 pub mod reduce;
@@ -422,6 +425,16 @@ pub struct Stats {
     pub fold_map: u32,
     /// `List.map(List.filter(xs, p), f)` rewritten to one fold that tests and maps each element.
     pub filter_map: u32,
+    /// `List.fold(List.filter(xs, p), init, g)` rewritten to one fold whose step tests each
+    /// element: one traversal and no filtered list.
+    pub fold_filter: u32,
+    /// `List.filter(List.map(xs, f), p)` rewritten to one fold that maps and tests each element.
+    pub map_filter: u32,
+    /// `let`-bound producer calls moved to their only use so the fusion laws see the pipeline.
+    pub forward: u32,
+    /// Closed pure expressions replaced by their value computed at compile time, and the bindings
+    /// whose evaluated value was no longer read ([`ceval`]).
+    pub ceval: u32,
     /// `Array.map(Array.map(a, f), g)` rewritten to `Array.map(a, λx. g(f x))`: one traversal and
     /// no intermediate array (D4/PR-031).
     pub array_map_map: u32,
@@ -478,6 +491,10 @@ impl Stats {
         self.map_map += other.map_map;
         self.fold_map += other.fold_map;
         self.filter_map += other.filter_map;
+        self.fold_filter += other.fold_filter;
+        self.map_filter += other.map_filter;
+        self.forward += other.forward;
+        self.ceval += other.ceval;
         self.array_map_map += other.array_map_map;
         self.array_fold_map += other.array_fold_map;
         self.string_concat += other.string_concat;
@@ -510,6 +527,10 @@ impl Stats {
             && self.map_map == 0
             && self.fold_map == 0
             && self.filter_map == 0
+            && self.fold_filter == 0
+            && self.map_filter == 0
+            && self.forward == 0
+            && self.ceval == 0
             && self.array_map_map == 0
             && self.array_fold_map == 0
             && self.string_concat == 0
@@ -669,9 +690,12 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
 pub(crate) fn delta_after_monomorphization(m: &mut Module, core_fns: &CoreFns) -> Stats {
     let done = reduce::delta(m, core_fns);
     check(m);
+    let evaluated = ceval::ceval(m);
+    check(m);
     Stats {
         delta: done.applied,
         deopt: done.deopt,
+        ceval: evaluated,
         ..Stats::default()
     }
 }

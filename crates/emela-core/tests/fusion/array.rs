@@ -93,6 +93,8 @@ fn only(id: LawId) -> Laws {
         LawId::MapMap => laws.map_map = true,
         LawId::FoldMap => laws.fold_map = true,
         LawId::FilterMap => laws.filter_map = true,
+        LawId::FoldFilter => laws.fold_filter = true,
+        LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
         LawId::RangeFold => laws.range_fold = true,
@@ -643,7 +645,7 @@ fn a_map_the_lowering_did_not_record_is_not_fused() {
     assert_eq!(dump(&module), before);
 }
 
-/// A step that may reach a defect (an integer division) is fused when the other step cannot stop
+/// A step that may reach a defect (an integer division by a variable) is fused when the other step cannot stop
 /// the program: that one's calls keep their order, so the first defect is the same. When both may
 /// stop, the fused interleaving could report the other one's defect first, so the law deopts.
 #[test]
@@ -652,7 +654,7 @@ fn only_one_of_the_two_functions_may_stop_the_program() {
 import Std.Array.{Array}
 
 fn run(a: Array[Int]) -> Array[Int] {
-  Array.map(Array.map(a, |x| x / 2), |y| y + 1)
+  Array.map(Array.map(a, |x| x / x), |y| y + 1)
 }
 
 fn main() {
@@ -664,7 +666,7 @@ fn main() {
 import Std.Array.{Array}
 
 fn run(a: Array[Int]) -> Array[Int] {
-  Array.map(Array.map(a, |x| x / 2), |y| y / 2)
+  Array.map(Array.map(a, |x| x / x), |y| y / y)
 }
 
 fn main() {
@@ -692,7 +694,7 @@ fn init_may_be_the_one_that_stops_the_program() {
 import Std.Array.{Array}
 
 fn run(a: Array[Int], n: Int) -> Int {
-  Array.fold(Array.map(a, |x| x / 2), n, |acc, y| acc + y)
+  Array.fold(Array.map(a, |x| x / x), n, |acc, y| acc + y)
 }
 
 fn main() {
@@ -704,7 +706,7 @@ fn main() {
 import Std.Array.{Array}
 
 fn run(a: Array[Int], n: Int) -> Int {
-  Array.fold(Array.map(a, |x| x / 2), n / 2, |acc, y| acc + y)
+  Array.fold(Array.map(a, |x| x / x), n / n, |acc, y| acc + y)
 }
 
 fn main() {

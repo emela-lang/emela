@@ -1,0 +1,30 @@
+# The hand-written expansion of `map_filter_fused.emel`: one pass that maps each element and keeps
+# the mapped value when the test holds, built in reverse and reversed once, with no mapped list.
+
+fn inc(x: Int) -> Int {
+  x + 1
+}
+
+fn even(x: Int) -> Bool {
+  x % 2 == 0
+}
+
+fn evens_after_inc(xs: List[Int]) -> List[Int] {
+  go(xs, [])
+}
+
+fn go(xs: List[Int], acc: List[Int]) -> List[Int] {
+  xs match {
+    [] -> List.reverse(acc)
+    [x, ..rest] -> {
+      y = inc(x)
+      go(rest, if even(y) { [y, ..acc] } else { acc })
+    }
+  }
+}
+
+fn main() {
+  dbg(evens_after_inc([1, 2, 3, 4]))
+  dbg(evens_after_inc([]))
+  ()
+}

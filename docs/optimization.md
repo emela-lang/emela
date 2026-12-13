@@ -89,6 +89,52 @@ and that of `mixed-app` by 90, and every other benchmark case keeps its exact by
 the two cases grows (by 6.2% and 3.3%) because closure SRA keeps the original lifted function and
 adds the specialised copy, while the linked native binary shrinks slightly (104 and 96 bytes).
 
+### Default change: every implemented fusion law
+
+`fusion::Laws::default` turns on every implemented law (the reserved `array_pipeline` has no body).
+Two laws were added beside the D3 pipeline laws: `fold_filter`
+(`List.fold(List.filter(xs, p), init, g)`) and `map_filter` (`List.filter(List.map(xs, f), p)`).
+Before the laws run, a `let`-bound call of a bundled collection function that is read once, by the
+first evaluation after the binding that is not inert, is forwarded to that read (`fusion::forward`),
+so a pipeline whose stages are named is fused like a nested one. The effect analysis no longer
+counts an integer division or remainder by a literal other than zero as a possible defect, which is
+what lets most steps of a pipeline be fused. The contracts are in the rustdoc of the passes.
+
+Measured on the native target (minimum of three runs, this machine): a range pipeline of
+`map`, `filter` and `fold` over a million elements, twenty times, went from 4.46 s to 0.007 s, the
+same whether the stages are nested or named.
+
+### Compile-time evaluation (ceval)
+
+After the δ stage on the monomorphic Core IR, `opt::ceval` evaluates every expression that is
+closed under the values already known and does nothing observable, with an interpreter bounded by
+a fuel of interpreter steps per module, and writes the value in its place when the value has a
+constant form (a literal, a tuple, a constructor or a list of bounded size). The interpreter
+implements the operations with the targets' semantics and stops at anything else: an operation
+that reaches the host, a failure, a suspension, a defect, a `with` that has a release, a builtin it
+does not implement, or the end of the fuel. A stopped expression stays as it was, so behaviour does
+not change; only running time, code size and compile time do. Calls of self-recursive functions are
+remembered by their arguments within one evaluation, until a cell is made.
+
+This moves work from run time to compile time, which the non-goals above exclude for runtime
+profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
+a release build of the compiler (about two seconds at most), 5·10^6 in a debug build. A program
+whose result depends on its input, or whose closed work exceeds the fuel, runs as before.
+
+### Representation and runtime: linear growth
+
+- C: `String.append(a, b)` directly followed by the drop of `a` is emitted as
+  `em_string_append_owned`, which grows a uniquely owned `a` in place, geometrically. An
+  accumulator built by interpolation in a loop is linear instead of quadratic (200,000 appends:
+  0.61 s to 0.004 s).
+- JS: an array that a loop variable holds and the loop uses linearly (reads, then an `Array.set`
+  passed to the next iteration) is copied on the first `Array.set` of an evaluation of the loop and
+  written in place after (`linear_arrays` in `emela-codegen-js`). 100,000 writes: 18.9 s to 0.09 s.
+- Both runtimes: the run queue (JS), the fibers of a run and the children of a scope (C), and the
+  lines and values of `Semaphore` and `Queue` (both) take an element out in constant time while
+  keeping the order. 100,000 tasks in one `Task.map`: 3.66 s to 0.027 s on C and 3.3 s to 0.4 s on
+  JS; 300,000 values through a `Queue`: 6.05 s to 0.01 s on C and 6.24 s to 0.15 s on JS.
+
 ## Terms
 
 | Term | Meaning |

@@ -1,0 +1,27 @@
+# The hand-written expansion of `fold_filter_fused.emel`: the fold of a step that tests each
+# element as a self tail call, which lowering turns into a loop, with no filtered list in between.
+
+fn even(x: Int) -> Bool {
+  x % 2 == 0
+}
+
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+fn total(xs: List[Int]) -> Int {
+  go(xs, 0)
+}
+
+fn go(xs: List[Int], acc: Int) -> Int {
+  xs match {
+    [] -> acc
+    [x, ..rest] -> go(rest, if even(x) { add(acc, x) } else { acc })
+  }
+}
+
+fn main() {
+  dbg(total([1, 2, 3, 4]))
+  dbg(total([]))
+  ()
+}

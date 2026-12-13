@@ -47,6 +47,10 @@ pub enum LawId {
     FoldMap,
     /// `List.map(List.filter(xs, p), f)` to one traversal.
     FilterMap,
+    /// `List.fold(List.filter(xs, p), init, g)` to one traversal.
+    FoldFilter,
+    /// `List.filter(List.map(xs, f), p)` to one traversal.
+    MapFilter,
     /// `Array.map(Array.map(a, f), g)` to one traversal (D4/PR-031).
     ArrayMapMap,
     /// `Array.fold(Array.map(a, f), init, g)` to one traversal (D4/PR-031).
@@ -75,6 +79,8 @@ impl LawId {
             Self::MapMap => "map_map",
             Self::FoldMap => "fold_map",
             Self::FilterMap => "filter_map",
+            Self::FoldFilter => "fold_filter",
+            Self::MapFilter => "map_filter",
             Self::ArrayMapMap => "array_map_map",
             Self::ArrayFoldMap => "array_fold_map",
             Self::RangeFold => "range_fold",
@@ -222,6 +228,35 @@ pub(super) const LAWS: &[Law] = &[
                    cons cells, halved).",
     },
     Law {
+        id: LawId::FoldFilter,
+        run: Some(super::list::fold_filter),
+        theory: "Fold and filter fusion: the filter that feeds a fold becomes a test in the fold's \
+                 step (plan §2.2), so the filtered list is never built.",
+        equation: "List.fold(List.filter(xs, p), init, g) → \
+                   List.fold(xs, init, λa, x. if p(x) { g(a, x) } else { a })",
+        preconditions: "The callee of the outer call is the core List.fold and its first argument \
+                        is a direct call of the core List.filter; neither call fails or suspends. p \
+                        and g are a lambda literal or a reference to a top-level function, the \
+                        fold's instantiated step type is pure, and their bodies may neither use an \
+                        effect nor fail nor suspend. Among p, g and init, at most one may stop the \
+                        program. The site is within the code-size budget.",
+        postconditions: "The result is the last accumulator of folding g over the elements of xs \
+                         for which p holds, in order, or init when there is none. For each element \
+                         p is called first, and g only when p holds; no element of the filtered \
+                         list is made.",
+        preserves: "Evaluation order, effects, failures, suspension points and drop points, for the \
+                    reason given for fold_map: p and g are proved quiet and at most one of p, g \
+                    and init may stop the program.",
+        deopt: "A call that is not this shape; a function value that is neither a lambda literal \
+                nor a reference to a top-level function; an effect, failure or suspension in p \
+                or g; a site over the code-size budget.",
+        budget: "The composed lambda is at most the two function expressions' nodes plus \
+                 COMPOSE_OVERHEAD, and one function body gains at most MAX_COMPOSED_PER_BODY \
+                 composed lambdas from this law in one sweep.",
+        measures: "Stats::fold_filter; a filter followed by a fold (the filtered list's cons cells \
+                   and its reverse pass).",
+    },
+    Law {
         id: LawId::FoldMap,
         run: Some(super::list::fold_map),
         theory: "Fold fusion: the map that feeds a fold is fused into the fold's step (plan §2.2), \
@@ -260,6 +295,34 @@ pub(super) const LAWS: &[Law] = &[
                  in one sweep. A site over either limit is left alone.",
         measures: "Stats::fold_map; the fold pipelines of the benchmarks (the intermediate list's \
                    cons cells).",
+    },
+    Law {
+        id: LawId::MapFilter,
+        run: Some(super::list::map_filter),
+        theory: "Map and filter fusion: the map that feeds a filter becomes one fold that maps each \
+                 element and tests the mapped value (plan §2.2), so the mapped list is never built.",
+        equation: "List.filter(List.map(xs, f), p) → \
+                   List.reverse(List.fold(xs, [], λacc, x. let y = f(x); \
+                   if p(y) { [y, ..acc] } else { acc }))",
+        preconditions: "The callee of the outer call is the core List.filter and its first argument \
+                        is a direct call of the core List.map; neither call fails or suspends. f \
+                        and p are a lambda literal or a reference to a top-level function, the \
+                        fold's instantiated step type is pure, their bodies may neither use an \
+                        effect nor fail nor suspend, and at most one of them may stop the program. \
+                        The module has a non-suspending List.fold and a List.reverse.",
+        postconditions: "The result is the list of f(x) for each element x of xs for which p(f(x)) \
+                         holds, in order. For each element f is called first and then p; the mapped \
+                         list is not made.",
+        preserves: "Evaluation order, effects, failures, suspension points and drop points, for the \
+                    reason given for map_map.",
+        deopt: "A call that is not this shape; a function value that is neither a lambda literal \
+                nor a reference to a top-level function; an effect, failure or suspension in f or \
+                p; both f and p may stop the program; a site over the code-size budget.",
+        budget: "The composed lambda is at most the two function expressions' nodes plus \
+                 COMPOSE_OVERHEAD, and one function body gains at most MAX_COMPOSED_PER_BODY \
+                 composed lambdas from this law in one sweep.",
+        measures: "Stats::map_filter; a map followed by a filter (the mapped list's cons cells and \
+                   one reverse pass).",
     },
     Law {
         id: LawId::FilterMap,

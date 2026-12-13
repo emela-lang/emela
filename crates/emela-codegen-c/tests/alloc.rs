@@ -340,8 +340,9 @@ fn main() {{
             "concat-chain-unfused",
             emela_core::opt::fusion::Laws::none()
         ),
-        Some(21),
-        "two Strings per iteration for the two appends, and one for the result"
+        Some(11),
+        "one String per iteration: the second append consumes the first one's String and grows \
+         it in place (`em_string_append_owned`), and one for the result"
     );
 }
 

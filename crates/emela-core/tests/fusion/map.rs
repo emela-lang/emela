@@ -92,6 +92,8 @@ fn only(id: LawId) -> Laws {
         LawId::MapMap => laws.map_map = true,
         LawId::FoldMap => laws.fold_map = true,
         LawId::FilterMap => laws.filter_map = true,
+        LawId::FoldFilter => laws.fold_filter = true,
+        LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
         LawId::RangeFold => laws.range_fold = true,
@@ -111,6 +113,8 @@ fn counter(stats: Stats, id: LawId) -> u32 {
         LawId::MapMap => stats.map_map,
         LawId::FoldMap => stats.fold_map,
         LawId::FilterMap => stats.filter_map,
+        LawId::FoldFilter => stats.fold_filter,
+        LawId::MapFilter => stats.map_filter,
         LawId::ArrayMapMap => stats.array_map_map,
         LawId::ArrayFoldMap => stats.array_fold_map,
         LawId::RangeFold => stats.range_fold,
@@ -658,14 +662,14 @@ fn main() {
     );
 }
 
-/// A step that may reach a defect (an integer division) is fused when the other step cannot stop
+/// A step that may reach a defect (an integer division by a variable) is fused when the other step cannot stop
 /// the program: that one's calls keep their order, so the first defect is the same. When both may
 /// stop, the fused interleaving could report the other one's defect first, so the law deopts.
 #[test]
 fn only_one_of_the_two_functions_may_stop_the_program() {
     let one = "\
 fn run(xs: List[Int]) -> List[Int] {
-  List.map(List.map(xs, |x| x / 2), |y| y + 1)
+  List.map(List.map(xs, |x| x / x), |y| y + 1)
 }
 
 fn main() {
@@ -675,7 +679,7 @@ fn main() {
 ";
     let both = "\
 fn run(xs: List[Int]) -> List[Int] {
-  List.map(List.map(xs, |x| x / 2), |y| y / 2)
+  List.map(List.map(xs, |x| x / x), |y| y / y)
 }
 
 fn main() {
@@ -701,7 +705,7 @@ fn main() {
 fn init_may_be_the_one_that_stops_the_program() {
     let quiet_init = "\
 fn run(xs: List[Int], n: Int) -> Int {
-  List.fold(List.map(xs, |x| x / 2), n, |a, b| a + b)
+  List.fold(List.map(xs, |x| x / x), n, |a, b| a + b)
 }
 
 fn main() {
@@ -711,7 +715,7 @@ fn main() {
 ";
     let moving_init = "\
 fn run(xs: List[Int], n: Int) -> Int {
-  List.fold(List.map(xs, |x| x / 2), n / 2, |a, b| a + b)
+  List.fold(List.map(xs, |x| x / x), n / n, |a, b| a + b)
 }
 
 fn main() {
