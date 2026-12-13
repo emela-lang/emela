@@ -416,7 +416,7 @@ impl BodyInfer<'_> {
                         // An error of init can record a capability init receives: it is the
                         // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
-                        let rows = self.item_cap_rows(expr, entry.args);
+                        let rows = self.item_cap_rows(expr, &entry);
                         let fails = self.instantiate_facts(
                             fails,
                             &entry.ty_args,

@@ -200,19 +200,20 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The capability sets that the item `args` of the with `expr` gives the parameters of the
-    /// init it runs ([`Self::infer_supply_args`]), for [`Self::instantiate_facts`]. The arguments
-    /// of a handler expanded from a layer are written in the layer (`[effect.layer]`); no
-    /// capability set is placed for them here.
-    pub(super) fn item_cap_rows(&self, expr: ExprId, args: ArgsSource) -> Vec<Row> {
-        match args {
+    /// The capability sets that the item of `entry` in the `with` `expr` gives the parameters of
+    /// the init it runs ([`Self::infer_supply_args`]), for [`Self::instantiate_facts`]. For a
+    /// handler expanded from a layer (`ArgsSource::Layer`), these are the layer item's capability
+    /// arguments composed with the capability arguments passed to enclosing layers
+    /// ([`Entry::cap_rows`], `[effect.layer]`).
+    pub(super) fn item_cap_rows(&self, expr: ExprId, entry: &Entry) -> Vec<Row> {
+        match entry.args {
             ArgsSource::Item(i) => self
                 .with_cap_rows
                 .get(expr)
                 .and_then(|items| items.get(i))
                 .cloned()
                 .unwrap_or_default(),
-            ArgsSource::Layer { .. } => Vec::new(),
+            ArgsSource::Layer { .. } => entry.cap_rows.clone(),
         }
     }
 
