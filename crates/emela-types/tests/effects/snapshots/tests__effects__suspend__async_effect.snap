@@ -7,7 +7,7 @@ grab: fn() -> {unknown}
 declared: fn() -> Int uses { Async }
 main: fn() -> Int uses { Async }
 handler MyAsync: use {}
-`MyAsync` HostEffectHandler { handler: "MyAsync", effect: "Async" }
+`MyAsync` HostEffectHandler { handler: "MyAsync", effect: "Async", is_member: false }
 `use Async` UseHostEffect { effect: "Async", external: false }
 `main` MainValueDiscarded { ty: "Int" }
 --- R

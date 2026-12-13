@@ -657,3 +657,92 @@ fn opened(c: use Counter) -> Int {
 }
 "#));
 }
+
+/// The effects after the `:` of a handler member follow the same rules as the head of a handler
+/// (`[effect.decl]`, `[effect.handler]`): labels, host effects, host kinds, External and built-in
+/// effects are E4003, and a repeated effect or two effects sharing an operation or handler member
+/// name are E4012. Invalid effects are left out so opening the member neither makes a capability
+/// of a label nor triggers secondary W4201 or E4011 diagnostics.
+#[test]
+fn handler_member_invalid_effects() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Deferred.{Deferred}
+import Std.Semaphore.{Permit}
+import Std.State.{State}
+import Std.Task.{TaskGroup}
+
+effect Log {
+  fn write(s: String) -> ()
+}
+
+effect Audit of Log
+
+effect OtherLog {
+  fn write(s: String) -> ()
+}
+
+effect HasSubA {
+  handler Sub(): Log
+}
+
+effect HasSubB {
+  handler Sub(): OtherLog
+}
+
+effect Bad {
+  handler OpenAudit(): Audit
+  handler OpenAsync(): Async
+  handler OpenHost(): ProcessHost
+  handler OpenExt(): External
+  handler OpenDef(): Deferred[Int]
+  handler OpenPerm(): Permit
+  handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenDup(): Log + Log
+  handler OpenClash(): Log + OtherLog
+  handler OpenMemberClash(): HasSubA + HasSubB
+  handler OpenStates(): State[Int] + State[String]
+  handler OpenMix(): Log + Audit
+}
+
+effect OnlyAudit {
+  handler OpenAudit(): Audit
+}
+
+handler MemOnlyAudit: OnlyAudit {
+  handler OpenAudit: Log {
+    init { Self }
+    fn write(s) { () }
+  }
+}
+
+fn use_bad() uses { Bad } {
+  with Bad.OpenAudit() { () }
+  with a = Bad.OpenAudit() { () }
+  with x = Bad.OpenMix() { x.write("ok") }
+}
+"#
+    ));
+}
+
+/// An effect after the `:` of a handler member that does not resolve is left out, and the
+/// member still opens the effects that resolved (`[effect.decl]`): `x` is `use Log`, so calling
+/// `write` on it reports nothing more than the unresolved name.
+#[test]
+fn handler_member_unresolved_effect() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Log {
+  fn write(s: String) -> ()
+}
+
+effect Files {
+  handler Open(): Log + Nope
+}
+
+fn use_files() uses { Files } {
+  with x = Files.Open() { x.write("a") }
+}
+"#
+    ));
+}

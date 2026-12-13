@@ -130,6 +130,19 @@ impl Signatures {
 
     /// Collects the declared types of fns, constructors, consts and effect operations.
     pub fn collect(program: &Program, ty_table: &TyTable, diags: &mut Vec<Diagnostic>) -> Self {
+        let builtins = crate::decl::builtin::Builtins::new(program);
+        Self::collect_with_builtins(program, ty_table, &builtins, diags)
+    }
+
+    /// [`Signatures::collect`] with the built-in effects already gathered, so that a caller that
+    /// also needs them gathers them once. A handler member that lists a built-in effect names its
+    /// provider in E4003 (`[effect.decl]`).
+    pub(crate) fn collect_with_builtins(
+        program: &Program,
+        ty_table: &TyTable,
+        builtins: &crate::decl::builtin::Builtins,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Self {
         let mut sigs = Signatures::new();
 
         for (def, _) in program.defs.iter() {
@@ -167,7 +180,9 @@ impl Signatures {
                 }
                 Some(Item::Member(item)) => {
                     let effect = program.defs[def].parent;
-                    Some(member_signature(program, ty_table, effect, item, diags))
+                    Some(member_signature(
+                        program, ty_table, builtins, def, effect, item, diags,
+                    ))
                 }
                 Some(Item::Effect(item)) => {
                     check_effect_params(program, ty_table, def, diags);
@@ -217,22 +232,13 @@ impl Signatures {
                             continue;
                         };
                         if is_label(program, effect) {
-                            let base = match program.item(effect) {
-                                Some(Item::Effect(EffectItem {
-                                    label:
-                                        Some(LabelOf {
-                                            base: Res::Def(b), ..
-                                        }),
-                                    ..
-                                })) => program.defs[*b].name.clone(),
-                                _ => SmolStr::new("?"),
-                            };
                             diags.push(Diagnostic {
                                 span: program.defs[def].span,
                                 kind: DiagnosticKind::HandlerOfLabel {
                                     handler: program.defs[def].name.clone(),
                                     label: program.defs[effect].name.clone(),
-                                    base,
+                                    base: label_base_name(program, effect),
+                                    owner: None,
                                 },
                             });
                             continue;
@@ -268,7 +274,15 @@ impl Signatures {
                         ) else {
                             continue;
                         };
-                        check_listed_effect(program, def, &tags, &tag, effect_ref.span, diags);
+                        check_listed_effect(
+                            program,
+                            def,
+                            false,
+                            &tags,
+                            &tag,
+                            effect_ref.span,
+                            diags,
+                        );
                         if !tags.contains(&tag) {
                             tags.push(tag);
                         }
@@ -953,13 +967,27 @@ fn mentions_bound(ty: &Ty, i: u32) -> bool {
     found
 }
 
-/// The checks on one more effect `tag` listed after the `:` of `handler`, after `earlier`
-/// (`[effect.handler]`): the same effect listed again is E4012, and an operation or handler
-/// member whose name an earlier effect also has is E4012, since it would not be decided which
-/// implementation is which. Both are reported at the effect written.
+/// The name of the underlying effect of a label, or `"?"` if it did not resolve.
+fn label_base_name(program: &Program, effect: DefId) -> SmolStr {
+    match program.item(effect) {
+        Some(Item::Effect(EffectItem {
+            label: Some(LabelOf {
+                base: Res::Def(b), ..
+            }),
+            ..
+        })) => program.defs[*b].name.clone(),
+        _ => SmolStr::new("?"),
+    }
+}
+
+/// The checks on one more effect `tag` listed after the `:` of a handler or a handler member,
+/// after `earlier` (`[effect.handler]`, `[effect.decl]`): the same effect listed again is E4012,
+/// and an operation or handler member whose name an earlier effect also has is E4012, since it
+/// would not be decided which implementation is which. Both are reported at the effect written.
 fn check_listed_effect(
     program: &Program,
     handler: DefId,
+    is_member: bool,
     earlier: &[Tag],
     tag: &Tag,
     span: Span,
@@ -972,6 +1000,7 @@ fn check_listed_effect(
             kind: DiagnosticKind::RepeatedHandlerEffect {
                 handler: handler_name,
                 effect: program.defs[tag.def].name.clone(),
+                is_member,
             },
         });
         return;
@@ -995,6 +1024,7 @@ fn check_listed_effect(
                         op: name,
                         first: program.defs[other.def].name.clone(),
                         second: program.defs[tag.def].name.clone(),
+                        is_member,
                     },
                 });
             }
@@ -1010,6 +1040,8 @@ fn check_listed_effect(
 fn member_signature(
     program: &Program,
     ty_table: &TyTable,
+    builtins: &crate::decl::builtin::Builtins,
+    member: DefId,
     effect: Option<DefId>,
     item: &MemberItem,
     diags: &mut Vec<Diagnostic>,
@@ -1035,27 +1067,77 @@ fn member_signature(
         result_caps: None,
         quant: None,
     };
-    // The capability opened has every effect after the `:` (`[grammar.decl]`).
-    let mut provided = Some(Vec::with_capacity(item.effects.len()));
-    for effect in &item.effects {
-        let tag = match effect.res {
-            Res::Def(f) => ty_table.effect_tag(
-                program,
-                &scope,
-                f,
-                &effect.args,
-                Some(effect.span),
-                None,
-                diags,
-            ),
-            _ => None,
+    let owner_is_intrinsic = effect.is_some_and(|e| is_intrinsic_effect(program, e));
+    let member_span = program.defs[member].span;
+    let member_name = program.defs[member].name.clone();
+    let owner_name = effect
+        .map(|e| program.defs[e].name.clone())
+        .unwrap_or_else(|| SmolStr::new("?"));
+    // The effects after the `:` follow the same rules as the head of a handler (`[effect.decl]`,
+    // `[effect.handler]`): effects that no handler can implement are E4003 (except built-in
+    // effects opened by a built-in effect, as `Semaphore.Permits` opens `Permit`), and repeated
+    // effects or clashing operation/member names are E4012.
+    let mut tags: Vec<Tag> = Vec::with_capacity(item.effects.len());
+    for effect_ref in &item.effects {
+        let Res::Def(f) = effect_ref.res else {
+            continue;
         };
-        match (tag, provided.as_mut()) {
-            (Some(tag), Some(tags)) => tags.push(tag),
-            _ => provided = None,
+        if is_label(program, f) {
+            diags.push(Diagnostic {
+                span: member_span,
+                kind: DiagnosticKind::HandlerOfLabel {
+                    handler: member_name.clone(),
+                    label: program.defs[f].name.clone(),
+                    base: label_base_name(program, f),
+                    owner: Some(owner_name.clone()),
+                },
+            });
+            continue;
+        }
+        if program.is_provided_by_host(f) {
+            diags.push(Diagnostic {
+                span: member_span,
+                kind: DiagnosticKind::HostEffectHandler {
+                    handler: member_name.clone(),
+                    effect: program.defs[f].name.clone(),
+                    is_member: true,
+                },
+            });
+            continue;
+        }
+        if is_intrinsic_effect(program, f) && !owner_is_intrinsic {
+            let name = program.defs[f].name.clone();
+            diags.push(Diagnostic {
+                span: member_span,
+                kind: DiagnosticKind::IntrinsicHandler {
+                    handler: member_name.clone(),
+                    provider: builtins
+                        .provider(f)
+                        .cloned()
+                        .unwrap_or_else(|| name.clone()),
+                    effect: name,
+                    is_member: true,
+                },
+            });
+            continue;
+        }
+        let Some(tag) = ty_table.effect_tag(
+            program,
+            &scope,
+            f,
+            &effect_ref.args,
+            Some(effect_ref.span),
+            None,
+            diags,
+        ) else {
+            continue;
+        };
+        check_listed_effect(program, member, true, &tags, &tag, effect_ref.span, diags);
+        if !tags.contains(&tag) {
+            tags.push(tag);
         }
     }
-    let provided = provided.filter(|tags| !tags.is_empty());
+    let provided = (!tags.is_empty()).then_some(tags);
     if let Ty::Fn(f) = &mut sig.scheme.ty {
         // The capability of the item that opens it (`[effect.with]`); the item gives its set.
         f.ret = provided.map_or(Ty::Error, |tags| Ty::cap(tags, Row::empty()));

@@ -40,6 +40,7 @@ impl BodyInfer<'_> {
                     kind: DiagnosticKind::HostEffectHandler {
                         handler: program.defs[def].name.clone(),
                         effect: program.defs[effect].name.clone(),
+                        is_member: false,
                     },
                 });
                 return;
@@ -58,6 +59,7 @@ impl BodyInfer<'_> {
                             .cloned()
                             .unwrap_or(name.clone()),
                         effect: name,
+                        is_member: false,
                     },
                 });
                 return;

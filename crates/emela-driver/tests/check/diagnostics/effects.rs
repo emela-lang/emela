@@ -1808,3 +1808,43 @@ fn main() -> () uses { Async } {
         analysis.diagnostics
     );
 }
+
+/// The rendered diagnostics for invalid effects after the `:` of a handler member declaration
+/// (E4003 for a label, host effect, host kind, External and built-in effect; E4012 for a repeated
+/// effect and a shared operation name; `[effect.decl]`).
+#[test]
+fn handler_member_effect_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Deferred.{Deferred}
+import Std.Task.{TaskGroup}
+
+effect Query {
+  fn query(sql: String) -> Int
+}
+
+effect Reader {
+  fn query(sql: String) -> Int
+}
+
+effect Audit of Query
+
+effect Bad {
+  handler OpenAudit(): Audit
+  handler OpenAsync(): Async
+  handler OpenHost(): ProcessHost
+  handler OpenExt(): External
+  handler OpenDef(): Deferred[Int]
+  handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenDup(): Query + Query
+  handler OpenClash(): Query + Reader
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

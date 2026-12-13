@@ -17,8 +17,8 @@ handler SystemFiles: use ProcessHost
 handler PageFiles: use PageHost
 handler Process: use {}
 handler Page: use {}
-`Process` HostEffectHandler { handler: "Process", effect: "ProcessHost" }
-`Page` HostEffectHandler { handler: "Page", effect: "PageHost" }
+`Process` HostEffectHandler { handler: "Process", effect: "ProcessHost", is_member: false }
+`Page` HostEffectHandler { handler: "Page", effect: "PageHost", is_member: false }
 `use ProcessHost` UseHostEffect { effect: "ProcessHost", external: false }
 `main` MainValueDiscarded { ty: "String" }
 `in_page()` unhandled effects PageHost (Main) [host PageHost]

@@ -285,16 +285,22 @@ pub enum DiagnosticKind {
     /// A handler member opened outside a `with` item and an init (E4106, `[effect.use]`,
     /// `[effect.handler]`).
     MemberOutsideInit { member: SmolStr, effect: SmolStr },
-    /// Two effects listed after the `:` of a handler have an operation (or handler member) of
-    /// the same name (E4012, `[effect.handler]`).
+    /// Two effects listed after the `:` of a handler or a handler member have an operation (or
+    /// handler member) of the same name (E4012, `[effect.handler]`, `[effect.decl]`).
     SharedOperationName {
         handler: SmolStr,
         op: SmolStr,
         first: SmolStr,
         second: SmolStr,
+        is_member: bool,
     },
-    /// The same effect listed twice after the `:` of a handler (E4012, `[effect.handler]`).
-    RepeatedHandlerEffect { handler: SmolStr, effect: SmolStr },
+    /// The same effect listed twice after the `:` of a handler or a handler member (E4012,
+    /// `[effect.handler]`, `[effect.decl]`).
+    RepeatedHandlerEffect {
+        handler: SmolStr,
+        effect: SmolStr,
+        is_member: bool,
+    },
     /// A capability passed as the type of effects it does not have (E4403, `[effect.use]`).
     /// `expected` and `found` are the types as displayed; `missing` the effects it lacks.
     MissingCapabilityEffects {
@@ -384,22 +390,30 @@ pub enum DiagnosticKind {
     },
     /// The same label is given a provider twice in one `with` (E4204, issue #255).
     LabelProvidedTwice { label: SmolStr },
-    /// A handler written for a label (E4003, issue #255). A label takes a handler of its base
-    /// with `by`.
+    /// A handler or a handler member written for a label (E4003, `[effect.label]`,
+    /// `[effect.decl]`). A label takes a handler of its base with `by`. `owner` is `Some` with the
+    /// enclosing effect's name for a handler member declaration.
     HandlerOfLabel {
         handler: SmolStr,
         label: SmolStr,
         base: SmolStr,
+        owner: Option<SmolStr>,
     },
-    /// A handler written for a host effect or External (E4003, `[effect.host]`,
-    /// `[effect.external]`).
-    HostEffectHandler { handler: SmolStr, effect: SmolStr },
-    /// A handler written for a built-in effect such as TaskGroup (E4003, `[task.group]`). `provider` names
-    /// the function that provides it (`Task.Group`).
+    /// A handler or a handler member written for a host effect, a host kind or External (E4003,
+    /// `[effect.host]`, `[effect.external]`, `[effect.decl]`).
+    HostEffectHandler {
+        handler: SmolStr,
+        effect: SmolStr,
+        is_member: bool,
+    },
+    /// A handler or a handler member written for a built-in effect such as TaskGroup (E4003,
+    /// `[task.group]`, `[effect.decl]`). `provider` names the handler that provides it
+    /// (`Task.Group`).
     IntrinsicHandler {
         handler: SmolStr,
         effect: SmolStr,
         provider: SmolStr,
+        is_member: bool,
     },
     /// Type parameters on an operation of a user effect (E1213, spec 8.1). Only built-in effects
     /// may have them.

@@ -19,7 +19,7 @@ with PrintLog, Audit by PrintLog: init [PrintLog, Audit by PrintLog]
 with PrintLog, Audit by PrintLog: init [PrintLog, Audit by PrintLog]
 `of Audit` LabelBase { label: "Nested", base: "Audit", reason: Label("Log") }
 `of Async` LabelBase { label: "Bad", base: "Async", reason: BuiltIn }
-`AuditH` HandlerOfLabel { handler: "AuditH", label: "Audit", base: "Log" }
+`AuditH` HandlerOfLabel { handler: "AuditH", label: "Audit", base: "Log", owner: None }
 `Log` NotALabel { name: "Log", by: false }
 `a()` unhandled effects Log (Main)
 `Log by PrintLog` NotALabel { name: "Log", by: true }
