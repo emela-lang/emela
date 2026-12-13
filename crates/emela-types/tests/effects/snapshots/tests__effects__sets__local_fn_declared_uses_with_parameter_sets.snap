@@ -1,0 +1,61 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+assertion_line: 469
+expression: "render_effects(r#\"\neffect Db {\n  fn query(s: String) -> Int\n}\n\neffect Clock {\n  fn now() -> Int\n}\n\nhandler FakeDb: Db {\n  fn query(s) { 1 }\n}\n\nfn use_db() -> Int uses { Db } {\n  d <- Db\n  d.query(\"a\")\n}\n\nfn capability_of_the_effect(c: use Db) -> Int uses { Clock } {\n  fn step(x: use Db) -> Int uses { Clock } {\n    use_db() + x.query(\"b\")\n  }\n  step(c)\n}\n\nfn capability_of_another_effect(c: use Clock) -> Int {\n  fn step(x: use Clock) -> Int uses { Clock } {\n    use_db() + x.now()\n  }\n  step(c)\n}\n\nfn function_parameter() -> Int uses { Clock } {\n  fn step(f: fn() -> Int) -> Int uses { Clock } {\n    use_db() + f()\n  }\n  step(|| 1)\n}\n\nfn through_the_parameters(c: use Db) -> Int uses { Db } {\n  with d = FakeDb {\n    fn step(x: use Db, f: fn() -> Int) -> Int uses {} {\n      x.query(\"c\") + f()\n    }\n    step(c, || use_db()) + step(d, || 2)\n  }\n}\n\nfn returns_declared() {\n  fn step(g: fn() -> Int, f: fn() -> Int) -> Int uses {} {\n    g() + f()\n  }\n  step\n}\n\nfn calls_returned() -> Int uses { Db } {\n  s = returns_declared()\n  s(|| 1, || use_db())\n}\n\nfn fails_declared_uses_inferred() -> Int uses { Db } {\n  fn step() -> Int {\n    use_db()\n  }\n  step()\n}\n\"#)"
+---
+use_db: fn() -> Int uses { Db }
+capability_of_the_effect: fn(use Db) -> Int uses { Clock, c }
+capability_of_another_effect: fn(use Clock) -> Int uses { Clock, c }
+function_parameter: fn() -> Int uses { Clock }
+through_the_parameters: fn(use Db) -> Int uses { Db, c }
+returns_declared: ∀ E, E1, R, R1. fn() -> fn(fn() -> Int fails E uses { R }, fn() -> Int fails E1 uses { R1 }) -> Int fails E | E1 uses { R, R1 }
+calls_returned: fn() -> Int uses { Db }
+fails_declared_uses_inferred: fn() -> Int uses { Db }
+handler FakeDb: use {}
+`use_db()` unhandled effects Db (Declared)
+`use_db()` unhandled effects Db (Declared)
+`use_db()` unhandled effects Db (Declared)
+--- R
+{   d <- Db   d.query("a") }: Db
+d.query("a"): Db
+d.query: Db
+d: Db
+{   fn step(x: use Db) -> Int uses { Clock } {     use_db() + x.query("b")   }   step(c) }: { Clock, '0 }
+{     use_db() + x.query("b")   }: { Db, '0 }
+use_db() + x.query("b"): { Db, '0 }
+use_db(): Db
+x.query("b"): '0
+step(c): { Clock, '0 }
+{   fn step(x: use Clock) -> Int uses { Clock } {     use_db() + x.now()   }   step(c) }: { Clock, '0 }
+{     use_db() + x.now()   }: { Db, '0 }
+use_db() + x.now(): { Db, '0 }
+use_db(): Db
+x.now(): '0
+step(c): { Clock, '0 }
+{   fn step(f: fn() -> Int) -> Int uses { Clock } {     use_db() + f()   }   step(|| 1) }: Clock
+{     use_db() + f()   }: Db
+use_db() + f(): Db
+use_db(): Db
+step(|| 1): Clock
+{   with d = FakeDb {     fn step(x: use Db, f: fn() -> Int) -> Int uses {} {       x.query("c") + f()     }     step(c, || use_db()) + step(d, || 2)   } }: { Db, '0 }
+with d = FakeDb {     fn step(x: use Db, f: fn() -> Int) -> Int uses {} {       x.query("c") + f()     }     step(c, || use_db()) + step(d, || 2)   }: { Db, '0 }
+{     fn step(x: use Db, f: fn() -> Int) -> Int uses {} {       x.query("c") + f()     }     step(c, || use_db()) + step(d, || 2)   }: { Db, d, '0 }
+{       x.query("c") + f()     }: { Db, d, '0 }
+x.query("c") + f(): { Db, d, '0 }
+x.query("c"): { d, '0 }
+f(): Db
+step(c, || use_db()) + step(d, || 2): { Db, d, '0 }
+step(c, || use_db()): { Db, d, '0 }
+use_db(): Db
+step(d, || 2): { Db, d, '0 }
+{     g() + f()   }: { ?e3, ?e5 }
+g() + f(): { ?e3, ?e5 }
+g(): ?e3
+f(): ?e5
+{   s = returns_declared()   s(|| 1, || use_db()) }: Db
+s(|| 1, || use_db()): Db
+use_db(): Db
+{   fn step() -> Int {     use_db()   }   step() }: Db
+{     use_db()   }: Db
+use_db(): Db
+step(): Db

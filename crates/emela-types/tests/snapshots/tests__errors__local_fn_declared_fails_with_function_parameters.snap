@@ -1,0 +1,53 @@
+---
+source: crates/emela-types/tests/errors.rs
+assertion_line: 578
+expression: "render_errors(r#\"\nerror Boom\nerror Other\n\nfn raises_itself() -> Int fails Boom {\n  fn call(f: fn() -> Int) -> Int { fail Boom }\n  call(|| 1)\n}\n\nfn raises_another(x: Int) -> Int fails Boom | Other {\n  fn call(f: fn() -> Int) -> Int fails Other {\n    if x == 0 { fail Boom } else { f() }\n  }\n  call(|| fail Other)\n}\n\nfn passes_through() -> Int fails Boom {\n  fn call(f: fn() -> Int) -> Int { f() }\n  call(|| fail Boom)\n}\n\nfn returns_declared() {\n  fn call(g: fn() -> Int, f: fn() -> Int) -> Int { g() + f() }\n  call\n}\n\nfn calls_returned() -> Int fails Boom {\n  c = returns_declared()\n  c(|| 1, || fail Boom)\n}\n\nfn uses_written_fails_inferred() -> Int fails Boom {\n  fn call() uses {} { fail Boom }\n  call()\n}\n\"#)"
+---
+raises_itself: fn() -> Int fails Boom
+  call: fn(fn() -> Int fails {} uses {}) -> Int
+  f: fn() -> Int
+raises_another: fn(Int) -> Int fails Boom | Other
+  x: Int
+  call: fn(fn() -> Int fails Other uses {}) -> Int fails Other
+  f: fn() -> Int fails Other
+passes_through: fn() -> Int fails Boom
+  call: fn(fn() -> Int fails Boom uses {}) -> Int fails Boom
+  f: fn() -> Int fails Boom
+returns_declared: ∀ E, E1, R, R1. fn() -> fn(fn() -> Int fails E uses { R }, fn() -> Int fails E1 uses { R1 }) -> Int fails E | E1 uses { R, R1 }
+  call: fn(fn() -> Int fails ?e2 uses { ?e3 }, fn() -> Int fails ?e4 uses { ?e5 }) -> Int fails ?e2 | ?e4 uses { ?e3, ?e5 }
+  g: fn() -> Int fails ?e2 uses { ?e3 }
+  f: fn() -> Int fails ?e4 uses { ?e5 }
+calls_returned: fn() -> Int fails Boom
+  c: fn(fn() -> Int fails {} uses {}, fn() -> Int fails Boom uses {}) -> Int fails Boom
+uses_written_fails_inferred: fn() -> Int fails Boom
+  call: fn() -> Int fails Boom
+`fail Boom` unhandled errors Boom (fails written: false)
+`fail Boom` unhandled errors Boom (fails written: true)
+--- E
+{ fail Boom }: Boom
+fail Boom: Boom
+{   fn call(f: fn() -> Int) -> Int fails Other {     if x == 0 { fail Boom } else { f() }   }   call(|| fail Other) }: Other
+{     if x == 0 { fail Boom } else { f() }   }: Boom | Other
+if x == 0 { fail Boom } else { f() }: Boom | Other
+{ fail Boom }: Boom
+fail Boom: Boom
+{ f() }: Other
+f(): Other
+call(|| fail Other): Other
+fail Other: Other
+{   fn call(f: fn() -> Int) -> Int { f() }   call(|| fail Boom) }: Boom
+{ f() }: Boom
+f(): Boom
+call(|| fail Boom): Boom
+fail Boom: Boom
+{ g() + f() }: ?e2 | ?e4
+g() + f(): ?e2 | ?e4
+g(): ?e2
+f(): ?e4
+{   c = returns_declared()   c(|| 1, || fail Boom) }: Boom
+c(|| 1, || fail Boom): Boom
+fail Boom: Boom
+{   fn call() uses {} { fail Boom }   call() }: Boom
+{ fail Boom }: Boom
+fail Boom: Boom
+call(): Boom

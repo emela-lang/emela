@@ -12,7 +12,9 @@
 //! - If `sup` of a constraint `sub ⊆ sup` has a set variable, the elements of `sub` not in `sup`
 //!   become lower bounds of the first set variable in `sup`, minus the tags of `sup` (passing a
 //!   function to a parameter of type `fails Timeout | E` puts everything but Timeout into `E`,
-//!   spec 7.4).
+//!   spec 7.4). The declared E and R of a local fn are the exception: the set variables in them
+//!   are the sets of its parameters, which get only what the calls pass, so the constraint is
+//!   only checked (`BodyInfer::is_declared_local_set`).
 //! - `escape` removes from the inner expression's E the tags whose values the arms fully catch.
 //!   Set variables are replaced with fresh set variables whose solutions exclude those tags.
 //!   Nothing is removed from set type parameters (sets with unknown contents) (spec 7.3).
@@ -689,13 +691,14 @@ impl BodyInfer<'_> {
                 span: None,
             });
         }
-        // Set variables with an upper bound (contained in a set without set variables). Not
-        // generalized.
+        // Set variables with an upper bound (contained in a set without set variables, or in a
+        // declared set of a local fn that does not hold them). Not generalized.
         let mut upper: FxHashSet<RowVar> = FxHashSet::default();
         for c in &subsets {
             let sub = self.ctx.resolve_row(&c.sub);
             let sup = self.ctx.resolve_row(&c.sup);
-            match sup.vars().next() {
+            let declared = self.is_declared_local_set(c);
+            match sup.vars().next().filter(|_| !declared) {
                 Some(v) => {
                     let minus: Vec<RowElem> = sup
                         .elems()
@@ -717,7 +720,9 @@ impl BodyInfer<'_> {
                     }
                 }
                 None => {
-                    upper.extend(sub.vars());
+                    // A declared set of a local fn holds the sets of its parameters, which the
+                    // body uses through them: they are not bounded by it.
+                    upper.extend(sub.vars().filter(|v| !sup.contains(&RowElem::Var(*v))));
                     // A tag with set type arguments is contained when its sets are contained in
                     // those of the other tag (`InferCtx::same_tag`). Comparing them adds those
                     // constraints; add them here too, so that they are solved and checked like
@@ -787,6 +792,30 @@ impl BodyInfer<'_> {
             }
         }
         self.ctx.set_row_solution(solution);
+    }
+
+    /// Whether `c` contains the E or R of the body of a local fn in its declared E (`-> T` is
+    /// written) or its written `uses` (`[fn.local]`).
+    ///
+    /// The declared set also holds the sets of the parameters ([`Omitted::Local`]): the capability
+    /// sets in the parameter types (`x: use E`, `b: DbBox` with a field of type `use Db`), and
+    /// the omitted E and R of a function that the body can call through a parameter
+    /// (`f: fn() -> Int`). They are set variables, since a local fn is not generalized, but they
+    /// stand for what the calls pass, as the invisible set type parameters of a top-level fn do.
+    /// So the body does not add to them, nor bound them: the constraint is only checked, against
+    /// the sets that the calls give them. An element that the body adds and a call also passes in
+    /// such a set is not told apart, since sets are compared by their elements.
+    ///
+    /// [`Omitted::Local`]: crate::decl::lower::Omitted::Local
+    fn is_declared_local_set(&self, c: &Subset) -> bool {
+        let Origin::LocalFn(local) = c.origin else {
+            return false;
+        };
+        self.local_fns.get(local).is_some_and(|info| match c.kind {
+            SetKind::Errors => info.fails_declared,
+            SetKind::Effects => info.uses_written,
+            SetKind::Caps => false,
+        })
     }
 
     /// Pushes diagnostics for constraints the solution does not satisfy.
