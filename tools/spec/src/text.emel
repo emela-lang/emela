@@ -1,0 +1,80 @@
+# Small operations on strings that the standard library does not have.
+
+## `s` without its first `n` grapheme clusters.
+pub fn drop_chars(s: String, n: Int) -> String {
+  String.concat(List.drop(String.chars(s), n))
+}
+
+## `s` without its last `n` grapheme clusters.
+pub fn drop_last_chars(s: String, n: Int) -> String {
+  cs = String.chars(s)
+  String.concat(List.take(cs, List.length(cs) - n))
+}
+
+## `s` followed by spaces up to `width` grapheme clusters.
+pub fn pad(s: String, width: Int) -> String {
+  String.concat([s, spaces(width - String.length(s))])
+}
+
+## `n` spaces, or `""` when `n` is not positive.
+pub fn spaces(n: Int) -> String {
+  String.concat(List.map(List.range(0, n), |_| " "))
+}
+
+## `s` without the quotes `"` and `'` at either end.
+pub fn unquote(s: String) -> String {
+  if String.starts_with(s, "\"") || String.starts_with(s, "'") {
+    unquote(drop_chars(s, 1))
+  } else if String.ends_with(s, "\"") || String.ends_with(s, "'") {
+    unquote(drop_last_chars(s, 1))
+  } else {
+    s
+  }
+}
+
+## The words of `s`, split at spaces, tabs and line breaks.
+pub fn words(s: String) -> List[String] {
+  String.split(s, "\n")
+    |> List.flat_map(|line| String.split(line, "\t"))
+    |> List.flat_map(|part| String.split(part, " "))
+    |> List.filter(|w| w != "")
+}
+
+## Whether `line` has a character of the Hiragana, Katakana or CJK Unified Ideographs blocks
+## (U+3040 to U+30FF, U+3400 to U+4DBF, U+4E00 to U+9FFF).
+pub fn has_japanese(line: String) -> Bool {
+  List.any(String.code_points(line), |c| {
+    (c >= 12352 && c <= 12543) || (c >= 13312 && c <= 19903) || (c >= 19968 && c <= 40959)
+  })
+}
+
+## Whether every character of `s` is a decimal digit, and there is at least one.
+pub fn is_digits(s: String) -> Bool {
+  cps = String.code_points(s)
+  !List.is_empty(cps) && List.all(cps, |c| c >= 48 && c <= 57)
+}
+
+@test
+fn quotes_are_removed_from_both_ends() {
+  assert unquote("\"a b\"") == "a b"
+  assert unquote("'x'") == "x"
+  assert unquote("plain") == "plain"
+}
+
+@test
+fn words_are_split_at_any_white_space() {
+  assert words(" a  b\n\tc ") == ["a", "b", "c"]
+}
+
+@test
+fn japanese_is_found_by_its_blocks() {
+  assert has_japanese("仕様")
+  assert has_japanese("かな")
+  assert !has_japanese("plain ∖ text")
+}
+
+@test
+fn padding_counts_grapheme_clusters() {
+  assert pad("#12", 6) == "#12   "
+  assert pad("longer", 3) == "longer"
+}

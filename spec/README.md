@@ -42,7 +42,7 @@ Besides its number, every section has a stable name: the `` `[effect.handler]` `
 - A number (8.4) gives the order and can change when chapters or sections are added. A name never changes once given.
 - Refer to a section by its name, in the specification, in proposals, and in code comments (`[effect.handler]`). A number may be added for readers (`[effect.handler]` (8.4)).
 - A name has the form `<chapter prefix>.<topic>`, in lower case, with words separated by `-`.
-- To find a section, search for its heading: `rg -n '\[effect.handler\]' spec`, or `scripts/spec.py show effect.handler`.
+- To find a section, search for its heading: `rg -n '\[effect.handler\]' spec`, or `scripts/spec show effect.handler`.
 - When a section is split, one of the parts keeps the old name and the others get new names. When a section is removed, record its name in `history.md` and never reuse the name for something else.
 
 ## Normative and informative text
@@ -63,4 +63,4 @@ Besides its number, every section has a stable name: the `` `[effect.handler]` `
 - A change that alters meaning (syntax, typing rules, semantics, adding or removing diagnostics, the commitments of the standard library, observable behavior of targets and tools) is made through a proposal: a draft is refined locally and reviewed in a pull request that adds it to `proposals/` together with its changes to `spec/`; merging the pull request adopts it. The process is in `proposals/README.md`.
 - A change that does not alter meaning (typos, wording, added examples, reordering sections, resolving an inconsistency whose answer is fixed by the rest of the specification) can be made directly without a proposal. It is not recorded in `history.md`.
 - A change made through a proposal is recorded in `history.md` with the proposal's id and the names of the sections it changed.
-- Run `scripts/spec.py check` after any change.
+- Run `scripts/spec check` after any change.

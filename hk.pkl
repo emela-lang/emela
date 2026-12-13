@@ -29,11 +29,13 @@ local fast = new Mapping<String, Step | Group> {
     fix = "if command -v emela >/dev/null; then emela fmt {{files}}; else echo 'emela-fmt: emela is not on PATH, skipped' >&2; fi"
   }
   ["spec"] = new Step {
-    glob = List("spec/**", "proposals/*.md", "scripts/spec.py")
+    glob = List("spec/**", "proposals/*.md", "tools/spec/**")
     // Problems in the local drafts (proposals/drafts/, not committed) are left out: CI does not
-    // see them, so they must not block a commit.
+    // see them, so they must not block a commit. The tool is an Emela program; without `emela`
+    // the step is skipped, as emela-fmt is.
     check = """
-      out=$(python3 scripts/spec.py check | grep -v -e '^drafts/' -e ' problems$' || true)
+      if ! command -v emela >/dev/null; then echo 'spec: emela is not on PATH, skipped' >&2; exit 0; fi
+      out=$(scripts/spec check 2>/dev/null | grep -v -e '^drafts/' -e ' problems$' || true)
       [ -z "$out" ] || { printf '%s\\n' "$out"; exit 1; }
       """
     exclusive = true

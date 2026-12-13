@@ -1,0 +1,152 @@
+# The sections of the specification. A section is a heading of level 1 to 4 that ends with a
+# stable name (`` `[effect.handler]` ``), and extends up to the next heading of the same or a
+# higher level. Headings inside fenced code blocks are not headings.
+
+import Text
+
+pub type Section(name: String, title: String, level: Int, path: String, start: Int, end: Int)
+
+type Head(line: Int, level: Int, name: Option[String], title: String)
+
+## The level of a heading of level 1 to 4, or 0 for any other line.
+pub fn heading_level(line: String) -> Int {
+  if String.starts_with(line, "# ") {
+    1
+  } else if String.starts_with(line, "## ") {
+    2
+  } else if String.starts_with(line, "### ") {
+    3
+  } else if String.starts_with(line, "#### ") {
+    4
+  } else {
+    0
+  }
+}
+
+fn is_name_char(c: Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 45
+}
+
+## Whether `s` can be a stable name: lower-case letters, digits, `.` and `-`.
+pub fn is_name(s: String) -> Bool {
+  cps = String.code_points(s)
+  !List.is_empty(cps) && List.all(cps, is_name_char)
+}
+
+## Whether `s` is written as a reference to a section: a stable name that starts with a letter.
+pub fn is_ref_name(s: String) -> Bool {
+  is_name(s)
+    && (String.code_points(s) match {
+      [c, ..] -> c >= 97 && c <= 122
+      _       -> False
+    })
+}
+
+## The title and the stable name of a heading of `level` that ends with a stable name.
+pub fn named_heading(line: String, level: Int) -> Option[(String, String)] {
+  parts = String.split(String.trim(line), "`[")
+  n = List.length(parts)
+  last = List.last(parts) |> Option.or("")
+  String.split(last, "]`") match {
+    [name, ""] -> if n >= 2 && is_name(name) {
+      before = List.join(List.take(parts, n - 1), "`[")
+      Some((String.trim(Text.drop_chars(before, level + 1)), name))
+    } else {
+      None
+    }
+    _ -> None
+  }
+}
+
+## The stable names that `line` refers to as `` `[name]` ``.
+pub fn refs_in(line: String) -> List[String] {
+  String.split(line, "`[")
+    |> List.drop(1)
+    |> List.filter_map(|piece| {
+      String.split(piece, "]`") match {
+        [name, _, ..] -> if is_ref_name(name) { Some(name) } else { None }
+        _             -> None
+      }
+    })
+}
+
+fn heads(lines: List[(Int, String)], fence: Bool, acc: List[Head]) -> List[Head] {
+  lines match {
+    [] -> List.reverse(acc)
+    [(i, line), ..rest] -> {
+      inside = if String.starts_with(line, "```") { !fence } else { fence }
+      level = heading_level(line)
+      if inside || level == 0 {
+        heads(rest, inside, acc)
+      } else {
+        head = named_heading(line, level) match {
+          Some((title, name)) -> Head(line: i, level:, name: Some(name), title:)
+          None                -> Head(line: i, level:, name: None, title: line)
+        }
+        heads(rest, inside, List.append([head], acc))
+      }
+    }
+  }
+}
+
+fn named(hs: List[Head], total: Int, path: String, acc: List[Section]) -> List[Section] {
+  hs match {
+    [] -> List.reverse(acc)
+    [h, ..rest] -> {
+      next = h.name match {
+        None -> acc
+        Some(name) -> {
+          end = List.find(rest, |r| r.level <= h.level)
+            |> Option.map(|r| r.line)
+            |> Option.or(total)
+          section = Section(name:, title: h.title, level: h.level, path:, start: h.line, end:)
+          List.append([section], acc)
+        }
+      }
+      named(rest, total, path, next)
+    }
+  }
+}
+
+## The sections of the file at `path` whose text is `text`. Lines are counted from 0.
+pub fn sections_of(path: String, text: String) -> List[Section] {
+  lines = String.split(text, "\n")
+  named(heads(List.enumerate(lines), False, []), List.length(lines), path, [])
+}
+
+@test
+fn a_heading_with_a_name_is_a_section() {
+  assert named_heading("## 8.4 Handlers `[effect.handler]`", 2)
+    == Some(("8.4 Handlers", "effect.handler"))
+  assert named_heading("### Std.Path (`std/path.emel`) `[api.std.path]`  ", 3)
+    == Some(("Std.Path (`std/path.emel`)", "api.std.path"))
+  assert named_heading("## Without a name", 2) == None
+  assert named_heading("## Not a name `[Upper]`", 2) == None
+}
+
+@test
+fn sections_end_at_a_heading_of_the_same_or_a_higher_level() {
+  text = List.join(
+    [
+      "# A `[a]`",
+      "## B `[a.b]`",
+      "text",
+      "```",
+      "## not a heading `[a.c]`",
+      "```",
+      "### C `[a.b.c]`",
+      "## D",
+      "end",
+    ],
+    "\n",
+  )
+  got = sections_of("x.md", text) |> List.map(|s| (s.name, s.start, s.end))
+  assert got == [("a", 0, 9), ("a.b", 1, 7), ("a.b.c", 6, 7)]
+}
+
+@test
+fn references_are_names_between_backquoted_brackets() {
+  assert refs_in("see `[effect.handler]` and `[external]`, not [x.y] or `[Upper]`")
+    == ["effect.handler", "external"]
+  assert refs_in("`[a`[b.c]`") == ["b.c"]
+}

@@ -6,7 +6,7 @@ The entry point for coding agents (Claude Code, Codex, Copilot, Cursor and other
 
 - The specification of the language, the standard library, the targets and the tools is in `spec/`. Its layout and rules are in `spec/README.md`; its terms and requirement keywords (RFC 2119) are in `spec/glossary.md`.
 - Every section has a stable name (`[effect.handler]`) besides its number. Refer to sections by name.
-- Look things up with `scripts/spec.py` (`index`, `show <name>`, `refs <name>`, `proposals [name]`, `check`).
+- Look things up with `scripts/spec` (`index`, `show <name>`, `refs <name>`, `proposals [name]`, `check`).
 - Decisions inside the implementation are documented as rustdoc or comments in English in the code that makes them. Observable behavior belongs in `spec/`, not only in the code.
 - The optimisation architecture (its layers, terms and invariants) is in [`docs/optimization.md`](docs/optimization.md).
 
@@ -15,7 +15,7 @@ The entry point for coding agents (Claude Code, Codex, Copilot, Cursor and other
 - A change that alters meaning goes through a proposal: refine a draft in `proposals/drafts/` (not committed), then open a draft pull request (title `proposal: ...`) that adds it as `proposals/<slug>.md` together with its changes to `spec/`. Review happens in the pull request; the author decides with `/accept` (merged) or `/reject` (closed), and a bot records the decision. The process is in `proposals/README.md`.
 - Only the language's author adopts or rejects a proposal. An agent opens or merges a pull request only when asked.
 - A change that does not alter meaning (typos, wording, an inconsistency whose answer is fixed) is made directly and is not recorded in `spec/history.md`.
-- Run `scripts/spec.py check` after any change.
+- Run `scripts/spec check` after any change.
 
 ## Writing
 

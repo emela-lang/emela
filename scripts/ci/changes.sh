@@ -37,9 +37,9 @@ flag() {
 }
 
 # Anything but the files that no build or test reads. The flake has its own jobs.
-flag code -v '(\.md$|^nix/|^flake\.(nix|lock)$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/)'
-# The specification, the proposals and the script that checks them.
-flag spec '^(spec/|proposals/|scripts/spec\.py$)'
+flag code -v '(\.md$|^nix/|^flake\.(nix|lock)$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/|^tools/spec/|^scripts/spec$)'
+# The specification, the proposals and the tool that checks them.
+flag spec '^(spec/|proposals/|tools/spec/|scripts/spec(\.py)?$)'
 # The tree-sitter grammar, its editor queries, and the Emela files it must parse.
 flag grammar '^editors/(tree-sitter-emela|zed|nvim)/|\.emel$'
 # The flake and what it packages.
