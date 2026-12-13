@@ -457,6 +457,86 @@ fn returns_capability() {
     ));
 }
 
+/// The written `uses` of a local fn is enforced also when its parameters have sets of their own:
+/// the capability set of a parameter `use E` and the R of a function parameter whose `uses` is
+/// omitted. Those sets are part of the declared R, and they hold what the calls pass, not the
+/// effects the body uses by name (E4301 at the call in the body, not where the local fn is
+/// called). Calls through the parameters are allowed, and the sets of the parameters of a local
+/// fn returned from a fn without a return type are generalized. A local fn that writes `-> T`
+/// but not `uses` still has its R inferred (`[fn.local]`, `[type.inference]`).
+#[test]
+fn local_fn_declared_uses_with_parameter_sets() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Db {
+  fn query(s: String) -> Int
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+handler FakeDb: Db {
+  fn query(s) { 1 }
+}
+
+fn use_db() -> Int uses { Db } {
+  d <- Db
+  d.query("a")
+}
+
+fn capability_of_the_effect(c: use Db) -> Int uses { Clock } {
+  fn step(x: use Db) -> Int uses { Clock } {
+    use_db() + x.query("b")
+  }
+  step(c)
+}
+
+fn capability_of_another_effect(c: use Clock) -> Int {
+  fn step(x: use Clock) -> Int uses { Clock } {
+    use_db() + x.now()
+  }
+  step(c)
+}
+
+fn function_parameter() -> Int uses { Clock } {
+  fn step(f: fn() -> Int) -> Int uses { Clock } {
+    use_db() + f()
+  }
+  step(|| 1)
+}
+
+fn through_the_parameters(c: use Db) -> Int uses { Db } {
+  with d = FakeDb {
+    fn step(x: use Db, f: fn() -> Int) -> Int uses {} {
+      x.query("c") + f()
+    }
+    step(c, || use_db()) + step(d, || 2)
+  }
+}
+
+fn returns_declared() {
+  fn step(g: fn() -> Int, f: fn() -> Int) -> Int uses {} {
+    g() + f()
+  }
+  step
+}
+
+fn calls_returned() -> Int uses { Db } {
+  s = returns_declared()
+  s(|| 1, || use_db())
+}
+
+fn fails_declared_uses_inferred() -> Int uses { Db } {
+  fn step() -> Int {
+    use_db()
+  }
+  step()
+}
+"#
+    ));
+}
+
 /// An effect declared in source has at least one operation (E4010, `[effect.decl]`). A label has
 /// the operations of the effect it stands for.
 #[test]
