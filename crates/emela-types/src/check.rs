@@ -84,8 +84,9 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         closed.insert(e.def, EffectContext::Export { name, hosts });
     }
     let ty_table = TyTable::new(program);
+    let builtins = crate::decl::builtin::Builtins::new(program);
     let mut diags = Vec::new();
-    let mut sigs = Signatures::collect(program, &ty_table, &mut diags);
+    let mut sigs = Signatures::collect_with_builtins(program, &ty_table, &builtins, &mut diags);
     let traits = crate::decl::traits::collect(program, &ty_table, &mut sigs, &mut diags);
     crate::check::const_cycle::check(program, &mut diags);
 
@@ -126,7 +127,6 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         diags,
     };
 
-    let builtins = crate::decl::builtin::Builtins::new(program);
     for group in groups(program, &sigs) {
         let mut infer = BodyInfer::new(
             program,

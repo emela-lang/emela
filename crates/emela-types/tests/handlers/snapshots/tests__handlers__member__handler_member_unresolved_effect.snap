@@ -1,0 +1,7 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "render_bodies(r#\"\neffect Log {\n  fn write(s: String) -> ()\n}\n\neffect Files {\n  handler Open(): Log + Nope\n}\n\nfn use_files() uses { Files } {\n  with x = Files.Open() { x.write(\"a\") }\n}\n\"#)"
+---
+use_files: fn() -> () uses { Files }
+  x: use Log
+resolve: undefined effect `Nope`

@@ -820,23 +820,42 @@ impl Diagnostic {
                 op,
                 first,
                 second,
+                is_member,
             } => {
-                help = Some(format!(
-                    "implement `{first}` and `{second}` in separate handlers"
-                ));
+                help = Some(if *is_member {
+                    format!("declare `{first}` and `{second}` in separate handler members")
+                } else {
+                    format!("implement `{first}` and `{second}` in separate handlers")
+                });
+                let subject = if *is_member {
+                    "handler member"
+                } else {
+                    "handler"
+                };
                 (
                     Severity::Error,
                     Some(code::REPEATED_IN_HANDLER_HEAD),
                     format!(
-                        "effects `{first}` and `{second}` of handler `{handler}` both have `{op}`"
+                        "effects `{first}` and `{second}` of {subject} `{handler}` both have `{op}`"
                     ),
                 )
             }
-            TypeDiagnosticKind::RepeatedHandlerEffect { handler, effect } => (
-                Severity::Error,
-                Some(code::REPEATED_IN_HANDLER_HEAD),
-                format!("effect `{effect}` is listed more than once in handler `{handler}`"),
-            ),
+            TypeDiagnosticKind::RepeatedHandlerEffect {
+                handler,
+                effect,
+                is_member,
+            } => {
+                let subject = if *is_member {
+                    "handler member"
+                } else {
+                    "handler"
+                };
+                (
+                    Severity::Error,
+                    Some(code::REPEATED_IN_HANDLER_HEAD),
+                    format!("effect `{effect}` is listed more than once in {subject} `{handler}`"),
+                )
+            }
             TypeDiagnosticKind::MissingCapabilityEffects {
                 expected,
                 found,
@@ -1134,34 +1153,64 @@ impl Diagnostic {
                 handler,
                 label,
                 base,
+                owner,
             } => {
-                help = Some(format!(
-                    "implement `{base}` instead, and plug it in with `with {label} by {handler}`"
-                ));
+                help = Some(match owner {
+                    Some(effect) => format!(
+                        "write `{base}` instead, and plug it in with `with {label} by {effect}.{handler}(...)`"
+                    ),
+                    None => format!(
+                        "implement `{base}` instead, and plug it in with `with {label} by {handler}`"
+                    ),
+                });
+                let subject = if owner.is_some() {
+                    "handler member"
+                } else {
+                    "handler"
+                };
                 (
                     Severity::Error,
                     Some(code::UNIMPLEMENTABLE_BY_HANDLER),
-                    format!("handler `{handler}` cannot implement label `{label}`"),
+                    format!("{subject} `{handler}` cannot implement label `{label}`"),
                 )
             }
-            TypeDiagnosticKind::HostEffectHandler { handler, effect } => (
-                Severity::Error,
-                Some(code::UNIMPLEMENTABLE_BY_HANDLER),
-                format!(
-                    "handler `{handler}` cannot implement `{effect}`: only the host provides it"
-                ),
-            ),
+            TypeDiagnosticKind::HostEffectHandler {
+                handler,
+                effect,
+                is_member,
+            } => {
+                let subject = if *is_member {
+                    "handler member"
+                } else {
+                    "handler"
+                };
+                (
+                    Severity::Error,
+                    Some(code::UNIMPLEMENTABLE_BY_HANDLER),
+                    format!(
+                        "{subject} `{handler}` cannot implement `{effect}`: only the host provides it"
+                    ),
+                )
+            }
             TypeDiagnosticKind::IntrinsicHandler {
                 handler,
                 effect,
                 provider,
-            } => (
-                Severity::Error,
-                Some(code::UNIMPLEMENTABLE_BY_HANDLER),
-                format!(
-                    "handler `{handler}` cannot implement `{effect}`: only `{provider}` provides it"
-                ),
-            ),
+                is_member,
+            } => {
+                let subject = if *is_member {
+                    "handler member"
+                } else {
+                    "handler"
+                };
+                (
+                    Severity::Error,
+                    Some(code::UNIMPLEMENTABLE_BY_HANDLER),
+                    format!(
+                        "{subject} `{handler}` cannot implement `{effect}`: only `{provider}` provides it"
+                    ),
+                )
+            }
             TypeDiagnosticKind::OpTypeParams { op } => (
                 Severity::Error,
                 Some(code::MISPLACED_TYPE_PARAMS),

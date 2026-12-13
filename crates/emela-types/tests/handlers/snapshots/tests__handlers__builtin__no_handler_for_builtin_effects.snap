@@ -6,8 +6,8 @@ handler MyDeferred: use {}
 handler MyQueue: use {}
 handler MySemaphore: use {}
 handler MyPermit: use {}
-`MyDeferred` IntrinsicHandler { handler: "MyDeferred", effect: "Deferred", provider: "Deferred" }
-`MyQueue` IntrinsicHandler { handler: "MyQueue", effect: "Queue", provider: "Queue" }
-`MySemaphore` IntrinsicHandler { handler: "MySemaphore", effect: "Semaphore", provider: "Semaphore" }
-`MyPermit` IntrinsicHandler { handler: "MyPermit", effect: "Permit", provider: "Semaphore" }
+`MyDeferred` IntrinsicHandler { handler: "MyDeferred", effect: "Deferred", provider: "Deferred", is_member: false }
+`MyQueue` IntrinsicHandler { handler: "MyQueue", effect: "Queue", provider: "Queue", is_member: false }
+`MySemaphore` IntrinsicHandler { handler: "MySemaphore", effect: "Semaphore", provider: "Semaphore", is_member: false }
+`MyPermit` IntrinsicHandler { handler: "MyPermit", effect: "Permit", provider: "Semaphore", is_member: false }
 --- R

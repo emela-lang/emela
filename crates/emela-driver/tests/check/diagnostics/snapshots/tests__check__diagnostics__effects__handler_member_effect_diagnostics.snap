@@ -1,0 +1,80 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4003]: handler member `OpenAudit` cannot implement label `Audit`
+    ╭─[ main.emel:15:24 ]
+    │
+ 15 │   handler OpenAudit(): Audit
+    │                        ──┬──  
+    │                          ╰──── 
+────╯
+   = help: write `Query` instead, and plug it in with `with Audit by Bad.OpenAudit(...)`
+
+error[E4003]: handler member `OpenAsync` cannot implement `Async`: only the host provides it
+    ╭─[ main.emel:16:24 ]
+    │
+ 16 │   handler OpenAsync(): Async
+    │                        ──┬──  
+    │                          ╰──── 
+────╯
+
+error[E4003]: handler member `OpenHost` cannot implement `ProcessHost`: only the host provides it
+    ╭─[ main.emel:17:23 ]
+    │
+ 17 │   handler OpenHost(): ProcessHost
+    │                       ─────┬─────  
+    │                            ╰─────── 
+────╯
+
+error[E4003]: handler member `OpenExt` cannot implement `External`: only the host provides it
+    ╭─[ main.emel:18:22 ]
+    │
+ 18 │   handler OpenExt(): External
+    │                      ────┬───  
+    │                          ╰───── 
+────╯
+
+error[E4003]: handler member `OpenDef` cannot implement `Deferred`: only `Deferred` provides it
+    ╭─[ main.emel:19:22 ]
+    │
+ 19 │   handler OpenDef(): Deferred[Int]
+    │                      ──────┬──────  
+    │                            ╰──────── 
+────╯
+
+error[E4003]: handler member `OpenGroup` cannot implement `TaskGroup`: only `Task.Group` provides it
+    ╭─[ main.emel:20:24 ]
+    │
+ 20 │   handler OpenGroup(): TaskGroup[{}, {}]
+    │                        ────────┬────────  
+    │                                ╰────────── 
+────╯
+
+error[E4003]: handler member `OpenMix` cannot implement label `Audit`
+    ╭─[ main.emel:21:30 ]
+    │
+ 21 │   handler OpenMix(): Query + Audit
+    │                              ──┬──  
+    │                                ╰──── 
+────╯
+   = help: write `Query` instead, and plug it in with `with Audit by Bad.OpenMix(...)`
+
+error[E4012]: effect `Query` is listed more than once in handler member `OpenDup`
+    ╭─[ main.emel:22:30 ]
+    │
+ 22 │   handler OpenDup(): Query + Query
+    │                              ──┬──  
+    │                                ╰──── 
+────╯
+
+error[E4012]: effects `Query` and `Reader` of handler member `OpenClash` both have `query`
+    ╭─[ main.emel:23:32 ]
+    │
+ 23 │   handler OpenClash(): Query + Reader
+    │                                ───┬──  
+    │                                   ╰──── 
+────╯
+   = help: declare `Query` and `Reader` in separate handler members
+
+9 errors
