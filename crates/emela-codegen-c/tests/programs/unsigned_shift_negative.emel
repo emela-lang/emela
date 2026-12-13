@@ -1,0 +1,11 @@
+# A negative shift amount is a defect, also for the unsigned types (`[fn.operator]`).
+
+fn shift(n: UInt8, by: Int) -> UInt8 {
+  UInt8.shift_right(n, by)
+}
+
+fn main() {
+  dbg(shift(255, 4))
+  dbg(shift(255, -1))
+  ()
+}

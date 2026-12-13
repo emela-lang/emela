@@ -87,6 +87,9 @@ enum Std.Shape.Shape {
   Bool
   Int
   Int64
+  UInt8
+  UInt
+  UInt64
   Float
   String
   Bytes

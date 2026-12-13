@@ -661,6 +661,93 @@ impl Builder<'_> {
     pub(super) fn prim(&mut self, ins: &mut InstructionSink, op: PrimOp, ty: PrimTy) {
         use PrimOp::*;
         match ty {
+            // An unsigned value is its bits in an `i32` (`emela_lir::repr_of`): `+`, `-` and `*`
+            // wrap as they do on `i32`, a UInt8 keeps its low 8 bits, and `/`, `%` and the
+            // comparisons use the unsigned instructions (`[fn.operator]`). The divisor is not 0
+            // (the Heap IR tests it first).
+            PrimTy::U8 | PrimTy::U32 => {
+                match op {
+                    Add => {
+                        ins.i32_add();
+                    }
+                    Sub => {
+                        ins.i32_sub();
+                    }
+                    Mul => {
+                        ins.i32_mul();
+                    }
+                    Div => {
+                        ins.i32_div_u();
+                    }
+                    Rem => {
+                        ins.i32_rem_u();
+                    }
+                    Neg => unreachable!("unary minus on an unsigned type is a compile error"),
+                    Not => {
+                        ins.i32_eqz();
+                    }
+                    Eq => {
+                        ins.i32_eq();
+                    }
+                    Ne => {
+                        ins.i32_ne();
+                    }
+                    Lt => {
+                        ins.i32_lt_u();
+                    }
+                    Le => {
+                        ins.i32_le_u();
+                    }
+                    Gt => {
+                        ins.i32_gt_u();
+                    }
+                    Ge => {
+                        ins.i32_ge_u();
+                    }
+                }
+                if ty == PrimTy::U8 && matches!(op, Add | Sub | Mul) {
+                    ins.i32_const(0xFF).i32_and();
+                }
+            }
+            PrimTy::U64 => match op {
+                Add => {
+                    ins.i64_add();
+                }
+                Sub => {
+                    ins.i64_sub();
+                }
+                Mul => {
+                    ins.i64_mul();
+                }
+                Div => {
+                    ins.i64_div_u();
+                }
+                Rem => {
+                    ins.i64_rem_u();
+                }
+                Neg => unreachable!("unary minus on an unsigned type is a compile error"),
+                Not => {
+                    ins.i64_eqz();
+                }
+                Eq => {
+                    ins.i64_eq();
+                }
+                Ne => {
+                    ins.i64_ne();
+                }
+                Lt => {
+                    ins.i64_lt_u();
+                }
+                Le => {
+                    ins.i64_le_u();
+                }
+                Gt => {
+                    ins.i64_gt_u();
+                }
+                Ge => {
+                    ins.i64_ge_u();
+                }
+            },
             PrimTy::I32 => match op {
                 Add => {
                     ins.i32_add();

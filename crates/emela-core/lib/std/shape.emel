@@ -18,6 +18,9 @@ pub enum Shape {
   Bool
   Int
   Int64
+  UInt8
+  UInt
+  UInt64
   Float
   String
   Bytes
@@ -105,6 +108,18 @@ impl Int: Shaped {
 
 impl Int64: Shaped {
   fn shape_in(proxy, visiting) { Int64 }
+}
+
+impl UInt8: Shaped {
+  fn shape_in(proxy, visiting) { UInt8 }
+}
+
+impl UInt: Shaped {
+  fn shape_in(proxy, visiting) { UInt }
+}
+
+impl UInt64: Shaped {
+  fn shape_in(proxy, visiting) { UInt64 }
 }
 
 impl Float: Shaped {
@@ -283,6 +298,9 @@ pub fn name_of(shape: Shape) -> String {
     Bool                         -> "Bool"
     Int                          -> "Int"
     Int64                        -> "Int64"
+    UInt8                        -> "UInt8"
+    UInt                         -> "UInt"
+    UInt64                       -> "UInt64"
     Float                        -> "Float"
     String                       -> "String"
     Bytes                        -> "Bytes"

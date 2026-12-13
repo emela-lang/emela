@@ -753,6 +753,135 @@ await m.later().catch((e) => console.log(e.name, e.message));
     );
 }
 
+/// `[target.js.value]`: a UInt8 or a UInt crosses as a number and a UInt64 as a bigint. One from JS
+/// (a return value, an element of an Array, an argument of an exported fn or of a callback) that
+/// is not an integer in the range of the type (NaN and the infinities included), or not of the
+/// right JS type, is a defect that names the expected type. `-0` is read as 0.
+#[test]
+fn js_unsigned_values_are_checked_from_the_host() {
+    let main = r##"import Std.Array.{Array}
+
+@external(js, "globalThis.hostByte")
+fn host_byte() -> UInt8 uses {}
+
+@external(js, "globalThis.hostLevels")
+fn host_levels() -> Array[UInt8] uses {}
+
+@external(js, "globalThis.hostWord")
+fn host_word() -> UInt uses {}
+
+@external(js, "globalThis.hostLong")
+fn host_long() -> UInt64 uses {}
+
+@external(js, "globalThis.apply")
+fn apply(f: fn(UInt) -> UInt) -> UInt uses {}
+
+@export(js, "byte")
+fn byte() -> UInt8 { host_byte() }
+
+@export(js, "word")
+fn word() -> UInt { host_word() }
+
+@export(js, "long")
+fn long() -> UInt64 { host_long() }
+
+@export(js, "next")
+fn next(n: UInt64) -> UInt64 { n + 1 }
+
+@export(js, "applied")
+fn applied() -> UInt { apply(|n| n + 1) }
+
+@export(js, "levels")
+fn levels() -> Int { Array.size(host_levels()) }
+
+fn main() {
+  ()
+}
+"##;
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
+    let fs = MemoryFiles::new(sources.iter().copied());
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let dir = out_dir("js-unsigned");
+    let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert!(entry.is_some());
+    let harness = r#"import * as m from "./main.mjs";
+const show = (f) => { try { console.log(f()); } catch (e) { console.log(e.name, e.message); } };
+globalThis.hostByte = () => 255;
+show(() => m.byte());
+globalThis.hostByte = () => 256;
+show(() => m.byte());
+globalThis.hostByte = () => -1;
+show(() => m.byte());
+globalThis.hostWord = () => 4294967295;
+show(() => m.word());
+globalThis.hostWord = () => 1.5;
+show(() => m.word());
+globalThis.hostWord = () => 4294967296;
+show(() => m.word());
+globalThis.hostWord = () => 1n;
+show(() => m.word());
+globalThis.hostLong = () => 18446744073709551615n;
+show(() => m.long());
+globalThis.hostLong = () => 18446744073709551616n;
+show(() => m.long());
+globalThis.hostLong = () => 1;
+show(() => m.long());
+show(() => m.next(18446744073709551614n));
+show(() => m.next(-1n));
+globalThis.apply = (f) => f(4294967294);
+show(() => m.applied());
+globalThis.apply = (f) => f(-1);
+show(() => m.applied());
+globalThis.hostByte = () => -0;
+show(() => Object.is(m.byte(), 0));
+globalThis.hostByte = () => NaN;
+show(() => m.byte());
+globalThis.hostWord = () => Infinity;
+show(() => m.word());
+globalThis.hostLevels = () => [0, 255];
+show(() => m.levels());
+globalThis.hostLevels = () => [0, 256];
+show(() => m.levels());
+"#;
+    std::fs::write(dir.join("harness.mjs"), harness).unwrap();
+    let out = std::process::Command::new("node")
+        .arg("harness.mjs")
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start node");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        (
+            "255\n\
+             Defect external function `host_byte` returned a value outside the range of `UInt8`\n\
+             Defect external function `host_byte` returned a value outside the range of `UInt8`\n\
+             4294967295\n\
+             Defect external function `host_word` returned a value outside the range of `UInt`\n\
+             Defect external function `host_word` returned a value outside the range of `UInt`\n\
+             Defect external function `host_word` returned a value outside the range of `UInt`\n\
+             18446744073709551615n\n\
+             Defect external function `host_long` returned a value outside the range of `UInt64`\n\
+             Defect external function `host_long` returned a value outside the range of `UInt64`\n\
+             18446744073709551615n\n\
+             Defect argument `n` of `next` is outside the range of `UInt64`\n\
+             4294967295\n\
+             Defect argument `1` of `apply` is outside the range of `UInt`\n\
+             true\n\
+             Defect external function `host_byte` returned a value outside the range of `UInt8`\n\
+             Defect external function `host_word` returned a value outside the range of `UInt`\n\
+             2\n\
+             Defect external function `host_levels` returned a value outside the range of `UInt8`\n",
+            ""
+        )
+    );
+}
+
 /// The entry's `main` is exported for the launcher even when it also has a host export, so
 /// `emela run` still calls it.
 #[test]

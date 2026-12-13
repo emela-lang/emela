@@ -425,6 +425,99 @@ fn f(n: Int, big: Int64, r: Float, c: Bool) -> Bool {
 "#));
 }
 
+/// An integer literal takes the unsigned type its context requires, and its range is checked
+/// against that type (`[lex.literal]`).
+#[test]
+fn unsigned_int_literals() {
+    insta::assert_snapshot!(run(r#"
+fn take(n: UInt) -> UInt { n }
+
+fn f() -> UInt8 {
+  a: UInt8 = 255
+  b: UInt8 = 256
+  c: UInt8 = 0xFF
+  d: UInt = 0xFFFF_FFFF
+  e: UInt = 4294967296
+  g: UInt64 = 18446744073709551615
+  h: UInt64 = 18446744073709551616
+  i = take(42)
+  j: List[UInt64] = [1, 2]
+  k = 7
+  a
+}
+"#));
+}
+
+/// Arithmetic and comparison on the unsigned types; unary minus on them is E3003, and there is no
+/// implicit conversion (`[fn.operator]`).
+#[test]
+fn unsigned_operators() {
+    insta::assert_snapshot!(run(r#"
+fn f(a: UInt8, b: UInt, c: UInt64, n: Int) -> Bool {
+  p = a + 1
+  q = b * b - 3
+  r = c / 2 % 7
+  s = a < 3 && b >= 1 && c != 0
+  t = 0 - b
+  s
+}
+
+fn g(a: UInt8, b: UInt, c: UInt64, n: Int) -> UInt {
+  p = -a
+  q = -b
+  r = -c
+  s: UInt = -1
+  t = b + n
+  u = b + a
+  b
+}
+"#));
+}
+
+/// Literal patterns of the unsigned types are compared as values, also beyond the range of Int64:
+/// an arm that repeats a value in another spelling is redundant (`[fn.match]`). A negative pattern
+/// is out of the range of an unsigned type (E3004, `[lex.literal]`).
+#[test]
+fn unsigned_literal_patterns() {
+    insta::assert_snapshot!(run(r#"
+fn name(c: UInt64) -> Int {
+  c match {
+    18446744073709551615 -> 0
+    0xFFFF_FFFF_FFFF_FFFF -> 1
+    _ -> 2
+  }
+}
+
+fn level(a: UInt8) -> Int {
+  a match {
+    0xFF -> 0
+    255 -> 1
+    _ -> 2
+  }
+}
+
+fn negative(b: UInt) -> Int {
+  b match {
+    -1 -> 0
+    _ -> 1
+  }
+}
+"#));
+}
+
+/// A type a module declares with the name of a Prelude unsigned type hides it
+/// (`[lib.prelude]`).
+#[test]
+fn a_module_type_hides_a_prelude_unsigned_type() {
+    insta::assert_snapshot!(run(r#"
+type UInt(value: Int)
+
+fn f(x: UInt) -> Int { x.value }
+
+fn g() -> UInt64 { 1 }
+"#));
+}
+
 #[test]
 fn operator_errors() {
     insta::assert_snapshot!(run(r#"

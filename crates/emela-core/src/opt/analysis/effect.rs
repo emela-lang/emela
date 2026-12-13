@@ -563,15 +563,21 @@ impl<'a, 't> Walker<'a, 't> {
             } => {
                 let mut summary = self.expr(lhs, mode);
                 summary.join_assign(self.expr(rhs, mode));
-                // A defect on a zero divisor. Int and Int64 only: Float division by zero is IEEE,
-                // and the minimum value divided by -1 wraps around (spec 16.1). A literal divisor
-                // other than zero cannot raise it; any other divisor may.
+                // A defect on a zero divisor. The integer types only: Float division by zero is
+                // IEEE, and the minimum value divided by -1 wraps around (spec 16.1). A literal
+                // divisor other than zero cannot raise it; any other divisor may.
                 let nonzero_literal = matches!(
                     rhs.as_ref(),
                     Expr::Lit(Lit::Int(n)) if *n != 0
-                ) || matches!(rhs.as_ref(), Expr::Lit(Lit::Int64(n)) if *n != 0);
+                ) || matches!(rhs.as_ref(), Expr::Lit(Lit::Int64(n)) if *n != 0)
+                    || matches!(rhs.as_ref(), Expr::Lit(Lit::UInt8(n)) if *n != 0)
+                    || matches!(rhs.as_ref(), Expr::Lit(Lit::UInt(n)) if *n != 0)
+                    || matches!(rhs.as_ref(), Expr::Lit(Lit::UInt64(n)) if *n != 0);
                 if matches!(op, BinOp::Div | BinOp::Rem)
-                    && matches!(ty, OpTy::Int | OpTy::Int64)
+                    && matches!(
+                        ty,
+                        OpTy::Int | OpTy::Int64 | OpTy::UInt8 | OpTy::UInt | OpTy::UInt64
+                    )
                     && !nonzero_literal
                 {
                     summary.may_defect = true;
@@ -749,6 +755,12 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
             | Builtin::Int64ShiftLeft
             | Builtin::Int64ShiftRight
             | Builtin::Int64ShiftRightUnsigned
+            | Builtin::UInt8ShiftLeft
+            | Builtin::UInt8ShiftRight
+            | Builtin::UIntShiftLeft
+            | Builtin::UIntShiftRight
+            | Builtin::UInt64ShiftLeft
+            | Builtin::UInt64ShiftRight
             // NaN, infinities and values out of the range of Int (spec 16.1).
             | Builtin::FloatFloor
             | Builtin::FloatCeil

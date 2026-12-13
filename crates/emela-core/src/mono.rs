@@ -1273,6 +1273,9 @@ impl<'a> Mono<'a> {
         let parts: Vec<TypeId> = match self.out.ty(ty).clone() {
             Type::Int
             | Type::Int64
+            | Type::UInt8
+            | Type::UInt
+            | Type::UInt64
             | Type::Float
             | Type::Bool
             | Type::String
@@ -1396,7 +1399,14 @@ impl<'a> Mono<'a> {
         };
         match t {
             Type::Float => op != DeriveOp::Compare,
-            Type::Int | Type::Int64 | Type::Bool | Type::String | Type::Unit => true,
+            Type::Int
+            | Type::Int64
+            | Type::UInt8
+            | Type::UInt
+            | Type::UInt64
+            | Type::Bool
+            | Type::String
+            | Type::Unit => true,
             Type::Tuple(ts) => {
                 seen.push((tr, ty));
                 let ok = ts.iter().all(|&t| self.satisfies(tr, t, seen));

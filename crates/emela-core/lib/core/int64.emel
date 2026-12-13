@@ -12,6 +12,14 @@ pub fn to_string(n: Int64) -> String
 @intrinsic
 pub fn to_int(n: Int64) -> Int
 
+## `a + b`. `None` on overflow.
+@intrinsic
+pub fn checked_add(a: Int64, b: Int64) -> Option[Int64]
+
+## `a - b`. `None` on overflow.
+@intrinsic
+pub fn checked_sub(a: Int64, b: Int64) -> Option[Int64]
+
 ## Bitwise AND.
 @intrinsic
 pub fn bit_and(a: Int64, b: Int64) -> Int64

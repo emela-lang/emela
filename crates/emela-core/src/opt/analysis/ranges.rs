@@ -297,12 +297,18 @@ enum IntWidth {
 
 impl IntWidth {
     /// The width of an operand type, or `None` for a type whose arithmetic the analysis does not
-    /// model (Float, Bool, String, Structural).
+    /// model (the unsigned types, Float, Bool, String, Structural).
     fn of_op(ty: OpTy) -> Option<Self> {
         match ty {
             OpTy::Int => Some(IntWidth::I32),
             OpTy::Int64 => Some(IntWidth::I64),
-            OpTy::Float | OpTy::Bool | OpTy::String | OpTy::Structural => None,
+            OpTy::UInt8
+            | OpTy::UInt
+            | OpTy::UInt64
+            | OpTy::Float
+            | OpTy::Bool
+            | OpTy::String
+            | OpTy::Structural => None,
         }
     }
 
@@ -962,7 +968,13 @@ fn literal(lit: &Lit) -> Interval {
         Lit::Int(v) => Interval::point(i128::from(*v)),
         Lit::Int64(v) => Interval::point(i128::from(*v)),
         Lit::Bool(v) => Interval::point(i128::from(*v)),
-        Lit::Float(_) | Lit::String(_) | Lit::Unit => Interval::Top,
+        // The analysis does not model the unsigned types (`IntWidth::of_op`).
+        Lit::UInt8(_)
+        | Lit::UInt(_)
+        | Lit::UInt64(_)
+        | Lit::Float(_)
+        | Lit::String(_)
+        | Lit::Unit => Interval::Top,
     }
 }
 

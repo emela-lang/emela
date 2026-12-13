@@ -1,0 +1,11 @@
+# Division of an unsigned integer by zero is a defect (`[target.number]`).
+
+fn divide(a: UInt, b: UInt) -> UInt {
+  a / b
+}
+
+fn main() {
+  dbg(divide(4294967295, 2))
+  dbg(divide(1, 0))
+  ()
+}

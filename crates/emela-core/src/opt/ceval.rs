@@ -643,6 +643,8 @@ fn lit(l: &Lit) -> R<V> {
         Lit::Bool(b) => V::B(*b),
         Lit::String(s) => V::S(s.as_str().into()),
         Lit::Unit => V::Unit,
+        // The evaluator has no unsigned values: an expression that reaches one is left to run.
+        Lit::UInt8(_) | Lit::UInt(_) | Lit::UInt64(_) => return Err(Stop::Bail),
     })
 }
 

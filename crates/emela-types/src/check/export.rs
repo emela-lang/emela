@@ -20,7 +20,7 @@ use smol_str::SmolStr;
 use crate::decl::lower::TyTable;
 use crate::decl::signature::{Signature, Signatures};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{Prim, RowElem, Ty};
+use crate::ty::{RowElem, Ty};
 
 /// Whether `def` is an entry adapter: an `@export` fn whose first parameter has a function type
 /// (`[ext.entry]`).
@@ -543,13 +543,11 @@ fn def_module(program: &Program, def: DefId) -> Option<ModuleId> {
     }
 }
 
-/// `[ext.boundary]`: Int, Int64, Float, Bool, String, Bytes, `()`, an `@external type`, `Array[A]`
-/// of a boundary type `A` other than a function type, and function types made of these.
+/// `[ext.boundary]`: the integer types, Float, Bool, String, Bytes, `()`, an `@external type`,
+/// `Array[A]` of a boundary type `A` other than a function type, and function types made of these.
 fn is_boundary(program: &Program, ty_table: &TyTable, ty: &Ty) -> bool {
     match ty {
-        Ty::Prim(
-            Prim::Int | Prim::Int64 | Prim::Float | Prim::Bool | Prim::String | Prim::Unit,
-        ) => true,
+        Ty::Prim(_) => true,
         Ty::Named(con, args) => match program.item(ty_table.def(*con)) {
             // `Array[A]` (`[ext.boundary]`), the built-in type with a type parameter, when its
             // element type is a boundary type other than a function type.

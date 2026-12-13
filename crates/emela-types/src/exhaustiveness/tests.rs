@@ -73,7 +73,7 @@ fn list(t: T) -> T {
 // Constructor indices follow the order in `Table`.
 const W: Pat = Pat::Wild;
 
-fn int(n: i64) -> Pat {
+fn int(n: i128) -> Pat {
     Pat::Lit(Lit::Int(n))
 }
 

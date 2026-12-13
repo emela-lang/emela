@@ -524,6 +524,9 @@ pub fn core_ty(core: &emela_core::Module, ty: TypeId) -> String {
     match core.ty(ty) {
         Type::Int => "Int".into(),
         Type::Int64 => "Int64".into(),
+        Type::UInt8 => "UInt8".into(),
+        Type::UInt => "UInt".into(),
+        Type::UInt64 => "UInt64".into(),
         Type::Float => "Float".into(),
         Type::Bool => "Bool".into(),
         Type::String => "String".into(),

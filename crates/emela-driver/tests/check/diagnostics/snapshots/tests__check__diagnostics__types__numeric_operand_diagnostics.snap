@@ -1,0 +1,53 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E3003]: expected a number (`Int`, `Int64` or `Float`), found `String`
+   ╭─[ main.emel:2:3 ]
+   │
+ 2 │   s + s
+   │   ──┬──  
+   │     ╰──── 
+───╯
+
+error[E3003]: unary minus cannot be applied to `UInt8`
+   ╭─[ main.emel:6:7 ]
+   │
+ 6 │   p = -a
+   │       ─┬  
+   │        ╰── 
+───╯
+
+error[E3003]: unary minus cannot be applied to `UInt64`
+   ╭─[ main.emel:7:7 ]
+   │
+ 7 │   r = -c
+   │       ─┬  
+   │        ╰── 
+───╯
+
+error[E3003]: unary minus cannot be applied to `UInt`
+   ╭─[ main.emel:8:3 ]
+   │
+ 8 │   -b
+   │   ─┬  
+   │    ╰── 
+───╯
+
+error[E3004]: integer literal `4294967296` is out of range for `UInt`
+    ╭─[ main.emel:12:13 ]
+    │
+ 12 │   b: UInt = 4294967296
+    │             ─────┬────  
+    │                  ╰────── 
+────╯
+
+error[E3004]: integer literal `256` is out of range for `UInt8`
+    ╭─[ main.emel:13:3 ]
+    │
+ 13 │   256
+    │   ─┬─  
+    │    ╰─── 
+────╯
+
+6 errors

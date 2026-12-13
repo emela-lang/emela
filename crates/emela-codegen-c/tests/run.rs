@@ -28,6 +28,13 @@ fn main() -> ExitCode {
             callbacks_to_c_are_rejected();
             Ok(())
         }),
+        Trial::test(
+            "unsigned_results_of_external_suspend_fns_are_rejected",
+            || {
+                unsigned_results_of_external_suspend_fns_are_rejected();
+                Ok(())
+            },
+        ),
     ];
     for (name, path) in programs() {
         trials.push(Trial::test(
@@ -169,6 +176,27 @@ fn official_grapheme_break_test() {
         failed.len(),
         cases.len(),
         failed.join("\n")
+    );
+}
+
+/// `[ext.c-host]` has no completion function for UInt8, UInt or UInt64, so an external
+/// `suspend fn` that returns one cannot be completed on this target.
+fn unsigned_results_of_external_suspend_fns_are_rejected() {
+    let (kind, message) = error_of(
+        r#"
+@external(c, "emela_wait")
+suspend fn wait() -> UInt
+
+fn main() {
+  dbg(wait())
+  ()
+}
+"#,
+    );
+    assert_eq!(kind, CErrorKind::Unsupported);
+    assert_eq!(
+        message,
+        "external suspend fn `wait` returns UInt, which target `native` cannot complete yet"
     );
 }
 

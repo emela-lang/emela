@@ -305,9 +305,10 @@ impl Shapes<'_> {
     }
 }
 
-/// Out-of-range integers (reported by the type checker) that still fit in i64 are compared as
-/// values, as a positive `0xFFFF_FFFF` written for an Int is, so two arms with the same such value
-/// are still redundant. Only those beyond i64 become values that overlap nothing.
+/// Integers are compared as values, also out-of-range ones (reported by the type checker), as a
+/// positive `0xFFFF_FFFF` written for an Int is, so two arms with the same such value are still
+/// redundant, and `0xFF` and `255` are the same UInt8. Only those beyond i128, which no integer
+/// type holds, become values that overlap nothing.
 ///
 /// `negative` is for a const's unary minus; a pattern's literal carries its own `-` in its text
 /// (spec 6.5). The value is read with `int_literal_value`, the same function the range check and
@@ -316,7 +317,7 @@ fn lit_value(lit: &Literal, negative: bool) -> Lit {
     match lit {
         Literal::Int(text) => {
             let n = int_literal_value(text).map(|n| if negative { -n } else { n });
-            match n.and_then(|n| i64::try_from(n).ok()) {
+            match n {
                 Some(n) => Lit::Int(n),
                 None => Lit::Str(SmolStr::new(format!("\u{0}int {text}"))),
             }
