@@ -439,9 +439,72 @@ click #0.0:
 - `slow` は `fn slow[R]() -> Node[{ Clock, R }]` と書く（body が `Clock` を使うので）．これで `emela run` が panic した．`lowering produced ill-typed IR (a compiler bug): ... list element of type Calyx.Item[{A}] after monomorphization`
 - 言語の規則でも `[effect.escape]` でもない．`--no-opt` では起きない
 - 再現は markup と関係なく小さい．suspend fn を持つ effect を集合に書いた型引数（`Node[{ Nap }]`）で，`Node(items: [])` を返す generic な fn を呼ぶ
-- 原因：単相化の後のコンパイル時評価（`emela-core` の `opt/ceval.rs`）が，評価した値を式に書き戻すとき（`reify`），constructor の field の型に型引数が残っているかを `mentions_param` で調べる．`mentions_param` が effect 集合（`Type::Set`）の中の型引数を見ていなかったので，`List[Item[{R}]]` を宣言のまま書き戻していた．Console のような suspend しない effect では，この呼び出しが `$suspend` の複製にならず，別の経路を通るので起きなかった
+- 原因：単相化の後のコンパイル時評価（`emela-core` の `opt/ceval.rs`）が，評価した値を式に書き戻すとき（`reify`），constructor の field の型に型引数が残っているかを `mentions_param` で調べる．`mentions_param` が effect 集合（`Type::Set`）の中の型引数を見ていなかったので，`List[Item[{R}]]` を宣言のまま書き戻していた．Console のような suspend しない effect では起きなかった．その理由（どの段で値が書き戻されずに済んでいるか）は確かめていない
 - 直した．`mentions_param` が `Type::Set` の型引数を見るようにした（その値は書き戻さず，呼び出しのまま残す）．テスト `reduce::ceval::a_field_typed_with_a_set_parameter_is_not_written_back_unsubstituted` を足した（修正を外すと落ちることを確かめた）．これも単独の fix にできる
 
 ### 書き手の型に出てくるもの
 
 - 部品が `Clock` などを使うと，部品の fn の型に `Node[{ Clock, R }]` と書く必要がある．使う側の部品（`shelf`）にも同じく書く．集合の型引数に「少なくとも Clock を含む」という制約を書く手段が無いので（`[type.effect-bound]` には `Immediate` しか無い），こう書くしかない．木が深くなると，葉で使った effect が根までの fn の型にすべて現れる
+
+## 7. 部品が自分から閉じる形（TASK-2 の 6）
+
+`main.emelx` の `inbox` と `notification`．
+
+足したもの（`calyx.emel`）
+
+- `closable(init, on_close, body)`．`component` と同じく部品を作る．中で `with Deferred[A]` を名前で与え，body を別の task で動かし，自分は `closed.await()` で理由を待つ．理由が入ったら `Task.Group` の with を抜けて body の task を中断し，状態を捨て，絵を消してから `on_close()(reason)` を呼ぶ
+- `Calyx.close(reason)`．`uses { Deferred[A] }` のただの fn で，`Deferred` に理由を入れる
+- 要素 `spawn(work)`．部品が mount されたときに `work` を部品の `acts` で task として始める．部品が中断されると一緒に中断される．時間切れはこれで書いた
+
+```emel
+fn notification[R](
+  ms: fn() -> Int fails {} uses { R },
+  on_close: fn() -> (fn(Reason) -> () fails {} uses { R }) fails {} uses { R },
+) -> Node[{ Clock, R }] {
+  Calyx.closable(Note(shown_for: 0), on_close, || {
+    <row>
+      <label>notice</label>
+      <spawn work={|| expire(ms())} />
+      <button on_click={|| Calyx.close(Dismissed)}>x</button>
+    </row>
+  })
+}
+
+fn expire(ms: Int) -> () uses { Clock, Deferred[Reason] } {
+  clock <- Clock
+  clock.sleep(ms)
+  Calyx.close(Expired)
+}
+```
+
+親は `<show visible={b.get().open}><notification ms={3000} on_close={|r| b.update(...)} /></show>`．`on_close` で自分の状態の `open` を False にし，理由を `last` に残す．
+
+結果：動いた．
+
+```text
+== closes itself
+mount:
+  mounted #0
+  mounted #1
+  [column [label last: - ] [button #0.0 open ] [row [label notice ] [button #1.0 x ] ] ]
+wait 1000ms:
+  （変化なし）
+click #1.0:                 x を押した
+  unmounted #1
+  [column [label last: dismissed ] [button #0.0 open ] ]
+click #0.0:                 開き直す
+  mounted #1
+  [... [row [label notice ] [button #1.0 x ] ] ]
+wait 5000ms:                3 秒で時間切れ
+  unmounted #1
+  [column [label last: expired ] [button #0.0 open ] ]
+```
+
+- 閉じる経路が 2 つ（時間切れとボタン）あっても，部品の後始末は `closable` の 1 か所（`Task.Group` の with の出口）だけ．TASK-2 の参考の形（`notification` を `Deferred` と `Task.Group` で書いたもの）を，そのまま `closable` の中に入れた形になった
+- ボタンで閉じたとき，待っていた時間切れの task は `acts` の group ごと中断される
+- 閉じたことを親に知らせるのは `on_close`（他の属性と同じく thunk）．親はそれで自分の状態を書き，`<show>` が子を外す．子が自分で消える仕組みと，親が外す仕組み（項目 5）は別々で，閉じた子は絵を消してから task を終える．その後に親から `Hidden` が届き，空の group を閉じる
+
+型について
+
+- body の型は `fn() -> Node[{ State[M], Deferred[A], R }] ...`．`Deferred[A]` を名前で与えているので，markup の中でただの fn `Calyx.close(Dismissed)` を呼べる．`close` を使う fn（`expire`）の型には `uses { Deferred[Reason] }` と出る
+- `component` と `closable` の 2 つに分けた．`closable` は理由の型 `A` と `on_close` を持つので，1 つにまとめると閉じない部品にも書かせることになる

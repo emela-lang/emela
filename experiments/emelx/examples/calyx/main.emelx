@@ -1,8 +1,9 @@
 import Std.Console.{Console, SystemConsole}
+import Std.Deferred.{Deferred}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant
 import Std.State.{State}
-import Calyx.{Clicked, Node, Send, Wait, button, column, label, play, row, show, text}
+import Calyx.{Clicked, Node, Send, Wait, button, column, label, play, row, show, spawn, text}
 import Counter.{counter, outer}
 
 ## The state of the page: the step its counters add.
@@ -58,6 +59,61 @@ fn start_job() -> () uses { State[Job], Clock } {
   j.update(|x| Job(count: x.count + 1, pending: False))
 }
 
+## Why a notification closed.
+enum Reason {
+  Expired
+  Dismissed
+}
+
+fn reason_text(r: Reason) -> String {
+  r match {
+    Expired -> "expired"
+    Dismissed -> "dismissed"
+  }
+}
+
+## An inbox that shows a notification until it closes itself, and remembers why it closed.
+type Inbox(open: Bool, last: String)
+
+fn inbox[R]() -> Node[{ Clock, R }] {
+  Calyx.component(Inbox(open: True, last: "-"), || {
+    b <- State[Inbox]
+    <column>
+      <label>last: #{b.get().last}</label>
+      <button on_click={|| b.update(|x| Inbox(open: True, last: x.last))}>open</button>
+      <show visible={b.get().open}>
+        <notification
+          ms={3000}
+          on_close={|r| b.update(|x| Inbox(open: False, last: reason_text(r)))}
+        />
+      </show>
+    </column>
+  })
+}
+
+type Note(shown_for: Int)
+
+## A notification. It closes itself when `ms` pass (`Expired`) or when its button is clicked
+## (`Dismissed`); either way it ends in one place, `Calyx.closable`.
+fn notification[R](
+  ms: fn() -> Int fails {} uses { R },
+  on_close: fn() -> (fn(Reason) -> () fails {} uses { R }) fails {} uses { R },
+) -> Node[{ Clock, R }] {
+  Calyx.closable(Note(shown_for: 0), on_close, || {
+    <row>
+      <label>notice</label>
+      <spawn work={|| expire(ms())} />
+      <button on_click={|| Calyx.close(Dismissed)}>x</button>
+    </row>
+  })
+}
+
+fn expire(ms: Int) -> () uses { Clock, Deferred[Reason] } {
+  clock <- Clock
+  clock.sleep(ms)
+  Calyx.close(Expired)
+}
+
 fn scene(title: String, body: fn() -> () fails {} uses { Console, Clock, Async })
   uses { Console, Async } {
   console <- Console
@@ -95,6 +151,15 @@ fn main() {
         Send(Clicked(1, 0)),
         Send(Clicked(0, 0)),
         Wait(2000),
+        Send(Clicked(0, 0)),
+      ])
+    })
+    scene("closes itself", || {
+      play(inbox(), [
+        Wait(1000),
+        Send(Clicked(1, 0)),
+        Send(Clicked(0, 0)),
+        Wait(5000),
         Send(Clicked(0, 0)),
       ])
     })
