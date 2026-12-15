@@ -520,3 +520,13 @@ wait 5000ms:                3 秒で時間切れ
 
 - body の型は `fn() -> Node[{ State[M], Deferred[A], R }] ...`．`Deferred[A]` を名前で与えているので，markup の中でただの fn `Calyx.close(Dismissed)` を呼べる．`close` を使う fn（`expire`）の型には `uses { Deferred[Reason] }` と出る
 - `component` と `closable` の 2 つに分けた．`closable` は理由の型 `A` と `on_close` を持つので，1 つにまとめると閉じない部品にも書かせることになる
+
+# 残った穴を埋める
+
+2026-12-16．TASK-2 の後，最初の実験の「残った穴」と「次にやるなら」のうち，言語側の問題（引数の既定値，`Node[R]` の自己参照）を除いたものを埋める．
+
+## 1. lock の `@external` に `.emelx` を載せる
+
+- `emela-pome` の `lock::external_files` が `.emel` だけを見ていたので，`.emelx` に `@external` を書いても `Pome.lock` の `external` に載らなかった（最初の実験の問い 7 の「残った穴」）
+- `.emelx` も見るようにした．テスト `lock::tests::lists_files_with_external` に `.emelx` の例を足した
+- 走査は字句解析をせず行頭だけを見る．`.emelx` では markup のテキストの行が `@external` で始まっても数える．載せすぎる側に倒れるだけで，載せ漏れは起きない
