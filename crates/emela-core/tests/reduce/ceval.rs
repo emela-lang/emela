@@ -233,3 +233,53 @@ fn main() {
     assert!(!has_lit(main, &Lit::Int(4)), "{}", dump(&m));
     assert!(!has_lit(main, &Lit::Int(2)), "{}", dump(&m));
 }
+
+/// A value written back takes its field types from the variant with the type arguments put in.
+/// A field whose type names a set type parameter (`List[Item[R]]`, with `R` an effect set) is not
+/// written back from the variant's declared type, which would leave the parameter in a
+/// monomorphic module; the call stays instead.
+#[test]
+fn a_field_typed_with_a_set_parameter_is_not_written_back_unsubstituted() {
+    let files = [(
+        "main.emel",
+        "\
+effect Nap {
+  suspend fn nap() -> ()
+}
+
+handler Quick: Nap {
+  suspend fn nap(resume) { resume(()) }
+}
+
+enum Item[R] {
+  Run(fn() -> () fails {} uses { R })
+}
+
+type Node[R](items: List[Item[R]])
+
+fn empty[R]() -> Node[R] {
+  Node(items: [])
+}
+
+fn napping() -> Node[{ Nap }] {
+  empty()
+}
+
+fn main() {
+  with Quick {
+    n = napping()
+    List.each(n.items, |i| {
+      i match {
+        Run(f) -> f()
+      }
+    })
+  }
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    if let Err(errors) = emela_core::verify_monomorphic(&m) {
+        let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        panic!("{}\n{}", lines.join("\n"), dump(&m));
+    }
+}

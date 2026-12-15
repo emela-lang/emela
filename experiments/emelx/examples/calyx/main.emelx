@@ -2,7 +2,7 @@ import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant
 import Std.State.{State}
-import Calyx.{Clicked, Node, Send, button, column, label, play, row, text}
+import Calyx.{Clicked, Node, Send, Wait, button, column, label, play, row, show, text}
 import Counter.{counter, outer}
 
 ## The state of the page: the step its counters add.
@@ -20,6 +20,42 @@ fn page[R]() -> Node[R] {
       <counter name={"b"} step={p.get().step} />
     </column>
   })
+}
+
+## A shelf that shows `slow` while it is open.
+type Shelf(open: Bool)
+
+fn shelf[R]() -> Node[{ Clock, R }] {
+  Calyx.component(Shelf(open: True), || {
+    s <- State[Shelf]
+    <column>
+      <button on_click={|| s.update(|x| Shelf(open: !x.open))}>toggle</button>
+      <show visible={s.get().open}>
+        <slow />
+      </show>
+    </column>
+  })
+}
+
+## A component whose button starts work that takes a second.
+type Job(count: Int, pending: Bool)
+
+fn slow[R]() -> Node[{ Clock, R }] {
+  Calyx.component(Job(count: 0, pending: False), || {
+    j <- State[Job]
+    <row>
+      <label>slow: #{j.get().count}#{if j.get().pending { " (pending)" } else { "" }}</label>
+      <button on_click={start_job}>start</button>
+    </row>
+  })
+}
+
+fn start_job() -> () uses { State[Job], Clock } {
+  j <- State[Job]
+  clock <- Clock
+  j.update(|x| Job(count: x.count, pending: True))
+  clock.sleep(1000)
+  j.update(|x| Job(count: x.count + 1, pending: False))
 }
 
 fn scene(title: String, body: fn() -> () fails {} uses { Console, Clock, Async })
@@ -51,6 +87,16 @@ fn main() {
     })
     scene("same type", || {
       play(outer(), [Send(Clicked(0, 0)), Send(Clicked(1, 0)), Send(Clicked(1, 0))])
+    })
+    scene("unmount", || {
+      play(shelf(), [
+        Send(Clicked(1, 0)),
+        Wait(2000),
+        Send(Clicked(1, 0)),
+        Send(Clicked(0, 0)),
+        Wait(2000),
+        Send(Clicked(0, 0)),
+      ])
     })
   }
 }

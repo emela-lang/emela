@@ -393,3 +393,55 @@ pub fn badge[R](value: fn() -> Int fails {} uses { R }) -> Node[R] uses { R } {
 - `badge` は包み無しのただの fn．counter の task の中で，counter を描くときに 1 回呼ばれる．slot も task も持たない．返した項目は counter の項目の列にそのまま混ざる
 - `value` の thunk は counter の状態（`model of 1`）と親の状態（`model of 0` の step）を両方読む．どちらが変わっても `(…)` だけが描き直される．`nested` の場面で，親の step を 2 にすると a の badge が `(1)` から `(2)` に，b が `(2)` から `(4)` になった
 - 型の違い：状態を持たない部品は `-> Node[R] uses { R }`（描くときに子の thunk を呼ぶので）．状態を持つ部品は `-> Node[R]` で `uses` が無い（body を呼ぶのは子の task）．書き手から見ると「`uses { R }` があるかどうか」で，その fn が親の中で走るのか，自分の task で走るのかが分かる
+
+## 6. 部品が画面から消えたとき（TASK-2 の 5）
+
+`main.emelx` の `shelf` と `slow`．`shelf` は `<show visible={s.get().open}><slow /></show>` を持つ．`slow` の start ボタンは，状態を pending にして `clock.sleep(1000)` 待ち，count を 1 増やす．
+
+足したもの（`calyx.emel`）
+
+- 要素 `show(visible, children)`．子の項目を `When` と `EndWhen` で挟む．木ではなく平らな列のまま（`Node[R]` の自己参照を避けるため）
+- `visible` の thunk も他のテキストと同じく読んだ名前を記録する．書き込みで値が変わったら，親が `Shown(slot)` か `Hidden(slot)` を根に送る
+- 親は子ごとに，その子だけの `Task.Group` の中で子の task を動かす．`Hidden(slot)` が来たらその with を抜ける．with の出口で group が子の task を中断する（`[task.group]`，`[task.interrupt]`）．`Shown(slot)` が来たら新しい group と Queue で子をもう一度始める
+- クリックの処理は部品ごとの `Task.Group`（`acts`）で task として動かす．待つ処理があっても部品はイベントを受け続けられ，pending を描ける．部品が中断されると，その `acts` の task も一緒に中断される
+- 部品の始まりと終わりを `Alive(slot:)` handler の init と release で記録する
+
+結果：全部動いた．
+
+```text
+== unmount
+mount:
+  mounted #0
+  mounted #1
+  [column [button #0.0 toggle ] [row [label slow: 0 ] [button #1.0 start ] ] ]
+click #1.0:
+  [... [row [label slow: 0 (pending) ] ...] ]
+wait 2000ms:
+  [... [row [label slow: 1 ] ...] ]          待つ処理は最後まで走る
+click #1.0:
+  [... [row [label slow: 1 (pending) ] ...] ]
+click #0.0:
+  unmounted #1                               Alive の release が走った
+  [column [button #0.0 toggle ] ]
+wait 2000ms:
+  [column [button #0.0 toggle ] ]            sleep していた処理は中断され，書き込みは起きない
+click #0.0:
+  mounted #1
+  [column [button #0.0 toggle ] [row [label slow: 0 ] [button #1.0 start ] ] ]   状態は捨てられ，初期値から
+```
+
+- 子の状態は捨てられた．もう一度出すと count は 0 から
+- 子が待っていた処理（sleep 中の start）は中断された．2 秒待っても書き込みは起きず，落ちもしない
+- 書き手は何もしていない．`<show>` で囲むだけで，中断と破棄は `[task.group]` の規則から出てくる
+
+### 通らなかった箇所と原因：コンパイラの誤り（最適化 `ceval`）
+
+- `slow` は `fn slow[R]() -> Node[{ Clock, R }]` と書く（body が `Clock` を使うので）．これで `emela run` が panic した．`lowering produced ill-typed IR (a compiler bug): ... list element of type Calyx.Item[{A}] after monomorphization`
+- 言語の規則でも `[effect.escape]` でもない．`--no-opt` では起きない
+- 再現は markup と関係なく小さい．suspend fn を持つ effect を集合に書いた型引数（`Node[{ Nap }]`）で，`Node(items: [])` を返す generic な fn を呼ぶ
+- 原因：単相化の後のコンパイル時評価（`emela-core` の `opt/ceval.rs`）が，評価した値を式に書き戻すとき（`reify`），constructor の field の型に型引数が残っているかを `mentions_param` で調べる．`mentions_param` が effect 集合（`Type::Set`）の中の型引数を見ていなかったので，`List[Item[{R}]]` を宣言のまま書き戻していた．Console のような suspend しない effect では，この呼び出しが `$suspend` の複製にならず，別の経路を通るので起きなかった
+- 直した．`mentions_param` が `Type::Set` の型引数を見るようにした（その値は書き戻さず，呼び出しのまま残す）．テスト `reduce::ceval::a_field_typed_with_a_set_parameter_is_not_written_back_unsubstituted` を足した（修正を外すと落ちることを確かめた）．これも単独の fix にできる
+
+### 書き手の型に出てくるもの
+
+- 部品が `Clock` などを使うと，部品の fn の型に `Node[{ Clock, R }]` と書く必要がある．使う側の部品（`shelf`）にも同じく書く．集合の型引数に「少なくとも Clock を含む」という制約を書く手段が無いので（`[type.effect-bound]` には `Immediate` しか無い），こう書くしかない．木が深くなると，葉で使った effect が根までの fn の型にすべて現れる
