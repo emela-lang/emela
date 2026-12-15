@@ -664,3 +664,51 @@ warning[W4410]: `State[Model]` used by these arguments is provided again inside 
 仕様に書くこと
 
 - 警告の条件として上の規則を `[effect.escape]` の近くに置く．番号は仮に W4410
+
+## 4. 名前で与えた capability を，effect alias で `use` の引数に渡す
+
+部品の形の節 2 で踏んだ件．`with Queue[Event](capacity: 256)` で名前で与えた Queue を `start(0, ...)`（`use Queue[Event]` の引数）に渡す書き方が，非推奨の `use Queue[Event]` しかなかった．W4401 の help が勧める `x <- Queue[Event]` は，引数に書くと E4404 だった．
+
+直したこと
+
+- effect alias を，呼び出しの引数そのもの（`f(q)`，`f(q: q)`，`f(q:)`）として書いたときは E4404 を出さない．alias の参照はもともと `use E` と同じ HIR に lower されていたので，型検査はそのまま「名前 E の capability を `use E` の引数に渡す」として通る
+- それ以外の場所（`x = q`，`[q]`，`"#{q}"`，`q` を返す）は今までどおり E4404
+- `use` でない引数に渡すと，resolve では止めず，型検査の E3001（`expected Int, found use Logger`）になる
+
+テスト
+
+- `runtime::markup::an_effect_alias_is_passed_as_an_argument`（位置，省略形 `drain(q:)`，`x = q` の E4404）
+- 既存の snapshot 3 つ（`effect_alias_diagnostics`，`bound_item_diagnostics`，resolve の `effect_alias_misuse`）から，引数に書いた alias の E4404 が消えた．どれも今回変えた挙動そのもの
+
+仕様に書くこと（`[effect.use]`）
+
+- effect alias は，操作の receiver に加えて，呼び出しの引数として書ける．値は名前 E の capability（`use E` を式に書いたときと同じ）
+- W4401 の「`x <- E` と書く」という help が，引数に渡す場合にも当てはまるようになる
+
+Calyx への効き目
+
+- `play` は，根の Queue を名前付きの item にして `Recorder(root:)` に持たせる回避をしている．今なら名前で与えて `events <- Queue[Event]` を `start(0, events)` に渡せる．例は回避の形のまま残してある
+
+## 5. 部品が使う effect を根まで書く件（実装しなかった）
+
+`fn slow[R]() -> Node[{ Clock, R }]` のように，部品が使う effect を部品の fn の型に書き，その部品を置く部品にも書く必要がある件．
+
+試したこと
+
+- 型注釈を省いて推論させた（`fn slow() { Calyx.component(...) }`）．`slow` は `Node[{ Clock }]` と閉じた集合に推論され，`shelf` の中（`Node[{ State[Shelf], Clock }]` が要る）で E4301 になった
+- markup と関係ない小さな例でも同じ．`fn ticking() { wrap(|| t.tick()) }` は `Box[{ Tick }]` に推論され，`Box[{ Tock, R }]` を取る fn に渡せない．`fn ticking[R]() -> Box[{ Tick, R }]` と書けば通る
+
+原因
+
+- 無名関数の R を，期待された関数型の集合変数（`fn() -> () uses { R }` の R）に入れるとき，推論は集合変数を見つかった集合そのもの（`{ Tick }`）に固定する．「少なくとも Tick を含み，残りは呼び出し側が決める」という開いた形（`{ Tick | ρ }`）を残さない．一般化（`generalize`）は残った集合変数を型引数にするが，この時点で変数はもう閉じている
+- 型引数の制約にも「少なくとも E を含む」と書く手段が無い（`[type.effect-bound]` には `Immediate` しか無い）
+
+実装しなかった理由
+
+- 推論の解き方を変えると，型注釈の無い fn の推論結果と表示が広く変わる．影響を見積もってから proposal にする方がよい
+- 書けば通る．書く量が増えるだけで，できないことは無い
+
+proposal の候補
+
+- 集合変数を下限だけから解くときに，残りを表す新しい集合変数を付けて開いたままにする．型注釈の無い部品の fn が `∀R. fn() -> Node[{ Clock, R }]` に推論される
+- あるいは，名前を付けない集合の型引数を書く構文（`Node[{ Clock, .. }]`）．型引数の宣言を省けるだけで，書く場所は減らない

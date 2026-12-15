@@ -109,9 +109,10 @@ impl Lower<'_, '_> {
             STRING => self.string(node),
             NAME_REF => {
                 let receiver = std::mem::take(&mut self.alias_receiver);
+                let argument = std::mem::take(&mut self.alias_argument);
                 let res = self.name_ref(node);
                 if let Res::Local(local) = res {
-                    if let Some(id) = self.alias_use(local, range, receiver) {
+                    if let Some(id) = self.alias_use(local, range, receiver || argument) {
                         return id;
                     }
                     self.note_use_bound(local, receiver);
@@ -351,7 +352,8 @@ impl Lower<'_, '_> {
     }
 
     /// A reference to `local`, if it is an effect alias: its own `use E`, recorded in
-    /// [`Program::alias_uses`]. Anywhere but the receiver of `x.op(...)` or `x.op` it is E4404;
+    /// [`Program::alias_uses`]. Anywhere but the receiver of `x.op(...)` or `x.op`, or an
+    /// argument of a call written as the bare name (experimental), it is E4404;
     /// it is still lowered to `use E`, so that type checking goes on.
     fn alias_use(&mut self, local: LocalId, range: TextRange, receiver: bool) -> Option<ExprId> {
         let (effect, args) = self.effect_aliases.get(&local)?.clone();
@@ -921,12 +923,19 @@ impl Lower<'_, '_> {
     }
 
     /// The value of the shorthand `name:` of a named argument, short for `name: name`.
-    pub(super) fn punned_value(&mut self, name: &SmolStr, range: TextRange) -> ExprId {
+    /// `argument` when it is the argument of a call (`f(events:)`): an effect alias is allowed
+    /// there (see [`Lower::alias_argument`]).
+    pub(super) fn punned_value(
+        &mut self,
+        name: &SmolStr,
+        range: TextRange,
+        argument: bool,
+    ) -> ExprId {
         let res = self.value(name, range, LOWER_NAME);
         let value = match res {
             Res::Local(local) => {
                 self.note_use_bound(local, false);
-                self.alias_use(local, range, false)
+                self.alias_use(local, range, argument)
             }
             _ => None,
         };
@@ -956,8 +965,13 @@ impl Lower<'_, '_> {
                 };
                 // `NotFound(id:)` is short for `id: id`.
                 let (value, punned) = match arg.children().find(|c| is_expr(c.kind())) {
-                    Some(e) => (self.expr(&e), false),
-                    None => (self.punned_value(&name, range), true),
+                    Some(e) => {
+                        self.alias_argument = e.kind() == NAME_REF;
+                        let value = self.expr(&e);
+                        self.alias_argument = false;
+                        (value, false)
+                    }
+                    None => (self.punned_value(&name, range, true), true),
                 };
                 args.push(Arg {
                     label: Some(label),
@@ -965,7 +979,9 @@ impl Lower<'_, '_> {
                     punned,
                 });
             } else if is_expr(arg.kind()) {
+                self.alias_argument = arg.kind() == NAME_REF;
                 let value = self.expr(&arg);
+                self.alias_argument = false;
                 args.push(Arg {
                     label: None,
                     value,

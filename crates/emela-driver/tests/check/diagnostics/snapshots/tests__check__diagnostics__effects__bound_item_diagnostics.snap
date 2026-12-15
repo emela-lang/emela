@@ -19,23 +19,6 @@ warning[W4401]: `use Db` as an expression is deprecated
 ────╯
    = help: write `x <- Db`, or a named item `with x = H`
 
-error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` can be written
-    ╭─[ main.emel:54:13 ]
-    │
- 54 │     "#{show(d)} #{write_side()}"
-    │             ┬  
-    │             ╰── 
-────╯
-
-error[E4404]: `d` is an effect alias, not a value: only `d.op(...)` and `d.op` can be written
-    ╭─[ main.emel:61:13 ]
-    │
- 61 │     "#{show(d)} #{d.name()}"
-    │             ┬  
-    │             ╰── 
-────╯
-   = help: for a fixed value, use a named item `with x = H`
-
 error[E4301]: effect `Db` is not provided in `main`
     ╭─[ main.emel:27:30 ]
     │
@@ -84,4 +67,4 @@ error[E5003]: effect `Db` cannot be used by a callback of external function `lat
 ────╯
    = help: capture the capability of a named item (`with g = H { ... }`) and call its operations
 
-7 errors, 2 warnings
+5 errors, 2 warnings

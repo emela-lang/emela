@@ -75,7 +75,7 @@ impl Lower<'_, '_> {
                 } else if let Some(hole) = attr.children().find(|c| c.kind() == MARKUP_HOLE) {
                     this.hole_expr(&hole)
                 } else {
-                    this.punned_value(&label.name, name.text_range())
+                    this.punned_value(&label.name, name.text_range(), false)
                 }
             });
             args.push(Arg {

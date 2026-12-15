@@ -48,7 +48,7 @@ impl Lower<'_, '_> {
                     self.type_as_init(before, value.syntax().text_range(), &name);
                     (id, false)
                 }
-                None => (self.punned_value(&name, name_range), true),
+                None => (self.punned_value(&name, name_range, false), true),
             };
             args.push(Arg {
                 label: Some(Label {

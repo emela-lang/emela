@@ -3,15 +3,6 @@ source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
 error[E4404]: `log` is an effect alias, not a value: only `log.op(...)` and `log.op` can be written
-    ╭─[ main.emel:21:8 ]
-    │
- 21 │   keep(log)
-    │        ─┬─  
-    │         ╰─── 
-────╯
-   = help: for a fixed value, use a named item `with x = H`
-
-error[E4404]: `log` is an effect alias, not a value: only `log.op(...)` and `log.op` can be written
     ╭─[ main.emel:22:3 ]
     │
  22 │   log
@@ -37,4 +28,4 @@ error[E2106]: expected effect, found handler `Plain`
     │          ╰──── 
 ────╯
 
-4 errors
+3 errors

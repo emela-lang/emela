@@ -327,3 +327,39 @@ fn main() {
 ";
     assert_eq!(check_codes(&[("app/src/main.emel", src)]), ["W4410"]);
 }
+
+/// An effect alias written as an argument passes the capability of the name E to a `use E`
+/// parameter (experimental, the replacement for `f(use E)`, W4401). Anywhere else but the receiver
+/// of an operation it is still E4404.
+#[test]
+fn an_effect_alias_is_passed_as_an_argument() {
+    let main = "import Std.Console.{Console, SystemConsole}
+import Std.Queue.{Queue}
+
+fn drain(q: use Queue[Int]) -> Int {
+  q.poll() match {
+    Some(n) -> n + drain(q)
+    None -> 0
+  }
+}
+
+fn main() {
+  with SystemConsole, Queue[Int](capacity: 4) {
+    q <- Queue[Int]
+    _ = q.try_offer(1)
+    _ = q.try_offer(2)
+    console <- Console
+    console.print_line(\"#{drain(q)}\")
+    _ = q.try_offer(3)
+    console.print_line(\"#{drain(q:)}\")
+  }
+}
+";
+    let (code, stdout) = run_project("alias-arg", &[("app/src/main.emel", main)]);
+    assert_eq!((code, stdout.as_str()), (0, "3\n3\n"));
+    let codes = check_codes(&[(
+        "app/src/main.emel",
+        "import Std.Queue.{Queue}\n\nfn main() {\n  with Queue[Int](capacity: 4) {\n    q <- Queue[Int]\n    x = q\n    ()\n  }\n}\n",
+    )]);
+    assert!(codes.iter().any(|c| c == "E4404"), "{codes:?}");
+}

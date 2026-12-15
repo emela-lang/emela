@@ -38,6 +38,7 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         member_label: None,
         effect_aliases: FxHashMap::default(),
         alias_receiver: false,
+        alias_argument: false,
         uses: Vec::new(),
         use_binds: FxHashMap::default(),
         region: 0,
@@ -191,6 +192,10 @@ struct Lower<'r, 'a> {
     effect_aliases: FxHashMap<LocalId, (Res, Vec<TypeId>)>,
     /// Set while the base of `x.op` is lowered: a reference to an effect alias is allowed there.
     alias_receiver: bool,
+    /// Set while an argument of a call that is a bare name is lowered: an effect alias is allowed
+    /// there too, and passes the capability of the name E (experimental, the replacement for
+    /// `f(use E)`, W4401).
+    alias_argument: bool,
     /// The `use E` expressions of the item, reported at its end (W4401).
     uses: Vec<DeprecatedUse>,
     /// The variables bound to `use E` in the item ([`UseBind`]).
