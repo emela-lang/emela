@@ -1,0 +1,29 @@
+import Std.Console.{SystemConsole}
+import Std.Clock.{TestClock}
+import Std.Instant
+import Std.State.{State}
+import Calyx.{Clicked, Node, Send, button, column, label, play, text}
+
+type Model(count: Int)
+
+fn counter[R]() -> Node[R] {
+  Calyx.component(Model(count: 0), || {
+    m <- State[Model]
+    <column>
+      <label>Count: #{m.get().count}</label>
+      <button on_click={|| m.update(|x| Model(count: x.count + 1))}>+1</button>
+    </column>
+  })
+}
+
+fn main() {
+  with SystemConsole {
+    start = Instant.from_unix_milliseconds(Int64.from_int(0))
+    (_, _) = State.run(start, || {
+      with TestClock {
+        play(counter(), [Send(Clicked(0, 0)), Send(Clicked(0, 0))])
+      }
+    })
+    ()
+  }
+}

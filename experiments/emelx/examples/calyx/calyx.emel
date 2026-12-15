@@ -1,0 +1,672 @@
+# A tiny UI library and host for `.emelx` with components that hold state.
+#
+# A component is written as `Calyx.component(init, || markup)`. Its state lives in a `State.run`
+# that never leaves the task the component runs in: the closures in its markup use that state,
+# so they cannot outlive the frame of `State.run` (`[effect.escape]`). The node that `component`
+# returns holds only the closure that starts the component (`Mount`); the parent starts it as a
+# task of its own and ends that task when the component leaves the screen.
+#
+# Events go down the tree. The host offers every event to the queue of the root component; each
+# component offers it on to the queues of its children, and handles the events meant for itself.
+# A write to a state is reported at once as a `Wrote` event, so every component draws again the
+# text that read it, wherever the write came from.
+#
+# The screen is a `State[Screen]`: a picture per component, where a child appears as a slot. The
+# host prints it when every task waits (it sleeps on a `TestClock`, which wakes it only then).
+#
+# A node is a flat list of items, not a tree: a type whose type parameter is an effect set
+# cannot refer to itself yet. See NOTES.md.
+
+import Std.Clock.{Clock}
+import Std.Console.{Console}
+import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Task.{Task}
+
+# The tree of components.
+
+## What the host sends down the tree. Every component sees every event.
+pub enum Event {
+  ## A click on the button `index` (in the order the component draws them) of the component
+  ## with the slot.
+  Clicked(Int, Int)
+  ## A state was written: draw again what read it.
+  Wrote(String)
+  ## The component with the slot came onto the screen, or left it.
+  Shown(Int)
+  Hidden(Int)
+}
+
+## One item of a drawn node.
+pub enum Item[R] {
+  Open(String)
+  Close
+  ## Text that can be drawn again: the thunk of a text or hole child.
+  Dynamic(fn() -> String fails {} uses { R })
+  ## The `on_click` of a button. It is evaluated at each click.
+  Click(fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R })
+  ## Work started when the component is mounted, and interrupted when it is unmounted.
+  Work(fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R })
+  ## A component: started with its slot and the queue of its events, it runs until its task is
+  ## interrupted.
+  Mount(
+    fn(Int, use Queue[Event]) -> () fails {} uses { Watch, State[Log], State[Screen], Async, R },
+  )
+  ## The items up to the matching `EndWhen` are on the screen while this is true.
+  When(fn() -> Bool fails {} uses { R })
+  EndWhen
+}
+
+## What markup builds.
+pub type Node[R](items: List[Item[R]], text: Option[String])
+
+## A run of text in markup.
+pub fn text[R](s: String) -> Node[R] {
+  Node(items: [], text: Some(s))
+}
+
+pub fn column[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
+  element("column", [], children)
+}
+
+pub fn row[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
+  element("row", [], children)
+}
+
+pub fn label[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
+  element("label", [], children)
+}
+
+pub fn button[R](
+  on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R },
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  element("button", [Click(on_click)], children)
+}
+
+## Its children are on the screen while `visible` is true. A component among them is started
+## when it comes onto the screen and interrupted when it leaves.
+pub fn show[R](
+  visible: fn() -> Bool fails {} uses { R },
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  Node(items: List.flatten([[When(visible)], items_of(children), [EndWhen]]), text: None)
+}
+
+## Starts `work` when the component is mounted. Unmounting the component interrupts it.
+pub fn spawn[R](work: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }) -> Node[R] {
+  Node(items: [Work(work)], text: None)
+}
+
+fn element[R](
+  tag: String,
+  own: List[Item[R]],
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  Node(items: List.flatten([[Open(tag)], own, items_of(children), [Close]]), text: None)
+}
+
+## Runs each child once. A child that is an element is kept as drawn; a child that is text is
+## kept as its thunk, to be drawn again when what it read changes.
+fn items_of[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> List[Item[R]] uses { R } {
+  List.flat_map(children, |child| {
+    node = child()
+    node.text match {
+      Some(_) -> [Dynamic(|| text_of(child()))]
+      None    -> node.items
+    }
+  })
+}
+
+fn text_of[R](node: Node[R]) -> String {
+  node.text match {
+    Some(s) -> s
+    None    -> ""
+  }
+}
+
+# Components.
+
+## A component whose state starts at `init`. `body` runs once when it is mounted; the markup it
+## returns reads and writes the state with `m <- State[M]`.
+pub fn component[M, R](
+  init: M,
+  body: fn() -> Node[{ State[M], R }] fails {} uses { State[M], R },
+) -> Node[R] {
+  Node(items: [Mount(|slot, events| run_component(slot, events, init, body))], text: None)
+}
+
+fn run_component[M, R](
+  slot: Int,
+  events: use Queue[Event],
+  init: M,
+  body: fn() -> Node[{ State[M], R }] fails {} uses { State[M], R },
+) -> () uses { Watch, State[Log], State[Screen], Async, R } {
+  with Alive(slot:) {
+    State.run(init, || {
+      with Watched[M](name: "model of #{slot}") { mounted(slot, events, body) }
+    })
+    ()
+  }
+}
+
+## A component that can close itself: `Calyx.close(reason)` in its markup ends it. Then its
+## picture is removed and `on_close` is called with the reason.
+pub fn closable[M, A, R](
+  init: M,
+  on_close: fn() -> (fn(A) -> () fails {} uses { R }) fails {} uses { R },
+  body: fn() -> Node[{ State[M], Deferred[A], R }] fails {} uses { State[M], Deferred[A], R },
+) -> Node[R] {
+  Node(items: [Mount(|slot, events| run_closable(slot, events, init, on_close, body))], text: None)
+}
+
+## Closes the component it is called in (see `closable`).
+pub fn close[A](reason: A) -> () uses { Deferred[A] } {
+  closed <- Deferred[A]
+  _ = closed.complete(reason)
+  ()
+}
+
+fn run_closable[M, A, R](
+  slot: Int,
+  events: use Queue[Event],
+  init: M,
+  on_close: fn() -> (fn(A) -> () fails {} uses { R }) fails {} uses { R },
+  body: fn() -> Node[{ State[M], Deferred[A], R }] fails {} uses { State[M], Deferred[A], R },
+) -> () uses { Watch, State[Log], State[Screen], Async, R } {
+  reason = with Alive(slot:) {
+    (reason, _) = State.run(init, || {
+      with Deferred[A], Watched[M](name: "model of #{slot}") {
+        with tasks = Task.Group {
+          tasks.start(|| mounted(slot, events, body))
+          closed <- Deferred[A]
+          closed.await()
+        }
+      }
+    })
+    reason
+  }
+  publish(slot, [])
+  on_close()(reason)
+}
+
+## The trace of a component's lifetime. Its release runs however the component ends, including
+## when its task is interrupted.
+effect Lifetime {
+  fn slot() -> Int
+}
+
+handler Alive(slot: Int): Lifetime {
+  init(slot: Int) {
+    trace("mounted ##{slot}")
+    Self(slot:)
+  }
+  release {
+    trace("unmounted ##{self.slot}")
+  }
+  fn slot() {
+    self.slot
+  }
+}
+
+# Running a component.
+
+## An item as drawn: the text it showed, the names it read, the slot of a component and whether
+## a `When` was true.
+type Drawn[R](item: Item[R], text: String, reads: List[String], slot: Int, on: Bool)
+
+## A child component: its slot and the closure that starts it.
+type Kid[R](
+  slot: Int,
+  start: fn(Int, use Queue[Event]) -> () fails {} uses {
+    Watch,
+    State[Log],
+    State[Screen],
+    Async,
+    R,
+  },
+)
+
+## Draws the view once, starts its work and its children, and handles events until the queue of
+## events closes or the task is interrupted.
+fn mounted[R](slot: Int, events: use Queue[Event], view: fn() -> Node[R] fails {} uses { R })
+  uses { Watch, State[Log], State[Screen], Async, R } {
+  drawn = List.map(view().items, |item| draw(item))
+  publish(slot, drawn)
+  kids = List.filter_map(drawn, |d| {
+    d.item match {
+      Mount(start) -> Some(Kid(slot: d.slot, start:))
+      _            -> None
+    }
+  })
+  visible = visible_slots(drawn)
+  with acts = Task.Group {
+    List.each(
+      List.filter_map(drawn, |d| {
+        d.item match {
+          Work(work) -> Some(work)
+          _          -> None
+        }
+      }),
+      |work| {
+        act = work()
+        acts.start(act)
+        ()
+      },
+    )
+    relay(events, kids, visible, |input| {
+      serve(slot, input, drawn, |act| {
+        acts.start(act)
+        ()
+      })
+    })
+  }
+}
+
+## Offers each event to every child and then to `own`. The child at the head runs in a task of a
+## group of its own while it is on the screen, so that hiding it interrupts it.
+fn relay[R, S](
+  input: use Queue[Event],
+  kids: List[Kid[R]],
+  visible: List[Int],
+  own: fn(use Queue[Event]) -> () fails {} uses { S },
+) -> () uses { Watch, State[Log], State[Screen], Async, R, S } {
+  kids match {
+    [] -> own(input)
+    [kid, ..rest] -> {
+      with next = Queue[Event](capacity: 64), tasks = Task.Group {
+        tasks.start(|| relay(next, rest, visible, own))
+        level(input, next, kid, List.any(visible, |k| k == kid.slot))
+      }
+    }
+  }
+}
+
+fn level[R](input: use Queue[Event], next: use Queue[Event], kid: Kid[R], on: Bool)
+  uses { Watch, State[Log], State[Screen], Async, R } {
+  again = if on {
+    with own = Queue[Event](capacity: 64), tasks = Task.Group {
+      start = kid.start
+      tasks.start(|| start(kid.slot, own))
+      pump_shown(input, next, own, kid.slot)
+    }
+  } else {
+    pump_hidden(input, next, kid.slot)
+  }
+  if again {
+    level(input, next, kid, !on)
+  } else {
+    ()
+  }
+}
+
+## Passes events on while the child is on the screen. True when it leaves, False when the
+## events end.
+fn pump_shown(
+  input: use Queue[Event],
+  next: use Queue[Event],
+  own: use Queue[Event],
+  slot: Int,
+) -> Bool uses { Async } {
+  event = Some(input.take()) escape {
+    QueueClosed -> None
+  }
+  event match {
+    None -> {
+      next.close()
+      own.close()
+      False
+    }
+    Some(e) -> {
+      _ = next.try_offer(e)
+      e match {
+        Hidden(k) where k == slot -> True
+        _ -> {
+          _ = own.try_offer(e)
+          pump_shown(input, next, own, slot)
+        }
+      }
+    }
+  }
+}
+
+## Passes events on while the child is not on the screen. True when it comes onto the screen.
+fn pump_hidden(input: use Queue[Event], next: use Queue[Event], slot: Int) -> Bool uses { Async } {
+  event = Some(input.take()) escape {
+    QueueClosed -> None
+  }
+  event match {
+    None -> {
+      next.close()
+      False
+    }
+    Some(e) -> {
+      _ = next.try_offer(e)
+      e match {
+        Shown(k) where k == slot -> True
+        _                        -> pump_hidden(input, next, slot)
+      }
+    }
+  }
+}
+
+## Handles the events meant for this component until the queue closes.
+fn serve[R, S](
+  slot: Int,
+  input: use Queue[Event],
+  drawn: List[Drawn[R]],
+  start: fn(fn() -> () fails {} uses { R }) -> () fails {} uses { S },
+) -> () uses { Watch, State[Log], State[Screen], Async, R, S } {
+  event = Some(input.take()) escape {
+    QueueClosed -> None
+  }
+  event match {
+    None    -> ()
+    Some(Clicked(target, i)) -> {
+      if target == slot {
+        List.get(clicks(drawn), i) match {
+          Some(on_click) -> start(on_click())
+          None           -> ()
+        }
+      } else {
+        ()
+      }
+      serve(slot, input, drawn, start)
+    }
+    Some(Wrote(name)) -> {
+      updated = List.map(drawn, |d| refresh(d, name))
+      before = visible_slots(drawn)
+      after = visible_slots(updated)
+      w <- Watch
+      List.each(after, |k| {
+        if List.any(before, |b| b == k) {
+          ()
+        } else {
+          w.post(Shown(k))
+        }
+      })
+      List.each(before, |k| {
+        if List.any(after, |a| a == k) {
+          ()
+        } else {
+          w.post(Hidden(k))
+        }
+      })
+      publish(slot, updated)
+      serve(slot, input, updated, start)
+    }
+    Some(_) -> serve(slot, input, drawn, start)
+  }
+}
+
+## Draws an item, recording what it reads. A component gets a new slot.
+fn draw[R](item: Item[R]) -> Drawn[R] uses { State[Log], State[Screen], R } {
+  take_reads()
+  item match {
+    Dynamic(f) -> {
+      text = f()
+      Drawn(item:, text:, reads: take_reads(), slot: 0, on: True)
+    }
+    When(f) -> {
+      on = f()
+      Drawn(item:, text: "", reads: take_reads(), slot: 0, on:)
+    }
+    Mount(_) -> Drawn(item:, text: "", reads: [], slot: new_slot(), on: True)
+    _        -> Drawn(item:, text: "", reads: [], slot: 0, on: True)
+  }
+}
+
+## Draws again an item that read the name.
+fn refresh[R](d: Drawn[R], name: String) -> Drawn[R] uses { State[Log], State[Screen], R } {
+  if List.any(d.reads, |r| r == name) {
+    again = draw(d.item)
+    Drawn(item: d.item, text: again.text, reads: again.reads, slot: d.slot, on: again.on)
+  } else {
+    d
+  }
+}
+
+fn clicks[R](
+  drawn: List[Drawn[R]],
+) -> List[fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }] {
+  List.filter_map(drawn, |d| {
+    d.item match {
+      Click(f) -> Some(f)
+      _        -> None
+    }
+  })
+}
+
+## The slots of the components on the screen: those not inside a `When` that is false.
+fn visible_slots[R](drawn: List[Drawn[R]]) -> List[Int] {
+  (_, slots) = List.fold(drawn, ([], []), |acc, d| {
+    (stack, slots) = acc
+    d.item match {
+      When(_) -> ([d.on, ..stack], slots)
+      EndWhen -> (List.tail(stack), slots)
+      Mount(_) -> {
+        if List.all(stack, |b| b) {
+          (stack, List.append(slots, [d.slot]))
+        } else {
+          (stack, slots)
+        }
+      }
+      _       -> (stack, slots)
+    }
+  })
+  slots
+}
+
+# The screen.
+
+## The picture of each component, and the lines of the lifetimes.
+pub type Screen(next: Int, entries: List[Entry], trace: List[String])
+
+pub type Entry(slot: Int, parts: List[Part])
+
+pub enum Part {
+  Text(String)
+  Slot(Int)
+}
+
+fn new_slot() -> Int uses { State[Screen] } {
+  screen <- State[Screen]
+  s = screen.get()
+  screen.set(Screen(next: s.next + 1, entries: s.entries, trace: s.trace))
+  s.next
+}
+
+fn trace(line: String) -> () uses { State[Screen] } {
+  screen <- State[Screen]
+  screen.update(|s| Screen(next: s.next, entries: s.entries, trace: List.append(s.trace, [line])))
+}
+
+## Puts the picture of the component with the slot on the screen.
+fn publish[R](slot: Int, drawn: List[Drawn[R]]) -> () uses { State[Screen] } {
+  parts = picture(slot, drawn)
+  screen <- State[Screen]
+  screen.update(|s| {
+    others = List.filter(s.entries, |e| e.slot != slot)
+    Screen(next: s.next, entries: [Entry(slot:, parts:), ..others], trace: s.trace)
+  })
+}
+
+## What is on the screen of a component. A button shows `#slot.index`, which `Clicked` takes.
+fn picture[R](slot: Int, drawn: List[Drawn[R]]) -> List[Part] {
+  (_, _, parts) = List.fold(drawn, ([], 0, []), |acc, d| {
+    (stack, clicked, parts) = acc
+    seen = List.all(stack, |b| b)
+    d.item match {
+      When(_) -> ([d.on, ..stack], clicked, parts)
+      EndWhen -> (List.tail(stack), clicked, parts)
+      Click(_) -> {
+        if seen {
+          (stack, clicked + 1, List.append(parts, [Text("##{slot}.#{clicked}")]))
+        } else {
+          (stack, clicked + 1, parts)
+        }
+      }
+      _ -> {
+        if seen {
+          (stack, clicked, List.append(parts, part(d)))
+        } else {
+          (stack, clicked, parts)
+        }
+      }
+    }
+  })
+  parts
+}
+
+fn part[R](d: Drawn[R]) -> List[Part] {
+  d.item match {
+    Open(tag)  -> [Text("[#{tag}")]
+    Close      -> [Text("]")]
+    Dynamic(_) -> [Text(d.text)]
+    Mount(_)   -> [Slot(d.slot)]
+    _          -> []
+  }
+}
+
+## The screen as text, from the component with the slot.
+pub fn render(screen: Screen, slot: Int) -> String {
+  List.find(screen.entries, |e| e.slot == slot) match {
+    None -> ""
+    Some(e) -> {
+      words = List.map(e.parts, |p| {
+        p match {
+          Text(s) -> s
+          Slot(k) -> render(screen, k)
+        }
+      })
+      List.join(List.filter(words, |w| w != ""), " ")
+    }
+  }
+}
+
+# Observing state.
+
+## What the host wants to hear about a state.
+pub effect Watch {
+  fn read(name: String) -> ()
+  fn wrote(name: String) -> ()
+  ## Sends an event down the tree from the root.
+  fn post(event: Event) -> ()
+}
+
+## A handler of `State` that forwards to the `State` outside it and reports reads and writes.
+pub handler Watched[S](name: String): State[S] {
+  init(name: String) { Self(name:) }
+  fn get() {
+    outer <- State[S]
+    w <- Watch
+    w.read(self.name)
+    outer.get()
+  }
+  fn set(value) {
+    outer <- State[S]
+    w <- Watch
+    outer.set(value)
+    w.wrote(self.name)
+  }
+  fn update(f) {
+    outer <- State[S]
+    w <- Watch
+    outer.update(f)
+    w.wrote(self.name)
+  }
+}
+
+## The names read since the drawing of an item began.
+pub type Log(reads: List[String])
+
+## Records reads for the drawing in progress, and sends each write down the tree at once.
+handler Recorder(root: use Queue[Event]): Watch {
+  init(root: use Queue[Event]) { Self(root:) }
+  fn read(name) {
+    log <- State[Log]
+    log.update(|l| Log(reads: [name, ..l.reads]))
+  }
+  fn wrote(name) {
+    _ = self.root.try_offer(Wrote(name))
+    ()
+  }
+  fn post(event) {
+    _ = self.root.try_offer(event)
+    ()
+  }
+}
+
+fn take_reads() -> List[String] uses { State[Log] } {
+  log <- State[Log]
+  reads = log.get().reads
+  log.set(Log(reads: []))
+  reads
+}
+
+# The host.
+
+## A step of a script that plays the part of the user.
+pub enum Step {
+  ## Offer the event, then print the screen when every task waits.
+  Send(Event)
+  ## Let the time pass, then print the screen.
+  Wait(Int)
+}
+
+## Mounts `root` as the component with slot 0, prints the screen, then plays the script.
+pub fn play[R](root: Node[R], script: List[Step]) -> ()
+  uses { Console, Clock, Async, R } {
+  (_, _) = State.run(Log(reads: []), || {
+    State.run(Screen(next: 1, entries: [], trace: []), || {
+      with events = Queue[Event](capacity: 256) {
+        with Recorder(root: events), tasks = Task.Group {
+          List.each(root.items, |item| {
+            item match {
+              Mount(start) -> {
+                tasks.start(|| start(0, events))
+                ()
+              }
+              _ -> ()
+            }
+          })
+          settle(1, "mount")
+          List.each(script, |step| {
+            step match {
+              Send(e) -> {
+                _ = events.try_offer(e)
+                settle(1, show_event(e))
+              }
+              Wait(ms) -> settle(ms, "wait #{ms}ms")
+            }
+          })
+        }
+      }
+    })
+  })
+  ()
+}
+
+## Waits until every task waits (and at least `ms` of virtual time), then prints the trace and
+## the screen.
+fn settle(ms: Int, title: String) -> () uses { Console, Clock, State[Screen] } {
+  clock <- Clock
+  console <- Console
+  screen <- State[Screen]
+  clock.sleep(ms)
+  s = screen.get()
+  console.print_line("#{title}:")
+  List.each(s.trace, |line| console.print_line("  #{line}"))
+  console.print_line("  #{render(s, 0)}")
+  screen.set(Screen(next: s.next, entries: s.entries, trace: []))
+}
+
+fn show_event(e: Event) -> String {
+  e match {
+    Clicked(slot, i) -> "click ##{slot}.#{i}"
+    Wrote(name)      -> "wrote #{name}"
+    Shown(slot)      -> "show ##{slot}"
+    Hidden(slot)     -> "hide ##{slot}"
+  }
+}

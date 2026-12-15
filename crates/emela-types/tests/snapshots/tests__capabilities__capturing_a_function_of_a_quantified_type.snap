@@ -1,0 +1,12 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\nfn later[S](f: fn() -> Int uses { S }) -> Int uses { S } {\n  f()\n}\n\nfn relay[S](c: use Counter, own: fn(use Counter) -> Int uses { S }) -> Int uses { S } {\n  later(|| own(c))\n}\n\nfn main() {\n  with Plain, c = Counters.Open(1) {\n    _ = relay(c, |d| d.next())\n    ()\n  }\n}\n\"#)"
+---
+later: ∀ S, E(f). fn(fn() -> Int fails E(f) uses { S }) -> Int fails E(f) uses { S }
+  f: fn() -> Int fails '1 uses { '0 }
+relay: ∀ S, E(own). fn(use Counter, fn(use Counter) -> Int fails E(own) uses { S }) -> Int fails E(own) uses { S, c }
+  c: use Counter
+  own: fn(use Counter) -> Int fails '2 uses { '0 }
+main: fn() -> ()
+  c: use Counter
+  d: use Counter

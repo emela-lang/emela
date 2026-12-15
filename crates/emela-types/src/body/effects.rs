@@ -761,12 +761,24 @@ impl BodyInfer<'_> {
 /// Adds the capabilities that `ty` records to `out` (`[effect.use]`): the sets of its capability
 /// types and capability-bound types, and the capabilities in the R of its function types. In R,
 /// the name of an effect is the effect.
+///
+/// A quantified set (`CapId::Quant`) is bound by the function type it is written in (`fn(use
+/// E) -> ...`): it stands for whatever capability a caller passes, not for one the value holds,
+/// so it is not recorded.
 fn caps_in(ty: &Ty, out: &mut Row) {
+    let held = |e: &RowElem| !matches!(e, RowElem::Cap(c) if matches!(c.id, CapId::Quant(_)));
     match ty {
-        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => out.extend(&caps.names_as_effects()),
+        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => {
+            for e in caps.names_as_effects().elems().iter().filter(|e| held(e)) {
+                out.insert(e.clone());
+            }
+        }
         Ty::Fn(f) => {
             for c in f.uses.caps() {
-                out.insert(RowElem::Cap(c.clone()));
+                let e = RowElem::Cap(c.clone());
+                if held(&e) {
+                    out.insert(e);
+                }
             }
         }
         _ => {}

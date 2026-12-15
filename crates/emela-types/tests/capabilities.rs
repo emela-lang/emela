@@ -190,6 +190,29 @@ fn not_quantified() -> Int {
 "#));
 }
 
+/// A closure that captures a function of a quantified type records no capability for it: the
+/// quantified set stands for what a caller passes, not for a capability the function holds
+/// (`[type.rules]`). Calling it inside the closure puts the argument's set in the closure's R.
+#[test]
+fn capturing_a_function_of_a_quantified_type() {
+    insta::assert_snapshot!(run(r#"
+fn later[S](f: fn() -> Int uses { S }) -> Int uses { S } {
+  f()
+}
+
+fn relay[S](c: use Counter, own: fn(use Counter) -> Int uses { S }) -> Int uses { S } {
+  later(|| own(c))
+}
+
+fn main() {
+  with Plain, c = Counters.Open(1) {
+    _ = relay(c, |d| d.next())
+    ()
+  }
+}
+"#));
+}
+
 /// A capability type written in a field gives the type a hidden set, decided when a value is
 /// made: a record of capabilities of two `with`s records both, and cannot leave either
 /// (`[type.rules]`, E4405). The hidden sets are not shown.

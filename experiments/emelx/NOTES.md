@@ -247,3 +247,34 @@ pub fn component[M, R](init: M, body: fn() -> Node[R] fails {} uses { State[M], 
 - 型の制限（Node[R] の自己参照）でも `[task.group]` でもない．「部品は 1 回呼んで値を返す」形そのものが，状態を持つ部品と両立しない
 
 この結果から，部品は前回の protos のとおり「mount の間返らない fn」でなければならない．`component` は値を返す前に `State.run` を抜けてはいけない．次の節で，部品ごとに task を立て，その task の中で `State.run` を回し続ける形を試す．
+
+## 2. component を足した（TASK-2 の 1）
+
+場所は `examples/calyx/calyx.emel`（モジュール `Calyx`）．前の `examples/counter/ui.emel` は既存のテストが使っているので残した．
+
+形
+
+- `component(init, body)` が返す Node は `Mount` の項目 1 つだけを持つ．`Mount` は「slot の番号とイベントの Queue を受けて，外されるまで返らない closure」
+- 親は描くときに `Mount` を見つけると，その子を自分の task として動かす．子の closure の中で `State.run(init, ...)` と `Watched` を開き，body を呼び，描いてイベントを待ち続ける．body の closure は子の task の外へ出ない．だから `[effect.escape]` に当たらない
+- `component` の型は `component[M, R](init: M, body: fn() -> Node[{ State[M], R }] fails {} uses { State[M], R }) -> Node[R]`．返り値の型から `State[M]` が消える．書き手が書くのは `Calyx.component(Model(count: 0), || { m <- State[Model] ... })` だけ
+- イベントは木を下る．host は根の部品の Queue に送り，各部品は受けたイベントを子の Queue へそのまま渡し，自分宛て（`Clicked(slot, i)`）だけを処理する
+- 状態への書き込みは `Watched` → `Recorder` がその場で `Wrote(name)` を根に送る．どの部品も，その名前を読んだテキストだけを描き直す．どこで書いたか（子が親の状態を書いた場合も）によらず描き直しが届く
+- 画面は `State[Screen]`．部品ごとの絵を持ち，子は絵の中の slot として現れる．host（`play`）は `TestClock` で眠り，全部の task が待ちに入ったときだけ起きて画面を出す．これでイベントごとの出力が決まった順になる
+- 状態の名前は部品ごとに `model of <slot>` にした．`Model` という型名は部品ごとに違っても，名前で区別しないと描き直しが混ざる
+
+通らなかった箇所と原因
+
+- 型検査の誤り（言語の規則ではない）．`fn(use Queue[Event]) -> ()` のように `use` の引数を持つ関数型の値を closure が捕まえると，その関数型が束縛している集合まで closure の R に入り，E4405「a function of a quantified type cannot return what it receives」になった．`[type.rules]` では，この集合は関数型で束縛されていて，値が持つ capability ではない
+  - 再現：`fn relay[S](c: use Counter, own: fn(use Counter) -> Int uses { S }) -> Int uses { S } { later(|| own(c)) }`
+  - 直した．`emela-types` の `caps_in`（捕まえた値の型から capability を集める関数）が `CapId::Quant` を集めないようにした．テスト `capabilities::capturing_a_function_of_a_quantified_type` を足した．main に戻すなら単独の fix の PR にできる
+- 名前で与えた capability を `use` の引数に渡す書き方が，非推奨の `use Queue[Event]` しかない．help が勧める `x <- Queue[Event]`（effect alias は値ではない，E4404）も名前付きの item（名前で与えなくなる）も代わりにならない．根の Queue を名前付きの item にし，それを持つ handler（`Recorder(root: use Queue[Event])`）を通して送る形に変えて回避した
+
+実行結果（`emela run examples/calyx/main.emelx`）
+
+```text
+mount:
+  mounted #0
+  [column [label Count: 0 ] [button #0.0 +1 ] ]
+click #0.0:
+  [column [label Count: 1 ] [button #0.0 +1 ] ]
+```
