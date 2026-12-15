@@ -551,8 +551,8 @@ pub enum SymbolKind {
 
 /// Declarations in source order. Declarations that parsed are returned even with syntax errors;
 /// those whose name cannot be read are skipped.
-pub fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
-    let parse = emela_syntax::parse(text);
+pub fn document_symbols(path: &std::path::Path, text: &str) -> Vec<DocumentSymbol> {
+    let parse = emela_syntax::parse_path(path, text);
     parse
         .tree()
         .items()
@@ -604,7 +604,7 @@ pub fn workspace_symbols(analysis: &Analysis, query: &str) -> Vec<WorkspaceSymbo
             continue;
         }
         flatten(
-            document_symbols(analysis.sources[file].text()),
+            document_symbols(analysis.sources[file].path(), analysis.sources[file].text()),
             file,
             &analysis.module(module).name.to_string(),
             &query,

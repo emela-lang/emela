@@ -30,7 +30,7 @@ pub fn document_links(fs: &dyn FileSystem, path: &Path, text: &str) -> Vec<Docum
     let Some(dir) = path.parent() else {
         return Vec::new();
     };
-    let root = emela_syntax::parse(text).syntax();
+    let root = emela_syntax::parse_path(path, text).syntax();
     root.descendants()
         .filter_map(ast::Annotation::cast)
         .filter(|annotation| annotation.name().is_some_and(|n| n.text() == "external"))

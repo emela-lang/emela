@@ -23,7 +23,7 @@ pub(super) fn quickfixes(
     range: TextRange,
 ) -> Vec<CodeAction> {
     let text = analysis.sources[file].text();
-    let tree = emela_syntax::parse(text).tree();
+    let tree = emela_syntax::parse_path(analysis.sources[file].path(), text).tree();
     let mut actions = Vec::new();
     for diagnostic in &analysis.diagnostics {
         let Some(Location::Span(span)) = diagnostic.location else {

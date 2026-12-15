@@ -530,3 +530,10 @@ wait 5000ms:                3 秒で時間切れ
 - `emela-pome` の `lock::external_files` が `.emel` だけを見ていたので，`.emelx` に `@external` を書いても `Pome.lock` の `external` に載らなかった（最初の実験の問い 7 の「残った穴」）
 - `.emelx` も見るようにした．テスト `lock::tests::lists_files_with_external` に `.emelx` の例を足した
 - 走査は字句解析をせず行頭だけを見る．`.emelx` では markup のテキストの行が `@external` で始まっても数える．載せすぎる側に倒れるだけで，載せ漏れは起きない
+
+## 2. IDE の機能をすべて `.emelx` を markup として読ませる
+
+- 最初の実験では，document symbol，folding，selection range，inlay hint，補完の import 読み，quick fix，`emela doc`，document link がまだ `parse` で読み直していた（問い 8）．markup の中の `#` をコメントと読むなど，木がずれていた
+- どれもファイルのパスを受け取り `parse_path` で読むようにした．テキストだけを受け取っていた公開関数（`folding_ranges`，`selection_ranges`，`document_symbols`）は引数にパスを足し，LSP の呼び出し側でパスを渡す
+- テスト `ide::navigation::emelx_text_is_not_a_comment`．同じテキストを `.emel` として読むと `# one` `# two` がコメントの fold になり，`.emelx` として読むとならない．markup の後の fn も document symbol に出る
+- `parse` が残るのは core の読み込み（`parse_core`，core は `.emel` だけ）とテストだけ

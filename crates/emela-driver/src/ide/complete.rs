@@ -83,6 +83,7 @@ pub(crate) fn complete(
         program,
         analysis,
         module,
+        path: analysis.sources[file].path(),
         text,
         docs: crate::ide::documentation::Documentation::default(),
     };
@@ -275,6 +276,7 @@ struct Context<'a> {
     program: &'a TypedProgram,
     analysis: &'a Analysis,
     module: ModuleId,
+    path: &'a std::path::Path,
     text: &'a str,
     docs: crate::ide::documentation::Documentation,
 }
@@ -365,7 +367,7 @@ impl Context<'_> {
 
     /// The module `B` brought in by this file's `import A.B`.
     fn imported_module(&self, alias: &str) -> Option<ModuleId> {
-        imports(self.text)
+        imports(self.path, self.text)
             .into_iter()
             .find(|(path, _)| path.last() == alias)
             .and_then(|(path, _)| self.analysis.modules.lookup(&path))
@@ -609,7 +611,7 @@ impl Context<'_> {
                 }
             }
         }
-        let imports = imports(self.text);
+        let imports = imports(self.path, self.text);
         for (path, names) in &imports {
             let Some(target) = self.analysis.modules.lookup(path) else {
                 continue;
@@ -684,7 +686,7 @@ impl Context<'_> {
                 })
             })
         };
-        self.modules(&imports(self.text), Some(&has_types))
+        self.modules(&imports(self.path, self.text), Some(&has_types))
     }
 
     /// Definitions without a kind (impls and their functions, type parameters) are not offered. A constructor named
@@ -1126,8 +1128,8 @@ fn module_of(analysis: &Analysis, file: FileId) -> Option<ModuleId> {
 }
 
 /// The file's imports: module names and the names listed in braces.
-fn imports(text: &str) -> Vec<(ModuleName, Vec<String>)> {
-    emela_syntax::parse(text)
+fn imports(path: &std::path::Path, text: &str) -> Vec<(ModuleName, Vec<String>)> {
+    emela_syntax::parse_path(path, text)
         .tree()
         .imports()
         .filter_map(|import| {

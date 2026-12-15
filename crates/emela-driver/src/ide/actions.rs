@@ -238,11 +238,14 @@ struct Names<'a> {
 
 impl<'a> Names<'a> {
     fn new(program: &'a TypedProgram, analysis: &'a Analysis, module: ModuleId) -> Self {
-        let text = analysis
+        let imported = analysis
             .files
             .get(module)
-            .map_or("", |&file| analysis.sources[file].text());
-        let imported = emela_syntax::parse(text)
+            .map(|&file| {
+                let source = &analysis.sources[file];
+                emela_syntax::parse_path(source.path(), source.text())
+            })
+            .unwrap_or_else(|| emela_syntax::parse(""))
             .tree()
             .imports()
             .filter_map(|import| {

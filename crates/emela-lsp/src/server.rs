@@ -725,7 +725,7 @@ where
         let path = self.path_of(uri)?;
         let text = self.fs.read_to_string(&path).ok()?;
         let index = line_index::LineIndex::new(&text);
-        let symbols = emela_driver::document_symbols(&text)
+        let symbols = emela_driver::document_symbols(&path, &text)
             .iter()
             .map(|symbol| convert::document_symbol(&index, symbol))
             .collect();
