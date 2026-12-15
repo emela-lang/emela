@@ -709,7 +709,7 @@ impl<'a> BodyInfer<'a> {
     }
 
     /// For an inner handler, the E its init may have: the `fails` of its handler member.
-    pub(super) fn inner_init_fails(&self, handler: DefId) -> Option<Row> {
+    pub(super) fn inner_init_fails(&mut self, handler: DefId) -> Option<Row> {
         let Some(Item::Handler(item)) = self.program.item(handler) else {
             return None;
         };

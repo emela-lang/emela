@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "render_bodies(r#\"\neffect Log {\n  fn write(s: String) -> ()\n}\n\neffect Box[T] {\n  fn get() -> T\n}\n\neffect ParamFails[E] {\n  handler Open(f: fn() -> () fails E): Log\n}\n\neffect ParamUses[R] {\n  handler Open(f: fn() -> () uses R): Log\n}\n\neffect ArgFails[E] {\n  handler Open(): Box[fn() -> () fails E]\n}\n\neffect ArgUses[R] {\n  handler Open(): Box[fn() -> () uses R]\n}\n\neffect Single[E] {\n  handler Open(x: E, f: fn() -> () fails E): Log\n}\n\"#)"
+---
+`E` EffectParamNotType { effect: "ParamFails", param: "E" }
+`R` EffectParamNotType { effect: "ParamUses", param: "R" }
+`E` EffectParamNotType { effect: "ArgFails", param: "E" }
+`R` EffectParamNotType { effect: "ArgUses", param: "R" }
