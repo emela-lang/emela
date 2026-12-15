@@ -36,8 +36,9 @@ flag() {
   fi
 }
 
-# Anything but the files that no build or test reads. The flake has its own jobs.
-flag code -v '(\.md$|^nix/|^flake\.(nix|lock)$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/|^tools/spec/|^scripts/spec$)'
+# Anything but the files that no build or test reads. spec/ is read only by tools/spec, which the
+# `spec` job checks. The flake has its own jobs.
+flag code -v '(\.md$|^spec/|^nix/|^flake\.(nix|lock)$|^docs/|^editors/|^LICENSE$|^\.github/ISSUE_TEMPLATE/|^\.github/CODEOWNERS$|^\.claude/skills/|^tools/spec/|^scripts/spec$)'
 # The specification and the tool that checks it.
 flag spec '^(spec/|tools/spec/|scripts/spec$)'
 # The tree-sitter grammar, its editor queries, and the Emela files it must parse.
