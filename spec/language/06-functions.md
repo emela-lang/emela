@@ -60,7 +60,17 @@ pairs: List[(String, Int)] = List.zip(names, scores)
 - A binding is written `pattern = expr`. There is no declaration keyword. A local fn (6.9) is also a binding of its name.
 - Variables are immutable, and there is no reassignment. Binding the same name again makes the new binding visible from then on.
 - A binding pattern is limited to patterns that always match. The same holds for parameter patterns of anonymous functions and of fns in impls and handlers (6.1). Matching that can fail is written with match. The check is the same as the exhaustiveness check (6.5), and the error shows examples of the missing patterns.
+- Experimental (`ensure`). Matching that can fail can also be written with an ensure statement (`[fn.ensure]`).
 - The value of a block `{ ... }` is the value of its last expression.
+- The statements after a statement in the same block are its rest, and a statement that is not the last of its block is an operation on its rest: the statement and its rest `S` are the same as a match on the value of the statement, and the statement decides which arms hold `S`:
+
+| Statement | Same as | `S` runs |
+|---|---|---|
+| An expression `e` | `e match { _ -> { S } }` | Always. The value of `e` is discarded |
+| A binding `P = e` | `e match { P -> { S } }` | Always, because `P` always matches |
+
+- So the names that a binding binds are visible in its rest, and an if or a match written as a statement does not hold its rest: the rest runs after it, whichever branch ran. A local fn is a binding of its name whose name is also visible in its own body (6.9).
+- Experimental (`ensure`). An ensure statement is the statement whose match has an arm without `S` (`[fn.ensure]`).
 - Bindings inside a block are not generalized, and neither are local fns. Only top-level functions and consts are polymorphic.
 - A binding of an anonymous function (`f = |x| x + 1`) is not generalized, is called with positional arguments only (6.2), and cannot refer to itself, because the name is visible only after the binding.
 - An anonymous function written as a statement that is not the last statement of its block is a compile error (E1112). Its value is always discarded, so it is never useful. A line that starts with `||` starts such an anonymous function (2.5), so the rule also keeps `x = a⏎|| b`, which once bound `a || b`, from binding `a` and dropping `|| b`.
@@ -200,6 +210,8 @@ The tail positions are the following.
 
 An if, `&&` and `||` are evaluated as a match (`[fn.if]`, `[fn.operator]`), so both branches of an if in tail position and the right-hand side of `&&` and `||` in tail position are also tail positions.
 
+Experimental (`ensure`). An ensure statement and the rest of its block are evaluated as an if or a match (`[fn.ensure]`), so in a block in tail position, the last expression of the rest and the last expression of the instead block are also tail positions.
+
 - Experimental (`option-error-operators`). The operand of postfix `!` is not a tail position, because the match on its value runs after it. The operand of postfix `?` or `?T?` is inside the target of the escape that the operator stands for (`[error.escape]`), so it is not a tail position either, and the linter treats a call there as a call inside the target of an escape. A call to the name of a loop expression in any of these operands is E3111 (`onto(..)!`, `onto(..)?`, `onto(..)?T?`).
 
 The following are not tail positions.
@@ -248,3 +260,38 @@ pub fn range(from: Int, to: Int) -> List[Int] {
 - A local fn is a binding, and follows the shadowing rules of 6.3. A later binding or local fn of the same name hides it. Inside its body, its name refers to itself unless a parameter of the same name hides it. It can hide a top-level fn or an imported name of the same name inside the block. None of these is warned about.
 - A local fn is not generalized (6.3). The type parameters of the enclosing fn can be written in its signature and body.
 - A local fn is not found by a method call (9.4), and cannot be called from a test (13.1), because its name is visible only inside its block.
+
+## 6.10 ensure `[fn.ensure]`
+
+```emel
+fn build[K, V](pairs: List[(K, V)], count: Int) -> (Map[K, V], List[(K, V)]) {
+  ensure count > 0 instead { (Empty, pairs) }
+  left_count = (count - 1) / 2
+  (left, rest) = build(pairs, left_count)
+  ensure [(key, value), ..after] = rest instead { panic("Map: build ran out of pairs") }
+  (right, remaining) = build(after, count - 1 - left_count)
+  (node(key, value, left, right), remaining)
+}
+```
+
+- Experimental (`ensure`). An ensure statement is written `ensure c instead { B }` (the Bool form), or `ensure P = v instead { B }` or `ensure P = v where g instead { B }` (the pattern form) (`[grammar.expr]`). The pattern form is a binding whose pattern need not match, and the instead block is the value of the block when it does not, in place of the rest. Apart from the expected type Bool of `c` (`[fn.if]`), the Bool form is the pattern form with the pattern `True` and the value `c`.
+- Experimental (`ensure`). When `c` is `True`, or when `v` matches `P` and `g` is `True`, the statements after it in the same block run, with the names of `P` bound. Otherwise the block ends with the value of `B`. The condition is therefore guaranteed to the rest, which is the part of the block in which the names of a binding written in its place would be visible (`[fn.block]`).
+- Experimental (`ensure`). The statements after an ensure statement in the same block are its rest. An ensure statement and its rest are the same as the following expression, which takes their place as the last statement of the block. `c`, `P`, `v` and `g` are as written, `B` is the contents of the instead block, and `S` is the rest.
+
+| Form | Same as |
+|---|---|
+| `ensure c instead { B }` | `if c { S } else { B }` |
+| `ensure P = v instead { B }` | `v match { P -> { S } ⏎ _ -> { B } }` |
+| `ensure P = v where g instead { B }` | `v match { P where g -> { S } ⏎ _ -> { B } }` |
+
+- Experimental (`ensure`). A block with several ensure statements is rewritten from the last one to the first, which gives nested if and match expressions.
+- Experimental (`ensure`). An ensure statement leaves only the block it is written in. It can be written in any block, for example the body of any function (a fn, a local fn, a fn of an impl or a handler, an init), of a loop expression or of a with, an anonymous function or an arm whose body is a block, the blocks of an if, the instead block of another ensure statement, and a block expression. In the outermost block of a function body, ending the block ends the call of the function. In any other block, the statements after that block run: in an arm of a match whose value is bound, the bound value is `B`.
+- Experimental (`ensure`). An ensure statement in the outermost block of the body of a loop expression ends the loop expression with `B`, as the branch `{ acc }` of the if in the example of `[fn.loop]` does. It is the same rewrite, not a new way to leave a loop.
+- Experimental (`ensure`). An ensure statement written as the last statement of its block is a compile error (E1116), because it has no rest.
+- Experimental (`ensure`). The names bound by `P` are visible in `g` and in the rest. They are not visible in `v` or in `B`. A name of `P` hides the same name from then on, as a binding does (`[fn.block]`).
+- Experimental (`ensure`). The rewrite gives the following rules.
+  - The condition `c` is a position with the expected type Bool (`[type.rules]`), so its type is Bool or Never (`[fn.if]`). So is the guard `g` (`[fn.match]`).
+  - `B` and the rest are the branches of the same if or match, so both have the type of the block. Either MAY have type Never (`fail`, `panic`). `B` does not give a value to the names of `P`: `ensure Some(x) = opt instead { 0 }` ends the block with `0`, and does not bind `x` to `0`.
+  - `c` or `v` is evaluated first. In the pattern form, `g` is evaluated only when `v` matches `P`. Only one of the rest and `B` is evaluated (`[dyn.order]`).
+  - The tail positions in the rest and in `B` are those of the block (`[fn.loop]`). A call to the name of a loop expression as the last expression of the rest is a call in tail position.
+  - The match of the pattern form is exhaustive by its `_` arm. When `P` always matches and there is no guard, the `_` arm is redundant (W3101). With a guard it is not: `ensure n = count(xs) where n > 0 instead { B }` binds and checks at once.
