@@ -645,7 +645,7 @@ Calyx への効き目
 結果
 
 - `examples/calyx` で出るのは `outer` の `<counter name={"inner"} step={m.get().count + 1} />` の 1 か所だけ．`page` の `<counter>`（`Page` と `Model`）には出ない
-- 標準ライブラリと既存のテスト（3000 件余り）で新しい警告は出なかった
+- 既存のテスト（3000 件余り，警告の有無を確かめるものを含む）はすべてそのまま通った．標準ライブラリそのものに `emela check` をかけて確かめてはいない
 - テスト `runtime::markup::an_effect_provided_again_inside_the_callee_is_warned`（同じ型で出て，違う型で出ない）．calyx のテストは W4410 が 1 つ出ることを確かめる形に変えた
 
 ```text
