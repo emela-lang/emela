@@ -35,3 +35,16 @@ fn reset() -> () uses { State[Model] } {
   m <- State[Model]
   m.set(Model(count: 0))
 }
+
+## A counter whose state has the same type as the counter inside it. It passes its own count + 1
+## as the step of the inner counter.
+pub fn outer[R]() -> Node[R] {
+  Calyx.component(Model(count: 0), || {
+    m <- State[Model]
+    <row>
+      <label>outer: #{m.get().count}</label>
+      <button on_click={increment}>+1</button>
+      <counter name={"inner"} step={m.get().count + 1} />
+    </row>
+  })
+}

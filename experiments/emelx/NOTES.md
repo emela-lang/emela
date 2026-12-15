@@ -326,3 +326,54 @@ click #0.1:
 click #0.1:
   [row [label n: 0 ] [button #0.0 +2 ] [button #0.1 +1 ] ]
 ```
+
+## 4. 入れ子（TASK-2 の 3）
+
+`main.emelx` の `page`．自分の `type Page(step: Int)` を持つ親の markup に `<counter name={"a"} step={p.get().step} />` と `name={"b"}` を置いた．
+
+結果：動いた．
+
+- 2 つの counter は別々の状態を持つ．`#1.0` を押しても b は 0 のまま，`#2.0` を 2 回押しても a は 1 のまま
+- 親の状態と子の状態は混ざらない．親の `step+1` で親の `step` だけが変わり，子の count はそのまま
+- 親が子に引数を渡せる．親の step を 2 にすると，両方の子のボタンの字が `+2` に描き直され，次のクリックで 2 ずつ増える．子が親の状態を読むと `model of 0` を読んだと記録されるので，親の書き込みで子のテキストが描き直される
+
+```text
+== nested
+mount:
+  mounted #0
+  mounted #1
+  mounted #2
+  [column [label step 1 ] [button #0.0 step+1 ] [row [label a: 0 ] [button #1.0 +1 ] [button #1.1 +1 ] ] [row [label b: 0 ] [button #2.0 +1 ] [button #2.1 +1 ] ] ]
+click #1.0:
+  [... [row [label a: 1 ] ...] [row [label b: 0 ] ...] ]
+click #2.0:  （2 回）
+  [... [row [label a: 1 ] ...] [row [label b: 2 ] ...] ]
+click #0.0:
+  [column [label step 2 ] [button #0.0 step+1 ] [row [label a: 1 ] [button #1.0 +2 ] [button #1.1 +1 ] ] [row [label b: 2 ] [button #2.0 +2 ] [button #2.1 +1 ] ] ]
+click #1.0:
+  [... [row [label a: 3 ] [button #1.0 +2 ] [button #1.1 reset ] ] ...]
+```
+
+### 親と子の状態の型が同じだと混ざる（原因：effect alias は呼ばれた側で解決される）
+
+`counter.emelx` の `outer`．`State[Model]` を持つ部品が，同じ `Model` を持つ counter に `step={m.get().count + 1}` を渡す．
+
+```text
+== same type
+click #0.0:  outer: 1，inner のボタンは +1 のまま（描き直されない）
+click #1.0:  inner: 1，ボタンは +2
+click #1.0:  inner: 3，ボタンは +4
+```
+
+- 期待は「inner は outer の count + 1 = 2 ずつ増える」．実際は inner 自身の count + 1 ずつ増えた．親が書いた `m.get()` が子の状態を読んでいる
+- 原因は `[effect.escape]` の最後の項．`m <- State[Model]` の `m` は effect alias で capability ではない．alias を捕まえた closure の R には `State[Model]` が入り，呼んだ側の handler が与える．`step` の thunk は子の task で，子の `State.run` と `Watched[Model]` の内側で呼ばれるので，子の状態を読む
+- 型検査は通る．子の `State[Model]` も親が渡した thunk の R を満たすから．エラーも警告も出ない
+- 型が違えば（`Page` と `Model`）内側に同じ effect が無いので，外の親の handler まで届いて正しく読める．上の `page` が動いたのはこのため
+- `Calyx` の側では直せない．子の markup の closure も親の thunk も，同じ task の同じ handler の下で呼ばれる．名前付きの capability（`with m = ...`）にすれば字句で決まるが，body が返す Node の中の closure がそれを捕まえるので，body を `fn(use State[M]) -> Node[...]` の形にできない（受け取った集合は結果に入れられない，`[type.rules]`）
+
+推す答え
+
+- 「部品ごとに `type Model` を自分で定義する」という決めごとは，この混線を防ぐ役目も持つ．仕様か lint にするなら理由として書く
+- それでも同じ部品を自分の中に置く形（木の表示など）では避けられない．proposal の候補は 2 つ
+  - lint：effect alias を捕まえた closure が，同じ effect を名前で与える `with` の内側へ値として渡るときに警告する
+  - markup の `{}` の中の式が，書かれた場所の capability を字句で捕まえる仕組み（例えば `State.run` が名前付きの capability を返し，それを捕まえた closure を `[effect.escape]` に反しない範囲で子に渡せる形）．今の言語には無い

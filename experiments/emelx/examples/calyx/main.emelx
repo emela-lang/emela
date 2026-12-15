@@ -3,7 +3,7 @@ import Std.Clock.{Clock, TestClock}
 import Std.Instant
 import Std.State.{State}
 import Calyx.{Clicked, Node, Send, button, column, label, play, row, text}
-import Counter.{counter}
+import Counter.{counter, outer}
 
 ## The state of the page: the step its counters add.
 type Page(step: Int)
@@ -39,6 +39,18 @@ fn main() {
         Send(Clicked(0, 1)),
         Send(Clicked(0, 1)),
       ])
+    })
+    scene("nested", || {
+      play(page(), [
+        Send(Clicked(1, 0)),
+        Send(Clicked(2, 0)),
+        Send(Clicked(2, 0)),
+        Send(Clicked(0, 0)),
+        Send(Clicked(1, 0)),
+      ])
+    })
+    scene("same type", || {
+      play(outer(), [Send(Clicked(0, 0)), Send(Clicked(1, 0)), Send(Clicked(1, 0))])
     })
   }
 }
