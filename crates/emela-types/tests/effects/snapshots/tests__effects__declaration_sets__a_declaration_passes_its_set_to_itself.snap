@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/effects/declaration_sets.rs
+expression: "render_effects(r#\"\neffect Db {\n  fn query(q: String) -> String\n}\n\nhandler MemDb: Db {\n  fn query(q) { q }\n}\n\nenum Node[R] {\n  Text(fn() -> String fails {} uses { R })\n  Element(tag: String, children: List[fn() -> Node[R] fails {} uses { R }])\n}\n\ntype Boxed[A](value: A, next: Option[Boxed[A]])\n\nfn render[R](node: Node[R]) -> String uses { R } {\n  node match {\n    Text(f) -> f()\n    Element(tag, children) -> {\n      inner = List.map(children, |c| render(c()))\n      \"<#{tag}>#{List.join(inner, \"\")}</#{tag}>\"\n    }\n  }\n}\n\nfn page() -> String {\n  with MemDb {\n    render(Element(tag: \"p\", children: [|| Text(|| (use Db).query(\"x\"))]))\n  }\n}\n\nfn boxed() -> Boxed[Int] {\n  Boxed(value: 1, next: None)\n}\n\"#)"
+---
+render: ∀ R. fn(Node[R]) -> String uses { R }
+page: fn() -> String
+boxed: fn() -> Boxed[Int]
+handler MemDb: use {}
+--- R
+{   node match {     Text(f) -> f()     Element(tag, children) -> {       inner = List.map(children, |c| render(c()))       "<#{tag}>#{List.join(inner, "")}</#{tag}>"     }   } }: '0
+node match {     Text(f) -> f()     Element(tag, children) -> {       inner = List.map(children, |c| render(c()))       "<#{tag}>#{List.join(inner, "")}</#{tag}>"     }   }: '0
+f(): '0
+{       inner = List.map(children, |c| render(c()))       "<#{tag}>#{List.join(inner, "")}</#{tag}>"     }: '0
+List.map(children, |c| render(c())): '0
+render(c()): '0
+c(): '0
+{     render(Element(tag: "p", children: [|| Text(|| (use Db).query("x"))]))   }: Db
+render(Element(tag: "p", children: [|| Text(|| (use Db).query("x"))])): Db
+(use Db).query("x"): Db
+(use Db).query: Db
+use Db: Db
