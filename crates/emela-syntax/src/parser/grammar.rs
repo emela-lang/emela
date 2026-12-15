@@ -2,6 +2,7 @@
 
 mod expressions;
 mod items;
+mod markup;
 mod patterns;
 mod types;
 

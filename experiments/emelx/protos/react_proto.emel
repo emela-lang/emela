@@ -1,0 +1,67 @@
+import Std.State.{State}
+import Std.Console.{Console, SystemConsole}
+
+# What a renderer wants to hear about a state.
+effect Watch {
+  fn read(name: String) -> ()
+  fn wrote(name: String) -> ()
+}
+
+handler LogWatch: Watch {
+  fn read(name) {
+    console <- Console
+    console.print_line("  read  #{name}")
+  }
+  fn wrote(name) {
+    console <- Console
+    console.print_line("  wrote #{name} -> rerun what read it")
+  }
+}
+
+# A handler of State that forwards to the State outside it and reports reads and writes.
+handler Watched[S](name: String): State[S] {
+  init(name: String) { Self(name:) }
+  fn get() {
+    outer <- State[S]
+    w <- Watch
+    w.read(self.name)
+    outer.get()
+  }
+  fn set(value) {
+    outer <- State[S]
+    w <- Watch
+    outer.set(value)
+    w.wrote(self.name)
+  }
+  fn update(f) {
+    outer <- State[S]
+    w <- Watch
+    outer.update(f)
+    w.wrote(self.name)
+  }
+}
+
+# Ordinary code: it knows State and nothing about watching.
+fn label() -> String uses { State[Int] } {
+  n <- State[Int]
+  "Count: #{n.get()}"
+}
+
+fn increment() -> () uses { State[Int] } {
+  n <- State[Int]
+  n.update(|x| x + 1)
+}
+
+fn main() {
+  with SystemConsole, LogWatch {
+    State.run(0, || {
+      with Watched(name: "count") {
+        console <- Console
+        console.print_line(label())
+        increment()
+        console.print_line(label())
+      }
+    })
+    ()
+  }
+}

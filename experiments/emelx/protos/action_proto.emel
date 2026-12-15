@@ -1,0 +1,73 @@
+import Std.Task.{Task}
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Console.{Console, SystemConsole}
+import Std.Clock.{Clock, SystemClock}
+
+effect Action {
+  fn run() -> ()
+  fn is_running() -> Bool
+}
+
+handler Handle(jobs: use Queue[()]): Action {
+  init(jobs: use Queue[()]) { Self(jobs:) }
+  fn run() {
+    self.jobs.try_offer(())
+    ()
+  }
+  fn is_running() {
+    st <- State[Int]
+    st.get() > 0
+  }
+}
+
+fn worker[R](jobs: use Queue[()], f: fn() -> () uses { R }) {
+  next = Some(jobs.take()) escape {
+    QueueClosed -> None
+  }
+  next match {
+    Some(_) -> {
+      st <- State[Int]
+      st.update(|n| n + 1)
+      f()
+      st.update(|n| n - 1)
+      worker(jobs, f)
+    }
+    None -> ()
+  }
+}
+
+fn with_action[A, R](f: fn() -> () uses { R }, body: fn() -> A uses { Action, Async, R }) {
+  with jobs = Queue[()](capacity: 16), tasks = Task.Group {
+    tasks.start(|| worker(jobs, f))
+    with Handle(jobs:) { body() }
+  }
+}
+
+fn add() {
+  console <- Console
+  clock <- Clock
+  console.print_line("add start")
+  clock.sleep(50)
+  console.print_line("add done")
+}
+
+fn main() {
+  with SystemConsole, SystemClock {
+    State.run(0, || {
+      with_action(add, || {
+        a <- Action
+        console <- Console
+        clock <- Clock
+        a.run()
+        a.run()
+        console.print_line("running: #{a.is_running()}")
+        clock.sleep(10)
+        console.print_line("running: #{a.is_running()}")
+        clock.sleep(200)
+        console.print_line("running: #{a.is_running()}")
+      })
+    })
+    ()
+  }
+}

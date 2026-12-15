@@ -1,0 +1,76 @@
+import Std.Task.{Task}
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Console.{Console, SystemConsole}
+
+# A stand-in for Html: the text to draw and the event handlers bound in it.
+type View[R](text: String, handlers: List[fn() -> () uses { R }])
+
+effect Socket {
+  fn send(text: String) -> ()
+}
+
+handler FakeSocket(url: String): Socket {
+  init(url: String) {
+    console <- Console
+    console.print_line("open #{url}")
+    Self(url:)
+  }
+  release {
+    console <- Console
+    console.print_line("close #{self.url}")
+  }
+  fn send(text) {
+    console <- Console
+    console.print_line("send #{text} to #{self.url}")
+  }
+}
+
+# Draws the view, then runs the handler of each event until the queue of events closes.
+fn mounted[R](events: use Queue[Int], view: fn() -> View[R] uses { R }) {
+  console <- Console
+  v = view()
+  console.print_line("render: #{v.text}")
+  next = Some(events.take()) escape {
+    QueueClosed -> None
+  }
+  next match {
+    Some(i) -> {
+      List.each(List.take(List.drop(v.handlers, i), 1), |h| h())
+      mounted(events, view)
+    }
+    None -> ()
+  }
+}
+
+# A component: its state and its socket live while it is mounted.
+fn chat_room(events: use Queue[Int], url: String) {
+  State.run(0, || {
+    with sock = FakeSocket(url:) {
+      mounted(events, || {
+        n <- State[Int]
+        View(
+          text: "sent #{n.get()}",
+          handlers: [
+            || {
+              sock.send("hello")
+              n.update(|x| x + 1)
+            },
+          ],
+        )
+      })
+    }
+  })
+  ()
+}
+
+fn main() {
+  with SystemConsole {
+    with events = Queue[Int](capacity: 8) {
+      events.try_offer(0)
+      events.try_offer(0)
+      events.close()
+      chat_room(events, "ws://a")
+    }
+  }
+}

@@ -1,0 +1,149 @@
+//! Markup in `.emelx` files (experimental, Project Calyx) through `emela check` and `emela run`.
+//! The programs are the examples in `experiments/emelx/examples`.
+
+use std::path::Path;
+
+use emela_driver::{CoreJs, Input, Lower, MemoryFiles, Output, RunOptions, check, run};
+
+const HTML: &str = include_str!("../../../../experiments/emelx/examples/html_text/html.emel");
+const HTML_MAIN: &str = include_str!("../../../../experiments/emelx/examples/html_text/main.emelx");
+const UI: &str = include_str!("../../../../experiments/emelx/examples/counter/ui.emel");
+const COUNTER_MAIN: &str =
+    include_str!("../../../../experiments/emelx/examples/counter/main.emelx");
+
+fn run_project(name: &str, files: &[(&str, &str)]) -> (i32, String) {
+    let mut sources = vec![("app/Pome.toml", "")];
+    sources.extend(files.iter().copied());
+    let fs = MemoryFiles::new(sources);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let options = RunOptions {
+        out_dir: std::env::temp_dir()
+            .join(format!("emela-driver-markup-{}-{name}", std::process::id())),
+        js_host: "node".into(),
+        args: Vec::new(),
+        output: Output::Capture,
+    };
+    let (analysis, output) = run(
+        &fs,
+        &input,
+        &mut Lower::default(),
+        &mut CoreJs,
+        &options,
+        |_, _| {},
+    );
+    let _ = std::fs::remove_dir_all(&options.out_dir);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let output = output.unwrap();
+    (output.code, String::from_utf8(output.stdout).unwrap())
+}
+
+fn check_codes(files: &[(&str, &str)]) -> Vec<String> {
+    let mut sources = vec![("app/Pome.toml", "")];
+    sources.extend(files.iter().copied());
+    let fs = MemoryFiles::new(sources);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let (analysis, _) = check(&fs, &input, &mut Lower::default());
+    analysis
+        .diagnostics
+        .iter()
+        .map(|d| d.code.map_or_else(|| d.message.clone(), str::to_owned))
+        .collect()
+}
+
+#[test]
+fn html_text_example_runs() {
+    let (code, stdout) = run_project(
+        "html",
+        &[
+            ("app/src/html.emel", HTML),
+            ("app/src/main.emelx", HTML_MAIN),
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout,
+        concat!(
+            "<div class=\"page\"><h1>Hello, &lt;Ann&gt; &amp; co</h1><br><ul><li>one</li>",
+            "<li>two</li></ul><p>it's   two lines</p><a href=\"/about?a=1&amp;b=2\">About</a>",
+            "</div>\nTrue\n"
+        )
+    );
+}
+
+#[test]
+fn counter_example_draws_again_only_what_changed() {
+    let (code, stdout) = run_project(
+        "counter",
+        &[
+            ("app/src/ui.emel", UI),
+            ("app/src/main.emelx", COUNTER_MAIN),
+        ],
+    );
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines[0].starts_with("mount:   [column [label Count: 0 ] [label Twice: 0 ]"));
+    // The first click (+2) draws again the two texts that read the count, and the label of the
+    // third button; the label that reads nothing is not drawn again.
+    assert_eq!(
+        &lines[1..4],
+        [
+            "  drew again: Count: 2",
+            "  drew again: Twice: 4",
+            "  drew again: +1"
+        ]
+    );
+    assert!(!stdout.contains("drew again: This label"));
+    // The third button's `on_click` is a thunk evaluated at the click: at 3 it resets.
+    assert!(stdout.contains("click 2: [column [label Count: 0 ]"));
+}
+
+/// Markup is only read in `.emelx`; a `.emel` and a `.emelx` of the same name are one module.
+#[test]
+fn emelx_is_a_module_and_emel_has_no_markup() {
+    let codes = check_codes(&[
+        (
+            "app/src/main.emel",
+            "import Html.{p, text}\n\nfn main() {\n  x = <p>a</p>\n}\n",
+        ),
+        ("app/src/html.emel", HTML),
+    ]);
+    assert!(codes.iter().any(|c| c == "E1102"), "{codes:?}");
+
+    let codes = check_codes(&[
+        ("app/src/main.emelx", "fn main() {\n  ()\n}\n"),
+        ("app/src/main.emel", "fn main() {\n  ()\n}\n"),
+    ]);
+    assert_eq!(codes, ["E2003"]);
+}
+
+/// The errors of markup are collected together: syntax, names, and the types of the calls it
+/// desugars to.
+#[test]
+fn markup_errors_are_collected() {
+    let main = r#"import Html.{a, br, div, p, text}
+
+fn page() -> String {
+  <div class="x">
+    <span>x</span>
+    <a href={1} target="_blank">go</a>
+    <br></br>
+    <p aria-label="x">y</p>
+  </div>
+}
+
+fn main() {
+  page()
+  ()
+}
+"#;
+    let codes = check_codes(&[("app/src/html.emel", HTML), ("app/src/main.emelx", main)]);
+    assert_eq!(
+        codes,
+        ["E1503", "E2101", "E3001", "E3103", "E3103", "E3103"],
+        "{codes:?}"
+    );
+}

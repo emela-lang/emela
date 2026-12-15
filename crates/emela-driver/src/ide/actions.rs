@@ -52,7 +52,7 @@ pub(crate) fn code_actions(
         return Vec::new();
     };
     let text = analysis.sources[file].text();
-    let parse = emela_syntax::parse(text);
+    let parse = emela_syntax::parse_path(analysis.sources[file].path(), text);
     let mut actions = Vec::new();
     for item in parse.tree().items() {
         let ast::Item::Fn(f) = item else { continue };

@@ -28,7 +28,100 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     walk(root, &mut diagnostics);
     future_reserved_names(root, &mut diagnostics);
+    markup(root, &mut diagnostics);
     diagnostics
+}
+
+/// Markup (`.emelx`, experimental): a tag is a lower name, an attribute name is a lower name
+/// (no `-`, E1503), and an element is closed by its own name (E1502).
+fn markup(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let names = |node: &SyntaxNode| {
+        node.children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() == MARKUP_NAME)
+            .collect::<Vec<_>>()
+    };
+    for node in root.descendants() {
+        match node.kind() {
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => {
+                let open = names(&node).into_iter().next();
+                if let Some(tag) = &open
+                    && crate::lexer::classify_lower(tag.text()).is_none()
+                {
+                    out.push(Diagnostic {
+                        range: tag.text_range(),
+                        code: DiagnosticCode::MarkupName,
+                        message: format!("tag `{}` is not a lower name", tag.text()),
+                        help: Some(
+                            "a tag names an fn in scope, so it is a lower name (`button`, `my_list`)"
+                                .into(),
+                        ),
+                    });
+                }
+                let close = node.children().find(|c| c.kind() == MARKUP_CLOSE);
+                let self_closing = node
+                    .children_with_tokens()
+                    .any(|e| e.kind() == MARKUP_SLASH_R_ANGLE);
+                match close {
+                    None if !self_closing => {
+                        let start = node.text_range().start();
+                        let end = open
+                            .as_ref()
+                            .map_or(start + TextSize::of('<'), |t| t.text_range().end());
+                        out.push(Diagnostic {
+                            range: TextRange::new(start, end),
+                            code: DiagnosticCode::MarkupUnclosed,
+                            message: "this element is not closed".into(),
+                            help: None,
+                        });
+                    }
+                    Some(close) => {
+                        let closing = names(&close).into_iter().next();
+                        let open_text = open.as_ref().map(|t| t.text().to_owned());
+                        let close_text = closing.as_ref().map(|t| t.text().to_owned());
+                        if open_text != close_text {
+                            let shown = |n: &Option<String>| match n {
+                                Some(n) => format!("`</{n}>`"),
+                                None => "`</>`".to_owned(),
+                            };
+                            out.push(Diagnostic {
+                                range: close.text_range(),
+                                code: DiagnosticCode::MarkupUnclosed,
+                                message: format!(
+                                    "expected {}, found {}",
+                                    shown(&open_text),
+                                    shown(&close_text)
+                                ),
+                                help: None,
+                            });
+                        }
+                    }
+                    None => {}
+                }
+            }
+            MARKUP_ATTR => {
+                let Some(name) = names(&node).into_iter().next() else {
+                    continue;
+                };
+                if crate::lexer::classify_lower(name.text()).is_none() {
+                    let help = name
+                        .text()
+                        .contains('-')
+                        .then(|| format!("write `{}`", name.text().replace('-', "_")));
+                    out.push(Diagnostic {
+                        range: name.text_range(),
+                        code: DiagnosticCode::MarkupName,
+                        message: format!(
+                            "attribute `{}` is not a lower name: it is the name of a parameter",
+                            name.text()
+                        ),
+                        help,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`

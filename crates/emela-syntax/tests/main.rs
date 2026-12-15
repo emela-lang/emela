@@ -5,6 +5,7 @@
 
 mod ast;
 mod lexer;
+mod markup;
 mod parser;
 
 /// Every `.rs` file in this directory that is not a test binary of its own is declared

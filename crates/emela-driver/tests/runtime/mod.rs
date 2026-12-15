@@ -2,6 +2,7 @@
 
 mod suspend;
 
+mod markup;
 mod run;
 mod task;
 mod test_runner;

@@ -150,7 +150,7 @@ fn host_files_under(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
             }
             if entry.file_type()?.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_none_or(|e| e != "emel") {
+            } else if !emela_resolve::is_source_file(&path) {
                 let relative = slash(path.strip_prefix(dir).expect("under dir"));
                 out.push((relative, std::fs::read(&path)?));
             }

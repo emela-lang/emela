@@ -23,6 +23,14 @@ pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "test";
 /// The project entry, relative to the source root.
 pub const ENTRY_FILE: &str = "main.emel";
+
+/// `<root>/<stem>.emel`, or else `<root>/<stem>.emelx` (experimental), if either is a file.
+fn source_file(fs: &dyn FileSystem, root: &Path, stem: &str) -> Option<PathBuf> {
+    [emela_resolve::EXTENSION, emela_resolve::MARKUP_EXTENSION]
+        .into_iter()
+        .map(|ext| root.join(format!("{stem}.{ext}")))
+        .find(|path| fs.is_file(path))
+}
 /// The default JS output directory, relative to the project (or to the file's directory for a
 /// single file).
 pub const JS_OUT_DIR: &str = "target/emela/js";
@@ -160,21 +168,21 @@ impl Input {
                         "source files of a project (the directory with {PROJECT_FILE}) go under {SOURCE_DIR}/, and those only the tests use under {TEST_DIR}/; pass the project directory, or a file or directory under one of them"
                     )));
                 }
+                // `main` and `lib` may also be `.emelx` (experimental): the module is the same,
+                // and having both files is a duplicate (E2003).
+                let main = source_file(fs, &root, "main");
+                let library = source_file(fs, &root, "lib");
                 let entry = if is_file {
                     Some(absolute)
+                } else if main.is_some() {
+                    main
                 } else {
-                    let entry = root.join(ENTRY_FILE);
-                    if fs.is_file(&entry) {
-                        Some(entry)
-                    } else {
-                        // A library-only project still has an entry module for checking and
-                        // test discovery. It is not an executable entry, even if it defines
-                        // a fn named `main`; `run` will report E2009.
-                        let library = root.join("lib.emel");
-                        fs.is_file(&library).then_some(library)
-                    }
+                    // A library-only project still has an entry module for checking and
+                    // test discovery. It is not an executable entry, even if it defines
+                    // a fn named `main`; `run` will report E2009.
+                    library.clone()
                 };
-                let library_only = !is_file && entry.as_deref() == Some(&root.join("lib.emel"));
+                let library_only = !is_file && library.is_some() && entry == library;
                 Ok(Input {
                     root,
                     entry,

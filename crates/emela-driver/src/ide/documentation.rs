@@ -49,7 +49,8 @@ impl Documentation {
             let Some(&file) = analysis.files.get(span.module) else {
                 return HashMap::new();
             };
-            module_docs(&emela_syntax::parse(analysis.sources[file].text()).tree())
+            let source = &analysis.sources[file];
+            module_docs(&emela_syntax::parse_path(source.path(), source.text()).tree())
         });
         docs.get(&span.range)
             .filter(|doc| !doc.trim().is_empty())
@@ -115,7 +116,8 @@ pub(crate) fn module_docs(tree: &ast::SourceFile) -> HashMap<TextRange, String> 
 /// them out; only the language server shows them.
 pub(crate) fn local_fn_doc(analysis: &Analysis, span: Span) -> Option<String> {
     let &file = analysis.files.get(span.module)?;
-    let tree = emela_syntax::parse(analysis.sources[file].text()).tree();
+    let source = &analysis.sources[file];
+    let tree = emela_syntax::parse_path(source.path(), source.text()).tree();
     let f = tree
         .syntax()
         .descendants()
@@ -129,7 +131,7 @@ pub(crate) fn local_fn_doc(analysis: &Analysis, span: Span) -> Option<String> {
 pub(crate) fn written_signature(analysis: &Analysis, span: Span) -> Option<String> {
     let &file = analysis.files.get(span.module)?;
     let text = analysis.sources[file].text();
-    let tree = emela_syntax::parse(text).tree();
+    let tree = emela_syntax::parse_path(analysis.sources[file].path(), text).tree();
     let decl = tree
         .syntax()
         .descendants()
@@ -163,7 +165,7 @@ pub(crate) fn unnamed_doc(
     use emela_syntax::SyntaxKind::*;
     let &file = analysis.files.get(module)?;
     let text = analysis.sources[file].text();
-    let tree = emela_syntax::parse(text).tree();
+    let tree = emela_syntax::parse_path(analysis.sources[file].path(), text).tree();
     for node in tree.syntax().descendants() {
         if !node.text_range().contains(offset) {
             continue;

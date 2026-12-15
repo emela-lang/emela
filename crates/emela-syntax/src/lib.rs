@@ -15,7 +15,7 @@ use std::fmt::Write;
 use rowan::{GreenNode, NodeOrToken};
 
 pub use diagnostic::{Diagnostic, DiagnosticCode};
-pub use lexer::{Lexed, Token, lex};
+pub use lexer::{Lexed, Token, lex, lex_markup};
 pub use syntax_kind::SyntaxKind;
 pub use validation::loop_init_type_help;
 
@@ -69,7 +69,28 @@ impl Parse {
 }
 
 pub fn parse(src: &str) -> Parse {
-    let lexed = lex(src);
+    parse_lexed(src, lex(src))
+}
+
+/// Parses the source of a `.emelx` file, in which markup can be written (experimental, Project
+/// Calyx). Without markup the tree is the same as [`parse`]'s.
+pub fn parse_markup(src: &str) -> Parse {
+    parse_lexed(src, lex_markup(src))
+}
+
+/// [`parse_markup`] for a path ending in `.emelx`, [`parse`] otherwise.
+pub fn parse_path(path: &std::path::Path, src: &str) -> Parse {
+    if path.extension().is_some_and(|e| e == MARKUP_EXTENSION) {
+        parse_markup(src)
+    } else {
+        parse(src)
+    }
+}
+
+/// The extension of source files in which markup can be written (experimental).
+pub const MARKUP_EXTENSION: &str = "emelx";
+
+fn parse_lexed(src: &str, lexed: Lexed) -> Parse {
     let mut p = parser::Parser::new(src, &lexed.tokens);
     parser::root(&mut p);
     let (green, mut parse_diagnostics) = parser::build(src, &lexed.tokens, p.finish());

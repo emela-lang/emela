@@ -1,0 +1,30 @@
+import Html.{a, br, div, each, fragment, h1, li, p, text, ul}
+import Std.Console.{Console, SystemConsole}
+
+fn item(label: String) -> String {
+  <li>#{label}</li>
+}
+
+fn page(user: String, items: List[String]) -> String {
+  <div class="page">
+    <h1>Hello, #{user} & co</h1>
+    <br />
+    <ul>{each(items, item)}</ul>
+    <>
+      <p>
+        it's   two
+        lines
+      </p>
+      <a href="/about?a=1&b=2">About</a>
+    </>
+  </div>
+}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    console.print_line(page("<Ann>", ["one", "two"]))
+    small = 1 < 2
+    console.print_line("#{small}")
+  }
+}

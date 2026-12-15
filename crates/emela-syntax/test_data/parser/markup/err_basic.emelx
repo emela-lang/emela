@@ -1,0 +1,5 @@
+fn view() {
+  x = <p aria-pressed="a" Big>a > b</q>
+  y = <Div></Div>
+  z = <span>
+}

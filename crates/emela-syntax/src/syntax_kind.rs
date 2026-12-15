@@ -179,6 +179,26 @@ pub enum SyntaxKind {
     /// `@`
     AT,
 
+    // Markup (experimental, `.emelx` files only). The lexer produces these only when it lexes
+    // markup ([`crate::parse_markup`]), so `.emel` files never contain them.
+    /// The `<` that opens a tag (`<button`, `<>`).
+    MARKUP_L_ANGLE,
+    /// The `</` that opens a closing tag.
+    MARKUP_L_ANGLE_SLASH,
+    /// The `>` that ends an opening or closing tag.
+    MARKUP_R_ANGLE,
+    /// The `/>` that ends a self-closing tag.
+    MARKUP_SLASH_R_ANGLE,
+    /// A tag or attribute name. It may contain `-` so that validation can report it with a
+    /// suggestion (`aria-pressed`).
+    MARKUP_NAME,
+    /// Text between tags, as written (whitespace and newlines included).
+    MARKUP_TEXT,
+    /// The `{` that opens a hole in markup.
+    MARKUP_HOLE_START,
+    /// The `}` that closes a hole in markup.
+    MARKUP_HOLE_END,
+
     /// A character the lexer did not recognize.
     ERROR_TOKEN,
     /// The end of the input. Used only for parser lookahead; never appears in the tree.
@@ -429,6 +449,22 @@ pub enum SyntaxKind {
     /// `x: Int` `self`
     PARAM,
 
+    // Markup nodes (experimental, `.emelx` only).
+    /// `<p class="a">hi</p>` `<input />`. Children: the opening tag's tokens, MARKUP_ATTRs,
+    /// then MARKUP_TEXT_RUN / MARKUP_HOLE / MARKUP_ELEMENT / MARKUP_FRAGMENT children, then
+    /// MARKUP_CLOSE.
+    MARKUP_ELEMENT,
+    /// `<>...</>`: several roots, desugared to a call of `fragment`.
+    MARKUP_FRAGMENT,
+    /// `class="a"` `on_click={f}` `disabled`
+    MARKUP_ATTR,
+    /// `{expr}`, as an attribute value or a child.
+    MARKUP_HOLE,
+    /// Adjacent text and `#{}` interpolations between tags: MARKUP_TEXT tokens and INTERP nodes.
+    MARKUP_TEXT_RUN,
+    /// `</p>` `</>`
+    MARKUP_CLOSE,
+
     /// A range the parser skipped during error recovery.
     ERROR,
 
@@ -529,6 +565,14 @@ impl SyntaxKind {
             AMP2 => "`&&`",
             PIPE2 => "`||`",
             AT => "`@`",
+            MARKUP_L_ANGLE => "markup tag start <",
+            MARKUP_L_ANGLE_SLASH => "markup closing tag start </",
+            MARKUP_R_ANGLE => "markup tag end >",
+            MARKUP_SLASH_R_ANGLE => "markup tag end />",
+            MARKUP_NAME => "markup name",
+            MARKUP_TEXT => "markup text",
+            MARKUP_HOLE_START => "markup hole start {",
+            MARKUP_HOLE_END => "markup hole end }",
             ERROR_TOKEN => "invalid token",
             EOF => "end of file",
             _ => "syntax node",

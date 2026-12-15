@@ -8,6 +8,7 @@ use crate::SyntaxKind;
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 
 mod continuation;
+mod markup;
 mod name;
 mod string;
 
@@ -24,18 +25,32 @@ pub struct Lexed {
 }
 
 pub fn lex(src: &str) -> Lexed {
+    lex_with(src, false)
+}
+
+/// Lexes the source of a `.emelx` file: like [`lex`], and a `<` that starts an operand opens
+/// markup (experimental; see `markup.rs`).
+pub fn lex_markup(src: &str) -> Lexed {
+    lex_with(src, true)
+}
+
+fn lex_with(src: &str, markup: bool) -> Lexed {
     let mut lexer = Lexer {
         src,
         lexed: Lexed::default(),
         modes: vec![Mode::Code],
         multi_lines: Vec::new(),
+        markup,
     };
     let mut pos = 0;
     while pos < src.len() {
         pos = match lexer.modes.last().copied().unwrap_or(Mode::Code) {
             Mode::Str { open } => lexer.string_step(pos, open),
             Mode::MultiStr { .. } => lexer.multi_string_step(pos),
-            Mode::Code | Mode::Interp { .. } => lexer.code_step(pos),
+            Mode::Code | Mode::Interp { .. } | Mode::MarkupHole { .. } => lexer.code_step(pos),
+            Mode::MarkupTag => lexer.markup_tag_step(pos),
+            Mode::MarkupClose => lexer.markup_close_step(pos),
+            Mode::MarkupContent => lexer.markup_content_step(pos),
         };
     }
     // Report what is still open at the end of the input, innermost first.
@@ -52,6 +67,14 @@ pub fn lex(src: &str) -> Lexed {
                 src.len(),
                 DiagnosticCode::UnterminatedInterpolation,
                 "unterminated interpolation",
+            ),
+            // Validation reports the element that is not closed (E1502).
+            Mode::MarkupTag | Mode::MarkupClose | Mode::MarkupContent => {}
+            Mode::MarkupHole { open, .. } => lexer.error(
+                open,
+                src.len(),
+                DiagnosticCode::MarkupUnclosed,
+                "unclosed `{` in markup",
             ),
             Mode::Code => {}
         }
@@ -82,6 +105,17 @@ enum Mode {
         open: usize,
         depth: u32,
     },
+    /// Inside the opening tag of an element, after `<`.
+    MarkupTag,
+    /// Inside a closing tag, after `</`.
+    MarkupClose,
+    /// Between the opening and the closing tag of an element.
+    MarkupContent,
+    /// Code inside a `{}` hole of markup. `depth` counts the `{` open inside it.
+    MarkupHole {
+        open: usize,
+        depth: u32,
+    },
 }
 
 struct Lexer<'a> {
@@ -91,6 +125,8 @@ struct Lexer<'a> {
     /// For each open multiline string, the start of each body line, used to check indentation on
     /// close.
     multi_lines: Vec<Vec<usize>>,
+    /// Lexing a `.emelx` file: a `<` that starts an operand opens markup.
+    markup: bool,
 }
 
 impl Lexer<'_> {
@@ -102,8 +138,19 @@ impl Lexer<'_> {
             return self.src.len();
         };
         let end = pos + raw_lexer.span().end;
+        if raw == Ok(RawToken::Lt) && self.markup_starts(pos) {
+            self.token(SyntaxKind::MARKUP_L_ANGLE, pos, end);
+            self.modes.push(Mode::MarkupTag);
+            return end;
+        }
         let (mut kind, error) = classify(raw, &self.src[pos..end]);
         match (raw, self.modes.last_mut()) {
+            (Ok(RawToken::LBrace), Some(Mode::MarkupHole { depth, .. })) => *depth += 1,
+            (Ok(RawToken::RBrace), Some(Mode::MarkupHole { depth: 0, .. })) => {
+                kind = SyntaxKind::MARKUP_HOLE_END;
+                self.modes.pop();
+            }
+            (Ok(RawToken::RBrace), Some(Mode::MarkupHole { depth, .. })) => *depth -= 1,
             (Ok(RawToken::Quote), _) => self.modes.push(Mode::Str { open: pos }),
             (Ok(RawToken::TripleQuote), _) => {
                 self.modes.push(Mode::MultiStr { open: pos });
@@ -247,6 +294,13 @@ impl Lexer<'_> {
             help: None,
         });
     }
+}
+
+/// `Some` if `word` lexes as a lower name (not a reserved word): the names a markup tag or
+/// attribute may have.
+pub(crate) fn classify_lower(word: &str) -> Option<()> {
+    let valid = word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    (valid && name::classify_name(word) == Some(SyntaxKind::LOWER_NAME)).then_some(())
 }
 
 fn range(start: usize, end: usize) -> TextRange {

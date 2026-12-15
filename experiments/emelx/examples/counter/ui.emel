@@ -1,0 +1,219 @@
+# A tiny UI library and host for `.emelx`, shaped after AntiWebUI: a component is an fn that runs
+# once and does not return while it is mounted, and the host re-runs only the text whose state
+# changed.
+#
+# The host learns what a thunk reads and what a click handler writes through `Watch`, reported by
+# `Watched`, a handler of `State` (the shape of `protos/react_proto.emel`). There is no signal
+# type: ordinary code reads and writes `State`.
+#
+# A node is a flat list of items, not a tree: a type whose type parameter is an effect set
+# cannot refer to itself yet (`Node[R]` holding `fn() -> Node[R] uses { R }` is "not supported
+# yet: type parameters used both as a type and in `use`"). See NOTES.md.
+
+import Std.Console.{Console}
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+
+## One item of a drawn node.
+pub enum Item[R] {
+  Open(String)
+  Close
+  ## Text that can be drawn again: the thunk of a text or hole child.
+  Dynamic(fn() -> String uses { R })
+  ## The `on_click` of a button. The host evaluates the thunk at each click, so the handler may
+  ## depend on state (`on_click={if done { reset } else { increment }}`).
+  Click(fn() -> (fn() -> () uses { R }) uses { R })
+}
+
+## What markup builds.
+pub type Node[R](items: List[Item[R]], text: Option[String])
+
+## A run of text in markup (`<label>Count: #{n.get()}</label>`).
+pub fn text[R](s: String) -> Node[R] {
+  Node(items: [], text: Some(s))
+}
+
+pub fn column[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
+  element("column", [], children)
+}
+
+pub fn label[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
+  element("label", [], children)
+}
+
+## `on_click` is a thunk like every attribute.
+pub fn button[R](
+  on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R },
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  element("button", [Click(on_click)], children)
+}
+
+## Runs each child once. A child that is an element is kept as drawn (a component runs once);
+## a child that is text is kept as its thunk, to be drawn again when what it read changes.
+fn element[R](
+  tag: String,
+  own: List[Item[R]],
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  inner = List.flat_map(children, |child| {
+    node = child()
+    node.text match {
+      Some(_) -> [Dynamic(|| text_of(child()))]
+      None -> node.items
+    }
+  })
+  Node(items: List.flatten([[Open(tag)], own, inner, [Close]]), text: None)
+}
+
+fn text_of[R](node: Node[R]) -> String {
+  node.text match {
+    Some(s) -> s
+    None -> ""
+  }
+}
+
+# Observing state.
+
+## What the host wants to hear about a state.
+pub effect Watch {
+  fn read(name: String) -> ()
+  fn wrote(name: String) -> ()
+}
+
+## A handler of `State` that forwards to the `State` outside it and reports reads and writes.
+pub handler Watched[S](name: String): State[S] {
+  init(name: String) { Self(name:) }
+  fn get() {
+    outer <- State[S]
+    w <- Watch
+    w.read(self.name)
+    outer.get()
+  }
+  fn set(value) {
+    outer <- State[S]
+    w <- Watch
+    outer.set(value)
+    w.wrote(self.name)
+  }
+  fn update(f) {
+    outer <- State[S]
+    w <- Watch
+    outer.update(f)
+    w.wrote(self.name)
+  }
+}
+
+## The names read and written since the host last looked.
+pub type Log(reads: List[String], writes: List[String])
+
+handler Recorder: Watch {
+  fn read(name) {
+    log <- State[Log]
+    log.update(|l| Log(reads: [name, ..l.reads], writes: l.writes))
+  }
+  fn wrote(name) {
+    log <- State[Log]
+    log.update(|l| Log(reads: l.reads, writes: [name, ..l.writes]))
+  }
+}
+
+## Runs `body` with a host: the log of reads and writes, and its recorder.
+pub fn with_host[A, R](body: fn() -> A uses { Watch, State[Log], R }) -> A uses { R } {
+  (result, _) = State.run(Log(reads: [], writes: []), || {
+    with Recorder { body() }
+  })
+  result
+}
+
+fn take_log() -> Log uses { State[Log] } {
+  log <- State[Log]
+  l = log.get()
+  log.set(Log(reads: [], writes: []))
+  l
+}
+
+# Mounting.
+
+## An item as drawn: the text it showed and the names it read.
+type Shown[R](item: Item[R], text: String, reads: List[String])
+
+## Mounts `view`: runs it once, then for each event (the index of a button, in the order they
+## are drawn) runs that button's handler and draws again only the text that read what it wrote.
+## Returns when the queue of events closes.
+pub fn mount[R](events: use Queue[Int], view: fn() -> Node[R] fails {} uses { R })
+  uses { Console, State[Log], R } {
+  console <- Console
+  shown = List.map(view().items, |item| draw(item))
+  console.print_line("mount:   #{picture(shown)}")
+  serve(events, shown)
+}
+
+fn serve[R](events: use Queue[Int], shown: List[Shown[R]]) -> ()
+  uses { Console, State[Log], R } {
+  console <- Console
+  next = Some(events.take()) escape {
+    QueueClosed -> None
+  }
+  next match {
+    None -> ()
+    Some(i) -> {
+      List.get(clicks(shown), i) match {
+        Some(on_click) -> {
+          take_log()
+          act = on_click()
+          act()
+        }
+        None -> ()
+      }
+      dirty = take_log().writes
+      updated = List.map(shown, |s| refresh(s, dirty))
+      console.print_line("click #{i}: #{picture(updated)}")
+      serve(events, updated)
+    }
+  }
+}
+
+## Draws an item, recording what it reads.
+fn draw[R](item: Item[R]) -> Shown[R] uses { State[Log], R } {
+  take_log()
+  text = item match {
+    Dynamic(f) -> f()
+    _ -> ""
+  }
+  Shown(item:, text:, reads: take_log().reads)
+}
+
+## Draws again an item that read a name in `dirty`.
+fn refresh[R](s: Shown[R], dirty: List[String]) -> Shown[R]
+  uses { Console, State[Log], R } {
+  console <- Console
+  if List.any(s.reads, |r| List.any(dirty, |d| d == r)) {
+    again = draw(s.item)
+    console.print_line("  drew again: #{again.text}")
+    again
+  } else {
+    s
+  }
+}
+
+fn clicks[R](shown: List[Shown[R]]) -> List[fn() -> (fn() -> () uses { R }) uses { R }] {
+  List.filter_map(shown, |s| {
+    s.item match {
+      Click(f) -> Some(f)
+      _ -> None
+    }
+  })
+}
+
+fn picture[R](shown: List[Shown[R]]) -> String {
+  parts = List.filter_map(shown, |s| {
+    s.item match {
+      Open(tag) -> Some("[#{tag}")
+      Close -> Some("]")
+      Dynamic(_) -> Some(s.text)
+      Click(_) -> None
+    }
+  })
+  String.join(parts, " ")
+}

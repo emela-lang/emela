@@ -178,6 +178,32 @@ fn display_path(base: &Path, path: &Path) -> String {
 
 /// `Ok(None)` if the contents do not change. `display` is the path shown in diagnostics.
 pub fn format_source(display: &Path, text: &str) -> Result<Option<String>, FmtFailure> {
+    // The formatter does not know markup yet (experimental `.emelx`). Report the syntax errors
+    // of the file, and otherwise that it is left unchanged.
+    if display
+        .extension()
+        .is_some_and(|e| e == emela_resolve::MARKUP_EXTENSION)
+    {
+        let mut sources = SourceDb::new();
+        let file = sources.add(display, text);
+        let parse = emela_syntax::parse_markup(text);
+        let mut diagnostics: Vec<Diagnostic> = parse
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| Diagnostic::from_syntax(file, diagnostic))
+            .collect();
+        if diagnostics.is_empty() {
+            diagnostics.push(
+                Diagnostic::error("formatting `.emelx` files is not supported yet")
+                    .at(Location::File(file))
+                    .with_note("the file was left unchanged"),
+            );
+        }
+        return Err(FmtFailure {
+            sources,
+            diagnostics,
+        });
+    }
     match emela_fmt::format(text) {
         Ok(formatted) if formatted == text => Ok(None),
         Ok(formatted) => Ok(Some(formatted)),

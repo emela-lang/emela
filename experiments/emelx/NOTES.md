@@ -1,0 +1,222 @@
+# .emelx 実験の記録（Project Calyx）
+
+2026-12-15．ブランチ `experiment/emelx`（emela 0.29.1 からのローカルなハードフォーク）．
+
+## 結論
+
+- `.emelx` はコンパイラの上で成り立つ．lexer のモード 4 つ，parser の規則 1 つ，HIR への脱糖 1 か所，module の収集と entry の検出を足すだけで，型検査と JS の codegen は一切変えずに動いた
+- 脱糖は「全部 thunk」を推す．属性の値もテキストも子も `|| 式` にする．値と thunk を混ぜると，同じ引数の型が書き方で変わってしまう（Q1）
+- 動く例は 2 つ．`examples/html_text`（文字列を組み立てるライブラリ）と `examples/counter`（`State` の handler で読み書きを観測し，変わったテキストだけを描き直す）
+- 実用の前に言語側で要るものが 2 つ見つかった
+  - 引数の既定値．無いので，要素の fn は書かれる属性をすべて必須の引数として持つしかない
+  - effect 集合を型引数に取る型の再帰（`Node[R]` が `fn() -> Node[R] uses { R }` を持つ形）．今は "not supported yet" で，木を表す型が書けない
+
+## 作ったもの
+
+| 場所 | 内容 |
+|---|---|
+| `crates/emela-syntax/src/lexer/markup.rs` | markup の字句．モード `MarkupTag`，`MarkupContent`，`MarkupClose`，`MarkupHole` |
+| `crates/emela-syntax/src/parser/grammar/markup.rs` | `element`，`attr`，`hole`，`text_run` |
+| `crates/emela-syntax/src/validation.rs` の `markup` | 閉じタグの名前（E1502），タグと属性の名前（E1503） |
+| `crates/emela-syntax/src/lib.rs` | `parse_markup`，`parse_path`，`MARKUP_EXTENSION` |
+| `crates/emela-resolve/src/resolve/lower/markup.rs` | HIR への脱糖（`Call`，`Lambda`，`List`） |
+| `crates/emela-resolve/src/source.rs` | `.emelx` もモジュールとして集める．`is_source_file` |
+| `crates/emela-driver/src/project/mod.rs` | `main.emelx`，`lib.emelx` を entry にする |
+| `crates/emela-driver/src/frontend.rs` | 拡張子で `parse` と `parse_markup` を選ぶ |
+| `crates/emela-driver/src/command/fmt.rs` | `.emelx` を整形せず，構文エラーか「未対応」を返す |
+| テスト | `emela-syntax/tests/markup.rs`（snapshot，無損失の proptest），`emela-driver/tests/runtime/markup.rs`（2 つの例を `run`，診断の集まり方） |
+
+診断コードは仮に E15xx を使った（spec の付録 A では空いている帯）．E1501 markup のテキストに書けない文字，E1502 閉じていない／名前の違う閉じタグ，E1503 タグや属性の名前が lower name でない．
+
+脱糖を HIR の段に置いた理由．
+
+- 構文木には markup のノードがそのまま残る．型エラーは markup の範囲を指す（`<a href={1}>` の `1` に E3001，`<br></br>` に「`br` に `children` という引数は無い」E3103）
+- テキストを前処理で `.emel` に書き換える案は，診断の位置の対応表が要るうえ，LSP が別の木を見ることになるので採らなかった
+- 型検査，core，codegen は markup を知らない．HIR に現れるのは普通の呼び出しと無名関数だけ
+
+## 脱糖の規則（実装したもの）
+
+```text
+<tag a="s" b={e} c>…</tag>   tag(a: || "s", b: || e, c: || c, children: [...])
+<tag … />                    tag(a: …)                      children を渡さない
+<tag …></tag>                tag(a: …, children: [])
+<>…</>                       fragment(children: [...])
+子の要素 <x/>                || x()
+子の穴 {e}                   || e
+子のテキスト Count: #{n}     || text("Count: #{n}")
+```
+
+- `tag`，`text`，`fragment` は普通の名前解決で fn に落ちる．どれも import で決まる
+- テキストの空白は，改行を含む空白を両端では消し，途中では空白 1 つにする．改行を含まない空白はそのまま残す
+
+## 8 つの問い
+
+### 1. 穴の脱糖の範囲
+
+試したこと
+
+- 2 案で要素の fn の型を書いた
+  - 混ぜる案（文字列リテラルと裸のテキストは値，`{}` だけ thunk）
+    - `class="a"` は `String`，`class={c}` は `fn() -> String` になる
+    - `div(class: ???)` の `???` に両方を受ける型が無い．Emela には多重定義も一般の合併型も無い（`[data.enum]`）
+    - 結果として，ライブラリがどちらか一方を選ぶと，書き手は `"a"` と `{"a"}` のうち片方しか書けない．書き方で型が変わるのは混乱の元
+  - 全部 thunk の案
+
+    ```emel
+    pub fn div[R](
+      class: fn() -> String fails {} uses { R },
+      children: List[fn() -> Node fails {} uses { R }],
+    ) -> Node uses { R }
+    ```
+
+- 全部 thunk の案で 2 つの例を書いて動かした
+
+結果
+
+- 全部 thunk なら属性の型は書き方によらず 1 つに決まる
+- 引数の関数型には `fails {}` を書く必要がある．省くと「何で失敗してもよい」になり（`[error]` の省略規則），データ（`Item[R]` など）に入れるときに E3201 が出る．例の ui.emel で実際に踏んだ
+- コストは定数の属性にも closure を 1 つ作ること．型の字面が長いこと
+
+推す答え：全部 thunk．
+
+- 型が書き方で変わらない
+- host は「穴だけ再実行する」作りなので，どの値も後から評価し直せる形で渡す方が host の自由が大きい
+
+### 2. 関数値を渡す穴（`on_click={increment}`）
+
+試したこと
+
+- `on_click={increment}`，`on_click={|| n.update(|x| x + 2)}`，`on_click={if n.get() < 3 { increment } else { reset }}` を counter の例で書いた
+- 要素の fn の型は `on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }`，host はクリックのたびに `on_click()()` と呼ぶ
+
+結果
+
+- 3 つとも動いた．3 つ目は数が 3 になると handler が `reset` に変わる．「関数を返す関数」は無駄ではなく，状態に応じて handler を替える意味を持つ
+- 型の字面はさらに長くなる
+
+検討して捨てた案
+
+- 中括弧なしの `on_click=increment` を「値として渡す」形にする．Q1 と同じく引数の型が書き方で変わるので捨てた
+- `on_` で始まる属性だけ thunk にしない．ライブラリの命名規約をコンパイラが知ることになり，BRIEF の「コンパイラは特定のライブラリの名前を知らない」に反するので捨てた
+
+推す答え：特別扱いしない．関数値の穴も他と同じく `|| 式` にし，host が評価してから呼ぶ．型の長さは，型の別名か標準の `Attr[A, R]` 風の型で後から短くできる．
+
+### 3. タグの中のテキストの字句
+
+試したこと
+
+- 裸のテキストを書けるようにした．`<p>it's 100% # not a comment</p>`，複数行のテキストを例で書いた
+- テキストの中の `#{}` を文字列と同じ補間にした（`<label>Count: #{n.get()}</label>`）
+
+既存の字句（`[lex]`）と衝突する箇所
+
+- `#` はコードではコメントの始まり．テキストの中ではただの文字にした
+- `"` と `\` はテキストの中では文字．エスケープは無い
+- `#{` は補間の始まり．テキストに `#{` そのものを書くには `{text("#{")}` のように穴で書く
+- `{` `}` `<` `>` はテキストに書けない（E1501）．`{text(">")}` で書く
+- 改行はテキストの一部で，文を区切らない
+- `[lex.source]` では全角空白などはコードの中で認識できない文字だが，テキストの中では普通の文字として通る
+
+推す答え：裸のテキストを認め，`#{}` で補間する．
+
+- 文字列リテラルだけにすると，ほとんどの子が `{"…"}` になり，markup を書く意味が薄れる
+- `#{}` は文字列の補間と同じ見た目で，テキスト（`text` に渡る `String`）と穴（要素などの値）の区別がそのまま見た目の区別になる
+
+### 4. `<` の曖昧さ
+
+試したこと
+
+- lexer が「被演算子の始まりの位置」（直前の意味のある字句が被演算子を終えない，または文を区切る改行）で，直後が名前か `>` の `<` だけを markup の開始にした
+- `ok_positions.emelx` の snapshot で，`a <b`，`if a<b { <p /> }`，`f(<p />, [<li>x</li>])`，`match` の腕，複数行のタグと穴を確かめた
+
+結果
+
+- 比較演算子とは衝突しない．`a <b` も `a<b` も比較のまま（直前が名前）
+- 型引数は `[]` なので，ここは衝突しない
+- 衝突は行の継続（`[lex.continuation]` の規則 1）に 1 か所ある．`.emel` では
+
+  ```emel
+  x = a
+    <b
+  ```
+
+  が `x = a < b` に継続する．`.emelx` では 2 行目が markup の文になる．`emela fmt` はこの `.emel` を `a < b` の 1 行に整形する（確かめた）ので，整形済みのコードでは起きない．空白のある `< b` は `.emelx` でも従来どおり継続する
+- タグの中の改行は継続の改行として扱い，穴の `{}` は `(` と同じく改行を継続させる．markup の途中で文が切れることはない
+
+推す答え：この規則でよい．仕様には「行頭の `<` の直後に空白を置かない書き方は，`.emelx` では markup の開始になる」を `[lex.continuation]` の例外として書く．
+
+### 5. 属性名の `-`
+
+試したこと：lexer は `-` 入りの名前を 1 つの字句として読み，validation で E1503 を出して `aria_pressed` と書くよう help を付けた．
+
+推す答え：`-` を認めない．
+
+- 属性名はそのまま fn の引数名になる（`[fn.args]`）．`-` を `_` に読み替えると，同じ引数に綴りが 2 つでき，検索や名前の変更が効かなくなる
+- AntiWebUI が先で，HTML の属性名に合わせる理由が無い
+
+### 6. 子が 0 個，自己終了タグ，fragment
+
+試したこと
+
+- `<br />` は `children` を渡さない．`<p></p>` は `children: []`
+- `<br></br>` は「`br` に `children` という引数は無い」（E3103），`children` を取る要素に `<div />` と書くと引数の数の誤り（E3101）
+- `<>…</>` は `fragment(children: [...])`．html_text の例で使った
+
+推す答え：上のとおり．
+
+- 自己終了タグと空の要素を区別すると，子を取らない要素（void 要素）を型で表せる．間違えると型のエラーになる
+- fragment を名前 `fragment` の呼び出しにすると，複数の根をどう扱うかはライブラリが決められる．コンパイラは型を知らなくてよい
+
+### 7. `main.emelx` と `lib.emelx`，test root
+
+試したこと（プロジェクトを作って `emela run`，`check`，`test` を実行）
+
+- `src/main.emelx` を entry にして `run` できた
+- `main` が無く `src/lib.emelx` だけのとき，ライブラリだけのプロジェクトとして `check` が通った
+- `src/lib.emel` と `src/lib.emelx` を両方置くと E2003（同じモジュール `Lib`）
+- `test/view_test.emelx` の `@test` が `emela test` で通った
+- 単一ファイル（`emela run examples/counter/main.emelx`）も動く
+
+推す答え：どれも認める．`.emelx` はモジュールとしては `.emel` と同じに扱い，違うのは markup を書けることだけにする．test root の予約名（`main`，`lib`）はモジュール名で決まるので，`.emelx` にもそのまま効く．
+
+残った穴
+
+- `emela-pome` の `lock.rs` は `@external` を持つファイルを `.emel` だけから集める．`.emelx` に `@external` を書くと lock に載らない．今回は直していない
+
+### 8. `emela fmt` と LSP
+
+試したこと
+
+- `check`，`build`，`run`，`test` は pipeline を通るので，`.emelx` を markup として読む
+- LSP の診断も pipeline を通るので正しい
+- `emela fmt` は `.emelx` を整形しない．ファイルを直接渡すと，構文エラーがあればそれを，無ければ「`.emelx` の整形は未対応」を返す．ディレクトリを渡したときは，今までどおり `.emel` だけを拾う
+- IDE の機能のうち，ファイルのパスが分かる箇所（code action，hover の doc，シグネチャの表示）は `parse_path` で markup として読み直すようにした
+
+結果
+
+- 任意の入力で落ちない（`parse_markup` の無損失を proptest で確かめた）
+- document symbol，folding，inlay hint，補完の import 読み，`emela doc`，document link はまだ `parse` で読み直す．markup の中で木がずれるが，落ちはしない
+- エディタの設定（`editors/` の VS Code，Zed，Sublime，tree-sitter）はどれも拡張子 `emel` だけを結び付けている．触っていない
+
+推す答え：実験としては「parse して落ちない」と「診断が正しい」で足りる．次に要るのは fmt の printer に markup のノードを足すこと．IDE の残りは，テキストだけを受け取る関数にパスを渡すように変えれば揃う．
+
+## 言語側で見つかったこと（markup に限らない）
+
+- 引数の既定値が無い．要素の fn は書かれうる属性をすべて必須で持つしかなく，`<div>` と `<div class="x">` を同じ fn で受けられない．実用の UI ライブラリには既定値（または属性をまとめた record と更新構文）が要る．proposal にするなら一番先
+- effect 集合を型引数に取る型が自分を参照できない．`enum Node[R] { Element(children: List[fn() -> Node[R] uses { R }]) }` は "not supported yet: type parameters used both as a type and in `use`"．`emela-types` の `decl_sets` の固定点が，まだ分からない型への引数を「型」として数え始めるため．counter の例は木をやめ，平らな `List[Item[R]]` で回避した．そのため mount のときにテキストの thunk を 2 回評価している
+- handler の型引数を書かないと，body の中の別の使い方から推論される．counter で `with Watched(name: "count")` と書いたら `S` が `Log` に推論され，host 自身の `State[Log]` の読み書きを横取りした．`Watched[Int](name: "count")` と書いて直った．エラーにならないので気付きにくい
+- `escape` と `handler` は予約語で，ローカル変数や fn の名前に使えない．HTML 由来のタグ名のうち予約語と同じもの（`type`，`match` など）は要素の fn にできず，E1503 になる
+
+## うまくいかなかったこと
+
+- 最初の counter は `Node[R]` の木で書いて，上の型の制約に当たった
+- `Watched` の型引数の推論で，読みの追跡がすべての項目に付いて全部描き直された（上のとおり）
+- `loop serve(root:)` の形を誤って書いて構文エラーになった．再帰の fn に書き換えた（markup とは無関係）
+
+## 次にやるなら
+
+- 引数の既定値の proposal（markup の実用に必須）
+- effect 集合を型引数に取る型の再帰を型検査で認める（`decl_sets` の固定点を楽観側から始める）
+- `emela fmt` の markup 対応
+- `text`，`fragment`，`children` の 3 つの名前を仕様に書くか，import で別名を付けられるようにするか決める．今はコンパイラがこの 3 つの名前だけは知っている
+- AntiWebUI との接続（この実験の範囲外）

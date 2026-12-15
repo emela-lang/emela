@@ -607,6 +607,11 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             loop_expr(p);
             LOOP_EXPR
         }
+        // Markup, only in `.emelx` (experimental).
+        MARKUP_L_ANGLE => {
+            m.abandon(p);
+            return Some(super::markup::element(p));
+        }
         // The old form `fn(params) { ... }` (E1405, reported by validation). It is read into the
         // node of an anonymous function, so the later passes need not tell the forms apart, and
         // the formatter rewrites it (`[fmt.closure]`).

@@ -1,0 +1,52 @@
+import Std.Console.{SystemConsole}
+import Std.Queue.{Queue}
+import Std.State.{State}
+import Ui.{Watched, button, column, label, mount, text, with_host}
+
+fn increment() -> () uses { State[Int] } {
+  n <- State[Int]
+  n.update(|x| x + 1)
+}
+
+fn reset() -> () uses { State[Int] } {
+  n <- State[Int]
+  n.set(0)
+}
+
+## A component. It runs once and does not return while it is mounted; its state lives as long
+## as it does.
+fn counter(events: use Queue[Int]) {
+  State.run(0, || {
+    with Watched[Int](name: "count") {
+      mount(events, || {
+        n <- State[Int]
+        <column>
+          <label>Count: #{n.get()}</label>
+          <label>{text("Twice: #{n.get() * 2}")}</label>
+          <label>This label never re-runs</label>
+          <button on_click={|| n.update(|x| x + 2)}>+2</button>
+          <button on_click={increment}>+1</button>
+          <button on_click={if n.get() < 3 { increment } else { reset }}>
+            #{if n.get() < 3 { "+1" } else { "reset" }}
+          </button>
+        </column>
+      })
+    }
+  })
+  ()
+}
+
+fn main() {
+  with SystemConsole {
+    with_host(|| {
+      with events = Queue[Int](capacity: 8) {
+        events.try_offer(0)
+        events.try_offer(1)
+        events.try_offer(2)
+        events.try_offer(2)
+        events.close()
+        counter(events)
+      }
+    })
+  }
+}

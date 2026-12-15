@@ -18,6 +18,17 @@ use crate::{ModuleName, PRELUDE, STD};
 
 pub const EXTENSION: &str = "emel";
 
+/// The extension of a module in which markup can be written (experimental, Project Calyx). Such
+/// a file is a module like a `.emel` file, named the same way: `button.emel` and `button.emelx`
+/// are both `Button`, and having both is a duplicate (E2003).
+pub const MARKUP_EXTENSION: &str = "emelx";
+
+/// Whether `path` is a source file (`.emel` or `.emelx`).
+pub fn is_source_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == EXTENSION || ext == MARKUP_EXTENSION)
+}
+
 /// A minimal file system that only lists directories.
 pub trait SourceFs {
     /// The entries directly under `dir`, in any order (the caller sorts them).
@@ -473,7 +484,7 @@ impl Collector<'_> {
                         },
                     ),
                 }
-            } else if path.extension().is_some_and(|ext| ext == EXTENSION) {
+            } else if is_source_file(&path) {
                 self.file(path, prefix);
             }
         }
@@ -560,6 +571,21 @@ mod tests {
             .map(|d| format!("{}: {d}", shown_path(&d.file)))
             .collect();
         (map, diagnostics)
+    }
+
+    /// `.emelx` files are modules too (experimental), and share the names of `.emel` files.
+    #[test]
+    fn emelx_files_are_modules() {
+        let (map, diagnostics) = collect(&["src/app.emelx", "src/button.emel", "src/button.emelx"]);
+        assert_eq!(
+            names(&map),
+            ["App = src/app.emelx", "Button = src/button.emel"]
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics[0].starts_with("src/button.emelx: "),
+            "{diagnostics:?}"
+        );
     }
 
     fn names(map: &ModuleMap) -> Vec<String> {

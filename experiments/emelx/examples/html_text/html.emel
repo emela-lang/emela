@@ -1,0 +1,65 @@
+# A tiny markup library that builds HTML text. It is what `.emelx` desugars to: a tag is an fn
+# of the same name, an attribute is a named parameter, and every attribute value and every child
+# is a thunk (`fn() -> String`). Run `main.emelx` next to it.
+
+## The text of a run of text in markup (`<p>Hello, #{name}</p>`), escaped.
+pub fn text(s: String) -> String {
+  encode(s)
+}
+
+## `<>...</>`
+pub fn fragment[R](children: List[fn() -> String uses { R }]) -> String uses { R } {
+  render(children)
+}
+
+pub fn div[R](class: fn() -> String uses { R }, children: List[fn() -> String uses { R }])
+  -> String uses { R } {
+  "<div class=\"#{encode(class())}\">#{render(children)}</div>"
+}
+
+pub fn h1[R](children: List[fn() -> String uses { R }]) -> String uses { R } {
+  "<h1>#{render(children)}</h1>"
+}
+
+pub fn p[R](children: List[fn() -> String uses { R }]) -> String uses { R } {
+  "<p>#{render(children)}</p>"
+}
+
+pub fn ul[R](children: List[fn() -> String uses { R }]) -> String uses { R } {
+  "<ul>#{render(children)}</ul>"
+}
+
+pub fn li[R](children: List[fn() -> String uses { R }]) -> String uses { R } {
+  "<li>#{render(children)}</li>"
+}
+
+pub fn a[R](href: fn() -> String uses { R }, children: List[fn() -> String uses { R }])
+  -> String uses { R } {
+  "<a href=\"#{encode(href())}\">#{render(children)}</a>"
+}
+
+## A void element: no `children` parameter, so only `<br />` can be written.
+pub fn br() -> String {
+  "<br>"
+}
+
+## Renders each item with `f`: a list in a hole (`<ul>{each(items, item)}</ul>`).
+pub fn each[A, R](xs: List[A], f: fn(A) -> String uses { R }) -> String uses { R } {
+  String.concat(List.map(xs, f))
+}
+
+fn render[R](children: List[fn() -> String uses { R }]) -> String uses { R } {
+  String.concat(List.map(children, |child| child()))
+}
+
+fn encode(s: String) -> String {
+  s
+    |> replace("&", "&amp;")
+    |> replace("<", "&lt;")
+    |> replace(">", "&gt;")
+    |> replace("\"", "&quot;")
+}
+
+fn replace(s: String, from: String, to: String) -> String {
+  String.join(String.split(s, from), to)
+}

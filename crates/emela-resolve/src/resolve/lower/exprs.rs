@@ -23,7 +23,7 @@ impl Lower<'_, '_> {
     }
 
     /// `Missing` if absent.
-    fn child_expr(&mut self, node: &SyntaxNode, nth: usize) -> ExprId {
+    pub(super) fn child_expr(&mut self, node: &SyntaxNode, nth: usize) -> ExprId {
         match node.children().filter(|c| is_expr(c.kind())).nth(nth) {
             Some(c) => self.expr(&c),
             None => self.alloc_expr(ExprKind::Missing, node.text_range()),
@@ -162,6 +162,8 @@ impl Lower<'_, '_> {
                 ExprKind::List { elems, rest }
             }
             CALL_EXPR => self.call(node),
+            // Markup (`.emelx`, experimental) is desugared into calls (`markup.rs`).
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => return self.markup(node),
             FIELD_EXPR => self.field(node),
             PREFIX_EXPR => {
                 let op = match node.first_token().map(|t| t.kind()) {
@@ -1564,6 +1566,8 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | ESCAPE_EXPR
             | LAMBDA_EXPR
             | LOOP_EXPR
+            | MARKUP_ELEMENT
+            | MARKUP_FRAGMENT
     )
 }
 

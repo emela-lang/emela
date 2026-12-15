@@ -21,6 +21,13 @@ pub struct Diagnostic {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiagnosticCode {
+    /// Experimental (`.emelx`): `}` or `>` in markup text, or a markup tag that does not end.
+    MarkupText,
+    /// Experimental (`.emelx`): an element is not closed, or is closed by another name.
+    MarkupUnclosed,
+    /// Experimental (`.emelx`): an attribute name with `-`, or a tag name that is not a lower
+    /// name.
+    MarkupName,
     UnterminatedString,
     /// An interpolation `#{` is not closed.
     UnterminatedInterpolation,
@@ -123,6 +130,9 @@ impl DiagnosticCode {
     /// A code of the form `E1001`.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::MarkupText => "E1501",
+            Self::MarkupUnclosed => "E1502",
+            Self::MarkupName => "E1503",
             Self::UnterminatedString => "E1001",
             Self::UnterminatedInterpolation => "E1002",
             Self::InvalidName => "E1003",

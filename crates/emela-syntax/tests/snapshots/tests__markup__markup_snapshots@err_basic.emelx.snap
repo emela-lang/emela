@@ -1,0 +1,91 @@
+---
+source: crates/emela-syntax/tests/markup.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/markup/err_basic.emelx
+---
+ROOT@0..85
+  FN_DECL@0..85
+    FN_KW@0..2 "fn"
+    WHITESPACE@2..3 " "
+    LOWER_NAME@3..7 "view"
+    PARAM_LIST@7..9
+      L_PAREN@7..8 "("
+      R_PAREN@8..9 ")"
+    WHITESPACE@9..10 " "
+    BLOCK_EXPR@10..85
+      L_BRACE@10..11 "{"
+      NEWLINE@11..12 "\n"
+      WHITESPACE@12..14 "  "
+      BINDING@14..51
+        NAME_REF@14..15
+          LOWER_NAME@14..15 "x"
+        WHITESPACE@15..16 " "
+        EQ@16..17 "="
+        WHITESPACE@17..18 " "
+        MARKUP_ELEMENT@18..51
+          MARKUP_L_ANGLE@18..19 "<"
+          MARKUP_NAME@19..20 "p"
+          WHITESPACE@20..21 " "
+          MARKUP_ATTR@21..37
+            MARKUP_NAME@21..33 "aria-pressed"
+            EQ@33..34 "="
+            STRING@34..37
+              STRING_QUOTE@34..35 "\""
+              STRING_TEXT@35..36 "a"
+              STRING_QUOTE@36..37 "\""
+          WHITESPACE@37..38 " "
+          MARKUP_ATTR@38..41
+            MARKUP_NAME@38..41 "Big"
+          MARKUP_R_ANGLE@41..42 ">"
+          MARKUP_TEXT_RUN@42..44
+            MARKUP_TEXT@42..44 "a "
+          ERROR_TOKEN@44..45 ">"
+          MARKUP_TEXT_RUN@45..47
+            MARKUP_TEXT@45..47 " b"
+          MARKUP_CLOSE@47..51
+            MARKUP_L_ANGLE_SLASH@47..49 "</"
+            MARKUP_NAME@49..50 "q"
+            MARKUP_R_ANGLE@50..51 ">"
+      NEWLINE@51..52 "\n"
+      WHITESPACE@52..54 "  "
+      BINDING@54..69
+        NAME_REF@54..55
+          LOWER_NAME@54..55 "y"
+        WHITESPACE@55..56 " "
+        EQ@56..57 "="
+        WHITESPACE@57..58 " "
+        MARKUP_ELEMENT@58..69
+          MARKUP_L_ANGLE@58..59 "<"
+          MARKUP_NAME@59..62 "Div"
+          MARKUP_R_ANGLE@62..63 ">"
+          MARKUP_CLOSE@63..69
+            MARKUP_L_ANGLE_SLASH@63..65 "</"
+            MARKUP_NAME@65..68 "Div"
+            MARKUP_R_ANGLE@68..69 ">"
+      NEWLINE@69..70 "\n"
+      WHITESPACE@70..72 "  "
+      BINDING@72..85
+        NAME_REF@72..73
+          LOWER_NAME@72..73 "z"
+        WHITESPACE@73..74 " "
+        EQ@74..75 "="
+        WHITESPACE@75..76 " "
+        MARKUP_ELEMENT@76..85
+          MARKUP_L_ANGLE@76..77 "<"
+          MARKUP_NAME@77..81 "span"
+          MARKUP_R_ANGLE@81..82 ">"
+          MARKUP_TEXT_RUN@82..83
+            MARKUP_TEXT@82..83 "\n"
+          ERROR_TOKEN@83..84 "}"
+          MARKUP_TEXT_RUN@84..85
+            MARKUP_TEXT@84..85 "\n"
+error[E1501]@44..45: `<`, `>` and `}` cannot be written in markup text; write them in a string hole such as `{text(">")}`
+error[E1501]@83..84: `<`, `>` and `}` cannot be written in markup text; write them in a string hole such as `{text(">")}`
+error[E1503]@21..33: attribute `aria-pressed` is not a lower name: it is the name of a parameter
+  = help: write `aria_pressed`
+error[E1503]@38..41: attribute `Big` is not a lower name: it is the name of a parameter
+error[E1502]@47..51: expected `</p>`, found `</q>`
+error[E1503]@59..62: tag `Div` is not a lower name
+  = help: a tag names an fn in scope, so it is a lower name (`button`, `my_list`)
+error[E1502]@76..81: this element is not closed
+error[E1101]@85..85: expected `}`
