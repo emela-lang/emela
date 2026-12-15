@@ -14,14 +14,24 @@ const CALYX: &str = include_str!("../../../../experiments/emelx/examples/calyx/c
 const CALYX_COUNTER: &str =
     include_str!("../../../../experiments/emelx/examples/calyx/counter.emelx");
 const CALYX_MAIN: &str = include_str!("../../../../experiments/emelx/examples/calyx/main.emelx");
+const CALYX_DOM: &str = include_str!("../../../../experiments/emelx/examples/calyx/dom.mjs");
 
 /// Runs the project and returns the exit code, the output and the codes of the warnings. There must
 /// be no error.
 fn run_project_warned(name: &str, files: &[(&str, &str)]) -> (i32, String, Vec<String>) {
-    let mut sources = vec![("app/Pome.toml", "")];
-    sources.extend(files.iter().copied());
-    let fs = MemoryFiles::new(sources);
-    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    // On disk: the JS output copies the host files (`dom.mjs`) from the source root.
+    let dir = std::env::temp_dir().join(format!(
+        "emela-driver-markup-src-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [("app/Pome.toml", "")].iter().chain(files) {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let fs = emela_driver::OsFs;
+    let input = Input::resolve(&fs, &dir.join("app")).unwrap();
     let options = RunOptions {
         out_dir: std::env::temp_dir()
             .join(format!("emela-driver-markup-{}-{name}", std::process::id())),
@@ -38,6 +48,7 @@ fn run_project_warned(name: &str, files: &[(&str, &str)]) -> (i32, String, Vec<S
         |_, _| {},
     );
     let _ = std::fs::remove_dir_all(&options.out_dir);
+    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         analysis
             .diagnostics
@@ -137,6 +148,7 @@ fn calyx_components_hold_state_and_end() {
             ("app/src/calyx.emel", CALYX),
             ("app/src/counter.emelx", CALYX_COUNTER),
             ("app/src/main.emelx", CALYX_MAIN),
+            ("app/src/dom.mjs", CALYX_DOM),
         ],
     );
     assert_eq!(code, 0);
@@ -153,40 +165,45 @@ fn calyx_components_hold_state_and_end() {
             .collect()
     };
     let nested = scene("nested");
-    // Two counters of their own; the page's step reaches both.
+    // Two counters of their own; the page's step reaches both. The page is printed by the DOM
+    // of `dom.mjs`.
     assert!(
-        nested[6].contains("[row [label a: 1 ] [label (1) ]"),
+        nested[6].contains("<label>a: 1</label><label>(1)</label>")
+            && nested[6].contains("<label>b: 0</label><label>(0)</label>"),
         "{nested:?}"
     );
     assert!(
-        nested[6].contains("[row [label b: 0 ] [label (0) ]"),
-        "{nested:?}"
-    );
-    assert!(
-        nested[12].contains("[label step 2 ]")
-            && nested[12].contains("[row [label a: 1 ] [label (2) ] [button #1.0 +2 ]")
-            && nested[12].contains("[row [label b: 2 ] [label (4) ] [button #2.0 +2 ]"),
+        nested[12].contains("<label>step 2</label>")
+            && nested[12].contains(
+                "<label>a: 1</label><label>(2)</label><button data-click=\"1.0\">+2</button>"
+            )
+            && nested[12].contains(
+                "<label>b: 2</label><label>(4)</label><button data-click=\"2.0\">+2</button>"
+            ),
         "{nested:?}"
     );
     let unmount = scene("unmount");
     // Hiding the slow counter while it sleeps interrupts it: nothing is written when its second
     // would have passed, and it starts again from 0.
+    let toggle = r#"<div><div class="column"><button data-click="0.0">toggle</button>"#;
     assert_eq!(
         &unmount[unmount.len() - 8..],
         [
-            "click #0.0:",
-            "  unmounted #1",
-            "  [column [button #0.0 toggle ] ]",
-            "wait 2000ms:",
-            "  [column [button #0.0 toggle ] ]",
-            "click #0.0:",
-            "  mounted #1",
-            "  [column [button #0.0 toggle ] [row [label slow: 0 ] [button #1.0 start ] ] ]",
+            "click #0.0:".to_owned(),
+            "  unmounted #1".to_owned(),
+            format!("  {toggle}</div></div>"),
+            "wait 2000ms:".to_owned(),
+            format!("  {toggle}</div></div>"),
+            "click #0.0:".to_owned(),
+            "  mounted #1".to_owned(),
+            format!(
+                r#"  {toggle}<div class="row"><label>slow: 0</label><button data-click="1.0">start</button></div></div></div>"#
+            ),
         ]
     );
-    let closes = scene("closes itself");
-    assert!(closes.contains(&"  [column [label.last last: dismissed ] [button #0.0 open ] ]"));
-    assert!(closes.contains(&"  [column [label.last last: expired ] [button #0.0 open ] ]"));
+    let closes = scene("closes itself").join("\n");
+    assert!(closes.contains(r#"<label class="last">last: dismissed</label>"#));
+    assert!(closes.contains(r#"<label class="last">last: expired</label>"#));
 }
 
 /// Markup is only read in `.emelx`; a `.emel` and a `.emelx` of the same name are one module.

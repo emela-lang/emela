@@ -50,8 +50,8 @@ pub fn outer[R]() -> Node[R] {
   })
 }
 
-## A component without state: markup returned by an fn. It runs as a part of the component that
-## uses it, and reads that component's state through `value`.
-pub fn badge[R](value: fn() -> Int fails {} uses { R }) -> Node[R] uses { R } {
+## A component without state: markup returned by an fn. It is drawn as a part of the component
+## that uses it, and reads that component's state through `value`.
+pub fn badge[R](value: fn() -> Int fails {} uses { R }) -> Node[R] {
   <label>(#{value()})</label>
 }

@@ -712,3 +712,53 @@ proposal の候補
 
 - 集合変数を下限だけから解くときに，残りを表す新しい集合変数を付けて開いたままにする．型注釈の無い部品の fn が `∀R. fn() -> Node[{ Clock, R }]` に推論される
 - あるいは，名前を付けない集合の型引数を書く構文（`Node[{ Clock, .. }]`）．型引数の宣言を省けるだけで，書く場所は減らない
+
+# Calyx を書き直し，JS の DOM に描く
+
+2026-12-16．言語側の壁を外した後で Calyx を書き直し，JS ターゲットのブラウザで動く UI にした．AntiWebUI の一歩手前として，「部品は 1 回だけ走り，変わる箇所の closure だけを再実行する」を本物の DOM の上で確かめる．
+
+## 動かし方
+
+- Node.js で台本を流す：`emela run experiments/emelx/examples/calyx/main.emelx`．クリックの台本を流し，各手順の後のページを HTML で出す（テスト `runtime::markup::calyx_components_hold_state_and_end`）
+- ブラウザ：`experiments/emelx/examples/calyx` で `emela build main.emelx` し，そのディレクトリを静的に配信して `index.html` を開く（例：`python3 -m http.server`）．`index.html` は `target/emela/js/main.mjs` の `start` を呼ぶ
+
+## 形
+
+- `Node[R]` を木にした（`Element`，`Text`，`Fragment`，`Mount`，`Show`，`Spawn`）．言語側の壁 1 を外したので書けた．要素の fn（`div`，`p`，`button`，`column` など）は子を走らせないただの constructor で，`uses { R }` が要らない．`class` と `children` は既定値で省ける（壁 2）
+- 描画は effect `Dom` を通す．handler `JsDom` が `dom.mjs` を呼ぶ．`dom.mjs` は `document` があれば本物の DOM を，無ければ（Node.js）HTML として自分を出す小さな DOM を使う．Emela の側は同じ
+- 部品ごとの task，イベントを根から木へ流す作り，`<show>` での中断と破棄，`closable` は前と同じ．部品は自分の箱（`<calyx-slot>`，CSS で `display: contents`）に描き，外されるとき `Alive` の release が箱を空にする
+- 再実行するのは 3 種類だけ：テキストの子，`class`，`<show>` の `visible`．どれも読んだ状態の名前を覚え，その名前への `Wrote` が来たら closure を走らせ直して DOM の 1 か所（`set_text`，`set_class`，`hidden`）だけを直す
+- クリック：`dom.listen(el, slot * 1000 + index)` で DOM の listener を付け，JS の側の列に積む．Emela の task が `suspend fn next_event()`（JS では Promise）で 1 つずつ受け取り，根の Queue に `Clicked(slot, index)` として入れる
+- 根の Queue は名前で与え，`events <- Queue[Event]` を `start(0, dom.root(), events)` に渡す（壁 4 を外したので書けた）．`Recorder` は名前で Queue を使う
+
+## 確かめたこと
+
+Node.js の台本（前の 5 つの場面と同じ）：同じ振る舞いを HTML で再現した．
+
+```text
+click #0.0:
+  unmounted #1
+  <div><div class="column"><button data-click="0.0">toggle</button></div></div>
+wait 2000ms:
+  <div><div class="column"><button data-click="0.0">toggle</button></div></div>
+click #0.0:
+  mounted #1
+  <div><div class="column"><button data-click="0.0">toggle</button><div class="row"><label>slow: 0</label><button data-click="1.0">start</button></div></div></div>
+```
+
+ブラウザ（terminal-browser の Chromium で `index.html` を開き，ボタンを JS から click して `innerText` を読んだ）
+
+- 全部の例（page，outer，shelf，inbox）を 1 ページに描いた
+- `step+1` で 2 つの counter のボタンが `+2`，`+3` と描き直され，`+3` を押すと count が 3 ずつ増え，`(9)` `(18)` の badge も追う
+- `start` で `slow: 0 (pending)`，1 秒後（実時間，`SystemClock`）に `slow: 1`．pending 中に `toggle` で隠すと，1 秒待っても何も起きず，出し直すと `slow: 0`（状態は捨てられ，処理は中断された）
+- 通知は 3 秒で `last: expired`．`open` の直後に `x` を押すと `last: dismissed`
+- ブラウザのコンソールにエラーは出なかった
+
+## AntiWebUI までに足りないもの
+
+- 要素の子は描いたときに決まる．並びが変わるリスト（todo の一覧など）を描けない．`{if c { <a/> } else { <b/> }}` も最初の形のまま．`<show>` か，部品で包む必要がある．次に要るのは，キー付きの一覧（`<each items={...} key={...}>`）と，再実行で子の木を差し替える仕組み
+- イベントはクリックだけ．入力（`input` の値）や，イベントの値（座標，キー）を Emela に渡す形がまだない
+- イベントは全部の部品を通る（根から木へ放送）．部品が多いと遅い．slot から部品への道を host が持てば直接届けられる
+- イベントのコード `slot * 1000 + index` は仮．1 つの部品のボタンが 1000 を超えると壊れる
+- テキストの再実行は「読んだ状態の名前」の単位．1 つの状態の一部だけが変わっても，その状態を読んだテキストはすべて走り直す
+- 部品の型に `Node[{ Clock, R }]` と書く必要は残っている（壁 5）
