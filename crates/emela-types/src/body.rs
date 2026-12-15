@@ -870,6 +870,7 @@ impl<'a> BodyInfer<'a> {
         self.check_rejoins();
         self.check_result_errors();
         self.check_leaks();
+        self.check_infinite_sets();
         self.check_immediates();
         self.check_fn_op_bodies();
         self.check_suspend_after_resume();

@@ -1,0 +1,19 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(r#\"\neffect Sink[A] {\n  fn put(value: A) -> Bool\n}\n\nfn put_it[A](x: A) -> Bool uses { Sink[A] } {\n  s <- Sink[A]\n  s.put(x)\n}\n\nfn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {\n  put_it(x)\n  put_it(y)\n}\n\nfn no_with() {\n  g = || False\n  use_same(g, || put_it(g))\n}\n\"#)"
+---
+put_it: ∀ A. fn(A) -> Bool uses { Sink[A] }
+use_same: ∀ A. fn(A, A) -> Bool uses { Sink[A] }
+no_with: ∀ R. fn() -> Bool uses { Sink[fn() -> Bool uses { Sink[fn() -> Bool uses { R }] }] }
+`|| False` infinite type: the set occurs in `{ Sink[fn() -> Bool uses { ?e3 }] }`
+--- R
+{   s <- Sink[A]   s.put(x) }: Sink['0]
+s.put(x): Sink['0]
+s.put: Sink['0]
+s: Sink['0]
+{   put_it(x)   put_it(y) }: Sink['0]
+put_it(x): Sink['0]
+put_it(y): Sink['0]
+{   g = || False   use_same(g, || put_it(g)) }: Sink[fn() -> Bool uses { Sink[fn() -> Bool uses { ?e3 }] }]
+use_same(g, || put_it(g)): Sink[fn() -> Bool uses { Sink[fn() -> Bool uses { ?e3 }] }]
+put_it(g): Sink[fn() -> Bool uses { Sink[fn() -> Bool uses { ?e3 }] }]

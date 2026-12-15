@@ -484,6 +484,15 @@ pub enum DiagnosticKind {
     /// parameter is not `@borrowed` (E5003, `[ext.boundary]`): the host may call it after their
     /// withs have ended.
     CallbackCapabilities { caps: Vec<SmolStr>, callee: SmolStr },
+    /// E3002. The solution of the set variable `var` contains the set itself, in a type argument
+    /// of one of its elements: `A = fn() -> Bool uses { Sink[A] }` has no finite type. `set` is
+    /// the solution, with the inner occurrence left as `var`; `effects` is whether it is an
+    /// effect set.
+    InfiniteSet {
+        var: crate::ty::RowVar,
+        set: crate::ty::Row,
+        effects: bool,
+    },
     /// `@borrowed` on something other than a parameter of function type of an external function
     /// (E5004, `[ext.boundary]`).
     BorrowedPosition,

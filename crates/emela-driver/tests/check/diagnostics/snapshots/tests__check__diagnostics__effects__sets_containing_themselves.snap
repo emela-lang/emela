@@ -1,0 +1,24 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4405]: capability `calls` leaves the `with` that made it
+   ╭─[ main.emel:9:21 ]
+   │
+ 8 │   with calls = Queue[fn() -> Int](capacity: 1) {
+   │                ──┬──  
+   │                  ╰──── made here; it ends with this `with`
+ 9 │     calls.try_offer(|| calls.size())
+   │                     ───────┬───────  
+   │                            ╰───────── 
+───╯
+
+error[E3002]: infinite type: `?e3` occurs in `{ Sink[fn() -> Bool uses { ?e3 }] }`
+    ╭─[ main.emel:24:7 ]
+    │
+ 24 │   g = || False
+    │       ────┬───  
+    │           ╰───── 
+────╯
+
+2 errors

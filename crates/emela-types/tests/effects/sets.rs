@@ -698,3 +698,31 @@ fn undeclared(n: Int) {
 "#
     ));
 }
+
+/// An effect set that contains itself through the type argument of one of its effects has no
+/// finite type (E3002): `A = fn() -> Bool uses { Sink[A] }` (#1124).
+#[test]
+fn set_containing_itself() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Sink[A] {
+  fn put(value: A) -> Bool
+}
+
+fn put_it[A](x: A) -> Bool uses { Sink[A] } {
+  s <- Sink[A]
+  s.put(x)
+}
+
+fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
+  put_it(x)
+  put_it(y)
+}
+
+fn no_with() {
+  g = || False
+  use_same(g, || put_it(g))
+}
+"#
+    ));
+}

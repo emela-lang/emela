@@ -1762,6 +1762,51 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// Reports the set variables whose solutions contain themselves (E3002,
+    /// [`DiagnosticKind::InfiniteSet`]).
+    ///
+    /// A capability in a type argument fixed outside what made it leaves it (`[effect.with]`,
+    /// `[effect.escape]`), and so does a capability in its own type argument
+    /// (`x.put(|| x.put(..))` with `x: Sink[fn() -> Bool]`). [`Self::check_leaks`] reports that
+    /// as the cause, so a set that contains itself only through a capability is not reported
+    /// again here.
+    pub(super) fn check_infinite_sets(&mut self) {
+        let mut vars: Vec<RowVar> = self
+            .ctx
+            .solution_entries()
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        vars.sort_by_key(|v| v.index());
+        for &v in &vars {
+            self.ctx.resolve_row(&Row::var(v));
+        }
+        let mut cyclic = self.ctx.take_cyclic_rows();
+        cyclic.sort_by_key(|v| v.index());
+        let mut spans: Vec<Option<Span>> = Vec::new();
+        for v in cyclic {
+            let set = self.ctx.resolve_row(&Row::var(v));
+            if !occurs_outside_caps(&set, v) {
+                continue;
+            }
+            // The variables of one cycle are made at the same expressions: one report each.
+            let span = self.ctx.row_var_span(v);
+            if spans.contains(&span) {
+                continue;
+            }
+            spans.push(span);
+            self.diags.push(Diagnostic {
+                span,
+                kind: DiagnosticKind::InfiniteSet {
+                    var: v,
+                    set,
+                    effects: self.ctx.is_effect_var(v),
+                },
+            });
+        }
+        self.ctx.take_cyclic_rows();
+    }
+
     /// The R of the tasks of a group or a background is provided outside its with, and by the
     /// items before it (`[task.group]`): a capability of an item after it, or of a with inside its
     /// body, leaves through the set type argument of the item. Reported at the item, before the
@@ -1895,4 +1940,33 @@ fn external_module(program: &emela_resolve::hir::Program, elems: &[RowElem]) -> 
             .map(|m| SmolStr::new(program.modules[m].name.to_string())),
         _ => None,
     })
+}
+
+/// Whether the set variable `v` occurs in `row` other than inside a capability (`RowElem::Cap`,
+/// `Ty::Cap`) ([`BodyInfer::check_infinite_sets`]).
+fn occurs_outside_caps(row: &Row, v: RowVar) -> bool {
+    row.elems().iter().any(|e| match e {
+        RowElem::Var(w) => *w == v,
+        RowElem::Of(ty) => ty_occurs_outside_caps(ty, v),
+        RowElem::Tag(t) => t.args.iter().any(|a| ty_occurs_outside_caps(a, v)),
+        RowElem::Cap(_) | RowElem::Bound(_) => false,
+    })
+}
+
+fn ty_occurs_outside_caps(ty: &Ty, v: RowVar) -> bool {
+    match ty {
+        Ty::Cap(..) => false,
+        Ty::Fn(f) => {
+            f.params.iter().any(|p| ty_occurs_outside_caps(p, v))
+                || ty_occurs_outside_caps(&f.ret, v)
+                || occurs_outside_caps(&f.fails, v)
+                || occurs_outside_caps(&f.uses, v)
+        }
+        Ty::Set(_, row) => occurs_outside_caps(row, v),
+        ty => {
+            let mut found = false;
+            ty.for_each_child(|child| found = found || ty_occurs_outside_caps(child, v));
+            found
+        }
+    }
 }

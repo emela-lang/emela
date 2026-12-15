@@ -127,6 +127,14 @@ pub struct InferCtx {
     /// The spans of the expressions being inferred, innermost last. The innermost is recorded on
     /// new set variables ([`Self::push_hint`]).
     hints: Vec<Span>,
+    /// The set variables that [`Self::resolve_row`] is replacing with their solutions, innermost
+    /// last.
+    resolving_rows: Vec<RowVar>,
+    /// The set variables whose solutions contain themselves through the type arguments of their
+    /// elements (`Sink[fn() -> Bool uses { ?r }]` in the solution of `?r`). Such a set has no
+    /// finite type, so [`Self::resolve_row`] leaves the inner occurrence as the variable and
+    /// records it here.
+    cyclic_rows: Vec<RowVar>,
 }
 
 impl InferCtx {
@@ -374,6 +382,12 @@ impl InferCtx {
         self.row_solution = Some(solution);
     }
 
+    /// Takes the set variables found so far whose solutions contain themselves
+    /// ([`Self::resolve_row`]).
+    pub(crate) fn take_cyclic_rows(&mut self) -> Vec<RowVar> {
+        std::mem::take(&mut self.cyclic_rows)
+    }
+
     /// A type variable for an integer literal, bindable only to an integer type
     /// ([`Prim::is_integer`]). Type variables unified with it inherit the same constraint.
     pub fn new_int_var(&mut self) -> Ty {
@@ -444,11 +458,18 @@ impl InferCtx {
             // Type arguments of tags in a solution may have been fixed by unification after
             // solving, so follow them (spec 8.1).
             RowElem::Var(v) => match &self.row_solution {
+                Some(_) if self.resolving_rows.contains(v) => {
+                    if !self.cyclic_rows.contains(v) {
+                        self.cyclic_rows.push(*v);
+                    }
+                    Row::var(*v)
+                }
                 Some(solution) => {
                     let row = solution.get(v).cloned().unwrap_or_default();
+                    self.resolving_rows.push(*v);
                     // As below, the set arguments of the effect of a capability are not
                     // followed.
-                    Row::from_elems(row.elems().iter().map(|e| match e {
+                    let row = Row::from_elems(row.elems().iter().map(|e| match e {
                         RowElem::Cap(c) => RowElem::Cap(crate::ty::CapElem {
                             tag: c.tag.map_args(|a| match a {
                                 Ty::Set(..) => a.clone(),
@@ -459,7 +480,9 @@ impl InferCtx {
                         RowElem::Of(ty) => RowElem::Of(self.resolve(ty)),
                         RowElem::Tag(t) => RowElem::Tag(t.map_args(|a| self.resolve(a))),
                         e => e.clone(),
-                    }))
+                    }));
+                    self.resolving_rows.pop();
+                    row
                 }
                 None => Row::var(*v),
             },
