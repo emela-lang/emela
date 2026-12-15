@@ -10,6 +10,10 @@ const HTML_MAIN: &str = include_str!("../../../../experiments/emelx/examples/htm
 const UI: &str = include_str!("../../../../experiments/emelx/examples/counter/ui.emel");
 const COUNTER_MAIN: &str =
     include_str!("../../../../experiments/emelx/examples/counter/main.emelx");
+const CALYX: &str = include_str!("../../../../experiments/emelx/examples/calyx/calyx.emel");
+const CALYX_COUNTER: &str =
+    include_str!("../../../../experiments/emelx/examples/calyx/counter.emelx");
+const CALYX_MAIN: &str = include_str!("../../../../experiments/emelx/examples/calyx/main.emelx");
 
 fn run_project(name: &str, files: &[(&str, &str)]) -> (i32, String) {
     let mut sources = vec![("app/Pome.toml", "")];
@@ -99,6 +103,66 @@ fn counter_example_draws_again_only_what_changed() {
     assert!(!stdout.contains("drew again: This label"));
     // The third button's `on_click` is a thunk evaluated at the click: at 3 it resets.
     assert!(stdout.contains("click 2: [column [label Count: 0 ]"));
+}
+
+/// Components with state (`Calyx.component`) run as tasks: nested ones keep states of their own,
+/// one hidden by its parent is interrupted and starts again from its initial state, and one made
+/// with `Calyx.closable` ends itself.
+#[test]
+fn calyx_components_hold_state_and_end() {
+    let (code, stdout) = run_project(
+        "calyx",
+        &[
+            ("app/src/calyx.emel", CALYX),
+            ("app/src/counter.emelx", CALYX_COUNTER),
+            ("app/src/main.emelx", CALYX_MAIN),
+        ],
+    );
+    assert_eq!(code, 0);
+    let scene = |title: &str| -> Vec<&str> {
+        let start = format!("== {title}");
+        stdout
+            .lines()
+            .skip_while(|l| *l != start)
+            .skip(1)
+            .take_while(|l| !l.starts_with("== "))
+            .collect()
+    };
+    let nested = scene("nested");
+    // Two counters of their own; the page's step reaches both.
+    assert!(
+        nested[6].contains("[row [label a: 1 ] [label (1) ]"),
+        "{nested:?}"
+    );
+    assert!(
+        nested[6].contains("[row [label b: 0 ] [label (0) ]"),
+        "{nested:?}"
+    );
+    assert!(
+        nested[12].contains("[label step 2 ]")
+            && nested[12].contains("[row [label a: 1 ] [label (2) ] [button #1.0 +2 ]")
+            && nested[12].contains("[row [label b: 2 ] [label (4) ] [button #2.0 +2 ]"),
+        "{nested:?}"
+    );
+    let unmount = scene("unmount");
+    // Hiding the slow counter while it sleeps interrupts it: nothing is written when its second
+    // would have passed, and it starts again from 0.
+    assert_eq!(
+        &unmount[unmount.len() - 8..],
+        [
+            "click #0.0:",
+            "  unmounted #1",
+            "  [column [button #0.0 toggle ] ]",
+            "wait 2000ms:",
+            "  [column [button #0.0 toggle ] ]",
+            "click #0.0:",
+            "  mounted #1",
+            "  [column [button #0.0 toggle ] [row [label slow: 0 ] [button #1.0 start ] ] ]",
+        ]
+    );
+    let closes = scene("closes itself");
+    assert!(closes.contains(&"  [column [label last: dismissed ] [button #0.0 open ] ]"));
+    assert!(closes.contains(&"  [column [label last: expired ] [button #0.0 open ] ]"));
 }
 
 /// Markup is only read in `.emelx`; a `.emel` and a `.emelx` of the same name are one module.

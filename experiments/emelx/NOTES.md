@@ -225,6 +225,18 @@
 
 2026-12-16．`Calyx.component(初期値, || markup)` で状態を持つ部品を書き，入れ子と unmount を確かめる．
 
+## 結論（部品の形）
+
+- `Calyx.component(初期値, || markup)` は今の言語で成り立つ．部品を「親の task の中で動く子の task」にし，`State.run` を子の task の外へ出さなければ `[effect.escape]` に当たらない．書き手は `State.run`，`Watched`，`mount` を書かない
+- 入れ子，親から子への引数，状態を持たない部品，`<show>` で外したときの状態の破棄と処理の中断，`Deferred` で自分から閉じる部品（`Calyx.closable`），どれも動いた（`examples/calyx`，テスト `runtime::markup::calyx_components_hold_state_and_end`）
+- コンパイラの誤りを 2 つ見つけて直した．どちらも markup とは関係なく，単独の fix にできる
+  - 型検査：`use` の引数を持つ関数型の値を closure が捕まえると E4405 になる（節 2）
+  - 最適化：effect 集合の型引数を持つ field の値を `ceval` が置き換えずに書き戻し，`emela run` が panic する（節 6）
+- 言語側の問題として残ったもの
+  - 親と子の状態の型が同じだと，親が渡した thunk が子の状態を読む．effect alias が呼ばれた側で解決されるため．型検査は通り，警告も出ない（節 4）
+  - 部品が使う effect（`Clock` など）を，部品の fn の型に `Node[{ Clock, R }]` と書き，根までの部品すべてに書くことになる（節 6）
+  - 名前で与えた capability を `use` の引数に渡す書き方が，非推奨の `use E` しかない（節 2）
+
 ## 1. 素直な component は通らない（原因：`[effect.escape]`）
 
 書いたもの（State.run の中で body を 1 回呼び，できた Node を返す）
