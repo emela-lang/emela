@@ -12,8 +12,8 @@ pub fn fragment[R](children: List[fn() -> String uses { R }]) -> String uses { R
   render(children)
 }
 
-pub fn div[R](class: fn() -> String uses { R }, children: List[fn() -> String uses { R }])
-  -> String uses { R } {
+pub fn div[R](class: fn() -> String uses { R }, children: List[fn() -> String uses { R }]) -> String
+  uses { R } {
   "<div class=\"#{encode(class())}\">#{render(children)}</div>"
 }
 
@@ -33,8 +33,8 @@ pub fn li[R](children: List[fn() -> String uses { R }]) -> String uses { R } {
   "<li>#{render(children)}</li>"
 }
 
-pub fn a[R](href: fn() -> String uses { R }, children: List[fn() -> String uses { R }])
-  -> String uses { R } {
+pub fn a[R](href: fn() -> String uses { R }, children: List[fn() -> String uses { R }]) -> String
+  uses { R } {
   "<a href=\"#{encode(href())}\">#{render(children)}</a>"
 }
 

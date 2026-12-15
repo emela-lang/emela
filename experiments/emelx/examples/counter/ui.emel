@@ -60,7 +60,7 @@ fn element[R](
     node = child()
     node.text match {
       Some(_) -> [Dynamic(|| text_of(child()))]
-      None -> node.items
+      None    -> node.items
     }
   })
   Node(items: List.flatten([[Open(tag)], own, inner, [Close]]), text: None)
@@ -69,7 +69,7 @@ fn element[R](
 fn text_of[R](node: Node[R]) -> String {
   node.text match {
     Some(s) -> s
-    None -> ""
+    None    -> ""
   }
 }
 
@@ -179,7 +179,7 @@ fn draw[R](item: Item[R]) -> Shown[R] uses { State[Log], R } {
   take_log()
   text = item match {
     Dynamic(f) -> f()
-    _ -> ""
+    _          -> ""
   }
   Shown(item:, text:, reads: take_log().reads)
 }
@@ -201,7 +201,7 @@ fn clicks[R](shown: List[Shown[R]]) -> List[fn() -> (fn() -> () uses { R }) uses
   List.filter_map(shown, |s| {
     s.item match {
       Click(f) -> Some(f)
-      _ -> None
+      _        -> None
     }
   })
 }
@@ -209,10 +209,10 @@ fn clicks[R](shown: List[Shown[R]]) -> List[fn() -> (fn() -> () uses { R }) uses
 fn picture[R](shown: List[Shown[R]]) -> String {
   parts = List.filter_map(shown, |s| {
     s.item match {
-      Open(tag) -> Some("[#{tag}")
-      Close -> Some("]")
+      Open(tag)  -> Some("[#{tag}")
+      Close      -> Some("]")
       Dynamic(_) -> Some(s.text)
-      Click(_) -> None
+      Click(_)   -> None
     }
   })
   String.join(parts, " ")

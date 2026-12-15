@@ -8,6 +8,7 @@
 
 mod exprs;
 mod items;
+mod markup;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -433,6 +434,8 @@ impl Printer {
             MATCH_ARM_LIST => self.arm_list(node),
             WITH_EXPR => self.with_expr(node),
             LAMBDA_EXPR => self.lambda(node),
+            MARKUP_ELEMENT | MARKUP_FRAGMENT => self.markup(node),
+            MARKUP_HOLE => self.markup_hole(node),
             _ => self.verbatim(node),
         }
     }

@@ -90,6 +90,48 @@ pub fn parse_path(path: &std::path::Path, src: &str) -> Parse {
 /// The extension of source files in which markup can be written (experimental).
 pub const MARKUP_EXTENSION: &str = "emelx";
 
+/// The value of one piece of markup text (a MARKUP_TEXT token), `first` and `last` telling
+/// whether it starts or ends its MARKUP_TEXT_RUN (experimental, `.emelx` only).
+///
+/// Normalizes one piece of text. Lines are split at line breaks; whitespace next to a line
+/// break is removed, lines left empty are dropped, and the rest are joined with one space. A
+/// line break at the start of the first piece or at the end of the last piece leaves nothing;
+/// one between a piece and an interpolation becomes a space.
+pub fn normalize_markup_text(text: &str, first: bool, last: bool) -> String {
+    if !text.contains('\n') {
+        return text.to_owned();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let n = lines.len();
+    let mut kept: Vec<&str> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mut line = line.trim_end_matches('\r');
+        if i > 0 {
+            line = line.trim_start_matches([' ', '\t']);
+        }
+        if i + 1 < n {
+            line = line.trim_end_matches([' ', '\t']);
+        }
+        if !line.is_empty() {
+            kept.push(line);
+        }
+    }
+    let mut out = kept.join(" ");
+    // A line break next to an interpolation separates words.
+    let starts_with_break = lines[0].trim_matches([' ', '\t', '\r']).is_empty();
+    let ends_with_break = lines[n - 1].trim_matches([' ', '\t']).is_empty();
+    if !first && starts_with_break {
+        out.insert(0, ' ');
+    }
+    if !last && ends_with_break && !out.ends_with(' ') {
+        out.push(' ');
+    }
+    if out.trim().is_empty() && (first || last) {
+        return String::new();
+    }
+    out
+}
+
 fn parse_lexed(src: &str, lexed: Lexed) -> Parse {
     let mut p = parser::Parser::new(src, &lexed.tokens);
     parser::root(&mut p);
@@ -159,3 +201,19 @@ impl rowan::Language for EmelaLanguage {
 pub type SyntaxNode = rowan::SyntaxNode<EmelaLanguage>;
 pub type SyntaxToken = rowan::SyntaxToken<EmelaLanguage>;
 pub type SyntaxElement = rowan::SyntaxElement<EmelaLanguage>;
+
+#[cfg(test)]
+mod markup_text_tests {
+    use super::normalize_markup_text as normalize;
+
+    #[test]
+    fn whitespace() {
+        assert_eq!(normalize("hello world", true, true), "hello world");
+        assert_eq!(normalize("\n    hello\n  ", true, true), "hello");
+        assert_eq!(normalize("\n  a\n  b\n", true, true), "a b");
+        assert_eq!(normalize("\n    Count: ", true, false), "Count: ");
+        assert_eq!(normalize("\n  ", false, true), "");
+        assert_eq!(normalize("\n  ", true, true), "");
+        assert_eq!(normalize("\n  and\n  ", false, false), " and ");
+    }
+}

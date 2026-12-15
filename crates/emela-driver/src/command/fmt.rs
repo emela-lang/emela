@@ -5,12 +5,10 @@
 //! caller.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use emela_fmt::FormatError;
-use emela_resolve::EXTENSION;
 
 use crate::diagnostic::code;
 use crate::diagnostic::render::{render_one, summary};
@@ -87,7 +85,7 @@ impl FmtReport {
     }
 }
 
-/// Decides the `.emel` files to format from the given paths. The diagnostics are for paths that
+/// Decides the source files (`.emel` and `.emelx`) to format from the given paths. The diagnostics are for paths that
 /// could not be resolved.
 ///
 /// - Files follow the same rules as [`Input::resolve`] (E2006 outside the project's source
@@ -145,7 +143,7 @@ pub fn fmt_targets(fs: &dyn FileSystem, paths: &[PathBuf]) -> (Vec<FmtTarget>, V
     (targets.into_iter().collect(), failures)
 }
 
-/// Collects every `.emel` under `dir`, skipping files and directories starting with `.`
+/// Collects every source file (`.emel`, and `.emelx` with markup) under `dir`, skipping files and directories starting with `.`
 /// (spec 4.1). Files whose names are not valid module names are formatted too, since formatting
 /// ignores names.
 fn walk(
@@ -162,7 +160,7 @@ fn walk(
         let path = dir.join(&entry.name);
         if entry.is_dir {
             walk(fs, &path, out)?;
-        } else if path.extension() == Some(OsStr::new(EXTENSION)) {
+        } else if emela_resolve::is_source_file(&path) {
             out.push(path);
         }
     }
@@ -178,33 +176,16 @@ fn display_path(base: &Path, path: &Path) -> String {
 
 /// `Ok(None)` if the contents do not change. `display` is the path shown in diagnostics.
 pub fn format_source(display: &Path, text: &str) -> Result<Option<String>, FmtFailure> {
-    // The formatter does not know markup yet (experimental `.emelx`). Report the syntax errors
-    // of the file, and otherwise that it is left unchanged.
-    if display
+    // A `.emelx` can hold markup (experimental).
+    let markup = display
         .extension()
-        .is_some_and(|e| e == emela_resolve::MARKUP_EXTENSION)
-    {
-        let mut sources = SourceDb::new();
-        let file = sources.add(display, text);
-        let parse = emela_syntax::parse_markup(text);
-        let mut diagnostics: Vec<Diagnostic> = parse
-            .diagnostics()
-            .iter()
-            .map(|diagnostic| Diagnostic::from_syntax(file, diagnostic))
-            .collect();
-        if diagnostics.is_empty() {
-            diagnostics.push(
-                Diagnostic::error("formatting `.emelx` files is not supported yet")
-                    .at(Location::File(file))
-                    .with_note("the file was left unchanged"),
-            );
-        }
-        return Err(FmtFailure {
-            sources,
-            diagnostics,
-        });
-    }
-    match emela_fmt::format(text) {
+        .is_some_and(|e| e == emela_resolve::MARKUP_EXTENSION);
+    let result = if markup {
+        emela_fmt::format_markup(text)
+    } else {
+        emela_fmt::format(text)
+    };
+    match result {
         Ok(formatted) if formatted == text => Ok(None),
         Ok(formatted) => Ok(Some(formatted)),
         Err(err) => {
@@ -337,6 +318,31 @@ mod tests {
             targets(&files, &["/app/src/http", "/app/src/http/client.emel"]).0,
             vec!["src/http/client.emel".to_owned()]
         );
+    }
+
+    /// A `.emelx` is a source file too (experimental): a directory takes it, and its markup is
+    /// formatted.
+    #[test]
+    fn emelx_files_are_formatted_with_markup() {
+        let files = [
+            ("/app/Pome.toml", ""),
+            ("/app/src/main.emel", ""),
+            ("/app/src/view.emelx", ""),
+        ];
+        assert_eq!(
+            targets(&files, &["/app"]).0,
+            ["src/main.emel".to_owned(), "src/view.emelx".to_owned()]
+        );
+        let messy = "fn view() {\n  <p   class=\"a\">\n        hi\n  </p>\n}\n";
+        assert_eq!(
+            format_source(Path::new("view.emelx"), messy)
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("fn view() {\n  <p class=\"a\">\n    hi\n  </p>\n}\n")
+        );
+        // The same text is not markup in a `.emel`.
+        assert!(format_source(Path::new("view.emel"), messy).is_err());
     }
 
     #[test]

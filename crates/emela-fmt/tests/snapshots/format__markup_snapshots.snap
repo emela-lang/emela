@@ -1,0 +1,28 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check_markup(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/markup.emelx
+---
+fn view(n: Int) {
+  a = <p>  lead and trail  </p>
+  b = <section
+    class="a-very-long-class-name"
+    title="a fairly long title text"
+    on_click={|| handle(n)}
+  >hi</section>
+  c = <div><a />
+    <b />  tail</div>
+  d = <ul>
+    <li>one #{n}
+      more</li>
+    <li>{n + 1} items</li>
+  </ul>
+  e = <p class={
+    # a comment in a hole
+    "x"
+  }>t</p>
+  f = <>
+    <a />
+  </>
+  g = <p>x <b>bold</b> y</p>
+}

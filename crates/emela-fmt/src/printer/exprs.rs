@@ -187,6 +187,13 @@ impl Printer {
     /// For nodes the printer does not expect. Prints the source text as is and marks the
     /// comments inside as printed.
     pub(crate) fn verbatim(&mut self, node: &SyntaxNode) -> Doc {
+        self.verbatim_dedented(node, 0)
+    }
+
+    /// [`Self::verbatim`], with up to `dedent` spaces removed from the start of every line after
+    /// the first: the printer indents those lines again, so removing the indentation the source
+    /// had keeps the output the same when it is formatted again.
+    pub(crate) fn verbatim_dedented(&mut self, node: &SyntaxNode, dedent: usize) -> Doc {
         // The caller has already printed the leading `##` and newline, so start from the
         // first significant token.
         let Some(first) = first_significant_token(node) else {
@@ -207,10 +214,13 @@ impl Printer {
         let source = node.text().to_string();
         let mut out = RcDoc::nil();
         for (i, line) in source[usize::from(start)..].split('\n').enumerate() {
+            let mut line = line.trim_end_matches('\r');
             if i > 0 {
                 out = out.append(RcDoc::hardline());
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                line = &line[spaces.min(dedent)..];
             }
-            out = out.append(text(line.trim_end_matches('\r')));
+            out = out.append(text(line));
         }
         self.at_break = false;
         match last {

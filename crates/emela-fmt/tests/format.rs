@@ -618,3 +618,45 @@ proptest! {
         }
     }
 }
+
+/// Markup in a `.emelx` (experimental, Project Calyx), with the same properties at every width:
+/// idempotence, the tokens (markup text compared by its value) and the comments.
+fn check_markup(name: &str, src: &str, width: usize) -> String {
+    let out = emela_fmt::format_markup_with_width(src, width)
+        .unwrap_or_else(|e| panic!("cannot format {name} (width {width}): {e}"));
+    let again = emela_fmt::format_markup_with_width(&out, width).unwrap();
+    assert_eq!(again, out, "{name} (width {width}) is not idempotent");
+    let before = emela_syntax::parse_markup(src).syntax();
+    let after = emela_syntax::parse_markup(&out).syntax();
+    assert_eq!(
+        normalized_tokens(&before),
+        normalized_tokens(&after),
+        "{name} (width {width}) changed the tokens"
+    );
+    assert_eq!(
+        comment_texts(&before),
+        comment_texts(&after),
+        "{name} (width {width}) changed the comments"
+    );
+    out
+}
+
+#[test]
+fn markup_snapshots() {
+    insta::glob!("../test_data", "*.emelx", |path| {
+        let src = std::fs::read_to_string(path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        for &width in WIDTHS {
+            check_markup(&name, &src, width);
+        }
+        insta::assert_snapshot!(check_markup(&name, &src, 100));
+    });
+}
+
+/// Only the line breaks the source has inside markup text are moved: none is added next to text,
+/// because whitespace without a line break is part of the text's value.
+#[test]
+fn markup_text_keeps_its_value() {
+    let src = "fn f() {\n  <p>  a <b>x</b> c  </p>\n}\n";
+    assert_eq!(emela_fmt::format_markup_with_width(src, 10).unwrap(), src);
+}
