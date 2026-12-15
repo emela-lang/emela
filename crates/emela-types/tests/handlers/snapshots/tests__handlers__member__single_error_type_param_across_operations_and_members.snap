@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/handlers/member.rs
+expression: "render_bodies(r#\"\nerror Boom\n\neffect Log {\n  fn write(s: String) -> ()\n}\n\neffect InMember[E] {\n  fn put(x: E) -> ()\n  handler Open(f: fn() -> () fails E): Log\n}\n\neffect InOperation[E] {\n  handler Open(x: E): Log\n  fn run(f: fn() -> () fails E) -> ()\n}\n\neffect Within[E] {\n  handler Open(x: E, f: fn() -> () fails E): Log fails E\n}\n\nhandler Quiet: InMember[Boom] {\n  fn put(x) { () }\n  handler Open(g: fn() -> () fails Boom): Log {\n    init(f: fn() -> () fails Boom) { Self(g: f) }\n    fn write(s) { () }\n  }\n}\n\nhandler Still: InOperation[Boom] {\n  handler Open: Log {\n    init(x: Boom) { Self }\n    fn write(s) { () }\n  }\n  fn run(f) { () }\n}\n\nhandler Inside: Within[Boom] {\n  handler Open: Log {\n    init(x: Boom, f: fn() -> () fails Boom) {\n      f()\n      Self\n    }\n    fn write(s) { () }\n  }\n}\n\nfn boom() -> () fails Boom {\n  fail Boom\n}\n\nfn opened() {\n  with Quiet {\n    with l = InMember.Open(boom) { l.write(\"a\") }\n  }\n}\n\nfn ran() {\n  with Still {\n    b <- InOperation[Boom]\n    b.run(boom)\n  }\n}\n\nfn within() -> () fails Boom {\n  with Inside {\n    with l = Within.Open(Boom, boom) { l.write(\"a\") }\n  }\n}\n\"#)"
+---
+boom: fn() -> () fails Boom
+opened: fn() -> ()
+  l: use Log
+ran: fn() -> ()
+within: fn() -> () fails Boom
+  l: use Log

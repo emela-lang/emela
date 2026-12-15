@@ -354,8 +354,14 @@ impl BodyInfer<'_> {
     /// `handler`'s outer handler (`[effect.handler]`). The set type parameters that follow them in
     /// the member's scheme, those of the capabilities in the parameter types of the init, become
     /// `Bound(0)` and on, as in the parameters of the init of `handler`
-    /// ([`crate::decl::signature::InitParams`]).
-    pub(super) fn inner_member_ty(&self, handler: DefId, member: DefId) -> Option<crate::ty::FnTy> {
+    /// ([`crate::decl::signature::InitParams`]). A type argument that replaces a single error type
+    /// parameter (the `Boom` for the `E` of `fails E`) becomes the tag of that error, as the
+    /// `fails Boom` written in the init is.
+    pub(super) fn inner_member_ty(
+        &mut self,
+        handler: DefId,
+        member: DefId,
+    ) -> Option<crate::ty::FnTy> {
         let outer = self.program.defs[handler].parent?;
         let args = self
             .sigs
@@ -386,7 +392,8 @@ impl BodyInfer<'_> {
                 ParamKind::Type => Row::empty(),
             });
         }
-        match substitute(&sig.scheme.ty, &tys, &rows) {
+        let ty = substitute(&sig.scheme.ty, &tys, &rows);
+        match self.ctx.resolve(&ty) {
             Ty::Fn(f) => Some(*f),
             _ => None,
         }

@@ -1,0 +1,17 @@
+---
+source: crates/emela-types/tests/effects/type_params.rs
+expression: "render(r#\"\nerror Boom\n\neffect Apart[E] {\n  fn put(x: E) -> ()\n  fn run(f: fn() -> () fails E) -> ()\n}\n\neffect Together[E] {\n  fn both(x: E, f: fn() -> () fails E) -> ()\n}\n\nhandler Quiet: Apart[Boom] + Together[Boom] {\n  fn put(x) { () }\n  fn run(f) { () }\n  fn both(x, f) { () }\n}\n\nfn boom() -> () fails Boom {\n  fail Boom\n}\n\nfn apart() {\n  with Quiet {\n    a <- Apart[Boom]\n    a.run(boom)\n  }\n}\n\nfn together() {\n  with Quiet {\n    t <- Together[Boom]\n    t.both(Boom, boom)\n  }\n}\n\"#)"
+---
+boom: fn() -> () fails Boom
+apart: fn() -> ()
+together: fn() -> ()
+handler Quiet: use {}
+--- R
+{     a <- Apart[Boom]     a.run(boom)   }: Apart[Boom]
+a.run(boom): Apart[Boom]
+a.run: Apart[Boom]
+a: Apart[Boom]
+{     t <- Together[Boom]     t.both(Boom, boom)   }: Together[Boom]
+t.both(Boom, boom): Together[Boom]
+t.both: Together[Boom]
+t: Together[Boom]

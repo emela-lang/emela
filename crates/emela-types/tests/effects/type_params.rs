@@ -376,3 +376,49 @@ fn outside() { with Reads { (use Console).print_line("x") } }
 "#
     ));
 }
+
+/// The kind of a type parameter of an effect is decided from all of its operations
+/// (`[effect.decl]`): written as an ordinary type in one operation and in the `fails` of a
+/// function type in another, it is the type of a single error in both, as when both are in one
+/// operation.
+#[test]
+fn single_error_type_param_across_operations() {
+    insta::assert_snapshot!(render(
+        r#"
+error Boom
+
+effect Apart[E] {
+  fn put(x: E) -> ()
+  fn run(f: fn() -> () fails E) -> ()
+}
+
+effect Together[E] {
+  fn both(x: E, f: fn() -> () fails E) -> ()
+}
+
+handler Quiet: Apart[Boom] + Together[Boom] {
+  fn put(x) { () }
+  fn run(f) { () }
+  fn both(x, f) { () }
+}
+
+fn boom() -> () fails Boom {
+  fail Boom
+}
+
+fn apart() {
+  with Quiet {
+    a <- Apart[Boom]
+    a.run(boom)
+  }
+}
+
+fn together() {
+  with Quiet {
+    t <- Together[Boom]
+    t.both(Boom, boom)
+  }
+}
+"#
+    ));
+}

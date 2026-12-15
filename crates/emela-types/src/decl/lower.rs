@@ -574,17 +574,7 @@ impl TyTable {
         classify_params(program, &self.sets, params, types)
     }
 
-    /// The set kind of each of `params`, `None` if it is not a set ([`classify_sets`]).
-    pub(crate) fn classify_sets(
-        &self,
-        program: &Program,
-        params: &[DefId],
-        types: impl IntoIterator<Item = TypeId>,
-    ) -> Vec<Option<SetKind>> {
-        classify_sets(program, &self.sets, params, types)
-    }
-
-    /// [`Self::classify_sets`] for a function's type parameters, with its `uses` clause
+    /// [`classify_sets`] for a function's type parameters, with its `uses` clause
     /// ([`classify_fn_sets`]).
     pub(crate) fn classify_fn_sets(
         &self,
@@ -610,6 +600,23 @@ impl TyTable {
     /// set.
     pub(crate) fn set_kind(&self, def: DefId, i: usize) -> Option<SetKind> {
         self.sets.get(def).and_then(|s| s.get(i).copied().flatten())
+    }
+
+    /// The kinds of the type parameters of an effect (`[effect.decl]`), decided once from the
+    /// whole effect ([`effect_param_types`]) so that its operations and handler members read
+    /// each the same way: one written as an ordinary type anywhere in the effect is an ordinary
+    /// type everywhere, and its `fails` on a function type is a single error. Those of a built-in
+    /// effect are decided with the declarations (`decl_sets`). A set type parameter of a user
+    /// effect is E4009 (`check_effect_params`); it is read as a set so errors do not cascade.
+    pub(crate) fn effect_param_kinds(&self, program: &Program, effect: DefId) -> Vec<ParamKind> {
+        let params: Vec<DefId> = effect_params(program, effect)
+            .iter()
+            .map(|tp| tp.def)
+            .collect();
+        if is_intrinsic_effect(program, effect) {
+            return self.param_kinds(effect, params.len());
+        }
+        self.classify_params(program, &params, effect_param_types(program, effect))
     }
 
     /// The kinds of the `n` type parameters of `def`: a set where [`Self::set_kind`] says so
@@ -1730,15 +1737,15 @@ fn decl_sets(program: &Program) -> DeclSets {
         })
         .collect();
     let mut sets = DeclSets::default();
-    // Built-in effects decide the kinds of their type parameters from the operation signatures,
-    // like the field types of a type (`TaskGroup[E, R]`, spec 11.2). Other effects take ordinary
-    // types only (E4009, spec 8.1).
+    // Built-in effects decide the kinds of their type parameters from the signatures of their
+    // operations and handler members, like the field types of a type (`TaskGroup[E, R]`,
+    // `[task.group]`). Other effects take ordinary types only (E4009, `[effect.decl]`).
     for (def, _) in program.defs.iter() {
         if !is_intrinsic_effect(program, def) {
             continue;
         }
         let params = type_param_defs(program, def);
-        let types = effect_op_types(program, def);
+        let types = effect_param_types(program, def);
         let kinds = classify_sets(program, &sets, &params, types);
         sets.insert(def, kinds);
     }
@@ -1786,24 +1793,29 @@ fn decl_sets(program: &Program) -> DeclSets {
     sets
 }
 
-/// The parameter and return type expressions of an effect's operations.
-pub(crate) fn effect_op_types(program: &Program, effect: DefId) -> Vec<TypeId> {
-    let ops: &[DefId] = match program.item(effect) {
-        Some(Item::Effect(e)) => &e.ops,
-        _ => &[],
+/// The type expressions of an effect where its type parameters are written (`[effect.decl]`):
+/// the parameter and return types of its operations, the parameter types of its handler
+/// members, and the type arguments of the effects after the `:` of its handler members. The kind
+/// of each type parameter is decided from all of them together ([`TyTable::effect_param_kinds`]).
+fn effect_param_types(program: &Program, effect: DefId) -> Vec<TypeId> {
+    let Some(Item::Effect(e)) = program.item(effect) else {
+        return Vec::new();
     };
-    ops.iter()
-        .flat_map(|&op| match program.item(op) {
-            Some(Item::Op(o)) => o
-                .sig
-                .params
-                .iter()
-                .filter_map(|p| p.ty)
-                .chain(o.sig.ret)
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        })
-        .collect()
+    let mut types = Vec::new();
+    for &def in e.ops.iter().chain(&e.members) {
+        match program.item(def) {
+            Some(Item::Op(o)) => {
+                types.extend(o.sig.params.iter().filter_map(|p| p.ty));
+                types.extend(o.sig.ret);
+            }
+            Some(Item::Member(m)) => {
+                types.extend(m.sig.params.iter().filter_map(|p| p.ty));
+                types.extend(m.effects.iter().flat_map(|f| f.args.iter().copied()));
+            }
+            _ => {}
+        }
+    }
+    types
 }
 
 /// Visits the declarations that the fields of `def` refer to before `def`, then adds `def` to
