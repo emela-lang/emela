@@ -13,6 +13,7 @@ pub fn counter[R](
     m <- State[Model]
     <row>
       <label>#{name()}: #{m.get().count}</label>
+      <badge value={m.get().count * step()} />
       <button on_click={|| add(step())}>+#{step()}</button>
       <button on_click={if m.get().count < 3 { increment } else { reset }}>
         #{if m.get().count < 3 { "+1" } else { "reset" }}
@@ -47,4 +48,10 @@ pub fn outer[R]() -> Node[R] {
       <counter name={"inner"} step={m.get().count + 1} />
     </row>
   })
+}
+
+## A component without state: markup returned by an fn. It runs as a part of the component that
+## uses it, and reads that component's state through `value`.
+pub fn badge[R](value: fn() -> Int fails {} uses { R }) -> Node[R] uses { R } {
+  <label>(#{value()})</label>
 }

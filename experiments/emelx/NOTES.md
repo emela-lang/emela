@@ -377,3 +377,19 @@ click #1.0:  inner: 3，ボタンは +4
 - それでも同じ部品を自分の中に置く形（木の表示など）では避けられない．proposal の候補は 2 つ
   - lint：effect alias を捕まえた closure が，同じ effect を名前で与える `with` の内側へ値として渡るときに警告する
   - markup の `{}` の中の式が，書かれた場所の capability を字句で捕まえる仕組み（例えば `State.run` が名前付きの capability を返し，それを捕まえた closure を `[effect.escape]` に反しない範囲で子に渡せる形）．今の言語には無い
+
+## 5. 状態を持たない部品（TASK-2 の 4）
+
+`counter.emelx` の `badge`．counter の markup から `<badge value={m.get().count * step()} />` で使う．
+
+```emel
+pub fn badge[R](value: fn() -> Int fails {} uses { R }) -> Node[R] uses { R } {
+  <label>(#{value()})</label>
+}
+```
+
+結果：動いた．
+
+- `badge` は包み無しのただの fn．counter の task の中で，counter を描くときに 1 回呼ばれる．slot も task も持たない．返した項目は counter の項目の列にそのまま混ざる
+- `value` の thunk は counter の状態（`model of 1`）と親の状態（`model of 0` の step）を両方読む．どちらが変わっても `(…)` だけが描き直される．`nested` の場面で，親の step を 2 にすると a の badge が `(1)` から `(2)` に，b が `(2)` から `(4)` になった
+- 型の違い：状態を持たない部品は `-> Node[R] uses { R }`（描くときに子の thunk を呼ぶので）．状態を持つ部品は `-> Node[R]` で `uses` が無い（body を呼ぶのは子の task）．書き手から見ると「`uses { R }` があるかどうか」で，その fn が親の中で走るのか，自分の task で走るのかが分かる
