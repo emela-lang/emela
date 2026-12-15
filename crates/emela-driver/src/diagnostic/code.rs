@@ -219,6 +219,8 @@ pub const BOUND_TYPE_OUTSIDE_HANDLER: &str = "E4407";
 pub const CAPABILITY_ON_SET: &str = "E4408";
 /// `[effect.use]`: `use E` written as an expression is deprecated.
 pub const DEPRECATED_USE: &str = "W4401";
+/// Experimental (an effect provided again inside the callee); not in the specification.
+pub const EFFECT_SHADOWED_IN_CALLEE: &str = "W4410";
 
 // E50xx: `@external`
 pub const MISSING_EXTERNAL_TARGET: &str = "E5001";

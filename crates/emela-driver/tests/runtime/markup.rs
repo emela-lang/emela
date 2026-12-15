@@ -15,7 +15,9 @@ const CALYX_COUNTER: &str =
     include_str!("../../../../experiments/emelx/examples/calyx/counter.emelx");
 const CALYX_MAIN: &str = include_str!("../../../../experiments/emelx/examples/calyx/main.emelx");
 
-fn run_project(name: &str, files: &[(&str, &str)]) -> (i32, String) {
+/// Runs the project and returns the exit code, the output and the codes of the warnings. There must
+/// be no error.
+fn run_project_warned(name: &str, files: &[(&str, &str)]) -> (i32, String, Vec<String>) {
     let mut sources = vec![("app/Pome.toml", "")];
     sources.extend(files.iter().copied());
     let fs = MemoryFiles::new(sources);
@@ -37,12 +39,31 @@ fn run_project(name: &str, files: &[(&str, &str)]) -> (i32, String) {
     );
     let _ = std::fs::remove_dir_all(&options.out_dir);
     assert!(
-        analysis.diagnostics.is_empty(),
+        analysis
+            .diagnostics
+            .iter()
+            .all(|d| d.severity == emela_driver::Severity::Warning),
         "{:?}",
         analysis.diagnostics
     );
+    let warnings = analysis
+        .diagnostics
+        .iter()
+        .map(|d| d.code.map_or_else(|| d.message.clone(), str::to_owned))
+        .collect();
     let output = output.unwrap();
-    (output.code, String::from_utf8(output.stdout).unwrap())
+    (
+        output.code,
+        String::from_utf8(output.stdout).unwrap(),
+        warnings,
+    )
+}
+
+/// [`run_project_warned`] for a project without warnings.
+fn run_project(name: &str, files: &[(&str, &str)]) -> (i32, String) {
+    let (code, stdout, warnings) = run_project_warned(name, files);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    (code, stdout)
 }
 
 fn check_codes(files: &[(&str, &str)]) -> Vec<String> {
@@ -110,7 +131,7 @@ fn counter_example_draws_again_only_what_changed() {
 /// with `Calyx.closable` ends itself.
 #[test]
 fn calyx_components_hold_state_and_end() {
-    let (code, stdout) = run_project(
+    let (code, stdout, warnings) = run_project_warned(
         "calyx",
         &[
             ("app/src/calyx.emel", CALYX),
@@ -119,6 +140,9 @@ fn calyx_components_hold_state_and_end() {
         ],
     );
     assert_eq!(code, 0);
+    // `outer` passes a thunk that reads its `State[Model]` to a counter, which provides its own
+    // `State[Model]`: the thunk reads the counter's (W4410, see NOTES.md).
+    assert_eq!(warnings, ["W4410"]);
     let scene = |title: &str| -> Vec<&str> {
         let start = format!("== {title}");
         stdout
@@ -264,4 +288,42 @@ fn default_values_are_checked() {
     let mut codes = codes;
     codes.sort();
     assert_eq!(codes, ["E2101", "E2115", "E2115", "E4301"]);
+}
+
+/// W4410 (experimental): a function passed to `child` reads `State[Model]` by name, and `child`
+/// runs it inside a `State.run` of its own `Model`, so it reads that one. With another type the
+/// state outside is read and there is no warning.
+#[test]
+fn an_effect_provided_again_inside_the_callee_is_warned() {
+    let src = "import Std.State.{State}
+
+type Model(n: Int)
+type Other(n: Int)
+
+fn component[M, R](init: M, body: fn() -> Int fails {} uses { State[M], R }) -> Int uses { R } {
+  (v, _) = State.run(init, || body())
+  v
+}
+
+fn child[R](step: fn() -> Int fails {} uses { R }) -> Int uses { R } {
+  component(Model(n: 0), || step())
+}
+
+fn same() -> Int uses { State[Model] } {
+  m <- State[Model]
+  child(|| m.get().n)
+}
+
+fn other() -> Int uses { State[Other] } {
+  o <- State[Other]
+  child(|| o.get().n)
+}
+
+fn main() {
+  (_, _) = State.run(Model(n: 1), || same())
+  (_, _) = State.run(Other(n: 1), || other())
+  ()
+}
+";
+    assert_eq!(check_codes(&[("app/src/main.emel", src)]), ["W4410"]);
 }

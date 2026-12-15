@@ -631,3 +631,36 @@ Calyx への効き目
 
 - LSP のシグネチャの表示と hover に既定値は出ない（見ていない）
 - `emela doc` の出力に既定値は出ない（見ていない）
+
+## 3. 親と子の状態の型が同じだと混ざる件に警告を出す（W4410）
+
+言語の意味（effect alias を捕まえた closure は，呼ばれた場所の handler を使う．`[effect.escape]` の最後の項）は変えず，混ざる呼び出しに警告を出す．意味を変えて alias を字句で捕まえるようにする案は，`[effect.use]` と `[effect.escape]` の作りを崩すので採らなかった．
+
+規則（`crates/emela-types/src/check/shadowing.rs`）
+
+- fn G が引数の関数型の R に E を書き，自分の R には E を持たないとき，G はその引数に E を名前で与える（`[effect.escape]` の既存の規則）．このとき，その R にある集合の型引数 S について「G は S の中の E を自分の E で覆う」と記録する．`component` は body の `uses { State[M], R }` から，R の中の `State[M]` を覆う
+- fn F の本体で G を呼び，G が覆う S の具体化に F 自身の集合の型引数 T が入るなら，F も T の中の（具体化した）E を覆う．`counter` は `component(Model(count: 0), ...)` を呼び，自分の R を渡すので，R の中の `State[Model]` を覆う．全 fn について固定点まで繰り返す
+- G の呼び出しで，S の具体化が E そのもの（名前で，型引数まで同じ）を含めば W4410 を出す．capability（`with m = ...` で作ったもの）は名前で与えた E とは別なので数えない
+
+結果
+
+- `examples/calyx` で出るのは `outer` の `<counter name={"inner"} step={m.get().count + 1} />` の 1 か所だけ．`page` の `<counter>`（`Page` と `Model`）には出ない
+- 標準ライブラリと既存のテスト（3000 件余り）で新しい警告は出なかった
+- テスト `runtime::markup::an_effect_provided_again_inside_the_callee_is_warned`（同じ型で出て，違う型で出ない）．calyx のテストは W4410 が 1 つ出ることを確かめる形に変えた
+
+```text
+warning[W4410]: `State[Model]` used by these arguments is provided again inside `counter`
+    ╭─[ counter.emelx:48:8 ]
+ 48 │       <counter name={"inner"} step={m.get().count + 1} />
+   = help: the functions passed here that use `State[Model]` by name run where `counter` provides its own; give one of the two a type of its own, or pass the value instead of reading it there
+```
+
+限界
+
+- 関数値（局所変数に入れた closure）を通した呼び出しは追わない．callee が名前で書かれた呼び出しだけを見る
+- 「覆う」の記録は集合の型引数の単位．R に入った関数のうち実際に呼ばれるものがあるかは見ない．呼ばれないなら誤検知になる
+- 型の別名や label（`[effect.label]`）で区別している場合は，型引数まで違うので出ない（正しい）
+
+仕様に書くこと
+
+- 警告の条件として上の規則を `[effect.escape]` の近くに置く．番号は仮に W4410

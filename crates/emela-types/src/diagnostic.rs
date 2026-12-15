@@ -246,6 +246,10 @@ pub enum DiagnosticKind {
         /// handlers of that module remove it. Boxed to keep the diagnostic small.
         external: Option<Box<SmolStr>>,
     },
+    /// W4410 (experimental): an effect that the arguments of a call use by name is provided
+    /// again inside `callee`, so they reach that provider (`check::shadowing`). `effect` is
+    /// displayed (`State[Model]`).
+    EffectShadowedInCallee { effect: SmolStr, callee: SmolStr },
     /// A function value's R not contained in the expected function type's R (E4301, spec 9.2).
     /// `expected` and `found` are displayed effect sets (`{ Logger, Clock }`, or `{}` if empty).
     EffectSetMismatch {

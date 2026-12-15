@@ -421,6 +421,16 @@ impl Diagnostic {
                     format!("derived `{trait_name}` for `{ty}` is never used"),
                 )
             }
+            TypeDiagnosticKind::EffectShadowedInCallee { effect, callee } => {
+                help = Some(format!(
+                    "the functions passed here that use `{effect}` by name run where `{callee}` provides its own; give one of the two a type of its own, or pass the value instead of reading it there"
+                ));
+                (
+                    Severity::Warning,
+                    Some(code::EFFECT_SHADOWED_IN_CALLEE),
+                    format!("`{effect}` used by these arguments is provided again inside `{callee}`"),
+                )
+            }
             TypeDiagnosticKind::MainValueDiscarded { ty } => {
                 help =
                     Some("return `()`, or return an `ExitCode` to choose the exit code".to_owned());
