@@ -220,3 +220,30 @@
 - `emela fmt` の markup 対応
 - `text`，`fragment`，`children` の 3 つの名前を仕様に書くか，import で別名を付けられるようにするか決める．今はコンパイラがこの 3 つの名前だけは知っている
 - AntiWebUI との接続（この実験の範囲外）
+
+# 部品の形（Calyx.component）
+
+2026-12-16．`Calyx.component(初期値, || markup)` で状態を持つ部品を書き，入れ子と unmount を確かめる．
+
+## 1. 素直な component は通らない（原因：`[effect.escape]`）
+
+書いたもの（State.run の中で body を 1 回呼び，できた Node を返す）
+
+```emel
+pub fn component[M, R](init: M, body: fn() -> Node[R] fails {} uses { State[M], R })
+  -> Node[R] uses { Watch, R } {
+  (node, _) = State.run(init, || {
+    with Watched[M](name: "model") { body() }
+  })
+  node
+}
+```
+
+結果
+
+- `Calyx` と `Counter` の check は通る．`counter()` を呼んだ `main` で E4301「effect `State[Model]` is not provided in `main`」になる
+- 原因は `[effect.escape]`．返す Node の中の thunk（`Count: #{m.get().count}` や `on_click`）は `State[Model]` を使う．その thunk は host が後で再実行するので，`State.run` が終わった後まで生きる．`State.run` が与える `State[Model]` は，body の外へは持ち出せない
+- 型検査はこれを E4405 としてではなく，`R` に `State[Model]` を含めて外へ流し，最後に呼び出し側の E4301 として報告した．`R` が集合の変数のまま `State.run` の検査を通るため．診断としては E4405 を `component` の中で出す方が分かりやすい（仕様の「result type contains the name E」を，推論後の `R` についても確かめる必要がある）
+- 型の制限（Node[R] の自己参照）でも `[task.group]` でもない．「部品は 1 回呼んで値を返す」形そのものが，状態を持つ部品と両立しない
+
+この結果から，部品は前回の protos のとおり「mount の間返らない fn」でなければならない．`component` は値を返す前に `State.run` を抜けてはいけない．次の節で，部品ごとに task を立て，その task の中で `State.run` を回し続ける形を試す．
