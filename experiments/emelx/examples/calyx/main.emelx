@@ -79,7 +79,7 @@ fn inbox[R]() -> Node[{ Clock, R }] {
   Calyx.component(Inbox(open: True, last: "-"), || {
     b <- State[Inbox]
     <column>
-      <label>last: #{b.get().last}</label>
+      <label class="last">last: #{b.get().last}</label>
       <button on_click={|| b.update(|x| Inbox(open: True, last: x.last))}>open</button>
       <show visible={b.get().open}>
         <notification

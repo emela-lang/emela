@@ -280,6 +280,11 @@ impl Diagnostic {
                     )
                 }
             }
+            DiagnosticKind::DefaultValueNotAllowed => (
+                Severity::Error,
+                code::DEFAULT_VALUE_NOT_ALLOWED,
+                "a default value can be given only to a parameter of a top-level fn".to_owned(),
+            ),
             DiagnosticKind::SelfUpdate => {
                 help = Some("`Self` constructs a handler from its fields only".to_owned());
                 (

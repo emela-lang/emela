@@ -592,3 +592,42 @@ wait 5000ms:                3 秒で時間切れ
 Calyx への効き目
 
 - `Node[R]` を木で書けるようになった．今の `examples/calyx` は平らな項目の列のままにしてある．木に直すと，最初の実験で書いた「mount のときにテキストの thunk を 2 回評価する」回避が要らなくなる
+
+## 2. 引数の既定値
+
+`fn connect(host: String, port: Int = 5432, tls: Bool = False)`．最初の実験で「proposal にするなら一番先」とした件．
+
+決めた意味
+
+- 既定値を書けるのは top-level の fn の引数だけ．局所 fn，操作，handler の fn などに書くと E2115（仮の番号，付録 A の E21xx で空いているもの）．無名関数の引数は別の文法なので構文エラーになる
+- 既定値は呼び出しのたびに評価する．評価する場所は呼び出し側だが，名前は fn の定義側のモジュールで解決する
+- 既定値は他の引数を参照できない（E2101）．effect を使えず失敗もしない（`uses {}`，`fails {}`．使うと E4301）．fn の型引数は使える（`more: List[A] = []`，`f: fn() -> String fails {} uses { R } = || "hey"`）
+- 引数を渡す規則（6.2）はそのまま．位置で渡さなかった引数を名前で渡せる．既定値の無い引数が後ろにあれば，名前で渡す
+- 既定値が補われるのは，callee が fn の名前で書かれた呼び出し（`f(...)`，`M.f(...)`，markup の脱糖）だけ．関数値には引数名が無いので（6.2），補われない
+
+実装
+
+- parser：fn の引数に `= expr` を足した．AST に `Param::default_value`
+- resolve：既定値ごとに隠れた fn `f$name` を作る．型引数は元の fn と同じ構文から作り直し，戻り値は引数の型，本体は既定値．呼び出しを lower するとき，callee が既定値を持つ fn で，その引数が位置でも名前でも渡されていなければ，`name: f$name()` を足す
+- 型検査と codegen は変えていない．どちらにも普通の名前付き引数と普通の fn の呼び出しとして見える．`$` は Emela の名前に現れないので衝突しない
+- fmt は `port: Int = 5432` と書く（変更なし）
+
+テスト
+
+- `runtime::markup::default_values_fill_missing_arguments`（位置，名前，型引数，effect 集合を持つ関数型の既定値）
+- `runtime::markup::default_values_are_checked`（E2115 が 2 つ，E2101，E4301）
+
+Calyx への効き目
+
+- `column`，`row`，`label` に `class: fn() -> String fails {} uses { R } = || ""` を足した．`<label>` も `<label class="last">` も同じ fn で受けられる（inbox の場面）．最初の実験で書いた「`<div>` と `<div class="x">` を同じ fn で受けられない」が解けた
+
+仕様に書くこと（`[fn.args]` と `[fn.decl]`）
+
+- 文法：`param = lower_name ":" type [ "=" expr ]`（top-level の fn だけ）
+- 上の「決めた意味」の各項
+- 既定値を変えることは引数名の変更と同じく公開 API の変更か．今は呼び出し側で評価するので，ライブラリを差し替えれば呼び出し側の値も変わる（再コンパイルが前提）
+
+確かめていないこと
+
+- LSP のシグネチャの表示と hover に既定値は出ない（見ていない）
+- `emela doc` の出力に既定値は出ない（見ていない）

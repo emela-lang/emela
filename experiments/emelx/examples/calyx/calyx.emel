@@ -66,16 +66,28 @@ pub fn text[R](s: String) -> Node[R] {
   Node(items: [], text: Some(s))
 }
 
-pub fn column[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
-  element("column", [], children)
+## `class` may be left out (a default value, experimental).
+pub fn column[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  element(tagged("column", class()), [], children)
 }
 
-pub fn row[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
-  element("row", [], children)
+## `class` may be left out (a default value, experimental).
+pub fn row[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  element(tagged("row", class()), [], children)
 }
 
-pub fn label[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] uses { R } {
-  element("label", [], children)
+## `class` may be left out (a default value, experimental).
+pub fn label[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] uses { R } {
+  element(tagged("label", class()), [], children)
 }
 
 pub fn button[R](
@@ -97,6 +109,11 @@ pub fn show[R](
 ## Starts `work` when the component is mounted. Unmounting the component interrupts it.
 pub fn spawn[R](work: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }) -> Node[R] {
   Node(items: [Work(work)], text: None)
+}
+
+## `label.title` for a class `title`.
+fn tagged(tag: String, class: String) -> String {
+  if class == "" { tag } else { "#{tag}.#{class}" }
 }
 
 fn element[R](

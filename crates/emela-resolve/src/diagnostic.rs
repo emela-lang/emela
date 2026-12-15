@@ -165,6 +165,9 @@ pub enum DiagnosticKind {
     },
     /// `Self` as the target of a record update `Self(f: e, ..r)` (E2111, `[grammar.expr]`).
     SelfUpdate,
+    /// A default value (`p: T = e`, experimental) on a parameter of something other than a
+    /// top-level fn (E2115).
+    DefaultValueNotAllowed,
     /// The name of a handler written for its value inside its own init, as a constructor or a
     /// record update (`[effect.handler]`): W4001 when `deprecated`, E4014 for an inner handler.
     /// `update` is the `Self(...)` that a record update is rewritten to, with every field.
@@ -406,6 +409,9 @@ impl fmt::Display for DiagnosticKind {
                 f.write_str("`Self` can only be used as a value in the `init` of a handler")
             }
             DiagnosticKind::SelfUpdate => f.write_str("cannot update `Self` with `..`"),
+            DiagnosticKind::DefaultValueNotAllowed => {
+                f.write_str("a default value can be given only to a parameter of a top-level fn")
+            }
             DiagnosticKind::HandlerNameAsValue {
                 handler,
                 deprecated: true,

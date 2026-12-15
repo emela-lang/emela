@@ -46,6 +46,8 @@ pub const EFFECT_AS_TYPE: &str = "E2110";
 pub const INVALID_UPDATE_TARGET: &str = "E2111";
 pub const POSITIONAL_IN_UPDATE: &str = "E2112";
 pub const CONST_CYCLE: &str = "E2113";
+/// Experimental (default values of parameters); not in the specification.
+pub const DEFAULT_VALUE_NOT_ALLOWED: &str = "E2115";
 pub const SHADOWED_BY_TYPE_PARAM: &str = "W2101";
 pub const SHADOWS_PRELUDE: &str = "W2102";
 

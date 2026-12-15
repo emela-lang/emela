@@ -217,7 +217,16 @@ impl Param {
         self.0
             .children_with_tokens()
             .skip_while(|e| e.kind() != COLON)
+            .take_while(|e| e.kind() != EQ)
             .find_map(|e| e.into_node())
+    }
+    /// The default value after `=` (experimental, top-level fns only).
+    pub fn default_value(&self) -> Option<Expr> {
+        self.0
+            .children_with_tokens()
+            .skip_while(|e| e.kind() != EQ)
+            .find_map(|e| e.into_node())
+            .and_then(Expr::cast)
     }
 }
 

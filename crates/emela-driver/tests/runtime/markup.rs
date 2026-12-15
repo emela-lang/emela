@@ -161,8 +161,8 @@ fn calyx_components_hold_state_and_end() {
         ]
     );
     let closes = scene("closes itself");
-    assert!(closes.contains(&"  [column [label last: dismissed ] [button #0.0 open ] ]"));
-    assert!(closes.contains(&"  [column [label last: expired ] [button #0.0 open ] ]"));
+    assert!(closes.contains(&"  [column [label.last last: dismissed ] [button #0.0 open ] ]"));
+    assert!(closes.contains(&"  [column [label.last last: expired ] [button #0.0 open ] ]"));
 }
 
 /// Markup is only read in `.emelx`; a `.emel` and a `.emelx` of the same name are one module.
@@ -210,4 +210,58 @@ fn main() {
         ["E1503", "E2101", "E3001", "E3103", "E3103", "E3103"],
         "{codes:?}"
     );
+}
+
+/// Default values of parameters (experimental): a call that names the fn and leaves out a
+/// parameter with a default value gets the value, by position or by name, with type parameters
+/// and effect sets in the parameter's type.
+#[test]
+fn default_values_fill_missing_arguments() {
+    let main = r##"import Std.Console.{Console, SystemConsole}
+
+fn connect(host: String, port: Int = 5432, tls: Bool = False) -> String {
+  "#{host}:#{port}#{if tls { " tls" } else { "" }}"
+}
+
+fn wrap[A](x: A, more: List[A] = []) -> List[A] {
+  [x, ..more]
+}
+
+fn shout[R](f: fn() -> String fails {} uses { R } = || "hey") -> String uses { R } {
+  f()
+}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    console.print_line(connect("a"))
+    console.print_line(connect("b", 1))
+    console.print_line(connect("c", tls: True))
+    console.print_line(connect(host: "d", tls: True, port: 2))
+    console.print_line("#{List.length(wrap(1))} #{List.length(wrap(1, [2, 3]))}")
+    console.print_line(shout())
+    console.print_line(shout(|| "ho"))
+  }
+}
+"##;
+    let (code, stdout) = run_project("defaults", &[("app/src/main.emel", main)]);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "a:5432\nb:1\nc:5432 tls\nd:2 tls\n1 3\nhey\nho\n");
+}
+
+/// A default value only on a top-level fn (E2115); it sees the names of the module, not the
+/// other parameters (E2101), and uses no effect (E4301).
+#[test]
+fn default_values_are_checked() {
+    let codes = check_codes(&[(
+        "app/src/main.emel",
+        "effect Log {\n  fn info(msg: String, level: Int = 0) -> ()\n}\n\n\
+         fn uses_param(a: Int, b: Int = a) -> Int {\n  a + b\n}\n\n\
+         fn effectful(x: Int = noisy()) -> Int {\n  x\n}\n\n\
+         fn noisy() -> Int uses { Log } {\n  1\n}\n\n\
+         fn main() {\n  fn inner(y: Int = 2) -> Int {\n    y\n  }\n  _ = uses_param(1)\n  _ = effectful()\n  ()\n}\n",
+    )]);
+    let mut codes = codes;
+    codes.sort();
+    assert_eq!(codes, ["E2101", "E2115", "E2115", "E4301"]);
 }

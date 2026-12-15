@@ -868,8 +868,56 @@ impl Lower<'_, '_> {
                 }
                 self.update(callee, args, base)
             }
-            None => ExprKind::Call { callee, args },
+            None => {
+                let args = self.with_defaults(callee, args, node.text_range());
+                ExprKind::Call { callee, args }
+            }
         }
+    }
+
+    /// `args` of a call of `callee`, with a call of the hidden fn added as the argument of each
+    /// parameter that has a default value and is not passed (experimental,
+    /// [`crate::resolve::Resolver::param_defaults`]). Only a callee written as the name of the fn
+    /// (`f(...)`, `M.f(...)`, the call markup is desugared to) gets them.
+    pub(super) fn with_defaults(
+        &mut self,
+        callee: ExprId,
+        mut args: Vec<Arg>,
+        range: TextRange,
+    ) -> Vec<Arg> {
+        let ExprKind::Path(Res::Def(def)) = &self.r.expr(callee).kind else {
+            return args;
+        };
+        let Some(defaults) = self.r.param_defaults.get(def).cloned() else {
+            return args;
+        };
+        let positional = args.iter().filter(|a| a.label.is_none()).count();
+        for (index, name, hidden) in defaults {
+            let passed = index < positional
+                || args
+                    .iter()
+                    .any(|a| a.label.as_ref().is_some_and(|l| l.name == name));
+            if passed {
+                continue;
+            }
+            let path = self.alloc_expr(ExprKind::Path(Res::Def(hidden)), range);
+            let value = self.alloc_expr(
+                ExprKind::Call {
+                    callee: path,
+                    args: Vec::new(),
+                },
+                range,
+            );
+            args.push(Arg {
+                label: Some(Label {
+                    name,
+                    span: self.span(range),
+                }),
+                value,
+                punned: false,
+            });
+        }
+        args
     }
 
     /// The value of the shorthand `name:` of a named argument, short for `name: name`.
