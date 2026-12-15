@@ -603,11 +603,12 @@ impl TyTable {
     }
 
     /// The kinds of the type parameters of an effect (`[effect.decl]`), decided once from the
-    /// whole effect ([`effect_param_types`]) so that its operations and handler members read
-    /// each the same way: one written as an ordinary type anywhere in the effect is an ordinary
-    /// type everywhere, and its `fails` on a function type is a single error. Those of a built-in
-    /// effect are decided with the declarations (`decl_sets`). A set type parameter of a user
-    /// effect is E4009 (`check_effect_params`); it is read as a set so errors do not cascade.
+    /// whole effect ([`effect_param_types`]) so that all its operations and handler members read
+    /// them the same way. One written as an ordinary type anywhere in the effect is an ordinary
+    /// type everywhere, and where it is written in `fails` it is a single error type
+    /// (`[error.fail]`). Those of a built-in effect are decided with the declarations
+    /// (`decl_sets`). A set type parameter of a user effect is E4009 (`check_effect_params`); it
+    /// is read as a set so errors do not cascade.
     pub(crate) fn effect_param_kinds(&self, program: &Program, effect: DefId) -> Vec<ParamKind> {
         let params: Vec<DefId> = effect_params(program, effect)
             .iter()
