@@ -1849,3 +1849,46 @@ effect Bad {
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// A capability passed in its own type argument leaves its `with` (E4405), and an effect set that
+/// contains itself through the type argument of one of its effects is an infinite type (E3002).
+/// Neither overflows the stack of the type checker (#1124).
+#[test]
+fn sets_containing_themselves() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue}
+
+effect Sink[A] {
+  fn put(value: A) -> Bool
+}
+
+pub fn answer() -> Bool {
+  with calls = Queue[fn() -> Int](capacity: 1) {
+    calls.try_offer(|| calls.size())
+  }
+}
+
+fn put_it[A](x: A) -> Bool uses { Sink[A] } {
+  s <- Sink[A]
+  s.put(x)
+}
+
+fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
+  put_it(x)
+  put_it(y)
+}
+
+fn no_with() {
+  g = || False
+  use_same(g, || put_it(g))
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

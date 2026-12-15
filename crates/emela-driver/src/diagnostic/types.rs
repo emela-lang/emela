@@ -1405,6 +1405,18 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::InfiniteSet { var, set, effects } => {
+                let set = if *effects {
+                    set.display_uses(cons, &[]).to_string()
+                } else {
+                    set.display(cons).to_string()
+                };
+                (
+                    Severity::Error,
+                    Some(code::INFINITE_TYPE),
+                    format!("infinite type: `?e{}` occurs in `{set}`", var.index()),
+                )
+            }
             TypeDiagnosticKind::BorrowedPosition => (
                 Severity::Error,
                 Some(code::BORROWED_POSITION),

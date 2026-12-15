@@ -223,6 +223,10 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             let how = if *passed { "passed on at" } else { "called at" };
             format!("`{text}` {call:?} after resume {how} `{at}`")
         }
+        DiagnosticKind::InfiniteSet { set, .. } => format!(
+            "`{text}` infinite type: the set occurs in `{}`",
+            set.display_uses(cons, &[])
+        ),
         kind => format!("`{text}` {kind:?}"),
     }
 }

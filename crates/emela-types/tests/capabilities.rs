@@ -789,3 +789,109 @@ fn passes() -> Int {
 }
 "#));
 }
+
+/// A capability passed in its own type argument (`x.put(|| x.put(..))` with
+/// `x: Sink[fn() -> Bool]`) leaves what made it (E4405, `[effect.with]`, `[effect.escape]`): the
+/// type argument is fixed outside. The set of the function type then contains itself through the
+/// capability, which ends neither inference nor the report (#1124).
+#[test]
+fn capability_in_its_own_type_argument() {
+    insta::assert_snapshot!(run(r#"
+effect Sink[A] {
+  fn put(value: A) -> Bool
+}
+
+handler Ignore[A]: Sink[A] {
+  fn put(value) { True }
+}
+
+effect Sinks[A] {
+  handler Open(): Sink[A]
+}
+
+handler Sinks1[A]: Sinks[A] {
+  handler Open(): Sink[A] {
+    init() { Self() }
+    fn put(value) { True }
+  }
+}
+
+fn written() -> Bool {
+  with x = Ignore[fn() -> Bool] {
+    x.put(|| x.put(|| False))
+  }
+}
+
+fn inferred() -> Bool {
+  with x = Ignore {
+    x.put(|| x.put(|| False))
+  }
+}
+
+fn nested() -> Bool {
+  with x = Ignore {
+    x.put([|| x.put([])])
+  }
+}
+
+fn each_other() -> Bool {
+  with a = Ignore, b = Ignore {
+    a.put(|| b.put(|| False))
+    b.put(|| a.put(|| False))
+  }
+}
+
+fn member() -> Bool {
+  with o = Sinks1 {
+    with i = o.Open() { i.put(|| i.put(|| False)) }
+  }
+}
+
+fn apply[A](f: fn(use Sink[A]) -> Bool) -> Bool {
+  False
+}
+
+fn quantified() -> Bool {
+  apply(|s| s.put(|| s.put(|| False)))
+}
+"#));
+}
+
+/// The same through the error set: an error whose field records the capability is raised in a
+/// function passed in the capability's type argument (E4405, #1124).
+#[test]
+fn capability_in_its_own_type_argument_through_errors() {
+    insta::assert_snapshot!(run(r#"
+type Handle(id: Int) uses Sink
+
+error Boom(h: Handle)
+
+effect Sink[A] {
+  fn make() -> Handle
+  fn put(value: A) -> Bool
+}
+
+handler Ignore[A]: Sink[A] {
+  fn make() { Handle(id: 0) }
+  fn put(value) { True }
+}
+
+fn raise_val[E](e: E) -> Never fails E {
+  fail e
+}
+
+fn tag() -> Bool {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    s.put(|| fail Boom(h:))
+  }
+}
+
+fn of() -> Bool {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    s.put(|| raise_val(Boom(h:)))
+  }
+}
+"#));
+}
