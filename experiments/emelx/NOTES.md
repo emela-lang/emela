@@ -278,3 +278,51 @@ mount:
 click #0.0:
   [column [label Count: 1 ] [button #0.0 +1 ] ]
 ```
+
+## 3. counter を Model と component で書き直した（TASK-2 の 2）
+
+`examples/calyx/counter.emelx`（モジュール `Counter`）．
+
+```emel
+type Model(count: Int)
+
+pub fn counter[R](
+  name: fn() -> String fails {} uses { R },
+  step: fn() -> Int fails {} uses { R },
+) -> Node[R] {
+  Calyx.component(Model(count: 0), || {
+    m <- State[Model]
+    <row>
+      <label>#{name()}: #{m.get().count}</label>
+      <button on_click={|| add(step())}>+#{step()}</button>
+      <button on_click={if m.get().count < 3 { increment } else { reset }}>
+        #{if m.get().count < 3 { "+1" } else { "reset" }}
+      </button>
+    </row>
+  })
+}
+```
+
+結果
+
+- 動いた．書き手のコードに `State.run`，`Watched`，`mount` は出てこない．`increment` と `reset` は `uses { State[Model] }` のただの fn のまま
+- 部品の fn の型は `fn counter[R](...) -> Node[R]`．`uses` が要らない．body は `component` の中で子の task が呼ぶので，`counter(...)` を呼んだ時点では何も走らない
+
+踏んだこと
+
+- `m.update(|x| Model(count: x.count + step()))` は E4301（`expected uses {}, found uses { R }`）．`update` に渡す関数は pure（`[effect.state]`）なので，親から来た `step()` を中で呼べない．`|| add(step())` と外で読んでから渡した．言語の規則どおりで，markup とは関係ない
+
+実行結果
+
+```text
+== counter
+mount:
+  mounted #0
+  [row [label n: 0 ] [button #0.0 +2 ] [button #0.1 +1 ] ]
+click #0.0:
+  [row [label n: 2 ] [button #0.0 +2 ] [button #0.1 +1 ] ]
+click #0.1:
+  [row [label n: 3 ] [button #0.0 +2 ] [button #0.1 reset ] ]
+click #0.1:
+  [row [label n: 0 ] [button #0.0 +2 ] [button #0.1 +1 ] ]
+```

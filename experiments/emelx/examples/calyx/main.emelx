@@ -1,29 +1,44 @@
-import Std.Console.{SystemConsole}
-import Std.Clock.{TestClock}
+import Std.Console.{Console, SystemConsole}
+import Std.Clock.{Clock, TestClock}
 import Std.Instant
 import Std.State.{State}
-import Calyx.{Clicked, Node, Send, button, column, label, play, text}
+import Calyx.{Clicked, Node, Send, button, column, label, play, row, text}
+import Counter.{counter}
 
-type Model(count: Int)
+## The state of the page: the step its counters add.
+type Page(step: Int)
 
-fn counter[R]() -> Node[R] {
-  Calyx.component(Model(count: 0), || {
-    m <- State[Model]
+## Two counters, each with a state of its own, in a page with a state of its own. The page
+## passes them a name and its step.
+fn page[R]() -> Node[R] {
+  Calyx.component(Page(step: 1), || {
+    p <- State[Page]
     <column>
-      <label>Count: #{m.get().count}</label>
-      <button on_click={|| m.update(|x| Model(count: x.count + 1))}>+1</button>
+      <label>step #{p.get().step}</label>
+      <button on_click={|| p.update(|x| Page(step: x.step + 1))}>step+1</button>
+      <counter name={"a"} step={p.get().step} />
+      <counter name={"b"} step={p.get().step} />
     </column>
   })
 }
 
+fn scene(title: String, body: fn() -> () fails {} uses { Console, Clock, Async })
+  uses { Console, Async } {
+  console <- Console
+  console.print_line("== #{title}")
+  start = Instant.from_unix_milliseconds(Int64.from_int(0))
+  (_, _) = State.run(start, || with TestClock { body() })
+  ()
+}
+
 fn main() {
   with SystemConsole {
-    start = Instant.from_unix_milliseconds(Int64.from_int(0))
-    (_, _) = State.run(start, || {
-      with TestClock {
-        play(counter(), [Send(Clicked(0, 0)), Send(Clicked(0, 0))])
-      }
+    scene("counter", || {
+      play(counter(name: || "n", step: || 2), [
+        Send(Clicked(0, 0)),
+        Send(Clicked(0, 1)),
+        Send(Clicked(0, 1)),
+      ])
     })
-    ()
   }
 }

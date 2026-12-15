@@ -1,0 +1,37 @@
+import Std.State.{State}
+import Calyx.{Node, button, label, row, text}
+
+type Model(count: Int)
+
+## A counter. `name` and `step` come from the parent: they are read when they are drawn and
+## when the button is clicked, so a change in the parent's state reaches the counter.
+pub fn counter[R](
+  name: fn() -> String fails {} uses { R },
+  step: fn() -> Int fails {} uses { R },
+) -> Node[R] {
+  Calyx.component(Model(count: 0), || {
+    m <- State[Model]
+    <row>
+      <label>#{name()}: #{m.get().count}</label>
+      <button on_click={|| add(step())}>+#{step()}</button>
+      <button on_click={if m.get().count < 3 { increment } else { reset }}>
+        #{if m.get().count < 3 { "+1" } else { "reset" }}
+      </button>
+    </row>
+  })
+}
+
+fn add(n: Int) -> () uses { State[Model] } {
+  m <- State[Model]
+  m.update(|x| Model(count: x.count + n))
+}
+
+fn increment() -> () uses { State[Model] } {
+  m <- State[Model]
+  m.update(|x| Model(count: x.count + 1))
+}
+
+fn reset() -> () uses { State[Model] } {
+  m <- State[Model]
+  m.set(Model(count: 0))
+}
