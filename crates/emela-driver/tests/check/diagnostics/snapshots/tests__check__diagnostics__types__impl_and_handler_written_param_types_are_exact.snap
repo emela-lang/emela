@@ -1,0 +1,53 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E3001]: type mismatch: expected `Int`, found `Never`
+    ╭─[ main.emel:22:19 ]
+    │
+ 22 │   fn run(self, n: Never, f: fn(Int) -> Int fails {}, log) { () }
+    │                   ──┬──  
+    │                     ╰──── 
+────╯
+
+error[E3201]: error set mismatch: expected `fails Boom`, found `fails {}`
+    ╭─[ main.emel:22:29 ]
+    │
+ 22 │   fn run(self, n: Never, f: fn(Int) -> Int fails {}, log) { () }
+    │                             ───────────┬───────────  
+    │                                        ╰───────────── 
+────╯
+
+error[E3001]: type mismatch: expected `Int`, found `Never`
+    ╭─[ main.emel:39:15 ]
+    │
+ 39 │   fn first(n: Never) { () }
+    │               ──┬──  
+    │                 ╰──── 
+────╯
+
+error[E3201]: error set mismatch: expected `fails Boom`, found `fails {}`
+    ╭─[ main.emel:40:16 ]
+    │
+ 40 │   fn second(f: fn(Int) -> Int fails {}) { () }
+    │                ───────────┬───────────  
+    │                           ╰───────────── 
+────╯
+
+error[E4301]: effect set mismatch: expected `uses { Ping }`, found `uses {}`
+    ╭─[ main.emel:41:15 ]
+    │
+ 41 │   fn third(f: fn(Int) -> Int uses {}) { () }
+    │               ───────────┬──────────  
+    │                          ╰──────────── 
+────╯
+
+error[E3001]: type mismatch: expected `fn(Int) -> ()`, found `Never`
+    ╭─[ main.emel:42:35 ]
+    │
+ 42 │   suspend fn fourth(_, _, resume: Never) { () }
+    │                                   ──┬──  
+    │                                     ╰──── 
+────╯
+
+6 errors

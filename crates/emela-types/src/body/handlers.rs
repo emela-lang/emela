@@ -313,6 +313,11 @@ impl BodyInfer<'_> {
                     },
                 });
             }
+            // The capability parameters above belong to the scope of the body, so a written
+            // parameter type, whose omitted sets are fresh set variables, is lowered inside it.
+            if let Some(body) = hop.body {
+                self.ctx.enter_scope(body);
+            }
             // A written parameter type MUST be the declared one, and on resume the type of resume
             // (`[effect.handler]`); the parameter has the declared type either way.
             for (i, p) in hop.params.iter().enumerate() {
@@ -322,7 +327,7 @@ impl BodyInfer<'_> {
                     let span = program.types[written]
                         .span
                         .unwrap_or(program.locals[p.local].span);
-                    self.coerce_at(span, &ty, &written_ty);
+                    self.expect_written_at(span, &ty, &written_ty);
                 }
                 self.set_local(p.local, ty);
             }
@@ -335,7 +340,6 @@ impl BodyInfer<'_> {
             if !rigid.is_empty() {
                 self.quantified_lambdas.insert(body, rigid);
             }
-            self.ctx.enter_scope(body);
             self.check_expr(body, &ret);
             self.ctx.exit_scope();
             let resume_later = suspend

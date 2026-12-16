@@ -872,3 +872,74 @@ fn main() {}
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// A type written on a parameter of an fn of an impl or a handler MUST be the type the declaration
+/// gives (`[trait.impl]`, `[effect.handler]`): it is not placed where the declared type is
+/// expected, so `Never` is no exception (E3001), and the E and R written in a function type are
+/// those of the declaration (E3201, E4301). Sets left out of a written function type, and
+/// capability types, are the declared ones.
+#[test]
+fn impl_and_handler_written_param_types_are_exact() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"error Boom
+
+effect Ping {
+  fn ping() -> ()
+}
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+type Holder[A](value: A)
+
+type Logged(log: use Log)
+
+trait Run {
+  fn run(self, n: Int, f: fn(Int) -> Int fails Boom, log: Holder[use Log]) -> ()
+}
+
+type Narrow(n: Int)
+
+impl Narrow: Run {
+  fn run(self, n: Never, f: fn(Int) -> Int fails {}, log) { () }
+}
+
+type Same(n: Int)
+
+impl Same: Run {
+  fn run(self, n: Int, f: fn(Int) -> Int, log: Holder[use Log]) { () }
+}
+
+effect Jobs {
+  fn first(n: Int) -> ()
+  fn second(f: fn(Int) -> Int fails Boom) -> ()
+  fn third(f: fn(Int) -> Int uses { Ping }) -> ()
+  suspend fn fourth(log: Holder[use Log], logged: Logged) -> Int
+}
+
+handler Narrower: Jobs {
+  fn first(n: Never) { () }
+  fn second(f: fn(Int) -> Int fails {}) { () }
+  fn third(f: fn(Int) -> Int uses {}) { () }
+  suspend fn fourth(_, _, resume: Never) { () }
+}
+
+handler Exact: Jobs {
+  fn first(n: Int) { () }
+  fn second(f: fn(Int) -> Int fails Boom) { () }
+  fn third(f: fn(Int) -> Int) { () }
+  suspend fn fourth(log: Holder[use Log], logged: Logged, resume: fn(Int) -> ()) { resume(1) }
+}
+
+fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

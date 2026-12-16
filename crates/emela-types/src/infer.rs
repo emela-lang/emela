@@ -33,11 +33,15 @@ pub(crate) struct Subset {
 /// Where an inclusion constraint came from; decides the diagnostic when it cannot be solved.
 #[derive(Clone, Debug)]
 pub(crate) enum Origin {
-    /// A function value placed where a function type is expected (unification). The span is that
-    /// expression's; `def` is the definition being inferred.
+    /// A function value placed where a function type is expected, or a written type compared with
+    /// the declared one (unification). The span is that expression's or type's; `def` is the
+    /// definition being inferred. `swapped` marks a constraint whose subset is the set of the
+    /// expected side, which only comparing both ways ([`InferCtx::unify_exact`]) marks: a report
+    /// names the subset as the expected set.
     Coerce {
         span: Option<Span>,
         def: Option<DefId>,
+        swapped: bool,
     },
     /// The E (R) of a definition's body is contained in the declared E (R).
     Body(DefId),
@@ -106,7 +110,8 @@ pub struct InferCtx {
     next_row_var: u32,
     subsets: Vec<Subset>,
     /// Constraints created during unification, moved to `subsets` once unification succeeds.
-    row_buffer: Vec<(Row, Row, SetKind)>,
+    /// The flag is set when the subset is the set of the expected side.
+    row_buffer: Vec<(Row, Row, SetKind, bool)>,
     /// The span and definition for constraints collected from now on.
     origin: (Option<Span>, Option<DefId>),
     /// Named error type → tag. Used to turn `RowElem::Of` into tags.
@@ -539,8 +544,9 @@ impl InferCtx {
             let origin = Origin::Coerce {
                 span: self.origin.0,
                 def: self.origin.1,
+                swapped: false,
             };
-            for (sub, sup, kind) in std::mem::take(&mut self.row_buffer) {
+            for (sub, sup, kind, _) in std::mem::take(&mut self.row_buffer) {
                 self.add_subset_of(kind, sub, sup, origin.clone());
             }
         } else {
@@ -581,18 +587,34 @@ impl InferCtx {
     /// expected side (reversed inside parameters, both directions inside type arguments of named
     /// types). Constraints are kept only if unification succeeds.
     pub fn unify(&mut self, expected: &Ty, actual: &Ty) -> Result<(), TypeError> {
+        self.unify_at(expected, actual, Variance::Co)
+    }
+
+    /// [`Self::unify`] with the sets of function types related both ways at every depth: the two
+    /// types are the same type, not one placed where the other is expected.
+    pub fn unify_exact(&mut self, expected: &Ty, actual: &Ty) -> Result<(), TypeError> {
+        self.unify_at(expected, actual, Variance::Inv)
+    }
+
+    fn unify_at(
+        &mut self,
+        expected: &Ty,
+        actual: &Ty,
+        variance: Variance,
+    ) -> Result<(), TypeError> {
         let snapshot = self.table.snapshot();
         self.row_buffer.clear();
-        match self.unify_inner(expected, actual, Variance::Co) {
+        match self.unify_inner(expected, actual, variance) {
             Ok(()) => {
                 self.table.commit(snapshot);
                 self.commit_scopes();
-                let origin = Origin::Coerce {
-                    span: self.origin.0,
-                    def: self.origin.1,
-                };
-                for (sub, sup, kind) in std::mem::take(&mut self.row_buffer) {
-                    self.add_subset_of(kind, sub, sup, origin.clone());
+                for (sub, sup, kind, expected_sub) in std::mem::take(&mut self.row_buffer) {
+                    let origin = Origin::Coerce {
+                        span: self.origin.0,
+                        def: self.origin.1,
+                        swapped: variance == Variance::Inv && expected_sub,
+                    };
+                    self.add_subset_of(kind, sub, sup, origin);
                 }
                 Ok(())
             }
@@ -846,11 +868,11 @@ impl InferCtx {
         }
         let (e, a) = (expected.clone(), actual.clone());
         match variance {
-            Variance::Co => self.row_buffer.push((a, e, kind)),
-            Variance::Contra => self.row_buffer.push((e, a, kind)),
+            Variance::Co => self.row_buffer.push((a, e, kind, false)),
+            Variance::Contra => self.row_buffer.push((e, a, kind, true)),
             Variance::Inv => {
-                self.row_buffer.push((a.clone(), e.clone(), kind));
-                self.row_buffer.push((e, a, kind));
+                self.row_buffer.push((a.clone(), e.clone(), kind, false));
+                self.row_buffer.push((e, a, kind, true));
             }
         }
     }
