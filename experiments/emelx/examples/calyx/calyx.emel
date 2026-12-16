@@ -8,10 +8,11 @@
 # is written. There is no signal type: `State` is read and written as anywhere else, and the
 # handler `Watched` reports the reads and writes.
 #
-# Events go down the tree. A click on the page becomes `Clicked(slot, index)` in the queue of
-# the root component; each component passes every event on to its children and handles those
-# meant for itself. A write to a state becomes `Wrote(name)` at once, so every component draws
-# again what read it.
+# Events go straight to the component they are meant for. The host (`dom.mjs`) keeps a mailbox
+# for each component on the page, by slot: a click on a button becomes `Clicked(id)` in the
+# mailbox of the component that drew the button. A write to a state becomes `Wrote(name)` in
+# every mailbox at once, since only a component knows what it read. A child component runs in a
+# task its parent starts, and leaves the page when the host tells that task to stop.
 #
 # The DOM is reached through the effect `Dom`. `JsDom` uses `dom.mjs`: the page's DOM in a
 # browser, and a small DOM of its own on Node.js, which prints itself as HTML (`play`).
@@ -19,7 +20,6 @@
 import Std.Clock.{Clock}
 import Std.Console.{Console}
 import Std.Deferred.{Deferred}
-import Std.Queue.{Queue, QueueClosed}
 import Std.State.{State}
 import Std.Task.{Task}
 
@@ -30,10 +30,10 @@ pub enum Node[R] {
   Element(tag: String, attrs: List[Attr[R]], children: List[fn() -> Node[R] fails {} uses { R }])
   Text(String)
   Fragment(List[fn() -> Node[R] fails {} uses { R }])
-  ## A component: started with its slot, the element it draws into and the queue of its
-  ## events, it runs until its task is interrupted.
+  ## A component: started with its slot and the element it draws into, it runs until its task is
+  ## interrupted.
   Mount(
-    fn(Int, DomNode, use Queue[Event]) -> () fails {} uses {
+    fn(Int, DomNode) -> () fails {} uses {
       Dom,
       Watch,
       State[Log],
@@ -153,19 +153,20 @@ pub fn component[M, R](
   init: M,
   body: fn() -> Node[{ State[M], R }] fails {} uses { State[M], R },
 ) -> Node[R] {
-  Mount(|slot, at, events| run_component(slot, at, events, init, body))
+  Mount(|slot, at| run_component(slot, at, init, body))
 }
 
 fn run_component[M, R](
   slot: Int,
   at: DomNode,
-  events: use Queue[Event],
   init: M,
   body: fn() -> Node[{ State[M], R }] fails {} uses { State[M], R },
 ) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
   with Alive(slot:, at:) {
+    life <- Lifetime
+    mail = life.mailbox()
     State.run(init, || {
-      with Watched[M](name: "model of #{slot}") { mounted(slot, at, events, body) }
+      with Watched[M](name: "model of #{slot}") { mounted(slot, at, mail, body) }
     })
     ()
   }
@@ -178,7 +179,7 @@ pub fn closable[M, A, R](
   on_close: fn() -> (fn(A) -> () fails {} uses { R }) fails {} uses { R },
   body: fn() -> Node[{ State[M], Deferred[A], R }] fails {} uses { State[M], Deferred[A], R },
 ) -> Node[R] {
-  Mount(|slot, at, events| run_closable(slot, at, events, init, on_close, body))
+  Mount(|slot, at| run_closable(slot, at, init, on_close, body))
 }
 
 ## Closes the component it is called in (see `closable`).
@@ -191,16 +192,17 @@ pub fn close[A](reason: A) -> () uses { Deferred[A] } {
 fn run_closable[M, A, R](
   slot: Int,
   at: DomNode,
-  events: use Queue[Event],
   init: M,
   on_close: fn() -> (fn(A) -> () fails {} uses { R }) fails {} uses { R },
   body: fn() -> Node[{ State[M], Deferred[A], R }] fails {} uses { State[M], Deferred[A], R },
 ) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
   reason = with Alive(slot:, at:) {
+    life <- Lifetime
+    mail = life.mailbox()
     (reason, _) = State.run(init, || {
       with Deferred[A], Watched[M](name: "model of #{slot}") {
         with tasks = Task.Group {
-          tasks.start(|| mounted(slot, at, events, body))
+          tasks.start(|| mounted(slot, at, mail, body))
           closed <- Deferred[A]
           closed.await()
         }
@@ -211,24 +213,31 @@ fn run_closable[M, A, R](
   on_close()(reason)
 }
 
-## A component's lifetime. Its release runs however the component ends, including when its task
-## is interrupted: it takes the component off the page.
+## A component's lifetime. It opens the component's mailbox at the host. Its release runs
+## however the component ends, including when its task is interrupted: it closes the mailbox and
+## takes the component off the page.
 effect Lifetime {
   fn slot() -> Int
+  fn mailbox() -> Mailbox
 }
 
-handler Alive(slot: Int, at: DomNode): Lifetime {
+handler Alive(slot: Int, at: DomNode, mail: Mailbox): Lifetime {
   init(slot: Int, at: DomNode) {
+    dom <- Dom
     trace("mounted ##{slot}")
-    Self(slot:, at:)
+    Self(slot:, at:, mail: dom.open(slot))
   }
   release {
     dom <- Dom
+    dom.close(self.mail)
     dom.clear(self.at)
     trace("unmounted ##{self.slot}")
   }
   fn slot() {
     self.slot
+  }
+  fn mailbox() {
+    self.mail
   }
 }
 
@@ -248,7 +257,7 @@ type Kid[R](
   slot: Int,
   at: DomNode,
   regions: List[Int],
-  start: fn(Int, DomNode, use Queue[Event]) -> () fails {} uses {
+  start: fn(Int, DomNode) -> () fails {} uses {
     Dom,
     Watch,
     State[Log],
@@ -258,13 +267,16 @@ type Kid[R](
   },
 )
 
-## A component as drawn.
+## A button: the id the host sends back when it is clicked, and the handler.
+type Button[R](id: Int, on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R })
+
+## A component as drawn. `next` numbers the regions and the buttons of the component.
 type Drawn[R](
   bindings: List[Binding[R]],
-  clicks: List[fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }],
+  clicks: List[Button[R]],
   kids: List[Kid[R]],
   works: List[fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }],
-  regions: Int,
+  next: Int,
 )
 
 ## Draws `node` into `parent`. `within` are the regions around it.
@@ -296,10 +308,10 @@ fn draw[R](slot: Int, parent: DomNode, node: Node[R], within: List[Int], acc: Dr
       box = dom.element("calyx-show")
       dom.append(parent, box)
       dom.set_hidden(box, !on)
-      id = acc.regions
+      id = acc.next
       shown = Drawn(
         bindings: List.append(acc.bindings, [ShowAt(id, visible, box, on, reads)]),
-        regions: id + 1,
+        next: id + 1,
         ..acc,
       )
       draw_children(slot, box, children, [id, ..within], shown)
@@ -345,7 +357,7 @@ fn draw_child[R](
   }
 }
 
-## A button is listened to with the code `slot * 1000 + index`.
+## A button is listened to with the slot of its component and an id of its own in it.
 fn draw_attr[R](slot: Int, el: DomNode, attr: Attr[R], acc: Drawn[R]) -> Drawn[R]
   uses { Dom, State[Log], R } {
   dom <- Dom
@@ -362,8 +374,9 @@ fn draw_attr[R](slot: Int, el: DomNode, attr: Attr[R], acc: Drawn[R]) -> Drawn[R
       }
     }
     OnClick(f) -> {
-      dom.listen(el, slot * 1000 + List.length(acc.clicks))
-      Drawn(clicks: List.append(acc.clicks, [f]), ..acc)
+      id = acc.next
+      dom.listen(el, slot, id)
+      Drawn(clicks: List.append(acc.clicks, [Button(id:, on_click: f)]), next: id + 1, ..acc)
     }
   }
 }
@@ -427,15 +440,15 @@ fn visible_kids[R](bindings: List[Binding[R]], kids: List[Kid[R]]) -> List[Int] 
 
 # Running a component.
 
-## Draws the view once, starts its work and its children, and handles events until the queue of
-## events closes or the task is interrupted.
+## Draws the view once, starts its work and its children, and handles the events of its mailbox
+## until the task is interrupted.
 fn mounted[R](
   slot: Int,
   at: DomNode,
-  events: use Queue[Event],
+  mail: Mailbox,
   view: fn() -> Node[R] fails {} uses { R },
 ) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
-  empty = Drawn(bindings: [], clicks: [], kids: [], works: [], regions: 0)
+  empty = Drawn(bindings: [], clicks: [], kids: [], works: [], next: 0)
   drawn = draw(slot, at, view(), [], empty)
   with acts = Task.Group {
     List.each(drawn.works, |work| {
@@ -443,169 +456,94 @@ fn mounted[R](
       acts.start(act)
       ()
     })
-    relay(events, drawn.kids, visible_kids(drawn.bindings, drawn.kids), |input| {
-      serve(slot, input, drawn, |act| {
-        acts.start(act)
-        ()
-      })
-    })
-  }
-}
-
-## Offers each event to every child and then to `own`. The child at the head runs in a task of a
-## group of its own while it is on the page, so that hiding it interrupts it.
-fn relay[R, S](
-  input: use Queue[Event],
-  kids: List[Kid[R]],
-  visible: List[Int],
-  own: fn(use Queue[Event]) -> () fails {} uses { S },
-) -> () uses { Dom, Watch, State[Log], State[Host], Async, R, S } {
-  kids match {
-    [] -> own(input)
-    [kid, ..rest] -> {
-      with next = Queue[Event](capacity: 64), tasks = Task.Group {
-        tasks.start(|| relay(next, rest, visible, own))
-        level(input, next, kid, List.any(visible, |k| k == kid.slot))
-      }
+    start_kid = |kid| {
+      acts.start(|| keep(kid))
+      ()
     }
-  }
-}
-
-fn level[R](input: use Queue[Event], next: use Queue[Event], kid: Kid[R], on: Bool)
-  uses { Dom, Watch, State[Log], State[Host], Async, R } {
-  again = if on {
-    with own = Queue[Event](capacity: 64), tasks = Task.Group {
-      start = kid.start
-      tasks.start(|| start(kid.slot, kid.at, own))
-      pump_shown(input, next, own, kid.slot)
-    }
-  } else {
-    pump_hidden(input, next, kid.slot)
-  }
-  if again {
-    level(input, next, kid, !on)
-  } else {
-    ()
-  }
-}
-
-## Passes events on while the child is on the page. True when it leaves, False when the events
-## end.
-fn pump_shown(
-  input: use Queue[Event],
-  next: use Queue[Event],
-  own: use Queue[Event],
-  slot: Int,
-) -> Bool uses { Async } {
-  event = Some(input.take()) escape {
-    QueueClosed -> None
-  }
-  event match {
-    None -> {
-      next.close()
-      own.close()
-      False
-    }
-    Some(e) -> {
-      _ = next.try_offer(e)
-      e match {
-        Hidden(k) where k == slot -> True
-        _ -> {
-          _ = own.try_offer(e)
-          pump_shown(input, next, own, slot)
-        }
-      }
-    }
-  }
-}
-
-## Passes events on while the child is not on the page. True when it comes onto the page.
-fn pump_hidden(input: use Queue[Event], next: use Queue[Event], slot: Int) -> Bool uses { Async } {
-  event = Some(input.take()) escape {
-    QueueClosed -> None
-  }
-  event match {
-    None -> {
-      next.close()
-      False
-    }
-    Some(e) -> {
-      _ = next.try_offer(e)
-      e match {
-        Shown(k) where k == slot -> True
-        _                        -> pump_hidden(input, next, slot)
-      }
-    }
-  }
-}
-
-## Handles the events meant for this component until the queue closes.
-fn serve[R, S](
-  slot: Int,
-  input: use Queue[Event],
-  drawn: Drawn[R],
-  start: fn(fn() -> () fails {} uses { R }) -> () fails {} uses { S },
-) -> () uses { Dom, Watch, State[Log], Async, R, S } {
-  event = Some(input.take()) escape {
-    QueueClosed -> None
-  }
-  event match {
-    None    -> ()
-    Some(Clicked(target, i)) -> {
-      if target == slot {
-        List.get(drawn.clicks, i) match {
-          Some(on_click) -> start(on_click())
-          None           -> ()
-        }
+    List.each(drawn.kids, |kid| {
+      if List.any(visible_kids(drawn.bindings, drawn.kids), |k| k == kid.slot) {
+        start_kid(kid)
       } else {
         ()
       }
-      serve(slot, input, drawn, start)
+    })
+    serve(
+      mail,
+      drawn,
+      |act| {
+        acts.start(act)
+        ()
+      },
+      start_kid,
+    )
+  }
+}
+
+## Runs a child component in a group of its own until the host is told to stop it
+## (`Dom.stop`); then the group interrupts it.
+fn keep[R](kid: Kid[R]) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
+  dom <- Dom
+  with tasks = Task.Group {
+    start = kid.start
+    tasks.start(|| start(kid.slot, kid.at))
+    dom.until_stopped(kid.slot)
+  }
+}
+
+## Handles the events of the mailbox.
+fn serve[R, S](
+  mail: Mailbox,
+  drawn: Drawn[R],
+  start: fn(fn() -> () fails {} uses { R }) -> () fails {} uses { S },
+  start_kid: fn(Kid[R]) -> () fails {} uses { S },
+) -> () uses { Dom, State[Log], Async, R, S } {
+  dom <- Dom
+  event = dom.next_event(mail)
+  event match {
+    Clicked(id) -> {
+      List.find(drawn.clicks, |c| c.id == id) match {
+        Some(c) -> {
+          on_click = c.on_click
+          start(on_click())
+        }
+        None -> ()
+      }
+      serve(mail, drawn, start, start_kid)
     }
-    Some(Wrote(name)) -> {
+    Wrote(name) -> {
       bindings = List.map(drawn.bindings, |b| refresh(b, name))
       before = visible_kids(drawn.bindings, drawn.kids)
       after = visible_kids(bindings, drawn.kids)
-      w <- Watch
-      List.each(after, |k| {
-        if List.any(before, |b| b == k) {
-          ()
+      List.each(drawn.kids, |kid| {
+        on = List.any(after, |k| k == kid.slot)
+        was = List.any(before, |k| k == kid.slot)
+        if on && !was {
+          start_kid(kid)
+        } else if was && !on {
+          dom.stop(kid.slot)
         } else {
-          w.post(Shown(k))
+          ()
         }
       })
-      List.each(before, |k| {
-        if List.any(after, |a| a == k) {
-          ()
-        } else {
-          w.post(Hidden(k))
-        }
-      })
-      serve(slot, input, Drawn(bindings:, ..drawn), start)
+      serve(mail, Drawn(bindings:, ..drawn), start, start_kid)
     }
-    Some(_) -> serve(slot, input, drawn, start)
   }
 }
 
 # Observing state.
 
-## What the host sends down the tree. Every component sees every event.
+## What the host puts in the mailbox of a component.
 pub enum Event {
-  ## A click on the button `index` (in the order the component draws them) of the component
-  ## with the slot.
-  Clicked(Int, Int)
-  ## A state was written: draw again what read it.
+  ## A click on the button with the id (`Button`) in the component.
+  Clicked(Int)
+  ## A state was written: draw again what read it. Every component gets it.
   Wrote(String)
-  ## The component with the slot came onto the page, or left it.
-  Shown(Int)
-  Hidden(Int)
 }
 
-## What the host wants to hear about a state, and how it sends events down the tree.
+## What the host wants to hear about a state.
 pub effect Watch {
   fn read(name: String) -> ()
   fn wrote(name: String) -> ()
-  fn post(event: Event) -> ()
 }
 
 ## A handler of `State` that forwards to the `State` outside it and reports reads and writes.
@@ -634,22 +572,15 @@ pub handler Watched[S](name: String): State[S] {
 ## The names read since the drawing of a binding began.
 pub type Log(reads: List[String])
 
-## Records reads for the drawing in progress, and sends each write down the tree at once,
-## through the queue of the root component (provided by name).
+## Records reads for the drawing in progress, and sends each write to every mailbox at once.
 handler Recorder: Watch {
   fn read(name) {
     log <- State[Log]
     log.update(|l| Log(reads: [name, ..l.reads]))
   }
   fn wrote(name) {
-    root <- Queue[Event]
-    _ = root.try_offer(Wrote(name))
-    ()
-  }
-  fn post(event) {
-    root <- Queue[Event]
-    _ = root.try_offer(event)
-    ()
+    dom <- Dom
+    dom.wrote(name)
   }
 }
 
@@ -666,6 +597,14 @@ fn take_reads() -> List[String] uses { State[Log] } {
 @external
 pub type DomNode
 
+## The mailbox of a component at the host.
+@external
+pub type Mailbox
+
+## An event as the host keeps it (`Event`).
+@external
+type HostEvent
+
 pub effect Dom {
   fn root() -> DomNode
   fn element(tag: String) -> DomNode
@@ -675,13 +614,24 @@ pub effect Dom {
   fn set_hidden(node: DomNode, hidden: Bool) -> ()
   fn append(parent: DomNode, child: DomNode) -> ()
   fn clear(node: DomNode) -> ()
-  ## Sends `code` to `next_event` when the node is clicked.
-  fn listen(node: DomNode, code: Int) -> ()
-  suspend fn next_event() -> Int
+  ## Opens the mailbox of the component with the slot. A mailbox opened again for the slot
+  ## replaces the old one.
+  fn open(slot: Int) -> Mailbox
+  ## Closes the mailbox, if it is still the one of its slot.
+  fn close(mail: Mailbox) -> ()
+  ## Puts `Clicked(id)` in the mailbox of the slot when the node is clicked.
+  fn listen(node: DomNode, slot: Int, id: Int) -> ()
+  ## Puts `Wrote(name)` in every mailbox.
+  fn wrote(name: String) -> ()
+  suspend fn next_event(mail: Mailbox) -> Event
+  ## Tells the task that keeps the component with the slot to stop.
+  fn stop(slot: Int) -> ()
+  ## Returns when the component with the slot is told to stop.
+  suspend fn until_stopped(slot: Int) -> ()
   ## The page as HTML.
   fn html() -> String
-  ## Sends `code` as if its node were clicked.
-  fn click(code: Int) -> ()
+  ## Clicks the button with the id of the component with the slot.
+  fn click(slot: Int, id: Int) -> ()
 }
 
 @external(js, "./dom.mjs", "root")
@@ -708,17 +658,49 @@ fn js_append(parent: DomNode, child: DomNode) -> ()
 @external(js, "./dom.mjs", "clear")
 fn js_clear(node: DomNode) -> ()
 
+@external(js, "./dom.mjs", "open")
+fn js_open(slot: Int) -> Mailbox
+
+@external(js, "./dom.mjs", "close")
+fn js_close(mail: Mailbox) -> ()
+
 @external(js, "./dom.mjs", "listen")
-fn js_listen(node: DomNode, code: Int) -> ()
+fn js_listen(node: DomNode, slot: Int, id: Int) -> ()
+
+@external(js, "./dom.mjs", "wrote")
+fn js_wrote(name: String) -> ()
 
 @external(js, "./dom.mjs", "nextEvent")
-suspend fn js_next_event() -> Int
+suspend fn js_next_event(mail: Mailbox) -> HostEvent
+
+## 0 for `Clicked`, 1 for `Wrote`.
+@external(js, "./dom.mjs", "eventKind")
+fn js_event_kind(event: HostEvent) -> Int
+
+@external(js, "./dom.mjs", "eventId")
+fn js_event_id(event: HostEvent) -> Int
+
+@external(js, "./dom.mjs", "eventText")
+fn js_event_text(event: HostEvent) -> String
+
+@external(js, "./dom.mjs", "stop")
+fn js_stop(slot: Int) -> ()
+
+@external(js, "./dom.mjs", "untilStopped")
+suspend fn js_until_stopped(slot: Int) -> ()
 
 @external(js, "./dom.mjs", "html")
 fn js_html() -> String
 
 @external(js, "./dom.mjs", "click")
-fn js_click(code: Int) -> ()
+fn js_click(slot: Int, id: Int) -> ()
+
+fn event_of(e: HostEvent) -> Event {
+  js_event_kind(e) match {
+    0 -> Clicked(js_event_id(e))
+    _ -> Wrote(js_event_text(e))
+  }
+}
 
 ## The DOM of the browser, or on Node.js a DOM of `dom.mjs` that prints itself.
 pub handler JsDom: Dom {
@@ -730,13 +712,21 @@ pub handler JsDom: Dom {
   fn set_hidden(node, hidden) { js_set_hidden(node, hidden) }
   fn append(parent, child) { js_append(parent, child) }
   fn clear(node) { js_clear(node) }
-  fn listen(node, code) { js_listen(node, code) }
-  suspend fn next_event(resume) {
-    code = js_next_event()
-    resume(code)
+  fn open(slot) { js_open(slot) }
+  fn close(mail) { js_close(mail) }
+  fn listen(node, slot, id) { js_listen(node, slot, id) }
+  fn wrote(name) { js_wrote(name) }
+  suspend fn next_event(mail, resume) {
+    e = js_next_event(mail)
+    resume(event_of(e))
+  }
+  fn stop(slot) { js_stop(slot) }
+  suspend fn until_stopped(slot, resume) {
+    js_until_stopped(slot)
+    resume(())
   }
   fn html() { js_html() }
-  fn click(code) { js_click(code) }
+  fn click(slot, id) { js_click(slot, id) }
 }
 
 # The host.
@@ -756,16 +746,21 @@ fn trace(line: String) -> () uses { State[Host] } {
   host.update(|h| Host(next: h.next, trace: List.append(h.trace, [line])))
 }
 
-## Runs `app`, a component, in the root of the page, and passes the clicks of the page to it.
-## Does not return.
+## Runs `app`, a component, in the root of the page. Does not return.
 pub fn run[R](app: Node[R]) -> () uses { Dom, Async, R } {
-  hosted(app, || pump_clicks())
+  hosted(app, || forever())
+}
+
+## Waits for ever. Its type says `Async`: a closure written inline would be inferred without it,
+## and a `Deferred` made where `Async` is not used is awaited in place and interrupted at once.
+fn forever() -> () uses { Async } {
+  with never = Deferred[()] { never.await() }
 }
 
 ## A step of a script that plays the part of the user (`play`).
 pub enum Step {
-  ## Click the button `index` of the component with the slot, then print the page when every
-  ## task waits.
+  ## Click the button with the id of the component with the slot (`data-click="slot.id"` in
+  ## the page), then print the page when every task waits.
   Click(Int, Int)
   ## Let the time pass, then print the page.
   Wait(Int)
@@ -776,36 +771,32 @@ pub enum Step {
 ## every task waits.
 pub fn play[R](app: Node[R], script: List[Step]) -> () uses { Dom, Console, Clock, Async, R } {
   hosted(app, || {
-    with clicks = Task.Group {
-      clicks.start(|| pump_clicks())
-      settle(1, "mount")
-      List.each(script, |step| {
-        step match {
-          Click(slot, i) -> {
-            dom <- Dom
-            dom.click(slot * 1000 + i)
-            settle(1, "click ##{slot}.#{i}")
-          }
-          Wait(ms) -> settle(ms, "wait #{ms}ms")
+    settle(1, "mount")
+    List.each(script, |step| {
+      step match {
+        Click(slot, id) -> {
+          dom <- Dom
+          dom.click(slot, id)
+          settle(1, "click ##{slot}.#{id}")
         }
-      })
-    }
+        Wait(ms) -> settle(ms, "wait #{ms}ms")
+      }
+    })
   })
 }
 
 ## Mounts `app` as the component with slot 0 in the root of the page, then runs `body` beside
 ## it.
-fn hosted[R, S](app: Node[R], body: fn() -> () fails {} uses { State[Host], Queue[Event], S }) -> ()
+fn hosted[R, S](app: Node[R], body: fn() -> () fails {} uses { State[Host], S }) -> ()
   uses { Dom, Async, R, S } {
   (_, _) = State.run(Log(reads: []), || {
     State.run(Host(next: 1, trace: []), || {
-      with Queue[Event](capacity: 256), Recorder, tasks = Task.Group {
-        events <- Queue[Event]
+      with Recorder, tasks = Task.Group {
         dom <- Dom
         dom.clear(dom.root())
         app match {
           Mount(start) -> {
-            tasks.start(|| start(0, dom.root(), events))
+            tasks.start(|| start(0, dom.root()))
             ()
           }
           _ -> ()
@@ -815,15 +806,6 @@ fn hosted[R, S](app: Node[R], body: fn() -> () fails {} uses { State[Host], Queu
     })
   })
   ()
-}
-
-## Passes each click of the page to the root component.
-fn pump_clicks() -> () uses { Dom, Queue[Event], Async } {
-  dom <- Dom
-  events <- Queue[Event]
-  code = dom.next_event()
-  _ = events.try_offer(Clicked(code / 1000, code % 1000))
-  pump_clicks()
 }
 
 ## Waits until every task waits (and at least `ms` of virtual time), then prints the lifetimes and

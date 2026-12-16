@@ -1,8 +1,9 @@
 // The host side of `Calyx.JsDom`: the DOM of the browser, or, where there is no `document`
 // (Node.js, for `emela run` and the tests), a small DOM of its own that prints itself as HTML.
 //
-// Clicks become event codes (`slot * 1000 + index`, see `calyx.emel`) in one queue, which
-// `nextEvent` hands to Emela one at a time.
+// The host keeps a mailbox for each component on the page, by slot. A click goes to the mailbox
+// of the component that drew the button; a write to a state goes to every mailbox. `nextEvent`
+// hands a component its events one at a time.
 
 class FakeNode {
   constructor(tag, text) {
@@ -28,13 +29,34 @@ class FakeNode {
 const browser = typeof globalThis.document !== "undefined";
 let fakeRoot = null;
 
-const events = [];
-const waiting = [];
+// The mailboxes of the components on the page, by slot. A mailbox keeps the events nobody waits
+// for yet, and the one waiter (the component's task) if there is one.
+class Mailbox {
+  constructor(slot) {
+    this.slot = slot;
+    this.events = [];
+    this.waiter = null;
+  }
+  put(event) {
+    const resolve = this.waiter;
+    this.waiter = null;
+    if (resolve) resolve(event);
+    else this.events.push(event);
+  }
+}
 
-function push(code) {
-  const resolve = waiting.shift();
-  if (resolve) resolve(code);
-  else events.push(code);
+const mailboxes = new Map();
+
+// The tasks that keep child components (`keep` in `calyx.emel`), by slot, and the slots told to
+// stop before their task waited.
+const keepers = new Map();
+const stopped = new Set();
+
+const CLICKED = 0;
+const WROTE = 1;
+
+function post(slot, event) {
+  mailboxes.get(slot)?.put(event);
 }
 
 export function root() {
@@ -72,22 +94,64 @@ export function clear(node) {
   node.replaceChildren();
 }
 
-export function listen(node, code) {
-  node.dataset.click = `${Math.floor(code / 1000)}.${code % 1000}`;
-  node.addEventListener("click", () => push(code));
+export function open(slot) {
+  const mail = new Mailbox(slot);
+  mailboxes.set(slot, mail);
+  return mail;
 }
 
-export function click(code) {
-  push(code);
+export function close(mail) {
+  if (mailboxes.get(mail.slot) === mail) mailboxes.delete(mail.slot);
 }
 
-export function nextEvent(signal) {
-  if (events.length > 0) return events.shift();
+export function listen(node, slot, id) {
+  node.dataset.click = `${slot}.${id}`;
+  node.addEventListener("click", () => post(slot, { kind: CLICKED, id }));
+}
+
+export function click(slot, id) {
+  post(slot, { kind: CLICKED, id });
+}
+
+export function wrote(name) {
+  for (const mail of mailboxes.values()) mail.put({ kind: WROTE, text: name });
+}
+
+export function nextEvent(mail, signal) {
+  if (mail.events.length > 0) return mail.events.shift();
   return new Promise((resolve) => {
-    waiting.push(resolve);
+    mail.waiter = resolve;
     signal.addEventListener("abort", () => {
-      const i = waiting.indexOf(resolve);
-      if (i >= 0) waiting.splice(i, 1);
+      if (mail.waiter === resolve) mail.waiter = null;
+    });
+  });
+}
+
+export function eventKind(event) {
+  return event.kind;
+}
+
+export function eventId(event) {
+  return event.id ?? 0;
+}
+
+export function eventText(event) {
+  return event.text ?? "";
+}
+
+export function stop(slot) {
+  const resolve = keepers.get(slot);
+  keepers.delete(slot);
+  if (resolve) resolve();
+  else stopped.add(slot);
+}
+
+export function untilStopped(slot, signal) {
+  if (stopped.delete(slot)) return undefined;
+  return new Promise((resolve) => {
+    keepers.set(slot, resolve);
+    signal.addEventListener("abort", () => {
+      if (keepers.get(slot) === resolve) keepers.delete(slot);
     });
   });
 }

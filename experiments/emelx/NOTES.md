@@ -762,3 +762,48 @@ click #0.0:
 - イベントのコード `slot * 1000 + index` は仮．1 つの部品のボタンが 1000 を超えると壊れる
 - テキストの再実行は「読んだ状態の名前」の単位．1 つの状態の一部だけが変わっても，その状態を読んだテキストはすべて走り直す
 - 部品の型に `Node[{ Clock, R }]` と書く必要は残っている（壁 5）
+
+# Calyx を AntiWebUI の手前まで進める（TASK-3A）
+
+2026-12-17．`TASK-3A.md` の 3 項目．順番は 3，1，2 に変えた（下の項 1 の「順番」）．
+
+## 1. イベントを宛先の部品へ直接届ける（TASK-3A の 3）
+
+結論
+
+- host（`dom.mjs`）が slot ごとに mailbox を持つ．クリックは描いた部品の mailbox に直接入る．`Wrote(name)` だけは全 mailbox に配る（どの部品が読んだかは部品しか知らない）
+- 根から木へ流す `relay`，`level`，`pump_shown`，`pump_hidden`，根の `Queue[Event]`，`pump_clicks` を消した
+- イベントのコードは `slot * 1000 + index` をやめ，`listen(node, slot, id)` の 2 つの Int にした．id は部品の中の連番（`Drawn.next`）で，`<show>` の region と同じ数え方．衝突しない
+- `emela run main.emelx` の出力は変える前と 1 文字も同じ（5 つの場面の出力を diff した）．`cargo gc test -p emela-driver markup` は通る
+
+順番
+
+- 項目 1（キー付きの一覧）は，描いた後で増える子の部品に event を届ける必要がある．放送の作りでは，子の Queue は鎖の各段の `with` の中にしか無く，後から段を足せない．capability はデータに入れて持てない（`[effect.escape]`）ので，部品の側で「slot から Queue への表」を作れない
+- 表を host に持たせれば，Emela の側は slot（Int）と mailbox（`@external type`）だけを持てばよい．そこで項目 3 を先にやった
+
+形
+
+- `Alive` の init が `dom.open(slot)` で mailbox を作り，release が `dom.close(mail)` で閉じる．同じ slot で開き直したとき（`<show>` で外して出し直す），古い release が新しい mailbox を閉じないよう，close は「まだその slot の mailbox なら」だけ消す
+- 子の部品は親の `Task.Group` の task `keep` で走る．`keep` は自分の group で部品を始め，`dom.until_stopped(slot)` で待つ．親は `<show>` で外すとき `dom.stop(slot)` を呼ぶ．`keep` が返ると group が部品を中断し，`Alive` の release が箱を空にする．出し直すときは `keep` をもう一度始める
+- `stop` が先に来て `until_stopped` が後から待つ場合に備え，host は「止めろと言われた slot」を覚える．出す，外す，出すが続いても，止まるべき task が先に待つので取り違えない
+- Event は `Clicked(id)` と `Wrote(name)` だけになった．利用者の型は外部関数の境界を越えられない（`[ext.boundary]`）ので，host は `{ kind, id, text }` の JS の値を持ち，`event_of` が Emela の `Event` に直す
+- `play` の `Click(slot, id)` は，ページの `data-click="slot.id"` と同じ番号を取る
+
+ブラウザ（terminal-browser．`emela build main.emelx` の後 `python3 -m http.server 8765` で配信）
+
+- 全部の例が描かれ，`step+1` で counter のボタンが `+2` になり，`+2` を押すと count と badge が追う
+- `start` の直後に `toggle` で隠し，1.5 秒後に出し直すと `slow: 0`（処理は中断され，状態は捨てられた）
+- `open` で通知が出て，3 秒で `last: expired`
+- slot は幅優先に振られる（demo 0，page 1，outer 2，shelf 3，inbox 4，counter a 5 …）．台本を書くときは HTML の `data-click` を見る
+
+踏んだこと
+
+- `run` の本体を `hosted(app, || { with never = Deferred[()] { never.await() } })` と書くと，ブラウザで即座に `interrupted` になった．閉じた closure の R は `{ S }` の具体化として推論され，Async が入らない．Async を使わない場所で作った Deferred の `await` は，その場で待つ同期の呼び出し（`$syncWait`，issue #942 の扱い）に compile され，完了させる者が居ないので中断される．仕様どおりの挙動で，コンパイラの誤りではない
+  - 小さな例でも同じ（`around[S](body: fn() -> () uses { S }) uses { Async, S }` に `|| with d = Deferred[Int] { d.await() }` を渡すと `interrupted`）
+  - `fn forever() -> () uses { Async }` と型に Async を書いた fn にして通した
+  - 仕様の材料：「suspend の操作を呼ぶ closure が Async 無しに推論される」ことは書き手には見えない．`await` が同期になる場所に警告を出す価値がある
+
+限界
+
+- `Wrote` は全部の mailbox に入る．部品が多いと，読んでいない部品も 1 回ずつ起きて bindings を調べる．どの部品が何を読んだかを host に登録すれば宛先を絞れるが，読んだものは描き直すたびに変わるので今回はやらない
+- mailbox と stop の表は JS のモジュールに 1 つずつ．1 つのページに Calyx の根を 2 つ置くと slot が衝突する．根ごとに host を分けるなら，slot を `Host` の中で振るのと同じく mailbox も根ごとに持つ
