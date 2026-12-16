@@ -815,7 +815,7 @@ snapshot の変わり方（`cargo gc test -p emela-types`）
   - `twice`（`both(ticking())`）：診断なし，`uses { Tick, Tock }`
   - `direct`（`only_tick(b: Box[{ Tick }])` に渡す）：`fn() -> Box[Tick]` と閉じる
   - `through`（無名関数を通して閉じた集合に流れる）：`fn() -> Box[Tick]` と閉じ，診断なし
-- workspace 全体の結果は下の 4 に書く
+- workspace 全体の結果は下の「workspace 全体」に書く
 
 健全か
 
@@ -826,3 +826,22 @@ snapshot の変わり方（`cargo gc test -p emela-types`）
 
 - 型注釈の無い定義の型で，名前付きの型の型引数や関数型の引数の位置にある集合は，体から分かる要素に加えて，残りを表す集合の型引数を持つ．ただし体の中でその集合が閉じた集合に含まれる場合は，体から分かる要素だけになる
 - 表示への影響：型注釈の無い fn が集合を型引数に取る型（`Handler[E, R]` など）を返すと，`∀ E, R.` が増える
+
+## 3. Calyx の部品から型注釈を外す
+
+結論：外せた．`examples/calyx/main.emelx` の写し（scratchpad）で，`shelf`，`slow`，`inbox` を `fn slow() {` に，`notification` の戻り値の型 `-> Node[{ Clock, R }]` を消しても通る．`emela run main.emelx` の出力は元の例と 1 行も違わない（node に渡すパスの行を除く）
+
+- 診断は元と同じ W4410 が 1 つ（`counter.emelx` の `outer`）だけ
+- 追加で `demo` の `fn demo[R]() -> Node[{ Clock, R }]` も外して試した．通り，出力も同じ．`start` の `Calyx.run(demo())` も型検査を通る
+- `notification` は引数の型（`ms: fn() -> Int fails {} uses { R }` など）に R が出るので `[R]` は残した．外せたのは戻り値の型だけ．top-level の fn の引数の型は省けないので，引数に関数を取る部品では集合の型引数を書く必要が残る
+- 元の例のファイルは書き換えていない（セッション A と衝突するので）．取り込むなら 4 つの fn の注釈を外すだけでよい
+
+壁 5 の残り
+
+- 引数に関数を取る部品（`notification`）は `[R]` と引数の `uses { R }` を書く．NOTES の壁 5 で挙げた `Node[{ Clock, .. }]` のような名前の要らない集合の構文があれば省けるが，今回は試していない
+
+## workspace 全体
+
+- `cargo gc test --workspace --no-fail-fast`：3081 件が通り，1 件が落ちた．落ちたのは `runtime::task::test_clock_runs_on_virtual_time` で，「30 秒以内に終わる」という時間の assert（31 秒かかった）．並列のセッションのビルドと重なって遅くなっただけで，単独で流し直すと 3 秒で通った
+- `emela-types` 以外の crate の snapshot（推論した型の表示を含むもの）は 1 つも変わらなかった
+- 途中でディスクが一杯になり（`No space left on device`），本人の了承を得て他の worktree の `target/` を消してから流し直した
