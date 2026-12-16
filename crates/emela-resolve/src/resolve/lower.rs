@@ -620,7 +620,6 @@ impl Lower<'_, '_> {
                 let pat = self.pat(&node, &mut binder);
                 let local =
                     self.alloc_local(node.text().to_string().into(), LocalKind::PatParam, range);
-                let value = self.alloc_expr(ExprKind::Path(Res::Local(local)), range);
                 params.push(Param {
                     local,
                     ty,
@@ -630,6 +629,7 @@ impl Lower<'_, '_> {
                 // `_` in place of resume (`suspend fn get(_, _)`) leaves resume unmentioned, as a
                 // name the body does not use does (`[effect.handler]`).
                 if !matches!(self.r.pat(pat).kind, PatKind::Wild) {
+                    let value = self.alloc_expr(ExprKind::Path(Res::Local(local)), range);
                     lets.push(Stmt::Let {
                         pat,
                         ty: None,
