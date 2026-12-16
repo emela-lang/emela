@@ -204,6 +204,57 @@ fn calyx_components_hold_state_and_end() {
     let closes = scene("closes itself").join("\n");
     assert!(closes.contains(r#"<label class="last">last: dismissed</label>"#));
     assert!(closes.contains(r#"<label class="last">last: expired</label>"#));
+
+    // `each` matches the rows by key: a new todo mounts a row, reversing keeps each row's state
+    // ("milk (done)") and moves it, removing a todo unmounts its row. The child that reads the
+    // list is drawn again: "clear" takes every row off and draws the empty branch, with a
+    // component in it.
+    let todos = scene("todos");
+    let lifetimes: Vec<&str> = todos
+        .iter()
+        .filter(|l| !l.starts_with("  <"))
+        .map(|l| l.trim())
+        .collect();
+    assert_eq!(
+        lifetimes,
+        [
+            "mount:",
+            "mounted #0",
+            "mounted #1",
+            "mounted #2",
+            "click #0.0:",
+            "mounted #3",
+            "click #1.0:",
+            "click #0.1:",
+            "click #0.3:",
+            "unmounted #2",
+            "click #0.8:",
+            "mounted #4",
+            "unmounted #1",
+            "unmounted #3",
+            "click #0.0:",
+            "mounted #5",
+            "unmounted #4",
+        ]
+    );
+    let row = |title: &str, slot: u32, x: u32| {
+        format!(
+            r#"<div class="row"><div class="row"><label>{title}</label><button data-click="{slot}.0">done</button></div><button data-click="0.{x}">x</button></div>"#
+        )
+    };
+    let reversed = [
+        row("bread 3", 3, 5),
+        row("eggs", 2, 3),
+        row("milk (done)", 1, 2),
+    ]
+    .concat();
+    assert!(todos[11].contains(&reversed), "{todos:?}");
+    assert!(todos[19].contains("<label>0 to do</label>"));
+    assert!(
+        todos[19].contains("<p>nothing to do</p><div class=\"row\"><label>rest</label>"),
+        "{todos:?}"
+    );
+    assert!(todos[23].contains(&row("bread 4", 5, 9)), "{todos:?}");
 }
 
 /// Markup is only read in `.emelx`; a `.emel` and a `.emelx` of the same name are one module.

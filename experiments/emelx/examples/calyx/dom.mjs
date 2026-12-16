@@ -13,11 +13,28 @@ class FakeNode {
     this.hidden = false;
     this.children = [];
     this.dataset = {};
+    this.parent = null;
   }
   appendChild(child) {
+    child.remove();
     this.children.push(child);
+    child.parent = this;
+  }
+  remove() {
+    if (this.parent === null) return;
+    this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
+  }
+  replaceWith(node) {
+    const parent = this.parent;
+    if (parent === null) return;
+    node.remove();
+    parent.children[parent.children.indexOf(this)] = node;
+    node.parent = parent;
+    this.parent = null;
   }
   replaceChildren() {
+    for (const c of this.children) c.parent = null;
     this.children = [];
   }
   set textContent(value) {
@@ -90,6 +107,10 @@ export function append(parent, child) {
   parent.appendChild(child);
 }
 
+export function replace(old, node) {
+  old.replaceWith(node);
+}
+
 export function clear(node) {
   node.replaceChildren();
 }
@@ -157,7 +178,8 @@ export function untilStopped(slot, signal) {
 }
 
 // The page as HTML. A hidden element and its children are left out, and the boxes Calyx puts
-// around components and `<show>` (`calyx-slot`, `calyx-show`) show only their children.
+// around components and regions (`calyx-slot`, `calyx-show`, `calyx-swap`, `calyx-each`,
+// `calyx-row`) show only their children.
 export function html() {
   if (browser) return root().innerHTML;
   return show(root());
@@ -167,7 +189,7 @@ function show(node) {
   if (node.tag === null) return escape(node.text);
   if (node.hidden) return "";
   const inner = node.children.map(show).join("");
-  if (node.tag === "calyx-slot" || node.tag === "calyx-show") return inner;
+  if (node.tag.startsWith("calyx-")) return inner;
   const cls = node.className ? ` class="${node.className}"` : "";
   const click = node.dataset.click ? ` data-click="${node.dataset.click}"` : "";
   return `<${node.tag}${cls}${click}>${inner}</${node.tag}>`;
