@@ -762,3 +762,32 @@ click #0.0:
 - イベントのコード `slot * 1000 + index` は仮．1 つの部品のボタンが 1000 を超えると壊れる
 - テキストの再実行は「読んだ状態の名前」の単位．1 つの状態の一部だけが変わっても，その状態を読んだテキストはすべて走り直す
 - 部品の型に `Node[{ Clock, R }]` と書く必要は残っている（壁 5）
+
+# 推論で集合を開いたまま残す（壁 5，TASK-3B）
+
+2026-12-16．言語側の壁 5 を実装で試す．
+
+## 1. どこで集合変数が閉じるか
+
+結論：前のセッションの見立ては半分正しい．閉じるのは unify のときではなく，集合の制約を解くとき（`crates/emela-types/src/body/errors.rs` の `solve_round`）．
+
+再現（scratchpad の小さな例）
+
+```emel
+type Box[R](run: fn() -> () fails {} uses { R })
+fn wrap[R](f: fn() -> () fails {} uses { R }) -> Box[R] { Box(run: f) }
+fn ticking() { wrap(|| { t <- Tick; t.tick() }) }
+fn both[R](b: Box[{ Tock, R }]) -> () uses { Tock, R } { b.run() }
+// main: both(ticking()) → E4301 expected `uses { Tick }`, found `uses { Tick, Tock }`
+```
+
+流れ
+
+- `wrap` を参照すると R が新しい集合変数 ρ になる．無名関数の型は `fn() uses { λ }`，λ ⊇ { Tick }
+- 無名関数を `fn() uses { ρ }` の引数に置く unify は，集合を等しくせず包含の制約 λ ⊆ ρ を積むだけ（`InferCtx::buffer_rows`）．ここでは ρ はまだ開いている
+- `ticking` の型は `fn() -> Box[{ ρ }]` のまま `pending` に入る
+- `solve_round` は，定義の型の中で負の位置（関数型の引数の集合．名前付きの型の型引数の中は両方の位置として数える）にある集合変数のうち，下限も上限も無いものだけを `solution[v] = { v }` として残し，一般化させる．ρ は Box の型引数の中なので負の位置に数えられるが，下限 { Tick } を持つので外れ，最小解 { Tick } に固定される
+- `finish` の `generalize_bounded` は `resolve` した型を一般化する．ρ はもう { Tick } に置き換わっているので型引数にならない．結果 `fn ticking() -> Box[{ Tick }]`
+- モジュール冒頭の doc にも「下限を持つ負の位置の集合変数は一般化しない．最も一般的な型にならない（近似）」と書いてある．壁 5 はこの近似そのもの
+
+型引数の制約に「少なくとも E を含む」を書く手段が無い件（`[type.effect-bound]`）は，この形では要らない．`{ Tick, R }` と開いた集合を返せば，Tick を含むことは型の形で表せる
