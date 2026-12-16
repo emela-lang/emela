@@ -118,9 +118,10 @@ pub enum LocalKind {
     /// `self`. Written as a parameter in impls and traits; implicit in handlers.
     SelfParam,
     LambdaParam,
-    /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`, spec 6.1). It has
-    /// no name in scope; the body starts with a binding of the pattern to it. The name is the
-    /// pattern's text, for display.
+    /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`) or of an fn of an impl
+    /// or a handler (`fn insert((key, value), m)`, `[fn.decl]`). It has no name in scope; the
+    /// body starts with a binding of the pattern to it. The name is the pattern's text, for
+    /// display.
     PatParam,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,

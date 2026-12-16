@@ -1,0 +1,21 @@
+# 宣言の引数は名前に限る．パターンが書けるのは impl と handler の fn だけ（6.1）
+trait Merge {
+  fn merge(self, (a, b): (Int, Int)) -> Int
+}
+
+effect Kv {
+  fn insert(_: Int) -> ()
+}
+
+effect Files {
+  handler Open((a, b): (Int, Int)): File
+}
+
+handler Store(n: Int): Kv {
+  init((a, b): (Int, Int)) { Self(n: a) }
+}
+
+fn main() {
+  fn local(_: Int) -> Int { 1 }
+  ()
+}

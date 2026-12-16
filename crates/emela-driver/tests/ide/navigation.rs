@@ -265,6 +265,73 @@ fn lambda_parameter_patterns_in_ide_queries() {
     );
 }
 
+/// A pattern in place of a parameter of an fn of an impl or a handler (`[fn.decl]`), as one of a
+/// lambda: its names are hovered and completed like bound names, the hidden parameter is not
+/// completed, and the pattern gets one type hint.
+#[test]
+fn impl_and_handler_parameter_patterns_in_ide_queries() {
+    let text = "trait Merge {\n  fn merge(self, pair: (Int, Bool)) -> Int\n}\n\ntype Box(n: Int)\n\nimpl Box: Merge {\n  fn merge(self, (count, _)) {\n    self.n + count\n  }\n}\n\neffect Kv {\n  fn put(entry: (String, Int)) -> Int\n}\n\nhandler Store: Kv {\n  fn put((key, value)) {\n    value\n  }\n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let hover = |needle: &str| {
+        Typecheck::hover(&program, &analysis, file, at(text, needle))
+            .unwrap()
+            .contents
+    };
+    assert!(
+        hover("count, _").contains("count: Int"),
+        "{}",
+        hover("count, _")
+    );
+    assert!(
+        hover("(count").contains("(count, _): (Int, Bool)"),
+        "{}",
+        hover("(count")
+    );
+    assert!(
+        hover("value))").contains("value: Int"),
+        "{}",
+        hover("value))")
+    );
+
+    let complete = |needle: &str| -> Vec<String> {
+        Typecheck::complete(&program, &analysis, file, at(text, needle))
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
+    };
+    let labels = complete("count\n  }");
+    assert!(labels.iter().any(|l| l == "count"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with('(')), "{labels:?}");
+    let labels = complete("value\n  }");
+    assert!(labels.iter().any(|l| l == "key"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "value"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with('(')), "{labels:?}");
+
+    // The end of a pattern: after the `)` that closes it.
+    let after = |needle: &str| at(text, needle) + TextSize::from(1);
+    let range = TextRange::up_to(TextSize::of(text));
+    let hints: Vec<(TextSize, String)> = Typecheck::inlay_hints(&program, &analysis, file, range)
+        .into_iter()
+        .filter(|h| h.label.starts_with(": "))
+        .map(|h| (h.offset, h.label))
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            (
+                at(text, "self, (count") + TextSize::of("self"),
+                ": Box".to_owned()
+            ),
+            (after(")) {\n    self"), ": (Int, Bool)".to_owned()),
+            (after(")) {\n    value"), ": (String, Int)".to_owned())
+        ]
+    );
+}
+
 /// `[effect.handler]`: the parameters of init are completed in the body of init, and only there.
 #[test]
 fn init_parameters_are_completed_in_init() {

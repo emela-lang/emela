@@ -5,7 +5,7 @@ use super::types::{
     effect_type_args, effects_and_errors, old_uses_clause_on_next_line, path, ret_type, type_,
     uses_clause,
 };
-use super::{newlines_with_doc, param_list};
+use super::{newlines_with_doc, param_list, pattern_param_list};
 use crate::SyntaxKind::*;
 use crate::diagnostic::DiagnosticCode;
 use crate::parser::{Marker, Parser};
@@ -114,7 +114,7 @@ fn decl(p: &mut Parser<'_>, m: Marker) {
         );
     }
     match p.current() {
-        FN_KW | SUSPEND_KW => fn_decl(p, m),
+        FN_KW | SUSPEND_KW => fn_decl(p, m, false),
         TYPE_KW => type_decl(p, m),
         ERROR_KW => error_decl(p, m),
         ENUM_KW => enum_decl(p, m),
@@ -240,14 +240,17 @@ fn handler_effects(p: &mut Parser<'_>) {
 /// `[ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")" [ signature ] [ block ]`
 ///
 /// `signature = [ "->" type [ "fails" error_set ] ] [ "uses" effect_set ]`
-fn fn_decl(p: &mut Parser<'_>, m: Marker) {
-    fn_head_and_body(p);
+///
+/// With `patterns` (an fn in an impl or a handler), each parameter is a pattern with an optional
+/// type (`pat_param`, `[fn.decl]`); otherwise it is a name (`param`).
+fn fn_decl(p: &mut Parser<'_>, m: Marker, patterns: bool) {
+    fn_head_and_body(p, patterns);
     m.complete(p, FN_DECL);
 }
 
-/// The part of a fn from `suspend` to its body, shared by top-level and local fns. Returns
-/// whether there is a body.
-pub(super) fn fn_head_and_body(p: &mut Parser<'_>) -> bool {
+/// The part of a fn from `suspend` to its body, shared by top-level and local fns and the fns of
+/// impls and handlers (with `patterns`, as in [`fn_decl`]). Returns whether there is a body.
+pub(super) fn fn_head_and_body(p: &mut Parser<'_>, patterns: bool) -> bool {
     p.eat(SUSPEND_KW);
     p.expect(FN_KW);
     decl_name(p, LOWER_NAME);
@@ -255,7 +258,11 @@ pub(super) fn fn_head_and_body(p: &mut Parser<'_>) -> bool {
         type_param_list(p);
     }
     if p.at(L_PAREN) {
-        param_list(p);
+        if patterns {
+            pattern_param_list(p);
+        } else {
+            param_list(p);
+        }
     } else {
         p.expect(L_PAREN);
     }
@@ -692,7 +699,7 @@ fn op_sig(p: &mut Parser<'_>, m: Marker) {
 /// The body, and the block of init, are left out only in a built-in handler (`@intrinsic`).
 ///
 /// `handler_item = "init" [ "(" [ params ] ")" ] block | "release" block
-///               | [ "suspend" ] "fn" lower_name "(" [ lower_name { "," lower_name } ] ")" block
+///               | [ "suspend" ] "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
 ///               | handler_decl`
 fn handler_decl(p: &mut Parser<'_>, m: Marker) {
     p.bump_kind(HANDLER_KW);
@@ -727,7 +734,7 @@ fn handler_decl(p: &mut Parser<'_>, m: Marker) {
         } else if p.at_contextual_kw("release") && p.nth(1) == L_BRACE {
             HANDLER_RELEASE
         } else if matches!(p.current(), FN_KW | SUSPEND_KW) {
-            fn_decl(p, m);
+            fn_decl(p, m, true);
             return;
         } else if p.at(HANDLER_KW) {
             // An inner handler, which implements a handler member (`[effect.handler]`).
@@ -804,7 +811,7 @@ fn trait_decl(p: &mut Parser<'_>, m: Marker) {
     }
     item_list(p, |p, m| {
         if p.at(FN_KW) {
-            fn_decl(p, m);
+            fn_decl(p, m, false);
         } else if p.at_contextual_kw("derive") {
             // The syntax of derive rules is undecided (spec 18.1 #3). Report it and skip the
             // whole thing.
@@ -822,7 +829,8 @@ fn trait_decl(p: &mut Parser<'_>, m: Marker) {
 }
 
 /// `"impl" type_ref [ type_params ] ":" type_ref "{" { impl_item NL } "}"`．
-/// `impl_item = "fn" lower_name "(" [ params ] ")" block`
+/// `impl_item = "fn" lower_name "(" [ impl_param { "," impl_param } ] ")" block`,
+/// `impl_param = "self" | pat_param` (`[trait.impl]`)
 ///
 /// The type and its type parameters (`Map[K: Eq, V: Eq]`) become an IMPL_TYPE; the trait is the
 /// PATH after `:`. The type parameters are read as those of an fn, so `List[Int]` and
@@ -867,7 +875,7 @@ fn impl_decl(p: &mut Parser<'_>, m: Marker) {
     }
     item_list(p, |p, m| {
         if p.at(FN_KW) {
-            fn_decl(p, m);
+            fn_decl(p, m, true);
         } else {
             item_error(p, m, "expected method (`fn`)");
         }

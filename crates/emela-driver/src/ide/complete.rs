@@ -1153,6 +1153,15 @@ fn visible_locals(
         scopes.extend(locals.into_iter().map(|l| (l, range)));
     };
     let span_of = |expr: emela_resolve::hir::ExprId| hir.exprs[expr].span.range;
+    // A parameter in place of a pattern (of a lambda, or of an fn of an impl or a handler) has no
+    // name in scope; the names of the pattern come from the binding at the head of the body.
+    let named = |params: &[emela_resolve::hir::Param]| -> Vec<LocalId> {
+        params
+            .iter()
+            .map(|p| p.local)
+            .filter(|&l| hir.locals[l].kind != LocalKind::PatParam)
+            .collect()
+    };
     for (_, item) in hir.items.iter() {
         match item {
             Item::Fn(f) | Item::TraitFn(f) => {
@@ -1167,7 +1176,7 @@ fn visible_locals(
                 for op in &h.ops {
                     if let Some(body) = op.body {
                         let mut locals = vec![op.self_local];
-                        locals.extend(op.params.iter().map(|p| p.local));
+                        locals.extend(named(&op.params));
                         add(locals, span_of(body));
                     }
                 }
@@ -1184,7 +1193,7 @@ fn visible_locals(
             Item::Impl(i) => {
                 for f in &i.fns {
                     if let Some(body) = f.body {
-                        add(f.params.iter().map(|p| p.local).collect(), span_of(body));
+                        add(named(&f.params), span_of(body));
                     }
                 }
             }
@@ -1235,16 +1244,7 @@ fn visible_locals(
                 }
             }
             ExprKind::Lambda { params, body } => {
-                // A parameter in place of a pattern has no name in scope; the names of the
-                // pattern come from the binding at the head of the body.
-                add(
-                    params
-                        .iter()
-                        .map(|p| p.local)
-                        .filter(|&l| hir.locals[l].kind != LocalKind::PatParam)
-                        .collect(),
-                    span_of(*body),
-                );
+                add(named(params), span_of(*body));
             }
             ExprKind::Match { arms, .. } | ExprKind::Escape { arms, .. } => {
                 for arm in arms {

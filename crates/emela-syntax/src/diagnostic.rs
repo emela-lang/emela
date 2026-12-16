@@ -74,8 +74,6 @@ pub enum DiagnosticCode {
     EmptyEnum,
     /// `pub` or an annotation on an impl.
     ModifierOnImpl,
-    /// A type on a handler operation's parameter. The type comes from the effect declaration.
-    TypedHandlerParam,
     /// An impl or handler fn without a body.
     MissingBody,
     /// A return type, fails or uses on an impl fn. The types come from the trait declaration.
@@ -150,7 +148,8 @@ impl DiagnosticCode {
             Self::MisplacedOpaque => "E1205",
             Self::EmptyEnum => "E1206",
             Self::ModifierOnImpl => "E1207",
-            Self::TypedHandlerParam => "E1208",
+            // E1208 (a type on a parameter of an operation of a handler) is retired: the type can be
+            // written (`[effect.handler]`). Its number is not reused (`[diag]`).
             Self::MissingBody => "E1209",
             Self::SignatureInImpl => "E1210",
             Self::UseOnEffectOp => "E1211",

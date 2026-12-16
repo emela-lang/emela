@@ -37,7 +37,7 @@ fn local_fn(p: &mut Parser<'_>, m: Marker) {
         while p.eat(NEWLINE) {}
     }
     p.eat(PUB_KW);
-    let has_body = items::fn_head_and_body(p);
+    let has_body = items::fn_head_and_body(p, false);
     if !has_body {
         p.error(
             DiagnosticCode::ExpectedToken,
@@ -111,10 +111,14 @@ fn param_list(p: &mut Parser<'_>) {
     m.complete(p, PARAM_LIST);
 }
 
-/// The parameters of the old form of an anonymous function, `fn(x) { ... }` (E1405, reported by
-/// validation): `"(" [ lambda_param { "," lambda_param } ] ")"`. It is still read so that the
-/// formatter and the quick fix can rewrite it (`[fmt.closure]`).
-fn old_lambda_param_list(p: &mut Parser<'_>) {
+/// `"(" [ lambda_param { "," lambda_param } ] ")"`: the parameters of an fn in an impl or a
+/// handler (`impl_param`, `pat_param`; `[fn.decl]`), and of the old form of an anonymous function,
+/// `fn(x) { ... }` (E1405, reported by validation), which is still read so that the formatter and
+/// the quick fix can rewrite it (`[fmt.closure]`).
+///
+/// `self` is read in every position, as [`param_list`] reads it; name resolution reports it
+/// outside an impl.
+fn pattern_param_list(p: &mut Parser<'_>) {
     let m = p.start();
     delimited(p, L_PAREN, R_PAREN, lambda_param);
     m.complete(p, PARAM_LIST);

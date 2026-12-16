@@ -1,0 +1,52 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "run(&[(\"main.emel\",\nr##\"trait Merge {\n  fn merge(self, pair: (Int, Int), extra: Int) -> Int\n}\n\ntype Box(n: Int)\n\nimpl Box: Merge {\n  fn merge(self, (a, _): (Int, Int), _) { a + self.n }\n}\n\neffect Kv {\n  fn insert(entry: (String, Int), m: Int) -> Int\n  suspend fn get(key: String) -> Int\n}\n\nhandler Store: Kv {\n  fn insert((key, value), m: Int) { value + m }\n  suspend fn get(_, _) { () }\n}\n\"##,)])"
+---
+== Main (src/main.emel)
+trait Main.Merge
+  fn Main.Merge.merge
+    param self#0
+    param pair#1: (Int, Int)
+    param extra#2: Int
+    ret Int
+type Main.Box
+  field n: Int
+  ctor Main.Box.Box
+impl Main.Box: Main.Merge
+  fn merge -> Main.Merge.merge
+    param self#3
+    param (a, _)#4: (Int, Int)
+    param _#5
+    body
+      block
+        let (a#6, _) =
+          (a, _)#4
+        Add
+          a#6
+          field .n
+            self#3
+effect Main.Kv
+  op Main.Kv.insert
+    param entry#7: (String, Int)
+    param m#8: Int
+    ret Int
+  op Main.Kv.get suspend
+    param key#9: String
+    ret Int
+handler Main.Store: Main.Kv
+  fn insert -> Main.Kv.insert self#10
+    param (key, value)#11
+    param m#12: Int
+    body
+      block
+        let (key#13, value#14) =
+          (key, value)#11
+        Add
+          value#14
+          m#12
+  fn get -> Main.Kv.get suspend self#15
+    param _#16
+    param _#17
+    body
+      block
+        ()

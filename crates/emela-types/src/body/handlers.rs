@@ -313,8 +313,17 @@ impl BodyInfer<'_> {
                     },
                 });
             }
+            // A written parameter type MUST be the declared one, and on resume the type of resume
+            // (`[effect.handler]`); the parameter has the declared type either way.
             for (i, p) in hop.params.iter().enumerate() {
                 let ty = params.get(i).cloned().unwrap_or(Ty::Error);
+                if let Some(written) = p.ty {
+                    let written_ty = self.lower_type(written);
+                    let span = program.types[written]
+                        .span
+                        .unwrap_or(program.locals[p.local].span);
+                    self.coerce_at(span, &ty, &written_ty);
+                }
                 self.set_local(p.local, ty);
             }
             let Some(body) = hop.body else {

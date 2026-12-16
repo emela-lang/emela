@@ -1,0 +1,17 @@
+# impl と handler の fn の引数はパターン（6.1，8.4，10.2）
+impl Pair: Merge {
+  fn merge(self, (a, b), _) { a }
+  fn same(self, other: Self) { True }
+  fn first(self, Pair(left:, ..): Pair, [x, ..]) { x }
+}
+
+handler Store: Kv {
+  fn insert((key, value), m) { m }
+  fn on_event(_) { () }
+  fn set(next: Int) { () }
+  suspend fn get(_, resume) { resume(1) }
+  suspend fn ask((a, _), _: fn(Int) -> ()) { () }
+  handler Open(path: String): File {
+    fn read(_, n: Int) { n }
+  }
+}
