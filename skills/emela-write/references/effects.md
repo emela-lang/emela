@@ -24,7 +24,7 @@ pub effect Store {
 }
 
 pub handler MemoryStore: Store {
-  fn get(key) {                       # no types on operation parameters (E1208)
+  fn get(key) {                       # parameter types come from the effect
     state <- State[Map[String, String]]
     Map.get(state.get(), key)
   }
@@ -37,6 +37,7 @@ pub handler MemoryStore: Store {
 ```
 
 - An operation may declare `fails E`, but never `uses` (E1211).
+- The parameters of an operation in a handler, and of a function in an impl, take their types from the declaration, so they are usually written without types. Each is a pattern, as in a lambda (`fn insert((key, value), m)`, `fn on_event(_)`); a type written after it must be the declared one (E3001).
 - A handler does not write `uses` either. What its bodies use (here `State[...]`) becomes a requirement of the handler, satisfied by whatever encloses the `with` that opens it. `emela doc` shows these requirements as `uses { ... }` under the handler; that line is not source syntax.
 - A handler can have fields and `init`/`release` blocks for setup and teardown:
 
