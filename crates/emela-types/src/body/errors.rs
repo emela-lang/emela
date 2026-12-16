@@ -20,9 +20,10 @@
 //!   Nothing is removed from set type parameters (sets with unknown contents) (spec 7.3).
 //! - In the type of a definition being generalized, a set variable in a negative position (the E
 //!   of a function-typed parameter) with neither lower nor upper bounds is generalized into a set
-//!   type parameter instead of becoming empty. Other set variables take the least solution.
-//!   A negative-position set variable that does have a lower bound (`|g| { if c { g } else
-//!   { f } }`) is not generalized, so the type is not the most general one (an approximation).
+//!   type parameter instead of becoming empty. One that does have lower bounds stays open when
+//!   nothing it flows into has an upper bound: its solution is its lower bounds plus a set type
+//!   parameter for the rest (`fn ticking() -> Box[{ Tick, R }]`). Capability sets are not
+//!   opened. Other set variables take the least solution.
 //!
 //! Constraints on effect sets R (`body/effects.rs`) go into the same table and are solved here
 //! together. E and R get separate set variables, so they never mix.
@@ -747,14 +748,52 @@ impl BodyInfer<'_> {
             }
         }
 
-        // Set variables to generalize.
+        // A set variable contained in one with an upper bound is bounded too: whatever it gets
+        // flows there.
+        let mut bounded = upper.clone();
+        loop {
+            let mut changed = false;
+            for (v, entries) in &lowers {
+                if !bounded.contains(v) {
+                    continue;
+                }
+                for lower in entries {
+                    if let RowElem::Var(w) = lower.elem
+                        && bounded.insert(w)
+                    {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // Set variables to generalize. One without an upper bound stays open: its solution
+        // holds the variable itself besides its lower bounds, so the definition gets a set type
+        // parameter for the rest (`fn ticking() -> Box[{ Tick, R }]`).
+        // Capability sets are not opened: they record the capabilities a value holds, not what a
+        // caller may add.
         let mut negative = Vec::new();
+        let mut caps = FxHashSet::default();
         for (_, ty, _) in self.pending.clone() {
             self.negative_row_vars(&ty, true, &mut negative);
+            let resolved = self.ctx.resolve(&ty);
+            caps.extend(
+                crate::infer::free_row_vars(&resolved)
+                    .into_iter()
+                    .filter(|(_, kind)| *kind == SetKind::Caps)
+                    .map(|(v, _)| v),
+            );
         }
         let mut solution: FxHashMap<RowVar, Row> = FxHashMap::default();
         for v in negative {
-            if !lowers.contains_key(&v) && !upper.contains(&v) {
+            let open = match lowers.contains_key(&v) {
+                false => !upper.contains(&v),
+                true => !bounded.contains(&v) && !caps.contains(&v),
+            };
+            if open {
                 solution.insert(v, Row::var(v));
             }
         }

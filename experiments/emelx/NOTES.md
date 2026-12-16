@@ -791,3 +791,38 @@ fn both[R](b: Box[{ Tock, R }]) -> () uses { Tock, R } { b.run() }
 - モジュール冒頭の doc にも「下限を持つ負の位置の集合変数は一般化しない．最も一般的な型にならない（近似）」と書いてある．壁 5 はこの近似そのもの
 
 型引数の制約に「少なくとも E を含む」を書く手段が無い件（`[type.effect-bound]`）は，この形では要らない．`{ Tick, R }` と開いた集合を返せば，Tick を含むことは型の形で表せる
+
+## 2. 下限だけの集合変数を開いたまま残す
+
+結論：実装した．`fn ticking() { wrap(...) }` は `∀ R. fn() -> Box[{ Tick, R }]` に推論され，`both(ticking())` が通る．`emela-types` の既存の snapshot で変わったのは 1 か所だけで，変わった表示は正しい．
+
+変えたこと（`body/errors.rs` の `solve_round`）
+
+- 定義の型の負の位置（名前付きの型の型引数の中を含む）にある集合変数 v が下限を持つとき，上限が無ければ解を「下限 ∪ { v }」にする．残った v は `generalize_bounded` が今までどおり型引数（`R`，`E`）にする
+- 上限は推移的に見る．v が w に流れ込み（v ⊆ w），w が閉じた集合に含まれるなら v も閉じる．これが無いと，`takes(|| b.run())`（`takes` は `uses { Tick }` の関数を取る）のような体で，開いた R が無名関数の集合に流れて E4301 になる
+- 下限の無い集合変数の扱い（直接の上限が無ければ一般化）は変えていない
+- capability の集合（`C`）は開かない．capability 型の値が記録する capability の集合で，呼び出し側が足すものではない．開くと `leaks: ∀ C, C1. fn() -> Pair` のように見えない型引数が増えるだけだった（試して戻した．snapshot 3 つ）
+- 誤りの集合（E）も効果の集合（R）と同じに開く．同じ近似なので分ける理由が無い
+
+snapshot の変わり方（`cargo gc test -p emela-types`）
+
+- 変わったのは `effects::declaration_sets::declaration_sets` の 1 行だけ
+  - 前：`db_handler: fn() -> Handler[{}, Db]`
+  - 後：`db_handler: ∀ E, R. fn() -> Handler[E, { Db, R }]`
+  - 正しい．`Handler(run: |req| ...)` の無名関数は何も失敗せず `Db` だけを使うので，どの E でも，`Db` に何を足した R でも置ける．同じ snapshot の `inferred: fn(Request) -> Response uses { Db }`（`serve(db_handler(), req)`）は変わらない．呼び出し側で E と R が新しい変数になり，空に解ける
+- テストを足した：`effects::declaration_sets::an_inferred_set_stays_open`
+  - `ticking: ∀ R. fn() -> Box[{ Tick, R }]`，`failing: ∀ E. fn() -> Failing[NotFound | E]`
+  - `twice`（`both(ticking())`）：診断なし，`uses { Tick, Tock }`
+  - `direct`（`only_tick(b: Box[{ Tick }])` に渡す）：`fn() -> Box[Tick]` と閉じる
+  - `through`（無名関数を通して閉じた集合に流れる）：`fn() -> Box[Tick]` と閉じ，診断なし
+- workspace 全体の結果は下の 4 に書く
+
+健全か
+
+- 開いた v について，定義の体が v に課す制約は「下限 ⊆ v」と「v ⊆ 上限を持たない変数」だけ．前者はどの R を足しても成り立つ．後者の行き先の変数にも R が入るが，それらは上限を持たないので検査で落ちない．定義の外へは型引数 R として出るので，呼び出しごとに新しい集合変数で具体化される
+- 閉じる条件を推移的に取ったので，R が閉じた集合（宣言された `uses`，`main` の空の R，閉じた関数型の引数）に届くことはない
+
+仕様に書くこと（`[type.rules]` か型推論の節）
+
+- 型注釈の無い定義の型で，名前付きの型の型引数や関数型の引数の位置にある集合は，体から分かる要素に加えて，残りを表す集合の型引数を持つ．ただし体の中でその集合が閉じた集合に含まれる場合は，体から分かる要素だけになる
+- 表示への影響：型注釈の無い fn が集合を型引数に取る型（`Handler[E, R]` など）を返すと，`∀ E, R.` が増える

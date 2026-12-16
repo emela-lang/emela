@@ -195,3 +195,68 @@ fn boxed() -> Boxed[Int] {
 "#
     ));
 }
+
+/// A set variable of an inferred definition's type with lower bounds and no upper bound stays
+/// open: the definition gets a set type parameter for the rest (`ticking`), so a caller can add
+/// to it (`both(ticking())`). One that flows into a closed set, directly (`direct`) or through
+/// another set variable (`through`), takes the least solution.
+#[test]
+fn an_inferred_set_stays_open() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+error NotFound
+
+effect Tick {
+  fn tick() -> ()
+}
+
+effect Tock {
+  fn tock() -> ()
+}
+
+type Box[R](run: fn() -> () fails {} uses { R })
+
+type Failing[E](run: fn() -> () fails E uses {})
+
+fn wrap[R](f: fn() -> () fails {} uses { R }) -> Box[R] {
+  Box(run: f)
+}
+
+fn ticking() {
+  wrap(|| (use Tick).tick())
+}
+
+fn failing() {
+  Failing(run: || fail NotFound)
+}
+
+fn both[R](b: Box[{ Tock, R }]) -> () uses { Tock, R } {
+  b.run()
+}
+
+fn twice() {
+  both(ticking())
+}
+
+fn only_tick(b: Box[{ Tick }]) -> () uses { Tick } {
+  b.run()
+}
+
+fn direct() {
+  b = ticking()
+  only_tick(b)
+  b
+}
+
+fn takes(f: fn() -> () fails {} uses { Tick }) -> () {
+  ()
+}
+
+fn through() {
+  b = wrap(|| (use Tick).tick())
+  takes(|| b.run())
+  b
+}
+"#
+    ));
+}

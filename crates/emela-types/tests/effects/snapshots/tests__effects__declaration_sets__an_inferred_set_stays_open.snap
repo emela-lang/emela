@@ -1,0 +1,29 @@
+---
+source: crates/emela-types/tests/effects/declaration_sets.rs
+expression: "render_effects(r#\"\nerror NotFound\n\neffect Tick {\n  fn tick() -> ()\n}\n\neffect Tock {\n  fn tock() -> ()\n}\n\ntype Box[R](run: fn() -> () fails {} uses { R })\n\ntype Failing[E](run: fn() -> () fails E uses {})\n\nfn wrap[R](f: fn() -> () fails {} uses { R }) -> Box[R] {\n  Box(run: f)\n}\n\nfn ticking() {\n  wrap(|| (use Tick).tick())\n}\n\nfn failing() {\n  Failing(run: || fail NotFound)\n}\n\nfn both[R](b: Box[{ Tock, R }]) -> () uses { Tock, R } {\n  b.run()\n}\n\nfn twice() {\n  both(ticking())\n}\n\nfn only_tick(b: Box[{ Tick }]) -> () uses { Tick } {\n  b.run()\n}\n\nfn direct() {\n  b = ticking()\n  only_tick(b)\n  b\n}\n\nfn takes(f: fn() -> () fails {} uses { Tick }) -> () {\n  ()\n}\n\nfn through() {\n  b = wrap(|| (use Tick).tick())\n  takes(|| b.run())\n  b\n}\n\"#)"
+---
+wrap: ∀ R. fn(fn() -> () fails {} uses { R }) -> Box[R]
+ticking: ∀ R. fn() -> Box[{ Tick, R }]
+failing: ∀ E. fn() -> Failing[NotFound | E]
+both: ∀ R. fn(Box[{ Tock, R }]) -> () uses { Tock, R }
+twice: fn() -> () uses { Tick, Tock }
+only_tick: fn(Box[Tick]) -> () uses { Tick }
+direct: fn() -> Box[Tick] uses { Tick }
+takes: fn(fn() -> () fails {} uses { Tick }) -> ()
+through: fn() -> Box[Tick]
+--- R
+(use Tick).tick(): Tick
+(use Tick).tick: Tick
+use Tick: Tick
+{   b.run() }: { Tock, '0 }
+b.run(): { Tock, '0 }
+{   both(ticking()) }: { Tick, Tock }
+both(ticking()): { Tick, Tock }
+{   b.run() }: Tick
+b.run(): Tick
+{   b = ticking()   only_tick(b)   b }: Tick
+only_tick(b): Tick
+(use Tick).tick(): Tick
+(use Tick).tick: Tick
+use Tick: Tick
+b.run(): Tick
