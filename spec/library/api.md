@@ -136,8 +136,6 @@ impl (`[trait.builtin]`): `impl Result[A: Eq, E: Eq]: Eq`, `impl Result[A: Ord, 
 | `to_string` | `to_string(b: Bool) -> String` | Emela | `"True"` / `"False"`, the same as Show |
 | `parse` | `parse(s: String) -> Bool fails ParseError` | Emela | Accepts only `"True"` / `"False"`. Different case, whitespace, and `0` / `1` are `ParseError` |
 
-Experimental (`option-error-operators`). The module also declares `pub error Unmet derive Eq, Show`, which postfix `!` raises on `False` and postfix `?` converts into `False` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Bool.Unmet`.
-
 ### Int (`core/int.emel`) `[api.int]`
 
 | Function | Signature | Implementation | Description |
