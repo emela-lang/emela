@@ -332,6 +332,38 @@ fn impl_and_handler_parameter_patterns_in_ide_queries() {
     );
 }
 
+/// `[lsp.hover]`: a name bound by a pattern parameter of an operation shows its type with the
+/// type parameters of the handler by name, as the parameter itself does.
+#[test]
+fn pattern_parameter_names_of_a_generic_handler_show_its_type_parameters() {
+    let text = "effect PairState[S] {\n  fn set(pair: (S, Int)) -> ()\n}\n\nhandler Memory[S](value: S): PairState[S] {\n  init(value: S) { Self(value:) }\n  fn set((next, count)) { () }\n}\n";
+    let (analysis, program) = checked(&[("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let hover = |needle: &str| {
+        Typecheck::hover(&program, &analysis, file, at(text, needle))
+            .unwrap()
+            .contents
+    };
+    assert!(
+        hover("(next").contains("(next, count): (S, Int)"),
+        "{}",
+        hover("(next")
+    );
+    assert!(
+        hover("next, count").contains("next: S"),
+        "{}",
+        hover("next, count")
+    );
+    assert!(
+        hover("count))").contains("count: Int"),
+        "{}",
+        hover("count))")
+    );
+}
+
 /// `[effect.handler]`: the parameters of init are completed in the body of init, and only there.
 #[test]
 fn init_parameters_are_completed_in_init() {
