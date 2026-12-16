@@ -815,8 +815,10 @@ fn main() {}
 }
 
 /// The parameters of the fns of impls and handlers are patterns (`[fn.decl]`): a refutable one is
-/// E3108 at the pattern, a name bound twice is E2109, and a written type that is not the declared
-/// one is E3001 at the type (`[trait.impl]`, `[effect.handler]`).
+/// E3108 at the pattern, a name bound twice is E2109, a written type that is not the declared one
+/// is E3001 at the type, a type parameter of the trait fn itself cannot be written (E2101), and the
+/// number of parameters is still that of the declaration (E3101) (`[trait.impl]`,
+/// `[effect.handler]`).
 #[test]
 fn impl_and_handler_param_pattern_diagnostics() {
     let mut frontend = Typecheck::default();
@@ -839,6 +841,14 @@ impl Pair: Merge {
   fn merge(self, (n, _): (Int, Int), n) { 0 }
 }
 
+trait Conv {
+  fn conv[B](self, f: fn(Int) -> B) -> B
+}
+
+impl Box: Conv {
+  fn conv(self, f: fn(Int) -> B) { f(self.n) }
+}
+
 effect Kv {
   fn put(entry: (String, Int)) -> Int
   suspend fn get(key: String) -> Int
@@ -847,6 +857,11 @@ effect Kv {
 handler Store: Kv {
   fn put((_, 0): (String, Int)) { 0 }
   suspend fn get(key: Int, resume: fn(String) -> ()) { () }
+}
+
+handler Extra: Kv {
+  fn put(_, _) { 0 }
+  suspend fn get(_) { () }
 }
 
 fn main() {}
