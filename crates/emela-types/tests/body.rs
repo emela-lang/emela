@@ -1228,3 +1228,32 @@ fn method(n: Int) -> Int {
 }
 "#));
 }
+
+/// An annotated parameter of an anonymous function is unified against the expected function
+/// type's parameter rather than coerced: `Never` is not accepted as another type there
+/// (`[type.rules]`), and an undetermined type variable is bound to `Never` rather than left
+/// unbound.
+#[test]
+fn lambda_param_never_annotation() {
+    insta::assert_snapshot!(run(r#"
+fn apply(f: fn(Int) -> String) -> String {
+  f(42)
+}
+
+fn apply_gen[A](f: fn(A) -> String, x: A) -> String {
+  f(x)
+}
+
+fn apply_never(f: fn(Never) -> String) -> () {
+  ()
+}
+
+fn f() -> () {
+  _ = apply(|n: Never| n)
+  _ = apply_gen(|n: Never| n, 42)
+  _ = apply_never(|n: Never| n)
+  _ = apply_never(|n: Int| "")
+  ()
+}
+"#));
+}
