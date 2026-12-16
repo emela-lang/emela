@@ -86,7 +86,6 @@ The column Earlier lists the codes of the earlier bands that a code replaces; a 
 | E1205 | E0131 | `opaque` on something other than type or enum, or without `pub` | ``` `opaque` can only be used on `type` and `enum` ``` |
 | E1206 | E0132 | An enum with no variants | `an enum needs at least one variant` |
 | E1207 | E0133 | `pub` or an attribute on an impl (impl_decl in 17.3) | ``` `impl` cannot have `pub` or annotations ``` |
-| E1208 | E0134 | A type on a parameter of a handler operation (handler_item) | `handler operation parameters take their types from the effect` |
 | E1209 | E0135 | An fn in an impl or handler without a body | `this function needs a body` |
 | E1210 | E0136 | A return type, fails, or uses on an fn in an impl (impl_item) | `impl methods take their signature from the trait` |
 | E1211 | E0137 | A `uses` clause on an effect operation (8.1) | ``effect operations cannot have a `uses` clause`` |
