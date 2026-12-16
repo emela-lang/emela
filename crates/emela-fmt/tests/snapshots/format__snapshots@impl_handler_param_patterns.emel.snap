@@ -3,7 +3,7 @@ source: crates/emela-fmt/tests/format.rs
 expression: "check(&name, &src, 100)"
 input_file: crates/emela-fmt/test_data/impl_handler_param_patterns.emel
 ---
-# impl と handler の fn の引数のパターン（6.1，8.4，10.2）
+# impl と handler の fn の引数のパターン（[fn.decl]，[effect.handler]，[trait.impl]）
 impl Pair: Merge {
   fn merge(self, (a, b), _) { a }
   fn same(self, other: Self) { True }
