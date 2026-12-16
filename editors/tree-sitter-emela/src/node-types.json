@@ -2358,6 +2358,10 @@
         {
           "type": "parameter",
           "named": true
+        },
+        {
+          "type": "pattern_parameter",
+          "named": true
         }
       ]
     }
@@ -2390,6 +2394,36 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "pattern_parameter",
+    "named": true,
+    "fields": {
+      "pattern": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_pattern",
+            "named": true
+          },
+          {
+            "type": "self",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {

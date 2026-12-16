@@ -110,6 +110,9 @@
 (lambda_parameter
   pattern: (identifier) @variable.parameter)
 
+(pattern_parameter
+  pattern: (identifier) @variable.parameter)
+
 (field
   name: (identifier) @variable.member)
 

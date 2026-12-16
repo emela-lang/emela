@@ -40,6 +40,13 @@
   pattern: (_
     (identifier) @local.definition.parameter))
 
+(pattern_parameter
+  pattern: (identifier) @local.definition.parameter)
+
+(pattern_parameter
+  pattern: (_
+    (identifier) @local.definition.parameter))
+
 (binding
   pattern: (identifier) @local.definition.var)
 
