@@ -111,14 +111,21 @@ fn param_list(p: &mut Parser<'_>) {
     m.complete(p, PARAM_LIST);
 }
 
-/// `"(" [ lambda_param { "," lambda_param } ] ")"`: the parameters of an fn in an impl or a
-/// handler (`impl_param`, `pat_param`; `[fn.decl]`), and of the old form of an anonymous function,
-/// `fn(x) { ... }` (E1405, reported by validation), which is still read so that the formatter and
-/// the quick fix can rewrite it (`[fmt.closure]`).
+/// `"(" [ impl_param { "," impl_param } ] ")"`: the parameters of an fn in an impl or a handler
+/// (`impl_param = "self" | pat_param`, `pat_param = pattern [ ":" type ]`; `[grammar.decl]`).
 ///
-/// `self` is read in every position, as [`param_list`] reads it; name resolution reports it
-/// outside an impl.
+/// `self` is read in every position, as [`param_list`] reads it, and has no type after it; name
+/// resolution reports it outside an impl.
 fn pattern_param_list(p: &mut Parser<'_>) {
+    let m = p.start();
+    delimited(p, L_PAREN, R_PAREN, |p| pattern_param(p, false));
+    m.complete(p, PARAM_LIST);
+}
+
+/// The parameters of the old form of an anonymous function, `fn(x) { ... }` (E1405, reported by
+/// validation): `"(" [ lambda_param { "," lambda_param } ] ")"`. It is still read so that the
+/// formatter and the quick fix can rewrite it (`[fmt.closure]`).
+fn old_lambda_param_list(p: &mut Parser<'_>) {
     let m = p.start();
     delimited(p, L_PAREN, R_PAREN, lambda_param);
     m.complete(p, PARAM_LIST);
@@ -148,13 +155,24 @@ fn closure_param_list(p: &mut Parser<'_>) {
     m.complete(p, PARAM_LIST);
 }
 
-/// `lambda_param = pattern [ ":" type ]` (`[fn.decl]`). A plain name keeps the shape of
-/// [`param_list`] (a `LOWER_NAME` token directly under `PARAM`); any other pattern becomes a
-/// pattern node under `PARAM`.
+/// `lambda_param = pattern [ ":" type ]` (`[fn.decl]`).
 fn lambda_param(p: &mut Parser<'_>) {
+    pattern_param(p, true);
+}
+
+/// A pattern with an optional type. A plain name keeps the shape of [`param_list`] (a
+/// `LOWER_NAME` token directly under `PARAM`); any other pattern becomes a pattern node under
+/// `PARAM`. `self` is read in place of a pattern, and a type after it only if `typed_self`.
+fn pattern_param(p: &mut Parser<'_>, typed_self: bool) {
     let param = p.start();
-    let named = p.eat(LOWER_NAME) || p.eat(SELF_KW);
-    if named {
+    if p.eat(SELF_KW) {
+        if typed_self && p.eat(COLON) {
+            types::type_(p);
+        }
+        param.complete(p, PARAM);
+        return;
+    }
+    if p.eat(LOWER_NAME) {
         // The shape of `param_list`.
     } else if patterns::at_pattern_start(p) {
         patterns::pattern(p);

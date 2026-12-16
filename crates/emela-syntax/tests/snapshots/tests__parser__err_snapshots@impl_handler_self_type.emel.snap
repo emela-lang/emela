@@ -1,0 +1,97 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse(&src).debug_dump()
+input_file: crates/emela-syntax/test_data/parser/err/impl_handler_self_type.emel
+---
+ROOT@0..204
+  COMMENT@0..100 "# impl と handler の fn の self の後ろに型は書けない（[grammar.decl] の impl_param）"
+  NEWLINE@100..101 "\n"
+  IMPL_DECL@101..152
+    IMPL_KW@101..105 "impl"
+    WHITESPACE@105..106 " "
+    IMPL_TYPE@106..108
+      PATH@106..108
+        TYPE_NAME@106..108 "Pt"
+    COLON@108..109 ":"
+    WHITESPACE@109..110 " "
+    PATH@110..114
+      TYPE_NAME@110..114 "Same"
+    WHITESPACE@114..115 " "
+    ITEM_LIST@115..152
+      L_BRACE@115..116 "{"
+      NEWLINE@116..117 "\n"
+      WHITESPACE@117..119 "  "
+      FN_DECL@119..131
+        FN_KW@119..121 "fn"
+        WHITESPACE@121..122 " "
+        LOWER_NAME@122..126 "same"
+        PARAM_LIST@126..131
+          L_PAREN@126..127 "("
+          PARAM@127..131
+            SELF_KW@127..131 "self"
+      ERROR@131..150
+        COLON@131..132 ":"
+        WHITESPACE@132..133 " "
+        TYPE_NAME@133..135 "Pt"
+        COMMA@135..136 ","
+        WHITESPACE@136..137 " "
+        LOWER_NAME@137..142 "other"
+        R_PAREN@142..143 ")"
+        WHITESPACE@143..144 " "
+        L_BRACE@144..145 "{"
+        WHITESPACE@145..146 " "
+        TYPE_NAME@146..150 "True"
+      WHITESPACE@150..151 " "
+      R_BRACE@151..152 "}"
+  NEWLINE@152..153 "\n"
+  ERROR@153..156
+    ERROR@153..156
+      R_BRACE@153..154 "}"
+      NEWLINE@154..155 "\n"
+      NEWLINE@155..156 "\n"
+  HANDLER_DECL@156..201
+    HANDLER_KW@156..163 "handler"
+    WHITESPACE@163..164 " "
+    TYPE_NAME@164..169 "Store"
+    COLON@169..170 ":"
+    WHITESPACE@170..171 " "
+    HANDLER_EFFECT@171..173
+      PATH@171..173
+        TYPE_NAME@171..173 "Kv"
+    WHITESPACE@173..174 " "
+    ITEM_LIST@174..201
+      L_BRACE@174..175 "{"
+      NEWLINE@175..176 "\n"
+      WHITESPACE@176..178 "  "
+      FN_DECL@178..189
+        FN_KW@178..180 "fn"
+        WHITESPACE@180..181 " "
+        LOWER_NAME@181..184 "put"
+        PARAM_LIST@184..189
+          L_PAREN@184..185 "("
+          PARAM@185..189
+            SELF_KW@185..189 "self"
+      ERROR@189..199
+        COLON@189..190 ":"
+        WHITESPACE@190..191 " "
+        TYPE_NAME@191..194 "Int"
+        R_PAREN@194..195 ")"
+        WHITESPACE@195..196 " "
+        L_BRACE@196..197 "{"
+        WHITESPACE@197..198 " "
+        INT@198..199 "0"
+      WHITESPACE@199..200 " "
+      R_BRACE@200..201 "}"
+  NEWLINE@201..202 "\n"
+  ERROR@202..204
+    ERROR@202..204
+      R_BRACE@202..203 "}"
+      NEWLINE@203..204 "\n"
+error[E1209]@122..126: this function needs a body
+error[E1101]@131..132: expected `)`
+error[E1109]@131..132: expected newline or `}` after item
+error[E1102]@153..154: expected declaration
+error[E1209]@181..184: this function needs a body
+error[E1101]@189..190: expected `)`
+error[E1109]@189..190: expected newline or `}` after item
+error[E1102]@202..203: expected declaration

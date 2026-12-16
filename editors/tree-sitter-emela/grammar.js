@@ -168,9 +168,13 @@ module.exports = grammar({
 
     _pattern_parameters: $ => seq('(', commaSep($.pattern_parameter), ')'),
 
-    pattern_parameter: $ => seq(
-      field('pattern', choice($.self, $._pattern)),
-      optional(seq(':', field('type', $._type))),
+    // `impl_param = "self" | pat_param` ([grammar.decl]): no type after `self`.
+    pattern_parameter: $ => choice(
+      field('pattern', $.self),
+      seq(
+        field('pattern', $._pattern),
+        optional(seq(':', field('type', $._type))),
+      ),
     ),
 
     parameter: $ => choice(

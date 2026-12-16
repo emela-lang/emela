@@ -4,7 +4,7 @@ use super::patterns::pattern;
 use super::types::{effect_type_args, effects_and_errors, path, ret_type, type_};
 use super::{
     at_local_fn_start, closure_param_list, delimited, literal, newlines_with_doc,
-    pattern_param_list,
+    old_lambda_param_list,
 };
 use crate::SyntaxKind::{self, *};
 use crate::diagnostic::DiagnosticCode;
@@ -613,7 +613,7 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         FN_KW => {
             p.bump();
             if p.at(L_PAREN) {
-                pattern_param_list(p);
+                old_lambda_param_list(p);
             } else {
                 p.expect(L_PAREN);
             }

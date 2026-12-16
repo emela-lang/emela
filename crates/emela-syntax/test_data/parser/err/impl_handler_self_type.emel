@@ -1,0 +1,8 @@
+# impl と handler の fn の self の後ろに型は書けない（[grammar.decl] の impl_param）
+impl Pt: Same {
+  fn same(self: Pt, other) { True }
+}
+
+handler Store: Kv {
+  fn put(self: Int) { 0 }
+}
