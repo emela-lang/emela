@@ -1,0 +1,53 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\ntype Holder[T](val: T)\n\nfn take_holder(x: Holder[fn(use Counter) -> ()]) -> () uses { Counters } {\n  with c2 = Counters.Open(2) {\n    (x.val)(c2)\n  }\n}\n\nfn touch(c: use Counter) -> () {\n  _ = c.next()\n  ()\n}\n\nfn read_counter(c: use Counter) -> Int {\n  c.next()\n}\n\nfn feed_quant_holder(f: fn(Holder[fn(use Counter) -> Int uses {}]) -> Int) -> Int uses { Counters } {\n  f(Holder(val: read_counter))\n}\n\nfn inv_leak_direct() {\n  with Plain {\n    (leaked, _) = State.run([], || {\n      s <- State[List[use Counter]]\n      h = |c| s.update(|xs| [c, ..xs])\n      take_holder(Holder(val: h))\n      s.get()\n    })\n    _ = leaked.map(|c| c.next())\n    ()\n  }\n}\n\nfn inv_leak_via_feed() {\n  with Plain {\n    (leaked, _) = State.run([], || {\n      s <- State[List[use Counter]]\n      h = |c| s.update(|xs| [c, ..xs])\n      feed = |f| f(Holder(val: h))\n      feed(take_holder)\n      s.get()\n    })\n    _ = leaked.map(|c| c.next())\n    ()\n  }\n}\n\nfn inv_ok_direct() -> () {\n  with Plain {\n    h = |c| touch(c)\n    take_holder(Holder(val: h))\n  }\n}\n\nfn inv_ok_via_feed() -> () {\n  with Plain {\n    h = |c| touch(c)\n    feed = |f| f(Holder(val: h))\n    feed(take_holder)\n  }\n}\n\nfn inv_state_ok() -> () {\n  with Plain {\n    _ = State.run(touch, || {\n      fs <- State[fn(use Counter) -> ()]\n      with c2 = Counters.Open(2) {\n        (fs.get())(c2)\n      }\n    })\n    ()\n  }\n}\n\nfn inv_state_ok_with_var() -> List[Int] {\n  with Plain {\n    h = |c| {\n      touch(c)\n      []\n    }\n    (xs, _) = State.run(h, || {\n      fs <- State[fn(use Counter) -> List[Int]]\n      with c2 = Counters.Open(2) {\n        (fs.get())(c2)\n      }\n    })\n    xs\n  }\n}\n\nfn inv_consumer_with_c1() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    k = |x| x match {\n      Holder(val: g) -> g(c1)\n    }\n    feed_quant_holder(k)\n  }\n}\n\"#)"
+---
+take_holder: ∀ E(x), R(x). fn(Holder[fn(use Counter) -> () fails E(x) uses { R(x) }]) -> () fails E(x) uses { Counters, R(x) }
+  x: Holder[fn(use Counter) -> () fails '0 uses { '1 }]
+  c2: use Counter
+touch: fn(use Counter) -> () uses { c }
+  c: use Counter
+read_counter: fn(use Counter) -> Int uses { c }
+  c: use Counter
+feed_quant_holder: ∀ E(f), R(f), E(f, 2). fn(fn(Holder[fn(use Counter) -> Int fails E(f, 2) uses {}]) -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { Counters, R(f) }
+  f: fn(Holder[fn(use Counter) -> Int fails '2 uses {}]) -> Int fails '0 uses { '1 }
+inv_leak_direct: fn() -> () uses { any }
+  c: use Counter
+  xs: List[use Counter]
+  h: fn(use Counter) -> () uses { State[List[use Counter]], any }
+  leaked: List[use Counter]
+  c: use Counter
+inv_leak_via_feed: fn() -> () uses { any }
+  c: use Counter
+  xs: List[use Counter]
+  h: fn(use Counter) -> () uses { State[List[use Counter]], any }
+  f: fn(Holder[fn(use Counter) -> () fails {} uses { State[List[use Counter]], any }]) -> () uses { Counters, State[List[use Counter]] }
+  feed: fn(fn(Holder[fn(use Counter) -> () fails {} uses { State[List[use Counter]], any }]) -> () fails {} uses { Counters, State[List[use Counter]] }) -> () uses { Counters, State[List[use Counter]] }
+  leaked: List[use Counter]
+  c: use Counter
+inv_ok_direct: fn() -> ()
+  c: use Counter
+  h: fn(use Counter) -> () uses { any }
+inv_ok_via_feed: fn() -> ()
+  c: use Counter
+  h: fn(use Counter) -> () uses { any }
+  f: fn(Holder[fn(use Counter) -> () fails {} uses { any }]) -> () uses { Counters }
+  feed: fn(fn(Holder[fn(use Counter) -> () fails {} uses { any }]) -> () fails {} uses { Counters }) -> () uses { Counters }
+inv_state_ok: fn() -> ()
+  c2: use Counter
+inv_state_ok_with_var: fn() -> List[Int]
+  c: use Counter
+  h: fn(use Counter) -> List[Int] uses { any }
+  c2: use Counter
+  xs: List[Int]
+inv_consumer_with_c1: fn() -> Int uses { any }
+  c1: use Counter
+  x: Holder[fn(use Counter) -> Int uses { any }]
+  g: fn(use Counter) -> Int uses { any }
+  k: fn(Holder[fn(use Counter) -> Int fails {} uses { any }]) -> Int uses { any, c1 }
+`|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
+`|c| c.next()` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
+`take_holder` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`k` CapabilityLeak { cap: "c1", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2091..2104 }) }
+`k` CapabilityLeak { cap: "any", from: Quantified, made_at: None }

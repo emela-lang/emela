@@ -33,7 +33,7 @@
 
 use emela_resolve::hir::{BinaryOp, DefId, DefModule, ExprId, ExprKind, Item, Res, Stmt, WithItem};
 
-use super::{BodyInfer, fn_parts};
+use super::{BodyInfer, RowDiff, fn_parts};
 use crate::decl::layer::{self, PendingWith, Supplier, WithBind, WithInfo};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
@@ -511,6 +511,7 @@ impl BodyInfer<'_> {
     fn captured_caps(&mut self, binder: ExprId) -> Row {
         let program = self.program;
         let mut out = Row::empty();
+        let mut fn_param_caps = Row::empty();
         for local in self.captured_locals(binder) {
             if program.locals[local].kind == emela_resolve::hir::LocalKind::SelfParam
                 && let Some(def) = self.current
@@ -527,7 +528,26 @@ impl BodyInfer<'_> {
                 continue;
             };
             let ty = self.ctx.resolve(&ty);
-            caps_in(&ty, &mut out);
+            caps_in(&ty, false, &mut out, &mut fn_param_caps);
+        }
+        // Capabilities inside a captured function type's parameters keep real capabilities in R
+        // (`[effect.use]`), but exclude quantified sets and skolems (`CapId::Quant`,
+        // `CapId::Skolem`) that stand for arbitrary arguments of that function.
+        for e in fn_param_caps.elems() {
+            match e {
+                RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_)) => {}
+                RowElem::Var(v) => {
+                    let d = self.ctx.new_effect_row_var();
+                    self.row_diffs.push(RowDiff {
+                        dst: d,
+                        src: *v,
+                        minus: Vec::new(),
+                        exclude_quant: true,
+                    });
+                    out.insert(RowElem::Var(d));
+                }
+                e => out.insert(e.clone()),
+            }
         }
         out
     }
@@ -592,7 +612,12 @@ impl BodyInfer<'_> {
                 RowElem::Bound(_) => minus.contains(e),
                 RowElem::Var(v) => {
                     let d = self.ctx.new_effect_row_var();
-                    self.row_diffs.push((d, *v, minus.to_vec()));
+                    self.row_diffs.push(RowDiff {
+                        dst: d,
+                        src: *v,
+                        minus: minus.to_vec(),
+                        exclude_quant: false,
+                    });
                     out.insert(RowElem::Var(d));
                     continue;
                 }
@@ -621,7 +646,12 @@ impl BodyInfer<'_> {
                 RowElem::Var(v) if !tags.is_empty() => {
                     let d = self.ctx.new_effect_row_var();
                     let minus = tags.iter().map(|t| RowElem::Tag(t.clone())).collect();
-                    self.row_diffs.push((d, *v, minus));
+                    self.row_diffs.push(RowDiff {
+                        dst: d,
+                        src: *v,
+                        minus,
+                        exclude_quant: false,
+                    });
                     out.insert(RowElem::Var(d));
                 }
                 e => out.insert(e.clone()),
@@ -758,18 +788,44 @@ impl BodyInfer<'_> {
     }
 }
 
-/// Adds the capabilities that `ty` records to `out` (`[effect.use]`): the sets of its capability
-/// types and capability-bound types, and the capabilities in the R of its function types. In R,
-/// the name of an effect is the effect.
-fn caps_in(ty: &Ty, out: &mut Row) {
+/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
+/// and capability-bound types, and the capabilities in the R of its function types. In R, the
+/// name of an effect is the effect.
+///
+/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
+/// caller can exclude `CapId::Quant` and `CapId::Skolem` while keeping real capabilities.
+/// Quantified sets in `f.uses` are bound by the function type itself and are not added.
+fn caps_in(ty: &Ty, in_fn_param: bool, out: &mut Row, fn_param_out: &mut Row) {
     match ty {
-        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => out.extend(&caps.names_as_effects()),
-        Ty::Fn(f) => {
-            for c in f.uses.caps() {
-                out.insert(RowElem::Cap(c.clone()));
-            }
+        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            target.extend(&caps.names_as_effects());
+            ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out));
         }
-        _ => {}
+        Ty::Fn(f) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            for c in f.uses.caps() {
+                if !matches!(c.id, CapId::Quant(_)) {
+                    target.insert(RowElem::Cap(c.clone()));
+                }
+            }
+            for p in &f.params {
+                caps_in(p, true, out, fn_param_out);
+            }
+            caps_in(&f.ret, in_fn_param, out, fn_param_out);
+            f.fails
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+            f.uses
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        _ => ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out)),
     }
-    ty.for_each_child(|child| caps_in(child, out));
 }
