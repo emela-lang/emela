@@ -876,8 +876,8 @@ fn main() {}
 /// A type written on a parameter of an fn of an impl or a handler MUST be the type the declaration
 /// gives (`[trait.impl]`, `[effect.handler]`): it is not placed where the declared type is
 /// expected, so `Never` is no exception (E3001), and the E and R written in a function type are
-/// those of the declaration (E3201, E4301). Sets left out of a written function type, and
-/// capability types, are the declared ones.
+/// those of the declaration (E3201, E4301), reported once also when neither set contains the
+/// other. Sets left out of a written function type, and capability types, are the declared ones.
 #[test]
 fn impl_and_handler_written_param_types_are_exact() {
     let mut frontend = Typecheck::default();
@@ -886,8 +886,14 @@ fn impl_and_handler_written_param_types_are_exact() {
             "home/main.emel",
             r#"error Boom
 
+error Bam
+
 effect Ping {
   fn ping() -> ()
+}
+
+effect Pong {
+  fn pong() -> ()
 }
 
 effect Log {
@@ -908,6 +914,12 @@ impl Narrow: Run {
   fn run(self, n: Never, f: fn(Int) -> Int fails {}, log) { () }
 }
 
+type Apart(n: Int)
+
+impl Apart: Run {
+  fn run(self, n, f: fn(Int) -> Int fails Bam, log) { () }
+}
+
 type Same(n: Int)
 
 impl Same: Run {
@@ -926,6 +938,13 @@ handler Narrower: Jobs {
   fn second(f: fn(Int) -> Int fails {}) { () }
   fn third(f: fn(Int) -> Int uses {}) { () }
   suspend fn fourth(_, _, resume: Never) { () }
+}
+
+handler Disjoint: Jobs {
+  fn first(_) { () }
+  fn second(f: fn(Int) -> Int fails Bam) { () }
+  fn third(f: fn(Int) -> Int uses { Pong }) { () }
+  suspend fn fourth(_, _, _) { () }
 }
 
 handler Exact: Jobs {

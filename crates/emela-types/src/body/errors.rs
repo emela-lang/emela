@@ -857,7 +857,7 @@ impl BodyInfer<'_> {
                             _ => false,
                         });
                         let (expected, found) = if *swapped { (&sub, &sup) } else { (&sup, &sub) };
-                        self.diags.push(Diagnostic {
+                        self.push_coerce_mismatch(Diagnostic {
                             span: *span,
                             kind: DiagnosticKind::EffectSetMismatch {
                                 expected: SmolStr::new(
@@ -936,7 +936,7 @@ impl BodyInfer<'_> {
                             external: external_module(self.program, found.elems()),
                         },
                     };
-                    self.diags.push(Diagnostic { span: *span, kind });
+                    self.push_coerce_mismatch(Diagnostic { span: *span, kind });
                 }
                 (Origin::LocalFn(local), SetKind::Errors) => {
                     self.report_local_fn_errors(*local, &missing)
@@ -1616,6 +1616,16 @@ impl BodyInfer<'_> {
                 ),
             },
         });
+    }
+
+    /// Pushes a set mismatch of a coercion unless the same one is already there. A written type
+    /// compared with the declared one both ways ([`crate::infer::InferCtx::unify_exact`]) gives a
+    /// pair of constraints, and when neither set contains the other both fail; reported with the
+    /// declared set as the expected one, the two are the same diagnostic.
+    fn push_coerce_mismatch(&mut self, diag: Diagnostic) {
+        if !self.diags.contains(&diag) {
+            self.diags.push(diag);
+        }
     }
 
     /// The span a constraint is reported at.
