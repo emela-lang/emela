@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/operators.rs
-expression: "rendered(ENABLED,\nr#\"error Timeout\n\nfn divert_int(x: Int) -> Int {\n  x!\n}\n\nfn divert_bool(b: Bool) {\n  b!\n}\n\nfn nothing(s: String) -> Int fails ParseError {\n  { Int.parse(s) }?\n}\n\n\nfn never_raised(s: String) -> Result[Int, Timeout] fails ParseError {\n  Int.parse(s)?Timeout?\n}\n\nfn written() -> Result[Int, String] {\n  Ok(1)\n}\n\nfn made() {\n  Err(5)\n}\n\npub fn primary(o: Option[Int]) -> Int fails Option.Missing {\n  o!\n}\n\npub fn inferred(o: Option[Int]) {\n  o!\n}\n\nfn main() {\n  ()\n}\n\"#)"
+expression: "rendered(ENABLED,\nr#\"error Timeout\n\nfn divert_int(x: Int) -> Int {\n  x!\n}\n\nfn divert_bool(b: Bool) {\n  b!\n}\n\nfn nothing(s: String) -> Int fails ParseError {\n  { Int.parse(s) }?\n}\n\nfn never_raised(s: String) -> Result[Int, Timeout] fails ParseError {\n  Int.parse(s)?Timeout?\n}\n\nfn written() -> Result[Int, String] {\n  Ok(1)\n}\n\nfn made() {\n  Err(5)\n}\n\npub fn primary(o: Option[Int]) -> Int fails Option.Missing {\n  o!\n}\n\npub fn inferred(o: Option[Int]) {\n  o!\n}\n\nfn main() {\n  ()\n}\n\"#)"
 ---
 error[E3204]: cannot apply `!` to value of type `Int`
    ╭─[ src/main.emel:4:3 ]
@@ -39,36 +39,36 @@ error[E3205]: no error in `fails ParseError` can be escaped with `?`
    = help: to convert `ParseError` into `Result`, write `?ParseError?`
 
 warning[W3201]: error `Timeout` is never raised here
-    ╭─[ src/main.emel:17:16 ]
+    ╭─[ src/main.emel:16:16 ]
     │
- 17 │   Int.parse(s)?Timeout?
+ 16 │   Int.parse(s)?Timeout?
     │                ───┬───  
     │                   ╰───── 
 ────╯
    = note: experimental feature `option-error-operators`
 
 error[E3202]: expected an error type as the second type argument of `Result`, found `String`
-    ╭─[ src/main.emel:20:29 ]
+    ╭─[ src/main.emel:19:29 ]
     │
- 20 │ fn written() -> Result[Int, String] {
+ 19 │ fn written() -> Result[Int, String] {
     │                             ───┬──  
     │                                ╰──── 
 ────╯
    = note: experimental feature `option-error-operators`
 
 error[E3202]: expected an error type as the second type argument of `Result`, found `Int`
-    ╭─[ src/main.emel:25:3 ]
+    ╭─[ src/main.emel:24:3 ]
     │
- 25 │   Err(5)
+ 24 │   Err(5)
     │   ───┬──  
     │      ╰──── 
 ────╯
    = note: experimental feature `option-error-operators`
 
 warning[W3203]: error `Option.Missing` is in the public signature of `primary`
-    ╭─[ src/main.emel:28:45 ]
+    ╭─[ src/main.emel:27:45 ]
     │
- 28 │ pub fn primary(o: Option[Int]) -> Int fails Option.Missing {
+ 27 │ pub fn primary(o: Option[Int]) -> Int fails Option.Missing {
     │                                             ───────┬──────  
     │                                                    ╰──────── 
 ────╯
@@ -76,9 +76,9 @@ warning[W3203]: error `Option.Missing` is in the public signature of `primary`
    = help: return `Option`, or turn it into a named error with `escape`
 
 warning[W3203]: error `Option.Missing` is in the public signature of `inferred`
-    ╭─[ src/main.emel:32:8 ]
+    ╭─[ src/main.emel:31:8 ]
     │
- 32 │ pub fn inferred(o: Option[Int]) {
+ 31 │ pub fn inferred(o: Option[Int]) {
     │        ────┬───  
     │            ╰───── 
 ────╯

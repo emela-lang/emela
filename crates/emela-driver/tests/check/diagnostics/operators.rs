@@ -138,7 +138,6 @@ fn nothing(s: String) -> Int fails ParseError {
   { Int.parse(s) }?
 }
 
-
 fn never_raised(s: String) -> Result[Int, Timeout] fails ParseError {
   Int.parse(s)?Timeout?
 }

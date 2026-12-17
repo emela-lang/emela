@@ -1623,7 +1623,6 @@ impl Diagnostic {
                     format!("no error in `fails {set}` can be escaped with `?`"),
                 )
             }
-
             TypeDiagnosticKind::RejoinUnraised { error } => {
                 note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
                 (

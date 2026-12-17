@@ -73,7 +73,6 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
             (UNSIGNED_INT, &["UInt8", "UInt", "UInt64"]),
         ],
         Some([m]) if m == "Option" => &[(OPTION_ERROR_OPERATORS, &["Missing"])],
-
         Some([s, m]) if s == STD && m == "Dynamic" => {
             &[(UNSIGNED_INT, &["uint8", "uint", "uint64"])]
         }

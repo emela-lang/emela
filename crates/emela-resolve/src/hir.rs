@@ -403,7 +403,7 @@ pub enum ExprKind {
     },
     Fail(ExprId),
     /// `e!`, the divert operator (Experimental `option-error-operators`, `[error.escape]`): a
-    /// match on the value of `e`, an Option, a Result or a Bool, that fails on its absence.
+    /// match on the value of `e`, an Option or a Result, that fails on its absence.
     Divert(ExprId),
     /// `e?` and `e?T?`, the rejoin operator (Experimental `option-error-operators`,
     /// `[error.escape]`): an escape around `e` that catches one error. `error` is the `T` of
