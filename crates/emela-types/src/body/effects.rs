@@ -531,8 +531,9 @@ impl BodyInfer<'_> {
             caps_in(&ty, false, &mut out, &mut fn_param_caps);
         }
         // Capabilities inside a captured function type's parameters keep real capabilities in R
-        // (`[effect.use]`), but exclude quantified sets and skolems (`CapId::Quant`,
-        // `CapId::Skolem`) that stand for arbitrary arguments of that function.
+        // (`[effect.use]`), but exclude quantified sets (`CapId::Quant`, bound by a function type
+        // inside the captured type) and skolems (`CapId::Skolem`, the unknown sets of a quantified
+        // function type the captured value was checked against): neither is a capability.
         for e in fn_param_caps.elems() {
             match e {
                 RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_)) => {}

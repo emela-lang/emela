@@ -1109,6 +1109,93 @@ fn inv_consumer_with_c1() -> Int {
 "#));
 }
 
+/// A skolem in the parameters of a captured function value stands for the unknown set of a
+/// quantified function type the value was checked against, not for a capability, so it is not in
+/// the R of the closure that captures the value (`[effect.use]`, `[type.rules]`, #1137).
+/// Capturing a function passed to a quantified parameter (`co_capture_passes`) passes, as
+/// returning it does (`co_return_passes`), and so does capturing one inside a let-bound closure
+/// checked against a quantified type (`bound_closure_capture_passes`). A lambda written at the
+/// quantified type receives a capability, not a skolem, so capturing a function that took it still
+/// leaves (`direct_lambda_capture_leaks`). Whether capabilities in the parameters of a captured
+/// function value count at all is emela-lang/spec#29.
+#[test]
+fn skolems_in_captured_fn_params() {
+    insta::assert_snapshot!(run(r#"
+fn call_with_fresh_ret[T](g: fn(use Counter) -> T) -> T uses { Counters } {
+  with c2 = Counters.Open(2) {
+    g(c2)
+  }
+}
+
+fn co_capture_passes() {
+  with Plain {
+    k = with c1 = Counters.Open(1) {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = call_with_fresh_ret(h)
+      || {
+        _ = h
+        ()
+      }
+    }
+    k()
+  }
+}
+
+fn co_return_passes() {
+  with Plain {
+    k = with c1 = Counters.Open(1) {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = call_with_fresh_ret(h)
+      h
+    }
+    _ = k
+    ()
+  }
+}
+
+fn bound_closure_capture_passes() {
+  with Plain {
+    g = |c| {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = h(c)
+      || {
+        _ = h
+        ()
+      }
+    }
+    f = call_with_fresh_ret(g)
+    f()
+  }
+}
+
+fn direct_lambda_capture_leaks() {
+  with Plain {
+    f = call_with_fresh_ret(|c| {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = h(c)
+      || {
+        _ = h
+        ()
+      }
+    })
+    f()
+  }
+}
+"#));
+}
+
 /// A capability passed in its own type argument (`x.put(|| x.put(..))` with
 /// `x: Sink[fn() -> Bool]`) leaves what made it (E4405, `[effect.with]`, `[effect.escape]`): the
 /// type argument is fixed outside. The set of the function type then contains itself through the
