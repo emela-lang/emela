@@ -9,8 +9,9 @@
 # handler `Watched` reports the reads and writes.
 #
 # Events go straight to the component they are meant for. The host (`dom.mjs`) keeps a mailbox
-# for each component on the page, by slot: a click on a button becomes `Clicked(id)` in the
-# mailbox of the component that drew the button. A write to a state becomes `Wrote(name)` in
+# for each component on the page, by slot: a click on a button becomes `Clicked(id)`, and a
+# change of the value of an `<input>` becomes `Input(id, value)`, in the mailbox of the component
+# that drew it. A write to a state becomes `Wrote(name)` in
 # every mailbox at once, since only a component knows what it read. A child component runs in a
 # task its parent starts, and leaves the page when the host tells that task to stop.
 #
@@ -46,6 +47,11 @@ pub type Item[R](key: String, view: fn() -> Node[R] fails {} uses { R })
 
 pub enum Attr[R] {
   Class(fn() -> String fails {} uses { R })
+  ## Another property of an element, set again when what it read is written. `value` is what an
+  ## `<input>` shows; what is typed stays until the value is set again.
+  Prop(String, fn() -> String fails {} uses { R })
+  ## Called with the value of the `<input>` each time it changes.
+  OnInput(fn() -> (fn(String) -> () fails {} uses { R }) fails {} uses { R })
   ## Evaluated at each click, so the handler may depend on state.
   OnClick(fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R })
 }
@@ -117,6 +123,25 @@ pub fn button[R](
   children: List[fn() -> Node[R] fails {} uses { R }] = [],
 ) -> Node[R] {
   Element(tag: "button", attrs: [Class(class), OnClick(on_click)], children:)
+}
+
+## A text field. `value` is what it shows; `on_input` gets what is typed, at each change.
+pub fn input[R](
+  value: fn() -> String fails {} uses { R } = || "",
+  on_input: fn() -> (fn(String) -> () fails {} uses { R }) fails {} uses { R } = || |_| (),
+  placeholder: fn() -> String fails {} uses { R } = || "",
+  class: fn() -> String fails {} uses { R } = || "",
+) -> Node[R] {
+  Element(
+    tag: "input",
+    attrs: [
+      Class(class),
+      Prop("placeholder", placeholder),
+      Prop("value", value),
+      OnInput(on_input),
+    ],
+    children: [],
+  )
 }
 
 ## Its children are on the page while `visible` is true. A component among them is started when
@@ -267,7 +292,8 @@ enum Binding[R] {
   ## drew something else). Drawn again in place when it is run again, unless it is text both
   ## times: then only the text changes.
   ChildAt(Int, fn() -> Node[R] fails {} uses { R }, DomNode, Bool, List[String], List[Int])
-  ClassAt(fn() -> String fails {} uses { R }, DomNode, List[String], List[Int])
+  ## A property of an element (`class`, `value`).
+  PropAt(String, fn() -> String fails {} uses { R }, DomNode, List[String], List[Int])
   ## The `visible` of a `<show>`: its region, its box and whether it is shown.
   ShowAt(Int, fn() -> Bool fails {} uses { R }, DomNode, Bool, List[String], List[Int])
   ## The items of an `each`, its box and its rows.
@@ -286,19 +312,15 @@ type Kid[R](
   start: fn(Int, DomNode) -> () fails {} uses { Dom, Watch, State[Log], State[Host], Async, R },
 )
 
-## A button: the id the host sends back when it is clicked, the handler and the regions around
-## it.
-type Button[R](
-  id: Int,
-  on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R },
-  regions: List[Int],
-)
+## A button or a text field: the id the host sends back with its events, the attribute that
+## handles them (`OnClick` or `OnInput`) and the regions around it.
+type Listener[R](id: Int, on: Attr[R], regions: List[Int])
 
 ## A component as drawn. `next` numbers its regions and `buttons` its buttons, in the order they
 ## are drawn. `dropped` are the regions taken off while it is drawn again.
 type Drawn[R](
   bindings: List[Binding[R]],
-  clicks: List[Button[R]],
+  listeners: List[Listener[R]],
   kids: List[Kid[R]],
   works: List[fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }],
   next: Int,
@@ -452,28 +474,45 @@ fn draw_rows[R](
   (now, Drawn(dropped: List.append(drawn.dropped, gone), ..drawn))
 }
 
-## A button is listened to with the slot of its component and an id of its own in it.
+## A button or a text field is listened to with the slot of its component and an id of its own
+## in it.
 fn draw_attr[R](slot: Int, el: DomNode, attr: Attr[R], within: List[Int], acc: Drawn[R]) -> Drawn[R]
   uses { Dom, State[Log], R } {
   dom <- Dom
   attr match {
-    Class(f) -> {
-      take_reads()
-      value = f()
-      reads = take_reads()
-      dom.set_class(el, value)
-      if List.is_empty(reads) {
-        acc
-      } else {
-        bind(acc, ClassAt(f, el, reads, within))
-      }
-    }
-    OnClick(f) -> {
+    Class(f)      -> draw_prop(el, "class", f, within, acc)
+    Prop(name, f) -> draw_prop(el, name, f, within, acc)
+    OnClick(_) -> {
       id = acc.buttons
       dom.listen(el, slot, id)
-      button = Button(id:, on_click: f, regions: within)
-      Drawn(clicks: List.append(acc.clicks, [button]), buttons: id + 1, ..acc)
+      listener = Listener(id:, on: attr, regions: within)
+      Drawn(listeners: List.append(acc.listeners, [listener]), buttons: id + 1, ..acc)
     }
+    OnInput(_) -> {
+      id = acc.buttons
+      dom.listen_input(el, slot, id)
+      listener = Listener(id:, on: attr, regions: within)
+      Drawn(listeners: List.append(acc.listeners, [listener]), buttons: id + 1, ..acc)
+    }
+  }
+}
+
+fn draw_prop[R](
+  el: DomNode,
+  name: String,
+  f: fn() -> String fails {} uses { R },
+  within: List[Int],
+  acc: Drawn[R],
+) -> Drawn[R] uses { Dom, State[Log], R } {
+  dom <- Dom
+  take_reads()
+  value = f()
+  reads = take_reads()
+  dom.set_prop(el, name, value)
+  if List.is_empty(reads) {
+    acc
+  } else {
+    bind(acc, PropAt(name, f, el, reads, within))
   }
 }
 
@@ -492,7 +531,7 @@ fn redraw[R](slot: Int, drawn: Drawn[R], name: String) -> Drawn[R]
   dropped = after.dropped
   Drawn(
     bindings: List.filter(after.bindings, |b| !inside(regions_of(b), dropped)),
-    clicks: List.filter(after.clicks, |c| !inside(c.regions, dropped)),
+    listeners: List.filter(after.listeners, |l| !inside(l.regions, dropped)),
     kids: List.filter(after.kids, |k| !inside(k.regions, dropped)),
     works: drawn.works,
     next: after.next,
@@ -508,7 +547,7 @@ fn inside(regions: List[Int], dropped: List[Int]) -> Bool {
 fn regions_of[R](b: Binding[R]) -> List[Int] {
   b match {
     ChildAt(_, _, _, _, _, within) -> within
-    ClassAt(_, _, _, within)       -> within
+    PropAt(_, _, _, _, within)     -> within
     ShowAt(_, _, _, _, _, within)  -> within
     EachAt(_, _, _, _, within)     -> within
   }
@@ -536,12 +575,12 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
         }
       }
     }
-    ClassAt(f, node, reads, within) where read(reads, name) -> {
+    PropAt(prop, f, node, reads, within) where read(reads, name) -> {
       take_reads()
       value = f()
       again = take_reads()
-      dom.set_class(node, value)
-      bind(acc, ClassAt(f, node, again, within))
+      dom.set_prop(node, prop, value)
+      bind(acc, PropAt(prop, f, node, again, within))
     }
     ShowAt(id, f, box, _, reads, within) where read(reads, name) -> {
       take_reads()
@@ -595,7 +634,7 @@ fn mounted[R](
   mail: Mailbox,
   view: fn() -> Node[R] fails {} uses { R },
 ) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
-  empty = Drawn(bindings: [], clicks: [], kids: [], works: [], next: 0, buttons: 0, dropped: [])
+  empty = Drawn(bindings: [], listeners: [], kids: [], works: [], next: 0, buttons: 0, dropped: [])
   drawn = draw(slot, at, view(), [], empty)
   with acts = Task.Group {
     List.each(drawn.works, |work| {
@@ -651,12 +690,19 @@ fn serve[R, S](
   event = dom.next_event(mail)
   event match {
     Clicked(id) -> {
-      List.find(drawn.clicks, |c| c.id == id) match {
-        Some(c) -> {
-          on_click = c.on_click
-          start(on_click())
+      List.find(drawn.listeners, |l| l.id == id) match {
+        Some(Listener(on: OnClick(on_click), ..)) -> start(on_click())
+        _                                         -> ()
+      }
+      serve(slot, mail, drawn, start, start_kid)
+    }
+    Input(id, value) -> {
+      List.find(drawn.listeners, |l| l.id == id) match {
+        Some(Listener(on: OnInput(on_input), ..)) -> {
+          f = on_input()
+          start(|| f(value))
         }
-        None -> ()
+        _ -> ()
       }
       serve(slot, mail, drawn, start, start_kid)
     }
@@ -687,8 +733,10 @@ fn serve[R, S](
 
 ## What the host puts in the mailbox of a component.
 pub enum Event {
-  ## A click on the button with the id (`Button`) in the component.
+  ## A click on the button with the id (`Listener`) in the component.
   Clicked(Int)
+  ## The new value of the text field with the id.
+  Input(Int, String)
   ## A state was written: draw again what read it. Every component gets it.
   Wrote(String)
 }
@@ -763,7 +811,8 @@ pub effect Dom {
   fn element(tag: String) -> DomNode
   fn text_node(value: String) -> DomNode
   fn set_text(node: DomNode, value: String) -> ()
-  fn set_class(node: DomNode, value: String) -> ()
+  ## Sets `class`, `value` (what a text field shows) or another attribute.
+  fn set_prop(node: DomNode, name: String, value: String) -> ()
   fn set_hidden(node: DomNode, hidden: Bool) -> ()
   fn append(parent: DomNode, child: DomNode) -> ()
   ## Puts `new` where `old` is, and takes `old` off the page.
@@ -776,6 +825,8 @@ pub effect Dom {
   fn close(mail: Mailbox) -> ()
   ## Puts `Clicked(id)` in the mailbox of the slot when the node is clicked.
   fn listen(node: DomNode, slot: Int, id: Int) -> ()
+  ## Puts `Input(id, value)` in the mailbox of the slot when the value of the node changes.
+  fn listen_input(node: DomNode, slot: Int, id: Int) -> ()
   ## Puts `Wrote(name)` in every mailbox.
   fn wrote(name: String) -> ()
   suspend fn next_event(mail: Mailbox) -> Event
@@ -787,6 +838,8 @@ pub effect Dom {
   fn html() -> String
   ## Clicks the button with the id of the component with the slot.
   fn click(slot: Int, id: Int) -> ()
+  ## Puts `value` in the text field with the id of the component with the slot, as if typed.
+  fn type_text(slot: Int, id: Int, value: String) -> ()
 }
 
 @external(js, "./dom.mjs", "root")
@@ -801,8 +854,8 @@ fn js_text_node(value: String) -> DomNode
 @external(js, "./dom.mjs", "setText")
 fn js_set_text(node: DomNode, value: String) -> ()
 
-@external(js, "./dom.mjs", "setClass")
-fn js_set_class(node: DomNode, value: String) -> ()
+@external(js, "./dom.mjs", "setProp")
+fn js_set_prop(node: DomNode, name: String, value: String) -> ()
 
 @external(js, "./dom.mjs", "setHidden")
 fn js_set_hidden(node: DomNode, hidden: Bool) -> ()
@@ -825,13 +878,16 @@ fn js_close(mail: Mailbox) -> ()
 @external(js, "./dom.mjs", "listen")
 fn js_listen(node: DomNode, slot: Int, id: Int) -> ()
 
+@external(js, "./dom.mjs", "listenInput")
+fn js_listen_input(node: DomNode, slot: Int, id: Int) -> ()
+
 @external(js, "./dom.mjs", "wrote")
 fn js_wrote(name: String) -> ()
 
 @external(js, "./dom.mjs", "nextEvent")
 suspend fn js_next_event(mail: Mailbox) -> HostEvent
 
-## 0 for `Clicked`, 1 for `Wrote`.
+## 0 for `Clicked`, 1 for `Wrote`, 2 for `Input`.
 @external(js, "./dom.mjs", "eventKind")
 fn js_event_kind(event: HostEvent) -> Int
 
@@ -853,9 +909,13 @@ fn js_html() -> String
 @external(js, "./dom.mjs", "click")
 fn js_click(slot: Int, id: Int) -> ()
 
+@external(js, "./dom.mjs", "typeText")
+fn js_type_text(slot: Int, id: Int, value: String) -> ()
+
 fn event_of(e: HostEvent) -> Event {
   js_event_kind(e) match {
     0 -> Clicked(js_event_id(e))
+    2 -> Input(js_event_id(e), js_event_text(e))
     _ -> Wrote(js_event_text(e))
   }
 }
@@ -866,7 +926,7 @@ pub handler JsDom: Dom {
   fn element(tag) { js_element(tag) }
   fn text_node(value) { js_text_node(value) }
   fn set_text(node, value) { js_set_text(node, value) }
-  fn set_class(node, value) { js_set_class(node, value) }
+  fn set_prop(node, name, value) { js_set_prop(node, name, value) }
   fn set_hidden(node, hidden) { js_set_hidden(node, hidden) }
   fn append(parent, child) { js_append(parent, child) }
   fn replace(old, new) { js_replace(old, new) }
@@ -874,6 +934,7 @@ pub handler JsDom: Dom {
   fn open(slot) { js_open(slot) }
   fn close(mail) { js_close(mail) }
   fn listen(node, slot, id) { js_listen(node, slot, id) }
+  fn listen_input(node, slot, id) { js_listen_input(node, slot, id) }
   fn wrote(name) { js_wrote(name) }
   suspend fn next_event(mail, resume) {
     e = js_next_event(mail)
@@ -886,6 +947,7 @@ pub handler JsDom: Dom {
   }
   fn html() { js_html() }
   fn click(slot, id) { js_click(slot, id) }
+  fn type_text(slot, id, value) { js_type_text(slot, id, value) }
 }
 
 # The host.
@@ -921,6 +983,9 @@ pub enum Step {
   ## Click the button with the id of the component with the slot (`data-click="slot.id"` in
   ## the page), then print the page when every task waits.
   Click(Int, Int)
+  ## Type the text into the text field with the id of the component with the slot (it replaces
+  ## the value), then print the page.
+  Type(Int, Int, String)
   ## Let the time pass, then print the page.
   Wait(Int)
 }
@@ -937,6 +1002,11 @@ pub fn play[R](app: Node[R], script: List[Step]) -> () uses { Dom, Console, Cloc
           dom <- Dom
           dom.click(slot, id)
           settle(1, "click ##{slot}.#{id}")
+        }
+        Type(slot, id, value) -> {
+          dom <- Dom
+          dom.type_text(slot, id, value)
+          settle(1, "type ##{slot}.#{id} \"#{value}\"")
         }
         Wait(ms) -> settle(ms, "wait #{ms}ms")
       }

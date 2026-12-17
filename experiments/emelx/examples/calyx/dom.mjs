@@ -10,6 +10,8 @@ class FakeNode {
     this.tag = tag; // null for a text node
     this.text = text ?? "";
     this.className = "";
+    this.value = "";
+    this.attrs = {};
     this.hidden = false;
     this.children = [];
     this.dataset = {};
@@ -71,6 +73,10 @@ const stopped = new Set();
 
 const CLICKED = 0;
 const WROTE = 1;
+const INPUT = 2;
+
+// The text fields listened to, by `slot.id`, for `typeText`.
+const fields = new Map();
 
 function post(slot, event) {
   mailboxes.get(slot)?.put(event);
@@ -95,8 +101,17 @@ export function setText(node, value) {
   else node.text = value;
 }
 
-export function setClass(node, value) {
-  node.className = value;
+// `value` is the property (what a text field shows), set only when it differs so that the
+// caret of a field being typed in does not move.
+export function setProp(node, name, value) {
+  if (name === "class") node.className = value;
+  else if (name === "value") {
+    if (node.value !== value) node.value = value;
+  } else if (value === "") {
+    if (browser) node.removeAttribute(name);
+    else delete node.attrs[name];
+  } else if (browser) node.setAttribute(name, value);
+  else node.attrs[name] = value;
 }
 
 export function setHidden(node, hidden) {
@@ -128,6 +143,18 @@ export function close(mail) {
 export function listen(node, slot, id) {
   node.dataset.click = `${slot}.${id}`;
   node.addEventListener("click", () => post(slot, { kind: CLICKED, id }));
+}
+
+export function listenInput(node, slot, id) {
+  fields.set(`${slot}.${id}`, node);
+  node.dataset.input = `${slot}.${id}`;
+  node.addEventListener("input", () => post(slot, { kind: INPUT, id, text: node.value }));
+}
+
+export function typeText(slot, id, value) {
+  const node = fields.get(`${slot}.${id}`);
+  if (node) node.value = value;
+  post(slot, { kind: INPUT, id, text: value });
 }
 
 export function click(slot, id) {
@@ -192,9 +219,18 @@ function show(node) {
   if (node.tag.startsWith("calyx-")) return inner;
   const cls = node.className ? ` class="${node.className}"` : "";
   const click = node.dataset.click ? ` data-click="${node.dataset.click}"` : "";
+  if (node.tag === "input") {
+    const extra = Object.entries(node.attrs).map(([k, v]) => ` ${k}="${escape(v)}"`).join("");
+    const input = ` data-input="${node.dataset.input}" value="${escape(node.value)}"`;
+    return `<input${cls}${extra}${input}>`;
+  }
   return `<${node.tag}${cls}${click}>${inner}</${node.tag}>`;
 }
 
 function escape(text) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }

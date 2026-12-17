@@ -8,11 +8,13 @@ import Calyx.{
   Dom,
   JsDom,
   Node,
+  Type,
   Wait,
   button,
   column,
   each,
   h1,
+  input,
   label,
   p,
   play,
@@ -146,8 +148,8 @@ fn todos[R]() -> Node[R] {
       t <- State[Todos]
       <column>
         <label>#{List.length(t.get().items)} to do</label>
+        <adder on_add={add_todo} />
         <row>
-          <button on_click={|| add_todo("bread")}>add</button>
           <button on_click={|| t.update(|x| Todos(items: List.reverse(x.items), next: x.next))}>
             reverse
           </button>
@@ -178,11 +180,34 @@ fn todos[R]() -> Node[R] {
 fn add_todo(title: String) -> () uses { State[Todos] } {
   t <- State[Todos]
   t.update(|x| {
-    Todos(
-      items: List.append(x.items, [Todo(id: x.next, title: "#{title} #{x.next}")]),
-      next: x.next + 1,
-    )
+    Todos(items: List.append(x.items, [Todo(id: x.next, title:)]), next: x.next + 1)
   })
+}
+
+## What is typed in `adder` and not added yet.
+type Draft(text: String)
+
+## A text field and a button that passes what was typed to `on_add`. The draft is the state of
+## this component, so typing draws again only the field and the button, not the list around it.
+fn adder[R](on_add: fn() -> (fn(String) -> () fails {} uses { R }) fails {} uses { R }) -> Node[R] {
+  Calyx.component(Draft(text: ""), || {
+    d <- State[Draft]
+    <row>
+      <input value={d.get().text} placeholder="what to do" on_input={|text| d.set(Draft(text:))} />
+      <button on_click={|| add_draft(on_add())}>add #{d.get().text}</button>
+    </row>
+  })
+}
+
+fn add_draft[R](add: fn(String) -> () fails {} uses { R }) -> () uses { State[Draft], R } {
+  d <- State[Draft]
+  text = d.get().text
+  if text != "" {
+    add(text)
+    d.set(Draft(text: ""))
+  } else {
+    ()
+  }
 }
 
 fn remove_todo(id: Int) -> () uses { State[Todos] } {
@@ -254,7 +279,20 @@ fn main() {
       play(inbox(), [Wait(1000), Click(1, 0), Click(0, 0), Wait(5000), Click(0, 0)])
     })
     scene("todos", || {
-      play(todos(), [Click(0, 0), Click(1, 0), Click(0, 1), Click(0, 3), Click(0, 8), Click(0, 0)])
+      play(
+        todos(),
+        [
+          Type(1, 0, "bread"),
+          Click(1, 1),
+          Click(2, 0),
+          Click(0, 0),
+          Click(0, 2),
+          Click(0, 7),
+          Click(1, 1),
+          Type(1, 0, "tea"),
+          Click(1, 1),
+        ],
+      )
     })
   }
 }

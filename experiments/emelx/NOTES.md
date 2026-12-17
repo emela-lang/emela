@@ -862,3 +862,29 @@ pub fn each[A, R](
 
 - 状態の名前の単位で描き直すので，1 つの todo を書いても一覧全体の `each` と，一覧を読むすべての子が走る．`each` は残った行を描き直さないので DOM は動かないが，項目の列とキーは毎回作る
 - region の番号を消すとき，binding とボタンと部品の列を `List.any` で毎回なめる．行の数が多いと遅い．AntiWebUI では region を木で持てば済む
+
+## 3. 入力イベント（TASK-3A の 2）
+
+結論
+
+- `<input value={...} on_input={|text| ...} placeholder="..." />` を足した．値が変わるたびに host が `Input(id, value)` をその部品の mailbox に入れ，`on_input` を値で呼ぶ
+- 例：todo の入力欄を部品 `adder`（状態は `Draft(text)`）にした．打った文字は `add bread` のようにボタンにも出る．`add` で `on_add` に文字を渡し，欄を空にする．Node.js の台本（`Type(1, 0, "bread")`）とブラウザの実際の打鍵の両方で確かめた
+
+形
+
+- `dom.mjs` の `listenInput(node, slot, id)` が DOM の `input` イベントを `{ kind: INPUT, id, text: node.value }` にして mailbox に入れる．イベントはコードだけでなく値も運ぶ．`Event` は `Input(Int, String)` を足した
+- ボタンとテキスト欄は同じ連番（`Drawn.buttons`）で数え，`Listener(id, on, regions)` に `OnClick` か `OnInput` の属性ごと持つ．`serve` が `Clicked` と `Input` を種類で突き合わせる
+- 要素の性質は `Class` と `Prop(name, thunk)` の 2 つにした（`value`，`placeholder`）．binding も `PropAt` 1 つで，状態を読めば書かれたとき設定し直す
+- `value` は DOM の property に入れる．今の値と同じなら入れない．打った文字がそのまま状態に入って `value` が描き直されても，カーソルは動かない（`abc` の 1 文字目の後で `XY` を打つと `aXYbc`，カーソル 3）
+- 台本の `Type(slot, id, text)` は欄の値を置き換えてから `Input` を入れる．HTML では `<input data-input="slot.id" value="...">` と出る
+
+決めたこと
+
+- `placeholder="what to do"` も thunk で受ける．最初の実験で「文字列リテラルの属性も `{}` と同じく thunk にする」と決めたので，`String` の引数にすると E3001 になった．`placeholder: String` と書けないのは素直でないが，脱糖の規則を 1 つに保つ方を取った（最初の実験の問い 1 の比較に，この例を足す）
+- 入力欄は状態を持つ部品にするのを推す．todo の一覧と同じ状態に下書きを置くと，1 文字ごとに一覧を読む子（`each` と空の枝）がすべて走り，空の枝の部品は 1 文字ごとに mount し直す．`adder` に分けた例では，`tea` を打つ間 `rest` の部品（#5）は残っている
+- `on_input` を経ずに `value` を状態にしない欄（打たせるだけの欄）も書ける．`value` の既定値は `|| ""` で，何も読まないので描き直さない
+
+限界
+
+- 値を運ぶイベントは `input` だけ．キー（Enter で足す），座標，focus と blur はまだ無い．同じ形（`listen_x` と `Event` の変種）で足せる
+- 描き直す子の中に欄を置くと，描き直しで欄ごと作り直されるので focus と打ちかけの文字が消える．AntiWebUI では，描き直しても節点を使い回す（同じ形なら差分だけ当てる）仕組みが要る
