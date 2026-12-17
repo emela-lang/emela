@@ -45,7 +45,7 @@ fn page[R]() -> Node[R] {
 ## A shelf that shows `slow` while it is open.
 type Shelf(open: Bool)
 
-fn shelf[R]() -> Node[{ Clock, R }] {
+fn shelf() {
   Calyx.component(Shelf(open: True), || {
     s <- State[Shelf]
     <column>
@@ -60,7 +60,7 @@ fn shelf[R]() -> Node[{ Clock, R }] {
 ## A component whose button starts work that takes a second.
 type Job(count: Int, pending: Bool)
 
-fn slow[R]() -> Node[{ Clock, R }] {
+fn slow() {
   Calyx.component(Job(count: 0, pending: False), || {
     j <- State[Job]
     <row>
@@ -94,7 +94,7 @@ fn reason_text(r: Reason) -> String {
 ## An inbox that shows a notification until it closes itself, and remembers why it closed.
 type Inbox(open: Bool, last: String)
 
-fn inbox[R]() -> Node[{ Clock, R }] {
+fn inbox() {
   Calyx.component(Inbox(open: True, last: "-"), || {
     b <- State[Inbox]
     <column>
@@ -117,7 +117,7 @@ type Note(shown_for: Int)
 fn notification[R](
   ms: fn() -> Int fails {} uses { R },
   on_close: fn() -> (fn(Reason) -> () fails {} uses { R }) fails {} uses { R },
-) -> Node[{ Clock, R }] {
+) {
   Calyx.closable(Note(shown_for: 0), on_close, || {
     <row>
       <label>notice</label>
@@ -231,7 +231,7 @@ fn mark[R](title: fn() -> String fails {} uses { R }) -> Node[R] {
 ## The page of the browser: every example on one page.
 type Shell(title: String)
 
-fn demo[R]() -> Node[{ Clock, R }] {
+fn demo() {
   Calyx.component(Shell(title: "Calyx"), || {
     s <- State[Shell]
     <column class="demo">
