@@ -122,17 +122,15 @@ pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
 pub const UNDECLARED_ERRORS: &str = "E3201";
 pub const NOT_AN_ERROR: &str = "E3202";
 pub const INVALID_ESCAPE_ARM: &str = "E3203";
-/// The operand of postfix `!` is not an Option, a Result, a Bool or Never (Experimental
+/// The operand of postfix `!` is not an Option, a Result or Never (Experimental
 /// `option-error-operators`).
 pub const DIVERT_OPERAND: &str = "E3204";
-/// The operand of postfix `?` has neither `Option.Missing` nor `Bool.Unmet` in its E.
+/// The operand of postfix `?` does not have `Option.Missing` in its E.
 pub const REJOIN_NOTHING: &str = "E3205";
-/// The operand of postfix `?` has both `Option.Missing` and `Bool.Unmet` in its E.
-pub const REJOIN_AMBIGUOUS: &str = "E3206";
-/// Postfix `?` catches `Bool.Unmet` from an operand that is not `()` or `Never`.
-pub const REJOIN_UNMET_VALUE: &str = "E3207";
+// E3206 and E3207 are retired with postfix `!` on a Bool; their numbers are not reused
+// (`[diag.list]`).
 pub const UNRAISED_ERROR: &str = "W3201";
-/// `Option.Missing` or `Bool.Unmet` in the E of a public declaration.
+/// `Option.Missing` in the E of a public declaration.
 pub const PUBLIC_ABSENCE: &str = "W3203";
 
 // E33xx: traits, impls and derive

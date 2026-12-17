@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/operators.rs
-expression: "render(r#\"\nfn all(xs: List[Option[Int]]) -> Option[List[Int]] {\n  { xs.map(|x| x!) }?\n}\n\nfn inferred(xs: List[Option[Int]]) {\n  r = { xs.map(|x| x!) }?\n  r\n}\n\"#)"
+expression: "render(r#\"\nfn all(xs: List[Option[Int]]) -> Option[List[Int]] {\n  { xs.map(|x| x!) }?\n}\n\nfn inferred(xs: List[Option[Int]]) {\n  r = { xs.map(|x| x!) }?\n  r\n}\n\nfn method_on_it(xs: List[Option[Int]]) {\n  xs.map(|x| x!)?.is_some()\n}\n\"#)"
 ---
 all: fn(List[Option[Int]]) -> Option[List[Int]]
   xs: List[Option[Int]]
@@ -9,10 +9,15 @@ inferred: fn(List[Option[Int]]) -> Option[List[Int]]
   xs: List[Option[Int]]
   x: Option[Int]
   r: Option[List[Int]]
+method_on_it: fn(List[Option[Int]]) -> Bool
+  xs: List[Option[Int]]
+  x: Option[Int]
 --- E
 { xs.map(|x| x!) }: Option.Missing
 xs.map(|x| x!): Option.Missing
 x!: Option.Missing
 { xs.map(|x| x!) }: Option.Missing
+xs.map(|x| x!): Option.Missing
+x!: Option.Missing
 xs.map(|x| x!): Option.Missing
 x!: Option.Missing

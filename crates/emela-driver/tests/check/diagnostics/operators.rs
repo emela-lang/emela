@@ -20,8 +20,9 @@ fn rendered(manifest: &str, src: &str) -> String {
 const ENABLED: &str = "[experimental]\noption-error-operators = true\n";
 
 /// `[intro.experimental]`: without the feature the grammar has no postfix `!` or `?`, so each is
-/// E1109 with a help that names the feature; `Result`, `Ok`, `Err`, `Option.Missing` and
-/// `Bool.Unmet` are not found; and a program's own `Result` shadows nothing (no W2102).
+/// E1109 with a help that names the feature; `Result`, `Ok`, `Err` and `Option.Missing` are not
+/// found, nor is `Bool.Unmet`, which no module declares; and a program's own `Result` shadows
+/// nothing (no W2102).
 #[test]
 fn without_the_feature() {
     insta::assert_snapshot!(rendered(
@@ -45,8 +46,9 @@ fn main() {
 }
 
 /// `[kw.non-keyword]`, `[lib.prelude]`: with the feature, `Result`, `Ok` and `Err` are in the
-/// Prelude, so a definition of the same name gets W2102. `Option.Missing` and `Bool.Unmet` are
-/// not in the Prelude: a program's own `Missing` shadows nothing and is another error.
+/// Prelude, so a definition of the same name gets W2102. `Option.Missing` is not in the Prelude:
+/// a program's own `Missing` shadows nothing and is another error. The module `Bool` has no
+/// `Unmet` (E2102, `[api.bool]`), and a program's own `Unmet` is an error like any other.
 #[test]
 fn names_of_the_feature() {
     insta::assert_snapshot!(rendered(
@@ -57,11 +59,18 @@ fn names_of_the_feature() {
 
 error Missing
 
+error Unmet
+
 fn mine(o: Option[Int]) -> Int fails Missing {
   o! escape { Option.Missing -> fail Missing }
 }
 
+fn unmet(b: Bool) -> () fails Unmet {
+  if !b { fail Unmet }
+}
+
 fn main() {
+  e = Bool.Unmet
   ()
 }
 "#
@@ -109,8 +118,8 @@ fn main() {
     ));
 }
 
-/// E3204, E3205, E3206, E3207, W3201 for `?T?`, E3202 for `Result` and W3203, each with its help
-/// (`[diag.list]`).
+/// E3204 (with no help, also on a Bool), E3205, W3201 for `?T?`, E3202 for `Result` and W3203,
+/// each with its help (`[diag.list]`).
 #[test]
 fn diagnostics_of_the_operators() {
     insta::assert_snapshot!(rendered(
@@ -121,24 +130,14 @@ fn divert_int(x: Int) -> Int {
   x!
 }
 
+fn divert_bool(b: Bool) {
+  b!
+}
+
 fn nothing(s: String) -> Int fails ParseError {
   { Int.parse(s) }?
 }
 
-fn both(o: Option[Int], b: Bool) -> Option[Int] {
-  {
-    x = o!
-    b!
-    x
-  }?
-}
-
-fn unmet_value(b: Bool) -> Bool {
-  {
-    b!
-    1
-  }?
-}
 
 fn never_raised(s: String) -> Result[Int, Timeout] fails ParseError {
   Int.parse(s)?Timeout?
@@ -156,8 +155,8 @@ pub fn primary(o: Option[Int]) -> Int fails Option.Missing {
   o!
 }
 
-pub fn inferred(b: Bool) {
-  b!
+pub fn inferred(o: Option[Int]) {
+  o!
 }
 
 fn main() {
@@ -167,8 +166,10 @@ fn main() {
     ));
 }
 
-/// The helps of E3001 and E3204 where postfix `!` or `?` binds more tightly than meant
-/// (`[fn.operator]`): the right operand of a comparison, and the operand of prefix `!`.
+/// The help of E3001 where postfix `?` or `?T?` binds more tightly than meant (`[fn.operator]`):
+/// the right operand of a comparison. Postfix `!` gets no such help, since the parenthesized
+/// comparison or negation would apply it to a Bool: not on the right operand of a comparison
+/// (E3001, or E3204 for `n > 0!`), nor on the operand of prefix `!`.
 #[test]
 fn helps_for_precedence() {
     insta::assert_snapshot!(rendered(
@@ -181,12 +182,16 @@ fn compared_rejoin(x: Int, o: Option[Int]) -> Bool {
   x == { o! }?
 }
 
+fn compared_named(x: Int, s: String) -> Bool {
+  x == Int.parse(s)?ParseError?
+}
+
 fn count(n: Int) -> Bool {
   n > 0!
 }
 
-fn negated(flag: Bool) -> Bool fails Bool.Unmet {
-  !flag!
+fn negated(n: Option[Int]) -> Bool fails Option.Missing {
+  !n!
 }
 
 fn main() {

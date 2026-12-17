@@ -1,14 +1,24 @@
 ---
 source: crates/emela-types/tests/operators.rs
-expression: "render(r#\"\nfn int(x: Int) -> Int {\n  x!\n}\n\nfn unit() {\n  ()!\n}\n\nfn undetermined() {\n  f = |x| x!\n  ()\n}\n\"#)"
+expression: "render(r#\"\nfn int(x: Int) -> Int {\n  x!\n}\n\nfn unit() {\n  ()!\n}\n\nfn boolean(b: Bool) {\n  b!\n}\n\nfn comparison(x: Int) {\n  (x > 0)!\n}\n\nfn decided_bool() {\n  first = |b| b!\n  first(True)\n}\n\nfn undetermined() {\n  f = |x| x!\n  ()\n}\n\"#)"
 ---
 int: fn(Int) -> Int
   x: Int
 unit: fn() -> {unknown}
+boolean: fn(Bool) -> {unknown}
+  b: Bool
+comparison: fn(Int) -> {unknown}
+  x: Int
+decided_bool: fn() -> {unknown}
+  b: Bool
+  first: fn(Bool) -> {unknown}
 undetermined: fn() -> ()
   x: ?1
   f: fn(?1) -> {unknown}
 `x!` DivertOperand { found: Prim(Int) }
 `()!` DivertOperand { found: Prim(Unit) }
+`b!` DivertOperand { found: Prim(Bool) }
+`(x > 0)!` DivertOperand { found: Prim(Bool) }
+`b!` DivertOperand { found: Prim(Bool) }
 `x!` DivertOperand { found: Var(TyVar(1)) }
 --- E

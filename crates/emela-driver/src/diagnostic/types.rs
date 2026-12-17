@@ -1623,28 +1623,7 @@ impl Diagnostic {
                     format!("no error in `fails {set}` can be escaped with `?`"),
                 )
             }
-            TypeDiagnosticKind::RejoinAmbiguous => {
-                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                help = Some(
-                    "say what each of them becomes with `escape { Option.Missing -> ...; \
-                     Bool.Unmet -> ... }`"
-                        .to_owned(),
-                );
-                (
-                    Severity::Error,
-                    Some(code::REJOIN_AMBIGUOUS),
-                    "ambiguous `?`: errors `Option.Missing` and `Bool.Unmet` both support `?`"
-                        .to_owned(),
-                )
-            }
-            TypeDiagnosticKind::RejoinUnmetValue { found } => {
-                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                (
-                    Severity::Error,
-                    Some(code::REJOIN_UNMET_VALUE),
-                    format!("`?` on `Bool.Unmet` requires `()`, found {}", show(found)),
-                )
-            }
+
             TypeDiagnosticKind::RejoinUnraised { error } => {
                 note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
                 (
@@ -1666,10 +1645,7 @@ impl Diagnostic {
             }
             TypeDiagnosticKind::PublicAbsence { error, decl } => {
                 note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                help = Some(
-                    "return `Option` or `Bool`, or turn it into a named error with `escape`"
-                        .to_owned(),
-                );
+                help = Some("return `Option`, or turn it into a named error with `escape`".to_owned());
                 (
                     Severity::Warning,
                     Some(code::PUBLIC_ABSENCE),

@@ -8,12 +8,12 @@ None
 first
 second
 None
-check 1
-check 2
-True
-check 1
-check -2
-False
+find 1
+find 2
+Some(["user 1", "user 2"])
+find 1
+find -2
+None
 Ok(12)
 Err(ParseError(input: "x"))
 Ok("found 1")
@@ -23,7 +23,7 @@ Ok(8)
 (Some(7), None, 0)
 (True, False)
 (True, False, False, Err(Timeout))
-(Some("user 1"), None, True, False, Err(Timeout))
+(Some("user 1"), None, Err(Timeout))
 "missing"
 defect: bad user 1
 --- stderr

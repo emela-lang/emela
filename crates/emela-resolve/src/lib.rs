@@ -44,7 +44,7 @@ use smol_str::SmolStr;
 pub const PRELUDE: &str = "Prelude";
 
 /// The experimental feature of postfix `!` and `?` (`[intro.experimental]`). The bundled core
-/// declares `Result`, `Option.Missing` and `Bool.Unmet` for it, and name resolution hides them
+/// declares `Result` and `Option.Missing` for it, and name resolution hides them
 /// from the modules that do not enable it ([`ModuleMap::set_features`]).
 pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 
@@ -73,7 +73,7 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
             (UNSIGNED_INT, &["UInt8", "UInt", "UInt64"]),
         ],
         Some([m]) if m == "Option" => &[(OPTION_ERROR_OPERATORS, &["Missing"])],
-        Some([m]) if m == "Bool" => &[(OPTION_ERROR_OPERATORS, &["Unmet"])],
+
         Some([s, m]) if s == STD && m == "Dynamic" => {
             &[(UNSIGNED_INT, &["uint8", "uint", "uint64"])]
         }
