@@ -98,3 +98,24 @@ Calyx を写さずに使う方法
   - `npm run build` の後 `vite preview`：`dist/index.html` に描いた HTML が入っていて，ブラウザで同じように動き出す
   - 台本の出力は変わらない．`examples/calyx/index.html`（SSR なし）もそのまま動く
 - 見た目の切り替わりが無いことは，差し替えが `replaceWith` 1 回であること（その前後とも描き終わった DOM）で担保している．paint の記録までは取っていない
+
+### 第 2 段：hydration
+
+- 描いてある DOM の節点を使い回し，binding と listener をその節点に付ける．Calyx の `draw` には触れず，host（`dom.mjs`）だけで行う．`draw` は `Dom.element` で節点を作ってから `Dom.append` で親に入れるので，host は「入れられた先」を見て節点を決められる
+  - hydration の間（根に `data-calyx-ssr` があり，`drawn` が呼ばれるまで），`element` と `textNode` は節点の代わりに `Pending` を返す．`Pending` は自分に対する操作（`set_text`，`set_prop`，`set_hidden`，`listen`，子を入れる）を控える
+  - `Pending` が描いてある親に入れられると，その親のまだ取られていない子を前から見て，同じ種類（同じタグ，またはテキスト）の最初の節点を取る．取った節点の属性は消し，控えた操作を当てる（Calyx は要る属性をすべて自分で付ける）．テキストは値が違えば書き直す．同じ種類が無ければ新しく作り，次の子の前に入れる
+  - 照合は親ごとに，入れられたときに行う．部品は親を描き終えた後に自分の task で描き始めるので，節点が求められる順はページの順（前順）と違う．ページを 1 回なめる形では合わない
+  - `hosted` が始めに根を空にする（`dom.clear(root)`）のは，hydration のときだけ 1 回飛ばす
+  - `drawn`（描き終わり）で，誰も取らなかった HTML の節点を外し，根の印を消す．以後は普通の節点を返す．HMR で描き直すときは印が無いので普通に描く
+  - 第 1 段の「別の根に描いて差し替える」形は `data-calyx-ssr="replace"` で残した
+- 使い回すために，SSR の HTML（`markup`）は Calyx の箱と隠れた要素を省かずに出す（第 1 段で用意した）
+- 確かめたこと（terminal-browser）
+  - 例のアプリ：HTML の 19 個の節点をすべて使い回した（`globalThis.__calyxHydration` に `{ html: 19, taken: 19 }`）．hydration の後，クリック，入力，`<show>` の開閉が効く．`<show>` で隠した箱は隠れたまま
+  - 食い違う HTML（見出しのタグ違い，余分な `<p>` と `<span>`，テキストの無い `<label>`，中身の無い部品の箱）を根に入れて `start()`：使い回したのは 15 個中 9 個（食い違う 6 個以外のすべて）．最後の DOM は普通に描いたものと同じ（listener の印を除いて `innerHTML` が一致）
+  - hydration の後の HMR（状態の持ち越しも）が効く
+  - 台本の出力と `cargo gc test -p emela-driver markup` は変わらない．bench（500 行）の mount も変わらない（Node.js では `Pending` を使わない）
+- 限界
+  - 食い違いがあると，描き終わるまでの間，HTML の余分な節点と新しく作った節点が両方見える．`drawn` で余分な方が消える
+  - HTML を描いた時とブラウザで描く時で値が違うテキスト（時刻など）は，書き直されて切り替わる
+  - 描き終わるまでのクリックは届かない（listener が付く前）．SSR の HTML のボタンは押せても何も起きない
+  - `<input>` に打ちかけの文字は，Calyx が `value` を設定し直すので消える（HTML が届いてから JS が動くまでの間に打った分）

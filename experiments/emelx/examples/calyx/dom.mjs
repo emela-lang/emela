@@ -135,29 +135,146 @@ function post(slot, event) {
   mailboxes.get(slot)?.put(event);
 }
 
-// A page that came with HTML drawn by `Calyx.render` marks its root `data-calyx-ssr`. Then the
-// app is drawn into a root aside, off the page, which takes the place of that HTML once it is
-// drawn (`drawn`): the page never shows a half-drawn app.
+// A page can come with HTML drawn by `Calyx.render`: its root (`#app`) is marked
+// `data-calyx-ssr`. Calyx in the browser then starts over that HTML in one of two ways.
+//
+// - Hydration (the mark has no value): the app is drawn as always, but the nodes it asks for
+//   are the ones already on the page. While it hydrates, `element` and `textNode` return a
+//   `Pending` instead of a node, which records what is done to it. When a `Pending` is put into
+//   a parent on the page, it takes the next child of that parent not taken yet, if that child is
+//   of the same kind (the same tag, or text), and what was recorded is done to it; otherwise a
+//   new node is made and put before that child. Once the app is drawn (`drawn`), the nodes of
+//   the HTML nobody took are removed. Components start in tasks of their own after their parent
+//   is drawn, so the nodes are not asked for in the order of the page: they are matched per
+//   parent, when they are put in, not in one pass over the page.
+// - Replacement (`data-calyx-ssr="replace"`): the app is drawn into a root aside, off the page,
+//   which takes the place of the HTML in one step once it is drawn.
+//
+// Either way the page never shows a half-drawn app.
 let aside = null;
+let hydrating = null; // { root, ssr: Set of the nodes of the HTML, taken: Set }
+// The next child not taken yet, by parent, while hydrating.
+const cursors = new Map();
+
+class Pending {
+  constructor(tag, text) {
+    this.tag = tag; // null for text
+    this.text = text;
+    this.node = null;
+    this.ops = [];
+  }
+}
+
+// The node of `x`: itself, or what a `Pending` became (`null` while it is pending).
+function real(x) {
+  return x instanceof Pending ? x.node : x;
+}
+
+// Does `op` to the node of `x` now, or when it gets one.
+function on(x, op) {
+  const node = real(x);
+  if (node === null) x.ops.push(op);
+  else op(node);
+}
 
 export function root() {
   if (browser) {
     const page = document.getElementById("app") ?? document.body;
+    if (hydrating) return hydrating.root;
     if (!page.hasAttribute("data-calyx-ssr")) return page;
-    if (aside === null) {
-      aside = document.createElement(page.tagName);
-      aside.id = page.id;
+    if (page.getAttribute("data-calyx-ssr") === "replace") {
+      if (aside === null) {
+        aside = document.createElement(page.tagName);
+        aside.id = page.id;
+      }
+      return aside;
     }
-    return aside;
+    const ssr = new Set();
+    const walker = document.createTreeWalker(page);
+    while (walker.nextNode()) ssr.add(walker.currentNode);
+    hydrating = { root: page, ssr, taken: new Set(), cleared: false };
+    return page;
   }
   fakeRoot ??= new FakeNode("div");
   return fakeRoot;
 }
 
 export function drawn() {
+  if (hydrating) {
+    // How it went, for whoever looks (`globalThis.__calyxHydration` in the console).
+    globalThis.__calyxHydration = { html: hydrating.ssr.size, taken: hydrating.taken.size };
+    for (const node of hydrating.ssr) {
+      if (!hydrating.taken.has(node)) node.remove();
+    }
+    hydrating.root.removeAttribute("data-calyx-ssr");
+    hydrating = null;
+    cursors.clear();
+  }
   if (aside === null) return;
   document.getElementById("app").replaceWith(aside);
   aside = null;
+}
+
+// Gives `p` a node in `parent`: the first child after the ones taken so far that is of the same
+// kind (the same tag, or text), or a new one put before the next child. The children skipped
+// stay until `drawn` removes them. Then does to the node what was recorded.
+function settle(parent, p) {
+  const at = cursors.get(parent) ?? 0;
+  const children = parent.childNodes;
+  let found = -1;
+  for (let i = at; i < children.length; i++) {
+    if (fits(children[i], p)) {
+      found = i;
+      break;
+    }
+  }
+  if (found >= 0) {
+    const node = children[found];
+    hydrating.taken.add(node);
+    p.node = node;
+    if (p.tag === null) {
+      if (node.data !== p.text) node.data = p.text;
+    } else {
+      // Calyx sets what it wants; what the HTML had besides goes.
+      for (const name of node.getAttributeNames()) node.removeAttribute(name);
+    }
+    cursors.set(parent, found + 1);
+  } else {
+    counts.made++;
+    p.node = p.tag === null ? document.createTextNode(p.text) : document.createElement(p.tag);
+    parent.insertBefore(p.node, children[at] ?? null);
+    cursors.set(parent, at + 1);
+  }
+  const ops = p.ops;
+  p.ops = [];
+  for (const op of ops) op(p.node);
+}
+
+// Whether `node`, a node of the HTML not taken yet, can be the node of `p`.
+function fits(node, p) {
+  if (!hydrating.ssr.has(node) || hydrating.taken.has(node)) return false;
+  if (p.tag === null) return node.nodeType === Node.TEXT_NODE;
+  return node.nodeType === Node.ELEMENT_NODE && node.localName === p.tag;
+}
+
+// Puts `child` at the end of `parent`, or, for a `Pending`, where `settle` finds its node.
+function put(parent, child) {
+  if (child instanceof Pending && child.node === null) {
+    if (hydrating) settle(parent, child);
+    else {
+      settleNew(child);
+      parent.appendChild(child.node);
+    }
+  } else parent.appendChild(real(child));
+}
+
+// A `Pending` that is put somewhere after hydrating ended gets a new node.
+function settleNew(p) {
+  counts.made++;
+  p.node = p.tag === null ? document.createTextNode(p.text) : document.createElement(p.tag);
+  const ops = p.ops;
+  p.ops = [];
+  for (const op of ops) op(p.node);
 }
 
 // Work on the page, for `untilSettled`.
@@ -187,12 +304,14 @@ export function untilSettled(signal) {
 
 export function element(tag) {
   activity++;
+  if (hydrating) return new Pending(tag, "");
   counts.made++;
   return browser ? document.createElement(tag) : new FakeNode(tag);
 }
 
 export function textNode(value) {
   activity++;
+  if (hydrating) return new Pending(null, value);
   counts.made++;
   return browser ? document.createTextNode(value) : new FakeNode(null, value);
 }
@@ -200,8 +319,10 @@ export function textNode(value) {
 export function setText(node, value) {
   activity++;
   counts.written++;
-  if (browser) node.data = value;
-  else node.text = value;
+  on(node, (n) => {
+    if (browser) n.data = value;
+    else n.text = value;
+  });
 }
 
 // `value` is the property (what a text field shows), set only when it differs so that the
@@ -209,37 +330,49 @@ export function setText(node, value) {
 export function setProp(node, name, value) {
   activity++;
   counts.written++;
-  if (name === "class") node.className = value;
-  else if (name === "value") {
-    if (node.value !== value) node.value = value;
-  } else if (value === "") {
-    if (browser) node.removeAttribute(name);
-    else delete node.attrs[name];
-  } else if (browser) node.setAttribute(name, value);
-  else node.attrs[name] = value;
+  on(node, (n) => {
+    if (name === "class") n.className = value;
+    else if (name === "value") {
+      if (n.value !== value) n.value = value;
+    } else if (value === "") {
+      if (browser) n.removeAttribute(name);
+      else delete n.attrs[name];
+    } else if (browser) n.setAttribute(name, value);
+    else n.attrs[name] = value;
+  });
 }
 
 export function setHidden(node, hidden) {
   activity++;
   counts.written++;
-  node.hidden = hidden;
+  on(node, (n) => {
+    n.hidden = hidden;
+  });
 }
 
 export function append(parent, child) {
   activity++;
   counts.placed++;
-  parent.appendChild(child);
+  on(parent, (n) => put(n, child));
 }
 
 export function replace(old, node) {
   activity++;
   counts.replaced++;
-  old.replaceWith(node);
+  on(old, (o) => {
+    if (node instanceof Pending && node.node === null) settleNew(node);
+    o.replaceWith(real(node));
+  });
 }
 
 export function clear(node) {
   activity++;
-  node.replaceChildren();
+  // The HTML of the page is not cleared away when the app starts on it: it is hydrated.
+  if (hydrating && node === hydrating.root && !hydrating.cleared) {
+    hydrating.cleared = true;
+    return;
+  }
+  on(node, (n) => n.replaceChildren());
 }
 
 export function open(slot) {
@@ -257,18 +390,22 @@ export function close(mail) {
 }
 
 export function listen(node, slot, id) {
-  node.dataset.click = `${slot}.${id}`;
-  node.addEventListener("click", () => post(slot, { kind: CLICKED, id }));
+  on(node, (n) => {
+    n.dataset.click = `${slot}.${id}`;
+    n.addEventListener("click", () => post(slot, { kind: CLICKED, id }));
+  });
 }
 
 export function listenInput(node, slot, id) {
   fields.set(`${slot}.${id}`, node);
-  node.dataset.input = `${slot}.${id}`;
-  node.addEventListener("input", () => post(slot, { kind: INPUT, id, text: node.value }));
+  on(node, (n) => {
+    n.dataset.input = `${slot}.${id}`;
+    n.addEventListener("input", () => post(slot, { kind: INPUT, id, text: n.value }));
+  });
 }
 
 export function typeText(slot, id, value) {
-  const node = fields.get(`${slot}.${id}`);
+  const node = real(fields.get(`${slot}.${id}`));
   if (node) node.value = value;
   post(slot, { kind: INPUT, id, text: value });
 }
@@ -359,7 +496,7 @@ export function keep(name, value) {
 function placeOf(node) {
   const top = root();
   const path = [];
-  for (let n = node; n && n !== top; n = n.parentNode ?? n.parent) {
+  for (let n = real(node); n && n !== real(top); n = n.parentNode ?? n.parent) {
     const parent = n.parentNode ?? n.parent;
     if (!parent) break;
     const children = parent.childNodes ?? parent.children;
