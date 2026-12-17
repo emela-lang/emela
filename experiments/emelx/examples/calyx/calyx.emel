@@ -32,9 +32,11 @@ pub enum Node[R] {
   Element(tag: String, attrs: List[Attr[R]], children: List[fn() -> Node[R] fails {} uses { R }])
   Text(String)
   Fragment(List[fn() -> Node[R] fails {} uses { R }])
-  ## A component: started with its slot and the element it draws into, it runs until its task is
-  ## interrupted.
-  Mount(fn(Int, DomNode) -> () fails {} uses { Dom, Watch, State[Log], State[Host], Async, R })
+  ## A component: started with its slot, the element it draws into and its mailbox, it runs
+  ## until it is told to stop (`Stopped`) or its task is interrupted.
+  Mount(
+    fn(Int, DomNode, Mailbox) -> () fails {} uses { Dom, Watch, State[Log], State[Host], Async, R },
+  )
   ## Children on the page while the thunk is true.
   Show(fn() -> Bool fails {} uses { R }, List[fn() -> Node[R] fails {} uses { R }])
   ## Work started with the component and interrupted with it.
@@ -192,18 +194,17 @@ pub fn component[M, R](
   init: M,
   body: fn() -> Node[{ State[M], R }] fails {} uses { State[M], R },
 ) -> Node[R] {
-  Mount(|slot, at| run_component(slot, at, init, body))
+  Mount(|slot, at, mail| run_component(slot, at, mail, init, body))
 }
 
 fn run_component[M, R](
   slot: Int,
   at: DomNode,
+  mail: Mailbox,
   init: M,
   body: fn() -> Node[{ State[M], R }] fails {} uses { State[M], R },
 ) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
-  with Alive(slot:, at:) {
-    life <- Lifetime
-    mail = life.mailbox()
+  with Alive(slot:, at:, mail:) {
     State.run(init, || {
       with Watched[M](name: "model of #{slot}") { mounted(slot, at, mail, body) }
     })
@@ -218,7 +219,7 @@ pub fn closable[M, A, R](
   on_close: fn() -> (fn(A) -> () fails {} uses { R }) fails {} uses { R },
   body: fn() -> Node[{ State[M], Deferred[A], R }] fails {} uses { State[M], Deferred[A], R },
 ) -> Node[R] {
-  Mount(|slot, at| run_closable(slot, at, init, on_close, body))
+  Mount(|slot, at, mail| run_closable(slot, at, mail, init, on_close, body))
 }
 
 ## Closes the component it is called in (see `closable`).
@@ -231,40 +232,49 @@ pub fn close[A](reason: A) -> () uses { Deferred[A] } {
 fn run_closable[M, A, R](
   slot: Int,
   at: DomNode,
+  mail: Mailbox,
   init: M,
   on_close: fn() -> (fn(A) -> () fails {} uses { R }) fails {} uses { R },
   body: fn() -> Node[{ State[M], Deferred[A], R }] fails {} uses { State[M], Deferred[A], R },
 ) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
-  reason = with Alive(slot:, at:) {
-    life <- Lifetime
-    mail = life.mailbox()
+  # `None` when it is told to stop before it closes itself.
+  reason = with Alive(slot:, at:, mail:) {
     (reason, _) = State.run(init, || {
       with Deferred[A], Watched[M](name: "model of #{slot}") {
-        with tasks = Task.Group {
-          tasks.start(|| mounted(slot, at, mail, body))
-          closed <- Deferred[A]
-          closed.await()
+        with done = Deferred[Option[A]], tasks = Task.Group {
+          tasks.start(|| {
+            mounted(slot, at, mail, body)
+            _ = done.complete(None)
+            ()
+          })
+          tasks.start(|| {
+            closed <- Deferred[A]
+            r = closed.await()
+            _ = done.complete(Some(r))
+            ()
+          })
+          done.await()
         }
       }
     })
     reason
   }
-  on_close()(reason)
+  reason match {
+    Some(r) -> on_close()(r)
+    None    -> ()
+  }
 }
 
-## A component's lifetime. It opens the component's mailbox at the host. Its release runs
-## however the component ends, including when its task is interrupted: it closes the mailbox and
-## takes the component off the page.
+## A component's lifetime. Its release runs however the component ends, including when its
+## task is interrupted: it closes the mailbox and takes the component off the page.
 effect Lifetime {
   fn slot() -> Int
-  fn mailbox() -> Mailbox
 }
 
 handler Alive(slot: Int, at: DomNode, mail: Mailbox): Lifetime {
-  init(slot: Int, at: DomNode) {
-    dom <- Dom
+  init(slot: Int, at: DomNode, mail: Mailbox) {
     trace("mounted ##{slot}")
-    Self(slot:, at:, mail: dom.open(slot))
+    Self(slot:, at:, mail:)
   }
   release {
     dom <- Dom
@@ -274,9 +284,6 @@ handler Alive(slot: Int, at: DomNode, mail: Mailbox): Lifetime {
   }
   fn slot() {
     self.slot
-  }
-  fn mailbox() {
-    self.mail
   }
 }
 
@@ -310,7 +317,14 @@ type Kid[R](
   slot: Int,
   at: DomNode,
   regions: List[Int],
-  start: fn(Int, DomNode) -> () fails {} uses { Dom, Watch, State[Log], State[Host], Async, R },
+  start: fn(Int, DomNode, Mailbox) -> () fails {} uses {
+    Dom,
+    Watch,
+    State[Log],
+    State[Host],
+    Async,
+    R,
+  },
 )
 
 ## A button or a text field: the id the host sends back with its events, the attribute that
@@ -751,8 +765,13 @@ fn mounted[R](
       acts.start(act)
       ()
     })
-    start_kid = |kid| {
-      acts.start(|| keep(kid))
+    # A child runs as a task of `acts`. Its mailbox is opened here, before the task runs, so
+    # that `Stopped` cannot come before it.
+    start_kid = |kid: Kid[R]| {
+      dom <- Dom
+      kid_mail = dom.open(kid.slot)
+      start = kid.start
+      acts.start(|| start(kid.slot, kid.at, kid_mail))
       ()
     }
     visible = visible_kids(drawn.bindings, drawn.kids)
@@ -776,17 +795,6 @@ fn mounted[R](
   }
 }
 
-## Runs a child component in a group of its own until the host is told to stop it
-## (`Dom.stop`); then the group interrupts it.
-fn keep[R](kid: Kid[R]) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
-  dom <- Dom
-  with tasks = Task.Group {
-    start = kid.start
-    tasks.start(|| start(kid.slot, kid.at))
-    dom.until_stopped(kid.slot)
-  }
-}
-
 ## Handles the events of the mailbox.
 fn serve[R, S](
   slot: Int,
@@ -798,6 +806,9 @@ fn serve[R, S](
   dom <- Dom
   event = dom.next_event(mail)
   event match {
+    # Leaving `serve` ends the component: `mounted` ends its group of work, and `Alive` takes it
+    # off the page.
+    Stopped -> ()
     Clicked(id) -> {
       List.find(drawn.listeners, |l| l.id == id) match {
         Some(Listener(on: OnClick(on_click), ..)) -> start(on_click())
@@ -852,8 +863,10 @@ pub enum Event {
   Clicked(Int)
   ## The new value of the text field with the id.
   Input(Int, String)
-  ## A state was written: draw again what read it. Every component gets it.
+  ## A state was written: draw again what read it. Only the components that read it get it.
   Wrote(String)
+  ## The component leaves the page (its region was taken off).
+  Stopped
 }
 
 ## What the host wants to hear about a state.
@@ -947,10 +960,8 @@ pub effect Dom {
   ## Subscribes the mailbox to writes of the state `name`, until it is closed.
   fn subscribe(mail: Mailbox, name: String) -> ()
   suspend fn next_event(mail: Mailbox) -> Event
-  ## Tells the task that keeps the component with the slot to stop.
+  ## Puts `Stopped` in the mailbox of the component with the slot.
   fn stop(slot: Int) -> ()
-  ## Returns when the component with the slot is told to stop.
-  suspend fn until_stopped(slot: Int) -> ()
   ## The page as HTML.
   fn html() -> String
   ## Clicks the button with the id of the component with the slot.
@@ -1030,9 +1041,6 @@ fn js_event_text(event: HostEvent) -> String
 @external(js, "./dom.mjs", "stop")
 fn js_stop(slot: Int) -> ()
 
-@external(js, "./dom.mjs", "untilStopped")
-suspend fn js_until_stopped(slot: Int) -> ()
-
 @external(js, "./dom.mjs", "html")
 fn js_html() -> String
 
@@ -1046,6 +1054,7 @@ fn event_of(e: HostEvent) -> Event {
   js_event_kind(e) match {
     0 -> Clicked(js_event_id(e))
     2 -> Input(js_event_id(e), js_event_text(e))
+    3 -> Stopped
     _ -> Wrote(js_event_text(e))
   }
 }
@@ -1071,10 +1080,6 @@ pub handler JsDom: Dom {
     resume(event_of(e))
   }
   fn stop(slot) { js_stop(slot) }
-  suspend fn until_stopped(slot, resume) {
-    js_until_stopped(slot)
-    resume(())
-  }
   fn html() { js_html() }
   fn click(slot, id) { js_click(slot, id) }
   fn type_text(slot, id, value) { js_type_text(slot, id, value) }
@@ -1188,7 +1193,8 @@ fn hosted[R, S](app: Node[R], body: fn() -> () fails {} uses { State[Host], S })
         dom.clear(dom.root())
         app match {
           Mount(start) -> {
-            tasks.start(|| start(0, dom.root()))
+            mail = dom.open(0)
+            tasks.start(|| start(0, dom.root(), mail))
             ()
           }
           _ -> ()

@@ -70,8 +70,12 @@ export function stats() {
   const line = Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(" ");
   const ms = (now - since).toFixed(1);
   for (const k of Object.keys(counts)) counts[k] = 0;
-  since = now;
-  return `${line} ms=${ms}`;
+  // The heap in use, after a collection when the host allows one (`node --expose-gc`).
+  globalThis.gc?.();
+  const used = globalThis.process?.memoryUsage?.().heapUsed;
+  const heap = used === undefined ? "" : ` heap=${(used / 1048576).toFixed(1)}MB`;
+  since = clock();
+  return `${line} ms=${ms}${heap}`;
 }
 let fakeRoot = null;
 
@@ -118,14 +122,10 @@ function unsubscribe(mail) {
   mail.names.clear();
 }
 
-// The tasks that keep child components (`keep` in `calyx.emel`), by slot, and the slots told to
-// stop before their task waited.
-const keepers = new Map();
-const stopped = new Set();
-
 const CLICKED = 0;
 const WROTE = 1;
 const INPUT = 2;
+const STOPPED = 3;
 
 // The text fields listened to, by `slot.id`, for `typeText`.
 const fields = new Map();
@@ -253,20 +253,7 @@ export function eventText(event) {
 }
 
 export function stop(slot) {
-  const resolve = keepers.get(slot);
-  keepers.delete(slot);
-  if (resolve) resolve();
-  else stopped.add(slot);
-}
-
-export function untilStopped(slot, signal) {
-  if (stopped.delete(slot)) return undefined;
-  return new Promise((resolve) => {
-    keepers.set(slot, resolve);
-    signal.addEventListener("abort", () => {
-      if (keepers.get(slot) === resolve) keepers.delete(slot);
-    });
-  });
+  post(slot, { kind: STOPPED });
 }
 
 // The page as HTML. A hidden element and its children are left out, and the boxes Calyx puts

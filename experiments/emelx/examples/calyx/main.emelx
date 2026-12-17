@@ -265,8 +265,26 @@ fn board(rows: Int) {
     b <- State[Board]
     <column>
       <p>count: #{b.get().count}</p>
+      <p>tens: #{b.get().count / 10}</p>
       <button on_click={|| b.update(|x| Board(count: x.count + 1, cells: x.cells))}>+1</button>
       <each items={b.get().cells} key={|n| "#{n}"} render={|n| <cell n={n} />} />
+    </column>
+  })
+}
+
+## `board` with rows that are plain markup: no state and no component per row.
+fn flat_board(rows: Int) {
+  Calyx.component(Board(count: 0, cells: List.range(0, rows)), || {
+    b <- State[Board]
+    <column>
+      <p>count: #{b.get().count}</p>
+      <p>tens: #{b.get().count / 10}</p>
+      <button on_click={|| b.update(|x| Board(count: x.count + 1, cells: x.cells))}>+1</button>
+      <each
+        items={b.get().cells}
+        key={|n| "#{n}"}
+        render={|n| <row><label>#{n}</label><button on_click={|| ()}>hit</button></row>}
+      />
     </column>
   })
 }
@@ -286,6 +304,12 @@ fn cell[R](n: fn() -> Int fails {} uses { R }) -> Node[R] {
 ## `emela run main.emelx bench`: what the host does for writes to the parent and to one row.
 fn bench_scene(rows: Int) -> () uses { Console, Async } {
   times = |step: Step, n: Int| List.map(List.range(0, n), |_| step)
+  scene("bench #{rows} plain rows", || {
+    bench(
+      flat_board(rows),
+      List.flatten([times(Click(0, 0), 20), [Report("parent x20")]]),
+    )
+  })
   scene("bench #{rows} rows", || {
     bench(
       board(rows),
