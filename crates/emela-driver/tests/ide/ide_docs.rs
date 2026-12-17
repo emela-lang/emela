@@ -310,3 +310,21 @@ fn hover_on_std_set_filter_shows_its_own_sets() {
         "{signature}"
     );
 }
+
+/// Default values of parameters (experimental): signature help shows them, and hovering the
+/// name of such a parameter shows the parameter, not the hidden fn that gives its value.
+#[test]
+fn default_values_in_signature_help_and_hover() {
+    let text = "## Connects.\nfn connect(host: String, port: Int = 5432) -> String {\n  \"#{host}:#{port}\"\n}\n\nfn main() {\n  _ = connect(\"a\", 1)\n  ()\n}\n";
+    let fs = MemoryFiles::new([("/app/Pome.toml", ""), (MAIN, text)]);
+    let (analysis, program) = checked(&fs, Dependencies::default());
+    let file = analysis.sources.file_id(Path::new(MAIN)).unwrap();
+    let sig = Ide::signature_help(&program, &analysis, file, at(text, "\"a\", 1)", 6)).unwrap();
+    assert_eq!(
+        sig.label,
+        "connect(host: String, port: Int = 5432) -> String"
+    );
+    assert_eq!(&sig.label[sig.params[1].clone()], "port: Int = 5432");
+    let hover = Ide::hover(&program, &analysis, file, at(text, "port: Int", 1)).unwrap();
+    assert!(!hover.contents.contains('$'), "{hover:?}");
+}

@@ -36,10 +36,17 @@ pub(crate) fn signature_help(
     let text = analysis.sources[file].text();
     let call = call_at(program, analysis, file, offset)?;
     let (name, ty, params, labels) = callee_type(program, call.callee)?;
+    let defaults = callee_def(program, call.callee)
+        .and_then(|def| program.hir.param_defaults.get(def))
+        .cloned()
+        .unwrap_or_default();
     let Ty::Fn(mut f) = ty else {
         return None;
     };
+    let written = f.params.len();
     let labels = without_piped(call.piped, &mut f.params, labels);
+    // A piped argument is the first parameter, left out of the label.
+    let skipped = written - f.params.len();
     let cons = &program.types.ty_table.cons;
     let mut label = format!("{name}(");
     let mut ranges = Vec::new();
@@ -52,6 +59,9 @@ pub(crate) fn signature_help(
             label.push_str(&format!("{l}: "));
         }
         label.push_str(&param.display_with(cons, &params).to_string());
+        if let Some((_, value)) = defaults.iter().find(|(j, _)| *j == i + skipped) {
+            label.push_str(&format!(" = {value}"));
+        }
         ranges.push(start..label.len());
     }
     label.push_str(&format!(") -> {}", f.ret.display_with(cons, &params)));

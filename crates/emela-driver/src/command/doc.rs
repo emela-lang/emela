@@ -281,13 +281,19 @@ fn fn_signature(program: &TypedProgram, def: DefId, sig: &FnSig) -> Option<Strin
         text.push_str(&format!("[{}]", written.join(", ")));
     }
 
+    let defaults = hir.param_defaults.get(def);
     let args: Vec<String> = signature
         .labels
         .iter()
         .zip(&f.params)
-        .map(|(label, ty)| {
+        .enumerate()
+        .map(|(i, (label, ty))| {
+            let value = defaults
+                .and_then(|d| d.iter().find(|(j, _)| *j == i))
+                .map(|(_, v)| format!(" = {v}"))
+                .unwrap_or_default();
             format!(
-                "{}: {}",
+                "{}: {}{value}",
                 label.as_deref().unwrap_or("_"),
                 ty.display_with(cons, params)
             )

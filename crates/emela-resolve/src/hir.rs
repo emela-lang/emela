@@ -928,6 +928,10 @@ pub struct Program {
     /// type namespace; the name means the handler at an item of a with or a layer and on the
     /// right of `by`.
     pub twin_handlers: ArenaMap<DefId, DefId>,
+    /// The default values of the parameters of a top-level fn (experimental, `p: T = e`): the
+    /// index of each such parameter and the value as written. For the IDE and `emela doc`; calls
+    /// get the values through hidden fns (`name$param`).
+    pub param_defaults: ArenaMap<DefId, Vec<(usize, SmolStr)>>,
     /// The External of each source module (`[effect.external]`): an effect without operations
     /// that the compiler declares for every module. Its definition has the module as
     /// [`DefData::module`], no span and the name `External`; it is not in [`ModuleItems::items`]

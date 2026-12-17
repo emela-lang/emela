@@ -518,10 +518,12 @@ impl<'a> Resolver<'a> {
                 self.collect_inner_handlers(module, def, it);
             }
             if let ast::Item::Fn(it) = &item {
+                let mut written = Vec::new();
                 for (index, param) in it.param_list().iter().flat_map(|l| l.params()).enumerate() {
-                    let (Some(token), Some(_)) = (param.name(), param.default_value()) else {
+                    let (Some(token), Some(value)) = (param.name(), param.default_value()) else {
                         continue;
                     };
+                    written.push((index, value.syntax().text().to_string().into()));
                     let (pname, prange) = token_name(&token);
                     // `$` never occurs in Emela names, so the hidden fn cannot clash.
                     let hidden = self.alloc_def(
@@ -532,6 +534,9 @@ impl<'a> Resolver<'a> {
                         None,
                     );
                     self.program.defs[hidden].is_pub = is_pub;
+                    // Nothing in the source is its name: the parameter's name belongs to the
+                    // parameter (hover, go to definition).
+                    self.program.defs[hidden].span = None;
                     self.param_defaults
                         .entry(def)
                         .or_default()
@@ -544,6 +549,9 @@ impl<'a> Resolver<'a> {
                         children: Vec::new(),
                         ctor: None,
                     });
+                }
+                if !written.is_empty() {
+                    self.program.param_defaults.insert(def, written);
                 }
             }
             if matches!(kind, DefKind::Effect | DefKind::Trait) {

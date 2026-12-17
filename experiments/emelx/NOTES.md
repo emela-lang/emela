@@ -845,3 +845,29 @@ snapshot の変わり方（`cargo gc test -p emela-types`）
 - `cargo gc test --workspace --no-fail-fast`：3081 件が通り，1 件が落ちた．落ちたのは `runtime::task::test_clock_runs_on_virtual_time` で，「30 秒以内に終わる」という時間の assert（31 秒かかった）．並列のセッションのビルドと重なって遅くなっただけで，単独で流し直すと 3 秒で通った
 - `emela-types` 以外の crate の snapshot（推論した型の表示を含むもの）は 1 つも変わらなかった
 - 途中でディスクが一杯になり（`No space left on device`），本人の了承を得て他の worktree の `target/` を消してから流し直した
+
+# 取り込みと残りの確認（2026-12-17）
+
+## セッション B（TASK-3B）を取り込んだ
+
+- `experiment/emelx-3b` を fast-forward で取り込んだ（`892c61ce`〜`d32856d1`）．中身は上の「TASK-3B」の節
+- 推論の変更（`body/errors.rs` の `solve_round` の後）を読んで確かめた．下限があっても上限に流れ込まない集合変数を閉じずに残し，その分を型引数にする．capability の集合は開かない
+- `examples/calyx` の型注釈を外すのは，セッション A（同じファイルを触っている）を取り込んでからにする
+- セッション B の作業中にディスクが一杯になり，B が本人の了承を得て 6 つの worktree の `target/` を消した．この worktree もビルドし直した
+
+## 引数の既定値を IDE と `emela doc` に出す
+
+`HANDOFF.md` の「まだ確かめていないこと」の 1 つ目．
+
+確かめたこと（直す前）
+
+- `emela doc` は `fn connect(host: String, port: Int) -> String` と出し，既定値が見えなかった．隠れた fn（`connect$port`）は出ていなかった
+- シグネチャのヘルプも `connect(host: String, port: Int) -> String`
+- 宣言の引数名 `port` の hover が `connect$port: fn() -> Int` を出した．隠れた fn の定義の位置を引数名に置いていたため
+
+直したこと
+
+- resolve が既定値を書かれたとおりの文字列で HIR の `Program::param_defaults` に残す．`emela doc` のシグネチャとシグネチャのヘルプが `port: Int = 5432` と出す（パイプで渡した最初の引数を除くときは番号をずらす）
+- 隠れた fn は定義の位置を持たない（`span: None`）．source に隠れた fn の名前は無いので，hover や定義へ移動が引数名を隠れた fn と取り違えない．既定値の中の誤りは式の位置で報告されるので変わらない
+- テスト `ide::ide_docs::default_values_in_signature_help_and_hover`
+- 参照の上の hover（`connect` の呼び出しの上）は型だけを出す（`fn(String, Int) -> String`）．引数名も出さない作りなので，既定値も足していない
