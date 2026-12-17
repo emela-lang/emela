@@ -64,6 +64,19 @@ node --expose-gc target/emela/js/main.mjs bench
 | `counter.emelx` | counter の部品と，状態を持たない部品 `badge` |
 | `index.html` | ブラウザ用のページ |
 
+### Vite で開発する（`examples/calyx-vite/`）
+
+`.emelx` を書き換えるとブラウザに反映され（HMR．部品の状態は持ち越す），最初のページは Node.js で描いた HTML で届く（SSR と hydration）．plugin は `vite-plugin-calyx/`．詳しくは `NOTES-vite.md`．
+
+```sh
+cd experiments/emelx/examples/calyx-vite
+npm install
+EMELA=$EMELA npx vite          # http://localhost:5173/
+EMELA=$EMELA npm run build     # dist/（描いた HTML 入り）と dist-ssr/（Node.js 用）
+```
+
+`app/calyx.emel` と `app/dom.mjs` は `examples/calyx/` へのシンボリックリンク．
+
 ### 最初の実験の例
 
 ```sh
@@ -92,6 +105,7 @@ cd experiments/emelx/examples/counter && $EMELA run main.emelx     # 平らな�
 | ファイル | 中身 |
 |---|---|
 | `BRIEF.md` | 実験の目的と，最初に決めたこと |
+| `NOTES-vite.md` | Vite の plugin，HMR，SSR（TASK-4A） |
 | `NOTES.md` | 試したこと，結果，推す答えと理由．proposal の材料 |
 | `HANDOFF.md` | 今の状態と，次にやること |
 | `TASK-2.md`，`TASK-3A.md`，`TASK-3B.md` | 途中で各セッションに渡した指示 |

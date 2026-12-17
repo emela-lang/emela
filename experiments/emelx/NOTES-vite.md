@@ -2,6 +2,17 @@
 
 2026-12-17．Calyx のアプリを Vite で開発できるようにする．`.emelx` を書き換えるとブラウザに反映され（HMR），最初のページは Node.js で描いた HTML を返す（SSR）．
 
+## 結論
+
+- 4 つともできた．plugin（`vite-plugin-calyx/`），HMR の 2 段（根から描き直す，部品の状態を場所で持ち越す），SSR の 2 段（描き直して差し替える，節点を使い回す hydration），`vite build --ssr` と build 時の prerender
+- コンパイラは変えていない．Calyx は host の入口だけ（`run` の終わり方，`unmount`，`render`，`Watched` の init と release，`Dom` の操作 5 つ）．`draw`，`redraw`，`refresh` には触れていない．hydration は `dom.mjs` の中だけで行う
+- Calyx は写さず，シンボリックリンクで参照する．Pome にするには `examples/calyx/` の組み替えが要り，並列のセッション B と衝突するので見送った
+
+セッション B（TASK-4B）との関係
+
+- B が `calyx.emel` の描画の内側を変えても，hydration は `Dom.element` と `Dom.append` の使い方（作ってから親に入れる）に頼るだけなので，そこが変わらない限り影響しない
+- 衝突しうるのは `dom.mjs`．この作業で `element`，`textNode`，`setText`，`setProp`，`setHidden`，`append`，`replace`，`clear`，`listen`，`listenInput` の中身を `on(...)` で包んだ．B が同じ関数に数え上げなどを足していれば手で合わせる
+
 ## 1. Vite の plugin と例のアプリ
 
 動かし方
@@ -119,3 +130,7 @@ Calyx を写さずに使う方法
   - HTML を描いた時とブラウザで描く時で値が違うテキスト（時刻など）は，書き直されて切り替わる
   - 描き終わるまでのクリックは届かない（listener が付く前）．SSR の HTML のボタンは押せても何も起きない
   - `<input>` に打ちかけの文字は，Calyx が `value` を設定し直すので消える（HTML が届いてから JS が動くまでの間に打った分）
+
+## 最後の確かめ
+
+- `cargo gc test --workspace --no-fail-fast`：3083 件すべて通った
