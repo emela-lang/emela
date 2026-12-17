@@ -206,7 +206,7 @@ fn run_component[M, R](
 ) -> () uses { Dom, Watch, State[Log], State[Host], Async, R } {
   with Alive(slot:, at:, mail:) {
     State.run(init, || {
-      with Watched[M](name: "model of #{slot}") { mounted(slot, at, mail, body) }
+      with Watched[M](name: "model of #{slot}", at:) { mounted(slot, at, mail, body) }
     })
     ()
   }
@@ -240,7 +240,7 @@ fn run_closable[M, A, R](
   # `None` when it is told to stop before it closes itself.
   reason = with Alive(slot:, at:, mail:) {
     (reason, _) = State.run(init, || {
-      with Deferred[A], Watched[M](name: "model of #{slot}") {
+      with Deferred[A], Watched[M](name: "model of #{slot}", at:) {
         with done = Deferred[Option[A]], tasks = Task.Group {
           tasks.start(|| {
             mounted(slot, at, mail, body)
@@ -890,8 +890,21 @@ pub effect Watch {
 }
 
 ## A handler of `State` that forwards to the `State` outside it and reports reads and writes.
-pub handler Watched[S](name: String): State[S] {
-  init(name: String) { Self(name:) }
+##
+## When a new build of the program replaces the old one (`unmount`, then `run`), the state is
+## carried over: its release hands the value to the host while the old program is unmounted, and
+## its init takes back the value kept for the component drawn at the same place (`at`), if the
+## host finds it has the same shape as the state it starts with.
+pub handler Watched[S](name: String, at: DomNode): State[S] {
+  init(name: String, at: DomNode) {
+    outer <- State[S]
+    outer.set(js_restore(name, at, outer.get()))
+    Self(name:, at:)
+  }
+  release {
+    outer <- State[S]
+    js_keep(self.name, outer.get())
+  }
   fn get() {
     outer <- State[S]
     w <- Watch
@@ -1064,6 +1077,15 @@ fn js_html() -> String
 
 @external(js, "./dom.mjs", "click")
 fn js_click(slot: Int, id: Int) -> ()
+
+## The value kept for the component at the node by the program unmounted last, if it has the
+## shape of `init`; else `init`. Only right after `unmount` (in development, a new build).
+@external(js, "./dom.mjs", "restore")
+fn js_restore[S](name: String, at: DomNode, init: S) -> S
+
+## Keeps the value of the state `name` while the program is being unmounted; else nothing.
+@external(js, "./dom.mjs", "keep")
+fn js_keep[S](name: String, value: S) -> ()
 
 @external(js, "./dom.mjs", "untilUnmounted")
 suspend fn js_until_unmounted() -> ()

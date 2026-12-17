@@ -131,6 +131,7 @@ const STOPPED = 3;
 const fields = new Map();
 
 function post(slot, event) {
+  kept.clear();
   mailboxes.get(slot)?.put(event);
 }
 
@@ -261,6 +262,7 @@ let unmounted = null;
 let unmountEarly = false;
 
 export function untilUnmounted(signal) {
+  unmounting = false;
   if (unmountEarly) {
     unmountEarly = false;
     return undefined;
@@ -273,7 +275,65 @@ export function untilUnmounted(signal) {
   });
 }
 
+// Carrying the state of components over to a new build of the program (`Calyx.Watched`).
+// While `unmount` runs, each component's state is kept under the place of its box on the page
+// (`place`). The next program takes back each value when it mounts a component at the same place
+// with a state of the same shape. What is not taken back is dropped at the first event of the
+// new program: a component that comes onto the page later starts from its own state, as always.
+// The kept values are on the global object, so that they reach the new program also when this
+// file changed and the new program has a new instance of it.
+let unmounting = false;
+const kept = (globalThis.__calyxKept ??= new Map());
+// The place of each mounted component's box, by the name of its state.
+const places = new Map();
+
+export function restore(name, at, init) {
+  const place = placeOf(at);
+  places.set(name, place);
+  if (!kept.has(place)) return init;
+  const value = kept.get(place);
+  kept.delete(place);
+  return sameShape(value, init) ? value : init;
+}
+
+export function keep(name, value) {
+  const place = places.get(name);
+  places.delete(name);
+  if (unmounting && place !== undefined) kept.set(place, value);
+}
+
+// The indices of the box and its ancestors among their parents' children, up to the root.
+function placeOf(node) {
+  const top = root();
+  const path = [];
+  for (let n = node; n && n !== top; n = n.parentNode ?? n.parent) {
+    const parent = n.parentNode ?? n.parent;
+    if (!parent) break;
+    const children = parent.childNodes ?? parent.children;
+    path.push(Array.prototype.indexOf.call(children, n));
+  }
+  return path.reverse().join(".");
+}
+
+// Whether a kept value can stand for `init`: the same fields, each with values of the same JS
+// type, looked into while both sides are records of the same variant. The representation of
+// Emela values is not specified (`[target.js.value]`); this reads the one of this compiler,
+// where a record is an object with `$tag` and its fields. Lists, and variants that differ, are
+// not looked into, so a change of the type of what is inside them is not seen.
+function sameShape(a, b) {
+  if (typeof a !== typeof b) return false;
+  if (typeof a !== "object" || a === null || b === null) return a === null ? b === null : true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b);
+  if (!("$tag" in a) || !("$tag" in b) || a.$tag !== b.$tag) return true;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i])) return false;
+  return ka.every((k) => sameShape(a[k], b[k]));
+}
+
 export function unmount() {
+  unmounting = true;
+  kept.clear();
   const resolve = unmounted;
   unmounted = null;
   if (resolve) resolve();
