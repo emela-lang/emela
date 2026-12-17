@@ -888,3 +888,8 @@ pub fn each[A, R](
 
 - 値を運ぶイベントは `input` だけ．キー（Enter で足す），座標，focus と blur はまだ無い．同じ形（`listen_x` と `Event` の変種）で足せる
 - 描き直す子の中に欄を置くと，描き直しで欄ごと作り直されるので focus と打ちかけの文字が消える．AntiWebUI では，描き直しても節点を使い回す（同じ形なら差分だけ当てる）仕組みが要る
+
+## TASK-3A の確かめ
+
+- `cargo gc test --workspace --no-fail-fast`：3081 件すべて通る（件数は前と同じ．calyx の確かめは既存のテスト `calyx_components_hold_state_and_end` に足した）
+- 順番は 3，1，2 で，項目ごとにコミットした
