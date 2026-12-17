@@ -19,6 +19,10 @@
       calyx-show {
         display: contents;
       }
+      /* `display: contents` would win over the `hidden` attribute. */
+      calyx-show[hidden] {
+        display: none;
+      }
       .demo {
         max-width: 640px;
         margin: 0 auto;

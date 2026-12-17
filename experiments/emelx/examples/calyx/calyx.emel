@@ -986,6 +986,10 @@ pub effect Dom {
   fn count(kind: String) -> ()
   ## What the host did since the last call, as one line (`Calyx.bench`).
   fn stats() -> String
+  ## Waits until `unmount` is called (`run`).
+  suspend fn until_unmounted() -> ()
+  ## Ends the `run` that waits in `until_unmounted`.
+  fn unmount() -> ()
 }
 
 @external(js, "./dom.mjs", "subscribe")
@@ -1061,6 +1065,12 @@ fn js_html() -> String
 @external(js, "./dom.mjs", "click")
 fn js_click(slot: Int, id: Int) -> ()
 
+@external(js, "./dom.mjs", "untilUnmounted")
+suspend fn js_until_unmounted() -> ()
+
+@external(js, "./dom.mjs", "unmount")
+fn js_unmount() -> ()
+
 @external(js, "./dom.mjs", "typeText")
 fn js_type_text(slot: Int, id: Int, value: String) -> ()
 
@@ -1100,6 +1110,11 @@ pub handler JsDom: Dom {
   fn subscribe(mail, name) { js_subscribe(mail, name) }
   fn count(kind) { js_count(kind) }
   fn stats() { js_stats() }
+  suspend fn until_unmounted(resume) {
+    js_until_unmounted()
+    resume(())
+  }
+  fn unmount() { js_unmount() }
 }
 
 # The host.
@@ -1119,15 +1134,23 @@ fn trace(line: String) -> () uses { State[Host] } {
   host.update(|h| Host(next: h.next, trace: List.append(h.trace, [line])))
 }
 
-## Runs `app`, a component, in the root of the page. Does not return.
+## Runs `app`, a component, in the root of the page, until `unmount` is called. Then the
+## components are interrupted, their state is dropped, and the root is left empty.
 pub fn run[R](app: Node[R]) -> () uses { Dom, Async, R } {
-  hosted(app, || forever())
+  hosted(app, || until_unmounted())
 }
 
-## Waits for ever. Its type says `Async`: a closure written inline would be inferred without it,
-## and a `Deferred` made where `Async` is not used is awaited in place and interrupted at once.
-fn forever() -> () uses { Async } {
-  with never = Deferred[()] { never.await() }
+## Ends the `run` on this page (a host that loads a new version of the program calls it before
+## it starts the new one).
+pub fn unmount() -> () uses { Dom } {
+  dom <- Dom
+  dom.unmount()
+}
+
+## Its type says `Async`: a closure written inline would be inferred without it.
+fn until_unmounted() -> () uses { Dom, Async } {
+  dom <- Dom
+  dom.until_unmounted()
 }
 
 ## A step of a script that plays the part of the user (`play`).

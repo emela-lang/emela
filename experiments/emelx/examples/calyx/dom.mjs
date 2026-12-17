@@ -256,6 +256,30 @@ export function stop(slot) {
   post(slot, { kind: STOPPED });
 }
 
+// The `run` waiting to be unmounted (`untilUnmounted`), and whether `unmount` came first.
+let unmounted = null;
+let unmountEarly = false;
+
+export function untilUnmounted(signal) {
+  if (unmountEarly) {
+    unmountEarly = false;
+    return undefined;
+  }
+  return new Promise((resolve) => {
+    unmounted = resolve;
+    signal.addEventListener("abort", () => {
+      if (unmounted === resolve) unmounted = null;
+    });
+  });
+}
+
+export function unmount() {
+  const resolve = unmounted;
+  unmounted = null;
+  if (resolve) resolve();
+  else unmountEarly = true;
+}
+
 // The page as HTML. A hidden element and its children are left out, and the boxes Calyx puts
 // around components and regions (`calyx-slot`, `calyx-show`, `calyx-swap`, `calyx-each`,
 // `calyx-row`) show only their children.

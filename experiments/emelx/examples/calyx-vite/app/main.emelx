@@ -1,0 +1,67 @@
+import Std.Clock.{SystemClock}
+import Std.Console.{Console, SystemConsole}
+import Std.State.{State}
+import Calyx.{JsDom, Node, button, column, h1, input, label, row, show, text}
+
+## How many times the button was clicked.
+type Count(n: Int)
+
+fn counter() {
+  Calyx.component(Count(n: 0), || {
+    c <- State[Count]
+    <row>
+      <label>count: #{c.get().n}</label>
+      <button on_click={|| c.update(|x| Count(n: x.n + 1))}>+1</button>
+    </row>
+  })
+}
+
+## What is typed in the field.
+type Greeting(name: String)
+
+fn greeter() {
+  Calyx.component(Greeting(name: ""), || {
+    g <- State[Greeting]
+    <row>
+      <input value={g.get().name} placeholder="your name" on_input={|t| g.set(Greeting(name: t))} />
+      <label>hello, #{if g.get().name == "" { "stranger" } else { g.get().name }}</label>
+    </row>
+  })
+}
+
+## Whether the details are shown.
+type Fold(open: Bool)
+
+fn app[R]() -> Node[R] {
+  Calyx.component(Fold(open: False), || {
+    f <- State[Fold]
+    <column class="demo">
+      <h1>Calyx on Vite</h1>
+      <counter />
+      <greeter />
+      <button on_click={|| f.update(|x| Fold(open: !x.open))}>details</button>
+      <show visible={f.get().open}>
+        <label>edit app/main.emelx and save: the page follows</label>
+      </show>
+    </column>
+  })
+}
+
+## Starts the app on the page (`virtual:calyx/client`). Returns when `unmount` is called.
+@export(js, "start")
+pub fn start() {
+  with SystemClock, JsDom { Calyx.run(app()) }
+}
+
+## Ends the app that `start` started, before a new build of it starts.
+@export(js, "unmount")
+pub fn unmount() {
+  with JsDom { Calyx.unmount() }
+}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    console.print_line("serve this app with vite (see README.md)")
+  }
+}

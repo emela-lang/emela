@@ -1,0 +1,11 @@
+{
+  "name": "vite-plugin-calyx",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Builds a Calyx app with emela and hands it to Vite (experimental)",
+  "type": "module",
+  "exports": "./index.mjs",
+  "peerDependencies": {
+    "vite": ">=6"
+  }
+}

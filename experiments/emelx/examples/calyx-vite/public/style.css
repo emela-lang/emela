@@ -1,0 +1,52 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  padding: 24px 16px;
+  background: Canvas;
+  color: CanvasText;
+}
+calyx-slot,
+calyx-show {
+  display: contents;
+}
+/* `display: contents` would win over the `hidden` attribute. */
+calyx-show[hidden] {
+  display: none;
+}
+.demo {
+  max-width: 640px;
+  margin: 0 auto;
+}
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+  border-radius: 8px;
+}
+.demo.column {
+  border: none;
+  gap: 16px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+button {
+  font: inherit;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, CanvasText 30%, transparent);
+  background: color-mix(in srgb, CanvasText 6%, Canvas);
+  color: inherit;
+  cursor: pointer;
+}
+h1 {
+  margin: 0;
+}
