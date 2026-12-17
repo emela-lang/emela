@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build --ssr --outDir dist-ssr && node prerender.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {

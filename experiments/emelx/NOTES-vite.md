@@ -76,3 +76,25 @@ Calyx を写さずに使う方法
   - 同じ親の中で前に部品や要素を足すと，後ろの兄弟の場所がずれる．ずれた先の部品と状態の形が同じなら，別の部品の状態を受け取る（同じ型の counter を 2 つ並べて前に 1 つ足すと，新しい方が古い 1 つ目の値をもらう）．形が違えば初期値になる
   - リストの中身の型や，初期値と別の variant の中身の型が変わっても気づかない（`List[Int]` を `List[String]` にしたが初期値が `[]`，など）．そのときは古い値がそのまま渡り，表示か処理がおかしくなる．Int と Float も区別しない．確かに見分けるには，コンパイラが型の指紋を値か部品に付ける必要がある（コンパイラは変えない決まりなので，提案に留める）
   - 部品の外の状態（`State.run` を部品の外で回すもの）は持ち越さない．Calyx の部品の状態だけ
+
+## 3. SSR
+
+### 第 1 段：Node.js で描いた HTML を返し，ブラウザは描き直して差し替える
+
+- Calyx の host の入口（`draw` などには触れていない）
+  - `Calyx.render(app) -> String`：`run` と同じく根に描き，描き終わるのを待って（`Dom.until_settled`），ページを HTML にして返す．返る前に `hosted` の group が部品を中断する
+  - 「描き終わった」は host が決める．`dom.mjs` の `untilSettled` は，event loop の 3 回続けての番でページへの仕事（節点の生成，書き込み，出し入れ，mailbox を開く）が無ければ解く．runtime は仕事の途中でも時々 event loop に戻るので（`[target.js.event-loop]`），1 回では足りない．部品が起動時に待つ処理（`<spawn>` の `sleep` など）は待たない．その間の描画は HTML に入らない
+  - `Dom.markup()`：`html()`（台本用．Calyx の箱と隠れた要素を省く）と違い，箱（`calyx-slot` など），`hidden`，属性をそのまま出す．ブラウザで描き直したものと同じ形になる
+  - `Calyx.run` は描き終わるのを待ってから `Dom.drawn()` を呼ぶ．根（`#app`）に `data-calyx-ssr` が付いたページでは，`dom.mjs` の `root()` がページの外に別の根を作ってそこへ描かせ，`drawn()` でページの根と 1 回の `replaceWith` で差し替える．描きかけのページは見えない
+- plugin
+  - 開発サーバの middleware が `/` と `/index.html` を受け，`index.html` を Vite に通し，`calyx:app` を `ssrLoadModule` で読んで `render()` を呼び，`<div id="app"></div>` に入れて `data-calyx-ssr` を付ける．アプリが `render` を export しないときは何もしない（option `ssr: false` で止められる）
+  - `dom.mjs` の Node.js の DOM は process に 1 つなので，`render` は 1 つずつ走らせる
+  - `.emelx` を書き換えると，ブラウザ用と SSR 用の 2 つの環境に通知が来る．ビルドは通知の時刻ごとに 1 回にまとめる
+  - `vite build --ssr` で Node.js 用の bundle（`dist-ssr/main.js`）を作る．入口は Emela の出力の `main.mjs`．`--ssr calyx:app` と書くと，Vite が plugin より先に path として読んでしまうので，plugin が `config` で入口を置き換える
+  - 例のアプリの `npm run build`：ブラウザ用の `vite build`，`vite build --ssr`，`prerender.mjs`（`render()` の HTML を `dist/index.html` に入れる）．build 時に 1 回描く形（静的な HTML）．要求ごとに描く server は作っていない（`dist-ssr/main.js` の `render` を呼べば書ける）
+- 確かめたこと
+  - `curl localhost:5291/`：`<div id="app" data-calyx-ssr>` の中に描いた HTML が入る．`.emelx` を書き換えると，次の `curl` は新しい HTML を返し，ブラウザは HMR で追う（読み込み直さない）
+  - terminal-browser：ページを開いた後の `#app` は `data-calyx-ssr` が外れた新しい根で，その `innerHTML` は SSR の HTML と同じ（listener の印 `data-click` を除く）．クリックも効く
+  - `npm run build` の後 `vite preview`：`dist/index.html` に描いた HTML が入っていて，ブラウザで同じように動き出す
+  - 台本の出力は変わらない．`examples/calyx/index.html`（SSR なし）もそのまま動く
+- 見た目の切り替わりが無いことは，差し替えが `replaceWith` 1 回であること（その前後とも描き終わった DOM）で担保している．paint の記録までは取っていない

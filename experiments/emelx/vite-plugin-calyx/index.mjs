@@ -15,7 +15,7 @@
 // the `PATH`.
 
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,6 +27,8 @@ const RESOLVED_CLIENT = "\0" + CLIENT;
  * @param {object} options
  * @param {string} options.entry The Emela entry (`main.emelx`), relative to the Vite root.
  * @param {string} [options.emela] The `emela` command.
+ * @param {boolean} [options.ssr] Draw the page on Node.js in development (default: true when the
+ *   app exports `render`).
  */
 export default function calyx(options) {
   const emela = options.emela ?? process.env.EMELA ?? "emela";
@@ -70,6 +72,16 @@ export default function calyx(options) {
     return lastError;
   }
 
+  let builtAt = null;
+  let built = null;
+  function buildFor(timestamp) {
+    if (timestamp !== builtAt) {
+      builtAt = timestamp;
+      built = build();
+    }
+    return built;
+  }
+
   const isSource = (file) =>
     (file.endsWith(".emel") || file.endsWith(".emelx")) && !file.startsWith(outDir);
 
@@ -82,7 +94,18 @@ export default function calyx(options) {
       const project = findProject(path.dirname(entry));
       sourceDir = project ? path.join(project, "src") : path.dirname(entry);
       outDir = path.join(project ?? path.dirname(entry), "target", "emela", "js");
+      // `vite build --ssr` (or `--ssr calyx:app`) bundles the program for Node.js: its entry is
+      // the built `main.mjs`, whose `render` draws the page. Vite reads a string given to `--ssr`
+      // as a path before any plugin sees it, so the entry is given here instead.
+      const ssrBuild = config.build?.ssr === true || config.build?.ssr === APP;
       return {
+        ...(ssrBuild && {
+          build: {
+            ssr: true,
+            copyPublicDir: false,
+            rollupOptions: { input: path.join(outDir, "main.mjs") },
+          },
+        }),
         server: {
           // The plugin builds again from the sources; the files Emela writes are not watched.
           watch: { ignored: ["**/target/emela/**"] },
@@ -102,6 +125,21 @@ export default function calyx(options) {
       // Watch the files behind symbolic links too, by their own paths (only those files: the
       // rest of the directory they are in is not part of the app).
       for (const file of linkedFiles(sourceDir)) s.watcher.add(file);
+
+      // SSR: the page (`index.html`) comes with the app drawn into its root on Node.js.
+      if (options.ssr === false) return;
+      s.middlewares.use(async (req, res, next) => {
+        const url = req.url?.split("?")[0];
+        if (req.method !== "GET" || (url !== "/" && url !== "/index.html")) return next();
+        try {
+          const page = await ssrPage(s, url);
+          if (page === null) return next();
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.end(page);
+        } catch (e) {
+          next(e);
+        }
+      });
     },
 
     async buildStart() {
@@ -121,13 +159,14 @@ export default function calyx(options) {
     },
 
     // A source changed: build again, and let the modules Emela wrote go through Vite's HMR.
-    async hotUpdate({ file, modules }) {
+    async hotUpdate({ file, modules, timestamp }) {
       if (!isSource(file) && !isLinkedSource(file, sourceDir)) return modules;
       // A change behind a symbolic link is reported twice, through the link and through the
       // file it points to (watched in `configureServer`); only the second counts.
       if (isLink(file)) return [];
-      if (this.environment.name === "client") await build();
-      else await running;
+      // Each environment (the browser's, the server's for SSR) gets the change; one build serves
+      // them all.
+      await buildFor(timestamp);
       if (lastError) return [];
       const graph = this.environment.moduleGraph;
       const built = [];
@@ -140,6 +179,33 @@ export default function calyx(options) {
       return built;
     },
   };
+}
+
+// The page with the app drawn into it, or `null` when the app has no `render`. Renders one at a
+// time: the DOM of `dom.mjs` on Node.js is one per process.
+let rendering = Promise.resolve();
+
+async function ssrPage(server, url) {
+  const file = path.join(server.config.root, "index.html");
+  const template = await server.transformIndexHtml(url, readFileSync(file, "utf8"));
+  const result = rendering.then(async () => {
+    const app = await server.ssrLoadModule(APP);
+    if (typeof app.render !== "function") return null;
+    return await app.render();
+  });
+  rendering = result.catch(() => {});
+  const html = await result;
+  return html === null ? null : fill(template, html);
+}
+
+/**
+ * Puts the HTML drawn by the app's `render` into the root of the page (`<div id="app"></div>`)
+ * and marks the root so that Calyx in the browser starts over it.
+ */
+export function fill(template, html) {
+  const root = /<div id="app"([^>]*)><\/div>/;
+  if (!root.test(template)) throw new Error('calyx: the page has no `<div id="app"></div>`');
+  return template.replace(root, (_, attrs) => `<div id="app"${attrs} data-calyx-ssr>${html}</div>`);
 }
 
 // Starts the app, and in development replaces it with each new build. The old app is unmounted

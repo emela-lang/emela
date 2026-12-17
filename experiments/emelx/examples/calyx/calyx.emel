@@ -1003,6 +1003,14 @@ pub effect Dom {
   suspend fn until_unmounted() -> ()
   ## Ends the `run` that waits in `until_unmounted`.
   fn unmount() -> ()
+  ## Waits until what was started is drawn: the host sees no work on the page for a while.
+  suspend fn until_settled() -> ()
+  ## The page as HTML for a browser to start from (`render`): every node, the boxes Calyx puts
+  ## around components and regions and hidden ones included.
+  fn markup() -> String
+  ## Called once the page is drawn (`run`). Where the root was drawn aside because the page came
+  ## with HTML drawn by `render`, the root takes the place of that HTML.
+  fn drawn() -> ()
 }
 
 @external(js, "./dom.mjs", "subscribe")
@@ -1093,6 +1101,15 @@ suspend fn js_until_unmounted() -> ()
 @external(js, "./dom.mjs", "unmount")
 fn js_unmount() -> ()
 
+@external(js, "./dom.mjs", "untilSettled")
+suspend fn js_until_settled() -> ()
+
+@external(js, "./dom.mjs", "markup")
+fn js_markup() -> String
+
+@external(js, "./dom.mjs", "drawn")
+fn js_drawn() -> ()
+
 @external(js, "./dom.mjs", "typeText")
 fn js_type_text(slot: Int, id: Int, value: String) -> ()
 
@@ -1137,6 +1154,12 @@ pub handler JsDom: Dom {
     resume(())
   }
   fn unmount() { js_unmount() }
+  suspend fn until_settled(resume) {
+    js_until_settled()
+    resume(())
+  }
+  fn markup() { js_markup() }
+  fn drawn() { js_drawn() }
 }
 
 # The host.
@@ -1159,7 +1182,29 @@ fn trace(line: String) -> () uses { State[Host] } {
 ## Runs `app`, a component, in the root of the page, until `unmount` is called. Then the
 ## components are interrupted, their state is dropped, and the root is left empty.
 pub fn run[R](app: Node[R]) -> () uses { Dom, Async, R } {
-  hosted(app, || until_unmounted())
+  hosted(app, || on_page())
+}
+
+fn on_page() -> () uses { Dom, Async } {
+  dom <- Dom
+  dom.until_settled()
+  dom.drawn()
+  dom.until_unmounted()
+}
+
+## Draws `app` as `run` does, waits until it is drawn, and returns the page as HTML (`markup`).
+## Then the components are interrupted. On a server, a browser is sent this HTML and starts the
+## same app over it with `run`.
+pub fn render[R](app: Node[R]) -> String uses { Dom, Async, R } {
+  (_, page) = State.run("", || { hosted(app, || take_page()) })
+  page
+}
+
+fn take_page() -> () uses { Dom, State[String], Async } {
+  dom <- Dom
+  page <- State[String]
+  dom.until_settled()
+  page.set(dom.markup())
 }
 
 ## Ends the `run` on this page (a host that loads a new version of the program calls it before
@@ -1167,12 +1212,6 @@ pub fn run[R](app: Node[R]) -> () uses { Dom, Async, R } {
 pub fn unmount() -> () uses { Dom } {
   dom <- Dom
   dom.unmount()
-}
-
-## Its type says `Async`: a closure written inline would be inferred without it.
-fn until_unmounted() -> () uses { Dom, Async } {
-  dom <- Dom
-  dom.until_unmounted()
 }
 
 ## A step of a script that plays the part of the user (`play`).

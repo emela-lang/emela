@@ -135,23 +135,70 @@ function post(slot, event) {
   mailboxes.get(slot)?.put(event);
 }
 
+// A page that came with HTML drawn by `Calyx.render` marks its root `data-calyx-ssr`. Then the
+// app is drawn into a root aside, off the page, which takes the place of that HTML once it is
+// drawn (`drawn`): the page never shows a half-drawn app.
+let aside = null;
+
 export function root() {
-  if (browser) return document.getElementById("app") ?? document.body;
+  if (browser) {
+    const page = document.getElementById("app") ?? document.body;
+    if (!page.hasAttribute("data-calyx-ssr")) return page;
+    if (aside === null) {
+      aside = document.createElement(page.tagName);
+      aside.id = page.id;
+    }
+    return aside;
+  }
   fakeRoot ??= new FakeNode("div");
   return fakeRoot;
 }
 
+export function drawn() {
+  if (aside === null) return;
+  document.getElementById("app").replaceWith(aside);
+  aside = null;
+}
+
+// Work on the page, for `untilSettled`.
+let activity = 0;
+
+// Resolves once three turns of the event loop in a row did no work on the page. The runtime
+// gives the event loop back now and then while it works (`[target.js.event-loop]`), so one quiet
+// turn is not enough.
+export function untilSettled(signal) {
+  return new Promise((resolve) => {
+    let seen = activity;
+    let quiet = 0;
+    const later = globalThis.setImmediate ?? ((f) => setTimeout(f, 0));
+    const tick = () => {
+      if (signal.aborted) return;
+      if (activity === seen) quiet++;
+      else {
+        seen = activity;
+        quiet = 0;
+      }
+      if (quiet >= 3) resolve();
+      else later(tick);
+    };
+    later(tick);
+  });
+}
+
 export function element(tag) {
+  activity++;
   counts.made++;
   return browser ? document.createElement(tag) : new FakeNode(tag);
 }
 
 export function textNode(value) {
+  activity++;
   counts.made++;
   return browser ? document.createTextNode(value) : new FakeNode(null, value);
 }
 
 export function setText(node, value) {
+  activity++;
   counts.written++;
   if (browser) node.data = value;
   else node.text = value;
@@ -160,6 +207,7 @@ export function setText(node, value) {
 // `value` is the property (what a text field shows), set only when it differs so that the
 // caret of a field being typed in does not move.
 export function setProp(node, name, value) {
+  activity++;
   counts.written++;
   if (name === "class") node.className = value;
   else if (name === "value") {
@@ -172,25 +220,30 @@ export function setProp(node, name, value) {
 }
 
 export function setHidden(node, hidden) {
+  activity++;
   counts.written++;
   node.hidden = hidden;
 }
 
 export function append(parent, child) {
+  activity++;
   counts.placed++;
   parent.appendChild(child);
 }
 
 export function replace(old, node) {
+  activity++;
   counts.replaced++;
   old.replaceWith(node);
 }
 
 export function clear(node) {
+  activity++;
   node.replaceChildren();
 }
 
 export function open(slot) {
+  activity++;
   const old = mailboxes.get(slot);
   if (old) unsubscribe(old);
   const mail = new Mailbox(slot);
@@ -361,6 +414,25 @@ function show(node) {
     return `<input${cls}${extra}${input}>`;
   }
   return `<${node.tag}${cls}${click}>${inner}</${node.tag}>`;
+}
+
+// The page as HTML for a browser to start from: unlike `html`, every node, with the boxes of
+// Calyx, hidden elements (`hidden`) and the attributes as they are.
+export function markup() {
+  if (browser) return root().innerHTML;
+  return root().children.map(full).join("");
+}
+
+function full(node) {
+  if (node.tag === null) return escape(node.text);
+  const attrs = [];
+  if (node.className) attrs.push(` class="${escape(node.className)}"`);
+  for (const [k, v] of Object.entries(node.attrs)) attrs.push(` ${k}="${escape(v)}"`);
+  if (node.tag === "input" && node.value) attrs.push(` value="${escape(node.value)}"`);
+  if (node.hidden) attrs.push(" hidden");
+  const open = `<${node.tag}${attrs.join("")}>`;
+  if (node.tag === "input") return open;
+  return `${open}${node.children.map(full).join("")}</${node.tag}>`;
 }
 
 function escape(text) {

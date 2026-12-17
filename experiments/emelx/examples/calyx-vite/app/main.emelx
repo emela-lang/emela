@@ -59,6 +59,13 @@ pub fn unmount() {
   with JsDom { Calyx.unmount() }
 }
 
+## The page as HTML, drawn on the server (`vite-plugin-calyx` in development, `prerender.mjs`
+## after a build). The browser starts the app over it with `start`.
+@export(js, "render")
+pub fn render() -> String {
+  with SystemClock, JsDom { Calyx.render(app()) }
+}
+
 fn main() {
   with SystemConsole {
     console <- Console
