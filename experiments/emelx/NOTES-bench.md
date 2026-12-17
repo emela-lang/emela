@@ -40,3 +40,24 @@ cd jfb/webdriver-ts && npm run bench -- --headless --chromeBinary "$CHROME" --fr
 - jfb の根の `npm ci` は registry の時間切れで失敗した．根の依存は lint と CLI のためで，runner とサーバーには要らない．`webdriver-ts` は依存の衝突があり `--legacy-peer-deps` が要る
 - jfb のサーバーは `package-lock.json` の無いフレームワークを一覧（`/ls`）に出さない．依存の無い lock file を置いた
 - `emela build` は，symlink の `dom.mjs` をプロジェクトの外のファイルとして絶対パスで import し，出力に写さない．`build-calyx.sh` は `calyx.emel` と `dom.mjs` を写してからビルドする（写しは `.gitignore`）
+
+## 2. Calyx 版（`bench-jfb/calyx/main.emelx`）
+
+- 状態は `Bench(ids, labels, selected, next, seed)`．行の並びは `ids: List[Int]`，ラベルは `labels: Map[Int, String]`
+  - `<each>` の `render` は key ごとに 1 回，最初に渡された item で走る．後から変わるもの（ラベル，選ばれているか）は行の中で状態から読むしかない．行の id から引くので，ラベルを `Map` に分けた（`List` から探すと行ごとに行数ぶんかかる）
+- 行は `<tr class={選ばれていれば "danger"}>` と，`#{label_of(s.get(), id)}` を持つ `<a>`，消す `<a>`．行は key（id）で照合し，DOM は使い回さない
+- ラベルの乱数は jfb の単語の表から，状態に持つ seed の線形合同法で選ぶ（`Math.random` を使わない．ラベルの分布の違いは描画の量に効かない）
+- `tr`，`td`，`a`，`table`，`tbody`，`id` を持つ `button` は Calyx に無いので，`main.emelx` の中で `Calyx.Element` から作った
+
+### `<each>` を箱なしにした（`calyx.emel`，`dom.mjs`）
+
+前の `<each>` は `calyx-each` の箱の中に，行ごとの `calyx-row` の箱を並べていた．`<tbody>` の中では `tbody > tr` にならず，jfb の規則（と runner の検査）に合わない．行を親へ直接置くように変えた．
+
+- 一覧の終わりに空のテキストノードを置き，行はその前に並べる
+- 行は fragment に描き，できた節点を `Row.nodes`（`Array[DomNode]`）に持つ．並べ直しは host の `place(end, old, now)` が 1 回でする．old の位置が増える最長の列（LIS）に入る節点は動かさず，残りだけを `insertBefore` する．2 行の入れ替えは 2 回の移動で済む（前は 1000 行を外して付け直していた）．消えた行の節点もここで外す
+- 行の節点が後で変わりうるとき（行の thunk が状態を読む，行が fragment や一覧）は，前と同じく `calyx-row` の箱に入れる．箱なしで描くのは，状態を読まない `Element`，`Text`，部品だけ
+- Dom effect に `fragment`，`nodes`，`place` を足し，`clear` で箱を空にする並べ直しをやめた．`stats` に `removed` を足した
+- 台本（`emela run main.emelx`）の出力は前と同じ（117 行を diff）．`cargo gc test -p emela-driver markup` は通る
+- `tools/smoke.mjs calyx` の 12 項目と，runner の `--smoketest`（DOM の形を確かめる）が通る
+
+`emela fmt` を `calyx.emel` にかけた（前から整形されていない行が 2 つあった）．

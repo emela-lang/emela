@@ -18,9 +18,17 @@ class FakeNode {
     this.dataset = {};
     this.parent = null;
   }
+  get parentNode() {
+    return this.parent;
+  }
   appendChild(child) {
     child.remove();
     this.children.push(child);
+    child.parent = this;
+  }
+  insertBefore(child, next) {
+    child.remove();
+    this.children.splice(this.children.indexOf(next), 0, child);
     child.parent = this;
   }
   remove() {
@@ -51,7 +59,7 @@ const browser = typeof globalThis.document !== "undefined";
 // What the host did since the last `stats()`, for `Calyx.bench`: components woken by a write,
 // bindings run again (counted by Calyx), nodes made, writes to nodes, nodes put in a parent,
 // nodes replaced.
-const counts = { woken: 0, rerun: 0, made: 0, written: 0, placed: 0, replaced: 0 };
+const counts = { woken: 0, rerun: 0, made: 0, written: 0, placed: 0, replaced: 0, removed: 0 };
 // CPU time of this process where the host tells it (Node.js): unlike the time on the wall, it
 // does not grow when other processes take the CPU. Otherwise the time on the wall.
 function clock() {
@@ -189,6 +197,64 @@ export function clear(node) {
   node.replaceChildren();
 }
 
+export function fragment() {
+  return browser ? document.createDocumentFragment() : new FakeNode("#fragment");
+}
+
+export function nodes(node) {
+  return browser ? Array.from(node.childNodes) : [...node.children];
+}
+
+// Puts `now` before `end` with as few moves as it can: the nodes of `old` that keep their order
+// (a longest increasing run of their old places) stay where they are.
+export function place(end, old, now) {
+  const parent = end.parentNode;
+  const keep = new Set(now);
+  const at = new Map();
+  for (const node of old) {
+    if (keep.has(node)) at.set(node, at.size);
+    else {
+      counts.removed++;
+      node.remove();
+    }
+  }
+  const stay = stayers(now, at);
+  let next = end;
+  for (let i = now.length - 1; i >= 0; i--) {
+    const node = now[i];
+    if (!stay.has(node)) {
+      counts.placed++;
+      parent.insertBefore(node, next);
+    }
+    next = node;
+  }
+}
+
+// The nodes of `now` in a longest run whose old places (`at`) increase.
+function stayers(now, at) {
+  // tails[k]: the index in `now` of the last node of the best run of length k + 1 found so far.
+  const tails = [];
+  const before = new Array(now.length).fill(-1);
+  for (let i = 0; i < now.length; i++) {
+    const place = at.get(now[i]);
+    if (place === undefined) continue;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at.get(now[tails[mid]]) < place) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) before[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const stay = new Set();
+  for (let i = tails.length > 0 ? tails[tails.length - 1] : -1; i !== -1; i = before[i]) {
+    stay.add(now[i]);
+  }
+  return stay;
+}
+
 export function open(slot) {
   const old = mailboxes.get(slot);
   if (old) unsubscribe(old);
@@ -257,8 +323,8 @@ export function stop(slot) {
 }
 
 // The page as HTML. A hidden element and its children are left out, and the boxes Calyx puts
-// around components and regions (`calyx-slot`, `calyx-show`, `calyx-swap`, `calyx-each`,
-// `calyx-row`) show only their children.
+// around components and regions (`calyx-slot`, `calyx-show`, `calyx-swap`, `calyx-row`) show
+// only their children.
 export function html() {
   if (browser) return root().innerHTML;
   return show(root());

@@ -1,0 +1,306 @@
+import Std.Clock.{SystemClock}
+import Std.Map.{Map}
+import Std.State.{State}
+import Calyx.{Attr, Class, Element, JsDom, Node, OnClick, Prop, each, h1, text}
+
+# The keyed operations of js-framework-benchmark, in Calyx. The rows are matched by their id;
+# what changes in a row (its label, whether it is selected) is read from the state of the page.
+
+## The rows in their order, their labels by id, the selected id (0 for none), the next id and
+## the seed of the labels.
+type Bench(ids: List[Int], labels: Map[Int, String], selected: Int, next: Int, seed: Int)
+
+fn adjectives() -> List[String] {
+  [
+    "pretty",
+    "large",
+    "big",
+    "small",
+    "tall",
+    "short",
+    "long",
+    "handsome",
+    "plain",
+    "quaint",
+    "clean",
+    "elegant",
+    "easy",
+    "angry",
+    "crazy",
+    "helpful",
+    "mushy",
+    "odd",
+    "unsightly",
+    "adorable",
+    "important",
+    "inexpensive",
+    "cheap",
+    "expensive",
+    "fancy",
+  ]
+}
+
+fn colours() -> List[String] {
+  ["red", "yellow", "blue", "green", "pink", "brown", "purple", "brown", "white", "black", "orange"]
+}
+
+fn nouns() -> List[String] {
+  [
+    "table",
+    "chair",
+    "house",
+    "bbq",
+    "desk",
+    "car",
+    "pony",
+    "cookie",
+    "sandwich",
+    "burger",
+    "pizza",
+    "mouse",
+    "keyboard",
+  ]
+}
+
+## A pseudo-random number generator (a linear congruential one): the next seed.
+fn step(seed: Int) -> Int {
+  (seed * 75 + 74) % 65537
+}
+
+fn pick(words: List[String], seed: Int) -> String {
+  List.get(words, seed % List.length(words)) match {
+    Some(w) -> w
+    None    -> ""
+  }
+}
+
+## Adds `count` rows after the ones in `b`.
+fn build(b: Bench, count: Int) -> Bench {
+  (ids, labels, seed) = List.fold(List.range(0, count), ([], b.labels, b.seed), |acc, i| {
+    (ids, labels, s0) = acc
+    s1 = step(s0)
+    s2 = step(s1)
+    s3 = step(s2)
+    id = b.next + i
+    label = "#{pick(adjectives(), s1)} #{pick(colours(), s2)} #{pick(nouns(), s3)}"
+    ([id, ..ids], Map.insert(labels, id, label), s3)
+  })
+  Bench(
+    ids: List.append(b.ids, List.reverse(ids)),
+    labels:,
+    selected: b.selected,
+    next: b.next + count,
+    seed:,
+  )
+}
+
+fn cleared(b: Bench) -> Bench {
+  Bench(ids: [], labels: Map.empty(), selected: 0, next: b.next, seed: b.seed)
+}
+
+fn run(n: Int) -> () uses { State[Bench] } {
+  s <- State[Bench]
+  s.update(|b| build(cleared(b), n))
+}
+
+fn add() -> () uses { State[Bench] } {
+  s <- State[Bench]
+  s.update(|b| build(b, 1000))
+}
+
+fn update() -> () uses { State[Bench] } {
+  s <- State[Bench]
+  s.update(|b| {
+    (labels, _) = List.fold(b.ids, (b.labels, 0), |acc, id| {
+      (labels, i) = acc
+      if i % 10 == 0 {
+        (Map.update(labels, id, |l| Option.map(l, |x| "#{x} !!!")), i + 1)
+      } else {
+        (labels, i + 1)
+      }
+    })
+    Bench(labels:, ..b)
+  })
+}
+
+fn clear() -> () uses { State[Bench] } {
+  s <- State[Bench]
+  s.update(cleared)
+}
+
+fn swap_rows() -> () uses { State[Bench] } {
+  s <- State[Bench]
+  s.update(|b| {
+    if List.length(b.ids) > 998 {
+      a = List.get(b.ids, 1)
+      z = List.get(b.ids, 998)
+      (a, z) match {
+        (Some(x), Some(y)) -> {
+          ids = List.map(List.enumerate(b.ids), |p| {
+            (i, id) = p
+            if i == 1 {
+              y
+            } else if i == 998 {
+              x
+            } else {
+              id
+            }
+          })
+          Bench(ids:, ..b)
+        }
+        _ -> b
+      }
+    } else {
+      b
+    }
+  })
+}
+
+fn select(id: Int) -> () uses { State[Bench] } {
+  s <- State[Bench]
+  s.update(|b| Bench(selected: id, ..b))
+}
+
+fn remove(id: Int) -> () uses { State[Bench] } {
+  s <- State[Bench]
+  s.update(|b| Bench(ids: List.filter(b.ids, |x| x != id), labels: Map.remove(b.labels, id), ..b))
+}
+
+fn label_of(b: Bench, id: Int) -> String {
+  Map.get(b.labels, id) match {
+    Some(l) -> l
+    None    -> ""
+  }
+}
+
+# Elements of the page that Calyx does not have.
+
+fn el[R](
+  tag: String,
+  attrs: List[Attr[R]],
+  children: List[fn() -> Node[R] fails {} uses { R }],
+) -> Node[R] {
+  Element(tag:, attrs:, children:)
+}
+
+fn div[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  el("div", [Class(class)], children)
+}
+
+fn table[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  el("table", [Class(class)], children)
+}
+
+fn tbody[R](children: List[fn() -> Node[R] fails {} uses { R }] = []) -> Node[R] {
+  el("tbody", [], children)
+}
+
+fn tr[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  el("tr", [Class(class)], children)
+}
+
+fn td[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  el("td", [Class(class)], children)
+}
+
+fn a[R](
+  on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R },
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  el("a", [Class(class), OnClick(on_click)], children)
+}
+
+fn icon[R](class: fn() -> String fails {} uses { R } = || "") -> Node[R] {
+  el("span", [Class(class), Prop("aria-hidden", || "true")], [])
+}
+
+fn button[R](
+  id: fn() -> String fails {} uses { R },
+  on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R },
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  el(
+    "button",
+    [
+      Class(|| "btn btn-primary btn-block"),
+      Prop("type", || "button"),
+      Prop("id", id),
+      OnClick(on_click),
+    ],
+    children,
+  )
+}
+
+fn action[R](
+  id: fn() -> String fails {} uses { R },
+  on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R },
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  <div class="col-sm-6 smallpad">
+    <button id={id()} on_click={on_click()}>{Calyx.fragment(children)}</button>
+  </div>
+}
+
+fn app() {
+  Calyx.component(Bench(ids: [], labels: Map.empty(), selected: 0, next: 1, seed: 42), || {
+    s <- State[Bench]
+    <div class="container">
+      <div class="jumbotron">
+        <div class="row">
+          <div class="col-md-6"><h1>Calyx-"keyed"</h1></div>
+          <div class="col-md-6">
+            <div class="row">
+              <action id="run" on_click={|| run(1000)}>Create 1,000 rows</action>
+              <action id="runlots" on_click={|| run(10000)}>Create 10,000 rows</action>
+              <action id="add" on_click={add}>Append 1,000 rows</action>
+              <action id="update" on_click={update}>Update every 10th row</action>
+              <action id="clear" on_click={clear}>Clear</action>
+              <action id="swaprows" on_click={swap_rows}>Swap Rows</action>
+            </div>
+          </div>
+        </div>
+      </div>
+      <table class="table table-hover table-striped test-data">
+        <tbody>
+          <each
+            items={s.get().ids}
+            key={|id| "#{id}"}
+            render={|id| {
+              <tr class={if s.get().selected == id { "danger" } else { "" }}>
+                <td class="col-md-1">#{id}</td>
+                <td class="col-md-4"><a on_click={|| select(id)}>#{label_of(s.get(), id)}</a></td>
+                <td class="col-md-1">
+                  <a on_click={|| remove(id)}><icon class="glyphicon glyphicon-remove" /></a>
+                </td>
+                <td class="col-md-6"></td>
+              </tr>
+            }}
+          />
+        </tbody>
+      </table>
+      <icon class="preloadicon glyphicon glyphicon-remove" />
+    </div>
+  })
+}
+
+@export(js, "start")
+pub fn start() {
+  with SystemClock, JsDom { Calyx.run(app()) }
+}
+
+fn main() {
+  ()
+}
