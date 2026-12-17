@@ -298,10 +298,12 @@ handler Alive(slot: Int, at: DomNode, mail: Mailbox): Lifetime {
 enum Binding[R] {
   ## A child that read state, drawn as region `Int` at the node (a text node, or a box when it
   ## drew something else). Drawn again in place when it is run again, unless it is text both
-  ## times: then only the text changes.
-  ChildAt(Int, fn() -> Node[R] fails {} uses { R }, DomNode, Bool, List[String], List[Int])
-  ## A property of an element (`class`, `value`).
-  PropAt(String, fn() -> String fails {} uses { R }, DomNode, List[String], List[Int])
+  ## times: then only the text changes, and the page is written only if the text did. `Some` of
+  ## the text shown when it is text.
+  ChildAt(Int, fn() -> Node[R] fails {} uses { R }, DomNode, Option[String], List[String], List[Int])
+  ## A property of an element (`class`, `value`), with the value it has on the page. It is written
+  ## again only when the value changes.
+  PropAt(String, fn() -> String fails {} uses { R }, DomNode, String, List[String], List[Int])
   ## The `visible` of a `<show>`: its region, its box and whether it is shown.
   ShowAt(Int, fn() -> Bool fails {} uses { R }, DomNode, Bool, List[String], List[Int])
   ## The items of an `each`, its box and its rows.
@@ -464,11 +466,11 @@ fn draw_region[R](
   node match {
     Text(s) -> {
       t = dom.text_node(s)
-      (t, bind(numbered, ChildAt(id, child, t, True, reads, within)))
+      (t, bind(numbered, ChildAt(id, child, t, Some(s), reads, within)))
     }
     _ -> {
       box = dom.element("calyx-swap")
-      bound = bind(numbered, ChildAt(id, child, box, False, reads, within))
+      bound = bind(numbered, ChildAt(id, child, box, None, reads, within))
       (box, draw(slot, box, node, [id, ..within], bound))
     }
   }
@@ -591,7 +593,7 @@ fn draw_prop[R](
   if List.is_empty(reads) {
     acc
   } else {
-    bind(acc, PropAt(name, f, el, reads, within))
+    bind(acc, PropAt(name, f, el, value, reads, within))
   }
 }
 
@@ -638,7 +640,7 @@ fn inside(regions: List[Int], dropped: List[Int]) -> Bool {
 fn regions_of[R](b: Binding[R]) -> List[Int] {
   b match {
     ChildAt(_, _, _, _, _, within) -> within
-    PropAt(_, _, _, _, within)     -> within
+    PropAt(_, _, _, _, _, within)  -> within
     ShowAt(_, _, _, _, _, within)  -> within
     EachAt(_, _, _, _, within)     -> within
   }
@@ -654,14 +656,18 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
     ()
   }
   b match {
-    ChildAt(id, f, node, was_text, reads, within) where read(reads, name) -> {
+    ChildAt(id, f, node, shown, reads, within) where read(reads, name) -> {
       take_reads()
       now = f()
       again = take_reads()
-      now match {
-        Text(s) where was_text -> {
-          dom.set_text(node, s)
-          bind(acc, ChildAt(id, f, node, True, again, within))
+      (now, shown) match {
+        (Text(s), Some(old)) -> {
+          if s != old {
+            dom.set_text(node, s)
+          } else {
+            ()
+          }
+          bind(acc, ChildAt(id, f, node, Some(s), again, within))
         }
         _ -> {
           gone = Drawn(dropped: [id, ..acc.dropped], shaped: True, ..acc)
@@ -671,18 +677,26 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
         }
       }
     }
-    PropAt(prop, f, node, reads, within) where read(reads, name) -> {
+    PropAt(prop, f, node, old, reads, within) where read(reads, name) -> {
       take_reads()
       value = f()
       again = take_reads()
-      dom.set_prop(node, prop, value)
-      bind(acc, PropAt(prop, f, node, again, within))
+      if value != old {
+        dom.set_prop(node, prop, value)
+      } else {
+        ()
+      }
+      bind(acc, PropAt(prop, f, node, value, again, within))
     }
     ShowAt(id, f, box, was, reads, within) where read(reads, name) -> {
       take_reads()
       on = f()
       again = take_reads()
-      dom.set_hidden(box, !on)
+      if on != was {
+        dom.set_hidden(box, !on)
+      } else {
+        ()
+      }
       Drawn(shaped: acc.shaped || on != was, ..bind(acc, ShowAt(id, f, box, on, again, within)))
     }
     EachAt(f, box, rows, reads, within) where read(reads, name) -> {
@@ -706,7 +720,7 @@ fn subscribe_reads[R](mail: Mailbox, bindings: List[Binding[R]]) -> () uses { Do
 fn reads_of[R](b: Binding[R]) -> List[String] {
   b match {
     ChildAt(_, _, _, _, reads, _) -> reads
-    PropAt(_, _, _, reads, _)     -> reads
+    PropAt(_, _, _, _, reads, _)  -> reads
     ShowAt(_, _, _, _, reads, _)  -> reads
     EachAt(_, _, _, reads, _)     -> reads
   }
