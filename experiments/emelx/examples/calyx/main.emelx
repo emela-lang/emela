@@ -2,6 +2,7 @@ import Std.Console.{Console, SystemConsole}
 import Std.Deferred.{Deferred}
 import Std.Clock.{Clock, SystemClock, TestClock}
 import Std.Instant
+import Std.Process.{Args, SystemArgs}
 import Std.State.{State}
 import Calyx.{
   Click,
@@ -9,7 +10,10 @@ import Calyx.{
   JsDom,
   Node,
   Type,
+  Report,
+  Step,
   Wait,
+  bench,
   button,
   column,
   each,
@@ -252,6 +256,49 @@ pub fn start() {
 }
 
 ## Runs `body` on the DOM of `dom.mjs` (Node.js) with a virtual clock.
+## A load for `bench`: a count, and a list of `rows` rows, each a component with a state of its
+## own.
+type Board(count: Int, cells: List[Int])
+
+fn board(rows: Int) {
+  Calyx.component(Board(count: 0, cells: List.range(0, rows)), || {
+    b <- State[Board]
+    <column>
+      <p>count: #{b.get().count}</p>
+      <button on_click={|| b.update(|x| Board(count: x.count + 1, cells: x.cells))}>+1</button>
+      <each items={b.get().cells} key={|n| "#{n}"} render={|n| <cell n={n} />} />
+    </column>
+  })
+}
+
+type Cell(hits: Int)
+
+fn cell[R](n: fn() -> Int fails {} uses { R }) -> Node[R] {
+  Calyx.component(Cell(hits: 0), || {
+    c <- State[Cell]
+    <row>
+      <label>#{n()}: #{c.get().hits}</label>
+      <button on_click={|| c.update(|x| Cell(hits: x.hits + 1))}>hit</button>
+    </row>
+  })
+}
+
+## `emela run main.emelx bench`: what the host does for writes to the parent and to one row.
+fn bench_scene(rows: Int) -> () uses { Console, Async } {
+  times = |step: Step, n: Int| List.map(List.range(0, n), |_| step)
+  scene("bench #{rows} rows", || {
+    bench(
+      board(rows),
+      List.flatten([
+        times(Click(0, 0), 20),
+        [Report("parent x20")],
+        times(Click(rows / 2 + 1, 0), 20),
+        [Report("one row x20")],
+      ]),
+    )
+  })
+}
+
 fn scene(title: String, body: fn() -> () fails {} uses { Console, Clock, Dom, Async })
   uses { Console, Async } {
   console <- Console
@@ -262,6 +309,18 @@ fn scene(title: String, body: fn() -> () fails {} uses { Console, Clock, Dom, As
 }
 
 fn main() {
+  with SystemConsole, SystemArgs {
+    args <- Args
+    if List.any(args.list(), |a| a == "bench") {
+      bench_scene(100)
+      bench_scene(500)
+    } else {
+      scenes()
+    }
+  }
+}
+
+fn scenes() -> () uses { Console, Async } {
   with SystemConsole {
     scene("counter", || {
       play(counter(name: || "n", step: || 2), [Click(0, 0), Click(0, 1), Click(0, 1)])

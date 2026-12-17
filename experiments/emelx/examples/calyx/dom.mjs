@@ -2,7 +2,8 @@
 // (Node.js, for `emela run` and the tests), a small DOM of its own that prints itself as HTML.
 //
 // The host keeps a mailbox for each component on the page, by slot. A click goes to the mailbox
-// of the component that drew the button; a write to a state goes to every mailbox. `nextEvent`
+// of the component that drew the button; a write to a state goes to the mailboxes of the
+// components that read it (`subscribe`). `nextEvent`
 // hands a component its events one at a time.
 
 class FakeNode {
@@ -46,6 +47,32 @@ class FakeNode {
 }
 
 const browser = typeof globalThis.document !== "undefined";
+
+// What the host did since the last `stats()`, for `Calyx.bench`: components woken by a write,
+// bindings run again (counted by Calyx), nodes made, writes to nodes, nodes put in a parent,
+// nodes replaced.
+const counts = { woken: 0, rerun: 0, made: 0, written: 0, placed: 0, replaced: 0 };
+// CPU time of this process where the host tells it (Node.js): unlike the time on the wall, it
+// does not grow when other processes take the CPU. Otherwise the time on the wall.
+function clock() {
+  const cpu = globalThis.process?.cpuUsage?.();
+  if (cpu) return (cpu.user + cpu.system) / 1000;
+  return globalThis.performance?.now() ?? Date.now();
+}
+let since = clock();
+
+export function count(kind) {
+  counts[kind] = (counts[kind] ?? 0) + 1;
+}
+
+export function stats() {
+  const now = clock();
+  const line = Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(" ");
+  const ms = (now - since).toFixed(1);
+  for (const k of Object.keys(counts)) counts[k] = 0;
+  since = now;
+  return `${line} ms=${ms}`;
+}
 let fakeRoot = null;
 
 // The mailboxes of the components on the page, by slot. A mailbox keeps the events nobody waits
@@ -55,6 +82,8 @@ class Mailbox {
     this.slot = slot;
     this.events = [];
     this.waiter = null;
+    // The names of the states this component read (`subscribe`).
+    this.names = new Set();
   }
   put(event) {
     const resolve = this.waiter;
@@ -65,6 +94,29 @@ class Mailbox {
 }
 
 const mailboxes = new Map();
+
+// The mailboxes of the components that read each state, by its name. A write goes only to them.
+const readers = new Map();
+
+export function subscribe(mail, name) {
+  if (mail.names.has(name)) return;
+  mail.names.add(name);
+  let set = readers.get(name);
+  if (!set) {
+    set = new Set();
+    readers.set(name, set);
+  }
+  set.add(mail);
+}
+
+function unsubscribe(mail) {
+  for (const name of mail.names) {
+    const set = readers.get(name);
+    set?.delete(mail);
+    if (set?.size === 0) readers.delete(name);
+  }
+  mail.names.clear();
+}
 
 // The tasks that keep child components (`keep` in `calyx.emel`), by slot, and the slots told to
 // stop before their task waited.
@@ -89,14 +141,17 @@ export function root() {
 }
 
 export function element(tag) {
+  counts.made++;
   return browser ? document.createElement(tag) : new FakeNode(tag);
 }
 
 export function textNode(value) {
+  counts.made++;
   return browser ? document.createTextNode(value) : new FakeNode(null, value);
 }
 
 export function setText(node, value) {
+  counts.written++;
   if (browser) node.data = value;
   else node.text = value;
 }
@@ -104,6 +159,7 @@ export function setText(node, value) {
 // `value` is the property (what a text field shows), set only when it differs so that the
 // caret of a field being typed in does not move.
 export function setProp(node, name, value) {
+  counts.written++;
   if (name === "class") node.className = value;
   else if (name === "value") {
     if (node.value !== value) node.value = value;
@@ -115,14 +171,17 @@ export function setProp(node, name, value) {
 }
 
 export function setHidden(node, hidden) {
+  counts.written++;
   node.hidden = hidden;
 }
 
 export function append(parent, child) {
+  counts.placed++;
   parent.appendChild(child);
 }
 
 export function replace(old, node) {
+  counts.replaced++;
   old.replaceWith(node);
 }
 
@@ -131,12 +190,15 @@ export function clear(node) {
 }
 
 export function open(slot) {
+  const old = mailboxes.get(slot);
+  if (old) unsubscribe(old);
   const mail = new Mailbox(slot);
   mailboxes.set(slot, mail);
   return mail;
 }
 
 export function close(mail) {
+  unsubscribe(mail);
   if (mailboxes.get(mail.slot) === mail) mailboxes.delete(mail.slot);
 }
 
@@ -162,7 +224,10 @@ export function click(slot, id) {
 }
 
 export function wrote(name) {
-  for (const mail of mailboxes.values()) mail.put({ kind: WROTE, text: name });
+  for (const mail of readers.get(name) ?? []) {
+    counts.woken++;
+    mail.put({ kind: WROTE, text: name });
+  }
 }
 
 export function nextEvent(mail, signal) {
