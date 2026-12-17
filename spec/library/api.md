@@ -454,6 +454,8 @@ A mapping from keys to values. Immutable and ordered by key (the Ord order) (`[l
 | `is_empty` | `is_empty[K, V](m: Map[K, V]) -> Bool` | Emela | Whether the map is empty |
 | `fold` | `fold[K, V, B](m: Map[K, V], from: B, f: fn(B, K, V) -> B) -> B` | Emela | Folds in key order |
 | `each` | `each[K, V](m: Map[K, V], f: fn(K, V) -> ()) -> ()` | Emela | Calls `f` on each pair in key order. Stops at the first failure |
+| `any` | `any[K, V](m: Map[K, V], f: fn(K, V) -> Bool) -> Bool` | Emela | Whether some pair gives True, in key order (stops when one is found) |
+| `all` | `all[K, V](m: Map[K, V], f: fn(K, V) -> Bool) -> Bool` | Emela | Whether all pairs give True, in key order (stops at False) |
 | `to_list` | `to_list[K, V](m: Map[K, V]) -> List[(K, V)]` | Emela | The pairs in key order |
 | `keys` / `values` | `(m: Map[K, V]) -> List[K]` / `List[V]` | Emela | In key order |
 | `map_values` | `map_values[K, V, W](m: Map[K, V], f: fn(V) -> W) -> Map[K, W]` | Emela | Applies `f` to the values |
@@ -475,6 +477,8 @@ A collection of values. Immutable and in Ord order. The contents are a `Map[A, (
 | `size` / `is_empty` | `(s: Set[A]) -> Int` / `Bool` | Emela | The number of elements / whether it is empty |
 | `fold` | `fold[A, B](s: Set[A], from: B, f: fn(B, A) -> B) -> B` | Emela | Folds in order |
 | `each` | `each[A](s: Set[A], f: fn(A) -> ()) -> ()` | Emela | Calls `f` on each element in order. Stops at the first failure |
+| `any` | `any[A](s: Set[A], f: fn(A) -> Bool) -> Bool` | Emela | Whether some element gives True, in order (stops when one is found) |
+| `all` | `all[A](s: Set[A], f: fn(A) -> Bool) -> Bool` | Emela | Whether all give True, in order (stops at False) |
 | `to_list` | `to_list[A](s: Set[A]) -> List[A]` | Emela | Lists in order |
 | `filter` | `filter[A](s: Set[A], f: fn(A) -> Bool) -> Set[A]` | Emela | The elements for which `f` is True |
 | `union` | `union[A: Ord](a: Set[A], b: Set[A]) -> Set[A]` | Emela | The union |
