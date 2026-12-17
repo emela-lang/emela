@@ -50,7 +50,7 @@
 
 ## 守ること
 
-- push しない．PR も issue も作らない．コミットはこのブランチにローカルで積んでよい
+- push しない．PR も issue も作らない．コミットはこのブランチにローカルで積んでよい（2026-12-17 に本人の判断で `emela-lang/emela` のブランチ `experiment-emelx` へ push した．PR は作らない）
 - `spec/` と `tools/spec` は書き換えない（写しなので）．仕様に書くべきことは `NOTES.md` に書く
 - Cargo は `cargo gc` 経由で動かす（`cargo gc build`，`cargo gc test`）
 - 既存のテストを壊さない．`.emel` の挙動は変えない

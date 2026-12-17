@@ -1,6 +1,6 @@
 # 引き継ぎ（2026-12-17 時点）
 
-ブランチ `experiment/emelx-2`（ローカルのハードフォーク．push しない）．前提は `BRIEF.md`，経緯と結果は `NOTES.md`．この文書は「今どこにいて，次に何をするか」だけを書く．
+ブランチ `experiment/emelx-2`（ハードフォーク．2026-12-17 に `emela-lang/emela` の `experiment-emelx` として push した．main には戻さない）．試す人向けの入口は `README.md`．前提は `BRIEF.md`，経緯と結果は `NOTES.md`．この文書は「今どこにいて，次に何をするか」だけを書く．
 
 ## 今の状態
 
@@ -49,7 +49,7 @@
 
 ## 決まりごと（BRIEF.md と同じ）
 
-- push しない．PR も issue も作らない
+- push は本人が頼んだときだけ（`origin` の `experiment-emelx` へ）．PR も issue も作らない
 - `spec/` と `tools/spec` は書き換えない．仕様に書くべきことは `NOTES.md` に書く
 - Cargo は `cargo gc` 経由
 - `.emel` の既存の挙動を変えるときは，理由を `NOTES.md` に書く．既存のテストを壊さない
