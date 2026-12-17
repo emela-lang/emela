@@ -8,11 +8,15 @@ import Calyx.{
   Dom,
   JsDom,
   Node,
+  Type,
   Wait,
   button,
   column,
+  each,
   h1,
+  input,
   label,
+  p,
   play,
   row,
   show,
@@ -129,6 +133,101 @@ fn expire(ms: Int) -> () uses { Clock, Deferred[Reason] } {
   Calyx.close(Expired)
 }
 
+## A todo list. The rows are matched by the id of their todo, so a row keeps its `mark` (a
+## component with a state of its own) when the list is reordered, and loses it when its todo
+## is removed. The last child is drawn again whenever the list is written; the `mark` in it
+## starts again each time.
+type Todo(id: Int, title: String)
+
+type Todos(items: List[Todo], next: Int)
+
+fn todos[R]() -> Node[R] {
+  Calyx.component(
+    Todos(items: [Todo(id: 1, title: "milk"), Todo(id: 2, title: "eggs")], next: 3),
+    || {
+      t <- State[Todos]
+      <column>
+        <label>#{List.length(t.get().items)} to do</label>
+        <adder on_add={add_todo} />
+        <row>
+          <button on_click={|| t.update(|x| Todos(items: List.reverse(x.items), next: x.next))}>
+            reverse
+          </button>
+        </row>
+        <each
+          items={t.get().items}
+          key={|x| "#{x.id}"}
+          render={|x| {
+            <row>
+              <mark title={x.title} />
+              <button on_click={|| remove_todo(x.id)}>x</button>
+            </row>
+          }}
+        />
+        {if List.is_empty(t.get().items) {
+          <row>
+            <p>nothing to do</p>
+            <mark title={"rest"} />
+          </row>
+        } else {
+          <button on_click={|| t.update(|x| Todos(items: [], next: x.next))}>clear</button>
+        }}
+      </column>
+    },
+  )
+}
+
+fn add_todo(title: String) -> () uses { State[Todos] } {
+  t <- State[Todos]
+  t.update(|x| {
+    Todos(items: List.append(x.items, [Todo(id: x.next, title:)]), next: x.next + 1)
+  })
+}
+
+## What is typed in `adder` and not added yet.
+type Draft(text: String)
+
+## A text field and a button that passes what was typed to `on_add`. The draft is the state of
+## this component, so typing draws again only the field and the button, not the list around it.
+fn adder[R](on_add: fn() -> (fn(String) -> () fails {} uses { R }) fails {} uses { R }) -> Node[R] {
+  Calyx.component(Draft(text: ""), || {
+    d <- State[Draft]
+    <row>
+      <input value={d.get().text} placeholder="what to do" on_input={|text| d.set(Draft(text:))} />
+      <button on_click={|| add_draft(on_add())}>add #{d.get().text}</button>
+    </row>
+  })
+}
+
+fn add_draft[R](add: fn(String) -> () fails {} uses { R }) -> () uses { State[Draft], R } {
+  d <- State[Draft]
+  text = d.get().text
+  if text != "" {
+    add(text)
+    d.set(Draft(text: ""))
+  } else {
+    ()
+  }
+}
+
+fn remove_todo(id: Int) -> () uses { State[Todos] } {
+  t <- State[Todos]
+  t.update(|x| Todos(items: List.filter(x.items, |y| y.id != id), next: x.next))
+}
+
+## A row's title with a check of its own.
+type Mark(done: Bool)
+
+fn mark[R](title: fn() -> String fails {} uses { R }) -> Node[R] {
+  Calyx.component(Mark(done: False), || {
+    m <- State[Mark]
+    <row>
+      <label>#{title()}#{if m.get().done { " (done)" } else { "" }}</label>
+      <button on_click={|| m.update(|x| Mark(done: !x.done))}>done</button>
+    </row>
+  })
+}
+
 ## The page of the browser: every example on one page.
 type Shell(title: String)
 
@@ -141,6 +240,7 @@ fn demo[R]() -> Node[{ Clock, R }] {
       <outer />
       <shelf />
       <inbox />
+      <todos />
     </column>
   })
 }
@@ -177,6 +277,22 @@ fn main() {
     })
     scene("closes itself", || {
       play(inbox(), [Wait(1000), Click(1, 0), Click(0, 0), Wait(5000), Click(0, 0)])
+    })
+    scene("todos", || {
+      play(
+        todos(),
+        [
+          Type(1, 0, "bread"),
+          Click(1, 1),
+          Click(2, 0),
+          Click(0, 0),
+          Click(0, 2),
+          Click(0, 7),
+          Click(1, 1),
+          Type(1, 0, "tea"),
+          Click(1, 1),
+        ],
+      )
     })
   }
 }

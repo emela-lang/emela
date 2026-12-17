@@ -846,6 +846,137 @@ snapshot の変わり方（`cargo gc test -p emela-types`）
 - `emela-types` 以外の crate の snapshot（推論した型の表示を含むもの）は 1 つも変わらなかった
 - 途中でディスクが一杯になり（`No space left on device`），本人の了承を得て他の worktree の `target/` を消してから流し直した
 
+# Calyx を AntiWebUI の手前まで進める（TASK-3A）
+
+2026-12-17．`TASK-3A.md` の 3 項目．順番は 3，1，2 に変えた（下の項 1 の「順番」）．
+
+## 1. イベントを宛先の部品へ直接届ける（TASK-3A の 3）
+
+結論
+
+- host（`dom.mjs`）が slot ごとに mailbox を持つ．クリックは描いた部品の mailbox に直接入る．`Wrote(name)` だけは全 mailbox に配る（どの部品が読んだかは部品しか知らない）
+- 根から木へ流す `relay`，`level`，`pump_shown`，`pump_hidden`，根の `Queue[Event]`，`pump_clicks` を消した
+- イベントのコードは `slot * 1000 + index` をやめ，`listen(node, slot, id)` の 2 つの Int にした．id は部品の中の連番（`Drawn.next`）で，`<show>` の region と同じ数え方．衝突しない
+- `emela run main.emelx` の出力は変える前と 1 文字も同じ（5 つの場面の出力を diff した）．`cargo gc test -p emela-driver markup` は通る
+
+順番
+
+- 項目 1（キー付きの一覧）は，描いた後で増える子の部品に event を届ける必要がある．放送の作りでは，子の Queue は鎖の各段の `with` の中にしか無く，後から段を足せない．capability はデータに入れて持てない（`[effect.escape]`）ので，部品の側で「slot から Queue への表」を作れない
+- 表を host に持たせれば，Emela の側は slot（Int）と mailbox（`@external type`）だけを持てばよい．そこで項目 3 を先にやった
+
+形
+
+- `Alive` の init が `dom.open(slot)` で mailbox を作り，release が `dom.close(mail)` で閉じる．同じ slot で開き直したとき（`<show>` で外して出し直す），古い release が新しい mailbox を閉じないよう，close は「まだその slot の mailbox なら」だけ消す
+- 子の部品は親の `Task.Group` の task `keep` で走る．`keep` は自分の group で部品を始め，`dom.until_stopped(slot)` で待つ．親は `<show>` で外すとき `dom.stop(slot)` を呼ぶ．`keep` が返ると group が部品を中断し，`Alive` の release が箱を空にする．出し直すときは `keep` をもう一度始める
+- `stop` が先に来て `until_stopped` が後から待つ場合に備え，host は「止めろと言われた slot」を覚える．出す，外す，出すが続いても，止まるべき task が先に待つので取り違えない
+- Event は `Clicked(id)` と `Wrote(name)` だけになった．利用者の型は外部関数の境界を越えられない（`[ext.boundary]`）ので，host は `{ kind, id, text }` の JS の値を持ち，`event_of` が Emela の `Event` に直す
+- `play` の `Click(slot, id)` は，ページの `data-click="slot.id"` と同じ番号を取る
+
+ブラウザ（terminal-browser．`emela build main.emelx` の後 `python3 -m http.server 8765` で配信）
+
+- 全部の例が描かれ，`step+1` で counter のボタンが `+2` になり，`+2` を押すと count と badge が追う
+- `start` の直後に `toggle` で隠し，1.5 秒後に出し直すと `slow: 0`（処理は中断され，状態は捨てられた）
+- `open` で通知が出て，3 秒で `last: expired`
+- slot は幅優先に振られる（demo 0，page 1，outer 2，shelf 3，inbox 4，counter a 5 …）．台本を書くときは HTML の `data-click` を見る
+
+踏んだこと
+
+- `run` の本体を `hosted(app, || { with never = Deferred[()] { never.await() } })` と書くと，ブラウザで即座に `interrupted` になった．閉じた closure の R は `{ S }` の具体化として推論され，Async が入らない．Async を使わない場所で作った Deferred の `await` は，その場で待つ同期の呼び出し（`$syncWait`，issue #942 の扱い）に compile され，完了させる者が居ないので中断される．仕様どおりの挙動で，コンパイラの誤りではない
+  - 小さな例でも同じ（`around[S](body: fn() -> () uses { S }) uses { Async, S }` に `|| with d = Deferred[Int] { d.await() }` を渡すと `interrupted`）
+  - `fn forever() -> () uses { Async }` と型に Async を書いた fn にして通した
+  - 仕様の材料：「suspend の操作を呼ぶ closure が Async 無しに推論される」ことは書き手には見えない．`await` が同期になる場所に警告を出す価値がある
+
+限界
+
+- `Wrote` は全部の mailbox に入る．部品が多いと，読んでいない部品も 1 回ずつ起きて bindings を調べる．どの部品が何を読んだかを host に登録すれば宛先を絞れるが，読んだものは描き直すたびに変わるので今回はやらない
+- mailbox と stop の表は JS のモジュールに 1 つずつ．1 つのページに Calyx の根を 2 つ置くと slot が衝突する．根ごとに host を分けるなら，slot を `Host` の中で振るのと同じく mailbox も根ごとに持つ
+
+## 2. キー付きの一覧と，子の木の差し替え（TASK-3A の 1）
+
+結論
+
+- `<each items={...} key={|x| ...} render={|x| <.../>} />` を足した．並びが変わると，キーで行を対応させる．残った行は描いたもの（部品とその状態を含む）をそのまま持って動き，新しいキーの行を描き，消えたキーの行は部品を中断して外す
+- 状態を読んだ子の thunk（`{if c { <a/> } else { <b/> }}`）は，読んだ状態が書かれると木を描き直す．中の部品は中断し，新しい木の部品を始める．テキストのままなら今までどおりテキストだけを直す
+- todo の例（`main.emelx` の `todos`）を，Node.js の台本（場面 `todos`，テスト `calyx_components_hold_state_and_end`）とブラウザの両方で確かめた
+
+形
+
+- 描いたものに region の番号を振る．`<show>`，描き直す子，`each` の行がそれぞれ region で，中で描いた binding，ボタン，子の部品は外側の region の番号の列（`within`）を持つ．region を外すと，`within` にその番号を含むものをまとめて捨てる（`redraw` の最後の filter）
+  - 入れ子は `within` が外側すべての番号を持つので，外の region を外せば中も消える
+  - 子の部品は「捨てる前に動いていて，捨てた後に無い」ので `dom.stop(slot)` で止まる．増えた部品は「前に無く，後にある」ので `keep` で始まる．`<show>` の出し入れと同じ差分で済む
+- Binding は `ChildAt`（テキストと木の両方），`ClassAt`，`ShowAt`，`EachAt` の 4 つ．`TextAt` は `ChildAt` に入れた
+- 子が状態を読んだかは，最初に描くとき thunk を走らせて読んだ名前があるかで決める．読まなければ一度だけ描く（今までと同じ）
+- 木を描き直す子は箱（`calyx-swap`）に描き，描き直すと新しい箱で `Dom.replace` する．`each` は箱（`calyx-each`）の中に行ごとの箱（`calyx-row`）を置き，描き直すと箱を空にして新しい順に行の箱を入れ直す（DOM の節点は使い回すので，部品の箱も残る）
+- ボタンの番号は region と別の連番にした（`Drawn.buttons`）．同じ連番にすると，状態を読むテキストが番号を使い，前からある例のボタンの番号がずれた
+
+`each` の型
+
+```emela
+pub fn each[A, R](
+  items: fn() -> List[A] fails {} uses { R },
+  key: fn() -> (fn(A) -> String fails {} uses { R }) fails {} uses { R },
+  render: fn() -> (fn(A) -> Node[R] fails {} uses { R }) fails {} uses { R },
+) -> Node[R]
+```
+
+- `Node[R]` は A を型引数に持てないので，`each` が `List[A]` を `Item(key, view)` の列に直してから `Each` に入れる．A は `each` の中で閉じる
+- `key={|x| "#{x.id}"}` も `render={|x| ...}` も穴なので `|| |x| ...` に脱糖され，「関数を返す thunk」になる（最初の実験の問い 2 と同じ形）．`x` の型注釈は要らなかった．`items` から A が決まる
+- キーは String．Int のキーは `"#{x.id}"` と書く．型引数 K にして `==` で比べると，比べられる型の制約を書く手段が要る
+
+決めたこと
+
+- `render` はキーが最初に現れたときに 1 回だけ，そのときの項目で走る．同じキーのまま項目の値が変わっても，行は描き直さない．値が変わる箇所は，行の中で状態を読む穴にする（あるいはキーに含める）．毎回 `render` を走らせて差分を取る作りは，部品の状態を保つ規則と合わせるのが難しく，今回はやらない
+- 同じキーが 2 つあれば，最初のものだけを描く
+- 描き直した中の `<spawn>` は始めない．work は部品と同時に始まるもの，という今までの意味を保つ
+- 木を描き直す子は，読んだ状態が書かれるたびに描き直す．同じ枝のままでも描き直し，中の部品は始め直す（例の `mark title={"rest"}` は，一覧が書かれるたびに mount し直す）．枝が変わったときだけ描き直すには，枝を見分ける値が要る．`<switch on={...}>` のように枝の値を属性で取る要素にすれば，値が同じ間は木を保てる．次に足すならこれ
+- ボタンの番号は描き直すたびに新しくなる（`clear` は `0.4`，`0.6`，`0.7` … と変わる）．台本は HTML の `data-click` を見て書く
+
+確かめたこと
+
+- Node.js の台本（`todos`）：足す（`mounted #3`），milk に印を付ける，並べ替える（`bread 3`，`eggs`，`milk (done)` の順で，印も部品の slot も付いて動く），eggs を消す（`unmounted #2`），clear（残りの行の部品が `unmounted`，空の枝の部品が `mounted #4`），足す（`mounted #5`，`unmounted #4`）
+- 前からある 5 つの場面の出力は変わらない
+- ブラウザ：同じ操作を `data-click` を押して `innerText` で読んだ．結果は台本と同じ
+
+言語について見つけたこと
+
+- `List.fold` の状態をタプル `(done, a)` で受けると，`done` の要素の型が分からず `r.key` が E3005 になった（`|r: Row|` と書いて通した）．畳み込みの初期値 `([], acc)` の `[]` の型が，畳み込みの本体を見るまで決まらないため．書けば通るので直していない
+
+限界
+
+- 状態の名前の単位で描き直すので，1 つの todo を書いても一覧全体の `each` と，一覧を読むすべての子が走る．`each` は残った行を描き直さないので DOM は動かないが，項目の列とキーは毎回作る
+- region の番号を消すとき，binding とボタンと部品の列を `List.any` で毎回なめる．行の数が多いと遅い．AntiWebUI では region を木で持てば済む
+
+## 3. 入力イベント（TASK-3A の 2）
+
+結論
+
+- `<input value={...} on_input={|text| ...} placeholder="..." />` を足した．値が変わるたびに host が `Input(id, value)` をその部品の mailbox に入れ，`on_input` を値で呼ぶ
+- 例：todo の入力欄を部品 `adder`（状態は `Draft(text)`）にした．打った文字は `add bread` のようにボタンにも出る．`add` で `on_add` に文字を渡し，欄を空にする．Node.js の台本（`Type(1, 0, "bread")`）とブラウザの実際の打鍵の両方で確かめた
+
+形
+
+- `dom.mjs` の `listenInput(node, slot, id)` が DOM の `input` イベントを `{ kind: INPUT, id, text: node.value }` にして mailbox に入れる．イベントはコードだけでなく値も運ぶ．`Event` は `Input(Int, String)` を足した
+- ボタンとテキスト欄は同じ連番（`Drawn.buttons`）で数え，`Listener(id, on, regions)` に `OnClick` か `OnInput` の属性ごと持つ．`serve` が `Clicked` と `Input` を種類で突き合わせる
+- 要素の性質は `Class` と `Prop(name, thunk)` の 2 つにした（`value`，`placeholder`）．binding も `PropAt` 1 つで，状態を読めば書かれたとき設定し直す
+- `value` は DOM の property に入れる．今の値と同じなら入れない．打った文字がそのまま状態に入って `value` が描き直されても，カーソルは動かない（`abc` の 1 文字目の後で `XY` を打つと `aXYbc`，カーソル 3）
+- 台本の `Type(slot, id, text)` は欄の値を置き換えてから `Input` を入れる．HTML では `<input data-input="slot.id" value="...">` と出る
+
+決めたこと
+
+- `placeholder="what to do"` も thunk で受ける．最初の実験で「文字列リテラルの属性も `{}` と同じく thunk にする」と決めたので，`String` の引数にすると E3001 になった．`placeholder: String` と書けないのは素直でないが，脱糖の規則を 1 つに保つ方を取った（最初の実験の問い 1 の比較に，この例を足す）
+- 入力欄は状態を持つ部品にするのを推す．todo の一覧と同じ状態に下書きを置くと，1 文字ごとに一覧を読む子（`each` と空の枝）がすべて走り，空の枝の部品は 1 文字ごとに mount し直す．`adder` に分けた例では，`tea` を打つ間 `rest` の部品（#5）は残っている
+- `on_input` を経ずに `value` を状態にしない欄（打たせるだけの欄）も書ける．`value` の既定値は `|| ""` で，何も読まないので描き直さない
+
+限界
+
+- 値を運ぶイベントは `input` だけ．キー（Enter で足す），座標，focus と blur はまだ無い．同じ形（`listen_x` と `Event` の変種）で足せる
+- 描き直す子の中に欄を置くと，描き直しで欄ごと作り直されるので focus と打ちかけの文字が消える．AntiWebUI では，描き直しても節点を使い回す（同じ形なら差分だけ当てる）仕組みが要る
+
+## TASK-3A の確かめ
+
+- `cargo gc test --workspace --no-fail-fast`：3081 件すべて通る（件数は前と同じ．calyx の確かめは既存のテスト `calyx_components_hold_state_and_end` に足した）
+- 順番は 3，1，2 で，項目ごとにコミットした
+
 # 取り込みと残りの確認（2026-12-17）
 
 ## セッション B（TASK-3B）を取り込んだ
