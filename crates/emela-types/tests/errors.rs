@@ -682,3 +682,109 @@ fn returns_a_value(xs: List[Int]) {
 "#
     ));
 }
+
+/// An annotated parameter of an anonymous function follows the contravariant direction of function
+/// parameters (`[type.rules]`, `[type.fn]`): an omitted `fails` receives the expected parameter's
+/// errors, a narrower `fails` is E3201, a wider `fails` is accepted (matching a bound lambda), and
+/// the direction flips again inside a nested parameter, is kept inside list and tuple elements,
+/// and goes both ways inside type arguments of named types.
+#[test]
+fn lambda_param_annotation_fails() {
+    insta::assert_snapshot!(render_errors(
+        r#"
+error Boom
+error Other
+
+type Holder[T](val: T)
+
+fn feed_boom(f: fn(fn() -> () fails Boom) -> ()) {
+  f(|| fail Boom)
+}
+
+fn feed_pure(f: fn(fn() -> () fails {}) -> () fails Boom) -> () fails Boom {
+  f(|| ())
+}
+
+fn feed_nested_pure(f: fn(fn(fn() -> () fails {} uses {}) -> () fails {} uses {}) -> ()) {
+  f(|h| h())
+}
+
+fn feed_nested_boom(f: fn(fn(fn() -> () fails Boom uses {}) -> () fails Boom uses {}) -> ()) {
+  f(|h| h())
+}
+
+fn feed_list(f: fn(List[fn() -> () fails Boom]) -> ()) {
+  f([|| fail Boom])
+}
+
+fn boom() -> () fails Boom {
+  fail Boom
+}
+
+fn feed_tuple(f: fn((fn() -> () fails Boom, Int)) -> ()) {
+  f((boom, 1))
+}
+
+fn feed_holder(f: fn(Holder[fn() -> () fails Boom]) -> ()) {
+  f(Holder(val: boom))
+}
+
+fn omitted_inferred() {
+  feed_boom(|g: fn() -> ()| g())
+}
+
+fn omitted_propagates_unhandled() -> () {
+  feed_boom(|g: fn() -> ()| g())
+}
+
+fn omitted_propagates_handled() -> () fails Boom {
+  feed_boom(|g: fn() -> ()| g())
+}
+
+fn narrower_rejected() -> () fails Boom {
+  feed_boom(|g: fn() -> () fails {}| g())
+}
+
+fn wider_accepted() -> () fails Boom {
+  feed_pure(|g: fn() -> () fails Boom| g())
+}
+
+fn wider_accepted_via_binding() -> () fails Boom {
+  h = |g: fn() -> () fails Boom| g()
+  feed_pure(h)
+}
+
+fn wider_union_propagates() -> () fails Boom | Other {
+  feed_boom(|g: (fn() -> () fails Boom | Other)| g())
+}
+
+fn nested_covariant_rejected() {
+  feed_nested_pure(|g: fn(fn() -> () fails Boom uses {}) -> () fails {} uses {}| g(|| ()))
+}
+
+fn nested_covariant_accepted() -> () fails Boom {
+  feed_nested_boom(|g: fn(fn() -> () fails {} uses {}) -> () fails Boom uses {}| g(|| ()))
+}
+
+fn list_elem_narrower_rejected() {
+  feed_list(|gs: List[fn() -> () fails {}]| ())
+}
+
+fn tuple_elem_narrower_rejected() {
+  feed_tuple(|(g, _): (fn() -> () fails {}, Int)| g())
+}
+
+fn named_arg_omitted_propagates() -> () fails Boom {
+  feed_holder(|h: Holder[fn() -> ()]| (h.val)())
+}
+
+fn named_arg_narrower_rejected() {
+  feed_holder(|h: Holder[fn() -> () fails {}]| ())
+}
+
+fn named_arg_wider_rejected() {
+  feed_holder(|h: Holder[fn() -> () fails Boom | Other]| ())
+}
+"#
+    ));
+}

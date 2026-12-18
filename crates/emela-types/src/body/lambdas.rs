@@ -247,8 +247,10 @@ impl BodyInfer<'_> {
                 (Some(annotation), from_context) => {
                     let ty = self.lower_type(annotation);
                     if let Some(from_context) = from_context {
+                        // Parameter position: contravariant for sets and no top-level `Never`
+                        // coercion (`[type.rules]`).
                         let span = self.program.locals[param.local].span;
-                        self.coerce_at(span, &from_context, &ty);
+                        self.unify_contra_at(span, &from_context, &ty);
                     }
                     ty
                 }

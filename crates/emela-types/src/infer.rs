@@ -604,9 +604,24 @@ impl InferCtx {
     /// expected side (reversed inside parameters, both directions inside type arguments of named
     /// types). Constraints are kept only if unification succeeds.
     pub fn unify(&mut self, expected: &Ty, actual: &Ty) -> Result<(), TypeError> {
+        self.unify_at(expected, actual, Variance::Co)
+    }
+
+    /// [`Self::unify`] with the direction of set inclusion reversed (for a parameter of a function
+    /// type, `[type.rules]`): the expected side's sets are contained in the actual side's.
+    pub fn unify_contra(&mut self, expected: &Ty, actual: &Ty) -> Result<(), TypeError> {
+        self.unify_at(expected, actual, Variance::Contra)
+    }
+
+    fn unify_at(
+        &mut self,
+        expected: &Ty,
+        actual: &Ty,
+        variance: Variance,
+    ) -> Result<(), TypeError> {
         let snapshot = self.table.snapshot();
         self.row_buffer.clear();
-        match self.unify_inner(expected, actual, Variance::Co) {
+        match self.unify_inner(expected, actual, variance) {
             Ok(()) => {
                 self.table.commit(snapshot);
                 self.commit_scopes();

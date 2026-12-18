@@ -1301,3 +1301,55 @@ fn of() -> Bool {
 }
 "#));
 }
+
+/// An annotated parameter of a closure checked against a quantified function type (`[type.rules]`)
+/// still receives the quantified capability set, so using it works and returning it is E4405.
+#[test]
+fn quantified_lambda_with_param_annotation() {
+    insta::assert_snapshot!(run(r#"
+fn with_all[T](n: Int, acc: List[use Counter], k: fn(List[use Counter]) -> T) -> T uses { Counters } {
+  if n == 0 {
+    k(acc)
+  } else {
+    with c = Counters.Open(n) { with_all(n - 1, [c, ..acc], k) }
+  }
+}
+
+fn with_one[T](k: fn(use Counter) -> T) -> T uses { Counters } {
+  with c = Counters.Open(1) { k(c) }
+}
+
+fn uses_list() -> Int {
+  with Plain {
+    with_all(3, [], |cs: List[use Counter]| cs.map(|c| c.next()).fold(from: 0, f: |a, b| a + b))
+  }
+}
+
+fn returns_list() {
+  with Plain {
+    with_all(1, [], |cs: List[use Counter]| cs)
+  }
+}
+
+fn uses_one() -> Int {
+  with Plain {
+    with_one(|c: use Counter| c.next())
+  }
+}
+
+fn returns_one() {
+  with Plain {
+    with_one(|c: use Counter| c)
+  }
+}
+
+fn bound_quantified() -> Int {
+  with Plain {
+    k: fn(use Counter) -> Int = |c: use Counter| c.next()
+    a = with c1 = Counters.Open(1) { k(c1) }
+    b = with c2 = Counters.Open(2) { k(c2) }
+    a + b
+  }
+}
+"#));
+}

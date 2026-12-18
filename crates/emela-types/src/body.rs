@@ -1043,6 +1043,20 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
+    /// Unifies a written parameter type `actual` against the expected parameter type `expected`
+    /// in the contravariant direction (`[type.rules]`); pushes a diagnostic at `span` on mismatch.
+    fn unify_contra_at(&mut self, span: Span, expected: &Ty, actual: &Ty) {
+        self.ctx.set_origin(Some(span), self.current);
+        let result = self.ctx.unify_contra(expected, actual);
+        self.ctx.set_origin(None, self.current);
+        if let Err(e) = result {
+            self.diags.push(Diagnostic {
+                span: Some(span),
+                kind: DiagnosticKind::Mismatch(e),
+            });
+        }
+    }
+
     /// Infers, records and returns the expression's type.
     fn infer_expr(&mut self, expr: ExprId) -> Ty {
         self.ctx.push_hint(self.program.exprs[expr].span);
