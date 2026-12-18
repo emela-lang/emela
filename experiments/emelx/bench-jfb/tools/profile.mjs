@@ -60,7 +60,15 @@ const cdp = await page.createCDPSession();
 await cdp.send("Profiler.enable");
 await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
 await cdp.send("Profiler.start");
-const ms = await click(sel);
+// REPEAT=n does the operation n times (select alternates between two rows) and prints the
+// times per operation.
+const repeat = Number(process.env.REPEAT ?? 1);
+let ms = 0;
+for (let i = 0; i < repeat; i++) {
+  const s = op === "select" && i % 2 === 1 ? sel.replace("nth-of-type(2)", "nth-of-type(3)") : sel;
+  ms += await click(s, repeat > 1 ? 100 : 500);
+}
+ms /= repeat;
 const { profile } = await cdp.send("Profiler.stop");
 await browser.close();
 if (process.env.SAVE) fs.writeFileSync(process.env.SAVE, JSON.stringify(profile));
@@ -74,11 +82,33 @@ for (let i = 0; i < profile.samples.length; i++) {
   const f = n.callFrame;
   const file = f.url.split("/").pop();
   const key = `${f.functionName || "(anonymous)"} ${file}:${f.lineNumber + 1}`;
-  self.set(key, (self.get(key) ?? 0) + (dt[i + 1] ?? 0) / 1000);
+  self.set(key, (self.get(key) ?? 0) + (dt[i + 1] ?? 0) / 1000 / repeat);
 }
 const total = [...self.values()].reduce((a, b) => a + b, 0);
 const idle = self.get("(idle) :0") ?? 0;
-console.log(`${framework} ${op}: ${ms.toFixed(1)}ms until the page settled; ${(total - idle).toFixed(1)}ms busy in the profile`);
+console.log(`${framework} ${op}: ${ms.toFixed(1)}ms until the page settled; ${(total - idle).toFixed(1)}ms busy in the profile (per operation, ${repeat} times)`);
 for (const [k, v] of [...self.entries()].filter(([k]) => !k.startsWith("(idle)")).sort((a, b) => b[1] - a[1]).slice(0, top)) {
   console.log(`${v.toFixed(1).padStart(8)}ms  ${k}`);
+}
+
+// With INCL=1, also the time of each function with what it called (each function counted once
+// per sample, however deep it recurses).
+if (process.env.INCL) {
+  const parent = new Map();
+  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+  const incl = new Map();
+  for (let i = 0; i < profile.samples.length; i++) {
+    const seen = new Set();
+    for (let id = profile.samples[i]; id !== undefined; id = parent.get(id)) {
+      const f = byId.get(id).callFrame;
+      const key = `${f.functionName || "(anonymous)"} ${f.url.split("/").pop()}:${f.lineNumber + 1}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      incl.set(key, (incl.get(key) ?? 0) + (dt[i + 1] ?? 0) / 1000 / repeat);
+    }
+  }
+  console.log("-- with callees");
+  for (const [k, v] of [...incl.entries()].filter(([k]) => !k.startsWith("(")).sort((a, b) => b[1] - a[1]).slice(0, top)) {
+    console.log(`${v.toFixed(1).padStart(8)}ms  ${k}`);
+  }
 }

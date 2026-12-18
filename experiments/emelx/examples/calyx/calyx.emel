@@ -342,7 +342,8 @@ type Kid[R](
 type Listener[R](id: Int, on: Attr[R], regions: List[Int])
 
 ## A component as drawn. `next` numbers its regions and `buttons` its buttons, in the order they
-## are drawn. `dropped` are the regions taken off while it is drawn again.
+## are drawn. `dropped` are the regions taken off while it is drawn again. `fresh` are the names
+## of the states read by the bindings added or changed since the mailbox was last subscribed.
 type Drawn[R](
   bindings: List[Binding[R]],
   listeners: List[Listener[R]],
@@ -350,14 +351,25 @@ type Drawn[R](
   works: List[fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }],
   next: Int,
   buttons: Int,
-  dropped: List[Int],
+  dropped: Map[Int, ()],
   shaped: Bool,
+  fresh: List[String],
 )
 
 ## Adds a binding. While a component is drawn its lists are newest first; `mounted` and
 ## `redraw` turn them back into the order they were drawn in.
 fn bind[R](acc: Drawn[R], b: Binding[R]) -> Drawn[R] {
-  Drawn(bindings: [b, ..acc.bindings], ..acc)
+  Drawn(bindings: [b, ..acc.bindings], fresh: List.append(reads_of(b), acc.fresh), ..acc)
+}
+
+## Adds a binding run again, which read `before` last time. Its names are fresh only if they
+## changed.
+fn rebind[R](acc: Drawn[R], b: Binding[R], before: List[String]) -> Drawn[R] {
+  if reads_of(b) == before {
+    Drawn(bindings: [b, ..acc.bindings], ..acc)
+  } else {
+    bind(acc, b)
+  }
 }
 
 ## Adds a binding before the ones added since `acc` had `count` bindings, so that it comes before
@@ -366,6 +378,7 @@ fn bind_before[R](acc: Drawn[R], count: Int, b: Binding[R]) -> Drawn[R] {
   k = List.length(acc.bindings) - count
   Drawn(
     bindings: List.flatten([List.take(acc.bindings, k), [b], List.drop(acc.bindings, k)]),
+    fresh: List.append(reads_of(b), acc.fresh),
     ..acc,
   )
 }
@@ -552,7 +565,7 @@ fn place_rows[R](
     Array.concat(List.map(rows, |r| r.nodes)),
     Array.concat(List.map(now, |r| r.nodes)),
   )
-  (now, Drawn(dropped: List.append(gone, drawn.dropped), ..drawn))
+  (now, Drawn(dropped: List.fold(gone, drawn.dropped, |m, g| Map.insert(m, g, ())), ..drawn))
 }
 
 ## Draws a row of `each` and returns the nodes it made. A row keeps the nodes it made while it is
@@ -642,7 +655,7 @@ fn redraw[R](slot: Int, drawn: Drawn[R], name: String) -> Drawn[R]
     bindings: [],
     kids: List.reverse(drawn.kids),
     works: [],
-    dropped: [],
+    dropped: Map.empty(),
     shaped: False,
     ..drawn,
   )
@@ -655,7 +668,7 @@ fn redraw[R](slot: Int, drawn: Drawn[R], name: String) -> Drawn[R]
   })
   dropped = after.dropped
   ordered = in_order(after)
-  if List.is_empty(dropped) {
+  if Map.is_empty(dropped) {
     Drawn(works: drawn.works, ..ordered)
   } else {
     Drawn(
@@ -663,15 +676,15 @@ fn redraw[R](slot: Int, drawn: Drawn[R], name: String) -> Drawn[R]
       listeners: List.filter(ordered.listeners, |l| !inside(l.regions, dropped)),
       kids: List.filter(ordered.kids, |k| !inside(k.regions, dropped)),
       works: drawn.works,
-      dropped: [],
+      dropped: Map.empty(),
       shaped: True,
       ..ordered,
     )
   }
 }
 
-fn inside(regions: List[Int], dropped: List[Int]) -> Bool {
-  List.any(regions, |r| List.any(dropped, |d| d == r))
+fn inside(regions: List[Int], dropped: Map[Int, ()]) -> Bool {
+  List.any(regions, |r| Map.contains(dropped, r))
 }
 
 fn regions_of[R](b: Binding[R]) -> List[Int] {
@@ -704,10 +717,10 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
           } else {
             ()
           }
-          bind(acc, ChildAt(id, f, node, Some(s), again, within))
+          rebind(acc, ChildAt(id, f, node, Some(s), again, within), reads)
         }
         _ -> {
-          gone = Drawn(dropped: [id, ..acc.dropped], shaped: True, ..acc)
+          gone = Drawn(dropped: Map.insert(acc.dropped, id, ()), shaped: True, ..acc)
           (at, drawn) = draw_region(slot, f, now, again, within, gone)
           dom.replace(node, at)
           drawn
@@ -723,7 +736,7 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
       } else {
         ()
       }
-      bind(acc, PropAt(prop, f, node, value, again, within))
+      rebind(acc, PropAt(prop, f, node, value, again, within), reads)
     }
     ShowAt(id, f, box, was, reads, within) where read(reads, name) -> {
       take_reads()
@@ -734,7 +747,10 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
       } else {
         ()
       }
-      Drawn(shaped: acc.shaped || on != was, ..bind(acc, ShowAt(id, f, box, on, again, within)))
+      Drawn(
+        shaped: acc.shaped || on != was,
+        ..rebind(acc, ShowAt(id, f, box, on, again, within), reads),
+      )
     }
     EachAt(f, box, rows, reads, within) where read(reads, name) -> {
       take_reads()
@@ -743,15 +759,17 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
       (now, drawn) = draw_rows(slot, box, items, rows, within, acc)
       bind_before(drawn, List.length(acc.bindings), EachAt(f, box, now, again, within))
     }
-    _ -> bind(acc, b)
+    _ -> Drawn(bindings: [b, ..acc.bindings], ..acc)
   }
 }
 
-## Subscribes the mailbox to the states the bindings read. A write to any other state does not
-## wake the component.
-fn subscribe_reads[R](mail: Mailbox, bindings: List[Binding[R]]) -> () uses { Dom } {
+## Subscribes the mailbox to the states the fresh bindings read (each name once), and returns
+## `drawn` with none fresh. A write to a state no binding read does not wake the component.
+fn subscribe_reads[R](mail: Mailbox, drawn: Drawn[R]) -> Drawn[R] uses { Dom } {
   dom <- Dom
-  List.each(bindings, |b| List.each(reads_of(b), |name| dom.subscribe(mail, name)))
+  names = List.fold(drawn.fresh, Map.empty(), |m, name| Map.insert(m, name, ()))
+  Map.each(names, |name, _| dom.subscribe(mail, name))
+  Drawn(fresh: [], ..drawn)
 }
 
 fn reads_of[R](b: Binding[R]) -> List[String] {
@@ -773,10 +791,10 @@ fn slots(list: List[Int]) -> Map[Int, ()] {
 
 ## The slots of the children whose regions are all shown.
 fn visible_kids[R](bindings: List[Binding[R]], kids: List[Kid[R]]) -> List[Int] {
-  off = List.filter_map(bindings, |b| {
+  off = List.fold(bindings, Map.empty(), |m, b| {
     b match {
-      ShowAt(id, _, _, on, _, _) where !on -> Some(id)
-      _                                    -> None
+      ShowAt(id, _, _, on, _, _) where !on -> Map.insert(m, id, ())
+      _                                    -> m
     }
   })
   List.filter_map(kids, |k| {
@@ -805,11 +823,11 @@ fn mounted[R](
     works: [],
     next: 0,
     buttons: 0,
-    dropped: [],
+    dropped: Map.empty(),
     shaped: False,
+    fresh: [],
   )
-  drawn = in_order(draw(slot, at, view(), [], empty))
-  subscribe_reads(mail, drawn.bindings)
+  drawn = subscribe_reads(mail, in_order(draw(slot, at, view(), [], empty)))
   with acts = Task.Group {
     List.each(drawn.works, |work| {
       act = work()
@@ -825,9 +843,9 @@ fn mounted[R](
       acts.start(|| start(kid.slot, kid.at, kid_mail))
       ()
     }
-    visible = visible_kids(drawn.bindings, drawn.kids)
+    visible = slots(visible_kids(drawn.bindings, drawn.kids))
     List.each(drawn.kids, |kid| {
-      if List.any(visible, |k| k == kid.slot) {
+      if Map.contains(visible, kid.slot) {
         start_kid(kid)
       } else {
         ()
@@ -878,8 +896,7 @@ fn serve[R, S](
       serve(slot, mail, drawn, start, start_kid)
     }
     Wrote(name) -> {
-      again = redraw(slot, drawn, name)
-      subscribe_reads(mail, again.bindings)
+      again = subscribe_reads(mail, redraw(slot, drawn, name))
       # Which children are on the page changes only when the shape did.
       if again.shaped {
         before = slots(visible_kids(drawn.bindings, drawn.kids))

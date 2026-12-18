@@ -113,3 +113,20 @@ script（JS の時間，ms）．
 - 「全部消す」（5.0 倍）と「差し替える」（3.4 倍）が次に悪い．プロファイルでは `inside`（binding が落とした region の中かを `List` で探す）が上位にいる．落とした region が 1000 個あると，binding ごとに 1000 個をなめる
 - 作る方（01，07，08）は 2〜3 倍．`draw` が generator で，呼ぶたびに `$spend` と `yield*` が挟まる（Emela の JS runtime の作り）
 - 25（作って消した後）が 2.5MB と大きい．消した後に何かが残っている
+
+## 4. 遅いところを直す
+
+前後は `tools/profile.mjs`（CPU プロファイル，throttling なし）で確かめ，最後に runner で `calyx-base` と並べて測る．`REPEAT=30` は同じ操作を 30 回して 1 回あたりにした値．busy はプロファイルのうち idle でない時間（JS，layout，paint，待つための polling を含む）．
+
+### 4.1 落とした region の検索を `Map` にする
+
+- `redraw` は binding ごとに「落とした region の中か」（`inside`）を調べる．落とした region を `List[Int]` で持ち，binding ごとになめていた．1000 行を消すと 2000 個の binding × 1000 個になる
+- `Drawn.dropped` を `Map[Int, ()]` にした．`mounted` の見えている子の検索も同じ形（子の数の 2 乗）だったので `Map` で引く
+- clear（1000 行）：17.8ms → 11.6ms（busy，1 回）．replace：88.1ms → 75.0ms
+
+### 4.2 書き込みのたびに全部の binding を購読し直さない
+
+- select のプロファイルでは，5.4ms のうち 1.8ms が `subscribe_reads` だった．書き込みのたびに全部の binding の読んだ名前を host に渡していた（host は重複を捨てるが，2000 回の effect の呼び出しは残る）
+- `Drawn.fresh` に，足した binding と，走り直して読んだ名前が変わった binding の名前だけを集め，それだけを（名前ごとに 1 回）購読する
+- 30 回の平均（busy）：select 4.7 → 3.0ms，update 23.7 → 18.1ms，swap 10.0 → 8.8ms，remove 12.3 → 11.1ms
+- 台本の出力は前と同じ．`tools/smoke.mjs calyx` は 12 項目とも通る
