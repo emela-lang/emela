@@ -334,8 +334,7 @@ impl BodyInfer<'_> {
                 row
             }
             // `e?` and `e?T?` stand for an escape around `e` that catches one error
-            // (`[error.escape]`). `e?` removes both `Option.Missing` and `Bool.Unmet`: where it
-            // type-checks only one of them is in the E of `e`, so this removes that one.
+            // (`[error.escape]`). `e?` removes `Option.Missing`.
             ExprKind::Rejoin { expr: inner, error } => {
                 let inner_row = self.expr_row(*inner);
                 let tags = match error {
@@ -346,10 +345,7 @@ impl BodyInfer<'_> {
                     // A name that is not an error (E2106): treat everything as caught so that
                     // errors do not cascade.
                     Some(_) => return self.record_row(expr, Row::empty()),
-                    None => {
-                        let absence = self.program.absence_errors();
-                        absence.missing.into_iter().chain(absence.unmet).collect()
-                    }
+                    None => self.program.option_missing().into_iter().collect(),
                 };
                 self.without_tags(&inner_row, &tags)
             }

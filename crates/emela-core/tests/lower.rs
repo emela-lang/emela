@@ -530,7 +530,7 @@ fn pure(n: Int) -> Int {
 }
 
 /// Experimental `option-error-operators` (`[error.escape]`): `e!` lowers to the match and `fail`
-/// it stands for (on an Option, a Result and a Bool), and `e?` and `e?T?` to the escape: `?T?`
+/// it stands for (on an Option and a Result), and `e?` and `e?T?` to the escape: `?T?`
 /// catches the error by its constructor and builds `Err` from its fields.
 #[test]
 fn postfix_divert_and_rejoin() {
@@ -544,18 +544,17 @@ fn late(n: Int) -> Int fails Late {
   if n > 1 { fail Late(after: n) } else { n }
 }
 
-fn divert(o: Option[Int], r: Result[Int, Late], b: Bool) -> Int fails Option.Missing | Late | Bool.Unmet {
-  b!
+fn divert(o: Option[Int], r: Result[Int, Late]) -> Int fails Option.Missing | Late {
   o! + r!
 }
 
-fn rejoin(o: Option[Int], b: Bool) -> (Option[Int], Bool, Result[Int, Late]) {
-  ({ o! }?, { b! }?, late(2)?Late?)
+fn rejoin(o: Option[Int]) -> (Option[Int], Result[Int, Late]) {
+  ({ o! }?, late(2)?Late?)
 }
 
 fn main() {
-  dbg(rejoin(Some(1), True))
-  dbg(divert(Some(1), Ok(2), True) escape { _ -> 0 })
+  dbg(rejoin(Some(1)))
+  dbg(divert(Some(1), Ok(2)) escape { _ -> 0 })
 }
 ",
     )]);

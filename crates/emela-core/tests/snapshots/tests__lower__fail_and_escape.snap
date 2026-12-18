@@ -18,10 +18,6 @@ error enum Option.Missing {
   Missing
 }
 
-error enum Bool.Unmet {
-  Unmet
-}
-
 error enum Std.Dynamic.Number.OutOfRange {
   OutOfRange(number: Std.Dynamic.Number.Number)
 }

@@ -1,18 +1,18 @@
-//! W3203 (Experimental `option-error-operators`, `[error.fails]`): `Option.Missing` or
-//! `Bool.Unmet` in the E of a public declaration.
+//! W3203 (Experimental `option-error-operators`, `[error.fails]`): `Option.Missing` in the E of a
+//! public declaration.
 //!
-//! Every postfix `!` raises the same two errors, so a postfix `?` cannot tell one that its own
-//! `!` raised from one that a called function let through. The warning keeps them inside the
-//! module where `!` and `?` pass them: in the E of a `pub fn` (its fails clause, or the E inferred
-//! without one), and in the fails clauses of the functions of a `pub` trait and of the operations
-//! and handler members of a `pub` effect. The fails of the function types inside a signature are
-//! not looked at, and an error set type parameter is not a concrete tag.
+//! Every postfix `!` on an Option raises the same `Option.Missing`, so a postfix `?` cannot tell
+//! one that its own `!` raised from one that a called function let through. The warning keeps it
+//! inside the module where `!` and `?` pass it: in the E of a `pub fn` (its fails clause, or the
+//! E inferred without one), and in the fails clauses of the functions of a `pub` trait and of the
+//! operations and handler members of a `pub` effect. The fails of the function types inside a
+//! signature are not looked at, and an error set type parameter is not a concrete tag.
 
 use emela_resolve::hir::{DefId, DefModule, ErrorSet, Item, Program, Res, Span};
 
 use crate::decl::signature::Signatures;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{Row, Ty, TyCons};
+use crate::ty::{Ty, TyCons};
 
 pub(crate) fn check(
     program: &Program,
@@ -20,10 +20,9 @@ pub(crate) fn check(
     cons: &TyCons,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let absence = program.absence_errors();
-    if absence.missing.is_none() && absence.unmet.is_none() {
+    let Some(missing) = program.option_missing() else {
         return;
-    }
+    };
     let name_of = |tag: DefId| {
         cons.tag_name(tag)
             .cloned()
@@ -44,7 +43,7 @@ pub(crate) fn check(
             .iter()
             .flat_map(|set| &set.items)
             .filter_map(|&(res, span)| match res {
-                Res::Def(def) if absence.contains(def) => Some((def, span)),
+                Res::Def(def) if def == missing => Some((def, span)),
                 _ => None,
             })
             .collect()
@@ -74,8 +73,8 @@ pub(crate) fn check(
                     let Some(Ty::Fn(f)) = sigs.get(def).map(|s| &s.scheme.ty) else {
                         continue;
                     };
-                    for tag in concrete_absence(&f.fails, &absence) {
-                        warn(data.span, tag, def);
+                    if f.fails.tags().any(|t| t.def == missing) {
+                        warn(data.span, missing, def);
                     }
                 }
             },
@@ -97,15 +96,4 @@ pub(crate) fn check(
             _ => {}
         }
     }
-}
-
-/// The absence errors among the concrete tags of `row`.
-fn concrete_absence(row: &Row, absence: &emela_resolve::hir::AbsenceErrors) -> Vec<DefId> {
-    let mut out: Vec<DefId> = row
-        .tags()
-        .map(|t| t.def)
-        .filter(|&d| absence.contains(d))
-        .collect();
-    out.dedup();
-    out
 }

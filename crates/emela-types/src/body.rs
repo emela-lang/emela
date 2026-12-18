@@ -285,7 +285,7 @@ pub(crate) struct BodyInfer<'a> {
     /// Postfix `!` whose operand's type was not known where it was inferred
     /// ([`Self::finish_diverts`]).
     pending_diverts: Vec<operators::PendingDivert>,
-    /// Postfix `?`, whose result is checked once the error sets are solved
+    /// Postfix `?`, whose operand's E is checked once the error sets are solved
     /// ([`Self::check_rejoins`]).
     rejoins: Vec<operators::Rejoin>,
     /// `?T?`: the operand, where `T` is written and `T`, for the W3201 check.
