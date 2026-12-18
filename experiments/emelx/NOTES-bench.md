@@ -136,5 +136,5 @@ script（JS の時間，ms）．
 - `place`：古い行が 1 つも残らず，親に一覧の節点しか無いときは，親を `textContent = ""` で一度に空にする（前は 1000 個を 1 つずつ `remove`）．続けて入る節点は fragment にまとめて 1 回で入れる
 - クリックは document に 1 つだけ listener を置き，`click` が通った要素のうち listen された要素すべてに，内側から順に届ける（前と同じ順）．要素ごとの `addEventListener` と closure をやめた．Node.js の小さな DOM は前のまま（`data-click`）
 - `place_rows` は，古い行か新しい items のどちらかが空なら，古い行を key で引く `Map` を作らない
-- 10 回の平均（busy）：run（1000 行を作り直す）76.2 → 52.2ms，add 158.9 → 112.8ms．clear（1 回）は 4.1 の後の 11.6ms から 9〜12ms（ばらつきの中）
+- 10 回の平均（busy，`calyx-base` → 4.1〜4.3 の後）：run（1000 行を作り直す）76.2 → 52.2ms，add 158.9 → 112.8ms．ただし replace は 4.2 の後で 54.1ms，4.3 の後で 54.5ms で，4.3 だけの差はばらつきに埋もれた．`place` の中の時間は 3.9 → 3.7ms で，`listen`（1.4ms）は上位から消えた．clear（1 回）は 4.1 の後の 11.6ms から 9〜12ms（これもばらつきの中）
 - 台本の出力は前と同じ．smoke は 12 項目とも通る
