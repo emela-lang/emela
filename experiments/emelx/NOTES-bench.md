@@ -141,11 +141,11 @@ script（JS の時間，ms）．
 
 ### 4.4 10000 行が遅い原因は runtime の fairness（直さずに記録）
 
-- Emela の JS runtime は，suspend する呼び出し 1000 回ごとに fiber を譲り（`$spend`，`$pause`），16 回に 1 回は host の event loop（ブラウザでは `setTimeout(0)`）を通す（`[conc]` の fairness，`runtime.mjs` の `$BUDGET`，`$HOST_EVERY`）．Calyx の `draw` は，部品の closure が suspend しうるので generator になり，`draw` の中の呼び出しがみな予算を使う
+- Emela の JS runtime は，suspend する呼び出し 1000 回ごとに fiber を譲り（`$spend`，`$pause`），16 回に 1 回は host の event loop（ブラウザでは `setTimeout(0)`）を通す（`[task.basic]` の fairness，`runtime.mjs` の `$BUDGET`，`$HOST_EVERY`）．Calyx の `draw` は，部品の closure が suspend しうるので generator になり，`draw` の中の呼び出しがみな予算を使う
 - 10000 行を描く間に host へ何度も返るので，ブラウザがその間に途中の表を layout，paint する．jfb は最後の paint までを測るので，その分が合計に乗る
 - 確かめ方：ビルドした `emela_runtime.mjs` の写しだけ `$spend` を常に false にした版（`jfb/frameworks/keyed/calyx-nofair`，コミットしない）と比べた．runlots は busy が同じ（約 480〜510ms）のまま，描き終わりが 396〜406ms → 218〜219ms になった．1000 行（run，replace，add）は差が無い（host に返るほど yield しない）
 - コンパイラと runtime は変えていない．案
-  - host へ返る間隔を回数でなく時間で決める（例えば続けて 50ms 走ったら返す）．回数で決めているのは，走るたびに順番を同じにするため（`[conc]`）なので，時間で決めると順番の決定性と引き換えになる．host へ返る時点だけを時間で決め，fiber どうしの順番は回数のままにすれば，Emela の中の順番は変わらない
+  - host へ返る間隔を回数でなく時間で決める（例えば続けて 50ms 走ったら返す）．回数で決めているのは，走るたびに順番を同じにするため（`[task.basic]`）なので，時間で決めると順番の決定性と引き換えになる．host へ返る時点だけを時間で決め，fiber どうしの順番は回数のままにすれば，Emela の中の順番は変わらない
   - ブラウザでは host へ返す手段を `setTimeout(0)` でなく `MessageChannel` にする（4ms への切り上げを避ける）．ただし paint の機会を与える点は同じなので，上の案ほどは効かない
   - 描画のように「途中で譲らない」区間を書ける仕組み．言語の変更になる
 - generator そのものの費用（`yield*` と `$maybe` が呼び出しごとに挟まる）も 1000 行の作成の script 時間の多くを占める．`draw` が generator なのは R に suspend する effect が入りうるため．R が suspend しない呼び出しだけを generator でない版に分ける（単相化のときに suspend するかで版を分ける）のはコンパイラの仕事なので，ここでは触らない
