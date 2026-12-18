@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/spec_examples.rs
+expression: "render_bodies(r#\"\nenum Shape {\n  Circle(radius: Float)\n  Rect(Float, Float)\n  Empty\n}\n\nenum Mark {  # 補\n  Empty\n  Full\n}\n\nfn area(s: Shape) -> Float {\n  s match {\n    Shape.Circle(radius: r) -> r * r\n    Shape.Rect(w, h) -> w * h\n    Shape.Empty -> 0.0\n  }\n}\n\nfn shapes() -> (List[Shape], Mark, Ordering) {\n  ([Shape.Circle(radius: 1.0), Shape.Empty], Mark.Empty, Ordering.Less)\n}\n\"#)"
+---
+area: fn(Shape) -> Float
+  s: Shape
+  r: Float
+  w: Float
+  h: Float
+shapes: fn() -> (List[Shape], Mark, Ordering)

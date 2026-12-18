@@ -2338,3 +2338,153 @@ fn f[E](o: Option[Int], g: fn() -> Int fails Boom) {
         ("off.emel", "fn h(o: Option[Int]) {\n  { o! }?\n}\n"),
     ]));
 }
+
+/// A variant qualified by its enum (`[data.enum]`, `[module.resolution]`): `E.V` in an expression
+/// and in a pattern, with E unqualified (defined, imported by name, or of the Prelude) or
+/// qualified by its module (`Lexer.Token.Word`). It names the same definition as the unqualified
+/// variant. Two enums of one module have variants with the same name without E2103.
+#[test]
+fn variants_qualified_by_enum() {
+    insta::assert_snapshot!(run(&[
+        (
+            "lexer.emel",
+            "pub enum Token {\n  Word\n  Space\n}\n\npub enum Kind {\n  Word\n  Number\n}\n",
+        ),
+        (
+            "main.emel",
+            r##"import Lexer
+import Lexer.{Kind}
+
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+
+enum Mark {
+  Empty
+  Full
+}
+
+fn f(s: Shape, k: Kind) -> Int {
+  a = Shape.Circle(radius: 1.0)
+  b = Mark.Empty
+  c = Lexer.Token.Word
+  d = Kind.Word
+  e = Ordering.Less
+  s match {
+    Shape.Circle(radius: _) -> 1
+    Shape.Empty -> 2
+  }
+  k match {
+    Kind.Word -> 3
+    Lexer.Kind.Number -> 4
+  }
+}
+"##,
+        ),
+    ]));
+}
+
+/// On the left of `.`, a module comes first (`[module.resolution]`): an enum is looked up only
+/// when no module of that name is in scope, the built-in modules included. When the module has no
+/// such definition and the enum has that variant, E2102 carries a help with the form to write.
+#[test]
+fn module_comes_first_on_the_left_of_dot() {
+    insta::assert_snapshot!(run(&[
+        ("hir.emel", "pub enum PatKind {\n  Wild\n  Bind\n}\n"),
+        ("lexer.emel", "pub enum Token {\n  Word\n  Space\n}\n"),
+        ("token.emel", "pub type Space(n: Int)\n"),
+        (
+            "main.emel",
+            r##"import Hir.{PatKind}
+import Lexer.{Token}
+import Token
+
+fn main() {
+  p = PatKind.Wild
+  k = Token.Space(n: 1)
+  t = Lexer.Token.Word
+  w = Token.Word
+  o = Option.Some(1)
+  ()
+}
+"##,
+        ),
+    ]));
+}
+
+/// Only variants are scoped under an enum: a lower name after it is E2106, as is an enum on the
+/// left of `.` in a type position. `E.V` where E has no variant V is E2102. Variants follow the
+/// pub and opaque of their enum (E2104, E2105).
+#[test]
+fn variants_qualified_by_enum_errors() {
+    insta::assert_snapshot!(diagnostics(&[
+        (
+            "lib.emel",
+            "enum Hidden {\n  Hid\n}\n\npub opaque enum Closed {\n  Shut\n}\n",
+        ),
+        (
+            "main.emel",
+            r##"import Lib
+
+enum Kind {
+  Whitespace
+  Newline
+}
+
+fn from_text(s: String) -> Kind { Kind.Whitespace }
+
+fn f(x: Kind.Whitespace) -> Int {
+  a = Kind.from_text("")
+  b = Kind.Tab
+  c = Lib.Hidden.Hid
+  d = Lib.Closed.Shut
+  Kind.Nope match {
+    Kind.Missing -> 1
+    _ -> 2
+  }
+}
+"##,
+        ),
+    ]));
+}
+
+/// Variants with the same name in two enums of one module (`[module.resolution]`): the unqualified
+/// V and `M.V` are E2114 where both are visible, `import M.{V}` imports two definitions (E2103),
+/// and `E.V` is never ambiguous. A variant that is not pub does not count outside its module. A
+/// variant still collides with another constructor of the module and with a variant of its own
+/// enum (E2103).
+#[test]
+fn variants_with_the_same_name() {
+    insta::assert_snapshot!(diagnostics(&[
+        (
+            "mail.emel",
+            "pub enum Email {\n  Plain\n  Html\n}\n\npub enum Attachment {\n  Plain\n  Binary\n}\n\nenum Draft {\n  Html\n}\n\nfn inside() {\n  a = Plain\n  b = Email.Plain\n  c = Html\n}\n",
+        ),
+        (
+            "main.emel",
+            r##"import Mail
+import Mail.{Email, Plain, Html}
+
+enum Dup {
+  Same
+  Same
+}
+
+type Binary(x: Int)
+
+enum Other {
+  Binary
+}
+
+fn f() {
+  a = Mail.Plain
+  b = Email.Plain
+  c = Mail.Html
+  d = Html
+  e = Plain
+}
+"##,
+        ),
+    ]));
+}

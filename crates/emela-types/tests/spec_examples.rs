@@ -77,6 +77,39 @@ fn shapes() -> List[Shape] {
     ));
 }
 
+/// 5.4 enum: variants qualified by their enum (`Shape.Circle(radius: 1.0)`, `Shape.Empty`) have the
+/// type of the enum, in expressions and patterns, and two enums of one module have variants with
+/// the same name (`[data.enum]`).
+#[test]
+fn spec_5_4_variants_qualified_by_enum() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+enum Shape {
+  Circle(radius: Float)
+  Rect(Float, Float)
+  Empty
+}
+
+enum Mark {  # 補
+  Empty
+  Full
+}
+
+fn area(s: Shape) -> Float {
+  s match {
+    Shape.Circle(radius: r) -> r * r
+    Shape.Rect(w, h) -> w * h
+    Shape.Empty -> 0.0
+  }
+}
+
+fn shapes() -> (List[Shape], Mark, Ordering) {
+  ([Shape.Circle(radius: 1.0), Shape.Empty], Mark.Empty, Ordering.Less)
+}
+"#
+    ));
+}
+
 /// 5.6 const. A const without a type is inferred from its value.
 #[test]
 fn spec_5_6_const() {
