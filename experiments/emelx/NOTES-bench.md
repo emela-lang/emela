@@ -2,6 +2,18 @@
 
 2026-12-17．ブランチ `experiment/emelx-4b`．指示は `TASK-4B.md`．
 
+## 結論
+
+- jfb の本物の runner（puppeteer）に Calyx を足して測れた．Chrome for Testing 152（headless，macOS，M3）．他は vanillajs，solid，svelte，vue，react-hooks を jfb の実装のままビルドした
+- 直す前の Calyx は合計で vanillajs の 1.7〜5.7 倍．悪いのは「1 行を選ぶ」（5.7 倍）と「全部消す」（5.4 倍）
+- 直した後は 1.5〜4.4 倍．全部消すは 1.5 倍，差し替えるは 3.2 → 2.1 倍（落とした region の検索の 2 乗，全 binding の購読し直し，行を 1 つずつ外す DOM 操作をやめた）
+- 残る大きなもの
+  - 1 行を選ぶ（4.4 倍）：状態 1 つの単位で 2000 個の binding が走り直す．予想どおり．Calyx の中では消せず，状態を分けるか field 単位で読むかの API の判断が要る（4.6）
+  - 10000 行（2.6 倍）：Emela の JS runtime の fairness が描画の途中で host に返り，途中の表が paint される．`$spend` を止めると描き終わりが 400 → 218ms（4.4）
+  - 作る操作の script 時間（vanillajs の 10 倍前後）：`draw` が generator で，呼び出しごとに `yield*` が挟まる（4.4）
+- runtime とコンパイラは変えていない．案は 4.4 に書いた
+- jfb の数字は fairness で host へ返る位置で数 ms 動く．版を比べるときは `$spend` を止めた写しでも測る（4.5）
+
 ## 1. 測る仕組み
 
 js-framework-benchmark（以下 jfb）の本物の runner（`webdriver-ts`，puppeteer）に Calyx を 1 つのフレームワークとして足した．他のフレームワークは jfb の repo の実装をそのままビルドして使う．
