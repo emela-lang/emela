@@ -1,0 +1,117 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\ntype Ticket(n: Int) uses Tickets\n\neffect Tickets {\n  fn issue() -> Ticket\n}\n\nhandler Issuer: Tickets {\n  fn issue() { Ticket(1) }\n}\n\nfn call_with_fresh(g: fn(use Counter) -> ()) -> () uses { Counters } {\n  with c2 = Counters.Open(2) {\n    g(c2)\n  }\n}\n\nfn call_all_with_fresh(gs: List[fn(use Counter) -> ()]) -> () uses { Counters } {\n  with c2 = Counters.Open(2) {\n    _ = gs.map(|g| g(c2))\n    ()\n  }\n}\n\nfn feed_quant(f: fn(fn(use Counter) -> Int) -> Int) -> Int uses { Counters } {\n  f(|c| c.next())\n}\n\nfn feed_quant_ret[T](f: fn(fn(use Counter) -> Int) -> T) -> T uses { Counters } {\n  f(|c| c.next())\n}\n\nfn take_meta[E, R](\n  m: fn(fn(fn(use Counter) -> Int fails E uses { R }) -> Int fails E uses { Counters, R }) -> Int,\n) -> Int fails E uses { Counters, R } {\n  m(|g| {\n    with c2 = Counters.Open(2) {\n      g(c2)\n    }\n  })\n}\n\nfn pass_quant_meta(f: fn(fn(use Counter) -> Int) -> Int) -> Int uses { Counters } {\n  f(|c| c.next())\n}\n\nfn call_with_ticket(g: fn(Ticket) -> ()) -> () {\n  with t = Issuer {\n    g(t.issue())\n  }\n}\n\nfn feed_ticket_quant(f: fn(fn(Ticket) -> Int) -> Int) -> Int {\n  f(|tk| tk.n)\n}\n\nfn touch(c: use Counter) -> () {\n  _ = c.next()\n  ()\n}\n\nfn read_counter(c: use Counter) -> Int {\n  c.next()\n}\n\nfn contra_leak() {\n  with Plain {\n    (leaked, _) = State.run([], || {\n      s <- State[List[use Counter]]\n      h = |c| s.update(|xs| [c, ..xs])\n      feed = |f| f(h)\n      feed(call_with_fresh)\n      s.get()\n    })\n    _ = leaked.map(|c| c.next())\n    ()\n  }\n}\n\nfn contra_ok() -> () {\n  with Plain {\n    h = |c| touch(c)\n    feed = |f| f(h)\n    feed(call_with_fresh)\n  }\n}\n\nfn contra_quant_capture(h: fn(use Counter) -> ()) -> () uses { Counters } {\n  feed = |f| f(h)\n  feed(call_with_fresh)\n}\n\nfn captured_fn_param_real_cap_leaks() {\n  with Plain {\n    f = with c1 = Counters.Open(1) {\n      h = |c| touch(c)\n      _ = h(c1)\n      || {\n        _ = h\n        ()\n      }\n    }\n    _ = f()\n    ()\n  }\n}\n\nfn contra_list_leak() {\n  with Plain {\n    (leaked, _) = State.run([], || {\n      s <- State[List[use Counter]]\n      h = |c| s.update(|xs| [c, ..xs])\n      feed = |f| f([h])\n      feed(call_all_with_fresh)\n      s.get()\n    })\n    _ = leaked.map(|c| c.next())\n    ()\n  }\n}\n\nfn contra_supply_direct() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    feed_quant(|g| g(c1))\n  }\n}\n\nfn contra_supply_via_binding() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    h = |g| g(c1)\n    feed_quant(h)\n  }\n}\n\nfn contra_supply_leak() {\n  with Plain {\n    f = with c1 = Counters.Open(1) {\n      h = |g| || g(c1)\n      feed_quant_ret(h)\n    }\n    _ = f()\n    ()\n  }\n}\n\nfn double_contra_ok() -> Int {\n  with Plain {\n    k = |f| f(|c| read_counter(c))\n    take_meta(k)\n  }\n}\n\nfn double_contra_leak() {\n  with Plain {\n    (leaked, _) = State.run([], || {\n      s <- State[List[use Counter]]\n      h = |c| {\n        s.update(|xs| [c, ..xs])\n        0\n      }\n      k = |f| f(h)\n      _ = take_meta(k)\n      s.get()\n    })\n    _ = leaked.map(|c| c.next())\n    ()\n  }\n}\n\nfn double_contra_supply_quant() -> Int {\n  with Plain, c1 = Counters.Open(1) {\n    k = |m| m(|g| g(c1))\n    k(pass_quant_meta)\n  }\n}\n\nfn ticket_contra_leak() {\n  (leaked, _) = State.run([], || {\n    s <- State[List[Ticket]]\n    h = |tk| s.update(|xs| [tk, ..xs])\n    feed = |f| f(h)\n    feed(call_with_ticket)\n    s.get()\n  })\n  _ = leaked\n  ()\n}\n\nfn ticket_contra_supply_via_binding() -> Int {\n  with t = Issuer {\n    tk = t.issue()\n    h = |g| g(tk)\n    feed_ticket_quant(h)\n  }\n}\n\"#)"
+---
+call_with_fresh: ∀ E(g), R(g). fn(fn(use Counter) -> () fails E(g) uses { R(g) }) -> () fails E(g) uses { Counters, R(g) }
+  g: fn(use Counter) -> () fails '0 uses { '1 }
+  c2: use Counter
+call_all_with_fresh: ∀ E(gs), R(gs). fn(List[fn(use Counter) -> () fails E(gs) uses { R(gs) }]) -> () fails E(gs) uses { Counters, R(gs) }
+  gs: List[fn(use Counter) -> () fails '0 uses { '1 }]
+  c2: use Counter
+  g: fn(use Counter) -> () fails '0 uses { '1 }
+feed_quant: ∀ E(f), R(f), E(f, 2), R(f, 2). fn(fn(fn(use Counter) -> Int fails E(f, 2) uses { R(f, 2) }) -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { Counters, R(f) }
+  f: fn(fn(use Counter) -> Int fails '2 uses { '3 }) -> Int fails '0 uses { '1 }
+  c: use Counter
+feed_quant_ret: ∀ T, E(f), R(f), E(f, 2), R(f, 2). fn(fn(fn(use Counter) -> Int fails E(f, 2) uses { R(f, 2) }) -> T fails E(f) uses { R(f) }) -> T fails E(f) uses { Counters, R(f) }
+  f: fn(fn(use Counter) -> Int fails '3 uses { '4 }) -> '0 fails '1 uses { '2 }
+  c: use Counter
+take_meta: ∀ E, R, E(m), R(m). fn(fn(fn(fn(use Counter) -> Int fails E uses { R }) -> Int fails E uses { Counters, R }) -> Int fails E(m) uses { R(m) }) -> Int fails E | E(m) uses { Counters, R, R(m) }
+  m: fn(fn(fn(use Counter) -> Int fails '0 uses { '1 }) -> Int fails '0 uses { Counters, '1 }) -> Int fails '2 uses { '3 }
+  g: fn(use Counter) -> Int fails '0 uses { '1 }
+  c2: use Counter
+pass_quant_meta: ∀ E(f), R(f), E(f, 2), R(f, 2). fn(fn(fn(use Counter) -> Int fails E(f, 2) uses { R(f, 2) }) -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { Counters, R(f) }
+  f: fn(fn(use Counter) -> Int fails '2 uses { '3 }) -> Int fails '0 uses { '1 }
+  c: use Counter
+call_with_ticket: ∀ E(g), R(g). fn(fn(Ticket) -> () fails E(g) uses { R(g) }) -> () fails E(g) uses { R(g) }
+  g: fn(Ticket) -> () fails '0 uses { '1 }
+  t: use Tickets
+feed_ticket_quant: ∀ E(f), R(f), E(f, 2), R(f, 2). fn(fn(fn(Ticket) -> Int fails E(f, 2) uses { R(f, 2) }) -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+  f: fn(fn(Ticket) -> Int fails '2 uses { '3 }) -> Int fails '0 uses { '1 }
+  tk: Ticket
+touch: fn(use Counter) -> () uses { c }
+  c: use Counter
+read_counter: fn(use Counter) -> Int uses { c }
+  c: use Counter
+contra_leak: fn() -> () uses { any }
+  c: use Counter
+  xs: List[use Counter]
+  h: fn(use Counter) -> () uses { State[List[use Counter]] }
+  f: fn(fn(use Counter) -> () fails {} uses { State[List[use Counter]] }) -> () uses { Counters, State[List[use Counter]] }
+  feed: fn(fn(fn(use Counter) -> () fails {} uses { State[List[use Counter]] }) -> () fails {} uses { Counters, State[List[use Counter]] }) -> () uses { Counters, State[List[use Counter]] }
+  leaked: List[use Counter]
+  c: use Counter
+contra_ok: fn() -> ()
+  c: use Counter
+  h: fn(use Counter) -> () uses { any }
+  f: fn(fn(use Counter) -> () fails {} uses { any }) -> () uses { Counters }
+  feed: fn(fn(fn(use Counter) -> () fails {} uses { any }) -> () fails {} uses { Counters }) -> () uses { Counters }
+contra_quant_capture: ∀ E(h), R(h). fn(fn(use Counter) -> () fails E(h) uses { R(h) }) -> () fails E(h) uses { Counters, R(h) }
+  h: fn(use Counter) -> () fails '0 uses { '1 }
+  f: fn(fn(use Counter) -> () fails '0 uses { '1 }) -> () fails '0 uses { Counters, '1 }
+  feed: fn(fn(fn(use Counter) -> () fails '0 uses { '1 }) -> () fails '0 uses { Counters, '1 }) -> () fails '0 uses { Counters, '1 }
+captured_fn_param_real_cap_leaks: fn() -> () uses { c1 }
+  c1: use Counter
+  c: use Counter
+  h: fn(use Counter) -> () uses { c1 }
+  f: fn() -> () uses { c1 }
+contra_list_leak: fn() -> () uses { any }
+  c: use Counter
+  xs: List[use Counter]
+  h: fn(use Counter) -> () uses { State[List[use Counter]] }
+  f: fn(List[fn(use Counter) -> () fails {} uses { State[List[use Counter]] }]) -> () uses { Counters, State[List[use Counter]] }
+  feed: fn(fn(List[fn(use Counter) -> () fails {} uses { State[List[use Counter]] }]) -> () fails {} uses { Counters, State[List[use Counter]] }) -> () uses { Counters, State[List[use Counter]] }
+  leaked: List[use Counter]
+  c: use Counter
+contra_supply_direct: fn() -> Int
+  c1: use Counter
+  g: fn(use Counter) -> Int
+contra_supply_via_binding: fn() -> Int
+  c1: use Counter
+  g: fn(use Counter) -> Int uses { c1 }
+  h: fn(fn(use Counter) -> Int fails {} uses { c1 }) -> Int uses { c1 }
+contra_supply_leak: fn() -> () uses { c1 }
+  c1: use Counter
+  g: fn(use Counter) -> Int uses { c1 }
+  h: fn(fn(use Counter) -> Int fails {} uses { c1 }) -> (fn() -> Int uses { c1 }) uses { c1 }
+  f: fn() -> Int uses { c1 }
+double_contra_ok: fn() -> Int
+  f: fn(fn(use Counter) -> Int fails {} uses { any }) -> Int uses { Counters }
+  c: use Counter
+  k: fn(fn(fn(use Counter) -> Int fails {} uses { any }) -> Int fails {} uses { Counters }) -> Int uses { Counters }
+double_contra_leak: fn() -> () uses { any }
+  c: use Counter
+  xs: List[use Counter]
+  h: fn(use Counter) -> Int uses { State[List[use Counter]] }
+  f: fn(fn(use Counter) -> Int fails {} uses { State[List[use Counter]] }) -> Int uses { Counters, State[List[use Counter]] }
+  k: fn(fn(fn(use Counter) -> Int fails {} uses { State[List[use Counter]] }) -> Int fails {} uses { Counters, State[List[use Counter]] }) -> Int uses { Counters, State[List[use Counter]] }
+  leaked: List[use Counter]
+  c: use Counter
+double_contra_supply_quant: fn() -> Int
+  c1: use Counter
+  m: fn(fn(fn(use Counter) -> Int fails {} uses { c1 }) -> Int fails {} uses { c1 }) -> Int uses { Counters, c1 }
+  g: fn(use Counter) -> Int uses { c1 }
+  k: fn(fn(fn(fn(use Counter) -> Int fails {} uses { c1 }) -> Int fails {} uses { c1 }) -> Int fails {} uses { Counters, c1 }) -> Int uses { Counters, c1 }
+ticket_contra_leak: fn() -> ()
+  tk: Ticket
+  xs: List[Ticket]
+  h: fn(Ticket) -> () uses { State[List[Ticket]] }
+  f: fn(fn(Ticket) -> () fails {} uses { State[List[Ticket]] }) -> () uses { State[List[Ticket]] }
+  feed: fn(fn(fn(Ticket) -> () fails {} uses { State[List[Ticket]] }) -> () fails {} uses { State[List[Ticket]] }) -> () uses { State[List[Ticket]] }
+  leaked: List[Ticket]
+ticket_contra_supply_via_binding: fn() -> Int
+  t: use Tickets
+  tk: Ticket
+  g: fn(Ticket) -> Int uses { t }
+  h: fn(fn(Ticket) -> Int fails {} uses { t }) -> Int uses { t }
+`|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
+`|c| c.next()` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`|| {
+        _ = h
+        ()
+      }` CapabilityLeak { cap: "c1", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2206..2219 }) }
+`|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
+`|c| c.next()` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`feed_quant_ret(h)` CapabilityLeak { cap: "c1", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 2901..2914 }) }
+`|xs| [c, ..xs]` effect set mismatch: expected `uses {}`, found `uses { any }`
+`k` CapabilityLeak { cap: "any", from: Quantified, made_at: None }
+`call_with_ticket` CapabilityLeak { cap: "any", from: Quantified, made_at: None }

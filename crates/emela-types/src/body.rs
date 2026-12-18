@@ -274,9 +274,10 @@ pub(crate) struct BodyInfer<'a> {
     /// Each expression's error set, computed after body inference (`body/errors.rs`).
     expr_rows: SparseMap<ExprId, Row>,
     /// Set variables that remove elements from a set variable's solution (`δ ⊇ v ∖ elems`): the
-    /// tags caught by `escape` or provided by `with`, and the capabilities whose root or binding
-    /// ends (`[effect.use]`). A tag removes only the same tag, not a capability of that effect.
-    row_diffs: Vec<(RowVar, RowVar, Vec<RowElem>)>,
+    /// tags caught by `escape` or provided by `with`, the capabilities whose root or binding ends
+    /// (`[effect.use]`), and quantified/skolem capabilities inside a captured function type's
+    /// parameters. A tag removes only the same tag, not a capability of that effect.
+    row_diffs: Vec<RowDiff>,
     /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
@@ -371,6 +372,16 @@ pub(crate) struct BodyInfer<'a> {
     self_obligations: Vec<SelfObligation>,
     /// Set variables that get an `Immediate` bound when generalized.
     immediate_vars: rustc_hash::FxHashSet<RowVar>,
+}
+
+/// A set variable `dst` that receives the solution of `src` minus `minus` (and, when
+/// `exclude_quant` is set, without `CapId::Quant` / `CapId::Skolem`).
+#[derive(Clone)]
+struct RowDiff {
+    dst: RowVar,
+    src: RowVar,
+    minus: Vec<RowElem>,
+    exclude_quant: bool,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an

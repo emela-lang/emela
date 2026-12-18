@@ -95,6 +95,16 @@ impl Variance {
     }
 }
 
+/// A quantified function opening cached while solving inclusion constraints, so repeated
+/// `same_tag` calls across rounds reuse the same skolems and set variables.
+#[derive(Clone)]
+struct SolvingQuant {
+    expected: Ty,
+    actual: Ty,
+    variance: Variance,
+    opened: (Ty, Ty),
+}
+
 /// Holds the type variable table and the collected type errors.
 #[derive(Default)]
 pub struct InferCtx {
@@ -118,6 +128,12 @@ pub struct InferCtx {
     row_solution: Option<FxHashMap<RowVar, Row>>,
     /// Whether the inclusion constraints are being solved ([`Self::start_solving`]).
     solving: bool,
+    /// Quantified function types already opened while solving, so repeated `same_tag` calls
+    /// across rounds reuse the same skolems and set variables instead of adding new constraints
+    /// forever.
+    solving_quant: Vec<SolvingQuant>,
+    /// Quantified openings from a unification not yet committed while solving.
+    pending_quant: Vec<SolvingQuant>,
     /// Where each variable was made (`[effect.escape]`).
     scopes: crate::scopes::Scopes,
     /// Bindings and unions of type variables made by a unification not yet committed; their
@@ -351,11 +367,15 @@ impl InferCtx {
     /// are already recorded are not added again.
     pub(crate) fn start_solving(&mut self) {
         self.solving = true;
+        self.solving_quant.clear();
+        self.pending_quant.clear();
     }
 
     /// Ends solving, and returns the constraints to check against the solution.
     pub(crate) fn finish_solving(&mut self) -> Vec<Subset> {
         self.solving = false;
+        self.solving_quant.clear();
+        self.pending_quant.clear();
         self.subsets.clone()
     }
 
@@ -536,6 +556,7 @@ impl InferCtx {
         if ok {
             self.table.commit(snapshot);
             self.commit_scopes();
+            self.solving_quant.append(&mut self.pending_quant);
             let origin = Origin::Coerce {
                 span: self.origin.0,
                 def: self.origin.1,
@@ -547,6 +568,7 @@ impl InferCtx {
             self.row_buffer.clear();
             self.pending_binds.clear();
             self.pending_unions.clear();
+            self.pending_quant.clear();
             self.table.rollback_to(snapshot);
         }
         ok
@@ -556,6 +578,7 @@ impl InferCtx {
     /// several tags of the same effect, the first one that unifies is taken (an approximation).
     /// Whether [`Self::same_tag`] would hold, without unifying anything.
     pub(crate) fn could_be_same_tag(&mut self, a: &Tag, b: &Tag) -> bool {
+        debug_assert!(!self.solving);
         if a.def != b.def || a.args.len() != b.args.len() {
             return false;
         }
@@ -587,6 +610,7 @@ impl InferCtx {
             Ok(()) => {
                 self.table.commit(snapshot);
                 self.commit_scopes();
+                self.solving_quant.append(&mut self.pending_quant);
                 let origin = Origin::Coerce {
                     span: self.origin.0,
                     def: self.origin.1,
@@ -600,6 +624,7 @@ impl InferCtx {
                 self.row_buffer.clear();
                 self.pending_binds.clear();
                 self.pending_unions.clear();
+                self.pending_quant.clear();
                 // Roll back before resolving so partially bound type variables do not garble the
                 // display.
                 self.table.rollback_to(snapshot);
@@ -801,20 +826,47 @@ impl InferCtx {
             }
             // A function placed at a quantified function type must work for any set: its sets
             // meet unknown ones (skolems). A function of a quantified type placed where one is
-            // not quantified is instantiated (`[type.rules]`).
+            // not quantified is instantiated (`[type.rules]`). In a contravariant position the
+            // roles swap, and in an invariant position the quantified side is always skolemized.
             (Ty::Fn(f), Ty::Fn(g))
                 if f.params.len() == g.params.len() && f.quantifies() != g.quantifies() =>
             {
-                let (expected, actual) = if f.quantifies() {
-                    let skolem = &mut |_: u32, c: &crate::ty::CapElem| {
-                        let id = crate::ty::CapId::Skolem(self.scopes.new_skolem());
-                        Row::from_elems([RowElem::Cap(crate::ty::CapElem { id, ..c.clone() })])
+                let (expected, actual) =
+                    if let Some(opened) = self.cached_solving_quant(&e, &a, variance) {
+                        opened
+                    } else {
+                        let open = |this: &mut Self, ty: &Ty, skolem: bool| {
+                            if skolem {
+                                ty.open_quant(&mut |_: u32, c: &crate::ty::CapElem| {
+                                    let id = crate::ty::CapId::Skolem(this.scopes.new_skolem());
+                                    Row::from_elems([RowElem::Cap(crate::ty::CapElem {
+                                        id,
+                                        ..c.clone()
+                                    })])
+                                })
+                            } else {
+                                ty.open_quant(&mut |_: u32, _: &crate::ty::CapElem| {
+                                    Row::var(this.new_row_var())
+                                })
+                            }
+                        };
+                        let opened = if f.quantifies() {
+                            let skolem = matches!(variance, Variance::Co | Variance::Inv);
+                            (open(self, &e, skolem), a.clone())
+                        } else {
+                            let skolem = matches!(variance, Variance::Contra | Variance::Inv);
+                            (e.clone(), open(self, &a, skolem))
+                        };
+                        if self.solving {
+                            self.pending_quant.push(SolvingQuant {
+                                expected: e.clone(),
+                                actual: a.clone(),
+                                variance,
+                                opened: opened.clone(),
+                            });
+                        }
+                        opened
                     };
-                    (e.open_quant(skolem), a.clone())
-                } else {
-                    let fresh = &mut |_: u32, _: &crate::ty::CapElem| Row::var(self.new_row_var());
-                    (e.clone(), a.open_quant(fresh))
-                };
                 self.unify_inner(&expected, &actual, variance)
             }
             (Ty::Fn(f), Ty::Fn(g)) if f.params.len() == g.params.len() => {
@@ -837,6 +889,52 @@ impl InferCtx {
             (Ty::List(x), Ty::List(y)) => self.unify_inner(x, y, variance),
             _ => Err(mismatch(&e, &a)),
         }
+    }
+
+    /// Reuses an opening made earlier while solving for the same pair of function types and
+    /// variance, comparing after following bound type variables.
+    fn cached_solving_quant(&mut self, e: &Ty, a: &Ty, variance: Variance) -> Option<(Ty, Ty)> {
+        if !self.solving {
+            return None;
+        }
+        let e_res = self.resolve(e);
+        let a_res = self.resolve(a);
+        self.find_solving_quant(&e_res, &a_res, variance, false)
+            .or_else(|| self.find_solving_quant(&e_res, &a_res, variance, true))
+    }
+
+    fn find_solving_quant(
+        &mut self,
+        e_res: &Ty,
+        a_res: &Ty,
+        variance: Variance,
+        pending: bool,
+    ) -> Option<(Ty, Ty)> {
+        let len = if pending {
+            self.pending_quant.len()
+        } else {
+            self.solving_quant.len()
+        };
+        for i in 0..len {
+            let entry = if pending {
+                &self.pending_quant[i]
+            } else {
+                &self.solving_quant[i]
+            };
+            if entry.variance != variance {
+                continue;
+            }
+            let (se, sa) = (entry.expected.clone(), entry.actual.clone());
+            if self.resolve(&se) == *e_res && self.resolve(&sa) == *a_res {
+                let entry = if pending {
+                    &self.pending_quant[i]
+                } else {
+                    &self.solving_quant[i]
+                };
+                return Some(entry.opened.clone());
+            }
+        }
+        None
     }
 
     /// Collects inclusion constraints on a function type's sets. `expected` is the expected side.
