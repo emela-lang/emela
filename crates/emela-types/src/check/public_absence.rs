@@ -7,6 +7,10 @@
 //! without one), and in the fails clauses of the functions of a `pub` trait and of the operations
 //! and handler members of a `pub` effect. The fails of the function types inside a signature are
 //! not looked at, and an error set type parameter is not a concrete tag.
+//!
+//! The bundled core is checked too: it sees every experimental feature, and its public API keeps
+//! the two errors out of its `fails` as well (`[lib.api-rules]`). The core has no diagnostics, so
+//! one there is caught by the compiler's tests before it reaches a user.
 
 use emela_resolve::hir::{DefId, DefModule, ErrorSet, Item, Program, Res, Span};
 
@@ -57,7 +61,7 @@ pub(crate) fn check(
         let Some(items) = program.modules.get(module) else {
             continue;
         };
-        if items.is_core || !items.option_error_operators {
+        if !items.option_error_operators {
             continue;
         }
         let parent_pub = || data.parent.is_some_and(|p| program.defs[p].is_pub);
