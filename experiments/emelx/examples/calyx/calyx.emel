@@ -535,7 +535,12 @@ fn place_rows[R](
   acc: Drawn[R],
 ) -> (List[Row], Drawn[R]) uses { Dom, State[Log], State[Host], R } {
   dom <- Dom
-  old = List.fold(rows, Map.empty(), |m, r: Row| Map.insert(m, r.key, r))
+  # The old rows are looked up by key only when there are both old rows and items.
+  old = if List.is_empty(rows) || List.is_empty(items) {
+    Map.empty()
+  } else {
+    List.fold(rows, Map.empty(), |m, r: Row| Map.insert(m, r.key, r))
+  }
   (seen, reversed, drawn) = List.fold(items, (Map.empty(), [], acc), |state, item| {
     (seen, done, a) = state
     if Map.contains(seen, item.key) {

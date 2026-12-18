@@ -130,3 +130,11 @@ script（JS の時間，ms）．
 - `Drawn.fresh` に，足した binding と，走り直して読んだ名前が変わった binding の名前だけを集め，それだけを（名前ごとに 1 回）購読する
 - 30 回の平均（busy）：select 4.7 → 3.0ms，update 23.7 → 18.1ms，swap 10.0 → 8.8ms，remove 12.3 → 11.1ms
 - 台本の出力は前と同じ．`tools/smoke.mjs calyx` は 12 項目とも通る
+
+### 4.3 行を出し入れする DOM 操作をまとめる（`dom.mjs`）
+
+- `place`：古い行が 1 つも残らず，親に一覧の節点しか無いときは，親を `textContent = ""` で一度に空にする（前は 1000 個を 1 つずつ `remove`）．続けて入る節点は fragment にまとめて 1 回で入れる
+- クリックは document に 1 つだけ listener を置き，`click` が通った要素のうち listen された要素すべてに，内側から順に届ける（前と同じ順）．要素ごとの `addEventListener` と closure をやめた．Node.js の小さな DOM は前のまま（`data-click`）
+- `place_rows` は，古い行か新しい items のどちらかが空なら，古い行を key で引く `Map` を作らない
+- 10 回の平均（busy）：run（1000 行を作り直す）76.2 → 52.2ms，add 158.9 → 112.8ms．clear（1 回）は 4.1 の後の 11.6ms から 9〜12ms（ばらつきの中）
+- 台本の出力は前と同じ．smoke は 12 項目とも通る

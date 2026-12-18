@@ -27,6 +27,10 @@ class FakeNode {
     child.parent = this;
   }
   insertBefore(child, next) {
+    if (child.tag === "#fragment") {
+      for (const c of [...child.children]) this.insertBefore(c, next);
+      return;
+    }
     child.remove();
     this.children.splice(this.children.indexOf(next), 0, child);
     child.parent = this;
@@ -211,23 +215,50 @@ export function place(end, old, now) {
   const parent = end.parentNode;
   const keep = new Set(now);
   const at = new Map();
-  for (const node of old) {
-    if (keep.has(node)) at.set(node, at.size);
-    else {
-      counts.removed++;
-      node.remove();
+  for (const node of old) if (keep.has(node)) at.set(node, at.size);
+  // The nodes that go: when they are all the parent has besides `end`, the parent is emptied at
+  // once instead of one node at a time.
+  const going = old.length - at.size;
+  if (going > 0 && at.size === 0 && childCount(parent) === old.length + 1) {
+    counts.removed += going;
+    if (browser) parent.textContent = "";
+    else parent.replaceChildren();
+    parent.appendChild(end);
+  } else if (going > 0) {
+    for (const node of old) {
+      if (!at.has(node)) {
+        counts.removed++;
+        node.remove();
+      }
     }
   }
-  const stay = stayers(now, at);
+  const stay = at.size === 0 ? new Set() : stayers(now, at);
+  // The nodes that come: a run of them before the same node goes in with one insertion.
   let next = end;
+  let run = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    counts.placed += run.length;
+    if (run.length === 1) parent.insertBefore(run[0], next);
+    else {
+      const frag = fragment();
+      for (let i = run.length - 1; i >= 0; i--) frag.appendChild(run[i]);
+      parent.insertBefore(frag, next);
+    }
+    run = [];
+  };
   for (let i = now.length - 1; i >= 0; i--) {
     const node = now[i];
-    if (!stay.has(node)) {
-      counts.placed++;
-      parent.insertBefore(node, next);
-    }
-    next = node;
+    if (stay.has(node)) {
+      flush();
+      next = node;
+    } else run.push(node);
   }
+  flush();
+}
+
+function childCount(node) {
+  return browser ? node.childNodes.length : node.children.length;
 }
 
 // The nodes of `now` in a longest run whose old places (`at`) increase.
@@ -268,9 +299,24 @@ export function close(mail) {
   if (mailboxes.get(mail.slot) === mail) mailboxes.delete(mail.slot);
 }
 
+// Clicks are listened to once, on the document: a click goes to every element it passes on its
+// way up that was listened to, innermost first, as if each had a listener of its own.
+let delegated = false;
+
 export function listen(node, slot, id) {
-  node.dataset.click = `${slot}.${id}`;
-  node.addEventListener("click", () => post(slot, { kind: CLICKED, id }));
+  if (!browser) {
+    node.dataset.click = `${slot}.${id}`;
+    return;
+  }
+  node.$click = { slot, id };
+  if (delegated) return;
+  delegated = true;
+  document.addEventListener("click", (e) => {
+    for (let n = e.target; n !== null; n = n.parentNode) {
+      const at = n.$click;
+      if (at !== undefined) post(at.slot, { kind: CLICKED, id: at.id });
+    }
+  });
 }
 
 export function listenInput(node, slot, id) {
