@@ -1213,6 +1213,12 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/http_values.emel"),
     ),
     (
+        "variant_qualified",
+        // Shared with the C programs: variants with the same name in two enums, qualified by
+        // their enum (`[data.enum]`), are distinct constructors on the three targets.
+        include_str!("../../emela-codegen-c/tests/programs/variant_qualified.emel"),
+    ),
+    (
         "method_calls",
         // Shared with the C programs: method calls run the same on the three targets.
         include_str!("../../emela-codegen-c/tests/programs/method_calls.emel"),

@@ -654,7 +654,22 @@ impl Lower<'_, '_> {
         let (name, range) = token_name(last);
         let def = if prefix.is_empty() {
             match self.r.lookup(self.module, Ns::Ctor, &name) {
-                Some(def) => def,
+                Some(def) => {
+                    // A variant of two enums of this module is ambiguous unqualified (E2114,
+                    // `[module.resolution]`); one imported by name is the one imported.
+                    let variants = match self.r.scope_entry(self.module, Ns::Ctor, &name) {
+                        Some(entry) if !entry.imported => {
+                            self.r.visible_variants(self.module, self.module, &name)
+                        }
+                        _ => Vec::new(),
+                    };
+                    if variants.len() > 1 {
+                        self.r
+                            .ambiguous_variant(self.module, range, &name, &variants, None);
+                        return Res::Err;
+                    }
+                    def
+                }
                 None => {
                     if let Some(res) = self.inner_handler_name(path, &name, range, in_pattern) {
                         return res;

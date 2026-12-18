@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+--- stderr
+3
+103
+Plain("x")
+Plain("x")
+True
+21
+12
+[Red, Green]
+[Red, Green]
+Less

@@ -123,6 +123,48 @@ impl Diagnostic {
                     format!("{owner_kind} `{owner}` has no `{name}`"),
                 )
             }
+            DiagnosticKind::VariantOfHiddenEnum {
+                name,
+                module,
+                enum_name,
+                write,
+                prelude,
+            } => {
+                help = Some(if *prelude {
+                    format!("write `{write}`")
+                } else {
+                    format!("the enum `{enum_name}` has a variant `{name}`; write `{write}`")
+                });
+                (
+                    Severity::Error,
+                    code::UNDEFINED_MEMBER,
+                    format!("module `{module}` has no `{name}`"),
+                )
+            }
+            DiagnosticKind::AmbiguousVariant {
+                name,
+                enums,
+                qualifier,
+            } => {
+                let prefix = qualifier
+                    .as_ref()
+                    .map(|q| format!("{q}."))
+                    .unwrap_or_default();
+                let forms: Vec<String> = enums
+                    .iter()
+                    .map(|e| format!("`{prefix}{e}.{name}`"))
+                    .collect();
+                help = Some(format!("write {}", super::types::or_list(&forms)));
+                let enums: Vec<String> = enums.iter().map(|e| format!("`{e}`")).collect();
+                (
+                    Severity::Error,
+                    code::AMBIGUOUS_VARIANT,
+                    format!(
+                        "ambiguous variant `{name}`: a variant of {}",
+                        super::types::and_list(&enums)
+                    ),
+                )
+            }
             DiagnosticKind::Duplicate { name, first } => {
                 label =
                     first_here(first).map(|span| (span, format!("`{name}` is first defined here")));

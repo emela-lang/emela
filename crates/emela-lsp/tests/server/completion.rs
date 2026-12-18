@@ -803,3 +803,52 @@ fn completion_of_derive_offers_the_imported_traits_of_std() {
     assert!(names.contains(&"Show"), "{names:?}");
     client.shutdown();
 }
+
+/// After `E.`, the variants of the enum E: one of the module, one imported by name, one of the
+/// Prelude, and one qualified by its module (`Lexer.Token.`). Hover and go to definition work on
+/// both parts of `E.V` (`[data.enum]`).
+#[test]
+fn variants_qualified_by_enum() {
+    let main = "import Lexer\nimport Lexer.{Kind}\n\nenum Shape {\n  Circle(radius: Float)\n  Empty\n}\n\nfn main() {\n  s = Shape.Empty\n  ()\n}\n";
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", main),
+        (
+            "/app/src/lexer.emel",
+            "pub enum Token {\n  Word\n  Space\n}\n\npub enum Kind {\n  Word\n  Number\n}\n",
+        ),
+    ];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, main);
+    // Hover on the variant shows its type; definition goes to the variant and to the enum.
+    let text = match client.hover(MAIN, 9, 13).map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert!(text.contains("Shape"), "{text}");
+    assert_eq!(
+        client.definition(MAIN, 9, 13),
+        super::location(MAIN, (5, 2), (5, 7))
+    );
+    assert_eq!(
+        client.definition(MAIN, 9, 7),
+        super::location(MAIN, (3, 5), (3, 10))
+    );
+    let after = |client: &mut Client, version: i32, left: &str| {
+        let src = main.replace("  s = Shape.Empty\n", &format!("  s = {left}.\n"));
+        client.change(MAIN, version, &src);
+        let column = 6 + left.len() as u32 + 1;
+        labels(&client.complete(MAIN, 9, column).unwrap())
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(after(&mut client, 2, "Shape"), ["Circle", "Empty"]);
+    assert_eq!(after(&mut client, 3, "Kind"), ["Word", "Number"]);
+    assert_eq!(
+        after(&mut client, 4, "Ordering"),
+        ["Less", "Equal", "Greater"]
+    );
+    assert_eq!(after(&mut client, 5, "Lexer.Token"), ["Word", "Space"]);
+    client.shutdown();
+}
