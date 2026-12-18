@@ -58,6 +58,8 @@ for (const p of prep) await click(p);
 
 const cdp = await page.createCDPSession();
 await cdp.send("Profiler.enable");
+// THROTTLE=n slows the CPU down n times, as the runner does for some operations.
+if (process.env.THROTTLE) await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.THROTTLE) });
 await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
 await cdp.send("Profiler.start");
 // REPEAT=n does the operation n times (select alternates between two rows) and prints the
