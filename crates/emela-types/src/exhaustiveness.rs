@@ -195,7 +195,8 @@ impl fmt::Display for Witness {
             Witness::Tuple(ws) => {
                 f.write_str("(")?;
                 comma_sep(f, ws)?;
-                f.write_str(")")
+                // A tuple of one element is not the parenthesized element.
+                f.write_str(if ws.len() == 1 { ",)" } else { ")" })
             }
             Witness::List { elems, rest } => {
                 f.write_str("[")?;

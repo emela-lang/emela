@@ -316,7 +316,7 @@ pub enum Ty {
     /// A type parameter quantified by a type scheme; an index into `Scheme::params`.
     Bound(u32),
     Fn(Box<FnTy>),
-    /// At least two elements.
+    /// At least two elements, except one element after a syntax error (see [`Ty::tuple`]).
     Tuple(Vec<Ty>),
     List(Box<Ty>),
     /// An application of a named type (`Pair[A, B]`, `Option[A]`).
@@ -389,9 +389,17 @@ impl Ty {
         }))
     }
 
+    /// A tuple has at least two elements (`[data.tuple]`). The type `(Int,)`, the expression
+    /// `(1,)` and the patterns `(a,)` and `(a)` are E1103, and are read as tuples of one element
+    /// so that checking continues; parser recovery that drops an element (`(Int, ,)`,
+    /// `|(self, _)| 0`) leaves one too. A tuple with no element also comes only from source with a
+    /// syntax error (`(,)`, `|(self, self)| 0`); that error is already reported, so it is
+    /// [`Ty::Error`].
     pub fn tuple(elems: impl IntoIterator<Item = Ty>) -> Ty {
         let elems: Vec<Ty> = elems.into_iter().collect();
-        debug_assert!(elems.len() >= 2, "a tuple has at least two elements");
+        if elems.is_empty() {
+            return Ty::Error;
+        }
         Ty::Tuple(elems)
     }
 
@@ -1215,7 +1223,8 @@ impl fmt::Display for TyDisplay<'_> {
             Ty::Tuple(elems) => {
                 f.write_str("(")?;
                 self.list(f, elems)?;
-                f.write_str(")")
+                // A tuple of one element is not the parenthesized element.
+                f.write_str(if elems.len() == 1 { ",)" } else { ")" })
             }
             Ty::List(elem) => write!(f, "List[{}]", self.child(elem)),
             Ty::Named(id, args) => {
