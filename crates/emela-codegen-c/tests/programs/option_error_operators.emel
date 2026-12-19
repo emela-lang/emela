@@ -35,16 +35,12 @@ fn both(a: Int, b: Int) -> Option[String] {
   }?
 }
 
-fn checked(n: Int) -> () fails Bool.Unmet {
-  (n > 0)!
-}
-
-## `{ e; True } escape { Bool.Unmet -> False }`: the elements after the first unmet one are not
-## checked.
-fn all_positive(xs: List[Int]) -> Bool {
-  xs.each(|x| {
-    print("check #{x}")
-    checked(x)
+## `Some(e) escape { Option.Missing -> None }` around a call that lets through the absence that
+## its function argument diverts: the ids after the first absent one are not looked up.
+fn all_found(ids: List[Int]) -> Option[List[String]] {
+  ids.map(|id| {
+    print("find #{id}")
+    find(id)!
   })?
 }
 
@@ -68,8 +64,8 @@ fn main() -> () uses { Async } {
   print(inspect(both(1, 2)))
   print(inspect(both(0, 2)))
   print(inspect(both(1, 0)))
-  print(inspect(all_positive([1, 2])))
-  print(inspect(all_positive([1, -2, 3])))
+  print(inspect(all_found([1, 2])))
+  print(inspect(all_found([1, -2, 3])))
   print(inspect(parsed("12")))
   print(inspect(parsed("x")))
   for_id = |id| keeps_timeout(id) escape { Timeout -> Err(NotFound(id: 0)) }
@@ -83,7 +79,7 @@ fn main() -> () uses { Async } {
   ok: Result[Int, Timeout] = Ok(1)
   err: Result[Int, Timeout] = Err(Timeout)
   print(inspect((ok < err, ok == err, Ok(2) < ok, err)))
-  print(inspect((find(1)!?, find(0)!?, True!?, False!?, err!?Timeout?)))
+  print(inspect((find(1)!?, find(0)!?, err!?Timeout?)))
   print(inspect(find(0)! escape { Option.Missing -> "missing" }))
   ## A defect is not an error, so `?` does not catch it (`[error.escape]`).
   print(

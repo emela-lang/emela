@@ -113,7 +113,7 @@ fn main() {
 }
 "#,
         36681,
-        0x085d_a080_ba29_9091,
+        0xc4e8_a580_ce65_d376,
     ),
     (
         "state_and_options",

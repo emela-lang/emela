@@ -1,0 +1,39 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "run(&[(\"hir.emel\", \"pub enum PatKind {\\n  Wild\\n  Bind\\n}\\n\"),\n(\"lexer.emel\", \"pub enum Token {\\n  Word\\n  Space\\n}\\n\"),\n(\"token.emel\", \"pub type Space(n: Int)\\n\"),\n(\"main.emel\",\nr##\"import Hir.{PatKind}\nimport Lexer.{Token}\nimport Token\n\nfn main() {\n  p = PatKind.Wild\n  k = Token.Space(n: 1)\n  t = Lexer.Token.Word\n  w = Token.Word\n  o = Option.Some(1)\n  ()\n}\n\"##,),])"
+---
+== Hir (src/hir.emel)
+enum Hir.PatKind pub
+  variant Hir.PatKind.Wild
+  variant Hir.PatKind.Bind
+== Lexer (src/lexer.emel)
+enum Lexer.Token pub
+  variant Lexer.Token.Word
+  variant Lexer.Token.Space
+== Main (src/main.emel)
+fn Main.main
+  body
+    block
+      let p#0 =
+        Hir.PatKind.Wild
+      let k#1 =
+        call
+          Token.Space.Space
+          n:
+            1
+      let t#2 =
+        Lexer.Token.Word
+      let w#3 =
+        <error>
+      let o#4 =
+        call
+          <error>
+          1
+      ()
+== Token (src/token.emel)
+type Token.Space pub
+  field n: Int
+  ctor Token.Space.Space
+== diagnostics
+error src/main.emel@146..150 `Word`: `Token` has no `Word`
+error src/main.emel@164..168 `Some`: `Option` has no `Some`

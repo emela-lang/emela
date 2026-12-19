@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/operators.rs
-expression: "rendered(ENABLED,\nr#\"enum Result {\n  Fine\n}\n\nerror Missing\n\nfn mine(o: Option[Int]) -> Int fails Missing {\n  o! escape { Option.Missing -> fail Missing }\n}\n\nfn main() {\n  ()\n}\n\"#)"
+expression: "rendered(ENABLED,\nr#\"enum Result {\n  Fine\n}\n\nerror Missing\n\nerror Unmet\n\nfn mine(o: Option[Int]) -> Int fails Missing {\n  o! escape { Option.Missing -> fail Missing }\n}\n\nfn unmet(b: Bool) -> () fails Unmet {\n  if !b { fail Unmet }\n}\n\nfn main() {\n  e = Bool.Unmet\n  ()\n}\n\"#)"
 ---
 warning[W2102]: `Result` shadows the prelude's `Result`
    ╭─[ src/main.emel:1:6 ]
@@ -10,4 +10,12 @@ warning[W2102]: `Result` shadows the prelude's `Result`
    │         ╰──── 
 ───╯
 
-1 warning
+error[E2102]: module `Bool` has no `Unmet`
+    ╭─[ src/main.emel:18:12 ]
+    │
+ 18 │   e = Bool.Unmet
+    │            ──┬──  
+    │              ╰──── 
+────╯
+
+1 error, 1 warning

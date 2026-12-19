@@ -1,0 +1,35 @@
+---
+source: crates/emela-types/tests/effects/sets.rs
+expression: "render_effects(r#\"\neffect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Quiet: Log {\n  fn log(msg) { () }\n}\n\nfn feed_log(f: fn(fn() -> () uses { Log }) -> ()) {\n  f(|| {\n    log <- Log\n    log.log(\"hi\")\n  })\n}\n\nfn feed_pure(f: fn(fn() -> () uses {}) -> () uses { Log }) -> () uses { Log } {\n  f(|| ())\n}\n\nfn main() {\n  feed_log(|g: fn() -> ()| g())\n}\n\nfn omitted_propagates_handled() -> () {\n  with Quiet {\n    feed_log(|g: fn() -> ()| g())\n  }\n}\n\nfn narrower_rejected() -> () uses { Log } {\n  feed_log(|g: fn() -> () uses {}| g())\n}\n\nfn wider_accepted() -> () uses { Log } {\n  feed_pure(|g: fn() -> () uses { Log }| g())\n}\n\nfn wider_accepted_via_binding() -> () uses { Log } {\n  h = |g: fn() -> () uses { Log }| g()\n  feed_pure(h)\n}\n\"#)"
+---
+feed_log: ∀ E(f), R(f), E(f, 2). fn(fn(fn() -> () fails E(f, 2) uses { Log }) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
+feed_pure: ∀ E(f), E(f, 2). fn(fn(fn() -> () fails E(f, 2) uses {}) -> () fails E(f) uses { Log }) -> () fails E(f) uses { Log }
+main: fn() -> () uses { Log }
+omitted_propagates_handled: fn() -> ()
+narrower_rejected: fn() -> () uses { Log }
+wider_accepted: fn() -> () uses { Log }
+wider_accepted_via_binding: fn() -> () uses { Log }
+handler Quiet: use {}
+`feed_log(|g: fn() -> ()| g())` unhandled effects Log (Main)
+`g` effect set mismatch: expected `uses {}`, found `uses { Log }`
+--- R
+{   f(|| {     log <- Log     log.log("hi")   }) }: '1
+f(|| {     log <- Log     log.log("hi")   }): '1
+{     log <- Log     log.log("hi")   }: Log
+log.log("hi"): Log
+log.log: Log
+log: Log
+{   f(|| ()) }: Log
+f(|| ()): Log
+{   feed_log(|g: fn() -> ()| g()) }: Log
+feed_log(|g: fn() -> ()| g()): Log
+g(): Log
+{     feed_log(|g: fn() -> ()| g())   }: Log
+feed_log(|g: fn() -> ()| g()): Log
+g(): Log
+{   feed_pure(|g: fn() -> () uses { Log }| g()) }: Log
+feed_pure(|g: fn() -> () uses { Log }| g()): Log
+g(): Log
+{   h = |g: fn() -> () uses { Log }| g()   feed_pure(h) }: Log
+g(): Log
+feed_pure(h): Log

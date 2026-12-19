@@ -726,3 +726,55 @@ fn no_with() {
 "#
     ));
 }
+
+/// An annotated parameter of an anonymous function follows the contravariant direction of function
+/// parameters for `uses` (`[type.rules]`, `[type.fn]`): an omitted `uses` receives the expected
+/// parameter's effects, a narrower `uses` is E4301, and a wider `uses` is accepted.
+#[test]
+fn lambda_param_annotation_uses() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+handler Quiet: Log {
+  fn log(msg) { () }
+}
+
+fn feed_log(f: fn(fn() -> () uses { Log }) -> ()) {
+  f(|| {
+    log <- Log
+    log.log("hi")
+  })
+}
+
+fn feed_pure(f: fn(fn() -> () uses {}) -> () uses { Log }) -> () uses { Log } {
+  f(|| ())
+}
+
+fn main() {
+  feed_log(|g: fn() -> ()| g())
+}
+
+fn omitted_propagates_handled() -> () {
+  with Quiet {
+    feed_log(|g: fn() -> ()| g())
+  }
+}
+
+fn narrower_rejected() -> () uses { Log } {
+  feed_log(|g: fn() -> () uses {}| g())
+}
+
+fn wider_accepted() -> () uses { Log } {
+  feed_pure(|g: fn() -> () uses { Log }| g())
+}
+
+fn wider_accepted_via_binding() -> () uses { Log } {
+  h = |g: fn() -> () uses { Log }| g()
+  feed_pure(h)
+}
+"#
+    ));
+}

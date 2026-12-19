@@ -790,6 +790,412 @@ fn passes() -> Int {
 "#));
 }
 
+/// Unifying a quantified function type with a non-quantified one respects variance (`[type.rules]`,
+/// `[effect.escape]`, #1137): in a contravariant position, a non-quantified consumer meets skolems
+/// (so leaking a capability through `feed(call_with_fresh)` is E4405, including inside `List` and
+/// for capability-bound types), while a quantified function supplied to a non-quantified consumer
+/// is instantiated (so `h = |g| g(c1); feed_quant(h)` passes). Double-flipped positions stay
+/// covariant.
+#[test]
+fn quantified_function_variance() {
+    insta::assert_snapshot!(run(r#"
+type Ticket(n: Int) uses Tickets
+
+effect Tickets {
+  fn issue() -> Ticket
+}
+
+handler Issuer: Tickets {
+  fn issue() { Ticket(1) }
+}
+
+fn call_with_fresh(g: fn(use Counter) -> ()) -> () uses { Counters } {
+  with c2 = Counters.Open(2) {
+    g(c2)
+  }
+}
+
+fn call_all_with_fresh(gs: List[fn(use Counter) -> ()]) -> () uses { Counters } {
+  with c2 = Counters.Open(2) {
+    _ = gs.map(|g| g(c2))
+    ()
+  }
+}
+
+fn feed_quant(f: fn(fn(use Counter) -> Int) -> Int) -> Int uses { Counters } {
+  f(|c| c.next())
+}
+
+fn feed_quant_ret[T](f: fn(fn(use Counter) -> Int) -> T) -> T uses { Counters } {
+  f(|c| c.next())
+}
+
+fn take_meta[E, R](
+  m: fn(fn(fn(use Counter) -> Int fails E uses { R }) -> Int fails E uses { Counters, R }) -> Int,
+) -> Int fails E uses { Counters, R } {
+  m(|g| {
+    with c2 = Counters.Open(2) {
+      g(c2)
+    }
+  })
+}
+
+fn pass_quant_meta(f: fn(fn(use Counter) -> Int) -> Int) -> Int uses { Counters } {
+  f(|c| c.next())
+}
+
+fn call_with_ticket(g: fn(Ticket) -> ()) -> () {
+  with t = Issuer {
+    g(t.issue())
+  }
+}
+
+fn feed_ticket_quant(f: fn(fn(Ticket) -> Int) -> Int) -> Int {
+  f(|tk| tk.n)
+}
+
+fn touch(c: use Counter) -> () {
+  _ = c.next()
+  ()
+}
+
+fn read_counter(c: use Counter) -> Int {
+  c.next()
+}
+
+fn contra_leak() {
+  with Plain {
+    (leaked, _) = State.run([], || {
+      s <- State[List[use Counter]]
+      h = |c| s.update(|xs| [c, ..xs])
+      feed = |f| f(h)
+      feed(call_with_fresh)
+      s.get()
+    })
+    _ = leaked.map(|c| c.next())
+    ()
+  }
+}
+
+fn contra_ok() -> () {
+  with Plain {
+    h = |c| touch(c)
+    feed = |f| f(h)
+    feed(call_with_fresh)
+  }
+}
+
+fn contra_quant_capture(h: fn(use Counter) -> ()) -> () uses { Counters } {
+  feed = |f| f(h)
+  feed(call_with_fresh)
+}
+
+fn captured_fn_param_real_cap_leaks() {
+  with Plain {
+    f = with c1 = Counters.Open(1) {
+      h = |c| touch(c)
+      _ = h(c1)
+      || {
+        _ = h
+        ()
+      }
+    }
+    _ = f()
+    ()
+  }
+}
+
+fn contra_list_leak() {
+  with Plain {
+    (leaked, _) = State.run([], || {
+      s <- State[List[use Counter]]
+      h = |c| s.update(|xs| [c, ..xs])
+      feed = |f| f([h])
+      feed(call_all_with_fresh)
+      s.get()
+    })
+    _ = leaked.map(|c| c.next())
+    ()
+  }
+}
+
+fn contra_supply_direct() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    feed_quant(|g| g(c1))
+  }
+}
+
+fn contra_supply_via_binding() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    h = |g| g(c1)
+    feed_quant(h)
+  }
+}
+
+fn contra_supply_leak() {
+  with Plain {
+    f = with c1 = Counters.Open(1) {
+      h = |g| || g(c1)
+      feed_quant_ret(h)
+    }
+    _ = f()
+    ()
+  }
+}
+
+fn double_contra_ok() -> Int {
+  with Plain {
+    k = |f| f(|c| read_counter(c))
+    take_meta(k)
+  }
+}
+
+fn double_contra_leak() {
+  with Plain {
+    (leaked, _) = State.run([], || {
+      s <- State[List[use Counter]]
+      h = |c| {
+        s.update(|xs| [c, ..xs])
+        0
+      }
+      k = |f| f(h)
+      _ = take_meta(k)
+      s.get()
+    })
+    _ = leaked.map(|c| c.next())
+    ()
+  }
+}
+
+fn double_contra_supply_quant() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    k = |m| m(|g| g(c1))
+    k(pass_quant_meta)
+  }
+}
+
+fn ticket_contra_leak() {
+  (leaked, _) = State.run([], || {
+    s <- State[List[Ticket]]
+    h = |tk| s.update(|xs| [tk, ..xs])
+    feed = |f| f(h)
+    feed(call_with_ticket)
+    s.get()
+  })
+  _ = leaked
+  ()
+}
+
+fn ticket_contra_supply_via_binding() -> Int {
+  with t = Issuer {
+    tk = t.issue()
+    h = |g| g(tk)
+    feed_ticket_quant(h)
+  }
+}
+"#));
+}
+
+/// Inside an invariant position (a type argument of a named type or of an effect), unifying a
+/// quantified function type with a non-quantified one skolemizes whichever side is quantified
+/// (`[type.rules]`, `[effect.escape]`, #1137).
+///
+/// `inv_consumer_with_c1` is rejected because `Holder` is invariant and `k` is not quantified (a
+/// quantified type is never inferred; passing `|x| ...` directly to `feed_quant_holder` passes).
+/// The diagnostic wording (`c1` leaves the `with`) is the existing E4405 message for an
+/// unsatisfied capability subset constraint.
+#[test]
+fn quantified_function_invariant() {
+    insta::assert_snapshot!(run(r#"
+type Holder[T](val: T)
+
+fn take_holder(x: Holder[fn(use Counter) -> ()]) -> () uses { Counters } {
+  with c2 = Counters.Open(2) {
+    (x.val)(c2)
+  }
+}
+
+fn touch(c: use Counter) -> () {
+  _ = c.next()
+  ()
+}
+
+fn read_counter(c: use Counter) -> Int {
+  c.next()
+}
+
+fn feed_quant_holder(f: fn(Holder[fn(use Counter) -> Int uses {}]) -> Int) -> Int uses { Counters } {
+  f(Holder(val: read_counter))
+}
+
+fn inv_leak_direct() {
+  with Plain {
+    (leaked, _) = State.run([], || {
+      s <- State[List[use Counter]]
+      h = |c| s.update(|xs| [c, ..xs])
+      take_holder(Holder(val: h))
+      s.get()
+    })
+    _ = leaked.map(|c| c.next())
+    ()
+  }
+}
+
+fn inv_leak_via_feed() {
+  with Plain {
+    (leaked, _) = State.run([], || {
+      s <- State[List[use Counter]]
+      h = |c| s.update(|xs| [c, ..xs])
+      feed = |f| f(Holder(val: h))
+      feed(take_holder)
+      s.get()
+    })
+    _ = leaked.map(|c| c.next())
+    ()
+  }
+}
+
+fn inv_ok_direct() -> () {
+  with Plain {
+    h = |c| touch(c)
+    take_holder(Holder(val: h))
+  }
+}
+
+fn inv_ok_via_feed() -> () {
+  with Plain {
+    h = |c| touch(c)
+    feed = |f| f(Holder(val: h))
+    feed(take_holder)
+  }
+}
+
+fn inv_state_ok() -> () {
+  with Plain {
+    _ = State.run(touch, || {
+      fs <- State[fn(use Counter) -> ()]
+      with c2 = Counters.Open(2) {
+        (fs.get())(c2)
+      }
+    })
+    ()
+  }
+}
+
+fn inv_state_ok_with_var() -> List[Int] {
+  with Plain {
+    h = |c| {
+      touch(c)
+      []
+    }
+    (xs, _) = State.run(h, || {
+      fs <- State[fn(use Counter) -> List[Int]]
+      with c2 = Counters.Open(2) {
+        (fs.get())(c2)
+      }
+    })
+    xs
+  }
+}
+
+fn inv_consumer_with_c1() -> Int {
+  with Plain, c1 = Counters.Open(1) {
+    k = |x| x match {
+      Holder(val: g) -> g(c1)
+    }
+    feed_quant_holder(k)
+  }
+}
+"#));
+}
+
+/// A skolem in the parameters of a captured function value stands for the unknown set of a
+/// quantified function type the value was checked against, not for a capability, so it is not in
+/// the R of the closure that captures the value (`[effect.use]`, `[type.rules]`, #1137).
+/// Capturing a function passed to a quantified parameter (`co_capture_passes`) passes, as
+/// returning it does (`co_return_passes`), and so does capturing one inside a let-bound closure
+/// checked against a quantified type (`bound_closure_capture_passes`). A lambda written at the
+/// quantified type receives a capability, not a skolem, so capturing a function that took it still
+/// leaves (`direct_lambda_capture_leaks`). Whether capabilities in the parameters of a captured
+/// function value count at all is emela-lang/spec#29.
+#[test]
+fn skolems_in_captured_fn_params() {
+    insta::assert_snapshot!(run(r#"
+fn call_with_fresh_ret[T](g: fn(use Counter) -> T) -> T uses { Counters } {
+  with c2 = Counters.Open(2) {
+    g(c2)
+  }
+}
+
+fn co_capture_passes() {
+  with Plain {
+    k = with c1 = Counters.Open(1) {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = call_with_fresh_ret(h)
+      || {
+        _ = h
+        ()
+      }
+    }
+    k()
+  }
+}
+
+fn co_return_passes() {
+  with Plain {
+    k = with c1 = Counters.Open(1) {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = call_with_fresh_ret(h)
+      h
+    }
+    _ = k
+    ()
+  }
+}
+
+fn bound_closure_capture_passes() {
+  with Plain {
+    g = |c| {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = h(c)
+      || {
+        _ = h
+        ()
+      }
+    }
+    f = call_with_fresh_ret(g)
+    f()
+  }
+}
+
+fn direct_lambda_capture_leaks() {
+  with Plain {
+    f = call_with_fresh_ret(|c| {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = h(c)
+      || {
+        _ = h
+        ()
+      }
+    })
+    f()
+  }
+}
+"#));
+}
+
 /// A capability passed in its own type argument (`x.put(|| x.put(..))` with
 /// `x: Sink[fn() -> Bool]`) leaves what made it (E4405, `[effect.with]`, `[effect.escape]`): the
 /// type argument is fixed outside. The set of the function type then contains itself through the
@@ -891,6 +1297,58 @@ fn of() -> Bool {
   with s = Ignore[fn() -> Never uses {}] {
     h = s.make()
     s.put(|| raise_val(Boom(h:)))
+  }
+}
+"#));
+}
+
+/// An annotated parameter of a closure checked against a quantified function type (`[type.rules]`)
+/// still receives the quantified capability set, so using it works and returning it is E4405.
+#[test]
+fn quantified_lambda_with_param_annotation() {
+    insta::assert_snapshot!(run(r#"
+fn with_all[T](n: Int, acc: List[use Counter], k: fn(List[use Counter]) -> T) -> T uses { Counters } {
+  if n == 0 {
+    k(acc)
+  } else {
+    with c = Counters.Open(n) { with_all(n - 1, [c, ..acc], k) }
+  }
+}
+
+fn with_one[T](k: fn(use Counter) -> T) -> T uses { Counters } {
+  with c = Counters.Open(1) { k(c) }
+}
+
+fn uses_list() -> Int {
+  with Plain {
+    with_all(3, [], |cs: List[use Counter]| cs.map(|c| c.next()).fold(from: 0, f: |a, b| a + b))
+  }
+}
+
+fn returns_list() {
+  with Plain {
+    with_all(1, [], |cs: List[use Counter]| cs)
+  }
+}
+
+fn uses_one() -> Int {
+  with Plain {
+    with_one(|c: use Counter| c.next())
+  }
+}
+
+fn returns_one() {
+  with Plain {
+    with_one(|c: use Counter| c)
+  }
+}
+
+fn bound_quantified() -> Int {
+  with Plain {
+    k: fn(use Counter) -> Int = |c: use Counter| c.next()
+    a = with c1 = Counters.Open(1) { k(c1) }
+    b = with c2 = Counters.Open(2) { k(c2) }
+    a + b
   }
 }
 "#));

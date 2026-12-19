@@ -1,0 +1,102 @@
+---
+source: crates/emela-types/tests/errors.rs
+expression: "render_errors(r#\"\nerror Boom\nerror Other\n\ntype Holder[T](val: T)\n\nfn feed_boom(f: fn(fn() -> () fails Boom) -> ()) {\n  f(|| fail Boom)\n}\n\nfn feed_pure(f: fn(fn() -> () fails {}) -> () fails Boom) -> () fails Boom {\n  f(|| ())\n}\n\nfn feed_nested_pure(f: fn(fn(fn() -> () fails {} uses {}) -> () fails {} uses {}) -> ()) {\n  f(|h| h())\n}\n\nfn feed_nested_boom(f: fn(fn(fn() -> () fails Boom uses {}) -> () fails Boom uses {}) -> ()) {\n  f(|h| h())\n}\n\nfn feed_list(f: fn(List[fn() -> () fails Boom]) -> ()) {\n  f([|| fail Boom])\n}\n\nfn boom() -> () fails Boom {\n  fail Boom\n}\n\nfn feed_tuple(f: fn((fn() -> () fails Boom, Int)) -> ()) {\n  f((boom, 1))\n}\n\nfn feed_holder(f: fn(Holder[fn() -> () fails Boom]) -> ()) {\n  f(Holder(val: boom))\n}\n\nfn omitted_inferred() {\n  feed_boom(|g: fn() -> ()| g())\n}\n\nfn omitted_propagates_unhandled() -> () {\n  feed_boom(|g: fn() -> ()| g())\n}\n\nfn omitted_propagates_handled() -> () fails Boom {\n  feed_boom(|g: fn() -> ()| g())\n}\n\nfn narrower_rejected() -> () fails Boom {\n  feed_boom(|g: fn() -> () fails {}| g())\n}\n\nfn wider_accepted() -> () fails Boom {\n  feed_pure(|g: fn() -> () fails Boom| g())\n}\n\nfn wider_accepted_via_binding() -> () fails Boom {\n  h = |g: fn() -> () fails Boom| g()\n  feed_pure(h)\n}\n\nfn wider_union_propagates() -> () fails Boom | Other {\n  feed_boom(|g: (fn() -> () fails Boom | Other)| g())\n}\n\nfn nested_covariant_rejected() {\n  feed_nested_pure(|g: fn(fn() -> () fails Boom uses {}) -> () fails {} uses {}| g(|| ()))\n}\n\nfn nested_covariant_accepted() -> () fails Boom {\n  feed_nested_boom(|g: fn(fn() -> () fails {} uses {}) -> () fails Boom uses {}| g(|| ()))\n}\n\nfn list_elem_narrower_rejected() {\n  feed_list(|gs: List[fn() -> () fails {}]| ())\n}\n\nfn tuple_elem_narrower_rejected() {\n  feed_tuple(|(g, _): (fn() -> () fails {}, Int)| g())\n}\n\nfn named_arg_omitted_propagates() -> () fails Boom {\n  feed_holder(|h: Holder[fn() -> ()]| (h.val)())\n}\n\nfn named_arg_narrower_rejected() {\n  feed_holder(|h: Holder[fn() -> () fails {}]| ())\n}\n\nfn named_arg_wider_rejected() {\n  feed_holder(|h: Holder[fn() -> () fails Boom | Other]| ())\n}\n\"#)"
+---
+feed_boom: ∀ E(f), R(f), R(f, 2). fn(fn(fn() -> () fails Boom uses { R(f, 2) }) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
+  f: fn(fn() -> () fails Boom uses { '2 }) -> () fails '0 uses { '1 }
+feed_pure: ∀ R(f), R(f, 2). fn(fn(fn() -> () fails {} uses { R(f, 2) }) -> () fails Boom uses { R(f) }) -> () fails Boom uses { R(f) }
+  f: fn(fn() -> () fails {} uses { '1 }) -> () fails Boom uses { '0 }
+feed_nested_pure: ∀ E(f), R(f). fn(fn(fn(fn() -> () fails {} uses {}) -> () fails {} uses {}) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
+  f: fn(fn(fn() -> () fails {} uses {}) -> () fails {} uses {}) -> () fails '0 uses { '1 }
+  h: fn() -> ()
+feed_nested_boom: ∀ E(f), R(f). fn(fn(fn(fn() -> () fails Boom uses {}) -> () fails Boom uses {}) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
+  f: fn(fn(fn() -> () fails Boom uses {}) -> () fails Boom uses {}) -> () fails '0 uses { '1 }
+  h: fn() -> () fails Boom
+feed_list: ∀ E(f), R(f), R(f, 2). fn(fn(List[fn() -> () fails Boom uses { R(f, 2) }]) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
+  f: fn(List[fn() -> () fails Boom uses { '2 }]) -> () fails '0 uses { '1 }
+boom: fn() -> () fails Boom
+feed_tuple: ∀ E(f), R(f), R(f, 2). fn(fn((fn() -> () fails Boom uses { R(f, 2) }, Int)) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
+  f: fn((fn() -> () fails Boom uses { '2 }, Int)) -> () fails '0 uses { '1 }
+feed_holder: ∀ E(f), R(f), R(f, 2). fn(fn(Holder[fn() -> () fails Boom uses { R(f, 2) }]) -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { R(f) }
+  f: fn(Holder[fn() -> () fails Boom uses { '2 }]) -> () fails '0 uses { '1 }
+omitted_inferred: fn() -> () fails Boom
+  g: fn() -> () fails Boom
+omitted_propagates_unhandled: fn() -> ()
+  g: fn() -> () fails Boom
+omitted_propagates_handled: fn() -> () fails Boom
+  g: fn() -> () fails Boom
+narrower_rejected: fn() -> () fails Boom
+  g: fn() -> ()
+wider_accepted: fn() -> () fails Boom
+  g: fn() -> () fails Boom
+wider_accepted_via_binding: fn() -> () fails Boom
+  g: fn() -> () fails Boom
+  h: fn(fn() -> () fails Boom uses {}) -> () fails Boom
+wider_union_propagates: fn() -> () fails Boom | Other
+  g: fn() -> () fails Boom | Other
+nested_covariant_rejected: fn() -> ()
+  g: fn(fn() -> () fails Boom uses {}) -> ()
+nested_covariant_accepted: fn() -> () fails Boom
+  g: fn(fn() -> () fails {} uses {}) -> () fails Boom
+list_elem_narrower_rejected: fn() -> ()
+  gs: List[fn() -> ()]
+tuple_elem_narrower_rejected: fn() -> ()
+  g: fn() -> ()
+  (g, _): (fn() -> (), Int)
+named_arg_omitted_propagates: fn() -> () fails Boom
+  h: Holder[fn() -> () fails Boom]
+named_arg_narrower_rejected: fn() -> ()
+  h: Holder[fn() -> ()]
+named_arg_wider_rejected: fn() -> ()
+  h: Holder[fn() -> () fails Boom | Other]
+`feed_boom(|g: fn() -> ()| g())` unhandled errors Boom (fails written: false)
+`g` error set mismatch: expected `fails {}`, found `fails Boom`
+`g` error set mismatch: expected `fails {}`, found `fails Boom`
+`gs` error set mismatch: expected `fails {}`, found `fails Boom`
+`(g, _)` error set mismatch: expected `fails {}`, found `fails Boom`
+`h` error set mismatch: expected `fails {}`, found `fails Boom`
+`h` error set mismatch: expected `fails Boom`, found `fails Boom | Other`
+--- E
+{   f(|| fail Boom) }: '0
+f(|| fail Boom): '0
+fail Boom: Boom
+{   f(|| ()) }: Boom
+f(|| ()): Boom
+{   f(|h| h()) }: '0
+f(|h| h()): '0
+{   f(|h| h()) }: '0
+f(|h| h()): '0
+h(): Boom
+{   f([|| fail Boom]) }: '0
+f([|| fail Boom]): '0
+fail Boom: Boom
+{   fail Boom }: Boom
+fail Boom: Boom
+{   f((boom, 1)) }: '0
+f((boom, 1)): '0
+{   f(Holder(val: boom)) }: '0
+f(Holder(val: boom)): '0
+{   feed_boom(|g: fn() -> ()| g()) }: Boom
+feed_boom(|g: fn() -> ()| g()): Boom
+g(): Boom
+{   feed_boom(|g: fn() -> ()| g()) }: Boom
+feed_boom(|g: fn() -> ()| g()): Boom
+g(): Boom
+{   feed_boom(|g: fn() -> ()| g()) }: Boom
+feed_boom(|g: fn() -> ()| g()): Boom
+g(): Boom
+{   feed_pure(|g: fn() -> () fails Boom| g()) }: Boom
+feed_pure(|g: fn() -> () fails Boom| g()): Boom
+g(): Boom
+{   h = |g: fn() -> () fails Boom| g()   feed_pure(h) }: Boom
+g(): Boom
+feed_pure(h): Boom
+{   feed_boom(|g: (fn() -> () fails Boom | Other)| g()) }: Boom | Other
+feed_boom(|g: (fn() -> () fails Boom | Other)| g()): Boom | Other
+g(): Boom | Other
+{   feed_nested_boom(|g: fn(fn() -> () fails {} uses {}) -> () fails Boom uses {}| g(|| ())) }: Boom
+feed_nested_boom(|g: fn(fn() -> () fails {} uses {}) -> () fails Boom uses {}| g(|| ())): Boom
+g(|| ()): Boom
+{   feed_holder(|h: Holder[fn() -> ()]| (h.val)()) }: Boom
+feed_holder(|h: Holder[fn() -> ()]| (h.val)()): Boom
+(h.val)(): Boom

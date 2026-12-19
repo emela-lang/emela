@@ -3,9 +3,9 @@
 //! targets.
 
 use emela_resolve::hir::{DefId, ExprId, Res, Span};
-use emela_types::{Prim, Ty};
+use emela_types::Ty;
 
-use crate::ir::{Arm, Expr, Lit, Pat, TypeId};
+use crate::ir::{Arm, Expr, Pat, TypeId};
 
 use super::Lowerer;
 
@@ -15,11 +15,10 @@ impl<'a> Lowerer<'a> {
         self.ctors.get(def?).copied()
     }
 
-    /// `e!`: `Some(v) -> v`, `None -> fail Option.Missing`; `Ok(v) -> v`, `Err(e) -> fail e`;
-    /// `True -> ()`, `False -> fail Bool.Unmet`. On `Never`, `e` itself.
+    /// `e!`: `Some(v) -> v`, `None -> fail Option.Missing`; `Ok(v) -> v`, `Err(e) -> fail e`. On
+    /// `Never`, `e` itself.
     pub(super) fn divert(&mut self, operand: ExprId, span: Span) -> Expr {
         let hir = self.hir;
-        let absence = hir.absence_errors();
         let ty = self.expr_ty(operand).clone();
         let scrutinee = self.expr(operand);
         let arms = match &ty {
@@ -27,13 +26,13 @@ impl<'a> Lowerer<'a> {
                 let (Some(some), Some(none), Some(missing)) = (
                     self.ctor_of(hir.prelude_def("Some")),
                     self.ctor_of(hir.prelude_def("None")),
-                    self.ctor_of(absence.missing),
+                    self.ctor_of(hir.option_missing()),
                 ) else {
                     return self.unsupported("postfix `!` without the core", span);
                 };
                 let a = self.ty(&args[0]);
                 let v = self.module.local("v", a);
-                self.note_failure_shown(absence.missing);
+                self.note_failure_shown(hir.option_missing());
                 vec![
                     arm(
                         Pat::Ctor {
@@ -82,16 +81,6 @@ impl<'a> Lowerer<'a> {
                     ),
                 ]
             }
-            Ty::Prim(Prim::Bool) => {
-                let Some(unmet) = self.ctor_of(absence.unmet) else {
-                    return self.unsupported("postfix `!` without the core", span);
-                };
-                self.note_failure_shown(absence.unmet);
-                vec![
-                    arm(Pat::Lit(Lit::Bool(true)), Expr::Lit(Lit::Unit)),
-                    arm(Pat::Lit(Lit::Bool(false)), fail_ctor(unmet)),
-                ]
-            }
             _ => return scrutinee,
         };
         Expr::Match {
@@ -101,17 +90,14 @@ impl<'a> Lowerer<'a> {
     }
 
     /// `e?T?`: `Ok(e) escape { T(..) -> Err(T(..)) }`. `e?`: `Some(e) escape { Option.Missing ->
-    /// None }`, or `{ e; True } escape { Bool.Unmet -> False }`, as the type the checker gave it
-    /// says.
+    /// None }`.
     pub(super) fn rejoin(
         &mut self,
-        id: ExprId,
         operand: ExprId,
         error: Option<&(Res, Span)>,
         span: Span,
     ) -> Expr {
         let hir = self.hir;
-        let absence = hir.absence_errors();
         let value_ty = self.expr_ty(operand).clone();
         let a = self.ty(&value_ty);
         let (body, arm_) = match error {
@@ -156,30 +142,11 @@ impl<'a> Lowerer<'a> {
                 (body, caught)
             }
             Some(_) => return self.unsupported("postfix `?T?` on this name", span),
-            None if matches!(self.expr_ty(id), Ty::Prim(Prim::Bool)) => {
-                let Some(unmet) = self.ctor_of(absence.unmet) else {
-                    return self.unsupported("postfix `?` without the core", span);
-                };
-                let done = self.module.local("done", a);
-                let body = Expr::Let {
-                    var: done,
-                    value: Box::new(self.expr(operand)),
-                    body: Box::new(Expr::Lit(Lit::Bool(true))),
-                };
-                let caught = arm(
-                    Pat::Ctor {
-                        ctor: unmet,
-                        fields: Vec::new(),
-                    },
-                    Expr::Lit(Lit::Bool(false)),
-                );
-                (body, caught)
-            }
             None => {
                 let (Some(some), Some(none), Some(missing)) = (
                     self.ctor_of(hir.prelude_def("Some")),
                     self.ctor_of(hir.prelude_def("None")),
-                    self.ctor_of(absence.missing),
+                    self.ctor_of(hir.option_missing()),
                 ) else {
                     return self.unsupported("postfix `?` without the core", span);
                 };

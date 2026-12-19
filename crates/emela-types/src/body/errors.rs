@@ -36,7 +36,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use super::{BodyInfer, FnParts, fn_parts};
+use super::{BodyInfer, FnParts, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
 use crate::diagnostic::{BoundItem, EffectContext, LayerArg};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -48,6 +48,9 @@ struct Lower {
     elem: RowElem,
     /// Tags and capabilities.
     minus: Vec<RowElem>,
+    /// Also excludes quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`), used for
+    /// capability sets inside a captured function type's parameters.
+    exclude_quant: bool,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
     span: Option<Span>,
 }
@@ -334,8 +337,7 @@ impl BodyInfer<'_> {
                 row
             }
             // `e?` and `e?T?` stand for an escape around `e` that catches one error
-            // (`[error.escape]`). `e?` removes both `Option.Missing` and `Bool.Unmet`: where it
-            // type-checks only one of them is in the E of `e`, so this removes that one.
+            // (`[error.escape]`). `e?` removes `Option.Missing`.
             ExprKind::Rejoin { expr: inner, error } => {
                 let inner_row = self.expr_row(*inner);
                 let tags = match error {
@@ -346,10 +348,7 @@ impl BodyInfer<'_> {
                     // A name that is not an error (E2106): treat everything as caught so that
                     // errors do not cascade.
                     Some(_) => return self.record_row(expr, Row::empty()),
-                    None => {
-                        let absence = self.program.absence_errors();
-                        absence.missing.into_iter().chain(absence.unmet).collect()
-                    }
+                    None => self.program.option_missing().into_iter().collect(),
                 };
                 self.without_tags(&inner_row, &tags)
             }
@@ -468,7 +467,12 @@ impl BodyInfer<'_> {
                 RowElem::Var(v) if !tags.is_empty() => {
                     let d = self.ctx.new_row_var();
                     let minus = tags.iter().map(|&t| RowElem::Tag(Tag::new(t))).collect();
-                    self.row_diffs.push((d, *v, minus));
+                    self.row_diffs.push(RowDiff {
+                        dst: d,
+                        src: *v,
+                        minus,
+                        exclude_quant: false,
+                    });
                     out.insert(RowElem::Var(d));
                 }
                 e => out.insert(e.clone()),
@@ -678,16 +682,17 @@ impl BodyInfer<'_> {
 
     /// Computes the least solution of the constraints collected so far. Also records where each
     /// capability first entered each set variable ([`BodyInfer::cap_provenance`]).
-    fn solve_round(&mut self, row_diffs: &[(RowVar, RowVar, Vec<RowElem>)]) {
+    fn solve_round(&mut self, row_diffs: &[RowDiff]) {
         // Start from the set variables, not from the previous round's solution.
         let subsets = self.ctx.start_round();
 
         // Lower bounds of set variables.
         let mut lowers: FxHashMap<RowVar, Vec<Lower>> = FxHashMap::default();
-        for (d, v, minus) in row_diffs.iter().cloned() {
-            lowers.entry(d).or_default().push(Lower {
-                elem: RowElem::Var(v),
-                minus,
+        for diff in row_diffs.iter().cloned() {
+            lowers.entry(diff.dst).or_default().push(Lower {
+                elem: RowElem::Var(diff.src),
+                minus: diff.minus,
+                exclude_quant: diff.exclude_quant,
                 span: None,
             });
         }
@@ -711,6 +716,7 @@ impl BodyInfer<'_> {
                             lowers.entry(v).or_default().push(Lower {
                                 elem: e.clone(),
                                 minus: minus.clone(),
+                                exclude_quant: false,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
                                     _ => None,
@@ -769,6 +775,14 @@ impl BodyInfer<'_> {
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
                     for a in atoms.elems() {
+                        if lower.exclude_quant
+                            && matches!(
+                                a,
+                                RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_))
+                            )
+                        {
+                            continue;
+                        }
                         if self.removed(a, &lower.minus) {
                             continue;
                         }

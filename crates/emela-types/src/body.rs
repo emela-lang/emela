@@ -274,9 +274,10 @@ pub(crate) struct BodyInfer<'a> {
     /// Each expression's error set, computed after body inference (`body/errors.rs`).
     expr_rows: SparseMap<ExprId, Row>,
     /// Set variables that remove elements from a set variable's solution (`δ ⊇ v ∖ elems`): the
-    /// tags caught by `escape` or provided by `with`, and the capabilities whose root or binding
-    /// ends (`[effect.use]`). A tag removes only the same tag, not a capability of that effect.
-    row_diffs: Vec<(RowVar, RowVar, Vec<RowElem>)>,
+    /// tags caught by `escape` or provided by `with`, the capabilities whose root or binding ends
+    /// (`[effect.use]`), and quantified/skolem capabilities inside a captured function type's
+    /// parameters. A tag removes only the same tag, not a capability of that effect.
+    row_diffs: Vec<RowDiff>,
     /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
@@ -285,7 +286,7 @@ pub(crate) struct BodyInfer<'a> {
     /// Postfix `!` whose operand's type was not known where it was inferred
     /// ([`Self::finish_diverts`]).
     pending_diverts: Vec<operators::PendingDivert>,
-    /// Postfix `?`, whose result is checked once the error sets are solved
+    /// Postfix `?`, whose operand's E is checked once the error sets are solved
     /// ([`Self::check_rejoins`]).
     rejoins: Vec<operators::Rejoin>,
     /// `?T?`: the operand, where `T` is written and `T`, for the W3201 check.
@@ -371,6 +372,16 @@ pub(crate) struct BodyInfer<'a> {
     self_obligations: Vec<SelfObligation>,
     /// Set variables that get an `Immediate` bound when generalized.
     immediate_vars: rustc_hash::FxHashSet<RowVar>,
+}
+
+/// A set variable `dst` that receives the solution of `src` minus `minus` (and, when
+/// `exclude_quant` is set, without `CapId::Quant` / `CapId::Skolem`).
+#[derive(Clone)]
+struct RowDiff {
+    dst: RowVar,
+    src: RowVar,
+    minus: Vec<RowElem>,
+    exclude_quant: bool,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -1039,6 +1050,20 @@ impl<'a> BodyInfer<'a> {
     fn coerce_at(&mut self, span: Span, expected: &Ty, actual: &Ty) {
         self.ctx.set_origin(Some(span), self.current);
         let result = self.ctx.coerce(expected, actual);
+        self.ctx.set_origin(None, self.current);
+        if let Err(e) = result {
+            self.diags.push(Diagnostic {
+                span: Some(span),
+                kind: DiagnosticKind::Mismatch(e),
+            });
+        }
+    }
+
+    /// Unifies a written parameter type `actual` against the expected parameter type `expected`
+    /// in the contravariant direction (`[type.rules]`); pushes a diagnostic at `span` on mismatch.
+    fn unify_contra_at(&mut self, span: Span, expected: &Ty, actual: &Ty) {
+        self.ctx.set_origin(Some(span), self.current);
+        let result = self.ctx.unify_contra(expected, actual);
         self.ctx.set_origin(None, self.current);
         if let Err(e) = result {
             self.diags.push(Diagnostic {

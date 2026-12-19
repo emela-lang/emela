@@ -1,0 +1,31 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/variants.rs
+expression: "diagnostics(&[(\"home/mail.emel\",\n\"pub enum Email {\\n  Plain\\n  Html\\n}\\n\\npub enum Attachment {\\n  Plain\\n  Binary\\n}\\n\",),\n(\"home/main.emel\",\nr#\"import Mail\nimport Mail.{Email, Attachment, Plain}\n\nenum Shape {\n  Empty\n  Full\n}\n\nenum Mark {\n  Empty\n}\n\nfn main() {\n  a = Empty\n  b = Mail.Plain\n  c = Email.Plain\n  d = Attachment.Plain\n  e = Shape.Empty\n  ()\n}\n\"#,),])"
+---
+error[E2103]: `Plain` is defined more than once
+   ╭─[ main.emel:2:33 ]
+   │
+ 2 │ import Mail.{Email, Attachment, Plain}
+   │                                 ──┬──  
+   │                                   ╰──── 
+───╯
+
+error[E2114]: ambiguous variant `Empty`: a variant of `Shape` and `Mark`
+    ╭─[ main.emel:14:7 ]
+    │
+ 14 │   a = Empty
+    │       ──┬──  
+    │         ╰──── 
+────╯
+   = help: write `Shape.Empty` or `Mark.Empty`
+
+error[E2114]: ambiguous variant `Plain`: a variant of `Email` and `Attachment`
+    ╭─[ main.emel:15:12 ]
+    │
+ 15 │   b = Mail.Plain
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: write `Mail.Email.Plain` or `Mail.Attachment.Plain`
+
+3 errors

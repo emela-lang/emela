@@ -72,12 +72,8 @@ fn both(a: Int, b: Int) -> Option[Int] {
   }?
 }
 
-fn checked(n: Int) -> () fails Bool.Unmet {
-  (dbg(n) > 0)!
-}
-
-fn all_positive(xs: List[Int]) -> Bool {
-  xs.each(|x| checked(x))?
+fn all_found(ids: List[Int]) -> Option[List[Int]] {
+  ids.map(|id| find(id)!)?
 }
 
 fn slow(n: Int) -> Int fails Timeout | ParseError {
@@ -89,8 +85,8 @@ fn main() {
   dbg(both(1, 2))
   dbg(both(0, 2))
   dbg(both(1, 0))
-  dbg(all_positive([1, 2]))
-  dbg(all_positive([1, -2, 3]))
+  dbg(all_found([1, 2]))
+  dbg(all_found([1, -2, 3]))
   dbg(Int.parse("12")?ParseError?)
   dbg(Int.parse("x")?ParseError?)
   dbg(slow(1)?ParseError? escape { Timeout -> Ok(0) })
@@ -101,7 +97,7 @@ fn main() {
   ok: Result[Int, Timeout] = Ok(1)
   err: Result[Int, Timeout] = Err(Timeout)
   dbg((ok < err, ok == err, Ok(2) < ok, err, err!?Timeout?))
-  dbg((find(1)!?, find(0)!?, True!?, False!?))
+  dbg((find(1)!?, find(0)!?))
   dbg(find(0)! escape { Option.Missing -> -1 })
   ()
 }
@@ -1215,6 +1211,12 @@ fn main() {
         "http_values",
         // Shared with the C programs, so the three targets run the same requests and responses.
         include_str!("../../emela-codegen-c/tests/programs/http_values.emel"),
+    ),
+    (
+        "variant_qualified",
+        // Shared with the C programs: variants with the same name in two enums, qualified by
+        // their enum (`[data.enum]`), are distinct constructors on the three targets.
+        include_str!("../../emela-codegen-c/tests/programs/variant_qualified.emel"),
     ),
     (
         "method_calls",

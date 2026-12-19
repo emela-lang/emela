@@ -1,11 +1,11 @@
 ---
 source: crates/emela-types/tests/operators.rs
-expression: "render(r#\"\nerror NotFound\n\npub fn written(o: Option[Int]) -> Int fails Option.Missing | NotFound {\n  o!\n}\n\npub fn inferred(b: Bool) {\n  b!\n}\n\nfn private(o: Option[Int]) -> Int fails Option.Missing {\n  o!\n}\n\npub fn takes(f: fn() -> Int fails Option.Missing) -> Option[Int] {\n  f()?\n}\n\npub fn passes[E](f: fn() -> Int fails E) -> Int fails E {\n  f()\n}\n\npub fn decided(o: Option[Int]) -> Int fails NotFound {\n  o! escape { Option.Missing -> fail NotFound }\n}\n\npub trait Lookup {\n  fn lookup(self) -> Int fails Option.Missing\n}\n\npub effect Store {\n  fn get(key: String) -> Int fails Bool.Unmet\n}\n\"#)"
+expression: "render(r#\"\nerror NotFound\n\npub fn written(o: Option[Int]) -> Int fails Option.Missing | NotFound {\n  o!\n}\n\npub fn inferred(o: Option[Int]) {\n  o!\n}\n\nfn private(o: Option[Int]) -> Int fails Option.Missing {\n  o!\n}\n\npub fn takes(f: fn() -> Int fails Option.Missing) -> Option[Int] {\n  f()?\n}\n\npub fn passes[E](f: fn() -> Int fails E) -> Int fails E {\n  f()\n}\n\npub fn decided(o: Option[Int]) -> Int fails NotFound {\n  o! escape { Option.Missing -> fail NotFound }\n}\n\npub trait Lookup {\n  fn lookup(self) -> Int fails Option.Missing\n}\n\npub effect Store {\n  fn get(key: String) -> Int fails Option.Missing\n}\n\"#)"
 ---
 written: fn(Option[Int]) -> Int fails NotFound | Option.Missing
   o: Option[Int]
-inferred: fn(Bool) -> () fails Bool.Unmet
-  b: Bool
+inferred: fn(Option[Int]) -> Int fails Option.Missing
+  o: Option[Int]
 private: fn(Option[Int]) -> Int fails Option.Missing
   o: Option[Int]
 takes: ∀ R(f). fn(fn() -> Int fails Option.Missing uses { R(f) }) -> Option[Int] uses { R(f) }
@@ -15,14 +15,14 @@ passes: ∀ E, R(f). fn(fn() -> Int fails E uses { R(f) }) -> Int fails E uses {
 decided: fn(Option[Int]) -> Int fails NotFound
   o: Option[Int]
 `Option.Missing` PublicAbsence { error: "Option.Missing", decl: "written" }
-`inferred` PublicAbsence { error: "Bool.Unmet", decl: "inferred" }
+`inferred` PublicAbsence { error: "Option.Missing", decl: "inferred" }
 `Option.Missing` PublicAbsence { error: "Option.Missing", decl: "lookup" }
-`Bool.Unmet` PublicAbsence { error: "Bool.Unmet", decl: "get" }
+`Option.Missing` PublicAbsence { error: "Option.Missing", decl: "get" }
 --- E
 {   o! }: Option.Missing
 o!: Option.Missing
-{   b! }: Bool.Unmet
-b!: Bool.Unmet
+{   o! }: Option.Missing
+o!: Option.Missing
 {   o! }: Option.Missing
 o!: Option.Missing
 f(): Option.Missing

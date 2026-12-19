@@ -363,12 +363,12 @@ impl TyTable {
         let mut def_of = ArenaMap::default();
         let bool_def = program.prelude_def("Bool");
         let sets = decl_sets(program);
-        let absence = program.absence_errors();
+        let missing = program.option_missing();
 
         for (def, data) in program.defs.iter() {
-            // `Option.Missing` and `Bool.Unmet` are written with their modules, outside the
-            // Prelude, so they are shown with them (`[api.option]`, `[api.bool]`).
-            let name = if absence.contains(def) {
+            // `Option.Missing` is written with its module, outside the Prelude, so it is shown
+            // with it (`[api.option]`).
+            let name = if missing == Some(def) {
                 crate::decl::builtin::qualified_name(program, def)
             } else {
                 data.name.clone()

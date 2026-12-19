@@ -1,0 +1,39 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\nfn call_with_fresh_ret[T](g: fn(use Counter) -> T) -> T uses { Counters } {\n  with c2 = Counters.Open(2) {\n    g(c2)\n  }\n}\n\nfn co_capture_passes() {\n  with Plain {\n    k = with c1 = Counters.Open(1) {\n      h = |x| {\n        _ = [x]\n        ()\n      }\n      _ = call_with_fresh_ret(h)\n      || {\n        _ = h\n        ()\n      }\n    }\n    k()\n  }\n}\n\nfn co_return_passes() {\n  with Plain {\n    k = with c1 = Counters.Open(1) {\n      h = |x| {\n        _ = [x]\n        ()\n      }\n      _ = call_with_fresh_ret(h)\n      h\n    }\n    _ = k\n    ()\n  }\n}\n\nfn bound_closure_capture_passes() {\n  with Plain {\n    g = |c| {\n      h = |x| {\n        _ = [x]\n        ()\n      }\n      _ = h(c)\n      || {\n        _ = h\n        ()\n      }\n    }\n    f = call_with_fresh_ret(g)\n    f()\n  }\n}\n\nfn direct_lambda_capture_leaks() {\n  with Plain {\n    f = call_with_fresh_ret(|c| {\n      h = |x| {\n        _ = [x]\n        ()\n      }\n      _ = h(c)\n      || {\n        _ = h\n        ()\n      }\n    })\n    f()\n  }\n}\n\"#)"
+---
+call_with_fresh_ret: ∀ T, E(g), R(g). fn(fn(use Counter) -> T fails E(g) uses { R(g) }) -> T fails E(g) uses { Counters, R(g) }
+  g: fn(use Counter) -> '0 fails '1 uses { '2 }
+  c2: use Counter
+co_capture_passes: fn() -> ()
+  c1: use Counter
+  x: use Counter
+  h: fn(use Counter) -> ()
+  k: fn() -> ()
+co_return_passes: fn() -> ()
+  c1: use Counter
+  x: use Counter
+  h: fn(use Counter) -> ()
+  k: fn(use Counter) -> ()
+bound_closure_capture_passes: fn() -> ()
+  c: use Counter
+  x: use Counter
+  h: fn(use Counter) -> ()
+  g: fn(use Counter) -> fn() -> ()
+  f: fn() -> ()
+direct_lambda_capture_leaks: fn() -> () uses { c }
+  c: use Counter
+  x: use Counter
+  h: fn(use Counter) -> ()
+  f: fn() -> () uses { c }
+`call_with_fresh_ret(|c| {
+      h = |x| {
+        _ = [x]
+        ()
+      }
+      _ = h(c)
+      || {
+        _ = h
+        ()
+      }
+    })` CapabilityLeak { cap: "c", from: Call("Main.call_with_fresh_ret"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1263..1384 }) }
