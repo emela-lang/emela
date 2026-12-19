@@ -18,6 +18,7 @@
 # The DOM is reached through the effect `Dom`. `JsDom` uses `dom.mjs`: the page's DOM in a
 # browser, and a small DOM of its own on Node.js, which prints itself as HTML (`play`).
 
+import Std.Array.{Array}
 import Std.Clock.{Clock}
 import Std.Console.{Console}
 import Std.Deferred.{Deferred}
@@ -300,18 +301,25 @@ enum Binding[R] {
   ## drew something else). Drawn again in place when it is run again, unless it is text both
   ## times: then only the text changes, and the page is written only if the text did. `Some` of
   ## the text shown when it is text.
-  ChildAt(Int, fn() -> Node[R] fails {} uses { R }, DomNode, Option[String], List[String], List[Int])
+  ChildAt(
+    Int,
+    fn() -> Node[R] fails {} uses { R },
+    DomNode,
+    Option[String],
+    List[String],
+    List[Int],
+  )
   ## A property of an element (`class`, `value`), with the value it has on the page. It is written
   ## again only when the value changes.
   PropAt(String, fn() -> String fails {} uses { R }, DomNode, String, List[String], List[Int])
   ## The `visible` of a `<show>`: its region, its box and whether it is shown.
   ShowAt(Int, fn() -> Bool fails {} uses { R }, DomNode, Bool, List[String], List[Int])
-  ## The items of an `each`, its box and its rows.
+  ## The items of an `each`, the node its rows are put before and its rows.
   EachAt(fn() -> List[Item[R]] fails {} uses { R }, DomNode, List[Row], List[String], List[Int])
 }
 
-## A row of `each`: its key, its region and its box.
-type Row(key: String, region: Int, box: DomNode)
+## A row of `each`: its key, its region and the nodes it put in the parent, in order.
+type Row(key: String, region: Int, nodes: Array[DomNode])
 
 ## A child component: its slot, its box on the page, the regions it is inside and the closure
 ## that starts it.
@@ -334,7 +342,8 @@ type Kid[R](
 type Listener[R](id: Int, on: Attr[R], regions: List[Int])
 
 ## A component as drawn. `next` numbers its regions and `buttons` its buttons, in the order they
-## are drawn. `dropped` are the regions taken off while it is drawn again.
+## are drawn. `dropped` are the regions taken off while it is drawn again. `fresh` are the names
+## of the states read by the bindings added or changed since the mailbox was last subscribed.
 type Drawn[R](
   bindings: List[Binding[R]],
   listeners: List[Listener[R]],
@@ -342,14 +351,25 @@ type Drawn[R](
   works: List[fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R }],
   next: Int,
   buttons: Int,
-  dropped: List[Int],
+  dropped: Map[Int, ()],
   shaped: Bool,
+  fresh: List[String],
 )
 
 ## Adds a binding. While a component is drawn its lists are newest first; `mounted` and
 ## `redraw` turn them back into the order they were drawn in.
 fn bind[R](acc: Drawn[R], b: Binding[R]) -> Drawn[R] {
-  Drawn(bindings: [b, ..acc.bindings], ..acc)
+  Drawn(bindings: [b, ..acc.bindings], fresh: List.append(reads_of(b), acc.fresh), ..acc)
+}
+
+## Adds a binding run again, which read `before` last time. Its names are fresh only if they
+## changed.
+fn rebind[R](acc: Drawn[R], b: Binding[R], before: List[String]) -> Drawn[R] {
+  if reads_of(b) == before {
+    Drawn(bindings: [b, ..acc.bindings], ..acc)
+  } else {
+    bind(acc, b)
+  }
 }
 
 ## Adds a binding before the ones added since `acc` had `count` bindings, so that it comes before
@@ -358,6 +378,7 @@ fn bind_before[R](acc: Drawn[R], count: Int, b: Binding[R]) -> Drawn[R] {
   k = List.length(acc.bindings) - count
   Drawn(
     bindings: List.flatten([List.take(acc.bindings, k), [b], List.drop(acc.bindings, k)]),
+    fresh: List.append(reads_of(b), acc.fresh),
     ..acc,
   )
 }
@@ -407,14 +428,16 @@ fn draw[R](slot: Int, parent: DomNode, node: Node[R], within: List[Int], acc: Dr
       draw_children(slot, box, children, [id, ..within], shown)
     }
     Spawn(work)        -> Drawn(works: [work, ..acc.works], ..acc)
+    # The rows go straight into the parent, before an empty text node that marks the end of the
+    # list, so that a row can be an element its parent requires (a `<tr>` in a `<tbody>`).
     Each(items) -> {
       take_reads()
       now = items()
       reads = take_reads()
-      box = dom.element("calyx-each")
-      dom.append(parent, box)
-      (rows, drawn) = draw_rows(slot, box, now, [], within, acc)
-      bind_before(drawn, List.length(acc.bindings), EachAt(items, box, rows, reads, within))
+      end = dom.text_node("")
+      dom.append(parent, end)
+      (rows, drawn) = draw_rows(slot, end, now, [], within, acc)
+      bind_before(drawn, List.length(acc.bindings), EachAt(items, end, rows, reads, within))
     }
   }
 }
@@ -476,12 +499,12 @@ fn draw_region[R](
   }
 }
 
-## Puts the rows of `items` in `box` in their order: a row whose key is in `rows` is kept, a new
-## key is drawn, and the regions of the keys that are gone are dropped. When the keys come in the
-## same order as before, the page is not touched.
+## Puts the rows of `items` before `end` in their order: a row whose key is in `rows` is kept, a
+## new key is drawn, and the regions of the keys that are gone are dropped. When the keys come in
+## the same order as before, the page is not touched.
 fn draw_rows[R](
   slot: Int,
-  box: DomNode,
+  end: DomNode,
   items: List[Item[R]],
   rows: List[Row],
   within: List[Int],
@@ -490,7 +513,7 @@ fn draw_rows[R](
   if same_order(items, rows) {
     (rows, acc)
   } else {
-    place_rows(slot, box, items, rows, within, acc)
+    place_rows(slot, end, items, rows, within, acc)
   }
 }
 
@@ -505,14 +528,19 @@ fn same_order[R](items: List[Item[R]], rows: List[Row]) -> Bool {
 
 fn place_rows[R](
   slot: Int,
-  box: DomNode,
+  end: DomNode,
   items: List[Item[R]],
   rows: List[Row],
   within: List[Int],
   acc: Drawn[R],
 ) -> (List[Row], Drawn[R]) uses { Dom, State[Log], State[Host], R } {
   dom <- Dom
-  old = List.fold(rows, Map.empty(), |m, r: Row| Map.insert(m, r.key, r))
+  # The old rows are looked up by key only when there are both old rows and items.
+  old = if List.is_empty(rows) || List.is_empty(items) {
+    Map.empty()
+  } else {
+    List.fold(rows, Map.empty(), |m, r: Row| Map.insert(m, r.key, r))
+  }
   (seen, reversed, drawn) = List.fold(items, (Map.empty(), [], acc), |state, item| {
     (seen, done, a) = state
     if Map.contains(seen, item.key) {
@@ -523,9 +551,8 @@ fn place_rows[R](
         Some(r) -> (seen2, [r, ..done], a)
         None -> {
           id = a.next
-          row = dom.element("calyx-row")
-          drawn = draw_child(slot, row, item.view, [id, ..within], Drawn(next: id + 1, ..a))
-          (seen2, [Row(key: item.key, region: id, box: row), ..done], drawn)
+          (nodes, drawn) = draw_row(slot, item.view, [id, ..within], Drawn(next: id + 1, ..a))
+          (seen2, [Row(key: item.key, region: id, nodes:), ..done], drawn)
         }
       }
     }
@@ -538,20 +565,48 @@ fn place_rows[R](
       Some(r.region)
     }
   })
-  if !same_keys(now, rows) {
-    dom.clear(box)
-    List.each(now, |r| dom.append(box, r.box))
-  } else {
-    ()
-  }
-  (now, Drawn(dropped: List.append(gone, drawn.dropped), ..drawn))
+  dom.place(
+    end,
+    Array.concat(List.map(rows, |r| r.nodes)),
+    Array.concat(List.map(now, |r| r.nodes)),
+  )
+  (now, Drawn(dropped: List.fold(gone, drawn.dropped, |m, g| Map.insert(m, g, ())), ..drawn))
 }
 
-fn same_keys(a: List[Row], b: List[Row]) -> Bool {
-  (a, b) match {
-    ([], [])           -> True
-    ([x, ..xs], [y, ..ys]) -> x.key == y.key && same_keys(xs, ys)
-    _                  -> False
+## Draws a row of `each` and returns the nodes it made. A row keeps the nodes it made while it is
+## on the page, so a row whose nodes may change (a child that reads state, a fragment, a list) is
+## drawn in a box (`calyx-row`) of its own.
+fn draw_row[R](
+  slot: Int,
+  view: fn() -> Node[R] fails {} uses { R },
+  within: List[Int],
+  acc: Drawn[R],
+) -> (Array[DomNode], Drawn[R]) uses { Dom, State[Log], State[Host], R } {
+  dom <- Dom
+  take_reads()
+  node = view()
+  reads = take_reads()
+  stable = List.is_empty(reads)
+    && (node match {
+      Element(..) -> True
+      Text(_)     -> True
+      Mount(_)    -> True
+      _           -> False
+    })
+  if stable {
+    frag = dom.fragment()
+    drawn = draw(slot, frag, node, within, acc)
+    (dom.nodes(frag), drawn)
+  } else {
+    box = dom.element("calyx-row")
+    drawn = if List.is_empty(reads) {
+      draw(slot, box, node, within, acc)
+    } else {
+      (at, d) = draw_region(slot, view, node, reads, within, acc)
+      dom.append(box, at)
+      d
+    }
+    (Array.from_list([box]), drawn)
   }
 }
 
@@ -605,7 +660,7 @@ fn redraw[R](slot: Int, drawn: Drawn[R], name: String) -> Drawn[R]
     bindings: [],
     kids: List.reverse(drawn.kids),
     works: [],
-    dropped: [],
+    dropped: Map.empty(),
     shaped: False,
     ..drawn,
   )
@@ -618,7 +673,7 @@ fn redraw[R](slot: Int, drawn: Drawn[R], name: String) -> Drawn[R]
   })
   dropped = after.dropped
   ordered = in_order(after)
-  if List.is_empty(dropped) {
+  if Map.is_empty(dropped) {
     Drawn(works: drawn.works, ..ordered)
   } else {
     Drawn(
@@ -626,15 +681,15 @@ fn redraw[R](slot: Int, drawn: Drawn[R], name: String) -> Drawn[R]
       listeners: List.filter(ordered.listeners, |l| !inside(l.regions, dropped)),
       kids: List.filter(ordered.kids, |k| !inside(k.regions, dropped)),
       works: drawn.works,
-      dropped: [],
+      dropped: Map.empty(),
       shaped: True,
       ..ordered,
     )
   }
 }
 
-fn inside(regions: List[Int], dropped: List[Int]) -> Bool {
-  List.any(regions, |r| List.any(dropped, |d| d == r))
+fn inside(regions: List[Int], dropped: Map[Int, ()]) -> Bool {
+  List.any(regions, |r| Map.contains(dropped, r))
 }
 
 fn regions_of[R](b: Binding[R]) -> List[Int] {
@@ -667,10 +722,10 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
           } else {
             ()
           }
-          bind(acc, ChildAt(id, f, node, Some(s), again, within))
+          rebind(acc, ChildAt(id, f, node, Some(s), again, within), reads)
         }
         _ -> {
-          gone = Drawn(dropped: [id, ..acc.dropped], shaped: True, ..acc)
+          gone = Drawn(dropped: Map.insert(acc.dropped, id, ()), shaped: True, ..acc)
           (at, drawn) = draw_region(slot, f, now, again, within, gone)
           dom.replace(node, at)
           drawn
@@ -686,7 +741,7 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
       } else {
         ()
       }
-      bind(acc, PropAt(prop, f, node, value, again, within))
+      rebind(acc, PropAt(prop, f, node, value, again, within), reads)
     }
     ShowAt(id, f, box, was, reads, within) where read(reads, name) -> {
       take_reads()
@@ -697,7 +752,10 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
       } else {
         ()
       }
-      Drawn(shaped: acc.shaped || on != was, ..bind(acc, ShowAt(id, f, box, on, again, within)))
+      Drawn(
+        shaped: acc.shaped || on != was,
+        ..rebind(acc, ShowAt(id, f, box, on, again, within), reads),
+      )
     }
     EachAt(f, box, rows, reads, within) where read(reads, name) -> {
       take_reads()
@@ -706,15 +764,17 @@ fn refresh[R](slot: Int, b: Binding[R], name: String, acc: Drawn[R]) -> Drawn[R]
       (now, drawn) = draw_rows(slot, box, items, rows, within, acc)
       bind_before(drawn, List.length(acc.bindings), EachAt(f, box, now, again, within))
     }
-    _ -> bind(acc, b)
+    _ -> Drawn(bindings: [b, ..acc.bindings], ..acc)
   }
 }
 
-## Subscribes the mailbox to the states the bindings read. A write to any other state does not
-## wake the component.
-fn subscribe_reads[R](mail: Mailbox, bindings: List[Binding[R]]) -> () uses { Dom } {
+## Subscribes the mailbox to the states the fresh bindings read (each name once), and returns
+## `drawn` with none fresh. A write to a state no binding read does not wake the component.
+fn subscribe_reads[R](mail: Mailbox, drawn: Drawn[R]) -> Drawn[R] uses { Dom } {
   dom <- Dom
-  List.each(bindings, |b| List.each(reads_of(b), |name| dom.subscribe(mail, name)))
+  names = List.fold(drawn.fresh, Map.empty(), |m, name| Map.insert(m, name, ()))
+  Map.each(names, |name, _| dom.subscribe(mail, name))
+  Drawn(fresh: [], ..drawn)
 }
 
 fn reads_of[R](b: Binding[R]) -> List[String] {
@@ -736,10 +796,10 @@ fn slots(list: List[Int]) -> Map[Int, ()] {
 
 ## The slots of the children whose regions are all shown.
 fn visible_kids[R](bindings: List[Binding[R]], kids: List[Kid[R]]) -> List[Int] {
-  off = List.filter_map(bindings, |b| {
+  off = List.fold(bindings, Map.empty(), |m, b| {
     b match {
-      ShowAt(id, _, _, on, _, _) where !on -> Some(id)
-      _                                    -> None
+      ShowAt(id, _, _, on, _, _) where !on -> Map.insert(m, id, ())
+      _                                    -> m
     }
   })
   List.filter_map(kids, |k| {
@@ -768,11 +828,11 @@ fn mounted[R](
     works: [],
     next: 0,
     buttons: 0,
-    dropped: [],
+    dropped: Map.empty(),
     shaped: False,
+    fresh: [],
   )
-  drawn = in_order(draw(slot, at, view(), [], empty))
-  subscribe_reads(mail, drawn.bindings)
+  drawn = subscribe_reads(mail, in_order(draw(slot, at, view(), [], empty)))
   with acts = Task.Group {
     List.each(drawn.works, |work| {
       act = work()
@@ -788,9 +848,9 @@ fn mounted[R](
       acts.start(|| start(kid.slot, kid.at, kid_mail))
       ()
     }
-    visible = visible_kids(drawn.bindings, drawn.kids)
+    visible = slots(visible_kids(drawn.bindings, drawn.kids))
     List.each(drawn.kids, |kid| {
-      if List.any(visible, |k| k == kid.slot) {
+      if Map.contains(visible, kid.slot) {
         start_kid(kid)
       } else {
         ()
@@ -841,8 +901,7 @@ fn serve[R, S](
       serve(slot, mail, drawn, start, start_kid)
     }
     Wrote(name) -> {
-      again = redraw(slot, drawn, name)
-      subscribe_reads(mail, again.bindings)
+      again = subscribe_reads(mail, redraw(slot, drawn, name))
       # Which children are on the page changes only when the shape did.
       if again.shaped {
         before = slots(visible_kids(drawn.bindings, drawn.kids))
@@ -973,6 +1032,13 @@ pub effect Dom {
   ## Puts `new` where `old` is, and takes `old` off the page.
   fn replace(old: DomNode, new: DomNode) -> ()
   fn clear(node: DomNode) -> ()
+  ## A node that holds what is drawn into it until it is taken apart (`nodes`).
+  fn fragment() -> DomNode
+  ## The children of a node, in order.
+  fn nodes(node: DomNode) -> Array[DomNode]
+  ## Puts `now` before `end` in their order, and takes off the page the nodes of `old` that are
+  ## not in `now`. `old` are the nodes before `end` that it put there last time, in their order.
+  fn place(end: DomNode, old: Array[DomNode], now: Array[DomNode]) -> ()
   ## Opens the mailbox of the component with the slot. A mailbox opened again for the slot
   ## replaces the old one.
   fn open(slot: Int) -> Mailbox
@@ -1048,6 +1114,15 @@ fn js_replace(old: DomNode, new: DomNode) -> ()
 
 @external(js, "./dom.mjs", "clear")
 fn js_clear(node: DomNode) -> ()
+
+@external(js, "./dom.mjs", "fragment")
+fn js_fragment() -> DomNode
+
+@external(js, "./dom.mjs", "nodes")
+fn js_nodes(node: DomNode) -> Array[DomNode]
+
+@external(js, "./dom.mjs", "place")
+fn js_place(end: DomNode, old: Array[DomNode], now: Array[DomNode]) -> ()
 
 @external(js, "./dom.mjs", "open")
 fn js_open(slot: Int) -> Mailbox
@@ -1133,6 +1208,9 @@ pub handler JsDom: Dom {
   fn append(parent, child) { js_append(parent, child) }
   fn replace(old, new) { js_replace(old, new) }
   fn clear(node) { js_clear(node) }
+  fn fragment() { js_fragment() }
+  fn nodes(node) { js_nodes(node) }
+  fn place(end, old, now) { js_place(end, old, now) }
   fn open(slot) { js_open(slot) }
   fn close(mail) { js_close(mail) }
   fn listen(node, slot, id) { js_listen(node, slot, id) }
@@ -1246,7 +1324,7 @@ pub fn play[R](app: Node[R], script: List[Step]) -> () uses { Dom, Console, Cloc
           dom.type_text(slot, id, value)
           settle(1, "type ##{slot}.#{id} \"#{value}\"")
         }
-        Wait(ms) -> settle(ms, "wait #{ms}ms")
+        Wait(ms)  -> settle(ms, "wait #{ms}ms")
         Report(_) -> ()
       }
     })
@@ -1273,7 +1351,7 @@ pub fn bench[R](app: Node[R], script: List[Step]) -> () uses { Dom, Console, Clo
           dom.type_text(slot, id, value)
           clock.sleep(1)
         }
-        Wait(ms) -> clock.sleep(ms)
+        Wait(ms)      -> clock.sleep(ms)
         Report(title) -> console.print_line("#{title}: #{dom.stats()}")
       }
     })

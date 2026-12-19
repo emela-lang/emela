@@ -1,7 +1,7 @@
 import Std.Clock.{SystemClock}
 import Std.Console.{Console, SystemConsole}
 import Std.State.{State}
-import Calyx.{JsDom, Node, button, column, h1, input, label, row, show, text}
+import Calyx.{JsDom, Node, button, column, each, h1, input, label, row, show, text}
 
 ## How many times the button was clicked.
 type Count(n: Int)
@@ -29,6 +29,46 @@ fn greeter() {
   })
 }
 
+## A list. Its rows are matched by key, and each is a component with a state of its own.
+type Tasks(names: List[String], next: Int)
+
+fn tasks() {
+  Calyx.component(Tasks(names: ["milk", "eggs", "bread"], next: 1), || {
+    t <- State[Tasks]
+    <column class="tasks">
+      <each items={t.get().names} key={|n| n} render={|n| <task name={n} />} />
+      <label>#{List.length(t.get().names)} tasks</label>
+      <row>
+        <button on_click={|| t.update(|x| Tasks(names: List.reverse(x.names), next: x.next))}>
+          reverse
+        </button>
+        <button on_click={|| t.update(|x| Tasks(names: List.drop(x.names, 1), next: x.next))}>
+          drop
+        </button>
+        <button
+          on_click={|| t.update(|x| {
+            Tasks(names: List.append(x.names, ["task #{x.next}"]), next: x.next + 1)
+          })}
+        >
+          add
+        </button>
+      </row>
+    </column>
+  })
+}
+
+type Done(done: Bool)
+
+fn task[R](name: fn() -> String fails {} uses { R }) -> Node[R] {
+  Calyx.component(Done(done: False), || {
+    d <- State[Done]
+    <row>
+      <label>#{name()}#{if d.get().done { " (done)" } else { "" }}</label>
+      <button on_click={|| d.update(|x| Done(done: !x.done))}>check</button>
+    </row>
+  })
+}
+
 ## Whether the details are shown.
 type Fold(open: Bool)
 
@@ -39,6 +79,7 @@ fn app[R]() -> Node[R] {
       <h1>Calyx on Vite</h1>
       <counter />
       <greeter />
+      <tasks />
       <button on_click={|| f.update(|x| Fold(open: !x.open))}>details</button>
       <show visible={f.get().open}>
         <label>edit app/main.emelx and save: the page follows</label>

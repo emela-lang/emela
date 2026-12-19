@@ -1,0 +1,275 @@
+import Std.Clock.{Clock, SystemClock}
+import Std.Console.{Console, SystemConsole}
+import Std.Process.{Args, SystemArgs}
+import Std.State.{State}
+import Loop.{
+  Attr,
+  Class,
+  Dom,
+  Element,
+  Item,
+  JsDom,
+  Node,
+  OnClick,
+  OnInput,
+  Prop,
+  each,
+  part,
+  show,
+  text,
+}
+
+# Examples of Calyx without a task per component. The state of the page is one value; a component
+# is a fn that reads and writes a part of it.
+
+type Page(step: Int, a: Model, b: Model, todos: Todos)
+
+type Model(count: Int)
+  derive Eq
+
+type Todos(items: List[Todo], draft: String, next: Int)
+  derive Eq
+
+type Todo(id: Int, title: String, done: Bool)
+  derive Eq
+
+fn first_page() -> Page {
+  Page(
+    step: 1,
+    a: Model(count: 0),
+    b: Model(count: 0),
+    todos: Todos(
+      items: [Todo(id: 1, title: "milk", done: False), Todo(id: 2, title: "eggs", done: False)],
+      draft: "",
+      next: 3,
+    ),
+  )
+}
+
+fn div[R](
+  class: fn() -> String fails {} uses { R } = || "",
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  Element(tag: "div", attrs: [Class(class)], children:)
+}
+
+fn label[R](children: List[fn() -> Node[R] fails {} uses { R }] = []) -> Node[R] {
+  Element(tag: "label", attrs: [], children:)
+}
+
+fn button[R](
+  on_click: fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R },
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  Element(tag: "button", attrs: [OnClick(on_click)], children:)
+}
+
+fn input[R](
+  value: fn() -> String fails {} uses { R },
+  on_input: fn() -> (fn(String) -> () fails {} uses { R }) fails {} uses { R },
+) -> Node[R] {
+  Element(tag: "input", attrs: [Prop("value", value), OnInput(on_input)], children: [])
+}
+
+## A counter. It knows its own `Model`, and the step of the page around it.
+fn counter() -> Node[{ State[Model], State[Page], Clock }] {
+  m <- State[Model]
+  p <- State[Page]
+  <div>
+    <label>#{m.get().count}</label>
+    <button
+      on_click={|| {
+        n = p.get().step
+        m.update(|x| Model(count: x.count + n))
+      }}
+    >+#{p.get().step}</button>
+    <button on_click={later}>later +10</button>
+  </div>
+}
+
+## Work that takes a while. Writes made meanwhile are kept.
+fn later() -> () uses { State[Model], Clock } {
+  m <- State[Model]
+  clock <- Clock
+  clock.sleep(30)
+  m.update(|x| Model(count: x.count + 10))
+}
+
+fn todos() -> Node[{ State[Todos], State[Page], Clock }] {
+  t <- State[Todos]
+  p <- State[Page]
+  <div>
+    <input value={t.get().draft} on_input={|s| t.update(|x| Todos(draft: s, ..x))} />
+    <button on_click={add}>add</button>
+    <button on_click={|| t.update(|x| Todos(items: List.reverse(x.items), ..x))}>reverse</button>
+    <each
+      items={t.get().items}
+      key={|x| "#{x.id}"}
+      render={|| {
+        i <- Item[Todo]
+        <div class={if i.get().done { "done" } else { "" }}>
+          <label>#{i.get().title} (step #{p.get().step})</label>
+          <button on_click={|| toggle(i.get().id)}>done</button>
+          <button on_click={|| remove(i.get().id)}>x</button>
+        </div>
+      }}
+    />
+    <show visible={List.is_empty(t.get().items)}><label>nothing to do</label></show>
+  </div>
+}
+
+fn add() -> () uses { State[Todos] } {
+  t <- State[Todos]
+  t.update(
+    |x| Todos(
+      items: List.append(x.items, [Todo(id: x.next, title: x.draft, done: False)]),
+      draft: "",
+      next: x.next + 1,
+    ),
+  )
+}
+
+fn toggle(id: Int) -> () uses { State[Todos] } {
+  t <- State[Todos]
+  t.update(
+    |x| Todos(
+      items: List.map(x.items, |i| if i.id == id { Todo(done: !i.done, ..i) } else { i }),
+      ..x,
+    ),
+  )
+}
+
+fn remove(id: Int) -> () uses { State[Todos] } {
+  t <- State[Todos]
+  t.update(|x| Todos(items: List.filter(x.items, |i| i.id != id), ..x))
+}
+
+fn page() -> Node[{ State[Page], Clock }] {
+  p <- State[Page]
+  <div>
+    <button on_click={|| p.update(|x| Page(step: x.step + 1, ..x))}>step</button>
+    {part(|x: Page| x.a, |x, a| Page(a:, ..x), counter)}
+    {part(|x: Page| x.b, |x, b| Page(b:, ..x), counter)}
+    {part(|x: Page| x.todos, |x, todos| Page(todos:, ..x), todos)}
+  </div>
+}
+
+@export(js, "start")
+pub fn start() {
+  with SystemClock, JsDom { Loop.run(first_page(), page) }
+}
+
+fn look(title: String) -> () uses { Dom, Clock, Console } {
+  clock <- Clock
+  dom <- Dom
+  console <- Console
+  clock.sleep(5)
+  console.print_line("#{title}: #{dom.stats()}")
+  console.print_line("  #{dom.html()}")
+}
+
+## The load of `bench`: a list of rows, each with a count of its own, like `cell` in
+## `examples/calyx`.
+type Board(count: Int, cells: List[Cell])
+
+type Cell(id: Int, hits: Int)
+  derive Eq
+
+fn board() -> Node[{ State[Board] }] {
+  b <- State[Board]
+  <div>
+    <button on_click={|| b.update(|x| Board(count: x.count + 1, ..x))}>#{b.get().count}</button>
+    <each
+      items={b.get().cells}
+      key={|c| "#{c.id}"}
+      render={|| {
+        c <- Item[Cell]
+        <div>
+          <label>#{c.get().id}: #{c.get().hits}</label>
+          <button on_click={|| hit(c.get().id)}>hit</button>
+        </div>
+      }}
+    />
+  </div>
+}
+
+fn hit(id: Int) -> () uses { State[Board] } {
+  b <- State[Board]
+  b.update(|x| {
+    Board(
+      cells: List.map(x.cells, |c| if c.id == id { Cell(hits: c.hits + 1, ..c) } else { c }),
+      ..x,
+    )
+  })
+}
+
+## What the host does, and the heap, with `rows` rows on the page.
+fn bench(rows: Int) -> () uses { Console, Clock, Async } {
+  with JsDom {
+    cells = List.map(List.range(0, rows), |id| Cell(id:, hits: 0))
+    Loop.play(Board(count: 0, cells:), board, || {
+      dom <- Dom
+      clock <- Clock
+      console <- Console
+      clock.sleep(400)
+      console.print_line("#{rows} rows, mount: #{dom.stats()}")
+      dom.click(1)
+      clock.sleep(400)
+      console.print_line("#{rows} rows, parent: #{dom.stats()}")
+      dom.click(rows / 2 + 1)
+      clock.sleep(400)
+      console.print_line("#{rows} rows, one row: #{dom.stats()}")
+    })
+  }
+}
+
+fn main() {
+  with SystemArgs {
+    args <- Args
+    if List.is_empty(args.list()) {
+      script()
+    } else {
+      with SystemConsole, SystemClock {
+        List.each(args.list(), |a| {
+          a match {
+            "100"  -> bench(100)
+            "5000" -> bench(5000)
+            _      -> bench(500)
+          }
+        })
+      }
+    }
+  }
+}
+
+fn script() -> () uses { Async } {
+  with SystemConsole, SystemClock, JsDom {
+    Loop.play(first_page(), page, || {
+      dom <- Dom
+      clock <- Clock
+      look("mount")
+      dom.click(2)
+      look("a +1")
+      dom.click(1)
+      look("step")
+      dom.click(5)
+      dom.click(4)
+      look("b later, then b +2")
+      clock.sleep(40)
+      look("b after a while")
+      dom.click(9)
+      look("todo 1 done")
+      dom.type_text(6, "tea")
+      look("type")
+      dom.click(7)
+      look("add")
+      dom.click(8)
+      look("reverse")
+      dom.click(10)
+      look("remove todo 1")
+      dom.click(12)
+      dom.click(14)
+      look("remove the rest")
+    })
+  }
+}

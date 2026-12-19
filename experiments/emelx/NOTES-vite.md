@@ -8,10 +8,7 @@
 - コンパイラは変えていない．Calyx は host の入口だけ（`run` の終わり方，`unmount`，`render`，`Watched` の init と release，`Dom` の操作 5 つ）．`draw`，`redraw`，`refresh` には触れていない．hydration は `dom.mjs` の中だけで行う
 - Calyx は写さず，シンボリックリンクで参照する．Pome にするには `examples/calyx/` の組み替えが要り，並列のセッション B と衝突するので見送った
 
-セッション B（TASK-4B）との関係
-
-- B が `calyx.emel` の描画の内側を変えても，hydration は `Dom.element` と `Dom.append` の使い方（作ってから親に入れる）に頼るだけなので，そこが変わらない限り影響しない
-- 衝突しうるのは `dom.mjs`．この作業で `element`，`textNode`，`setText`，`setProp`，`setHidden`，`append`，`replace`，`clear`，`listen`，`listenInput` の中身を `on(...)` で包んだ．B が同じ関数に数え上げなどを足していれば手で合わせる
+セッション B（TASK-4B）とは 2026-12-19 に統合した．下の「4. TASK-4B との統合」で，2 と 3 に書いた作りの一部を置き換えた．
 
 ## 1. Vite の plugin と例のアプリ
 
@@ -134,3 +131,23 @@ Calyx を写さずに使う方法
 ## 最後の確かめ
 
 - `cargo gc test --workspace --no-fail-fast`：3083 件すべて通った
+
+## 4. TASK-4B との統合（2026-12-19）
+
+`experiment/emelx-4b`（`69f3647c` まで．`calyx-loop` を含む）を取り込んだ．git の衝突は `dom.mjs` の `listen` だけだったが，B が `<each>` の行を箱なしで `fragment` と `place` から入れる形に変えていたので，hydration をそれに合わせた．
+
+- `fragment`：hydration の間は子を並べて持つだけの `PendingFragment` を返し，`nodes` がその `Pending` の列を返す
+- `place`：一覧を最初に描くとき（終わりの印がまだ入れたばかりの位置にあるとき）は，行を親の次の子から順に照合し，終わりの印を行の後ろに移す．それ以外は仮の節点を作ってから B の並べ替えに渡す
+- 一覧の終わりの印は空のテキストで，HTML に現れない．空のテキストは照合せず必ず作る（しないと一覧の後ろのテキストを取る）
+- `Pending` への操作は closure でなく関数と引数で控える．普通の描画では closure を作らない
+- クリックは B の形（document で 1 回だけ聞き，節点の `$click` を見る）．ブラウザの節点に `data-click` は付かない
+- 状態の持ち越しの場所は，描くときでなく外すときに計算する．描くときに計算すると，箱なしの一覧では行ごとに兄弟を数えて行数の 2 乗になる．並べ替えや削除の後の場所で控えるので，描き直した一覧とも合う
+
+確かめたこと
+
+- 例のアプリに，行ごとに状態を持つ一覧（`tasks`）を足した．HTML の 48 個の節点をすべて使い回した．行のクリック，並べ替え（同じ節点が動く），足す，消すが効く
+- 並べ替え，足す，消すをした後に見出しを書き換えた：一覧の並びと，行の `(done)` が残る
+- 崩した HTML（行が 1 つ足りない，1 つ多い，行が無い，空）から `start()`：どれも最後の DOM は普通に描いたものと同じで，クリックと並べ替えが効く．使い回しは順に 42/42，48/54，30/30，0/0
+- 台本の出力は 4b と同じ．bench（500 行）は 4b と揺れの内で同じ（mount 40.5ms と 41.3ms，ヒープは 0.1MB 増）．jfb は流し直していない
+- `npm run build`（prerender まで）と，workspace のテスト 3083 件が通った
+- `calyx-loop` は自分の `dom.mjs` を持ち，plugin，HMR，SSR には対応していない

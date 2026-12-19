@@ -47,6 +47,13 @@
 
 - B の作業中にディスクが一杯になり，本人の了承のもとで 6 つの worktree の `target/` が消され，Finder のゴミ箱も空にされた
 
+TASK-4A と TASK-4B（2026-12-17〜19）も取り込んだ（4a の上で統合してから `experiment/emelx-2` を進めた）．
+
+| | 指示 | ブランチ | 記録 |
+|---|---|---|---|
+| A | `TASK-4A.md`（Vite の plugin，HMR，SSR） | `experiment/emelx-4a` | `NOTES-vite.md` |
+| B | `TASK-4B.md`（jfb，描画の速さ，`calyx-loop`） | `experiment/emelx-4b` | `NOTES-bench.md` |
+
 ## 決まりごと（BRIEF.md と同じ）
 
 - push は本人が頼んだときだけ（`origin` の `experiment-emelx` へ）．PR も issue も作らない

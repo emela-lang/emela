@@ -1,0 +1,964 @@
+# Calyx without a task per component (experimental, Project Calyx).
+#
+# The app has one state, held by the one task that runs `run`. A component is a fn that returns
+# markup and reads and writes `State[T]`; what it gets is a window on a part of the state outside
+# it (`part`), not a state of its own. A row of `each` reads its item through `Item[A]`.
+#
+# What is drawn is a tree of plain values (`Drawn`, `Live`). Nothing waits while the page is
+# idle but the loop. The closures of the markup keep their effects (`uses { State[T], R }`), and
+# the window is put around them each time one runs, so they may outlive any `with`.
+#
+# After a write the loop goes down the tree. A window whose value is the same as last time, and in
+# which nothing reads a window outside it, is passed over with all that is in it.
+
+import Std.Array.{Array}
+import Std.Map.{Map}
+import Std.State.{State}
+import Std.Task.{Task}
+
+# The tree.
+
+pub enum Node[R] {
+  Element(tag: String, attrs: List[Attr[R]], children: List[fn() -> Node[R] fails {} uses { R }])
+  Text(String)
+  Fragment(List[fn() -> Node[R] fails {} uses { R }])
+  ## Children on the page while the thunk is true.
+  Show(fn() -> Bool fails {} uses { R }, List[fn() -> Node[R] fails {} uses { R }])
+  ## Something with a window of its own (`part`, `each`), drawn into a parent, in a region, at the
+  ## level of the window around it. The type of the window stays inside the closure.
+  Grow(fn(DomNode, Region, Int) -> Live[R] fails {} uses { Dom, R })
+}
+
+pub enum Attr[R] {
+  Class(fn() -> String fails {} uses { R })
+  Prop(String, fn() -> String fails {} uses { R })
+  OnInput(fn() -> (fn(String) -> () fails {} uses { R }) fails {} uses { R })
+  OnClick(fn() -> (fn() -> () fails {} uses { R }) fails {} uses { R })
+}
+
+## Something drawn with a window of its own.
+##
+## - `lowest`: the lowest level of the windows it reads.
+## - `refresh`: draws it again after a write, and returns what it is now.
+## - `find`: the work of the listener an event is for, if it is in here.
+pub type Live[R](
+  lowest: Int,
+  refresh: fn() -> Live[R] fails {} uses { Dom, R },
+  find: fn(Fired) -> Option[fn() -> () fails {} uses { Dom, R }] fails {} uses { Dom, R },
+)
+
+## A click or an input: the regions from the root to the element, the id of its listener and the
+## text of the field.
+pub type Fired(path: List[Int], id: Int, text: String)
+
+pub fn text[R](s: String) -> Node[R] {
+  Text(s)
+}
+
+pub fn fragment[R](children: List[fn() -> Node[R] fails {} uses { R }]) -> Node[R] {
+  Fragment(children)
+}
+
+pub fn show[R](
+  visible: fn() -> Bool fails {} uses { R },
+  children: List[fn() -> Node[R] fails {} uses { R }] = [],
+) -> Node[R] {
+  Show(visible, children)
+}
+
+# Windows.
+
+## The state of the app, at level 0.
+handler Window[S]: State[S] {
+  fn get() {
+    outer <- State[S]
+    dom <- Dom
+    dom.read(0)
+    outer.get()
+  }
+  fn set(value) {
+    outer <- State[S]
+    dom <- Dom
+    outer.set(value)
+    dom.wrote()
+  }
+  fn update(f) {
+    outer <- State[S]
+    dom <- Dom
+    outer.update(f)
+    dom.wrote()
+  }
+}
+
+## A `State[T]` that is a part of the `State[S]` around it.
+handler Focus[S, T](level: Int, take: fn(S) -> T, put: fn(S, T) -> S): State[T] {
+  init(level: Int, take: fn(S) -> T, put: fn(S, T) -> S) { Self(level:, take:, put:) }
+  fn get() {
+    outer <- State[S]
+    dom <- Dom
+    take = self.take
+    mark = dom.lowest()
+    value = take(outer.get())
+    dom.restore(mark)
+    dom.read(self.level)
+    value
+  }
+  fn set(value) {
+    outer <- State[S]
+    put = self.put
+    outer.update(|s| put(s, value))
+  }
+  fn update(f) {
+    outer <- State[S]
+    take = self.take
+    put = self.put
+    outer.update(|s| put(s, f(take(s))))
+  }
+}
+
+## The item of a row of `each`. A row only reads it: a change goes through the state the items
+## came from.
+pub effect Item[A] {
+  fn get() -> A
+}
+
+handler Held[A](level: Int, value: A): Item[A] {
+  init(level: Int, value: A) { Self(level:, value:) }
+  fn get() {
+    dom <- Dom
+    dom.read(self.level)
+    self.value
+  }
+}
+
+## `body` with a `State[T]` that is a part of the state `S` around it: `take` reads the part and
+## `put` puts it back.
+pub fn part[S, T: Eq, R](
+  take: fn(S) -> T fails {} uses {},
+  put: fn(S, T) -> S fails {} uses {},
+  body: fn() -> Node[{ State[T], R }] fails {} uses { State[T], R },
+) -> Node[{ State[S], R }] {
+  Grow(|parent, around, level| {
+    dom <- Dom
+    region = dom.region(around)
+    (value, lowest) = part_value(take)
+    drawn = with Focus[S, T](level: level + 1, take:, put:) {
+      draw(parent, region, level + 1, body(), nothing())
+    }
+    part_live(take, put, region, level + 1, value, lowest, drawn)
+  })
+}
+
+fn part_value[S, T](take: fn(S) -> T fails {} uses {}) -> (T, Int) uses { Dom, State[S] } {
+  dom <- Dom
+  outer <- State[S]
+  dom.begin()
+  value = take(outer.get())
+  (value, dom.lowest())
+}
+
+fn part_live[S, T: Eq, R](
+  take: fn(S) -> T fails {} uses {},
+  put: fn(S, T) -> S fails {} uses {},
+  region: Region,
+  level: Int,
+  was: T,
+  lowest: Int,
+  drawn: Drawn[{ State[T], R }],
+) -> Live[{ State[S], R }] {
+  Live(
+    lowest: lower(lowest, drawn.lowest),
+    refresh: || {
+      (value, again) = part_value(take)
+      now = with Focus[S, T](level:, take:, put:) { refresh(drawn, region, level, value != was) }
+      part_live(take, put, region, level, value, again, now)
+    },
+    find: |fired| {
+      dom <- Dom
+      here = dom.region_id(region)
+      fired.path match {
+        [id, ..rest] where id == here -> {
+          found = with Focus[S, T](level:, take:, put:) {
+            find(drawn, Fired(path: rest, ..fired))
+          }
+          Option.map(found, |act| || with Focus[S, T](level:, take:, put:) { act() })
+        }
+        _ -> None
+      }
+    },
+  )
+}
+
+## One `render()` for each of `items`, matched by `key` when they are drawn again. The row reads
+## its item with `Item[A]`, and gets the new one when it changes.
+pub fn each[A: Eq, R](
+  items: fn() -> List[A] fails {} uses { R },
+  key: fn() -> (fn(A) -> String fails {} uses {}) fails {} uses { R },
+  render: fn() -> (fn() -> Node[{ Item[A], R }] fails {} uses { Item[A], R }) fails {} uses { R },
+) -> Node[R] {
+  Grow(|parent, around, level| {
+    dom <- Dom
+    end = dom.text_node("")
+    dom.append(parent, end)
+    rows(Table(items:, key: key(), render: render(), end:, around:, level: level + 1), [])
+  })
+}
+
+## What does not change in an `each` on the page.
+type Table[A, R](
+  items: fn() -> List[A] fails {} uses { R },
+  key: fn(A) -> String fails {} uses {},
+  render: fn() -> Node[{ Item[A], R }] fails {} uses { Item[A], R },
+  end: DomNode,
+  around: Region,
+  level: Int,
+)
+
+type Row[A, R](
+  key: String,
+  item: A,
+  region: Region,
+  nodes: Array[DomNode],
+  drawn: Drawn[{ Item[A], R }],
+)
+
+## Draws the rows of `t`, given the ones on the page.
+fn rows[A: Eq, R](t: Table[A, R], old: List[Row[A, R]]) -> Live[R] uses { Dom, R } {
+  dom <- Dom
+  items = t.items
+  dom.begin()
+  now = items()
+  lowest = dom.lowest()
+  same = in_place(t, now, old, [])
+  next = same match {
+    Some(rs) -> rs
+    None     -> placed(t, now, old)
+  }
+  Live(
+    lowest: List.fold(next, lowest, |l, r| lower(l, r.drawn.lowest)),
+    refresh: || rows(t, next),
+    find: |fired| {
+      dom <- Dom
+      fired.path match {
+        [id, ..rest] -> {
+          List.find(next, |r| dom.region_id(r.region) == id) match {
+            Some(r) -> {
+              found = with Held[A](level: t.level, value: r.item) {
+                find(r.drawn, Fired(path: rest, ..fired))
+              }
+              Option.map(found, |act| || with Held[A](level: t.level, value: r.item) { act() })
+            }
+            None -> None
+          }
+        }
+        [] -> None
+      }
+    },
+  )
+}
+
+## The rows with the items `now`, when their keys are those of `old` in the same order. The page
+## keeps its rows, and only those whose item changed are drawn again.
+fn in_place[A: Eq, R](
+  t: Table[A, R],
+  now: List[A],
+  old: List[Row[A, R]],
+  done: List[Row[A, R]],
+) -> Option[List[Row[A, R]]] uses { Dom, R } {
+  key = t.key
+  (now, old) match {
+    ([], []) -> Some(List.reverse(done))
+    ([a, ..more], [r, ..rs]) -> {
+      if a == r.item || key(a) == r.key {
+        in_place(t, more, rs, [row_again(t, r, a), ..done])
+      } else {
+        None
+      }
+    }
+    _        -> None
+  }
+}
+
+fn row_again[A: Eq, R](t: Table[A, R], r: Row[A, R], item: A) -> Row[A, R] uses { Dom, R } {
+  changed = item != r.item
+  if !changed && r.drawn.lowest >= t.level {
+    r
+  } else {
+    drawn = with Held[A](level: t.level, value: item) {
+      refresh(r.drawn, r.region, t.level, changed)
+    }
+    Row(item:, drawn:, ..r)
+  }
+}
+
+## The rows with the items `now` in another order, or with rows that came or went. Of items with
+## the same key only the first is drawn.
+fn placed[A: Eq, R](t: Table[A, R], now: List[A], old: List[Row[A, R]]) -> List[Row[A, R]]
+  uses { Dom, R } {
+  dom <- Dom
+  key = t.key
+  by_key = if List.is_empty(now) {
+    Map.empty()
+  } else {
+    List.fold(old, Map.empty(), |m, r| Map.insert(m, r.key, r))
+  }
+  (_, reversed) = List.fold(now, (Map.empty(), []), |state, item| {
+    (seen, done) = state
+    k = key(item)
+    if Map.contains(seen, k) {
+      state
+    } else {
+      row = Map.get(by_key, k) match {
+        Some(r) -> row_again(t, r, item)
+        None    -> new_row(t, k, item)
+      }
+      (Map.insert(seen, k, ()), [row, ..done])
+    }
+  })
+  next = List.reverse(reversed)
+  dom.place(
+    t.end,
+    Array.concat(List.map(old, |r| r.nodes)),
+    Array.concat(List.map(next, |r| r.nodes)),
+  )
+  next
+}
+
+fn new_row[A, R](t: Table[A, R], key: String, item: A) -> Row[A, R] uses { Dom, R } {
+  dom <- Dom
+  region = dom.region(t.around)
+  render = t.render
+  (nodes, drawn) = with Held[A](level: t.level, value: item) {
+    dom.begin()
+    node = render()
+    # A row whose nodes may change, because it reads its item before it returns its element or is
+    # not an element, is drawn in a box of its own.
+    stable = dom.lowest() > t.level
+      && (node match {
+        Element(..) -> True
+        _           -> False
+      })
+    if stable {
+      frag = dom.fragment()
+      d = draw(frag, region, t.level, node, nothing())
+      (dom.nodes(frag), d)
+    } else {
+      box = dom.element("calyx-row")
+      (Array.from_list([box]), draw_child(box, region, t.level, render, nothing()))
+    }
+  }
+  Row(key:, item:, region:, nodes:, drawn:)
+}
+
+# Drawing.
+
+## What was drawn in one window: what to run again, the parts and lists in it, its listeners, and
+## the lowest level read by any of it. A listener is its id and what gives its work for the text of
+## the field.
+type Drawn[R](
+  bindings: List[Binding[R]],
+  lives: List[Live[R]],
+  listeners: List[(Int, fn(String) -> (fn() -> () fails {} uses { R }) fails {} uses { R })],
+  lowest: Int,
+)
+
+## A closure that read state, with what it made last time and the lowest level it read.
+enum Binding[R] {
+  TextAt(fn() -> Node[R] fails {} uses { R }, DomNode, String, Int)
+  PropAt(String, fn() -> String fails {} uses { R }, DomNode, String, Int)
+  ## A child that read state and is not text: drawn anew in a new box when it is run again.
+  TreeAt(fn() -> Node[R] fails {} uses { R }, DomNode, Drawn[R], Int)
+  ShowAt(
+    fn() -> Bool fails {} uses { R },
+    List[fn() -> Node[R] fails {} uses { R }],
+    DomNode,
+    Option[Drawn[R]],
+    Int,
+  )
+}
+
+fn nothing[R]() -> Drawn[R] {
+  Drawn(bindings: [], lives: [], listeners: [], lowest: none())
+}
+
+## The level that stands for "no window was read" (`NONE` in `dom.mjs`).
+fn none() -> Int {
+  1000000
+}
+
+fn lower(a: Int, b: Int) -> Int {
+  if a < b {
+    a
+  } else {
+    b
+  }
+}
+
+fn bind[R](acc: Drawn[R], b: Binding[R], lowest: Int) -> Drawn[R] {
+  Drawn(bindings: [b, ..acc.bindings], lowest: lower(lowest, acc.lowest), ..acc)
+}
+
+fn draw[R](parent: DomNode, region: Region, level: Int, node: Node[R], acc: Drawn[R]) -> Drawn[R]
+  uses { Dom, R } {
+  dom <- Dom
+  node match {
+    Text(s) -> {
+      dom.append(parent, dom.text_node(s))
+      acc
+    }
+    Element(tag, attrs, children) -> {
+      el = dom.element(tag)
+      dom.append(parent, el)
+      with_attrs = List.fold(attrs, acc, |a, attr| draw_attr(el, region, attr, a))
+      draw_children(el, region, level, children, with_attrs)
+    }
+    Fragment(children) -> draw_children(parent, region, level, children, acc)
+    Show(visible, children) -> {
+      dom.begin()
+      on = visible()
+      lowest = dom.lowest()
+      box = dom.element("calyx-show")
+      dom.append(parent, box)
+      inner = if on {
+        Some(draw_children(box, region, level, children, nothing()))
+      } else {
+        None
+      }
+      bind(acc, ShowAt(visible, children, box, inner, lowest), lower(lowest, lowest_of(inner)))
+    }
+    Grow(start) -> {
+      live = start(parent, region, level)
+      Drawn(lives: [live, ..acc.lives], lowest: lower(live.lowest, acc.lowest), ..acc)
+    }
+  }
+}
+
+fn lowest_of[R](inner: Option[Drawn[R]]) -> Int {
+  inner match {
+    Some(d) -> d.lowest
+    None    -> none()
+  }
+}
+
+fn draw_children[R](
+  parent: DomNode,
+  region: Region,
+  level: Int,
+  children: List[fn() -> Node[R] fails {} uses { R }],
+  acc: Drawn[R],
+) -> Drawn[R] uses { Dom, R } {
+  List.fold(children, acc, |a, child| draw_child(parent, region, level, child, a))
+}
+
+fn draw_child[R](
+  parent: DomNode,
+  region: Region,
+  level: Int,
+  child: fn() -> Node[R] fails {} uses { R },
+  acc: Drawn[R],
+) -> Drawn[R] uses { Dom, R } {
+  dom <- Dom
+  dom.begin()
+  node = child()
+  lowest = dom.lowest()
+  if lowest == none() {
+    draw(parent, region, level, node, acc)
+  } else {
+    (at, b, low) = draw_reading(region, level, child, node, lowest)
+    dom.append(parent, at)
+    bind(acc, b, low)
+  }
+}
+
+## Draws a child that read state. Returns the node to put on the page, its binding and the lowest
+## level read in it.
+fn draw_reading[R](
+  region: Region,
+  level: Int,
+  child: fn() -> Node[R] fails {} uses { R },
+  node: Node[R],
+  lowest: Int,
+) -> (DomNode, Binding[R], Int) uses { Dom, R } {
+  dom <- Dom
+  node match {
+    Text(s) -> {
+      t = dom.text_node(s)
+      (t, TextAt(child, t, s, lowest), lowest)
+    }
+    _ -> {
+      box = dom.element("calyx-swap")
+      inner = draw(box, region, level, node, nothing())
+      (box, TreeAt(child, box, inner, lowest), lower(lowest, inner.lowest))
+    }
+  }
+}
+
+fn draw_attr[R](el: DomNode, region: Region, attr: Attr[R], acc: Drawn[R]) -> Drawn[R]
+  uses { Dom, R } {
+  dom <- Dom
+  attr match {
+    Class(f)      -> draw_prop(el, "class", f, acc)
+    Prop(name, f) -> draw_prop(el, name, f, acc)
+    OnClick(f) -> {
+      id = dom.listen(el, region, "click")
+      Drawn(listeners: [(id, |_| f()), ..acc.listeners], ..acc)
+    }
+    OnInput(f) -> {
+      id = dom.listen(el, region, "input")
+      Drawn(listeners: [(id, |value| typed(f(), value)), ..acc.listeners], ..acc)
+    }
+  }
+}
+
+fn typed[R](
+  f: fn(String) -> () fails {} uses { R },
+  value: String,
+) -> fn() -> () fails {} uses { R } {
+  || f(value)
+}
+
+fn draw_prop[R](
+  el: DomNode,
+  name: String,
+  f: fn() -> String fails {} uses { R },
+  acc: Drawn[R],
+) -> Drawn[R] uses { Dom, R } {
+  dom <- Dom
+  dom.begin()
+  value = f()
+  lowest = dom.lowest()
+  dom.set_prop(el, name, value)
+  if lowest == none() {
+    acc
+  } else {
+    bind(acc, PropAt(name, f, el, value, lowest), lowest)
+  }
+}
+
+# Drawing again.
+
+## Draws again what may have changed in a window at `level`. `changed`: whether the value of the
+## window did. When it did not, only what reads a window outside this one may have changed.
+fn refresh[R](d: Drawn[R], region: Region, level: Int, changed: Bool) -> Drawn[R]
+  uses { Dom, R } {
+  if !changed && d.lowest >= level {
+    d
+  } else {
+    start = Drawn(bindings: [], lives: [], listeners: d.listeners, lowest: none())
+    bound = List.fold(d.bindings, start, |acc, b| refresh_binding(b, region, level, changed, acc))
+    all = List.fold(d.lives, bound, |acc, l| {
+      live = if changed || l.lowest < level {
+        again = l.refresh
+        again()
+      } else {
+        l
+      }
+      Drawn(lives: [live, ..acc.lives], lowest: lower(live.lowest, acc.lowest), ..acc)
+    })
+    Drawn(bindings: List.reverse(all.bindings), lives: List.reverse(all.lives), ..all)
+  }
+}
+
+fn refresh_binding[R](
+  b: Binding[R],
+  region: Region,
+  level: Int,
+  changed: Bool,
+  acc: Drawn[R],
+) -> Drawn[R] uses { Dom, R } {
+  dom <- Dom
+  due = |lowest: Int| lowest < level || (changed && lowest == level)
+  b match {
+    TextAt(f, node, was, lowest) -> {
+      if due(lowest) {
+        dom.count("rerun")
+        dom.begin()
+        now = f()
+        again = dom.lowest()
+        now match {
+          Text(s) -> {
+            if s != was {
+              dom.set_text(node, s)
+            } else {
+              ()
+            }
+            bind(acc, TextAt(f, node, s, again), again)
+          }
+          _ -> swap(node, region, level, f, now, again, acc)
+        }
+      } else {
+        bind(acc, b, lowest)
+      }
+    }
+    PropAt(name, f, el, was, lowest) -> {
+      if due(lowest) {
+        dom.count("rerun")
+        dom.begin()
+        value = f()
+        again = dom.lowest()
+        if value != was {
+          dom.set_prop(el, name, value)
+        } else {
+          ()
+        }
+        bind(acc, PropAt(name, f, el, value, again), again)
+      } else {
+        bind(acc, b, lowest)
+      }
+    }
+    TreeAt(f, box, inner, lowest) -> {
+      if due(lowest) {
+        dom.count("rerun")
+        dom.begin()
+        now = f()
+        again = dom.lowest()
+        swap(box, region, level, f, now, again, acc)
+      } else {
+        next = refresh(inner, region, level, changed)
+        bind(acc, TreeAt(f, box, next, lowest), lower(lowest, next.lowest))
+      }
+    }
+    ShowAt(visible, children, box, inner, lowest) -> {
+      (on, again) = if due(lowest) {
+        dom.count("rerun")
+        dom.begin()
+        v = visible()
+        (v, dom.lowest())
+      } else {
+        (Option.is_some(inner), lowest)
+      }
+      next = (on, inner) match {
+        (True, Some(d)) -> Some(refresh(d, region, level, changed))
+        (True, None)    -> Some(draw_children(box, region, level, children, nothing()))
+        (False, Some(_)) -> {
+          dom.clear(box)
+          None
+        }
+        (False, None)   -> None
+      }
+      bind(acc, ShowAt(visible, children, box, next, again), lower(again, lowest_of(next)))
+    }
+  }
+}
+
+fn swap[R](
+  old: DomNode,
+  region: Region,
+  level: Int,
+  f: fn() -> Node[R] fails {} uses { R },
+  now: Node[R],
+  lowest: Int,
+  acc: Drawn[R],
+) -> Drawn[R] uses { Dom, R } {
+  dom <- Dom
+  (at, b, low) = draw_reading(region, level, f, now, lowest)
+  dom.replace(old, at)
+  bind(acc, b, low)
+}
+
+# Events.
+
+## The work of the listener `fired` is for, if it was drawn in `d`.
+fn find[R](d: Drawn[R], fired: Fired) -> Option[fn() -> () fails {} uses { Dom, R }]
+  uses { Dom, R } {
+  here = if List.is_empty(fired.path) {
+    List.find(d.listeners, |l| {
+      (id, _) = l
+      id == fired.id
+    })
+  } else {
+    None
+  }
+  here match {
+    Some((_, work)) -> {
+      act = work(fired.text)
+      Some(|| act())
+    }
+    _ -> {
+      inner = first(d.bindings, |b| {
+        b match {
+          TreeAt(_, _, inside, _)          -> find(inside, fired)
+          ShowAt(_, _, _, Some(inside), _) -> find(inside, fired)
+          _                                -> None
+        }
+      })
+      inner match {
+        Some(_) -> inner
+        None -> first(d.lives, |l| {
+          look = l.find
+          look(fired)
+        })
+      }
+    }
+  }
+}
+
+## The first `Some` that `f` returns.
+fn first[A, B, R](xs: List[A], f: fn(A) -> Option[B] fails {} uses { R }) -> Option[B] uses { R } {
+  xs match {
+    [] -> None
+    [x, ..rest] -> {
+      f(x) match {
+        Some(b) -> Some(b)
+        None    -> first(rest, f)
+      }
+    }
+  }
+}
+
+# The loop.
+
+pub enum Event {
+  ## The state was written since the last drawing.
+  Flush
+  Clicked(Fired)
+  Typed(Fired)
+}
+
+## Draws `view` in the root of the page with the state `init` and serves its events. Does not
+## return.
+pub fn run[S, R](init: S, view: fn() -> Node[{ State[S], R }] fails {} uses { State[S], R }) -> ()
+  uses { Dom, Async, R } {
+  (_, _) = State.run(init, || {
+    with Window[S], tasks = Task.Group {
+      dom <- Dom
+      root = dom.root()
+      dom.clear(root)
+      region = dom.root_region()
+      serve(region, draw(root, region, 0, view(), nothing()), |act| {
+        tasks.start(act)
+        ()
+      })
+    }
+  })
+  ()
+}
+
+## One event at a time: a write draws again, and a click or an input starts its work as a task.
+fn serve[R, T](
+  region: Region,
+  drawn: Drawn[R],
+  start: fn(fn() -> () fails {} uses { Dom, R }) -> () fails {} uses { T },
+) -> () uses { Dom, Async, R, T } {
+  dom <- Dom
+  dom.next_event() match {
+    Flush -> {
+      dom.flushed()
+      serve(region, refresh(drawn, region, 0, True), start)
+    }
+    Clicked(fired) -> {
+      begin(drawn, fired, start)
+      serve(region, drawn, start)
+    }
+    Typed(fired) -> {
+      begin(drawn, fired, start)
+      serve(region, drawn, start)
+    }
+  }
+}
+
+fn begin[R, T](
+  drawn: Drawn[R],
+  fired: Fired,
+  start: fn(fn() -> () fails {} uses { Dom, R }) -> () fails {} uses { T },
+) -> () uses { Dom, R, T } {
+  find(drawn, fired) match {
+    Some(act) -> start(act)
+    None      -> ()
+  }
+}
+
+## Runs the app like `run`, and `script` beside it (Node.js). Ends when `script` does.
+pub fn play[S, R, T](
+  init: S,
+  view: fn() -> Node[{ State[S], R }] fails {} uses { State[S], R },
+  script: fn() -> () fails {} uses { T },
+) -> () uses { Dom, Async, R, T } {
+  with tasks = Task.Group {
+    tasks.start(|| run(init, view))
+    script()
+  }
+}
+
+# The DOM.
+
+@external
+pub type DomNode
+
+## A part or a row, as the host knows it: its id and the region around it.
+@external
+pub type Region
+
+@external
+type HostEvent
+
+pub effect Dom {
+  fn root() -> DomNode
+  fn element(tag: String) -> DomNode
+  fn text_node(value: String) -> DomNode
+  fn set_text(node: DomNode, value: String) -> ()
+  fn set_prop(node: DomNode, name: String, value: String) -> ()
+  fn append(parent: DomNode, child: DomNode) -> ()
+  fn replace(old: DomNode, new: DomNode) -> ()
+  fn clear(node: DomNode) -> ()
+  fn fragment() -> DomNode
+  fn nodes(node: DomNode) -> Array[DomNode]
+  fn place(end: DomNode, old: Array[DomNode], now: Array[DomNode]) -> ()
+  fn root_region() -> Region
+  fn region(around: Region) -> Region
+  fn region_id(region: Region) -> Int
+  ## Listens to the event `kind` of the node, and returns the id of the listener.
+  fn listen(node: DomNode, region: Region, kind: String) -> Int
+  ## Forgets what was read.
+  fn begin() -> ()
+  ## A window of the level was read.
+  fn read(level: Int) -> ()
+  ## The lowest level read since `begin`.
+  fn lowest() -> Int
+  fn restore(mark: Int) -> ()
+  fn wrote() -> ()
+  fn flushed() -> ()
+  suspend fn next_event() -> Event
+  fn html() -> String
+  fn click(id: Int) -> ()
+  fn type_text(id: Int, value: String) -> ()
+  fn count(kind: String) -> ()
+  fn stats() -> String
+}
+
+@external(js, "./dom.mjs", "root")
+fn js_root() -> DomNode
+
+@external(js, "./dom.mjs", "element")
+fn js_element(tag: String) -> DomNode
+
+@external(js, "./dom.mjs", "textNode")
+fn js_text_node(value: String) -> DomNode
+
+@external(js, "./dom.mjs", "setText")
+fn js_set_text(node: DomNode, value: String) -> ()
+
+@external(js, "./dom.mjs", "setProp")
+fn js_set_prop(node: DomNode, name: String, value: String) -> ()
+
+@external(js, "./dom.mjs", "append")
+fn js_append(parent: DomNode, child: DomNode) -> ()
+
+@external(js, "./dom.mjs", "replace")
+fn js_replace(old: DomNode, new: DomNode) -> ()
+
+@external(js, "./dom.mjs", "clear")
+fn js_clear(node: DomNode) -> ()
+
+@external(js, "./dom.mjs", "fragment")
+fn js_fragment() -> DomNode
+
+@external(js, "./dom.mjs", "nodes")
+fn js_nodes(node: DomNode) -> Array[DomNode]
+
+@external(js, "./dom.mjs", "place")
+fn js_place(end: DomNode, old: Array[DomNode], now: Array[DomNode]) -> ()
+
+@external(js, "./dom.mjs", "rootRegion")
+fn js_root_region() -> Region
+
+@external(js, "./dom.mjs", "region")
+fn js_region(around: Region) -> Region
+
+@external(js, "./dom.mjs", "listen")
+fn js_listen(node: DomNode, region: Region, kind: String) -> Int
+
+@external(js, "./dom.mjs", "begin")
+fn js_begin() -> ()
+
+@external(js, "./dom.mjs", "read")
+fn js_read(level: Int) -> ()
+
+@external(js, "./dom.mjs", "lowestRead")
+fn js_lowest() -> Int
+
+@external(js, "./dom.mjs", "restore")
+fn js_restore(mark: Int) -> ()
+
+@external(js, "./dom.mjs", "wrote")
+fn js_wrote() -> ()
+
+@external(js, "./dom.mjs", "flushed")
+fn js_flushed() -> ()
+
+@external(js, "./dom.mjs", "html")
+fn js_html() -> String
+
+@external(js, "./dom.mjs", "click")
+fn js_click(id: Int) -> ()
+
+@external(js, "./dom.mjs", "typeText")
+fn js_type_text(id: Int, value: String) -> ()
+
+@external(js, "./dom.mjs", "count")
+fn js_count(kind: String) -> ()
+
+@external(js, "./dom.mjs", "stats")
+fn js_stats() -> String
+
+@external(js, "./dom.mjs", "regionId")
+fn js_region_id(region: Region) -> Int
+
+@external(js, "./dom.mjs", "nextEvent")
+suspend fn js_next_event() -> HostEvent
+
+## 0 for `Flush`, 1 for `Clicked`, 2 for `Typed`.
+@external(js, "./dom.mjs", "eventKind")
+fn js_event_kind(event: HostEvent) -> Int
+
+@external(js, "./dom.mjs", "eventId")
+fn js_event_id(event: HostEvent) -> Int
+
+@external(js, "./dom.mjs", "eventPath")
+fn js_event_path(event: HostEvent) -> Array[Int]
+
+@external(js, "./dom.mjs", "eventText")
+fn js_event_text(event: HostEvent) -> String
+
+fn event_of(e: HostEvent) -> Event {
+  fired = Fired(path: Array.to_list(js_event_path(e)), id: js_event_id(e), text: js_event_text(e))
+  js_event_kind(e) match {
+    0 -> Flush
+    1 -> Clicked(fired)
+    _ -> Typed(fired)
+  }
+}
+
+## The DOM of the browser, or on Node.js a DOM of `dom.mjs` that prints itself.
+pub handler JsDom: Dom {
+  fn root() { js_root() }
+  fn element(tag) { js_element(tag) }
+  fn text_node(value) { js_text_node(value) }
+  fn set_text(node, value) { js_set_text(node, value) }
+  fn set_prop(node, name, value) { js_set_prop(node, name, value) }
+  fn append(parent, child) { js_append(parent, child) }
+  fn replace(old, new) { js_replace(old, new) }
+  fn clear(node) { js_clear(node) }
+  fn fragment() { js_fragment() }
+  fn nodes(node) { js_nodes(node) }
+  fn place(end, old, now) { js_place(end, old, now) }
+  fn root_region() { js_root_region() }
+  fn region(around) { js_region(around) }
+  fn region_id(region) { js_region_id(region) }
+  fn listen(node, region, kind) { js_listen(node, region, kind) }
+  fn begin() { js_begin() }
+  fn read(level) { js_read(level) }
+  fn lowest() { js_lowest() }
+  fn restore(mark) { js_restore(mark) }
+  fn wrote() { js_wrote() }
+  fn flushed() { js_flushed() }
+  fn html() { js_html() }
+  fn click(id) { js_click(id) }
+  fn type_text(id, value) { js_type_text(id, value) }
+  fn count(kind) { js_count(kind) }
+  fn stats() { js_stats() }
+  suspend fn next_event(resume) {
+    e = js_next_event()
+    resume(event_of(e))
+  }
+}

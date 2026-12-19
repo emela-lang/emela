@@ -1,0 +1,14 @@
+{
+  "name": "js-framework-benchmark-calyx",
+  "version": "0.0.1",
+  "description": "Calyx (Emela .emelx), an experiment",
+  "js-framework-benchmark": {
+    "frameworkVersion": "experiment",
+    "language": "Emela"
+  },
+  "scripts": {
+    "dev": "exit 0",
+    "build-prod": "exit 0"
+  },
+  "license": "Apache-2.0"
+}

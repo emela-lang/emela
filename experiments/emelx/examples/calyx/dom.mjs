@@ -18,9 +18,21 @@ class FakeNode {
     this.dataset = {};
     this.parent = null;
   }
+  get parentNode() {
+    return this.parent;
+  }
   appendChild(child) {
     child.remove();
     this.children.push(child);
+    child.parent = this;
+  }
+  insertBefore(child, next) {
+    if (child.tag === "#fragment") {
+      for (const c of [...child.children]) this.insertBefore(c, next);
+      return;
+    }
+    child.remove();
+    this.children.splice(this.children.indexOf(next), 0, child);
     child.parent = this;
   }
   remove() {
@@ -51,7 +63,7 @@ const browser = typeof globalThis.document !== "undefined";
 // What the host did since the last `stats()`, for `Calyx.bench`: components woken by a write,
 // bindings run again (counted by Calyx), nodes made, writes to nodes, nodes put in a parent,
 // nodes replaced.
-const counts = { woken: 0, rerun: 0, made: 0, written: 0, placed: 0, replaced: 0 };
+const counts = { woken: 0, rerun: 0, made: 0, written: 0, placed: 0, replaced: 0, removed: 0 };
 // CPU time of this process where the host tells it (Node.js): unlike the time on the wall, it
 // does not grow when other processes take the CPU. Otherwise the time on the wall.
 function clock() {
@@ -152,6 +164,7 @@ function post(slot, event) {
 //
 // Either way the page never shows a half-drawn app.
 let aside = null;
+let hydrated = false; // whether a `Pending` may be among the nodes Calyx holds
 let hydrating = null; // { root, ssr: Set of the nodes of the HTML, taken: Set }
 // The next child not taken yet, by parent, while hydrating.
 const cursors = new Map();
@@ -161,7 +174,14 @@ class Pending {
     this.tag = tag; // null for text
     this.text = text;
     this.node = null;
-    this.ops = [];
+    this.ops = []; // [op, ...arguments], done to the node once there is one
+  }
+}
+
+// What `fragment` returns while hydrating: the nodes put in it, until `place` finds them theirs.
+class PendingFragment {
+  constructor() {
+    this.children = [];
   }
 }
 
@@ -171,10 +191,17 @@ function real(x) {
 }
 
 // Does `op` to the node of `x` now, or when it gets one.
-function on(x, op) {
-  const node = real(x);
-  if (node === null) x.ops.push(op);
-  else op(node);
+function on(x, op, a, b) {
+  if (!(x instanceof Pending)) op(x, a, b);
+  else if (x.node !== null) op(x.node, a, b);
+  else x.ops.push([op, a, b]);
+}
+
+// Does what was recorded. Only once the node is in its place: `place` needs the parent.
+function replay(p) {
+  const ops = p.ops;
+  p.ops = [];
+  for (const [op, a, b] of ops) op(p.node, a, b);
 }
 
 export function root() {
@@ -192,6 +219,7 @@ export function root() {
     const ssr = new Set();
     const walker = document.createTreeWalker(page);
     while (walker.nextNode()) ssr.add(walker.currentNode);
+    hydrated = true;
     hydrating = { root: page, ssr, taken: new Set(), cleared: false };
     return page;
   }
@@ -220,16 +248,10 @@ export function drawn() {
 // stay until `drawn` removes them. Then does to the node what was recorded.
 function settle(parent, p) {
   const at = cursors.get(parent) ?? 0;
-  const children = parent.childNodes;
-  let found = -1;
-  for (let i = at; i < children.length; i++) {
-    if (fits(children[i], p)) {
-      found = i;
-      break;
-    }
-  }
-  if (found >= 0) {
-    const node = children[found];
+  let node = parent.childNodes[at] ?? null;
+  const next = node;
+  while (node !== null && !fits(node, p)) node = node.nextSibling;
+  if (node !== null) {
     hydrating.taken.add(node);
     p.node = node;
     if (p.tag === null) {
@@ -238,22 +260,22 @@ function settle(parent, p) {
       // Calyx sets what it wants; what the HTML had besides goes.
       for (const name of node.getAttributeNames()) node.removeAttribute(name);
     }
-    cursors.set(parent, found + 1);
+    let skipped = 0;
+    for (let n = next; n !== node; n = n.nextSibling) skipped++;
+    cursors.set(parent, at + skipped + 1);
   } else {
-    counts.made++;
-    p.node = p.tag === null ? document.createTextNode(p.text) : document.createElement(p.tag);
-    parent.insertBefore(p.node, children[at] ?? null);
+    make(p);
+    parent.insertBefore(p.node, next);
     cursors.set(parent, at + 1);
   }
-  const ops = p.ops;
-  p.ops = [];
-  for (const op of ops) op(p.node);
+  replay(p);
 }
 
 // Whether `node`, a node of the HTML not taken yet, can be the node of `p`.
 function fits(node, p) {
   if (!hydrating.ssr.has(node) || hydrating.taken.has(node)) return false;
-  if (p.tag === null) return node.nodeType === Node.TEXT_NODE;
+  // HTML has no empty text (the end of a list is one): it is always made.
+  if (p.tag === null) return p.text !== "" && node.nodeType === Node.TEXT_NODE;
   return node.nodeType === Node.ELEMENT_NODE && node.localName === p.tag;
 }
 
@@ -262,19 +284,17 @@ function put(parent, child) {
   if (child instanceof Pending && child.node === null) {
     if (hydrating) settle(parent, child);
     else {
-      settleNew(child);
+      make(child);
       parent.appendChild(child.node);
+      replay(child);
     }
   } else parent.appendChild(real(child));
 }
 
-// A `Pending` that is put somewhere after hydrating ended gets a new node.
-function settleNew(p) {
+// Gives `p` a new node.
+function make(p) {
   counts.made++;
   p.node = p.tag === null ? document.createTextNode(p.text) : document.createElement(p.tag);
-  const ops = p.ops;
-  p.ops = [];
-  for (const op of ops) op(p.node);
 }
 
 // Work on the page, for `untilSettled`.
@@ -319,10 +339,12 @@ export function textNode(value) {
 export function setText(node, value) {
   activity++;
   counts.written++;
-  on(node, (n) => {
-    if (browser) n.data = value;
-    else n.text = value;
-  });
+  on(node, writeText, value);
+}
+
+function writeText(node, value) {
+  if (browser) node.data = value;
+  else node.text = value;
 }
 
 // `value` is the property (what a text field shows), set only when it differs so that the
@@ -330,39 +352,48 @@ export function setText(node, value) {
 export function setProp(node, name, value) {
   activity++;
   counts.written++;
-  on(node, (n) => {
-    if (name === "class") n.className = value;
-    else if (name === "value") {
-      if (n.value !== value) n.value = value;
-    } else if (value === "") {
-      if (browser) n.removeAttribute(name);
-      else delete n.attrs[name];
-    } else if (browser) n.setAttribute(name, value);
-    else n.attrs[name] = value;
-  });
+  on(node, writeProp, name, value);
+}
+
+function writeProp(node, name, value) {
+  if (name === "class") node.className = value;
+  else if (name === "value") {
+    if (node.value !== value) node.value = value;
+  } else if (value === "") {
+    if (browser) node.removeAttribute(name);
+    else delete node.attrs[name];
+  } else if (browser) node.setAttribute(name, value);
+  else node.attrs[name] = value;
 }
 
 export function setHidden(node, hidden) {
   activity++;
   counts.written++;
-  on(node, (n) => {
-    n.hidden = hidden;
-  });
+  on(node, writeHidden, hidden);
+}
+
+function writeHidden(node, hidden) {
+  node.hidden = hidden;
 }
 
 export function append(parent, child) {
   activity++;
   counts.placed++;
-  on(parent, (n) => put(n, child));
+  if (parent instanceof PendingFragment) parent.children.push(child);
+  else on(parent, put, child);
 }
 
 export function replace(old, node) {
   activity++;
   counts.replaced++;
-  on(old, (o) => {
-    if (node instanceof Pending && node.node === null) settleNew(node);
-    o.replaceWith(real(node));
-  });
+  on(old, swap, node);
+}
+
+function swap(old, node) {
+  const fresh = node instanceof Pending && node.node === null;
+  if (fresh) make(node);
+  old.replaceWith(real(node));
+  if (fresh) replay(node);
 }
 
 export function clear(node) {
@@ -372,7 +403,127 @@ export function clear(node) {
     hydrating.cleared = true;
     return;
   }
-  on(node, (n) => n.replaceChildren());
+  on(node, empty);
+}
+
+function empty(node) {
+  node.replaceChildren();
+}
+
+export function fragment() {
+  if (hydrating) return new PendingFragment();
+  return browser ? document.createDocumentFragment() : new FakeNode("#fragment");
+}
+
+export function nodes(node) {
+  if (node instanceof PendingFragment) return node.children;
+  return browser ? Array.from(node.childNodes) : [...node.children];
+}
+
+// Puts `now` before `end` with as few moves as it can: the nodes of `old` that keep their order
+// (a longest increasing run of their old places) stay where they are.
+export function place(end, old, now) {
+  activity++;
+  on(end, placeBefore, old, now);
+}
+
+function placeBefore(end, old, now) {
+  const fresh = now.filter((n) => n instanceof Pending && n.node === null);
+  if (fresh.length > 0 && old.length === 0 && hydrate(end, now)) return;
+  for (const p of fresh) make(p);
+  arrange(end, hydrated ? old.map(real) : old, hydrated ? now.map(real) : now);
+  for (const p of fresh) replay(p);
+}
+
+// The first rows of a list while hydrating. Its end was just put in (`settle`), before the rows
+// the HTML has: the rows take their nodes from there on, and the end moves behind them. `false`
+// when the end is not where the parent was last drawn, so this is not the first drawing.
+function hydrate(end, now) {
+  const parent = end.parentNode;
+  const at = cursors.get(parent);
+  if (!hydrating || at === undefined || parent.childNodes[at - 1] !== end) return false;
+  end.remove();
+  cursors.set(parent, at - 1);
+  for (const p of now) settle(parent, p);
+  const after = cursors.get(parent);
+  parent.insertBefore(end, parent.childNodes[after] ?? null);
+  cursors.set(parent, after + 1);
+  return true;
+}
+
+function arrange(end, old, now) {
+  const parent = end.parentNode;
+  const keep = new Set(now);
+  const at = new Map();
+  for (const node of old) if (keep.has(node)) at.set(node, at.size);
+  // The nodes that go: when they are all the parent has besides `end`, the parent is emptied at
+  // once instead of one node at a time.
+  const going = old.length - at.size;
+  if (going > 0 && at.size === 0 && childCount(parent) === old.length + 1) {
+    counts.removed += going;
+    if (browser) parent.textContent = "";
+    else parent.replaceChildren();
+    parent.appendChild(end);
+  } else if (going > 0) {
+    for (const node of old) {
+      if (!at.has(node)) {
+        counts.removed++;
+        node.remove();
+      }
+    }
+  }
+  const stay = at.size === 0 ? new Set() : stayers(now, at);
+  // The nodes that come: a run of them before the same node goes in with one insertion.
+  let next = end;
+  let run = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    counts.placed += run.length;
+    if (run.length === 1) parent.insertBefore(run[0], next);
+    else {
+      const frag = fragment();
+      for (let i = run.length - 1; i >= 0; i--) frag.appendChild(run[i]);
+      parent.insertBefore(frag, next);
+    }
+    run = [];
+  };
+  for (let i = now.length - 1; i >= 0; i--) {
+    const node = now[i];
+    if (stay.has(node)) {
+      flush();
+      next = node;
+    } else run.push(node);
+  }
+  flush();
+}
+
+function childCount(node) {
+  return browser ? node.childNodes.length : node.children.length;
+}
+
+// The nodes of `now` in a longest run whose old places (`at`) increase.
+function stayers(now, at) {
+  // tails[k]: the index in `now` of the last node of the best run of length k + 1 found so far.
+  const tails = [];
+  const before = new Array(now.length).fill(-1);
+  for (let i = 0; i < now.length; i++) {
+    const place = at.get(now[i]);
+    if (place === undefined) continue;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at.get(now[tails[mid]]) < place) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) before[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const stay = new Set();
+  for (let i = tails.length > 0 ? tails[tails.length - 1] : -1; i !== -1; i = before[i]) {
+    stay.add(now[i]);
+  }
+  return stay;
 }
 
 export function open(slot) {
@@ -389,19 +540,38 @@ export function close(mail) {
   if (mailboxes.get(mail.slot) === mail) mailboxes.delete(mail.slot);
 }
 
+// Clicks are listened to once, on the document: a click goes to every element it passes on its
+// way up that was listened to, innermost first, as if each had a listener of its own.
+let delegated = false;
+
 export function listen(node, slot, id) {
-  on(node, (n) => {
-    n.dataset.click = `${slot}.${id}`;
-    n.addEventListener("click", () => post(slot, { kind: CLICKED, id }));
+  on(node, hear, slot, id);
+}
+
+function hear(node, slot, id) {
+  if (!browser) {
+    node.dataset.click = `${slot}.${id}`;
+    return;
+  }
+  node.$click = { slot, id };
+  if (delegated) return;
+  delegated = true;
+  document.addEventListener("click", (e) => {
+    for (let n = e.target; n !== null; n = n.parentNode) {
+      const at = n.$click;
+      if (at !== undefined) post(at.slot, { kind: CLICKED, id: at.id });
+    }
   });
 }
 
 export function listenInput(node, slot, id) {
   fields.set(`${slot}.${id}`, node);
-  on(node, (n) => {
-    n.dataset.input = `${slot}.${id}`;
-    n.addEventListener("input", () => post(slot, { kind: INPUT, id, text: n.value }));
-  });
+  on(node, hearInput, slot, id);
+}
+
+function hearInput(node, slot, id) {
+  node.dataset.input = `${slot}.${id}`;
+  node.addEventListener("input", () => post(slot, { kind: INPUT, id, text: node.value }));
 }
 
 export function typeText(slot, id, value) {
@@ -474,12 +644,14 @@ export function untilUnmounted(signal) {
 // file changed and the new program has a new instance of it.
 let unmounting = false;
 const kept = (globalThis.__calyxKept ??= new Map());
-// The place of each mounted component's box, by the name of its state.
+// The box of each mounted component, by the name of its state. Its place is worked out only when
+// a value is kept or looked for: that walks over its siblings.
 const places = new Map();
 
 export function restore(name, at, init) {
+  places.set(name, at);
+  if (kept.size === 0) return init;
   const place = placeOf(at);
-  places.set(name, place);
   if (!kept.has(place)) return init;
   const value = kept.get(place);
   kept.delete(place);
@@ -487,9 +659,9 @@ export function restore(name, at, init) {
 }
 
 export function keep(name, value) {
-  const place = places.get(name);
+  const at = places.get(name);
   places.delete(name);
-  if (unmounting && place !== undefined) kept.set(place, value);
+  if (unmounting && at !== undefined) kept.set(placeOf(at), value);
 }
 
 // The indices of the box and its ancestors among their parents' children, up to the root.
@@ -531,8 +703,8 @@ export function unmount() {
 }
 
 // The page as HTML. A hidden element and its children are left out, and the boxes Calyx puts
-// around components and regions (`calyx-slot`, `calyx-show`, `calyx-swap`, `calyx-each`,
-// `calyx-row`) show only their children.
+// around components and regions (`calyx-slot`, `calyx-show`, `calyx-swap`, `calyx-row`) show
+// only their children.
 export function html() {
   if (browser) return root().innerHTML;
   return show(root());
