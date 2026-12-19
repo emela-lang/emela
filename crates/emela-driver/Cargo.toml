@@ -26,6 +26,7 @@ emela-pome.workspace = true
 # `preserve_order`: `emela doctor --format json` writes its keys in the order of `[cmd.doctor]`.
 serde_json = { workspace = true, features = ["preserve_order"] }
 pulldown-cmark.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

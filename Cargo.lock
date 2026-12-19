@@ -485,6 +485,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "sha2",
  "smol_str",
  "tempfile",
  "toml",

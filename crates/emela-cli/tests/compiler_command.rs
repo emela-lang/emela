@@ -201,3 +201,51 @@ fn a_broken_manifest_is_shown_as_by_build() {
         String::from_utf8(built.stderr).unwrap()
     );
 }
+
+/// The digest stays while the output does, and changes with it.
+#[test]
+fn the_digest_is_of_the_output() {
+    let dir = project(&[("Pome.toml", ""), ("src/main.emel", MAIN)]);
+    let digest = |out: &str| {
+        let answer = ask(
+            dir.path(),
+            &["emit", "--target", "native", "--out-dir", out],
+        );
+        answer["output"]["digest"].as_str().unwrap().to_owned()
+    };
+    let first = digest("a");
+    assert_eq!(digest("b"), first);
+    let changed = MAIN.replace("\"hi\"", "\"ho\"");
+    std::fs::write(dir.path().join("src/main.emel"), changed).unwrap();
+    assert_ne!(digest("a"), first);
+}
+
+/// A host file or a package of the program is read from outside of the output.
+#[test]
+fn a_program_with_host_files_has_no_digest() {
+    let program = |js: &str| {
+        format!(
+            "@external(js, \"{js}\", \"f\")\n@external(c, \"./host.c\", \"f\")\n\
+             fn f() -> Int\n\n\
+             effect Host {{ fn get() -> Int }}\n\
+             handler Native: Host {{ fn get() {{ f() }} }}\n\n\
+             fn main() {{\n  with Native {{\n    host <- Host\n    _ = host.get()\n  }}\n}}\n"
+        )
+    };
+    for js in ["./host.mjs", "some-package"] {
+        let dir = project(&[
+            ("Pome.toml", ""),
+            ("src/main.emel", &program(js)),
+            ("src/host.mjs", "export const f = () => 1;\n"),
+            (
+                "src/host.c",
+                "#include \"emela.h\"\nint32_t f(void) { return 1; }\n",
+            ),
+        ]);
+        for target in ["js", "native"] {
+            let answer = ask(dir.path(), &["emit", "--target", target]);
+            assert_eq!(answer["ok"], true, "{}", answer["rendered"]);
+            assert_eq!(answer["output"]["digest"], Value::Null, "{js} {target}");
+        }
+    }
+}

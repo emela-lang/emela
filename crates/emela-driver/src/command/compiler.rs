@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::backend::c::{C_EXECUTABLE, CC_FLAGS, CC_LIBS, CoreC};
 use crate::backend::js::CoreJs;
@@ -21,6 +22,7 @@ use crate::check::analysis::Analysis;
 use crate::diagnostic::{Diagnostic, Location, Severity, Span, error_count, render};
 use crate::frontend::{Lower, Typecheck};
 use crate::output::BuildOutput;
+use crate::output::host_files::{POMES_DIR, PROJECT_DIR, TESTS_DIR};
 use crate::pipeline::{Backend, Frontend, check, emit_with};
 use crate::project::{Input, project_target};
 use crate::source::{FileSystem, SourceDb};
@@ -94,12 +96,50 @@ pub fn emit_response(
             "dir": request.out_dir,
             "entry": emitted.output.entry,
             "files": emitted.output.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
+            "digest": is_self_contained(&emitted.output, c.sources())
+                .then(|| digest(&emitted.output)),
             "http_service": emitted.http_service,
             "cc": cc,
             "tests": emitted.tests,
         })
     });
     answer(version, input, &analysis, output)
+}
+
+/// Whether a tool that gets `output` reads nothing of the program outside of it. A host file of the
+/// program may include or import any file: one for C is compiled where it is, and one for JS is
+/// copied but may import a package. So may `@external` with the name of a package.
+fn is_self_contained(output: &BuildOutput, c_sources: &[PathBuf]) -> bool {
+    let has_host_file = output.files.iter().any(|file| {
+        [PROJECT_DIR, TESTS_DIR, POMES_DIR]
+            .iter()
+            .any(|dir| file.path.starts_with(dir))
+    });
+    let imports_package = output
+        .files
+        .iter()
+        .filter(|file| file.path.extension().is_some_and(|e| e == "mjs"))
+        .flat_map(|file| file.text().lines())
+        .filter(|line| line.starts_with("import "))
+        .filter_map(|line| line.split('"').nth(1))
+        .any(|from| !["./", "../", "node:"].iter().any(|p| from.starts_with(p)));
+    !has_host_file && !imports_package && c_sources.iter().all(|source| source.is_relative())
+}
+
+/// A hash of the paths and the contents of everything in `output`: a tool that has only read the
+/// output need not run again while it stays the same. The length in front of each part keeps the
+/// parts apart.
+fn digest(output: &BuildOutput) -> String {
+    let mut files: Vec<_> = output.files.iter().collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut hash = Sha256::new();
+    for file in files {
+        for part in [file.path.as_os_str().as_encoded_bytes(), &file.contents] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The answer to a request that has no input to work on: a path that does not exist, dependencies
