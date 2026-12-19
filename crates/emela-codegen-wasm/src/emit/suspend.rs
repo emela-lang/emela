@@ -207,9 +207,11 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         name: "perform".to_owned(),
         show: None,
         // used, phase, where, now mode, now word, caller chain, has caller, sync, impl chain,
-        // next outer operation
+        // next outer operation, previous main, representation, name prefix, descriptor, open,
+        // orphaned, then the fiber, the continuation and the operation call of the caller to unwind
         refs: vec![
-            false, false, true, false, false, true, false, false, true, false,
+            false, false, true, false, false, true, false, false, true, false, false, false, false,
+            false, false, false, true, true, true,
         ],
         stride: 0,
     });

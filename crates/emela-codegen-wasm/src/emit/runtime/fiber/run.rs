@@ -116,6 +116,9 @@ pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.cur_fiber);
     g(ins, F);
     ins.i32_store(mem(0, 4));
+    i32_const_cell(b, ins, |p| p.cur_impl);
+    c(ins, 0);
+    ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.cur_main);
     c(ins, 1);
     ins.i32_store(mem(0, 4));
@@ -402,6 +405,9 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.cur_fiber);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
+    i32_const_cell(b, ins, |p| p.cur_impl);
+    c(ins, 0);
+    ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.cur_main);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
@@ -425,9 +431,7 @@ pub(super) fn root_interrupt(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 0;
     const W: u32 = 1;
     const PREV: u32 = 2;
-    const CHAIN: u32 = 3;
-    const END: u32 = 4;
-    const P: u32 = 5;
+    const P: u32 = 3;
     // Every fiber gets a whole-fiber interruption.
     i32_const_cell(b, ins, |p| p.fhead);
     ins.i32_load(mem(0, 4));
@@ -461,7 +465,8 @@ pub(super) fn root_interrupt(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.end();
     // The live waits of fibers' main continuations, newest first: their continuations unwind
     // with their releases. An implementation waits only before it resumes (E4305), and is
-    // unwound by dropping its caller (`fb_drop_wait`).
+    // unwound by dropping its caller (`fb_drop_wait`). One whose caller was dropped earlier is in
+    // a release that is cut short here.
     i32_const_cell(b, ins, |p| p.wtail);
     ins.i32_load(mem(0, 4));
     ins.local_set(W);
@@ -478,41 +483,25 @@ pub(super) fn root_interrupt(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_eqz();
     ldl(ins, W, W_LIVE);
     ins.i32_and();
+    ldl(ins, W, W_IMPL);
+    ins.local_tee(P);
+    ins.if_(BlockType::Result(ValType::I32));
+    ldl(ins, P, P_ORPHANED);
+    ins.else_();
     ldl(ins, W, W_END);
     c(ins, WE_MAIN);
     ins.i32_eq();
+    ins.end();
     ins.i32_and();
     ins.if_(BlockType::Empty);
-    ldl(ins, W, W_FIBER);
-    ins.local_set(F);
-    g(ins, F);
-    call(b, ins, "dup");
-    ldl(ins, W, W_CHAIN);
-    ins.local_set(CHAIN);
-    st_const(ins, W, W_CHAIN, 0);
-    c(ins, WE_MAIN);
-    ins.local_set(END);
-    // Drop the wait first: a caller's implementation is unwound before the caller, and its
-    // continuation is queued ahead of this one (the C runtime's `em_drop_wait`).
     g(ins, W);
     let drop_wait = b.rt("fb_drop_wait");
     ins.call(drop_wait);
     dropv(b, ins, W);
-    c(ins, JK_INTERRUPT);
-    g(ins, F);
-    g(ins, CHAIN);
-    g(ins, END);
-    c(ins, 0);
-    ins.i64_const(0);
-    c(ins, 0);
-    c(ins, 0);
-    let push = b.rt("fb_queue_push");
-    ins.call(push);
     ins.end();
     g(ins, PREV);
     ins.local_set(W);
     ins.br(0);
     ins.end();
     ins.end();
-    let _ = P;
 }

@@ -1,0 +1,29 @@
+exit: 0
+--- stdout
+--- stderr
+"inner closing"
+"inner closed"
+"after inner"
+"inner closing"
+"inner closed"
+"outer closing"
+"outer closed"
+"caller closing"
+"caller closed"
+"after outer"
+"inner closing"
+"inner closing"
+"inner closed"
+"inner closed"
+"after the group"
+"inner closing"
+"inner closed"
+"outer closing"
+"outer closed"
+"stopped"
+1
+"inner closing"
+"inner closed"
+"outer closing"
+"outer closed"
+1

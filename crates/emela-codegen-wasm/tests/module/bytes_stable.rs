@@ -112,8 +112,8 @@ fn main() {
   }
 }
 "#,
-        36681,
-        0xc4e8_a580_ce65_d376,
+        36971,
+        0xe080_6e8e_8a4e_2d1c,
     ),
     (
         "state_and_options",
