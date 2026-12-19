@@ -93,6 +93,25 @@ fn apply[A](f: fn() -> A) {
     client.shutdown();
 }
 
+/// A tuple of one element cannot be written (E1103, `[data.tuple]`), so no annotation that
+/// mentions one is added. The other function shows that actions are still offered in a file with
+/// that syntax error.
+#[test]
+fn code_action_does_not_write_a_tuple_of_one_element() {
+    let main = "fn one() {\n  (1,)\n}\n\nfn pair() {\n  (1, 2)\n}\n";
+    let files = [("/app/Pome.toml", ""), (MAIN, main)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    assert_eq!(client.code_actions(MAIN, (0, 4), (0, 4)), Some(vec![]));
+    assert_eq!(
+        client.code_actions(MAIN, (4, 4), (4, 4)),
+        Some(vec![(
+            "Add inferred `-> (Int, Int)`".to_owned(),
+            vec![(range((4, 9), (4, 9)), " -> (Int, Int)".to_owned())],
+        )])
+    );
+    client.shutdown();
+}
+
 #[test]
 fn quickfixes_link_only_the_diagnostic_at_the_requested_range() {
     let main = "enum Color { Red, Blue }\nfn color(x: Color) -> Int { x match { Red -> 1 } }\nfn first(count: Int) -> Int { cout }\nfn second(total: Int) -> Int { tota }\ntrait Show { fn show(self) -> String }\nimpl Color: Show {}\n";

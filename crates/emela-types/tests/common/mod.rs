@@ -29,6 +29,22 @@ pub fn resolve_main_with(
     src: &str,
     extra: &[(&str, &str)],
 ) -> (Program, ModuleId, Vec<Diagnostic>) {
+    let (program, main, diagnostics, syntax) = resolve_sources(src, extra);
+    assert!(syntax.is_empty(), "main.emel: {syntax:?}");
+    (program, main, diagnostics)
+}
+
+/// Resolves `main.emel` and the bundled sources. The bundled sources must have no syntax error;
+/// the syntax errors of `main.emel` are returned.
+fn resolve_sources(
+    src: &str,
+    extra: &[(&str, &str)],
+) -> (
+    Program,
+    ModuleId,
+    Vec<Diagnostic>,
+    Vec<emela_syntax::Diagnostic>,
+) {
     let fs = MemoryFs::new(["src/main.emel".to_string()]);
     let (mut modules, diagnostics) = collect_modules(&fs, Path::new("src"));
     assert_eq!(diagnostics, []);
@@ -52,14 +68,19 @@ pub fn resolve_main_with(
 
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();
+    let mut syntax = Vec::new();
     for (id, text) in texts.iter() {
         let parse = emela_syntax::parse(text);
-        assert!(
-            parse.diagnostics().is_empty(),
-            "{}: {:?}",
-            modules[id].file.display(),
-            parse.diagnostics()
-        );
+        if id == main {
+            syntax = parse.diagnostics().to_vec();
+        } else {
+            assert!(
+                parse.diagnostics().is_empty(),
+                "{}: {:?}",
+                modules[id].file.display(),
+                parse.diagnostics()
+            );
+        }
         import_lists.insert(id, imports(&parse.tree()));
         trees.insert(id, parse.tree());
     }
@@ -69,7 +90,7 @@ pub fn resolve_main_with(
     // W4401 (`use E` written as an expression is deprecated, `[effect.use]`) is checked by the
     // tests of diagnostics; the programs here still use the deprecated forms.
     diagnostics.retain(|d| !matches!(d.kind, emela_resolve::DiagnosticKind::DeprecatedUse { .. }));
-    (program, main, diagnostics)
+    (program, main, diagnostics, syntax)
 }
 
 /// Formats type diagnostics as `` `List[Int, Int]` WrongTypeArgCount { ... } ``, and mismatches
@@ -278,7 +299,32 @@ pub fn render_signatures(
 /// variables' types, and the type diagnostics of `main.emel` in source order.
 pub fn render_bodies(src: &str) -> String {
     let (program, module, resolve_diagnostics) = resolve_main(src);
-    let types = check_program(&program);
+    render_resolved_bodies(src, &program, module, &resolve_diagnostics)
+}
+
+/// [`render_bodies`] for a `main.emel` with syntax errors: the syntax errors come first, each as
+/// its code, its line and byte column, and the source it points at; then the bodies of the tree
+/// the parser recovered.
+pub fn render_bodies_recovering(src: &str) -> String {
+    let (program, module, resolve_diagnostics, syntax) = resolve_sources(src, &[]);
+    let mut out = String::new();
+    for d in syntax {
+        let before = &src[..usize::from(d.range.start())];
+        let line = before.matches('\n').count() + 1;
+        let column = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+        let text = &src[std::ops::Range::<usize>::from(d.range)];
+        writeln!(out, "syntax: {} {line}:{column} `{text}`", d.code.as_str()).unwrap();
+    }
+    out + &render_resolved_bodies(src, &program, module, &resolve_diagnostics)
+}
+
+fn render_resolved_bodies(
+    src: &str,
+    program: &Program,
+    module: ModuleId,
+    resolve_diagnostics: &[Diagnostic],
+) -> String {
+    let types = check_program(program);
     let cons = &types.ty_table.cons;
 
     let mut out = String::new();
@@ -302,7 +348,7 @@ pub fn render_bodies(src: &str) -> String {
             }
         }
     }
-    for d in &resolve_diagnostics {
+    for d in resolve_diagnostics {
         writeln!(out, "resolve: {d}").unwrap();
     }
     let mut diags: Vec<_> = types

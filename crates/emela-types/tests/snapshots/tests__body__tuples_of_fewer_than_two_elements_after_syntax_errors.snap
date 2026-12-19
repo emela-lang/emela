@@ -1,0 +1,40 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "render_bodies_recovering(r#\"\nfn ty(x: (Int,)) -> (Int,) {\n  x\n}\n\nfn ty_mismatch(x: (Int,)) -> (String,) {\n  x\n}\n\nfn expr() {\n  (1,)\n}\n\nfn cover(x: (Int,)) {\n  x match {\n    (1,) -> ()\n  }\n}\n\nfn arm(x: Int) -> Int {\n  x match {\n    (a) -> a\n  }\n}\n\nfn lambda() {\n  _ = |(a,)| a\n}\n\nfn binding() {\n  (a,) = 1\n}\n\nfn recovered_one() {\n  _ = |(self, _)| 0\n}\n\nfn recovered_none() {\n  _ = |(self, self)| 0\n}\n\"#)"
+---
+syntax: E1103 2:15 `)`
+syntax: E1103 2:26 `)`
+syntax: E1103 6:24 `)`
+syntax: E1103 6:38 `)`
+syntax: E1103 11:6 `)`
+syntax: E1103 14:18 `)`
+syntax: E1103 16:8 `)`
+syntax: E1103 22:7 `)`
+syntax: E1103 27:11 `)`
+syntax: E1103 31:6 `)`
+syntax: E1102 35:9 `self`
+syntax: E1102 39:9 `self`
+syntax: E1102 39:15 `self`
+ty: fn((Int,)) -> (Int,)
+  x: (Int,)
+ty_mismatch: fn((Int,)) -> (String,)
+  x: (Int,)
+expr: fn() -> (Int,)
+cover: fn((Int,)) -> ()
+  x: (Int,)
+arm: fn(Int) -> Int
+  x: Int
+  a: Int
+lambda: fn() -> ()
+  a: ?2
+  (a,): (?2,)
+binding: fn() -> ()
+  a: ?2
+recovered_one: fn() -> ()
+  (self, _): (?2,)
+recovered_none: fn() -> ()
+  (self, self): {unknown}
+`x` mismatch: expected `(String,)`, found `(Int,)`
+`x` non-exhaustive match: (_,) not covered
+`(a)` mismatch: expected `Int`, found `(?0,)`
+`(a,)` mismatch: expected `Int`, found `(?2,)`

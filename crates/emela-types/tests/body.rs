@@ -10,7 +10,7 @@ use std::fmt::Write;
 
 use emela_types::check_program;
 
-use common::{render_bodies, resolve_main};
+use common::{render_bodies, render_bodies_recovering, resolve_main};
 
 fn run(src: &str) -> String {
     render_bodies(src)
@@ -1346,4 +1346,56 @@ fn f() -> () {
   ()
 }
 "#));
+}
+
+/// `(Int,)`, `(1,)`, `(a,)` and the pattern `(a)` are E1103, and are read as tuples of one element
+/// so that checking continues (`[data.tuple]`): `(1,)` has the type `(Int,)`, and the mismatch
+/// between `(Int,)` and `(String,)` and the missing `(_,)` of a match are reported. The parser recovery of `|(self, _)| 0` and
+/// `|(self, self)| 0` drops the elements that are not patterns, which leaves a tuple pattern with
+/// one or no element.
+#[test]
+fn tuples_of_fewer_than_two_elements_after_syntax_errors() {
+    insta::assert_snapshot!(render_bodies_recovering(
+        r#"
+fn ty(x: (Int,)) -> (Int,) {
+  x
+}
+
+fn ty_mismatch(x: (Int,)) -> (String,) {
+  x
+}
+
+fn expr() {
+  (1,)
+}
+
+fn cover(x: (Int,)) {
+  x match {
+    (1,) -> ()
+  }
+}
+
+fn arm(x: Int) -> Int {
+  x match {
+    (a) -> a
+  }
+}
+
+fn lambda() {
+  _ = |(a,)| a
+}
+
+fn binding() {
+  (a,) = 1
+}
+
+fn recovered_one() {
+  _ = |(self, _)| 0
+}
+
+fn recovered_none() {
+  _ = |(self, self)| 0
+}
+"#
+    ));
 }

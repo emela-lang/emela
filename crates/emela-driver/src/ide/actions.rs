@@ -312,7 +312,9 @@ impl<'a> Names<'a> {
                     && self.writable_row(&f.fails)
                     && self.writable_row(&f.uses)
             }
-            Ty::Tuple(tys) => tys.iter().all(|t| self.writable_ty(t)),
+            // A tuple of one element comes only from source with a syntax error and cannot be
+            // written (`[data.tuple]`).
+            Ty::Tuple(tys) => tys.len() >= 2 && tys.iter().all(|t| self.writable_ty(t)),
             Ty::List(t) => self.writable_ty(t),
             Ty::Set(_, row) => self.writable_row(row),
             Ty::Named(con, args) => {
