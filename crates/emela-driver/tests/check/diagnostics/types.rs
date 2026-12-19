@@ -813,3 +813,152 @@ fn main() {}
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// The parameters of the fns of impls and handlers are patterns (`[fn.decl]`): a refutable one is
+/// E3108 at the pattern, a name bound twice is E2109, a written type that is not the declared one
+/// is E3001 at the type, a type parameter of the trait fn itself cannot be written (E2101), and the
+/// number of parameters is still that of the declaration (E3101) (`[trait.impl]`,
+/// `[effect.handler]`).
+#[test]
+fn impl_and_handler_param_pattern_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"trait Merge {
+  fn merge(self, pair: (Int, Bool), extra: Option[Int]) -> Int
+}
+
+type Box(n: Int)
+
+impl Box: Merge {
+  fn merge(self, (n, True), Some(x)) { n + x }
+}
+
+type Pair(n: Int)
+
+impl Pair: Merge {
+  fn merge(self, (n, _): (Int, Int), n) { 0 }
+}
+
+trait Conv {
+  fn conv[B](self, f: fn(Int) -> B) -> B
+}
+
+impl Box: Conv {
+  fn conv(self, f: fn(Int) -> B) { f(self.n) }
+}
+
+effect Kv {
+  fn put(entry: (String, Int)) -> Int
+  suspend fn get(key: String) -> Int
+}
+
+handler Store: Kv {
+  fn put((_, 0): (String, Int)) { 0 }
+  suspend fn get(key: Int, resume: fn(String) -> ()) { () }
+}
+
+handler Extra: Kv {
+  fn put(_, _) { 0 }
+  suspend fn get(_) { () }
+}
+
+fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A type written on a parameter of an fn of an impl or a handler MUST be the type the declaration
+/// gives (`[trait.impl]`, `[effect.handler]`): it is not placed where the declared type is
+/// expected, so `Never` is no exception (E3001), and the E and R written in a function type are
+/// those of the declaration (E3201, E4301), reported once also when neither set contains the
+/// other. Sets left out of a written function type, and capability types, are the declared ones.
+#[test]
+fn impl_and_handler_written_param_types_are_exact() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"error Boom
+
+error Bam
+
+effect Ping {
+  fn ping() -> ()
+}
+
+effect Pong {
+  fn pong() -> ()
+}
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+type Holder[A](value: A)
+
+type Logged(log: use Log)
+
+trait Run {
+  fn run(self, n: Int, f: fn(Int) -> Int fails Boom, log: Holder[use Log]) -> ()
+}
+
+type Narrow(n: Int)
+
+impl Narrow: Run {
+  fn run(self, n: Never, f: fn(Int) -> Int fails {}, log) { () }
+}
+
+type Apart(n: Int)
+
+impl Apart: Run {
+  fn run(self, n, f: fn(Int) -> Int fails Bam, log) { () }
+}
+
+type Same(n: Int)
+
+impl Same: Run {
+  fn run(self, n: Int, f: fn(Int) -> Int, log: Holder[use Log]) { () }
+}
+
+effect Jobs {
+  fn first(n: Int) -> ()
+  fn second(f: fn(Int) -> Int fails Boom) -> ()
+  fn third(f: fn(Int) -> Int uses { Ping }) -> ()
+  suspend fn fourth(log: Holder[use Log], logged: Logged) -> Int
+}
+
+handler Narrower: Jobs {
+  fn first(n: Never) { () }
+  fn second(f: fn(Int) -> Int fails {}) { () }
+  fn third(f: fn(Int) -> Int uses {}) { () }
+  suspend fn fourth(_, _, resume: Never) { () }
+}
+
+handler Disjoint: Jobs {
+  fn first(_) { () }
+  fn second(f: fn(Int) -> Int fails Bam) { () }
+  fn third(f: fn(Int) -> Int uses { Pong }) { () }
+  suspend fn fourth(_, _, _) { () }
+}
+
+handler Exact: Jobs {
+  fn first(n: Int) { () }
+  fn second(f: fn(Int) -> Int fails Boom) { () }
+  fn third(f: fn(Int) -> Int) { () }
+  suspend fn fourth(log: Holder[use Log], logged: Logged, resume: fn(Int) -> ()) { resume(1) }
+}
+
+fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

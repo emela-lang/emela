@@ -1680,6 +1680,11 @@ fn main() {
 }
 "##,
     ),
+    // Patterns as parameters of the fns of impls and handlers (`[fn.decl]`).
+    (
+        "impl_handler_param_patterns",
+        include_str!("../../emela-codegen-c/tests/programs/impl_handler_param_patterns.emel"),
+    ),
 ];
 
 /// Programs that build on JS but stop on WASM, with a part of the diagnostic message that stops

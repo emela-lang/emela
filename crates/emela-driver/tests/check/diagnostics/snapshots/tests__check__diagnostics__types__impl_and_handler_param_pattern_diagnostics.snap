@@ -1,0 +1,92 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E2109]: `n` is bound more than once in the same pattern
+    ╭─[ main.emel:14:38 ]
+    │
+ 14 │   fn merge(self, (n, _): (Int, Int), n) { 0 }
+    │                   ┬                  ┬  
+    │                   ╰───────────────────── `n` is first bound here
+    │                                      │  
+    │                                      ╰── 
+────╯
+
+error[E2101]: cannot find type parameter `B` in this scope
+    ╭─[ main.emel:22:31 ]
+    │
+ 22 │   fn conv(self, f: fn(Int) -> B) { f(self.n) }
+    │                               ┬  
+    │                               ╰── 
+────╯
+
+error[E3108]: refutable pattern in binding: pattern `(_, False)` not covered
+   ╭─[ main.emel:8:18 ]
+   │
+ 8 │   fn merge(self, (n, True), Some(x)) { n + x }
+   │                  ────┬────  
+   │                      ╰────── 
+───╯
+   = help: use `match` to handle the other cases
+
+error[E3108]: refutable pattern in binding: pattern `None` not covered
+   ╭─[ main.emel:8:29 ]
+   │
+ 8 │   fn merge(self, (n, True), Some(x)) { n + x }
+   │                             ───┬───  
+   │                                ╰───── 
+───╯
+   = help: use `match` to handle the other cases
+
+error[E3001]: type mismatch: expected `(Int, Bool)`, found `(Int, Int)`
+    ╭─[ main.emel:14:26 ]
+    │
+ 14 │   fn merge(self, (n, _): (Int, Int), n) { 0 }
+    │                          ─────┬────  
+    │                               ╰────── 
+────╯
+   = note: the mismatch is between `Bool` and `Int`
+
+error[E3108]: refutable pattern in binding: pattern `(_, _)` not covered
+    ╭─[ main.emel:31:10 ]
+    │
+ 31 │   fn put((_, 0): (String, Int)) { 0 }
+    │          ───┬──  
+    │             ╰──── 
+────╯
+   = help: use `match` to handle the other cases
+
+error[E3001]: type mismatch: expected `String`, found `Int`
+    ╭─[ main.emel:32:23 ]
+    │
+ 32 │   suspend fn get(key: Int, resume: fn(String) -> ()) { () }
+    │                       ─┬─  
+    │                        ╰─── 
+────╯
+
+error[E3001]: type mismatch: expected `fn(Int) -> ()`, found `fn(String) -> ()`
+    ╭─[ main.emel:32:36 ]
+    │
+ 32 │   suspend fn get(key: Int, resume: fn(String) -> ()) { () }
+    │                                    ────────┬───────  
+    │                                            ╰───────── 
+────╯
+   = note: the mismatch is between `Int` and `String`
+
+error[E3101]: wrong number of parameters: operation `put` takes 1, found 2
+    ╭─[ main.emel:36:6 ]
+    │
+ 36 │   fn put(_, _) { 0 }
+    │      ─┬─  
+    │       ╰─── 
+────╯
+
+error[E3101]: wrong number of parameters: operation `get` takes 2, found 1
+    ╭─[ main.emel:37:14 ]
+    │
+ 37 │   suspend fn get(_) { () }
+    │              ─┬─  
+    │               ╰─── 
+────╯
+
+10 errors

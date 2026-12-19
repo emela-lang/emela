@@ -156,6 +156,27 @@ module.exports = grammar({
 
     parameters: $ => seq('(', commaSep($.parameter), ')'),
 
+    // A function of an impl or a handler, whose parameters are patterns with optional types
+    // ([fn.decl], [trait.impl], [effect.handler]).
+    _implementation_function: $ => seq(
+      optional('suspend'),
+      'fn',
+      field('name', $.identifier),
+      field('parameters', alias($._pattern_parameters, $.parameters)),
+      optional(field('body', $.block)),
+    ),
+
+    _pattern_parameters: $ => seq('(', commaSep($.pattern_parameter), ')'),
+
+    // `impl_param = "self" | pat_param` ([grammar.decl]): no type after `self`.
+    pattern_parameter: $ => choice(
+      field('pattern', $.self),
+      seq(
+        field('pattern', $._pattern),
+        optional(seq(':', field('type', $._type))),
+      ),
+    ),
+
     parameter: $ => choice(
       $.self,
       // `@borrowed` (12.4).
@@ -309,7 +330,7 @@ module.exports = grammar({
     _handler_item_list: $ => itemList($, choice(
       $.handler_init,
       $.handler_release,
-      $.function_declaration,
+      alias($._implementation_function, $.function_declaration),
       // An inner handler, which implements a handler member ([effect.handler]).
       $.handler_declaration,
     )),
@@ -369,10 +390,12 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       ':',
       field('trait', $.type_reference),
-      field('body', alias($._method_list, $.declaration_list)),
+      field('body', alias($._implementation_list, $.declaration_list)),
     ),
 
     _method_list: $ => itemList($, $.function_declaration),
+
+    _implementation_list: $ => itemList($, alias($._implementation_function, $.function_declaration)),
 
     // Types ([grammar.type]).
 

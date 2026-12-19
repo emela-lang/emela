@@ -100,7 +100,7 @@ fn main() {
 
 - `name:` alone in a pattern or argument means `name: name` (`NotFound(id:)`).
 - `if c { a } else { b }` is an expression.
-- Lists: `[1, 2]`, `[x, ..rest]` both builds and matches. Tuples: `(a, b) = pair` destructures, also in lambda parameters (`|(k, v)| ...`).
+- Lists: `[1, 2]`, `[x, ..rest]` both builds and matches. Tuples: `(a, b) = pair` destructures, also in lambda parameters (`|(k, v)| ...`) and in the parameters of functions in impls and handlers (`fn insert((k, v), m)`).
 - Functions are called qualified by module: `List.map(xs, f)`, `String.split(s, ",")`, `Int.to_string(n)`. With `|>`, the left side is the first argument.
 
 ## Effects, errors and where side effects come from

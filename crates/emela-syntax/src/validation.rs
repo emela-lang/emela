@@ -495,19 +495,9 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                 }
             }
         }
+        // A parameter of an operation of a handler is a pattern with an optional type, which the
+        // type checker checks against the effect (`[effect.handler]`).
         Some(HANDLER_DECL) => {
-            let typed = child_kind(node, PARAM_LIST)
-                .into_iter()
-                .flat_map(|list| list.children())
-                .filter(|param| param.first_child().is_some());
-            for param in typed {
-                error(
-                    out,
-                    param.text_range(),
-                    DiagnosticCode::TypedHandlerParam,
-                    "handler operation parameters take their types from the effect",
-                );
-            }
             if !has_body {
                 missing_body(node, out);
             }

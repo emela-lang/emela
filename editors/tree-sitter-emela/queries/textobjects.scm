@@ -54,6 +54,17 @@
   .
   ","? @parameter.outer)
 
+(parameters
+  "," @parameter.outer
+  .
+  (pattern_parameter) @parameter.inner @parameter.outer)
+
+(parameters
+  .
+  (pattern_parameter) @parameter.inner @parameter.outer
+  .
+  ","? @parameter.outer)
+
 (lambda_parameters
   (lambda_parameter) @parameter.inner @parameter.outer)
 

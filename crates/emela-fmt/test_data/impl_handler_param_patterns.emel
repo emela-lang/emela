@@ -1,0 +1,12 @@
+# impl と handler の fn の引数のパターン（[fn.decl]，[effect.handler]，[trait.impl]）
+impl Pair: Merge {
+  fn merge(self,(a,b) , _) { a }
+  fn same(self, other:Self) { True }
+  fn first(self, Pair(left:,..):Pair, [x,..]) { x }
+  fn long(self, (some_long_key_name, some_long_value_name): (String, Int), Request(url:, method:, ..)) { url }
+}
+
+handler Store: Kv {
+  fn insert((key,value), m) { m }
+  suspend fn get(_ , resume:fn(Int) -> ()) { resume(1) }
+}

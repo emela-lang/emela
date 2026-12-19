@@ -740,7 +740,7 @@ impl BodyInfer<'_> {
                     if nested {
                         let saved = self.ctx.origin();
                         let (span, def) = match &c.origin {
-                            Origin::Coerce { span, def } => (*span, *def),
+                            Origin::Coerce { span, def, .. } => (*span, *def),
                             origin => (self.origin_span(origin), None),
                         };
                         self.ctx.set_origin(span, def);
@@ -863,20 +863,23 @@ impl BodyInfer<'_> {
                 .partition(|e| matches!(e, RowElem::Cap(_)));
             if !caps.is_empty() {
                 match &c.origin {
-                    Origin::Coerce { span, def } => {
+                    Origin::Coerce { span, def, swapped } => {
                         let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                         let cons = &self.ty_table.cons;
                         let widened = caps.iter().any(|e| match e {
                             RowElem::Cap(cap) => sup.tags().any(|t| t.def == cap.tag.def),
                             _ => false,
                         });
-                        self.diags.push(Diagnostic {
+                        let (expected, found) = if *swapped { (&sub, &sup) } else { (&sup, &sub) };
+                        self.push_coerce_mismatch(Diagnostic {
                             span: *span,
                             kind: DiagnosticKind::EffectSetMismatch {
-                                expected: SmolStr::new(sup.display_uses(cons, &params).to_string()),
-                                found: SmolStr::new(sub.display_uses(cons, &params).to_string()),
+                                expected: SmolStr::new(
+                                    expected.display_uses(cons, &params).to_string(),
+                                ),
+                                found: SmolStr::new(found.display_uses(cons, &params).to_string()),
                                 widened,
-                                external: external_module(self.program, sub.elems()),
+                                external: external_module(self.program, found.elems()),
                             },
                         });
                         continue;
@@ -927,22 +930,27 @@ impl BodyInfer<'_> {
                         self.report_unhandled_effects(*def, &missing, context);
                     }
                 }
-                (Origin::Coerce { span, def }, kind) => {
+                (Origin::Coerce { span, def, swapped }, kind) => {
                     let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                     let cons = &self.ty_table.cons;
+                    let (expected, found) = if *swapped { (&sub, &sup) } else { (&sup, &sub) };
                     let kind = match kind {
                         SetKind::Errors => DiagnosticKind::ErrorSetMismatch {
-                            expected: SmolStr::new(sup.display_with(cons, &params).to_string()),
-                            found: SmolStr::new(sub.display_with(cons, &params).to_string()),
+                            expected: SmolStr::new(
+                                expected.display_with(cons, &params).to_string(),
+                            ),
+                            found: SmolStr::new(found.display_with(cons, &params).to_string()),
                         },
                         SetKind::Effects | SetKind::Caps => DiagnosticKind::EffectSetMismatch {
-                            expected: SmolStr::new(sup.display_uses(cons, &params).to_string()),
-                            found: SmolStr::new(sub.display_uses(cons, &params).to_string()),
+                            expected: SmolStr::new(
+                                expected.display_uses(cons, &params).to_string(),
+                            ),
+                            found: SmolStr::new(found.display_uses(cons, &params).to_string()),
                             widened: false,
-                            external: external_module(self.program, sub.elems()),
+                            external: external_module(self.program, found.elems()),
                         },
                     };
-                    self.diags.push(Diagnostic { span: *span, kind });
+                    self.push_coerce_mismatch(Diagnostic { span: *span, kind });
                 }
                 (Origin::LocalFn(local), SetKind::Errors) => {
                     self.report_local_fn_errors(*local, &missing)
@@ -1622,6 +1630,16 @@ impl BodyInfer<'_> {
                 ),
             },
         });
+    }
+
+    /// Pushes a set mismatch of a coercion unless the same one is already there. A written type
+    /// compared with the declared one both ways ([`crate::infer::InferCtx::unify_exact`]) gives a
+    /// pair of constraints, and when neither set contains the other both fail; reported with the
+    /// declared set as the expected one, the two are the same diagnostic.
+    fn push_coerce_mismatch(&mut self, diag: Diagnostic) {
+        if !self.diags.contains(&diag) {
+            self.diags.push(diag);
+        }
     }
 
     /// The span a constraint is reported at.

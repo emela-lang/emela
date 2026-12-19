@@ -838,12 +838,23 @@ fn shift_ty_bound(ty: &Ty, offset: u32) -> Ty {
     }
 }
 
-/// The display scope for a parameter's binding site (outside the body of its fn or handler).
+/// The display scope for a parameter's binding site (outside the body of its fn or handler), and
+/// for a name bound by a pattern parameter of an operation of a handler.
 fn param_binding_scope(
     program: &TypedProgram,
     local: emela_resolve::hir::LocalId,
 ) -> Option<DisplayScope> {
     let hir = &program.hir;
+    // A name bound by a pattern parameter of an operation is not a parameter itself: the hidden
+    // parameter of the pattern holds it, and lies before the body, as the parameters do.
+    let span = hir.locals[local].span;
+    let holds = |p: &emela_resolve::hir::Param| {
+        let hidden = &hir.locals[p.local];
+        p.local == local
+            || (hidden.kind == LocalKind::PatParam
+                && hidden.span.module == span.module
+                && hidden.span.range.contains_range(span.range))
+    };
     for (def, _) in hir.defs.iter() {
         match hir.item(def) {
             Some(Item::Fn(f)) if f.sig.params.iter().any(|p| p.local == local) => {
@@ -853,11 +864,7 @@ fn param_binding_scope(
             Some(Item::Handler(h)) if h.init_params.iter().any(|p| p.local == local) => {
                 return Some(DisplayScope::for_init(program, def));
             }
-            Some(Item::Handler(h))
-                if h.ops
-                    .iter()
-                    .any(|op| op.params.iter().any(|p| p.local == local)) =>
-            {
+            Some(Item::Handler(h)) if h.ops.iter().any(|op| op.params.iter().any(holds)) => {
                 return Some(DisplayScope::for_handler(program, def));
             }
             _ => {}

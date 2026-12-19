@@ -318,7 +318,7 @@ layer AppLive { PostgresUsers, ConsoleLogger(level: 1) }
       (function_declaration
         (identifier)
         (parameters
-          (parameter
+          (pattern_parameter
             (identifier)))
         (block
           (call_expression
@@ -411,7 +411,7 @@ impl Map[K: Eq, V]: Show {
       (function_declaration
         (identifier)
         (parameters
-          (parameter
+          (pattern_parameter
             (self)))
         (block
           (string
@@ -712,7 +712,7 @@ fn copy(src: use ReadFile, dst: use ReadFile + WriteFile) -> () {
       (function_declaration
         (identifier)
         (parameters
-          (parameter
+          (pattern_parameter
             (identifier)))
         (block
           (field_expression
@@ -1082,3 +1082,76 @@ layer AppFiles(conf: String, fs: use Files) {
         (identifier)
         (type_identifier)
         (arguments)))))
+
+==================
+Patterns as parameters of the functions of impls and handlers
+==================
+
+impl Pair: Merge {
+  fn merge(self, (a, _), other: Self) { a }
+}
+
+handler Store: Kv {
+  fn insert(Entry(key:, ..), _) { key }
+  suspend fn get(_, resume: fn(Int) -> ()) { resume(1) }
+}
+
+---
+
+(source_file
+  (impl_declaration
+    (type_reference
+      (type_identifier))
+    (type_reference
+      (type_identifier))
+    (declaration_list
+      (function_declaration
+        (identifier)
+        (parameters
+          (pattern_parameter
+            (self))
+          (pattern_parameter
+            (tuple_pattern
+              (identifier)
+              (wildcard)))
+          (pattern_parameter
+            (identifier)
+            (self_type)))
+        (block
+          (identifier)))))
+  (handler_declaration
+    (type_identifier)
+    (type_reference
+      (type_identifier))
+    (declaration_list
+      (function_declaration
+        (identifier)
+        (parameters
+          (pattern_parameter
+            (variant_pattern
+              (type_reference
+                (type_identifier))
+              (field_pattern
+                (identifier))
+              (rest_pattern)))
+          (pattern_parameter
+            (wildcard)))
+        (block
+          (identifier)))
+      (function_declaration
+        (identifier)
+        (parameters
+          (pattern_parameter
+            (wildcard))
+          (pattern_parameter
+            (identifier)
+            (function_type
+              (parameter_types
+                (type_reference
+                  (type_identifier)))
+              (unit_type))))
+        (block
+          (call_expression
+            (identifier)
+            (arguments
+              (integer))))))))
