@@ -785,11 +785,9 @@ fn main() {}
 fn numeric_operand_diagnostics() {
     let mut frontend = Typecheck::default();
     let analysis = check_files(
-        &[
-            ("home/Pome.toml", "[experimental]\nunsigned-int = true\n"),
-            (
-                "home/src/main.emel",
-                r#"fn number(s: String) -> String {
+        &[(
+            "home/main.emel",
+            r#"fn number(s: String) -> String {
   s + s
 }
 
@@ -806,9 +804,8 @@ fn ranges() -> UInt8 {
 
 fn main() {}
 "#,
-            ),
-        ],
-        "home",
+        )],
+        "home/main.emel",
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));

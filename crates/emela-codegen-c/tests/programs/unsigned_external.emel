@@ -1,4 +1,3 @@
-# experimental: unsigned-int
 # UInt8, UInt and UInt64 are boundary types of external functions (`[ext.boundary]`): numbers and a
 # bigint on JS (`[target.js.value]`), `uint8_t`, `uint32_t` and `uint64_t` on C. An external
 # `suspend fn` that returns one completes with `em_complete_uint8`, `em_complete_uint` or

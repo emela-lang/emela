@@ -1,4 +1,3 @@
-# experimental: unsigned-int
 # Division of an unsigned integer by zero is a defect (`[target.number]`).
 
 fn divide(a: UInt, b: UInt) -> UInt {
