@@ -196,27 +196,21 @@ pub enum DiagnosticKind {
     UnraisedError { error: SmolStr },
     /// An `escape` arm `_` on an expression whose E is empty (W3201, `[diag.list]`). A warning.
     NoErrorRaised,
-    /// The operand of postfix `!` is not an Option, a Result, a Bool or Never, or its type is
+    /// The operand of postfix `!` is not an Option, a Result or Never, or its type is
     /// not determined when inference of the definition finishes (E3204, Experimental
     /// `option-error-operators`, `[type.rules]`).
     DivertOperand { found: Ty },
-    /// The E of the operand of postfix `?` has neither `Option.Missing` nor `Bool.Unmet` as a
-    /// concrete tag (E3205, Experimental `option-error-operators`). `errors` are its concrete
-    /// tags, for the message and the help that suggests `?T?`.
+    /// The E of the operand of postfix `?` does not have `Option.Missing` as a concrete tag
+    /// (E3205, Experimental `option-error-operators`). `errors` are its concrete tags, for the
+    /// message and the help that suggests `?T?`.
     RejoinNothing { errors: Vec<SmolStr> },
-    /// The E of the operand of postfix `?` has both `Option.Missing` and `Bool.Unmet` (E3206,
-    /// Experimental `option-error-operators`).
-    RejoinAmbiguous,
-    /// Postfix `?` catches `Bool.Unmet` from an operand whose type is not `()` or `Never` (E3207,
-    /// Experimental `option-error-operators`).
-    RejoinUnmetValue { found: Ty },
     /// `?T?` on an operand that never raises `T` (W3201, Experimental `option-error-operators`).
     /// A warning.
     RejoinUnraised { error: SmolStr },
     /// The second type argument of `Result` is not a single error type (E3202, Experimental
     /// `option-error-operators`, `[api.result]`).
     ResultNotError { found: Ty },
-    /// `Option.Missing` or `Bool.Unmet` (`error`) in the E of a public declaration `decl` (W3203,
+    /// `Option.Missing` (`error`) in the E of a public declaration `decl` (W3203,
     /// Experimental `option-error-operators`, `[error.fails]`). A warning.
     PublicAbsence { error: SmolStr, decl: SmolStr },
     /// A label item of `with` (`with L`, `L by P`) whose provided effect the body never uses
@@ -484,6 +478,15 @@ pub enum DiagnosticKind {
     /// parameter is not `@borrowed` (E5003, `[ext.boundary]`): the host may call it after their
     /// withs have ended.
     CallbackCapabilities { caps: Vec<SmolStr>, callee: SmolStr },
+    /// E3002. The solution of the set variable `var` contains the set itself, in a type argument
+    /// of one of its elements: `A = fn() -> Bool uses { Sink[A] }` has no finite type. `set` is
+    /// the solution, with the inner occurrence left as `var`; `effects` is whether it is an
+    /// effect set.
+    InfiniteSet {
+        var: crate::ty::RowVar,
+        set: crate::ty::Row,
+        effects: bool,
+    },
     /// `@borrowed` on something other than a parameter of function type of an external function
     /// (E5004, `[ext.boundary]`).
     BorrowedPosition,

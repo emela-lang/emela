@@ -12,7 +12,9 @@
 //! - If `sup` of a constraint `sub ⊆ sup` has a set variable, the elements of `sub` not in `sup`
 //!   become lower bounds of the first set variable in `sup`, minus the tags of `sup` (passing a
 //!   function to a parameter of type `fails Timeout | E` puts everything but Timeout into `E`,
-//!   spec 7.4).
+//!   spec 7.4). The declared E and R of a local fn are the exception: the set variables in them
+//!   are the sets of its parameters, which get only what the calls pass, so the constraint is
+//!   only checked (`BodyInfer::is_declared_local_set`).
 //! - `escape` removes from the inner expression's E the tags whose values the arms fully catch.
 //!   Set variables are replaced with fresh set variables whose solutions exclude those tags.
 //!   Nothing is removed from set type parameters (sets with unknown contents) (spec 7.3).
@@ -34,7 +36,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use super::{BodyInfer, FnParts, fn_parts};
+use super::{BodyInfer, FnParts, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
 use crate::diagnostic::{BoundItem, EffectContext, LayerArg};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -46,6 +48,9 @@ struct Lower {
     elem: RowElem,
     /// Tags and capabilities.
     minus: Vec<RowElem>,
+    /// Also excludes quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`), used for
+    /// capability sets inside a captured function type's parameters.
+    exclude_quant: bool,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
     span: Option<Span>,
 }
@@ -332,8 +337,7 @@ impl BodyInfer<'_> {
                 row
             }
             // `e?` and `e?T?` stand for an escape around `e` that catches one error
-            // (`[error.escape]`). `e?` removes both `Option.Missing` and `Bool.Unmet`: where it
-            // type-checks only one of them is in the E of `e`, so this removes that one.
+            // (`[error.escape]`). `e?` removes `Option.Missing`.
             ExprKind::Rejoin { expr: inner, error } => {
                 let inner_row = self.expr_row(*inner);
                 let tags = match error {
@@ -344,10 +348,7 @@ impl BodyInfer<'_> {
                     // A name that is not an error (E2106): treat everything as caught so that
                     // errors do not cascade.
                     Some(_) => return self.record_row(expr, Row::empty()),
-                    None => {
-                        let absence = self.program.absence_errors();
-                        absence.missing.into_iter().chain(absence.unmet).collect()
-                    }
+                    None => self.program.option_missing().into_iter().collect(),
                 };
                 self.without_tags(&inner_row, &tags)
             }
@@ -414,7 +415,7 @@ impl BodyInfer<'_> {
                         // An error of init can record a capability init receives: it is the
                         // argument's capability at the item, as in requires(H).
                         let fails = self.handler_init_fails(h);
-                        let rows = self.item_cap_rows(expr, entry.args);
+                        let rows = self.item_cap_rows(expr, &entry);
                         let fails = self.instantiate_facts(
                             fails,
                             &entry.ty_args,
@@ -466,7 +467,12 @@ impl BodyInfer<'_> {
                 RowElem::Var(v) if !tags.is_empty() => {
                     let d = self.ctx.new_row_var();
                     let minus = tags.iter().map(|&t| RowElem::Tag(Tag::new(t))).collect();
-                    self.row_diffs.push((d, *v, minus));
+                    self.row_diffs.push(RowDiff {
+                        dst: d,
+                        src: *v,
+                        minus,
+                        exclude_quant: false,
+                    });
                     out.insert(RowElem::Var(d));
                 }
                 e => out.insert(e.clone()),
@@ -676,26 +682,28 @@ impl BodyInfer<'_> {
 
     /// Computes the least solution of the constraints collected so far. Also records where each
     /// capability first entered each set variable ([`BodyInfer::cap_provenance`]).
-    fn solve_round(&mut self, row_diffs: &[(RowVar, RowVar, Vec<RowElem>)]) {
+    fn solve_round(&mut self, row_diffs: &[RowDiff]) {
         // Start from the set variables, not from the previous round's solution.
         let subsets = self.ctx.start_round();
 
         // Lower bounds of set variables.
         let mut lowers: FxHashMap<RowVar, Vec<Lower>> = FxHashMap::default();
-        for (d, v, minus) in row_diffs.iter().cloned() {
-            lowers.entry(d).or_default().push(Lower {
-                elem: RowElem::Var(v),
-                minus,
+        for diff in row_diffs.iter().cloned() {
+            lowers.entry(diff.dst).or_default().push(Lower {
+                elem: RowElem::Var(diff.src),
+                minus: diff.minus,
+                exclude_quant: diff.exclude_quant,
                 span: None,
             });
         }
-        // Set variables with an upper bound (contained in a set without set variables). Not
-        // generalized.
+        // Set variables with an upper bound (contained in a set without set variables, or in a
+        // declared set of a local fn that does not hold them). Not generalized.
         let mut upper: FxHashSet<RowVar> = FxHashSet::default();
         for c in &subsets {
             let sub = self.ctx.resolve_row(&c.sub);
             let sup = self.ctx.resolve_row(&c.sup);
-            match sup.vars().next() {
+            let declared = self.is_declared_local_set(c);
+            match sup.vars().next().filter(|_| !declared) {
                 Some(v) => {
                     let minus: Vec<RowElem> = sup
                         .elems()
@@ -708,6 +716,7 @@ impl BodyInfer<'_> {
                             lowers.entry(v).or_default().push(Lower {
                                 elem: e.clone(),
                                 minus: minus.clone(),
+                                exclude_quant: false,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
                                     _ => None,
@@ -717,7 +726,9 @@ impl BodyInfer<'_> {
                     }
                 }
                 None => {
-                    upper.extend(sub.vars());
+                    // A declared set of a local fn holds the sets of its parameters, which the
+                    // body uses through them: they are not bounded by it.
+                    upper.extend(sub.vars().filter(|v| !sup.contains(&RowElem::Var(*v))));
                     // A tag with set type arguments is contained when its sets are contained in
                     // those of the other tag (`InferCtx::same_tag`). Comparing them adds those
                     // constraints; add them here too, so that they are solved and checked like
@@ -764,6 +775,14 @@ impl BodyInfer<'_> {
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
                     for a in atoms.elems() {
+                        if lower.exclude_quant
+                            && matches!(
+                                a,
+                                RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_))
+                            )
+                        {
+                            continue;
+                        }
                         if self.removed(a, &lower.minus) {
                             continue;
                         }
@@ -787,6 +806,30 @@ impl BodyInfer<'_> {
             }
         }
         self.ctx.set_row_solution(solution);
+    }
+
+    /// Whether `c` contains the E or R of the body of a local fn in its declared E (`-> T` is
+    /// written) or its written `uses` (`[fn.local]`).
+    ///
+    /// The declared set also holds the sets of the parameters ([`Omitted::Local`]): the capability
+    /// sets in the parameter types (`x: use E`, `b: DbBox` with a field of type `use Db`), and
+    /// the omitted E and R of a function that the body can call through a parameter
+    /// (`f: fn() -> Int`). They are set variables, since a local fn is not generalized, but they
+    /// stand for what the calls pass, as the invisible set type parameters of a top-level fn do.
+    /// So the body does not add to them, nor bound them: the constraint is only checked, against
+    /// the sets that the calls give them. An element that the body adds and a call also passes in
+    /// such a set is not told apart, since sets are compared by their elements.
+    ///
+    /// [`Omitted::Local`]: crate::decl::lower::Omitted::Local
+    fn is_declared_local_set(&self, c: &Subset) -> bool {
+        let Origin::LocalFn(local) = c.origin else {
+            return false;
+        };
+        self.local_fns.get(local).is_some_and(|info| match c.kind {
+            SetKind::Errors => info.fails_declared,
+            SetKind::Effects => info.uses_written,
+            SetKind::Caps => false,
+        })
     }
 
     /// Pushes diagnostics for constraints the solution does not satisfy.
@@ -1732,6 +1775,51 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// Reports the set variables whose solutions contain themselves (E3002,
+    /// [`DiagnosticKind::InfiniteSet`]).
+    ///
+    /// A capability in a type argument fixed outside what made it leaves it (`[effect.with]`,
+    /// `[effect.escape]`), and so does a capability in its own type argument
+    /// (`x.put(|| x.put(..))` with `x: Sink[fn() -> Bool]`). [`Self::check_leaks`] reports that
+    /// as the cause, so a set that contains itself only through a capability is not reported
+    /// again here.
+    pub(super) fn check_infinite_sets(&mut self) {
+        let mut vars: Vec<RowVar> = self
+            .ctx
+            .solution_entries()
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        vars.sort_by_key(|v| v.index());
+        for &v in &vars {
+            self.ctx.resolve_row(&Row::var(v));
+        }
+        let mut cyclic = self.ctx.take_cyclic_rows();
+        cyclic.sort_by_key(|v| v.index());
+        let mut spans: Vec<Option<Span>> = Vec::new();
+        for v in cyclic {
+            let set = self.ctx.resolve_row(&Row::var(v));
+            if !occurs_outside_caps(&set, v) {
+                continue;
+            }
+            // The variables of one cycle are made at the same expressions: one report each.
+            let span = self.ctx.row_var_span(v);
+            if spans.contains(&span) {
+                continue;
+            }
+            spans.push(span);
+            self.diags.push(Diagnostic {
+                span,
+                kind: DiagnosticKind::InfiniteSet {
+                    var: v,
+                    set,
+                    effects: self.ctx.is_effect_var(v),
+                },
+            });
+        }
+        self.ctx.take_cyclic_rows();
+    }
+
     /// The R of the tasks of a group or a background is provided outside its with, and by the
     /// items before it (`[task.group]`): a capability of an item after it, or of a with inside its
     /// body, leaves through the set type argument of the item. Reported at the item, before the
@@ -1865,4 +1953,33 @@ fn external_module(program: &emela_resolve::hir::Program, elems: &[RowElem]) -> 
             .map(|m| SmolStr::new(program.modules[m].name.to_string())),
         _ => None,
     })
+}
+
+/// Whether the set variable `v` occurs in `row` other than inside a capability (`RowElem::Cap`,
+/// `Ty::Cap`) ([`BodyInfer::check_infinite_sets`]).
+fn occurs_outside_caps(row: &Row, v: RowVar) -> bool {
+    row.elems().iter().any(|e| match e {
+        RowElem::Var(w) => *w == v,
+        RowElem::Of(ty) => ty_occurs_outside_caps(ty, v),
+        RowElem::Tag(t) => t.args.iter().any(|a| ty_occurs_outside_caps(a, v)),
+        RowElem::Cap(_) | RowElem::Bound(_) => false,
+    })
+}
+
+fn ty_occurs_outside_caps(ty: &Ty, v: RowVar) -> bool {
+    match ty {
+        Ty::Cap(..) => false,
+        Ty::Fn(f) => {
+            f.params.iter().any(|p| ty_occurs_outside_caps(p, v))
+                || ty_occurs_outside_caps(&f.ret, v)
+                || occurs_outside_caps(&f.fails, v)
+                || occurs_outside_caps(&f.uses, v)
+        }
+        Ty::Set(_, row) => occurs_outside_caps(row, v),
+        ty => {
+            let mut found = false;
+            ty.for_each_child(|child| found = found || ty_occurs_outside_caps(child, v));
+            found
+        }
+    }
 }

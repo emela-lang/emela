@@ -567,6 +567,54 @@ fn union_of_arguments() {
     ));
 }
 
+/// The written `-> T` and `fails` of a local fn are enforced also when a function parameter's
+/// `fails` is omitted: that E is part of the declared E and holds what the calls pass, not the
+/// errors the body raises itself (E3201 in the body, not where the local fn is called). Errors
+/// of the function parameter pass through, and the sets of the parameters of a local fn returned
+/// from a fn without a return type are generalized. A local fn that writes `uses` but not `-> T`
+/// still has its E inferred (`[fn.local]`, `[type.inference]`).
+#[test]
+fn local_fn_declared_fails_with_function_parameters() {
+    insta::assert_snapshot!(render_errors(
+        r#"
+error Boom
+error Other
+
+fn raises_itself() -> Int fails Boom {
+  fn call(f: fn() -> Int) -> Int { fail Boom }
+  call(|| 1)
+}
+
+fn raises_another(x: Int) -> Int fails Boom | Other {
+  fn call(f: fn() -> Int) -> Int fails Other {
+    if x == 0 { fail Boom } else { f() }
+  }
+  call(|| fail Other)
+}
+
+fn passes_through() -> Int fails Boom {
+  fn call(f: fn() -> Int) -> Int { f() }
+  call(|| fail Boom)
+}
+
+fn returns_declared() {
+  fn call(g: fn() -> Int, f: fn() -> Int) -> Int { g() + f() }
+  call
+}
+
+fn calls_returned() -> Int fails Boom {
+  c = returns_declared()
+  c(|| 1, || fail Boom)
+}
+
+fn uses_written_fails_inferred() -> Int fails Boom {
+  fn call() uses {} { fail Boom }
+  call()
+}
+"#
+    ));
+}
+
 /// A loop expression is not a function value: its E is part of the E of the enclosing body, and an
 /// `escape` around it handles the errors of its body. A written `-> T` without `fails` means no
 /// errors, as for a local fn (`[fn.loop]`, `[type.inference]`).
@@ -630,6 +678,112 @@ fn sets(s: Set[Int]) {
 
 fn returns_a_value(xs: List[Int]) {
   List.each(xs, |x| x + 1)
+}
+"#
+    ));
+}
+
+/// An annotated parameter of an anonymous function follows the contravariant direction of function
+/// parameters (`[type.rules]`, `[type.fn]`): an omitted `fails` receives the expected parameter's
+/// errors, a narrower `fails` is E3201, a wider `fails` is accepted (matching a bound lambda), and
+/// the direction flips again inside a nested parameter, is kept inside list and tuple elements,
+/// and goes both ways inside type arguments of named types.
+#[test]
+fn lambda_param_annotation_fails() {
+    insta::assert_snapshot!(render_errors(
+        r#"
+error Boom
+error Other
+
+type Holder[T](val: T)
+
+fn feed_boom(f: fn(fn() -> () fails Boom) -> ()) {
+  f(|| fail Boom)
+}
+
+fn feed_pure(f: fn(fn() -> () fails {}) -> () fails Boom) -> () fails Boom {
+  f(|| ())
+}
+
+fn feed_nested_pure(f: fn(fn(fn() -> () fails {} uses {}) -> () fails {} uses {}) -> ()) {
+  f(|h| h())
+}
+
+fn feed_nested_boom(f: fn(fn(fn() -> () fails Boom uses {}) -> () fails Boom uses {}) -> ()) {
+  f(|h| h())
+}
+
+fn feed_list(f: fn(List[fn() -> () fails Boom]) -> ()) {
+  f([|| fail Boom])
+}
+
+fn boom() -> () fails Boom {
+  fail Boom
+}
+
+fn feed_tuple(f: fn((fn() -> () fails Boom, Int)) -> ()) {
+  f((boom, 1))
+}
+
+fn feed_holder(f: fn(Holder[fn() -> () fails Boom]) -> ()) {
+  f(Holder(val: boom))
+}
+
+fn omitted_inferred() {
+  feed_boom(|g: fn() -> ()| g())
+}
+
+fn omitted_propagates_unhandled() -> () {
+  feed_boom(|g: fn() -> ()| g())
+}
+
+fn omitted_propagates_handled() -> () fails Boom {
+  feed_boom(|g: fn() -> ()| g())
+}
+
+fn narrower_rejected() -> () fails Boom {
+  feed_boom(|g: fn() -> () fails {}| g())
+}
+
+fn wider_accepted() -> () fails Boom {
+  feed_pure(|g: fn() -> () fails Boom| g())
+}
+
+fn wider_accepted_via_binding() -> () fails Boom {
+  h = |g: fn() -> () fails Boom| g()
+  feed_pure(h)
+}
+
+fn wider_union_propagates() -> () fails Boom | Other {
+  feed_boom(|g: (fn() -> () fails Boom | Other)| g())
+}
+
+fn nested_covariant_rejected() {
+  feed_nested_pure(|g: fn(fn() -> () fails Boom uses {}) -> () fails {} uses {}| g(|| ()))
+}
+
+fn nested_covariant_accepted() -> () fails Boom {
+  feed_nested_boom(|g: fn(fn() -> () fails {} uses {}) -> () fails Boom uses {}| g(|| ()))
+}
+
+fn list_elem_narrower_rejected() {
+  feed_list(|gs: List[fn() -> () fails {}]| ())
+}
+
+fn tuple_elem_narrower_rejected() {
+  feed_tuple(|(g, _): (fn() -> () fails {}, Int)| g())
+}
+
+fn named_arg_omitted_propagates() -> () fails Boom {
+  feed_holder(|h: Holder[fn() -> ()]| (h.val)())
+}
+
+fn named_arg_narrower_rejected() {
+  feed_holder(|h: Holder[fn() -> () fails {}]| ())
+}
+
+fn named_arg_wider_rejected() {
+  feed_holder(|h: Holder[fn() -> () fails Boom | Other]| ())
 }
 "#
     ));

@@ -72,6 +72,11 @@ pub(crate) struct Entry<T> {
 pub(crate) struct ModuleScope {
     names: [FxHashMap<SmolStr, Entry<DefId>>; 3],
     pub(crate) modules: FxHashMap<SmolStr, Entry<ModRef>>,
+    /// The variants the module defines, by name, of every enum. The constructor namespace keeps
+    /// one of them per name; two enums of one module MAY have variants with the same name
+    /// (`[module.resolution]`), and this tells where the unqualified name and `M.V` are
+    /// ambiguous (E2114).
+    variants: FxHashMap<SmolStr, Vec<DefId>>,
 }
 
 impl ModuleScope {
@@ -106,6 +111,9 @@ pub(crate) enum DotLeft {
     /// A module and an effect of the same name (`State`). A handler member of the effect is
     /// named if it has one of that name; otherwise the module's definition.
     ModuleOrEffect(ModRef, DefId, TextRange),
+    /// An enum, whose variants are named after `.` (`Kind.Whitespace`, `[data.enum]`), and where
+    /// its name is written. It is looked up only when no module of that name is in scope.
+    Enum(DefId, TextRange),
 }
 
 pub(crate) struct Resolver<'a> {
@@ -123,6 +131,8 @@ pub(crate) struct Resolver<'a> {
     /// The inner handlers of each handler, with their constructors, in declaration order
     /// (`[effect.handler]`).
     inner_handlers: FxHashMap<DefId, Vec<(DefId, Option<DefId>)>>,
+    /// The variants of each enum, in declaration order: the scope of the enum (`[data.enum]`).
+    variants: FxHashMap<DefId, Vec<DefId>>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -219,11 +229,13 @@ impl<'a> Resolver<'a> {
             prelude[ns as usize].insert(data.name.clone(), def);
         }
         let mut members: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
+        let mut variants: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
         for (def, data) in program.defs.iter() {
-            if data.kind == DefKind::TraitFn
-                && let Some(parent) = data.parent
-            {
+            let Some(parent) = data.parent else { continue };
+            if data.kind == DefKind::TraitFn {
                 members.entry(parent).or_default().push(def);
+            } else if data.kind == DefKind::Ctor && program.defs[parent].kind == DefKind::Enum {
+                variants.entry(parent).or_default().push(def);
             }
         }
         Resolver {
@@ -237,6 +249,7 @@ impl<'a> Resolver<'a> {
             members,
             labels: FxHashSet::default(),
             inner_handlers: FxHashMap::default(),
+            variants,
             diagnostics: Vec::new(),
         }
     }
@@ -390,6 +403,97 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The variant `def` of `owner`, named `name`, into the constructor namespace. It does not
+    /// collide with a variant of another enum of the module (`[module.resolution]`): the
+    /// namespace keeps the first, and [`ModuleScope::variants`] keeps both. A variant of the same
+    /// enum or any other constructor of that name is a duplicate (E2103).
+    fn insert_variant(
+        &mut self,
+        module: ModuleId,
+        owner: DefId,
+        name: SmolStr,
+        def: DefId,
+        range: TextRange,
+    ) {
+        let scope = &self.scopes[module];
+        let other_enum = scope.get(Ns::Ctor, &name).is_some_and(|first| {
+            !first.imported
+                && self
+                    .enum_of_variant(first.target)
+                    .is_some_and(|parent| parent != owner)
+        });
+        let same_enum = scope.variants.get(&name).is_some_and(|defs| {
+            defs.iter()
+                .any(|&d| self.program.defs[d].parent == Some(owner))
+        });
+        if !same_enum {
+            self.scopes[module]
+                .variants
+                .entry(name.clone())
+                .or_default()
+                .push(def);
+        }
+        if other_enum {
+            return;
+        }
+        self.insert(
+            module,
+            Ns::Ctor,
+            name,
+            Entry {
+                target: def,
+                range: Some(range),
+                imported: false,
+            },
+        );
+    }
+
+    /// The enum whose variant `def` is.
+    pub(crate) fn enum_of_variant(&self, def: DefId) -> Option<DefId> {
+        let data = &self.program.defs[def];
+        let parent = data.parent.filter(|_| data.kind == DefKind::Ctor)?;
+        (self.program.defs[parent].kind == DefKind::Enum).then_some(parent)
+    }
+
+    /// The variants named `name` of the enums of `target` that are visible in `from`: every one
+    /// in `target` itself, and the pub ones elsewhere (`[module.resolution]`). Two or more make
+    /// the unqualified name and `M.V` ambiguous (E2114).
+    pub(crate) fn visible_variants(
+        &self,
+        target: ModuleId,
+        from: ModuleId,
+        name: &str,
+    ) -> Vec<DefId> {
+        self.scopes[target]
+            .variants
+            .get(name)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&d| target == from || self.program.defs[d].is_pub)
+            .filter(|&d| !self.hidden_experimental(from, d))
+            .collect()
+    }
+
+    /// The variant `name` of the enum `owner` (`E.V`, `[data.enum]`).
+    pub(crate) fn variant(&self, owner: DefId, name: &str) -> Option<DefId> {
+        self.variants
+            .get(&owner)?
+            .iter()
+            .copied()
+            .find(|&d| self.program.defs[d].name == name)
+    }
+
+    /// The names of the variants of the enum `owner`, for a suggestion.
+    pub(crate) fn variant_names(&self, owner: DefId) -> Vec<SmolStr> {
+        self.variants
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|&d| self.program.defs[d].name.clone())
+            .collect()
+    }
+
     fn collect(&mut self, module: ModuleId, file: &ast::SourceFile) -> Vec<Pending> {
         let mut pending = Vec::new();
         let mut impl_count = 0;
@@ -475,18 +579,10 @@ impl<'a> Resolver<'a> {
                         let (vname, vrange) = token_name(&token);
                         let v =
                             self.alloc_def(module, vname.clone(), vrange, DefKind::Ctor, Some(def));
-                        self.insert(
-                            module,
-                            Ns::Ctor,
-                            vname,
-                            Entry {
-                                target: v,
-                                range: Some(vrange),
-                                imported: false,
-                            },
-                        );
+                        self.insert_variant(module, def, vname, v, vrange);
                         children.push(v);
                     }
+                    self.variants.insert(def, children.clone());
                 }
                 ast::Item::Effect(it) => {
                     if it.label().is_some() {
@@ -703,13 +799,37 @@ impl<'a> Resolver<'a> {
         token: &SyntaxToken,
     ) {
         let (name, range) = token_name(token);
-        let found: Vec<(Ns, DefId)> = NAMESPACES
+        let mut found: Vec<(Ns, DefId)> = NAMESPACES
             .iter()
             .filter_map(|&ns| {
                 let entry = self.scopes[target].get(ns, &name)?;
-                (!entry.imported).then_some((ns, entry.target))
+                (!entry.imported && !self.hidden_experimental(module, entry.target))
+                    .then_some((ns, entry.target))
             })
             .collect();
+        // The variants of that name visible here stand for the constructor: one is imported,
+        // and two or more are two definitions with the same name (E2103, `[module.resolution]`).
+        match self.visible_variants(target, module, &name).as_slice() {
+            [] => {}
+            [only, rest @ ..] => {
+                if !rest.is_empty() {
+                    self.error(
+                        module,
+                        range,
+                        DiagnosticKind::Duplicate {
+                            name: name.clone(),
+                            first: None,
+                        },
+                    );
+                }
+                let only = *only;
+                for (ns, def) in &mut found {
+                    if *ns == Ns::Ctor {
+                        *def = only;
+                    }
+                }
+            }
+        }
         if found.is_empty() {
             let suggestion = best_match(&name, self.exported_names(target));
             self.error(
@@ -812,6 +932,19 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+        // Every variant of that name, not only the one the constructor namespace keeps.
+        for (name, variants) in &self.scopes[module].variants {
+            let shadows = self.prelude[Ns::Ctor as usize]
+                .get(name)
+                .is_some_and(|&def| !self.hidden_experimental(module, def));
+            if shadows {
+                for &v in variants {
+                    if let Some(span) = self.program.defs[v].span {
+                        shadowing.push((span.range, name.clone()));
+                    }
+                }
+            }
+        }
         // A definition hiding both a type and a constructor (type, error) is reported once.
         shadowing.sort_by_key(|(range, _)| (range.start(), range.end()));
         shadowing.dedup();
@@ -839,8 +972,8 @@ impl<'a> Resolver<'a> {
 
     /// Whether `def` is a definition of the bundled core that only the experimental feature
     /// `option-error-operators` provides, and `module` does not enable it (`[intro.experimental]`):
-    /// `Result`, `Ok` and `Err` of the Prelude (`[api.result]`), `Option.Missing`
-    /// (`[api.option]`) and `Bool.Unmet` (`[api.bool]`). The core itself always sees them.
+    /// `Result`, `Ok` and `Err` of the Prelude (`[api.result]`) and `Option.Missing`
+    /// (`[api.option]`). The core itself always sees them.
     pub(crate) fn hidden_experimental(&self, module: ModuleId, def: DefId) -> bool {
         if self.modules.is_core(module)
             || self
@@ -859,7 +992,6 @@ impl<'a> Resolver<'a> {
         let names: &[&str] = match self.modules[owner].name.segments() {
             [m] if m == crate::PRELUDE => &["Result", "Ok", "Err"],
             [m] if m == "Option" => &["Missing"],
-            [m] if m == "Bool" => &["Unmet"],
             _ => return false,
         };
         names.contains(&data.name.as_str())
@@ -897,12 +1029,12 @@ impl<'a> Resolver<'a> {
     /// Looks up a type name left of `.`. If not found at module level (definitions and imports),
     /// tries the built-in modules and the Prelude traits. If a module and a trait are both found
     /// at the same level, reports an ambiguity.
-    /// A trait or an effect as the left of `.`, written at `range`.
+    /// A trait, an effect or an enum as the left of `.`, written at `range`.
     pub(crate) fn dot_left_def(&self, def: DefId, range: TextRange) -> DotLeft {
-        if self.program.defs[def].kind == DefKind::Effect {
-            DotLeft::Effect(def, range)
-        } else {
-            DotLeft::Trait(def)
+        match self.program.defs[def].kind {
+            DefKind::Effect => DotLeft::Effect(def, range),
+            DefKind::Enum => DotLeft::Enum(def, range),
+            _ => DotLeft::Trait(def),
         }
     }
 
@@ -937,12 +1069,27 @@ impl<'a> Resolver<'a> {
                     Some(DotLeft::Module(ModRef::Source(core)))
                 } else if self.builtin_modules.contains(name) {
                     Some(DotLeft::Module(ModRef::Builtin(name.clone())))
+                } else if let Some(def) = scope
+                    .get(Ns::Type, name)
+                    .map(|e| e.target)
+                    .filter(|&d| self.program.defs[d].kind == DefKind::Enum)
+                {
+                    // An enum is looked up only when no module of that name is in scope, the
+                    // built-in modules included (`[module.resolution]`).
+                    Some(DotLeft::Enum(def, range))
                 } else {
                     self.prelude[Ns::Type as usize]
                         .get(name)
                         .copied()
-                        .filter(|&d| self.program.defs[d].kind == DefKind::Trait)
-                        .map(DotLeft::Trait)
+                        .filter(|&d| !self.hidden_experimental(module, d))
+                        .and_then(|d| match self.program.defs[d].kind {
+                            DefKind::Trait => Some(DotLeft::Trait(d)),
+                            // `Ordering.Less` (`[module.resolution]`).
+                            DefKind::Enum if scope.get(Ns::Type, name).is_none() => {
+                                Some(DotLeft::Enum(d, range))
+                            }
+                            _ => None,
+                        })
                 }
             }
         };
@@ -1001,6 +1148,19 @@ impl<'a> Resolver<'a> {
         match target {
             ModRef::Source(target) => {
                 let target = *target;
+                if ns == Ns::Ctor {
+                    // A variant of two enums of M is ambiguous as `M.V` (E2114); when only one of
+                    // them is visible here, `M.V` names that one (`[module.resolution]`).
+                    match self.visible_variants(target, module, name).as_slice() {
+                        [] => {}
+                        [only] => return Some(*only),
+                        variants => {
+                            let qualifier = self.modules[target].name.last().clone();
+                            self.ambiguous_variant(module, range, name, variants, Some(qualifier));
+                            return None;
+                        }
+                    }
+                }
                 // `M.External` names the External of M unless M defines `External`
                 // (`[effect.external]`).
                 let found = self.scopes[target]
@@ -1031,6 +1191,11 @@ impl<'a> Resolver<'a> {
                         Some(def)
                     }
                     None => {
+                        let left = module_name.last().clone();
+                        let owner: SmolStr = module_name.to_string().into();
+                        if self.variant_of_hidden_enum(module, &left, &owner, ns, name, range) {
+                            return None;
+                        }
                         let candidates: Vec<SmolStr> =
                             self.scopes[target].names(ns).cloned().collect();
                         let suggestion = best_match(name, &candidates);
@@ -1056,6 +1221,9 @@ impl<'a> Resolver<'a> {
                     _ => None,
                 };
                 let Some(kind) = fits else {
+                    if self.variant_of_hidden_enum(module, target, target, ns, name, range) {
+                        return None;
+                    }
                     let candidates = self.builtins.names(target);
                     let suggestion = best_match(name, &candidates);
                     self.error(
@@ -1087,6 +1255,84 @@ impl<'a> Resolver<'a> {
                 Some(def)
             }
         }
+    }
+
+    /// E2102 for `X.Y` where the module X has no Y and an enum X in scope has a variant Y, with a
+    /// help that names the form to write (`[module.resolution]`): qualified by the module of the
+    /// enum, or unqualified for an enum of the Prelude or of `module` itself. The module X still
+    /// comes first; the help does not change what `X.Y` resolves to. `owner` is the name of the
+    /// module X for the message. Returns whether it reported.
+    fn variant_of_hidden_enum(
+        &mut self,
+        module: ModuleId,
+        left: &SmolStr,
+        owner_name: &SmolStr,
+        ns: Ns,
+        name: &SmolStr,
+        range: TextRange,
+    ) -> bool {
+        if ns != Ns::Ctor {
+            return false;
+        }
+        let Some(owner) = self
+            .lookup(module, Ns::Type, left)
+            .filter(|&d| self.program.defs[d].kind == DefKind::Enum)
+        else {
+            return false;
+        };
+        if self
+            .variant(owner, name)
+            .is_none_or(|v| self.hidden_experimental(module, v))
+        {
+            return false;
+        }
+        // An enum not in the scope of the module is one of the Prelude.
+        let prelude = self.scopes[module].get(Ns::Type, left).is_none();
+        let write = match &self.program.defs[owner].module {
+            DefModule::Source(m) if *m != module && !prelude => {
+                format!("{}.{left}.{name}", self.modules[*m].name.last()).into()
+            }
+            _ => name.clone(),
+        };
+        self.error(
+            module,
+            range,
+            DiagnosticKind::VariantOfHiddenEnum {
+                name: name.clone(),
+                module: owner_name.clone(),
+                enum_name: left.clone(),
+                write,
+                prelude,
+            },
+        );
+        true
+    }
+
+    /// E2114 for `name`, a variant of each enum of `variants` (`[module.resolution]`). The help
+    /// writes each with its enum, after `qualifier` when the name was written qualified by its
+    /// module.
+    pub(crate) fn ambiguous_variant(
+        &mut self,
+        module: ModuleId,
+        range: TextRange,
+        name: &SmolStr,
+        variants: &[DefId],
+        qualifier: Option<SmolStr>,
+    ) {
+        let enums: Vec<SmolStr> = variants
+            .iter()
+            .filter_map(|&v| self.enum_of_variant(v))
+            .map(|e| self.program.defs[e].name.clone())
+            .collect();
+        self.error(
+            module,
+            range,
+            DiagnosticKind::AmbiguousVariant {
+                name: name.clone(),
+                enums,
+                qualifier,
+            },
+        );
     }
 
     /// If a bundled core module or built-in module `X` has a type `X` of the same name, returns
@@ -1152,6 +1398,16 @@ impl<'a> Resolver<'a> {
     /// Whether `module` is part of the bundled core.
     pub(crate) fn is_core(&self, module: ModuleId) -> bool {
         self.modules.is_core(module)
+    }
+
+    /// The definition or import `name` of `module` in the namespace `ns`.
+    pub(crate) fn scope_entry(
+        &self,
+        module: ModuleId,
+        ns: Ns,
+        name: &str,
+    ) -> Option<&Entry<DefId>> {
+        self.scopes[module].get(ns, name)
     }
 
     /// Whether a module named `name` is in scope in `module`.

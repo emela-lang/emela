@@ -106,6 +106,24 @@ pub enum DiagnosticKind {
         owner_kind: &'static str,
         suggestion: Option<SmolStr>,
     },
+    /// `X.Y` where the module X (`module`, by its full name) has no Y and the enum X in scope
+    /// (`enum_name`) has a variant Y (E2102, `[module.resolution]`). `write` is the form to write: qualified by the module of the
+    /// enum, or the unqualified name for an enum of the Prelude (`prelude`) or of the module
+    /// itself.
+    VariantOfHiddenEnum {
+        name: SmolStr,
+        module: SmolStr,
+        enum_name: SmolStr,
+        write: SmolStr,
+        prelude: bool,
+    },
+    /// A variant written unqualified or qualified by its module (`qualifier`), whose name is a
+    /// variant of each of `enums` of that module (E2114, `[module.resolution]`).
+    AmbiguousVariant {
+        name: SmolStr,
+        enums: Vec<SmolStr>,
+        qualifier: Option<SmolStr>,
+    },
     /// A duplicate in the same namespace (E2103). `first` is the earlier definition or import in
     /// the same file.
     Duplicate {
@@ -316,6 +334,16 @@ fn suggest(f: &mut fmt::Formatter<'_>, suggestion: &Option<SmolStr>) -> fmt::Res
     }
 }
 
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: impl IntoIterator<Item = String>) -> String {
+    let items: Vec<String> = items.into_iter().collect();
+    match items.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((last, init)) => format!("{} and {last}", init.join(", ")),
+    }
+}
+
 impl fmt::Display for DiagnosticKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -369,6 +397,16 @@ impl fmt::Display for DiagnosticKind {
             } => {
                 write!(f, "`{owner}` has no `{name}`")?;
                 suggest(f, suggestion)
+            }
+            DiagnosticKind::VariantOfHiddenEnum { name, module, .. } => {
+                write!(f, "`{module}` has no `{name}`")
+            }
+            DiagnosticKind::AmbiguousVariant { name, enums, .. } => {
+                write!(
+                    f,
+                    "ambiguous variant `{name}`: a variant of {}",
+                    and_list(enums.iter().map(|e| format!("`{e}`")))
+                )
             }
             DiagnosticKind::Duplicate { name, .. } => write!(f, "duplicate `{name}`"),
             DiagnosticKind::Private { name, module } => {

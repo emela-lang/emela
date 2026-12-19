@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\ntype Handle(id: Int) uses Sink\n\nerror Boom(h: Handle)\n\neffect Sink[A] {\n  fn make() -> Handle\n  fn put(value: A) -> Bool\n}\n\nhandler Ignore[A]: Sink[A] {\n  fn make() { Handle(id: 0) }\n  fn put(value) { True }\n}\n\nfn raise_val[E](e: E) -> Never fails E {\n  fail e\n}\n\nfn tag() -> Bool {\n  with s = Ignore[fn() -> Never uses {}] {\n    h = s.make()\n    s.put(|| fail Boom(h:))\n  }\n}\n\nfn of() -> Bool {\n  with s = Ignore[fn() -> Never uses {}] {\n    h = s.make()\n    s.put(|| raise_val(Boom(h:)))\n  }\n}\n\"#)"
+---
+raise_val: ∀ E. fn(E) -> Never fails E
+  e: '0
+tag: fn() -> Bool
+  s: use Sink[fn() -> Never fails Boom]
+  h: Handle
+of: fn() -> Bool
+  s: use Sink[fn() -> Never fails Boom]
+  h: Handle
+`|| fail Boom(h:)` effect set mismatch: expected `uses {}`, found `uses { s }`
+`|| raise_val(Boom(h:))` effect set mismatch: expected `uses {}`, found `uses { s }`

@@ -1,0 +1,49 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "run(&[(\"lexer.emel\",\n\"pub enum Token {\\n  Word\\n  Space\\n}\\n\\npub enum Kind {\\n  Word\\n  Number\\n}\\n\",),\n(\"main.emel\",\nr##\"import Lexer\nimport Lexer.{Kind}\n\nenum Shape {\n  Circle(radius: Float)\n  Empty\n}\n\nenum Mark {\n  Empty\n  Full\n}\n\nfn f(s: Shape, k: Kind) -> Int {\n  a = Shape.Circle(radius: 1.0)\n  b = Mark.Empty\n  c = Lexer.Token.Word\n  d = Kind.Word\n  e = Ordering.Less\n  s match {\n    Shape.Circle(radius: _) -> 1\n    Shape.Empty -> 2\n  }\n  k match {\n    Kind.Word -> 3\n    Lexer.Kind.Number -> 4\n  }\n}\n\"##,),])"
+---
+== Lexer (src/lexer.emel)
+enum Lexer.Token pub
+  variant Lexer.Token.Word
+  variant Lexer.Token.Space
+enum Lexer.Kind pub
+  variant Lexer.Kind.Word
+  variant Lexer.Kind.Number
+== Main (src/main.emel)
+enum Main.Shape
+  variant Main.Shape.Circle(radius: Float)
+  variant Main.Shape.Empty
+enum Main.Mark
+  variant Main.Mark.Empty
+  variant Main.Mark.Full
+fn Main.f
+  param s#0: Main.Shape
+  param k#1: Lexer.Kind
+  ret Int
+  body
+    block
+      let a#2 =
+        call
+          Main.Shape.Circle
+          radius:
+            1.0
+      let b#3 =
+        Main.Mark.Empty
+      let c#4 =
+        Lexer.Token.Word
+      let d#5 =
+        Lexer.Kind.Word
+      let e#6 =
+        Ordering.Less
+      match
+        s#0
+        arm Main.Shape.Circle(radius: _)
+          1
+        arm Main.Shape.Empty
+          2
+      match
+        k#1
+        arm Lexer.Kind.Word
+          3
+        arm Lexer.Kind.Number
+          4

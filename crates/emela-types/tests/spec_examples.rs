@@ -77,6 +77,39 @@ fn shapes() -> List[Shape] {
     ));
 }
 
+/// 5.4 enum: variants qualified by their enum (`Shape.Circle(radius: 1.0)`, `Shape.Empty`) have the
+/// type of the enum, in expressions and patterns, and two enums of one module have variants with
+/// the same name (`[data.enum]`).
+#[test]
+fn spec_5_4_variants_qualified_by_enum() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+enum Shape {
+  Circle(radius: Float)
+  Rect(Float, Float)
+  Empty
+}
+
+enum Mark {  # 補
+  Empty
+  Full
+}
+
+fn area(s: Shape) -> Float {
+  s match {
+    Shape.Circle(radius: r) -> r * r
+    Shape.Rect(w, h) -> w * h
+    Shape.Empty -> 0.0
+  }
+}
+
+fn shapes() -> (List[Shape], Mark, Ordering) {
+  ([Shape.Circle(radius: 1.0), Shape.Empty], Mark.Empty, Ordering.Less)
+}
+"#
+    ));
+}
+
 /// 5.6 const. A const without a type is inferred from its value.
 #[test]
 fn spec_5_6_const() {
@@ -625,7 +658,7 @@ fn round_trip() -> Option[String] {
 }
 
 /// `[api.std.array]`: the functions of `Std.Array` with their types, Eq, Ord and Show, as in the
-/// examples of the proposal (`proposals/array.md`), and `Array[A]` at the boundary
+/// examples of the proposal (`proposals/array.md` in emela-lang/spec), and `Array[A]` at the boundary
 /// (`[ext.boundary]`).
 #[test]
 fn spec_api_std_array() {
@@ -673,7 +706,7 @@ fn basics() -> Option[Int] {
 }
 
 /// `[api.std.process]`: the example of reading standard input, and the form of `main` in the
-/// proposal (`proposals/std-process.md`), with the arguments and `Process`.
+/// proposal (`proposals/std-process.md` in emela-lang/spec), with the arguments and `Process`.
 #[test]
 fn spec_api_std_process() {
     insta::assert_snapshot!(render_bodies(
@@ -705,7 +738,7 @@ fn main() {
 }
 
 /// `[api.std.process]`: the example of Stdout, and the test of TestStdout and TestStderr in the
-/// proposal (`proposals/stdout-stderr.md`). The operations are Immediate, so `greet` is not a
+/// proposal (`proposals/stdout-stderr.md` in emela-lang/spec). The operations are Immediate, so `greet` is not a
 /// suspend fn.
 #[test]
 fn spec_api_std_process_stdout() {

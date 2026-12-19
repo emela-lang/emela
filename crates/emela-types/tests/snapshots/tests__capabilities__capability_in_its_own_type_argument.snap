@@ -1,0 +1,27 @@
+---
+source: crates/emela-types/tests/capabilities.rs
+expression: "run(r#\"\neffect Sink[A] {\n  fn put(value: A) -> Bool\n}\n\nhandler Ignore[A]: Sink[A] {\n  fn put(value) { True }\n}\n\neffect Sinks[A] {\n  handler Open(): Sink[A]\n}\n\nhandler Sinks1[A]: Sinks[A] {\n  handler Open(): Sink[A] {\n    init() { Self() }\n    fn put(value) { True }\n  }\n}\n\nfn written() -> Bool {\n  with x = Ignore[fn() -> Bool] {\n    x.put(|| x.put(|| False))\n  }\n}\n\nfn inferred() -> Bool {\n  with x = Ignore {\n    x.put(|| x.put(|| False))\n  }\n}\n\nfn nested() -> Bool {\n  with x = Ignore {\n    x.put([|| x.put([])])\n  }\n}\n\nfn each_other() -> Bool {\n  with a = Ignore, b = Ignore {\n    a.put(|| b.put(|| False))\n    b.put(|| a.put(|| False))\n  }\n}\n\nfn member() -> Bool {\n  with o = Sinks1 {\n    with i = o.Open() { i.put(|| i.put(|| False)) }\n  }\n}\n\nfn apply[A](f: fn(use Sink[A]) -> Bool) -> Bool {\n  False\n}\n\nfn quantified() -> Bool {\n  apply(|s| s.put(|| s.put(|| False)))\n}\n\"#)"
+---
+written: fn() -> Bool
+  x: use Sink[fn() -> Bool uses { x }]
+inferred: fn() -> Bool
+  x: use Sink[fn() -> Bool uses { x }]
+nested: fn() -> Bool
+  x: use Sink[List[fn() -> Bool uses { x }]]
+each_other: fn() -> Bool
+  a: use Sink[fn() -> Bool uses { b }]
+  b: use Sink[fn() -> Bool uses { a }]
+member: fn() -> Bool
+  o: use Sinks[fn() -> Bool uses { i }]
+  i: use Sink[fn() -> Bool uses { i }]
+apply: ∀ A, E(f), R(f). fn(fn(use Sink[A]) -> Bool fails E(f) uses { R(f) }) -> Bool fails E(f)
+  f: fn(use Sink['0]) -> Bool fails '1 uses { '2 }
+quantified: fn() -> Bool
+  s: use Sink[fn() -> Bool uses { s }]
+`|| x.put(|| False)` CapabilityLeak { cap: "x", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 709..715 }) }
+`|| x.put(|| False)` CapabilityLeak { cap: "x", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 804..810 }) }
+`x.put([|| x.put([])])` CapabilityLeak { cap: "x", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 883..889 }) }
+`a.put(|| b.put(|| False))` CapabilityLeak { cap: "b", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 974..980 }) }
+`|| a.put(|| False)` CapabilityLeak { cap: "a", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 962..968 }) }
+`|| i.put(|| False)` CapabilityLeak { cap: "i", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1105..1113 }) }
+`|| s.put(|| False)` CapabilityLeak { cap: "s", from: Call("Main.apply"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1246..1275 }) }

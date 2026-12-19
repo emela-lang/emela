@@ -376,13 +376,19 @@ impl Lower<'_, '_> {
         match &left {
             DotLeft::Module(ModRef::Source(m)) => self.refer(range, RefTarget::Module(*m)),
             DotLeft::Module(ModRef::Builtin(_)) => {}
-            DotLeft::Trait(t) | DotLeft::Effect(t, _) => self.refer(range, RefTarget::Def(*t)),
+            DotLeft::Trait(t) | DotLeft::Effect(t, _) | DotLeft::Enum(t, _) => {
+                self.refer(range, RefTarget::Def(*t))
+            }
             DotLeft::ModuleOrEffect(..) => {}
         }
         for segment in rest {
             let (name, range) = token_name(segment);
             let def = self.member_of_left(&left, Ns::Type, &name, range)?;
-            if !matches!(self.r.def(def).kind, DefKind::Trait | DefKind::Effect) {
+            // The enum of `Lexer.Token.Word` (`[module.resolution]`).
+            if !matches!(
+                self.r.def(def).kind,
+                DefKind::Trait | DefKind::Effect | DefKind::Enum
+            ) {
                 let found = self.r.def(def).kind.describe();
                 self.error(
                     range,
@@ -445,6 +451,40 @@ impl Lower<'_, '_> {
                             name: name.clone(),
                             owner,
                             owner_kind: "trait",
+                            suggestion,
+                        },
+                    );
+                }
+                found
+            }
+            // Only variants are named on an enum (`Kind.Whitespace`, `[data.enum]`); anything
+            // else after it is the enum written where a module or a trait is expected (E2106).
+            DotLeft::Enum(e, enum_range) => {
+                if ns != Ns::Ctor {
+                    let name = self.r.def(*e).name.clone();
+                    self.error(
+                        *enum_range,
+                        DiagnosticKind::WrongKind {
+                            name,
+                            expected: Expected::ModuleOrTrait,
+                            found: DefKind::Enum.describe(),
+                        },
+                    );
+                    return None;
+                }
+                let found = self
+                    .r
+                    .variant(*e, name)
+                    .filter(|&v| !self.r.hidden_experimental(self.module, v));
+                if found.is_none() {
+                    let owner = self.r.def(*e).name.clone();
+                    let suggestion = best_match(name, &self.r.variant_names(*e));
+                    self.error(
+                        range,
+                        DiagnosticKind::UndefinedMember {
+                            name: name.clone(),
+                            owner,
+                            owner_kind: "enum",
                             suggestion,
                         },
                     );

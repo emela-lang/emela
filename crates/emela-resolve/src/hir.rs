@@ -403,7 +403,7 @@ pub enum ExprKind {
     },
     Fail(ExprId),
     /// `e!`, the divert operator (Experimental `option-error-operators`, `[error.escape]`): a
-    /// match on the value of `e`, an Option, a Result or a Bool, that fails on its absence.
+    /// match on the value of `e`, an Option or a Result, that fails on its absence.
     Divert(ExprId),
     /// `e?` and `e?T?`, the rejoin operator (Experimental `option-error-operators`,
     /// `[error.escape]`): an escape around `e` that catches one error. `error` is the `T` of
@@ -980,22 +980,6 @@ pub struct EntryExport {
     pub span: Span,
 }
 
-/// [`Program::absence_errors`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AbsenceErrors {
-    /// `Option.Missing`.
-    pub missing: Option<DefId>,
-    /// `Bool.Unmet`.
-    pub unmet: Option<DefId>,
-}
-
-impl AbsenceErrors {
-    /// Whether `def` is one of them.
-    pub fn contains(&self, def: DefId) -> bool {
-        self.missing == Some(def) || self.unmet == Some(def)
-    }
-}
-
 /// Used by type inference to look up built-in types and constructors.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Prelude {
@@ -1016,14 +1000,10 @@ impl Program {
             .find(|&def| self.defs[def].name == name)
     }
 
-    /// `Option.Missing` and `Bool.Unmet`, the errors that postfix `!` raises on `None` and
-    /// `False` and that postfix `?` catches (Experimental `option-error-operators`,
-    /// `[error.escape]`).
-    pub fn absence_errors(&self) -> AbsenceErrors {
-        AbsenceErrors {
-            missing: self.core_def("Option", "Missing"),
-            unmet: self.core_def("Bool", "Unmet"),
-        }
+    /// `Option.Missing`, the error that postfix `!` raises on `None` and that postfix `?`
+    /// catches (Experimental `option-error-operators`, `[error.escape]`).
+    pub fn option_missing(&self) -> Option<DefId> {
+        self.core_def("Option", "Missing")
     }
 
     /// Constructors such as `Some` can be looked up too.

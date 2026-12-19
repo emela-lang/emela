@@ -342,7 +342,7 @@ impl<'a> Lowerer<'a> {
             ExprKind::Rejoin {
                 expr: operand,
                 error,
-            } => self.rejoin(id, *operand, error.as_ref(), e.span),
+            } => self.rejoin(*operand, error.as_ref(), e.span),
             ExprKind::Use { .. } => self.use_(id, e.span),
             ExprKind::With { handlers, body } => self.with(id, handlers, *body, e.span),
         }

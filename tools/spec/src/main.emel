@@ -2,8 +2,9 @@
 #
 # Sections are found by their stable names, the `` `[effect.handler]` `` at the end of a heading.
 # The tool reads `spec/` and `proposals/` under the directory given with `--root` (the current
-# directory by default), so it serves both emela-lang/emela and emela-lang/rfc. Paths of a decision
-# file and of a proposal given by path are read from the current directory.
+# directory by default). It is kept in emela-lang/spec, and emela-lang/emela has a copy of it next to
+# its copy of `spec/`. Paths of a decision file and of a proposal given by path are read from the
+# current directory.
 
 import Std.FileSystem.{FileSystem}
 import Std.Map
@@ -28,8 +29,9 @@ const USAGE: List[String] = [
   "                                 (as it stood when its pull request was closed) in proposals/rejected/",
   "  veto SLUG FILE DATE            move the adopted proposals/SLUG.md to proposals/vetoed/, with the",
   "                                 reasons in FILE",
-  "  history PROPOSAL DATE PR       add the adoption of the proposal in the file PROPOSAL to",
-  "                                 spec/history.md",
+  "  history [--veto] PROPOSAL DATE PR",
+  "                                 add the adoption of the proposal in the file PROPOSAL to",
+  "                                 spec/history.md, or with --veto the revert of its changes",
   "  set SLUG KEY VALUE             set KEY of the front matter of proposals/SLUG.md",
 ]
 
@@ -53,20 +55,21 @@ fn run(args: List[String]) {
 
 fn command(root: String, args: List[String]) {
   args match {
-    ["index"]                          -> index(root, "")
-    ["index", prefix]                  -> index(root, prefix)
-    ["show", name, ..names]            -> show(root, List.append([name], names))
-    ["refs", name]                     -> refs(root, name)
-    ["proposals"]                      -> list_proposals(root, None)
-    ["proposals", name]                -> list_proposals(root, Some(name))
-    ["check"]                          -> check(root)
-    ["ready", slug]                    -> ready(root, slug)
-    ["accept", slug, file, date, pr]   -> accept(root, slug, file, date, pr)
-    ["reject", source, file, date, pr] -> reject(root, source, file, date, pr)
-    ["veto", slug, file, date]         -> veto(root, slug, file, date)
-    ["history", source, date, pr]      -> history(root, source, date, pr)
-    ["set", slug, key, value]          -> set(root, slug, key, value)
-    _                                  -> complain(List.join(USAGE, "\n"))
+    ["index"]                               -> index(root, "")
+    ["index", prefix]                       -> index(root, prefix)
+    ["show", name, ..names]                 -> show(root, List.append([name], names))
+    ["refs", name]                          -> refs(root, name)
+    ["proposals"]                           -> list_proposals(root, None)
+    ["proposals", name]                     -> list_proposals(root, Some(name))
+    ["check"]                               -> check(root)
+    ["ready", slug]                         -> ready(root, slug)
+    ["accept", slug, file, date, pr]        -> accept(root, slug, file, date, pr)
+    ["reject", source, file, date, pr]      -> reject(root, source, file, date, pr)
+    ["veto", slug, file, date]              -> veto(root, slug, file, date)
+    ["history", "--veto", source, date, pr] -> history(root, source, date, pr, True)
+    ["history", source, date, pr]           -> history(root, source, date, pr, False)
+    ["set", slug, key, value]               -> set(root, slug, key, value)
+    _                                       -> complain(List.join(USAGE, "\n"))
   }
 }
 
@@ -565,8 +568,8 @@ fn veto(root: String, slug: String, file: String, date: String) {
 }
 
 ## Add the adoption of the proposal in the file `source` to `spec/history.md`, before its first
-## entry.
-fn history(root: String, source: String, date: String, pr: String) {
+## entry; with `vetoed`, the revert of its changes after a veto.
+fn history(root: String, source: String, date: String, pr: String, vetoed: Bool) {
   fs <- FileSystem
   text = fs.read_text(source)
   fields = Proposal.meta(text)
@@ -574,12 +577,22 @@ fn history(root: String, source: String, date: String, pr: String) {
   title = Proposal.scalar(fields, "title")
   names = Proposal.touched(fields) |> List.map(|t| "`[#{t}]`") |> List.join(", ")
   link = if Text.is_digits(pr) { "##{pr}" } else { pr }
-  entry = [
-    "## #{date} (#{if title == "" { slug } else { title }})",
-    "",
-    "- #{names}: #{Proposal.summary(text)} Adopted in the proposal `#{slug}` (#{link}).",
-    "",
-  ]
+  heading = if title == "" { slug } else { title }
+  entry = if vetoed {
+    [
+      "## #{date} (Vetoed: #{heading})",
+      "",
+      "- #{names}: Reverts the changes of the proposal `#{slug}` (#{link}), vetoed by the language's author. The reasons are in the proposal.",
+      "",
+    ]
+  } else {
+    [
+      "## #{date} (#{heading})",
+      "",
+      "- #{names}: #{Proposal.summary(text)} Adopted in the proposal `#{slug}` (#{link}).",
+      "",
+    ]
+  }
   lines = String.split(fs.read_text(Path.join(root, "spec/history.md")), "\n")
   at = List.find_index(lines, |l| String.starts_with(l, "## ")) |> Option.or(List.length(lines))
   write(
@@ -587,7 +600,9 @@ fn history(root: String, source: String, date: String, pr: String) {
     "spec/history.md",
     List.join(List.flatten([List.take(lines, at), entry, List.drop(lines, at)]), "\n"),
   )
-  say("recorded the adoption of #{slug} in spec/history.md on #{date}")
+  say(
+    "recorded the #{if vetoed { "veto" } else { "adoption" }} of #{slug} in spec/history.md on #{date}",
+  )
   EXIT_SUCCESS
 }
 

@@ -1,25 +1,25 @@
 ---
 name: emela-implement
-description: Implement an adopted proposal (proposals/<slug>.md with status accepted) in the Emela compiler, tools and standard library, following the specification in spec/. Writes the tests from the rules of the specification first, implements crate by crate, assigns diagnostic codes, and opens a pull request that sets the proposal to implemented. Use when asked to implement a proposal or a decided change of the specification. Triggers include "implement the proposal", "proposal を実装して", "実装して" with a proposal's slug or pull request number, and "emela-implement".
+description: Implement an adopted proposal (proposals/<slug>.md in emela-lang/spec, with status accepted) in the Emela compiler, tools and standard library, following the specification in spec/. Writes the tests from the rules of the specification first, implements crate by crate, assigns diagnostic codes, and opens a pull request that closes the implementation issue. Use when asked to implement a proposal or a decided change of the specification. Triggers include "implement the proposal", "proposal を実装して", "実装して" with a proposal's slug or pull request number, and "emela-implement".
 license: Apache-2.0
 compatibility: Requires ripgrep (rg), the emela CLI, cargo, cargo-nextest, node, a C compiler, wasmtime and the GitHub CLI (gh). Run from the root of the emela repository (github.com/emela-lang/emela).
 metadata:
   repository: github.com/emela-lang/emela
-  version: "1"
+  version: "2"
 ---
 
 # emela-implement: implement an adopted proposal
 
-The specification in `spec/` is what is implemented. The proposal tells you why and where; `spec/` tells you what. Look up the specification with the `emela-spec` skill and `scripts/spec`. The process around proposals is in `proposals/README.md`.
+The specification in `spec/` is what is implemented. The proposal tells you why and where; `spec/` tells you what. Look up the specification with the `emela-spec` skill and `scripts/spec`. Proposals are in [emela-lang/spec](https://github.com/emela-lang/spec), and the process around them is in its README.
 
 Talk with the person who asked in the language they use. Code, comments, rustdoc, commit bodies that quote the specification, and anything written into `spec/` are in English.
 
 ## 0. Check that the proposal can be implemented
 
-1. Find the proposal: by slug (`proposals/<slug>.md`) or by its pull request number (`rg -l '^pr: <N>$' proposals`).
-2. It MUST be `status: accepted` (its pull request changed `spec/` when it was merged). If it is `draft`, the record of its adoption is not merged yet, or it is still under review: stop, an agent does not implement an undecided proposal.
+1. Find the proposal in emela-lang/spec: by slug (`proposals/<slug>.md`), by its pull request number (`rg -l '^pr: <N>$' proposals` in a clone), or from its implementation issue.
+2. It MUST be `status: accepted`, and the copy of `spec/` here MUST have its change: when the pull request with the label `spec-mirror` is still open, wait for it. If it is `draft`, it is still under review: stop, an agent does not implement an undecided proposal.
 3. Read `requires`. Every proposal listed there MUST be `implemented` first. Otherwise stop and name it.
-4. Find its implementation issue (`gh issue list --label implementation --state all --search "proposals/<slug>.md in:body"`, opened when the record of its adoption was merged). If someone else is assigned, or `gh pr list --search "Implements: proposals/<slug>.md"` finds a pull request, stop: someone else is implementing it. Otherwise ask the person you work for to assign themselves to the issue.
+4. Find its implementation issue (`implementation` in the front matter of the proposal, or `gh issue list --label implementation --state all --search "proposals/<slug>.md in:body"`; it is opened when the proposal is adopted). If someone else is assigned, or `gh pr list --search "proposals/<slug>.md in:body"` finds a pull request, stop: someone else is implementing it. Otherwise ask the person you work for to assign themselves to the issue.
 5. Start a branch from main: `feat/<slug>`.
 
 ## 1. Read the specification, not only the proposal
@@ -90,13 +90,13 @@ The parity tests need node, a C compiler and wasmtime; without them they are ski
 
 ## 5. Open the pull request
 
-1. Set the proposal's `status` to `implemented` in the same pull request. If the work is split into several pull requests, only the last one does this; the others say "Part of proposals/<slug>.md".
+1. The pull request that completes the implementation closes the implementation issue; emela-bot then sets the proposal's `status` to `implemented` in emela-lang/spec. If the work is split into several pull requests, or the proposal lands as an experimental feature first, the others refer to the issue with `Refs #<issue>` and say "Part of emela-lang/spec/proposals/<slug>.md".
 2. Commits follow the repository's convention (Conventional Commits, `feat:` for the language change, subject in Japanese). Do not put a bare `@name` in a commit message.
    - Use `feat!:` (or `fix!:`) only when a program that uses only stable features stops compiling or changes meaning. It makes the next release a minor one (`docs/release.md`). A change of an experimental feature, a new warning or a deprecation stays `feat:`.
    - If the proposal says the change first lands as an experimental feature, gate it on that feature (`crates/emela-driver/src/experimental.rs`) and keep the title `feat:`.
 3. Open the pull request:
    - Title: `feat: <what users can now write>` (`feat!:` under the rule above)
-   - Body: the first line is `Implements: proposals/<slug>.md`, then `Closes #<issue>` for the implementation issue, the list of rules from step 1.3 with the test that checks each one, the diagnostic codes assigned, and anything skipped or reported.
+   - Body: the first line is `Implements: emela-lang/spec/proposals/<slug>.md`, then `Closes #<issue>` for the implementation issue, the list of rules from step 1.3 with the test that checks each one, the diagnostic codes assigned, and anything skipped or reported.
 4. Do not merge it. The author reviews and merges.
 
 ## Stopping and reporting

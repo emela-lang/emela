@@ -1,5 +1,5 @@
 //! Postfix `!` and `?` (Experimental `option-error-operators`): their types and error sets
-//! (`[type.rules]`, `[error.escape]`), their compile errors (E3202, E3204 to E3207, W3201) and
+//! (`[type.rules]`, `[error.escape]`), their compile errors (E3202, E3204, E3205, W3201) and
 //! W3203 (`[error.fails]`).
 //!
 //! Besides the `render_bodies` output (declared types, local variables and diagnostics), each
@@ -41,9 +41,9 @@ fn render(src: &str) -> String {
     out
 }
 
-/// `[type.rules]`: `e!` is `A` for `Option[A]` and `Result[A, F]`, `()` for `Bool`, and `Never`
-/// for `Never`, and adds `Option.Missing`, `F` or `Bool.Unmet` to the E of `e` (nothing for
-/// `Never`). An operand whose type is found later in the definition is decided then.
+/// `[type.rules]`: `e!` is `A` for `Option[A]` and `Result[A, F]`, and `Never` for `Never`, and
+/// adds `Option.Missing` or `F` to the E of `e` (nothing for `Never`). An operand whose type is
+/// found later in the definition is decided then.
 #[test]
 fn divert_types_and_errors() {
     insta::assert_snapshot!(render(
@@ -56,10 +56,6 @@ fn of_option(o: Option[Int]) {
 
 fn of_result(r: Result[String, Timeout]) {
   r!
-}
-
-fn of_bool(b: Bool) {
-  b!
 }
 
 fn of_never() -> Int {
@@ -83,8 +79,7 @@ fn chained(users: List[Option[Option[Int]]]) {
 }
 
 /// `[type.rules]`, `[error.escape]`: `e?T?` is `Result[A, T]` and removes only `T` from the E of
-/// `e`; `e?` is `Option[A]` for `Option.Missing` and `Bool` for `Bool.Unmet`, and removes that
-/// one. Other errors keep propagating.
+/// `e`; `e?` is `Option[A]` and removes only `Option.Missing`. Other errors keep propagating.
 #[test]
 fn rejoin_types_and_errors() {
     insta::assert_snapshot!(render(
@@ -93,8 +88,6 @@ error Timeout
 error DbError
 
 fn find_user(id: Int) -> Option[String] fails DbError { Some("a") }
-
-fn check(x: Int) -> () fails Bool.Unmet { (x > 0)! }
 
 fn named(s: String) {
   Int.parse(s)?ParseError?
@@ -122,26 +115,23 @@ fn keeps_db_error(id: Int) {
   }?
 }
 
-fn boolean(xs: List[Int]) {
-  xs.filter(|x| check(x)?)
-}
-
-fn unmet_never(b: Bool) {
+fn missing_never(o: Option[Int]) {
   {
-    b!
+    _ = o!
     todo()
   }?
 }
 
-fn round_trip(o: Option[Int], b: Bool, r: Result[Int, Timeout]) {
-  (o!?, b!?, r!?Timeout?)
+fn round_trip(o: Option[Int], r: Result[Int, Timeout]) {
+  (o!?, r!?Timeout?)
 }
 "#
     ));
 }
 
-/// `[type.rules]`: the result of `e?` is decided by the solved E of `e`, also when the absence
-/// comes only through a set variable, such as the E of a function passed to `List.map`.
+/// `[type.rules]`: `e?` is `Option[A]` as soon as `e` has the type `A`, also when the absence
+/// comes only through a set variable, such as the E of a function passed to `List.map`, so a
+/// method can be called on it before the error sets are solved.
 #[test]
 fn rejoin_through_set_variables() {
     insta::assert_snapshot!(render(
@@ -153,6 +143,10 @@ fn all(xs: List[Option[Int]]) -> Option[List[Int]] {
 fn inferred(xs: List[Option[Int]]) {
   r = { xs.map(|x| x!) }?
   r
+}
+
+fn method_on_it(xs: List[Option[Int]]) {
+  xs.map(|x| x!)?.is_some()
 }
 "#
     ));
@@ -179,8 +173,8 @@ fn only_set[E](f: fn() -> Int fails E) -> Int fails E {
     ));
 }
 
-/// E3204: the operand of `!` is not an Option, a Result, a Bool or Never, or its type is not
-/// determined when the definition is inferred.
+/// E3204: the operand of `!` is not an Option, a Result or Never (here an Int, `()` and a Bool),
+/// or its type is not determined when the definition is inferred.
 #[test]
 fn divert_operand_errors() {
     insta::assert_snapshot!(render(
@@ -193,6 +187,19 @@ fn unit() {
   ()!
 }
 
+fn boolean(b: Bool) {
+  b!
+}
+
+fn comparison(x: Int) {
+  (x > 0)!
+}
+
+fn decided_bool() {
+  first = |b| b!
+  first(True)
+}
+
 fn undetermined() {
   f = |x| x!
   ()
@@ -201,7 +208,7 @@ fn undetermined() {
     ));
 }
 
-/// E3205, E3206, E3207, and W3201 for `?T?` (`[error.escape]`, `[type.rules]`).
+/// E3205 and W3201 for `?T?` (`[error.escape]`, `[type.rules]`).
 #[test]
 fn rejoin_errors() {
     insta::assert_snapshot!(render(
@@ -214,21 +221,6 @@ fn nothing(s: String) -> Int fails ParseError {
 
 fn no_error() {
   1?
-}
-
-fn both(o: Option[Int], b: Bool) {
-  {
-    x = o!
-    b!
-    x
-  }?
-}
-
-fn unmet_value(b: Bool) {
-  {
-    b!
-    1
-  }?
 }
 
 fn never_raised(s: String) -> Result[Int, Timeout] fails ParseError {
@@ -272,7 +264,7 @@ fn fine() -> Result[Int, Timeout] {
     ));
 }
 
-/// W3203 (`[error.fails]`): `Option.Missing` or `Bool.Unmet` as a concrete tag of the E of a
+/// W3203 (`[error.fails]`): `Option.Missing` as a concrete tag of the E of a
 /// `pub fn` (written or inferred), of a function of a `pub` trait, and of an operation or a handler
 /// member of a `pub` effect. Not for a private fn, the fails of a function type in a parameter, or
 /// an error set type parameter.
@@ -286,8 +278,8 @@ pub fn written(o: Option[Int]) -> Int fails Option.Missing | NotFound {
   o!
 }
 
-pub fn inferred(b: Bool) {
-  b!
+pub fn inferred(o: Option[Int]) {
+  o!
 }
 
 fn private(o: Option[Int]) -> Int fails Option.Missing {
@@ -311,7 +303,7 @@ pub trait Lookup {
 }
 
 pub effect Store {
-  fn get(key: String) -> Int fails Bool.Unmet
+  fn get(key: String) -> Int fails Option.Missing
 }
 "#
     ));

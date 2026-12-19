@@ -334,14 +334,16 @@ impl Context<'_> {
             return match self.dot_left(&segments) {
                 Some(Left::Module(m)) => self.members(m),
                 Some(Left::Trait(t)) => self.trait_fns(t),
+                Some(Left::Enum(e)) => self.variants(e),
                 None => Vec::new(),
             };
         }
         self.expr_members(TextSize::of(left))
     }
 
-    /// The name left of `.` (spec 4.6): an imported name or core module, otherwise a trait. From
-    /// the second segment on, pub traits of the module.
+    /// The name left of `.` (`[module.resolution]`): an imported name or core module, otherwise
+    /// an enum in scope or a trait. From the second segment on, pub traits and enums of the
+    /// module. A module comes first, so an enum of the name of a module is not looked at.
     fn dot_left(&self, segments: &[&str]) -> Option<Left> {
         let (first, rest) = segments.split_first()?;
         let mut left = if let Some(m) = self.imported_module(first) {
@@ -353,14 +355,66 @@ impl Context<'_> {
             .filter(|&m| self.analysis.modules.is_core(m))
         {
             Left::Module(m)
+        } else if let Some(e) = self.enum_in_scope(first) {
+            Left::Enum(e)
         } else {
             Left::Trait(self.trait_named(self.module, first, false)?)
         };
         for segment in rest {
             let Left::Module(m) = left else { return None };
-            left = Left::Trait(self.trait_named(m, segment, true)?);
+            left = match self.trait_named(m, segment, true) {
+                Some(t) => Left::Trait(t),
+                None => Left::Enum(self.enum_of(m, segment)?),
+            };
         }
         Some(left)
+    }
+
+    /// The enum `name` that this module can write unqualified: its own, one imported by name, or
+    /// one of the Prelude.
+    fn enum_in_scope(&self, name: &str) -> Option<DefId> {
+        let hir = self.hir();
+        let is_enum =
+            |def: DefId| hir.defs[def].kind == DefKind::Enum && hir.defs[def].name == name;
+        let mut own = hir.modules.get(self.module)?.items.iter().copied();
+        if let Some(def) = own.find(|&d| is_enum(d)) {
+            return Some(def);
+        }
+        for (path, names) in imports(self.text) {
+            if !names.iter().any(|n| n == name) {
+                continue;
+            }
+            if let Some(def) = self
+                .analysis
+                .modules
+                .lookup(&path)
+                .and_then(|m| self.enum_of(m, name))
+            {
+                return Some(def);
+            }
+        }
+        hir.prelude.defs.iter().copied().find(|&d| is_enum(d))
+    }
+
+    /// The pub enum `name` of `module`.
+    fn enum_of(&self, module: ModuleId, name: &str) -> Option<DefId> {
+        let hir = self.hir();
+        hir.modules.get(module)?.items.iter().copied().find(|&def| {
+            let data = &hir.defs[def];
+            data.kind == DefKind::Enum && data.name == name && data.is_pub
+        })
+    }
+
+    /// The variants of the enum `def`, offered after `E.` (`[data.enum]`).
+    fn variants(&self, def: DefId) -> Vec<Completion> {
+        match self.hir().item(def) {
+            Some(Item::Enum(e)) => e
+                .variants
+                .iter()
+                .filter_map(|&v| self.def_item(v))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The module `B` brought in by this file's `import A.B`.
@@ -739,6 +793,7 @@ impl Context<'_> {
 enum Left {
     Module(ModuleId),
     Trait(DefId),
+    Enum(DefId),
 }
 
 fn is_name_char(c: char) -> bool {

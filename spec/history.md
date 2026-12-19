@@ -1,10 +1,18 @@
 # Revision history `[history]`
 
-This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed.
+This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
-## 2026-12-13 (Unsigned integer types become stable)
+## 2026-12-17 (any and all for Map and Set)
 
-- `[intro.experimental]`, `[data.basic]`, `[lib.prelude]`, `[api.uint8]`, `[api.uint]`, `[api.uint64]`, `[api.std.dynamic]`, `[api.std.dynamic.number]`, `[api.std.shape]`, `[ext.c-host]`: The experimental feature `unsigned-int` becomes stable in 0.30.0. Every module sees UInt8, UInt and UInt64, their core modules, the functions of std for them and the variants of `Shape`, so a match that covers `Shape` without the unsigned variants stops compiling. The name `unsigned-int` is accepted with W2304 for at least one minor version. Completes the proposal `unsigned-int` (#1021).
+- `[api.std.map]`, `[api.std.set]`: `Map.any`, `Map.all`, `Set.any` and `Set.all` tell whether some element, or every element, of the collection satisfies a predicate. They stop as soon as the result is decided. The predicate of Map takes the key and the value. ```emel ready = jobs.all(|_, job| job.done) has_admin = users.any(|name, _| name.starts_with("admin")) ``` Adopted in the proposal `map-set-any-all` (emela-lang/spec#28).
+
+## 2026-12-17 (Remove postfix ! and ? on Bool)
+
+- `[intro.experimental]`, `[fn.operator]`, `[error.escape]`, `[error.fails]`, `[type.rules]`, `[lib.prelude]`, `[lib.api-rules]`, `[api.bool]`, `[diag.list]`: Removes `Bool` from the experimental feature `option-error-operators` (`[intro.experimental]`): postfix `!` applies only to `Option` and `Result`, `expr?` converts only `Option.Missing` into `Option`, and the error `Bool.Unmet` is removed, with E3206 and E3207, which exist only for it. A condition that fails with a given error is written with `if` (`if !cond { fail e }`) or an ensure statement (`ensure cond instead { fail e }`), and a conjunction with `&&` or `List.all`. Adopted in the proposal `remove-bool-divert` (emela-lang/spec#27).
+
+## 2026-12-16 (ensure statements)
+
+- `[intro.experimental]`, `[grammar.expr]`, `[lex.continuation]`, `[kw.reserved]`, `[kw.future]`, `[fn.block]`, `[fn.ensure]`, `[fn.loop]`, `[dyn.order]`, `[fmt.block]`, `[diag.list]`: `ensure c instead { B }` and `ensure P = v [where g] instead { B }` are statements: the pattern form is a binding whose pattern need not match, with `instead` giving the value of the block in place of its rest, and the Bool form checks a Bool condition in the same way. Defined by a rewrite into an if or a match whose body is the rest of the block, an ensure statement guarantees its condition to the rest (the reach of a binding's names), leaves only the block it is written in (no `return`), and adds no typing rule or run-time mechanism. It lands as the experimental feature `ensure`. `ensure` and `instead` are added to `[kw.future]` (W1001 until 0.30, reserved from 0.30) and are reserved words immediately when the feature is enabled. Adopted in the proposal `ensure` (emela-lang/spec#15).
 
 ## 2026-12-13 (Unsigned integer types as the experimental feature unsigned-int)
 

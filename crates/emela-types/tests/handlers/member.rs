@@ -746,3 +746,125 @@ fn use_files() uses { Files } {
 "#
     ));
 }
+
+/// A type parameter of an effect written only in the `fails` or `uses` of a function type in the
+/// parameters of a handler member, or in a type argument of an effect after its `:`, would be a
+/// set, so it is E4009 (`[effect.decl]`), as in the parameters of an operation. The member is read
+/// with the parameter as a set, so nothing else is reported. Written also as an ordinary type,
+/// it is the type of a single error.
+#[test]
+fn handler_member_type_params_used_as_sets() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Log {
+  fn write(s: String) -> ()
+}
+
+effect Box[T] {
+  fn get() -> T
+}
+
+effect ParamFails[E] {
+  handler Open(f: fn() -> () fails E): Log
+}
+
+effect ParamUses[R] {
+  handler Open(f: fn() -> () uses R): Log
+}
+
+effect ArgFails[E] {
+  handler Open(): Box[fn() -> () fails E]
+}
+
+effect ArgUses[R] {
+  handler Open(): Box[fn() -> () uses R]
+}
+
+effect Single[E] {
+  handler Open(x: E, f: fn() -> () fails E): Log
+}
+"#
+    ));
+}
+
+/// The kind of a type parameter of an effect is decided from the whole effect (`[effect.decl]`):
+/// written as an ordinary type in an operation and in the `fails` of a function type in a
+/// handler member, or the other way round, it is the type of a single error in both, and the
+/// type argument `Boom` takes its place in each. The init of an inner handler takes the
+/// parameters of its handler member with `Boom` in place of the single error (no E4011), and
+/// may fail with it where the member declares `fails E`.
+#[test]
+fn single_error_type_param_across_operations_and_members() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+error Boom
+
+effect Log {
+  fn write(s: String) -> ()
+}
+
+effect InMember[E] {
+  fn put(x: E) -> ()
+  handler Open(f: fn() -> () fails E): Log
+}
+
+effect InOperation[E] {
+  handler Open(x: E): Log
+  fn run(f: fn() -> () fails E) -> ()
+}
+
+effect Within[E] {
+  handler Open(x: E, f: fn() -> () fails E): Log fails E
+}
+
+handler Quiet: InMember[Boom] {
+  fn put(x) { () }
+  handler Open(g: fn() -> () fails Boom): Log {
+    init(f: fn() -> () fails Boom) { Self(g: f) }
+    fn write(s) { () }
+  }
+}
+
+handler Still: InOperation[Boom] {
+  handler Open: Log {
+    init(x: Boom) { Self }
+    fn write(s) { () }
+  }
+  fn run(f) { () }
+}
+
+handler Inside: Within[Boom] {
+  handler Open: Log {
+    init(x: Boom, f: fn() -> () fails Boom) {
+      f()
+      Self
+    }
+    fn write(s) { () }
+  }
+}
+
+fn boom() -> () fails Boom {
+  fail Boom
+}
+
+fn opened() {
+  with Quiet {
+    with l = InMember.Open(boom) { l.write("a") }
+  }
+}
+
+fn ran() {
+  with Still {
+    b <- InOperation[Boom]
+    b.run(boom)
+  }
+}
+
+fn within() -> () fails Boom {
+  with Inside {
+    with l = Within.Open(Boom, boom) { l.write("a") }
+  }
+}
+"#
+    ));
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Look up the specification (`spec/`) and check proposals (`proposals/`) of this repository.
+# Look up the specification (`spec/`) of this repository, a copy of that of emela-lang/spec. The
+# same tool checks a clone of emela-lang/spec, with `--root`.
 # The tool is the Emela program in tools/spec; run `scripts/spec` without arguments for its usage.
 root=$(cd "$(dirname "$0")/.." && pwd)
 exec emela run "$root/tools/spec" -- --root "$root" "$@"

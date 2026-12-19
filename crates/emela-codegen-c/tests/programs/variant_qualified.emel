@@ -1,0 +1,65 @@
+# Variants qualified by their enum (`[data.enum]`, `[module.resolution]`): two enums of one module
+# have variants with the same name, written `E.V` in expressions and patterns. Each is its own
+# constructor, so matches, equality and `dbg` tell them apart on every target.
+enum Email {
+  Plain(String)
+  Html(String)
+}
+  derive Eq
+
+enum Attachment {
+  Plain(String)
+  Binary(Int)
+}
+
+enum Light {
+  Red
+  Green
+}
+
+enum Flag {
+  Green
+  Red
+}
+
+fn email_size(e: Email) -> Int {
+  e match {
+    Email.Plain(s) -> String.length(s)
+    Email.Html(s)  -> String.length(s) * 2
+  }
+}
+
+fn attachment_size(a: Attachment) -> Int {
+  a match {
+    Attachment.Plain(s)  -> String.length(s) + 100
+    Attachment.Binary(n) -> n
+  }
+}
+
+fn light_code(l: Light) -> Int {
+  l match {
+    Light.Red   -> 1
+    Light.Green -> 2
+  }
+}
+
+fn flag_code(f: Flag) -> Int {
+  f match {
+    Flag.Green -> 10
+    Flag.Red   -> 20
+  }
+}
+
+fn main() {
+  dbg(email_size(Email.Plain("abc")))
+  dbg(attachment_size(Attachment.Plain("abc")))
+  dbg(Email.Plain("x"))
+  dbg(Attachment.Plain("x"))
+  dbg(Email.Html("x") == Email.Html("x"))
+  dbg(light_code(Light.Red) + flag_code(Flag.Red))
+  dbg(light_code(Light.Green) + flag_code(Flag.Green))
+  dbg([Light.Red, Light.Green])
+  dbg([Flag.Red, Flag.Green])
+  dbg(Ordering.Less)
+  ()
+}

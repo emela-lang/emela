@@ -13,9 +13,9 @@ use la_arena::ArenaMap;
 use smol_str::SmolStr;
 
 use crate::decl::lower::{
-    FieldCaps, Hidden, Omitted, Scope, TyTable, effect_op_types, effect_params, has_omitted_fails,
-    has_omitted_uses, immediate_bounds, is_immediate_effect, is_intrinsic_effect, prelude_bounds,
-    ty_params, type_param_defs, with_traits,
+    FieldCaps, Hidden, Omitted, Scope, TyTable, effect_params, has_omitted_fails, has_omitted_uses,
+    immediate_bounds, is_immediate_effect, is_intrinsic_effect, prelude_bounds, ty_params,
+    type_param_defs, with_traits,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, LabelBaseReason};
 use crate::ty::{
@@ -780,18 +780,13 @@ fn op_signature(
     // errors do not cascade.
     let mut defs = effect_defs.clone();
     defs.extend(sig.type_params.iter().map(|tp| tp.def));
-    // A type parameter of a user effect used as a set is E4009 (`check_effect_params`). Read it
-    // as a set here so errors do not cascade. The set type parameters of a built-in effect
-    // (`TaskGroup[E, R]`) are decided with the whole declaration (`decl_sets`).
+    // The effect's type parameters have the kinds decided from the whole effect, not from this
+    // operation alone (`TyTable::effect_param_kinds`); the operation's own, from its signature.
+    let mut kinds = effect
+        .map(|e| ty_table.effect_param_kinds(program, e))
+        .unwrap_or_default();
     let types = sig.params.iter().filter_map(|p| p.ty).chain(sig.ret);
-    let mut kinds = ty_table.classify_params(program, &defs, types);
-    if let Some(e) = effect {
-        for (i, kind) in kinds.iter_mut().enumerate().take(effect_defs.len()) {
-            if ty_table.set_kind(e, i).is_some() {
-                *kind = ParamKind::Set;
-            }
-        }
-    }
+    kinds.extend(ty_table.classify_params(program, &defs[effect_defs.len()..], types));
     let mut scope = Scope {
         params: &defs,
         kinds: &kinds,
@@ -1057,12 +1052,16 @@ fn member_signature(
     let defs: Vec<DefId> = effect
         .map(|e| effect_params(program, e).iter().map(|tp| tp.def).collect())
         .unwrap_or_default();
-    let kinds = vec![ParamKind::Type; defs.len()];
+    // The type arguments of the effects after the `:` read the effect's type parameters as its
+    // operations and parameters do (`TyTable::effect_param_kinds`).
+    let kinds = effect
+        .map(|e| ty_table.effect_param_kinds(program, e))
+        .unwrap_or_default();
     let scope = Scope {
         params: &defs,
         kinds: &kinds,
         omitted: Omitted::Empty,
-        sets: false,
+        sets: true,
         self_ty: None,
         result_caps: None,
         quant: None,
@@ -1186,9 +1185,11 @@ fn with_own_tag(ty: Ty, own: &Tag, n: usize) -> Ty {
     Ty::Fn(f)
 }
 
-/// Effect type parameters are ordinary types only (spec 8.1). A type parameter written only in
-/// the `fails` or `uses` of function types in an operation's parameters and return type becomes
-/// a set, so it is E4009. Operations cannot have their own type parameters (E1213).
+/// Effect type parameters are ordinary types only (`[effect.decl]`). A type parameter written
+/// only in the `fails` or `uses` of function types, in the parameters and return types of the
+/// operations, the parameters of the handler members and the type arguments of the effects after
+/// their `:` ([`TyTable::effect_param_kinds`]), becomes a set, so it is E4009. Operations cannot have
+/// their own type parameters (E1213).
 ///
 /// Built-in effects (`TaskGroup`, `[task.group]`) may have both.
 fn check_effect_params(
@@ -1218,14 +1219,9 @@ fn check_effect_params(
         }
     }
     let params = effect_params(program, effect);
-    if params.is_empty() {
-        return;
-    }
-    let defs: Vec<DefId> = params.iter().map(|tp| tp.def).collect();
-    let types = effect_op_types(program, effect);
-    let sets = ty_table.classify_sets(program, &defs, types);
-    for (tp, set) in params.iter().zip(sets) {
-        if set.is_some() {
+    let kinds = ty_table.effect_param_kinds(program, effect);
+    for (tp, kind) in params.iter().zip(kinds) {
+        if kind == ParamKind::Set {
             diags.push(Diagnostic {
                 span: program.defs[tp.def].span,
                 kind: DiagnosticKind::EffectParamNotType {

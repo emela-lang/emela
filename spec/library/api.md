@@ -136,8 +136,6 @@ impl (`[trait.builtin]`): `impl Result[A: Eq, E: Eq]: Eq`, `impl Result[A: Ord, 
 | `to_string` | `to_string(b: Bool) -> String` | Emela | `"True"` / `"False"`, the same as Show |
 | `parse` | `parse(s: String) -> Bool fails ParseError` | Emela | Accepts only `"True"` / `"False"`. Different case, whitespace, and `0` / `1` are `ParseError` |
 
-Experimental (`option-error-operators`). The module also declares `pub error Unmet derive Eq, Show`, which postfix `!` raises on `False` and postfix `?` converts into `False` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Bool.Unmet`.
-
 ### Int (`core/int.emel`) `[api.int]`
 
 | Function | Signature | Implementation | Description |
@@ -180,7 +178,7 @@ The shift rules are the same as for Int (`[api.int]`).
 
 ### UInt8 (`core/uint8.emel`) `[api.uint8]`
 
-An 8-bit unsigned integer, 0 to 255 (`[target.number]`).
+Experimental (`unsigned-int`). An 8-bit unsigned integer, 0 to 255 (`[target.number]`). The module is not found in a module that does not enable the feature (`[data.basic]`).
 
 | Function | Signature | Implementation | Description |
 |---|---|---|---|
@@ -198,7 +196,7 @@ An 8-bit unsigned integer, 0 to 255 (`[target.number]`).
 
 ### UInt (`core/uint.emel`) `[api.uint]`
 
-A 32-bit unsigned integer, 0 to 2^32 - 1 (`[target.number]`).
+Experimental (`unsigned-int`). A 32-bit unsigned integer, 0 to 2^32 - 1 (`[target.number]`). The module is not found in a module that does not enable the feature (`[data.basic]`).
 
 | Function | Signature | Implementation | Description |
 |---|---|---|---|
@@ -217,7 +215,7 @@ A 32-bit unsigned integer, 0 to 2^32 - 1 (`[target.number]`).
 
 ### UInt64 (`core/uint64.emel`) `[api.uint64]`
 
-A 64-bit unsigned integer, 0 to 2^64 - 1 (`[target.number]`).
+Experimental (`unsigned-int`). A 64-bit unsigned integer, 0 to 2^64 - 1 (`[target.number]`). The module is not found in a module that does not enable the feature (`[data.basic]`).
 
 | Function | Signature | Implementation | Description |
 |---|---|---|---|
@@ -456,6 +454,8 @@ A mapping from keys to values. Immutable and ordered by key (the Ord order) (`[l
 | `is_empty` | `is_empty[K, V](m: Map[K, V]) -> Bool` | Emela | Whether the map is empty |
 | `fold` | `fold[K, V, B](m: Map[K, V], from: B, f: fn(B, K, V) -> B) -> B` | Emela | Folds in key order |
 | `each` | `each[K, V](m: Map[K, V], f: fn(K, V) -> ()) -> ()` | Emela | Calls `f` on each pair in key order. Stops at the first failure |
+| `any` | `any[K, V](m: Map[K, V], f: fn(K, V) -> Bool) -> Bool` | Emela | Whether some pair gives True, in key order (stops when one is found) |
+| `all` | `all[K, V](m: Map[K, V], f: fn(K, V) -> Bool) -> Bool` | Emela | Whether all pairs give True, in key order (stops at False) |
 | `to_list` | `to_list[K, V](m: Map[K, V]) -> List[(K, V)]` | Emela | The pairs in key order |
 | `keys` / `values` | `(m: Map[K, V]) -> List[K]` / `List[V]` | Emela | In key order |
 | `map_values` | `map_values[K, V, W](m: Map[K, V], f: fn(V) -> W) -> Map[K, W]` | Emela | Applies `f` to the values |
@@ -477,6 +477,8 @@ A collection of values. Immutable and in Ord order. The contents are a `Map[A, (
 | `size` / `is_empty` | `(s: Set[A]) -> Int` / `Bool` | Emela | The number of elements / whether it is empty |
 | `fold` | `fold[A, B](s: Set[A], from: B, f: fn(B, A) -> B) -> B` | Emela | Folds in order |
 | `each` | `each[A](s: Set[A], f: fn(A) -> ()) -> ()` | Emela | Calls `f` on each element in order. Stops at the first failure |
+| `any` | `any[A](s: Set[A], f: fn(A) -> Bool) -> Bool` | Emela | Whether some element gives True, in order (stops when one is found) |
+| `all` | `all[A](s: Set[A], f: fn(A) -> Bool) -> Bool` | Emela | Whether all give True, in order (stops at False) |
 | `to_list` | `to_list[A](s: Set[A]) -> List[A]` | Emela | Lists in order |
 | `filter` | `filter[A](s: Set[A], f: fn(A) -> Bool) -> Set[A]` | Emela | The elements for which `f` is True |
 | `union` | `union[A: Ord](a: Set[A], b: Set[A]) -> Set[A]` | Emela | The union |
@@ -497,7 +499,7 @@ impl (`[trait.builtin]`): `impl Set[A: Eq]: Eq`, `impl Set[A: Show]: Show` (`Set
 | `attempt`, `errors_of` | `attempt[A](f: fn() -> A fails DecodeErrors) -> Attempt[A]`, `errors_of[A](a: Attempt[A]) -> List[DecodeError]` | Keep the failures of `f` instead of failing, and read them back (empty for Decoded) |
 | `field_all`, `index_all` | `field_all[A](value: Dynamic, name: String, decoder) -> A fails DecodeErrors`, `index_all[A](n: Int, decoder) -> decoder` | `field` and `index` for a decoder that fails with DecodeErrors; the key or the position is added in front of the path of every failure |
 | `ObjectKey` | `trait ObjectKey: Ord { fn to_key(self) -> String; fn from_key(key: String) -> Self fails DecodeError }` | The keys of a Map written as Fields |
-| `string`, `bytes`, `bool`, `int`, `int64`, `uint8`, `uint`, `uint64`, `float` | `fn(value: Dynamic) -> A fails DecodeError` | Read a value of a basic type. `bytes` reads only Binary. The integer readers accept a number whose value is an integer in the range of the type (`1.0`, `1e3`) |
+| `string`, `bytes`, `bool`, `int`, `int64`, `uint8`, `uint`, `uint64`, `float` | `fn(value: Dynamic) -> A fails DecodeError` | Read a value of a basic type. `bytes` reads only Binary. The integer readers accept a number whose value is an integer in the range of the type (`1.0`, `1e3`). Experimental (`unsigned-int`). `uint8`, `uint` and `uint64` |
 | `list`, `optional`, `dict` | `fn(decoder) -> decoder` | Read Items, Null or a value, and Fields with each value read by `decoder` |
 | `index` | `index[A](n: Int, decoder) -> decoder` | Read the element `n` of Items. Fewer elements is a DecodeError |
 | `items` | `items(value: Dynamic, n: Int) -> List[Dynamic] fails DecodeError` | The elements of Items that has exactly `n` elements. Any other number is `DecodeError(expected: "n items", ...)` |
@@ -524,9 +526,9 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `Number` | `opaque type Number` | A decimal number of any size and precision: a sign, digits and an exponent. Two numbers that denote the same value are equal (`1.0` and `1e0`) |
 | `OutOfRange` | `error OutOfRange(number: Number)` | A number that the target type cannot hold |
 | `parse` | `parse(s: String) -> Number fails ParseError` | Read a number in the JSON grammar. Fails also when the exponent is outside the range of Int |
-| `from_int`, `from_int64`, `from_uint8`, `from_uint`, `from_uint64` | `from_int(n: Int) -> Number` and the same for each type | Exact |
+| `from_int`, `from_int64`, `from_uint8`, `from_uint`, `from_uint64` | `from_int(n: Int) -> Number` and the same for each type | Exact. Experimental (`unsigned-int`). `from_uint8`, `from_uint` and `from_uint64` |
 | `from_float` | `from_float(f: Float) -> Option[Number]` | None for NaN and ±Infinity |
-| `to_int`, `to_int64`, `to_uint8`, `to_uint`, `to_uint64` | `to_int(n: Number) -> Int fails OutOfRange` and the same for each type | Fails for a number that is not an integer or is outside the range |
+| `to_int`, `to_int64`, `to_uint8`, `to_uint`, `to_uint64` | `to_int(n: Number) -> Int fails OutOfRange` and the same for each type | Fails for a number that is not an integer or is outside the range. Experimental (`unsigned-int`). `to_uint8`, `to_uint` and `to_uint64` |
 | `to_float` | `to_float(n: Number) -> Float` | The nearest Float |
 | `to_string` | `to_string(n: Number) -> String` | In the JSON grammar. An integer of up to 21 digits is written in full, a short fraction with a point, the rest with an exponent |
 
@@ -534,7 +536,7 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 
 | Declaration | Contents | Description |
 |---|---|---|
-| `Shape` | `enum Shape { Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Any, List(Shape), Option(Shape), Map(key: Shape, value: Shape), Record(name: String, fields: List[Field]), Variants(name: String, variants: List[Variant]), Ref(String), Named(name: String, shape: Shape), Annotated(shape: Shape, notes: List[(String, Dynamic)]) }` | The shape of a type, without a value. The variants are named after the types they describe and are written with the module (`Shape.Int`, `Shape.List(Shape.String)`). `Any` is the shape of Dynamic. `Ref` is a record or enum that appears again inside itself. `Named` is a type known by its name with the shape of its contents (an opaque type). `Annotated` carries notes; a reader passes on the keys it does not know |
+| `Shape` | `enum Shape { Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Any, List(Shape), Option(Shape), Map(key: Shape, value: Shape), Record(name: String, fields: List[Field]), Variants(name: String, variants: List[Variant]), Ref(String), Named(name: String, shape: Shape), Annotated(shape: Shape, notes: List[(String, Dynamic)]) }` | The shape of a type, without a value. The variants are named after the types they describe and are written with the module (`Shape.Int`, `Shape.List(Shape.String)`). `Any` is the shape of Dynamic. `Ref` is a record or enum that appears again inside itself. `Named` is a type known by its name with the shape of its contents (an opaque type). `Annotated` carries notes; a reader passes on the keys it does not know. Experimental (`unsigned-int`). `UInt8`, `UInt` and `UInt64` |
 | `Field` | `type Field(name: String, shape: Shape)` | A field of a record or of named contents |
 | `Variant` | `type Variant(name: String, contents: Contents)` | A variant of an enum |
 | `Contents` | `enum Contents { NoFields, PositionalFields(List[Shape]), NamedFields(List[Field]) }` | The contents of a variant, in the form they are declared in |
@@ -553,6 +555,8 @@ impl: Eq, Ord and Show are derived. Encode: `to_dynamic` writes Absent and Null 
 | `generic_name` | `generic_name(name: String, arguments: List[Shape]) -> String` | `name` followed by the names of `arguments` in brackets, or `name` alone without arguments |
 
 impl: Bool, Int, Int64, UInt8, UInt, UInt64, Float, String, Bytes, Instant, Duration, Dynamic, `List[A]`, `Array[A]`, `Set[A]`, `Option[A]` and `Map[K, V]` have Shaped. The shape of Instant is `Named("Instant", Shape.format(Shape.String, "date-time"))`. The shape of Duration is `Named("Duration", Shape.String)`. It has no `format` note, because the text that Encode writes (`1500ms`) is not an ISO 8601 duration. The shape of Bytes is `Bytes`, and the shapes of `Array[A]` and `Set[A]` are `List` of the shape of `A`. The impls of `List`, `Array`, `Set`, `Option` and `Map` pass `visiting` on to their type arguments.
+
+- Experimental (`unsigned-int`). A module that does not enable the feature does not see the variants `UInt8`, `UInt` and `UInt64` (`[data.basic]`). Its matches on Shape do not count them: a match that covers every other variant is exhaustive (`[fn.match]`), and a value of these variants that reaches it matches no arm, which is a defect (`[dyn.order]`).
 
 The notes defined by `Std.Shape` are `"description"`, `"pattern"`, `"format"`, `"minimum"`, `"maximum"`, `"min_length"`, `"max_length"`, `"min_items"` and `"max_items"`, each with the value its function above writes. Notes are only described: the notes do not change which values a shape describes, and nothing in `Std.Shape` checks them. Other notes may be added with `annotate`.
 

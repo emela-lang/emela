@@ -1,0 +1,10 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "diagnostics(&[(\"mail.emel\",\n\"pub enum Email {\\n  Plain\\n  Html\\n}\\n\\npub enum Attachment {\\n  Plain\\n  Binary\\n}\\n\\nenum Draft {\\n  Html\\n}\\n\\nfn inside() {\\n  a = Plain\\n  b = Email.Plain\\n  c = Html\\n}\\n\",),\n(\"main.emel\",\nr##\"import Mail\nimport Mail.{Email, Plain, Html}\n\nenum Dup {\n  Same\n  Same\n}\n\ntype Binary(x: Int)\n\nenum Other {\n  Binary\n}\n\nfn f() {\n  a = Mail.Plain\n  b = Email.Plain\n  c = Mail.Html\n  d = Html\n  e = Plain\n}\n\"##,),])"
+---
+error src/mail.emel@120..125 `Plain`: ambiguous variant `Plain`: a variant of `Email` and `Attachment`
+error src/mail.emel@150..154 `Html`: ambiguous variant `Html`: a variant of `Email` and `Draft`
+error src/main.emel@32..37 `Plain`: duplicate `Plain`
+error src/main.emel@66..70 `Same`: duplicate `Same`
+error src/main.emel@110..116 `Binary`: duplicate `Binary`
+error src/main.emel@140..145 `Plain`: ambiguous variant `Plain`: a variant of `Email` and `Attachment`

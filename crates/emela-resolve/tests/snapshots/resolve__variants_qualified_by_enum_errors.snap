@@ -1,0 +1,11 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "diagnostics(&[(\"lib.emel\",\n\"enum Hidden {\\n  Hid\\n}\\n\\npub opaque enum Closed {\\n  Shut\\n}\\n\",),\n(\"main.emel\",\nr##\"import Lib\n\nenum Kind {\n  Whitespace\n  Newline\n}\n\nfn from_text(s: String) -> Kind { Kind.Whitespace }\n\nfn f(x: Kind.Whitespace) -> Int {\n  a = Kind.from_text(\"\")\n  b = Kind.Tab\n  c = Lib.Hidden.Hid\n  d = Lib.Closed.Shut\n  Kind.Nope match {\n    Kind.Missing -> 1\n    _ -> 2\n  }\n}\n\"##,),])"
+---
+error src/main.emel@111..115 `Kind`: expected module or trait, found enum `Kind`
+error src/main.emel@143..147 `Kind`: expected module or trait, found enum `Kind`
+error src/main.emel@173..176 `Tab`: `Kind` has no `Tab`
+error src/main.emel@187..193 `Hidden`: `Hidden` is private to module `Lib`
+error src/main.emel@215..219 `Shut`: cannot construct opaque `Shut` outside module `Lib`
+error src/main.emel@227..231 `Nope`: `Kind` has no `Nope`
+error src/main.emel@249..256 `Missing`: `Kind` has no `Missing`

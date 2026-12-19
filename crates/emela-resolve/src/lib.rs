@@ -42,7 +42,7 @@ pub use suggest::best_match;
 pub const PRELUDE: &str = "Prelude";
 
 /// The experimental feature of postfix `!` and `?` (`[intro.experimental]`). The bundled core
-/// declares `Result`, `Option.Missing` and `Bool.Unmet` for it, and name resolution hides them
+/// declares `Result` and `Option.Missing` for it, and name resolution hides them
 /// from the modules that do not enable it ([`ModuleMap::set_features`]).
 pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 

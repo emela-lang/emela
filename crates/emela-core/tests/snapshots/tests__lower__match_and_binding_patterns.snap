@@ -36,10 +36,6 @@ error enum Option.Missing {
   Missing
 }
 
-error enum Bool.Unmet {
-  Unmet
-}
-
 enum Std.Duration.Duration {
   Duration(milliseconds: Int64)
 }

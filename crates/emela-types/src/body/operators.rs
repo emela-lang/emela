@@ -1,27 +1,20 @@
 //! Postfix `!` and `?` (Experimental `option-error-operators`, `[error.escape]`,
 //! `[type.rules]`).
 //!
-//! - `e!` diverts the absence held by an Option, a Result or a Bool into `fails`. Its type comes
-//!   from the type of `e`. When that is still a type variable where `e!` is inferred, the result
-//!   is a fresh type variable, decided once the definition's types are inferred
+//! - `e!` diverts the absence held by an Option or a Result into `fails`. Its type comes from
+//!   the type of `e`. When that is still a type variable where `e!` is inferred, the result is a
+//!   fresh type variable, decided once the definition's types are inferred
 //!   ([`BodyInfer::finish_diverts`]).
-//! - `e?T?` is `Result[A, T]`, known from the name alone.
-//! - `e?` is `Option[A]` or `Bool`, depending on which of `Option.Missing` and `Bool.Unmet` is a
-//!   concrete tag of the E of `e`. E is solved only after the types of the whole group are
-//!   inferred (`body/errors.rs`), so the result is decided early only when the absence errors
-//!   that the operand certainly raises can already be seen ([`BodyInfer::absence_seen`]): its
-//!   own `!`, `fail` of one of them, or a call whose function type names one. Otherwise the
-//!   result is a fresh type variable, unified once E is solved ([`BodyInfer::check_rejoins`]).
-//!   Either way the solved E decides what is reported. An expression that needs the type of a
-//!   deferred `e?` before that (a field or a method call on it) cannot see it yet: this is an
-//!   approximation of `[type.rules]`, which a type annotation works around.
+//! - `e?T?` is `Result[A, T]`, and `e?` is `Option[A]`, both known from the type `A` of `e`.
+//!   Whether `e?` catches anything is known only once E is solved after the types of the whole
+//!   group are inferred (`body/errors.rs`), and is checked then ([`BodyInfer::check_rejoins`]).
 
-use emela_resolve::hir::{DefId, ExprId, ExprKind, Res, Span, Stmt};
+use emela_resolve::hir::{ExprId, ExprKind, Res, Span};
 use smol_str::SmolStr;
 
 use super::BodyInfer;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{Prim, Row, RowElem, Ty};
+use crate::ty::{Row, RowElem, Ty};
 
 /// A postfix `!` whose operand's type was a type variable where it was inferred.
 pub(super) struct PendingDivert {
@@ -35,27 +28,12 @@ pub(super) struct PendingDivert {
 pub(super) struct Rejoin {
     pub(super) expr: ExprId,
     pub(super) operand: ExprId,
-    /// The type of the operand (the `A` of `Option[A]`).
-    pub(super) value: Ty,
-    /// The type `e?` was given: `Option[A]`, `Bool`, or a fresh type variable.
-    pub(super) result: Ty,
-}
-
-/// Which of the absence errors an operand certainly raises ([`BodyInfer::absence_seen`]).
-#[derive(Default, Clone, Copy)]
-struct Seen {
-    missing: bool,
-    unmet: bool,
 }
 
 impl BodyInfer<'_> {
     /// `Option[A]`.
     fn option_of(&self, a: Ty) -> Ty {
-        match self
-            .program
-            .prelude_def("Option")
-            .and_then(|d| self.ty_table.con(d))
-        {
+        match self.option_con() {
             Some(con) => Ty::named(con, [a]),
             None => Ty::Error,
         }
@@ -90,7 +68,6 @@ impl BodyInfer<'_> {
             {
                 args.first().cloned()
             }
-            Ty::Prim(Prim::Bool) => Some(Ty::UNIT),
             Ty::Never => Some(Ty::Never),
             Ty::Error => Some(Ty::Error),
             _ => None,
@@ -143,20 +120,20 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// What `e!` adds to the E of `e`: `Option.Missing`, the error of a Result, or `Bool.Unmet`;
-    /// nothing for `Never` (`[type.rules]`).
+    /// What `e!` adds to the E of `e`: `Option.Missing` or the error of a Result; nothing for
+    /// `Never` (`[type.rules]`).
     pub(super) fn divert_row(&mut self, operand: ExprId) -> Row {
         let ty = self.exprs.get(operand).cloned().unwrap_or(Ty::Error);
-        let absence = self.program.absence_errors();
         match self.ctx.resolve(&ty) {
-            Ty::Named(con, _) if Some(con) == self.option_con() => {
-                absence.missing.map(Row::tag).unwrap_or_default()
-            }
+            Ty::Named(con, _) if Some(con) == self.option_con() => self
+                .program
+                .option_missing()
+                .map(Row::tag)
+                .unwrap_or_default(),
             Ty::Named(con, args) if Some(con) == self.result_con() => match args.get(1) {
                 Some(e) => Row::from_elems([RowElem::Of(e.clone())]),
                 None => Row::empty(),
             },
-            Ty::Prim(Prim::Bool) => absence.unmet.map(Row::tag).unwrap_or_default(),
             _ => Row::empty(),
         }
     }
@@ -177,183 +154,38 @@ impl BodyInfer<'_> {
             // Not an error type (E2106).
             Some(_) => Ty::Error,
             None => {
-                let mut seen = Seen::default();
-                self.absence_seen(operand, &mut seen);
-                let result = match (seen.missing, seen.unmet) {
-                    (true, false) => self.option_of(value.clone()),
-                    (false, true) => Ty::BOOL,
-                    _ => self.ctx.new_var(),
-                };
-                self.rejoins.push(Rejoin {
-                    expr,
-                    operand,
-                    value,
-                    result: result.clone(),
-                });
-                result
+                self.rejoins.push(Rejoin { expr, operand });
+                self.option_of(value)
             }
         }
     }
 
-    /// Notes which of `Option.Missing` and `Bool.Unmet` the expression certainly raises, from
-    /// what is known while its types are inferred: a postfix `!` on an Option or a Bool, `fail`
-    /// of one of them, the E of a function type that is called. The E of anonymous functions and
-    /// local fns is not raised where they are made, and what an `escape` or a `?` inside catches
-    /// is not followed. It never notes an error that the solved E does not have, so a result
-    /// decided from it is checked, not changed, by [`Self::check_rejoins`].
-    fn absence_seen(&mut self, expr: ExprId, seen: &mut Seen) {
-        let program = self.program;
-        let absence = program.absence_errors();
-        let note = |def: DefId, seen: &mut Seen| {
-            seen.missing |= absence.missing == Some(def);
-            seen.unmet |= absence.unmet == Some(def);
-        };
-        match &program.exprs[expr].kind {
-            ExprKind::Lambda { .. } | ExprKind::Rejoin { .. } => {}
-            ExprKind::Escape { arms, .. } => {
-                for arm in arms {
-                    if let Some(guard) = arm.guard {
-                        self.absence_seen(guard, seen);
-                    }
-                    self.absence_seen(arm.body, seen);
-                }
-            }
-            ExprKind::Block(block) => {
-                for stmt in &block.stmts {
-                    match stmt {
-                        Stmt::Let { value, .. } => self.absence_seen(*value, seen),
-                        Stmt::Expr(e) => self.absence_seen(*e, seen),
-                        Stmt::LocalFn(_) => {}
-                    }
-                }
-                if let Some(tail) = block.tail {
-                    self.absence_seen(tail, seen);
-                }
-            }
-            kind => {
-                for child in program.child_exprs(expr) {
-                    self.absence_seen(child, seen);
-                }
-                match kind {
-                    ExprKind::Divert(operand) => {
-                        let ty = self.exprs.get(*operand).cloned().unwrap_or(Ty::Error);
-                        match self.ctx.resolve(&ty) {
-                            Ty::Named(con, _) if Some(con) == self.option_con() => {
-                                seen.missing = true;
-                            }
-                            Ty::Prim(Prim::Bool) => seen.unmet = true,
-                            Ty::Named(con, args) if Some(con) == self.result_con() => {
-                                if let Some(Ty::Named(e, _)) = args.get(1)
-                                    && let Some(def) = self.ctx.error_tag(*e)
-                                {
-                                    note(def, seen);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    ExprKind::Fail(inner) => {
-                        let ty = self.exprs.get(*inner).cloned().unwrap_or(Ty::Error);
-                        if let Ty::Named(e, _) = self.ctx.resolve(&ty)
-                            && let Some(def) = self.ctx.error_tag(e)
-                        {
-                            note(def, seen);
-                        }
-                    }
-                    ExprKind::Call { callee, .. } => {
-                        for def in self.called_fails(*callee) {
-                            note(def, seen);
-                        }
-                    }
-                    ExprKind::Binary {
-                        op: emela_resolve::hir::BinaryOp::Pipe,
-                        rhs,
-                        ..
-                    } => {
-                        // `x |> f(a)` calls `f`, and `x |> f` calls `f` (`[fn.pipe]`).
-                        let callee = match &program.exprs[*rhs].kind {
-                            ExprKind::Call { callee, .. } => *callee,
-                            _ => *rhs,
-                        };
-                        for def in self.called_fails(callee) {
-                            note(def, seen);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    /// The error tags named in the E of the function type of `callee`, as far as it is known.
-    fn called_fails(&mut self, callee: ExprId) -> Vec<DefId> {
-        let ty = self.exprs.get(callee).cloned().unwrap_or(Ty::Error);
-        let Ty::Fn(f) = self.ctx.resolve(&ty) else {
-            return Vec::new();
-        };
-        self.ctx
-            .resolve_row(&f.fails)
-            .tags()
-            .map(|t| t.def)
-            .collect()
-    }
-
-    /// Checks each `e?` against the solved E of `e` (`[type.rules]`): exactly one of
-    /// `Option.Missing` and `Bool.Unmet` is a concrete tag of it (E3205 for neither, E3206 for
-    /// both), and the operand of one that catches `Bool.Unmet` has type `()` or `Never` (E3207).
-    /// The result is unified with `Option[A]` or `Bool`.
+    /// Checks each `e?` against the solved E of `e` (`[type.rules]`): `Option.Missing` is a
+    /// concrete tag of it (otherwise E3205). An `e?` with E3205 keeps the type `Option[A]` it was
+    /// given where it was inferred, so where the context expects another type, E3001 is reported
+    /// there too.
     pub(super) fn check_rejoins(&mut self) {
-        let absence = self.program.absence_errors();
+        let missing = self.program.option_missing();
         for r in std::mem::take(&mut self.rejoins) {
-            let span = self.program.exprs[r.expr].span;
             let row = self.expr_rows.get(r.operand).cloned().unwrap_or_default();
             let row = self.ctx.resolve_row(&row);
-            let missing = row.tags().any(|t| Some(t.def) == absence.missing);
-            let unmet = row.tags().any(|t| Some(t.def) == absence.unmet);
-            let actual = match (missing, unmet) {
-                (true, false) => self.option_of(r.value.clone()),
-                (false, true) => {
-                    let value = self.ctx.shallow_resolve(&r.value);
-                    match value {
-                        Ty::Prim(Prim::Unit) | Ty::Never | Ty::Error => {}
-                        // Nothing else decides it: the operand ends in `()`.
-                        Ty::Var(_) => self.coerce_at(span, &Ty::UNIT, &value),
-                        _ => {
-                            let found = self.ctx.resolve(&value);
-                            self.diags.push(Diagnostic {
-                                span: Some(span),
-                                kind: DiagnosticKind::RejoinUnmetValue { found },
-                            });
-                        }
-                    }
-                    Ty::BOOL
-                }
-                (false, false) => {
-                    let errors = row
-                        .tags()
-                        .map(|t| {
-                            self.ty_table
-                                .cons
-                                .tag_name(t.def)
-                                .cloned()
-                                .unwrap_or_else(|| self.program.defs[t.def].name.clone())
-                        })
-                        .collect::<Vec<SmolStr>>();
-                    self.diags.push(Diagnostic {
-                        span: Some(span),
-                        kind: DiagnosticKind::RejoinNothing { errors },
-                    });
-                    Ty::Error
-                }
-                (true, true) => {
-                    self.diags.push(Diagnostic {
-                        span: Some(span),
-                        kind: DiagnosticKind::RejoinAmbiguous,
-                    });
-                    Ty::Error
-                }
-            };
-            self.coerce_at(span, &r.result, &actual);
+            if row.tags().any(|t| Some(t.def) == missing) {
+                continue;
+            }
+            let errors = row
+                .tags()
+                .map(|t| {
+                    self.ty_table
+                        .cons
+                        .tag_name(t.def)
+                        .cloned()
+                        .unwrap_or_else(|| self.program.defs[t.def].name.clone())
+                })
+                .collect::<Vec<SmolStr>>();
+            self.diags.push(Diagnostic {
+                span: Some(self.program.exprs[r.expr].span),
+                kind: DiagnosticKind::RejoinNothing { errors },
+            });
         }
     }
 
