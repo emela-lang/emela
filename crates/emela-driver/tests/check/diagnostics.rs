@@ -9,7 +9,6 @@ mod exports;
 mod operators;
 mod project;
 mod types;
-mod unsigned;
 mod variants;
 
 /// The diagnostics of checking `path`, but W4401: most programs here still write `use E` as an

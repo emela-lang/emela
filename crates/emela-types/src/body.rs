@@ -756,19 +756,6 @@ impl<'a> BodyInfer<'a> {
             .map(|(_, ty, params)| (ty.clone(), params.clone()))
     }
 
-    /// Whether the module of the definition being inferred sees the definitions of the
-    /// experimental feature `unsigned-int` (`[intro.experimental]`).
-    fn sees_unsigned_int(&self) -> bool {
-        match &self.module {
-            DefModule::Source(module) => self
-                .program
-                .modules
-                .get(*module)
-                .is_none_or(|items| items.unsigned_int),
-            _ => true,
-        }
-    }
-
     /// Checks match exhaustiveness, redundant arms, and that binding patterns always succeed
     /// (spec 6.3, 6.5). Skipped when the scrutinee type is `Ty::Error`, since another error has
     /// been reported.
@@ -777,7 +764,6 @@ impl<'a> BodyInfer<'a> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
-            unsigned_int: self.sees_unsigned_int(),
         };
         for site in std::mem::take(&mut self.coverage) {
             match site {

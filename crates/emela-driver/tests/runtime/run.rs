@@ -798,10 +798,7 @@ fn main() {
   ()
 }
 "##;
-    let sources = [
-        ("app/Pome.toml", "[experimental]\nunsigned-int = true\n"),
-        ("app/src/main.emel", main),
-    ];
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir("js-unsigned");
