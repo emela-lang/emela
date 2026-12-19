@@ -148,6 +148,31 @@ fn process_with_system_tcp_runs_under_wasmtime() {
     assert_eq!(text(&output.stdout), "ok\n");
 }
 
+/// WASI 0.3 cannot start a program, so `SystemCommand` has no `wasm` binding: calling its operation
+/// is E5001, as for the other external functions without one.
+#[test]
+fn command_operations_are_e5001() {
+    let main = "import Std.Command.{Command, SystemCommand}\n\nfn main() {\n  with SystemCommand {\n    cmd <- Command\n    cmd.run(Command.new(\"true\", []))\n    ()\n  } escape {\n    _ -> ()\n  }\n}\n";
+    let (analysis, output) = run_wasm("command-e5001", main);
+    assert!(output.is_none());
+    let messages: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, d.message.as_str()))
+        .collect();
+    assert!(
+        messages.contains(&(
+            Some("E5001"),
+            "external function `host_run` has no `@external(wasm, ...)` for target `wasm`"
+        )),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().all(|(code, _)| *code == Some("E5001")),
+        "{messages:?}"
+    );
+}
+
 #[test]
 fn examples_run_on_wasm() {
     if !have_wasmtime() {

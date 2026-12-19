@@ -1,0 +1,441 @@
+import Std.Bytes.{Bytes}
+import Std.Clock.{Clock, SystemClock}
+import Std.Command.{
+  Command,
+  CommandFailure,
+  Exited,
+  Output,
+  OutputTooLarge,
+  ProgramNotFound,
+  Request,
+  Signaled,
+  SystemCommand,
+}
+import Std.Process.{Process}
+import Std.Task
+
+# tests/stdlib/command.rs fills in a directory made for these tests. It holds the directory `sub`,
+# the script `sub/hello`, which prints `hello` and its name, and the file `plain`, which cannot be
+# executed.
+const ROOT: String = "__ROOT__"
+
+fn main() {}
+
+fn sh(script: String) -> Request {
+  Command.new("/bin/sh", ["-c", script])
+}
+
+fn text(b: Bytes) -> String {
+  Bytes.decode_utf8(b).or("<not UTF-8>")
+}
+
+## Runs `request` and describes how that ended.
+fn outcome(request: Request) -> String uses { Command } {
+  cmd <- Command
+  {
+    out = cmd.run(request)
+    "#{out.status.show()}|#{text(out.stdout)}|#{text(out.stderr)}"
+  } escape {
+    ProgramNotFound(program:)        -> "ProgramNotFound #{program}"
+    OutputTooLarge(program:, limit:) -> "OutputTooLarge #{program} #{limit}"
+    CommandFailure(program:, ..)     -> "CommandFailure #{program}"
+  }
+}
+
+## The message of the CommandFailure of `request`.
+fn failure(request: Request) -> String uses { Command } {
+  cmd <- Command
+  {
+    cmd.run(request)
+    "no failure"
+  } escape {
+    ProgramNotFound(..)          -> "ProgramNotFound"
+    OutputTooLarge(..)           -> "OutputTooLarge"
+    CommandFailure(message:, ..) -> message
+  }
+}
+
+fn stdout(request: Request) -> String
+  fails ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { Command } {
+  cmd <- Command
+  text(cmd.run(request).stdout)
+}
+
+# ---- How a program ends ----
+
+@test
+fn exit_codes() {
+  with SystemCommand {
+    assert outcome(sh("exit 0")) == "Exited(code: 0)||"
+    assert outcome(sh("echo out; echo err >&2; exit 3")) == "Exited(code: 3)|out\n|err\n"
+    assert outcome(sh("exit 130")) == "Exited(code: 130)||"
+    assert outcome(sh("exit 255")) == "Exited(code: 255)||"
+  }
+}
+
+@test
+fn success_is_exit_code_0() {
+  with SystemCommand {
+    cmd <- Command
+    assert cmd.run(sh("exit 0")).success()
+    assert !cmd.run(sh("exit 1")).success()
+    assert !cmd.run(sh("kill -KILL $$")).success()
+  }
+}
+
+@test
+fn ended_by_a_signal() {
+  with SystemCommand {
+    cmd <- Command
+    assert cmd.run(sh("kill -TERM $$")).status == Signaled(signal: 15)
+    assert cmd.run(sh("kill -KILL $$")).status == Signaled(signal: 9)
+    assert cmd.run(sh("kill -INT $$")).status == Signaled(signal: 2)
+  }
+}
+
+# ---- Finding the program ----
+
+@test
+fn a_missing_program() {
+  with SystemCommand {
+    assert outcome(Command.new("emela-no-such-program", []))
+      == "ProgramNotFound emela-no-such-program"
+    assert outcome(Command.new("/no/such/program", [])) == "ProgramNotFound /no/such/program"
+    assert outcome(Command.new("./nothing", []).in_dir(ROOT)) == "ProgramNotFound ./nothing"
+    assert outcome(Command.new("", [])) == "ProgramNotFound "
+  }
+}
+
+@test
+fn the_path_given_to_the_program_is_searched() {
+  with SystemCommand {
+    hello = Command.new("hello", [])
+    assert outcome(hello) == "ProgramNotFound hello"
+    assert outcome(hello.without_env("PATH")) == "ProgramNotFound hello"
+    assert outcome(hello.clear_env()) == "ProgramNotFound hello"
+    found = "Exited(code: 0)|hello\n|"
+    assert outcome(hello.with_env("PATH", "/nowhere:#{ROOT}/sub")) == found
+    # Relative entries, and the empty one, are below the directory the program runs in.
+    assert outcome(hello.with_env("PATH", "sub").in_dir(ROOT)) == found
+    assert outcome(hello.with_env("PATH", "/nowhere:").in_dir("#{ROOT}/sub")) == found
+    # `sub` is a directory, not a program.
+    assert outcome(Command.new("sub", []).with_env("PATH", ROOT)) == "ProgramNotFound sub"
+  }
+}
+
+@test
+fn a_path_is_resolved_from_the_directory() {
+  with SystemCommand {
+    found = "Exited(code: 0)|hello\n|"
+    assert outcome(Command.new("sub/hello", []).in_dir(ROOT)) == found
+    assert outcome(Command.new("./hello", []).in_dir("#{ROOT}/sub")) == found
+    assert outcome(Command.new("#{ROOT}/sub/hello", [])) == found
+  }
+}
+
+@test
+fn what_cannot_be_started() {
+  with SystemCommand {
+    assert failure(Command.new("#{ROOT}/plain", [])) == "permission denied"
+    assert failure(Command.new("plain", []).with_env("PATH", ROOT)) == "permission denied"
+    assert failure(Command.new("#{ROOT}/sub", [])) == "permission denied"
+    assert failure(sh("true").in_dir("/no/such/dir"))
+      == "the directory `/no/such/dir` does not exist or is not a directory"
+    assert failure(sh("true").with_max_output(0)) == "max_output is 0, less than 1"
+    nul = "a string of the request contains U+0000"
+    assert failure(Command.new("a\u{0}b", [])) == nul
+    assert failure(Command.new("echo", ["a\u{0}b"])) == nul
+    assert failure(sh("true").with_env("A", "\u{0}")) == nul
+    assert failure(sh("true").with_env("A=B", "c"))
+      == "`A=B` is not the name of an environment variable"
+    assert failure(sh("true").with_env("", "c")) == "`` is not the name of an environment variable"
+  }
+}
+
+# ---- Arguments, directory and environment ----
+
+@test
+fn arguments_are_passed_as_they_are() {
+  with SystemCommand {
+    args = ["[%s]", "a b", "", "*", "$HOME", "'\"", "日本"]
+    assert stdout(Command.new("printf", args)) == "[a b][][*][$HOME]['\"][日本]"
+  }
+}
+
+@test
+fn the_directory() {
+  with SystemCommand {
+    assert stdout(sh("pwd -P").in_dir("#{ROOT}/sub")) == "#{ROOT}/sub\n"
+    assert stdout(sh("pwd -P")) != "#{ROOT}/sub\n"
+  }
+}
+
+@test
+fn the_environment() {
+  with SystemCommand {
+    show = sh("echo \"$A|$B|${HOME+home}\"")
+    assert stdout(show) == "||home\n"
+    assert stdout(show.with_env("A", "1").with_env("B", "x=y z")) == "1|x=y z|home\n"
+    # The later change wins.
+    assert stdout(show.with_env("A", "1").with_env("A", "2")) == "2||home\n"
+    assert stdout(show.with_env("A", "1").without_env("A")) == "||home\n"
+    assert stdout(show.without_env("A").with_env("A", "1")) == "1||home\n"
+    assert stdout(show.without_env("HOME")) == "||\n"
+    # clear_env drops the changes before it.
+    assert stdout(show.with_env("A", "1").clear_env().with_env("B", "2")) == "|2|\n"
+    assert stdout(Command.new("/usr/bin/env", []).clear_env()) == ""
+    assert stdout(Command.new("/usr/bin/env", []).clear_env().with_env("A", "1")) == "A=1\n"
+  }
+}
+
+# ---- Standard input and output ----
+
+@test
+fn standard_input() {
+  with SystemCommand {
+    cat = Command.new("cat", [])
+    assert stdout(cat) == ""
+    assert stdout(cat.with_stdin(Bytes.encode_utf8("a\nb"))) == "a\nb"
+  }
+}
+
+fn repeat(b: Bytes, doublings: Int) -> Bytes {
+  if doublings == 0 { b } else { repeat(Bytes.append(b, b), doublings - 1) }
+}
+
+@test
+fn a_large_input_and_output() {
+  with SystemCommand {
+    cmd <- Command
+    # 16 bytes, doubled 18 times: 4 MiB.
+    input = repeat(Bytes.encode_utf8("0123456789abcde\n"), 18)
+    out = cmd.run(Command.new("cat", []).with_stdin(input))
+    assert out.stdout == input
+  }
+}
+
+@test
+fn input_that_the_program_does_not_read() {
+  with SystemCommand {
+    input = repeat(Bytes.encode_utf8("0123456789abcde\n"), 16)
+    assert outcome(sh("exit 4").with_stdin(input)) == "Exited(code: 4)||"
+    assert outcome(sh("exec <&-; echo closed").with_stdin(input)) == "Exited(code: 0)|closed\n|"
+  }
+}
+
+@test
+fn large_output_on_both_streams() {
+  with SystemCommand {
+    cmd <- Command
+    # Each is far more than a pipe holds, in turn and at once.
+    in_turn = "head -c 4000000 /dev/zero >&2; head -c 5000000 /dev/zero"
+    at_once = "head -c 4000000 /dev/zero >&2 & head -c 5000000 /dev/zero; wait"
+    [in_turn, at_once, "#{in_turn}; #{in_turn}"].each(|script| {
+      out = cmd.run(sh(script))
+      assert out.success()
+      times = Bytes.size(out.stdout) / 5000000
+      assert Bytes.size(out.stdout) == 5000000 * times
+      assert Bytes.size(out.stderr) == 4000000 * times
+      assert times >= 1
+    })
+  }
+}
+
+@test
+fn max_output() {
+  with SystemCommand {
+    assert outcome(sh("printf 12345; printf 12345 >&2").with_max_output(5))
+      == "Exited(code: 0)|12345|12345"
+    assert outcome(sh("printf 123456").with_max_output(5)) == "OutputTooLarge /bin/sh 5"
+    assert outcome(sh("printf 123456 >&2").with_max_output(5)) == "OutputTooLarge /bin/sh 5"
+    # A program that does not end by itself is stopped, with what it started.
+    assert outcome(sh("yes | cat").with_max_output(100000)) == "OutputTooLarge /bin/sh 100000"
+  }
+}
+
+@test
+fn too_much_output_stops_the_program() {
+  with SystemCommand, SystemClock {
+    script = "sleep 100 & echo $! > large; echo $$ >> large; yes"
+    assert outcome(sh(script).in_dir(ROOT).with_max_output(1000)) == "OutputTooLarge /bin/sh 1000"
+    assert_gone("large", 2)
+  }
+}
+
+@test
+fn sigpipe_is_not_ignored_in_the_program() {
+  with SystemCommand {
+    assert outcome(sh("yes | head -n 1")) == "Exited(code: 0)|y\n|"
+  }
+}
+
+@test
+fn the_program_does_not_hold_the_terminal() {
+  with SystemCommand {
+    assert outcome(sh("(: < /dev/tty) 2> /dev/null || echo none")) == "Exited(code: 0)|none\n|"
+  }
+}
+
+# ---- Other tasks ----
+
+@test
+fn other_tasks_run_while_it_waits() {
+  with SystemCommand, SystemClock {
+    cmd <- Command
+    clock <- Clock
+    # The program ends only when the other task has made the file.
+    wait = "while ! [ -e go ]; do sleep 0.01; done; echo went"
+    (out, _) = Task.both(|| cmd.run(sh(wait).in_dir(ROOT)), || {
+      clock.sleep(20)
+      cmd.run(sh("touch go").in_dir(ROOT))
+    })
+    assert text(out.stdout) == "went\n"
+  }
+}
+
+@test
+fn many_at_once() {
+  with SystemCommand {
+    cmd <- Command
+    numbers = List.range(0, 40)
+    # A program that got the pipes of another would keep its `cat` from seeing the end.
+    outputs = Task.map(
+      numbers,
+      |n| text(cmd.run(Command.new("cat", []).with_stdin(Bytes.encode_utf8("#{n}"))).stdout),
+    )
+    assert outputs == numbers.map(|n| "#{n}")
+  }
+}
+
+# ---- Interruption ----
+
+## Fails unless each of the `count` processes whose ids are in the file `name` has ended. A process
+## whose parent has ended is collected by the system, which may take a moment.
+fn assert_gone(name: String, count: Int) -> ()
+  fails ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { Command } {
+  script = [
+    "[ $(wc -l < #{name}) -eq #{count} ] || { cat #{name}; exit 1; }",
+    "for pid in $(cat #{name}); do",
+    "  n=0",
+    "  while kill -0 $pid 2> /dev/null; do",
+    "    n=$((n + 1))",
+    "    [ $n -lt 50 ] || { echo $pid is left; exit 1; }",
+    "    sleep 0.02",
+    "  done",
+    "done",
+  ].join("\n")
+  assert stdout(sh(script).in_dir(ROOT)) == ""
+}
+
+## Runs `script` in ROOT until it has made the file `ready`, then interrupts it. Returns the
+## milliseconds that took.
+fn interrupt(script: String, ready: String) -> Int64
+  fails ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { Async, Command, Clock } {
+  cmd <- Command
+  clock <- Clock
+  before = with tasks = Task.Group {
+    tasks.start(|| cmd.run(sh(script).in_dir(ROOT)))
+    cmd.run(sh("while ! [ -e #{ready} ]; do sleep 0.01; done").in_dir(ROOT))
+    clock.now().to_unix_milliseconds()
+  }
+  clock.now().to_unix_milliseconds() - before
+}
+
+@test
+fn interruption_stops_the_program_and_what_it_started() {
+  with SystemCommand, SystemClock {
+    # The second one does not hold the output of the program.
+    script = [
+      "sleep 100 & echo $! > some",
+      "sleep 100 > /dev/null 2>&1 & echo $! >> some",
+      "echo $$ >> some; mv some stopped; wait",
+    ].join("\n")
+    took = interrupt(script, "stopped")
+    assert took < Int64.from_int(1900)
+    assert_gone("stopped", 3)
+  }
+}
+
+@test
+fn interruption_kills_what_ignores_sigterm() {
+  with SystemCommand, SystemClock {
+    script = [
+      "trap '' TERM",
+      "sleep 100 & echo $! > more",
+      "echo $$ >> more; mv more stubborn",
+      "while :; do sleep 100; done",
+    ].join("\n")
+    took = interrupt(script, "stubborn")
+    assert took >= Int64.from_int(1900)
+    assert_gone("stubborn", 2)
+  }
+}
+
+@test
+fn interruption_kills_a_grandchild_that_ignores_sigterm() {
+  with SystemCommand, SystemClock {
+    # The program itself ends at SIGTERM.
+    script = [
+      "(trap '' TERM; exec sleep 100) > /dev/null 2>&1 & echo $! > other",
+      "echo $$ >> other; sleep 0.1; mv other grandchild; wait",
+    ].join("\n")
+    took = interrupt(script, "grandchild")
+    assert took >= Int64.from_int(1900)
+    assert_gone("grandchild", 2)
+  }
+}
+
+@test
+fn interruption_waits_for_the_cleanup_of_the_program() {
+  with SystemCommand, SystemClock {
+    script = "trap 'sleep 0.2; echo done > cleaned; exit' TERM; touch trapped; while :; do sleep 0.01; done"
+    interrupt(script, "trapped")
+    assert stdout(Command.new("cat", ["cleaned"]).in_dir(ROOT)) == "done\n"
+  }
+}
+
+## Another effect whose handler runs a program, as a build step does.
+effect Step {
+  suspend fn step() -> Int fails ProgramNotFound | OutputTooLarge | CommandFailure
+}
+
+handler ShellStep: Step {
+  suspend fn step(resume) {
+    cmd <- Command
+    out = cmd.run(sh("echo $$ > step.tmp; mv step.tmp step; exec sleep 100").in_dir(ROOT))
+    resume(Bytes.size(out.stdout))
+  }
+}
+
+@test
+fn interruption_through_another_handler() {
+  with SystemCommand, SystemClock, ShellStep {
+    cmd <- Command
+    step <- Step
+    with tasks = Task.Group {
+      tasks.start(|| step.step())
+      cmd.run(sh("while ! [ -e step ]; do sleep 0.01; done").in_dir(ROOT))
+    }
+    # The program itself has been collected, not only signalled, when the group has ended.
+    assert outcome(sh("kill -0 $(cat step) 2> /dev/null").in_dir(ROOT)) == "Exited(code: 1)||"
+  }
+}
+
+@test
+fn timeout() {
+  with SystemCommand, SystemClock {
+    cmd <- Command
+    assert Task.timeout(50, || cmd.run(sh("sleep 100"))) == None
+    assert Task.timeout(60000, || cmd.run(sh("echo a")).success()) == Some(True)
+  }
+}
+
+@test
+fn process_provides_it() {
+  with Process {
+    assert outcome(sh("echo a")) == "Exited(code: 0)|a\n|"
+  }
+}

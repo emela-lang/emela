@@ -297,6 +297,47 @@ enum Std.Tcp.SystemTcp {
   SystemTcp(registry: Std.Tcp.Registry)
 }
 
+enum Std.Command.Request {
+  Request(program: String, args: List[String], dir: Option[String], inherit_env: Bool, env: List[Std.Command.EnvChange], stdin: Bytes, max_output: Int)
+}
+
+enum Std.Command.EnvChange {
+  Set(name: String, value: String)
+  Unset(name: String)
+}
+
+enum Std.Command.ExitStatus {
+  Exited(code: Int)
+  Signaled(signal: Int)
+}
+
+enum Std.Command.Output {
+  Output(status: Std.Command.ExitStatus, stdout: Bytes, stderr: Bytes)
+}
+
+error enum Std.Command.ProgramNotFound {
+  ProgramNotFound(program: String)
+}
+
+error enum Std.Command.OutputTooLarge {
+  OutputTooLarge(program: String, limit: Int)
+}
+
+error enum Std.Command.CommandFailure {
+  CommandFailure(program: String, message: String)
+}
+
+external enum Std.Command.Child {
+}
+
+enum Std.Command.SystemChildProcess {
+  SystemChildProcess(child: Std.Command.Child)
+}
+
+enum Std.Command.CommandScript {
+  CommandScript(answers: List[(String, List[String], Std.Command.Output)], received: List[Std.Command.Request])
+}
+
 enum Std.Cause.Cause[A] {
   Cause(failure: fn() -> Never fails ev (E {A}, R {}))
 }
@@ -517,6 +558,14 @@ fn (A, B): Eq.eq[A, B](self%0: (A, B), other%1: (A, B)) -> Bool {
   match self%0 {
     (a0%2, a1%3) -> match other%1 {
       (b0%4, b1%5) -> (Eq.eq[A](a0%2, b0%4) &&[Bool] Eq.eq[B](a1%3, b1%5))
+    }
+  }
+}
+
+fn (A, B, C): Eq.eq[A, B, C](self%0: (A, B, C), other%1: (A, B, C)) -> Bool {
+  match self%0 {
+    (a0%2, a1%3, a2%4) -> match other%1 {
+      (b0%5, b1%6, b2%7) -> (Eq.eq[A](a0%2, b0%5) &&[Bool] (Eq.eq[B](a1%3, b1%6) &&[Bool] Eq.eq[C](a2%4, b2%7)))
     }
   }
 }

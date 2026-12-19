@@ -18,6 +18,7 @@
 # returns the text taken (or the message of a failure). The three are called one after another
 # with no suspension in between, so no other fiber can take from the buffer in the middle.
 
+import Std.Command.{SystemCommand}
 import Std.Env.{SystemEnv}
 import Std.FileSystem.{SystemFileSystem}
 import Std.Platform.{Platform}
@@ -281,9 +282,9 @@ fn append_stderr(text: String) -> () uses { State[StderrText] } {
 # ---- Process ----
 
 ## Platform and the System handlers that need a process: the arguments, the standard streams, the
-## environment variables, the file system and TCP. Requires Async and ProcessHost (`[effect.host]`),
-## which `main`, tests and `Http.serve` are given. A program that uses none of these writes
-## `with Platform { ... }` instead.
+## environment variables, the file system, TCP and running other programs. Requires Async and
+## ProcessHost (`[effect.host]`), which `main`, tests and `Http.serve` are given. A program that uses
+## none of these writes `with Platform { ... }` instead.
 pub layer Process {
   Platform
   SystemArgs
@@ -293,6 +294,7 @@ pub layer Process {
   SystemEnv
   SystemFileSystem
   SystemTcp
+  SystemCommand
 }
 
 # ---- ExitCode ----

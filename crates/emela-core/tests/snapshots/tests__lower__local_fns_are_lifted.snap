@@ -287,6 +287,47 @@ enum Std.Tcp.SystemTcp {
   SystemTcp(registry: Std.Tcp.Registry)
 }
 
+enum Std.Command.Request {
+  Request(program: String, args: List[String], dir: Option[String], inherit_env: Bool, env: List[Std.Command.EnvChange], stdin: Bytes, max_output: Int)
+}
+
+enum Std.Command.EnvChange {
+  Set(name: String, value: String)
+  Unset(name: String)
+}
+
+enum Std.Command.ExitStatus {
+  Exited(code: Int)
+  Signaled(signal: Int)
+}
+
+enum Std.Command.Output {
+  Output(status: Std.Command.ExitStatus, stdout: Bytes, stderr: Bytes)
+}
+
+error enum Std.Command.ProgramNotFound {
+  ProgramNotFound(program: String)
+}
+
+error enum Std.Command.OutputTooLarge {
+  OutputTooLarge(program: String, limit: Int)
+}
+
+error enum Std.Command.CommandFailure {
+  CommandFailure(program: String, message: String)
+}
+
+external enum Std.Command.Child {
+}
+
+enum Std.Command.SystemChildProcess {
+  SystemChildProcess(child: Std.Command.Child)
+}
+
+enum Std.Command.CommandScript {
+  CommandScript(answers: List[(String, List[String], Std.Command.Output)], received: List[Std.Command.Request])
+}
+
 enum Std.Cause.Cause[A] {
   Cause(failure: fn() -> Never fails ev (E {A}, R {}))
 }

@@ -1,0 +1,87 @@
+import Std.Bytes.{Bytes}
+import Std.Command.{
+  Command,
+  CommandScript,
+  EnvChange,
+  Exited,
+  Output,
+  ProgramNotFound,
+  Set,
+  Signaled,
+  TestCommand,
+  Unset,
+}
+import Std.State
+
+fn main() {}
+
+fn output(code: Int, stdout: String) -> Output {
+  Output(status: Exited(code:), stdout: Bytes.encode_utf8(stdout), stderr: Bytes.empty())
+}
+
+@test
+fn new_has_the_defaults() {
+  r = Command.new("git", ["status"])
+  assert r.program == "git"
+  assert r.args == ["status"]
+  assert r.dir == None
+  assert r.inherit_env
+  assert r.env == []
+  assert r.stdin == Bytes.empty()
+  assert r.max_output == 64 * 1024 * 1024
+}
+
+@test
+fn the_builders_change_one_field() {
+  r = Command.new("a", []).in_dir("d").with_stdin(Bytes.encode_utf8("i")).with_max_output(7)
+  assert r.dir == Some("d")
+  assert r.stdin == Bytes.encode_utf8("i")
+  assert r.max_output == 7
+  e = r.with_env("A", "1").without_env("B")
+  assert e.env == [Set(name: "A", value: "1"), Unset(name: "B")]
+  assert e.inherit_env
+  c = e.clear_env().with_env("C", "2")
+  assert c.env == [Set(name: "C", value: "2")]
+  assert !c.inherit_env
+  assert c.dir == Some("d")
+}
+
+@test
+fn success_is_exit_code_0() {
+  assert output(0, "").success()
+  assert !output(1, "").success()
+  assert !Output(status: Signaled(signal: 15), ..output(0, "")).success()
+}
+
+@test
+fn answers_by_program_and_arguments() {
+  script = CommandScript(
+    answers: [
+      ("git", ["branch"], output(0, "main")),
+      ("git", ["branch"], output(0, "second")),
+      ("git", [], output(1, "usage")),
+    ],
+    received: [],
+  )
+  (_, after) = State.run(script, || {
+    with TestCommand {
+      cmd <- Command
+      assert cmd.run(Command.new("git", ["branch"]).in_dir("x")) == output(0, "main")
+      assert cmd.run(Command.new("git", [])) == output(1, "usage")
+      missing = {
+        cmd.run(Command.new("git", ["log"]))
+        "answered"
+      } escape {
+        ProgramNotFound(program:) -> program
+      }
+      assert missing == "git"
+    }
+  })
+  assert after.received
+    == [
+      Command.new("git", ["branch"]).in_dir("x"),
+      Command.new("git", []),
+      Command.new("git", ["log"]),
+    ]
+  assert after.answers == script.answers
+}

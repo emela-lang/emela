@@ -71,7 +71,7 @@ fn main() {
 ```
 
 - Several handlers in one `with`, separated by commas. A later handler for the same effect wins.
-- `with Process { ... }` opens the system handlers a CLI needs (console, args, stdin, files, env, TCP). `with Platform { ... }` opens the ones that don't need a process.
+- `with Process { ... }` opens the system handlers a CLI needs (console, args, stdin, files, env, TCP, running other programs). `with Platform { ... }` opens the ones that don't need a process.
 - `layer Name { H1 H2 }` names a bundle of handlers, opened like a handler.
 
 ## State

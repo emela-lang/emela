@@ -1,0 +1,335 @@
+# The Command effect and its handlers (the platform and test layers of `[lib.layers]`).
+#
+# Runs another program and waits until it ends. Use it as `cmd <- Command` and
+# `cmd.run(Command.new("git", ["status"]))`, and provide it with `with SystemCommand { ... }`, or
+# with `with Process { ... }` from `Std.Process`. No shell is involved: the arguments reach the
+# program as they are.
+#
+# The lifetime of the program is inside the call of `run`. `run` opens SystemChildProcess
+# (below) around its wait, and its release stops a program that is still running and waits
+# for its end. A release runs however the wait ends and is not interrupted (`[task.interrupt]`),
+# so neither an interruption nor OutputTooLarge leaves the program behind.
+#
+# The host gives back a `Child` that holds the result, since an external function cannot fail or
+# take a List (`[ext.boundary]`, `[ext.exception]`): `run` hands the request over piece by piece,
+# and takes the result apart with the functions below. On C, Emela does not free host values
+# (`[ext.host-type]`), so `host_stop` frees the Child at the end.
+#
+# There is no `wasm` binding: WASI 0.3 cannot start a program.
+
+import Std.Bytes.{Bytes}
+import Std.State.{State}
+
+## The program to run and how. Build it with `new` and the functions below.
+##
+## `program` is looked up in the PATH of the environment given to it, unless it contains a `/`:
+## then it is the path of the file. A relative path, in `program` or in PATH, is resolved from the
+## directory the program runs in.
+pub type Request(
+  program: String,
+  args: List[String],
+  dir: Option[String],
+  inherit_env: Bool,
+  env: List[EnvChange],
+  stdin: Bytes,
+  max_output: Int,
+)
+  derive Eq, Show
+
+## A change to the environment variables given to the program, applied in order.
+pub enum EnvChange {
+  ## Adds the variable or replaces its value.
+  Set(name: String, value: String)
+  ## Removes the variable. Does nothing if it is not set.
+  Unset(name: String)
+}
+  derive Eq, Show
+
+## How the program ended.
+pub enum ExitStatus {
+  ## The program exited with this code.
+  Exited(code: Int)
+  ## The program was ended by this signal (POSIX signal number).
+  Signaled(signal: Int)
+}
+  derive Eq, Show
+
+## How the program ended and what it wrote.
+pub type Output(status: ExitStatus, stdout: Bytes, stderr: Bytes) derive Eq, Show
+
+## No program of that name: not on PATH, or no file at the path.
+pub error ProgramNotFound(program: String) derive Show
+## The program wrote more than `max_output` bytes to standard output or standard error. The
+## program has been stopped.
+pub error OutputTooLarge(program: String, limit: Int) derive Show
+## The program could not be started or waited for (permission, too many processes, ...).
+## `message` is the host's text.
+pub error CommandFailure(program: String, message: String) derive Show
+
+## Runs programs and waits for them.
+pub effect Command {
+  ## Starts `request.program` and waits until it has ended and its standard output and standard
+  ## error are closed. An exit code other than 0 is not a failure: look at `status`, or use
+  ## `success`.
+  suspend fn run(request: Request) -> Output
+    fails ProgramNotFound | OutputTooLarge | CommandFailure
+}
+
+## 64 MiB.
+const DEFAULT_MAX_OUTPUT: Int = 67108864
+
+## Runs `program` with `args` in the directory and with the environment of this process, with an
+## empty standard input, and up to 64 MiB of output.
+pub fn new(program: String, args: List[String]) -> Request {
+  Request(
+    program:,
+    args:,
+    dir: None,
+    inherit_env: True,
+    env: [],
+    stdin: Bytes.empty(),
+    max_output: DEFAULT_MAX_OUTPUT,
+  )
+}
+
+## Run the program in the directory `dir`.
+pub fn in_dir(request: Request, dir: String) -> Request {
+  Request(dir: Some(dir), ..request)
+}
+
+## Give the program the environment variable `name` with `value`.
+pub fn with_env(request: Request, name: String, value: String) -> Request {
+  Request(env: request.env.append([Set(name:, value:)]), ..request)
+}
+
+## Do not give the program the environment variable `name`.
+pub fn without_env(request: Request, name: String) -> Request {
+  Request(env: request.env.append([Unset(name:)]), ..request)
+}
+
+## Start from an empty environment instead of this process's. The changes made to the environment
+## so far are dropped too, so only the variables set afterwards are given to the program.
+pub fn clear_env(request: Request) -> Request {
+  Request(inherit_env: False, env: [], ..request)
+}
+
+## Write `input` to the standard input of the program, then close it.
+pub fn with_stdin(request: Request, input: Bytes) -> Request {
+  Request(stdin: input, ..request)
+}
+
+## Fail with OutputTooLarge once the program has written more than `bytes` bytes to standard
+## output, or to standard error.
+pub fn with_max_output(request: Request, bytes: Int) -> Request {
+  Request(max_output: bytes, ..request)
+}
+
+## True when the program exited with code 0.
+pub fn success(output: Output) -> Bool {
+  output.status == Exited(code: 0)
+}
+
+# ---- SystemCommand ----
+
+## A program to run, then the program running, then its result.
+@external
+type Child
+
+## A program with the environment of this process, or an empty one.
+@external(js, "./command.mjs", "prepare")
+@external(c, "./command.c", "emela_command_prepare")
+fn host_prepare(program: String, inherit_env: Bool, max_output: Int) -> Child uses { ProcessHost }
+
+@external(js, "./command.mjs", "addArg")
+@external(c, "./command.c", "emela_command_add_arg")
+fn host_add_arg(child: Child, arg: String) -> () uses { ProcessHost }
+
+@external(js, "./command.mjs", "setDir")
+@external(c, "./command.c", "emela_command_set_dir")
+fn host_set_dir(child: Child, dir: String) -> () uses { ProcessHost }
+
+@external(js, "./command.mjs", "setEnv")
+@external(c, "./command.c", "emela_command_set_env")
+fn host_set_env(child: Child, name: String, value: String) -> () uses { ProcessHost }
+
+@external(js, "./command.mjs", "unsetEnv")
+@external(c, "./command.c", "emela_command_unset_env")
+fn host_unset_env(child: Child, name: String) -> () uses { ProcessHost }
+
+## Starts the program and completes once it has ended and closed its output, or once there is an
+## error.
+@external(js, "./command.mjs", "run")
+@external(c, "./command.c", "emela_command_run")
+suspend fn host_run(child: Child, stdin: Bytes) -> () uses { ProcessHost }
+
+## Stops the program and the rest of its process group if `host_run` did not see its end, and
+## completes once they have ended. The Child cannot be used afterwards.
+@external(js, "./command.mjs", "stop")
+@external(c, "./command.c", "emela_command_stop")
+suspend fn host_stop(child: Child) -> () uses { ProcessHost }
+
+## The name of the error to fail with, or `""` when the program ended.
+@external(js, "./command.mjs", "error")
+@external(c, "./command.c", "emela_command_error")
+fn child_error(child: Child) -> String uses { ProcessHost }
+
+## The host's message for CommandFailure.
+@external(js, "./command.mjs", "message")
+@external(c, "./command.c", "emela_command_message")
+fn child_message(child: Child) -> String uses { ProcessHost }
+
+## The signal that ended the program, or 0 when it exited.
+@external(js, "./command.mjs", "signal")
+@external(c, "./command.c", "emela_command_signal")
+fn child_signal(child: Child) -> Int uses { ProcessHost }
+
+@external(js, "./command.mjs", "exitCode")
+@external(c, "./command.c", "emela_command_exit_code")
+fn child_exit_code(child: Child) -> Int uses { ProcessHost }
+
+## What the program wrote to standard output. Call it once: on C it hands the bytes over.
+@external(js, "./command.mjs", "stdout")
+@external(c, "./command.c", "emela_command_stdout")
+fn take_stdout(child: Child) -> Bytes uses { ProcessHost }
+
+## The same for standard error.
+@external(js, "./command.mjs", "stderr")
+@external(c, "./command.c", "emela_command_stderr")
+fn take_stderr(child: Child) -> Bytes uses { ProcessHost }
+
+## A Child that lives until the end of the with.
+effect ChildProcess {
+  fn child() -> Child
+}
+
+## Its release stops the program if it still runs.
+handler SystemChildProcess(child: Child): ChildProcess {
+  init(child: Child) { Self(child: child) }
+
+  release { host_stop(self.child) }
+
+  fn child() { self.child }
+}
+
+## Whether `text` holds U+0000, which neither an argument nor the environment of a process can.
+fn has_nul(text: String) -> Bool {
+  text.contains("\u{0}")
+}
+
+fn env_name(change: EnvChange) -> String {
+  change match {
+    Set(name:, ..) -> name
+    Unset(name:)   -> name
+  }
+}
+
+fn env_has_nul(change: EnvChange) -> Bool {
+  change match {
+    Set(name:, value:) -> has_nul(name) || has_nul(value)
+    Unset(name:)       -> has_nul(name)
+  }
+}
+
+## Refuses what no host can start, with the same message on every target.
+fn check_request(request: Request) -> () fails CommandFailure {
+  program = request.program
+  if request.max_output < 1 {
+    fail CommandFailure(program:, message: "max_output is #{request.max_output}, less than 1")
+  }
+  strings = [program, request.dir.or(""), ..request.args]
+  if strings.any(has_nul) || request.env.any(env_has_nul) {
+    fail CommandFailure(program:, message: "a string of the request contains U+0000")
+  }
+  request.env.map(env_name).find(|name| name == "" || name.contains("=")) match {
+    Some(name) -> fail CommandFailure(
+      program:,
+      message: "`#{name}` is not the name of an environment variable",
+    )
+    None -> ()
+  }
+}
+
+fn prepare(request: Request) -> Child uses { External, ProcessHost } {
+  child = host_prepare(request.program, request.inherit_env, request.max_output)
+  request.args.each(|arg| host_add_arg(child, arg))
+  request.dir match {
+    Some(dir) -> host_set_dir(child, dir)
+    None      -> ()
+  }
+  request.env.each(|change| {
+    change match {
+      Set(name:, value:) -> host_set_env(child, name, value)
+      Unset(name:)       -> host_unset_env(child, name)
+    }
+  })
+  child
+}
+
+## The result of a Child after `host_run`.
+fn collect(child: Child, request: Request) -> Output
+  fails ProgramNotFound | OutputTooLarge | CommandFailure
+  uses { External, ProcessHost } {
+  program = request.program
+  child_error(child) match {
+    ""                -> ()
+    "ProgramNotFound" -> fail ProgramNotFound(program:)
+    "OutputTooLarge"  -> fail OutputTooLarge(program:, limit: request.max_output)
+    _                 -> fail CommandFailure(program:, message: child_message(child))
+  }
+  signal = child_signal(child)
+  status = if signal == 0 { Exited(code: child_exit_code(child)) } else { Signaled(signal:) }
+  Output(status:, stdout: take_stdout(child), stderr: take_stderr(child))
+}
+
+## Runs the programs of the host: `node:child_process` on JS and `posix_spawn` on native, on macOS
+## and Linux. Each program runs in a session and a process group of its own, which the programs it
+## starts belong to as well. When the waiting fiber is interrupted, or the output is too large, the
+## group gets SIGTERM, and SIGKILL if some of it is left after 2 seconds; `run` ends after they
+## have ended. The standard input of this process is not given to the program. Requires Async. Has
+## no state.
+pub handler SystemCommand: Command {
+  suspend fn run(request, resume) {
+    check_request(request)
+    output = with process = SystemChildProcess(prepare(request)) {
+      child = process.child()
+      host_run(child, request.stdin)
+      collect(child, request)
+    }
+    resume(output)
+  }
+}
+
+# ---- TestCommand ----
+
+## The answers TestCommand gives, and the requests it received in order.
+pub type CommandScript(answers: List[(String, List[String], Output)], received: List[Request])
+  derive Eq, Show
+
+## The test handler. The script is `State[CommandScript]`, so use it inside `State.run`:
+##
+## ```emela
+## ok = Output(status: Exited(code: 0), stdout: Bytes.encode_utf8("main\n"), stderr: Bytes.empty())
+## script = CommandScript(answers: [("git", ["branch"], ok)], received: [])
+## (out, after) = State.run(script, || with TestCommand {
+##   cmd <- Command
+##   cmd.run(Command.new("git", ["branch"]))
+## })
+## ```
+##
+## `run` adds the request to `received` and resumes at once with the first answer whose program and
+## arguments are those of the request. It fails with ProgramNotFound if there is none, and never
+## with OutputTooLarge or CommandFailure.
+pub handler TestCommand: Command {
+  suspend fn run(request, resume) {
+    st <- State[CommandScript]
+    script = st.get()
+    st.set(CommandScript(received: script.received.append([request]), ..script))
+    answer = script.answers.find(|(program, args, _)| {
+      program == request.program && args == request.args
+    })
+    answer match {
+      Some((_, _, output)) -> resume(output)
+      None                 -> fail ProgramNotFound(program: request.program)
+    }
+  }
+}

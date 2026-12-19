@@ -66,6 +66,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../lib/std/file_system.emel"),
     ),
     ("Std.Tcp", include_str!("../lib/std/tcp.emel")),
+    ("Std.Command", include_str!("../lib/std/command.emel")),
     ("Std.Platform", include_str!("../lib/std/platform.emel")),
     ("Std.Cause", include_str!("../lib/std/cause.emel")),
     ("Std.Deferred", include_str!("../lib/std/deferred.emel")),
@@ -90,6 +91,7 @@ const HOST_FILES: &[(&str, &str)] = &[
         include_str!("../lib/std/file_system.mjs"),
     ),
     ("std/tcp.mjs", include_str!("../lib/std/tcp.mjs")),
+    ("std/command.mjs", include_str!("../lib/std/command.mjs")),
     ("std/console.c", include_str!("../lib/std/console.c")),
     ("std/random.c", include_str!("../lib/std/random.c")),
     ("std/env.c", include_str!("../lib/std/env.c")),
@@ -100,6 +102,7 @@ const HOST_FILES: &[(&str, &str)] = &[
         include_str!("../lib/std/file_system.c"),
     ),
     ("std/tcp.c", include_str!("../lib/std/tcp.c")),
+    ("std/command.c", include_str!("../lib/std/command.c")),
 ];
 
 /// The directory under `lib/` holding a bundled source: `std` for std modules, `core` otherwise.
@@ -306,6 +309,7 @@ mod tests {
             "Std.Clock",
             "Std.FileSystem",
             "Std.Tcp",
+            "Std.Command",
             "Std.Path",
             "Std.State",
             "Std.Platform",
@@ -321,6 +325,7 @@ mod tests {
             ("Std.Env", &["SystemEnv"]),
             ("Std.FileSystem", &["SystemFileSystem", "TestFileSystem"]),
             ("Std.Tcp", &["SystemTcp"]),
+            ("Std.Command", &["SystemCommand", "TestCommand"]),
         ] {
             for h in handlers {
                 // `pub handler H: E`, or `pub handler H(fields): E` for a handler with state.

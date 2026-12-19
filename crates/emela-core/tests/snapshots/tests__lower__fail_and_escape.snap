@@ -106,6 +106,18 @@ error enum Std.Tcp.TcpFailure {
   TcpFailure(message: String)
 }
 
+error enum Std.Command.ProgramNotFound {
+  ProgramNotFound(program: String)
+}
+
+error enum Std.Command.OutputTooLarge {
+  OutputTooLarge(program: String, limit: Int)
+}
+
+error enum Std.Command.CommandFailure {
+  CommandFailure(program: String, message: String)
+}
+
 error enum Std.Semaphore.NoPermits {
   NoPermits
 }

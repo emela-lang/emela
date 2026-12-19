@@ -393,9 +393,9 @@ liftoff
 
 The bundled std lives under `Std` and is imported: the platform effects
 `Std.Console`, `Std.Clock`, `Std.Random`, `Std.Env`, `Std.FileSystem`,
-`Std.Http`, `Std.Tcp` and `Std.Process` (`Args`, `Stdin`, `Stdout`, `Stderr`),
+`Std.Http`, `Std.Tcp`, `Std.Command` and `Std.Process` (`Args`, `Stdin`, `Stdout`, `Stderr`),
 each with its host handler (`SystemConsole`, `SystemClock`, `SystemRandom`,
-`SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`, `SystemArgs`,
+`SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`, `SystemCommand`, `SystemArgs`,
 `SystemStdin`, `SystemStdout`, `SystemStderr`), the layer `Std.Platform.Platform` that bundles the ones every
 host has (`SystemConsole`, `SystemClock`, `SystemRandom`, `SystemHttp`), the
 layer `Std.Process.Process` that adds the ones that need a process,
@@ -403,8 +403,8 @@ layer `Std.Process.Process` that adds the ones that need a process,
 `Std.Map`, `Std.Set`, `Std.Array`, `Std.Bytes`, `Std.Dynamic`, `Std.Shape`,
 `Std.Json`, `Std.Path`, `Std.Instant` and `Std.Duration`, and
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
-`TestClock`, `TestFileSystem`, `TestHttp`, `TestStdin`, `TestStdout` and
-`TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
+`TestClock`, `TestFileSystem`, `TestHttp`, `TestCommand`, `TestStdin`, `TestStdout`
+and `TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
 `String`, `Int`, `Int64`, `Float`, `Bool`, and `UInt8`, `UInt` and `UInt64` with
 the experimental feature `unsigned-int`) need no import.
 Every function is listed in [`spec/library/api.md`](spec/library/api.md);
@@ -702,6 +702,8 @@ Set.from_list(["a", "b"])
 
 - `Std.Tcp` runs on JS only so far: on native and WASM, calling its
   operations is E5001 ([`tcp`](https://github.com/emela-lang/spec/blob/main/proposals/tcp.md) is implemented in steps).
+- `Std.Command` is an experiment ahead of its proposal and may change. It runs on
+  JS and native, on macOS and Linux; on WASM, calling its operation is E5001.
 - `FileSystem` and `Http` handle UTF-8 text only; `Std.Bytes` exists, but they
   do not read or write it yet.
 - Only `Eq`, `Ord`, `Show`, `Encode`, `Decode`, `ObjectKey` and `Shaped` can be
