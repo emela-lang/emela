@@ -4,6 +4,7 @@
 #
 #   ./run-bench.sh [count] [framework ...]
 #
+# BENCHMARKS: which ones (default: the nine for CPU and three for memory).
 # count: runs of each CPU benchmark (default 10). The results go to `results/<label>/`.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,7 +24,7 @@ mkdir -p "$here/results/raw"
 if [ -n "$(ls results)" ]; then mv results "$here/results/raw/previous-$label" && mkdir results; fi
 # shellcheck disable=SC2086
 npm run bench -- --headless --chromeBinary "$chrome" --count "$count" --framework $args \
-  --benchmark 01_ 02_ 03_ 04_ 05_ 06_ 07_ 08_ 09_ 21_ 22_ 25_ >"$here/results/raw/$label.log" 2>&1 ||
+  --benchmark ${BENCHMARKS:-01_ 02_ 03_ 04_ 05_ 06_ 07_ 08_ 09_ 21_ 22_ 25_} >"$here/results/raw/$label.log" 2>&1 ||
   echo "the runner reported errors: grep failed $here/results/raw/$label.log"
 echo "load after: $(uptime)"
 mv results "$here/results/raw/$label"

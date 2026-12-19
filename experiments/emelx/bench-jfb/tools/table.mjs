@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const dir = process.argv[2];
-const order = ["vanillajs", "solid", "svelte", "vue", "react-hooks", "calyx-base", "calyx"];
+const order = ["vanillajs", "solid", "svelte", "vue", "react-hooks", "calyx-base", "calyx", "calyx-loop"];
 const results = fs
   .readdirSync(dir)
   .filter((f) => f.endsWith(".json"))
