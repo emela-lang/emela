@@ -7,6 +7,7 @@ pub(crate) mod documentation;
 pub(crate) mod hints;
 pub(crate) mod hover;
 pub(crate) mod links;
+pub(crate) mod markup;
 pub(crate) mod nav;
 pub(crate) mod signature;
 pub(crate) mod structure;

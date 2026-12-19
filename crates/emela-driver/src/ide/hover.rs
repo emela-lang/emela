@@ -44,6 +44,18 @@ pub(crate) fn hover(
     file: FileId,
     offset: TextSize,
 ) -> Option<HoverInfo> {
+    // An attribute name in markup: the parameter it passes.
+    if let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset)
+        && let Some((name, range)) = tag.name
+    {
+        let (_, ty) = crate::ide::markup::params(program, tag.callee)
+            .into_iter()
+            .find(|(label, _)| *label == name)?;
+        return Some(HoverInfo {
+            range,
+            contents: code(&format!("{name}: {ty}")),
+        });
+    }
     let mut info = hover_type(program, analysis, file, offset);
     let module = analysis.files.iter().find(|(_, f)| **f == file)?.0;
     let hir = &program.hir;

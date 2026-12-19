@@ -76,8 +76,31 @@ pub(crate) fn complete(
     let Some(before) = text.get(..usize::from(offset)) else {
         return Vec::new();
     };
-    if let Some(items) = lexical(analysis, module, before) {
+    let markup = analysis.sources[file]
+        .path()
+        .extension()
+        .is_some_and(|ext| ext == emela_syntax::MARKUP_EXTENSION);
+    if let Some(items) = lexical(analysis, module, before, markup) {
         return items;
+    }
+    // In a start tag of markup, the attributes of the tag's fn not yet written. The children are
+    // passed by the content, not by an attribute.
+    if markup && let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset) {
+        let current = tag.name.map(|(name, _)| name);
+        return crate::ide::markup::params(program, tag.callee)
+            .into_iter()
+            .filter(|(label, _)| {
+                label != "children"
+                    && (Some(label) == current.as_ref() || !tag.written.contains(label))
+            })
+            .map(|(label, ty)| Completion {
+                label,
+                kind: CompletionKind::Label,
+                detail: Some(ty),
+                insert_text: None,
+                documentation: None,
+            })
+            .collect();
     }
     let cx = Context {
         program,
@@ -162,9 +185,19 @@ const LANGUAGES: &[&str] = &["js", "wasm", "c"];
 /// the input with a range ending there, so the innermost open one (the one opened last) tells
 /// whether the cursor is in string text or in the code of an interpolation (`#{ }`). A single-line
 /// string closed by a line break is reported with a range ending at that break, not at the end.
-fn lexical(analysis: &Analysis, module: ModuleId, before: &str) -> Option<Vec<Completion>> {
+fn lexical(
+    analysis: &Analysis,
+    module: ModuleId,
+    before: &str,
+    markup: bool,
+) -> Option<Vec<Completion>> {
     use emela_syntax::{DiagnosticCode, SyntaxKind};
-    let lexed = emela_syntax::lex(before);
+    // In a `.emelx`, `#` in markup text is a character, not a comment.
+    let lexed = if markup {
+        emela_syntax::lex_markup(before)
+    } else {
+        emela_syntax::lex(before)
+    };
     let end = TextSize::of(before);
     let in_comment = lexed
         .tokens

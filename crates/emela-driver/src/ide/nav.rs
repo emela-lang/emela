@@ -40,6 +40,21 @@ pub(crate) fn definition(
     file: FileId,
     offset: TextSize,
 ) -> Option<NavTarget> {
+    // An attribute name in markup: the parameter of the tag's fn.
+    if let Some(tag) = crate::ide::markup::start_tag(program, analysis, file, offset)
+        && let Some((name, _)) = tag.name
+    {
+        let Some(Item::Fn(item)) = program.hir.item(tag.callee) else {
+            return None;
+        };
+        let local = item
+            .sig
+            .params
+            .iter()
+            .map(|p| p.local)
+            .find(|&l| program.hir.locals[l].name == name)?;
+        return destination(analysis, program.hir.locals[local].span);
+    }
     let module = module_of(analysis, file)?;
     match symbol_at(program, module, offset)? {
         Symbol::Def(def) => destination(analysis, program.hir.defs[def].span?),

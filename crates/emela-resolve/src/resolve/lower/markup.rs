@@ -43,6 +43,24 @@ impl Lower<'_, '_> {
         let callee = match &tag {
             Some(tag) => {
                 let res = self.value(&SmolStr::new(tag.text()), tag.text_range(), LOWER_NAME);
+                // The closing tag names the same fn, so navigation and rename reach it too.
+                let close = node
+                    .children()
+                    .find(|c| c.kind() == MARKUP_CLOSE)
+                    .and_then(|c| {
+                        c.children_with_tokens()
+                            .filter_map(SyntaxElement::into_token)
+                            .find(|t| t.kind() == MARKUP_NAME && t.text() == tag.text())
+                    });
+                if let Some(close) = close {
+                    match res {
+                        Res::Def(def) => self.refer(close.text_range(), RefTarget::Def(def)),
+                        Res::Local(local) => {
+                            self.refer(close.text_range(), RefTarget::Local(local))
+                        }
+                        _ => {}
+                    }
+                }
                 self.alloc_expr(ExprKind::Path(res), tag.text_range())
             }
             None => {
@@ -50,7 +68,7 @@ impl Lower<'_, '_> {
                 let start = range.start();
                 let open =
                     TextRange::new(start, (start + rowan::TextSize::of("<>")).min(range.end()));
-                let res = self.value(&SmolStr::new(FRAGMENT_FN), open, LOWER_NAME);
+                let res = self.implicit_value(FRAGMENT_FN, open);
                 self.alloc_expr(ExprKind::Path(res), open)
             }
         };
@@ -159,7 +177,7 @@ impl Lower<'_, '_> {
             _ => ExprKind::Interpolated(lowered),
         };
         let string = self.alloc_expr(string, range);
-        let res = self.value(&SmolStr::new(TEXT_FN), range, LOWER_NAME);
+        let res = self.implicit_value(TEXT_FN, range);
         let callee = self.alloc_expr(ExprKind::Path(res), range);
         self.alloc_expr(
             ExprKind::Call {
@@ -172,6 +190,15 @@ impl Lower<'_, '_> {
             },
             range,
         )
+    }
+
+    /// Looks up a name the markup implies but does not write (`text`, `fragment`). It is not
+    /// recorded as a reference: its range is not the name, so renaming would overwrite the text.
+    fn implicit_value(&mut self, name: &str, range: TextRange) -> Res {
+        let refs = self.r.program.refs.len();
+        let res = self.value(&SmolStr::new(name), range, LOWER_NAME);
+        self.r.program.refs.truncate(refs);
+        res
     }
 
     /// The expression in a `{}` hole.
