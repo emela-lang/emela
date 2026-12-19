@@ -3,6 +3,10 @@
 //! Holds the source table, collects and renders each stage's diagnostics, and runs the emitted JS
 //! on node (or builds the emitted C with cc and runs the executable).
 
+pub use command::compiler::{
+    API_VERSION, EmitRequest, TestSelection, check_response, emit_response, failure_response,
+    line_failure_response,
+};
 pub use command::doctor::{DoctorFormat, doctor};
 pub use diagnostic::code;
 pub use project::dependencies::check_dependency_targets;

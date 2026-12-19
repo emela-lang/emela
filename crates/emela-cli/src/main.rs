@@ -8,9 +8,9 @@
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use emela_driver::{
-    Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, FileSystem,
-    Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Reporter, RunOptions, Runner, SourceDb,
-    Target, TestBackend, TestModule, TestOptions, Typecheck,
+    Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, EmitRequest,
+    FileSystem, Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Reporter, RunOptions, Runner,
+    SourceDb, Target, TestBackend, TestModule, TestOptions, TestSelection, Typecheck,
 };
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -130,6 +130,13 @@ enum Command {
     },
     /// Start the language server over standard input and output
     Lsp,
+    /// Run a stage of the compiler for a build tool and write one JSON object to standard output.
+    /// Unstable: not in the specification
+    #[command(hide = true)]
+    Compiler {
+        #[command(subcommand)]
+        request: CompilerRequest,
+    },
     /// Report whether the programs each build target uses can be found and are new enough
     Doctor {
         /// A path in the project [default: .]
@@ -140,6 +147,40 @@ enum Command {
         /// Output format
         #[arg(long, value_enum, default_value_t = DoctorFormatArg::Text)]
         format: DoctorFormatArg,
+    },
+}
+
+/// The stages `emela compiler` runs ([`emela_driver::emit_response`]). Neither starts another
+/// program: the C compiler and the hosts are left to the build tool.
+#[derive(Subcommand)]
+enum CompilerRequest {
+    /// Report diagnostics without compiling
+    Check {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+    },
+    /// Write the output of the compiler: JS modules, C sources or a WASM component
+    Emit {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+        /// Output directory [default: the one of `emela build`, or of `emela test` with `--tests`]
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// The target [default: `[build].target` of Pome.toml, or js]
+        #[arg(long, value_enum)]
+        target: Option<TargetArg>,
+        /// Report an entry without `main` as `emela run` does
+        #[arg(long, conflicts_with = "tests")]
+        require_main: bool,
+        /// Write a program that runs the functions marked `@test`
+        #[arg(long)]
+        tests: bool,
+        /// Only the tests whose name contains this string
+        #[arg(long, requires = "tests")]
+        filter: Option<String>,
+        /// Compile without the IR optimisation passes
+        #[arg(long)]
+        no_opt: bool,
     },
 }
 
@@ -277,6 +318,7 @@ fn main() -> ExitCode {
         } => doc(path, std, format, out_dir),
         Command::Pome { command } => pome::pome(command),
         Command::Lsp => lsp(),
+        Command::Compiler { request } => compiler(request, experimental),
         Command::Doctor {
             path,
             target,
@@ -345,6 +387,7 @@ fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) 
     let Some(command) = command.filter(|&i| {
         EXPERIMENTAL_COMMANDS
             .iter()
+            .chain(&["compiler"])
             .any(|c| args[i].to_str() == Some(c))
     }) else {
         return (args, Vec::new());
@@ -416,22 +459,29 @@ fn check(path: &Path, experimental: Vec<String>) -> ExitCode {
 /// after printing E2302 for an unknown target in Pome.toml.
 /// Also `None` after printing E2307 when a dependency does not support the target (spec 4.7).
 fn resolve_target(input: &Input, flag: Option<TargetArg>, default: Target) -> Option<Target> {
+    try_resolve_target(input, flag, default)
+        .map_err(|diagnostics| print_diagnostics(&diagnostics, &project_sources(input)))
+        .ok()
+}
+
+/// [`resolve_target`] without printing.
+fn try_resolve_target(
+    input: &Input,
+    flag: Option<TargetArg>,
+    default: Target,
+) -> Result<Target, Vec<Diagnostic>> {
     let target = match flag {
         Some(flag) => flag.select(),
-        None => match emela_driver::project_target(&OsFs, input) {
-            Ok(target) => target.unwrap_or(default),
-            Err(diagnostic) => {
-                print_diagnostics(&[diagnostic], &project_sources(input));
-                return None;
-            }
-        },
+        None => emela_driver::project_target(&OsFs, input)
+            .map_err(|diagnostic| vec![diagnostic])?
+            .unwrap_or(default),
     };
     let unsupported = emela_driver::check_dependency_targets(&input.dependencies, target);
-    if !unsupported.is_empty() {
-        print_diagnostics(&unsupported, &project_sources(input));
-        return None;
+    if unsupported.is_empty() {
+        Ok(target)
+    } else {
+        Err(unsupported)
     }
-    Some(target)
 }
 
 /// An empty source database that shows paths relative to the project, as the diagnostics of the
@@ -796,6 +846,70 @@ fn doctor(path: &Path, target: Option<TargetArg>, format: DoctorFormatArg) -> Ex
     ExitCode::from(code)
 }
 
+/// `emela compiler`: answers one request of a build tool with a JSON object on standard output.
+/// Exits with 1 if the diagnostics have errors; the object is written either way.
+fn compiler(request: CompilerRequest, experimental: Vec<String>) -> ExitCode {
+    let (response, ok) = compiler_response(request, experimental);
+    let _ = writeln!(std::io::stdout().lock(), "{response}");
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(DIAGNOSTIC_FAILURE)
+    }
+}
+
+fn compiler_response(request: CompilerRequest, experimental: Vec<String>) -> (String, bool) {
+    let failure = |diagnostics: &[Diagnostic], sources: &SourceDb| {
+        let response = emela_driver::failure_response(VERSION, diagnostics, sources);
+        (response, false)
+    };
+    let (path, with_tests) = match &request {
+        CompilerRequest::Check { path } => (path, true),
+        CompilerRequest::Emit { path, tests, .. } => (path, *tests),
+    };
+    let path = path_or_current(path.clone());
+    let input = match try_resolve_input(&OsFs, &path, with_tests, experimental) {
+        Ok(input) => input,
+        Err(InputError::Path(diagnostic)) => return failure(&[diagnostic], &SourceDb::new()),
+        Err(InputError::Dependencies(error)) => {
+            let response = emela_driver::line_failure_response(VERSION, &error.to_string());
+            return (response, false);
+        }
+    };
+    match request {
+        CompilerRequest::Check { .. } => emela_driver::check_response(&OsFs, &input, VERSION),
+        CompilerRequest::Emit {
+            out_dir,
+            target,
+            require_main,
+            tests,
+            filter,
+            no_opt,
+            ..
+        } => {
+            let target = match try_resolve_target(&input, target, Target::default()) {
+                Ok(target) => target,
+                Err(diagnostics) => return failure(&diagnostics, &project_sources(&input)),
+            };
+            let out_dir = out_dir.unwrap_or_else(|| {
+                if tests {
+                    emela_driver::default_test_out_dir_for(&input, target)
+                } else {
+                    input.default_out_dir_for(target)
+                }
+            });
+            let request = EmitRequest {
+                target,
+                out_dir,
+                optimize: !no_opt,
+                require_main,
+                tests: tests.then_some(TestSelection { filter }),
+            };
+            emela_driver::emit_response(&OsFs, &input, &request, VERSION)
+        }
+    }
+}
+
 fn lsp() -> ExitCode {
     // Use the same frontend as `check` so the diagnostics are the same.
     match emela_lsp::run_stdio(VERSION, Typecheck::default) {
@@ -817,25 +931,42 @@ fn resolve_input(
     tests: bool,
     experimental: Vec<String>,
 ) -> Option<Input> {
-    let mut input = match Input::resolve(fs, path) {
-        Ok(input) if tests => input.with_tests(fs),
-        Ok(input) => input,
-        Err(diagnostic) => {
+    match try_resolve_input(fs, path, tests, experimental) {
+        Ok(input) => Some(input),
+        Err(InputError::Path(diagnostic)) => {
             print_diagnostics(&[diagnostic], &SourceDb::new());
-            return None;
+            None
         }
-    };
-    input.experimental = experimental;
-    if !input.single_file {
-        match pome::dependencies(&input.base, tests) {
-            Ok(dependencies) => input.dependencies = dependencies,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return None;
-            }
+        Err(InputError::Dependencies(error)) => {
+            eprintln!("error: {error}");
+            None
         }
     }
-    Some(input)
+}
+
+/// Why [`try_resolve_input`] has no input.
+enum InputError {
+    Path(Diagnostic),
+    Dependencies(emela_pome::project::PomeError),
+}
+
+/// [`resolve_input`] without printing.
+fn try_resolve_input(
+    fs: &dyn FileSystem,
+    path: &Path,
+    tests: bool,
+    experimental: Vec<String>,
+) -> Result<Input, InputError> {
+    let mut input = Input::resolve(fs, path).map_err(InputError::Path)?;
+    if tests {
+        input = input.with_tests(fs);
+    }
+    input.experimental = experimental;
+    if !input.single_file {
+        input.dependencies =
+            pome::dependencies(&input.base, tests).map_err(InputError::Dependencies)?;
+    }
+    Ok(input)
 }
 
 /// [`CoreC`] with progress while the C compiler runs: the only slow step of a native build.

@@ -5,6 +5,7 @@
 
 mod cli;
 mod command_signals;
+mod compiler_command;
 mod direct_entry;
 mod doc_command;
 mod doctor_command;
