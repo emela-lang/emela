@@ -30,7 +30,7 @@ use crate::target::Target;
 
 /// The version of the answers. It goes up when a key is removed or changes its meaning; a new key
 /// leaves it as it is.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 
 /// What to write (`emela compiler emit`).
 #[derive(Debug, Clone)]
@@ -96,8 +96,9 @@ pub fn emit_response(
             "dir": request.out_dir,
             "entry": emitted.output.entry,
             "files": emitted.output.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
-            "digest": is_self_contained(&emitted.output, c.sources())
+            "digest": (!has_host_files(&emitted.output, c.sources()))
                 .then(|| digest(&emitted.output)),
+            "packages": packages(&emitted.output),
             "http_service": emitted.http_service,
             "cc": cc,
             "tests": emitted.tests,
@@ -106,28 +107,37 @@ pub fn emit_response(
     answer(version, input, &analysis, output)
 }
 
-/// Whether a tool that gets `output` reads nothing of the program outside of it. A host file of the
-/// program may include or import any file: one for C is compiled where it is, and one for JS is
-/// copied but may import a package. So may `@external` with the name of a package.
-fn is_self_contained(output: &BuildOutput, c_sources: &[PathBuf]) -> bool {
-    let has_host_file = output.files.iter().any(|file| {
+/// Whether `output` has host files of the program, which may include or import any file: one for C
+/// is compiled where it is, and one for JS is copied but may import a package.
+fn has_host_files(output: &BuildOutput, c_sources: &[PathBuf]) -> bool {
+    let copied = output.files.iter().any(|file| {
         [PROJECT_DIR, TESTS_DIR, POMES_DIR]
             .iter()
             .any(|dir| file.path.starts_with(dir))
     });
-    let imports_package = output
+    copied || c_sources.iter().any(|source| source.is_absolute())
+}
+
+/// The packages that the JS output imports, from `@external` with the name of a package: what a
+/// tool has to find outside of the output. The modules of the host (`node:`) are not among them.
+/// Empty for the other targets.
+fn packages(output: &BuildOutput) -> Vec<&str> {
+    let mut names: Vec<&str> = output
         .files
         .iter()
         .filter(|file| file.path.extension().is_some_and(|e| e == "mjs"))
         .flat_map(|file| file.text().lines())
         .filter(|line| line.starts_with("import "))
         .filter_map(|line| line.split('"').nth(1))
-        .any(|from| !["./", "../", "node:"].iter().any(|p| from.starts_with(p)));
-    !has_host_file && !imports_package && c_sources.iter().all(|source| source.is_relative())
+        .filter(|from| !["./", "../", "node:"].iter().any(|p| from.starts_with(p)))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// A hash of the paths and the contents of everything in `output`: a tool that has only read the
-/// output need not run again while it stays the same. The length in front of each part keeps the
+/// output and its packages need not run again while they stay the same. The length in front of each part keeps the
 /// parts apart.
 fn digest(output: &BuildOutput) -> String {
     let mut files: Vec<_> = output.files.iter().collect();

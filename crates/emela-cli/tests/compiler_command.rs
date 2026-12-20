@@ -52,7 +52,7 @@ fn ask(cwd: &Path, args: &[&str]) -> Value {
     let output = emela(cwd, &[&["compiler"], args].concat());
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(answer["api"], 1);
+    assert_eq!(answer["api"], 2);
     assert_eq!(
         output.status.code(),
         Some(if answer["ok"] == true { 0 } else { 1 })
@@ -220,32 +220,46 @@ fn the_digest_is_of_the_output() {
     assert_ne!(digest("a"), first);
 }
 
-/// A host file or a package of the program is read from outside of the output.
+/// `main` calls `f`, which the host has in `js` and in `./host.c`.
+fn with_host(js: &str) -> String {
+    format!(
+        "@external(js, \"{js}\", \"f\")\n@external(c, \"./host.c\", \"f\")\n\
+         fn f() -> Int\n\neffect Host {{ fn get() -> Int }}\n\
+         handler Native: Host {{ fn get() {{ f() }} }}\n\n\
+         fn main() {{\n  with Native {{\n    host <- Host\n    _ = host.get()\n  }}\n}}\n"
+    )
+}
+
+/// A host file may read any file, so the output alone does not tell what a tool reads.
 #[test]
 fn a_program_with_host_files_has_no_digest() {
-    let program = |js: &str| {
-        format!(
-            "@external(js, \"{js}\", \"f\")\n@external(c, \"./host.c\", \"f\")\n\
-             fn f() -> Int\n\n\
-             effect Host {{ fn get() -> Int }}\n\
-             handler Native: Host {{ fn get() {{ f() }} }}\n\n\
-             fn main() {{\n  with Native {{\n    host <- Host\n    _ = host.get()\n  }}\n}}\n"
-        )
-    };
-    for js in ["./host.mjs", "some-package"] {
-        let dir = project(&[
-            ("Pome.toml", ""),
-            ("src/main.emel", &program(js)),
-            ("src/host.mjs", "export const f = () => 1;\n"),
-            (
-                "src/host.c",
-                "#include \"emela.h\"\nint32_t f(void) { return 1; }\n",
-            ),
-        ]);
-        for target in ["js", "native"] {
-            let answer = ask(dir.path(), &["emit", "--target", target]);
-            assert_eq!(answer["ok"], true, "{}", answer["rendered"]);
-            assert_eq!(answer["output"]["digest"], Value::Null, "{js} {target}");
-        }
+    let dir = project(&[
+        ("Pome.toml", ""),
+        ("src/main.emel", &with_host("./host.mjs")),
+        ("src/host.mjs", "export const f = () => 1;\n"),
+        (
+            "src/host.c",
+            "#include \"emela.h\"\nint32_t f(void) { return 1; }\n",
+        ),
+    ]);
+    for target in ["js", "native"] {
+        let answer = ask(dir.path(), &["emit", "--target", target]);
+        assert_eq!(answer["ok"], true, "{}", answer["rendered"]);
+        assert_eq!(answer["output"]["digest"], Value::Null, "{target}");
+        assert_eq!(answer["output"]["packages"], json!([]), "{target}");
     }
+}
+
+/// A package is named, so that a tool can tell where it is.
+#[test]
+fn packages_are_named() {
+    let dir = project(&[
+        ("Pome.toml", ""),
+        ("src/main.emel", &with_host("some-package")),
+        ("src/host.c", ""),
+    ]);
+    let answer = ask(dir.path(), &["emit", "--target", "js"]);
+    assert_eq!(answer["ok"], true, "{}", answer["rendered"]);
+    assert_eq!(answer["output"]["packages"], json!(["some-package"]));
+    assert!(answer["output"]["digest"].is_string());
 }
