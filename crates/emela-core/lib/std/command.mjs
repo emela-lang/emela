@@ -144,6 +144,64 @@ function locate(child) {
   return undefined;
 }
 
+/**
+ * The programs that run. They are in groups of their own, so a signal sent to the group of this
+ * process (Ctrl-C on a terminal) does not reach them: a signal that ends this process stops them
+ * first.
+ */
+const running = new Set();
+const ENDING = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/** Waits without running anything else of this program. */
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Whether something of the group of `process` still runs. The host does not collect programs while
+ * `onEnding` waits, and on Linux a group of programs that have ended can still be signaled.
+ */
+function groupRuns(process) {
+  if (!signalGroup(process, 0)) return false;
+  if (globalThis.process.platform !== "linux") return true;
+  return fs.readdirSync("/proc").some((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      // `pid (name) state ppid pgrp ...`, where the name may hold spaces and parentheses.
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const [state, , group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return Number(group) === process.pid && state !== "Z" && state !== "X";
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * It does not return to the event loop while it waits: the fibers that wait for the programs would
+ * go on, and start the next ones.
+ */
+function onEnding(name) {
+  const processes = [...running].map((child) => child.process);
+  for (const process of processes) signalGroup(process, "SIGTERM");
+  const deadline = performance.now() + GRACE;
+  while (performance.now() < deadline && processes.some(groupRuns)) pause(TICK);
+  for (const process of processes) signalGroup(process, "SIGKILL");
+  for (const ending of ENDING) globalThis.process.removeListener(ending, onEnding);
+  // Ends this process as if there were no listener.
+  globalThis.process.kill(globalThis.process.pid, name);
+  // The signal may come a moment later.
+  pause(GRACE);
+}
+
+function addRunning(child) {
+  if (running.size === 0) for (const ending of ENDING) globalThis.process.on(ending, onEnding);
+  running.add(child);
+}
+
+function removeRunning(child) {
+  if (!running.delete(child) || running.size > 0) return;
+  for (const ending of ENDING) globalThis.process.removeListener(ending, onEnding);
+}
+
 /** Starts the program. False after leaving the error in `child`. */
 function start(child) {
   if (childProcess === undefined || globalThis.process.platform === "win32") {
@@ -165,6 +223,7 @@ function start(child) {
     fail(child, "CommandFailure", describe(e));
     return false;
   }
+  if (child.process.pid !== undefined) addRunning(child);
   return true;
 }
 
@@ -197,6 +256,7 @@ export function run(child, stdin, signal) {
     });
     process.on("close", () => {
       child.closed = true;
+      removeRunning(child);
       finish();
     });
     for (const stream of ["stdout", "stderr"]) {
@@ -252,6 +312,7 @@ export function stop(child, signal) {
     const look = () => {
       if (!child.exited || (!killed && signalGroup(process, 0))) return;
       clearInterval(timer);
+      removeRunning(child);
       child.onExit = undefined;
       signal?.removeEventListener("abort", onAbort);
       // A process that left the group may still hold these open.

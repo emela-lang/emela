@@ -20,7 +20,8 @@
 import Std.Bytes.{Bytes}
 import Std.State.{State}
 
-## The program to run and how. Build it with `new` and the functions below.
+## The program to run and how. Build it with `new` and the functions below, and write `..` in a
+## pattern of it: a later version may add fields.
 ##
 ## `program` is looked up in the PATH of the environment given to it, unless it contains a `/`:
 ## then it is the path of the file. A relative path, in `program` or in PATH, is resolved from the
@@ -285,8 +286,8 @@ fn collect(child: Child, request: Request) -> Output
 ## and Linux. Each program runs in a session and a process group of its own, which the programs it
 ## starts belong to as well. When the waiting fiber is interrupted, or the output is too large, the
 ## group gets SIGTERM, and SIGKILL if some of it is left after 2 seconds; `run` ends after they
-## have ended. The standard input of this process is not given to the program. Requires Async. Has
-## no state.
+## have ended. The same happens before a SIGINT, SIGTERM or SIGHUP ends this process. The standard
+## input of this process is not given to the program. Requires Async. Has no state.
 pub handler SystemCommand: Command {
   suspend fn run(request, resume) {
     check_request(request)
@@ -317,8 +318,8 @@ pub type CommandScript(answers: List[(String, List[String], Output)], received: 
 ## ```
 ##
 ## `run` adds the request to `received` and resumes at once with the first answer whose program and
-## arguments are those of the request. It fails with ProgramNotFound if there is none, and never
-## with OutputTooLarge or CommandFailure.
+## arguments are those of the request. A request without an answer is a defect. It never fails: for a
+## test of a failure, write a handler that fails.
 pub handler TestCommand: Command {
   suspend fn run(request, resume) {
     st <- State[CommandScript]
@@ -329,7 +330,10 @@ pub handler TestCommand: Command {
     })
     answer match {
       Some((_, _, output)) -> resume(output)
-      None                 -> fail ProgramNotFound(program: request.program)
+      None -> {
+        command = [request.program, ..request.args].join(" ")
+        panic("TestCommand has no answer for `#{command}`")
+      }
     }
   }
 }

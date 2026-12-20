@@ -5,12 +5,13 @@ import Std.Command.{
   EnvChange,
   Exited,
   Output,
-  ProgramNotFound,
   Set,
   Signaled,
   TestCommand,
   Unset,
 }
+import Std.Cause
+import Std.Exit
 import Std.State
 
 fn main() {}
@@ -68,20 +69,22 @@ fn answers_by_program_and_arguments() {
       cmd <- Command
       assert cmd.run(Command.new("git", ["branch"]).in_dir("x")) == output(0, "main")
       assert cmd.run(Command.new("git", [])) == output(1, "usage")
-      missing = {
-        cmd.run(Command.new("git", ["log"]))
-        "answered"
-      } escape {
-        ProgramNotFound(program:) -> program
-      }
-      assert missing == "git"
     }
   })
-  assert after.received
-    == [
-      Command.new("git", ["branch"]).in_dir("x"),
-      Command.new("git", []),
-      Command.new("git", ["log"]),
-    ]
+  assert after.received == [Command.new("git", ["branch"]).in_dir("x"), Command.new("git", [])]
   assert after.answers == script.answers
+}
+
+@test
+fn a_request_without_an_answer_is_a_defect() {
+  (message, _) = State.run(CommandScript(answers: [], received: []), || {
+    with TestCommand {
+      cmd <- Command
+      Exit.attempt(|| cmd.run(Command.new("git", ["log", "-1"]))) match {
+        Exit.Success(_)     -> "answered"
+        Exit.Failure(cause) -> Cause.to_string(cause)
+      }
+    }
+  })
+  assert message == "defect: TestCommand has no answer for `git log -1`"
 }

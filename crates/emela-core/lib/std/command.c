@@ -30,6 +30,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -292,6 +293,106 @@ static char *emela_command_locate(emela_command *c) {
   return found;
 }
 
+/* ---- When a signal ends this process ---- */
+
+/* The programs are in groups of their own, so a signal sent to the group of this process (Ctrl-C on
+ * a terminal) does not reach them. The groups that run are kept here, and a signal that ends this
+ * process stops them first.
+ *
+ * The signal handler reads the table at any moment, so a slot is one atomic store, and a block is
+ * added at the end and never freed. */
+#define EMELA_COMMAND_GROUPS 64
+typedef struct emela_command_groups {
+  _Atomic(pid_t) pids[EMELA_COMMAND_GROUPS];
+  _Atomic(struct emela_command_groups *) next;
+} emela_command_groups;
+
+static emela_command_groups emela_command_running;
+
+static const int emela_command_ending[] = {SIGINT, SIGTERM, SIGHUP};
+#define EMELA_COMMAND_ENDING (sizeof emela_command_ending / sizeof emela_command_ending[0])
+
+/* Sends `sig` to each group, or with 0 only looks. Whether one is left. */
+static bool emela_command_signal_groups(int sig) {
+  bool left = false;
+  for (emela_command_groups *g = &emela_command_running; g != NULL; g = atomic_load(&g->next)) {
+    for (size_t i = 0; i < EMELA_COMMAND_GROUPS; i++) {
+      pid_t pid = atomic_load(&g->pids[i]);
+      if (pid > 0 && kill(-pid, sig) == 0) left = true;
+    }
+  }
+  return left;
+}
+
+/* Only calls functions that are safe in a signal handler. The waiting threads block the signals, so
+ * they go on collecting the programs that end. */
+static void emela_command_on_signal(int sig) {
+  emela_command_signal_groups(SIGTERM);
+  for (int waited = 0; waited < EMELA_COMMAND_GRACE && emela_command_signal_groups(0);
+       waited += EMELA_COMMAND_TICK) {
+    poll(NULL, 0, EMELA_COMMAND_TICK);
+  }
+  emela_command_signal_groups(SIGKILL);
+  /* Ends this process as if there were no handler, once the handler returns. */
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+/* Blocks the signals that end this process, so that none comes between the start of a program and
+ * its place in the table. */
+static void emela_command_hold_signals(sigset_t *before) {
+  sigset_t ending;
+  sigemptyset(&ending);
+  for (size_t i = 0; i < EMELA_COMMAND_ENDING; i++) sigaddset(&ending, emela_command_ending[i]);
+  pthread_sigmask(SIG_BLOCK, &ending, before);
+}
+
+static void emela_command_add_group(pid_t pid) {
+  static bool handled;
+  if (!handled) {
+    handled = true;
+    for (size_t i = 0; i < EMELA_COMMAND_ENDING; i++) {
+      struct sigaction sa;
+      /* A signal that is ignored, as under nohup, or that has a handler stays as it is. */
+      if (sigaction(emela_command_ending[i], NULL, &sa) != 0 || sa.sa_handler != SIG_DFL) continue;
+      memset(&sa, 0, sizeof sa);
+      sa.sa_handler = emela_command_on_signal;
+      sigfillset(&sa.sa_mask);
+      sigaction(emela_command_ending[i], &sa, NULL);
+    }
+  }
+  for (emela_command_groups *g = &emela_command_running;;) {
+    for (size_t i = 0; i < EMELA_COMMAND_GROUPS; i++) {
+      if (atomic_load(&g->pids[i]) == 0) {
+        atomic_store(&g->pids[i], pid);
+        return;
+      }
+    }
+    emela_command_groups *next = atomic_load(&g->next);
+    if (next == NULL) {
+      next = calloc(1, sizeof *next);
+      if (next == NULL) {
+        fputs("emela: out of memory\n", stderr);
+        abort();
+      }
+      atomic_store(&g->next, next);
+    }
+    g = next;
+  }
+}
+
+static void emela_command_remove_group(pid_t pid) {
+  if (pid == 0) return;
+  for (emela_command_groups *g = &emela_command_running; g != NULL; g = atomic_load(&g->next)) {
+    for (size_t i = 0; i < EMELA_COMMAND_GROUPS; i++) {
+      if (atomic_load(&g->pids[i]) == pid) {
+        atomic_store(&g->pids[i], 0);
+        return;
+      }
+    }
+  }
+}
+
 /* ---- Starting the program ---- */
 
 /* A pipe whose ends are closed in the programs started, and are not 0, 1 or 2: the standard
@@ -430,7 +531,13 @@ static bool emela_command_start(emela_command *c) {
       !emela_command_pipe(end)) {
     error = errno;
   }
-  if (error == 0) error = emela_command_spawn(c, file, in[0], out[1], err[1]);
+  if (error == 0) {
+    sigset_t before;
+    emela_command_hold_signals(&before);
+    error = emela_command_spawn(c, file, in[0], out[1], err[1]);
+    if (error == 0) emela_command_add_group(c->pid);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+  }
   if (error == 0) {
     error = emela_command_start_waiter(c->pid, end[1]);
     if (error == 0) {
@@ -440,6 +547,7 @@ static bool emela_command_start(emela_command *c) {
       kill(-c->pid, SIGKILL);
       while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR) {
       }
+      emela_command_remove_group(c->pid);
       c->pid = 0;
     }
   }
@@ -599,6 +707,7 @@ void emela_command_run(void *child, const uint8_t *data, size_t len, em_task *ta
 /* ---- Stopping ---- */
 
 static void emela_command_free(emela_command *c) {
+  emela_command_remove_group(c->pid);
   emela_command_close(&c->in_fd);
   emela_command_close(&c->out.fd);
   emela_command_close(&c->err.fd);
