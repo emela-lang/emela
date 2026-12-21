@@ -289,6 +289,62 @@ fn main() {
     );
 }
 
+/// A capability type with a type parameter in a field (`[effect.use]`) becomes a type parameter of
+/// the enum, so the output has only concrete effect instances, whether or not the handler or type
+/// is used. Monomorphizing the output again changes nothing, also for an effect instance and a type
+/// that mention each other.
+#[test]
+fn capability_fields_of_generic_types() {
+    let declarations = "\
+effect Cell[T] {
+  fn get() -> T
+}
+
+handler Seven: Cell[Int] {
+  fn get() { 7 }
+}
+
+handler Forward[T](inner: use Cell[T]): Cell[T] {
+  init(inner: use Cell[T]) { Self(inner:) }
+
+  fn get() { self.inner.get() }
+}
+
+type Outer[T](held: List[Held[(T, T)]])
+
+type Held[T](cell: use Cell[T], next: Option[Held[T]])
+
+enum Node[T] {
+  Leaf(T)
+  Inner(use Cell[Node[T]])
+}
+";
+    let effects = |body: &str| {
+        let src = format!("{declarations}\nfn main() {{\n{body}}}\n");
+        let m = mono(&lower_files(&[("main.emel", &src)]));
+        assert_eq!(dump(&mono(&m)), dump(&m));
+        let mut args: Vec<String> = m
+            .effects
+            .iter()
+            .filter(|(_, e)| e.name.contains("Cell["))
+            .map(|(_, e)| e.name.clone())
+            .collect();
+        args.sort_unstable();
+        args
+    };
+    assert_eq!(effects("  _ = dbg(1)\n"), Vec::<String>::new());
+    assert_eq!(
+        effects("  with c = Seven {\n    with f = Forward(inner: c) { _ = dbg(f.get()) }\n  }\n"),
+        ["Cell[Int]"]
+    );
+    assert_eq!(
+        effects(
+            "  n = Leaf(1)\n  n match {\n    Leaf(x) -> { _ = dbg(x) }\n    Inner(_) -> ()\n  }\n"
+        ),
+        ["Cell[Node[Int]]"]
+    );
+}
+
 /// An exported fn with a type parameter that its boundary types do not use is instantiated at
 /// `Any` under its own name.
 #[test]

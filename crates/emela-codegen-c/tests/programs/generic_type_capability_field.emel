@@ -1,0 +1,85 @@
+effect Cell[T] {
+  fn get() -> T
+}
+
+handler Const[T](value: T): Cell[T] {
+  init(value: T) { Self(value:) }
+
+  fn get() { self.value }
+}
+
+type Held[T](cell: use Cell[T])
+
+# Reaches the capability type through the fields of other types.
+type Outer[A, B](first: Held[B], rest: List[Held[(A, B)]])
+
+type Box[T](run: fn(use Cell[T]) -> T)
+
+enum Chain[T] {
+  End(use Cell[T])
+  More(T, Chain[T])
+}
+
+# The effect instance and the type mention each other.
+effect Visit[T] {
+  fn depth(node: T) -> Int
+}
+
+enum Node[T] {
+  Leaf(T)
+  Inner(use Visit[Node[T]], Node[T])
+}
+
+handler Depth[T]: Visit[Node[T]] {
+  fn depth(node) { count(node) }
+}
+
+fn count[T](node: Node[T]) -> Int {
+  node match {
+    Leaf(_)        -> 0
+    Inner(_, next) -> count(next) + 1
+  }
+}
+
+trait Label {
+  fn label(self) -> String
+}
+
+impl Held[T]: Label {
+  fn label(self) { "held" }
+}
+
+fn last[T](chain: Chain[T]) -> T {
+  chain match {
+    End(cell)     -> cell.get()
+    More(_, next) -> last(next)
+  }
+}
+
+fn main() {
+  with i = Const(7), s = Const("s"), pair = Const((1, "p")) {
+    held = Held(cell: i)
+    _ = dbg(held.cell.get())
+    _ = dbg(Held(cell: s).cell.get())
+    _ = dbg(Label.label(held))
+
+    outer = Outer(first: Held(cell: s), rest: [Held(cell: pair)])
+    _ = dbg(outer.first.cell.get())
+    _ = dbg(List.map(outer.rest, |h| h.cell.get()))
+
+    box = Box(run: |c| c.get() + 1)
+    _ = dbg((box.run)(i))
+
+    _ = dbg(last(More(1, More(2, End(i)))))
+    _ = dbg(last(More("a", End(s))))
+  }
+  with v = Depth[Int] {
+    node = Inner(v, Inner(v, Leaf(1)))
+    _ = dbg(count(node))
+    depth = node match {
+      Inner(visit, _) -> visit.depth(Leaf(1))
+      Leaf(_)         -> 1
+    }
+    _ = dbg(depth)
+  }
+}

@@ -1,0 +1,42 @@
+effect Cell[T] {
+  fn get() -> T
+}
+
+handler Seven: Cell[Int] {
+  fn get() { 7 }
+}
+
+handler Const[T](value: T): Cell[T] {
+  init(value: T) { Self(value:) }
+
+  fn get() { self.value }
+}
+
+# The capability of a field is of the instance for the type arguments of the handler (#1152).
+handler Forward[T](inner: use Cell[T]): Cell[T] {
+  init(inner: use Cell[T]) { Self(inner:) }
+
+  release { _ = dbg(self.inner.get()) }
+
+  fn get() { self.inner.get() }
+}
+
+# Two capabilities, one of an effect whose type argument contains the type parameters.
+handler Zip[A, B](left: use Cell[A], both: use Cell[(A, B)]): Cell[(A, (A, B))] {
+  init(left: use Cell[A], both: use Cell[(A, B)]) { Self(left:, both:) }
+
+  fn get() { (self.left.get(), self.both.get()) }
+}
+
+fn main() {
+  with inner = Seven {
+    with cell = Forward(inner:) { _ = dbg(cell.get()) }
+    with once = Forward(inner:) {
+      with twice = Forward(inner: once) { _ = dbg(twice.get() + 1) }
+    }
+  }
+  with s = Const("s"), pair = Const(("p", 2)) {
+    with cell = Forward(inner: s) { _ = dbg(cell.get()) }
+    with zip = Zip(left: s, both: pair) { _ = dbg(zip.get()) }
+  }
+}

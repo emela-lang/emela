@@ -1,0 +1,27 @@
+import Std.Queue.{Queue, QueueClosed}
+
+effect Sink[M] {
+  suspend fn put(message: M) -> () fails QueueClosed
+}
+
+# A capability of a built-in effect in a field (#1152).
+handler QueueSink[M](queue: use Queue[M]): Sink[M] {
+  init(queue: use Queue[M]) { Self(queue:) }
+
+  suspend fn put(message, resume) {
+    self.queue.offer(message)
+    resume(())
+  }
+}
+
+fn main() -> () fails QueueClosed uses { Async } {
+  with ints = Queue(capacity: 2), names = Queue(capacity: 1) {
+    with sink = QueueSink(queue: ints) {
+      sink.put(1)
+      sink.put(2)
+    }
+    _ = dbg(ints.take() + ints.take())
+    with sink = QueueSink(queue: names) { sink.put("a") }
+    _ = dbg("#{names.take()}b")
+  }
+}
