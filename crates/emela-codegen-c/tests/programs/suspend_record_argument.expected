@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+--- stderr
+"send 5"
+50
+"send 7"
+107
+"send 9"
+"nested"
+9
+"send 11"
+22
+"send 20"
+50

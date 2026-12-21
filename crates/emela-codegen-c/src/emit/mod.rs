@@ -441,10 +441,21 @@ impl<'m> Emitter<'m> {
     }
 
     /// An initializer of that type that is readable without a value: `{0, 0, …}` for a struct.
+    /// A braced list is not an expression in C, so this goes only in a declaration; anywhere else
+    /// the empty value is [`Emitter::zero_expr`].
     fn zero(&self, ct: CTy) -> String {
         match ct {
             CTy::Agg(i) => self.values.get(i).init(std::iter::empty()),
             CTy::Scalar(_) => "0".to_owned(),
+        }
+    }
+
+    /// [`Emitter::zero`] as an expression: a compound literal `(em_a3){0, 0, …}` for a struct.
+    fn zero_expr(&self, ct: CTy) -> String {
+        match ct {
+            CTy::Agg(_) => format!("({}){}", self.cty(ct), self.zero(ct)),
+            CTy::Scalar(Repr::Ref) => "NULL".to_owned(),
+            CTy::Scalar(_) => self.zero(ct),
         }
     }
 
@@ -723,13 +734,11 @@ impl<'m> Emitter<'m> {
             }
         });
         let mut zeros = vec!["fr".to_owned(), "in".to_owned()];
-        zeros.extend(f.params.iter().map(|&p| {
-            let ct = self.ct(f.vars[p].ty);
-            match ct {
-                CTy::Scalar(Repr::Ref) => "NULL".to_owned(),
-                ct => self.zero(ct),
-            }
-        }));
+        zeros.extend(
+            f.params
+                .iter()
+                .map(|&p| self.zero_expr(self.ct(f.vars[p].ty))),
+        );
         let resume = call(&machine, &zeros);
         let sig = signature(
             "em_word",

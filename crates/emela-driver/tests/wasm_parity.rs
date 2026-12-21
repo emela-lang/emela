@@ -1704,10 +1704,25 @@ fn main() {
         "generic_type_capability_field",
         include_str!("../../emela-codegen-c/tests/programs/generic_type_capability_field.emel"),
     ),
+    // `[effect.handler]`: loops and local fns inside a handler with type parameters, in its init,
+    // release, operations and inner handlers, and the functions of its bounds called in them.
+    (
+        "generic_handler_loop",
+        include_str!("../../emela-codegen-c/tests/programs/generic_handler_loop.emel"),
+    ),
+    (
+        "generic_handler_loop_bounds",
+        include_str!("../../emela-codegen-c/tests/programs/generic_handler_loop_bounds.emel"),
+    ),
     // Patterns as parameters of the fns of impls and handlers (`[fn.decl]`).
     (
         "impl_handler_param_patterns",
         include_str!("../../emela-codegen-c/tests/programs/impl_handler_param_patterns.emel"),
+    ),
+    // Records and tuples as arguments of `suspend fn` operations that are state machines (#1151).
+    (
+        "suspend_record_argument",
+        include_str!("../../emela-codegen-c/tests/programs/suspend_record_argument.emel"),
     ),
 ];
 

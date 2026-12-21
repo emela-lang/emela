@@ -1,0 +1,103 @@
+# A record or a tuple held by value as an argument of a suspend fn operation whose implementation
+# is a state machine, as it calls a suspend fn operation of the capability in its field (issue
+# #1151). No caller here can suspend, so no record of `Adder` is live across a suspension point,
+# which would box it.
+type Pair(a: Int64, b: Int64)
+
+type Mixed(n: Int, scale: Float)
+
+type Nested(left: Pair, right: Mixed)
+
+effect Port {
+  suspend fn send(x: Int64) -> Int64
+}
+
+handler EchoPort: Port {
+  suspend fn send(x, resume) {
+    _ = dbg("send #{x}")
+    resume(x)
+  }
+}
+
+effect Adder {
+  suspend fn add(pair: Pair) -> Int64
+  suspend fn scaled(mixed: Mixed, extra: Int) -> Int64
+  suspend fn nested(label: String, nested: Nested) -> Int64
+  suspend fn tuple(pair: (Int64, Int)) -> Int64
+}
+
+handler Client(port: use Port): Adder {
+  init(port: use Port) { Self(port:) }
+
+  suspend fn add(pair, resume) {
+    reply = self.port.send(pair.a + pair.b)
+    resume(reply * Int64.from_int(10))
+  }
+
+  suspend fn scaled(mixed, extra, resume) {
+    reply = self.port.send(Int64.from_int(mixed.n + Float.round(mixed.scale)))
+    resume(reply + Int64.from_int(extra))
+  }
+
+  suspend fn nested(label, nested, resume) {
+    reply = self.port.send(nested.left.a + nested.left.b + Int64.from_int(nested.right.n))
+    _ = dbg(label)
+    resume(reply)
+  }
+
+  suspend fn tuple(pair, resume) {
+    (big, small) = pair
+    reply = self.port.send(big + Int64.from_int(small))
+    resume(reply + reply)
+  }
+}
+
+fn add(port: use Port, a: Int64, b: Int64) -> Int64 {
+  with adder = Client(port:) { adder.add(Pair(a:, b:)) }
+}
+
+fn scaled(port: use Port, n: Int) -> Int64 {
+  with adder = Client(port:) { adder.scaled(Mixed(n:, scale: 1.5), 100) }
+}
+
+fn nested(port: use Port, a: Int64, b: Int64) -> Int64 {
+  with adder = Client(port:) {
+    adder.nested("nested", Nested(left: Pair(a:, b:), right: Mixed(n: 4, scale: 0.5)))
+  }
+}
+
+fn tuple(port: use Port, a: Int64) -> Int64 {
+  with adder = Client(port:) { adder.tuple((a, 6)) }
+}
+
+type Kept(a: Int64, b: Int64)
+
+effect Keeper {
+  suspend fn keep(kept: Kept) -> Int64
+}
+
+# The same operation with `Port` from the environment, and a record that is live across the
+# suspension point, which is boxed.
+handler EnvironmentClient: Keeper {
+  suspend fn keep(kept, resume) {
+    port <- Port
+    reply = port.send(kept.a)
+    resume(reply + kept.b)
+  }
+}
+
+fn keep(a: Int64, b: Int64) -> Int64 uses { Port } {
+  with keeper = EnvironmentClient { keeper.keep(Kept(a:, b:)) }
+}
+
+fn main() {
+  with port = EchoPort {
+    _ = dbg(add(port, Int64.from_int(2), Int64.from_int(3)))
+    _ = dbg(scaled(port, 5))
+    _ = dbg(nested(port, Int64.from_int(2), Int64.from_int(3)))
+    _ = dbg(tuple(port, Int64.from_int(5)))
+  }
+  with EchoPort {
+    _ = dbg(keep(Int64.from_int(20), Int64.from_int(30)))
+  }
+}

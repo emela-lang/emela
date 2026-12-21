@@ -16,8 +16,8 @@
 //! `[fn.loop]` holds with nothing else. A call inside the body to the enclosing function calls
 //! another function, so it is never a call to itself.
 //!
-//! The lifted function has the type parameters of the enclosing function, in the same order, and
-//! is called with them as its type arguments. Its types are lowered while the enclosing
+//! The lifted function has the type parameters of the enclosing function or handler, in the same
+//! order, and is called with them as its type arguments. Its types are lowered while the enclosing
 //! definition is still the current one, so type variables generalized there become the same
 //! `Type::Param`s. Each copy of the enclosing function (suspending copies) lifts its own.
 
@@ -228,13 +228,19 @@ impl Lowerer<'_> {
         }
     }
 
-    /// The number of type parameters of the function being lowered and the indices of the set
-    /// ones, which a local fn in it shares. Only fns have type parameters.
+    /// The number of type parameters of the definition being lowered and the indices of the set
+    /// ones, which a local fn in it shares. Fns and handlers have type parameters. Those of a
+    /// handler (for an inner handler, its outer handler's) are the type parameters of all its IR
+    /// functions, so they are shared by the local fns in its init, release and operations, and
+    /// are never sets (`[effect.handler]`).
     fn enclosing_type_params(&mut self) -> (usize, Vec<usize>) {
         let Some(def) = self.current_def else {
             return (0, Vec::new());
         };
         let hir = self.hir;
+        if matches!(hir.item(def), Some(Item::Handler(_))) {
+            return (self.handler_type_params(def), Vec::new());
+        }
         let is_fn = matches!(hir.item(def), Some(Item::Fn(_) | Item::TraitFn(_)))
             || matches!(hir.defs[def].kind, DefKind::TraitFn | DefKind::ImplFn);
         if !is_fn {
