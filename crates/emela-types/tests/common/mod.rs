@@ -252,6 +252,26 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
     }
 }
 
+/// Writes the type diagnostics of `module` to `out` in source order, one per line as [`describe`]
+/// formats them. A diagnostic without a span is written too, as `<no span>` before the others,
+/// so that a diagnostic that lost its position shows in the snapshot instead of disappearing.
+pub fn write_diagnostics(
+    out: &mut String,
+    src: &str,
+    cons: &TyCons,
+    diags: &[TypeDiagnostic],
+    module: ModuleId,
+) {
+    let mut diags: Vec<_> = diags
+        .iter()
+        .filter(|d| d.span.is_none_or(|s| s.module == module))
+        .collect();
+    diags.sort_by_key(|d| d.span.map(|s| s.range.start()));
+    for d in diags {
+        writeln!(out, "{}", describe(src, cons, d)).unwrap();
+    }
+}
+
 /// Collects the declared types of `main.emel` and renders the types and diagnostics of the
 /// definitions `include` selects.
 ///
@@ -296,7 +316,8 @@ pub fn render_signatures(
 }
 
 /// Type-checks the whole program for `main.emel` and renders each fn's declared type, its local
-/// variables' types, and the type diagnostics of `main.emel` in source order.
+/// variables' types, and the type diagnostics as [`write_diagnostics`] writes them: those without
+/// a span, then those of `main.emel` in source order.
 pub fn render_bodies(src: &str) -> String {
     let (program, module, resolve_diagnostics) = resolve_main(src);
     render_resolved_bodies(src, &program, module, &resolve_diagnostics)
@@ -351,14 +372,6 @@ fn render_resolved_bodies(
     for d in resolve_diagnostics {
         writeln!(out, "resolve: {d}").unwrap();
     }
-    let mut diags: Vec<_> = types
-        .diags
-        .iter()
-        .filter(|d| d.span.is_some_and(|s| s.module == module))
-        .collect();
-    diags.sort_by_key(|d| d.span.map(|s| s.range.start()));
-    for d in diags {
-        writeln!(out, "{}", describe(src, cons, d)).unwrap();
-    }
+    write_diagnostics(&mut out, src, cons, &types.diags, module);
     out
 }

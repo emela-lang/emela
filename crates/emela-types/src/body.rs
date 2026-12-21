@@ -278,7 +278,8 @@ pub(crate) struct BodyInfer<'a> {
     /// (`[effect.use]`), and quantified/skolem capabilities inside a captured function type's
     /// parameters. A tag removes only the same tag, not a capability of that effect.
     row_diffs: Vec<RowDiff>,
-    /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`).
+    /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`): as
+    /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
     /// check.

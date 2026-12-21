@@ -12,7 +12,7 @@ use std::fmt::Write;
 use emela_resolve::hir::{DefKind, DefModule};
 use emela_types::{CheckOptions, Supplier, check_program_with};
 
-use common::{describe, resolve_main};
+use common::{resolve_main, write_diagnostics};
 
 mod declaration_sets;
 mod external;
@@ -151,15 +151,7 @@ fn render(src: &str, handlers: bool) -> String {
     for d in &resolve_diagnostics {
         writeln!(out, "resolve: {d}").unwrap();
     }
-    let mut diags: Vec<_> = types
-        .diags
-        .iter()
-        .filter(|d| d.span.is_some_and(|s| s.module == module))
-        .collect();
-    diags.sort_by_key(|d| d.span.map(|s| s.range.start()));
-    for d in diags {
-        writeln!(out, "{}", describe(src, cons, d)).unwrap();
-    }
+    write_diagnostics(&mut out, src, cons, &types.diags, module);
 
     let mut rows: Vec<_> = types
         .effects

@@ -1,8 +1,8 @@
 //! Snapshot tests for body inference (`check_program`).
 //!
 //! For each fn in `main.emel`, prints the declared type (or the inferred, generalized type if none
-//! is written) and the types of parameters and bound variables, followed by the type diagnostics
-//! of `main.emel` in source order.
+//! is written) and the types of parameters and bound variables, followed by the type diagnostics:
+//! those without a span first, as `<no span>`, then those of `main.emel` in source order.
 
 use crate::common;
 

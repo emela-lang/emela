@@ -8,6 +8,7 @@ main: fn() -> ()
   x: use Counter
   h: use Logger
   s: use Store
+`<no span>` CapabilityLeak { cap: "l", from: Call("the function"), made_at: Some(Span { module: Idx::<ModuleData>(0), range: 496..514 }) }
 `Self(c: x)` CapabilityLeak { cap: "x", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 708..721 }) }
 `Self(c: Counters.Open(1))` CapabilityLeak { cap: "Open", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 830..835 }) }
 `Self(c: p.Open(1))` CapabilityLeak { cap: "Open", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 966..971 }) }

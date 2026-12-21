@@ -695,6 +695,68 @@ handler Late: Db {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// `[effect.escape]`, `[type.rules]`: a capability that errors record leaves the `with` that made
+/// it through the type argument of its handler when the errors are raised in the functions passed
+/// at that type (E4405). It is reported once, where it first enters that type argument: here each
+/// function passed raises its error itself, so at the first function, whether the errors are of the
+/// same type or of two types in either order.
+#[test]
+fn capability_through_errors_at_the_first() {
+    let main = "\
+type Handle(id: Int) uses Sink
+
+error Boom(h: Handle)
+
+error Bang(h: Handle)
+
+effect Sink[A] {
+  fn make() -> Handle
+  fn put(value: A) -> Bool
+}
+
+handler Ignore[A]: Sink[A] {
+  fn make() { Handle(id: 0) }
+  fn put(value) { True }
+}
+
+fn same() -> Bool {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    _ = s.put(|| fail Boom(h:))
+    s.put(|| fail Boom(h:))
+  }
+}
+
+fn boom_first() -> Bool {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    _ = s.put(|| fail Boom(h:))
+    s.put(|| fail Bang(h:))
+  }
+}
+
+fn bang_first() -> Bool {
+  with s = Ignore[fn() -> Never uses {}] {
+    h = s.make()
+    _ = s.put(|| fail Bang(h:))
+    s.put(|| fail Boom(h:))
+  }
+}
+";
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
+        "app",
+        &mut Typecheck::default(),
+    );
+    let leaks: Vec<_> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some("E4405"))
+        .cloned()
+        .collect();
+    insta::assert_snapshot!(render(&leaks, &analysis.sources, false));
+}
+
 /// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`, `[effect.layer]`): a
 /// member without arguments in a layer (E4104), a bound layer (E4105), a member opened outside
 /// `with` and an init (E4106), an inner handler that does not fit its member (E4011), a missing
