@@ -21,7 +21,7 @@ use smol_str::SmolStr;
 use crate::decl::lower::{Omitted, Scope, TyTable};
 use crate::decl::signature::{Signatures, is_label};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{Row, RowElem, Tag, Ty, TyCons, substitute_bound};
+use crate::ty::{CapId, Row, RowElem, Tag, Ty, TyCons, substitute_bound};
 
 /// What provides an effect listed in `with`: a handler, or the provider of an effect already in
 /// scope (a label in `with AuditLog`, or the right of `by` in `with AuditLog by Console`, issue
@@ -1078,22 +1078,82 @@ fn keep_last(entries: Vec<Entry>, bound: impl Fn(usize) -> bool) -> Vec<Entry> {
     out
 }
 
-/// `i` depends on `j`: `i`'s dependencies include `j`'s effect, and that is not one of `i`'s own
-/// effects ([`Entry::own`]).
-fn depends(entries: &[Entry], deps: &[Row], i: usize, j: usize) -> bool {
-    j != i
-        && entries[j].named
-        && !entries[i].own.contains(&entries[j].effect)
-        && deps[i].contains(&RowElem::Tag(entries[j].effect.clone()))
+/// Whether a requirement `req` is met by a provider of `provided`, as the type checker has matched
+/// them: the same effect with type arguments of the same shape ([`same_shape`]). The sets in them
+/// are not compared: a group meets a requirement whose sets are included in its own
+/// (`[task.group]`, `[task.background]`), the E and R of a function type are matched by inclusion
+/// both ways (`[type.rules]`), and the type checker relates them by constraints. The evidence of
+/// the Core IR is keyed the same way, so that the item ordered first is the one the Core IR binds.
+fn meets(req: &Tag, provided: &Tag) -> bool {
+    req.def == provided.def && all_same_shape(&req.args, &provided.args)
+}
+
+/// `a` and `b` are the same type apart from the sets in it: set type arguments, the E and R of
+/// function types, and the capability sets of capability types. Sets are rows, whose equality
+/// also depends on the order their elements were added in.
+fn same_shape(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Set(..), Ty::Set(..)) => true,
+        (Ty::Fn(f), Ty::Fn(g)) => {
+            all_same_shape(&f.params, &g.params) && same_shape(&f.ret, &g.ret)
+        }
+        (Ty::Tuple(x), Ty::Tuple(y)) => all_same_shape(x, y),
+        (Ty::List(x), Ty::List(y)) => same_shape(x, y),
+        (Ty::Named(c, x), Ty::Named(d, y)) => c == d && all_same_shape(x, y),
+        (Ty::Cap(x, _), Ty::Cap(y, _)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(s, t)| meets(s, t))
+        }
+        _ => a == b,
+    }
+}
+
+fn all_same_shape(a: &[Ty], b: &[Ty]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_shape(x, y))
+}
+
+/// `i` depends on `j` when `j` provides by name an effect among `i`'s dependencies that is not one
+/// of `i`'s own effects ([`Entry::own`], `[effect.with]`), or when `i`'s dependencies include the
+/// capability of the item `j` comes from in the `with` expression `with`, written before `i`'s:
+/// the tasks of `Task.Group` and `Task.Background` may use the named items written before them,
+/// which then have to be released after the tasks end (`[effect.with]`, `[dyn.with]`). The
+/// capability of an item written after them is E4405 already (`check_task_items`), and is not
+/// counted, so that it is not reported again as a cycle. The type arguments of `entries` and
+/// `deps` are resolved.
+fn depends(entries: &[Entry], deps: &[Row], with: Option<ExprId>, i: usize, j: usize) -> bool {
+    if j == i {
+        return false;
+    }
+    let provider = &entries[j];
+    if provider.named
+        && !entries[i].own.iter().any(|t| meets(t, &provider.effect))
+        && deps[i].tags().any(|t| meets(t, &provider.effect))
+    {
+        return true;
+    }
+    match with {
+        Some(with) if !provider.from_layer && provider.origin < entries[i].origin => {
+            let item = CapId::Item {
+                with,
+                item: provider.origin as u32,
+            };
+            deps[i].caps().any(|c| c.id == item)
+        }
+        _ => false,
+    }
 }
 
 /// Initialization order, as indices into `entries`; dependencies come first. On a dependency
-/// cycle, returns the indices along the cycle as `Err`.
-pub(crate) fn init_order(entries: &[Entry], deps: &[Row]) -> Result<Vec<usize>, Vec<usize>> {
+/// cycle, returns the indices along the cycle as `Err`. `with` is the `with` expression the
+/// entries are the items of, and `None` for the items of a layer declaration, which has no named
+/// items.
+pub(crate) fn init_order(
+    entries: &[Entry],
+    deps: &[Row],
+    with: Option<ExprId>,
+) -> Result<Vec<usize>, Vec<usize>> {
+    let depends = |i, j| depends(entries, deps, with, i, j);
     if let Some(cycle) = find_cycle(entries.len(), |i| {
-        (0..entries.len())
-            .filter(|&j| depends(entries, deps, i, j))
-            .collect()
+        (0..entries.len()).filter(|&j| depends(i, j)).collect()
     }) {
         return Err(cycle);
     }
@@ -1102,9 +1162,7 @@ pub(crate) fn init_order(entries: &[Entry], deps: &[Row]) -> Result<Vec<usize>, 
     let mut order = Vec::new();
     while order.len() < entries.len() {
         let next = (0..entries.len())
-            .find(|&i| {
-                !done[i] && (0..entries.len()).all(|j| done[j] || !depends(entries, deps, i, j))
-            })
+            .find(|&i| !done[i] && (0..entries.len()).all(|j| done[j] || !depends(i, j)))
             .expect("acyclic, so an order exists");
         done[next] = true;
         order.push(next);
@@ -1331,7 +1389,7 @@ pub(crate) fn check_layers(
                 Supplier::Effect(t) => Row::of_tag(t.clone()),
             })
             .collect();
-        let order = match init_order(&entries, &deps) {
+        let order = match init_order(&entries, &deps, None) {
             Ok(order) => order,
             Err(cycle) => {
                 // A cycle only inside a nested layer is reported at that layer.
@@ -1348,7 +1406,9 @@ pub(crate) fn check_layers(
             // Dependencies on the item's own effect are met from outside (spec 8.3).
             for elem in d.elems() {
                 match elem {
-                    RowElem::Tag(t) if !e.own.contains(t) && provided.contains(t) => {}
+                    RowElem::Tag(t)
+                        if !e.own.iter().any(|o| meets(t, o))
+                            && provided.iter().any(|p| meets(t, p)) => {}
                     elem => uses.insert(elem.clone()),
                 }
             }
