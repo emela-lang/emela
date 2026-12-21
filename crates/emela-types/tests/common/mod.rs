@@ -316,7 +316,8 @@ pub fn render_signatures(
 }
 
 /// Type-checks the whole program for `main.emel` and renders each fn's declared type, its local
-/// variables' types, and the type diagnostics of `main.emel` in source order.
+/// variables' types, and the type diagnostics as [`write_diagnostics`] writes them: those without
+/// a span, then those of `main.emel` in source order.
 pub fn render_bodies(src: &str) -> String {
     let (program, module, resolve_diagnostics) = resolve_main(src);
     render_resolved_bodies(src, &program, module, &resolve_diagnostics)
