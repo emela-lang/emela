@@ -315,11 +315,14 @@ class $Root {
     const waits = [...this.waits].reverse().filter((wait) => !wait.closing);
     for (const wait of waits) {
       // An operation's implementation waits only before it resumes (after resume it does not suspend, E4305), and
-      // is unwound by dropping its caller (`onDrop`).
-      if (!wait.live || wait.end !== wait.fiber.end) continue;
-      $drop(this, wait);
+      // is unwound by dropping its caller (`unwindImpl`). One whose caller was dropped earlier is in a release that
+      // is cut short here.
+      const main = wait.end === wait.fiber.end;
+      if (!wait.live || (!main && !wait.end.orphaned)) continue;
       const fiber = wait.fiber;
-      this.queue.push(() => $step(this, fiber, wait.gen, wait.end, "throw", fiber.deliver()));
+      $drop(this, wait, () => {
+        $step(this, fiber, wait.gen, wait.end, "throw", main ? fiber.deliver() : new $Interrupted());
+      });
     }
     if (!this.running) this.drain();
   }
@@ -413,8 +416,8 @@ class $Fiber {
     if (this.holds > 0) return;
     const wait = this.wait;
     if (wait === null || !wait.live) return;
-    $drop(this.root, wait);
-    this.root.schedule(() => $step(this.root, this, wait.gen, wait.end, "throw", this.deliver()));
+    $drop(this.root, wait, () => $step(this.root, this, wait.gen, wait.end, "throw", this.deliver()));
+    if (!this.root.running) this.root.drain();
   }
 
   // Whether an interruption is to be delivered at the next suspension point: one is pending, or one delivered
@@ -451,9 +454,11 @@ class $Fiber {
   // Continues the main continuation queued with `mode` and `value`. If an interruption arrived in the meantime, it is
   // delivered instead, unless the fiber was `served` (`$FiberRequest`).
   resume(gen, end, mode, value, served = false) {
-    if (!served && end === this.end && mode !== "throw" && this.interrupting()) {
-      mode = "throw";
-      value = this.deliver();
+    if (!served && mode !== "throw") {
+      if (end === this.end ? this.interrupting() : end.orphaned && this.holds === 0) {
+        mode = "throw";
+        value = end === this.end ? this.deliver() : new $Interrupted();
+      }
     }
     $step(this.root, this, gen, end, mode, value);
   }
@@ -623,8 +628,14 @@ function $advance(root, fiber, gen, end, mode, input) {
       input = fiber.deliver();
       continue;
     }
+    // The same for an implementation whose caller was interrupted while it waited for it (`unwindImpl`).
+    if (!main && end.orphaned && fiber.holds === 0) {
+      mode = "throw";
+      input = new $Interrupted();
+      continue;
+    }
     const closing = request instanceof $FiberRequest && request.closing;
-    const wait = { gen, end, fiber, live: true, closing, controller: undefined, onDrop: undefined };
+    const wait = { gen, end, fiber, live: true, closing, controller: undefined, onDrop: undefined, unwindImpl: undefined };
     const suspend = () => {
       root.waits.add(wait);
       if (main) fiber.wait = wait;
@@ -718,20 +729,35 @@ function $performOp(root, fiber, cont, request, wait) {
     // A suspending implementation (a generator) waits as a separate continuation of the same fiber until it
     // resumes; after resume it does not suspend (E4305), so it runs to its end inside resume or right after it. If
     // the caller is dropped (interrupted) before it is resumed, the implementation is unwound too, which aborts what
-    // it waits for (12.2).
+    // it waits for (12.2). The withs of the implementation are inside those of the caller, so the caller goes on
+    // unwinding (`then`) only once the implementation has ended, its releases included (14.5).
     if ($isGenerator(result)) {
       let waiting = null;
-      settled.track = (w) => {
+      let after = null;
+      let ended = false;
+      const end = (ok, value) => {
+        ended = true;
+        settled(ok, value);
+        const then = after;
+        after = null;
+        if (then !== null && !root.over) then();
+      };
+      end.orphaned = false;
+      end.track = (w) => {
         waiting = w;
       };
-      wait.onDrop = () => {
-        if (waiting === null || !waiting.live) return;
-        const w = waiting;
-        $drop(root, w);
-        // Queued without draining: whoever dropped the caller drains the queue.
-        root.queue.push(() => $step(root, fiber, w.gen, w.end, "throw", new $Interrupted()));
+      wait.unwindImpl = (then) => {
+        if (ended) return false;
+        after = then;
+        end.orphaned = true;
+        // Without a live wait, the implementation has been woken and is queued: it is interrupted when it runs.
+        if (waiting !== null && waiting.live) {
+          const w = waiting;
+          $drop(root, w, () => $step(root, fiber, w.gen, w.end, "throw", new $Interrupted()));
+        }
+        return true;
       };
-      $step(root, fiber, result, settled, "next", undefined);
+      $step(root, fiber, result, end, "next", undefined);
     }
     else settled(true, result);
   } catch (error) {
@@ -742,13 +768,16 @@ function $performOp(root, fiber, cont, request, wait) {
 }
 
 // Drops a waiting continuation that is unwound or abandoned: it will not be continued, and what it waits for is
-// stopped (the AbortSignal of an external function, 12.2; the implementation of the operation it called).
-function $drop(root, wait) {
+// stopped (the AbortSignal of an external function, 12.2; the implementation of the operation it called). `then`
+// unwinds the continuation. It is queued, without draining the queue, or, while an implementation it waits for has not
+// ended, called at the end of that implementation.
+function $drop(root, wait, then) {
   wait.live = false;
   root.waits.delete(wait);
   if (wait.fiber.wait === wait) wait.fiber.wait = null;
   wait.controller?.abort();
   wait.onDrop?.();
+  if (!wait.unwindImpl?.(then)) root.queue.push(then);
 }
 
 // The host function behind TestClock's `sleep` (8.8, std/clock.mjs). Returns a promise resolved when the run of

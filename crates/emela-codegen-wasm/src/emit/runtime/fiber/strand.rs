@@ -159,11 +159,11 @@ pub(super) fn watch_settle(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let _ = (CAUSE, E);
 }
 
-/// `fb_strand_end(f, end, mode, word, perform)`: a continuation ended. The input is owned.
+/// `fb_strand_end(f, end, mode, word, perform)`: a continuation ended. The input is owned. The last
+/// case is `WE_SYNC`.
 pub(super) fn strand_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const MODE: u32 = 5;
     const PERF: u32 = 6;
-    const TMP: u32 = 7;
     const WORD: u32 = 8; // i64
     g(ins, 2);
     ins.local_set(MODE);
@@ -185,18 +185,41 @@ pub(super) fn strand_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     c(ins, WE_IMPL);
     ins.i32_eq();
     ins.if_(BlockType::Empty);
+    ldl(ins, PERF, P_ORPHANED);
+    ins.if_(BlockType::Empty);
+    // Its caller was dropped, so what it ends with reaches nobody. A defect is the run's result
+    // when nothing else has one (spec 14.5), and an interruption is not a defect of the run.
+    g(ins, MODE);
+    c(ins, 2);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.local_get(WORD);
+    ins.i32_wrap_i64();
+    let intr = b.rt("fb_is_interrupted");
+    ins.call(intr);
+    i32_const_cell(b, ins, |p| p.orphan);
+    ins.i32_load(mem(0, 4));
+    ins.i32_or();
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    i32_const_cell(b, ins, |p| p.orphan);
+    ins.local_get(WORD);
+    ins.i32_wrap_i64();
+    ins.i32_store(mem(0, 4));
+    ins.end();
+    ins.end();
+    ins.else_();
     g(ins, PERF);
     g(ins, MODE);
     ins.local_get(WORD);
     let settled = b.rt("fb_settled_impl");
     ins.call(settled);
+    ins.end();
+    g(ins, PERF);
+    call(b, ins, "fb_impl_ended");
     dropv(b, ins, PERF);
     ins.return_();
     ins.end();
-    g(ins, 1);
-    c(ins, WE_SYNC);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
     g(ins, MODE);
     c(ins, 1);
     ins.i32_eq();
@@ -213,53 +236,7 @@ pub(super) fn strand_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(WORD);
     ins.i32_wrap_i64();
     ins.global_set(G_DEFECT);
-    ins.return_();
     ins.end();
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    ins.drop();
-    ins.return_();
-    ins.end();
-    // An orphan continuation: its defect is the run's result when nothing else has one (spec
-    // 14.5), and an interruption is not a defect of the run.
-    g(ins, MODE);
-    c(ins, 2);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    let intr = b.rt("fb_is_interrupted");
-    ins.call(intr);
-    ins.if_(BlockType::Empty);
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    ins.drop();
-    ins.return_();
-    ins.end();
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.i32_load(mem(0, 4));
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    ins.i32_store(mem(0, 4));
-    ins.return_();
-    ins.end();
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    ins.drop();
-    ins.return_();
-    ins.end();
-    g(ins, MODE);
-    c(ins, 1);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    ins.drop();
-    ins.end();
-    let _ = TMP;
 }
 
 /// `fb_finish(f, mode, word)`: the fiber ended with the input (owned).

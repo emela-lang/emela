@@ -366,19 +366,9 @@ pub(super) fn yield_(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.end();
     ins.return_();
     ins.end();
-    i32_const_cell(b, ins, |p| p.cur_main);
-    ins.i32_load(mem(0, 4));
+    call(b, ins, "fb_interrupt_here");
     ins.if_(BlockType::Empty);
-    g(ins, F);
-    let interrupting = b.rt("fb_interrupting");
-    ins.call(interrupting);
-    ins.if_(BlockType::Empty);
-    g(ins, F);
-    let deliver = b.rt("fb_deliver");
-    ins.call(deliver);
-    ins.global_set(G_DEFECT);
     ins.return_();
-    ins.end();
     ins.end();
     st_const(ins, F, F_BUDGET, BUDGET);
     c(ins, WK_PAUSE);
@@ -425,7 +415,7 @@ pub(super) fn unhold(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 }
 
 /// `fb_interrupt_here() -> i32`: deliver a pending interruption at a suspension point of the
-/// current fiber's main continuation (spec 11.4).
+/// current fiber's main continuation, or of an implementation whose caller was dropped (spec 11.4).
 pub(super) fn interrupt_here(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 0;
     i32_const_cell(b, ins, |p| p.cur_fiber);
@@ -436,16 +426,29 @@ pub(super) fn interrupt_here(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const(0);
     ins.return_();
     ins.end();
-    i32_const_cell(b, ins, |p| p.cur_main);
+    let sync = super::sched::cell(b, |p| p.sync_depth);
+    ins.i32_const(sync as i32);
     ins.i32_load(mem(0, 4));
-    ins.i32_eqz();
     ins.if_(BlockType::Empty);
     ins.i32_const(0);
     ins.return_();
     ins.end();
-    let sync = super::sched::cell(b, |p| p.sync_depth);
-    ins.i32_const(sync as i32);
+    g(ins, F);
+    i32_const_cell(b, ins, |p| p.cur_impl);
     ins.i32_load(mem(0, 4));
+    let orphan = b.rt("fb_orphan_interrupting");
+    ins.call(orphan);
+    ins.if_(BlockType::Empty);
+    c(ins, 0);
+    let intr = b.rt("fb_interrupted_new");
+    ins.call(intr);
+    ins.global_set(G_DEFECT);
+    c(ins, 1);
+    ins.return_();
+    ins.end();
+    i32_const_cell(b, ins, |p| p.cur_main);
+    ins.i32_load(mem(0, 4));
+    ins.i32_eqz();
     ins.if_(BlockType::Empty);
     ins.i32_const(0);
     ins.return_();
@@ -471,7 +474,6 @@ pub(super) fn interrupt_fiber(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const W: u32 = 2;
     const P: u32 = 3;
     const CHAIN: u32 = 5;
-    const END: u32 = 6;
     ldl(ins, 0, F_FLAGS);
     c(ins, FF_ENDED);
     ins.i32_and();
@@ -548,29 +550,10 @@ pub(super) fn interrupt_fiber(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.return_();
     ins.end();
     // Dropping a caller also unwinds the implementation it waits for, and any implementation that
-    // one waits for in turn, innermost first (spec 14.5; the C runtime's `em_drop_wait`).
+    // one waits for in turn, innermost first (spec 14.5; the C runtime's `em_drop_wait`), then the
+    // fiber's own continuation, with the interruption when the job runs.
     g(ins, W);
     let drop_wait = b.rt("fb_drop_wait");
     ins.call(drop_wait);
-    // Then the fiber's own continuation, with the interruption when the job runs.
-    ldl(ins, W, W_CHAIN);
-    ins.local_set(CHAIN);
-    st_const(ins, W, W_CHAIN, 0);
-    ldl(ins, W, W_END);
-    ins.local_set(END);
-    g(ins, 0);
-    ins.local_set(P);
-    g(ins, P);
-    call(b, ins, "dup");
     dropv(b, ins, W);
-    c(ins, JK_INTERRUPT);
-    g(ins, P);
-    g(ins, CHAIN);
-    g(ins, END);
-    c(ins, 0);
-    ins.i64_const(0);
-    c(ins, 0);
-    c(ins, 0);
-    let push = b.rt("fb_queue_push");
-    ins.call(push);
 }
