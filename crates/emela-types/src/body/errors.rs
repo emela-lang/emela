@@ -765,10 +765,25 @@ impl BodyInfer<'_> {
             }
         }
 
-        // The least solution: widen the union of lower bounds until nothing changes.
+        // Where each tag that records capabilities first entered each set variable, and the
+        // order in which they entered. A tag that entered without a position is not recorded, so
+        // that it does not hide the position of a later tag that records the same capability.
+        let records_caps = |t: &Tag| {
+            t.args
+                .iter()
+                .any(|a| matches!(a, Ty::Set(SetKind::Caps, _)))
+        };
+        let mut tag_spans: FxHashMap<(RowVar, Tag), Span> = FxHashMap::default();
+        let mut tag_order: Vec<(RowVar, Tag, Span)> = Vec::new();
+        // The least solution: widen the union of lower bounds until nothing changes. The set
+        // variables are visited in the order they were made, not in the order of the hash map:
+        // where an element first enters a set variable is where E4405 is reported.
+        let mut order: Vec<RowVar> = lowers.keys().copied().collect();
+        order.sort_by_key(|v| v.index());
         loop {
             let mut changed = false;
-            for (&v, entries) in &lowers {
+            for &v in &order {
+                let entries = &lowers[&v];
                 for lower in entries {
                     let (atoms, from) = match &lower.elem {
                         RowElem::Var(w) => (solution.get(w).cloned().unwrap_or_default(), Some(*w)),
@@ -790,12 +805,26 @@ impl BodyInfer<'_> {
                         if !target.contains(a) {
                             target.insert(a.clone());
                             changed = true;
-                            if let RowElem::Cap(c) = a {
-                                let span = lower.span.or_else(|| {
-                                    from.and_then(|w| self.cap_provenance.get(&(w, c.id)).copied())
+                            match a {
+                                RowElem::Cap(c) => {
+                                    let span = lower.span.or_else(|| {
+                                        from.and_then(|w| {
+                                            self.cap_provenance.get(&(w, c.id)).copied()
+                                        })
                                         .flatten()
-                                });
-                                self.cap_provenance.entry((v, c.id)).or_insert(span);
+                                    });
+                                    self.cap_provenance.entry((v, c.id)).or_insert(span);
+                                }
+                                RowElem::Tag(t) if records_caps(t) => {
+                                    let span = lower.span.or_else(|| {
+                                        from.and_then(|w| tag_spans.get(&(w, t.clone())).copied())
+                                    });
+                                    if let Some(span) = span {
+                                        tag_spans.insert((v, t.clone()), span);
+                                        tag_order.push((v, t.clone(), span));
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -806,6 +835,21 @@ impl BodyInfer<'_> {
             }
         }
         self.ctx.set_row_solution(solution);
+        // The capabilities that an error tag records in its set type arguments (`[type.rules]`)
+        // are known once those sets are solved. They entered the set variable where the first tag
+        // that records them did.
+        for (v, tag, span) in tag_order {
+            for arg in &tag.args {
+                if let Ty::Set(SetKind::Caps, r) = arg {
+                    for c in self.ctx.resolve_row(r).caps() {
+                        let entry = self.cap_provenance.entry((v, c.id)).or_insert(None);
+                        if entry.is_none() {
+                            *entry = Some(span);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Whether `c` contains the E or R of the body of a local fn in its declared E (`-> T` is

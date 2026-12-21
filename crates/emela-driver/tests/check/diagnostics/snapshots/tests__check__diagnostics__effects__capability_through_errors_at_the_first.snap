@@ -1,0 +1,41 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&leaks, &analysis.sources, false)"
+---
+error[E4405]: capability `s` leaves the `with` that made it
+    ╭─[ src/main.emel:20:15 ]
+    │
+ 18 │   with s = Ignore[fn() -> Never uses {}] {
+    │            ───┬──  
+    │               ╰──── made here; it ends with this `with`
+    │ 
+ 20 │     _ = s.put(|| fail Boom(h:))
+    │               ────────┬───────  
+    │                       ╰───────── 
+────╯
+
+error[E4405]: capability `s` leaves the `with` that made it
+    ╭─[ src/main.emel:28:15 ]
+    │
+ 26 │   with s = Ignore[fn() -> Never uses {}] {
+    │            ───┬──  
+    │               ╰──── made here; it ends with this `with`
+    │ 
+ 28 │     _ = s.put(|| fail Boom(h:))
+    │               ────────┬───────  
+    │                       ╰───────── 
+────╯
+
+error[E4405]: capability `s` leaves the `with` that made it
+    ╭─[ src/main.emel:36:15 ]
+    │
+ 34 │   with s = Ignore[fn() -> Never uses {}] {
+    │            ───┬──  
+    │               ╰──── made here; it ends with this `with`
+    │ 
+ 36 │     _ = s.put(|| fail Bang(h:))
+    │               ────────┬───────  
+    │                       ╰───────── 
+────╯
+
+3 errors
