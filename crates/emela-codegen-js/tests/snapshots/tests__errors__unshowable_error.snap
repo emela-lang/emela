@@ -2111,6 +2111,37 @@ function $ftrunc(x) {
   return $ftoi(x, Math.trunc(x));
 }
 
+// Correctly rounded square root (`[api.float]`, experimental `float-math`).
+function $fsqrt(x) {
+  return Math.sqrt(x);
+}
+
+// IEEE 754 binary64 bits as an Int64, and the inverse (`[api.float]`, experimental `float-bits`).
+function $fToBits(x) {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, x, true);
+  return view.getBigInt64(0, true);
+}
+
+function $fFromBits(bits) {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setBigInt64(0, bits, true);
+  return view.getFloat64(0, true);
+}
+
+// binary64 to binary32 with the host conversion, bits as a two's complement Int.
+function $fToF32Bits(x) {
+  const view = new DataView(new ArrayBuffer(4));
+  view.setFloat32(0, x, true);
+  return view.getInt32(0, true);
+}
+
+function $fFromF32Bits(bits) {
+  const view = new DataView(new ArrayBuffer(4));
+  view.setInt32(0, bits, true);
+  return view.getFloat32(0, true);
+}
+
 // ---- Bitwise operations (spec 6.6) ----
 // A negative shift amount is a defect; an amount at or above the width (32 or 64) shifts out every bit.
 // JS `<<` and friends only look at the low 5 bits of the shift amount, so out-of-range amounts are handled first.

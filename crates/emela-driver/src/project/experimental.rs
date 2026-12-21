@@ -68,6 +68,18 @@ pub const FEATURES: &[Feature] = &[
         summary: "The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, \
                   and the functions of std and the variants of `Shape` for them",
     },
+    Feature {
+        name: emela_resolve::FLOAT_MATH,
+        since: "0.29.3",
+        stage: Stage::Experimental,
+        summary: "Square root, hypotenuse and the trigonometric functions of `Float`, and `PI` of `Float`",
+    },
+    Feature {
+        name: emela_resolve::FLOAT_BITS,
+        since: "0.29.3",
+        stage: Stage::Experimental,
+        summary: "The IEEE bit patterns of `Float`, and binary32 and binary64 values in `Std.Bytes`",
+    },
 ];
 
 /// `capture-checking`, removed in 0.29 (`[effect.escape]`): its name is accepted with W2304.

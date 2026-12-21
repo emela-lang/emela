@@ -1,0 +1,53 @@
+# experimental: float-bits
+# IEEE bit patterns of Float, and binary32 and binary64 in Bytes (`[api.float]`,
+# `[api.std.bytes]`). Shared with the WASM parity tests, so it uses only the pure language and
+# `dbg`.
+
+import Std.Bytes
+
+# The values come from `parse`, so the operations run on the target rather than being folded.
+fn f(s: String) -> Float {
+  Float.parse(s) escape {
+    ParseError(_) -> 0.0
+  }
+}
+
+fn show_opt(x: Option[Float]) -> String {
+  x match {
+    Some(v) -> Float.to_string(v)
+    None    -> "None"
+  }
+}
+
+fn main() {
+  dbg(Float.to_bits(f("1.0")))
+  dbg(Float.to_bits(f("-0.0")))
+  dbg(Float.from_bits(Float.to_bits(f("1.5"))))
+  dbg(Float.to_bits(Float.from_bits(Float.to_bits(f("NaN")))))
+  dbg(Float.to_f32_bits(f("1.0")))
+  dbg(Float.from_f32_bits(Float.to_f32_bits(f("1.0"))))
+  dbg(Float.from_f32_bits(Float.to_f32_bits(f("16777217.0"))))
+  b = Bytes.hex("0000803f000000000000f03f")
+  dbg(show_opt(Bytes.get_f32_le(b, 0)))
+  dbg(show_opt(Bytes.get_f64_le(b, 4)))
+  dbg(show_opt(Bytes.get_f32_be(Bytes.hex("3f800000"), 0)))
+  dbg(show_opt(Bytes.get_f64_be(Bytes.hex("3ff0000000000000"), 0)))
+  dbg(Bytes.get_f32_le(b, 20))
+  dbg(Bytes.get_f64_le(b, -1))
+  written32 = Bytes.set_f32_le(Bytes.hex("00000000"), 0, f("1.0"))
+  written64 = Bytes.set_f64_be(Bytes.hex("0000000000000000"), 0, f("1.0"))
+  dbg(
+    written32 match {
+      Some(x) -> Bytes.to_hex(x)
+      None    -> "None"
+    },
+  )
+  dbg(
+    written64 match {
+      Some(x) -> Bytes.to_hex(x)
+      None    -> "None"
+    },
+  )
+  dbg(Bytes.set_f32_le(b, 20, f("1.0")))
+  ()
+}

@@ -91,3 +91,293 @@ pub fn min(a: Float, b: Float) -> Float {
 pub fn abs(x: Float) -> Float {
   if x == 0.0 { 0.0 } else if x < 0.0 { -x } else { x }
 }
+
+# Experimental (`float-bits`): IEEE bit patterns. Hidden unless the feature is enabled.
+
+## The 64 bits of `x`, as a two's complement Int64.
+@intrinsic
+pub fn to_bits(x: Float) -> Int64
+
+## The binary64 value whose bits are `bits`.
+@intrinsic
+pub fn from_bits(bits: Int64) -> Float
+
+## The bits of `x` converted to binary32 with roundTiesToEven, as a two's complement Int.
+@intrinsic
+pub fn to_f32_bits(x: Float) -> Int
+
+## The binary32 value whose bits are the 32 bits of `bits`, converted exactly to binary64.
+@intrinsic
+pub fn from_f32_bits(bits: Int) -> Float
+
+# Experimental (`float-math`): square root, hypotenuse and trigonometric functions.
+# Hidden unless the feature is enabled. `sqrt` is correctly rounded. The other functions are
+# written here so that every target evaluates the same IEEE 754 operations (`[target]`).
+
+## The binary64 value nearest to π.
+pub const PI: Float = 3.141592653589793
+
+## The correctly rounded square root. `sqrt(-0.0)` is `-0.0`. A negative argument other than
+## `-0.0`, and `-Infinity`, give NaN.
+@intrinsic
+pub fn sqrt(x: Float) -> Float
+
+fn is_inf(x: Float) -> Bool {
+  x * 2.0 == x && x != 0.0
+}
+
+fn nan() -> Float {
+  0.0 / 0.0
+}
+
+fn inf() -> Float {
+  1.0 / 0.0
+}
+
+## The square root of `x*x + y*y`. An infinite argument gives `+Infinity`, even with a NaN.
+pub fn hypot(x: Float, y: Float) -> Float {
+  if is_inf(x) || is_inf(y) {
+    inf()
+  } else if is_nan(x) || is_nan(y) {
+    nan()
+  } else {
+    ax = abs(x)
+    ay = abs(y)
+    hi = if ax < ay { ay } else { ax }
+    lo = if ax < ay { ax } else { ay }
+    if hi == 0.0 {
+      0.0
+    } else {
+      r = lo / hi
+      hi * sqrt(1.0 + r * r)
+    }
+  }
+}
+
+# Reduce `x` into `(-PI, PI]` with fmod, whose result is the same on every target.
+fn reduce_turn(x: Float) -> Float {
+  two_PI = 2.0 * PI
+  r = x % two_PI
+  if r > PI {
+    r - two_PI
+  } else if r <= 0.0 - PI {
+    r + two_PI
+  } else {
+    r
+  }
+}
+
+# Sine on `[-PI/2, PI/2]` by the Taylor polynomial through degree 13.
+fn sin_poly(x: Float) -> Float {
+  x2 = x * x
+  x
+    * (1.0
+      + x2
+        * (0.0 - 1.0 / 6.0
+          + x2
+            * (1.0 / 120.0
+              + x2
+                * (0.0 - 1.0 / 5040.0
+                  + x2
+                    * (1.0 / 362880.0
+                      + x2 * (0.0 - 1.0 / 39916800.0 + x2 * (1.0 / 6227020800.0)))))))
+}
+
+# Cosine on `[-PI/4, PI/4]` by the Taylor polynomial through degree 12.
+fn cos_poly(x: Float) -> Float {
+  x2 = x * x
+  1.0
+    + x2
+      * (0.0 - 1.0 / 2.0
+        + x2
+          * (1.0 / 24.0
+            + x2
+              * (0.0 - 1.0 / 720.0
+                + x2 * (1.0 / 40320.0 + x2 * (0.0 - 1.0 / 3628800.0 + x2 * (1.0 / 479001600.0))))))
+}
+
+# Sine on `[-PI, PI]`. The argument is folded into `[-PI/2, PI/2]`, then into
+# `[-PI/4, PI/4]` with the complementary cosine, so the polynomials stay in range.
+fn sin_reduced(x: Float) -> Float {
+  half = PI / 2.0
+  quarter = PI / 4.0
+  y = if x > half {
+    PI - x
+  } else if x < 0.0 - half {
+    0.0 - PI - x
+  } else {
+    x
+  }
+  if y > quarter {
+    cos_poly(half - y)
+  } else if y < 0.0 - quarter {
+    0.0 - cos_poly(half + y)
+  } else {
+    sin_poly(y)
+  }
+}
+
+# Cosine on `[-PI, PI]`. Cosine is even, so the absolute value is reduced.
+fn cos_reduced(x: Float) -> Float {
+  ax = abs(x)
+  half = PI / 2.0
+  quarter = PI / 4.0
+  if ax > half {
+    y = PI - ax
+    c = if y > quarter { sin_poly(half - y) } else { cos_poly(y) }
+    0.0 - c
+  } else if ax > quarter {
+    sin_poly(half - ax)
+  } else {
+    cos_poly(ax)
+  }
+}
+
+## The sine of `x` radians. An infinity gives NaN. The sign of a zero is kept.
+pub fn sin(x: Float) -> Float {
+  if is_nan(x) || is_inf(x) {
+    nan()
+  } else if x == 0.0 {
+    x
+  } else {
+    sin_reduced(reduce_turn(x))
+  }
+}
+
+## The cosine of `x` radians. An infinity gives NaN. Either zero gives `1.0`.
+pub fn cos(x: Float) -> Float {
+  if is_nan(x) || is_inf(x) {
+    nan()
+  } else if x == 0.0 {
+    1.0
+  } else {
+    cos_reduced(reduce_turn(x))
+  }
+}
+
+## The tangent of `x` radians. An infinity gives NaN. The sign of a zero is kept.
+pub fn tan(x: Float) -> Float {
+  if is_nan(x) || is_inf(x) {
+    nan()
+  } else if x == 0.0 {
+    x
+  } else {
+    sin(x) / cos(x)
+  }
+}
+
+# Inverse tangent on a small interval, by the Taylor polynomial through degree 13.
+fn atan_poly(x: Float) -> Float {
+  x2 = x * x
+  x
+    * (1.0
+      + x2
+        * (0.0 - 1.0 / 3.0
+          + x2
+            * (1.0 / 5.0
+              + x2
+                * (0.0 - 1.0 / 7.0
+                  + x2 * (1.0 / 9.0 + x2 * (0.0 - 1.0 / 11.0 + x2 * (1.0 / 13.0)))))))
+}
+
+# `atan(x) = 2 atan(x / (1 + sqrt(1 + x^2)))`.
+fn half_atan(x: Float) -> Float {
+  x / (1.0 + sqrt(1.0 + x * x))
+}
+
+fn atan_reduced(x: Float) -> Float {
+  # `|x| > 1` is reduced with `1/x`, so `x*x` does not overflow. Two half-angle
+  # steps then put the argument near 0.2, where the polynomial is accurate.
+  if x > 1.0 {
+    PI / 2.0 - atan_reduced(1.0 / x)
+  } else if x < 0.0 - 1.0 {
+    0.0 - PI / 2.0 - atan_reduced(1.0 / x)
+  } else {
+    4.0 * atan_poly(half_atan(half_atan(x)))
+  }
+}
+
+## The inverse tangent of `x`, in radians. `atan(+Infinity)` is `PI/2`.
+pub fn atan(x: Float) -> Float {
+  if is_nan(x) {
+    nan()
+  } else if is_inf(x) {
+    if x > 0.0 { PI / 2.0 } else { 0.0 - PI / 2.0 }
+  } else if x == 0.0 {
+    x
+  } else {
+    atan_reduced(x)
+  }
+}
+
+fn negative_zero(x: Float) -> Bool {
+  x == 0.0 && 1.0 / x < 0.0
+}
+
+## The inverse sine of `x`, in radians. A magnitude greater than 1 gives NaN.
+pub fn asin(x: Float) -> Float {
+  if is_nan(x) || abs(x) > 1.0 {
+    nan()
+  } else if x == 1.0 {
+    PI / 2.0
+  } else if x == 0.0 - 1.0 {
+    0.0 - PI / 2.0
+  } else if x == 0.0 {
+    x
+  } else {
+    atan(x / sqrt(1.0 - x * x))
+  }
+}
+
+## The inverse cosine of `x`, in radians. A magnitude greater than 1 gives NaN. `acos(1.0)` is `+0.0`.
+pub fn acos(x: Float) -> Float {
+  if is_nan(x) || abs(x) > 1.0 {
+    nan()
+  } else {
+    PI / 2.0 - asin(x)
+  }
+}
+
+## The angle of the point `(x, y)`, in radians, greater than `-PI` and at most `PI`.
+pub fn atan2(y: Float, x: Float) -> Float {
+  if is_nan(x) || is_nan(y) {
+    nan()
+  } else if is_inf(y) && is_inf(x) {
+    quarter = PI / 4.0
+    if x > 0.0 {
+      if y > 0.0 { quarter } else { 0.0 - quarter }
+    } else if y > 0.0 {
+      3.0 * quarter
+    } else {
+      0.0 - 3.0 * quarter
+    }
+  } else if is_inf(y) {
+    if y > 0.0 { PI / 2.0 } else { 0.0 - PI / 2.0 }
+  } else if is_inf(x) {
+    if x > 0.0 {
+      if negative_zero(y) || y < 0.0 { 0.0 - 0.0 } else { 0.0 }
+    } else if negative_zero(y) || y < 0.0 {
+      0.0 - PI
+    } else {
+      PI
+    }
+  } else if x > 0.0 {
+    atan(y / x)
+  } else if x < 0.0 {
+    if y < 0.0 || negative_zero(y) {
+      atan(y / x) - PI
+    } else {
+      atan(y / x) + PI
+    }
+  } else if y > 0.0 {
+    PI / 2.0
+  } else if y < 0.0 {
+    0.0 - PI / 2.0
+  } else if negative_zero(x) {
+    if negative_zero(y) { 0.0 - PI } else { PI }
+  } else if negative_zero(y) {
+    0.0 - 0.0
+  } else {
+    0.0
+  }
+}

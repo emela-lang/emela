@@ -54,6 +54,16 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// ([`experimental_feature`]). A value of these types still crosses the boundary of a Pome.
 pub const UNSIGNED_INT: &str = "unsigned-int";
 
+/// The experimental feature of square root and the trigonometric functions of `Float`
+/// (`[intro.experimental]`). The names are hidden from modules that do not enable it
+/// ([`experimental_feature`]).
+pub const FLOAT_MATH: &str = "float-math";
+
+/// The experimental feature of the IEEE bit patterns of `Float` and of binary32 and binary64
+/// values in `Std.Bytes` (`[intro.experimental]`). The names are hidden from modules that do
+/// not enable it ([`experimental_feature`]).
+pub const FLOAT_BITS: &str = "float-bits";
+
 /// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
 pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 
@@ -88,6 +98,31 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
             ],
         )],
         Some([s, m]) if s == STD && m == "Shape" => &[(UNSIGNED_INT, &["UInt8", "UInt", "UInt64"])],
+        Some([m]) if m == "Float" => &[
+            (
+                FLOAT_MATH,
+                &[
+                    "PI", "sqrt", "hypot", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+                ],
+            ),
+            (
+                FLOAT_BITS,
+                &["to_bits", "from_bits", "to_f32_bits", "from_f32_bits"],
+            ),
+        ],
+        Some([s, m]) if s == STD && m == "Bytes" => &[(
+            FLOAT_BITS,
+            &[
+                "get_f32_le",
+                "get_f32_be",
+                "get_f64_le",
+                "get_f64_be",
+                "set_f32_le",
+                "set_f32_be",
+                "set_f64_le",
+                "set_f64_be",
+            ],
+        )],
         _ => return None,
     };
     names

@@ -1,0 +1,5 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/float_features.rs
+expression: "rendered(BOTH,\nr#\"import Float.{PI}\nimport Std.Bytes\n\nfn main() {\n  a = Float.sqrt(4.0)\n  b = Float.sin(PI)\n  c = Float.to_bits(1.0)\n  d = Bytes.set_f32_le(Bytes.hex(\"00000000\"), 0, 1.0)\n  ()\n}\n\"#)"
+---
+

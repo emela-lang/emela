@@ -173,6 +173,16 @@ pub enum Builtin {
     /// Ties round away from zero.
     FloatRound,
     FloatTruncate,
+    /// `Float.sqrt`. Correctly rounded. Experimental (`float-math`).
+    FloatSqrt,
+    /// `Float.to_bits`: the binary64 bits as an Int64. Experimental (`float-bits`).
+    FloatToBits,
+    /// `Float.from_bits`: the binary64 value of an Int64 bit pattern. Experimental (`float-bits`).
+    FloatFromBits,
+    /// `Float.to_f32_bits`: binary64 converted to binary32, bits as Int. Experimental (`float-bits`).
+    FloatToF32Bits,
+    /// `Float.from_f32_bits`: a binary32 bit pattern converted to binary64. Experimental (`float-bits`).
+    FloatFromF32Bits,
 
     // Std.Bytes (`[api.std.bytes]`). The rest of the module is written in Emela over these.
     /// `Bytes.from_list`. `None` if an element is outside 0 to 255.
@@ -483,6 +493,11 @@ impl Builtin {
         Builtin::FloatCeil,
         Builtin::FloatRound,
         Builtin::FloatTruncate,
+        Builtin::FloatSqrt,
+        Builtin::FloatToBits,
+        Builtin::FloatFromBits,
+        Builtin::FloatToF32Bits,
+        Builtin::FloatFromF32Bits,
         Builtin::BytesFromList,
         Builtin::BytesToList,
         Builtin::BytesSize,
@@ -606,6 +621,11 @@ impl Builtin {
             Builtin::FloatCeil => info(F, "ceil", &[Float], Int),
             Builtin::FloatRound => info(F, "round", &[Float], Int),
             Builtin::FloatTruncate => info(F, "truncate", &[Float], Int),
+            Builtin::FloatSqrt => info(F, "sqrt", &[Float], Float),
+            Builtin::FloatToBits => info(F, "to_bits", &[Float], Int64),
+            Builtin::FloatFromBits => info(F, "from_bits", &[Int64], Float),
+            Builtin::FloatToF32Bits => info(F, "to_f32_bits", &[Float], Int),
+            Builtin::FloatFromF32Bits => info(F, "from_f32_bits", &[Int], Float),
             Builtin::BytesFromList => info(B, "from_list", &[List(&Int)], Option(&Bytes)),
             Builtin::BytesToList => info(B, "to_list", &[Bytes], List(&Int)),
             Builtin::BytesSize => info(B, "size", &[Bytes], Int),

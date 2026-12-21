@@ -1251,6 +1251,33 @@ int32_t em_float_ceil(double x) { return em_float_to_int(x, ceil(x)); }
 int32_t em_float_round(double x) { return em_float_to_int(x, round(x)); }
 int32_t em_float_truncate(double x) { return em_float_to_int(x, trunc(x)); }
 
+double em_float_sqrt(double x) { return sqrt(x); }
+
+int64_t em_float_to_bits(double x) {
+  int64_t bits;
+  memcpy(&bits, &x, sizeof bits);
+  return bits;
+}
+
+double em_float_from_bits(int64_t bits) {
+  double x;
+  memcpy(&x, &bits, sizeof x);
+  return x;
+}
+
+int32_t em_float_to_f32_bits(double x) {
+  float narrowed = (float)x;
+  int32_t bits;
+  memcpy(&bits, &narrowed, sizeof bits);
+  return bits;
+}
+
+double em_float_from_f32_bits(int32_t bits) {
+  float narrowed;
+  memcpy(&narrowed, &bits, sizeof narrowed);
+  return (double)narrowed;
+}
+
 double em_fmod(double a, double b) { return fmod(a, b); }
 
 static bool em_shift_ok(int32_t by) {

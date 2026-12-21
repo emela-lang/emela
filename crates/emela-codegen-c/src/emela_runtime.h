@@ -407,6 +407,11 @@ int32_t em_float_floor(double x);
 int32_t em_float_ceil(double x);
 int32_t em_float_round(double x);
 int32_t em_float_truncate(double x);
+double em_float_sqrt(double x);
+int64_t em_float_to_bits(double x);
+double em_float_from_bits(int64_t bits);
+int32_t em_float_to_f32_bits(double x);
+double em_float_from_f32_bits(int32_t bits);
 em_ref em_show_string(em_ref s);
 void em_debug_print(em_ref s);
 /* Writes `n` bytes, and `\n` when `newline`, to standard output or standard error, handling a

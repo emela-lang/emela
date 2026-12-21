@@ -1,0 +1,28 @@
+exit: 0
+--- stdout
+--- stderr
+3.141592653589793
+2.0
+True
+True
+Infinity
+5.0
+Infinity
+0.0
+0.0
+True
+1.0
+1.0
+True
+1.0
+-1.0
+True
+True
+1.5707963267948966
+1.5707963267948966
+0.0
+False
+True
+3.141592653589793
+True
+True

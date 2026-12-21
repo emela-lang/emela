@@ -1,0 +1,47 @@
+# experimental: float-math
+# Square root, hypotenuse and the trigonometric functions of Float (`[api.float]`). Shared with
+# the WASM parity tests, so it uses only the pure language and `dbg`.
+
+import Float.{PI}
+
+# The values come from `parse`, so the operations run on the target rather than being folded.
+fn f(s: String) -> Float {
+  Float.parse(s) escape {
+    ParseError(_) -> 0.0
+  }
+}
+
+fn neg_zero(x: Float) -> Bool {
+  x == 0.0 && 1.0 / x < 0.0
+}
+
+fn main() {
+  inf = f("Infinity")
+  nan = f("NaN")
+  dbg(PI)
+  dbg(Float.sqrt(f("4.0")))
+  dbg(neg_zero(Float.sqrt(f("-0.0"))))
+  dbg(Float.is_nan(Float.sqrt(f("-1.0"))))
+  dbg(Float.sqrt(inf))
+  dbg(Float.hypot(f("3.0"), f("4.0")))
+  dbg(Float.hypot(inf, nan))
+  dbg(Float.hypot(f("0.0"), f("0.0")))
+  dbg(Float.sin(f("0.0")))
+  dbg(neg_zero(Float.sin(f("-0.0"))))
+  dbg(Float.cos(f("0.0")))
+  dbg(Float.cos(f("-0.0")))
+  dbg(neg_zero(Float.tan(f("-0.0"))))
+  dbg(Float.sin(PI / 2.0))
+  dbg(Float.cos(PI))
+  dbg(Float.is_nan(Float.sin(inf)))
+  dbg(neg_zero(Float.atan(f("-0.0"))))
+  dbg(Float.atan(inf))
+  dbg(Float.asin(f("1.0")))
+  dbg(Float.acos(f("1.0")))
+  dbg(neg_zero(Float.acos(f("1.0"))))
+  dbg(Float.is_nan(Float.asin(f("2.0"))))
+  dbg(Float.atan2(f("0.0"), f("-0.0")))
+  dbg(neg_zero(Float.atan2(f("-0.0"), f("1.0"))))
+  dbg(Float.is_nan(Float.atan2(nan, f("1.0"))))
+  ()
+}
