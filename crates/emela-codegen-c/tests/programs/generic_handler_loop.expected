@@ -1,0 +1,16 @@
+exit: 0
+--- stdout
+--- stderr
+(7, 7, 7, 7, 3)
+"release 1"
+("seven", "seven", "seven", "seven", 3)
+"release 1"
+"release 1"
+"nested"
+("a", 1)
+5
+"close 1"
+"five"
+"close 1"
+4
+(1, "one")

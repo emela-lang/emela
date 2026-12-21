@@ -1,0 +1,166 @@
+# Loops and local fns inside a handler with type parameters (`[effect.handler]`): the functions
+# they become have the type parameters of the handler, in its init, its release, its operations and
+# its inner handlers (#1150).
+
+effect Source[T] {
+  fn by_self() -> T
+  fn by_local() -> T
+  fn by_local_fn() -> T
+  fn outside() -> T
+  fn count() -> Int
+}
+
+handler Repeat[T](value: T, times: Int): Source[T] {
+  init(value: T, times: Int) {
+    loop go(i: 0, kept: value) {
+      if i >= times { Self(value: kept, times: i) } else { go(i + 1, value) }
+    }
+  }
+
+  release {
+    kept = loop go(i: 0) {
+      if i >= self.times { [self.value] } else { go(i + 1) }
+    }
+    _ = dbg("release #{List.length(kept)}")
+  }
+
+  fn by_self() {
+    loop go(i: 0) {
+      if i >= self.times { self.value } else { go(i + 1) }
+    }
+  }
+
+  fn by_local() {
+    value = self.value
+    times = self.times
+    loop go(i: 0) {
+      if i >= times { value } else { go(i + 1) }
+    }
+  }
+
+  # A local fn, called by its name and used as a value.
+  fn by_local_fn() {
+    value = self.value
+    fn pick(i: Int) -> T {
+      if i <= 0 { value } else { pick(i - 1) }
+    }
+    List.map([1, 2], pick) match {
+      [first, ..] -> first
+      []          -> pick(self.times)
+    }
+  }
+
+  # The loop refers to nothing of the type parameter's type.
+  fn outside() {
+    times = self.times
+    _ = loop go(i: 0) {
+      if i >= times { i } else { go(i + 1) }
+    }
+    self.value
+  }
+
+  fn count() { self.times }
+}
+
+# A loop in a `with` inside an operation.
+handler Nested[T](value: T): Source[T] {
+  init(value: T) { Self(value:) }
+
+  fn by_self() {
+    with source = Repeat(value: self.value, times: 2) {
+      loop go(i: 0, last: self.value) {
+        if i >= source.count() { last } else { go(i + 1, source.by_self()) }
+      }
+    }
+  }
+
+  fn by_local() { self.value }
+  fn by_local_fn() { self.value }
+  fn outside() { self.value }
+  fn count() { 0 }
+}
+
+# Two type parameters.
+effect Pairs[A, B] {
+  fn swap(a: A, b: B) -> (B, A)
+}
+
+handler Swap[A, B]: Pairs[A, B] {
+  fn swap(a, b) {
+    loop go(i: 0) {
+      if i >= 2 { (b, a) } else { go(i + 1) }
+    }
+  }
+}
+
+# An inner handler has the type parameters of its outer handler.
+effect Cell[T] {
+  fn get() -> T
+}
+
+effect Store[T] {
+  handler Open(v: T): Cell[T]
+}
+
+handler Mem[T]: Store[T] {
+  handler Open(v: T): Cell[T] {
+    init(v: T) {
+      loop go(i: 0) {
+        if i >= 2 { Self(v:) } else { go(i + 1) }
+      }
+    }
+
+    release {
+      kept = loop go(i: 0) {
+        if i >= 2 { [self.v] } else { go(i + 1) }
+      }
+      _ = dbg("close #{List.length(kept)}")
+    }
+
+    fn get() {
+      loop go(i: 0) {
+        if i >= 2 { self.v } else { go(i + 1) }
+      }
+    }
+  }
+}
+
+# A handler without type parameters, and a fn with them.
+effect Number {
+  fn number() -> Int
+}
+
+handler Plain(value: Int, times: Int): Number {
+  init(value: Int, times: Int) { Self(value:, times:) }
+
+  fn number() {
+    loop go(i: 0) {
+      if i >= self.times { self.value } else { go(i + 1) }
+    }
+  }
+}
+
+fn last[T](value: T, times: Int) -> T {
+  loop go(i: 0) {
+    if i >= times { value } else { go(i + 1) }
+  }
+}
+
+fn main() {
+  with s = Repeat(value: 7, times: 3) {
+    _ = dbg((s.by_self(), s.by_local(), s.by_local_fn(), s.outside(), s.count()))
+  }
+  with s = Repeat(value: "seven", times: 3) {
+    _ = dbg((s.by_self(), s.by_local(), s.by_local_fn(), s.outside(), s.count()))
+  }
+  with s = Nested("nested") { _ = dbg(s.by_self()) }
+  with p = Swap[Int, String] { _ = dbg(p.swap(1, "a")) }
+  with store = Mem[Int] {
+    with cell = store.Open(5) { _ = dbg(cell.get()) }
+  }
+  with store = Mem[String] {
+    with cell = store.Open("five") { _ = dbg(cell.get()) }
+  }
+  with n = Plain(value: 4, times: 3) { _ = dbg(n.number()) }
+  _ = dbg((last(1, 3), last("one", 3)))
+}
