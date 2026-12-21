@@ -1695,6 +1695,11 @@ fn main() {
         "impl_handler_param_patterns",
         include_str!("../../emela-codegen-c/tests/programs/impl_handler_param_patterns.emel"),
     ),
+    // Records and tuples as arguments of `suspend fn` operations that are state machines (#1151).
+    (
+        "suspend_record_argument",
+        include_str!("../../emela-codegen-c/tests/programs/suspend_record_argument.emel"),
+    ),
 ];
 
 /// Programs that build on JS but stop on WASM, with a part of the diagnostic message that stops
