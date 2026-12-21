@@ -30,7 +30,9 @@
 //!   to the callee, so they are instantiated with the call's type arguments.
 //!
 //! Enums are not copied: their definitions stay generic, and their uses carry concrete type
-//! arguments (`Type::Enum(id, args)`), from which backends compute field representations. Effects
+//! arguments (`Type::Enum(id, args)`), from which backends compute field representations. A
+//! capability type in a field that depends on the type parameters becomes a type parameter of its
+//! own ([`capability`]), since the output has only concrete effect instances. Effects
 //! are rebuilt: the output has each effect instance that is used once, keyed like lowering's
 //! evidence table keys (the declaration and the type arguments without E and R).
 //!
@@ -59,6 +61,7 @@
 //! copies, as each instantiation of `List.map` also copies `fold`, `reverse` and `reverse_onto`)
 //! and the time 1.1–1.3 times; the programs in `examples/` changed by 0.97–1.14 times.
 
+mod capability;
 mod debug;
 mod derive;
 
@@ -67,6 +70,7 @@ use std::collections::VecDeque;
 use la_arena::ArenaMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use self::capability::{CapEnum, CapParams};
 use crate::intrinsics::Builtin;
 use crate::ir::dump::type_name;
 use crate::ir::typing::Typer;
@@ -96,7 +100,8 @@ pub(crate) fn exported(m: &Module) -> Vec<FnId> {
 /// `Mono::root_type_args`); the copy is not exported. A generic root that takes arguments has no sound
 /// default instantiation (a caller could pass any type) and gives `None`: the caller reports it.
 pub fn monomorphize_from(m: &Module, roots: &[FnId]) -> (Module, Vec<Option<FnId>>) {
-    let mut mono = Mono::new(m);
+    let caps = capability::cap_params(m);
+    let mut mono = Mono::new(m, caps.as_ref());
     let out_roots = roots
         .iter()
         .map(|&f| {
@@ -134,7 +139,8 @@ pub struct Monomorphized {
 /// the evidence table but does not suspend, the flags polymorphic lowering gives such a function.
 /// The copy keeps the original name, whether it is exported and its host names.
 pub fn monomorphize_traced(m: &Module, roots: &[FnId]) -> Monomorphized {
-    let mut mono = Mono::new(m);
+    let caps = capability::cap_params(m);
+    let mut mono = Mono::new(m, caps.as_ref());
     let out_roots = roots.iter().map(|&f| mono.root(f)).collect();
     mono.run();
     Monomorphized {
@@ -211,6 +217,8 @@ enum NewLocal {
 struct Mono<'a> {
     m: &'a Module,
     out: Module,
+    /// The enums with type parameters for capabilities ([`capability`]), if any.
+    caps: Option<&'a FxHashMap<EnumId, CapEnum>>,
     /// Types of old expressions (the callees of indirect calls).
     typer: Typer<'a>,
     /// Copies by function and type arguments (the key).
@@ -223,8 +231,8 @@ struct Mono<'a> {
     effects: FxHashMap<(String, Vec<TypeId>), EffectId>,
     /// Old effects without type parameters → their instance in the output.
     plain_effects: FxHashMap<EffectId, EffectId>,
-    /// Whether a type of the output table mentions a capability type, by ID (`None`: not known
-    /// yet).
+    /// Whether a type of the output table mentions a capability type or an enum that gets type
+    /// parameters for capabilities ([`capability`]), by ID (`None`: not known yet).
     has_handler: Vec<Option<bool>>,
     /// Types imported from `typer`'s extension of the old table.
     imported: FxHashMap<TypeId, TypeId>,
@@ -249,7 +257,10 @@ struct Mono<'a> {
 }
 
 impl<'a> Mono<'a> {
-    fn new(m: &'a Module) -> Self {
+    /// `caps` is [`capability::cap_params`] of `m`.
+    fn new(m: &'a Module, caps: Option<&'a CapParams>) -> Self {
+        // The same module with more effects and types.
+        let m = caps.map_or(m, |c| &c.module);
         let out = Module {
             enums: m.enums.clone(),
             option: m.option,
@@ -264,6 +275,7 @@ impl<'a> Mono<'a> {
         Mono {
             m,
             out,
+            caps: caps.map(|c| &c.enums),
             typer: Typer::new(m),
             specs: FxHashMap::default(),
             worklist: VecDeque::new(),
@@ -303,8 +315,16 @@ impl<'a> Mono<'a> {
 
     /// The enums are copied as they are, but the effects are numbered anew in the output
     /// ([`Mono::effect`]), so a capability field (`handler ReadFile`, `[effect.handler]`) is
-    /// mapped to the output's effect. Type parameters of the enum stay.
+    /// mapped to the output's effect. Type parameters of the enum stay, and those for its
+    /// capabilities ([`capability`]) are added.
     fn map_enum_fields(&mut self) {
+        for (&id, e) in self.caps.into_iter().flatten() {
+            let def = &mut self.out.enums[id];
+            def.params += e.caps.len();
+            for (v, tys) in def.variants.iter_mut().zip(&e.fields) {
+                v.tys.clone_from(tys);
+            }
+        }
         let ids: Vec<EnumId> = self.out.enums.iter().map(|(id, _)| id).collect();
         for id in ids {
             for v in 0..self.out.enums[id].variants.len() {
@@ -344,6 +364,11 @@ impl<'a> Mono<'a> {
 
     /// The effect `e` of the old module seen with type arguments `args` (those of the function the
     /// effect's type parameters belong to).
+    ///
+    /// The type arguments of the instance name it and are not types of values, so the enums in
+    /// them have only their own type arguments, without those for capabilities ([`capability`]).
+    /// With them, `Node[Int]` and the instance `Cell[Node[Int]]` would need each other for
+    /// `type Node[T](parent: use Cell[Node[T]])`.
     fn effect(&mut self, e: EffectId, args: &[TypeId]) -> EffectId {
         if let Some(&id) = self.plain_effects.get(&e) {
             return id;
@@ -352,7 +377,10 @@ impl<'a> Mono<'a> {
         let new_args: Vec<TypeId> = def
             .args
             .iter()
-            .map(|&t| subst_type(&mut Subst { mono: self, args }, t, args))
+            .map(|&t| {
+                let t = subst_type(&mut KeySubst { mono: self, args }, t, args);
+                self.without_caps(t)
+            })
             .collect();
         let key_args: Vec<TypeId> = new_args
             .iter()
@@ -427,7 +455,62 @@ impl<'a> Mono<'a> {
         id
     }
 
-    /// Whether the output type `ty` mentions a capability type.
+    /// The type arguments of the enum `id` in the output for its own type arguments `args`:
+    /// followed by the capability types for them ([`capability`]). Unchanged if `args` has them.
+    fn with_caps(&mut self, id: EnumId, mut args: Vec<TypeId>) -> Vec<TypeId> {
+        let Some(e) = self.caps.and_then(|c| c.get(&id)) else {
+            return args;
+        };
+        if args.len() != self.m.enums[id].params {
+            return args;
+        }
+        let own = args.clone();
+        for &cap in &e.caps {
+            let mut s = Subst {
+                mono: self,
+                args: &own,
+            };
+            args.push(subst_type(&mut s, cap, &own));
+        }
+        args
+    }
+
+    /// The output type `ty` with only their own type arguments on the enums in it (the reverse of
+    /// [`Mono::with_caps`]).
+    fn without_caps(&mut self, ty: TypeId) -> TypeId {
+        let Some(caps) = self.caps else {
+            return ty;
+        };
+        if !self.has_handler(ty) {
+            return ty;
+        }
+        let new = match self.out.ty(ty).clone() {
+            Type::Enum(id, mut ts) => {
+                if caps.contains_key(&id) {
+                    ts.truncate(self.m.enums[id].params);
+                }
+                Type::Enum(id, self.all_without_caps(&ts))
+            }
+            Type::Tuple(ts) => Type::Tuple(self.all_without_caps(&ts)),
+            Type::List(t) => Type::List(self.without_caps(t)),
+            Type::Array(t) => Type::Array(self.without_caps(t)),
+            Type::Cell(t) => Type::Cell(self.without_caps(t)),
+            Type::Fn(f) => Type::Fn(FnType {
+                params: self.all_without_caps(&f.params),
+                ret: self.without_caps(f.ret),
+                ..f
+            }),
+            _ => return ty,
+        };
+        self.out.intern(new)
+    }
+
+    fn all_without_caps(&mut self, tys: &[TypeId]) -> Vec<TypeId> {
+        tys.iter().map(|&t| self.without_caps(t)).collect()
+    }
+
+    /// Whether the output type `ty` mentions a capability type, or an enum whose type arguments
+    /// [`Mono::with_caps`] completes with capability types.
     fn has_handler(&mut self, ty: TypeId) -> bool {
         let i = ty.index();
         if self.has_handler.len() <= i {
@@ -439,6 +522,7 @@ impl<'a> Mono<'a> {
         }
         let b = match self.out.types[ty].clone() {
             Type::Handler(_) => true,
+            Type::Enum(id, _) if self.caps.is_some_and(|c| c.contains_key(&id)) => true,
             Type::Tuple(ts) | Type::Enum(_, ts) => ts.iter().any(|&t| self.has_handler(t)),
             Type::List(t) | Type::Array(t) | Type::Cell(t) => self.has_handler(t),
             Type::Fn(f) => f.params.iter().any(|&t| self.has_handler(t)) || self.has_handler(f.ret),
@@ -674,9 +758,11 @@ impl<'a> Mono<'a> {
                 }
                 true
             }
+            // `actual` may have more type arguments, for capabilities ([`capability`]). They
+            // follow from the others.
             (Type::Enum(a, ps), Type::Enum(b, xs)) => {
                 a == b
-                    && ps.len() == xs.len()
+                    && ps.len() <= xs.len()
                     && ps
                         .iter()
                         .zip(xs)
@@ -911,6 +997,7 @@ impl<'a> Mono<'a> {
                 args,
             } => {
                 let ty_args = self.tys(ty_args);
+                let ty_args = self.with_caps(ctor.enum_id, ty_args);
                 let fields = self.out.variant(*ctor).tys.clone();
                 let slots: Vec<TypeId> = fields
                     .iter()
@@ -1598,6 +1685,7 @@ impl<'a> Mono<'a> {
             Callee::Indirect(c) => {
                 let old_ty = self.typer.type_of(c);
                 let old_ty = self.import(old_ty);
+                let old_ty = self.calling_type(old_ty);
                 let new_ty = self.ty(old_ty);
                 let new = match self.out.ty(new_ty) {
                     Type::Fn(b) => Some(b.clone()),
@@ -1657,6 +1745,24 @@ impl<'a> Mono<'a> {
         }
     }
 
+    /// The function type `ty`, imported from the typer, with `Any` for its parameter and return
+    /// types that mention a capability type: what decides how a value of the type is called.
+    ///
+    /// The typer substitutes the type arguments of a generic definition without mapping effect
+    /// instances, so the type of the field `run` of `type Box[T](run: fn(use Cell[T]) -> T)` names
+    /// `Cell[A]` at every use. That instance is not one of the function being copied.
+    fn calling_type(&mut self, ty: TypeId) -> TypeId {
+        let Type::Fn(mut f) = self.out.ty(ty).clone() else {
+            return ty;
+        };
+        for t in f.params.iter_mut().chain([&mut f.ret]) {
+            if self.has_handler(*t) {
+                *t = TypeId::ANY;
+            }
+        }
+        self.out.intern(Type::Fn(f))
+    }
+
     fn arms(&mut self, arms: &'a [Arm]) -> Vec<Arm> {
         arms.iter()
             .map(|arm| Arm {
@@ -1693,6 +1799,36 @@ struct Subst<'m, 'a, 's> {
 }
 
 impl TypeStore for Subst<'_, '_, '_> {
+    fn table(&self) -> &TypeTable {
+        &self.mono.out.types
+    }
+
+    fn intern_type(&mut self, ty: Type) -> TypeId {
+        self.mono.out.intern(ty)
+    }
+
+    fn may_change(&mut self, ty: TypeId) -> bool {
+        self.mono.out.types.has_param(ty) || self.mono.has_handler(ty)
+    }
+
+    fn map_effect(&mut self, effect: EffectId) -> EffectId {
+        let args = self.args;
+        self.mono.effect(effect, args)
+    }
+
+    fn enum_args(&mut self, id: EnumId, args: Vec<TypeId>) -> Vec<TypeId> {
+        self.mono.with_caps(id, args)
+    }
+}
+
+/// [`Subst`] for the type arguments of an effect instance ([`Mono::effect`]): enums do not get
+/// type arguments for capabilities.
+struct KeySubst<'m, 'a, 's> {
+    mono: &'m mut Mono<'a>,
+    args: &'s [TypeId],
+}
+
+impl TypeStore for KeySubst<'_, '_, '_> {
     fn table(&self) -> &TypeTable {
         &self.mono.out.types
     }

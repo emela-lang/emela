@@ -1680,6 +1680,30 @@ fn main() {
 }
 "##,
     ),
+    // Capability types with a type parameter in the fields of handlers and types (`[effect.use]`,
+    // `[effect.handler]`).
+    (
+        "unused_generic_handler_capability_field",
+        include_str!(
+            "../../emela-codegen-c/tests/programs/unused_generic_handler_capability_field.emel"
+        ),
+    ),
+    (
+        "generic_handler_capability_field",
+        include_str!("../../emela-codegen-c/tests/programs/generic_handler_capability_field.emel"),
+    ),
+    (
+        "generic_handler_queue_field",
+        include_str!("../../emela-codegen-c/tests/programs/generic_handler_queue_field.emel"),
+    ),
+    (
+        "generic_handler_opens_member",
+        include_str!("../../emela-codegen-c/tests/programs/generic_handler_opens_member.emel"),
+    ),
+    (
+        "generic_type_capability_field",
+        include_str!("../../emela-codegen-c/tests/programs/generic_type_capability_field.emel"),
+    ),
     // `[effect.handler]`: loops and local fns inside a handler with type parameters, in its init,
     // release, operations and inner handlers, and the functions of its bounds called in them.
     (

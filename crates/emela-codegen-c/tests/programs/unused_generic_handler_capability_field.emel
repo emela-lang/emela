@@ -1,0 +1,60 @@
+import Std.Queue.{Queue, QueueClosed}
+
+effect Cell[T] {
+  fn get() -> T
+}
+
+effect Sink[M] {
+  suspend fn put(message: M) -> () fails QueueClosed
+}
+
+effect IntSink {
+  suspend fn put_int(message: Int) -> () fails QueueClosed
+}
+
+effect Last[M] {
+  fn last() -> M
+}
+
+# A field of a capability type with a type parameter, in handlers and a type that nothing uses
+# (#1152).
+handler Forward[T](inner: use Cell[T]): Cell[T] {
+  init(inner: use Cell[T]) { Self(inner:) }
+
+  fn get() { self.inner.get() }
+}
+
+handler QueueSink[M](queue: use Queue[M]): Sink[M] {
+  init(queue: use Queue[M]) { Self(queue:) }
+
+  suspend fn put(message, resume) {
+    self.queue.offer(message)
+    resume(())
+  }
+}
+
+type Held[T](cell: use Cell[T])
+
+# The same without a type parameter in the capability type.
+handler IntQueueSink(queue: use Queue[Int]): IntSink {
+  init(queue: use Queue[Int]) { Self(queue:) }
+
+  suspend fn put_int(message, resume) {
+    self.queue.offer(message)
+    resume(())
+  }
+}
+
+handler KeepLast[M](last: M): Last[M] {
+  init(last: M) { Self(last:) }
+
+  fn last() { self.last }
+}
+
+fn put[M](queue: use Queue[M], message: M) {
+  queue.offer(message)
+}
+
+fn main() {
+  _ = dbg("hello")
+}
