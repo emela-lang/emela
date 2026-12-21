@@ -170,7 +170,7 @@ fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutc
 /// `n * 10`. `Res` is a handler that prints on init and release.
 const PRELUDE: &str = r##"import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
-import Std.Task.{Task}
+import Std.Task.{Task, TaskGroup}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause, CauseKind, Fail, Die}
 import Std.Deferred.{Deferred}
@@ -324,6 +324,110 @@ fn main() {
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (0, "body inner\nouter\nouter\n", "")
+    );
+}
+
+#[test]
+fn items_are_initialized_after_the_items_they_depend_on() {
+    // `[effect.with]`, `[dyn.with]` (issue #1157): an item is initialized after the item of the
+    // same with that meets its requirement, also when the type arguments of the provider are
+    // inferred (`Holds(v: 41)`, and `Task.Group` with the sets of its tasks, wider than what
+    // `GroupStarter` requires), and after a named item whose capability is in the
+    // type arguments of `Task.Background`, so that the background tasks end before that item is
+    // released.
+    let (code, out, err) = run_main(
+        "item-dependencies",
+        &source(
+            r##"
+effect Box[T] {
+  fn get() -> T
+}
+
+handler Holds[T](v: T): Box[T] {
+  init(v: T) { Self(v: v) }
+  fn get() { self.v }
+}
+
+effect Reader {
+  fn read() -> Int
+}
+
+handler UsesBox: Reader {
+  fn read() {
+    b <- Box[Int]
+    b.get()
+  }
+}
+
+effect Starter {
+  fn kick() -> ()
+}
+
+handler GroupStarter: Starter {
+  fn kick() {
+    tasks <- TaskGroup
+    _ = tasks.start(|| say("kicked"))
+    ()
+  }
+}
+
+effect Db {
+  fn read() -> String
+}
+
+handler RealDb: Db {
+  fn read() { "data" }
+  release { say("release RealDb") }
+}
+
+effect Source {
+  fn get() -> String
+}
+
+handler UsesDb: Source {
+  fn get() {
+    db <- Db
+    db.read()
+  }
+  release { say("release UsesDb") }
+}
+
+fn report(cause: Cause[Boom]) -> () uses { Console } {
+  say(Cause.to_string(cause))
+}
+
+fn main() {
+  with SystemConsole, SystemClock {
+    with UsesBox, Holds(v: 41) {
+      r <- Reader
+      say("read #{r.read()}")
+    }
+    with GroupStarter, Task.Group {
+      s <- Starter
+      s.kick()
+      tasks <- TaskGroup
+      _ = tasks.start(|| (use Clock).sleep(1))
+      (use Clock).sleep(10)
+    }
+    with h = UsesDb, bg = Task.Background(on_failure: report), RealDb {
+      bg.start(|| {
+        (use Clock).sleep(10)
+        say("task reads #{h.get()}")
+      })
+      say("body ends")
+    }
+  }
+}
+"##,
+        ),
+    );
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (
+            0,
+            "read 41\nkicked\nbody ends\ntask reads data\nrelease UsesDb\nrelease RealDb\n",
+            ""
+        )
     );
 }
 

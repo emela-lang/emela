@@ -1,0 +1,30 @@
+---
+source: crates/emela-types/tests/effects/handlers.rs
+expression: "render_handlers(r#\"\nimport Std.Task.{Task, TaskGroup}\n\neffect Reader {\n  fn get() -> Int\n}\n\nhandler UsesGroup: Reader {\n  fn get() {\n    tasks <- TaskGroup\n    _ = tasks.start(|| ())\n    1\n  }\n}\n\nfn main() -> () uses { Async } {\n  with h = UsesGroup, Task.Group {\n    tasks <- TaskGroup\n    _ = tasks.start(|| h.get())\n    ()\n  }\n}\n\nfn written_after() -> () uses { Async } {\n  with Task.Group, h = UsesGroup {\n    tasks <- TaskGroup\n    _ = tasks.start(|| h.get())\n    ()\n  }\n}\n\"#)"
+---
+main: fn() -> () uses { Async }
+written_after: fn() -> () uses { Async }
+handler UsesGroup: use TaskGroup[{}, {}]
+with h = UsesGroup, Task.Group: init [UsesGroup, Group]
+with Task.Group, h = UsesGroup: init [Group, UsesGroup]
+`UsesGroup` HandlerCycle { cycle: ["UsesGroup", "Group", "UsesGroup"] }
+`Task.Group` CapabilityLeak { cap: "h", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 379..388 }) }
+--- R
+{     tasks <- TaskGroup     _ = tasks.start(|| ())     1   }: TaskGroup[{}, {}]
+tasks.start(|| ()): TaskGroup[{}, {}]
+tasks.start: TaskGroup[{}, {}]
+tasks: TaskGroup[{}, {}]
+{   with h = UsesGroup, Task.Group {     tasks <- TaskGroup     _ = tasks.start(|| h.get())     ()   } }: Async
+with h = UsesGroup, Task.Group {     tasks <- TaskGroup     _ = tasks.start(|| h.get())     ()   }: Async
+{     tasks <- TaskGroup     _ = tasks.start(|| h.get())     ()   }: TaskGroup[{}, h]
+tasks.start(|| h.get()): TaskGroup[{}, h]
+tasks.start: TaskGroup[{}, h]
+tasks: TaskGroup[{}, h]
+h.get(): h
+{   with Task.Group, h = UsesGroup {     tasks <- TaskGroup     _ = tasks.start(|| h.get())     ()   } }: Async
+with Task.Group, h = UsesGroup {     tasks <- TaskGroup     _ = tasks.start(|| h.get())     ()   }: Async
+{     tasks <- TaskGroup     _ = tasks.start(|| h.get())     ()   }: TaskGroup[{}, h]
+tasks.start(|| h.get()): TaskGroup[{}, h]
+tasks.start: TaskGroup[{}, h]
+tasks: TaskGroup[{}, h]
+h.get(): h
