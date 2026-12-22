@@ -55,6 +55,8 @@ pub enum LawId {
     ArrayMapMap,
     /// `Array.fold(Array.map(a, f), init, g)` to one traversal (D4/PR-031).
     ArrayFoldMap,
+    /// `Array.from_list(List.filter(Array.to_list(a), p))` to a loop over the positions of `a`.
+    ArrayFilter,
     /// `Array.fold(a, init, f)` to a loop over the positions of `a`.
     ArrayFold,
     /// `Array.map(a, f)` for a pure `f` to the internal `ArrayMapRange` over the positions of `a`.
@@ -87,6 +89,7 @@ impl LawId {
             Self::MapFilter => "map_filter",
             Self::ArrayMapMap => "array_map_map",
             Self::ArrayFoldMap => "array_fold_map",
+            Self::ArrayFilter => "array_filter",
             Self::ArrayFold => "array_fold",
             Self::ArrayMap => "array_map",
             Self::RangeFold => "range_fold",
@@ -451,6 +454,30 @@ pub(super) const LAWS: &[Law] = &[
         measures: "Stats::array_fold_map; a program that folds a mapped array (the intermediate \
                    array, which Array.map builds as one flat allocation plus the list it is made \
                    from).",
+    },
+    Law {
+        id: LawId::ArrayFilter,
+        run: Some(super::array::filter),
+        theory: "The kept elements of an array are a prefix of a copy of it: the position written \
+                 never passes the position read.",
+        equation: "Array.from_list(List.filter(Array.to_list(a), p)) → let a0 = a; loop \
+                   i = 0..Array.size(a0) with k = 0 and out = a0: x = a0[i]; \
+                   k' = if p(x) { k + 1 } else { k }; out' = Array.set(out, k, x); \
+                   then Array.slice(out, 0, k)",
+        preconditions: "The filter is a direct call of the core List.filter over a direct \
+                        Array.to_list of the same element type; p is a lambda literal or a \
+                        reference to a top-level function and its instantiated type is pure; the \
+                        element type is known to have a representation.",
+        postconditions: "The array has the elements for which p holds, in order. p is called once \
+                         per element, from the first. No list is made.",
+        preserves: "Evaluation order and defects: the loop stops at the first defect of p, and \
+                    Array.set has none, since 0 <= k <= i < size. p has no effect, failure or \
+                    suspension. a is not changed: it is alive while the loop reads it, so the \
+                    first Array.set copies it.",
+        deopt: "Any other shape, a p that may fail, suspend or use an effect, or an element type \
+                that may have no representation.",
+        budget: "None: a lambda step is moved, not copied.",
+        measures: "Stats::array_filter.",
     },
     Law {
         id: LawId::ArrayFold,

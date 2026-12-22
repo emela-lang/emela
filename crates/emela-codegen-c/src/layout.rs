@@ -322,12 +322,7 @@ fn excluded(m: &Module) -> FxHashSet<TypeId> {
             }
         };
         for (_, stmt) in f.stmts.iter() {
-            let Stmt::Let {
-                dst,
-                value,
-                ..
-            } = stmt
-            else {
+            let Stmt::Let { dst, value, .. } = stmt else {
                 continue;
             };
             // A word comes back from a fiber operation, a runtime operation, a suspension and a

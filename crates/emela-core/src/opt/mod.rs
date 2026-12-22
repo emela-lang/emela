@@ -442,6 +442,8 @@ pub struct Stats {
     /// `Array.fold(a, init, λacc, x. g(acc, f x))`: one traversal and no intermediate array
     /// (D4/PR-031).
     pub array_fold_map: u32,
+    /// Filters of an array turned into a loop over its positions.
+    pub array_filter: u32,
     /// Folds of an array turned into a loop over its positions.
     pub array_fold: u32,
     /// Maps of an array turned into `ArrayMapRange`.
@@ -501,6 +503,7 @@ impl Stats {
         self.ceval += other.ceval;
         self.array_map_map += other.array_map_map;
         self.array_fold_map += other.array_fold_map;
+        self.array_filter += other.array_filter;
         self.array_fold += other.array_fold;
         self.array_map += other.array_map;
         self.string_concat += other.string_concat;
@@ -539,6 +542,7 @@ impl Stats {
             && self.ceval == 0
             && self.array_map_map == 0
             && self.array_fold_map == 0
+            && self.array_filter == 0
             && self.array_fold == 0
             && self.array_map == 0
             && self.string_concat == 0

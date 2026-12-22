@@ -191,6 +191,55 @@ const ARRAY_FOLD_MAP_INPUT: &str =
 const ARRAY_FOLD_MAP_EXPANDED: &str =
     include_str!("../../../emela-driver/tests/programs/opt/array_fold_map_expanded.emel");
 
+/// `Array.from_list(List.filter(Array.to_list(a), p))`, the left-hand side of `array_filter`.
+///
+/// The driver's pair `array_filter_fused.emel` / `array_filter_expanded.emel` runs the law on more
+/// element types.
+const ARRAY_FILTER_INPUT: &str = "\
+import Std.Array.{Array}
+
+fn even(x: Int) -> Bool {
+  x % 2 == 0
+}
+
+fn kept(a: Array[Int]) -> Array[Int] {
+  Array.from_list(List.filter(Array.to_list(a), even))
+}
+
+fn main() {
+  dbg(kept(Array.from_list([1, 2, 4])))
+  ()
+}
+";
+
+/// `Array.fold(a, init, f)`, the left-hand side of `array_fold`.
+const ARRAY_FOLD_INPUT: &str = "\
+import Std.Array.{Array}
+
+fn total(a: Array[Int]) -> Int {
+  Array.fold(a, 0, |acc, x| acc + x)
+}
+
+fn main() {
+  dbg(total(Array.from_list([1, 2, 4])))
+  ()
+}
+";
+
+/// `Array.map(a, f)`, the left-hand side of `array_map`.
+const ARRAY_MAP_INPUT: &str = "\
+import Std.Array.{Array}
+
+fn mapped(a: Array[Int]) -> Array[Int] {
+  Array.map(a, |x| x * 3)
+}
+
+fn main() {
+  dbg(mapped(Array.from_list([1, 2, 4])))
+  ()
+}
+";
+
 /// One law and the two sides of its equation, written by hand.
 struct Case {
     /// The law under test.
@@ -201,13 +250,14 @@ struct Case {
     entry: &'static str,
     /// Text the rewritten `entry` must contain: the internal form the law builds.
     fused: &'static [&'static str],
-    /// The right-hand side, as a program. `None` for `array_get_match`: the unchecked load it
-    /// builds has no source form, so its budget is the per-site bound below.
+    /// The right-hand side, as a program. `None` for a law that builds an unchecked load, which has
+    /// no source form: `array_get_match`, whose budget is the per-site bound below, and
+    /// `array_filter`, `array_fold` and `array_map`, which move their step and copy nothing.
     expansion: Option<&'static str>,
 }
 
 /// The cases, one per implemented law, in pipeline order.
-const CASES: [Case; 12] = [
+const CASES: [Case; 15] = [
     Case {
         id: LawId::OptionOr,
         input: OPTION_OR_INPUT,
@@ -270,6 +320,32 @@ const CASES: [Case; 12] = [
         entry: "total",
         fused: &["fn(", "add("],
         expansion: Some(ARRAY_FOLD_MAP_EXPANDED),
+    },
+    Case {
+        id: LawId::ArrayFilter,
+        input: ARRAY_FILTER_INPUT,
+        entry: "kept",
+        fused: &[
+            "loop(",
+            "@$Array.load_unchecked",
+            "@Std.Array.set",
+            "@Std.Array.slice",
+        ],
+        expansion: None,
+    },
+    Case {
+        id: LawId::ArrayFold,
+        input: ARRAY_FOLD_INPUT,
+        entry: "total",
+        fused: &["loop(", "@$Array.load_unchecked"],
+        expansion: None,
+    },
+    Case {
+        id: LawId::ArrayMap,
+        input: ARRAY_MAP_INPUT,
+        entry: "mapped",
+        fused: &["@$Array.map_range", "@$Array.load_unchecked"],
+        expansion: None,
     },
     Case {
         id: LawId::RangeFold,
@@ -348,6 +424,9 @@ fn only(id: LawId) -> Laws {
         LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
+        LawId::ArrayFilter => laws.array_filter = true,
+        LawId::ArrayFold => laws.array_fold = true,
+        LawId::ArrayMap => laws.array_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
         LawId::StringConcat => laws.string_concat = true,
     }
@@ -366,6 +445,9 @@ fn counter(stats: Stats, id: LawId) -> u32 {
         LawId::MapFilter => stats.map_filter,
         LawId::ArrayMapMap => stats.array_map_map,
         LawId::ArrayFoldMap => stats.array_fold_map,
+        LawId::ArrayFilter => stats.array_filter,
+        LawId::ArrayFold => stats.array_fold,
+        LawId::ArrayMap => stats.array_map,
         LawId::RangeFold => stats.range_fold,
         LawId::RangeMapArray => stats.map_range,
         LawId::RangeMap => stats.range_map,

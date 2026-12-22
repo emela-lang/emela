@@ -311,7 +311,10 @@ fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
                         let from = format!("em_fr->{}", slot(i + 3, f.vars[v].repr));
                         if boxed {
                             // The frame owns the box; the struct is its bytes and owns nothing.
-                            w.stmt(&call("em_unbox_value", [format!("&{}", var(v)), from.clone()]));
+                            w.stmt(&call(
+                                "em_unbox_value",
+                                [format!("&{}", var(v)), from.clone()],
+                            ));
                             w.stmt(&call("em_drop", [from]));
                         } else {
                             w.assign(&var(v), &from);

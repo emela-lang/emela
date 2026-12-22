@@ -40,8 +40,8 @@ use crate::opt::{CoreFn, CoreFns, PassStats, each_body};
 
 use super::LawRun;
 use super::list::{
-    compose_all, compose_fold_over, compose_map_over, core_call, increment, inlined_step, less_than,
-    param_type, takes_ev,
+    CoreCall, compose_all, compose_fold_over, compose_map_over, core_call, increment, inlined_step,
+    less_than, param_type, takes_ev,
 };
 use super::option::has_repr;
 
@@ -147,12 +147,32 @@ pub(super) fn fold(m: &mut Module, core_fns: &CoreFns) -> LawRun {
     }
 }
 
+/// Rewrites `Array.from_list(List.filter(Array.to_list(a), p))` for a pure `p` to a loop over the
+/// positions of `a` (the contract is [`LawId::ArrayFilter`]'s in [`super::law`]).
+pub(super) fn filter(m: &mut Module, core_fns: &CoreFns) -> LawRun {
+    let mut changed = 0;
+    each_body(m, &mut |m, e| {
+        rewrite(m, e, &mut changed, &mut |m, e| {
+            filter_positions(m, e, core_fns)
+        })
+    });
+    LawRun {
+        applied: changed,
+        stats: PassStats {
+            array_filter: changed,
+            ..PassStats::default()
+        },
+    }
+}
+
 /// Rewrites `Array.map(a, f)` for a pure `f` to `ArrayMapRange` over the positions of `a` (the
 /// contract is [`LawId::ArrayMap`]'s in [`super::law`]).
 pub(super) fn map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
     let mut changed = 0;
     each_body(m, &mut |m, e| {
-        rewrite(m, e, &mut changed, &mut |m, e| map_positions(m, e, core_fns))
+        rewrite(m, e, &mut changed, &mut |m, e| {
+            map_positions(m, e, core_fns)
+        })
     });
     LawRun {
         applied: changed,
@@ -255,12 +275,10 @@ fn fold_loop(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
     ))
 }
 
-fn map_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
-    let c = core_call(e, core_fns, CoreFn::ArrayMap, 4, 3)?;
-    let (elem, b) = (c.ty_args[0], c.ty_args[1]);
-    if !has_repr(m, elem) || !has_repr(m, b) || c.fails || c.suspends {
-        return None;
-    }
+/// The call `f(x)` of the function that `c` (`Array.map` or `List.filter`) gets as its second
+/// argument, with the evidence table of `c`, its third. `None` unless `f` is a lambda literal or a
+/// reference to a top-level function, and its instantiated type is pure.
+fn pure_step(m: &mut Module, c: &CoreCall<'_>, x: Local) -> Option<Expr> {
     let f_ty = param_type(m, *c.f, 1, c.ty_args);
     let Type::Fn(ft) = m.ty(f_ty) else {
         return None;
@@ -269,18 +287,14 @@ fn map_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
         return None;
     }
     let ev = ft.ev.then_some(&c.args[2]);
-    let array_ty = m.intern(Type::Array(elem));
-    let a = m.local("a", array_ty);
-    let i = m.local("i", TypeId::INT);
-    let x = m.local("x", elem);
-    let step = match &c.args[1] {
-        f @ Expr::Lambda { .. } => inlined_step(f, &[x], ev)?,
+    match &c.args[1] {
+        f @ Expr::Lambda { .. } => inlined_step(f, &[x], ev),
         Expr::Fn { f, ty_args } => {
             let mut args = vec![Expr::Var(x)];
             if m.takes_ev(*f) {
                 args.push(ev?.clone());
             }
-            Expr::Call {
+            Some(Expr::Call {
                 callee: Callee::Direct {
                     f: *f,
                     ty_args: ty_args.clone(),
@@ -288,10 +302,96 @@ fn map_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
                 args,
                 fails: false,
                 suspends: false,
-            }
+            })
         }
-        _ => return None,
+        _ => None,
+    }
+}
+
+fn filter_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
+    let Expr::Builtin {
+        op: Builtin::ArrayFromList,
+        ty_args,
+        args,
+    } = e
+    else {
+        return None;
     };
+    let ([elem], [filtered]) = (&ty_args[..], &args[..]) else {
+        return None;
+    };
+    let elem = *elem;
+    let c = core_call(filtered, core_fns, CoreFn::ListFilter, 3, 3)?;
+    let Expr::Builtin {
+        op: Builtin::ArrayToList,
+        ty_args: from,
+        args: source,
+    } = &c.args[0]
+    else {
+        return None;
+    };
+    if from[..] != [elem] || c.ty_args[0] != elem || c.fails || c.suspends || !has_repr(m, elem) {
+        return None;
+    }
+    let array_ty = m.intern(Type::Array(elem));
+    let a = m.local("a", array_ty);
+    let n = m.local("n", TypeId::INT);
+    let i = m.local("i", TypeId::INT);
+    let k = m.local("k", TypeId::INT);
+    let out = m.local("out", array_ty);
+    let x = m.local("x", elem);
+    let kept = m.local("kept", TypeId::INT);
+    let step = pure_step(m, &c, x)?;
+    let written = Expr::Builtin {
+        op: Builtin::ArraySet,
+        ty_args: vec![elem],
+        args: vec![Expr::Var(out), Expr::Var(k), Expr::Var(x)],
+    };
+    let count = Expr::If {
+        cond: Box::new(step),
+        then: Box::new(increment(k)),
+        else_: Box::new(Expr::Var(k)),
+    };
+    let body = Expr::If {
+        cond: Box::new(less_than(i, n)),
+        then: Box::new(let_(
+            x,
+            load(elem, a, i),
+            let_(
+                kept,
+                count,
+                Expr::Recur(vec![increment(i), Expr::Var(kept), written]),
+            ),
+        )),
+        else_: Box::new(Expr::Builtin {
+            op: Builtin::ArraySlice,
+            ty_args: vec![elem],
+            args: vec![Expr::Var(out), Expr::Lit(Lit::Int(0)), Expr::Var(k)],
+        }),
+    };
+    let loop_ = Expr::Loop {
+        vars: vec![i, k, out],
+        inits: vec![Expr::Lit(Lit::Int(0)), Expr::Lit(Lit::Int(0)), Expr::Var(a)],
+        body: Box::new(body),
+    };
+    Some(let_(
+        a,
+        source.first()?.clone(),
+        let_(n, size(elem, a), loop_),
+    ))
+}
+
+fn map_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
+    let c = core_call(e, core_fns, CoreFn::ArrayMap, 4, 3)?;
+    let (elem, b) = (c.ty_args[0], c.ty_args[1]);
+    if !has_repr(m, elem) || !has_repr(m, b) || c.fails || c.suspends {
+        return None;
+    }
+    let array_ty = m.intern(Type::Array(elem));
+    let a = m.local("a", array_ty);
+    let i = m.local("i", TypeId::INT);
+    let x = m.local("x", elem);
+    let step = pure_step(m, &c, x)?;
     let ty = m.func(FnType::pure(vec![TypeId::INT], b));
     let lambda = Expr::Lambda {
         params: vec![i],

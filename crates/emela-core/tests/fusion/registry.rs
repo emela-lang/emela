@@ -16,7 +16,8 @@ use support::lower_files_with;
 
 /// A program each implemented law fires on: `Option.or`, a `match Array.get`, a fold and a map
 /// over a range, an array built from a mapped range, a chain of `String.append` calls, the three
-/// pipelines of D3/PR-030, a fold over a filter, a filter over a map, and the two array pipelines of D4/PR-031.
+/// pipelines of D3/PR-030, a fold over a filter, a filter over a map, the two
+/// array pipelines of D4/PR-031, and a filter of an array through a list.
 const PROGRAM: &[(&str, &str)] = &[(
     "main.emel",
     "\
@@ -48,12 +49,13 @@ fn main() {
   dbg(List.filter(List.map([1, 2, 3], |x| x + 1), |x| x > 2))
   dbg(Array.map(Array.map(xs, inc), |x| x * 2))
   dbg(Array.fold(Array.map(xs, inc), 0, |a, b| a + b))
+  dbg(Array.from_list(List.filter(Array.to_list(xs), |x| x > 1)))
 }
 ",
 )];
 
 /// Every implemented law, in pipeline order. All of them are on in `Laws::default`.
-const IMPLEMENTED: [LawId; 13] = [
+const IMPLEMENTED: [LawId; 16] = [
     LawId::OptionOr,
     LawId::ArrayGetMatch,
     LawId::MapMap,
@@ -63,6 +65,9 @@ const IMPLEMENTED: [LawId; 13] = [
     LawId::FilterMap,
     LawId::ArrayMapMap,
     LawId::ArrayFoldMap,
+    LawId::ArrayFilter,
+    LawId::ArrayFold,
+    LawId::ArrayMap,
     LawId::RangeFold,
     LawId::RangeMapArray,
     LawId::RangeMap,
@@ -70,13 +75,13 @@ const IMPLEMENTED: [LawId; 13] = [
 ];
 
 /// The laws on in [`Laws::default`]: every implemented law.
-const DEFAULT_ON: [LawId; 13] = IMPLEMENTED;
+const DEFAULT_ON: [LawId; 16] = IMPLEMENTED;
 
 /// The laws registered for a later pull request, in the order they will be inserted.
 const RESERVED: [LawId; 1] = [LawId::ArrayPipeline];
 
 /// The registry order: the implemented laws in pipeline order, then the reserved ones.
-const REGISTRY_ORDER: [LawId; 14] = [
+const REGISTRY_ORDER: [LawId; 17] = [
     LawId::OptionOr,
     LawId::ArrayGetMatch,
     LawId::MapMap,
@@ -86,6 +91,9 @@ const REGISTRY_ORDER: [LawId; 14] = [
     LawId::FilterMap,
     LawId::ArrayMapMap,
     LawId::ArrayFoldMap,
+    LawId::ArrayFilter,
+    LawId::ArrayFold,
+    LawId::ArrayMap,
     LawId::RangeFold,
     LawId::RangeMapArray,
     LawId::RangeMap,
@@ -136,6 +144,9 @@ fn only(id: LawId) -> Laws {
         LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
+        LawId::ArrayFilter => laws.array_filter = true,
+        LawId::ArrayFold => laws.array_fold = true,
+        LawId::ArrayMap => laws.array_map = true,
         LawId::RangeFold => laws.range_fold = true,
         LawId::RangeMapArray => laws.range_map_array = true,
         LawId::RangeMap => laws.range_map = true,
@@ -157,6 +168,9 @@ fn counter(stats: Stats, id: LawId) -> Option<u32> {
         LawId::MapFilter => stats.map_filter,
         LawId::ArrayMapMap => stats.array_map_map,
         LawId::ArrayFoldMap => stats.array_fold_map,
+        LawId::ArrayFilter => stats.array_filter,
+        LawId::ArrayFold => stats.array_fold,
+        LawId::ArrayMap => stats.array_map,
         LawId::RangeFold => stats.range_fold,
         LawId::RangeMapArray => stats.map_range,
         LawId::RangeMap => stats.range_map,

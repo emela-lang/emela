@@ -268,14 +268,6 @@ fn main() {
     let sum = &sum[..sum.find("\n}").expect("sum ends")];
     let label = sum.find("_head:").expect("sum has a loop");
     let (before, after) = sum.split_at(label);
-    assert_eq!(
-        before.matches("em_array_load_unchecked_agg").count(),
-        1,
-        "{sum}"
-    );
-    assert_eq!(
-        after.matches("em_array_load_unchecked_agg").count(),
-        0,
-        "{sum}"
-    );
+    assert_eq!(before.matches("em_array_at_agg").count(), 1, "{sum}");
+    assert_eq!(after.matches("em_array_at_agg").count(), 0, "{sum}");
 }
