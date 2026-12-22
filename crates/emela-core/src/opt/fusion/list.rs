@@ -378,14 +378,14 @@ fn range_args<'a>(e: &'a Expr, core_fns: &CoreFns) -> Option<(&'a Expr, &'a Expr
 }
 
 /// The type of parameter `index` of `callee`, with the call's type arguments substituted.
-fn param_type(m: &mut Module, callee: FnId, index: usize, ty_args: &[TypeId]) -> TypeId {
+pub(super) fn param_type(m: &mut Module, callee: FnId, index: usize, ty_args: &[TypeId]) -> TypeId {
     let param = m.functions[callee].params[index];
     let ty = m.locals[param].ty;
     m.types.subst(ty, ty_args)
 }
 
 /// Whether the instantiated function type takes an evidence table as its last argument.
-fn takes_ev(m: &Module, ty: TypeId) -> Option<bool> {
+pub(super) fn takes_ev(m: &Module, ty: TypeId) -> Option<bool> {
     match m.ty(ty) {
         Type::Fn(f) => Some(f.ev),
         _ => None,
@@ -585,7 +585,7 @@ fn map_loop(
 ///
 /// Deopt: `f` is not a lambda, suspends, its parameters do not line up with the loop's variables
 /// and the table, or the table is another expression.
-fn inlined_step(f: &Expr, args: &[Local], ev: Option<&Expr>) -> Option<Expr> {
+pub(super) fn inlined_step(f: &Expr, args: &[Local], ev: Option<&Expr>) -> Option<Expr> {
     let Expr::Lambda {
         params,
         body,
@@ -610,7 +610,7 @@ fn inlined_step(f: &Expr, args: &[Local], ev: Option<&Expr>) -> Option<Expr> {
 }
 
 /// Replaces every `Var(var)` in `e` by `value`, a variable or a literal.
-fn replace_var(e: &mut Expr, var: Local, value: &Expr) {
+pub(super) fn replace_var(e: &mut Expr, var: Local, value: &Expr) {
     if matches!(e, Expr::Var(l) if *l == var) {
         *e = value.clone();
         return;
@@ -621,7 +621,7 @@ fn replace_var(e: &mut Expr, var: Local, value: &Expr) {
 /// Replaces every `Var(params[i])` in `e` by `Var(args[i])`. Locals are unique in a function, so
 /// no binding inside the body can capture a parameter, and the arguments are the loop's own
 /// variables, so the replacement cannot duplicate or reorder an evaluation.
-fn substitute(e: &mut Expr, params: &[Local], args: &[Local]) {
+pub(super) fn substitute(e: &mut Expr, params: &[Local], args: &[Local]) {
     if let Expr::Var(l) = e {
         if let Some(i) = params.iter().position(|p| p == l) {
             *l = args[i];
@@ -631,7 +631,7 @@ fn substitute(e: &mut Expr, params: &[Local], args: &[Local]) {
     crate::tail::for_each_child_mut(e, &mut |c| substitute(c, params, args));
 }
 
-fn less_than(i: Local, hi: Local) -> Expr {
+pub(super) fn less_than(i: Local, hi: Local) -> Expr {
     Expr::Binary {
         op: BinOp::Lt,
         ty: OpTy::Int,
@@ -640,7 +640,7 @@ fn less_than(i: Local, hi: Local) -> Expr {
     }
 }
 
-fn increment(i: Local) -> Expr {
+pub(super) fn increment(i: Local) -> Expr {
     Expr::Binary {
         op: BinOp::Add,
         ty: OpTy::Int,
@@ -998,17 +998,17 @@ fn core_fn(m: &Module, core_fns: &CoreFns, kind: CoreFn) -> Option<FnId> {
 }
 
 /// A direct call of a bundled core function, as the call part of a pipeline law's shape.
-struct CoreCall<'a> {
-    f: &'a FnId,
-    ty_args: &'a [TypeId],
-    args: &'a [Expr],
-    fails: bool,
-    suspends: bool,
+pub(super) struct CoreCall<'a> {
+    pub(super) f: &'a FnId,
+    pub(super) ty_args: &'a [TypeId],
+    pub(super) args: &'a [Expr],
+    pub(super) fails: bool,
+    pub(super) suspends: bool,
 }
 
 /// The parts of `e` when it is a direct call of the core function `kind` with `type_args` type
 /// arguments and `args` arguments.
-fn core_call<'a>(
+pub(super) fn core_call<'a>(
     e: &'a Expr,
     core_fns: &CoreFns,
     kind: CoreFn,

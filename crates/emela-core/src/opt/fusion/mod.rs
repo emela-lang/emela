@@ -126,6 +126,10 @@ pub struct Laws {
     /// `Array.fold(Array.map(a, f), init, g)` to one traversal. Off in [`Laws::default`]
     /// (D4/PR-031).
     pub array_fold_map: bool,
+    /// `Array.fold(a, init, f)` to a loop over the positions of `a`.
+    pub array_fold: bool,
+    /// `Array.map(a, f)` for a pure `f` to `ArrayMapRange`.
+    pub array_map: bool,
     /// `List.fold(List.range(lo, hi), …)` to a loop over a counter.
     pub range_fold: bool,
     /// `Array.from_list(List.map(List.range(…), f))` to `ArrayMapRange`.
@@ -151,6 +155,8 @@ impl Laws {
             map_filter: true,
             array_map_map: true,
             array_fold_map: true,
+            array_fold: true,
+            array_map: true,
             range_fold: true,
             range_map_array: true,
             range_map: true,
@@ -171,6 +177,8 @@ impl Laws {
             map_filter: false,
             array_map_map: false,
             array_fold_map: false,
+            array_fold: false,
+            array_map: false,
             range_fold: false,
             range_map_array: false,
             range_map: false,
@@ -191,6 +199,8 @@ impl Laws {
             LawId::MapFilter => self.map_filter,
             LawId::ArrayMapMap => self.array_map_map,
             LawId::ArrayFoldMap => self.array_fold_map,
+            LawId::ArrayFold => self.array_fold,
+            LawId::ArrayMap => self.array_map,
             LawId::RangeFold => self.range_fold,
             LawId::RangeMapArray => self.range_map_array,
             LawId::RangeMap => self.range_map,

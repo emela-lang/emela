@@ -442,6 +442,10 @@ pub struct Stats {
     /// `Array.fold(a, init, λacc, x. g(acc, f x))`: one traversal and no intermediate array
     /// (D4/PR-031).
     pub array_fold_map: u32,
+    /// Folds of an array turned into a loop over its positions.
+    pub array_fold: u32,
+    /// Maps of an array turned into `ArrayMapRange`.
+    pub array_map: u32,
     /// A chain of three or more `String.append` calls fused into one `Expr::Concat`, which the
     /// backend builds with one allocation (D5/PR-032).
     pub string_concat: u32,
@@ -497,6 +501,8 @@ impl Stats {
         self.ceval += other.ceval;
         self.array_map_map += other.array_map_map;
         self.array_fold_map += other.array_fold_map;
+        self.array_fold += other.array_fold;
+        self.array_map += other.array_map;
         self.string_concat += other.string_concat;
         self.zeta += other.zeta;
         self.beta += other.beta;
@@ -533,6 +539,8 @@ impl Stats {
             && self.ceval == 0
             && self.array_map_map == 0
             && self.array_fold_map == 0
+            && self.array_fold == 0
+            && self.array_map == 0
             && self.string_concat == 0
             && self.zeta == 0
             && self.beta == 0

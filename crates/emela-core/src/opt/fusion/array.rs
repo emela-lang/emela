@@ -34,11 +34,16 @@
 //! [`LawId::ArrayFoldMap`], in that registry order; the registry's flags, order and budget are in
 //! [`super`], and the contract text of each law is beside its entry in [`super::law`].
 
-use crate::ir::Module;
-use crate::opt::{CoreFn, CoreFns, PassStats};
+use crate::intrinsics::Builtin;
+use crate::ir::{Callee, Expr, FnType, Lit, Local, Module, Type, TypeId};
+use crate::opt::{CoreFn, CoreFns, PassStats, each_body};
 
 use super::LawRun;
-use super::list::{compose_all, compose_fold_over, compose_map_over};
+use super::list::{
+    compose_all, compose_fold_over, compose_map_over, core_call, increment, inlined_step, less_than,
+    param_type, takes_ev,
+};
+use super::option::has_repr;
 
 /// Rewrites `Array.map(Array.map(a, f), g)` to `Array.map(a, λx. g(f x))`.
 ///
@@ -124,4 +129,183 @@ pub(super) fn fold_map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
             ..PassStats::default()
         },
     }
+}
+
+/// Rewrites `Array.fold(a, init, f)` to a loop over the positions of `a` (the contract is
+/// [`LawId::ArrayFold`]'s in [`super::law`]).
+pub(super) fn fold(m: &mut Module, core_fns: &CoreFns) -> LawRun {
+    let mut changed = 0;
+    each_body(m, &mut |m, e| {
+        rewrite(m, e, &mut changed, &mut |m, e| fold_loop(m, e, core_fns))
+    });
+    LawRun {
+        applied: changed,
+        stats: PassStats {
+            array_fold: changed,
+            ..PassStats::default()
+        },
+    }
+}
+
+/// Rewrites `Array.map(a, f)` for a pure `f` to `ArrayMapRange` over the positions of `a` (the
+/// contract is [`LawId::ArrayMap`]'s in [`super::law`]).
+pub(super) fn map(m: &mut Module, core_fns: &CoreFns) -> LawRun {
+    let mut changed = 0;
+    each_body(m, &mut |m, e| {
+        rewrite(m, e, &mut changed, &mut |m, e| map_positions(m, e, core_fns))
+    });
+    LawRun {
+        applied: changed,
+        stats: PassStats {
+            array_map: changed,
+            ..PassStats::default()
+        },
+    }
+}
+
+type RewriteFn<'a> = &'a mut dyn FnMut(&mut Module, &Expr) -> Option<Expr>;
+
+fn rewrite(m: &mut Module, e: &mut Expr, changed: &mut u32, one: RewriteFn<'_>) {
+    crate::tail::for_each_child_mut(e, &mut |c| rewrite(m, c, changed, one));
+    if let Some(new) = one(m, e) {
+        *e = new;
+        *changed += 1;
+    }
+}
+
+/// `Array.load_unchecked(a, i)`.
+fn load(elem: TypeId, a: Local, i: Local) -> Expr {
+    Expr::Builtin {
+        op: Builtin::ArrayLoadUnchecked,
+        ty_args: vec![elem],
+        args: vec![Expr::Var(a), Expr::Var(i)],
+    }
+}
+
+/// `Array.size(a)`.
+fn size(elem: TypeId, a: Local) -> Expr {
+    Expr::Builtin {
+        op: Builtin::ArraySize,
+        ty_args: vec![elem],
+        args: vec![Expr::Var(a)],
+    }
+}
+
+fn let_(var: Local, value: Expr, body: Expr) -> Expr {
+    Expr::Let {
+        var,
+        value: Box::new(value),
+        body: Box::new(body),
+    }
+}
+
+fn fold_loop(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
+    let c = core_call(e, core_fns, CoreFn::ArrayFold, 4, 4)?;
+    let (elem, b) = (c.ty_args[0], c.ty_args[1]);
+    if !has_repr(m, elem) {
+        return None;
+    }
+    let f_ty = param_type(m, *c.f, 2, c.ty_args);
+    let ev = takes_ev(m, f_ty)?.then_some(&c.args[3]);
+    let array_ty = m.intern(Type::Array(elem));
+    let a = m.local("a", array_ty);
+    let n = m.local("n", TypeId::INT);
+    let init = m.local("init", b);
+    let i = m.local("i", TypeId::INT);
+    let acc = m.local("acc", b);
+    let x = m.local("x", elem);
+    let (step, closure) = match inlined_step(&c.args[2], &[acc, x], ev) {
+        Some(body) => (body, None),
+        None => {
+            let f = m.local("f", f_ty);
+            let mut args = vec![Expr::Var(acc), Expr::Var(x)];
+            args.extend(ev.cloned());
+            let call = Expr::Call {
+                callee: Callee::Indirect(Box::new(Expr::Var(f))),
+                args,
+                fails: c.fails,
+                suspends: c.suspends,
+            };
+            (call, Some(f))
+        }
+    };
+    let next = m.local("next", b);
+    let body = Expr::If {
+        cond: Box::new(less_than(i, n)),
+        then: Box::new(let_(
+            x,
+            load(elem, a, i),
+            let_(next, step, Expr::Recur(vec![increment(i), Expr::Var(next)])),
+        )),
+        else_: Box::new(Expr::Var(acc)),
+    };
+    let loop_ = Expr::Loop {
+        vars: vec![i, acc],
+        inits: vec![Expr::Lit(Lit::Int(0)), Expr::Var(init)],
+        body: Box::new(body),
+    };
+    let inner = match closure {
+        Some(f) => let_(f, c.args[2].clone(), loop_),
+        None => loop_,
+    };
+    Some(let_(
+        a,
+        c.args[0].clone(),
+        let_(n, size(elem, a), let_(init, c.args[1].clone(), inner)),
+    ))
+}
+
+fn map_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
+    let c = core_call(e, core_fns, CoreFn::ArrayMap, 4, 3)?;
+    let (elem, b) = (c.ty_args[0], c.ty_args[1]);
+    if !has_repr(m, elem) || !has_repr(m, b) || c.fails || c.suspends {
+        return None;
+    }
+    let f_ty = param_type(m, *c.f, 1, c.ty_args);
+    let Type::Fn(ft) = m.ty(f_ty) else {
+        return None;
+    };
+    if ft.fails || ft.suspends || ft.uses {
+        return None;
+    }
+    let ev = ft.ev.then_some(&c.args[2]);
+    let array_ty = m.intern(Type::Array(elem));
+    let a = m.local("a", array_ty);
+    let i = m.local("i", TypeId::INT);
+    let x = m.local("x", elem);
+    let step = match &c.args[1] {
+        f @ Expr::Lambda { .. } => inlined_step(f, &[x], ev)?,
+        Expr::Fn { f, ty_args } => {
+            let mut args = vec![Expr::Var(x)];
+            if m.takes_ev(*f) {
+                args.push(ev?.clone());
+            }
+            Expr::Call {
+                callee: Callee::Direct {
+                    f: *f,
+                    ty_args: ty_args.clone(),
+                },
+                args,
+                fails: false,
+                suspends: false,
+            }
+        }
+        _ => return None,
+    };
+    let ty = m.func(FnType::pure(vec![TypeId::INT], b));
+    let lambda = Expr::Lambda {
+        params: vec![i],
+        ty,
+        body: Box::new(let_(x, load(elem, a, i), step)),
+        suspends: false,
+    };
+    Some(let_(
+        a,
+        c.args[0].clone(),
+        Expr::Builtin {
+            op: Builtin::ArrayMapRange,
+            ty_args: vec![b, ty],
+            args: vec![Expr::Lit(Lit::Int(0)), size(elem, a), lambda],
+        },
+    ))
 }
