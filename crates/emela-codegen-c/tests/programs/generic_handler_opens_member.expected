@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+--- stderr
+5
+"ab"
+"a"
