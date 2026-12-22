@@ -44,6 +44,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <math.h>
 
 #include "emela.h"
 
@@ -364,6 +365,15 @@ static inline em_word em_array_load_unchecked(em_ref a, int32_t index, bool ref)
   return a->slots[1 + index];
 }
 em_ref em_array_set(em_ref a, int32_t index, em_word value);
+/* Whether `Array.set` may write in place: `index` is in range and nothing else holds the array.
+ * The emitter tests this inline and calls the runtime for the copy and for the defect. */
+static inline bool em_array_owned_at(em_ref a, int32_t index) {
+  return index >= 0 && index < EM_ARRAY_LEN(a) && a->hdr.u.h.rc == 1;
+}
+/* Element `index` of an array of values whose C size is `size`, a constant for the C compiler. */
+static inline void *em_array_at_agg(em_ref a, int32_t index, size_t size) {
+  return (char *)&a->slots[1] + (size_t)index * size;
+}
 em_ref em_array_slice(em_ref a, int32_t from, int32_t to);
 em_ref em_array_concat(em_ref parts, const em_desc *desc);
 /* The same for an array whose elements are records or tuples held by value (`em_a3` in
@@ -403,7 +413,13 @@ em_ref em_uint64_checked_add(int64_t a, int64_t b);
 em_ref em_uint64_checked_sub(int64_t a, int64_t b);
 em_ref em_float_to_string(double x);
 em_ref em_float_parse(em_ref s);
-int32_t em_float_floor(double x);
+/* The defect of a Float that has no Int, out of line. */
+int32_t em_float_to_int_defect(double x);
+static inline int32_t em_float_floor(double x) {
+  double r = floor(x);
+  if (r >= -2147483648.0 && r <= 2147483647.0) return (int32_t)r;
+  return em_float_to_int_defect(x);
+}
 int32_t em_float_ceil(double x);
 int32_t em_float_round(double x);
 int32_t em_float_truncate(double x);

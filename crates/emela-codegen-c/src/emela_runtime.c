@@ -1245,7 +1245,7 @@ static int32_t em_float_to_int(double x, double r) {
   return (int32_t)r;
 }
 
-int32_t em_float_floor(double x) { return em_float_to_int(x, floor(x)); }
+int32_t em_float_to_int_defect(double x) { return em_float_to_int(x, NAN); }
 int32_t em_float_ceil(double x) { return em_float_to_int(x, ceil(x)); }
 /* 0.5 rounds away from zero (spec 16.1). */
 int32_t em_float_round(double x) { return em_float_to_int(x, round(x)); }
