@@ -279,7 +279,8 @@ struct Cx<'a> {
 /// goes.
 struct ResumePoint {
     state: u32,
-    saved: Vec<VarId>,
+    /// Each saved variable, and whether its type is held by value: then the frame's slot is a box.
+    saved: Vec<(VarId, bool)>,
     dst: Option<VarId>,
 }
 
@@ -306,8 +307,15 @@ fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
         w.switch("em_fr->slots[1].i", |w| {
             for r in resumes {
                 w.case(&r.state.to_string(), |w| {
-                    for (i, &v) in r.saved.iter().enumerate() {
-                        w.assign(&var(v), &format!("em_fr->{}", slot(i + 3, f.vars[v].repr)));
+                    for (i, &(v, boxed)) in r.saved.iter().enumerate() {
+                        let from = format!("em_fr->{}", slot(i + 3, f.vars[v].repr));
+                        if boxed {
+                            // The frame owns the box; the struct is its bytes and owns nothing.
+                            w.stmt(&call("em_unbox_value", [format!("&{}", var(v)), from.clone()]));
+                            w.stmt(&call("em_drop", [from]));
+                        } else {
+                            w.assign(&var(v), &from);
+                        }
                     }
                     w.stmt("em_frame_free(em_fr)");
                     if let Some(d) = r.dst {
@@ -760,10 +768,10 @@ impl<'m> Emitter<'m> {
     /// The function a const's callers call: evaluates the body once and remembers the value or
     /// the defect (spec 5.6).
     fn const_wrapper(&mut self, out: &mut Writer, id: FnId, f: &Function, ret: CTy) {
-        let CTy::Scalar(ret) = ret else {
-            // A type held by value is never the result of a const fn (see `layout::excluded`).
-            self.internal(format!("the const fn {} returns a value", f.name));
-            return;
+        // A value is remembered as a box, whose bytes every reader copies out.
+        let (ret, value) = match ret {
+            CTy::Scalar(r) => (r, None),
+            CTy::Agg(i) => (Repr::Ref, Some((i, self.cty(ret).to_owned()))),
         };
         let n = ix(id);
         let name = &self.fn_names[n];
@@ -784,7 +792,25 @@ impl<'m> Emitter<'m> {
         let init = call(&format!("{name}_init"), [""; 0]);
         out.static_func(&self.signature(id, f, ""), |w| {
             w.decl("em_word", "w", None);
-            if ret == Repr::Void {
+            if let Some((i, c_ty)) = &value {
+                w.if_begin(&enter);
+                w.decl(c_ty, "ready", Some("{0}"));
+                w.if_("w.p != NULL", |w| {
+                    w.stmt(&call("em_unbox_value", ["&ready", "w.p"]));
+                    w.stmt(&call("em_drop", ["w.p"]));
+                });
+                w.ret(Some("ready"));
+                w.end();
+                w.decl(c_ty, "v", Some(&init));
+                w.assign("w.l", "0");
+                let boxed = self.box_of("v", *i);
+                w.if_("em_defect == NULL", |w| w.assign("w.p", &boxed));
+                w.stmt(&leave);
+                // `em_const_leave` keeps one reference and leaves the caller's: the box has no
+                // other owner here.
+                w.if_("w.p != NULL", |w| w.stmt(&call("em_drop", ["w.p"])));
+                w.ret(Some("v"));
+            } else if ret == Repr::Void {
                 w.if_return(&enter, None);
                 w.stmt(&init);
                 w.assign("w.l", "0");
@@ -1104,8 +1130,8 @@ impl<'m> Emitter<'m> {
         );
         cx.w.decl("em_ref", "fr", Some(&frame));
         for (i, &v) in edge.saved.iter().enumerate() {
-            let r = f.vars[v].repr;
-            cx.w.assign(&format!("fr->slots[{}]", i + 3), &word_of(r, &var(v)));
+            let w = self.word(f, &Operand::Var(v));
+            cx.w.assign(&format!("fr->slots[{}]", i + 3), &w);
         }
         cx.w.stmt("em_frame_push(fr)");
         cx.dummy_return();
@@ -1113,7 +1139,11 @@ impl<'m> Emitter<'m> {
         cx.w.label_at_margin(&format!("em_r{}", edge.state));
         cx.resumes.push(ResumePoint {
             state: edge.state,
-            saved: edge.saved.clone(),
+            saved: edge
+                .saved
+                .iter()
+                .map(|&v| (v, self.values.index(f.vars[v].ty).is_some()))
+                .collect(),
             dst,
         });
     }
