@@ -61,7 +61,7 @@ fn bits_without_math() {
 fn main() {
   a = Float.to_bits(1.0)
   b = Float.from_f32_bits(0)
-  c = Bytes.get_f64_be(Bytes.empty(), 0)
+  c = Bytes.get_float_be(Bytes.empty(), 0)
   d = Float.sqrt(4.0)
   ()
 }

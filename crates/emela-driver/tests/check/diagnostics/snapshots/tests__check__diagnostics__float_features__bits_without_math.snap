@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/float_features.rs
-expression: "rendered(BITS,\nr#\"import Std.Bytes\n\nfn main() {\n  a = Float.to_bits(1.0)\n  b = Float.from_f32_bits(0)\n  c = Bytes.get_f64_be(Bytes.empty(), 0)\n  d = Float.sqrt(4.0)\n  ()\n}\n\"#)"
+expression: "rendered(BITS,\nr#\"import Std.Bytes\n\nfn main() {\n  a = Float.to_bits(1.0)\n  b = Float.from_f32_bits(0)\n  c = Bytes.get_float_be(Bytes.empty(), 0)\n  d = Float.sqrt(4.0)\n  ()\n}\n\"#)"
 ---
 error[E2102]: module `Float` has no `sqrt`
    ╭─[ src/main.emel:7:13 ]

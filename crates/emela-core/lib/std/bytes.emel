@@ -274,7 +274,7 @@ pub fn get_f32_be(b: Bytes, offset: Int) -> Option[Float] {
 }
 
 ## The binary64 value of the 8 bytes at `offset`, little-endian. `None` if fewer than 8 bytes remain.
-pub fn get_f64_le(b: Bytes, offset: Int) -> Option[Float] {
+pub fn get_float_le(b: Bytes, offset: Int) -> Option[Float] {
   if room(b, offset, 8) {
     (le32(b, offset), le32(b, offset + 4)) match {
       (Some(low), Some(high)) -> Some(Float.from_bits(bits64(low, high)))
@@ -286,7 +286,7 @@ pub fn get_f64_le(b: Bytes, offset: Int) -> Option[Float] {
 }
 
 ## The binary64 value of the 8 bytes at `offset`, big-endian. `None` if fewer than 8 bytes remain.
-pub fn get_f64_be(b: Bytes, offset: Int) -> Option[Float] {
+pub fn get_float_be(b: Bytes, offset: Int) -> Option[Float] {
   if room(b, offset, 8) {
     (be32(b, offset), be32(b, offset + 4)) match {
       (Some(high), Some(low)) -> Some(Float.from_bits(bits64(low, high)))
@@ -310,7 +310,7 @@ pub fn from_f32_be(x: Float) -> Bytes {
 }
 
 ## The 8 bytes of the binary64 value of `x`, little-endian.
-pub fn from_f64_le(x: Float) -> Bytes {
+pub fn from_float_le(x: Float) -> Bytes {
   bits = Float.to_bits(x)
   from_bytes(
     [
@@ -327,7 +327,7 @@ pub fn from_f64_le(x: Float) -> Bytes {
 }
 
 ## The 8 bytes of the binary64 value of `x`, big-endian.
-pub fn from_f64_be(x: Float) -> Bytes {
+pub fn from_float_be(x: Float) -> Bytes {
   bits = Float.to_bits(x)
   from_bytes(
     [
@@ -355,16 +355,16 @@ pub fn set_f32_be(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
   replace_at(b, offset, from_f32_be(x))
 }
 
-## `b` with the 8 bytes at `offset` replaced by `from_f64_le(x)`. `None` if fewer than 8 bytes
+## `b` with the 8 bytes at `offset` replaced by `from_float_le(x)`. `None` if fewer than 8 bytes
 ## remain. Copies the whole of `b`: to write many values, join their bytes with `concat`.
-pub fn set_f64_le(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
-  replace_at(b, offset, from_f64_le(x))
+pub fn set_float_le(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
+  replace_at(b, offset, from_float_le(x))
 }
 
-## `b` with the 8 bytes at `offset` replaced by `from_f64_be(x)`. `None` if fewer than 8 bytes
+## `b` with the 8 bytes at `offset` replaced by `from_float_be(x)`. `None` if fewer than 8 bytes
 ## remain. Copies the whole of `b`: to write many values, join their bytes with `concat`.
-pub fn set_f64_be(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
-  replace_at(b, offset, from_f64_be(x))
+pub fn set_float_be(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
+  replace_at(b, offset, from_float_be(x))
 }
 
 ## The inverse of `to_base64`. The padding is required. `None` for a length that is not a multiple
