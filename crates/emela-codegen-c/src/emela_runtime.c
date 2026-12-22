@@ -1253,7 +1253,9 @@ int32_t em_float_truncate(double x) { return em_float_to_int(x, trunc(x)); }
 
 double em_float_sqrt(double x) { return sqrt(x); }
 
+/* Every NaN has the same bits (`[api.float]`): those of a computed NaN depend on the compiler. */
 int64_t em_float_to_bits(double x) {
+  if (isnan(x)) return INT64_C(0x7ff8000000000000);
   int64_t bits;
   memcpy(&bits, &x, sizeof bits);
   return bits;
@@ -1266,6 +1268,7 @@ double em_float_from_bits(int64_t bits) {
 }
 
 int32_t em_float_to_f32_bits(double x) {
+  if (isnan(x)) return INT32_C(0x7fc00000);
   float narrowed = (float)x;
   int32_t bits;
   memcpy(&bits, &narrowed, sizeof bits);

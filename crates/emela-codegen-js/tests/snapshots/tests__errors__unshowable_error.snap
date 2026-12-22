@@ -2116,29 +2116,32 @@ function $fsqrt(x) {
   return Math.sqrt(x);
 }
 
-// IEEE 754 binary64 bits as an Int64, and the inverse (`[api.float]`, experimental `float-bits`).
+// IEEE 754 binary64 bits as a UInt64, and the inverse (`[api.float]`, experimental `float-bits`).
+// Every NaN has the same bits: the engines do not agree on the bits a NaN keeps.
 function $fToBits(x) {
+  if (x !== x) return 0x7ff8000000000000n;
   const view = new DataView(new ArrayBuffer(8));
   view.setFloat64(0, x, true);
-  return view.getBigInt64(0, true);
+  return view.getBigUint64(0, true);
 }
 
 function $fFromBits(bits) {
   const view = new DataView(new ArrayBuffer(8));
-  view.setBigInt64(0, bits, true);
+  view.setBigUint64(0, bits, true);
   return view.getFloat64(0, true);
 }
 
-// binary64 to binary32 with the host conversion, bits as a two's complement Int.
+// binary64 to binary32 with the host conversion, bits as a UInt.
 function $fToF32Bits(x) {
+  if (x !== x) return 0x7fc00000;
   const view = new DataView(new ArrayBuffer(4));
   view.setFloat32(0, x, true);
-  return view.getInt32(0, true);
+  return view.getUint32(0, true);
 }
 
 function $fFromF32Bits(bits) {
   const view = new DataView(new ArrayBuffer(4));
-  view.setInt32(0, bits, true);
+  view.setUint32(0, bits, true);
   return view.getFloat32(0, true);
 }
 

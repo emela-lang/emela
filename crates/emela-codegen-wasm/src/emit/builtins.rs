@@ -565,9 +565,15 @@ impl<'m> Builder<'m> {
                 ins.f64_sqrt();
                 self.assign(cx, ins, dst, Repr::F64);
             }
+            // Every NaN has the same bits (`[api.float]`): those of a computed NaN are not fixed.
             FloatToBits => {
                 self.operand(cx, ins, &args[0]);
                 ins.i64_reinterpret_f64();
+                ins.i64_const(0x7ff8_0000_0000_0000);
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[0]);
+                ins.f64_eq();
+                ins.select();
                 self.assign(cx, ins, dst, Repr::I64);
             }
             FloatFromBits => {
@@ -579,6 +585,11 @@ impl<'m> Builder<'m> {
                 self.operand(cx, ins, &args[0]);
                 ins.f32_demote_f64();
                 ins.i32_reinterpret_f32();
+                ins.i32_const(0x7fc0_0000);
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[0]);
+                ins.f64_eq();
+                ins.select();
                 self.assign(cx, ins, dst, Repr::I32);
             }
             FloatFromF32Bits => {

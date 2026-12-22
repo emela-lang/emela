@@ -1,9 +1,10 @@
 # experimental: float-bits
+# experimental: unsigned-int
 # IEEE bit patterns of Float, and binary32 and binary64 in Bytes (`[api.float]`,
 # `[api.std.bytes]`). Shared with the WASM parity tests, so it uses only the pure language and
 # `dbg`.
 
-import Std.Bytes
+import Std.Bytes.{Bytes}
 
 # The values come from `parse`, so the operations run on the target rather than being folded.
 fn f(s: String) -> Float {
@@ -19,35 +20,72 @@ fn show_opt(x: Option[Float]) -> String {
   }
 }
 
+fn show_bytes(b: Option[Bytes]) -> String {
+  b match {
+    Some(x) -> Bytes.to_hex(x)
+    None    -> "None"
+  }
+}
+
+fn pack(points: List[(Float, Float)]) -> Bytes {
+  Bytes.concat(points.flat_map(|(x, y)| [Bytes.from_f32_le(x), Bytes.from_f32_le(y)]))
+}
+
 fn main() {
-  dbg(Float.to_bits(f("1.0")))
-  dbg(Float.to_bits(f("-0.0")))
-  dbg(Float.from_bits(Float.to_bits(f("1.5"))))
-  dbg(Float.to_bits(Float.from_bits(Float.to_bits(f("NaN")))))
-  dbg(Float.to_f32_bits(f("1.0")))
-  dbg(Float.from_f32_bits(Float.to_f32_bits(f("1.0"))))
+  dbg("bits")
+  List.each(["1.0", "-0.0", "0.0", "0.1", "5e-324", "Infinity", "-Infinity"], |s| {
+    x = f(s)
+    dbg((Float.to_bits(x), Float.to_f32_bits(x)))
+    dbg(Float.to_bits(Float.from_bits(Float.to_bits(x))) == Float.to_bits(x))
+    ()
+  })
+  dbg("one pattern for every NaN")
+  zero = f("0.0")
+  nans = [
+    f("NaN"),
+    zero / zero,
+    -(zero / zero),
+    f("Infinity") - f("Infinity"),
+    Float.from_bits(0xFFFF_FFFF_FFFF_FFFF),
+    Float.from_bits(0x7FF0_0000_0000_0001),
+    Float.from_f32_bits(0xFFFF_FFFF),
+    Float.from_f32_bits(0x7F80_0001),
+  ]
+  List.each(nans, |x| {
+    dbg((Float.is_nan(x), Float.to_bits(x), Float.to_f32_bits(x)))
+    ()
+  })
+  dbg("binary32")
+  dbg(Float.from_f32_bits(0x3DCC_CCCD))
+  dbg(Float.from_f32_bits(0x0000_0001))
+  dbg(Float.from_f32_bits(0x8000_0000))
   dbg(Float.from_f32_bits(Float.to_f32_bits(f("16777217.0"))))
+  dbg(Float.from_f32_bits(Float.to_f32_bits(f("3.5e38"))))
+  dbg("read")
   b = Bytes.hex("0000803f000000000000f03f")
   dbg(show_opt(Bytes.get_f32_le(b, 0)))
   dbg(show_opt(Bytes.get_f64_le(b, 4)))
-  dbg(show_opt(Bytes.get_f32_be(Bytes.hex("3f800000"), 0)))
-  dbg(show_opt(Bytes.get_f64_be(Bytes.hex("3ff0000000000000"), 0)))
-  dbg(Bytes.get_f32_le(b, 20))
-  dbg(Bytes.get_f64_le(b, -1))
-  written32 = Bytes.set_f32_le(Bytes.hex("00000000"), 0, f("1.0"))
-  written64 = Bytes.set_f64_be(Bytes.hex("0000000000000000"), 0, f("1.0"))
-  dbg(
-    written32 match {
-      Some(x) -> Bytes.to_hex(x)
-      None    -> "None"
-    },
-  )
-  dbg(
-    written64 match {
-      Some(x) -> Bytes.to_hex(x)
-      None    -> "None"
-    },
-  )
-  dbg(Bytes.set_f32_le(b, 20, f("1.0")))
+  dbg(show_opt(Bytes.get_f32_be(Bytes.hex("c0200000"), 0)))
+  dbg(show_opt(Bytes.get_f64_be(Bytes.hex("bff8000000000001"), 0)))
+  List.each([-1, 8, 9, 2147483647, -2147483647 - 1], |i| {
+    dbg((Bytes.get_f32_le(b, i), Bytes.get_f32_be(b, i)))
+    dbg((Bytes.get_f64_le(b, i), Bytes.get_f64_be(b, i)))
+    ()
+  })
+  dbg("write")
+  x = f("-2.5")
+  dbg(Bytes.to_hex(Bytes.from_f32_le(x)))
+  dbg(Bytes.to_hex(Bytes.from_f32_be(x)))
+  dbg(Bytes.to_hex(Bytes.from_f64_le(x)))
+  dbg(Bytes.to_hex(Bytes.from_f64_be(x)))
+  dbg(show_bytes(Bytes.set_f32_le(b, 0, x)))
+  dbg(show_bytes(Bytes.set_f32_be(b, 8, x)))
+  dbg(show_bytes(Bytes.set_f64_le(b, 4, x)))
+  dbg(show_bytes(Bytes.set_f64_be(b, 1, x)))
+  List.each([-1, 9, 2147483647], |i| {
+    dbg((show_bytes(Bytes.set_f32_le(b, i, x)), show_bytes(Bytes.set_f64_be(b, i, x))))
+    ()
+  })
+  dbg(Bytes.to_hex(pack([(f("1.0"), f("2.0")), (f("-0.0"), f("NaN"))])))
   ()
 }

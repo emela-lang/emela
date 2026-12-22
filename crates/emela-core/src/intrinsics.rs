@@ -175,11 +175,12 @@ pub enum Builtin {
     FloatTruncate,
     /// `Float.sqrt`. Correctly rounded. Experimental (`float-math`).
     FloatSqrt,
-    /// `Float.to_bits`: the binary64 bits as an Int64. Experimental (`float-bits`).
+    /// `Float.to_bits`: the binary64 bits. One pattern for every NaN. Experimental (`float-bits`).
     FloatToBits,
-    /// `Float.from_bits`: the binary64 value of an Int64 bit pattern. Experimental (`float-bits`).
+    /// `Float.from_bits`: the binary64 value of a bit pattern. Experimental (`float-bits`).
     FloatFromBits,
-    /// `Float.to_f32_bits`: binary64 converted to binary32, bits as Int. Experimental (`float-bits`).
+    /// `Float.to_f32_bits`: the bits of the value converted to binary32. One pattern for every NaN.
+    /// Experimental (`float-bits`).
     FloatToF32Bits,
     /// `Float.from_f32_bits`: a binary32 bit pattern converted to binary64. Experimental (`float-bits`).
     FloatFromF32Bits,
@@ -622,10 +623,10 @@ impl Builtin {
             Builtin::FloatRound => info(F, "round", &[Float], Int),
             Builtin::FloatTruncate => info(F, "truncate", &[Float], Int),
             Builtin::FloatSqrt => info(F, "sqrt", &[Float], Float),
-            Builtin::FloatToBits => info(F, "to_bits", &[Float], Int64),
-            Builtin::FloatFromBits => info(F, "from_bits", &[Int64], Float),
-            Builtin::FloatToF32Bits => info(F, "to_f32_bits", &[Float], Int),
-            Builtin::FloatFromF32Bits => info(F, "from_f32_bits", &[Int], Float),
+            Builtin::FloatToBits => info(F, "to_bits", &[Float], UInt64),
+            Builtin::FloatFromBits => info(F, "from_bits", &[UInt64], Float),
+            Builtin::FloatToF32Bits => info(F, "to_f32_bits", &[Float], UInt),
+            Builtin::FloatFromF32Bits => info(F, "from_f32_bits", &[UInt], Float),
             Builtin::BytesFromList => info(B, "from_list", &[List(&Int)], Option(&Bytes)),
             Builtin::BytesToList => info(B, "to_list", &[Bytes], List(&Int)),
             Builtin::BytesSize => info(B, "size", &[Bytes], Int),
