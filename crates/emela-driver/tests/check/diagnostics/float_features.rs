@@ -34,6 +34,7 @@ fn main() {
   c = PI
   d = Float.to_bits(1.0)
   e = Bytes.get_f32_le(Bytes.empty(), 0)
+  f = Float.pow_int(2.0, 3)
   ()
 }
 "#
@@ -50,8 +51,9 @@ fn math_without_bits() {
 fn main() {
   a = Float.sqrt(4.0)
   b = Float.atan2(1.0, 1.0)
-  c = PI
-  d = Float.to_bits(1.0)
+  c = Float.pow_int(2.0, 3)
+  d = PI
+  e = Float.to_bits(1.0)
   ()
 }
 "#

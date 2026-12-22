@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/float_features.rs
-expression: "rendered(\"\",\nr#\"import Float.{PI}\nimport Std.Bytes\n\nfn main() {\n  a = Float.sqrt(4.0)\n  b = Float.sin(0.0)\n  c = PI\n  d = Float.to_bits(1.0)\n  e = Bytes.get_f32_le(Bytes.empty(), 0)\n  ()\n}\n\"#)"
+expression: "rendered(\"\",\nr#\"import Float.{PI}\nimport Std.Bytes\n\nfn main() {\n  a = Float.sqrt(4.0)\n  b = Float.sin(0.0)\n  c = PI\n  d = Float.to_bits(1.0)\n  e = Bytes.get_f32_le(Bytes.empty(), 0)\n  f = Float.pow_int(2.0, 3)\n  ()\n}\n\"#)"
 ---
 error[E2102]: module `Float` has no `PI`
    ╭─[ src/main.emel:1:15 ]
@@ -51,4 +51,12 @@ error[E2102]: module `Std.Bytes` has no `get_f32_le`
    │                  ╰────── 
 ───╯
 
-6 errors
+error[E2102]: module `Float` has no `pow_int`
+    ╭─[ src/main.emel:10:13 ]
+    │
+ 10 │   f = Float.pow_int(2.0, 3)
+    │             ───┬───  
+    │                ╰───── 
+────╯
+
+7 errors

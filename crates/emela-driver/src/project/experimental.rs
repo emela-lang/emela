@@ -72,7 +72,7 @@ pub const FEATURES: &[Feature] = &[
         name: emela_resolve::FLOAT_MATH,
         since: "0.29.3",
         stage: Stage::Experimental,
-        summary: "Square root, hypotenuse and the trigonometric functions of `Float`, and `PI` of `Float`",
+        summary: "Square root, integer power and the trigonometric functions of `Float`, and `PI` of `Float`",
     },
     Feature {
         name: emela_resolve::FLOAT_BITS,

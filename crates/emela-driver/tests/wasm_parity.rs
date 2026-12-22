@@ -1214,6 +1214,10 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/float_math.emel"),
     ),
     (
+        "float_math_error",
+        include_str!("../../emela-codegen-c/tests/programs/float_math_error.emel"),
+    ),
+    (
         "float_bits",
         include_str!("../../emela-codegen-c/tests/programs/float_bits.emel"),
     ),

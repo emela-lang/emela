@@ -1,5 +1,5 @@
 # experimental: float-math
-# Square root, hypotenuse and the trigonometric functions of Float (`[api.float]`). Shared with
+# Square root, integer power and the trigonometric functions of Float (`[api.float]`). Shared with
 # the WASM parity tests, so it uses only the pure language and `dbg`.
 
 import Float.{PI}
@@ -15,33 +15,74 @@ fn neg_zero(x: Float) -> Bool {
   x == 0.0 && 1.0 / x < 0.0
 }
 
+# A NaN is not equal to itself, so it is shown by name, and `-0.0` is told from `0.0`.
+fn show(x: Float) -> String {
+  if neg_zero(x) { "-0.0" } else { Float.to_string(x) }
+}
+
 fn main() {
   inf = f("Infinity")
   nan = f("NaN")
+  zero = f("0.0")
+  neg = f("-0.0")
+  one = f("1.0")
   dbg(PI)
-  dbg(Float.sqrt(f("4.0")))
-  dbg(neg_zero(Float.sqrt(f("-0.0"))))
-  dbg(Float.is_nan(Float.sqrt(f("-1.0"))))
-  dbg(Float.sqrt(inf))
-  dbg(Float.hypot(f("3.0"), f("4.0")))
-  dbg(Float.hypot(inf, nan))
-  dbg(Float.hypot(f("0.0"), f("0.0")))
-  dbg(Float.sin(f("0.0")))
-  dbg(neg_zero(Float.sin(f("-0.0"))))
-  dbg(Float.cos(f("0.0")))
-  dbg(Float.cos(f("-0.0")))
-  dbg(neg_zero(Float.tan(f("-0.0"))))
-  dbg(Float.sin(PI / 2.0))
-  dbg(Float.cos(PI))
-  dbg(Float.is_nan(Float.sin(inf)))
-  dbg(neg_zero(Float.atan(f("-0.0"))))
-  dbg(Float.atan(inf))
-  dbg(Float.asin(f("1.0")))
-  dbg(Float.acos(f("1.0")))
-  dbg(neg_zero(Float.acos(f("1.0"))))
-  dbg(Float.is_nan(Float.asin(f("2.0"))))
-  dbg(Float.atan2(f("0.0"), f("-0.0")))
-  dbg(neg_zero(Float.atan2(f("-0.0"), f("1.0"))))
-  dbg(Float.is_nan(Float.atan2(nan, f("1.0"))))
-  ()
+  dbg("sqrt")
+  List.each([f("4.0"), zero, neg, -one, inf, -inf, nan, f("2.0"), f("5e-324")], |x| {
+    dbg(show(Float.sqrt(x)))
+    ()
+  })
+  dbg("pow_int: an exponent of 0")
+  List.each([f("2.5"), zero, neg, inf, -inf, nan], |x| {
+    dbg(show(Float.pow_int(x, 0)))
+    ()
+  })
+  dbg("pow_int: zeros and infinities")
+  List.each([zero, neg, inf, -inf, nan], |x| {
+    List.each([1, 2, 3, -1, -2, -3], |n| {
+      dbg(show(Float.pow_int(x, n)))
+      ()
+    })
+  })
+  dbg("pow_int: values")
+  dbg(show(Float.pow_int(f("3.0"), 4)))
+  dbg(show(Float.pow_int(f("-2.0"), 3)))
+  dbg(show(Float.pow_int(f("2.0"), -2)))
+  dbg(show(Float.pow_int(f("1e200"), 1)))
+  dbg(show(Float.pow_int(f("1e200"), 2)))
+  dbg(show(Float.pow_int(f("1e200"), -2)))
+  dbg("pow_int: the limits of Int")
+  List.each([one, -one, f("2.0"), f("0.5"), f("-0.5")], |x| {
+    dbg(show(Float.pow_int(x, -2147483647 - 1)))
+    dbg(show(Float.pow_int(x, 2147483647)))
+    ()
+  })
+  dbg("sin, cos and tan")
+  List.each([zero, neg, inf, -inf, nan], |x| {
+    dbg(show(Float.sin(x)))
+    dbg(show(Float.cos(x)))
+    dbg(show(Float.tan(x)))
+    ()
+  })
+  dbg("asin and acos")
+  List.each(
+    [zero, neg, one, -one, f("1.0000000000000002"), f("-1.0000000000000002"), inf, -inf, nan],
+    |x| {
+      dbg(show(Float.asin(x)))
+      dbg(show(Float.acos(x)))
+      ()
+    },
+  )
+  dbg("atan")
+  List.each([zero, neg, inf, -inf, nan], |x| {
+    dbg(show(Float.atan(x)))
+    ()
+  })
+  dbg("atan2")
+  List.each([zero, neg, one, -one, inf, -inf, nan], |y| {
+    List.each([zero, neg, one, -one, inf, -inf, nan], |x| {
+      dbg(show(Float.atan2(y, x)))
+      ()
+    })
+  })
 }
