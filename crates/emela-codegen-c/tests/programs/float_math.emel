@@ -1,8 +1,6 @@
 # experimental: float-math
-# Square root, integer power and the trigonometric functions of Float (`[api.float]`). Shared with
-# the WASM parity tests, so it uses only the pure language and `dbg`.
-
-import Float.{PI}
+# The square root of Float (`[api.float]`). Shared with the WASM parity tests, so it uses only the
+# pure language and `dbg`.
 
 # The values come from `parse`, so the operations run on the target rather than being folded.
 fn f(s: String) -> Float {
@@ -23,66 +21,26 @@ fn show(x: Float) -> String {
 fn main() {
   inf = f("Infinity")
   nan = f("NaN")
-  zero = f("0.0")
-  neg = f("-0.0")
-  one = f("1.0")
-  dbg(PI)
-  dbg("sqrt")
-  List.each([f("4.0"), zero, neg, -one, inf, -inf, nan, f("2.0"), f("5e-324")], |x| {
+  List.each([f("4.0"), f("0.0"), f("-0.0"), f("-1.0"), inf, -inf, nan], |x| {
     dbg(show(Float.sqrt(x)))
     ()
   })
-  dbg("pow_int: an exponent of 0")
-  List.each([f("2.5"), zero, neg, inf, -inf, nan], |x| {
-    dbg(show(Float.pow_int(x, 0)))
+  dbg("rounded to the nearest value")
+  values = [
+    "2.0",
+    "3.0",
+    "0.1",
+    "0.9999999999999999",
+    "1.0000000000000002",
+    "1.0000000000000004",
+    "1.4142135623730951",
+    "3.9999999999999996",
+    "5e-324",
+    "2.2250738585072014e-308",
+    "1.7976931348623157e308",
+  ]
+  List.each(values, |s| {
+    dbg(show(Float.sqrt(f(s))))
     ()
-  })
-  dbg("pow_int: zeros and infinities")
-  List.each([zero, neg, inf, -inf, nan], |x| {
-    List.each([1, 2, 3, -1, -2, -3], |n| {
-      dbg(show(Float.pow_int(x, n)))
-      ()
-    })
-  })
-  dbg("pow_int: values")
-  dbg(show(Float.pow_int(f("3.0"), 4)))
-  dbg(show(Float.pow_int(f("-2.0"), 3)))
-  dbg(show(Float.pow_int(f("2.0"), -2)))
-  dbg(show(Float.pow_int(f("1e200"), 1)))
-  dbg(show(Float.pow_int(f("1e200"), 2)))
-  dbg(show(Float.pow_int(f("1e200"), -2)))
-  dbg("pow_int: the limits of Int")
-  List.each([one, -one, f("2.0"), f("0.5"), f("-0.5")], |x| {
-    dbg(show(Float.pow_int(x, -2147483647 - 1)))
-    dbg(show(Float.pow_int(x, 2147483647)))
-    ()
-  })
-  dbg("sin, cos and tan")
-  List.each([zero, neg, inf, -inf, nan], |x| {
-    dbg(show(Float.sin(x)))
-    dbg(show(Float.cos(x)))
-    dbg(show(Float.tan(x)))
-    ()
-  })
-  dbg("asin and acos")
-  List.each(
-    [zero, neg, one, -one, f("1.0000000000000002"), f("-1.0000000000000002"), inf, -inf, nan],
-    |x| {
-      dbg(show(Float.asin(x)))
-      dbg(show(Float.acos(x)))
-      ()
-    },
-  )
-  dbg("atan")
-  List.each([zero, neg, inf, -inf, nan], |x| {
-    dbg(show(Float.atan(x)))
-    ()
-  })
-  dbg("atan2")
-  List.each([zero, neg, one, -one, inf, -inf, nan], |y| {
-    List.each([zero, neg, one, -one, inf, -inf, nan], |x| {
-      dbg(show(Float.atan2(y, x)))
-      ()
-    })
   })
 }

@@ -1,11 +1,11 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/float_features.rs
-expression: "rendered(MATH,\nr#\"import Float.{PI}\n\nfn main() {\n  a = Float.sqrt(4.0)\n  b = Float.atan2(1.0, 1.0)\n  c = Float.pow_int(2.0, 3)\n  d = PI\n  e = Float.to_bits(1.0)\n  ()\n}\n\"#)"
+expression: "rendered(MATH,\nr#\"fn main() {\n  a = Float.sqrt(4.0)\n  b = Float.to_bits(1.0)\n  ()\n}\n\"#)"
 ---
 error[E2102]: module `Float` has no `to_bits`
-   ╭─[ src/main.emel:8:13 ]
+   ╭─[ src/main.emel:3:13 ]
    │
- 8 │   e = Float.to_bits(1.0)
+ 3 │   b = Float.to_bits(1.0)
    │             ───┬───  
    │                ╰───── 
 ───╯

@@ -25,42 +25,33 @@ const BOTH: &str = "[experimental]\nfloat-math = true\nfloat-bits = true\n";
 fn without_the_features() {
     insta::assert_snapshot!(rendered(
         "",
-        r#"import Float.{PI}
-import Std.Bytes
+        r#"import Std.Bytes
 
 fn main() {
   a = Float.sqrt(4.0)
-  b = Float.sin(0.0)
-  c = PI
-  d = Float.to_bits(1.0)
-  e = Bytes.get_f32_le(Bytes.empty(), 0)
-  f = Float.pow_int(2.0, 3)
+  b = Float.to_bits(1.0)
+  c = Bytes.get_f32_le(Bytes.empty(), 0)
   ()
 }
 "#
     ));
 }
 
-/// With `float-math`, the mathematical names are found and the bit names stay hidden.
+/// With `float-math`, the square root is found and the bit names stay hidden.
 #[test]
 fn math_without_bits() {
     insta::assert_snapshot!(rendered(
         MATH,
-        r#"import Float.{PI}
-
-fn main() {
+        r#"fn main() {
   a = Float.sqrt(4.0)
-  b = Float.atan2(1.0, 1.0)
-  c = Float.pow_int(2.0, 3)
-  d = PI
-  e = Float.to_bits(1.0)
+  b = Float.to_bits(1.0)
   ()
 }
 "#
     ));
 }
 
-/// With `float-bits`, the bit names are found and the mathematical names stay hidden.
+/// With `float-bits`, the bit names are found and the square root stays hidden.
 #[test]
 fn bits_without_math() {
     insta::assert_snapshot!(rendered(
@@ -83,14 +74,12 @@ fn main() {
 fn with_both_features() {
     insta::assert_snapshot!(rendered(
         BOTH,
-        r#"import Float.{PI}
-import Std.Bytes
+        r#"import Std.Bytes
 
 fn main() {
   a = Float.sqrt(4.0)
-  b = Float.sin(PI)
-  c = Float.to_bits(1.0)
-  d = Bytes.set_f32_le(Bytes.hex("00000000"), 0, 1.0)
+  b = Float.to_bits(1.0)
+  c = Bytes.set_f32_le(Bytes.hex("00000000"), 0, 1.0)
   ()
 }
 "#

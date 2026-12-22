@@ -1,62 +1,29 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/float_features.rs
-expression: "rendered(\"\",\nr#\"import Float.{PI}\nimport Std.Bytes\n\nfn main() {\n  a = Float.sqrt(4.0)\n  b = Float.sin(0.0)\n  c = PI\n  d = Float.to_bits(1.0)\n  e = Bytes.get_f32_le(Bytes.empty(), 0)\n  f = Float.pow_int(2.0, 3)\n  ()\n}\n\"#)"
+expression: "rendered(\"\",\nr#\"import Std.Bytes\n\nfn main() {\n  a = Float.sqrt(4.0)\n  b = Float.to_bits(1.0)\n  c = Bytes.get_f32_le(Bytes.empty(), 0)\n  ()\n}\n\"#)"
 ---
-error[E2102]: module `Float` has no `PI`
-   ╭─[ src/main.emel:1:15 ]
-   │
- 1 │ import Float.{PI}
-   │               ─┬  
-   │                ╰── 
-───╯
-
 error[E2102]: module `Float` has no `sqrt`
-   ╭─[ src/main.emel:5:13 ]
+   ╭─[ src/main.emel:4:13 ]
    │
- 5 │   a = Float.sqrt(4.0)
+ 4 │   a = Float.sqrt(4.0)
    │             ──┬─  
    │               ╰─── 
 ───╯
 
-error[E2102]: module `Float` has no `sin`
-   ╭─[ src/main.emel:6:13 ]
-   │
- 6 │   b = Float.sin(0.0)
-   │             ─┬─  
-   │              ╰─── 
-───╯
-   = help: did you mean `min`?
-
-error[E2101]: cannot find value `PI` in this scope
-   ╭─[ src/main.emel:7:7 ]
-   │
- 7 │   c = PI
-   │       ─┬  
-   │        ╰── 
-───╯
-
 error[E2102]: module `Float` has no `to_bits`
-   ╭─[ src/main.emel:8:13 ]
+   ╭─[ src/main.emel:5:13 ]
    │
- 8 │   d = Float.to_bits(1.0)
+ 5 │   b = Float.to_bits(1.0)
    │             ───┬───  
    │                ╰───── 
 ───╯
 
 error[E2102]: module `Std.Bytes` has no `get_f32_le`
-   ╭─[ src/main.emel:9:13 ]
+   ╭─[ src/main.emel:6:13 ]
    │
- 9 │   e = Bytes.get_f32_le(Bytes.empty(), 0)
+ 6 │   c = Bytes.get_f32_le(Bytes.empty(), 0)
    │             ─────┬────  
    │                  ╰────── 
 ───╯
 
-error[E2102]: module `Float` has no `pow_int`
-    ╭─[ src/main.emel:10:13 ]
-    │
- 10 │   f = Float.pow_int(2.0, 3)
-    │             ───┬───  
-    │                ╰───── 
-────╯
-
-7 errors
+3 errors

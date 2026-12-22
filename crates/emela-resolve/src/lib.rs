@@ -54,9 +54,8 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// ([`experimental_feature`]). A value of these types still crosses the boundary of a Pome.
 pub const UNSIGNED_INT: &str = "unsigned-int";
 
-/// The experimental feature of square root, integer power and the trigonometric functions of
-/// `Float` (`[intro.experimental]`). The names are hidden from modules that do not enable it
-/// ([`experimental_feature`]).
+/// The experimental feature of the square root of `Float` (`[intro.experimental]`). The name is
+/// hidden from modules that do not enable it ([`experimental_feature`]).
 pub const FLOAT_MATH: &str = "float-math";
 
 /// The experimental feature of the IEEE bit patterns of `Float` and of binary32 and binary64
@@ -99,12 +98,7 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
         )],
         Some([s, m]) if s == STD && m == "Shape" => &[(UNSIGNED_INT, &["UInt8", "UInt", "UInt64"])],
         Some([m]) if m == "Float" => &[
-            (
-                FLOAT_MATH,
-                &[
-                    "PI", "sqrt", "pow_int", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-                ],
-            ),
+            (FLOAT_MATH, &["sqrt"]),
             (
                 FLOAT_BITS,
                 &["to_bits", "from_bits", "to_f32_bits", "from_f32_bits"],
