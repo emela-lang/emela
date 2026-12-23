@@ -1,0 +1,16 @@
+# Regenerates ../testdata/scenarios.txt: `cargo run --release --manifest-path tools/Cargo.toml >
+# testdata/scenarios.txt`, on aarch64 with the stable toolchain (NEON groups of 8 control bytes).
+[package]
+name = "fxmap-gen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "fxmap-gen"
+path = "gen.rs"
+
+[dependencies]
+rustc-hash = "=2.1.3"
+
+[workspace]
