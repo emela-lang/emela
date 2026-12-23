@@ -1,0 +1,4 @@
+/// Union-find over typed keys with a value per class and snapshots that roll back.
+Package {
+    name: "unify"
+}
