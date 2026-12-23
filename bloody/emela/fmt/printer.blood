@@ -1,7 +1,7 @@
 /// Builds a `pretty` document from the syntax tree.
 ///
 /// The document is always built in source order, because `tok`, `line` and friends hand along
-/// the state (`pending`) that forces a newline after a trailing comment.
+/// the state ([[emela.fmt.printer.Edge]]) that forces a newline after a trailing comment.
 /// When two differently shaped documents are built from the same subtree (hugging the last
 /// argument, aligning arms), the subtree is first checked to have no comments, and the parts
 /// built once are reused.
@@ -71,14 +71,24 @@ impl pretty.Thunk for Lay {
     }
 }
 
+/// Where the output stands after the last thing printed, which decides what the next separator
+/// and the next leading comment print.
+@derive(Copy, Eq)
+pub enum Edge {
+    /// The last thing printed ended with a forced newline, or nothing has been printed yet.
+    AtBreak
+    /// Inside a line.
+    InLine
+    /// A trailing comment was just printed, so the next separator must be a newline. Only that
+    /// newline leaves this state.
+    AfterTrailing
+}
+
 pub struct Printer {
     pub arena: pretty.Arena<Lay>
     pub comments: emela.fmt.comments.Comments
     pub width: u64
-    /// A trailing comment was just printed, so the next separator must be a newline.
-    pub pending: bool
-    /// The last thing printed ended with a forced newline.
-    pub at_break: bool
+    pub edge: Edge
 }
 
 pub fn Printer.new(t: cst.Tree, root: emela.syntax.SyntaxNode, width: u64) -> Printer {
@@ -86,8 +96,20 @@ pub fn Printer.new(t: cst.Tree, root: emela.syntax.SyntaxNode, width: u64) -> Pr
         arena: pretty.Arena.new(),
         comments: emela.fmt.comments.Comments.new(t, root),
         width,
-        pending: false,
-        at_break: true,
+        edge: .AtBreak,
+    }
+}
+
+/// Whether a trailing comment was just printed, so the next separator is a newline.
+pub fn Printer.after_trailing(p: Printer) -> bool {
+    p.edge == .AfterTrailing
+}
+
+/// Records that the output now ends at `edge`, unless a trailing comment still waits for its
+/// newline: that newline comes first, whatever is printed before it.
+pub fn Printer.reach(mut p: Printer, edge: Edge) {
+    if p.edge != .AfterTrailing {
+        p.edge = edge
     }
 }
 
@@ -187,10 +209,9 @@ pub fn Printer.raw_tok(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxTo
 /// Prints `doc` in place of `token`, handling comments as `tok` does.
 pub fn Printer.tok_as(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken, doc: pretty.Doc) -> pretty.Doc {
     let out = p.arena.nil()
-    if p.pending {
+    if p.after_trailing() {
         out = p.arena.hardline()
-        p.pending = false
-        p.at_break = true
+        p.edge = .AtBreak
     }
     let leading: Vec<str> = []
     for l in p.comments.take_leading(t, token) {
@@ -199,7 +220,7 @@ pub fn Printer.tok_as(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxTok
         }
     }
     if !leading.is_empty() {
-        if !p.at_break {
+        if p.edge != .AtBreak {
             let h = p.arena.hardline()
             out = p.arena.append(out, h)
         }
@@ -210,7 +231,7 @@ pub fn Printer.tok_as(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxTok
         }
     }
     out = p.arena.append(out, doc)
-    p.at_break = false
+    p.edge = .InLine
     let tr = p.trailing(t, token)
     p.arena.append(out, tr)
 }
@@ -233,7 +254,7 @@ pub fn Printer.print_trailing(mut p: Printer, comments: Vec<str>) -> pretty.Doc 
         let sp = p.arena.space()
         let x = p.arena.text(c.clone())
         out = p.arena.concat([out, sp, x])
-        p.pending = true
+        p.edge = .AfterTrailing
     }
     out
 }
@@ -255,16 +276,15 @@ pub fn Printer.space(mut p: Printer) -> pretty.Doc {
 }
 
 priv fn Printer.soft(mut p: Printer, doc: pretty.Doc) -> pretty.Doc {
-    if p.pending {
+    if p.after_trailing() {
         return p.hard()
     }
-    p.at_break = false
+    p.edge = .InLine
     doc
 }
 
 pub fn Printer.hard(mut p: Printer) -> pretty.Doc {
-    p.pending = false
-    p.at_break = true
+    p.edge = .AtBreak
     p.arena.hardline()
 }
 
@@ -295,7 +315,7 @@ priv fn Printer.leading_items(mut p: Printer, items: Vec<emela.fmt.comments.Lead
                 let h = p.arena.hardline()
                 out = p.arena.concat([out, x, h])
                 emitted = true
-                p.at_break = true
+                p.reach(.AtBreak)
             }
         }
     }
@@ -336,7 +356,7 @@ pub fn Printer.closing_comments(mut p: Printer, items: Vec<emela.fmt.comments.Le
                 out = p.arena.append(out, x)
                 any = true
                 blank = false
-                p.pending = true
+                p.edge = .AfterTrailing
             }
         }
     }
@@ -515,7 +535,7 @@ pub fn Printer.list_parts(mut p: Printer, t: cst.Tree, node: emela.syntax.Syntax
             .None => {
                 // A comma cannot follow a trailing comment (it would become part of the
                 // comment). The comment forces the list to break anyway, so print no comma.
-                if last && !p.pending {
+                if last && !p.after_trailing() {
                     last_comma = trailing_comma
                 }
             }
