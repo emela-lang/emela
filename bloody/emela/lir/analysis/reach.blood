@@ -1,0 +1,593 @@
+/// What the entry can reach.
+///
+/// Reachability starts at the roots and follows direct calls and function references. A closure
+/// built in reachable code is reachable wherever it is called from (passed to another function,
+/// captured or aliased), except an operation of a handler value: its body is reachable only once
+/// some reachable code performs that operation of that effect. So the unused `sleep` of
+/// `SystemClock`, or of a handler that delegates `sleep` to an outer `Clock`, is not reached by a
+/// program that only reads the time.
+///
+/// The analysis works on both LIR stages:
+///
+/// - The Flow IR keeps a closure body nested in the function that builds it (`Value.Closure`),
+///   so a body is a `(FnId, SeqId)` pair.
+/// - The Heap IR lifts a closure body into its own function (`Value.MakeClosure`), so the same
+///   value names a `FnId` directly.
+///
+/// Two sets are kept apart, because a reachable handler constructor builds a closure for every
+/// operation, whether the operation is performed or not:
+///
+/// - `Reachability.is_called`: the function's body can run. A backend emits its body.
+/// - `Reachability.is_referenced`: a reachable value names the function (a `MakeClosure`, a
+///   `FnRef`, or a handler operation that was built but never performed). A backend keeps the
+///   function's index and emits a stub body.
+///
+/// A handler operation's closure value need not be the direct `MakeClosure` destination: it can
+/// pass through a copy or a temporary (a `Value.Coerce`, an `if` arm). The analysis follows the
+/// variable to the value that produces the closure, so an operation that is built but never
+/// performed is `referenced` and not `called` whichever shape the value has. This is what the
+/// WASM backend previously got wrong when it walked the Heap IR with a map of operation variables
+/// to `MakeClosure` destinations: an unperformed operation body was emitted while the Flow-IR
+/// walk used for imports pruned it. Both decisions now read this one analysis.
+///
+/// The deferral is sound only while the closure value is used nowhere but the operation slots. A
+/// variable that also reaches an indirect call, another value (a capture, a container, another
+/// handler) or a terminator can run the body by that use, so it is not treated as an operation
+/// slot: the body is `called`, not deferred. The analysis counts every use of the variable and
+/// compares it with the number of handler slot mentions (`handler_ops_of`). Two handler slots
+/// that name the same variable are still both operation slots, so the variable keeps both
+/// operations.
+///
+/// The entry's reachable functions decide which calls the target does not support yet (the
+/// suspending-call check) and which host interfaces the emitted component imports. The
+/// target-specific policy stays in the backend: `Reachability.externals` is every reachable
+/// external function in first-met order, and a backend filters it by its bindings.///
+/// The Rust walk borrows the module (`Walk<'m>`); here the module is a parameter of each step.
+/// The sets of [[emela.lir.analysis.reach.Reachability]] are `FxHashSet`s in Rust; nothing
+/// observable iterates them (`called` is only counted and tested for membership), so here they
+/// keep insertion order.
+namespace emela.lir.analysis.reach
+
+/// A closure body deferred until some reachable code performs its handler operation.
+@derive(Copy)
+priv enum Waiting {
+    /// A body nested in a function: the Flow IR keeps a closure body in the arena of the function
+    /// that builds it.
+    Body((emela.lir.FnId, emela.lir.SeqId))
+    /// The function of a lifted closure: the Heap IR makes a closure body its own function.
+    Function(emela.lir.FnId)
+}
+
+/// What the entry reaches.
+pub struct Reachability {
+    /// The functions whose body can run.
+    called: Set<emela.lir.FnId>
+    /// The functions whose index or address a reachable value names, including the functions of
+    /// handler operations that are built but never performed.
+    referenced: Set<emela.lir.FnId>
+    /// The operations of handlers some reachable code performs: an effect and the operation's
+    /// index into `EffectDef.ops`.
+    performed: Set<(emela.core.EffectId, u64)>
+    /// The reachable external functions, in the order first met (the backend filters by target).
+    externals: Vec<emela.lir.FnId>
+}
+
+/// The functions, handler operations and external calls reachable from `roots`.
+///
+/// The error `show` functions of `Module.error_shows` and every const function of the module are
+/// roots too: a backend evaluates a const eagerly and names an error's `show` function from its
+/// descriptor, so neither is called from the entry.
+pub fn Reachability.walk(m: emela.lir.Module, roots: [emela.lir.FnId]) -> Reachability {
+    let walk = Walk {
+        reach: Reachability { called: Set.new(), referenced: Set.new(), performed: Set.new(), externals: [] }
+        handler_ops: Map.new()
+        seen: Set.new()
+        work: []
+        waiting: Map.new()
+    }
+    for root in roots {
+        walk.reach_fn(m, root)
+    }
+    for (_, show) in m.error_shows {
+        walk.reach_fn(m, show)
+    }
+    for i in 0..m.functions.len() {
+        if m.functions[i].constant {
+            walk.reach_fn(m, emela.lir.FnId.from_index(i))
+        }
+    }
+    while (try walk.work.pop()).ok() is .Some(body) {
+        walk.seq(m, body.0, body.1)
+    }
+    walk.reach
+}
+
+/// Whether reachable code can run the body of `f`.
+pub fn Reachability.is_called(r: Reachability, f: emela.lir.FnId) -> bool { r.called.contains(f) }
+
+/// Whether a reachable value names `f` (even if its body cannot run).
+pub fn Reachability.is_referenced(r: Reachability, f: emela.lir.FnId) -> bool { r.referenced.contains(f) }
+
+/// The functions whose body can run (in the order first met; the Rust set has no order).
+pub fn Reachability.called(r: Reachability) -> Vec<emela.lir.FnId> { r.called.items() }
+
+/// The operations of handlers some reachable code performs.
+pub fn Reachability.performed(r: Reachability) -> view Set<(emela.core.EffectId, u64)> from { r } { r.performed }
+
+/// The reachable external functions, in the order first met.
+pub fn Reachability.externals(r: Reachability) -> view Vec<emela.lir.FnId> from { r } { r.externals }
+
+priv struct Walk {
+    reach: Reachability
+    /// Per function, the variables that produce the closure of an operation of a handler value it
+    /// builds. The key is the variable of the `let` whose value makes the closure, after following
+    /// a copy or temporary back to it, not necessarily the operation slot itself.
+    handler_ops: Map<emela.lir.FnId, Map<emela.lir.VarId, Vec<(emela.core.EffectId, u64)>>>
+    seen: Set<(emela.lir.FnId, emela.lir.SeqId)>
+    work: Vec<(emela.lir.FnId, emela.lir.SeqId)>
+    /// The bodies of handler operations not performed yet.
+    waiting: Map<(emela.core.EffectId, u64), Vec<Waiting>>
+}
+
+priv fn Walk.reach_body(mut w: Walk, body: (emela.lir.FnId, emela.lir.SeqId)) {
+    if w.seen.insert(body) {
+        w.work.push(body)
+    }
+}
+
+/// A function whose body can run: a root, a direct callee, or the function of a closure that some
+/// reachable code may call. Its index is also referenced.
+priv fn Walk.reach_fn(mut w: Walk, m: emela.lir.Module, fid: emela.lir.FnId) {
+    let _ = w.reach.referenced.insert(fid)
+    if !w.reach.called.insert(fid) {
+        return
+    }
+    let f = m.functions[fid.index()]
+    if f.external.is_some() {
+        w.reach.externals.push(fid)
+    }
+    if f.body is .Some(body) {
+        w.reach_body((fid, body))
+    }
+}
+
+/// A function whose index a reachable value names but whose body cannot run (yet).
+priv fn Walk.reference_fn(mut w: Walk, fid: emela.lir.FnId) {
+    let _ = w.reach.referenced.insert(fid)
+}
+
+priv fn Walk.perform(mut w: Walk, m: emela.lir.Module, op: (emela.core.EffectId, u64)) {
+    if w.reach.performed.insert(op) {
+        let waiting: Vec<Waiting> = match w.waiting.remove(op) {
+            .Some(ws) => ws
+            .None => []
+        }
+        for x in waiting {
+            match x {
+                .Body(body) => w.reach_body(body)
+                .Function(fid) => w.reach_fn(m, fid)
+            }
+        }
+    }
+}
+
+/// The operations whose closure `var` produces, if `var` is an operation slot of a handler value
+/// of `f`.
+priv fn Walk.handler_op(mut w: Walk, m: emela.lir.Module, fid: emela.lir.FnId, var: emela.lir.VarId) -> Option<Vec<(emela.core.EffectId, u64)>> {
+    if !w.handler_ops.contains(fid) {
+        w.handler_ops.insert(fid, handler_ops_of(m.functions[fid.index()]))
+    }
+    match w.handler_ops.get_view(fid) {
+        .Some(ops) => ops.lookup(var)
+        .None => .None
+    }
+}
+
+priv fn Walk.seq(mut w: Walk, m: emela.lir.Module, fid: emela.lir.FnId, seq: emela.lir.SeqId) {
+    let f = m.functions[fid.index()]
+    for stmt in f.seqs[seq.index()].stmts {
+        match f.stmts[stmt.index()] {
+            .Let { dst, value, .. } => w.value(m, fid, dst, value)
+            .If { then, else_, .. } => {
+                w.seq(m, fid, then)
+                w.seq(m, fid, else_)
+            }
+            .Switch { cases, default, .. } => {
+                for case in cases {
+                    w.seq(m, fid, case.body)
+                }
+                if default is .Some(d) {
+                    w.seq(m, fid, d)
+                }
+            }
+            .Loop { body, .. } | .Block { body, .. } => w.seq(m, fid, body)
+            .Protect { body, cleanup, .. } => {
+                w.seq(m, fid, body)
+                w.seq(m, fid, cleanup)
+            }
+            .Dup(_) | .Drop(_) => {}
+        }
+    }
+}
+
+/// The operations of the handler slot `dst`, if it is one.
+priv fn Walk.slot_ops(mut w: Walk, m: emela.lir.Module, fid: emela.lir.FnId, dst: Option<emela.lir.VarId>) -> Option<Vec<(emela.core.EffectId, u64)>> {
+    match dst {
+        .Some(d) => w.handler_op(m, fid, d)
+        .None => .None
+    }
+}
+
+priv fn Walk.value(mut w: Walk, m: emela.lir.Module, fid: emela.lir.FnId, dst: Option<emela.lir.VarId>, value: emela.lir.Value) {
+    match value {
+        .Closure(closure) => {
+            let body = (fid, closure.body)
+            match w.slot_ops(m, fid, dst) {
+                .Some(ops) => w.defer_or_reach_body(body, ops)
+                .None => w.reach_body(body)
+            }
+        }
+        // The Heap IR lifts a closure body into its own function (`heap.convert_closures`), so a
+        // walk over that stage reaches the function rather than a nested body.
+        .MakeClosure { function, .. } => {
+            match w.slot_ops(m, fid, dst) {
+                .Some(ops) => w.defer_or_reach_fn(m, function, ops)
+                .None => w.reach_fn(m, function)
+            }
+        }
+        .FnRef(callee) => {
+            match w.slot_ops(m, fid, dst) {
+                .Some(ops) => w.defer_or_reach_fn(m, callee, ops)
+                .None => w.reach_fn(m, callee)
+            }
+        }
+        .Call { callee, .. } => match callee {
+            .Direct(c) => w.reach_fn(m, c)
+            .Op { effect, op, .. } => w.perform(m, (effect, op))
+            .Indirect(_) => {}
+        }
+        // A handler value itself is not visited: only its operations are, each when some
+        // reachable code performs it. Evidence tables identify handler values, not calls.
+        _ => {}
+    }
+}
+
+/// A nested closure body that is one of `ops`: reached if some operation is already performed,
+/// deferred until one is otherwise.
+priv fn Walk.defer_or_reach_body(mut w: Walk, body: (emela.lir.FnId, emela.lir.SeqId), ops: [(emela.core.EffectId, u64)]) {
+    let pending: Vec<(emela.core.EffectId, u64)> = []
+    for op in ops {
+        if w.reach.performed.contains(op) {
+            w.reach_body(body)
+            return
+        }
+        pending.push(op)
+    }
+    for op in pending {
+        w.wait(op, .Body(body))
+    }
+}
+
+/// Adds `x` to the bodies waiting for `op`.
+priv fn Walk.wait(mut w: Walk, op: (emela.core.EffectId, u64), move x: Waiting) {
+    w.waiting.push_entry(op, x)
+}
+
+/// A lifted closure function that is one of `ops`, as [[emela.lir.analysis.reach.Walk.defer_or_reach_body]].
+priv fn Walk.defer_or_reach_fn(mut w: Walk, m: emela.lir.Module, fid: emela.lir.FnId, ops: [(emela.core.EffectId, u64)]) {
+    let pending: Vec<(emela.core.EffectId, u64)> = []
+    for op in ops {
+        if w.reach.performed.contains(op) {
+            w.reach_fn(m, fid)
+            return
+        }
+        pending.push(op)
+    }
+    // The function index is named by the closure record even though its body cannot run.
+    w.reference_fn(fid)
+    for op in pending {
+        w.wait(op, .Function(fid))
+    }
+}
+
+/// The variables of `f` that produce the closure of a handler operation, each with the operations
+/// it is the implementation of.
+///
+/// The operation slot of a `Value.Handler` is not always the destination of the `Value.Closure` or
+/// `Value.MakeClosure` that builds it: the value can pass through a copy or a temporary
+/// (`Value.Coerce`, an `if` arm, a `block`, a loop's result). The scan follows the slot back to the
+/// variables that actually make the closure, so the walk can defer the body under the right
+/// operation whichever shape the value has.
+///
+/// A variable is only treated this way when all its uses are handler slots, or copies and
+/// temporaries that carry such a slot ([[emela.lir.analysis.reach.deferrable]]). If it is used
+/// anywhere else (an indirect call, another value, a terminator), that use reaches the body and
+/// the body is not deferred.
+priv fn handler_ops_of(f: emela.lir.Function) -> Map<emela.lir.VarId, Vec<(emela.core.EffectId, u64)>> {
+    // The statement defining each variable of the function (parameters and loop variables have
+    // none, so the walk cannot follow them; a handler operation is always a `let` in practice).
+    let defs: Map<emela.lir.VarId, emela.lir.StmtId> = Map.new()
+    for i in 0..f.stmts.len() {
+        if f.stmts[i].dst() is .Some(dst) {
+            defs.insert(dst, emela.lir.StmtId.from_index(i))
+        }
+    }
+    let counts = use_counts(f)
+    let safe = deferrable(f, defs, counts.uses, counts.slots)
+    let ops: Map<emela.lir.VarId, Vec<(emela.core.EffectId, u64)>> = Map.new()
+    for stmt in f.stmts {
+        let .Let { value: .Handler { effect, ops: slots, .. }, .. } = stmt else {
+            continue
+        }
+        for index in 0..slots.len() {
+            let op = (effect, index)
+            let seen: Set<emela.lir.VarId> = Set.new()
+            closure_vars(f, defs, safe, slots[index], op, mut ops, mut seen)
+        }
+    }
+    ops
+}
+
+/// The uses of every variable of a function, and how many of those uses are handler operation
+/// slots ([[emela.lir.analysis.reach.use_counts]]).
+priv struct UseCounts {
+    uses: Map<emela.lir.VarId, u64>
+    slots: Map<emela.lir.VarId, u64>
+}
+
+priv fn add_use(mut map: Map<emela.lir.VarId, u64>, v: emela.lir.VarId) {
+    let i = map.ensure(v, 0)
+    map.with_value_mut(i) { n => n += 1 }
+}
+
+priv fn add_operand_use(mut map: Map<emela.lir.VarId, u64>, o: emela.lir.Operand) {
+    if o is .Var(v) {
+        add_use(mut map, v)
+    }
+}
+
+/// The uses of every variable of `f`, and how many of those uses are handler operation slots.
+///
+/// Every use that can run the body a value names counts: the variables of every `Value`, the
+/// operands of `Stmt` and `Term`, and the operations of a `Value.Handler` (also counted in the slot
+/// map). A `dup`/`drop` only changes a reference count, and a `Suspend.saved` moves a reference
+/// into a frame; neither runs a body, so neither counts.
+priv fn use_counts(f: emela.lir.Function) -> UseCounts {
+    let uses: Map<emela.lir.VarId, u64> = Map.new()
+    let slots: Map<emela.lir.VarId, u64> = Map.new()
+    for stmt in f.stmts {
+        match stmt {
+            .Let { value, .. } => value.for_each_var() { v => add_use(mut uses, v) }
+            .If { cond, .. } => add_operand_use(mut uses, cond)
+            .Switch { on, .. } => match on {
+                .Tag(v) | .Lit(v) => add_use(mut uses, v)
+            }
+            .Loop { inits, .. } => {
+                for o in inits {
+                    add_operand_use(mut uses, o)
+                }
+            }
+            .Block { .. } | .Protect { .. } | .Dup(_) | .Drop(_) => {}
+        }
+    }
+    for seq in f.seqs {
+        match seq.term {
+            .Yield(.Some(o)) | .Return(.Some(o)) | .Fail(o) => add_operand_use(mut uses, o)
+            .Break { value: .Some(o), .. } => add_operand_use(mut uses, o)
+            .Recur(args) => {
+                for o in args {
+                    add_operand_use(mut uses, o)
+                }
+            }
+            .Defect(msg, _) => add_operand_use(mut uses, msg)
+            _ => {}
+        }
+    }
+    // A handler value names each operation closure once; count those separately from the other
+    // uses, so that a variable used only as an operation slot is told apart.
+    for stmt in f.stmts {
+        if stmt is .Let { value: .Handler { ops, .. }, .. } {
+            for v in ops {
+                add_use(mut slots, v)
+            }
+        }
+    }
+    UseCounts { uses, slots }
+}
+
+priv fn count_of(map: Map<emela.lir.VarId, u64>, v: emela.lir.VarId) -> u64 {
+    map.lookup(v) ?? 0
+}
+
+/// The variables whose every use is a handler operation slot or carries a value into one of these
+/// variables through a copy or a temporary.
+///
+/// Start from the variables whose uses are all handler slots. A safe variable's defining copy or
+/// temporary uses one source variable; that use is accounted for, and makes the source safe when
+/// it has no other use. Repeating this reaches a `MakeClosure` variable only when every path from
+/// it to the handler is such a copy, and no other use can run its body. (The Rust seed set comes
+/// from a hash map, so its work order differs; the resulting set does not depend on it.)
+priv fn deferrable(f: emela.lir.Function, defs: Map<emela.lir.VarId, emela.lir.StmtId>, uses: Map<emela.lir.VarId, u64>, slot_uses: Map<emela.lir.VarId, u64>) -> Set<emela.lir.VarId> {
+    let safe: Set<emela.lir.VarId> = Set.new()
+    let keys = slot_uses.keys_view()
+    let counts = slot_uses.values_view()
+    for i in 0..keys.len() {
+        let v = keys[i]
+        let n = counts[i]
+        if n > 0 && count_of(uses, v) == n {
+            let _ = safe.insert(v)
+        }
+    }
+    // The uses of each variable that a safe variable accounts for through a copy or a temporary.
+    let carried: Map<emela.lir.VarId, u64> = Map.new()
+    let work: Vec<emela.lir.VarId> = safe.items()
+    while (try work.pop()).ok() is .Some(var) {
+        for source in passthrough_sources(f, defs, var) {
+            add_use(mut carried, source)
+            let n = count_of(carried, source)
+            let slots = count_of(slot_uses, source)
+            let total = count_of(uses, source)
+            if slots + n == total && safe.insert(source) {
+                work.push(source)
+            }
+        }
+    }
+    safe
+}
+
+/// The variables whose values a copy or temporary at the definition of `var` carries: the base of
+/// a `Value.Coerce`, or the value its arms, block or loop yield.
+priv fn passthrough_sources(f: emela.lir.Function, defs: Map<emela.lir.VarId, emela.lir.StmtId>, var: emela.lir.VarId) -> Vec<emela.lir.VarId> {
+    let .Some(id) = defs.get_view(var) else {
+        return []
+    }
+    match f.stmts[id.index()] {
+        .Let { value: .Coerce(base), .. } => [base]
+        .If { then, else_, .. } => yield_sources(f, [then, else_])
+        .Switch { cases, default, .. } => {
+            let seqs: Vec<emela.lir.SeqId> = []
+            for c in cases {
+                seqs.push(c.body)
+            }
+            if default is .Some(d) {
+                seqs.push(d)
+            }
+            yield_sources(f, seqs)
+        }
+        .Block { body, .. } | .Loop { body, .. } | .Protect { body, .. } => yield_sources(f, [body])
+        _ => []
+    }
+}
+
+/// The variables the `yield` terminators of `seqs` give.
+priv fn yield_sources(f: emela.lir.Function, seqs: [emela.lir.SeqId]) -> Vec<emela.lir.VarId> {
+    let out: Vec<emela.lir.VarId> = []
+    for seq in seqs {
+        if f.seqs[seq.index()].term is .Yield(.Some(.Var(v))) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+/// Adds `op` to `var` when its defining value makes the closure it denotes, following copies and
+/// temporaries. Only a variable that is [[emela.lir.analysis.reach.deferrable]] is marked: a use
+/// outside the handler slots reaches the body, so it must not be deferred.
+priv fn closure_vars(f: emela.lir.Function, defs: Map<emela.lir.VarId, emela.lir.StmtId>, safe: Set<emela.lir.VarId>, var: emela.lir.VarId, op: (emela.core.EffectId, u64), mut ops: Map<emela.lir.VarId, Vec<(emela.core.EffectId, u64)>>, mut seen: Set<emela.lir.VarId>) {
+    if !seen.insert(var) {
+        return
+    }
+    let .Some(id) = defs.get_view(var) else {
+        return
+    }
+    let stmt = f.stmts[id.index()]
+    if stmt is .Let { value: .Closure(_) | .MakeClosure { .. } | .FnRef(_), .. } {
+        if safe.contains(var) {
+            let already = match ops.get_view(var) {
+                .Some(list) => list.contains(op)
+                .None => false
+            }
+            if !already {
+                ops.push_entry(var, op)
+            }
+        }
+        return
+    }
+    for source in passthrough_sources(f, defs, var) {
+        closure_vars(f, defs, safe, source, op, mut ops, mut seen)
+    }
+}
+
+/// What [[emela.lir.analysis.reach.prune_functions]] did.
+@derive(Eq)
+pub struct Prune {
+    /// The new roots, in the same order as the roots passed in.
+    pub roots: Vec<emela.lir.FnId>
+    /// How many functions were removed.
+    pub removed: u64
+}
+
+/// Removes every function that `reach` neither calls nor references, and remaps the `FnId`s of
+/// the module and of `roots`.
+///
+/// A `FnId` is an arena index, so removing a function renumbers the ones after it. Every place
+/// that names a function is remapped: `Value.FnRef`, `Value.MakeClosure`'s `function`,
+/// `Callee.Direct` and `Module.error_shows`. The error `show` functions and the const functions
+/// are kept by [[emela.lir.analysis.reach.Reachability.walk]] (they are roots there), so they are
+/// never removed.
+///
+/// A handler operation that is referenced but not called stays: a reachable closure record names
+/// its function, so the backend must keep its index and emit a stub body. Its body is replaced by
+/// `Term.Unreachable` here, so that the names it used (the host a never-performed operation would
+/// call) can be removed and the two backends emit the same stub. That is sound for the same reason
+/// the WASM backend has always stubbed the body: no reachable code performs the operation, so the
+/// function cannot be entered.
+pub fn prune_functions(mut m: emela.lir.Module, roots: [emela.lir.FnId], reach: Reachability) -> Prune {
+    let old_len = m.functions.len()
+    let kept: Vec<emela.lir.Function> = []
+    let map: Map<emela.lir.FnId, emela.lir.FnId> = Map.new()
+    let functions = std.mem.take(mut m.functions)
+    let i: u64 = 0
+    for f in move functions {
+        let id = emela.lir.FnId.from_index(i)
+        i += 1
+        if !reach.is_called(id) && !reach.is_referenced(id) {
+            continue
+        }
+        if !reach.is_called(id) && f.body.is_some() {
+            // Referenced but never called (a handler operation no reachable code performs): keep
+            // the index and the signature, drop the body's names.
+            f.stmts.clear()
+            f.seqs.clear()
+            f.labels.clear()
+            f.drop_kinds.clear()
+            f.reuse.clear()
+            let body = f.alloc_seq(emela.lir.Seq { stmts: [], term: .Unreachable })
+            f.body = .Some(body)
+        }
+        map.insert(id, emela.lir.FnId.from_index(kept.len()))
+        kept.push(f)
+    }
+    for f in mut kept {
+        for stmt in mut f.stmts {
+            if stmt is .Let { .. } {
+                let old = std.mem.replace(mut stmt, emela.lir.Stmt.Dup(emela.lir.VarId.from_index(0)))
+                stmt = match move old {
+                    .Let { dst, value, on_defect, on_suspend } => emela.lir.Stmt.Let { dst, value: remap_value(move value, map), on_defect, on_suspend }
+                    other => other
+                }
+            }
+        }
+    }
+    let new_roots: Vec<emela.lir.FnId> = []
+    for id in roots {
+        // A root is called, so it is kept.
+        new_roots.push(remapped(map, id))
+    }
+    for entry in mut m.error_shows {
+        // An error show function is a root, so it is kept.
+        entry.1 = remapped(map, entry.1)
+    }
+    let removed = old_len - kept.len()
+    m.functions = kept
+    Prune { roots: new_roots, removed }
+}
+
+/// The new ID of a kept function. A reachable name refers only to a kept function.
+priv fn remapped(map: Map<emela.lir.FnId, emela.lir.FnId>, id: emela.lir.FnId) -> emela.lir.FnId {
+    let .Some(new) = map.get_view(id) else {
+        assert false
+        return id
+    }
+    new
+}
+
+/// Remaps the function names of a value.
+priv fn remap_value(move value: emela.lir.Value, map: Map<emela.lir.FnId, emela.lir.FnId>) -> emela.lir.Value {
+    match move value {
+        .FnRef(id) => emela.lir.Value.FnRef(remapped(map, id))
+        .MakeClosure { function, captures } => emela.lir.Value.MakeClosure { function: remapped(map, function), captures }
+        .Call { callee: .Direct(id), args, suspends, on_fail } => emela.lir.Value.Call { callee: .Direct(remapped(map, id)), args, suspends, on_fail }
+        other => other
+    }
+}
