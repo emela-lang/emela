@@ -98,3 +98,83 @@ test "the README example" {
     let _ = m.insert("g", 2)
     assert m.keys() == ["g", "f"]
 }
+
+/// Whether the table of `m` is well formed: `buckets + WIDTH` control bytes whose tail mirrors
+/// the first group, a key and a value exactly in the full buckets, `items` of them, and no more room
+/// than the capacity of the table.
+priv fn table_ok<K, V>(m: FxMap<K, V>) -> bool {
+    if m.ctrl.is_empty() {
+        return m.items == 0 && m.growth_left == 0 && m.keys.is_empty()
+    }
+    let buckets = m.keys.len()
+    if buckets != m.bucket_mask + 1 || m.ctrl.len() != buckets + WIDTH || m.vals.len() != buckets {
+        return false
+    }
+    // The group after the end mirrors the first group; a table smaller than a group mirrors its
+    // buckets at `WIDTH` and leaves the bytes between empty.
+    if buckets >= WIDTH {
+        for i in 0..WIDTH {
+            if m.ctrl[buckets + i] != m.ctrl[i] {
+                return false
+            }
+        }
+    } else {
+        for i in buckets..WIDTH + buckets {
+            let want = if i >= WIDTH { m.ctrl[i - WIDTH] } else { EMPTY }
+            if m.ctrl[i] != want {
+                return false
+            }
+        }
+    }
+    let full: u64 = 0
+    for i in 0..buckets {
+        if is_full(m.ctrl[i]) != m.keys[i].is_some() || m.keys[i].is_some() != m.vals[i].is_some() {
+            return false
+        }
+        if is_full(m.ctrl[i]) {
+            full += 1
+        }
+    }
+    full == m.items && m.items + m.growth_left <= bucket_mask_to_capacity(m.bucket_mask)
+}
+
+/// Random inserts, removals, reserves, retains and clears keep the table well formed after every
+/// step and hold what a `std.Map` holds.
+test "the table stays well formed under random operations" (seed: u64, mut tape: std.Tape) {
+    let m: FxMap<u64, u64> = FxMap.new()
+    let model: Map<u64, u64> = Map.new()
+    for i in 0u64..150 {
+        let key = tape.pick(60)
+        let op = tape.pick(20)
+        if op < 11 {
+            assert m.insert(key, i) == model.lookup(key)
+            model.insert(key, i)
+        } else if op < 18 {
+            assert m.remove(key) == model.remove(key)
+        } else if op == 18 {
+            m.reserve(tape.pick(40))
+        } else {
+            let cut = tape.pick(60)
+            m.retain { k, _ => k < cut }
+            for k in m.keys() {
+                assert k < cut
+            }
+            let gone: Vec<u64> = []
+            for k in model.keys() {
+                if k >= cut {
+                    gone.push(k)
+                }
+            }
+            for k in gone {
+                let _ = model.remove(k)
+            }
+        }
+        assert table_ok(m)
+        assert m.len() == model.len()
+    }
+    for k in model.keys() {
+        assert m.get(k) == model.lookup(k)
+    }
+    m.clear()
+    assert table_ok(m) && m.is_empty()
+}
