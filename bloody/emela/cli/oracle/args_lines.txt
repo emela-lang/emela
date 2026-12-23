@@ -532,6 +532,59 @@ doctor --reporter x
 doctor --out-dir x
 doctor a -- b
 doctor --format=json --target=bad
+# Odd spellings
+--=x
+---x
+-=
+-é
+buíld
+--build
+-- ''
+build --=x
+build ---x
+build -=
+build -é
+build --target=js=x
+build --out-dir=a=b --out-dir c
+help build --target
+pome help pome
+doc --std --format md x
+doc x --format md --std
+doc x --out-dir o --std
+new --lib --lib
+test --reporter plain a b c
+check -hV
+check -Vh
+pome -hV
+build '-' x
+fmt --check --chck
+pome ádd
+--verbose
+-v
+--color always
+build --color=never
+test --nocapture
+run --release
+fmt --all
+doc --open
+new --bin x
+pome add --features x
+doctor --json
+help doctor x
+help pome add x
+help pome install x y
+check --help=no
+build -h=x
+build --helpx
+build --hel
+build --verbos
+build --target=native --target=
+build --out-dir=a --target=x
+run --target=wasm a b -- --target
+test -- -x -y -z
+doc -- x y
+doctor -- x y
+pome add -- a b
 # The experimental flags
 check --experimental-unsigned-int -h
 check --experimental-unsigned-int --help

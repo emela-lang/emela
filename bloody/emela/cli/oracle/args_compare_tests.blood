@@ -5,8 +5,8 @@
 /// `emela/cli/oracle/args_lines.txt` (words separated by spaces, `'..'` quoting a word with
 /// spaces or an empty one, `#` starting a comment line) it runs the oracle with those arguments
 /// in an empty directory, and compares its stdout, stderr and exit status with the
-/// [[emela.cli.clap.Exit]] that [[emela.cli.parse]] returns without styling. argv[0] is the oracle's
-/// path on both sides, so usage lines name the same file.
+/// [[emela.cli.clap.Exit]] that [[emela.cli.parse]] returns without styling. The oracle runs
+/// through a link named `emela`, and that path is argv[0] on both sides.
 ///
 /// Every line must end in help, a version or a usage error: a line that parses to a command is a
 /// failure (the oracle would run it), except `fmt` with `-` and another path, whose error the Rust
@@ -32,11 +32,18 @@ test "args_oracle_comparison" {
             lines.push(split_words(trimmed))
         }
         let dir = std.r#test.TempDir.with_prefix("emela-cli-args")?
-        let cwd = dir.path()
+        let root = dir.path()
         defer std.r#test.TempDir.close_quiet(move dir)
+        // The oracle runs as `<tmp>/bin/emela`, so that usage lines name `emela`, in the empty
+        // `<tmp>/work`.
+        std.sys.Fs.make_dir_all("$root/bin")?
+        std.sys.Fs.make_dir_all("$root/work")?
+        let program = "$root/bin/emela"
+        std.sys.Fs.symlink(oracle, program)?
+        let cwd = "$root/work"
         let cmds: Vec<std.sys.Command> = []
         for words in lines {
-            let cmd = std.sys.command(oracle)
+            let cmd = std.sys.command(program)
             for w in words {
                 std.sys.arg(mut cmd, w)
             }
@@ -49,7 +56,7 @@ test "args_oracle_comparison" {
         let report = ""
         let differences: u64 = 0
         for i in 0..lines.len() {
-            let args: Vec<str> = [oracle.clone()]
+            let args: Vec<str> = [program.clone()]
             for w in lines[i] {
                 args.push(w.clone())
             }
