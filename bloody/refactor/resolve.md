@@ -1,9 +1,18 @@
 # Refactoring notes: emela/resolve
 
 Places where a Blood feature that Rust lacks would make the port clearer without changing its
-output. Already used while porting: the file system is the service `SourceFs` with the layers
-`Os` and `Memory` (the Rust `&dyn SourceFs` argument), and the test of the real-file-system layer
-runs over `std.sys.MemFs` instead of a temporary directory.
+output. Already used while porting:
+
+- The file system is the service `SourceFs` with the layers `Os` and `Memory` (the Rust
+  `&dyn SourceFs` argument); a caller's own listing is a layer over another
+  (`source_tests.blood`, `a_layer_over_another_listing`). The test of the real-file-system layer
+  runs over `std.sys.MemFs` instead of a temporary directory.
+- Property tests state the laws the Rust tests give by example: the edit distance is a distance
+  and `best_match` picks the nearest candidate within the limit (`suggest_tests.blood`), paths
+  compare as their components and `strip_prefix` undoes `join` (`path_tests.blood`), `I128` keeps
+  the values and order of `i64` (`hir_tests.blood`).
+
+Left for the refactoring pass:
 
 - `resolve.blood`, `Resolver.diagnostics`: a diagnostics service (`needs { Diagnostics }`) instead
   of a vector on the resolver. Two places report and then rewrite what was reported
@@ -31,14 +40,6 @@ runs over `std.sys.MemFs` instead of a temporary directory.
 - `hir.blood`, the ids: `DefId`, `LocalId`, ... are `u32` wrappers checked only by the arena's
   bounds. A refinement tied to the arena's length is not expressible, but `requires
   i <= std.u32.MAX_U64` on `from_index` would state the narrowing.
-- `suggest.blood`: the laws of the edit distance (zero exactly for equal strings, symmetry, the
-  triangle inequality) and of `best_match` (never the name itself, within a third of its
-  length) are stated by example in Rust; property tests (`verify`) would state them.
-- `path.blood`: `compare` and `same` agree with `components` by construction; a property test
-  that `compare(a, b) == Equal` exactly when `components(a) == components(b)`, and that
-  `strip_prefix(join(a, b), a) == b` for relative `b`, would pin the Rust semantics.
-- `hir.blood`, `I128`: a property test that `int_literal_value("$n") == from_i64(n)` and that
-  `"${I128}"` round-trips through `int_literal_value` for any `i64`.
 - `hir.blood`, `BinaryOp.name` and `UnaryOp.name`: hand-written because `@derive(Show)` qualifies
   variants (`BinaryOp.Add`); a derive option for the bare variant name would remove them (the
   syntax port hit the same with `SyntaxKind`).

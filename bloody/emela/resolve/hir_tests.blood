@@ -29,3 +29,14 @@ test "I128 の境界" {
     assert I128.from_i64(-5).to_i64() == .Some(-5)
     assert I128.from_i64(-5).to_u64() == .None
 }
+
+/// Not a Rust test: every `i64` reads back from its decimal text, prints as `i64` does, and
+/// keeps its order.
+test "I128 は i64 の値と順序を保つ" (seed: u64, mut random: std.Tape) {
+    let a = random.int_span(std.i64.MIN, std.i64.MAX)
+    let b = random.int_span(std.i64.MIN, std.i64.MAX)
+    assert int_literal_value("$a") == .Some(I128.from_i64(a))
+    assert "${I128.from_i64(a)}" == "$a"
+    assert I128.from_i64(a).to_i64() == .Some(a)
+    assert (I128.from_i64(a) < I128.from_i64(b)) == (a < b)
+}

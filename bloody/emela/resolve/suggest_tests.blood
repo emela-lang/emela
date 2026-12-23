@@ -31,3 +31,56 @@ test "近いほうを選び同じ距離なら先の候補を選ぶ" {
     let tied: Vec<str> = ["countx", "countz"]
     assert best_match("counter", tied) == .Some("countx")
 }
+
+/// A short word over a small alphabet, so that draws often share letters.
+priv fn word(mut random: std.Tape) -> str {
+    let out = ""
+    let n = random.uint_span(0, 8)
+    let letters = "abcxyzé"
+    for _ in 0..n {
+        let k = random.pick(7)
+        if k == 6 {
+            out.push("é")
+        } else {
+            out.push(letters[k..k + 1])
+        }
+    }
+    out
+}
+
+/// Not a Rust test: the laws of an edit distance, which the Rust tests state by example.
+test "編集距離は距離の公理を満たす" (seed: u64, mut random: std.Tape) {
+    let a = word(mut random)
+    let b = word(mut random)
+    let c = word(mut random)
+    assert levenshtein(a, a) == 0
+    assert (levenshtein(a, b) == 0) == (a == b)
+    assert levenshtein(a, b) == levenshtein(b, a)
+    assert levenshtein(a, c) <= levenshtein(a, b) + levenshtein(b, c)
+}
+
+/// Not a Rust test: a suggestion is never the name itself, is within a third of the name's
+/// length (at least one edit), and no candidate is nearer.
+test "候補は名前そのものでなく許す距離に収まり最も近い" (seed: u64, mut random: std.Tape) {
+    let name = word(mut random)
+    let candidates: Vec<str> = []
+    for _ in 0..random.uint_span(0, 5) {
+        candidates.push(word(mut random))
+    }
+    let limit = std.num.max(std.text.char_count(name) / 3, 1)
+    match best_match(name, candidates) {
+        .Some(s) => {
+            assert s != name
+            let d = levenshtein(name, s)
+            assert d <= limit
+            for c in candidates {
+                assert c == name || levenshtein(name, c) >= d
+            }
+        }
+        .None => {
+            for c in candidates {
+                assert c == name || levenshtein(name, c) > limit
+            }
+        }
+    }
+}
