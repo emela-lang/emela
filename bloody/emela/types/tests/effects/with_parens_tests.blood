@@ -177,7 +177,7 @@ priv fn variants() -> Vec<(str, Head)> {
 /// Runs of whitespace as one space: the renderer quotes the source of a `with`, and quotes a
 /// line break in it as a line break in one place and as a space in another.
 priv fn squeeze(s: str) -> str {
-    std.text.join(rsfmt.split_whitespace(s), " ")
+    std.text.join(bdebug_fmt.split_whitespace(s), " ")
 }
 
 /// Enclosing the item list in parentheses, on one line or across lines, with or without a
@@ -188,7 +188,7 @@ priv fn squeeze(s: str) -> str {
 test "parenthesized_items_have_the_same_meaning" {
     provide { std.sys.Host } {
         let bare = emela.types.tests.effects.render_handlers(program(Head.Bare))
-        snapshot.check(snap("parenthesized_items_have_the_same_meaning"), bare)
+        binsta.check(snap("parenthesized_items_have_the_same_meaning"), bare)
         for (variant, head) in variants() {
             let got = emela.types.tests.effects.render_handlers(program(head))
             let expected = bare.clone()

@@ -4,7 +4,7 @@
 /// `Root` and `Error` as the parser grows.
 ///
 /// The variants keep the order of the Rust `SyntaxKind`, and [[emela.syntax.SyntaxKind.to_raw]]
-/// is the Rust discriminant, which is the kind stored in the [[cst.Tree]]. The Rust names
+/// is the Rust discriminant, which is the kind stored in the [[bcst.Tree]]. The Rust names
 /// (`LOWER_NAME`) are the variants' names in UpperCamel (`LowerName`); [[emela.syntax.SyntaxKind.name]]
 /// gives the Rust name, which the debug dumps print.
 namespace emela.syntax

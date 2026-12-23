@@ -47,7 +47,7 @@ pub fn Diagnostic.from_resolve(d: emela.resolve.Diagnostic, sources: SourceDb) -
 }
 
 /// The span of `first` in the file of `location`, when both are known.
-priv fn resolve_first_here(location: Location, first: Option<cst.TextRange>) -> Option<Span> {
+priv fn resolve_first_here(location: Location, first: Option<bcst.TextRange>) -> Option<Span> {
     match (location, first) {
         (.Span(span), .Some(range)) => .Some(Span.new(span.file, range))
         _ => .None

@@ -1,0 +1,989 @@
+/// The module encoder: a [[bwasm.Module]] collects sections, each built by a section builder.
+///
+/// The builders mirror `wasm-encoder`: a builder appends each entry to its own buffer as it is
+/// added, and [[bwasm.Module.section]] writes the section id, the size and the entry count in
+/// front of that buffer. The same calls in the same order give the same bytes.
+namespace bwasm
+
+/// A section that can be appended to a module (or, later, to a component).
+pub trait Section {
+    /// The section id.
+    fn id(s: Self) -> u8
+    /// Appends the section's contents, its size first, without the id.
+    fn encode(s: Self, mut out: std.bytes.Bytes)
+}
+
+/// Appends a section body made of `count` entries already encoded in `bytes`: the size of the
+/// count and the entries, the count, the entries.
+pub fn encode_section(mut out: std.bytes.Bytes, count: u32, bytes: [u8]) {
+    leb.push_u64(mut out, leb.size_u32(count) + bytes.len())
+    leb.push_u32(mut out, count)
+    out.push_bytes(bytes)
+}
+
+/// A module being encoded: the header, then each section in the order it was added.
+pub struct Module {
+    priv bytes: std.bytes.Bytes
+}
+
+/// The magic number and version 1 of the core binary format.
+pub const MODULE_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+
+/// A module with only its header.
+pub fn Module.new() -> Module {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(MODULE_HEADER)
+    Module { bytes }
+}
+
+/// Appends `section`: its id, then its encoding.
+pub fn Module.section<S: Section>(mut m: Module, section: S) {
+    m.bytes.push_byte(section.id())
+    section.encode(mut m.bytes)
+}
+
+/// The bytes encoded so far.
+pub fn Module.view_of(m: Module) -> [u8] {
+    m.bytes.view_of()
+}
+
+/// The number of bytes encoded so far.
+pub fn Module.len(m: Module) -> u64 {
+    m.bytes.len()
+}
+
+/// Consumes the module and returns its bytes.
+pub fn Module.finish(move m: Module) -> Vec<u8> {
+    match m {
+        Module { bytes } => bytes.into_vec(),
+    }
+}
+
+// ---- type section ----
+
+/// The type section (id 1): function types.
+pub struct TypeSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty type section.
+pub fn TypeSection.new() -> TypeSection {
+    TypeSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of types added.
+pub fn TypeSection.len(s: TypeSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no type was added.
+pub fn TypeSection.is_empty(s: TypeSection) -> bool {
+    s.num_added == 0
+}
+
+/// Adds the function type `params -> results` (`types.ty().function(params, results)` in
+/// `wasm-encoder`).
+pub fn TypeSection.function(mut s: TypeSection, params: [ValType], results: [ValType]) {
+    s.bytes.push_byte(0x60)
+    leb.push_u32(mut s.bytes, params.len().to_u32())
+    for p in params {
+        p.encode(mut s.bytes)
+    }
+    leb.push_u32(mut s.bytes, results.len().to_u32())
+    for r in results {
+        r.encode(mut s.bytes)
+    }
+    s.num_added += 1
+}
+
+/// Adds the function type `ty`.
+pub fn TypeSection.func_type(mut s: TypeSection, ty: FuncType) {
+    s.function(ty.params, ty.results)
+}
+
+impl Section for TypeSection {
+    fn id(s: TypeSection) -> u8 { 1 }
+    fn encode(s: TypeSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- import section ----
+
+/// One import: the module name, the field name and what it provides.
+@derive(Eq)
+pub struct Import {
+    pub module: str
+    pub name: str
+    pub ty: EntityType
+}
+
+/// One entry of the compact import encoding with a shared module name.
+@derive(Eq)
+pub struct ImportCompact {
+    pub name: str
+    pub ty: EntityType
+}
+
+/// One entry of the import section, in one of its three encodings.
+@derive(Eq)
+pub enum Imports {
+    /// One import.
+    Single(Import)
+    /// Several imports from one module, each with its own name and type.
+    Compact1 { module: str, items: Vec<ImportCompact> }
+    /// Several imports of the same type from one module.
+    Compact2 { module: str, ty: EntityType, names: Vec<str> }
+}
+
+/// The import section (id 2).
+pub struct ImportSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty import section.
+pub fn ImportSection.new() -> ImportSection {
+    ImportSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of entries added.
+pub fn ImportSection.len(s: ImportSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no entry was added.
+pub fn ImportSection.is_empty(s: ImportSection) -> bool {
+    s.num_added == 0
+}
+
+/// Adds the import `module`.`name` of `ty`.
+pub fn ImportSection.import(mut s: ImportSection, module: str, name: str, ty: EntityType) {
+    leb.push_name(mut s.bytes, module)
+    leb.push_name(mut s.bytes, name)
+    ty.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+/// Adds one entry in any of the three encodings. A compact entry counts as one entry.
+pub fn ImportSection.imports(mut s: ImportSection, entry: Imports) {
+    match entry {
+        .Single(i) => {
+            s.import(i.module, i.name, i.ty)
+            return
+        }
+        .Compact1 { module, items } => {
+            leb.push_name(mut s.bytes, module)
+            s.bytes.push_byte(0x00)
+            s.bytes.push_byte(0x7f)
+            leb.push_u32(mut s.bytes, items.len().to_u32())
+            for item in items {
+                leb.push_name(mut s.bytes, item.name)
+                item.ty.encode(mut s.bytes)
+            }
+        }
+        .Compact2 { module, ty, names } => {
+            leb.push_name(mut s.bytes, module)
+            s.bytes.push_byte(0x00)
+            s.bytes.push_byte(0x7e)
+            ty.encode(mut s.bytes)
+            leb.push_u32(mut s.bytes, names.len().to_u32())
+            for n in names {
+                leb.push_name(mut s.bytes, n)
+            }
+        }
+    }
+    s.num_added += 1
+}
+
+impl Section for ImportSection {
+    fn id(s: ImportSection) -> u8 { 2 }
+    fn encode(s: ImportSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- function section ----
+
+/// The function section (id 3): the type index of each defined function.
+pub struct FunctionSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty function section.
+pub fn FunctionSection.new() -> FunctionSection {
+    FunctionSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of functions added.
+pub fn FunctionSection.len(s: FunctionSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no function was added.
+pub fn FunctionSection.is_empty(s: FunctionSection) -> bool {
+    s.num_added == 0
+}
+
+/// Declares a function of type `type_index`.
+pub fn FunctionSection.function(mut s: FunctionSection, type_index: u32) {
+    leb.push_u32(mut s.bytes, type_index)
+    s.num_added += 1
+}
+
+impl Section for FunctionSection {
+    fn id(s: FunctionSection) -> u8 { 3 }
+    fn encode(s: FunctionSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- table section ----
+
+/// The table section (id 4).
+pub struct TableSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty table section.
+pub fn TableSection.new() -> TableSection {
+    TableSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of tables added.
+pub fn TableSection.len(s: TableSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no table was added.
+pub fn TableSection.is_empty(s: TableSection) -> bool {
+    s.num_added == 0
+}
+
+/// Defines a table of type `ty`, filled with `null`.
+pub fn TableSection.table(mut s: TableSection, ty: TableType) {
+    ty.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+/// Defines a table of type `ty` whose elements start as the value of `init` (prefix `0x40 0x00`).
+pub fn TableSection.table_with_init(mut s: TableSection, ty: TableType, init: ConstExpr) {
+    s.bytes.push_byte(0x40)
+    s.bytes.push_byte(0x00)
+    ty.encode(mut s.bytes)
+    init.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+impl Section for TableSection {
+    fn id(s: TableSection) -> u8 { 4 }
+    fn encode(s: TableSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- memory section ----
+
+/// The memory section (id 5).
+pub struct MemorySection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty memory section.
+pub fn MemorySection.new() -> MemorySection {
+    MemorySection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of memories added.
+pub fn MemorySection.len(s: MemorySection) -> u32 {
+    s.num_added
+}
+
+/// Whether no memory was added.
+pub fn MemorySection.is_empty(s: MemorySection) -> bool {
+    s.num_added == 0
+}
+
+/// Defines a memory of type `ty`.
+pub fn MemorySection.memory(mut s: MemorySection, ty: MemoryType) {
+    ty.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+impl Section for MemorySection {
+    fn id(s: MemorySection) -> u8 { 5 }
+    fn encode(s: MemorySection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- tag section ----
+
+/// The tag section (id 13) of the exception-handling proposal.
+pub struct TagSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty tag section.
+pub fn TagSection.new() -> TagSection {
+    TagSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of tags added.
+pub fn TagSection.len(s: TagSection) -> u32 {
+    s.num_added
+}
+
+/// Defines a tag of type `ty`.
+pub fn TagSection.tag(mut s: TagSection, ty: TagType) {
+    ty.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+impl Section for TagSection {
+    fn id(s: TagSection) -> u8 { 13 }
+    fn encode(s: TagSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- global section ----
+
+/// The global section (id 6).
+pub struct GlobalSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty global section.
+pub fn GlobalSection.new() -> GlobalSection {
+    GlobalSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of globals added.
+pub fn GlobalSection.len(s: GlobalSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no global was added.
+pub fn GlobalSection.is_empty(s: GlobalSection) -> bool {
+    s.num_added == 0
+}
+
+/// Defines a global of type `ty` with the initial value `init`.
+pub fn GlobalSection.global(mut s: GlobalSection, ty: GlobalType, init: ConstExpr) {
+    ty.encode(mut s.bytes)
+    init.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+/// Adds one already-encoded global.
+pub fn GlobalSection.raw(mut s: GlobalSection, data: [u8]) {
+    s.bytes.push_bytes(data)
+    s.num_added += 1
+}
+
+impl Section for GlobalSection {
+    fn id(s: GlobalSection) -> u8 { 6 }
+    fn encode(s: GlobalSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- export section ----
+
+/// The export section (id 7).
+pub struct ExportSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty export section.
+pub fn ExportSection.new() -> ExportSection {
+    ExportSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of exports added.
+pub fn ExportSection.len(s: ExportSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no export was added.
+pub fn ExportSection.is_empty(s: ExportSection) -> bool {
+    s.num_added == 0
+}
+
+/// Exports the item of `kind` at `index` as `name`.
+pub fn ExportSection.export(mut s: ExportSection, name: str, kind: ExportKind, index: u32) {
+    leb.push_name(mut s.bytes, name)
+    s.bytes.push_byte(kind.code())
+    leb.push_u32(mut s.bytes, index)
+    s.num_added += 1
+}
+
+impl Section for ExportSection {
+    fn id(s: ExportSection) -> u8 { 7 }
+    fn encode(s: ExportSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- start section ----
+
+/// The start section (id 8): the function run when the module is instantiated.
+@derive(Copy)
+pub struct StartSection {
+    pub function_index: u32
+}
+
+impl Section for StartSection {
+    fn id(s: StartSection) -> u8 { 8 }
+    fn encode(s: StartSection, mut out: std.bytes.Bytes) {
+        leb.push_u64(mut out, leb.size_u32(s.function_index))
+        leb.push_u32(mut out, s.function_index)
+    }
+}
+
+// ---- element section ----
+
+/// The contents of an element segment.
+@derive(Eq)
+pub enum Elements {
+    /// Function indices (element kind `funcref`).
+    Functions(Vec<u32>)
+    /// Constant expressions of a reference type.
+    Expressions(RefType, Vec<ConstExpr>)
+}
+
+/// How an element segment is used.
+@derive(Eq)
+pub enum ElementMode {
+    /// Copied into a table by `table.init`.
+    Passive
+    /// Only declares the functions that `ref.func` may name.
+    Declared
+    /// Copied into `table` (`.None` for table 0 in the shortest encoding) at instantiation, at the
+    /// offset `offset` evaluates to.
+    Active { table: Option<u32>, offset: ConstExpr }
+}
+
+/// An element segment.
+@derive(Eq)
+pub struct ElementSegment {
+    pub mode: ElementMode
+    pub elements: Elements
+}
+
+/// The element section (id 9).
+pub struct ElementSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty element section.
+pub fn ElementSection.new() -> ElementSection {
+    ElementSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of segments added.
+pub fn ElementSection.len(s: ElementSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no segment was added.
+pub fn ElementSection.is_empty(s: ElementSection) -> bool {
+    s.num_added == 0
+}
+
+/// Whether `r` is `funcref`.
+priv fn is_funcref(r: RefType) -> bool {
+    r == FUNCREF
+}
+
+/// Adds `segment` with the flags `wasm-encoder` chooses: an active segment without a table
+/// whose elements are functions or `funcref` expressions takes flags 0 or 4 (table 0, no element
+/// type); any other active segment names its table and element type (flags 2 or 6).
+pub fn ElementSection.segment(mut s: ElementSection, segment: ElementSegment) {
+    let expr_bit: u32 = if segment.elements is .Expressions(_, _) { 4 } else { 0 }
+    let encode_type = false
+    match segment.mode {
+        .Passive => {
+            leb.push_u32(mut s.bytes, 1 | expr_bit)
+            encode_type = true
+        }
+        .Active { table, offset } => {
+            let short = match segment.elements {
+                .Functions(_) => table.is_none(),
+                .Expressions(ty, _) => table.is_none() && is_funcref(ty),
+            }
+            if short {
+                leb.push_u32(mut s.bytes, expr_bit)
+            } else {
+                leb.push_u32(mut s.bytes, 2 | expr_bit)
+                leb.push_u32(mut s.bytes, table ?? 0)
+                encode_type = true
+            }
+            offset.encode(mut s.bytes)
+        }
+        .Declared => {
+            leb.push_u32(mut s.bytes, 3 | expr_bit)
+            encode_type = true
+        }
+    }
+    match segment.elements {
+        .Functions(fs) => {
+            if encode_type {
+                s.bytes.push_byte(0x00)
+            }
+            leb.push_u32(mut s.bytes, fs.len().to_u32())
+            for f in fs {
+                leb.push_u32(mut s.bytes, f)
+            }
+        }
+        .Expressions(ty, es) => {
+            if encode_type {
+                ty.encode(mut s.bytes)
+            }
+            leb.push_u32(mut s.bytes, es.len().to_u32())
+            for e in es {
+                e.encode(mut s.bytes)
+            }
+        }
+    }
+    s.num_added += 1
+}
+
+/// Adds an active segment of `table` at `offset`.
+pub fn ElementSection.active(mut s: ElementSection, table: Option<u32>, offset: ConstExpr, move elements: Elements) {
+    s.segment(ElementSegment { mode: .Active { table, offset: offset.clone() }, elements })
+}
+
+/// Adds a passive segment.
+pub fn ElementSection.passive(mut s: ElementSection, move elements: Elements) {
+    s.segment(ElementSegment { mode: .Passive, elements })
+}
+
+/// Adds a declared segment.
+pub fn ElementSection.declared(mut s: ElementSection, move elements: Elements) {
+    s.segment(ElementSegment { mode: .Declared, elements })
+}
+
+/// Adds one already-encoded segment.
+pub fn ElementSection.raw(mut s: ElementSection, data: [u8]) {
+    s.bytes.push_bytes(data)
+    s.num_added += 1
+}
+
+impl Section for ElementSection {
+    fn id(s: ElementSection) -> u8 { 9 }
+    fn encode(s: ElementSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- data count section ----
+
+/// The data count section (id 12): the number of data segments, needed before the code section
+/// when a body uses `memory.init` or `data.drop`.
+@derive(Copy)
+pub struct DataCountSection {
+    pub count: u32
+}
+
+impl Section for DataCountSection {
+    fn id(s: DataCountSection) -> u8 { 12 }
+    fn encode(s: DataCountSection, mut out: std.bytes.Bytes) {
+        leb.push_u64(mut out, leb.size_u32(s.count))
+        leb.push_u32(mut out, s.count)
+    }
+}
+
+// ---- code section ----
+
+/// The body of one function: its local declarations, then its instructions in [[bwasm.Function.sink]].
+pub struct Function {
+    /// The encoded body: the local declarations written by [[bwasm.Function.new]], then every
+    /// instruction appended since.
+    pub sink: Sink
+}
+
+/// A body whose locals are the runs `locals`: `(count, type)` pairs, written as given.
+pub fn Function.new(locals: [(u32, ValType)]) -> Function {
+    let sink = Sink.new()
+    leb.push_u32(mut sink.bytes, locals.len().to_u32())
+    for l in locals {
+        leb.push_u32(mut sink.bytes, l.0)
+        l.1.encode(mut sink.bytes)
+    }
+    Function { sink }
+}
+
+/// A body whose locals have the types `types`, one per local; neighbours of the same type are
+/// merged into one run.
+pub fn Function.new_with_locals_types(types: [ValType]) -> Function {
+    let runs: Vec<(u32, ValType)> = []
+    for t in types {
+        let n = runs.len()
+        if n > 0 && runs[n - 1].1 == t {
+            runs[n - 1].0 += 1
+        } else {
+            runs.push((1, t))
+        }
+    }
+    Function.new(runs)
+}
+
+/// Appends `ins`.
+pub fn Function.instruction(mut f: Function, ins: Instruction) {
+    f.sink.instruction(ins)
+}
+
+/// Appends already-encoded bytes verbatim.
+pub fn Function.raw(mut f: Function, bytes: [u8]) {
+    f.sink.bytes.push_bytes(bytes)
+}
+
+/// The size of the body so far, local declarations included.
+pub fn Function.byte_len(f: Function) -> u64 {
+    f.sink.bytes.len()
+}
+
+/// Consumes the body and returns its bytes, without the size prefix.
+pub fn Function.into_raw_body(move f: Function) -> Vec<u8> {
+    match f {
+        Function { sink } => sink.finish(),
+    }
+}
+
+/// The code section (id 10): one body per defined function.
+pub struct CodeSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty code section.
+pub fn CodeSection.new() -> CodeSection {
+    CodeSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of bodies added.
+pub fn CodeSection.len(s: CodeSection) -> u32 {
+    s.num_added
+}
+
+/// The number of bytes the bodies take so far.
+pub fn CodeSection.byte_len(s: CodeSection) -> u64 {
+    s.bytes.len()
+}
+
+/// Whether no body was added.
+pub fn CodeSection.is_empty(s: CodeSection) -> bool {
+    s.num_added == 0
+}
+
+/// Adds the body `f`, prefixed with its size.
+pub fn CodeSection.function(mut s: CodeSection, f: Function) {
+    leb.push_vec(mut s.bytes, f.sink.bytes.view_of())
+    s.num_added += 1
+}
+
+/// Adds an already-encoded body (without its size prefix).
+pub fn CodeSection.raw(mut s: CodeSection, body: [u8]) {
+    leb.push_vec(mut s.bytes, body)
+    s.num_added += 1
+}
+
+impl Section for CodeSection {
+    fn id(s: CodeSection) -> u8 { 10 }
+    fn encode(s: CodeSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- data section ----
+
+/// How a data segment is used.
+@derive(Eq)
+pub enum DataSegmentMode {
+    /// Copied into `memory_index` at instantiation, at the offset `offset` evaluates to.
+    Active { memory_index: u32, offset: ConstExpr }
+    /// Copied into a memory by `memory.init`.
+    Passive
+}
+
+/// A data segment.
+@derive(Eq)
+pub struct DataSegment {
+    pub mode: DataSegmentMode
+    pub data: Vec<u8>
+}
+
+/// The data section (id 11).
+pub struct DataSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+/// An empty data section.
+pub fn DataSection.new() -> DataSection {
+    DataSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+/// The number of segments added.
+pub fn DataSection.len(s: DataSection) -> u32 {
+    s.num_added
+}
+
+/// Whether no segment was added.
+pub fn DataSection.is_empty(s: DataSection) -> bool {
+    s.num_added == 0
+}
+
+/// Adds an active segment of `memory_index` at `offset` (flags 0 for memory 0, 2 otherwise).
+pub fn DataSection.active(mut s: DataSection, memory_index: u32, offset: ConstExpr, data: [u8]) {
+    if memory_index == 0 {
+        s.bytes.push_byte(0x00)
+    } else {
+        s.bytes.push_byte(0x02)
+        leb.push_u32(mut s.bytes, memory_index)
+    }
+    offset.encode(mut s.bytes)
+    leb.push_vec(mut s.bytes, data)
+    s.num_added += 1
+}
+
+/// Adds a passive segment (flags 1).
+pub fn DataSection.passive(mut s: DataSection, data: [u8]) {
+    s.bytes.push_byte(0x01)
+    leb.push_vec(mut s.bytes, data)
+    s.num_added += 1
+}
+
+/// Adds `segment`.
+pub fn DataSection.segment(mut s: DataSection, segment: DataSegment) {
+    match segment.mode {
+        .Active { memory_index, offset } => s.active(memory_index, offset, segment.data),
+        .Passive => s.passive(segment.data),
+    }
+}
+
+/// Adds one already-encoded segment.
+pub fn DataSection.raw(mut s: DataSection, data: [u8]) {
+    s.bytes.push_bytes(data)
+    s.num_added += 1
+}
+
+impl Section for DataSection {
+    fn id(s: DataSection) -> u8 { 11 }
+    fn encode(s: DataSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- custom and raw sections ----
+
+/// A custom section (id 0): a name and uninterpreted bytes.
+@derive(Eq)
+pub struct CustomSection {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+impl Section for CustomSection {
+    fn id(s: CustomSection) -> u8 { 0 }
+    fn encode(s: CustomSection, mut out: std.bytes.Bytes) {
+        let n = s.name.len()
+        leb.push_u64(mut out, leb.size_u32(n.to_u32()) + n + s.data.len())
+        leb.push_name(mut out, s.name)
+        out.push_bytes(s.data)
+    }
+}
+
+/// A custom section whose contents (name included, size excluded) are already encoded.
+@derive(Eq)
+pub struct RawCustomSection {
+    pub data: Vec<u8>
+}
+
+impl Section for RawCustomSection {
+    fn id(s: RawCustomSection) -> u8 { 0 }
+    fn encode(s: RawCustomSection, mut out: std.bytes.Bytes) {
+        out.push_bytes(s.data)
+    }
+}
+
+/// A section of any id whose contents are already encoded; the size is written in front.
+@derive(Eq)
+pub struct RawSection {
+    pub id: u8
+    pub data: Vec<u8>
+}
+
+impl Section for RawSection {
+    fn id(s: RawSection) -> u8 { s.id }
+    fn encode(s: RawSection, mut out: std.bytes.Bytes) {
+        leb.push_vec(mut out, s.data)
+    }
+}
+
+// ---- constant expressions ----
+
+/// A constant expression: the instructions of a global's initial value, a segment offset or an
+/// element, without the final `end`, which encoding adds.
+@derive(Eq)
+pub struct ConstExpr {
+    priv bytes: Vec<u8>
+}
+
+/// An expression with no instructions.
+pub fn ConstExpr.empty() -> ConstExpr {
+    ConstExpr { bytes: [] }
+}
+
+/// An expression made of already-encoded instructions.
+pub fn ConstExpr.raw(bytes: [u8]) -> ConstExpr {
+    let s = Sink.new()
+    s.raw(bytes)
+    ConstExpr { bytes: s.finish() }
+}
+
+/// An expression made of `instructions` (the extended-const proposal allows `i32.add` and
+/// friends).
+pub fn ConstExpr.extended(instructions: [Instruction]) -> ConstExpr {
+    let s = Sink.new()
+    for ins in instructions {
+        s.instruction(ins)
+    }
+    ConstExpr { bytes: s.finish() }
+}
+
+/// `i32.const x`.
+pub fn ConstExpr.i32_const(x: i32) -> ConstExpr {
+    ConstExpr.empty().with_i32_const(x)
+}
+
+/// `i64.const x`.
+pub fn ConstExpr.i64_const(x: i64) -> ConstExpr {
+    ConstExpr.empty().with_i64_const(x)
+}
+
+/// `f32.const` with the bit pattern of `x`.
+pub fn ConstExpr.f32_const(x: f32) -> ConstExpr {
+    ConstExpr.extended([.F32Const(std.f32.to_bits(x))])
+}
+
+/// `f64.const` with the bit pattern of `x`.
+pub fn ConstExpr.f64_const(x: f64) -> ConstExpr {
+    ConstExpr.extended([.F64Const(std.f64.to_bits(x))])
+}
+
+/// `global.get index`.
+pub fn ConstExpr.global_get(index: u32) -> ConstExpr {
+    ConstExpr.empty().with_global_get(index)
+}
+
+/// `ref.null ty`.
+pub fn ConstExpr.ref_null(ty: HeapType) -> ConstExpr {
+    ConstExpr.extended([.RefNull(ty)])
+}
+
+/// `ref.func index`.
+pub fn ConstExpr.ref_func(index: u32) -> ConstExpr {
+    ConstExpr.extended([.RefFunc(index)])
+}
+
+/// `e` followed by `ins`.
+priv fn ConstExpr.with(move e: ConstExpr, ins: Instruction) -> ConstExpr {
+    match e {
+        ConstExpr { bytes } => {
+            let s = Sink { bytes: std.bytes.Bytes.from_vec(move bytes) }
+            s.instruction(ins)
+            ConstExpr { bytes: s.finish() }
+        }
+    }
+}
+
+/// `e` followed by `i32.const x`.
+pub fn ConstExpr.with_i32_const(move e: ConstExpr, x: i32) -> ConstExpr {
+    e.with(.I32Const(x))
+}
+
+/// `e` followed by `i64.const x`.
+pub fn ConstExpr.with_i64_const(move e: ConstExpr, x: i64) -> ConstExpr {
+    e.with(.I64Const(x))
+}
+
+/// `e` followed by `global.get index`.
+pub fn ConstExpr.with_global_get(move e: ConstExpr, index: u32) -> ConstExpr {
+    e.with(.GlobalGet(index))
+}
+
+/// `e` followed by `i32.add`.
+pub fn ConstExpr.with_i32_add(move e: ConstExpr) -> ConstExpr {
+    e.with(.I32Add)
+}
+
+/// `e` followed by `i32.sub`.
+pub fn ConstExpr.with_i32_sub(move e: ConstExpr) -> ConstExpr {
+    e.with(.I32Sub)
+}
+
+/// `e` followed by `i32.mul`.
+pub fn ConstExpr.with_i32_mul(move e: ConstExpr) -> ConstExpr {
+    e.with(.I32Mul)
+}
+
+/// `e` followed by `i64.add`.
+pub fn ConstExpr.with_i64_add(move e: ConstExpr) -> ConstExpr {
+    e.with(.I64Add)
+}
+
+/// `e` followed by `i64.sub`.
+pub fn ConstExpr.with_i64_sub(move e: ConstExpr) -> ConstExpr {
+    e.with(.I64Sub)
+}
+
+/// `e` followed by `i64.mul`.
+pub fn ConstExpr.with_i64_mul(move e: ConstExpr) -> ConstExpr {
+    e.with(.I64Mul)
+}
+
+/// The instructions of `e`, encoded, without the final `end`.
+pub fn ConstExpr.view_of(e: ConstExpr) -> [u8] {
+    e.bytes.view_of()
+}
+
+/// The function index when `e` starts with `ref.func`.
+pub fn ConstExpr.get_ref_func(e: ConstExpr) -> Option<u32> {
+    if e.bytes.len() < 2 || e.bytes[0] != 0xd2 {
+        return .None
+    }
+    let v: u64 = 0
+    let shift: u64 = 0
+    for i in 1..e.bytes.len() {
+        let b = e.bytes[i]
+        if shift >= 35 {
+            return .None
+        }
+        v |= (b & 0x7f).to_u64() << shift
+        if b & 0x80 == 0 {
+            if v > std.u32.MAX.to_u64() {
+                return .None
+            }
+            return .Some(v.to_u32())
+        }
+        shift += 7
+    }
+    .None
+}
+
+/// Appends the instructions of `e` and the final `end`.
+pub fn ConstExpr.encode(e: ConstExpr, mut out: std.bytes.Bytes) {
+    out.push_bytes(e.bytes)
+    out.push_byte(0x0b)
+}

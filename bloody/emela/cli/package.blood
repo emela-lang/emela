@@ -14,6 +14,6 @@ Package {
         Dep { name: "emela.codegen_js", allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
-    test_deps: [Dep { name: "snapshot", caps: [.Fs] }]
+    test_deps: [Dep { name: "binsta", caps: [.Fs] }]
     test_caps: [.Fs, .Process, .Env]
 }

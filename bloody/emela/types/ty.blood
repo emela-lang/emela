@@ -119,8 +119,8 @@ pub fn TyVar.from_index(i: u32) -> TyVar {
     TyVar { raw: i }
 }
 
-impl fxmap.FxHash for TyVar {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for TyVar {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_u32(v.raw)
     }
 }
@@ -131,7 +131,7 @@ pub struct TyVarValue {
     pub bound: Option<Ty>
 }
 
-impl unify.Value for TyVarValue {
+impl bunify.Value for TyVarValue {
     fn merge(move a: Self, move b: Self) -> Self {
         // Never unioned with both sides bound: `InferCtx` unifies the structures first.
         if a.bound.is_some() { a } else { b }
@@ -152,8 +152,8 @@ pub fn TyConId.from_index(i: u64) -> TyConId {
     TyConId { raw: i.to_u32() }
 }
 
-impl fxmap.FxHash for TyConId {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for TyConId {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_u32(v.raw)
     }
 }
@@ -655,8 +655,8 @@ pub fn RowVar.from_index(i: u32) -> RowVar {
     RowVar { raw: i }
 }
 
-impl fxmap.FxHash for RowVar {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for RowVar {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_u32(v.raw)
     }
 }

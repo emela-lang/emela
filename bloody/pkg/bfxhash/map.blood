@@ -1,0 +1,517 @@
+/// The table of hashbrown 0.17.1 as Rust's `std::collections::HashMap` drives it, with the control
+/// bytes of an aarch64 host (NEON groups of 8). Lookups, inserts, growth, tombstones and rehashing
+/// follow hashbrown step by step, so the buckets the entries land in, and therefore the iteration
+/// order, are those of the Rust map.
+namespace bfxhash
+
+/// The width of a control-byte group on aarch64 (`Group::WIDTH`).
+priv const WIDTH: u64 = 8
+priv const EMPTY: u8 = 0xff
+priv const DELETED: u8 = 0x80
+
+/// The number of buckets minus one. The table size is a power of two, so this is a mask of low
+/// bits (every set bit has all lower bits set), which the probe sequence and `set_ctrl` use to
+/// wrap an index with `&`.
+priv type BucketMask = u64 where self & (self >> 1) == self >> 1
+
+/// `HashMap<K, V, FxBuildHasher>`. Iteration (`keys`, `values`, `entries`, `for_each`) visits the
+/// entries in the order Rust's map does: ascending bucket index.
+pub struct FxMap<K, V> {
+    /// `buckets + WIDTH` control bytes; empty for the unallocated table (Rust's empty singleton).
+    priv ctrl: Vec<u8>
+    /// One key and one value per bucket; `.Some` exactly where the control byte is full. (Two
+    /// vectors rather than one of a generic slot struct, which `blood lint` flags as
+    /// `unmarked_copy`.)
+    priv keys: Vec<Option<K>>
+    priv vals: Vec<Option<V>>
+    /// The hash of the key in each occupied bucket, as Rust recomputes it when it moves entries.
+    priv hashes: Vec<u64>
+    priv bucket_mask: BucketMask
+    priv items: u64
+    priv growth_left: u64
+    /// The smallest capacity of an allocated table: 3, or 7 for entries of at most one byte
+    /// (`capacity_to_buckets` with 8-byte groups).
+    priv min_cap: u64
+}
+
+/// An empty map that allocates nothing (`HashMap::default()`).
+pub fn FxMap.new<K, V>() -> FxMap<K, V> {
+    FxMap<K, V> { ctrl: [], keys: [], vals: [], hashes: [], bucket_mask: BucketMask(0), items: 0, growth_left: 0, min_cap: 3 }
+}
+
+/// An empty map for entries whose Rust type `(K, V)` takes at most one byte (`HashMap<u8, ()>`,
+/// `HashSet<bool>`): hashbrown gives those at least 8 buckets instead of 4.
+pub fn FxMap.new_tiny<K, V>() -> FxMap<K, V> {
+    FxMap<K, V> { ctrl: [], keys: [], vals: [], hashes: [], bucket_mask: BucketMask(0), items: 0, growth_left: 0, min_cap: 7 }
+}
+
+/// The number of entries.
+pub fn FxMap.len<K, V>(m: FxMap<K, V>) -> u64 {
+    m.items
+}
+
+pub fn FxMap.is_empty<K, V>(m: FxMap<K, V>) -> bool {
+    m.items == 0
+}
+
+/// `HashMap::capacity`: how many entries fit before the table grows.
+pub fn FxMap.capacity<K, V>(m: FxMap<K, V>) -> u64 {
+    m.items + m.growth_left
+}
+
+priv fn h2(hash: u64) -> u8 {
+    ((hash >> 57) & 0x7f).to_u8()
+}
+
+priv fn bucket_mask_to_capacity(bucket_mask: u64) -> u64 {
+    if bucket_mask < 8 {
+        bucket_mask
+    } else {
+        ((bucket_mask + 1) / 8) * 7
+    }
+}
+
+priv fn capacity_to_buckets(cap: u64, min_cap: u64) -> u64 {
+    if cap < 15 {
+        let c = std.num.max(min_cap, cap)
+        if c < 4 {
+            4
+        } else if c < 8 {
+            8
+        } else {
+            16
+        }
+    } else {
+        let adjusted = cap * 8 / 7
+        let b: u64 = 1
+        while b < adjusted {
+            b = b << 1
+        }
+        b
+    }
+}
+
+priv fn is_full(tag: u8) -> bool {
+    tag & 0x80 == 0
+}
+
+/// `set_ctrl`: the byte and its mirror after the end of the table.
+@overflow(wrap)
+priv fn set_ctrl<K, V>(mut m: FxMap<K, V>, index: u64, tag: u8) {
+    let index2 = ((index - WIDTH) & m.bucket_mask) + WIDTH
+    m.ctrl[index] = tag
+    m.ctrl[index2] = tag
+}
+
+/// The first empty or deleted byte of the group at `pos`, as a bucket index.
+priv fn insert_index_in_group<K, V>(m: FxMap<K, V>, pos: u64) -> Option<u64> {
+    for bit in 0..WIDTH {
+        if !is_full(m.ctrl[pos + bit]) {
+            return .Some((pos + bit) & m.bucket_mask)
+        }
+    }
+    .None
+}
+
+/// `fix_insert_index`: in a table smaller than a group, the slot found in the mirrored tail may be
+/// a full bucket; then the first free byte of the aligned group at 0 is taken.
+priv fn fix_insert_index<K, V>(m: FxMap<K, V>, index: u64) -> u64 {
+    if is_full(m.ctrl[index]) {
+        for bit in 0..WIDTH {
+            if !is_full(m.ctrl[bit]) {
+                return bit
+            }
+        }
+    }
+    index
+}
+
+priv fn group_has_empty<K, V>(m: FxMap<K, V>, pos: u64) -> bool {
+    for bit in 0..WIDTH {
+        if m.ctrl[pos + bit] == EMPTY {
+            return true
+        }
+    }
+    false
+}
+
+/// `find_insert_index`: the first free bucket on the probe sequence of `hash`.
+priv fn find_insert_index<K, V>(m: FxMap<K, V>, hash: u64) -> u64 {
+    let pos = hash & m.bucket_mask
+    let stride: u64 = 0
+    loop {
+        if insert_index_in_group(m, pos) is .Some(index) {
+            return fix_insert_index(m, index)
+        }
+        stride += WIDTH
+        pos = (pos + stride) & m.bucket_mask
+    }
+}
+
+/// `find_inner`: the bucket holding `k`.
+priv fn find<K: FxHash + std.Eq, V>(m: FxMap<K, V>, hash: u64, k: K) -> Option<u64> {
+    if m.ctrl.is_empty() {
+        return .None
+    }
+    let tag = h2(hash)
+    let pos = hash & m.bucket_mask
+    let stride: u64 = 0
+    loop {
+        for bit in 0..WIDTH {
+            if m.ctrl[pos + bit] == tag {
+                let index = (pos + bit) & m.bucket_mask
+                if m.keys[index] is .Some(key) && key == k {
+                    return .Some(index)
+                }
+            }
+        }
+        if group_has_empty(m, pos) {
+            return .None
+        }
+        stride += WIDTH
+        pos = (pos + stride) & m.bucket_mask
+    }
+}
+
+/// Moves the item at `i` out, leaving `.None` (no `std.Storable` bound, unlike `std.mem.replace`).
+priv fn take<T>(mut v: Vec<Option<T>>, i: u64) -> Option<T> {
+    v.push(.None)
+    v.swap_remove(i) ?? .None
+}
+
+/// A fresh table able to hold `capacity` entries, all buckets empty.
+priv fn fresh<K, V>(capacity: u64, min_cap: u64) -> FxMap<K, V> {
+    let buckets = capacity_to_buckets(capacity, min_cap)
+    let ctrl: Vec<u8> = Vec.with_capacity(buckets + WIDTH)
+    for _ in 0..buckets + WIDTH {
+        ctrl.push(EMPTY)
+    }
+    let keys: Vec<Option<K>> = Vec.with_capacity(buckets)
+    let vals: Vec<Option<V>> = Vec.with_capacity(buckets)
+    let hashes: Vec<u64> = Vec.with_capacity(buckets)
+    for _ in 0..buckets {
+        keys.push(.None)
+        vals.push(.None)
+        hashes.push(0)
+    }
+    FxMap<K, V> {
+        ctrl
+        keys
+        vals
+        hashes
+        bucket_mask: BucketMask(buckets - 1)
+        items: 0
+        growth_left: bucket_mask_to_capacity(buckets - 1)
+        min_cap
+    }
+}
+
+/// `resize_inner`: a new table for `capacity`, the entries reinserted in ascending bucket order.
+priv fn resize<K, V>(mut m: FxMap<K, V>, capacity: u64) {
+    let t: FxMap<K, V> = fresh(capacity, m.min_cap)
+    for i in 0..m.keys.len() {
+        if !is_full(m.ctrl[i]) {
+            continue
+        }
+        let hash = m.hashes[i]
+        let j = find_insert_index(t, hash)
+        set_ctrl(mut t, j, h2(hash))
+        t.hashes[j] = hash
+        t.keys[j] = take(mut m.keys, i)
+        t.vals[j] = take(mut m.vals, i)
+    }
+    t.growth_left -= m.items
+    t.items = m.items
+    m = t
+}
+
+/// `rehash_in_place`: drops the tombstones without growing. Every entry is marked deleted, then
+/// put back at the first free bucket of its probe sequence unless that is in the group it is in.
+@overflow(wrap)
+priv fn rehash_in_place<K, V>(mut m: FxMap<K, V>) {
+    let buckets = m.keys.len()
+    // FULL becomes DELETED, EMPTY and DELETED become EMPTY.
+    for i in 0..buckets {
+        m.ctrl[i] = if is_full(m.ctrl[i]) { DELETED } else { EMPTY }
+    }
+    if buckets < WIDTH {
+        for i in 0..buckets {
+            m.ctrl[WIDTH + i] = m.ctrl[i]
+        }
+    } else {
+        for i in 0..WIDTH {
+            m.ctrl[buckets + i] = m.ctrl[i]
+        }
+    }
+    for i in 0..buckets {
+        if m.ctrl[i] != DELETED {
+            continue
+        }
+        loop {
+            let hash = m.hashes[i]
+            let new_i = find_insert_index(m, hash)
+            let probe = hash & m.bucket_mask
+            if ((i - probe) & m.bucket_mask) / WIDTH == ((new_i - probe) & m.bucket_mask) / WIDTH {
+                set_ctrl(mut m, i, h2(hash))
+                break
+            }
+            let prev = m.ctrl[new_i]
+            set_ctrl(mut m, new_i, h2(hash))
+            if prev == EMPTY {
+                set_ctrl(mut m, i, EMPTY)
+                m.hashes[new_i] = hash
+                m.keys[new_i] = take(mut m.keys, i)
+                m.vals[new_i] = take(mut m.vals, i)
+                break
+            }
+            // `new_i` held another displaced entry: swap and place that one next.
+            let other_hash = m.hashes[new_i]
+            m.hashes[new_i] = hash
+            m.hashes[i] = other_hash
+            m.keys.swap(i, new_i)
+            m.vals.swap(i, new_i)
+        }
+    }
+    m.growth_left = bucket_mask_to_capacity(m.bucket_mask) - m.items
+}
+
+/// `reserve_rehash`.
+priv fn reserve_rehash<K, V>(mut m: FxMap<K, V>, additional: u64) {
+    let new_items = m.items + additional
+    let full_capacity = bucket_mask_to_capacity(m.bucket_mask)
+    if new_items <= full_capacity / 2 {
+        rehash_in_place(mut m)
+    } else {
+        resize(mut m, std.num.max(new_items, full_capacity + 1))
+    }
+}
+
+/// `HashMap::reserve`: room for `additional` more entries without growing.
+pub fn FxMap.reserve<K, V>(mut m: FxMap<K, V>, additional: u64) {
+    if additional > m.growth_left {
+        reserve_rehash(mut m, additional)
+    }
+}
+
+/// Writes a new entry into the free bucket `index` (`insert_at_index`).
+priv fn insert_at<K, V>(mut m: FxMap<K, V>, index: u64, hash: u64, move k: K, move v: V) {
+    if m.ctrl[index] == EMPTY {
+        m.growth_left -= 1
+    }
+    set_ctrl(mut m, index, h2(hash))
+    m.items += 1
+    m.hashes[index] = hash
+    m.keys[index] = .Some(k)
+    m.vals[index] = .Some(v)
+}
+
+/// `HashMap::insert`: sets the value of `k` and returns the one it replaces. As in Rust, room for
+/// one more entry is made before the key is looked up, so a full table grows even when `k` is
+/// already in it.
+pub fn FxMap.insert<K: FxHash + std.Eq, V>(mut m: FxMap<K, V>, move k: K, move v: V) -> Option<V> {
+    let hash = hash_of(k)
+    m.reserve(1)
+    if find(m, hash, k) is .Some(index) {
+        let old = take(mut m.vals, index)
+        m.vals[index] = .Some(v)
+        return old
+    }
+    let index = find_insert_index(m, hash)
+    insert_at(mut m, index, hash, k, v)
+    .None
+}
+
+/// `entry(k)` without inserting: room for one more entry is made only when `k` is absent, and the
+/// free bucket is the one an insert would take.
+priv fn entry<K: FxHash + std.Eq, V>(mut m: FxMap<K, V>, hash: u64, k: K) -> Result<u64, u64> {
+    if find(m, hash, k) is .Some(index) {
+        return .Ok(index)
+    }
+    m.reserve(1)
+    .Err(find_insert_index(m, hash))
+}
+
+/// `entry(k).or_insert(default)`: inserts `default` when `k` is absent. Returns whether it did.
+pub fn FxMap.entry_or_insert<K: FxHash + std.Eq, V>(mut m: FxMap<K, V>, move k: K, move default: V) -> bool {
+    let hash = hash_of(k)
+    match entry(mut m, hash, k) {
+        .Ok(_) => false
+        .Err(index) => {
+            insert_at(mut m, index, hash, k, default)
+            true
+        }
+    }
+}
+
+/// `*entry(k).or_insert(default)` changed by `f`: inserts `default` when `k` is absent, then lends
+/// the value of `k` to `f`.
+pub fn FxMap.upsert<K: FxHash + std.Eq, V>(
+    mut m: FxMap<K, V>,
+    move k: K,
+    move default: V,
+    f: (mut V) -> (),
+) {
+    let hash = hash_of(k)
+    let index = match entry(mut m, hash, k) {
+        .Ok(i) => i
+        .Err(i) => {
+            insert_at(mut m, i, hash, k, default)
+            i
+        }
+    }
+    let .Some(value) = take(mut m.vals, index) else {
+        return
+    }
+    f(mut value)
+    m.vals[index] = .Some(value)
+}
+
+/// Lends the value of `k` to `f` when `k` is present (`get_mut`). Returns whether it was.
+pub fn FxMap.update<K: FxHash + std.Eq, V>(mut m: FxMap<K, V>, k: K, f: (mut V) -> ()) -> bool {
+    let .Some(index) = find(m, hash_of(k), k) else {
+        return false
+    }
+    let .Some(value) = take(mut m.vals, index) else {
+        return false
+    }
+    f(mut value)
+    m.vals[index] = .Some(value)
+    true
+}
+
+/// A copy of the value of `k`.
+pub fn FxMap.get<K: FxHash + std.Eq, V: std.Clone>(m: FxMap<K, V>, k: K) -> Option<V> {
+    let .Some(index) = find(m, hash_of(k), k) else {
+        return .None
+    }
+    if m.vals[index] is .Some(v) {
+        return .Some(v.clone())
+    }
+    .None
+}
+
+pub fn FxMap.contains<K: FxHash + std.Eq, V>(m: FxMap<K, V>, k: K) -> bool {
+    find(m, hash_of(k), k).is_some()
+}
+
+/// `erase`: a deleted byte where a probe may have passed a full group, otherwise an empty one
+/// that gives the slot back.
+@overflow(wrap)
+priv fn erase<K, V>(mut m: FxMap<K, V>, index: u64) {
+    let before = (index - WIDTH) & m.bucket_mask
+    // Empty bytes at the end of the group before, and at the start of the group at `index`.
+    let leading: u64 = 0
+    while leading < WIDTH && m.ctrl[before + WIDTH - 1 - leading] != EMPTY {
+        leading += 1
+    }
+    let trailing: u64 = 0
+    while trailing < WIDTH && m.ctrl[index + trailing] != EMPTY {
+        trailing += 1
+    }
+    if leading + trailing >= WIDTH {
+        set_ctrl(mut m, index, DELETED)
+    } else {
+        m.growth_left += 1
+        set_ctrl(mut m, index, EMPTY)
+    }
+    m.items -= 1
+}
+
+/// `HashMap::remove`.
+pub fn FxMap.remove<K: FxHash + std.Eq, V>(mut m: FxMap<K, V>, k: K) -> Option<V> {
+    let .Some(index) = find(m, hash_of(k), k) else {
+        return .None
+    }
+    erase(mut m, index)
+    m.keys[index] = .None
+    take(mut m.vals, index)
+}
+
+/// `HashMap::retain`: keeps the entries for which `keep` answers true, visiting them in iteration
+/// order.
+pub fn FxMap.retain<K, V>(mut m: FxMap<K, V>, keep: (K, V) -> bool) {
+    for i in 0..m.keys.len() {
+        if !is_full(m.ctrl[i]) {
+            continue
+        }
+        let gone = if m.keys[i] is .Some(k) && m.vals[i] is .Some(v) { !keep(k, v) } else { false }
+        if gone {
+            erase(mut m, i)
+            m.keys[i] = .None
+            m.vals[i] = .None
+        }
+    }
+}
+
+/// `HashMap::clear`: every bucket empty, the allocation kept. As in Rust, a map with no entries is
+/// left as it is (tombstones included).
+pub fn FxMap.clear<K, V>(mut m: FxMap<K, V>) {
+    if m.items == 0 {
+        return
+    }
+    for c in mut m.ctrl {
+        c = EMPTY
+    }
+    for k in mut m.keys {
+        k = .None
+    }
+    for v in mut m.vals {
+        v = .None
+    }
+    m.items = 0
+    m.growth_left = bucket_mask_to_capacity(m.bucket_mask)
+}
+
+/// `HashMap::extend` from a `Vec`: reserves the whole length on an empty map and half of it
+/// (rounded up) otherwise, then inserts in order.
+pub fn FxMap.extend<K: FxHash + std.Eq, V>(mut m: FxMap<K, V>, move items: Vec<(K, V)>) {
+    let n = items.len()
+    let reserve = if m.items == 0 { n } else { (n + 1) / 2 }
+    m.reserve(reserve)
+    for item in move items {
+        let (k, v) = item
+        let _ = m.insert(k, v)
+    }
+}
+
+/// The keys in iteration order.
+pub fn FxMap.keys<K: std.Clone, V>(m: FxMap<K, V>) -> Vec<K> {
+    let out: Vec<K> = Vec.with_capacity(m.items)
+    for key in m.keys {
+        if key is .Some(k) {
+            out.push(k.clone())
+        }
+    }
+    out
+}
+
+/// The values in iteration order.
+pub fn FxMap.values<K, V: std.Clone>(m: FxMap<K, V>) -> Vec<V> {
+    let out: Vec<V> = Vec.with_capacity(m.items)
+    for val in m.vals {
+        if val is .Some(v) {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+/// The entries in iteration order.
+pub fn FxMap.entries<K: std.Clone, V: std.Clone>(m: FxMap<K, V>) -> Vec<(K, V)> {
+    let out: Vec<(K, V)> = Vec.with_capacity(m.items)
+    for i in 0..m.keys.len() {
+        if m.keys[i] is .Some(k) && m.vals[i] is .Some(v) {
+            out.push((k.clone(), v.clone()))
+        }
+    }
+    out
+}
+
+/// Calls `f` with each entry, borrowed, in iteration order.
+pub fn FxMap.for_each<K, V>(m: FxMap<K, V>, f: (K, V) -> () fails E) fails E {
+    for i in 0..m.keys.len() {
+        if m.keys[i] is .Some(k) && m.vals[i] is .Some(v) {
+            f(k, v)?
+        }
+    }
+}

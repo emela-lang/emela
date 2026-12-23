@@ -13,12 +13,12 @@ namespace emela.syntax.ast
 /// A typed view of a node of one kind (or a few kinds).
 pub trait AstNode {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self>
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self>
     fn syntax(x: Self) -> emela.syntax.SyntaxNode
 }
 
 /// The first child that casts to `N`.
-pub fn child<N: AstNode>(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<N> {
+pub fn child<N: AstNode>(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<N> {
     for c in node.children(t) {
         if N.cast(c, t) is .Some(n) {
             return .Some(n)
@@ -28,7 +28,7 @@ pub fn child<N: AstNode>(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<N
 }
 
 /// The children that cast to `N`.
-pub fn children<N: AstNode>(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Vec<N> {
+pub fn children<N: AstNode>(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Vec<N> {
     let out: Vec<N> = []
     for c in node.children(t) {
         if N.cast(c, t) is .Some(n) {
@@ -39,7 +39,7 @@ pub fn children<N: AstNode>(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Vec<N
 }
 
 /// The first child token of `kind`.
-pub fn token(node: emela.syntax.SyntaxNode, t: cst.Tree, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
+pub fn token(node: emela.syntax.SyntaxNode, t: bcst.Tree, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
     for k in node.child_tokens(t) {
         if k.kind(t) == kind {
             return .Some(k)
@@ -49,7 +49,7 @@ pub fn token(node: emela.syntax.SyntaxNode, t: cst.Tree, kind: emela.syntax.Synt
 }
 
 /// The first child node of `kind`.
-pub fn child_of_kind(node: emela.syntax.SyntaxNode, t: cst.Tree, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxNode> {
+pub fn child_of_kind(node: emela.syntax.SyntaxNode, t: bcst.Tree, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxNode> {
     for c in node.children(t) {
         if c.kind(t) == kind {
             return .Some(c)
@@ -59,7 +59,7 @@ pub fn child_of_kind(node: emela.syntax.SyntaxNode, t: cst.Tree, kind: emela.syn
 }
 
 /// The first child of the child of `kind` (the `T` of `-> T`).
-priv fn ret_type_of(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+priv fn ret_type_of(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     let r = child_of_kind(node, t, .RetType)?
     r.first_child(t)
 }
@@ -73,7 +73,7 @@ impl AstNode for SourceFile {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .Root
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .Root {
             return .Some(SourceFile { syntax: node })
         }
@@ -85,7 +85,7 @@ impl AstNode for SourceFile {
 }
 
 /// The declarations, in order.
-pub fn SourceFile.items(f: SourceFile, t: cst.Tree) -> Vec<Item> {
+pub fn SourceFile.items(f: SourceFile, t: bcst.Tree) -> Vec<Item> {
     let out: Vec<Item> = []
     for c in f.syntax.children(t) {
         if Item.cast(c, t) is .Some(i) {
@@ -95,11 +95,11 @@ pub fn SourceFile.items(f: SourceFile, t: cst.Tree) -> Vec<Item> {
     out
 }
 
-pub fn SourceFile.imports(f: SourceFile, t: cst.Tree) -> Vec<Import> {
+pub fn SourceFile.imports(f: SourceFile, t: bcst.Tree) -> Vec<Import> {
     children(f.syntax, t)
 }
 
-pub fn SourceFile.fn_decls(f: SourceFile, t: cst.Tree) -> Vec<FnDecl> {
+pub fn SourceFile.fn_decls(f: SourceFile, t: bcst.Tree) -> Vec<FnDecl> {
     children(f.syntax, t)
 }
 
@@ -113,7 +113,7 @@ impl AstNode for FnDecl {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .FnDecl
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .FnDecl {
             return .Some(FnDecl { syntax: node })
         }
@@ -124,29 +124,29 @@ impl AstNode for FnDecl {
     }
 }
 
-pub fn FnDecl.is_suspend(f: FnDecl, t: cst.Tree) -> bool {
+pub fn FnDecl.is_suspend(f: FnDecl, t: bcst.Tree) -> bool {
     token(f.syntax, t, .SuspendKw).is_some()
 }
 
-pub fn FnDecl.name(f: FnDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn FnDecl.name(f: FnDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     token(f.syntax, t, .LowerName)
 }
 
-pub fn FnDecl.type_params(f: FnDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+pub fn FnDecl.type_params(f: FnDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     child_of_kind(f.syntax, t, .TypeParamList)
 }
 
-pub fn FnDecl.param_list(f: FnDecl, t: cst.Tree) -> Option<ParamList> {
+pub fn FnDecl.param_list(f: FnDecl, t: bcst.Tree) -> Option<ParamList> {
     child(f.syntax, t)
 }
 
 /// The `T` of `-> T`, as an untyped node.
-pub fn FnDecl.ret_type(f: FnDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+pub fn FnDecl.ret_type(f: FnDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     ret_type_of(f.syntax, t)
 }
 
 /// `.None` for an `@external` declaration.
-pub fn FnDecl.body(f: FnDecl, t: cst.Tree) -> Option<BlockExpr> {
+pub fn FnDecl.body(f: FnDecl, t: bcst.Tree) -> Option<BlockExpr> {
     child(f.syntax, t)
 }
 
@@ -161,7 +161,7 @@ impl AstNode for LocalFn {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .LocalFn
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .LocalFn {
             return .Some(LocalFn { syntax: node })
         }
@@ -172,20 +172,20 @@ impl AstNode for LocalFn {
     }
 }
 
-pub fn LocalFn.name(f: LocalFn, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn LocalFn.name(f: LocalFn, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     token(f.syntax, t, .LowerName)
 }
 
-pub fn LocalFn.param_list(f: LocalFn, t: cst.Tree) -> Option<ParamList> {
+pub fn LocalFn.param_list(f: LocalFn, t: bcst.Tree) -> Option<ParamList> {
     child(f.syntax, t)
 }
 
 /// The `T` of `-> T`, as an untyped node.
-pub fn LocalFn.ret_type(f: LocalFn, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+pub fn LocalFn.ret_type(f: LocalFn, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     ret_type_of(f.syntax, t)
 }
 
-pub fn LocalFn.body(f: LocalFn, t: cst.Tree) -> Option<BlockExpr> {
+pub fn LocalFn.body(f: LocalFn, t: bcst.Tree) -> Option<BlockExpr> {
     child(f.syntax, t)
 }
 
@@ -200,7 +200,7 @@ impl AstNode for LoopExpr {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .LoopExpr
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .LoopExpr {
             return .Some(LoopExpr { syntax: node })
         }
@@ -211,12 +211,12 @@ impl AstNode for LoopExpr {
     }
 }
 
-pub fn LoopExpr.name(f: LoopExpr, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn LoopExpr.name(f: LoopExpr, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     token(f.syntax, t, .LowerName)
 }
 
 /// The elements in the parentheses, in the order written.
-pub fn LoopExpr.params(f: LoopExpr, t: cst.Tree) -> Vec<LoopParam> {
+pub fn LoopExpr.params(f: LoopExpr, t: bcst.Tree) -> Vec<LoopParam> {
     let .Some(list) = child_of_kind(f.syntax, t, .LoopParamList) else {
         return []
     }
@@ -224,11 +224,11 @@ pub fn LoopExpr.params(f: LoopExpr, t: cst.Tree) -> Vec<LoopParam> {
 }
 
 /// The `T` of `-> T`, as an untyped node.
-pub fn LoopExpr.ret_type(f: LoopExpr, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+pub fn LoopExpr.ret_type(f: LoopExpr, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     ret_type_of(f.syntax, t)
 }
 
-pub fn LoopExpr.body(f: LoopExpr, t: cst.Tree) -> Option<BlockExpr> {
+pub fn LoopExpr.body(f: LoopExpr, t: bcst.Tree) -> Option<BlockExpr> {
     child(f.syntax, t)
 }
 
@@ -243,7 +243,7 @@ impl AstNode for LoopParam {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .LoopParam
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .LoopParam {
             return .Some(LoopParam { syntax: node })
         }
@@ -254,13 +254,13 @@ impl AstNode for LoopParam {
     }
 }
 
-pub fn LoopParam.name(f: LoopParam, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn LoopParam.name(f: LoopParam, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     token(f.syntax, t, .LowerName)
 }
 
 /// The initial value written after `:`. `.None` for the shorthand `p:`, which starts `p` from
 /// the value of `p`.
-pub fn LoopParam.value(f: LoopParam, t: cst.Tree) -> Option<Expr> {
+pub fn LoopParam.value(f: LoopParam, t: bcst.Tree) -> Option<Expr> {
     for c in f.syntax.children(t) {
         if Expr.cast(c, t) is .Some(e) {
             return .Some(e)
@@ -279,7 +279,7 @@ impl AstNode for ParamList {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .ParamList
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .ParamList {
             return .Some(ParamList { syntax: node })
         }
@@ -290,7 +290,7 @@ impl AstNode for ParamList {
     }
 }
 
-pub fn ParamList.params(f: ParamList, t: cst.Tree) -> Vec<Param> {
+pub fn ParamList.params(f: ParamList, t: bcst.Tree) -> Vec<Param> {
     children(f.syntax, t)
 }
 
@@ -304,7 +304,7 @@ impl AstNode for Param {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .Param
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .Param {
             return .Some(Param { syntax: node })
         }
@@ -315,17 +315,17 @@ impl AstNode for Param {
     }
 }
 
-pub fn Param.is_self(f: Param, t: cst.Tree) -> bool {
+pub fn Param.is_self(f: Param, t: bcst.Tree) -> bool {
     token(f.syntax, t, .SelfKw).is_some()
 }
 
-pub fn Param.name(f: Param, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn Param.name(f: Param, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     token(f.syntax, t, .LowerName)
 }
 
 /// A pattern written in place of the name: in an anonymous function and in an fn of an impl or
 /// a handler (`[fn.decl]`). An untyped node.
-pub fn Param.pattern(f: Param, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+pub fn Param.pattern(f: Param, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     if f.name(t).is_some() || f.is_self(t) {
         return .None
     }
@@ -341,7 +341,7 @@ pub fn Param.pattern(f: Param, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
 }
 
 /// An untyped node.
-pub fn Param.ty(f: Param, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+pub fn Param.ty(f: Param, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     let seen_colon = false
     for e in f.syntax.children_with_tokens(t) {
         if e.kind(t) == .Colon {
@@ -366,7 +366,7 @@ impl AstNode for BlockExpr {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .BlockExpr
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .BlockExpr {
             return .Some(BlockExpr { syntax: node })
         }
@@ -377,7 +377,7 @@ impl AstNode for BlockExpr {
     }
 }
 
-pub fn BlockExpr.stmts(f: BlockExpr, t: cst.Tree) -> Vec<Stmt> {
+pub fn BlockExpr.stmts(f: BlockExpr, t: bcst.Tree) -> Vec<Stmt> {
     let out: Vec<Stmt> = []
     for c in f.syntax.children(t) {
         if Stmt.cast(c, t) is .Some(s) {
@@ -395,7 +395,7 @@ pub enum Stmt {
     Expr(Expr)
 }
 
-pub fn Stmt.cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Stmt> {
+pub fn Stmt.cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Stmt> {
     match node.kind(t) {
         .Binding => .Some(.Binding(Binding { syntax: node }))
         .EffectAlias => .Some(.EffectAlias(EffectAlias { syntax: node }))
@@ -417,7 +417,7 @@ impl AstNode for Binding {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .Binding
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .Binding {
             return .Some(Binding { syntax: node })
         }
@@ -429,19 +429,19 @@ impl AstNode for Binding {
 }
 
 /// Parsed as an expression; its shape as a pattern has already been checked.
-pub fn Binding.lhs(f: Binding, t: cst.Tree) -> Option<Expr> {
+pub fn Binding.lhs(f: Binding, t: bcst.Tree) -> Option<Expr> {
     let first = f.syntax.first_child(t)?
     Expr.cast(first, t)
 }
 
-pub fn Binding.ty(f: Binding, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+pub fn Binding.ty(f: Binding, t: bcst.Tree) -> Option<emela.syntax.SyntaxNode> {
     if token(f.syntax, t, .Colon).is_none() {
         return .None
     }
     f.syntax.children(t).get_cloned(1)
 }
 
-pub fn Binding.value(f: Binding, t: cst.Tree) -> Option<Expr> {
+pub fn Binding.value(f: Binding, t: bcst.Tree) -> Option<Expr> {
     let skip: u64 = if token(f.syntax, t, .Colon).is_some() { 2 } else { 1 }
     let n = f.syntax.children(t).get_cloned(skip)?
     Expr.cast(n, t)
@@ -457,7 +457,7 @@ impl AstNode for EffectAlias {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .EffectAlias
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .EffectAlias {
             return .Some(EffectAlias { syntax: node })
         }
@@ -468,17 +468,17 @@ impl AstNode for EffectAlias {
     }
 }
 
-pub fn EffectAlias.name(f: EffectAlias, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn EffectAlias.name(f: EffectAlias, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     token(f.syntax, t, .LowerName)
 }
 
 /// The effect, when the right side is one.
-pub fn EffectAlias.path(f: EffectAlias, t: cst.Tree) -> Option<Path> {
+pub fn EffectAlias.path(f: EffectAlias, t: bcst.Tree) -> Option<Path> {
     child(f.syntax, t)
 }
 
 /// Whether the right side is not an effect name (E1113, reported by validation).
-pub fn EffectAlias.is_malformed(f: EffectAlias, t: cst.Tree) -> bool {
+pub fn EffectAlias.is_malformed(f: EffectAlias, t: bcst.Tree) -> bool {
     f.path(t).is_none() || child_of_kind(f.syntax, t, .Error).is_some()
 }
 
@@ -494,7 +494,7 @@ pub enum Expr {
     Other(emela.syntax.SyntaxNode)
 }
 
-pub fn Expr.cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Expr> {
+pub fn Expr.cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Expr> {
     match node.kind(t) {
         .Literal | .String => .Some(.Literal(Literal { syntax: node }))
         .NameRef => .Some(.NameRef(NameRef { syntax: node }))
@@ -527,12 +527,12 @@ pub struct Literal {
     pub syntax: emela.syntax.SyntaxNode
 }
 
-pub fn Literal.is_string(f: Literal, t: cst.Tree) -> bool {
+pub fn Literal.is_string(f: Literal, t: bcst.Tree) -> bool {
     f.syntax.kind(t) == .String
 }
 
 /// `.None` for a string.
-pub fn Literal.number(f: Literal, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn Literal.number(f: Literal, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     let k = f.syntax.first_token(t)?
     if k.kind(t) is .Int | .Float {
         return .Some(k)
@@ -550,7 +550,7 @@ impl AstNode for NameRef {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .NameRef
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .NameRef {
             return .Some(NameRef { syntax: node })
         }
@@ -561,7 +561,7 @@ impl AstNode for NameRef {
     }
 }
 
-pub fn NameRef.token(f: NameRef, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn NameRef.token(f: NameRef, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     f.syntax.first_token(t)
 }
 
@@ -575,7 +575,7 @@ impl AstNode for BinExpr {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .BinExpr
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .BinExpr {
             return .Some(BinExpr { syntax: node })
         }
@@ -586,17 +586,17 @@ impl AstNode for BinExpr {
     }
 }
 
-pub fn BinExpr.lhs(f: BinExpr, t: cst.Tree) -> Option<Expr> {
+pub fn BinExpr.lhs(f: BinExpr, t: bcst.Tree) -> Option<Expr> {
     let n = f.syntax.children(t).get_cloned(0)?
     Expr.cast(n, t)
 }
 
-pub fn BinExpr.rhs(f: BinExpr, t: cst.Tree) -> Option<Expr> {
+pub fn BinExpr.rhs(f: BinExpr, t: bcst.Tree) -> Option<Expr> {
     let n = f.syntax.children(t).get_cloned(1)?
     Expr.cast(n, t)
 }
 
-pub fn BinExpr.op(f: BinExpr, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+pub fn BinExpr.op(f: BinExpr, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     for k in f.syntax.child_tokens(t) {
         if !k.kind(t).is_trivia() {
             return .Some(k)
@@ -615,7 +615,7 @@ impl AstNode for CallExpr {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .CallExpr
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .CallExpr {
             return .Some(CallExpr { syntax: node })
         }
@@ -626,13 +626,13 @@ impl AstNode for CallExpr {
     }
 }
 
-pub fn CallExpr.callee(f: CallExpr, t: cst.Tree) -> Option<Expr> {
+pub fn CallExpr.callee(f: CallExpr, t: bcst.Tree) -> Option<Expr> {
     let n = f.syntax.first_child(t)?
     Expr.cast(n, t)
 }
 
 /// The `user` of `User(name: "b", ..user)`.
-pub fn CallExpr.spread(f: CallExpr, t: cst.Tree) -> Option<Expr> {
+pub fn CallExpr.spread(f: CallExpr, t: bcst.Tree) -> Option<Expr> {
     let list = child_of_kind(f.syntax, t, .ArgList)?
     let spread = child_of_kind(list, t, .SpreadArg)?
     let n = spread.first_child(t)?
@@ -641,7 +641,7 @@ pub fn CallExpr.spread(f: CallExpr, t: cst.Tree) -> Option<Expr> {
 
 /// Positional arguments are expressions, named ones NAMED_ARG, and a trailing `..expr`
 /// SPREAD_ARG.
-pub fn CallExpr.args(f: CallExpr, t: cst.Tree) -> Vec<emela.syntax.SyntaxNode> {
+pub fn CallExpr.args(f: CallExpr, t: bcst.Tree) -> Vec<emela.syntax.SyntaxNode> {
     let .Some(list) = child_of_kind(f.syntax, t, .ArgList) else {
         return []
     }
@@ -658,7 +658,7 @@ impl AstNode for IfExpr {
     fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
         kind == .IfExpr
     }
-    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+    fn cast(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<Self> {
         if node.kind(t) == .IfExpr {
             return .Some(IfExpr { syntax: node })
         }
@@ -669,17 +669,17 @@ impl AstNode for IfExpr {
     }
 }
 
-pub fn IfExpr.condition(f: IfExpr, t: cst.Tree) -> Option<Expr> {
+pub fn IfExpr.condition(f: IfExpr, t: bcst.Tree) -> Option<Expr> {
     let n = f.syntax.first_child(t)?
     Expr.cast(n, t)
 }
 
-pub fn IfExpr.then_branch(f: IfExpr, t: cst.Tree) -> Option<BlockExpr> {
+pub fn IfExpr.then_branch(f: IfExpr, t: bcst.Tree) -> Option<BlockExpr> {
     child(f.syntax, t)
 }
 
 /// A block, or the IfExpr of `else if`.
-pub fn IfExpr.else_branch(f: IfExpr, t: cst.Tree) -> Option<Expr> {
+pub fn IfExpr.else_branch(f: IfExpr, t: bcst.Tree) -> Option<Expr> {
     if token(f.syntax, t, .ElseKw).is_none() {
         return .None
     }

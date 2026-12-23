@@ -37,7 +37,7 @@ test "core_sources_typecheck" {
 
 test "literals_and_bindings" {
     provide { std.sys.Host } {
-        snapshot.check(snap("literals_and_bindings"), run(r#"
+        binsta.check(snap("literals_and_bindings"), run(r#"
 fn f(n: Int) -> (Int, String) {
   a = 1
   b = 2.5
@@ -52,7 +52,7 @@ fn f(n: Int) -> (Int, String) {
 
 test "inferred_return" {
     provide { std.sys.Host } {
-        snapshot.check(snap("inferred_return"), run(r#"
+        binsta.check(snap("inferred_return"), run(r#"
 fn g(x: Int, s: String) {
   y = x
   (y, s, 1.0)
@@ -66,7 +66,7 @@ fn unit() {
 
 test "annotations" {
     provide { std.sys.Host } {
-        snapshot.check(snap("annotations"), run(r#"
+        binsta.check(snap("annotations"), run(r#"
 fn f() -> Int {
   x: Int = 1
   y: String = 2
@@ -78,7 +78,7 @@ fn f() -> Int {
 
 test "return_mismatch" {
     provide { std.sys.Host } {
-        snapshot.check(snap("return_mismatch"), run(r#"
+        binsta.check(snap("return_mismatch"), run(r#"
 fn f(x: Int) -> String {
   x
 }
@@ -95,7 +95,7 @@ fn ok[A](x: A) -> A {
 
 test "rebinding" {
     provide { std.sys.Host } {
-        snapshot.check(snap("rebinding"), run(r#"
+        binsta.check(snap("rebinding"), run(r#"
 fn f() -> String {
   x = 1
   x = "now a string"
@@ -107,7 +107,7 @@ fn f() -> String {
 
 test "calls" {
     provide { std.sys.Host } {
-        snapshot.check(snap("calls"), run(r#"
+        binsta.check(snap("calls"), run(r#"
 fn add(x: Int, y: Int) -> Int { x }
 fn pair[A, B](a: A, b: B) -> (A, B) { (a, b) }
 
@@ -123,7 +123,7 @@ fn f() -> Int {
 
 test "ctor_calls" {
     provide { std.sys.Host } {
-        snapshot.check(snap("ctor_calls"), run(r#"
+        binsta.check(snap("ctor_calls"), run(r#"
 type User(id: Int, name: String)
 
 fn f() -> Option[User] {
@@ -139,7 +139,7 @@ fn f() -> Option[User] {
 
 test "never_from_prelude" {
     provide { std.sys.Host } {
-        snapshot.check(snap("never_from_prelude"), run(r#"
+        binsta.check(snap("never_from_prelude"), run(r#"
 fn f(x: Int) -> String {
   y = dbg(x)
   todo()
@@ -150,7 +150,7 @@ fn f(x: Int) -> String {
 
 test "call_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("call_errors"), run(r#"
+        binsta.check(snap("call_errors"), run(r#"
 fn add(x: Int, y: Int) -> Int { x }
 
 fn f(n: Int) -> Int {
@@ -166,7 +166,7 @@ fn f(n: Int) -> Int {
 
 test "calling_a_local_function" {
     provide { std.sys.Host } {
-        snapshot.check(snap("calling_a_local_function"), run(r#"
+        binsta.check(snap("calling_a_local_function"), run(r#"
 fn apply(f: fn(Int) -> String, x: Int) -> String {
   f(x)
 }
@@ -176,7 +176,7 @@ fn apply(f: fn(Int) -> String, x: Int) -> String {
 
 test "named_args" {
     provide { std.sys.Host } {
-        snapshot.check(snap("named_args"), run(r#"
+        binsta.check(snap("named_args"), run(r#"
 type User(id: Int, name: String)
 fn connect(host: String, port: Int) -> Bool { todo() }
 
@@ -193,7 +193,7 @@ fn f(id: Int) -> User {
 
 test "named_arg_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("named_arg_errors"), run(r#"
+        binsta.check(snap("named_arg_errors"), run(r#"
 fn connect(host: String, port: Int) -> Bool { todo() }
 
 fn f(g: fn(Int) -> Int) -> Int {
@@ -210,7 +210,7 @@ fn f(g: fn(Int) -> Int) -> Int {
 
 test "simple_patterns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("simple_patterns"), run(r#"
+        binsta.check(snap("simple_patterns"), run(r#"
 const ORIGIN: (Int, Int) = (0, 0)
 
 fn f(p: (Int, String)) -> Int {
@@ -226,7 +226,7 @@ fn f(p: (Int, String)) -> Int {
 
 test "pattern_mismatch" {
     provide { std.sys.Host } {
-        snapshot.check(snap("pattern_mismatch"), run(r#"
+        binsta.check(snap("pattern_mismatch"), run(r#"
 fn f(p: (Int, String)) -> Int {
   (a, b, c) = p
   (x, y) = 1
@@ -239,7 +239,7 @@ fn f(p: (Int, String)) -> Int {
 
 test "ctor_and_list_patterns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("ctor_and_list_patterns"), run(r#"
+        binsta.check(snap("ctor_and_list_patterns"), run(r#"
 type User(id: Int, name: String)
 type Pair[A, B](first: A, second: B)
 
@@ -260,7 +260,7 @@ fn f(u: User, p: Pair[Int, String], o: Option[Bool], xs: List[Int]) -> Int {
 
 test "ctor_pattern_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("ctor_pattern_errors"), run(r#"
+        binsta.check(snap("ctor_pattern_errors"), run(r#"
 type User(id: Int, name: String)
 enum Shape {
   Circle(radius: Float)
@@ -283,7 +283,7 @@ fn f(u: User, s: Shape) -> Int {
 
 test "missing_pattern_fields" {
     provide { std.sys.Host } {
-        snapshot.check(snap("missing_pattern_fields"), run(r#"
+        binsta.check(snap("missing_pattern_fields"), run(r#"
 type Account(id: Int, name: String, email: String)
 
 fn f(a: Account) -> Int {
@@ -297,7 +297,7 @@ fn f(a: Account) -> Int {
 
 test "if_expressions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("if_expressions"), run(r#"
+        binsta.check(snap("if_expressions"), run(r#"
 fn f(c: Bool, n: Int) -> String {
   a = if c { 1 } else { 2 }
   b = if c { "x" } else { panic("no") }
@@ -312,7 +312,7 @@ fn f(c: Bool, n: Int) -> String {
 
 test "if_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("if_errors"), run(r#"
+        binsta.check(snap("if_errors"), run(r#"
 fn f(n: Int) -> Int {
   a = if n { 1 } else { 2 }
   b = if True { 1 } else { "a" }
@@ -325,7 +325,7 @@ fn f(n: Int) -> Int {
 
 test "match_expressions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("match_expressions"), run(r#"
+        binsta.check(snap("match_expressions"), run(r#"
 enum Shape {
   Circle(radius: Float)
   Rect(Float, Float)
@@ -360,7 +360,7 @@ fn label(n: Int) -> String {
 
 test "match_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("match_errors"), run(r#"
+        binsta.check(snap("match_errors"), run(r#"
 fn f(o: Option[Int]) -> Int {
   a = o match {
     Some(x) -> x
@@ -378,7 +378,7 @@ fn f(o: Option[Int]) -> Int {
 
 test "expected_type_reaches_branches" {
     provide { std.sys.Host } {
-        snapshot.check(snap("expected_type_reaches_branches"), run(r#"
+        binsta.check(snap("expected_type_reaches_branches"), run(r#"
 fn by_if(c: Bool) -> Int {
   if c { 1 } else { "a" }
 }
@@ -410,7 +410,7 @@ fn never_branch(c: Bool) -> Int {
 
 test "int_literals" {
     provide { std.sys.Host } {
-        snapshot.check(snap("int_literals"), run(r#"
+        binsta.check(snap("int_literals"), run(r#"
 fn take64(n: Int64) -> Int64 { n }
 
 fn f() -> Int {
@@ -432,7 +432,7 @@ fn f() -> Int {
 
 test "operators" {
     provide { std.sys.Host } {
-        snapshot.check(snap("operators"), run(r#"
+        binsta.check(snap("operators"), run(r#"
 fn add(x: Int, y: Int) -> Int { x }
 
 fn f(n: Int, big: Int64, r: Float, c: Bool) -> Bool {
@@ -455,7 +455,7 @@ fn f(n: Int, big: Int64, r: Float, c: Bool) -> Bool {
 /// against that type (`[lex.literal]`).
 test "unsigned_int_literals" {
     provide { std.sys.Host } {
-        snapshot.check(snap("unsigned_int_literals"), run(r#"# experimental: unsigned-int
+        binsta.check(snap("unsigned_int_literals"), run(r#"# experimental: unsigned-int
 fn take(n: UInt) -> UInt { n }
 
 fn f() -> UInt8 {
@@ -479,7 +479,7 @@ fn f() -> UInt8 {
 /// implicit conversion (`[fn.operator]`).
 test "unsigned_operators" {
     provide { std.sys.Host } {
-        snapshot.check(snap("unsigned_operators"), run(r#"# experimental: unsigned-int
+        binsta.check(snap("unsigned_operators"), run(r#"# experimental: unsigned-int
 fn f(a: UInt8, b: UInt, c: UInt64, n: Int) -> Bool {
   p = a + 1
   q = b * b - 3
@@ -507,7 +507,7 @@ fn g(a: UInt8, b: UInt, c: UInt64, n: Int) -> UInt {
 /// is out of the range of an unsigned type (E3004, `[lex.literal]`).
 test "unsigned_literal_patterns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("unsigned_literal_patterns"), run(r#"# experimental: unsigned-int
+        binsta.check(snap("unsigned_literal_patterns"), run(r#"# experimental: unsigned-int
 fn name(c: UInt64) -> Int {
   c match {
     18446744073709551615 -> 0
@@ -538,7 +538,7 @@ fn negative(b: UInt) -> Int {
 /// (`[lib.prelude]`).
 test "a_module_type_hides_a_prelude_unsigned_type" {
     provide { std.sys.Host } {
-        snapshot.check(snap("a_module_type_hides_a_prelude_unsigned_type"), run(r#"# experimental: unsigned-int
+        binsta.check(snap("a_module_type_hides_a_prelude_unsigned_type"), run(r#"# experimental: unsigned-int
 type UInt(value: Int)
 
 fn f(x: UInt) -> Int { x.value }
@@ -550,7 +550,7 @@ fn g() -> UInt64 { 1 }
 
 test "operator_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("operator_errors"), run(r#"
+        binsta.check(snap("operator_errors"), run(r#"
 fn f(n: Int, big: Int64, s: String, c: Bool) -> Int {
   a = n + big
   b = s + s
@@ -567,7 +567,7 @@ fn f(n: Int, big: Int64, s: String, c: Bool) -> Int {
 
 test "lambdas" {
     provide { std.sys.Host } {
-        snapshot.check(snap("lambdas"), run(r#"
+        binsta.check(snap("lambdas"), run(r#"
 type User(id: Int, name: String)
 
 fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
@@ -587,7 +587,7 @@ fn f(users: List[User]) -> Int {
 
 test "lambda_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("lambda_errors"), run(r#"
+        binsta.check(snap("lambda_errors"), run(r#"
 fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
 
 fn f() -> Int {
@@ -603,7 +603,7 @@ fn f() -> Int {
 
 test "list_literals" {
     provide { std.sys.Host } {
-        snapshot.check(snap("list_literals"), run(r#"
+        binsta.check(snap("list_literals"), run(r#"
 fn f(xs: List[Int]) -> List[Int] {
   a = [1, 2, 3]
   b = []
@@ -618,7 +618,7 @@ fn f(xs: List[Int]) -> List[Int] {
 
 test "fields" {
     provide { std.sys.Host } {
-        snapshot.check(snap("fields"), run(r#"
+        binsta.check(snap("fields"), run(r#"
 type User(id: Int, name: String)
 type Pair[A, B](first: A, second: B)
 error NotFound(id: Int)
@@ -641,7 +641,7 @@ fn f(u: User, p: Pair[Int, String], e: NotFound, s: Shape, n: Int) -> String {
 
 test "interpolation_and_assert" {
     provide { std.sys.Host } {
-        snapshot.check(snap("interpolation_and_assert"), run(r#"
+        binsta.check(snap("interpolation_and_assert"), run(r#"
 fn f(n: Int, name: String) -> String {
   assert n > 0
   assert n
@@ -656,7 +656,7 @@ fn f(n: Int, name: String) -> String {
 /// is E3001, and Never is accepted. The type of `!x` is Bool.
 test "bool_positions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("bool_positions"), run(r#"
+        binsta.check(snap("bool_positions"), run(r#"
 error Boom
 error Bad(n: Int)
 
@@ -719,7 +719,7 @@ fn assert_never() -> () fails Boom {
 /// branch made `expected Int`, or at the whole block.
 test "bool_positions_reach_inside" {
     provide { std.sys.Host } {
-        snapshot.check(snap("bool_positions_reach_inside"), run(r#"
+        binsta.check(snap("bool_positions_reach_inside"), run(r#"
 error Bad(n: Int)
 
 fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
@@ -753,7 +753,7 @@ fn assert_branch(c: Bool) {
 
 test "record_update" {
     provide { std.sys.Host } {
-        snapshot.check(snap("record_update"), run(r#"
+        binsta.check(snap("record_update"), run(r#"
 type User(id: Int, name: String)
 type Pair[A, B](first: A, second: B)
 
@@ -771,7 +771,7 @@ fn f(u: User, p: Pair[Int, Bool]) -> Int {
 
 test "inferred_functions_are_generalized" {
     provide { std.sys.Host } {
-        snapshot.check(snap("inferred_functions_are_generalized"), run(r#"
+        binsta.check(snap("inferred_functions_are_generalized"), run(r#"
 fn use_them() -> Int {
   a = wrap(1)
   b = wrap("s")
@@ -794,7 +794,7 @@ fn a_len() { LIMIT }
 
 test "recursion" {
     provide { std.sys.Host } {
-        snapshot.check(snap("recursion"), run(r#"
+        binsta.check(snap("recursion"), run(r#"
 fn count(n: Int) {
   if n == 0 { 0 } else { count(n - 1) }
 }
@@ -818,7 +818,7 @@ fn length[A](xs: List[A]) -> Int {
 
 test "recursion_is_monomorphic_without_annotation" {
     provide { std.sys.Host } {
-        snapshot.check(snap("recursion_is_monomorphic_without_annotation"), run(r#"
+        binsta.check(snap("recursion_is_monomorphic_without_annotation"), run(r#"
 fn f(n: Int) {
   a = g(1)
   b = g(2)
@@ -849,7 +849,7 @@ fn uses_k_twice(n: Int) {
 
 test "exhaustiveness" {
     provide { std.sys.Host } {
-        snapshot.check(snap("exhaustiveness"), run(r#"
+        binsta.check(snap("exhaustiveness"), run(r#"
 enum Shape {
   Circle(radius: Float)
   Rect(Float, Float)
@@ -913,7 +913,7 @@ fn named(u: Option[Shape]) -> Int {
 
 test "unreachable_arms" {
     provide { std.sys.Host } {
-        snapshot.check(snap("unreachable_arms"), run(r#"
+        binsta.check(snap("unreachable_arms"), run(r#"
 const MAX = 10
 
 fn f(o: Option[Int], n: Int) -> Int {
@@ -939,7 +939,7 @@ fn f(o: Option[Int], n: Int) -> Int {
 
 test "refutable_bindings" {
     provide { std.sys.Host } {
-        snapshot.check(snap("refutable_bindings"), run(r#"
+        binsta.check(snap("refutable_bindings"), run(r#"
 type User(id: Int, name: String)
 
 fn f(o: Option[Int], xs: List[Int], u: User, p: (Int, Bool)) -> Int {
@@ -959,7 +959,7 @@ fn f(o: Option[Int], xs: List[Int], u: User, p: (Int, Bool)) -> Int {
 /// get types from the parameter.
 test "lambda_param_patterns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("lambda_param_patterns"), run(r#"
+        binsta.check(snap("lambda_param_patterns"), run(r#"
 type User(id: Int, name: String)
 
 fn f(us: List[User], ps: List[(Int, Bool)], os: List[Option[Int]]) -> List[Int] {
@@ -978,7 +978,7 @@ fn f(us: List[User], ps: List[(Int, Bool)], os: List[Option[Int]]) -> List[Int] 
 /// must always match (E3108, `[fn.decl]`, `[fn.block]`). `_` takes resume.
 test "impl_and_handler_param_patterns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("impl_and_handler_param_patterns"), run(r#"
+        binsta.check(snap("impl_and_handler_param_patterns"), run(r#"
 type User(id: Int, name: String)
 
 trait Merge {
@@ -1019,7 +1019,7 @@ handler Partial: Kv {
 /// function type are inferred (`[type.fn]`).
 test "impl_and_handler_param_types" {
     provide { std.sys.Host } {
-        snapshot.check(snap("impl_and_handler_param_types"), run(r#"
+        binsta.check(snap("impl_and_handler_param_types"), run(r#"
 type Pt(x: Int)
 
 trait Same {
@@ -1071,7 +1071,7 @@ handler Wrong: State[Int] {
 /// at run time.
 test "const_cycles" {
     provide { std.sys.Host } {
-        snapshot.check(snap("const_cycles"), run(r#"
+        binsta.check(snap("const_cycles"), run(r#"
 const A = B + 1
 const B = {
   x = C
@@ -1099,7 +1099,7 @@ fn f() -> Int { CALL }
 /// such consts. Otherwise its arm counts like a guarded arm (spec 5.6, 6.5).
 test "const_patterns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("const_patterns"), run(r#"
+        binsta.check(snap("const_patterns"), run(r#"
 enum Shape {
   Circle(Int)
   Rect(w: Int, h: Int)
@@ -1200,7 +1200,7 @@ fn computed_binding(s: Shape) -> Int {
 /// names, and is a function value when written without a call (`[fn.local]`, `[type.rules]`).
 test "local_fns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fns"), run(r#"
+        binsta.check(snap("local_fns"), run(r#"
 pub fn range(from: Int, to: Int) -> List[Int] {
   fn onto(to: Int, acc: List[Int]) -> List[Int] {
     if to <= from { acc } else { onto(to - 1, [to - 1, ..acc]) }
@@ -1241,7 +1241,7 @@ fn as_value() -> fn(Int) -> Int {
 /// (`[fn.block]`).
 test "local_fn_not_generalized" {
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fn_not_generalized"), run(r#"
+        binsta.check(snap("local_fn_not_generalized"), run(r#"
 fn f() {
   fn empty(n: Int) { [] }
   a: List[Int] = empty(1)
@@ -1256,7 +1256,7 @@ fn f() {
 /// (`[fn.local]`).
 test "local_fn_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fn_errors"), run(r#"
+        binsta.check(snap("local_fn_errors"), run(r#"
 fn f(x: Int) -> Int {
   fn go(n) -> Int { 1 }
   fn sub(a: Int, b: Int) -> Int { a - b }
@@ -1278,7 +1278,7 @@ fn f(x: Int) -> Int {
 /// binding with a type before the loop.
 test "loop_exprs" {
     provide { std.sys.Host } {
-        snapshot.check(snap("loop_exprs"), run(r#"
+        binsta.check(snap("loop_exprs"), run(r#"
 type Point(x: Int, y: Int)
 
 pub fn range(from: Int, to: Int) -> List[Int] {
@@ -1346,7 +1346,7 @@ fn generic[A](xs: List[A]) -> Int {
 /// body is checked against a written return type, and a method call does not find the name.
 test "loop_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("loop_errors"), run(r#"
+        binsta.check(snap("loop_errors"), run(r#"
 fn twice() -> Int {
   loop go(a: 1, a: 2) { a }
 }
@@ -1380,7 +1380,7 @@ fn method(n: Int) -> Int {
 /// unbound.
 test "lambda_param_never_annotation" {
     provide { std.sys.Host } {
-        snapshot.check(snap("lambda_param_never_annotation"), run(r#"
+        binsta.check(snap("lambda_param_never_annotation"), run(r#"
 fn apply(f: fn(Int) -> String) -> String {
   f(42)
 }
@@ -1411,7 +1411,7 @@ fn f() -> () {
 /// one or no element.
 test "tuples_of_fewer_than_two_elements_after_syntax_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("tuples_of_fewer_than_two_elements_after_syntax_errors"), emela.types.tests.common.render_bodies_recovering(r#"
+        binsta.check(snap("tuples_of_fewer_than_two_elements_after_syntax_errors"), emela.types.tests.common.render_bodies_recovering(r#"
 fn ty(x: (Int,)) -> (Int,) {
   x
 }

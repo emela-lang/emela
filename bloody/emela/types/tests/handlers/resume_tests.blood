@@ -44,7 +44,7 @@ priv fn render(src: str) -> str needs { std.sys.Fs } {
 /// operation, a function whose R is Immediate) are allowed, and so is a second resume.
 test "after_a_direct_call" {
     provide { std.sys.Host } {
-        snapshot.check(snap("after_a_direct_call"), render(r#"
+        binsta.check(snap("after_a_direct_call"), render(r#"
 fn stamp() -> Int uses { Clock } { (use Clock).now() }
 fn log(msg: String) -> () uses { Logger } { (use Logger).info(msg) }
 
@@ -70,7 +70,7 @@ handler Direct: Op {
 /// A suspending call before resume, or in another branch than the one that resumes, is allowed.
 test "before_resume_is_allowed" {
     provide { std.sys.Host } {
-        snapshot.check(snap("before_resume_is_allowed"), render(r#"
+        binsta.check(snap("before_resume_is_allowed"), render(r#"
 handler Before: Op {
   suspend fn op(flag, resume) {
     clock <- Clock
@@ -91,7 +91,7 @@ handler Before: Op {
 /// resume` is a direct call too.
 test "paths_through_branches" {
     provide { std.sys.Host } {
-        snapshot.check(snap("paths_through_branches"), render(r#"
+        binsta.check(snap("paths_through_branches"), render(r#"
 fn delay(n: Int) -> () uses { Clock } { (use Clock).sleep(n) }
 
 handler IfBranch: Op {
@@ -137,7 +137,7 @@ handler Piped: Op {
 /// closure is called, so it is not reported where the closure is written.
 test "after_resume_is_passed_on" {
     provide { std.sys.Host } {
-        snapshot.check(snap("after_resume_is_passed_on"), render(r#"
+        binsta.check(snap("after_resume_is_passed_on"), render(r#"
 handler Callback: Op {
   suspend fn op(flag, resume) {
     clock <- Clock

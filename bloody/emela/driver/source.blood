@@ -22,7 +22,7 @@ pub fn FileId.from_index(raw: u32) -> FileId {
 pub struct SourceFile {
     priv path: str
     priv text: str
-    priv line_index: line_index.LineIndex
+    priv line_index: bline_index.LineIndex
 }
 
 pub fn SourceFile.path(f: SourceFile) -> view str from { f } {
@@ -33,12 +33,12 @@ pub fn SourceFile.text(f: SourceFile) -> view str from { f } {
     f.text
 }
 
-pub fn SourceFile.line_index(f: SourceFile) -> view line_index.LineIndex from { f } {
+pub fn SourceFile.line_index(f: SourceFile) -> view bline_index.LineIndex from { f } {
     f.line_index
 }
 
 /// Converts a byte offset to a line and column (both 0-based; the column counts UTF-8 bytes).
-pub fn SourceFile.line_col(f: SourceFile, offset: u32) -> line_index.LineCol {
+pub fn SourceFile.line_col(f: SourceFile, offset: u32) -> bline_index.LineCol {
     f.line_index.line_col(offset)
 }
 
@@ -55,7 +55,7 @@ pub fn SourceDb.new() -> SourceDb {
 
 /// If the path is already present, replaces its text and returns the same ID.
 pub fn SourceDb.add(mut db: SourceDb, path: str, text: str) -> FileId {
-    let index = line_index.LineIndex.new(text)
+    let index = bline_index.LineIndex.new(text)
     if db.by_path.lookup(path) is .Some(id) {
         let file = db.files[id.raw.to_u64()]
         db.files[id.raw.to_u64()] = SourceFile { path: file.path.clone(), text: text.clone(), line_index: index }

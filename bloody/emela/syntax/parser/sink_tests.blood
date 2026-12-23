@@ -55,10 +55,10 @@ test "エラーの位置は次のトークンか末尾" {
         p.error(.ExpectedToken, "end")
         root.close(mut p, .Root)
     }
-    let got: Vec<(cst.TextRange, str)> = []
+    let got: Vec<(bcst.TextRange, str)> = []
     for d in r.diagnostics {
         got.push((d.range, d.message.clone()))
     }
-    let want: Vec<(cst.TextRange, str)> = [(cst.TextRange.new(3, 4), "middle"), (cst.TextRange.new(5, 5), "end")]
+    let want: Vec<(bcst.TextRange, str)> = [(bcst.TextRange.new(3, 4), "middle"), (bcst.TextRange.new(5, 5), "end")]
     assert got == want
 }

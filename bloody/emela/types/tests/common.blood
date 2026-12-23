@@ -106,7 +106,7 @@ pub fn resolve_sources(src: str, extra: Vec<(str, str)>) -> Sources needs { std.
     let features: Vec<str> = []
     for line in src.lines() {
         if line.starts_with("# experimental: ") {
-            features.push(rsfmt.trim(line[16..]).clone())
+            features.push(bdebug_fmt.trim(line[16..]).clone())
         }
     }
     modules.set_features(main, features)

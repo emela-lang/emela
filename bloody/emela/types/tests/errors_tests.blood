@@ -51,7 +51,7 @@ priv fn snap(name: str) -> str {
 /// A lambda encloses its body's E in its function type; it surfaces when called.
 test "lambdas_close_over_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("lambdas_close_over_errors"), render_errors(r#"
+        binsta.check(snap("lambdas_close_over_errors"), render_errors(r#"
 error Boom
 
 fn make() {
@@ -74,7 +74,7 @@ fn call_made() {
 /// caller.
 test "generalizes_set_variables" {
     provide { std.sys.Host } {
-        snapshot.check(snap("generalizes_set_variables"), render_errors(r#"
+        binsta.check(snap("generalizes_set_variables"), render_errors(r#"
 error Boom
 
 fn caller() {
@@ -98,7 +98,7 @@ fn use_it() {
 /// Functions with different E can be joined in branches and lists.
 test "functions_with_different_errors_join" {
     provide { std.sys.Host } {
-        snapshot.check(snap("functions_with_different_errors_join"), render_errors(r#"
+        binsta.check(snap("functions_with_different_errors_join"), render_errors(r#"
 error Boom
 error Bad
 
@@ -127,7 +127,7 @@ fn annotated() {
 /// set variables still being inferred.
 test "recursive_groups" {
     provide { std.sys.Host } {
-        snapshot.check(snap("recursive_groups"), render_errors(r#"
+        binsta.check(snap("recursive_groups"), render_errors(r#"
 error Boom
 
 fn a(n: Int) {
@@ -145,7 +145,7 @@ fn b(n: Int) {
 /// propagate its E without writing it (invisible sets cannot be written).
 test "declared_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("declared_errors"), render_errors(r#"
+        binsta.check(snap("declared_errors"), render_errors(r#"
 error Boom
 
 fn pure() -> Int fails {} { 1 }
@@ -173,7 +173,7 @@ fn use_apply() {
 /// unknown contents from the body's point of view.
 test "callbacks_in_negative_position" {
     provide { std.sys.Host } {
-        snapshot.check(snap("callbacks_in_negative_position"), render_errors(r#"
+        binsta.check(snap("callbacks_in_negative_position"), render_errors(r#"
 error Boom
 
 fn with_callback(f: fn(fn() -> Int) -> Int) -> Int {
@@ -191,7 +191,7 @@ fn bad_callback(f: fn(fn() -> Int) -> Int) -> Int {
 /// contents is present. Redundant arms for the same error are W3101.
 test "escape_warnings" {
     provide { std.sys.Host } {
-        snapshot.check(snap("escape_warnings"), render_errors(r#"
+        binsta.check(snap("escape_warnings"), render_errors(r#"
 error Boom
 error Bad(n: Int)
 
@@ -230,7 +230,7 @@ fn guarded() -> Int {
 /// body does (`[error.fails]`), so the caller of `hidden` still has the errors.
 test "escape_wildcard_removes_everything" {
     provide { std.sys.Host } {
-        snapshot.check(snap("escape_wildcard_removes_everything"), render_errors(r#"
+        binsta.check(snap("escape_wildcard_removes_everything"), render_errors(r#"
 error NotFound(id: Int)
 error DbError
 error Other
@@ -293,7 +293,7 @@ fn hidden_caller() {
 /// set variable, and no W3201 in addition; E3203 for a variable or a guarded `_`, without E3201.
 test "escape_wildcard_diagnostics" {
     provide { std.sys.Host } {
-        snapshot.check(snap("escape_wildcard_diagnostics"), render_errors(r#"
+        binsta.check(snap("escape_wildcard_diagnostics"), render_errors(r#"
 error Boom
 error Bad(n: Int)
 
@@ -348,7 +348,7 @@ fn variable() -> Int {
 /// the arms catch only some values (field values, guards), the tag stays in E.
 test "escape_partial_arms_keep_tags" {
     provide { std.sys.Host } {
-        snapshot.check(snap("escape_partial_arms_keep_tags"), render_errors(r#"
+        binsta.check(snap("escape_partial_arms_keep_tags"), render_errors(r#"
 error NotFound(id: Int)
 error Flag(on: Bool)
 
@@ -395,7 +395,7 @@ fn local() -> Int {
 /// own guards. With an arm `_`, the E of an escape is `Egi ∪ Eei`.
 test "guard_errors_flow_out" {
     provide { std.sys.Host } {
-        snapshot.check(snap("guard_errors_flow_out"), render_errors(r#"
+        binsta.check(snap("guard_errors_flow_out"), render_errors(r#"
 error Boom
 error Oops
 error Bad(n: Int)
@@ -460,7 +460,7 @@ fn escape_wildcard() -> Int {
 /// E of calls on the right of a pipe, and error type parameters (`or_fail`).
 test "pipes_and_error_type_params" {
     provide { std.sys.Host } {
-        snapshot.check(snap("pipes_and_error_type_params"), render_errors(r#"
+        binsta.check(snap("pipes_and_error_type_params"), render_errors(r#"
 error NotFound(id: Int)
 
 fn or_fail[A, E](opt: Option[A], err: E) -> A fails E {
@@ -490,7 +490,7 @@ fn use_raise() {
 /// `[effect.layer]`).
 test "init_argument_errors_join_the_with" {
     provide { std.sys.Host } {
-        snapshot.check(snap("init_argument_errors_join_the_with"), render_errors(r#"
+        binsta.check(snap("init_argument_errors_join_the_with"), render_errors(r#"
 error Bad
 
 effect Kv {
@@ -529,7 +529,7 @@ layer Failing {
 /// different errors give the union (`[fn.local]`, `[type.inference]`).
 test "local_fn_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fn_errors"), render_errors(r#"
+        binsta.check(snap("local_fn_errors"), render_errors(r#"
 error Boom
 error Other
 
@@ -571,7 +571,7 @@ fn union_of_arguments() {
 /// still has its E inferred (`[fn.local]`, `[type.inference]`).
 test "local_fn_declared_fails_with_function_parameters" {
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fn_declared_fails_with_function_parameters"), render_errors(r#"
+        binsta.check(snap("local_fn_declared_fails_with_function_parameters"), render_errors(r#"
 error Boom
 error Other
 
@@ -615,7 +615,7 @@ fn uses_written_fails_inferred() -> Int fails Boom {
 /// errors, as for a local fn (`[fn.loop]`, `[type.inference]`).
 test "loop_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("loop_errors"), render_errors(r#"
+        binsta.check(snap("loop_errors"), render_errors(r#"
 error Boom
 
 fn inferred(n: Int) {
@@ -643,7 +643,7 @@ fn not_declared(n: Int) -> Int fails Boom {
 /// type mismatch.
 test "each_takes_the_errors_of_f" {
     provide { std.sys.Host } {
-        snapshot.check(snap("each_takes_the_errors_of_f"), render_errors(r#"
+        binsta.check(snap("each_takes_the_errors_of_f"), render_errors(r#"
 import Std.Array.{Array}
 import Std.Map.{Map}
 import Std.Set.{Set}
@@ -683,7 +683,7 @@ fn returns_a_value(xs: List[Int]) {
 /// and goes both ways inside type arguments of named types.
 test "lambda_param_annotation_fails" {
     provide { std.sys.Host } {
-        snapshot.check(snap("lambda_param_annotation_fails"), render_errors(r#"
+        binsta.check(snap("lambda_param_annotation_fails"), render_errors(r#"
 error Boom
 error Other
 

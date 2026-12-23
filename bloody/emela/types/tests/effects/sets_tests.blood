@@ -27,7 +27,7 @@ priv fn snap(name: str) -> str {
 /// the callee's R.
 test "use_adds_to_r" {
     provide { std.sys.Host } {
-        snapshot.check(snap("use_adds_to_r"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("use_adds_to_r"), emela.types.tests.effects.render_effects(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }
@@ -56,7 +56,7 @@ fn both() {
 /// Handler dependencies may be met by handlers for other effects in the same `with` (spec 14.2).
 test "with_provides_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("with_provides_effects"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("with_provides_effects"), emela.types.tests.effects.render_effects(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }
@@ -107,7 +107,7 @@ fn main() {
 /// Handlers in the same `with` depending on each other's effects form a cycle (E4101).
 test "handler_cycles" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_cycles"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("handler_cycles"), emela.types.tests.effects.render_effects(r#"
 effect Ping {
   fn ping() -> ()
 }
@@ -136,7 +136,7 @@ fn f() {
 /// operations are E4401.
 test "operations" {
     provide { std.sys.Host } {
-        snapshot.check(snap("operations"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("operations"), emela.types.tests.effects.render_effects(r#"
 error NotFound(id: Int)
 
 effect Users {
@@ -161,7 +161,7 @@ fn wrong() {
 /// type with `uses {}` accepts only functions without effects (spec 9.2).
 test "declared_uses" {
     provide { std.sys.Host } {
-        snapshot.check(snap("declared_uses"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("declared_uses"), emela.types.tests.effects.render_effects(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }
@@ -199,7 +199,7 @@ fn callers() {
 /// `uses {}`, and at a caller with `uses {}` of a function whose guard uses the effect.
 test "guard_effects_flow_out" {
     provide { std.sys.Host } {
-        snapshot.check(snap("guard_effects_flow_out"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("guard_effects_flow_out"), emela.types.tests.effects.render_effects(r#"
 effect Gate {
   fn open(n: Int) -> Bool
 }
@@ -256,7 +256,7 @@ fn calls_escape() -> Int uses {} {
 /// (spec 9.5).
 test "hidden_and_named_sets" {
     provide { std.sys.Host } {
-        snapshot.check(snap("hidden_and_named_sets"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("hidden_and_named_sets"), emela.types.tests.effects.render_effects(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }
@@ -288,7 +288,7 @@ fn caller() {
 /// other value (`[effect.use]`).
 test "capability_values_as_values" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_values_as_values"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("capability_values_as_values"), emela.types.tests.effects.render_effects(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }
@@ -323,7 +323,7 @@ fn h() {
 /// effects (spec 5.6).
 test "closed_definitions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("closed_definitions"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("closed_definitions"), emela.types.tests.effects.render_effects(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }
@@ -354,7 +354,7 @@ fn test_outside() -> () uses { Logger } {
 /// type parameter remains. R gets the R of the passed function minus Quiet.
 test "mixed_effect_sets" {
     provide { std.sys.Host } {
-        snapshot.check(snap("mixed_effect_sets"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("mixed_effect_sets"), emela.types.tests.effects.render_effects(r#"
 effect Quiet {
   fn hush() -> ()
 }
@@ -417,7 +417,7 @@ fn callers() {
 /// a fn can (`[fn.local]`, `[effect.use]`).
 test "local_fn_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fn_effects"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("local_fn_effects"), emela.types.tests.effects.render_effects(r#"
 effect Log {
   fn info(msg: String) -> ()
 }
@@ -473,7 +473,7 @@ fn returns_capability() {
 /// but not `uses` still has its R inferred (`[fn.local]`, `[type.inference]`).
 test "local_fn_declared_uses_with_parameter_sets" {
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fn_declared_uses_with_parameter_sets"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("local_fn_declared_uses_with_parameter_sets"), emela.types.tests.effects.render_effects(r#"
 effect Db {
   fn query(s: String) -> Int
 }
@@ -547,7 +547,7 @@ fn fails_declared_uses_inferred() -> Int uses { Db } {
 /// the operations of the effect it stands for.
 test "effect_without_operations" {
     provide { std.sys.Host } {
-        snapshot.check(snap("effect_without_operations"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("effect_without_operations"), emela.types.tests.effects.render_effects(r#"
 effect Marker {}
 
 effect Console {
@@ -598,7 +598,7 @@ fn d[B, A](y: B, x: A, f: fn(A) -> Bool, n: Int) {
 /// `x.op` without a call is a function value whose R contains E.
 test "effect_aliases_in_closures" {
     provide { std.sys.Host } {
-        snapshot.check(snap("effect_aliases_in_closures"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("effect_aliases_in_closures"), emela.types.tests.effects.render_effects(r#"
 effect Greeter {
   fn greet(s: String) -> String
 }
@@ -643,7 +643,7 @@ fn local() -> String {
 /// `[fn.loop]`, `[effect.with]`).
 test "loop_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("loop_effects"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("loop_effects"), emela.types.tests.effects.render_effects(r#"
 effect Log {
   fn info(msg: String) -> ()
 }
@@ -686,7 +686,7 @@ fn undeclared(n: Int) {
 /// finite type (E3002): `A = fn() -> Bool uses { Sink[A] }` (#1124).
 test "set_containing_itself" {
     provide { std.sys.Host } {
-        snapshot.check(snap("set_containing_itself"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("set_containing_itself"), emela.types.tests.effects.render_effects(r#"
 effect Sink[A] {
   fn put(value: A) -> Bool
 }
@@ -714,7 +714,7 @@ fn no_with() {
 /// parameter's effects, a narrower `uses` is E4301, and a wider `uses` is accepted.
 test "lambda_param_annotation_uses" {
     provide { std.sys.Host } {
-        snapshot.check(snap("lambda_param_annotation_uses"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("lambda_param_annotation_uses"), emela.types.tests.effects.render_effects(r#"
 effect Log {
   fn log(msg: String) -> ()
 }

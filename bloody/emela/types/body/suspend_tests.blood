@@ -9,8 +9,8 @@ test "suspend_set_param_reads_the_parameter_of_an_invisible_set" {
 }
 
 test "suspend_or_keeps_the_first_mention" {
-    let a = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.at(1, 2) }
-    let b = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.at(5, 2) }
+    let a = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: bcst.TextRange.at(1, 2) }
+    let b = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: bcst.TextRange.at(5, 2) }
     assert suspend_or(.Some((a, true)), .Some((b, false))) == .Some((a, true))
     assert suspend_or(.None, .Some((b, false))) == .Some((b, false))
     assert suspend_or(.None, .None) == .None

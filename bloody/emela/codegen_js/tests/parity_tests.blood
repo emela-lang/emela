@@ -18,7 +18,7 @@ priv fn check(name: str, actual: str) needs { std.sys.Fs, std.r#test.Asserts } f
     }
     std.sys.Fs.make_dir_all("target/parity")?
     std.sys.write_text("target/parity/$name.js", actual)?
-    let line = match snapshot.first_mismatch(want, actual) {
+    let line = match binsta.first_mismatch(want, actual) {
         .Some(mm) => "line ${mm.line}\n  want: ${mm.want}\n  got:  ${mm.got}"
         .None => "no line differs"
     }

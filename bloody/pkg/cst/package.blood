@@ -1,5 +1,0 @@
-/// A lossless concrete syntax tree: a builder that records nodes and tokens, and an immutable,
-/// arena-backed tree with navigation by index.
-Package {
-    name: "cst"
-}

@@ -15,7 +15,7 @@ pub struct TestFn {
     pub file: FileId
     /// The range of the function's name token, the same range as the resolver's `DefData.span`,
     /// so the HIR definition can be looked up.
-    pub name_range: cst.TextRange
+    pub name_range: bcst.TextRange
 }
 
 /// The `@test` functions and the E2203 diagnostics of [[emela.driver.collect_tests]] (the Rust
@@ -26,7 +26,7 @@ pub struct CollectedTests {
 }
 
 /// Whether the annotation is named `test`.
-priv fn is_test_annotation(a: emela.syntax.ast.Annotation, t: cst.Tree) -> bool {
+priv fn is_test_annotation(a: emela.syntax.ast.Annotation, t: bcst.Tree) -> bool {
     match a.name(t) {
         .Some(name) => name.text(t) == TEST_ANNOTATION
         .None => false
@@ -108,13 +108,13 @@ pub fn collect_tests(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.re
     out
 }
 
-priv fn invalid_test(file: FileId, range: cst.TextRange, message: str) -> Diagnostic {
+priv fn invalid_test(file: FileId, range: bcst.TextRange, message: str) -> Diagnostic {
     Diagnostic.error(message).with_code(emela.driver.code.INVALID_TEST).with_span(Span.new(file, range))
 }
 
 /// Whether a fn declaration has `@test`. Lowering uses it to drop test functions from the normal
 /// build (spec 13.1).
-pub fn is_test_fn(decl: emela.syntax.ast.FnDecl, t: cst.Tree) -> bool {
+pub fn is_test_fn(decl: emela.syntax.ast.FnDecl, t: bcst.Tree) -> bool {
     for a in decl.annotations(t) {
         if is_test_annotation(a, t) {
             return true

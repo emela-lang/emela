@@ -88,20 +88,20 @@ pub fn TypeId.from_index(i: u64) -> TypeId {
 }
 
 /// Hashes as the Rust `Idx` does: its raw `u32`.
-impl fxmap.FxHash for DefId {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for DefId {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_u32(v.raw)
     }
 }
 
-impl fxmap.FxHash for LocalId {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for LocalId {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_u32(v.raw)
     }
 }
 
-impl fxmap.FxHash for ExprId {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for ExprId {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_u32(v.raw)
     }
 }
@@ -110,7 +110,7 @@ impl fxmap.FxHash for ExprId {
 @derive(Copy, Eq, Hash)
 pub struct Span {
     pub module: emela.resolve.ModuleId
-    pub range: cst.TextRange
+    pub range: bcst.TextRange
 }
 
 @derive(Eq, Hash)

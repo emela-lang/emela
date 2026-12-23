@@ -165,15 +165,15 @@ keeps the pipe). Workaround: redirect to a file, `blood pkg lock > lock.log 2>&1
 ### `md`'s events lose two things `pulldown-cmark` keeps
 
 - `Block.Code` is the same for an indented block and a fence without an info string. The Rust
-  `emela doc` highlights indented code but not a bare fence. Workaround (`pkg/cmark`): look at the
+  `emela doc` highlights indented code but not a bare fence. Workaround (`pkg/bcmark`): look at the
   block's source (`Batch.sources[i]`): a fence starts with at most three spaces and three
   backticks or tildes.
 - `md` ends the last line of the input with a newline. `pulldown-cmark` does not, so a code block
   at the end of a doc comment (`##     find(1)` as the last line) has no final newline in its
-  text. Workaround (`pkg/cmark`): when the block's text maps (`Batch.source_span`) to the end of
+  text. Workaround (`pkg/bcmark`): when the block's text maps (`Batch.source_span`) to the end of
   an input that has no final newline, drop the last newline.
 - The HTML `md` writes in `.CommonMark` mode escapes `"` in text as `&quot;`, which
-  `pulldown-cmark` does not, so `md.to_html_with` could not be used as it is. `pkg/cmark` writes
+  `pulldown-cmark` does not, so `md.to_html_with` could not be used as it is. `pkg/bcmark` writes
   the HTML itself from the events.
 
 ## Checks
@@ -362,11 +362,11 @@ executables write the script and run `/bin/chmod <mode> <path>` through `std.sys
 `silent_try_discard`, and `catch { std.sys.IoError { .. } => {} }` is `empty_catch_swallow`.
 Workaround: `let _removed: bool = (try std.sys.Fs.remove_tree(dir)).is_ok()`.
 
-### `pkg/snapshot` dedented inline snapshots differently from insta (fixed)
+### `pkg/binsta` dedented inline snapshots differently from insta (fixed)
 
 insta computes the shared indentation of an inline literal from its lines after `trim_end`, so the
-closing line `    ")` does not count. `snapshot.dedent` counted it, which only shows when the
-closing quote is indented less than the text. Fixed in `pkg/snapshot` with a test.
+closing line `    ")` does not count. `binsta.dedent` counted it, which only shows when the
+closing quote is indented less than the text. Fixed in `pkg/binsta` with a test.
 
 ## Runtime tests: run
 

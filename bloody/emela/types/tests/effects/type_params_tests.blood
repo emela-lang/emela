@@ -67,7 +67,7 @@ test "state_source_typechecks" {
                 out.push("${data.name}: ${sig.scheme.display(types.ty_table.cons)}\n")
             }
         }
-        snapshot.check(snap("state_source_typechecks"), out)
+        binsta.check(snap("state_source_typechecks"), out)
     }
 }
 
@@ -76,7 +76,7 @@ test "state_source_typechecks" {
 /// body's R.
 test "spec_test_console" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_test_console"), render(r#"
+        binsta.check(snap("spec_test_console"), render(r#"
 import Std.Console.{Console}
 import Std.State.{State}
 
@@ -107,7 +107,7 @@ fn captured() {
 /// A TestClock that advances time. Depends on State[Instant]; sleep resumes immediately.
 test "test_clock" {
     provide { std.sys.Host } {
-        snapshot.check(snap("clock"), render(r#"
+        binsta.check(snap("clock"), render(r#"
 import Std.Clock.{Clock}
 import Std.State.{State}
 import Std.Instant.{Instant}
@@ -141,7 +141,7 @@ fn test_elapsed() {
 /// the same type arguments.
 test "distinct_by_type_args" {
     provide { std.sys.Host } {
-        snapshot.check(snap("distinct_by_type_args"), render(r#"
+        binsta.check(snap("distinct_by_type_args"), render(r#"
 import Std.State.{State}
 
 handler Zero: State[Int] {
@@ -192,7 +192,7 @@ fn test_leftover() { with Zero { both() } }
 /// A fn with type parameters can write them in `use State[S]`; the caller decides them.
 test "generic_state" {
     provide { std.sys.Host } {
-        snapshot.check(snap("generic_state"), render(r#"
+        binsta.check(snap("generic_state"), render(r#"
 import Std.State.{State}
 
 fn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
@@ -218,7 +218,7 @@ fn peek_int() { State.run(1, || peek()) }
 /// and operations with mismatched types.
 test "errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("errors"), render(r#"
+        binsta.check(snap("errors"), render(r#"
 import Std.State.{State}
 
 effect Logger {
@@ -263,7 +263,7 @@ fn as_type(x: State[Int]) { () }
 /// implementations are checked against the types in the handler head.
 test "handlers_and_layers" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handlers_and_layers"), render(r#"
+        binsta.check(snap("handlers_and_layers"), render(r#"
 import Std.Console.{Console}
 import Std.State.{State}
 
@@ -326,7 +326,7 @@ fn outside() { with Reads { (use Console).print_line("x") } }
 /// operation.
 test "single_error_type_param_across_operations" {
     provide { std.sys.Host } {
-        snapshot.check(snap("single_error_type_param_across_operations"), render(r#"
+        binsta.check(snap("single_error_type_param_across_operations"), render(r#"
 error Boom
 
 effect Apart[E] {

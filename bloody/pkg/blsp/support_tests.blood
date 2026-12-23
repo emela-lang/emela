@@ -1,0 +1,37 @@
+/// Helpers shared by the tests of this package.
+namespace blsp
+
+/// Checks that `value` encodes to exactly `expected` and that `expected` decodes back to `value`.
+///
+/// `expected` is the text `lsp-types` 0.97 writes for the same value (see README.md).
+priv fn assert_round_trip<T: std.Json + std.Eq + std.Show>(value: T, expected: str) fails { std.json.Bad } {
+    let text: str = std.json.encode<T>(value)
+    assert text == expected
+    let back: T = std.json.decode<T>(expected)?
+    assert back == value
+}
+
+/// Checks that `text` decodes and encodes back to `expected`.
+priv fn assert_reencodes<T: std.Json>(text: str, expected: str) fails { std.json.Bad } {
+    let v: T = std.json.decode<T>(text)?
+    assert std.json.encode<T>(v) == expected
+}
+
+/// Checks that `text` does not decode as `T`.
+priv fn assert_rejects<T: std.Json>(text: str) {
+    let decoded: bool = try {
+        let _v: T = std.json.decode<T>(text)?
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    assert !decoded
+}
+
+priv fn pos(line: u32, character: u32) -> Position {
+    Position { line, character }
+}
+
+priv fn rng(a: u32, b: u32, c: u32, d: u32) -> Range {
+    Range { start: pos(a, b), end: pos(c, d) }
+}

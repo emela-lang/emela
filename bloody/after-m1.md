@@ -3,15 +3,6 @@
 Work deliberately left for after milestone 1 (the JS path ported, checked against the oracle, and the
 refactoring pass with Blood-only features done).
 
-## Before stopping at milestone 1
-
-- Rename the `pkg/` packages so that they read as Blood libraries, after the `pkg/` refactoring is
-  merged, as one commit that also updates every caller, the READMEs and kekkijyutsu's README. Rule: keep
-  the Rust crate's name where matching that crate is the point, otherwise name what it does.
-  `snapshot` → `binsta`, `diag` → `bariadne`, `fxmap` → `bfxhash`, `cmark` → `bcmark`,
-  `unicode_width` → `bunicode_width`, `line_index` → `bline_index`, `unify` → `bunify`, `cst` → `bcst`,
-  `pretty` → `bpretty`, `lsp` → `blsp`, `wasm` → `bwasm`, `rsfmt` → `bdebug_fmt`.
-
 ## Milestone 2
 
 - `emela-codegen-c`, `emela-codegen-wasm` and the driver's `backend/c`, `backend/wasm`, with their tests

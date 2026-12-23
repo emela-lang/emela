@@ -126,12 +126,12 @@ pub fn doctor(required: Option<Target>, version: str, format: DoctorFormat, colo
 
 /// The version in `git version 2.51.0 (...)`.
 pub fn git_version(out: str) -> Option<Version> {
-    let word = rsfmt.trim(out)
+    let word = bdebug_fmt.trim(out)
     if !word.starts_with("git version ") {
         return .None
     }
     let rest: str = word["git version ".len()..].clone()
-    let .Some(first) = rsfmt.split_whitespace(rest).get_cloned(0) else {
+    let .Some(first) = bdebug_fmt.split_whitespace(rest).get_cloned(0) else {
         return .None
     }
     version_number(first)
@@ -140,7 +140,7 @@ pub fn git_version(out: str) -> Option<Version> {
 /// The first line that is not blank, as it is, with no major version.
 pub fn cc_version(out: str) -> Option<Version> {
     for line in std.text.lines(out) {
-        if !rsfmt.trim(line).is_empty() {
+        if !bdebug_fmt.trim(line).is_empty() {
             return .Some(Version { text: line.clone(), major: .None, minor: .None, patch: .None })
         }
     }
@@ -410,7 +410,7 @@ pub fn cc_spec() -> DoctorSpec needs { std.sys.Env } {
 /// is set.
 pub fn check_cc_links(mut p: ProgramCheck) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     p.args = match std.sys.Env.var(CC_ARGS_ENV) {
-        .Some(v) if !rsfmt.trim(v).is_empty() => .Some(v)
+        .Some(v) if !bdebug_fmt.trim(v).is_empty() => .Some(v)
         _ => .None
     }
     if p.status != .Ok {
@@ -456,7 +456,7 @@ priv fn compile_probe_in(cc: str, args: [str], dir: str) -> Option<str> needs { 
     let stderr = std.text.from_utf8_lossy(out.stderr)
     let lines: Vec<str> = []
     for line in std.text.lines(stderr) {
-        let l = rsfmt.trim(line).clone()
+        let l = bdebug_fmt.trim(line).clone()
         if !l.is_empty() {
             lines.push(l)
         }

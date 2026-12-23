@@ -123,7 +123,7 @@ test "task_sources_typecheck" {
                 out.push("${data.name}: ${sig.scheme.display(cons)}\n")
             }
         }
-        snapshot.check(snap("task_sources_typecheck"), out)
+        binsta.check(snap("task_sources_typecheck"), out)
     }
 }
 
@@ -133,7 +133,7 @@ test "task_sources_typecheck" {
 /// Async. The errors of the tasks of a background go to `on_failure`, not to the with.
 test "spec_examples" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_examples"), render(r#"
+        binsta.check(snap("spec_examples"), render(r#"
 import Std.Task.{Task, TaskGroup}
 import Std.Deferred.{Deferred}
 import Std.Cause.{Cause}
@@ -212,7 +212,7 @@ fn signal() -> Int uses { Async } {
 /// `QueueClosed`, which an escape arm removes from E.
 test "semaphore_and_queue" {
     provide { std.sys.Host } {
-        snapshot.check(snap("semaphore_and_queue"), render(r#"
+        binsta.check(snap("semaphore_and_queue"), render(r#"
 import Std.Task.{Task}
 import Std.Semaphore.{Semaphore}
 import Std.Queue.{Queue, QueueClosed}
@@ -309,7 +309,7 @@ fn spec_queue(job: Job) {
 /// (E4008).
 test "helpers_receive_the_group" {
     provide { std.sys.Host } {
-        snapshot.check(snap("helpers_receive_the_group"), render(r#"
+        binsta.check(snap("helpers_receive_the_group"), render(r#"
 import Std.Task.{Task, TaskGroup}
 
 error Boom
@@ -363,7 +363,7 @@ fn omitted_uses() -> () uses { TaskGroup } {
 /// `Interrupt` is an error.
 test "exits_and_causes" {
     provide { std.sys.Host } {
-        snapshot.check(snap("exits_and_causes"), render(r#"
+        binsta.check(snap("exits_and_causes"), render(r#"
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause, CauseKind, Fail, Die, Interrupt}
 
@@ -412,7 +412,7 @@ fn kinds(c: Cause[Boom]) -> Bool {
 /// an effect the body itself uses gets no note.
 test "task_effects_are_provided_outside" {
     provide { std.sys.Host } {
-        snapshot.check(snap("task_effects_are_provided_outside"), render(r#"
+        binsta.check(snap("task_effects_are_provided_outside"), render(r#"
 import Std.Task.{Task}
 
 type User(name: String)
@@ -482,7 +482,7 @@ fn test_started() {
 /// the group, cannot leave the with (E4405). Neither can a Deferred, a Semaphore or a Queue.
 test "capabilities_and_tasks_stay_inside" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capabilities_and_tasks_stay_inside"), render(r#"
+        binsta.check(snap("capabilities_and_tasks_stay_inside"), render(r#"
 import Std.Task.{Task}
 import Std.Deferred.{Deferred}
 import Std.Queue.{Queue}
@@ -550,7 +550,7 @@ fn queue() {
 /// either is E4003 (`[task.group]`, `[task.background]`).
 test "task_handlers" {
     provide { std.sys.Host } {
-        snapshot.check(snap("task_handlers"), render(r#"
+        binsta.check(snap("task_handlers"), render(r#"
 import Std.Task.{Task, TaskGroup, Spawn}
 
 handler MyGroup: TaskGroup[{}, {}] {
@@ -568,7 +568,7 @@ handler MySpawn: Spawn[{}, {}] {
 /// spec 8.1). `@intrinsic` on an effect is only for the bundled sources (E2201).
 test "user_effects_stay_plain" {
     provide { std.sys.Host } {
-        snapshot.check(snap("user_effects_stay_plain"), render(r#"
+        binsta.check(snap("user_effects_stay_plain"), render(r#"
 effect Wrap {
   fn wrap[A](x: A) -> List[A]
 }
@@ -596,7 +596,7 @@ fn wrapped() -> List[Int] uses { Wrap } {
 /// (`[effect.with]`), so its body's TaskGroup is left to the caller.
 test "tasks_start_siblings" {
     provide { std.sys.Host } {
-        snapshot.check(snap("tasks_start_siblings"), render(r#"
+        binsta.check(snap("tasks_start_siblings"), render(r#"
 import Std.Task.{Task, TaskGroup}
 import Std.Console.{Console, SystemConsole}
 
@@ -652,7 +652,7 @@ fn bound_group_by_name() {
 /// the inner group's tasks reach the inner with, and through it the outer.
 test "nested_groups" {
     provide { std.sys.Host } {
-        snapshot.check(snap("nested_groups"), render(r#"
+        binsta.check(snap("nested_groups"), render(r#"
 import Std.Task.{Task}
 
 error Boom
@@ -686,7 +686,7 @@ fn nested() {
 /// R and that of the tasks reach the with's R, with Async.
 test "background" {
     provide { std.sys.Host } {
-        snapshot.check(snap("background"), render(r#"
+        binsta.check(snap("background"), render(r#"
 import Std.Task.{Task, Spawn}
 import Std.Cause.{Cause}
 
@@ -736,7 +736,7 @@ fn through_helper() {
 /// variable takes what is started.
 test "task_sets_of_function_values" {
     provide { std.sys.Host } {
-        snapshot.check(snap("task_sets_of_function_values"), render(r#"
+        binsta.check(snap("task_sets_of_function_values"), render(r#"
 import Std.Task.{TaskGroup, Spawn}
 
 effect Log {

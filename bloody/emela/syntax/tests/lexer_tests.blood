@@ -7,7 +7,7 @@ test "lexer_snapshots" {
         assert files.len() > 0
         for name in files {
             let src = read("$CRATE/test_data/lexer/$name")
-            snapshot.check("$CRATE/tests/snapshots/tests__lexer__lexer_snapshots@$name.snap", lexer_dump(src))
+            binsta.check("$CRATE/tests/snapshots/tests__lexer__lexer_snapshots@$name.snap", lexer_dump(src))
         }
     }
 }
@@ -20,7 +20,7 @@ priv fn lexer_dump(src: str) -> str {
     for token in lexed.tokens {
         let r = token.range
         let text = src[r.start.to_u64()..r.end.to_u64()]
-        out.push("${token.kind}@$r ${rsfmt.debug_str(text)}\n")
+        out.push("${token.kind}@$r ${bdebug_fmt.debug_str(text)}\n")
     }
     for d in lexed.diagnostics {
         out.push("error[${d.code}]@${d.range}: ${d.message}\n")

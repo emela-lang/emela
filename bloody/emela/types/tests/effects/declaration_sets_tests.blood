@@ -12,7 +12,7 @@ priv fn snap(name: str) -> str {
 /// functions, and calling a field function puts its E and R on the caller.
 test "declaration_sets" {
     provide { std.sys.Host } {
-        snapshot.check(snap("declaration_sets"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("declaration_sets"), emela.types.tests.effects.render_effects(r#"
 type Request(path: String)
 type Response(body: String)
 
@@ -105,7 +105,7 @@ fn tickers() {
 /// position is E3008.
 test "declaration_set_args" {
     provide { std.sys.Host } {
-        snapshot.check(snap("declaration_set_args"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("declaration_set_args"), emela.types.tests.effects.render_effects(r#"
 type Request(path: String)
 type Response(body: String)
 

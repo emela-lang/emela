@@ -1,0 +1,322 @@
+/// JSON-RPC messages as LSP sends them: requests, responses and notifications, how they are read
+/// from a body and written to one.
+///
+/// Reading follows `lsp-server` 0.10: a body with an `id` and a `method` is a request, one with an
+/// `id` and a `result` or an `error` is a response, and one with a `method` is a notification. An
+/// `id` that is not an integer or a string does not make a request or a response, so such a body
+/// with a `method` reads as a notification. `"jsonrpc"` and unknown keys are ignored, and
+/// `"params": null` is the same as no params.
+///
+/// Writing follows the same crate byte for byte: `"jsonrpc":"2.0"` first, then `id`, then
+/// `method` and `params` (left out when `null`), or `result` or `error`.
+///
+/// Error objects are `jsonrpc.RpcError` from Blood's `pkg/jsonrpc`; its strict parser is not used
+/// for messages because it refuses bodies LSP clients send (see README.md).
+namespace blsp
+
+pub const ERROR_PARSE_ERROR: i32 = jsonrpc.ERR_PARSE_ERROR
+pub const ERROR_INVALID_REQUEST: i32 = jsonrpc.ERR_INVALID_REQUEST
+pub const ERROR_METHOD_NOT_FOUND: i32 = jsonrpc.ERR_METHOD_NOT_FOUND
+pub const ERROR_INVALID_PARAMS: i32 = jsonrpc.ERR_INVALID_PARAMS
+pub const ERROR_INTERNAL_ERROR: i32 = jsonrpc.ERR_INTERNAL_ERROR
+pub const ERROR_SERVER_ERROR_START: i32 = -32099i32
+pub const ERROR_SERVER_ERROR_END: i32 = -32000i32
+/// A request other than `initialize` arrived before `initialize`.
+pub const ERROR_SERVER_NOT_INITIALIZED: i32 = -32002i32
+pub const ERROR_UNKNOWN_ERROR_CODE: i32 = -32001i32
+/// The client cancelled the request.
+pub const ERROR_REQUEST_CANCELLED: i32 = -32800i32
+/// The document changed in a way that makes the result meaningless.
+pub const ERROR_CONTENT_MODIFIED: i32 = -32801i32
+/// The server cancelled the request.
+pub const ERROR_SERVER_CANCELLED: i32 = -32802i32
+/// The request was well formed but failed.
+pub const ERROR_REQUEST_FAILED: i32 = -32803i32
+
+/// A broken connection: bad framing, a body that is not a message, a closed stream, or an I/O
+/// error. The connection cannot be used after one.
+@derive(std.Eq, std.Show)
+pub struct ProtocolError {
+    pub message: str
+}
+
+/// The id of a request: an integer or a string. `null` is not an id.
+@derive(std.Eq, std.Hash, std.Show)
+pub enum RequestId {
+    Int(i32)
+    Str(str)
+}
+
+impl std.Json for RequestId {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Int(n) => std.Json.to_json(n, mut out, mut at),
+            .Str(s) => std.json.put_str(mut out, mut at, s),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> RequestId fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> RequestId fails { std.json.Bad } {
+        if try_from_json<i32>(bytes, mut at, depth) is .Some(n) {
+            return .Int(n)
+        }
+        if try_from_json<str>(bytes, mut at, depth) is .Some(s) {
+            return .Str(s)
+        }
+        fail no_variant(bytes, at, "blsp.RequestId")
+    }
+    fn absent() -> RequestId fails { std.json.Bad } {
+        fail missing("blsp.RequestId")
+    }
+}
+
+/// The id as `$/cancelRequest` names it.
+pub fn RequestId.to_number_or_string(id: RequestId) -> NumberOrString {
+    match id {
+        .Int(n) => .Number(n),
+        .Str(s) => .String(s.clone()),
+    }
+}
+
+pub fn RequestId.from_number_or_string(n: NumberOrString) -> RequestId {
+    match n {
+        .Number(i) => .Int(i),
+        .String(s) => .Str(s.clone()),
+    }
+}
+
+/// A request. `params` is `null` when there are none.
+@derive(std.Eq, std.Show)
+pub struct Request {
+    pub id: RequestId
+    pub method: str
+    pub params: Any = Any.null()
+}
+
+/// A request whose params are `params` encoded.
+pub fn Request.new<P: std.Json>(move id: RequestId, method: str, params: P) -> Request {
+    Request { id, method: method.clone(), params: Any.from<P>(params) }
+}
+
+/// Decodes the params as `P`, failing with an `InvalidParams` error.
+pub fn Request.params_as<P: std.Json>(r: Request) -> P fails { jsonrpc.RpcError } {
+    decode_params<P>(r.params)?
+}
+
+/// Decodes the params as `P` and answers with what `f` returns, or with an `InvalidParams`
+/// error when they do not decode.
+pub fn Request.respond<P: std.Json, R: std.Json>(r: Request, f: P -> R) -> Response {
+    let p: P = try {
+        decode_params<P>(r.params)?
+    } catch {
+        jsonrpc.RpcError { code, message, data } => return Response.failed(r.id, jsonrpc.RpcError { code, message, data }),
+    }
+    Response.ok<R>(r.id.clone(), f(p))
+}
+
+/// As `Request.respond`, for a handler that can fail with an error response.
+pub fn Request.respond_result<P: std.Json, R: std.Json>(r: Request, f: P -> Result<R, jsonrpc.RpcError>) -> Response {
+    let p: P = try {
+        decode_params<P>(r.params)?
+    } catch {
+        jsonrpc.RpcError { code, message, data } => return Response.failed(r.id, jsonrpc.RpcError { code, message, data }),
+    }
+    match move f(p) {
+        .Ok(v) => Response.ok<R>(r.id.clone(), v),
+        .Err(e) => Response.failed(r.id, e),
+    }
+}
+
+priv fn decode_params<P: std.Json>(params: Any) -> P fails { jsonrpc.RpcError } {
+    try {
+        std.json.decode<P>(params.json)?
+    } catch {
+        std.json.Bad { at, field, expected, found } => {
+            let bad = std.json.Bad { at, field, expected, found }
+            fail jsonrpc.RpcError.invalid_params("invalid params: ${bad.format()}")
+        },
+    }
+}
+
+/// A notification. `params` is `null` when there are none.
+@derive(std.Eq, std.Show)
+pub struct Notification {
+    pub method: str
+    pub params: Any = Any.null()
+}
+
+/// A notification whose params are `params` encoded.
+pub fn Notification.new<P: std.Json>(method: str, params: P) -> Notification {
+    Notification { method: method.clone(), params: Any.from<P>(params) }
+}
+
+/// Decodes the params as `P`, failing with an `InvalidParams` error.
+pub fn Notification.params_as<P: std.Json>(n: Notification) -> P fails { jsonrpc.RpcError } {
+    decode_params<P>(n.params)?
+}
+
+/// A response: the result, or an error.
+@derive(std.Eq, std.Show)
+pub struct Response {
+    pub id: RequestId
+    pub result: Result<Any, jsonrpc.RpcError>
+}
+
+/// A successful response whose result is `result` encoded.
+pub fn Response.ok<R: std.Json>(move id: RequestId, result: R) -> Response {
+    Response { id, result: .Ok(Any.from<R>(result)) }
+}
+
+/// A successful response whose result is `null`.
+pub fn Response.ok_null(move id: RequestId) -> Response {
+    Response { id, result: .Ok(Any.null()) }
+}
+
+/// An error response.
+pub fn Response.error(move id: RequestId, code: i32, move message: str) -> Response {
+    Response { id, result: .Err(jsonrpc.RpcError.new(code, message)) }
+}
+
+/// The error response to the request `id`.
+priv fn Response.failed(id: RequestId, move error: jsonrpc.RpcError) -> Response {
+    Response { id: id.clone(), result: .Err(error) }
+}
+
+/// Decodes a successful result as `R`; an error response fails with its error.
+pub fn Response.result_as<R: std.Json>(r: Response) -> R fails { jsonrpc.RpcError } {
+    match r.result {
+        .Ok(v) => try {
+            std.json.decode<R>(v.json)?
+        } catch {
+            std.json.Bad { at, field, expected, found } => {
+                let bad = std.json.Bad { at, field, expected, found }
+                fail jsonrpc.RpcError.internal_error("invalid result: ${bad.format()}")
+            },
+        },
+        .Err(e) => fail e.clone(),
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub enum Message {
+    Request(Request)
+    Response(Response)
+    Notification(Notification)
+}
+
+/// The members of a body that decide what message it is.
+@derive(std.Json)
+priv struct Envelope {
+    @std.Json(omit_empty: true) id: Option<Any> = .None
+    @std.Json(omit_empty: true) method: Option<Any> = .None
+    @std.Json(omit_empty: true) params: Option<Any> = .None
+    @std.Json(raw: true, omit_empty: true) result: str = ""
+    @std.Json(omit_empty: true) error: Option<Any> = .None
+}
+
+priv fn malformed(text: str, why: str) -> ProtocolError {
+    ProtocolError { message: "malformed LSP payload (${why}): ${text}" }
+}
+
+/// Reads one message from a body.
+pub fn Message.parse(text: str) -> Message fails { ProtocolError } {
+    let env: Envelope = try {
+        std.json.decode<Envelope>(text)?
+    } catch {
+        std.json.Bad { at, field, expected, found } => {
+            let bad = std.json.Bad { at, field, expected, found }
+            fail malformed(text, bad.format())
+        },
+    }
+    let id: Option<RequestId> = match env.id {
+        .Some(raw) => try {
+            .Some(std.json.decode<RequestId>(raw.json)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        },
+        .None => .None,
+    }
+    let method: Option<str> = match env.method {
+        .Some(raw) => try {
+            .Some(std.json.decode<str>(raw.json)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        },
+        .None => .None,
+    }
+    let params: Any = env.params ?? Any.null()
+    if id is .Some(rid) {
+        if method is .Some(m) {
+            return .Request(Request { id: rid.clone(), method: m.clone(), params })
+        }
+        if !env.result.is_empty() {
+            let result: Any = try {
+                Any.parse(env.result)?
+            } catch {
+                std.json.Bad { .. } => fail malformed(text, "bad result"),
+            }
+            return .Response(Response { id: rid.clone(), result: .Ok(result) })
+        }
+        if env.error is .Some(raw) {
+            let error: jsonrpc.RpcError = try {
+                let e: jsonrpc.RpcError = std.json.decode<jsonrpc.RpcError>(raw.json)?
+                let data: Option<str> = match e.data {
+                    .Some(d) => .Some(Any.parse(d)?.json),
+                    .None => .None,
+                }
+                jsonrpc.RpcError { code: e.code, message: e.message.clone(), data }
+            } catch {
+                std.json.Bad { .. } => fail malformed(text, "bad error object"),
+            }
+            return .Response(Response { id: rid.clone(), result: .Err(error) })
+        }
+    }
+    if method is .Some(m) {
+        return .Notification(Notification { method: m.clone(), params })
+    }
+    fail malformed(text, "neither a request, a response nor a notification")
+}
+
+/// Writes `m` as a body.
+pub fn Message.encode(m: Message) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"jsonrpc\":\"2.0\"")
+    match m {
+        .Request(r) => {
+            out.push_str(",\"id\":")
+            out.push_str(std.json.encode<RequestId>(r.id))
+            out.push_str(",\"method\":")
+            std.json.push_str(mut out, r.method)
+            push_params(mut out, r.params)
+        },
+        .Response(r) => {
+            out.push_str(",\"id\":")
+            out.push_str(std.json.encode<RequestId>(r.id))
+            match r.result {
+                .Ok(v) => {
+                    out.push_str(",\"result\":")
+                    out.push_str(std.json.encode<Any>(v))
+                },
+                .Err(e) => {
+                    out.push_str(",\"error\":")
+                    out.push_str(std.json.encode<jsonrpc.RpcError>(e))
+                },
+            }
+        },
+        .Notification(n) => {
+            out.push_str(",\"method\":")
+            std.json.push_str(mut out, n.method)
+            push_params(mut out, n.params)
+        },
+    }
+    out.push_byte('}')
+    out.to_str() ?? ""
+}
+
+priv fn push_params(mut out: std.bytes.Bytes, params: Any) {
+    if !params.is_null() {
+        out.push_str(",\"params\":")
+        out.push_str(std.json.encode<Any>(params))
+    }
+}

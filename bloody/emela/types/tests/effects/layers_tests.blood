@@ -44,7 +44,7 @@ priv fn snap(name: str) -> str {
 /// layer declaration. In `with AppLive, FixedClock` the later one wins.
 test "layers" {
     provide { std.sys.Host } {
-        snapshot.check(snap("layers"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("layers"), emela.types.tests.effects.render_handlers(r#"
 effect Config {
   fn db_url() -> String
 }
@@ -177,7 +177,7 @@ fn loops() {
 /// the label until something provides it.
 test "labels" {
     provide { std.sys.Host } {
-        snapshot.check(snap("labels"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("labels"), emela.types.tests.effects.render_handlers(r#"
 effect Log {
   fn log(msg: String) -> ()
 }
@@ -229,7 +229,7 @@ fn sleeps() { ticks(|| (use Ticks).sleep(1)) }
 /// of labels (E4003).
 test "label_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("label_errors"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("label_errors"), emela.types.tests.effects.render_handlers(r#"
 effect Log {
   fn log(msg: String) -> ()
 }
@@ -281,7 +281,7 @@ fn unused(f: fn() -> ()) {
 /// the base's arguments, and the right of `by` may carry arguments too.
 test "labels_of_generic_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("labels_of_generic_effects"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("labels_of_generic_effects"), emela.types.tests.effects.render_handlers(r#"
 effect Box[T] {
   fn get() -> T
 }
@@ -323,7 +323,7 @@ fn main() {
 /// of its init and of its arguments are in the E of the `with` (`[type.rules]`).
 test "bound_items_provide_nothing_by_name" {
     provide { std.sys.Host } {
-        snapshot.check(snap("bound_items_provide_nothing_by_name"), emela.types.tests.effects.render_handlers(r##"
+        binsta.check(snap("bound_items_provide_nothing_by_name"), emela.types.tests.effects.render_handlers(r##"
 effect Db {
   fn name() -> String
 }
@@ -414,7 +414,7 @@ fn never_overridden() {
 /// W4201: it provides nothing by name, so the label is used through its capability.
 test "bound_label_items" {
     provide { std.sys.Host } {
-        snapshot.check(snap("bound_label_items"), emela.types.tests.effects.render_handlers(r##"
+        binsta.check(snap("bound_label_items"), emela.types.tests.effects.render_handlers(r##"
 effect Db {
   fn name() -> String
 }

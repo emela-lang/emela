@@ -12,7 +12,7 @@ priv fn snap(name: str) -> str {
 /// arguments. Functions without a declared type can be called before their definition.
 test "method_calls_have_the_type_of_the_call" {
     provide { std.sys.Host } {
-        snapshot.check(snap("method_calls_have_the_type_of_the_call"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("method_calls_have_the_type_of_the_call"), emela.types.tests.common.render_bodies(r#"
 error Bad
 
 effect Log {
@@ -66,7 +66,7 @@ fn helper(u: User) -> Int {
 /// not match.
 test "core_functions_are_methods" {
     provide { std.sys.Host } {
-        snapshot.check(snap("core_functions_are_methods"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("core_functions_are_methods"), emela.types.tests.common.render_bodies(r#"
 fn lengths(xs: List[String]) {
   xs.map(|s| s.length()).fold(from: 0, f: |a, b| a + b)
 }
@@ -95,7 +95,7 @@ fn not_strings(xs: List[Int]) -> String {
 /// type parameter, the traits of its bounds and their supertraits.
 test "fields_and_trait_functions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("fields_and_trait_functions"), emela.types.tests.common.render_bodies(r##"
+        binsta.check(snap("fields_and_trait_functions"), emela.types.tests.common.render_bodies(r##"
 trait Area {
   fn area(self) -> Int
 }
@@ -146,7 +146,7 @@ fn unbounded[A](x: A) -> Int {
 /// type is generalized before `main` uses it.
 test "a_method_call_does_not_order_before_fns_of_other_modules" {
     provide { std.sys.Host } {
-        snapshot.check(snap("a_method_call_does_not_order_before_fns_of_other_modules"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("a_method_call_does_not_order_before_fns_of_other_modules"), emela.types.tests.common.render_bodies(r#"
 fn run(f: fn() -> Int) -> Int {
   [f()].get(0).or(0)
 }
@@ -167,7 +167,7 @@ fn main() -> Int {
 /// type (E3005).
 test "method_call_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("method_call_errors"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("method_call_errors"), emela.types.tests.common.render_bodies(r#"
 type User(name: String)
 
 fn rename(u: User, name: String) -> User {

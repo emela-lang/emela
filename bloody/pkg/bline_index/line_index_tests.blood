@@ -1,0 +1,261 @@
+namespace bline_index
+
+/// The offsets after each newline, as the Rust tests read them.
+priv fn newline_offsets(index: LineIndex) -> Vec<u32> {
+    index.newlines.clone()
+}
+
+/// The characters longer than one byte as `(line, start, end)`.
+priv fn wide_triples(index: LineIndex) -> Vec<(u32, u32, u32)> {
+    let out: Vec<(u32, u32, u32)> = []
+    for c in index.wide {
+        out.push((c.line, c.start, c.end))
+    }
+    out
+}
+
+priv fn check_scan(text: str, lines: Vec<u32>, wide: Vec<(u32, u32, u32)>) -> bool {
+    let index = LineIndex.new(text)
+    newline_offsets(index) == lines && wide_triples(index) == wide
+}
+
+test "empty_text" {
+    assert check_scan("", [], [])
+}
+
+test "newlines_short" {
+    assert check_scan("a\nc", [2], [])
+}
+
+test "newlines_long" {
+    assert check_scan("012345678\nabcdef012345678\na", [10, 26], [])
+}
+
+test "newline_and_multi_byte_char_in_same_chunk" {
+    assert check_scan("01234β789\nbcdef0123456789abcdef", [11], [(0, 5, 7)])
+}
+
+test "newline_and_control_char_in_same_chunk" {
+    assert check_scan("01234\u{07}6789\nbcdef0123456789abcdef", [11], [])
+}
+
+test "multi_byte_char_short" {
+    assert check_scan("aβc", [], [(0, 1, 3)])
+}
+
+test "multi_byte_char_long" {
+    assert check_scan("0123456789abcΔf012345β", [], [(0, 13, 15), (0, 22, 24)])
+}
+
+test "multi_byte_char_across_chunk_boundary" {
+    assert check_scan("0123456789abcdeΔ123456789abcdef01234", [], [(0, 15, 17)])
+}
+
+test "multi_byte_char_across_chunk_boundary_tail" {
+    assert check_scan("0123456789abcdeΔ....", [], [(0, 15, 17)])
+}
+
+test "multi_byte_with_new_lines" {
+    assert check_scan("01\t345\n789abcΔf01234567\u{07}9\nbcΔf", [7, 27], [(1, 6, 8), (2, 2, 4)])
+}
+
+test "trailing_newline" {
+    assert check_scan("0123456789\n", [11], [])
+}
+
+test "trailing_newline_chunk_boundary" {
+    assert check_scan("0123456789abcde\n", [16], [])
+}
+
+test "test_try_line_col" {
+    let text = "\n\n\n\n\n宽3456"
+    assert text[5..8] == "宽"
+    assert text[11..12] == "6"
+    let index = LineIndex.new(text)
+    assert index.try_line_col(11) == .Some(LineCol { line: 5, col: 6 })
+}
+
+test "test_to_wide" {
+    let text = "\n\n\n\n\n宽3456"
+    let index = LineIndex.new(text)
+    let .Some(lc) = index.try_line_col(11) else {
+        assert false
+        return
+    }
+    assert lc == LineCol { line: 5, col: 6 }
+    assert index.to_wide(WideEncoding.Utf16, lc) == .Some(WideLineCol { line: 5, col: 4 })
+}
+
+/// Every scalar value once, in a fixed scrambled order, with a newline after every 16th.
+priv fn every_char_text() -> str {
+    let text = ""
+    let n: u64 = 0
+    let c: u64 = 0
+    while c < 0x110000 {
+        // Step by a stride coprime to the range so neighbours land far apart, as the Rust test
+        // shuffles them.
+        let s = (c * 7919) % 0x110000
+        if s < 0xD800 || s > 0xDFFF {
+            std.text.push_char(mut text, std.text.Char(s.to_u32()))
+            n += 1
+            if n % 16 == 0 {
+                text.push("\n")
+            }
+        }
+        c += 1
+    }
+    text
+}
+
+test "test_every_chars" {
+    let text = every_char_text()
+    let index = LineIndex.new(text)
+    let lc = LineCol { line: 0, col: 0 }
+    let col16: u32 = 0
+    let col32: u32 = 0
+    let ok = true
+    let at: u64 = 0
+    while at < text.len() && ok {
+        let d = std.text.decode_char(text, at)
+        let offset = at.to_u32()
+        ok = ok && index.offset(lc) == .Some(offset)
+        ok = ok && index.line_col(offset) == lc
+        let w16 = index.to_wide(WideEncoding.Utf16, lc) ?? WideLineCol { line: 0, col: 0 }
+        ok = ok && w16.col == col16 && index.to_utf8(WideEncoding.Utf16, w16) == .Some(lc)
+        let w32 = index.to_wide(WideEncoding.Utf32, lc) ?? WideLineCol { line: 0, col: 0 }
+        ok = ok && w32.col == col32 && index.to_utf8(WideEncoding.Utf32, w32) == .Some(lc)
+        if d.c == '\n' {
+            lc = LineCol { line: lc.line + 1, col: 0 }
+            col16 = 0
+            col32 = 0
+        } else {
+            lc = LineCol { line: lc.line, col: lc.col + d.len.to_u32() }
+            col16 += if d.len == 4 { 2 } else { 1 }
+            col32 += 1
+        }
+        at += d.len
+    }
+    assert ok
+}
+
+test "test_line" {
+    assert LineIndex.new("").line(0) == .Some(TextRange.new(0, 0))
+    assert LineIndex.new("\n").line(1) == .Some(TextRange.new(1, 1))
+    assert LineIndex.new("\nabc").line(1) == .Some(TextRange.new(1, 4))
+    assert LineIndex.new("\nabc\ndef").line(1) == .Some(TextRange.new(1, 5))
+}
+
+priv fn opt_u32(o: Option<u32>) -> str {
+    match o {
+        .Some(v) => "$v",
+        .None => "-",
+    }
+}
+
+priv fn range_text(r: TextRange) -> str {
+    "${r.start}..${r.end}"
+}
+
+/// The same report the Rust program `line_index_trace` prints for `text`.
+priv fn trace(ti: u64, text: str) -> str {
+    let index = LineIndex.new(text)
+    let len = text.len().to_u32()
+    let out = "text $ti len ${index.len()}\n"
+    for off in 0u32..=len + 1 {
+        let lc = match index.try_line_col(off) {
+            .Some(l) => "${l.line}:${l.col}",
+            .None => "-",
+        }
+        out.push("lc $off $lc\n")
+    }
+    let nlines: u32 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            nlines += 1
+        }
+    }
+    for line in 0u32..=nlines {
+        let lr = match index.line(line) {
+            .Some(r) => range_text(r),
+            .None => "-",
+        }
+        out.push("line $line $lr\n")
+        for col in 0u32..=len + 1 {
+            let lc = LineCol { line, col }
+            out.push("pos $line:$col off ${opt_u32(index.offset(lc))}")
+            for enc in [WideEncoding.Utf16, WideEncoding.Utf32] {
+                let name = if enc is .Utf16 { "16" } else { "32" }
+                let w: Option<u32> = match index.to_wide(enc, lc) {
+                    .Some(v) => .Some(v.col),
+                    .None => Option<u32>.None,
+                }
+                let u: Option<u32> = match index.to_utf8(enc, WideLineCol { line, col }) {
+                    .Some(v) => .Some(v.col),
+                    .None => Option<u32>.None,
+                }
+                out.push(" w$name ${opt_u32(w)} u$name ${opt_u32(u)}")
+            }
+            out.push("\n")
+        }
+    }
+    for a in 0u32..=len {
+        for b in a..=len {
+            let parts: Vec<str> = []
+            for r in index.lines(TextRange.new(a, b)) {
+                parts.push(range_text(r))
+            }
+            out.push("lines $a..$b [${std.text.join(parts, " ")}]\n")
+        }
+    }
+    out.push("measure ${WideEncoding.Utf16.measure(text)} ${WideEncoding.Utf32.measure(text)}\n")
+    out
+}
+
+test "every query on edge-case texts matches line-index 0.1" {
+    provide { std.sys.Host } {
+        let want = std.sys.Fs.read_text(binsta.locate("bline_index/testdata/trace.txt"))?
+        let texts = [
+            "",
+            "a",
+            "\n",
+            "a\r\nb\r\n",
+            "\t\tx\n\ty",
+            "aβc\nΔ\n",
+            "宽3456\n💩x💩\n\nend",
+            "é\u{7f}\u{0301}ü\n🦀🦀",
+        ]
+        let out = ""
+        for i in 0..texts.len() {
+            out.push(trace(i, texts[i]))
+        }
+        snapshot_lines_equal(want, out)
+    }
+}
+
+/// Asserts that two reports are equal, naming the first line that differs.
+priv fn snapshot_lines_equal(want: str, got: str) {
+    if want == got {
+        assert true
+        return
+    }
+    let w = want.lines()
+    let g = got.lines()
+    for i in 0..std.num.max(w.len(), g.len()) {
+        let wl = if i < w.len() { w[i].clone() } else { "" }
+        let gl = if i < g.len() { g[i].clone() } else { "" }
+        assert wl == gl
+        if wl != gl {
+            return
+        }
+    }
+}
+
+test "TextRange helpers" {
+    let r = TextRange.new(2, 5)
+    assert r.len() == 3
+    assert !r.is_empty()
+    assert r.contains(2) && r.contains(4) && !r.contains(5)
+    assert r.contains_inclusive(5)
+    assert r.contains_range(TextRange.new(3, 5))
+    assert TextRange.up_to(4) == TextRange.new(0, 4)
+}

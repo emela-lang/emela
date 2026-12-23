@@ -324,7 +324,7 @@ pub struct BodyInfer {
     /// The set variables that are the set type arguments of a built-in handler at an item
     /// (`Group[E, R]`), with the `with` and the index of the item. Such a set may have the
     /// capabilities of the items before it in the same `with` (`[task.group]`).
-    pub item_set_vars: fxmap.FxMap<RowVar, (emela.resolve.hir.ExprId, u32)>
+    pub item_set_vars: bfxhash.FxMap<RowVar, (emela.resolve.hir.ExprId, u32)>
     /// Layers of this group → per member, the type arguments it gives a handler with type
     /// parameters.
     pub layer_insts: Vec<(emela.resolve.hir.DefId, Vec<ItemInst>)>
@@ -464,7 +464,7 @@ pub fn BodyInfer.new(program: emela.resolve.hir.Program, ty_table: TyTable, sigs
         with_cap_rows: SparseMap.new()
         layer_args: []
         item_insts: SparseMap.new()
-        item_set_vars: fxmap.FxMap.new()
+        item_set_vars: bfxhash.FxMap.new()
         layer_insts: []
         layer_members: []
         layer_cap_args: []

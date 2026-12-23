@@ -121,9 +121,9 @@ Workaround: `seen.push(k.clone())`.
 
 ## verify: A snapshot check in a test needs the file service wired at the test
 
-`snapshot.check(path, actual)` needs `std.sys.Fs`; the package's `test_caps: [.Fs]` alone is not
+`binsta.check(path, actual)` needs `std.sys.Fs`; the package's `test_caps: [.Fs]` alone is not
 enough, the call is refused with `service_wiring`. Workaround: compute the output first, then
-`provide { std.sys.Host } { snapshot.check(path, out) }` inside the test (as `emela/fmt` does).
+`provide { std.sys.Host } { binsta.check(path, out) }` inside the test (as `emela/fmt` does).
 
 ## verify: No imports: every IR name in a test is fully qualified
 

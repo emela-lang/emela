@@ -53,7 +53,7 @@ priv fn fn_decls(p: emela.syntax.Parse) -> Vec<emela.syntax.ast.FnDecl> {
     p.source_file().fn_decls(p.tree)
 }
 
-priv fn fn_name(f: emela.syntax.ast.FnDecl, t: cst.Tree) -> str {
+priv fn fn_name(f: emela.syntax.ast.FnDecl, t: bcst.Tree) -> str {
     match f.name(t) {
         .Some(n) => n.text(t).to_owned()
         .None => ""
@@ -61,7 +61,7 @@ priv fn fn_name(f: emela.syntax.ast.FnDecl, t: cst.Tree) -> str {
 }
 
 /// The type as written, without whitespace.
-priv fn text(node: emela.syntax.SyntaxNode, t: cst.Tree) -> str {
+priv fn text(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> str {
     let out = ""
     for c in node.text(t).chars() {
         if !(c == ' ' || c == '\n' || c == '\t' || c == '\r') {
@@ -100,7 +100,7 @@ test "sources_parse_without_syntax_errors" {
     for (module, src) in emela.core.core_sources() {
         let parse = emela.syntax.parse(src)
         let t = parse.tree
-        let intrinsics: Vec<cst.TextRange> = []
+        let intrinsics: Vec<bcst.TextRange> = []
         for f in fn_decls(parse) {
             if f.has_annotation(t, "intrinsic") {
                 intrinsics.push(f.syntax.text_range(t))

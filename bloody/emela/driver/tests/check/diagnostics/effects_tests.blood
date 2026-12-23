@@ -49,7 +49,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("escape_wildcard_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("escape_wildcard_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -109,7 +109,7 @@ fn logs() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -169,7 +169,7 @@ fn outside() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("uses_clause_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("uses_clause_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -238,7 +238,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("suspend_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("suspend_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -301,7 +301,7 @@ layer PingPong {
 fn make() { Counter(n: 1) }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("stateful_handler_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("stateful_handler_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -347,7 +347,7 @@ fn f(fs: use Files) -> Int uses { Files } {
         "app"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_members_right_of_by"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("handler_members_right_of_by"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -407,7 +407,7 @@ fn wrong() -> Int {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("multi_effect_handler_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("multi_effect_handler_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -440,7 +440,7 @@ handler Counter(n: Int): Logger {
 fn make() { Self(n: 1) }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_self_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("handler_self_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -492,7 +492,7 @@ layer Twice {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("effect_type_param_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("effect_type_param_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -560,7 +560,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_init_argument_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("handler_init_argument_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -599,7 +599,7 @@ fn leaks() -> use Db {
         "app"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_types"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("capability_types"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -653,7 +653,7 @@ handler Late: Db {
         "app"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_identity"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("capability_identity"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -714,7 +714,7 @@ fn bang_first() -> Bool {
         }
     }
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_through_errors_at_the_first"), emela.driver.render(leaks, analysis.sources, false))
+        binsta.check(snap("capability_through_errors_at_the_first"), emela.driver.render(leaks, analysis.sources, false))
     }
 }
 
@@ -778,7 +778,7 @@ fn f() -> () uses { Files } {
         "app"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_members"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("handler_members"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -897,7 +897,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("host_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("host_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -919,7 +919,7 @@ fn head(x: Int) {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("left_arrow_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("left_arrow_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -961,7 +961,7 @@ fn not_an_effect() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("effect_alias_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("effect_alias_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1045,7 +1045,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("callback_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("callback_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1072,7 +1072,7 @@ fn forms() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("deprecated_use_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("deprecated_use_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1130,7 +1130,7 @@ handler NoInit(n: Int): Counts {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_value_by_name_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("handler_value_by_name_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1209,7 +1209,7 @@ layer Missing {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("generic_handler_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("generic_handler_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1249,7 +1249,7 @@ handler LaterLog: Logger {
         "app"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("suspend_after_resume"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("suspend_after_resume"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1301,7 +1301,7 @@ fn declared() -> () uses { Async } {
 "#)], "home/main.emel")?
     let tasks = emela.driver.render(analysis.diagnostics, analysis.sources, false)
     provide { std.sys.Host } {
-        snapshot.check(snap("task_diagnostics"), "$fiber\n$tasks")
+        binsta.check(snap("task_diagnostics"), "$fiber\n$tasks")
     }
 }
 
@@ -1339,7 +1339,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("bound_member_item_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("bound_member_item_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1430,7 +1430,7 @@ fn callback_alone() {
 }
 "##)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("bound_item_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("bound_item_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1542,7 +1542,7 @@ fn main() -> () uses { Async } {
         "app"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("external_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("external_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1725,7 +1725,7 @@ effect Bad {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_member_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("handler_member_effect_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -1761,7 +1761,7 @@ fn no_with() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("sets_containing_themselves"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("sets_containing_themselves"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 

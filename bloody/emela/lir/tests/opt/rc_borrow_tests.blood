@@ -281,10 +281,10 @@ test "array_set_on_the_view_deopts" {
 priv fn order(text: str) -> Vec<str> {
     let out: Vec<str> = []
     for l in text.lines() {
-        if !rsfmt.trim_start(l).starts_with("drop") {
+        if !bdebug_fmt.trim_start(l).starts_with("drop") {
             continue
         }
-        let line = rsfmt.trim(l)
+        let line = bdebug_fmt.trim(l)
         let cut = line.find("%") ?? line.len()
         out.push(line[0..cut].clone())
     }

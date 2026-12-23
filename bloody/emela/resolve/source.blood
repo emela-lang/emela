@@ -153,8 +153,8 @@ pub fn ModuleId.from_index(i: u64) -> ModuleId {
 }
 
 /// Hashes as the Rust `Idx` does: its raw `u32`.
-impl fxmap.FxHash for ModuleId {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for ModuleId {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_u32(v.raw)
     }
 }
@@ -174,7 +174,7 @@ pub struct Package {
     /// The root of the internal names of its modules (`Quince`, `Quince.Router`).
     pub root: str
     /// Module names inside the Pome (`Router`, `Lib`) → modules.
-    priv local: fxmap.FxMap<ModuleName, ModuleId>
+    priv local: bfxhash.FxMap<ModuleName, ModuleId>
     /// `src/lib.emel`: the module the root name itself names.
     priv lib: Option<ModuleId>
     priv dependencies: Map<str, u64>
@@ -397,7 +397,7 @@ pub fn ModuleMap.add_package(mut m: ModuleMap, name: str, preferred: str, root: 
     let package = Package {
         name: name.clone()
         root: internal.clone()
-        local: fxmap.FxMap.new()
+        local: bfxhash.FxMap.new()
         lib: .None
         dependencies: Map.new()
         external_allowed: false

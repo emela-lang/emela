@@ -68,7 +68,7 @@ priv fn run_impl(files: Vec<(str, str)>, core: Vec<(str, str)>, deprecated: bool
         let names: Vec<str> = []
         for line in text_of(files, core, modules.file(id)).lines() {
             if line.starts_with("# experimental: ") {
-                names.push(rsfmt.trim(line[16..]).clone())
+                names.push(bdebug_fmt.trim(line[16..]).clone())
             }
         }
         modules.set_features(id, names)
@@ -106,7 +106,7 @@ priv fn run_impl(files: Vec<(str, str)>, core: Vec<(str, str)>, deprecated: bool
     }
     for d in diagnostics {
         let text = text_of(files, core, d.file)
-        let range = d.range ?? cst.TextRange.empty(0)
+        let range = d.range ?? bcst.TextRange.empty(0)
         let level = if d.kind.is_warning() { "warning" } else { "error" }
         let written: str = text[range.start.to_u64()..range.end.to_u64()].clone()
         out.push("$level ${emela.resolve.shown_path(d.file)}@$range `$written`: $d\n")
@@ -433,7 +433,7 @@ fn main() {
 
 test "email_module_4_4" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__email_module_4_4.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__email_module_4_4.snap", run([
         ("email.emel", r#"pub opaque type Email(value: String)
 
 pub error InvalidEmail(input: String)
@@ -473,7 +473,7 @@ fn safe(input: String) -> Option[Email] {
 
 test "data_chapter_5" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__data_chapter_5.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__data_chapter_5.snap", run([
         ("main.emel", r#"type User(id: Int, name: String)
 
 type Pair[A, B](first: A, second: B)
@@ -517,7 +517,7 @@ fn retry(n: Int) -> Bool {
 
 test "functions_chapter_6" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__functions_chapter_6.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__functions_chapter_6.snap", run([
         ("main.emel", r##"fn add(x: Int, y: Int) -> Int {
   x + y
 }
@@ -580,7 +580,7 @@ fn name_of(user: User) -> String {
 
 test "errors_chapter_7" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__errors_chapter_7.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__errors_chapter_7.snap", run([
         ("main.emel", r#"type User(id: Int)
 type Data(id: Int)
 
@@ -619,7 +619,7 @@ fn main(id: Int) {
 
 test "effects_chapter_8" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__effects_chapter_8.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__effects_chapter_8.snap", run([
         ("app.emel", r#"import Effects.{Logger, Users, Clock, Config, User, NotFound}
 
 pub handler ConsoleLogger: Logger {
@@ -721,7 +721,7 @@ fn update[A, R: Immediate](x: A, f: fn(A) -> A uses { R }) -> A uses { R } {
 
 test "traits_chapter_10" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__traits_chapter_10.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__traits_chapter_10.snap", run([
         ("main.emel", r#"pub trait Decode {
   fn decode(json: String) -> Self fails DecodeError
 }
@@ -766,7 +766,7 @@ fn describe(user: User) -> String {
 
 test "undefined_names" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__undefined_names.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__undefined_names.snap", diagnostics([
         ("main.emel", r"type User(id: Int)
 error NotFound(id: Int)
 
@@ -794,7 +794,7 @@ fn g[A](a: B) -> A fails NotFonud uses { Loger } { a }
 /// reported.
 test "escape_arm_patterns" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__escape_arm_patterns.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__escape_arm_patterns.snap", diagnostics([
         ("main.emel", r"type User(id: Int)
 error NotFound(id: Int)
 
@@ -814,7 +814,7 @@ fn g() {
 /// head of the body (spec 6.1).
 test "lambda_param_patterns" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__lambda_param_patterns.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__lambda_param_patterns.snap", run([
         ("main.emel", r"fn f(xs: List[(Int, Int)]) -> Int {
   List.fold(xs, from: 0, f: |acc, (a, _): (Int, Int)| acc + a)
 }
@@ -826,7 +826,7 @@ test "lambda_param_patterns" {
 /// Names bound by different parameters of a lambda clash too (E2109, spec 6.1).
 test "lambda_param_duplicates" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__lambda_param_duplicates.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__lambda_param_duplicates.snap", diagnostics([
         ("main.emel", r"fn f() {
   g = |x, x| x
   h = |x, (x, y)| y
@@ -842,7 +842,7 @@ test "lambda_param_duplicates" {
 /// `[effect.handler]`). A name stays a parameter, and a written type stays on the parameter.
 test "impl_and_handler_param_patterns" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__impl_and_handler_param_patterns.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__impl_and_handler_param_patterns.snap", run([
         ("main.emel", r"trait Merge {
   fn merge(self, pair: (Int, Int), extra: Int) -> Int
 }
@@ -871,7 +871,7 @@ handler Store: Kv {
 /// `[fn.decl]`).
 test "impl_and_handler_param_duplicates" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__impl_and_handler_param_duplicates.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__impl_and_handler_param_duplicates.snap", diagnostics([
         ("main.emel", r"trait Merge {
   fn merge(self, pair: (Int, Int), extra: Int) -> Int
 }
@@ -896,7 +896,7 @@ handler Store: Kv {
 
 test "duplicates" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__duplicates.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__duplicates.snap", diagnostics([
         ("main.emel", r"type User(id: Int, id: Int)
 enum User { Admin }
 fn f() { 1 }
@@ -918,7 +918,7 @@ fn g[A, A](x: Int, x: Int) {
 
 test "private_items" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__private_items.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__private_items.snap", diagnostics([
         ("lib.emel", r"pub fn open() { 1 }
 fn secret() { 2 }
 type Hidden(x: Int)
@@ -939,7 +939,7 @@ fn f() {
 
 test "opaque_outside_module" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__opaque_outside_module.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__opaque_outside_module.snap", diagnostics([
         ("email.emel", r#"pub opaque type Email(value: String)
 pub opaque enum Token {
   Raw(String)
@@ -969,7 +969,7 @@ fn f(e: Email) {
 
 test "constructor_collisions" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__constructor_collisions.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__constructor_collisions.snap", diagnostics([
         ("main.emel", r"enum Color {
   Red
   Green
@@ -997,7 +997,7 @@ fn f() -> Maybe[Int] {
 
 test "type_param_shadowing" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__type_param_shadowing.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__type_param_shadowing.snap", run([
         ("main.emel", r"type Item(id: Int)
 
 fn first[Item, A](xs: List[Item]) -> Option[Item] { todo() }
@@ -1010,7 +1010,7 @@ type Box[String](value: String)
 
 test "wrong_kinds" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__wrong_kinds.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__wrong_kinds.snap", diagnostics([
         ("main.emel", r#"type User(id: Int)
 enum Shape {
   Empty
@@ -1049,7 +1049,7 @@ impl User: Show {
 
 test "ambiguous_module_and_trait" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__ambiguous_module_and_trait.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__ambiguous_module_and_trait.snap", diagnostics([
         ("codec.emel", r"pub fn encode() { 1 }
 "),
         ("main.emel", r"import Codec
@@ -1091,7 +1091,7 @@ test "spans_point_at_source" {
 
 test "record_update_5_3" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__record_update_5_3.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__record_update_5_3.snap", run([
         ("main.emel", r#"type User(id: Int, name: String)
 error NotFound(id: Int, detail: String)
 enum Shape {
@@ -1130,7 +1130,7 @@ fn bad(user: User, shape: Shape) {
 
 test "core_modules_are_implicit" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__core_modules_are_implicit.snap", run_with_core([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__core_modules_are_implicit.snap", run_with_core([
         ("util.emel", r"pub fn twice(x: Int) -> Int { x + x }
 "),
         ("main.emel", r#"fn lookup(m: Map[String, Int]) -> Int {
@@ -1151,7 +1151,7 @@ fn not_imported() -> Int {
 
 test "intrinsic_only_in_core" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__intrinsic_only_in_core.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__intrinsic_only_in_core.snap", diagnostics([
         ("main.emel", r"@intrinsic
 fn length(s: String) -> Int
 
@@ -1172,7 +1172,7 @@ fn with_body() -> Int { 1 }
 /// built-in type such as `Bytes`), not on one with fields (E2202).
 test "intrinsic_types_in_core" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__intrinsic_types_in_core.snap", run_with_core([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__intrinsic_types_in_core.snap", run_with_core([
         ("main.emel", r"fn size(b: Raw.Raw) -> Raw.Raw { b }
 "),
     ], [
@@ -1190,7 +1190,7 @@ pub type Cooked(n: Int)
 /// parameters (`Array[A]`).
 test "intrinsic_types_with_parameters_in_core" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__intrinsic_types_with_parameters_in_core.snap", run_with_core([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__intrinsic_types_with_parameters_in_core.snap", run_with_core([
         ("main.emel", r"fn first(s: Seq.Seq[Int]) -> Seq.Seq[Int] { s }
 "),
     ], [
@@ -1205,7 +1205,7 @@ pub opaque type Seq[A]
 /// `with`, `layer` and the right of `by` are resolved where the item is written.
 test "handler_init_arguments" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__handler_init_arguments.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__handler_init_arguments.snap", run([
         ("main.emel", r#"pub effect Kv {
   fn get(key: String) -> String
 }
@@ -1237,7 +1237,7 @@ fn main() {
 /// a record update (E2111). The parameters of init are not seen outside it.
 test "handler_init_argument_errors" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__handler_init_argument_errors.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__handler_init_argument_errors.snap", diagnostics([
         ("main.emel", r#"pub effect Kv {
   fn get(key: String) -> String
 }
@@ -1260,7 +1260,7 @@ fn main(base: Int) {
 /// `@entry` is looked up as a value, in the module or through a module path.
 test "export_and_entry" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__export_and_entry.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__export_and_entry.snap", run([
         ("main.emel", r#"import Http
 
 @export(js, "add")
@@ -1299,7 +1299,7 @@ pub fn serve(app: fn(Int) -> Int, x: Int) -> Int { app(x) }
 /// A fn of another module, or whose first parameter has another type, may.
 test "fn_named_like_a_field" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__fn_named_like_a_field.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__fn_named_like_a_field.snap", diagnostics([
         ("main.emel", r"pub type Request(headers: List[String], url: String)
 
 pub error NotFound(id: Int)
@@ -1328,7 +1328,7 @@ fn headers(req: Request) -> List[String] { req.headers }
 /// shape, and each form a binding's left side takes as a pattern (spec 6.5, 17.6).
 test "lowering_forms" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__lowering_forms.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__lowering_forms.snap", run([
         ("main.emel", r#"type Point(x: Int, y: Int)
 const MAX: Int = 3
 
@@ -1445,7 +1445,7 @@ test "program_queries" {
 /// a type argument, and `use` of a type parameter.
 test "wrong_kinds_in_effect_and_trait_positions" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__wrong_kinds_in_effect_and_trait_positions.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__wrong_kinds_in_effect_and_trait_positions.snap", diagnostics([
         ("main.emel", r"type User(id: Int)
 effect Log {
   fn info(msg: String) -> ()
@@ -1478,7 +1478,7 @@ fn g[A: User](a: A) -> Int { 1 }
 /// arguments (spec 9.2), and type arguments of an effect in uses.
 test "type_forms" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__type_forms.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__type_forms.snap", run([
         ("main.emel", r"error Timeout
 error Refused
 effect Log {
@@ -1504,7 +1504,7 @@ fn run[E, R](
 /// what it imports; for the left of `.`, traits are candidates too.
 test "suggestions_for_imports_and_qualified_names" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__suggestions_for_imports_and_qualified_names.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__suggestions_for_imports_and_qualified_names.snap", diagnostics([
         ("lib.emel", r"import Util.{opener}
 pub fn open() { 1 }
 "),
@@ -1524,7 +1524,7 @@ fn f() {
 /// does not.
 test "eponymous_types_of_builtin_modules" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__eponymous_types_of_builtin_modules.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__eponymous_types_of_builtin_modules.snap", run([
         ("main.emel", r"fn f(m: Map[Int, Int], t: Time) -> Int { 1 }
 "),
     ]))
@@ -1535,7 +1535,7 @@ test "eponymous_types_of_builtin_modules" {
 /// and the ones it imports do not.
 test "core_prelude_overrides_the_builtin_prelude" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__core_prelude_overrides_the_builtin_prelude.snap", run_with_core([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__core_prelude_overrides_the_builtin_prelude.snap", run_with_core([
         ("main.emel", r"fn f(o: Option[Int], h: Helper, s: Secret) -> Ordering { Less }
 "),
     ], [
@@ -1594,7 +1594,7 @@ test "literals_keep_their_kind_and_a_block_ends_in_its_value" {
 /// operations, qualified traits, and the type arguments of `use` and of `by`.
 test "scopes_and_declarations" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__scopes_and_declarations.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__scopes_and_declarations.snap", run([
         ("lib.emel", r"pub trait Named {}
 pub type Thing(x: Int)
 "),
@@ -1668,7 +1668,7 @@ test "imports_lists_each_import_path" {
 /// does not.
 test "import_aliases" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__import_aliases.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__import_aliases.snap", diagnostics([
         ("aa/item.emel", r"pub fn f() { 1 }
 "),
         ("bb/item.emel", r"pub fn g() { 1 }
@@ -1688,7 +1688,7 @@ import Cc
 /// module's type of its own name is its eponymous type only if it is pub and its own.
 test "core_intrinsics_and_eponymous_types" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__core_intrinsics_and_eponymous_types.snap", run_with_core([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__core_intrinsics_and_eponymous_types.snap", run_with_core([
         ("main.emel", r"fn f(s: Sec[Int], b: Box) -> Int { 1 }
 "),
     ], [
@@ -1750,7 +1750,7 @@ test "import_paths_refer_to_their_modules" {
 /// enclosing fn (`[fn.local]`, `[module.resolution]`).
 test "local_fn_scopes" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__local_fn_scopes.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__local_fn_scopes.snap", run([
         ("main.emel", r"fn zip[A, B](xs: List[A], ys: List[B], from: Int) -> List[(A, B)] {
   fn onto(xs: List[A], ys: List[B], acc: List[(A, B)]) -> List[(A, B)] {
     x = from
@@ -1780,7 +1780,7 @@ fn hides_top_level() -> Int {
 /// its body does not see bindings that come after it (`[fn.local]`).
 test "local_fn_not_hoisted" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__local_fn_not_hoisted.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__local_fn_not_hoisted.snap", diagnostics([
         ("main.emel", r"fn f() -> Int {
   a = before(1)
   fn even(n: Int) -> Bool { if n == 0 { True } else { odd(n - 1) } }
@@ -1801,7 +1801,7 @@ test "local_fn_not_hoisted" {
 /// The parameters of a local fn share one binder, as those of a top-level fn do (E2109).
 test "local_fn_param_duplicates" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__local_fn_param_duplicates.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__local_fn_param_duplicates.snap", diagnostics([
         ("main.emel", r"fn f() -> Int {
   fn go(x: Int, x: Int) -> Int { x }
   go(1, 2)
@@ -1818,7 +1818,7 @@ test "local_fn_param_duplicates" {
 /// (`[module.resolution]`).
 test "loop_scopes" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__loop_scopes.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__loop_scopes.snap", run([
         ("main.emel", r"fn range(from: Int, to: Int) -> List[Int] {
   loop onto(to:, acc: []) {
     if to <= from { acc } else { onto(to - 1, [to - 1, ..acc]) }
@@ -1849,7 +1849,7 @@ fn hides_top_level() -> Int {
 /// The name of a loop expression is not visible in its parentheses nor after it (`[fn.loop]`).
 test "loop_name_scope" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__loop_name_scope.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__loop_name_scope.snap", diagnostics([
         ("main.emel", r"fn f() -> Int {
   a = loop go(i: go) { i }
   b = loop again(i: 0) { i }
@@ -1865,7 +1865,7 @@ test "loop_name_scope" {
 /// `escape` or `with` around the whole loop does not count; a name that hides it is not checked.
 test "loop_name_uses" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__loop_name_uses.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__loop_name_uses.snap", diagnostics([
         ("main.emel", r"error Boom
 
 fn tail(n: Int, xs: List[Int]) -> Int {
@@ -1954,7 +1954,7 @@ effect Log {
 /// by type inference as an argument given twice (E3104), not here (`[fn.loop]`).
 test "loop_head_errors" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__loop_head_errors.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__loop_head_errors.snap", diagnostics([
         ("main.emel", r"fn f() -> Int {
   a = loop go(i: Int) { 1 }
   b = loop go(a: 1, a: 2) { a }
@@ -1969,7 +1969,7 @@ test "loop_head_errors" {
 /// with its type arguments, wherever a type can be written.
 test "capability_types" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__capability_types.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__capability_types.snap", run([
         ("main.emel", r"effect Db {
   fn query(q: String) -> Int
 }
@@ -1996,7 +1996,7 @@ fn take(f: fn(use State[Int]) -> Int, s: (use State[Int], Int)) -> Int { 0 }
 /// parameter, a handler.
 test "capability_type_of_a_non_effect" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__capability_type_of_a_non_effect.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__capability_type_of_a_non_effect.snap", diagnostics([
         ("main.emel", r"effect Db {
   fn query(q: String) -> Int
 }
@@ -2017,7 +2017,7 @@ fn f[A](a: use Int, b: use A, c: use PrimaryDb, d: use Missing) { () }
 /// (`[grammar.decl]`, `[grammar.type]`).
 test "multi_effect_handlers" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__multi_effect_handlers.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__multi_effect_handlers.snap", run([
         ("main.emel", r#"effect Query {
   fn query(sql: String) -> Int
 }
@@ -2067,7 +2067,7 @@ fn copy(src: use Query, dst: use Query + Execute + State[Int]) -> () {
 /// all of them.
 test "multi_effect_handler_unknown_operation" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__multi_effect_handler_unknown_operation.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__multi_effect_handler_unknown_operation.snap", diagnostics([
         ("main.emel", r"effect Query {
   fn query(sql: String) -> Int
 }
@@ -2098,7 +2098,7 @@ fn f(x: use Query + Int) { () }
 /// type inference, and a bound name is in scope in the body only.
 test "handler_members" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__handler_members.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__handler_members.snap", run([
         ("main.emel", r#"effect ReadFile {
   fn read(max: Int) -> Int
 }
@@ -2151,7 +2151,7 @@ fn open_in(fs: use Files, path: String) -> Int {
 /// either side of `by`.
 test "handler_members_without_a_name_and_right_of_by" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__handler_members_without_a_name_and_right_of_by.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__handler_members_without_a_name_and_right_of_by.snap", run([
         ("main.emel", r#"effect ReadFile {
   fn read(max: Int) -> Int
 }
@@ -2186,7 +2186,7 @@ fn plugged(fs: use Files, path: String) -> Int {
 /// outside its init.
 test "handler_member_names" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__handler_member_names.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__handler_member_names.snap", diagnostics([
         ("main.emel", r#"effect ReadFile {
   fn read(max: Int) -> Int
 }
@@ -2212,7 +2212,7 @@ fn g() -> Int {
 /// `(use E).op` is marked the same way (`[effect.use]`). The HIR shows both.
 test "effect_alias" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__effect_alias.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__effect_alias.snap", run([
         ("main.emel", r#"effect Logger {
   fn info(msg: String) -> ()
 }
@@ -2234,7 +2234,7 @@ fn greet() {
 /// (`[effect.use]`).
 test "effect_alias_misuse" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__effect_alias_misuse.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__effect_alias_misuse.snap", diagnostics([
         ("main.emel", r##"effect Logger {
   fn info(msg: String) -> ()
 }
@@ -2286,7 +2286,7 @@ handler Quiet: Logger {
 test "deprecated_use" {
     let out = run_impl([("main.emel", DEPRECATED_USE_SRC)], [], true)
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__deprecated_use.snap", after_diagnostics(out))
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__deprecated_use.snap", after_diagnostics(out))
     }
 }
 
@@ -2297,7 +2297,7 @@ test "deprecated_use" {
 /// its handler.
 test "generic_handlers" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__generic_handlers.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__generic_handlers.snap", run([
         ("main.emel", r"effect Store[A] {
   fn get() -> A
   handler Open(path: String): Store[A]
@@ -2338,7 +2338,7 @@ fn outside(x: S) -> () { () }
 /// that definition of M (`[effect.external]`).
 test "external_effect_names" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__external_effect_names.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__external_effect_names.snap", run([
         ("log.emel", r"pub fn helper() uses { External } { () }
 "),
         ("shadow.emel", r"pub effect External {
@@ -2369,7 +2369,7 @@ fn f(e: External) -> Int { e.x }
 test "handler_value_by_name" {
     let out = run_impl([("main.emel", HANDLER_VALUE_BY_NAME_SRC)], [], true)
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__handler_value_by_name.snap", after_diagnostics(out))
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__handler_value_by_name.snap", after_diagnostics(out))
     }
 }
 
@@ -2395,7 +2395,7 @@ test "layer_parameters_and_member_items" {
 /// is E3111. Without the feature, each operator is reported (E1109 in the driver).
 test "postfix_divert_and_rejoin" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__postfix_divert_and_rejoin.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__postfix_divert_and_rejoin.snap", run([
         ("main.emel", r"# experimental: option-error-operators
 error Boom
 type User(id: Int)
@@ -2425,7 +2425,7 @@ fn f[E](o: Option[Int], g: fn() -> Int fails Boom) {
 /// variant. Two enums of one module have variants with the same name without E2103.
 test "variants_qualified_by_enum" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__variants_qualified_by_enum.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__variants_qualified_by_enum.snap", run([
         ("lexer.emel", r"pub enum Token {
   Word
   Space
@@ -2474,7 +2474,7 @@ fn f(s: Shape, k: Kind) -> Int {
 /// such definition and the enum has that variant, E2102 carries a help with the form to write.
 test "module_comes_first_on_the_left_of_dot" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__module_comes_first_on_the_left_of_dot.snap", run([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__module_comes_first_on_the_left_of_dot.snap", run([
         ("hir.emel", r"pub enum PatKind {
   Wild
   Bind
@@ -2509,7 +2509,7 @@ fn main() {
 /// pub and opaque of their enum (E2104, E2105).
 test "variants_qualified_by_enum_errors" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__variants_qualified_by_enum_errors.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__variants_qualified_by_enum_errors.snap", diagnostics([
         ("lib.emel", r"enum Hidden {
   Hid
 }
@@ -2549,7 +2549,7 @@ fn f(x: Kind.Whitespace) -> Int {
 /// enum (E2103).
 test "variants_with_the_same_name" {
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-resolve/tests/snapshots/resolve__variants_with_the_same_name.snap", diagnostics([
+        binsta.check("../crates/emela-resolve/tests/snapshots/resolve__variants_with_the_same_name.snap", diagnostics([
         ("mail.emel", r"pub enum Email {
   Plain
   Html

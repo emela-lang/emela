@@ -109,7 +109,7 @@ own file; nothing outside this package should use them.
 
 Where the Rust crate iterates an `FxHashMap` and the order reaches the output (the candidates
 of a "did you mean", the Prelude names a core `Prelude` replaces, the names of a Pome's modules),
-the port uses `fxmap.FxMap`, which iterates in the order of Rust's `HashMap` with rustc-hash's
+the port uses `bfxhash.FxMap`, which iterates in the order of Rust's `HashMap` with rustc-hash's
 `FxHasher`. Keys hash as their Rust `Hash` impls do (`ModuleName` as its `Vec<SmolStr>`, the ids
 as their `u32`). Maps that are only looked up are `std.Map`; `IndexMap`s are `std.Map`, which
 keeps insertion order.

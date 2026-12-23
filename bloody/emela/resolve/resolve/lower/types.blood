@@ -1,7 +1,7 @@
 /// Types, effect and error sets, and the paths of type positions and of the left of `.`.
 namespace emela.resolve.resolver
 
-pub fn Lower.lower_type(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.TypeId {
+pub fn Lower.lower_type(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.TypeId {
     let range = node.text_range(t)
     let type_arg = std.mem.replace(mut lw.type_arg, false)
     let kind: emela.resolve.hir.TypeKind = match node.kind(t) {
@@ -106,7 +106,7 @@ pub fn Lower.lower_type(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNod
 }
 
 /// Uppercase names in type positions. Only type parameters are looked up.
-pub fn Lower.type_var(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Res {
+pub fn Lower.type_var(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Res {
     let .Some(token) = child_token(t, node, .UpperName) else {
         return .Err
     }
@@ -130,12 +130,12 @@ pub fn Lower.type_var(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode)
 }
 
 /// The ERROR_SET inside a `FAILS_CLAUSE`.
-pub fn Lower.error_set(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxNode) -> emela.resolve.hir.ErrorSet {
+pub fn Lower.error_set(mut lw: Lower, t: bcst.Tree, clause: emela.syntax.SyntaxNode) -> emela.resolve.hir.ErrorSet {
     let items = lw.set_items(t, clause, .Error)
     emela.resolve.hir.ErrorSet { items, span: lw.span(clause.text_range(t)) }
 }
 
-pub fn Lower.effect_set(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxNode) -> emela.resolve.hir.EffectSet {
+pub fn Lower.effect_set(mut lw: Lower, t: bcst.Tree, clause: emela.syntax.SyntaxNode) -> emela.resolve.hir.EffectSet {
     let items: Vec<emela.resolve.hir.EffectRef> = match emela.syntax.ast.child_of_kind(clause, t, .EffectSet) {
         .Some(set) => lw.effect_set_items(t, set)
         .None => []
@@ -145,7 +145,7 @@ pub fn Lower.effect_set(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxN
 
 /// Elements of an EFFECT_SET. An effect with type arguments (`State[Int]`, spec 8.1) is a
 /// PATH_TYPE.
-priv fn Lower.effect_set_items(mut lw: Lower, t: cst.Tree, set: emela.syntax.SyntaxNode) -> Vec<emela.resolve.hir.EffectRef> {
+priv fn Lower.effect_set_items(mut lw: Lower, t: bcst.Tree, set: emela.syntax.SyntaxNode) -> Vec<emela.resolve.hir.EffectRef> {
     let out: Vec<emela.resolve.hir.EffectRef> = []
     for n in set.children(t) {
         let res: emela.resolve.hir.Res = .Err
@@ -168,7 +168,7 @@ priv fn Lower.effect_set_items(mut lw: Lower, t: cst.Tree, set: emela.syntax.Syn
 }
 
 /// Types in a TYPE_ARG_LIST. Empty if there is no list.
-pub fn Lower.type_arg_list(mut lw: Lower, t: cst.Tree, arg_list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeId> {
+pub fn Lower.type_arg_list(mut lw: Lower, t: bcst.Tree, arg_list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeId> {
     let .Some(list) = arg_list else {
         return []
     }
@@ -179,7 +179,7 @@ pub fn Lower.type_arg_list(mut lw: Lower, t: cst.Tree, arg_list: Option<emela.sy
     out
 }
 
-priv fn Lower.set_items(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxNode, expected: emela.resolve.Expected) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
+priv fn Lower.set_items(mut lw: Lower, t: bcst.Tree, clause: emela.syntax.SyntaxNode, expected: emela.resolve.Expected) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
     for n in clause.children(t) {
         if n.kind(t) is .ErrorSet | .EffectSet {
             return lw.set_node_items(t, n, expected)
@@ -189,7 +189,7 @@ priv fn Lower.set_items(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxN
 }
 
 /// Elements of an ERROR_SET or EFFECT_SET.
-priv fn Lower.set_node_items(mut lw: Lower, t: cst.Tree, set: emela.syntax.SyntaxNode, expected: emela.resolve.Expected) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
+priv fn Lower.set_node_items(mut lw: Lower, t: bcst.Tree, set: emela.syntax.SyntaxNode, expected: emela.resolve.Expected) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
     let out: Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> = []
     for n in set.children(t) {
         let res: emela.resolve.hir.Res = match n.kind(t) {
@@ -208,7 +208,7 @@ priv fn Lower.set_node_items(mut lw: Lower, t: cst.Tree, set: emela.syntax.Synta
 ///
 /// In a type argument of a named type an effect also fits `Expected.Type`: which arguments
 /// take a set is known only to type inference, which reports E2110 for the others.
-pub fn Lower.resolve_type_ns(mut lw: Lower, t: cst.Tree, path: emela.syntax.ast.Path, expected: emela.resolve.Expected) -> emela.resolve.hir.Res {
+pub fn Lower.resolve_type_ns(mut lw: Lower, t: bcst.Tree, path: emela.syntax.ast.Path, expected: emela.resolve.Expected) -> emela.resolve.hir.Res {
     let segments = path.segments(t)
     if segments.is_empty() {
         return .Err
@@ -274,7 +274,7 @@ pub fn Lower.resolve_type_ns(mut lw: Lower, t: cst.Tree, path: emela.syntax.ast.
     .Def(def)
 }
 
-priv fn Lower.undefined_type(mut lw: Lower, name: str, range: cst.TextRange, expected: emela.resolve.Expected) {
+priv fn Lower.undefined_type(mut lw: Lower, name: str, range: bcst.TextRange, expected: emela.resolve.Expected) {
     // A module name in a type position (the `Email` of spec 4.4).
     if lw.r.module_in_scope(lw.module, name) {
         lw.error(range, .WrongKind { name: name.clone(), expected, found: "module" })
@@ -292,7 +292,7 @@ priv fn Lower.undefined_type(mut lw: Lower, name: str, range: cst.TextRange, exp
 
 /// The `A.B` of `A.B.f`. The first segment is looked up as left of `.`, the rest as traits
 /// inside the module.
-pub fn Lower.resolve_prefix(mut lw: Lower, t: cst.Tree, prefix: Vec<emela.syntax.SyntaxToken>) -> Option<DotLeft> {
+pub fn Lower.resolve_prefix(mut lw: Lower, t: bcst.Tree, prefix: Vec<emela.syntax.SyntaxToken>) -> Option<DotLeft> {
     if prefix.is_empty() {
         return .None
     }
@@ -323,7 +323,7 @@ pub fn Lower.resolve_prefix(mut lw: Lower, t: cst.Tree, prefix: Vec<emela.syntax
 
 /// A name inside the left of `.`: a pub definition in namespace `ns` for a module, a function
 /// for a trait.
-pub fn Lower.member_of_left(mut lw: Lower, left: DotLeft, ns: Ns, name: str, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+pub fn Lower.member_of_left(mut lw: Lower, left: DotLeft, ns: Ns, name: str, range: bcst.TextRange) -> Option<emela.resolve.hir.DefId> {
     match left {
         .Module(m) => lw.r.module_member(lw.module, m, ns, name, range)
         .ModuleOrEffect(m, e, effect_range) => {
@@ -409,7 +409,7 @@ pub fn Lower.member_of_left(mut lw: Lower, left: DotLeft, ns: Ns, name: str, ran
 
 /// Whether the path names the effect of `use X` or of the type `use X` (CAP_TYPE, with or without
 /// type arguments). Neither takes a type parameter (`[effect.use]`).
-priv fn path_in_use_expr(t: cst.Tree, path: emela.syntax.ast.Path) -> bool {
+priv fn path_in_use_expr(t: bcst.Tree, path: emela.syntax.ast.Path) -> bool {
     let .Some(parent) = path.syntax.parent(t) else {
         return false
     }

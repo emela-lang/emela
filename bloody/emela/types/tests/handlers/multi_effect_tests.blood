@@ -46,7 +46,7 @@ priv fn run(src: str) -> str needs { std.sys.Fs } {
 /// provides all of them (`[effect.with]`, provides(H) in `[type.rules]`).
 test "providing_several_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("providing_several_effects"), run(r#"
+        binsta.check(snap("providing_several_effects"), run(r#"
 handler Counter(n: Int): Store[Int] + Audit {
   init { Self(n: 0) }
   fn load() { self.n }
@@ -77,7 +77,7 @@ fn counted() -> Int {
 /// on it adds that effect, through the capability (`[type.rules]`).
 test "binding_a_handler_of_several_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("binding_a_handler_of_several_effects"), run(r#"
+        binsta.check(snap("binding_a_handler_of_several_effects"), run(r#"
 fn use_both(tx: use Execute + Query) -> Int {
   tx.execute("a")
   tx.query("b")
@@ -98,7 +98,7 @@ fn typed(tx: use Query + Execute) -> use Execute + Query { tx }
 /// of those can be called through the parameter (`[effect.use]`).
 test "narrowing_a_capability" {
     provide { std.sys.Host } {
-        snapshot.check(snap("narrowing_a_capability"), run(r#"
+        binsta.check(snap("narrowing_a_capability"), run(r#"
 handler Everything: Query + Execute + Audit {
   fn query(sql) { 0 }
   fn execute(sql) { () }
@@ -128,7 +128,7 @@ fn all() -> Int {
 /// the original effects cannot be called on a narrowed one (`[effect.use]`).
 test "widening_is_an_error" {
     provide { std.sys.Host } {
-        snapshot.check(snap("widening_is_an_error"), run(r#"
+        binsta.check(snap("widening_is_an_error"), run(r#"
 fn read_write(rw: use Query + Execute) -> () { rw.execute("a") }
 
 fn widen(q: use Query) -> () { read_write(q) }
@@ -147,7 +147,7 @@ fn back(rw: use Query + Execute) -> use Query + Execute + Audit { rw }
 /// compile errors (`[effect.handler]`). A label among them is E4003, and a host effect such as Async is a compile error too.
 test "handler_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_errors"), run(r#"
+        binsta.check(snap("handler_errors"), run(r#"
 effect Reader {
   fn query(sql: String) -> Int
 }
@@ -195,7 +195,7 @@ handler WithAsync: Audit + Async {
 /// effect (`[effect.handler]`, `[effect.with]`).
 test "requirements_on_its_own_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("requirements_on_its_own_effects"), run(r#"
+        binsta.check(snap("requirements_on_its_own_effects"), run(r#"
 handler Logged: Query + Audit {
   fn query(sql) {
     (use Audit).note(sql)
@@ -223,7 +223,7 @@ fn wired() -> Int {
 /// In a with, a later item replaces it only for the effects it provides (`[effect.with]`).
 test "layers_and_overriding" {
     provide { std.sys.Host } {
-        snapshot.check(snap("layers_and_overriding"), run(r#"
+        binsta.check(snap("layers_and_overriding"), run(r#"
 handler FixedQuery: Query {
   fn query(sql) { 7 }
 }
@@ -260,7 +260,7 @@ fn from_layer() -> Int {
 /// if none is, E4203 (`[effect.label]`).
 test "labels_by_a_handler_of_several_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("labels_by_a_handler_of_several_effects"), run(r#"
+        binsta.check(snap("labels_by_a_handler_of_several_effects"), run(r#"
 effect Replica of Query
 
 handler Plain: Query + Execute {
@@ -289,7 +289,7 @@ fn wrong() -> Int {
 /// `[grammar.decl]`).
 test "handler_members_of_several_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_members_of_several_effects"), run(r#"
+        binsta.check(snap("handler_members_of_several_effects"), run(r#"
 effect Files {
   handler Lock(path: String): Query + Execute
 }

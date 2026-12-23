@@ -162,7 +162,7 @@ test "arithmetic_and_lets" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("arithmetic_and_lets"), parts(m, ["calc", "floats"]))
+        binsta.check(snap("arithmetic_and_lets"), parts(m, ["calc", "floats"]))
     }
 }
 
@@ -208,7 +208,7 @@ test "match_with_nested_patterns_and_guards" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("match_with_nested_patterns_and_guards"), parts(m, ["describe", "word", "units"]))
+        binsta.check(snap("match_with_nested_patterns_and_guards"), parts(m, ["describe", "word", "units"]))
     }
 }
 
@@ -238,7 +238,7 @@ test "escape_and_fail" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("escape_and_fail"), parts(m, ["find", "lookup", "main"]))
+        binsta.check(snap("escape_and_fail"), parts(m, ["find", "lookup", "main"]))
     }
 }
 
@@ -266,7 +266,7 @@ test "with_and_release" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("with_and_release"), parts(m, ["main", "work", "Counted"]))
+        binsta.check(snap("with_and_release"), parts(m, ["main", "work", "Counted"]))
     }
 }
 
@@ -296,7 +296,7 @@ test "effects_and_handlers" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("effects_and_handlers"), parts(m, ["main", "report", "Quiet"]))
+        binsta.check(snap("effects_and_handlers"), parts(m, ["main", "report", "Quiet"]))
     }
 }
 
@@ -320,7 +320,7 @@ test "suspend_marks" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("suspend_marks"), parts(m, ["main", "nap", "InstantClock"]))
+        binsta.check(snap("suspend_marks"), parts(m, ["main", "nap", "InstantClock"]))
     }
 }
 
@@ -343,7 +343,7 @@ test "tasks" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("tasks"), parts(m, ["main"]))
+        binsta.check(snap("tasks"), parts(m, ["main"]))
     }
 }
 
@@ -373,7 +373,7 @@ test "start_boxes_and_suspending_releases_hold" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("start_boxes_and_suspending_releases_hold"), parts(m, ["main"]))
+        binsta.check(snap("start_boxes_and_suspending_releases_hold"), parts(m, ["main"]))
     }
 }
 
@@ -394,7 +394,7 @@ test "closures_with_captures" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("closures_with_captures"), parts(m, ["adder", "main"]))
+        binsta.check(snap("closures_with_captures"), parts(m, ["adder", "main"]))
     }
 }
 
@@ -415,7 +415,7 @@ test "interpolation_with_nested_show" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("interpolation_with_nested_show"), parts(m, ["main", "show$$"]))
+        binsta.check(snap("interpolation_with_nested_show"), parts(m, ["main", "show$$"]))
     }
 }
 
@@ -443,6 +443,6 @@ test "structural_equality" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("structural_equality"), parts(m, ["same", "main", "eq$$", "show$$"]))
+        binsta.check(snap("structural_equality"), parts(m, ["same", "main", "eq$$", "show$$"]))
     }
 }

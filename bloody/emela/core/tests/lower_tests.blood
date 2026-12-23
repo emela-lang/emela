@@ -299,7 +299,7 @@ fn range(from: Int, to: Int) -> List[Int] {
     std.test.assert_msg(go.params.len() == 3, emela.core.dump(m))
     std.test.assert_msg(go.body is .Loop { .. }, emela.core.dump(m))
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fns_are_lifted"), emela.core.dump(m))
+        binsta.check(snap("local_fns_are_lifted"), emela.core.dump(m))
     }
 }
 
@@ -319,7 +319,7 @@ fn count(limit: Int) -> Int {
     std.test.assert_msg(go.params.len() == 3, emela.core.dump(m))
     std.test.assert_msg(go.body is .Loop { .. }, emela.core.dump(m))
     provide { std.sys.Host } {
-        snapshot.check(snap("loop_exprs_are_lifted"), emela.core.dump(m))
+        binsta.check(snap("loop_exprs_are_lifted"), emela.core.dump(m))
     }
 }
 
@@ -365,7 +365,7 @@ fn greet(times: Int, name: String) -> Bool {
 }
 "##)])
     provide { std.sys.Host } {
-        snapshot.check(snap("dbg_of_arithmetic"), emela.core.dump(m))
+        binsta.check(snap("dbg_of_arithmetic"), emela.core.dump(m))
     }
 }
 
@@ -422,7 +422,7 @@ fn describe(xs: List[Int]) -> String {
 }
 "##)])
     provide { std.sys.Host } {
-        snapshot.check(snap("match_and_binding_patterns"), emela.core.dump(m))
+        binsta.check(snap("match_and_binding_patterns"), emela.core.dump(m))
     }
 }
 
@@ -458,7 +458,7 @@ fn float(x: Float) -> Int {
 }
 "##)])
     provide { std.sys.Host } {
-        snapshot.check(snap("negative_number_patterns"), emela.core.dump(m))
+        binsta.check(snap("negative_number_patterns"), emela.core.dump(m))
     }
 }
 
@@ -480,7 +480,7 @@ fn apply(x: Int, f: fn(Int) -> Int) -> Int {
     // Core functions are long, so only look at the entry module's functions.
     let mine = parts_containing(out, ["fn main(", "fn apply("])
     provide { std.sys.Host } {
-        snapshot.check(snap("lambdas_and_wrapped_functions"), mine)
+        binsta.check(snap("lambdas_and_wrapped_functions"), mine)
     }
 }
 
@@ -501,7 +501,7 @@ fn main() {
     let out = emela.core.dump(m)
     let main = first_part(out, "fn main(")
     provide { std.sys.Host } {
-        snapshot.check(snap("fields_updates_and_interpolation"), main)
+        binsta.check(snap("fields_updates_and_interpolation"), main)
     }
 }
 
@@ -544,7 +544,7 @@ fn is_small(n: Int) -> Bool {
     }
     let mine = parts_containing(out, keys)
     provide { std.sys.Host } {
-        snapshot.check(snap("asserts_and_consts"), mine)
+        binsta.check(snap("asserts_and_consts"), mine)
     }
 }
 
@@ -574,7 +574,7 @@ fn pure(n: Int) -> Int {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn main(", "fn find(", "fn pure(", "fn Option.or_fail(", "error enum"])
     provide { std.sys.Host } {
-        snapshot.check(snap("fail_and_escape"), mine)
+        binsta.check(snap("fail_and_escape"), mine)
     }
 }
 
@@ -605,7 +605,7 @@ fn main() {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn divert(", "fn rejoin("])
     provide { std.sys.Host } {
-        snapshot.check(snap("postfix_divert_and_rejoin"), mine)
+        binsta.check(snap("postfix_divert_and_rejoin"), mine)
     }
 }
 
@@ -630,7 +630,7 @@ fn main() {
     let out = emela.core.dump(m)
     let main = first_part(out, "fn main(")
     provide { std.sys.Host } {
-        snapshot.check(snap("escape_wildcard_arm"), main)
+        binsta.check(snap("escape_wildcard_arm"), main)
     }
 }
 
@@ -682,7 +682,7 @@ fn main() {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn main(", "fn stamped(", "fn apply(", "fn Fixed(", "fn ClockStamp(", "effect "])
     provide { std.sys.Host } {
-        snapshot.check(snap("effects_and_handlers"), mine)
+        binsta.check(snap("effects_and_handlers"), mine)
     }
 }
 
@@ -734,7 +734,7 @@ fn main() {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn main(", "Pool", "Spare", "fn Env("])
     provide { std.sys.Host } {
-        snapshot.check(snap("stateful_handlers_and_layers"), mine)
+        binsta.check(snap("stateful_handlers_and_layers"), mine)
     }
 }
 
@@ -769,7 +769,7 @@ fn main() {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn main(", "Tx", "fn read_only("])
     provide { std.sys.Host } {
-        snapshot.check(snap("handlers_of_several_effects"), mine)
+        binsta.check(snap("handlers_of_several_effects"), mine)
     }
 }
 
@@ -816,7 +816,7 @@ fn main() {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn main(", "Pool$$init", "Env$$init", "AppLive"])
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_init_arguments"), mine)
+        binsta.check(snap("handler_init_arguments"), mine)
     }
 }
 
@@ -849,7 +849,7 @@ fn main() {
         }
     }
     provide { std.sys.Host } {
-        snapshot.check(snap("state_run_and_effect_type_args"), std.text.join(mine, "\n\n"))
+        binsta.check(snap("state_run_and_effect_type_args"), std.text.join(mine, "\n\n"))
     }
 }
 
@@ -887,7 +887,7 @@ fn main() -> Int uses { Log, Async } {
         }
     }
     provide { std.sys.Host } {
-        snapshot.check(snap("task_group_start_and_attempt"), std.text.join(mine, "\n\n"))
+        binsta.check(snap("task_group_start_and_attempt"), std.text.join(mine, "\n\n"))
     }
 }
 
@@ -913,7 +913,7 @@ fn main() -> () uses { Log, Async } {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn main("])
     provide { std.sys.Host } {
-        snapshot.check(snap("task_background_item"), mine)
+        binsta.check(snap("task_background_item"), mine)
     }
 }
 
@@ -958,7 +958,7 @@ fn main() -> Int fails QueueClosed uses { Log, Async } {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn limited", "fn tried", "fn passed", "fn main("])
     provide { std.sys.Host } {
-        snapshot.check(snap("semaphore_and_queue"), mine)
+        binsta.check(snap("semaphore_and_queue"), mine)
     }
 }
 
@@ -1124,7 +1124,7 @@ fn main() {
         "effect ",
     ])
     provide { std.sys.Host } {
-        snapshot.check(snap("suspend_marks_and_copies"), mine)
+        binsta.check(snap("suspend_marks_and_copies"), mine)
     }
 }
 
@@ -1183,7 +1183,7 @@ fn main() {
     let out = emela.core.dump(m)
     let mine = parts_containing(out, ["fn InstantClock(", "fn CapturedClock(", "fn LocalSleep("])
     provide { std.sys.Host } {
-        snapshot.check(snap("fn_op_calling_fn_ops_is_not_a_generator"), mine)
+        binsta.check(snap("fn_op_calling_fn_ops_is_not_a_generator"), mine)
     }
 }
 
@@ -1262,7 +1262,7 @@ pub type Code(value: String) derive Eq, Ord, ObjectKey
     let keys = dumped_fns(m, "Status: ")
     keys.push(dumped_fns(m, "Code: "))
     provide { std.sys.Host } {
-        snapshot.check(snap("std_derives_are_generic_functions"), std.text.join([view, tree, keys], "\n"))
+        binsta.check(snap("std_derives_are_generic_functions"), std.text.join([view, tree, keys], "\n"))
     }
 }
 

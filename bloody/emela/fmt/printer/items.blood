@@ -2,7 +2,7 @@
 namespace emela.fmt.printer
 
 /// Keeps at most one blank line between declarations and ends with a newline.
-pub fn Printer.root(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.root(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     let started = false
     for decl in node.children(t) {
@@ -29,7 +29,7 @@ pub fn Printer.root(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) 
     out
 }
 
-priv fn Printer.decl(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+priv fn Printer.decl(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     match node.kind(t) {
         .FnDecl | .TypeDecl | .ErrorDecl | .EnumDecl | .ConstDecl | .EffectDecl
         | .HandlerDecl | .LayerDecl | .TraitDecl | .ImplDecl | .Import => p.decl_seq(t, node),
@@ -44,10 +44,10 @@ priv fn Printer.decl(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode)
 ///
 /// Each annotation goes on its own line. Type parameter, parameter and field lists attach
 /// to the name.
-pub fn Printer.decl_seq(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.decl_seq(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     // The `fails` and `uses` clauses read so far, put into `out` as one group (below).
-    let clauses: Option<pretty.Doc> = .None
+    let clauses: Option<bpretty.Doc> = .None
     let first = true
     for child in significant_children(t, node) {
         let kind = child.kind(t)
@@ -133,7 +133,7 @@ pub fn Printer.decl_seq(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNo
 /// A multiline source gets one item per line with the separating commas removed
 /// (`enum Shape {⏎  Circle⏎  Empty⏎}`). A one-line source stays as `{ Red, Green }` while it
 /// fits, and becomes multiline otherwise.
-priv fn Printer.item_list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+priv fn Printer.item_list(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     // A variant with attributes has them on lines of their own, so the list is multiline.
     let annotated = false
     for c in node.children(t) {
@@ -217,7 +217,7 @@ priv fn Printer.item_list(mut p: Printer, t: cst.Tree, node: emela.syntax.Syntax
     p.group(doc)
 }
 
-priv fn Printer.item(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+priv fn Printer.item(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     match node.kind(t) {
         .FnDecl | .OpSig | .MemberSig | .HandlerDecl | .HandlerInit | .HandlerRelease => p.decl_seq(t, node),
         _ => p.node(t, node),

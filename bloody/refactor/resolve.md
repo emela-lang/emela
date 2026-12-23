@@ -27,7 +27,7 @@ output. Already used while porting:
   pair is visible in one function. The item's own scope is the first entry of `locals`, so
   `bind_all` no longer opens one on the side.
 - `resolve.blood`, `ModuleScope.names` and `Resolver.prelude` (aa5266c2): fixed arrays
-  `[fxmap.FxMap<..>; 3]`, as in Rust, instead of a `Vec` of three maps.
+  `[bfxhash.FxMap<..>; 3]`, as in Rust, instead of a `Vec` of three maps.
 - `resolve.blood`, `hir.blood`, `path.blood`, `lower/*.blood`, chains of `let .Some(x) = ... else
   { return .None }` (653ac37b): `?` on the `Option` (23 places), nested patterns
   (`let .Some(.Impl(i)) = ...`, `let .Some(LabelOf { base: .Def(base), .. }) = ...`) in

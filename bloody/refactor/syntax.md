@@ -1,4 +1,4 @@
-# Refactoring notes: pkg/cst and emela/syntax
+# Refactoring notes: pkg/bcst and emela/syntax
 
 Places where a Blood feature that Rust lacks would make the port clearer without changing its
 output. The refactoring pass at the end of M1 triaged them as below.
@@ -34,9 +34,9 @@ output. The refactoring pass at the end of M1 triaged them as below.
 
 ## Cross-package proposals
 
-- `pkg/cst/text_range.blood`: a refined `TextRange` (`start <= end` checked at every
+- `pkg/bcst/text_range.blood`: a refined `TextRange` (`start <= end` checked at every
   construction, struct literals included). It changes how other packages build ranges:
-  `cst.TextRange { .. }` literals in `pkg/line_index/line_index.blood`,
+  `bcst.TextRange { .. }` literals in `pkg/bline_index/line_index.blood`,
   `emela/driver/frontend.blood`, `emela/driver/diagnostic/render.blood` and
   `emela/driver/diagnostic/types_wording_tests.blood` would go through `TextRange.new` (or the
-  refined constructor). Left to the owner of `pkg/cst`.
+  refined constructor). Left to the owner of `pkg/bcst`.

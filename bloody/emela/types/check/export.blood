@@ -151,7 +151,7 @@ priv fn display_name(program: emela.resolve.hir.Program, def: emela.resolve.hir.
 /// hints do not see the fn; being unique to the attribute, it tells which diagnostics are about the
 /// fn ([[emela.types.export_check]]).
 priv fn body_span(attr: emela.resolve.hir.Span) -> emela.resolve.hir.Span {
-    emela.resolve.hir.Span { module: attr.module, range: cst.TextRange.empty(attr.range.end) }
+    emela.resolve.hir.Span { module: attr.module, range: bcst.TextRange.empty(attr.range.end) }
 }
 
 /// Adds `fn f$entry(p1: T1, ...) -> R { adapter(f, p1, ...) }` to the entry module, with the

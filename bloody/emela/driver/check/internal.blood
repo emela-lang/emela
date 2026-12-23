@@ -19,7 +19,7 @@ pub const INTERNAL_ANNOTATION: str = "internal"
 pub fn check_internal(analysis: Analysis, hir: emela.resolve.hir.Program, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
     let diagnostics: Vec<Diagnostic> = []
     // Module and name range of each `@internal` fn (same as the resolver's `DefData.span`).
-    let names: Vec<(emela.resolve.ModuleId, cst.TextRange)> = []
+    let names: Vec<(emela.resolve.ModuleId, bcst.TextRange)> = []
     analysis.for_each_read_module(parses) { module, file, parse =>
         let t = parse.tree
         for node in parse.syntax().descendants(t) {

@@ -4,7 +4,7 @@ namespace emela.syntax
 /// A diagnostic of the lexer, the parser or validation.
 @derive(Eq)
 pub struct Diagnostic {
-    pub range: cst.TextRange
+    pub range: bcst.TextRange
     pub code: DiagnosticCode
     pub message: str
     /// Printed as `= help: …` by the driver.
@@ -180,6 +180,6 @@ impl std.Show for DiagnosticCode {
 }
 
 /// A diagnostic with no help.
-pub fn Diagnostic.new(range: cst.TextRange, code: DiagnosticCode, message: str) -> Diagnostic {
+pub fn Diagnostic.new(range: bcst.TextRange, code: DiagnosticCode, message: str) -> Diagnostic {
     Diagnostic { range, code, message: message.clone(), help: .None }
 }

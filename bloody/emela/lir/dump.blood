@@ -207,7 +207,7 @@ priv fn Printer.term(p: Printer, mut w: Writer, t: emela.lir.Term) {
         .Recur(args) => "recur(${p.operands(args)})"
         .Defect(msg, at) => match at {
             .None => "defect(${p.operand(msg)})"
-            .Some(loc) => "defect(${p.operand(msg)}) at ${rsfmt.debug_str(loc)}"
+            .Some(loc) => "defect(${p.operand(msg)}) at ${bdebug_fmt.debug_str(loc)}"
         }
         .Unwind => "unwind"
         .Unreachable => "unreachable"
@@ -519,7 +519,7 @@ pub fn const_text(c: emela.lir.Const) -> str {
             s
         }
         .Bool(b) => if b { "true" } else { "false" }
-        .String(s) => rsfmt.debug_str(s)
+        .String(s) => bdebug_fmt.debug_str(s)
         .Unit => "()"
     }
 }
@@ -527,14 +527,14 @@ pub fn const_text(c: emela.lir.Const) -> str {
 /// `"console.log"`, `"env", "sin"`, `bundled "std/clock.mjs", "now"`, `file "/app/x.mjs", "f"`.
 priv fn host_ref(host: emela.core.HostRef) -> str {
     match host {
-        .Global(name) => rsfmt.debug_str(name)
+        .Global(name) => bdebug_fmt.debug_str(name)
         .Import { module, name } => {
             let m: str = match module {
-                .Named(x) => rsfmt.debug_str(x)
-                .File(path) => "file ${rsfmt.debug_str(path)}"
-                .Bundled(path) => "bundled ${rsfmt.debug_str(path)}"
+                .Named(x) => bdebug_fmt.debug_str(x)
+                .File(path) => "file ${bdebug_fmt.debug_str(path)}"
+                .Bundled(path) => "bundled ${bdebug_fmt.debug_str(path)}"
             }
-            "$m, ${rsfmt.debug_str(name)}"
+            "$m, ${bdebug_fmt.debug_str(name)}"
         }
     }
 }

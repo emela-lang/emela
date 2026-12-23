@@ -63,7 +63,7 @@ priv fn repo(rest: str) -> str needs { std.sys.Fs } {
 /// of the handler applied to them; the requirements keep them.
 test "declaration" {
     provide { std.sys.Host } {
-        snapshot.check(snap("declaration"), repo(""))
+        binsta.check(snap("declaration"), repo(""))
     }
 }
 
@@ -73,7 +73,7 @@ test "declaration" {
 /// are instantiated (`[type.rules]`).
 test "items_of_with" {
     provide { std.sys.Host } {
-        snapshot.check(snap("items_of_with"), repo(r#"
+        binsta.check(snap("items_of_with"), repo(r#"
 fn count() -> Int uses { State[Int] } { (use State[Int]).get() }
 
 fn names() -> List[String] uses { State[List[String]] } { (use State[List[String]]).get() }
@@ -118,7 +118,7 @@ fn written_with_args() { with Constant[Int](value: 0) { count() } }
 /// generalized with it (`[effect.with]`).
 test "generalized" {
     provide { std.sys.Host } {
-        snapshot.check(snap("generalized"), repo(r#"
+        binsta.check(snap("generalized"), repo(r#"
 fn peek() { with x = Pass { x.get() } }
 
 fn use_peek() -> Int uses { State[Int] } { peek() }
@@ -132,7 +132,7 @@ fn use_peek() -> Int uses { State[Int] } { peek() }
 /// arguments come from how its capability is used.
 test "not_determined" {
     provide { std.sys.Host } {
-        snapshot.check(snap("not_determined"), repo(r#"
+        binsta.check(snap("not_determined"), repo(r#"
 handler Fixed: State[Int] {
   fn get() { 0 }
   fn set(value) { () }
@@ -188,7 +188,7 @@ fn bound_may_override() { with Fixed, x = Pass { x.get() + 1 } }
 /// them (`[effect.layer]`); otherwise E4107.
 test "layers" {
     provide { std.sys.Host } {
-        snapshot.check(snap("layers"), repo(r#"
+        binsta.check(snap("layers"), repo(r#"
 layer AppTest {
   InMemoryRepo[UserId, User]
   Constant(value: 0)
@@ -209,7 +209,7 @@ fn main() { State.run([], || with AppTest { count() }) }
 /// arguments of init and from the underlying effect of the label.
 test "labels" {
     provide { std.sys.Host } {
-        snapshot.check(snap("labels"), repo(r#"
+        binsta.check(snap("labels"), repo(r#"
 effect Hits of State[Int]
 
 effect Names of State[List[String]]
@@ -232,7 +232,7 @@ fn from_init() { with Names by Constant(value: ["a"]) { names() } }
 /// (E1213), and building the value with other type arguments in init (E3001).
 test "declaration_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("declaration_errors"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("declaration_errors"), emela.types.tests.handlers.render_items(r#"
 import Std.State.{State}
 
 effect Logger {
@@ -311,7 +311,7 @@ handler Generic: State {
 /// them (E3101), and unmet bounds (E3302).
 test "item_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("item_errors"), repo(r#"
+        binsta.check(snap("item_errors"), repo(r#"
 handler Fixed: State[Int] {
   fn get() { 0 }
   fn set(value) { () }
@@ -336,7 +336,7 @@ fn mismatch() { with Constant[Int](value: "a") { () } }
 /// are placed with the item's type arguments once solved (`[type.rules]`).
 test "same_group" {
     provide { std.sys.Host } {
-        snapshot.check(snap("same_group"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("same_group"), emela.types.tests.handlers.render_items(r#"
 import Std.State.{State}
 
 handler Pass[S]: State[S] {

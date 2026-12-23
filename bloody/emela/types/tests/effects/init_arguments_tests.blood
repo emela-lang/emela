@@ -13,7 +13,7 @@ priv fn snap(name: str) -> str {
 /// (`[effect.label]`).
 test "init_arguments_are_evaluated_outside_the_with" {
     provide { std.sys.Host } {
-        snapshot.check(snap("init_arguments_are_evaluated_outside_the_with"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("init_arguments_are_evaluated_outside_the_with"), emela.types.tests.effects.render_handlers(r#"
 effect Config {
   fn url() -> String
 }
@@ -62,7 +62,7 @@ fn main() {
 /// is E4301, with the help to list the handler after the layer.
 test "layer_arguments_are_pure" {
     provide { std.sys.Host } {
-        snapshot.check(snap("layer_arguments_are_pure"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("layer_arguments_are_pure"), emela.types.tests.effects.render_handlers(r#"
 effect Config {
   fn url() -> String
 }
@@ -101,7 +101,7 @@ fn main() {
 /// parameters of init need types (E3006).
 test "init_argument_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("init_argument_errors"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("init_argument_errors"), emela.types.tests.effects.render_effects(r#"
 effect Kv {
   fn get(key: String) -> String
 }
@@ -151,7 +151,7 @@ fn f() {
 /// handler value, so it is not E4005; constructing the value outside init still is.
 test "init_arguments_do_not_construct" {
     provide { std.sys.Host } {
-        snapshot.check(snap("init_arguments_do_not_construct"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("init_arguments_do_not_construct"), emela.types.tests.effects.render_effects(r#"
 effect Kv {
   fn get(key: String) -> String
 }
@@ -176,7 +176,7 @@ fn bad() {
 /// (no parameter type holds it), and a closure that captures one can.
 test "capabilities_in_init_arguments" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capabilities_in_init_arguments"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("capabilities_in_init_arguments"), emela.types.tests.effects.render_effects(r#"
 effect Config {
   fn url() -> String
 }
@@ -213,7 +213,7 @@ fn value() {
 /// no other item has arguments.
 test "layer_items_need_init_arguments" {
     provide { std.sys.Host } {
-        snapshot.check(snap("layer_items_need_init_arguments"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("layer_items_need_init_arguments"), emela.types.tests.effects.render_effects(r#"
 effect Kv {
   fn get(key: String) -> String
 }
@@ -252,7 +252,7 @@ fn main() {
 /// `resume` written in them does not make the operation resume later.
 test "overridden_init_arguments_do_not_run" {
     provide { std.sys.Host } {
-        snapshot.check(snap("overridden_init_arguments_do_not_run"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("overridden_init_arguments_do_not_run"), emela.types.tests.effects.render_effects(r#"
 effect Clock {
   suspend fn wait() -> Int
   fn now() -> Int

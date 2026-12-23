@@ -19,7 +19,7 @@
 ///   `:`, with the form to write (E1101, `[grammar.expr]`).
 namespace emela.syntax.validation
 
-pub fn validate(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Vec<emela.syntax.Diagnostic> {
+pub fn validate(t: bcst.Tree, root: emela.syntax.SyntaxNode) -> Vec<emela.syntax.Diagnostic> {
     let diagnostics: Vec<emela.syntax.Diagnostic> = []
     walk(t, root, mut diagnostics)
     future_reserved_names(t, root, mut diagnostics)
@@ -35,7 +35,7 @@ priv const RESERVED_FROM_0_30: [str; 7] = ["finally", "break", "continue", "for"
 /// case, so only a `LOWER_NAME` token can be one. `for` in the old impl head
 /// `impl Show for User` is the parser's marker of that head, not a name: E1402 reports it, and
 /// W1001 does not.
-priv fn future_reserved_names(t: cst.Tree, root: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn future_reserved_names(t: bcst.Tree, root: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     for token in root.descendant_tokens(t) {
         if token.kind(t) != .LowerName {
             continue
@@ -56,7 +56,7 @@ priv fn future_reserved_names(t: cst.Tree, root: emela.syntax.SyntaxNode, mut ou
     }
 }
 
-priv fn walk(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn walk(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let kind = node.kind(t)
     if kind == .Binding {
         let children = node.children(t)
@@ -124,7 +124,7 @@ priv fn walk(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.synt
         }
         .ImplDecl => {
             if emela.syntax.rewrite.old_impl_head(t, node) is .Some(head) {
-                let old = rsfmt.split_whitespace(t.text()[head.range.start.to_u64()..head.range.end.to_u64()])
+                let old = bdebug_fmt.split_whitespace(t.text()[head.range.start.to_u64()..head.range.end.to_u64()])
                 error(mut out, head.range, .OldImplHead, "write `${head.head}` instead of `${std.text.join(old, " ")}`")
             }
         }
@@ -177,12 +177,12 @@ priv fn walk(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.synt
 /// shorthand `i:`, and anything else gets the placeholder `name:`, which is not a guess from the
 /// element. A type name followed by `[` as the initial value (`xs: List[Int]`) is a type written
 /// where the value goes: the parser stopped at `[`, and the help is the one of E2106.
-priv fn loop_param(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn loop_param(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     if first_token_of_kind(t, node, .LowerName) is .Some(name) {
         if child_kind(t, node, .Error) is .Some(brackets) {
             let start = brackets.text_range(t).start
             out.push(emela.syntax.Diagnostic {
-                range: cst.TextRange.at(start, 1),
+                range: bcst.TextRange.at(start, 1),
                 code: .ExpectedToken,
                 message: "expected `)`",
                 help: .Some(loop_init_type_help(name.text(t))),
@@ -209,7 +209,7 @@ priv fn loop_param(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emel
         }
         range = match next {
             .Some(tok) => tok.text_range(t)
-            .None => cst.TextRange.empty(ft.text_range(t).end)
+            .None => bcst.TextRange.empty(ft.text_range(t).end)
         }
         message = "expected `:`"
     }
@@ -228,17 +228,17 @@ pub fn loop_init_type_help(name: str) -> str {
 }
 
 /// From `fn` to the end of the parameter list of the old form of an anonymous function.
-priv fn old_lambda_head(t: cst.Tree, node: emela.syntax.SyntaxNode) -> cst.TextRange {
+priv fn old_lambda_head(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bcst.TextRange {
     let start = node.text_range(t).start
     let end = match child_kind(t, node, .ParamList) {
         .Some(l) => l.text_range(t).end
         .None => node.text_range(t).end
     }
-    cst.TextRange.new(start, end)
+    bcst.TextRange.new(start, end)
 }
 
 /// The child nodes that are not ERROR.
-priv fn statements(t: cst.Tree, block: emela.syntax.SyntaxNode) -> Vec<emela.syntax.SyntaxNode> {
+priv fn statements(t: bcst.Tree, block: emela.syntax.SyntaxNode) -> Vec<emela.syntax.SyntaxNode> {
     let out: Vec<emela.syntax.SyntaxNode> = []
     for n in block.children(t) {
         if n.kind(t) != .Error {
@@ -251,7 +251,7 @@ priv fn statements(t: cst.Tree, block: emela.syntax.SyntaxNode) -> Vec<emela.syn
 /// E1112: the value of an anonymous function written as a statement before the last one is
 /// discarded (`[fn.block]`). A line that starts with `||` starts such a function
 /// (`[lex.continuation]`), so the help names the way to continue a line with the logical or.
-priv fn unused_lambdas(t: cst.Tree, block: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn unused_lambdas(t: bcst.Tree, block: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let stmts = statements(t, block)
     if stmts.is_empty() {
         return
@@ -278,7 +278,7 @@ priv fn unused_lambdas(t: cst.Tree, block: emela.syntax.SyntaxNode, mut out: Vec
 /// E1212 and E1213: what a top-level fn can have and a local fn cannot (`[fn.local]`). Each is
 /// reported where it is written; type parameters are E1213, which names type parameters where
 /// they cannot be written.
-priv fn local_fn_modifiers(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn local_fn_modifiers(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     for element in node.children_with_tokens(t) {
         let found: Option<(emela.syntax.DiagnosticCode, str)> = match element.kind(t) {
             .Annotation => .Some((.LocalFnModifier, "a local function cannot have attributes"))
@@ -296,7 +296,7 @@ priv fn local_fn_modifiers(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: 
 /// E1113: the right side of `x <- R` is not an effect name (`[grammar.lex]`). It is likely a
 /// comparison with a negative value written without the space (`x <- 1` for `x < -1`), so the
 /// help shows that comparison built from what was written.
-priv fn effect_alias(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn effect_alias(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let path = child_kind(t, node, .Path)
     let rest = child_kind(t, node, .Error)
     let operand: Option<emela.syntax.SyntaxNode> = .None
@@ -329,7 +329,7 @@ priv fn effect_alias(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<em
 
 /// E1214: a local fn as the last statement of its block is visible to nothing after it, so it can
 /// never be called (`[fn.local]`).
-priv fn unused_local_fn(t: cst.Tree, block: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn unused_local_fn(t: bcst.Tree, block: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let stmts = statements(t, block)
     if stmts.is_empty() {
         return
@@ -351,7 +351,7 @@ priv fn unused_local_fn(t: cst.Tree, block: emela.syntax.SyntaxNode, mut out: Ve
 }
 
 /// Accepts only the expression shapes that correspond to spec 17.6 patterns.
-priv fn binding_target(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn binding_target(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let ok = match node.kind(t) {
         .UnderscoreExpr | .PathExpr | .UnitExpr | .Literal => true
         // `self` and `Self` are not patterns (`[effect.handler]`).
@@ -399,7 +399,7 @@ priv fn binding_target(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<
 }
 
 /// Constraints that depend on where the fn is.
-priv fn fn_decl(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn fn_decl(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let has_body = child_kind(t, node, .BlockExpr).is_some()
     let owner: Option<emela.syntax.SyntaxKind> = .None
     if node.parent(t) is .Some(list) {
@@ -449,7 +449,7 @@ priv fn fn_decl(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.s
 priv const EXTERNAL_LANGUAGES: [str; 3] = ["js", "wasm", "c"]
 
 /// The ANNOT_ARG nodes of an annotation.
-priv fn annot_args(t: cst.Tree, annotation: emela.syntax.SyntaxNode) -> Vec<emela.syntax.SyntaxNode> {
+priv fn annot_args(t: bcst.Tree, annotation: emela.syntax.SyntaxNode) -> Vec<emela.syntax.SyntaxNode> {
     let out: Vec<emela.syntax.SyntaxNode> = []
     if child_kind(t, annotation, .AnnotArgList) is .Some(list) {
         for arg in list.children(t) {
@@ -462,7 +462,7 @@ priv fn annot_args(t: cst.Tree, annotation: emela.syntax.SyntaxNode) -> Vec<emel
 }
 
 /// Whether an argument failed to parse (it holds an ERROR node).
-priv fn any_broken(t: cst.Tree, args: Vec<emela.syntax.SyntaxNode>) -> bool {
+priv fn any_broken(t: bcst.Tree, args: Vec<emela.syntax.SyntaxNode>) -> bool {
     for arg in args {
         for n in arg.descendants(t) {
             if n.kind(t) == .Error {
@@ -475,7 +475,7 @@ priv fn any_broken(t: cst.Tree, args: Vec<emela.syntax.SyntaxNode>) -> bool {
 
 /// The shape of a fn's `@external(language, "a")` and `@external(language, "a", "b")` (spec 12.1):
 /// one or two strings after the language name, and one annotation per language.
-priv fn fn_externals(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn fn_externals(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let seen: Vec<str> = []
     for annotation in annotations(t, node, "external") {
         let args = annot_args(t, annotation)
@@ -519,7 +519,7 @@ priv fn fn_externals(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<em
 /// `@export(language, "interface", "name")` (spec 12.7). Unlike `@external`, a fn may have several
 /// for the same language. On `js` the middle argument of the three-argument form is `"default"`
 /// (spec 16.6.2).
-priv fn export(t: cst.Tree, annotation: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn export(t: bcst.Tree, annotation: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let on_fn_with_body = false
     if annotation.parent(t) is .Some(decl) {
         let top = match decl.parent(t) {
@@ -581,7 +581,7 @@ priv fn export(t: cst.Tree, annotation: emela.syntax.SyntaxNode, mut out: Vec<em
 
 /// The text of a string argument without interpolation, as written (escapes are not decoded;
 /// `"default"` has none).
-priv fn string_value(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<str> {
+priv fn string_value(t: bcst.Tree, arg: emela.syntax.SyntaxNode) -> Option<str> {
     let string = child_kind(t, arg, .String)?
     let out = ""
     for k in string.child_tokens(t) {
@@ -593,7 +593,7 @@ priv fn string_value(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<str> {
 }
 
 /// Whether the annotation's name (the token after `@`) is `name`.
-priv fn is_named(t: cst.Tree, annotation: emela.syntax.SyntaxNode, name: str) -> bool {
+priv fn is_named(t: bcst.Tree, annotation: emela.syntax.SyntaxNode, name: str) -> bool {
     match first_token_of_kind(t, annotation, .LowerName) {
         .Some(k) => k.text(t) == name
         .None => false
@@ -601,7 +601,7 @@ priv fn is_named(t: cst.Tree, annotation: emela.syntax.SyntaxNode, name: str) ->
 }
 
 /// The name of an annotation argument that is a bare name (`js`).
-priv fn annot_name(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<str> {
+priv fn annot_name(t: bcst.Tree, arg: emela.syntax.SyntaxNode) -> Option<str> {
     if arg.first_child(t).is_some() || has_token(t, arg, .Colon) {
         return .None
     }
@@ -613,7 +613,7 @@ priv fn annot_name(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<str> {
 
 /// Whether the annotation argument is just a string: `.Some(true)` without interpolation,
 /// `.Some(false)` with it, `.None` if it is not a string.
-priv fn annot_string(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<bool> {
+priv fn annot_string(t: bcst.Tree, arg: emela.syntax.SyntaxNode) -> Option<bool> {
     if has_token(t, arg, .LowerName) {
         return .None
     }
@@ -621,18 +621,18 @@ priv fn annot_string(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<bool> 
     .Some(child_kind(t, string, .Interp).is_none())
 }
 
-priv fn missing_body(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn missing_body(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     error(mut out, name_or(t, node), .MissingBody, "this function needs a body")
 }
 
-priv fn is_external(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+priv fn is_external(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     has_annotation(t, node, "external")
 }
 
 /// Only a built-in handler (`@intrinsic`, `[kw.annotation]`) leaves out its body and the block of
 /// its init. Elsewhere the missing `{` is reported as the parser reported it before it read
 /// handlers without a body.
-priv fn missing_handler_bodies(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
+priv fn missing_handler_bodies(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<emela.syntax.Diagnostic>) {
     let top = match node.parent(t) {
         .None => true
         .Some(pp) => pp.kind(t) != .ItemList
@@ -641,22 +641,22 @@ priv fn missing_handler_bodies(t: cst.Tree, node: emela.syntax.SyntaxNode, mut o
         return
     }
     let .Some(list) = child_kind(t, node, .ItemList) else {
-        error(mut out, cst.TextRange.empty(node.text_range(t).end), .ExpectedToken, "expected `{`")
+        error(mut out, bcst.TextRange.empty(node.text_range(t).end), .ExpectedToken, "expected `{`")
         return
     }
     for init in list.children(t) {
         if init.kind(t) == .HandlerInit && child_kind(t, init, .BlockExpr).is_none() {
-            error(mut out, cst.TextRange.empty(init.text_range(t).end), .ExpectedToken, "expected `{`")
+            error(mut out, bcst.TextRange.empty(init.text_range(t).end), .ExpectedToken, "expected `{`")
         }
     }
 }
 
-priv fn has_annotation(t: cst.Tree, node: emela.syntax.SyntaxNode, name: str) -> bool {
+priv fn has_annotation(t: bcst.Tree, node: emela.syntax.SyntaxNode, name: str) -> bool {
     !annotations(t, node, name).is_empty()
 }
 
 /// The child annotations of `node` that hold a lower name `name`.
-priv fn annotations(t: cst.Tree, node: emela.syntax.SyntaxNode, name: str) -> Vec<emela.syntax.SyntaxNode> {
+priv fn annotations(t: bcst.Tree, node: emela.syntax.SyntaxNode, name: str) -> Vec<emela.syntax.SyntaxNode> {
     let out: Vec<emela.syntax.SyntaxNode> = []
     for c in node.children(t) {
         if c.kind(t) != .Annotation {
@@ -672,7 +672,7 @@ priv fn annotations(t: cst.Tree, node: emela.syntax.SyntaxNode, name: str) -> Ve
     out
 }
 
-pub fn child_kind(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxNode> {
+pub fn child_kind(t: bcst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxNode> {
     for c in node.children(t) {
         if c.kind(t) == kind {
             return .Some(c)
@@ -682,7 +682,7 @@ pub fn child_kind(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax
 }
 
 /// The first child token of `kind`.
-pub fn first_token_of_kind(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
+pub fn first_token_of_kind(t: bcst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
     for k in node.child_tokens(t) {
         if k.kind(t) == kind {
             return .Some(k)
@@ -692,7 +692,7 @@ pub fn first_token_of_kind(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: eme
 }
 
 /// The range to report on. A whole declaration is long, so use its name token if it has one.
-priv fn name_or(t: cst.Tree, node: emela.syntax.SyntaxNode) -> cst.TextRange {
+priv fn name_or(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bcst.TextRange {
     for k in node.child_tokens(t) {
         if k.kind(t) is .LowerName | .TypeName | .UpperName {
             return k.text_range(t)
@@ -701,7 +701,7 @@ priv fn name_or(t: cst.Tree, node: emela.syntax.SyntaxNode) -> cst.TextRange {
     node.text_range(t)
 }
 
-priv fn has_token(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> bool {
+priv fn has_token(t: bcst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> bool {
     for e in node.raw.children_with_tokens(t) {
         if e.kind(t) == kind.to_raw() {
             return true
@@ -710,7 +710,7 @@ priv fn has_token(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax
     false
 }
 
-priv fn error(mut out: Vec<emela.syntax.Diagnostic>, range: cst.TextRange, code: emela.syntax.DiagnosticCode, message: str) {
+priv fn error(mut out: Vec<emela.syntax.Diagnostic>, range: bcst.TextRange, code: emela.syntax.DiagnosticCode, message: str) {
     out.push(emela.syntax.Diagnostic.new(range, code, message))
 }
 

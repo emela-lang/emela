@@ -17,7 +17,7 @@ Triaged by the refactoring pass at the end of M1.
 
 ## Rejected
 
-- A read-only service for the tree (`needs { Source }`) instead of the `t: cst.Tree`
+- A read-only service for the tree (`needs { Source }`) instead of the `t: bcst.Tree`
   parameter: every printer function would name the service in its signature instead of taking
   `t`, and the body still needs the tree as a value for every `node.kind(t)`, so it would fetch it
   from the service first. Nothing gets shorter, and the printer is on the hot path.
@@ -29,11 +29,11 @@ Triaged by the refactoring pass at the end of M1.
 
 ## Cross-package proposals
 
-- `Comments` keys are raw `u32` text offsets. A refined offset type belongs in `pkg/cst`
-  (`TextRange.start`/`end` and `SyntaxToken.text_range` would return it), and `pkg/line_index`
-  and the driver would follow. The change starts in `pkg/cst`.
+- `Comments` keys are raw `u32` text offsets. A refined offset type belongs in `pkg/bcst`
+  (`TextRange.start`/`end` and `SyntaxToken.text_range` would return it), and `pkg/bline_index`
+  and the driver would follow. The change starts in `pkg/bcst`.
 - `Lay.AlignedArms` carries a `Vec<ArmDoc>`, which `pretty` clones each time it forces the thunk
-  (during every fit test). Thunks forced by view (`force(t: view Self, ..)` in `pretty.Thunk`,
-  `pkg/pretty`) would make that free. Outside `pkg/pretty` (its own `Static` and test `Probe`),
-  `emela/fmt` is the only implementer of `pretty.Thunk`, so the change touches `pkg/pretty`, its
+  (during every fit test). Thunks forced by view (`force(t: view Self, ..)` in `bpretty.Thunk`,
+  `pkg/bpretty`) would make that free. Outside `pkg/bpretty` (its own `Static` and test `Probe`),
+  `emela/fmt` is the only implementer of `bpretty.Thunk`, so the change touches `pkg/bpretty`, its
   README and `printer.blood`.

@@ -13,28 +13,28 @@ priv fn items_of(src: str) -> Items needs { std.r#test.Asserts } {
     Items { parse, items }
 }
 
-priv fn text(k: Option<emela.syntax.SyntaxToken>, t: cst.Tree) -> str {
+priv fn text(k: Option<emela.syntax.SyntaxToken>, t: bcst.Tree) -> str {
     match k {
         .Some(x) => x.text(t).to_owned()
         .None => ""
     }
 }
 
-priv fn node_text(n: Option<emela.syntax.SyntaxNode>, t: cst.Tree) -> str {
+priv fn node_text(n: Option<emela.syntax.SyntaxNode>, t: bcst.Tree) -> str {
     match n {
         .Some(x) => x.text(t).to_owned()
         .None => ""
     }
 }
 
-priv fn path_text(p: Option<Path>, t: cst.Tree) -> str {
+priv fn path_text(p: Option<Path>, t: bcst.Tree) -> str {
     match p {
         .Some(x) => x.syntax.text(t).to_owned()
         .None => ""
     }
 }
 
-priv fn token_texts(ks: Vec<emela.syntax.SyntaxToken>, t: cst.Tree) -> Vec<str> {
+priv fn token_texts(ks: Vec<emela.syntax.SyntaxToken>, t: bcst.Tree) -> Vec<str> {
     let out: Vec<str> = []
     for k in ks {
         out.push(k.text(t).to_owned())

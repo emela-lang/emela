@@ -90,7 +90,7 @@ test "型" {
             "fn() -> () uses { Quiet, R }",
             "fn() -> () uses { R, Quiet, Http.Client }",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__型.snap", dump_all(cases, .Type))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__型.snap", dump_all(cases, .Type))
     }
 }
 
@@ -107,7 +107,7 @@ test "型のエラー" {
             "fn() -> A uses { Io, 1 }",
             "42",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__型のエラー.snap", dump_all(cases, .Type))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__型のエラー.snap", dump_all(cases, .Type))
     }
 }
 
@@ -124,7 +124,7 @@ test "capability_の型" {
             "use",
             "use 1",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__capability_の型.snap", dump_all(cases, .Type))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__capability_の型.snap", dump_all(cases, .Type))
     }
 }
 
@@ -155,7 +155,7 @@ test "パターン" {
             "[x, ..]",
             "[[a, b], (c, d)]",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__パターン.snap", dump_all(cases, .Pattern))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__パターン.snap", dump_all(cases, .Pattern))
     }
 }
 
@@ -173,7 +173,7 @@ test "パターンのエラー" {
             "[1 2]",
             "+",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__パターンのエラー.snap", dump_all(cases, .Pattern))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__パターンのエラー.snap", dump_all(cases, .Pattern))
     }
 }
 
@@ -203,7 +203,7 @@ test "式" {
             "[x, y, ..rest]",
             "[x, ..List.tail(xs)]",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__式.snap", dump_all(cases, .Expr))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__式.snap", dump_all(cases, .Expr))
     }
 }
 
@@ -223,7 +223,7 @@ test "式のエラー" {
             "(a,)",
             "1 + ) + 2",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__式のエラー.snap", dump_all(cases, .Expr))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__式のエラー.snap", dump_all(cases, .Expr))
     }
 }
 
@@ -238,7 +238,7 @@ test "ブロックと文" {
             "{\n  a = (10 -\n    1)\n  b = (10 +\n    1)\n}",
             "{}",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__ブロックと文.snap", dump_all(cases, .Block))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__ブロックと文.snap", dump_all(cases, .Block))
     }
 }
 
@@ -254,7 +254,7 @@ test "ブロックと文のエラー" {
             "{\n  a = 1",
             "{\n  a = 10 -\n    1\n  b = 10 +\n    1\n}",
         ]
-        snapshot.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__ブロックと文のエラー.snap", dump_all(cases, .Block))
+        binsta.check("$GRAMMAR_SNAPSHOTS/emela_syntax__parser__grammar__tests__ブロックと文のエラー.snap", dump_all(cases, .Block))
     }
 }
 

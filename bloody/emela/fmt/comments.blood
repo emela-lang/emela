@@ -34,7 +34,7 @@ priv fn is_comment_kind(k: emela.syntax.SyntaxKind) -> bool {
     k is .Comment | .DocComment
 }
 
-pub fn Comments.new(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Comments {
+pub fn Comments.new(t: bcst.Tree, root: emela.syntax.SyntaxNode) -> Comments {
     let comments = Comments { leading: Map.new(), trailing: Map.new(), eof: root.text_range(t).end }
     let prev: Option<u32> = .None
     let newlines: u64 = 0
@@ -45,7 +45,7 @@ pub fn Comments.new(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Comments {
             .Whitespace => {}
             .Newline | .NewlineCont => newlines += 1
             .Comment | .DocComment => {
-                let text = rsfmt.trim_end(token.text(t)).clone()
+                let text = bdebug_fmt.trim_end(token.text(t)).clone()
                 if prev is .Some(p) && newlines == 0 && items.is_empty() {
                     let list = comments.trailing.remove(p) ?? []
                     list.push(text)
@@ -82,7 +82,7 @@ priv fn Comments.flush(mut c: Comments, at: u32, mut items: Vec<Leading>, newlin
 }
 
 /// Later calls for the same token return nothing.
-pub fn Comments.take_leading(mut c: Comments, t: cst.Tree, token: emela.syntax.SyntaxToken) -> Vec<Leading> {
+pub fn Comments.take_leading(mut c: Comments, t: bcst.Tree, token: emela.syntax.SyntaxToken) -> Vec<Leading> {
     c.leading.remove(token.text_range(t).start) ?? []
 }
 
@@ -93,7 +93,7 @@ pub fn Comments.take_leading_eof(mut c: Comments) -> Vec<Leading> {
 }
 
 /// Does not claim them.
-pub fn Comments.has_leading_comment(c: Comments, t: cst.Tree, token: emela.syntax.SyntaxToken) -> bool {
+pub fn Comments.has_leading_comment(c: Comments, t: bcst.Tree, token: emela.syntax.SyntaxToken) -> bool {
     let .Some(items) = c.leading.get_view(token.text_range(t).start) else {
         return false
     }
@@ -105,7 +105,7 @@ pub fn Comments.has_leading_comment(c: Comments, t: cst.Tree, token: emela.synta
     false
 }
 
-pub fn Comments.take_trailing(mut c: Comments, t: cst.Tree, token: emela.syntax.SyntaxToken) -> Vec<str> {
+pub fn Comments.take_trailing(mut c: Comments, t: bcst.Tree, token: emela.syntax.SyntaxToken) -> Vec<str> {
     c.trailing.remove(token.text_range(t).start) ?? []
 }
 
@@ -130,7 +130,7 @@ pub fn Comments.finish(move c: Comments) fails { emela.fmt.FormatError } {
 
 /// Whether a comment sits outside every block and arm list. Blocks print the newline after
 /// their own comments, so turning an outer separator into a space cannot break them.
-pub fn has_comments_outside_blocks(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+pub fn has_comments_outside_blocks(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     for comment in node.descendant_tokens(t) {
         if !is_comment_kind(comment.kind(t)) {
             continue
@@ -153,7 +153,7 @@ pub fn has_comments_outside_blocks(t: cst.Tree, node: emela.syntax.SyntaxNode) -
 }
 
 /// Excludes comments before the first token and after the last one.
-pub fn has_comments(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+pub fn has_comments(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     for k in node.descendant_tokens(t) {
         if is_comment_kind(k.kind(t)) {
             return true

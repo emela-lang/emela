@@ -2,7 +2,7 @@
 /// (`x = Some(y)`), and expressions hold patterns in bindings, arms and parameters.
 namespace emela.resolve.resolver
 
-pub fn Lower.opt_expr(mut lw: Lower, t: cst.Tree, expr: Option<emela.syntax.ast.Expr>, range: cst.TextRange) -> emela.resolve.hir.ExprId {
+pub fn Lower.opt_expr(mut lw: Lower, t: bcst.Tree, expr: Option<emela.syntax.ast.Expr>, range: bcst.TextRange) -> emela.resolve.hir.ExprId {
     match expr {
         .Some(e) => lw.expr(t, e.syntax())
         .None => lw.alloc_expr(.Missing, range)
@@ -10,7 +10,7 @@ pub fn Lower.opt_expr(mut lw: Lower, t: cst.Tree, expr: Option<emela.syntax.ast.
 }
 
 /// The `nth` child of `node` that is an expression, if there is one.
-priv fn nth_expr_child(t: cst.Tree, node: emela.syntax.SyntaxNode, nth: u64) -> Option<emela.syntax.SyntaxNode> {
+priv fn nth_expr_child(t: bcst.Tree, node: emela.syntax.SyntaxNode, nth: u64) -> Option<emela.syntax.SyntaxNode> {
     let i: u64 = 0
     for c in node.children(t) {
         if is_expr(c.kind(t)) {
@@ -24,12 +24,12 @@ priv fn nth_expr_child(t: cst.Tree, node: emela.syntax.SyntaxNode, nth: u64) -> 
 }
 
 /// The first child of `node` of `kind`.
-priv fn child_of(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxNode> {
+priv fn child_of(t: bcst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxNode> {
     emela.syntax.ast.child_of_kind(node, t, kind)
 }
 
 /// The first child of `node` that is a path.
-priv fn child_path(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.ast.Path> {
+priv fn child_path(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.ast.Path> {
     match child_of(t, node, .Path) {
         .Some(p) => .Some(emela.syntax.ast.Path { syntax: p })
         .None => .None
@@ -37,7 +37,7 @@ priv fn child_path(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.s
 }
 
 /// `Missing` if absent.
-priv fn Lower.child_expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, nth: u64) -> emela.resolve.hir.ExprId {
+priv fn Lower.child_expr(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode, nth: u64) -> emela.resolve.hir.ExprId {
     match nth_expr_child(t, node, nth) {
         .Some(c) => lw.expr(t, c)
         .None => lw.alloc_expr(.Missing, node.text_range(t))
@@ -47,7 +47,7 @@ priv fn Lower.child_expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNo
 /// Reports postfix `op` (its token `kind`) in a module that does not enable the experimental
 /// feature `option-error-operators` (`[intro.experimental]`). The operator is still lowered,
 /// so that the rest is checked as if the feature were enabled.
-priv fn Lower.check_operator_enabled(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind, op: str) {
+priv fn Lower.check_operator_enabled(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind, op: str) {
     if lw.r.is_core(lw.module) || lw.r.has_feature(lw.module, emela.resolve.OPTION_ERROR_OPERATORS) {
         return
     }
@@ -59,7 +59,7 @@ priv fn Lower.check_operator_enabled(mut lw: Lower, t: cst.Tree, node: emela.syn
 /// The `T` of `e?T?` (`[error.escape]`), resolved as an error of a fails clause. A type
 /// parameter is not an error type there (E2106): which error it stands for is not known
 /// where the escape runs. `.None` for `e?`.
-priv fn Lower.rejoin_error(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
+priv fn Lower.rejoin_error(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Option<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
     let name_node: Option<emela.syntax.SyntaxNode> = .None
     for c in node.children(t) {
         if c.kind(t) is .Path | .TypeVar {
@@ -90,14 +90,14 @@ priv fn Lower.rejoin_error(mut lw: Lower, t: cst.Tree, node: emela.syntax.Syntax
     .Some((res, lw.span(range)))
 }
 
-pub fn Lower.block(mut lw: Lower, t: cst.Tree, block: emela.syntax.ast.BlockExpr) -> emela.resolve.hir.ExprId {
+pub fn Lower.block(mut lw: Lower, t: bcst.Tree, block: emela.syntax.ast.BlockExpr) -> emela.resolve.hir.ExprId {
     lw.expr(t, block.syntax)
 }
 
 /// The body of an fn of an impl or a handler, which starts with the bindings of its parameter
 /// patterns (`lets`, from `pattern_params`): `fn f(p) body` is `fn f(t) { p = t; body }`
 /// (`[fn.decl]`).
-pub fn Lower.fn_body(mut lw: Lower, t: cst.Tree, block: emela.syntax.ast.BlockExpr, move lets: Vec<emela.resolve.hir.Stmt>) -> emela.resolve.hir.ExprId {
+pub fn Lower.fn_body(mut lw: Lower, t: bcst.Tree, block: emela.syntax.ast.BlockExpr, move lets: Vec<emela.resolve.hir.Stmt>) -> emela.resolve.hir.ExprId {
     let body = lw.block(t, block)
     if !lets.is_empty() {
         // The body of an fn is a block.
@@ -120,7 +120,7 @@ priv fn Lower.prepend_to_block(mut lw: Lower, expr: emela.resolve.hir.ExprId, mo
     .None
 }
 
-pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprId {
+pub fn Lower.expr(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprId {
     let range = node.text_range(t)
     let kind: emela.resolve.hir.ExprKind = match node.kind(t) {
         .Literal => {
@@ -220,7 +220,7 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
             while after.starts_with("use") {
                 after = after[3..].clone()
             }
-            lw.uses.push(DeprecatedUse { expr: id, range, effect: rsfmt.trim(after).clone(), form: .Value })
+            lw.uses.push(DeprecatedUse { expr: id, range, effect: bdebug_fmt.trim(after).clone(), form: .Value })
             return id
         }
         .FailExpr => {
@@ -274,7 +274,7 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
             .Escape { expr, arms }
         }
         .WithExpr => {
-            let items: Vec<(emela.resolve.hir.WithItem, Option<(str, cst.TextRange)>)> = []
+            let items: Vec<(emela.resolve.hir.WithItem, Option<(str, bcst.TextRange)>)> = []
             for c in node.children(t) {
                 if lw.with_item(t, c) is .Some(item) {
                     items.push(item)
@@ -328,7 +328,7 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
     lw.alloc_expr(kind, range)
 }
 
-priv fn Lower.block_body(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Block {
+priv fn Lower.block_body(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Block {
     let stmts: Vec<emela.resolve.hir.Stmt> = []
     let children: Vec<emela.syntax.SyntaxNode> = []
     for c in node.children(t) {
@@ -362,7 +362,7 @@ priv fn Lower.block_body(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNo
 
 /// `x <- E[args]` (`[effect.use]`). Binds x for the rest of the block. It adds no statement:
 /// each reference to x becomes its own `use E` (the program's `alias_uses`).
-priv fn Lower.effect_alias(mut lw: Lower, t: cst.Tree, alias: emela.syntax.ast.EffectAlias) {
+priv fn Lower.effect_alias(mut lw: Lower, t: bcst.Tree, alias: emela.syntax.ast.EffectAlias) {
     let node = alias.syntax
     // A right side that is not an effect name is reported by syntax validation (E1113);
     // name resolution does not report it again.
@@ -384,7 +384,7 @@ priv fn Lower.effect_alias(mut lw: Lower, t: cst.Tree, alias: emela.syntax.ast.E
 /// A reference to `local`, if it is an effect alias: its own `use E`, recorded in the program's
 /// `alias_uses`. Anywhere but the receiver of `x.op(...)` or `x.op` it is E4404; it is still
 /// lowered to `use E`, so that type checking goes on.
-priv fn Lower.alias_use(mut lw: Lower, local: emela.resolve.hir.LocalId, range: cst.TextRange, receiver: bool) -> Option<emela.resolve.hir.ExprId> {
+priv fn Lower.alias_use(mut lw: Lower, local: emela.resolve.hir.LocalId, range: bcst.TextRange, receiver: bool) -> Option<emela.resolve.hir.ExprId> {
     let .Some((effect, args)) = lw.effect_aliases.lookup(local) else {
         return .None
     }
@@ -456,7 +456,7 @@ pub fn Lower.report_deprecated_uses(mut lw: Lower) {
 }
 
 /// The handler member `member` opened through `local`, if it is an effect alias (E4404).
-priv fn Lower.member_through_alias(mut lw: Lower, local: emela.resolve.hir.LocalId, range: cst.TextRange, member: str) -> bool {
+priv fn Lower.member_through_alias(mut lw: Lower, local: emela.resolve.hir.LocalId, range: bcst.TextRange, member: str) -> bool {
     let .Some((effect, _)) = lw.effect_aliases.lookup(local) else {
         return false
     }
@@ -471,7 +471,7 @@ priv fn Lower.member_through_alias(mut lw: Lower, local: emela.resolve.hir.Local
 
 /// `pat: ty = value`. The right side is resolved first and the pattern's names are bound
 /// after, so `count = count + 1` works.
-priv fn Lower.binding(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Stmt {
+priv fn Lower.binding(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Stmt {
     let binding = emela.syntax.ast.Binding { syntax: node }
     let ty: Option<emela.resolve.hir.TypeId> = match binding.ty(t) {
         .Some(n) => .Some(lw.lower_type(t, n))
@@ -503,7 +503,7 @@ priv fn Lower.binding(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode)
 /// resolved, so the body can call it, and stays bound to the end of the block. The parameters
 /// are in a scope of their own, inside it, so a parameter of the same name hides it. Type
 /// names resolve in the scope of the enclosing declaration, its type parameters included.
-priv fn Lower.local_fn(mut lw: Lower, t: cst.Tree, f: emela.syntax.ast.LocalFn) -> emela.resolve.hir.Stmt {
+priv fn Lower.local_fn(mut lw: Lower, t: bcst.Tree, f: emela.syntax.ast.LocalFn) -> emela.resolve.hir.Stmt {
     let node = f.syntax
     let name: str = ""
     let range = node.text_range(t)
@@ -544,7 +544,7 @@ priv fn Lower.local_fn(mut lw: Lower, t: cst.Tree, f: emela.syntax.ast.LocalFn) 
 
 /// Arms of match and escape. Each arm pushes a scope; pattern names are visible in the guard
 /// and body.
-priv fn Lower.arms(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, escape: bool) -> Vec<emela.resolve.hir.Arm> {
+priv fn Lower.arms(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode, escape: bool) -> Vec<emela.resolve.hir.Arm> {
     let .Some(list) = child_of(t, node, .MatchArmList) else {
         return []
     }
@@ -593,7 +593,7 @@ priv fn Lower.set_local_kind(mut lw: Lower, local: emela.resolve.hir.LocalId, ki
     }
 }
 
-priv fn Lower.string(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
+priv fn Lower.string(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
     let parts: Vec<emela.resolve.hir.StrPart> = []
     for element in node.children_with_tokens(t) {
         match element {
@@ -628,7 +628,7 @@ priv fn Lower.string(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) 
 }
 
 /// Lowercase and uppercase names in expressions, and `self`.
-priv fn Lower.name_ref(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Res {
+priv fn Lower.name_ref(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Res {
     let .Some(token) = node.first_token(t) else {
         return .Err
     }
@@ -636,7 +636,7 @@ priv fn Lower.name_ref(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode
     lw.value(t, name, range, token.kind(t))
 }
 
-pub fn Lower.value(mut lw: Lower, t: cst.Tree, name: str, range: cst.TextRange, kind: emela.syntax.SyntaxKind) -> emela.resolve.hir.Res {
+pub fn Lower.value(mut lw: Lower, t: bcst.Tree, name: str, range: bcst.TextRange, kind: emela.syntax.SyntaxKind) -> emela.resolve.hir.Res {
     if kind == .SelfKw {
         return match lw.lookup_local("self") {
             .Some(local) => {
@@ -697,7 +697,7 @@ pub fn Lower.value(mut lw: Lower, t: cst.Tree, name: str, range: cst.TextRange, 
 /// A type-name path in an expression or pattern; looks up a constructor. `Email.Email` is the
 /// module's constructor. Using an opaque type's constructor outside its defining module is
 /// reported.
-priv fn Lower.ctor_path(mut lw: Lower, t: cst.Tree, path: emela.syntax.ast.Path, in_pattern: bool) -> emela.resolve.hir.Res {
+priv fn Lower.ctor_path(mut lw: Lower, t: bcst.Tree, path: emela.syntax.ast.Path, in_pattern: bool) -> emela.resolve.hir.Res {
     let segments = path.segments(t)
     if segments.is_empty() {
         return .Err
@@ -768,7 +768,7 @@ priv fn Lower.handler_of_ctor(lw: Lower, def: emela.resolve.hir.DefId) -> Option
 /// init, as a constructor, it is E4014 and resolves to its constructor, as `Self` does, so
 /// that the rest of the init is checked; that is reported by `handler_name_as_value`.
 /// As a constructor pattern inside the outer handler it is E4015.
-priv fn Lower.inner_handler_name(mut lw: Lower, t: cst.Tree, path: emela.syntax.ast.Path, name: str, range: cst.TextRange, in_pattern: bool) -> Option<emela.resolve.hir.Res> {
+priv fn Lower.inner_handler_name(mut lw: Lower, t: bcst.Tree, path: emela.syntax.ast.Path, name: str, range: bcst.TextRange, in_pattern: bool) -> Option<emela.resolve.hir.Res> {
     if in_pattern {
         if !lw.inner_names.contains(name) {
             return .None
@@ -794,7 +794,7 @@ priv fn Lower.inner_handler_name(mut lw: Lower, t: cst.Tree, path: emela.syntax.
 /// its own init. `def` is what `path` resolves to; `range` is the expression, which is the
 /// callee of `call_update` for a record update. Outside the init, a constructor of a
 /// handler is E4005, reported by type inference.
-priv fn Lower.handler_name_as_value(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, path: emela.syntax.ast.Path, range: cst.TextRange) {
+priv fn Lower.handler_name_as_value(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, path: emela.syntax.ast.Path, range: bcst.TextRange) {
     let .Some(init) = lw.init_of else {
         return
     }
@@ -836,7 +836,7 @@ priv fn Lower.handler_name_as_value(mut lw: Lower, t: cst.Tree, def: emela.resol
     lw.error(name_range, .HandlerNameAsValue { handler, deprecated: !inner, update })
 }
 
-priv fn Lower.undefined_ctor(mut lw: Lower, t: cst.Tree, path: emela.syntax.ast.Path, name: str, range: cst.TextRange, in_pattern: bool) {
+priv fn Lower.undefined_ctor(mut lw: Lower, t: bcst.Tree, path: emela.syntax.ast.Path, name: str, range: bcst.TextRange, in_pattern: bool) {
     let handler: Option<emela.resolve.hir.DefId> = match lw.r.lookup(lw.module, .Type, name) {
         .Some(d) => if lw.r.def_kind(d) == .Handler { .Some(d) } else { .None }
         .None => .None
@@ -865,7 +865,7 @@ priv fn Lower.undefined_ctor(mut lw: Lower, t: cst.Tree, path: emela.syntax.ast.
     lw.error(range, .UndefinedName { name: name.clone(), expected: .Constructor, suggestion })
 }
 
-priv fn Lower.call(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
+priv fn Lower.call(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
     let outer = std.mem.replace(mut lw.call_update, .None)
     if lw.init_of.is_some() {
         lw.call_update = call_update(t, node)
@@ -901,7 +901,7 @@ priv fn Lower.call(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) ->
 }
 
 /// The value of the shorthand `name:` of a named argument, short for `name: name`.
-pub fn Lower.punned_value(mut lw: Lower, t: cst.Tree, name: str, range: cst.TextRange) -> emela.resolve.hir.ExprId {
+pub fn Lower.punned_value(mut lw: Lower, t: bcst.Tree, name: str, range: bcst.TextRange) -> emela.resolve.hir.ExprId {
     let res = lw.value(t, name, range, .LowerName)
     if res is .Local(local) {
         lw.note_use_bound(local, false)
@@ -913,7 +913,7 @@ pub fn Lower.punned_value(mut lw: Lower, t: cst.Tree, name: str, range: cst.Text
 }
 
 /// The arguments in an ARG_LIST, and the expression after a trailing `..`.
-priv fn Lower.arg_list(mut lw: Lower, t: cst.Tree, list: emela.syntax.SyntaxNode) -> (Vec<emela.resolve.hir.Arg>, Option<emela.resolve.hir.ExprId>) {
+priv fn Lower.arg_list(mut lw: Lower, t: bcst.Tree, list: emela.syntax.SyntaxNode) -> (Vec<emela.resolve.hir.Arg>, Option<emela.resolve.hir.ExprId>) {
     let args: Vec<emela.resolve.hir.Arg> = []
     let spread: Option<emela.resolve.hir.ExprId> = .None
     for arg in list.children(t) {
@@ -943,7 +943,7 @@ priv fn Lower.arg_list(mut lw: Lower, t: cst.Tree, list: emela.syntax.SyntaxNode
 }
 
 /// The expression of a named argument, or the punned name when there is none.
-priv fn Lower.expr_or_punned(mut lw: Lower, t: cst.Tree, arg: emela.syntax.SyntaxNode, name: str, range: cst.TextRange) -> (emela.resolve.hir.ExprId, bool) {
+priv fn Lower.expr_or_punned(mut lw: Lower, t: bcst.Tree, arg: emela.syntax.SyntaxNode, name: str, range: bcst.TextRange) -> (emela.resolve.hir.ExprId, bool) {
     match nth_expr_child(t, arg, 0) {
         .Some(e) => (lw.expr(t, e), false)
         .None => (lw.punned_value(t, name, range), true)
@@ -951,10 +951,10 @@ priv fn Lower.expr_or_punned(mut lw: Lower, t: cst.Tree, arg: emela.syntax.Synta
 }
 
 /// An item of `with`, with the name it is bound to (`[effect.with]`).
-priv fn Lower.with_item(mut lw: Lower, t: cst.Tree, c: emela.syntax.SyntaxNode) -> Option<(emela.resolve.hir.WithItem, Option<(str, cst.TextRange)>)> {
+priv fn Lower.with_item(mut lw: Lower, t: bcst.Tree, c: emela.syntax.SyntaxNode) -> Option<(emela.resolve.hir.WithItem, Option<(str, bcst.TextRange)>)> {
     let k = c.kind(t)
     if k == .WithBind {
-        let name: Option<(str, cst.TextRange)> = match child_token(t, c, .LowerName) {
+        let name: Option<(str, bcst.TextRange)> = match child_token(t, c, .LowerName) {
             .Some(tok) => .Some(token_name(t, tok))
             .None => .None
         }
@@ -1049,7 +1049,7 @@ priv fn Lower.with_item(mut lw: Lower, t: cst.Tree, c: emela.syntax.SyntaxNode) 
 /// as the right of `by` (`Expected.HandlerOrEffect`): a handler, a layer, an effect, or a handler
 /// member of an effect, of a label or of a capability (`[effect.with]`, `[effect.label]`).
 /// `.None` for a handler member of a capability without the name of the member.
-pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, expected: emela.resolve.Expected) -> Option<Supplied> {
+pub fn Lower.supplied(mut lw: Lower, t: bcst.Tree, s: emela.syntax.ast.Supply, expected: emela.resolve.Expected) -> Option<Supplied> {
     // `fs.Open(path)`: the member is looked up in the effect of the capability by type
     // inference.
     if s.cap_member(t) is .Some(cm) {
@@ -1072,7 +1072,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
         let (mname, mrange) = token_name(t, m)
         let label = emela.resolve.hir.Label { name: mname, span: lw.span(mrange) }
         let args = lw.supply_args(t, s, .Err)
-        let name_span = cst.TextRange.new(cm.cap.text_range(t).start, mrange.end)
+        let name_span = bcst.TextRange.new(cm.cap.text_range(t).start, mrange.end)
         return .Some(Supplied {
             res: .Err
             span: lw.span(s.syntax.text_range(t))
@@ -1097,7 +1097,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
 /// `[effect.handler]`). `res` is what the item names. They are a call of init, not a
 /// construction of the handler value, so a trailing `..` (a record update, spec 5.3) is
 /// E2111.
-pub fn Lower.supply_args(mut lw: Lower, t: cst.Tree, supply: emela.syntax.ast.Supply, res: emela.resolve.hir.Res) -> Option<emela.resolve.hir.SupplyArgs> {
+pub fn Lower.supply_args(mut lw: Lower, t: bcst.Tree, supply: emela.syntax.ast.Supply, res: emela.resolve.hir.Res) -> Option<emela.resolve.hir.SupplyArgs> {
     let list = supply.arg_list(t)?
     let (args, spread) = lw.arg_list(t, list)
     if spread is .Some(base) {
@@ -1168,7 +1168,7 @@ priv fn Lower.update(mut lw: Lower, ctor: emela.resolve.hir.ExprId, move args: V
 
 /// `x.name` is a field or a capability operation; `Module.f` and `Trait.f` are static
 /// references (spec 2.3).
-priv fn Lower.field(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
+priv fn Lower.field(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
     // A type name after `.` is a handler member of a capability (`fs.Open`, `[effect.use]`).
     let name_token: Option<emela.syntax.SyntaxToken> = .None
     for k in node.child_tokens(t) {
@@ -1237,7 +1237,7 @@ priv fn Lower.field(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -
     .Field { base, name: emela.resolve.hir.Label { name, span: lw.span(range) } }
 }
 
-priv fn Lower.binary(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
+priv fn Lower.binary(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
     let lhs = lw.child_expr(t, node, 0)
     let rhs = lw.child_expr(t, node, 1)
     let op: emela.resolve.hir.BinaryOp = .Add
@@ -1282,7 +1282,7 @@ priv fn Lower.check_escape_pat(mut lw: Lower, pat: emela.resolve.hir.PatId) {
     }
 }
 
-pub fn Lower.pat(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, mut binder: Binder) -> emela.resolve.hir.PatId {
+pub fn Lower.pat(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode, mut binder: Binder) -> emela.resolve.hir.PatId {
     let range = node.text_range(t)
     let kind: emela.resolve.hir.PatKind = match node.kind(t) {
         .WildcardPat => .Wild
@@ -1371,7 +1371,7 @@ pub fn Lower.pat(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, mut 
 }
 
 /// `name: pat`, or `name:` (which binds `name`).
-priv fn Lower.field_pat(mut lw: Lower, t: cst.Tree, label: emela.syntax.SyntaxToken, inner: Option<emela.syntax.SyntaxNode>, mut binder: Binder) -> emela.resolve.hir.PatArg {
+priv fn Lower.field_pat(mut lw: Lower, t: bcst.Tree, label: emela.syntax.SyntaxToken, inner: Option<emela.syntax.SyntaxNode>, mut binder: Binder) -> emela.resolve.hir.PatArg {
     let (name, range) = token_name(t, label)
     let pat = match inner {
         .Some(p) => lw.pat(t, p, mut binder)
@@ -1380,12 +1380,12 @@ priv fn Lower.field_pat(mut lw: Lower, t: cst.Tree, label: emela.syntax.SyntaxTo
     emela.resolve.hir.PatArg { label: .Some(emela.resolve.hir.Label { name, span: lw.span(range) }), pat }
 }
 
-priv fn Lower.punned_pat(mut lw: Lower, name: str, range: cst.TextRange, mut binder: Binder) -> emela.resolve.hir.PatId {
+priv fn Lower.punned_pat(mut lw: Lower, name: str, range: bcst.TextRange, mut binder: Binder) -> emela.resolve.hir.PatId {
     let local = lw.bind(mut binder, name, .Binding, range)
     lw.alloc_pat(.Bind(local), range)
 }
 
-priv fn Lower.const_ref(mut lw: Lower, t: cst.Tree, token: emela.syntax.SyntaxToken) -> emela.resolve.hir.Res {
+priv fn Lower.const_ref(mut lw: Lower, t: bcst.Tree, token: emela.syntax.SyntaxToken) -> emela.resolve.hir.Res {
     let (name, range) = token_name(t, token)
     let res = lw.value(t, name, range, .UpperName)
     if res is .Def(def) {
@@ -1400,7 +1400,7 @@ priv fn Lower.const_ref(mut lw: Lower, t: cst.Tree, token: emela.syntax.SyntaxTo
 
 /// The left side of a binding was parsed as an expression, so it is reinterpreted as a
 /// pattern (spec 17.6). Shapes that are not patterns are already reported by the syntax checks.
-priv fn Lower.expr_pat(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, mut binder: Binder) -> emela.resolve.hir.PatId {
+priv fn Lower.expr_pat(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode, mut binder: Binder) -> emela.resolve.hir.PatId {
     let range = node.text_range(t)
     let kind: emela.resolve.hir.PatKind = match node.kind(t) {
         .UnderscoreExpr => .Wild
@@ -1512,12 +1512,12 @@ priv fn Lower.expr_pat(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode
 }
 
 /// The text of a number token with `_` removed.
-priv fn digits_of(t: cst.Tree, k: emela.syntax.SyntaxToken) -> str {
+priv fn digits_of(t: bcst.Tree, k: emela.syntax.SyntaxToken) -> str {
     let raw = k.text(t).to_owned()
     raw.replace("_", "")
 }
 
-priv fn pat_literal(t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.PatKind {
+priv fn pat_literal(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.PatKind {
     let negative = child_token(t, node, .Minus).is_some()
     for k in node.descendant_tokens(t) {
         if k.kind(t) is .Int | .Float {
@@ -1548,7 +1548,7 @@ pub fn is_pat(kind: emela.syntax.SyntaxKind) -> bool {
 
 /// The record update `H(n: 2, ..a)` at `node`, a call, with the range of its callee
 /// (`Lower.call_update`).
-priv fn call_update(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<(cst.TextRange, CallUpdate)> {
+priv fn call_update(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Option<(bcst.TextRange, CallUpdate)> {
     let callee = nth_expr_child(t, node, 0)?
     let list = child_of(t, node, .ArgList)?
     let written: Vec<(Option<str>, str)> = []
@@ -1575,7 +1575,7 @@ priv fn call_update(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<(cst.T
 
 /// The field that the help of E4015 and W4002 reads with `.`: the first one the pattern at
 /// `path` names, or `n`, as in the help that the specification gives (`[diag.list]`).
-priv fn pattern_field(t: cst.Tree, path: emela.syntax.ast.Path) -> str {
+priv fn pattern_field(t: bcst.Tree, path: emela.syntax.ast.Path) -> str {
     let node = path.syntax.parent(t)
     // `Counter(n:)` on the left of `=` is a call whose callee is the path.
     if node is .Some(n) && n.kind(t) == .PathExpr {

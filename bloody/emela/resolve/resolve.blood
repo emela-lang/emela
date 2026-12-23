@@ -57,27 +57,27 @@ pub enum ModRef {
 pub struct Entry<T> {
     pub target: T
     /// The range of the definition's name or of the import's name.
-    pub range: Option<cst.TextRange>
+    pub range: Option<bcst.TextRange>
     /// Brought in by an import; not visible to other modules.
     pub imported: bool
 }
 
 pub struct ModuleScope {
     /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
-    names: [fxmap.FxMap<str, Entry<emela.resolve.hir.DefId>>; 3]
-    pub modules: fxmap.FxMap<str, Entry<ModRef>>
+    names: [bfxhash.FxMap<str, Entry<emela.resolve.hir.DefId>>; 3]
+    pub modules: bfxhash.FxMap<str, Entry<ModRef>>
     /// The variants the module defines, by name, of every enum. The constructor namespace keeps
     /// one of them per name; two enums of one module MAY have variants with the same name
     /// (`[module.resolution]`), and this tells where the unqualified name and `M.V` are
     /// ambiguous (E2114).
-    variants: fxmap.FxMap<str, Vec<emela.resolve.hir.DefId>>
+    variants: bfxhash.FxMap<str, Vec<emela.resolve.hir.DefId>>
 }
 
 priv fn ModuleScope.new() -> ModuleScope {
     ModuleScope {
-        names: [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
-        modules: fxmap.FxMap.new()
-        variants: fxmap.FxMap.new()
+        names: [bfxhash.FxMap.new(), bfxhash.FxMap.new(), bfxhash.FxMap.new()]
+        modules: bfxhash.FxMap.new()
+        variants: bfxhash.FxMap.new()
     }
 }
 
@@ -109,13 +109,13 @@ pub enum DotLeft {
     Trait(emela.resolve.hir.DefId)
     /// An effect, whose handler members are named after `.` (`Files.Open`, `[effect.with]`), and
     /// where its name is written.
-    Effect(emela.resolve.hir.DefId, cst.TextRange)
+    Effect(emela.resolve.hir.DefId, bcst.TextRange)
     /// A module and an effect of the same name (`State`). A handler member of the effect is
     /// named if it has one of that name; otherwise the module's definition.
-    ModuleOrEffect(ModRef, emela.resolve.hir.DefId, cst.TextRange)
+    ModuleOrEffect(ModRef, emela.resolve.hir.DefId, bcst.TextRange)
     /// An enum, whose variants are named after `.` (`Kind.Whitespace`, `[data.enum]`), and where
     /// its name is written. It is looked up only when no module of that name is in scope.
-    Enum(emela.resolve.hir.DefId, cst.TextRange)
+    Enum(emela.resolve.hir.DefId, bcst.TextRange)
 }
 
 pub struct Resolver {
@@ -127,7 +127,7 @@ pub struct Resolver {
     /// Per module, by its index.
     scopes: Vec<ModuleScope>
     /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
-    prelude: [fxmap.FxMap<str, emela.resolve.hir.DefId>; 3]
+    prelude: [bfxhash.FxMap<str, emela.resolve.hir.DefId>; 3]
     /// Trait functions and effect operations, looked up by name.
     members: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>
     /// Effects declared as labels (`effect AuditLog of Console`, issue #255).
@@ -141,7 +141,7 @@ pub struct Resolver {
 }
 
 
-priv fn is_label_effect(t: cst.Tree, item: emela.syntax.ast.Item) -> bool {
+priv fn is_label_effect(t: bcst.Tree, item: emela.syntax.ast.Item) -> bool {
     match item {
         .Effect(e) => e.label(t).is_some()
         _ => false
@@ -259,17 +259,17 @@ pub fn imports(file: emela.syntax.Parse) -> Vec<emela.resolve.Import> {
 }
 
 /// The text and range of a token.
-pub fn token_name(t: cst.Tree, token: emela.syntax.SyntaxToken) -> (str, cst.TextRange) {
+pub fn token_name(t: bcst.Tree, token: emela.syntax.SyntaxToken) -> (str, bcst.TextRange) {
     (token.text(t).to_owned(), token.text_range(t))
 }
 
 /// The first child token of `node` of `kind`.
-pub fn child_token(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
+pub fn child_token(t: bcst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
     emela.syntax.ast.token(node, t, kind)
 }
 
 /// The annotations among the children of `node` (the Rust `children().filter_map(Annotation::cast)`).
-pub fn child_annotations(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Vec<emela.syntax.ast.Annotation> {
+pub fn child_annotations(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Vec<emela.syntax.ast.Annotation> {
     let out: Vec<emela.syntax.ast.Annotation> = []
     for c in node.children(t) {
         if c.kind(t) == .Annotation {
@@ -280,7 +280,7 @@ pub fn child_annotations(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Vec<emel
 }
 
 /// Whether one of the annotations among the children of `node` is `@name`.
-pub fn has_child_annotation(t: cst.Tree, node: emela.syntax.SyntaxNode, name: str) -> bool {
+pub fn has_child_annotation(t: bcst.Tree, node: emela.syntax.SyntaxNode, name: str) -> bool {
     for a in child_annotations(t, node) {
         if a.name(t) is .Some(n) && n.text(t) == name {
             return true
@@ -292,7 +292,7 @@ pub fn has_child_annotation(t: cst.Tree, node: emela.syntax.SyntaxNode, name: st
 priv fn Resolver.new(modules: emela.resolve.ModuleMap, builtins: emela.resolve.BuiltinTable) -> Resolver {
     let program = emela.resolve.hir.Program.new()
     emela.resolve.build_prelude(mut program)
-    let prelude: [fxmap.FxMap<str, emela.resolve.hir.DefId>; 3] = [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
+    let prelude: [bfxhash.FxMap<str, emela.resolve.hir.DefId>; 3] = [bfxhash.FxMap.new(), bfxhash.FxMap.new(), bfxhash.FxMap.new()]
     for def in program.prelude.defs {
         let data = program.defs.at_view(def)
         let ns: Ns = match data.kind {
@@ -350,16 +350,16 @@ pub fn Resolver.reword_since(mut r: Resolver, count: u64, reword: emela.resolve.
     }
 }
 
-pub fn Resolver.error(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, move kind: emela.resolve.DiagnosticKind) {
+pub fn Resolver.error(mut r: Resolver, module: emela.resolve.ModuleId, range: bcst.TextRange, move kind: emela.resolve.DiagnosticKind) {
     r.diagnostics.push(emela.resolve.Diagnostic { file: r.modules.file(module), range: .Some(range), kind })
 }
 
 /// Records into the program's `refs`.
-pub fn Resolver.refer(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, target: emela.resolve.hir.RefTarget) {
+pub fn Resolver.refer(mut r: Resolver, module: emela.resolve.ModuleId, range: bcst.TextRange, target: emela.resolve.hir.RefTarget) {
     r.program.refs.push(emela.resolve.hir.NameRef { span: emela.resolve.hir.Span { module, range }, target })
 }
 
-pub fn Resolver.alloc_def(mut r: Resolver, module: emela.resolve.ModuleId, name: str, range: cst.TextRange, kind: emela.resolve.hir.DefKind, parent: Option<emela.resolve.hir.DefId>) -> emela.resolve.hir.DefId {
+pub fn Resolver.alloc_def(mut r: Resolver, module: emela.resolve.ModuleId, name: str, range: bcst.TextRange, kind: emela.resolve.hir.DefKind, parent: Option<emela.resolve.hir.DefId>) -> emela.resolve.hir.DefId {
     let is_pub = false
     let is_opaque = false
     if parent is .Some(p) && kind == .Ctor {
@@ -382,7 +382,7 @@ pub fn Resolver.alloc_def(mut r: Resolver, module: emela.resolve.ModuleId, name:
 /// errors and handlers with fields. Runs after every item is lowered, since it reads the
 /// resolved type of the first parameter.
 priv fn Resolver.check_fn_field_names(mut r: Resolver) {
-    let found: Vec<(emela.resolve.ModuleId, cst.TextRange, emela.resolve.DiagnosticKind)> = []
+    let found: Vec<(emela.resolve.ModuleId, bcst.TextRange, emela.resolve.DiagnosticKind)> = []
     for def in r.program.items.ids() {
         if fn_named_like_field(r.program, def) is .Some(clash) {
             found.push(clash)
@@ -395,7 +395,7 @@ priv fn Resolver.check_fn_field_names(mut r: Resolver) {
 
 /// E3109 for `def`, if it is such an fn ([[emela.resolve.resolver.Resolver.check_fn_field_names]]):
 /// its module, the range of its name, and the diagnostic.
-priv fn fn_named_like_field(p: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<(emela.resolve.ModuleId, cst.TextRange, emela.resolve.DiagnosticKind)> {
+priv fn fn_named_like_field(p: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<(emela.resolve.ModuleId, bcst.TextRange, emela.resolve.DiagnosticKind)> {
     let .Some(.Fn(f)) = p.items.get_view(def) else {
         return .None
     }
@@ -482,7 +482,7 @@ priv fn Resolver.insert(mut r: Resolver, module: emela.resolve.ModuleId, ns: Ns,
 /// collide with a variant of another enum of the module (`[module.resolution]`): the
 /// namespace keeps the first, and `ModuleScope.variants` keeps both. A variant of the same
 /// enum or any other constructor of that name is a duplicate (E2103).
-priv fn Resolver.insert_variant(mut r: Resolver, module: emela.resolve.ModuleId, owner: emela.resolve.hir.DefId, name: str, def: emela.resolve.hir.DefId, range: cst.TextRange) {
+priv fn Resolver.insert_variant(mut r: Resolver, module: emela.resolve.ModuleId, owner: emela.resolve.hir.DefId, name: str, def: emela.resolve.hir.DefId, range: bcst.TextRange) {
     let other_enum = match r.scopes[module.index()].get(.Ctor, name) {
         .Some(first) => {
             !first.imported && match r.enum_of_variant(first.target) {
@@ -567,7 +567,7 @@ priv struct ItemHead {
     is_opaque: bool
 }
 
-priv fn item_head(t: cst.Tree, item: emela.syntax.ast.Item) -> Option<ItemHead> {
+priv fn item_head(t: bcst.Tree, item: emela.syntax.ast.Item) -> Option<ItemHead> {
     match item {
         .Import(_) => .None
         .Fn(it) => .Some(ItemHead { kind: .Fn, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
@@ -583,7 +583,7 @@ priv fn item_head(t: cst.Tree, item: emela.syntax.ast.Item) -> Option<ItemHead> 
     }
 }
 
-priv fn Resolver.collect(mut r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree) -> Vec<Pending> {
+priv fn Resolver.collect(mut r: Resolver, module: emela.resolve.ModuleId, t: bcst.Tree) -> Vec<Pending> {
     let pending: Vec<Pending> = []
     let impl_count: u64 = 0
     let file = emela.syntax.ast.SourceFile { syntax: emela.syntax.SyntaxNode { raw: t.root() } }
@@ -734,7 +734,7 @@ priv fn Resolver.push_module_item(mut r: Resolver, module: emela.resolve.ModuleI
 /// earlier in the same module, when `item` is a built-in handler of the bundled sources
 /// (`@intrinsic`, without a body) that implements only that effect (`[module.resolution]`).
 /// Any other handler with the name of an effect is a duplicate (E2103).
-priv fn Resolver.twin_of(r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree, item: emela.syntax.ast.Item, name: str) -> Option<emela.resolve.hir.DefId> {
+priv fn Resolver.twin_of(r: Resolver, module: emela.resolve.ModuleId, t: bcst.Tree, item: emela.syntax.ast.Item, name: str) -> Option<emela.resolve.hir.DefId> {
     let .Handler(h) = item else {
         return .None
     }
@@ -764,7 +764,7 @@ priv fn Resolver.twin_of(r: Resolver, module: emela.resolve.ModuleId, t: cst.Tre
 /// `[kw.annotation]`) in the bundled core sources. `allowed` tells whether `node` is one of
 /// those. Fns in traits, impls and handlers are checked too (never allowed), although the
 /// parser does not put annotations inside those bodies yet.
-pub fn Resolver.check_intrinsic(mut r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree, node: emela.syntax.SyntaxNode, allowed: bool) {
+pub fn Resolver.check_intrinsic(mut r: Resolver, module: emela.resolve.ModuleId, t: bcst.Tree, node: emela.syntax.SyntaxNode, allowed: bool) {
     for a in child_annotations(t, node) {
         if a.name(t) is .Some(n) && n.text(t) == "intrinsic" {
             let range = a.syntax.text_range(t)
@@ -781,7 +781,7 @@ pub fn Resolver.check_intrinsic(mut r: Resolver, module: emela.resolve.ModuleId,
 /// The inner handlers of a handler (`[effect.handler]`), recursively. They are not put in any
 /// scope: an inner handler cannot be referred to by name, and its init constructs its value
 /// with `Self`.
-priv fn Resolver.collect_inner_handlers(mut r: Resolver, module: emela.resolve.ModuleId, outer: emela.resolve.hir.DefId, t: cst.Tree, h: emela.syntax.ast.HandlerDecl) {
+priv fn Resolver.collect_inner_handlers(mut r: Resolver, module: emela.resolve.ModuleId, outer: emela.resolve.hir.DefId, t: bcst.Tree, h: emela.syntax.ast.HandlerDecl) {
     let inner: Vec<(emela.resolve.hir.DefId, Option<emela.resolve.hir.DefId>)> = []
     for it in h.inner_handlers(t) {
         let .Some(token) = it.name(t) else {
@@ -803,15 +803,15 @@ priv fn Resolver.collect_inner_handlers(mut r: Resolver, module: emela.resolve.M
 }
 
 /// The same-named constructor of a type or handler.
-priv fn Resolver.define_ctor(mut r: Resolver, module: emela.resolve.ModuleId, owner: emela.resolve.hir.DefId, name: str, range: cst.TextRange) -> emela.resolve.hir.DefId {
+priv fn Resolver.define_ctor(mut r: Resolver, module: emela.resolve.ModuleId, owner: emela.resolve.hir.DefId, name: str, range: bcst.TextRange) -> emela.resolve.hir.DefId {
     let ctor = r.alloc_def(module, name, range, .Ctor, .Some(owner))
     r.insert(module, .Ctor, name, Entry { target: ctor, range: .Some(range), imported: false })
     ctor
 }
 
 /// Effect operations and trait functions. Names may not repeat within a declaration.
-priv fn Resolver.define_members(mut r: Resolver, module: emela.resolve.ModuleId, parent: emela.resolve.hir.DefId, kind: emela.resolve.hir.DefKind, t: cst.Tree, names: Vec<emela.syntax.SyntaxToken>) -> Vec<emela.resolve.hir.DefId> {
-    let seen: Map<str, cst.TextRange> = Map.new()
+priv fn Resolver.define_members(mut r: Resolver, module: emela.resolve.ModuleId, parent: emela.resolve.hir.DefId, kind: emela.resolve.hir.DefKind, t: bcst.Tree, names: Vec<emela.syntax.SyntaxToken>) -> Vec<emela.resolve.hir.DefId> {
+    let seen: Map<str, bcst.TextRange> = Map.new()
     let defs: Vec<emela.resolve.hir.DefId> = []
     for token in names {
         let (name, range) = token_name(t, token)
@@ -825,7 +825,7 @@ priv fn Resolver.define_members(mut r: Resolver, module: emela.resolve.ModuleId,
     defs
 }
 
-priv fn Resolver.imports(mut r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree) {
+priv fn Resolver.imports(mut r: Resolver, module: emela.resolve.ModuleId, t: bcst.Tree) {
     let file = emela.syntax.ast.SourceFile { syntax: emela.syntax.SyntaxNode { raw: t.root() } }
     for import in file.imports(t) {
         let .Some(path) = import.path(t) else {
@@ -877,7 +877,7 @@ priv fn Resolver.imports(mut r: Resolver, module: emela.resolve.ModuleId, t: cst
 }
 
 /// The `x` of `import A.B.{x}`. Brings in the pub definitions from every namespace.
-priv fn Resolver.import_name(mut r: Resolver, module: emela.resolve.ModuleId, target: emela.resolve.ModuleId, target_name: emela.resolve.ModuleName, t: cst.Tree, token: emela.syntax.SyntaxToken) {
+priv fn Resolver.import_name(mut r: Resolver, module: emela.resolve.ModuleId, target: emela.resolve.ModuleId, target_name: emela.resolve.ModuleName, t: bcst.Tree, token: emela.syntax.SyntaxToken) {
     let (name, range) = token_name(t, token)
     let found: Vec<(Ns, emela.resolve.hir.DefId)> = []
     for ns in namespaces() {
@@ -956,7 +956,7 @@ priv fn Resolver.declare_externals(mut r: Resolver) {
 /// Warns if module definitions or imports hide Prelude names. `External` is treated as a
 /// name of the Prelude (`[effect.external]`).
 priv fn Resolver.warn_prelude_shadowing(mut r: Resolver, module: emela.resolve.ModuleId) {
-    let shadowing: Vec<(cst.TextRange, str)> = []
+    let shadowing: Vec<(bcst.TextRange, str)> = []
     for ns in namespaces() {
         for (name, entry) in r.scopes[module.index()].names[ns.index()].entries() {
             let shadows = match r.prelude[ns.index()].get(name) {
@@ -986,7 +986,7 @@ priv fn Resolver.warn_prelude_shadowing(mut r: Resolver, module: emela.resolve.M
     }
     // A definition hiding both a type and a constructor (type, error) is reported once.
     shadowing.sort_by { a, b => compare_ranges(a.0, b.0) }
-    let unique: Vec<(cst.TextRange, str)> = []
+    let unique: Vec<(bcst.TextRange, str)> = []
     for s in move shadowing {
         if unique.is_empty() || unique[unique.len() - 1] != s {
             unique.push(s)
@@ -998,7 +998,7 @@ priv fn Resolver.warn_prelude_shadowing(mut r: Resolver, module: emela.resolve.M
 }
 
 /// Orders ranges by start, then end.
-priv fn compare_ranges(a: cst.TextRange, b: cst.TextRange) -> Ordering {
+priv fn compare_ranges(a: bcst.TextRange, b: bcst.TextRange) -> Ordering {
     if a.start != b.start {
         return a.start.cmp(b.start)
     }
@@ -1091,7 +1091,7 @@ pub fn Resolver.candidates(r: Resolver, module: emela.resolve.ModuleId, ns: Ns) 
 }
 
 /// A trait, an effect or an enum as the left of `.`, written at `range`.
-pub fn Resolver.dot_left_def(r: Resolver, def: emela.resolve.hir.DefId, range: cst.TextRange) -> DotLeft {
+pub fn Resolver.dot_left_def(r: Resolver, def: emela.resolve.hir.DefId, range: bcst.TextRange) -> DotLeft {
     match r.program.defs.at_view(def).kind {
         .Effect => DotLeft.Effect(def, range)
         .Enum => DotLeft.Enum(def, range)
@@ -1102,7 +1102,7 @@ pub fn Resolver.dot_left_def(r: Resolver, def: emela.resolve.hir.DefId, range: c
 /// Looks up a type name left of `.`. If not found at module level (definitions and imports),
 /// tries the built-in modules and the Prelude traits. If a module and a trait are both found
 /// at the same level, reports an ambiguity.
-pub fn Resolver.lookup_dot_left(mut r: Resolver, module: emela.resolve.ModuleId, name: str, range: cst.TextRange) -> Option<DotLeft> {
+pub fn Resolver.lookup_dot_left(mut r: Resolver, module: emela.resolve.ModuleId, name: str, range: bcst.TextRange) -> Option<DotLeft> {
     let as_module: Option<ModRef> = match r.scopes[module.index()].modules.get(name) {
         .Some(e) => .Some(e.target)
         .None => .None
@@ -1191,7 +1191,7 @@ pub fn Resolver.lookup_dot_left(mut r: Resolver, module: emela.resolve.ModuleId,
 
 /// A non-pub definition from another module is reported, then still returned so resolution
 /// can continue. Reports and returns `.None` if not found.
-pub fn Resolver.module_member(mut r: Resolver, module: emela.resolve.ModuleId, module_ref: ModRef, ns: Ns, name: str, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+pub fn Resolver.module_member(mut r: Resolver, module: emela.resolve.ModuleId, module_ref: ModRef, ns: Ns, name: str, range: bcst.TextRange) -> Option<emela.resolve.hir.DefId> {
     match module_ref {
         .Source(target) => {
             if ns == Ns.Ctor {
@@ -1278,7 +1278,7 @@ pub fn Resolver.module_member(mut r: Resolver, module: emela.resolve.ModuleId, m
 /// enum, or unqualified for an enum of the Prelude or of `module` itself. The module X still
 /// comes first; the help does not change what `X.Y` resolves to. `owner_name` is the name of
 /// the module X for the message. Returns whether it reported.
-priv fn Resolver.variant_of_hidden_enum(mut r: Resolver, module: emela.resolve.ModuleId, left: str, owner_name: str, ns: Ns, name: str, range: cst.TextRange) -> bool {
+priv fn Resolver.variant_of_hidden_enum(mut r: Resolver, module: emela.resolve.ModuleId, left: str, owner_name: str, ns: Ns, name: str, range: bcst.TextRange) -> bool {
     if ns != Ns.Ctor {
         return false
     }
@@ -1309,7 +1309,7 @@ priv fn Resolver.variant_of_hidden_enum(mut r: Resolver, module: emela.resolve.M
 /// E2114 for `name`, a variant of each enum of `variants` (`[module.resolution]`). The help
 /// writes each with its enum, after `qualifier` when the name was written qualified by its
 /// module.
-pub fn Resolver.ambiguous_variant(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, name: str, variants: Vec<emela.resolve.hir.DefId>, qualifier: Option<str>) {
+pub fn Resolver.ambiguous_variant(mut r: Resolver, module: emela.resolve.ModuleId, range: bcst.TextRange, name: str, variants: Vec<emela.resolve.hir.DefId>, qualifier: Option<str>) {
     let enums: Vec<str> = []
     for v in variants {
         if r.enum_of_variant(v) is .Some(e) {
@@ -1335,7 +1335,7 @@ pub fn Resolver.builtin_eponymous_type(mut r: Resolver, module: emela.resolve.Mo
     if !r.builtin_modules.contains(name) || r.builtins.lookup(name, name) != .Some(emela.resolve.BuiltinKind.Type) {
         return .None
     }
-    r.module_member(module, .Builtin(name.clone()), .Type, name, cst.TextRange.empty(0))
+    r.module_member(module, .Builtin(name.clone()), .Type, name, bcst.TextRange.empty(0))
 }
 
 /// A single-segment bundled core module. Can be written left of `.` without an import
@@ -1462,7 +1462,7 @@ pub fn Resolver.def_parent(r: Resolver, def: emela.resolve.hir.DefId) -> Option<
 }
 
 /// The range of a definition's name, if it has one.
-pub fn Resolver.def_range(r: Resolver, def: emela.resolve.hir.DefId) -> Option<cst.TextRange> {
+pub fn Resolver.def_range(r: Resolver, def: emela.resolve.hir.DefId) -> Option<bcst.TextRange> {
     match r.program.defs.at_view(def).span {
         .Some(s) => .Some(s.range)
         .None => .None

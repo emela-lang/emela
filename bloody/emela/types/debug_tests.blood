@@ -2,7 +2,7 @@
 namespace emela.types.debug_tests
 
 test "debug_matches_rust_derive" {
-    let span = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.new(709, 715) }
+    let span = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: bcst.TextRange.new(709, 715) }
     let leak = emela.types.DiagnosticKind.CapabilityLeak { cap: "x", from: .With, made_at: .Some(span) }
     assert leak.debug() == "CapabilityLeak { cap: \"x\", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 709..715 }) }"
     let call = emela.types.DiagnosticKind.CapabilityLeak { cap: "s", from: .Call("Main.apply"), made_at: .None }

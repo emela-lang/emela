@@ -70,7 +70,7 @@ test "without_the_feature" {
         """)
     let actual = unsigned_rendered("", src)?
     provide { std.sys.Host } {
-        snapshot.check(unsigned_snap("without_the_feature"), actual)
+        binsta.check(unsigned_snap("without_the_feature"), actual)
     }
 }
 
@@ -102,6 +102,6 @@ test "with_the_feature" {
         """)
     let actual = unsigned_rendered(UNSIGNED_ENABLED, src)?
     provide { std.sys.Host } {
-        snapshot.check(unsigned_snap("with_the_feature"), actual)
+        binsta.check(unsigned_snap("with_the_feature"), actual)
     }
 }

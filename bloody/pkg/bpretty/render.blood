@@ -1,0 +1,189 @@
+/// Laying a document out at a page width.
+///
+/// This is the algorithm of `pretty` 0.12.5 (`render::best` and `Best::fitting`), command for
+/// command: a stack of pending pieces with their indentation and mode, and a fit test that looks
+/// at the group and then at everything pending after it.
+namespace bpretty
+
+/// A pending piece: its indentation, whether it is laid out flat, and the document.
+@derive(Copy)
+priv struct Cmd {
+    ind: u64
+    flat: bool
+    doc: Doc
+}
+
+/// What the renderer does with a node, read without holding on to the arena.
+@derive(Copy)
+priv enum Step {
+    Nil
+    Append(Doc, Doc)
+    Group(Doc)
+    FlatAlt(Doc, Doc)
+    Nest(i64, Doc)
+    Hardline
+    Text(u64)
+    Column(u32)
+    Nesting(u32)
+}
+
+priv fn step<T>(a: Arena<T>, d: Doc) -> Step {
+    match a.nodes[d.raw.to_u64()] {
+        .Nil => Step.Nil,
+        .Append(l, r) => Step.Append(l, r),
+        .Group(x) => Step.Group(x),
+        .FlatAlt(b, f) => Step.FlatAlt(b, f),
+        .Nest(off, x) => Step.Nest(off, x),
+        .Hardline => Step.Hardline,
+        .Text { width, .. } => Step.Text(width),
+        .Column(i) => Step.Column(i),
+        .Nesting(i) => Step.Nesting(i),
+    }
+}
+
+/// `ind` moved by `offset`, saturating at 0 and at the largest `u64`.
+priv fn shift(ind: u64, offset: i64) -> u64 {
+    if offset >= 0 {
+        let up = offset.to_u64()
+        if ind > std.u64.MAX - up { std.u64.MAX } else { ind + up }
+    } else {
+        let down = (0 - (offset + 1)).to_u64() + 1
+        if down > ind { 0 } else { ind - down }
+    }
+}
+
+/// The document thunk `i` stands for at `value`.
+priv fn force_at<T: Thunk + std.Clone>(mut a: Arena<T>, i: u32, value: u64) -> Doc {
+    let t = a.thunks[i.to_u64()].clone()
+    Thunk.force(t, mut a, value)
+}
+
+/// Whether `next`, laid out flat from column `pos`, fits in `width` together with the pending
+/// pieces in `bcmds` up to their first line break.
+priv fn fitting<T: Thunk + std.Clone>(
+    mut a: Arena<T>,
+    next: Doc,
+    pos: u64,
+    ind: u64,
+    bcmds: [Cmd],
+    mut fcmds: Vec<Doc>,
+    width: u64,
+) -> bool {
+    let at = pos
+    let bidx = bcmds.len()
+    fcmds.clear()
+    fcmds.push(next)
+    let flat = true
+    loop {
+        let doc = if fcmds.len() > 0 {
+            fcmds.pop() catch {
+                NotFound { .. } => return true,
+            }
+        } else {
+            if bidx == 0 {
+                return true
+            }
+            bidx -= 1
+            flat = false
+            bcmds[bidx].doc
+        }
+        loop {
+            match step(a, doc) {
+                .Nil => break,
+                .Append(l, r) => {
+                    fcmds.push(r)
+                    doc = l
+                }
+                .Hardline => return !flat,
+                .Text(w) => {
+                    at += w
+                    if at > width {
+                        return false
+                    }
+                    break
+                }
+                .FlatAlt(b, f) => {
+                    doc = if flat { f } else { b }
+                }
+                .Column(i) => {
+                    doc = force_at(mut a, i, at)
+                }
+                .Nesting(i) => {
+                    doc = force_at(mut a, i, ind)
+                }
+                .Nest(_, d) | .Group(d) => {
+                    doc = d
+                }
+            }
+        }
+    }
+}
+
+/// Writes a line break and `ind` spaces.
+priv fn newline(mut out: std.bytes.Bytes, ind: u64) {
+    out.push_byte('\n')
+    for _ in 0..ind {
+        out.push_byte(' ')
+    }
+}
+
+/// Writes the text of the text node `d`.
+priv fn write_text<T>(a: Arena<T>, d: Doc, mut out: std.bytes.Bytes) {
+    if a.nodes[d.raw.to_u64()] is .Text { text, .. } {
+        out.push_str(text)
+    }
+}
+
+/// `doc` laid out in `width` columns.
+pub fn render<T: Thunk + std.Clone>(mut a: Arena<T>, doc: Doc, width: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    let bcmds: Vec<Cmd> = [Cmd { ind: 0, flat: false, doc }]
+    let fcmds: Vec<Doc> = []
+    while (try bcmds.pop()).ok() is .Some(first) {
+        let cmd = first
+        loop {
+            match step(a, cmd.doc) {
+                .Nil => break,
+                .Append(l, r) => {
+                    bcmds.push(Cmd { ind: cmd.ind, flat: cmd.flat, doc: r })
+                    cmd = Cmd { ind: cmd.ind, flat: cmd.flat, doc: l }
+                }
+                .FlatAlt(b, f) => {
+                    cmd = Cmd { ind: cmd.ind, flat: cmd.flat, doc: if cmd.flat { f } else { b } }
+                }
+                .Group(d) => {
+                    let flat = cmd.flat || fitting(mut a, d, pos, cmd.ind, bcmds, mut fcmds, width)
+                    cmd = Cmd { ind: cmd.ind, flat, doc: d }
+                }
+                .Nest(off, d) => {
+                    cmd = Cmd { ind: shift(cmd.ind, off), flat: cmd.flat, doc: d }
+                }
+                .Hardline => {
+                    // The line after the break is indented as the piece that follows it.
+                    if (try bcmds.pop()).ok() is .Some(next) {
+                        newline(mut out, next.ind)
+                        pos = next.ind
+                        cmd = next
+                    } else {
+                        newline(mut out, cmd.ind)
+                        pos = cmd.ind
+                        break
+                    }
+                }
+                .Text(w) => {
+                    write_text(a, cmd.doc, mut out)
+                    pos += w
+                    break
+                }
+                .Column(i) => {
+                    cmd = Cmd { ind: cmd.ind, flat: cmd.flat, doc: force_at(mut a, i, pos) }
+                }
+                .Nesting(i) => {
+                    cmd = Cmd { ind: cmd.ind, flat: cmd.flat, doc: force_at(mut a, i, cmd.ind) }
+                }
+            }
+        }
+    }
+    out.to_str() ?? ""
+}

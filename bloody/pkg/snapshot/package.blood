@@ -1,6 +1,0 @@
-/// Snapshot assertions that read and write insta's `.snap` files.
-Package {
-    name: "snapshot"
-    caps: [.Fs]
-    test_caps: [.Fs, .Env]
-}

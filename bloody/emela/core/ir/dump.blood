@@ -83,7 +83,7 @@ pub fn dump(m: emela.core.Module) -> str {
         p.braced(f.body)
         p.out.push("\n\n")
     }
-    let out: str = rsfmt.trim_end(p.out).clone()
+    let out: str = bdebug_fmt.trim_end(p.out).clone()
     out.push("\n")
     out
 }
@@ -421,7 +421,7 @@ priv fn Printer.expr(mut p: Printer, e: emela.core.Expr) {
                     p.out.push(", ")
                 }
                 match parts[i] {
-                    .Lit(s) => p.out.push(rsfmt.debug_str(s))
+                    .Lit(s) => p.out.push(bdebug_fmt.debug_str(s))
                     .Value(x, ty) => {
                         p.expr(x)
                         let text: str = " as ${p.ty(ty)}"
@@ -471,9 +471,9 @@ priv fn Printer.expr(mut p: Printer, e: emela.core.Expr) {
                 }
                 .Bool(x) => p.expr(x)
             }
-            p.out.push(", text: ${rsfmt.debug_str(a.text)}")
+            p.out.push(", text: ${bdebug_fmt.debug_str(a.text)}")
             if a.location is .Some(location) {
-                p.out.push(", at: ${rsfmt.debug_str(location)}")
+                p.out.push(", at: ${bdebug_fmt.debug_str(location)}")
             }
             p.out.push(")")
         }
@@ -740,7 +740,7 @@ pub fn lit_text(lit: emela.core.Lit) -> str {
             s
         }
         .Bool(b) => if b { "true" } else { "false" }
-        .String(s) => rsfmt.debug_str(s)
+        .String(s) => bdebug_fmt.debug_str(s)
         .Unit => "()"
     }
 }
@@ -780,14 +780,14 @@ pub fn op_ty(ty: emela.core.OpTy) -> str {
 /// `"console.log"`, `"env", "sin"`, `bundled "std/clock.mjs", "now"`, `file "/app/x.mjs", "f"`.
 priv fn host_ref(host: emela.core.HostRef) -> str {
     match host {
-        .Global(name) => rsfmt.debug_str(name)
+        .Global(name) => bdebug_fmt.debug_str(name)
         .Import { module, name } => {
             let m: str = match module {
-                .Named(x) => rsfmt.debug_str(x)
-                .File(path) => "file ${rsfmt.debug_str(path)}"
-                .Bundled(path) => "bundled ${rsfmt.debug_str(path)}"
+                .Named(x) => bdebug_fmt.debug_str(x)
+                .File(path) => "file ${bdebug_fmt.debug_str(path)}"
+                .Bundled(path) => "bundled ${bdebug_fmt.debug_str(path)}"
             }
-            "$m, ${rsfmt.debug_str(name)}"
+            "$m, ${bdebug_fmt.debug_str(name)}"
         }
     }
 }

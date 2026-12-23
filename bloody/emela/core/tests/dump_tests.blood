@@ -216,6 +216,6 @@ test "every_kind_of_expression" {
 
     assert emela.core.verify(m).is_ok()
     provide { std.sys.Host } {
-        snapshot.check("../crates/emela-core/tests/snapshots/tests__dump__every_kind_of_expression.snap", emela.core.dump(m))
+        binsta.check("../crates/emela-core/tests/snapshots/tests__dump__every_kind_of_expression.snap", emela.core.dump(m))
     }
 }

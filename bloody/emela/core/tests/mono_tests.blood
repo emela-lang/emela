@@ -65,7 +65,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("list_map_with_pure_and_effectful_lambdas"), parts(m, ["fn main(", "fn List.map[", "fn List.fold["]))
+        binsta.check(snap("list_map_with_pure_and_effectful_lambdas"), parts(m, ["fn main(", "fn List.map[", "fn List.fold["]))
     }
 }
 
@@ -96,7 +96,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("trait_calls_pick_the_impl"), parts(m, ["fn main(", "Size."]))
+        binsta.check(snap("trait_calls_pick_the_impl"), parts(m, ["fn main(", "Size."]))
     }
 }
 
@@ -127,7 +127,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("derived_impls_are_generated_per_type"), parts(m, ["fn main(", ": Eq.", ": Ord.", ": Show."]))
+        binsta.check(snap("derived_impls_are_generated_per_type"), parts(m, ["fn main(", ": Eq.", ": Ord.", ": Show."]))
     }
 }
 
@@ -147,7 +147,7 @@ fn main() -> String {
   "#{b}"
 }
 "##)]))
-    snapshot.check_inline(parts(m, ["fn main("]), r##"
+    binsta.check_inline(parts(m, ["fn main("]), r##"
     export fn main() -> String {
       let b%0: Box[fn(Int) -> Int ev] = Box.Box[fn(Int) -> Int ev](value: twice$ev)
       concat(Box: Show.show[fn(Int) -> Int ev](b%0) as String)
@@ -175,7 +175,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("option_and_nested_generics"), parts(m, ["fn main(", "fn swap[", "fn wrap["]))
+        binsta.check(snap("option_and_nested_generics"), parts(m, ["fn main(", "fn swap[", "fn wrap["]))
     }
 }
 
@@ -207,7 +207,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("state_run_and_effects_with_type_arguments"), parts(m, ["fn main(", "fn modify[", "fn twice[", "fn both(", "effect "]))
+        binsta.check(snap("state_run_and_effects_with_type_arguments"), parts(m, ["fn main(", "fn modify[", "fn twice[", "fn both(", "effect "]))
     }
 }
 
@@ -346,7 +346,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("generic_exports_are_instantiated_at_any"), parts(m, ["fn main(", "fn count"]))
+        binsta.check(snap("generic_exports_are_instantiated_at_any"), parts(m, ["fn main(", "fn count"]))
     }
 }
 
@@ -394,7 +394,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("suspending_copies"), parts(m, ["fn main(", "fn naps(", "fn List.map"]))
+        binsta.check(snap("suspending_copies"), parts(m, ["fn main(", "fn naps(", "fn List.map"]))
     }
 }
 
@@ -418,7 +418,7 @@ fn main() -> Int uses { Async } {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("tasks"), parts(m, ["fn main(", "effect "]))
+        binsta.check(snap("tasks"), parts(m, ["fn main(", "effect "]))
     }
 }
 
@@ -448,7 +448,7 @@ fn main() {
 }
 "##)]))
     provide { std.sys.Host } {
-        snapshot.check(snap("closures_from_generic_functions"), parts(m, ["fn main(", "fn compose["]))
+        binsta.check(snap("closures_from_generic_functions"), parts(m, ["fn main(", "fn compose["]))
     }
 }
 

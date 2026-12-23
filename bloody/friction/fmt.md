@@ -8,7 +8,7 @@ The Rust printer hands closures to `seq` (`|prev, cur| cur != COLON`), to `list`
 (`|p, n| p.node(n)`, and the hugging variant that also writes to a captured `hugged`) and to
 `RcDoc::column`/`RcDoc::nesting`. Workaround: `Space` (an enum with `between`) for the
 predicates, a `hug_last` flag with `ListParts.hugged` for the element printer, and `Lay` (a
-`pretty.Thunk` enum, one variant per closure, holding what it captured) for the documents that
+`bpretty.Thunk` enum, one variant per closure, holding what it captured) for the documents that
 depend on their position.
 
 ## A property test cannot read files
@@ -46,8 +46,8 @@ The error ("expected a newline or ';'") does not point at the cause.
 ## A free function is shadowed by a companion of the same name
 
 ```blood
-pub fn paren_or_chain(t: cst.Tree, node: SyntaxNode) -> Option<SyntaxNode> { .. }
-pub fn Printer.paren_or_chain(mut p: Printer, t: cst.Tree, node: SyntaxNode) -> Doc {
+pub fn paren_or_chain(t: bcst.Tree, node: SyntaxNode) -> Option<SyntaxNode> { .. }
+pub fn Printer.paren_or_chain(mut p: Printer, t: bcst.Tree, node: SyntaxNode) -> Doc {
     let chain = paren_or_chain(t, node)   // argument_arity_mismatch: expected 3 arguments
 }
 ```

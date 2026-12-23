@@ -1,7 +1,0 @@
-/// Source diagnostics rendered as text, byte for byte as the Rust crate `ariadne` 0.6 renders
-/// them, with or without colour.
-Package {
-    name: "diag"
-    deps: [Dep { name: "unicode_width" }]
-    test_deps: [Dep { name: "snapshot", caps: [.Fs] }]
-}

@@ -134,7 +134,7 @@ test "control" {
 
     let out = checked_dump(m)
     provide { std.sys.Host } {
-        snapshot.check(snap("control"), out)
+        binsta.check(snap("control"), out)
     }
 }
 
@@ -220,7 +220,7 @@ test "data_and_calls" {
 
     let out = checked_dump(m)
     provide { std.sys.Host } {
-        snapshot.check(snap("data_and_calls"), out)
+        binsta.check(snap("data_and_calls"), out)
     }
 }
 
@@ -321,7 +321,7 @@ test "closures_effects_fibers" {
 
     let out = checked_dump(m)
     provide { std.sys.Host } {
-        snapshot.check(snap("closures_effects_fibers"), out)
+        binsta.check(snap("closures_effects_fibers"), out)
     }
 }
 

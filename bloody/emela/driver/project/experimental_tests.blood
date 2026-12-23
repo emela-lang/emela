@@ -20,7 +20,7 @@ priv fn project(table: str, flags: [str]) -> (Vec<str>, str) {
 test "reads_the_table" {
     let (enabled, rendered) = project("trying = true\nsettled = true\ndropped = false\n", [])
     assert enabled == ["trying"]
-    snapshot.check_inline(rendered, "
+    binsta.check_inline(rendered, "
         warning[W2304]: experimental feature `settled` is now stable and always on
            ╭─[ Pome.toml:3:1 ]
            │
@@ -48,7 +48,7 @@ test "reads_the_table" {
 test "a_value_that_is_not_a_boolean_has_no_effect" {
     let (enabled, rendered) = project("trying = \"yes\"\n", [])
     assert enabled.is_empty()
-    snapshot.check_inline(rendered, "
+    binsta.check_inline(rendered, "
         warning[W2305]: `[experimental].trying` must be `true` or `false`
            ╭─[ Pome.toml:2:10 ]
            │
@@ -69,7 +69,7 @@ test "flags_add_to_the_table" {
     assert project("trying = false\n", ["trying"]) == (trying, "")
     let (enabled, rendered) = project("", ["settled", "dropped", "nope", "nope"])
     assert enabled.is_empty()
-    snapshot.check_inline(rendered, "
+    binsta.check_inline(rendered, "
         warning[W2304]: experimental feature `dropped` was removed
 
         warning[W2304]: unknown experimental feature `nope`

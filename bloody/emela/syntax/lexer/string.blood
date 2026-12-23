@@ -118,7 +118,7 @@ priv fn escape(src: str, i: u64, mut diagnostics: Vec<emela.syntax.Diagnostic>) 
     }
     let other = std.text.decode_char(src, i + 1)
     let end = i + 1 + other.len
-    let shown = rsfmt.char_escape_debug(other.c)
+    let shown = bdebug_fmt.char_escape_debug(other.c)
     diagnostics.push(error(i, end, .UnknownEscape, "unknown escape sequence `\\$shown`"))
     .Some(end)
 }

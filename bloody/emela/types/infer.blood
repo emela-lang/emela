@@ -99,7 +99,7 @@ pub struct BufferedRow {
 
 /// Holds the type variable table and the collected type errors.
 pub struct InferCtx {
-    priv table: unify.Table<TyVar, TyVarValue>
+    priv table: bunify.Table<TyVar, TyVarValue>
     priv errors: Vec<TypeError>
     /// Type variables of integer literals. They can only be bound to an integer type
     /// (`Prim.is_integer`, `[lex.literal]`).
@@ -117,7 +117,7 @@ pub struct InferCtx {
     priv effect_vars: Set<RowVar>
     /// Solutions of set variables. Present only after solving
     /// ([[emela.types.InferCtx.set_row_solution]]).
-    priv row_solution: Option<fxmap.FxMap<RowVar, Row>>
+    priv row_solution: Option<bfxhash.FxMap<RowVar, Row>>
     /// Whether the inclusion constraints are being solved
     /// ([[emela.types.InferCtx.start_solving]]).
     priv solving: bool
@@ -148,7 +148,7 @@ pub struct InferCtx {
 
 pub fn InferCtx.new() -> InferCtx {
     InferCtx {
-        table: unify.Table.new()
+        table: bunify.Table.new()
         errors: []
         int_vars: []
         next_row_var: 0
@@ -424,7 +424,7 @@ pub fn InferCtx.subsets(c: InferCtx) -> [Subset] from { c } {
 
 /// After this, [[emela.types.InferCtx.resolve]] replaces set variables with their solutions.
 /// Set variables without a solution become empty.
-pub fn InferCtx.set_row_solution(mut c: InferCtx, move solution: fxmap.FxMap<RowVar, Row>) {
+pub fn InferCtx.set_row_solution(mut c: InferCtx, move solution: bfxhash.FxMap<RowVar, Row>) {
     c.row_solution = .Some(solution)
 }
 

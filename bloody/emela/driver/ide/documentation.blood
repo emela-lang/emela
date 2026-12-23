@@ -10,8 +10,8 @@ namespace emela.driver
 
 /// The doc comment of every declaration, variant, field and operation that has one, keyed by the
 /// range of its name.
-pub fn module_docs(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Map<cst.TextRange, str> {
-    let docs: Map<cst.TextRange, str> = Map.new()
+pub fn module_docs(t: bcst.Tree, root: emela.syntax.SyntaxNode) -> Map<bcst.TextRange, str> {
+    let docs: Map<bcst.TextRange, str> = Map.new()
     for node in root.descendants(t) {
         let .Some(name) = documentation_name(node, t) else {
             continue
@@ -26,7 +26,7 @@ pub fn module_docs(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Map<cst.TextRa
 
 /// The name of a node of one of the kinds that [[emela.driver.module_docs]] collects (the Rust
 /// `collect!` list), or `.None` for any other node or a node without a name.
-priv fn documentation_name(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+priv fn documentation_name(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     match node.kind(t) {
         .FnDecl => emela.syntax.ast.FnDecl { syntax: node }.name(t)
         .TypeDecl => emela.syntax.ast.TypeDecl { syntax: node }.name(t)
@@ -45,7 +45,7 @@ priv fn documentation_name(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option
 }
 
 /// The definition whose name is at `range` in `module`.
-pub fn def_at(program: TypedProgram, module: emela.resolve.ModuleId, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+pub fn def_at(program: TypedProgram, module: emela.resolve.ModuleId, range: bcst.TextRange) -> Option<emela.resolve.hir.DefId> {
     for def in program.hir.defs.ids() {
         if program.hir.def(def).span is .Some(s) && s.module == module && s.range == range {
             return .Some(def)
@@ -57,7 +57,7 @@ pub fn def_at(program: TypedProgram, module: emela.resolve.ModuleId, range: cst.
 /// The `##` lines of a declaration, each without the marker and one space, joined by newlines;
 /// further indentation is kept for Markdown code blocks. The Rust `doc_text` takes the typed node
 /// (`HasAttrs`); here, its syntax node.
-pub fn doc_text(node: emela.syntax.SyntaxNode, t: cst.Tree) -> str {
+pub fn doc_text(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> str {
     let lines: Vec<str> = []
     for token in node.child_tokens(t) {
         if token.kind(t) != .DocComment {

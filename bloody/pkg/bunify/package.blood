@@ -1,0 +1,5 @@
+/// Union-find over typed keys with a value per class and snapshots that roll back.
+Package {
+    name: "bunify"
+    test_deps: [Dep { name: "binsta", caps: [.Fs] }]
+}

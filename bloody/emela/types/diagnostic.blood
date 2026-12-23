@@ -407,7 +407,7 @@ pub enum DiagnosticKind {
 pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
     match k {
         .ExportOutsideEntry { attr } => {
-            let fields: Vec<(str, str)> = [("attr", rsfmt.debug_str(attr))]
+            let fields: Vec<(str, str)> = [("attr", bdebug_fmt.debug_str(attr))]
             debug_struct("ExportOutsideEntry", fields)
         }
         .NotEntryAdapter { name } => {
@@ -415,51 +415,51 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("NotEntryAdapter", fields)
         }
         .DuplicateExport { name, target } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("target", rsfmt.debug_str(target))]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name)), ("target", bdebug_fmt.debug_str(target))]
             debug_struct("DuplicateExport", fields)
         }
         .NotBoundary { function, ty, ret } => {
-            let fields: Vec<(str, str)> = [("function", rsfmt.debug_str(function)), ("ty", rsfmt.debug_str(ty)), ("ret", "${ret}")]
+            let fields: Vec<(str, str)> = [("function", bdebug_fmt.debug_str(function)), ("ty", bdebug_fmt.debug_str(ty)), ("ret", "${ret}")]
             debug_struct("NotBoundary", fields)
         }
         .ExportFails { function, errors } => {
-            let fields: Vec<(str, str)> = [("function", rsfmt.debug_str(function)), ("errors", rsfmt.debug_str(errors))]
+            let fields: Vec<(str, str)> = [("function", bdebug_fmt.debug_str(function)), ("errors", bdebug_fmt.debug_str(errors))]
             debug_struct("ExportFails", fields)
         }
         .EntryMismatch { entry, adapter } => {
-            let fields: Vec<(str, str)> = [("entry", rsfmt.debug_str(entry)), ("adapter", rsfmt.debug_str(adapter))]
+            let fields: Vec<(str, str)> = [("entry", bdebug_fmt.debug_str(entry)), ("adapter", bdebug_fmt.debug_str(adapter))]
             debug_struct("EntryMismatch", fields)
         }
         .NotImplemented { ty, trait_name } => {
-            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("trait_name", rsfmt.debug_str(trait_name))]
+            let fields: Vec<(str, str)> = [("ty", bdebug_fmt.debug_str(ty)), ("trait_name", bdebug_fmt.debug_str(trait_name))]
             debug_struct("NotImplemented", fields)
         }
         .NotDerivable { trait_name } => {
-            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name))]
+            let fields: Vec<(str, str)> = [("trait_name", bdebug_fmt.debug_str(trait_name))]
             debug_struct("NotDerivable", fields)
         }
         .OpaqueDerive { trait_name, ty } => {
-            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name)), ("ty", rsfmt.debug_str(ty))]
+            let fields: Vec<(str, str)> = [("trait_name", bdebug_fmt.debug_str(trait_name)), ("ty", bdebug_fmt.debug_str(ty))]
             debug_struct("OpaqueDerive", fields)
         }
         .HostDerive { trait_name, ty } => {
-            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name)), ("ty", rsfmt.debug_str(ty))]
+            let fields: Vec<(str, str)> = [("trait_name", bdebug_fmt.debug_str(trait_name)), ("ty", bdebug_fmt.debug_str(ty))]
             debug_struct("HostDerive", fields)
         }
         .ObjectKeyForm { ty, reason } => {
-            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("reason", rsfmt.debug_str(reason))]
+            let fields: Vec<(str, str)> = [("ty", bdebug_fmt.debug_str(ty)), ("reason", bdebug_fmt.debug_str(reason))]
             debug_struct("ObjectKeyForm", fields)
         }
         .UnusedDerive { trait_name, ty } => {
-            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name)), ("ty", rsfmt.debug_str(ty))]
+            let fields: Vec<(str, str)> = [("trait_name", bdebug_fmt.debug_str(trait_name)), ("ty", bdebug_fmt.debug_str(ty))]
             debug_struct("UnusedDerive", fields)
         }
         .MainValueDiscarded { ty } => {
-            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty))]
+            let fields: Vec<(str, str)> = [("ty", bdebug_fmt.debug_str(ty))]
             debug_struct("MainValueDiscarded", fields)
         }
         .UnusedTypeParam { param, function } => {
-            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("function", rsfmt.debug_str(function))]
+            let fields: Vec<(str, str)> = [("param", bdebug_fmt.debug_str(param)), ("function", bdebug_fmt.debug_str(function))]
             debug_struct("UnusedTypeParam", fields)
         }
         .SupertraitCycle { cycle } => {
@@ -467,27 +467,27 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("SupertraitCycle", fields)
         }
         .DuplicateImpl { ty, trait_name } => {
-            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("trait_name", rsfmt.debug_str(trait_name))]
+            let fields: Vec<(str, str)> = [("ty", bdebug_fmt.debug_str(ty)), ("trait_name", bdebug_fmt.debug_str(trait_name))]
             debug_struct("DuplicateImpl", fields)
         }
         .OrphanImpl { ty, trait_name } => {
-            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("trait_name", rsfmt.debug_str(trait_name))]
+            let fields: Vec<(str, str)> = [("ty", bdebug_fmt.debug_str(ty)), ("trait_name", bdebug_fmt.debug_str(trait_name))]
             debug_struct("OrphanImpl", fields)
         }
         .AmbiguousSelf { trait_name } => {
-            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name))]
+            let fields: Vec<(str, str)> = [("trait_name", bdebug_fmt.debug_str(trait_name))]
             debug_struct("AmbiguousSelf", fields)
         }
         .ImplFnParamCount { name, trait_name, expected, found } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("trait_name", rsfmt.debug_str(trait_name)), ("expected", "${expected}"), ("found", "${found}")]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name)), ("trait_name", bdebug_fmt.debug_str(trait_name)), ("expected", "${expected}"), ("found", "${found}")]
             debug_struct("ImplFnParamCount", fields)
         }
         .WrongTypeArgCount { name, expected, found } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("expected", "${expected}"), ("found", "${found}")]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name)), ("expected", "${expected}"), ("found", "${found}")]
             debug_struct("WrongTypeArgCount", fields)
         }
         .Unsupported { what } => {
-            let fields: Vec<(str, str)> = [("what", rsfmt.debug_str(what))]
+            let fields: Vec<(str, str)> = [("what", bdebug_fmt.debug_str(what))]
             debug_struct("Unsupported", fields)
         }
         .Mismatch(x0) => "Mismatch(${x0.debug()})"
@@ -497,23 +497,23 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("WrongArgCount", fields)
         }
         .UnknownLabel { callee, label } => {
-            let fields: Vec<(str, str)> = [("callee", rsfmt.debug_str(callee)), ("label", rsfmt.debug_str(label))]
+            let fields: Vec<(str, str)> = [("callee", bdebug_fmt.debug_str(callee)), ("label", bdebug_fmt.debug_str(label))]
             debug_struct("UnknownLabel", fields)
         }
         .DuplicateArg { label } => {
-            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            let fields: Vec<(str, str)> = [("label", bdebug_fmt.debug_str(label))]
             debug_struct("DuplicateArg", fields)
         }
         .LabelOnUnnamedCallee { label } => {
-            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            let fields: Vec<(str, str)> = [("label", bdebug_fmt.debug_str(label))]
             debug_struct("LabelOnUnnamedCallee", fields)
         }
         .PatternFieldCount { ctor, expected, found } => {
-            let fields: Vec<(str, str)> = [("ctor", rsfmt.debug_str(ctor)), ("expected", "${expected}"), ("found", "${found}")]
+            let fields: Vec<(str, str)> = [("ctor", bdebug_fmt.debug_str(ctor)), ("expected", "${expected}"), ("found", "${found}")]
             debug_struct("PatternFieldCount", fields)
         }
         .MissingPatternFields { ctor, fields } => {
-            let fields: Vec<(str, str)> = [("ctor", rsfmt.debug_str(ctor)), ("fields", debug_strs(fields))]
+            let fields: Vec<(str, str)> = [("ctor", bdebug_fmt.debug_str(ctor)), ("fields", debug_strs(fields))]
             debug_struct("MissingPatternFields", fields)
         }
         .NotNumeric { found, integer } => {
@@ -525,51 +525,51 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("NegateUnsigned", fields)
         }
         .IntLiteralOutOfRange { literal, ty } => {
-            let fields: Vec<(str, str)> = [("literal", rsfmt.debug_str(literal)), ("ty", ty.debug())]
+            let fields: Vec<(str, str)> = [("literal", bdebug_fmt.debug_str(literal)), ("ty", ty.debug())]
             debug_struct("IntLiteralOutOfRange", fields)
         }
         .NoField { ty, field } => {
-            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", rsfmt.debug_str(field))]
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", bdebug_fmt.debug_str(field))]
             debug_struct("NoField", fields)
         }
         .NoFieldOrFunction { ty, name } => {
-            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", rsfmt.debug_str(name))]
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", bdebug_fmt.debug_str(name))]
             debug_struct("NoFieldOrFunction", fields)
         }
         .MethodNotCalled { ty, name, receiver } => {
-            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", rsfmt.debug_str(name)), ("receiver", debug_opt_str(receiver))]
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", bdebug_fmt.debug_str(name)), ("receiver", debug_opt_str(receiver))]
             debug_struct("MethodNotCalled", fields)
         }
         .NoFields { ty, field } => {
-            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", rsfmt.debug_str(field))]
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", bdebug_fmt.debug_str(field))]
             debug_struct("NoFields", fields)
         }
         .FieldOnUnknownType { field, call } => {
-            let fields: Vec<(str, str)> = [("field", rsfmt.debug_str(field)), ("call", "${call}")]
+            let fields: Vec<(str, str)> = [("field", bdebug_fmt.debug_str(field)), ("call", "${call}")]
             debug_struct("FieldOnUnknownType", fields)
         }
         .AmbiguousMethod { ty, name, field, qualified, receiver } => {
-            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", rsfmt.debug_str(name)), ("field", "${field}"), ("qualified", debug_strs(qualified)), ("receiver", debug_opt_str(receiver))]
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", bdebug_fmt.debug_str(name)), ("field", "${field}"), ("qualified", debug_strs(qualified)), ("receiver", debug_opt_str(receiver))]
             debug_struct("AmbiguousMethod", fields)
         }
         .OpaqueField { ty, field } => {
-            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", rsfmt.debug_str(field))]
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", bdebug_fmt.debug_str(field))]
             debug_struct("OpaqueField", fields)
         }
         .MissingParamType { param } => {
-            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("param", bdebug_fmt.debug_str(param))]
             debug_struct("MissingParamType", fields)
         }
         .MissingLocalFnParamType { param } => {
-            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("param", bdebug_fmt.debug_str(param))]
             debug_struct("MissingLocalFnParamType", fields)
         }
         .MissingInitParamType { handler, param } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("param", bdebug_fmt.debug_str(param))]
             debug_struct("MissingInitParamType", fields)
         }
         .MissingLayerParamType { layer, param } => {
-            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer)), ("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("layer", bdebug_fmt.debug_str(layer)), ("param", bdebug_fmt.debug_str(param))]
             debug_struct("MissingLayerParamType", fields)
         }
         .NonExhaustiveMatch { missing } => {
@@ -592,11 +592,11 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
         .EscapeArmNotError => "EscapeArmNotError"
         .EscapeWildcardGuard => "EscapeWildcardGuard"
         .ErrorSetMismatch { expected, found } => {
-            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found))]
+            let fields: Vec<(str, str)> = [("expected", bdebug_fmt.debug_str(expected)), ("found", bdebug_fmt.debug_str(found))]
             debug_struct("ErrorSetMismatch", fields)
         }
         .UnraisedError { error } => {
-            let fields: Vec<(str, str)> = [("error", rsfmt.debug_str(error))]
+            let fields: Vec<(str, str)> = [("error", bdebug_fmt.debug_str(error))]
             debug_struct("UnraisedError", fields)
         }
         .NoErrorRaised => "NoErrorRaised"
@@ -609,7 +609,7 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("RejoinNothing", fields)
         }
         .RejoinUnraised { error } => {
-            let fields: Vec<(str, str)> = [("error", rsfmt.debug_str(error))]
+            let fields: Vec<(str, str)> = [("error", bdebug_fmt.debug_str(error))]
             debug_struct("RejoinUnraised", fields)
         }
         .ResultNotError { found } => {
@@ -617,15 +617,15 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("ResultNotError", fields)
         }
         .PublicAbsence { error, decl } => {
-            let fields: Vec<(str, str)> = [("error", rsfmt.debug_str(error)), ("decl", rsfmt.debug_str(decl))]
+            let fields: Vec<(str, str)> = [("error", bdebug_fmt.debug_str(error)), ("decl", bdebug_fmt.debug_str(decl))]
             debug_struct("PublicAbsence", fields)
         }
         .UnusedLabelProvider { label } => {
-            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            let fields: Vec<(str, str)> = [("label", bdebug_fmt.debug_str(label))]
             debug_struct("UnusedLabelProvider", fields)
         }
         .UnknownOperation { effect, op } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("op", rsfmt.debug_str(op))]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect)), ("op", bdebug_fmt.debug_str(op))]
             debug_struct("UnknownOperation", fields)
         }
         .UnhandledEffects { effects, context, in_task, hosts, process, bound, external } => {
@@ -633,51 +633,51 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("UnhandledEffects", fields)
         }
         .EffectSetMismatch { expected, found, widened, external } => {
-            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found)), ("widened", "${widened}"), ("external", debug_opt_str(external))]
+            let fields: Vec<(str, str)> = [("expected", bdebug_fmt.debug_str(expected)), ("found", bdebug_fmt.debug_str(found)), ("widened", "${widened}"), ("external", debug_opt_str(external))]
             debug_struct("EffectSetMismatch", fields)
         }
         .MissingHandlerOps { handler, ops, members } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("ops", debug_strs(ops)), ("members", debug_strs(members))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("ops", debug_strs(ops)), ("members", debug_strs(members))]
             debug_struct("MissingHandlerOps", fields)
         }
         .MissingMemberArgs { member, effect, params } => {
-            let fields: Vec<(str, str)> = [("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect)), ("params", debug_strs(params))]
+            let fields: Vec<(str, str)> = [("member", bdebug_fmt.debug_str(member)), ("effect", bdebug_fmt.debug_str(effect)), ("params", debug_strs(params))]
             debug_struct("MissingMemberArgs", fields)
         }
         .BoundLayer { layer } => {
-            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer))]
+            let fields: Vec<(str, str)> = [("layer", bdebug_fmt.debug_str(layer))]
             debug_struct("BoundLayer", fields)
         }
         .BoundLabelItem { item, name, effect } => {
-            let fields: Vec<(str, str)> = [("item", rsfmt.debug_str(item)), ("name", rsfmt.debug_str(name)), ("effect", rsfmt.debug_str(effect))]
+            let fields: Vec<(str, str)> = [("item", bdebug_fmt.debug_str(item)), ("name", bdebug_fmt.debug_str(name)), ("effect", bdebug_fmt.debug_str(effect))]
             debug_struct("BoundLabelItem", fields)
         }
         .MemberOutsideInit { member, effect } => {
-            let fields: Vec<(str, str)> = [("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect))]
+            let fields: Vec<(str, str)> = [("member", bdebug_fmt.debug_str(member)), ("effect", bdebug_fmt.debug_str(effect))]
             debug_struct("MemberOutsideInit", fields)
         }
         .SharedOperationName { handler, op, first, second, is_member } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("op", rsfmt.debug_str(op)), ("first", rsfmt.debug_str(first)), ("second", rsfmt.debug_str(second)), ("is_member", "${is_member}")]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("op", bdebug_fmt.debug_str(op)), ("first", bdebug_fmt.debug_str(first)), ("second", bdebug_fmt.debug_str(second)), ("is_member", "${is_member}")]
             debug_struct("SharedOperationName", fields)
         }
         .RepeatedHandlerEffect { handler, effect, is_member } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("effect", rsfmt.debug_str(effect)), ("is_member", "${is_member}")]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("effect", bdebug_fmt.debug_str(effect)), ("is_member", "${is_member}")]
             debug_struct("RepeatedHandlerEffect", fields)
         }
         .MissingCapabilityEffects { expected, found, missing } => {
-            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found)), ("missing", debug_strs(missing))]
+            let fields: Vec<(str, str)> = [("expected", bdebug_fmt.debug_str(expected)), ("found", bdebug_fmt.debug_str(found)), ("missing", debug_strs(missing))]
             debug_struct("MissingCapabilityEffects", fields)
         }
         .InnerHandlerMismatch { handler, member, effect, reason } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect)), ("reason", reason.debug())]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("member", bdebug_fmt.debug_str(member)), ("effect", bdebug_fmt.debug_str(effect)), ("reason", reason.debug())]
             debug_struct("InnerHandlerMismatch", fields)
         }
         .DuplicateHandlerOp { op } => {
-            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op))]
+            let fields: Vec<(str, str)> = [("op", bdebug_fmt.debug_str(op))]
             debug_struct("DuplicateHandlerOp", fields)
         }
         .HandlerOpArgCount { op, expected, found } => {
-            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("expected", "${expected}"), ("found", "${found}")]
+            let fields: Vec<(str, str)> = [("op", bdebug_fmt.debug_str(op)), ("expected", "${expected}"), ("found", "${found}")]
             debug_struct("HandlerOpArgCount", fields)
         }
         .HandlerCycle { cycle } => {
@@ -689,31 +689,31 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("ConstCycle", fields)
         }
         .HandlerCtorOutsideInit { handler } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler))]
             debug_struct("HandlerCtorOutsideInit", fields)
         }
         .MissingInit { handler } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler))]
             debug_struct("MissingInit", fields)
         }
         .MissingInitArgs { handler, params } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("params", debug_strs(params))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("params", debug_strs(params))]
             debug_struct("MissingInitArgs", fields)
         }
         .MissingLayerArgs { layer, params } => {
-            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer)), ("params", debug_strs(params))]
+            let fields: Vec<(str, str)> = [("layer", bdebug_fmt.debug_str(layer)), ("params", debug_strs(params))]
             debug_struct("MissingLayerArgs", fields)
         }
         .UnexpectedInitArgs { name, kind } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("kind", rsfmt.debug_str(kind))]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name)), ("kind", bdebug_fmt.debug_str(kind))]
             debug_struct("UnexpectedInitArgs", fields)
         }
         .ReleaseFails { handler, errors } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("errors", debug_strs(errors))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("errors", debug_strs(errors))]
             debug_struct("ReleaseFails", fields)
         }
         .DuplicateLayerEffect { layer, effect, first, second, is_member } => {
-            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer)), ("effect", rsfmt.debug_str(effect)), ("first", rsfmt.debug_str(first)), ("second", rsfmt.debug_str(second)), ("is_member", "${is_member}")]
+            let fields: Vec<(str, str)> = [("layer", bdebug_fmt.debug_str(layer)), ("effect", bdebug_fmt.debug_str(effect)), ("first", bdebug_fmt.debug_str(first)), ("second", bdebug_fmt.debug_str(second)), ("is_member", "${is_member}")]
             debug_struct("DuplicateLayerEffect", fields)
         }
         .LayerCycle { cycle } => {
@@ -721,59 +721,59 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("LayerCycle", fields)
         }
         .LabelBase { label, base, reason } => {
-            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label)), ("base", rsfmt.debug_str(base)), ("reason", reason.debug())]
+            let fields: Vec<(str, str)> = [("label", bdebug_fmt.debug_str(label)), ("base", bdebug_fmt.debug_str(base)), ("reason", reason.debug())]
             debug_struct("LabelBase", fields)
         }
         .NotALabel { name, by } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("by", "${by}")]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name)), ("by", "${by}")]
             debug_struct("NotALabel", fields)
         }
         .LabelMismatch { label, base, provider, provided } => {
-            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label)), ("base", rsfmt.debug_str(base)), ("provider", rsfmt.debug_str(provider)), ("provided", rsfmt.debug_str(provided))]
+            let fields: Vec<(str, str)> = [("label", bdebug_fmt.debug_str(label)), ("base", bdebug_fmt.debug_str(base)), ("provider", bdebug_fmt.debug_str(provider)), ("provided", bdebug_fmt.debug_str(provided))]
             debug_struct("LabelMismatch", fields)
         }
         .LabelProvidedTwice { label } => {
-            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            let fields: Vec<(str, str)> = [("label", bdebug_fmt.debug_str(label))]
             debug_struct("LabelProvidedTwice", fields)
         }
         .HandlerOfLabel { handler, label, base, owner } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("label", rsfmt.debug_str(label)), ("base", rsfmt.debug_str(base)), ("owner", debug_opt_str(owner))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("label", bdebug_fmt.debug_str(label)), ("base", bdebug_fmt.debug_str(base)), ("owner", debug_opt_str(owner))]
             debug_struct("HandlerOfLabel", fields)
         }
         .HostEffectHandler { handler, effect, is_member } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("effect", rsfmt.debug_str(effect)), ("is_member", "${is_member}")]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("effect", bdebug_fmt.debug_str(effect)), ("is_member", "${is_member}")]
             debug_struct("HostEffectHandler", fields)
         }
         .IntrinsicHandler { handler, effect, provider, is_member } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("effect", rsfmt.debug_str(effect)), ("provider", rsfmt.debug_str(provider)), ("is_member", "${is_member}")]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("effect", bdebug_fmt.debug_str(effect)), ("provider", bdebug_fmt.debug_str(provider)), ("is_member", "${is_member}")]
             debug_struct("IntrinsicHandler", fields)
         }
         .OpTypeParams { op } => {
-            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op))]
+            let fields: Vec<(str, str)> = [("op", bdebug_fmt.debug_str(op))]
             debug_struct("OpTypeParams", fields)
         }
         .UseHostEffect { effect, external } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("external", "${external}")]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect)), ("external", "${external}")]
             debug_struct("UseHostEffect", fields)
         }
         .ExternalUses { function, external } => {
-            let fields: Vec<(str, str)> = [("function", rsfmt.debug_str(function)), ("external", "${external}")]
+            let fields: Vec<(str, str)> = [("function", bdebug_fmt.debug_str(function)), ("external", "${external}")]
             debug_struct("ExternalUses", fields)
         }
         .EffectWithoutOps { effect } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect))]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect))]
             debug_struct("EffectWithoutOps", fields)
         }
         .SuspendMismatch { op, effect, suspend } => {
-            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("effect", rsfmt.debug_str(effect)), ("suspend", "${suspend}")]
+            let fields: Vec<(str, str)> = [("op", bdebug_fmt.debug_str(op)), ("effect", bdebug_fmt.debug_str(effect)), ("suspend", "${suspend}")]
             debug_struct("SuspendMismatch", fields)
         }
         .SuspendingFnOp { op, call } => {
-            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("call", call.debug())]
+            let fields: Vec<(str, str)> = [("op", bdebug_fmt.debug_str(op)), ("call", call.debug())]
             debug_struct("SuspendingFnOp", fields)
         }
         .SuspendingMemberPart { member, effect, call } => {
-            let fields: Vec<(str, str)> = [("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect)), ("call", call.debug())]
+            let fields: Vec<(str, str)> = [("member", bdebug_fmt.debug_str(member)), ("effect", bdebug_fmt.debug_str(effect)), ("call", call.debug())]
             debug_struct("SuspendingMemberPart", fields)
         }
         .SuspendAfterResume { call, resume, passed } => {
@@ -789,7 +789,7 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
             debug_struct("CallbackEffects", fields)
         }
         .CallbackCapabilities { caps, callee } => {
-            let fields: Vec<(str, str)> = [("caps", debug_strs(caps)), ("callee", rsfmt.debug_str(callee))]
+            let fields: Vec<(str, str)> = [("caps", debug_strs(caps)), ("callee", bdebug_fmt.debug_str(callee))]
             debug_struct("CallbackCapabilities", fields)
         }
         .InfiniteSet { var, set, effects } => {
@@ -798,64 +798,64 @@ pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
         }
         .BorrowedPosition => "BorrowedPosition"
         .CapabilityLeak { cap, from, made_at } => {
-            let fields: Vec<(str, str)> = [("cap", rsfmt.debug_str(cap)), ("from", from.debug()), ("made_at", debug_opt_span(made_at))]
+            let fields: Vec<(str, str)> = [("cap", bdebug_fmt.debug_str(cap)), ("from", from.debug()), ("made_at", debug_opt_span(made_at))]
             debug_struct("CapabilityLeak", fields)
         }
         .CapabilitySetMismatch { expected, found } => {
-            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found))]
+            let fields: Vec<(str, str)> = [("expected", bdebug_fmt.debug_str(expected)), ("found", bdebug_fmt.debug_str(found))]
             debug_struct("CapabilitySetMismatch", fields)
         }
         .CapabilityInOpResult { op, ty } => {
-            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("ty", rsfmt.debug_str(ty))]
+            let fields: Vec<(str, str)> = [("op", bdebug_fmt.debug_str(op)), ("ty", bdebug_fmt.debug_str(ty))]
             debug_struct("CapabilityInOpResult", fields)
         }
         .BoundTypeOutsideHandler { ty, effect } => {
-            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("effect", rsfmt.debug_str(effect))]
+            let fields: Vec<(str, str)> = [("ty", bdebug_fmt.debug_str(ty)), ("effect", bdebug_fmt.debug_str(effect))]
             debug_struct("BoundTypeOutsideHandler", fields)
         }
         .ImmediateOnNonEffect { param } => {
-            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("param", bdebug_fmt.debug_str(param))]
             debug_struct("ImmediateOnNonEffect", fields)
         }
         .CapabilityOnSet { param, set } => {
-            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("set", set.debug())]
+            let fields: Vec<(str, str)> = [("param", bdebug_fmt.debug_str(param)), ("set", set.debug())]
             debug_struct("CapabilityOnSet", fields)
         }
         .AutoTraitImpl { trait_name } => {
-            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name))]
+            let fields: Vec<(str, str)> = [("trait_name", bdebug_fmt.debug_str(trait_name))]
             debug_struct("AutoTraitImpl", fields)
         }
         .SetAsType => "SetAsType"
         .EffectAsType { name } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name))]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name))]
             debug_struct("EffectAsType", fields)
         }
         .MissingEffectTypeArgs { effect, params, handler } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("params", debug_strs(params)), ("handler", debug_opt_str(handler))]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect)), ("params", debug_strs(params)), ("handler", debug_opt_str(handler))]
             debug_struct("MissingEffectTypeArgs", fields)
         }
         .EffectParamNotType { effect, param } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect)), ("param", bdebug_fmt.debug_str(param))]
             debug_struct("EffectParamNotType", fields)
         }
         .HandlerParamNotType { handler, param } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("param", bdebug_fmt.debug_str(param))]
             debug_struct("HandlerParamNotType", fields)
         }
         .UnusedHandlerParam { handler, param } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("param", rsfmt.debug_str(param))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("param", bdebug_fmt.debug_str(param))]
             debug_struct("UnusedHandlerParam", fields)
         }
         .InnerHandlerTypeParams { handler } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler))]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler))]
             debug_struct("InnerHandlerTypeParams", fields)
         }
         .HandlerArgsUnknown { handler, reason } => {
-            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("reason", reason.debug())]
+            let fields: Vec<(str, str)> = [("handler", bdebug_fmt.debug_str(handler)), ("reason", reason.debug())]
             debug_struct("HandlerArgsUnknown", fields)
         }
         .SetArgMismatch { param, ty, effects, found } => {
-            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("ty", rsfmt.debug_str(ty)), ("effects", "${effects}"), ("found", rsfmt.debug_str(found))]
+            let fields: Vec<(str, str)> = [("param", bdebug_fmt.debug_str(param)), ("ty", bdebug_fmt.debug_str(ty)), ("effects", "${effects}"), ("found", bdebug_fmt.debug_str(found))]
             debug_struct("SetArgMismatch", fields)
         }
     }
@@ -882,11 +882,11 @@ pub fn HandlerArgsReason.debug(k: HandlerArgsReason) -> str {
         .Unknown => "Unknown"
         .Layer => "Layer"
         .Several { first, second } => {
-            let fields: Vec<(str, str)> = [("first", rsfmt.debug_str(first)), ("second", rsfmt.debug_str(second))]
+            let fields: Vec<(str, str)> = [("first", bdebug_fmt.debug_str(first)), ("second", bdebug_fmt.debug_str(second))]
             debug_struct("Several", fields)
         }
         .Overrides { effect, other, at } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("other", rsfmt.debug_str(other)), ("at", debug_span(at))]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect)), ("other", bdebug_fmt.debug_str(other)), ("at", debug_span(at))]
             debug_struct("Overrides", fields)
         }
     }
@@ -911,15 +911,15 @@ pub enum SuspendingCall {
 pub fn SuspendingCall.debug(k: SuspendingCall) -> str {
     match k {
         .Op { effect, op } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("op", rsfmt.debug_str(op))]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect)), ("op", bdebug_fmt.debug_str(op))]
             debug_struct("Op", fields)
         }
         .External { callee } => {
-            let fields: Vec<(str, str)> = [("callee", rsfmt.debug_str(callee))]
+            let fields: Vec<(str, str)> = [("callee", bdebug_fmt.debug_str(callee))]
             debug_struct("External", fields)
         }
         .Member { effect, member } => {
-            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("member", rsfmt.debug_str(member))]
+            let fields: Vec<(str, str)> = [("effect", bdebug_fmt.debug_str(effect)), ("member", bdebug_fmt.debug_str(member))]
             debug_struct("Member", fields)
         }
         .Fn { callee, effects } => {
@@ -941,7 +941,7 @@ pub enum LabelBaseReason {
 /// The Rust derived `Debug` (`{:?}`), which the tests print.
 pub fn LabelBaseReason.debug(k: LabelBaseReason) -> str {
     match k {
-        .Label(x0) => "Label(${rsfmt.debug_str(x0)})"
+        .Label(x0) => "Label(${bdebug_fmt.debug_str(x0)})"
         .BuiltIn => "BuiltIn"
     }
 }
@@ -958,11 +958,11 @@ pub enum ImmediateSource {
 pub fn ImmediateSource.debug(k: ImmediateSource) -> str {
     match k {
         .Bound { param, callee } => {
-            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("callee", rsfmt.debug_str(callee))]
+            let fields: Vec<(str, str)> = [("param", bdebug_fmt.debug_str(param)), ("callee", bdebug_fmt.debug_str(callee))]
             debug_struct("Bound", fields)
         }
         .ExternalCallback { callee } => {
-            let fields: Vec<(str, str)> = [("callee", rsfmt.debug_str(callee))]
+            let fields: Vec<(str, str)> = [("callee", bdebug_fmt.debug_str(callee))]
             debug_struct("ExternalCallback", fields)
         }
     }
@@ -981,11 +981,11 @@ pub enum InnerHandlerMismatch {
 pub fn InnerHandlerMismatch.debug(k: InnerHandlerMismatch) -> str {
     match k {
         .Params { params, found } => {
-            let fields: Vec<(str, str)> = [("params", rsfmt.debug_str(params)), ("found", debug_opt_str(found))]
+            let fields: Vec<(str, str)> = [("params", bdebug_fmt.debug_str(params)), ("found", debug_opt_str(found))]
             debug_struct("Params", fields)
         }
         .Effect { expected, found } => {
-            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found))]
+            let fields: Vec<(str, str)> = [("expected", bdebug_fmt.debug_str(expected)), ("found", bdebug_fmt.debug_str(found))]
             debug_struct("Effect", fields)
         }
     }
@@ -1017,11 +1017,11 @@ pub fn EffectContext.debug(k: EffectContext) -> str {
         .Const => "Const"
         .Main => "Main"
         .Test { name } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name))]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name))]
             debug_struct("Test", fields)
         }
         .Export { name, hosts } => {
-            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("hosts", debug_strs(hosts))]
+            let fields: Vec<(str, str)> = [("name", bdebug_fmt.debug_str(name)), ("hosts", debug_strs(hosts))]
             debug_struct("Export", fields)
         }
         .LayerArg(x0) => "LayerArg(${x0.debug()})"
@@ -1045,8 +1045,8 @@ pub enum LeakFrom {
 pub fn LeakFrom.debug(k: LeakFrom) -> str {
     match k {
         .With => "With"
-        .Call(x0) => "Call(${rsfmt.debug_str(x0)})"
-        .Handler(x0) => "Handler(${rsfmt.debug_str(x0)})"
+        .Call(x0) => "Call(${bdebug_fmt.debug_str(x0)})"
+        .Handler(x0) => "Handler(${bdebug_fmt.debug_str(x0)})"
         .Quantified => "Quantified"
     }
 }
@@ -1064,7 +1064,7 @@ pub struct BoundItem {
 }
 
 pub fn BoundItem.debug(b: BoundItem) -> str {
-    debug_struct("BoundItem", [("span", debug_span(b.span)), ("name", rsfmt.debug_str(b.name)), ("effect", rsfmt.debug_str(b.effect))])
+    debug_struct("BoundItem", [("span", debug_span(b.span)), ("name", bdebug_fmt.debug_str(b.name)), ("effect", bdebug_fmt.debug_str(b.effect))])
 }
 
 /// The host effects that the entry of this context provides (`[effect.host]`), Async first.
@@ -1093,7 +1093,7 @@ pub struct LayerArg {
 }
 
 pub fn LayerArg.debug(a: LayerArg) -> str {
-    debug_struct("LayerArg", [("layer", rsfmt.debug_str(a.layer)), ("handler", rsfmt.debug_str(a.handler))])
+    debug_struct("LayerArg", [("layer", bdebug_fmt.debug_str(a.layer)), ("handler", bdebug_fmt.debug_str(a.handler))])
 }
 
 /// Otherwise an error.
@@ -1112,5 +1112,5 @@ pub struct MatchOnLogical {
 }
 
 pub fn MatchOnLogical.debug(m: MatchOnLogical) -> str {
-    debug_struct("MatchOnLogical", [("error", m.error.debug()), ("op", rsfmt.debug_str(m.op)), ("scrutinee", debug_span(m.scrutinee))])
+    debug_struct("MatchOnLogical", [("error", m.error.debug()), ("op", bdebug_fmt.debug_str(m.op)), ("scrutinee", debug_span(m.scrutinee))])
 }

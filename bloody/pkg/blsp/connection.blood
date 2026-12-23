@@ -1,0 +1,119 @@
+/// Connections that carry framed messages: standard input and output, and an in-memory pair of
+/// byte streams for tests and for hosts that pass messages themselves.
+///
+/// Both read with a `Framer` and write `frame(Message.encode(m))`, so a message sent over the
+/// in-memory connection goes through the same bytes as one sent over stdio.
+namespace blsp
+
+/// The server's end of standard input and output.
+pub struct StdioConnection {
+    priv input: Framer
+}
+
+pub fn StdioConnection.new() -> StdioConnection {
+    StdioConnection { input: Framer.new() }
+}
+
+/// Waits for the next message. `.None` when the input ends cleanly.
+pub fn StdioConnection.recv(mut c: StdioConnection) -> Option<Message> needs { std.sys.Stdio } fails { ProtocolError } {
+    loop {
+        if c.input.next()? is .Some(body) {
+            return .Some(Message.parse(body)?)
+        }
+        if c.input.read_stdin()? == 0 {
+            c.input.finish()?
+            return .None
+        }
+    }
+}
+
+/// The messages already read but not taken, without waiting for more.
+pub fn StdioConnection.recv_buffered(mut c: StdioConnection) -> Vec<Message> fails { ProtocolError } {
+    let out: Vec<Message> = []
+    while c.input.next()? is .Some(body) {
+        out.push(Message.parse(body)?)
+    }
+    out
+}
+
+/// Whether a complete message is already read, so `recv` returns without waiting.
+pub fn StdioConnection.has_pending(c: StdioConnection) -> bool {
+    c.input.has_frame()
+}
+
+/// Writes one message to standard output.
+pub fn StdioConnection.send(mut c: StdioConnection, m: Message) needs { std.sys.Stdio } fails { ProtocolError } {
+    let framed: str = frame(Message.encode(m))
+    try {
+        std.sys.Stdio.write_out(framed)?
+    } catch {
+        std.sys.IoError { .. } => fail ProtocolError { message: "cannot write standard output" },
+    }
+}
+
+/// An in-memory connection. The client side pushes messages or raw bytes with `push` and
+/// `push_bytes`; the server side takes them with `recv` and answers with `send`; the client side
+/// reads the answers with `take_sent` or `take_sent_bytes`.
+pub struct MemoryConnection {
+    priv input: Framer
+    priv output: std.bytes.Bytes
+}
+
+pub fn MemoryConnection.new() -> MemoryConnection {
+    MemoryConnection { input: Framer.new(), output: std.bytes.Bytes.new() }
+}
+
+/// Client side: sends `m` to the server.
+pub fn MemoryConnection.push(mut c: MemoryConnection, m: Message) {
+    let framed: str = frame(Message.encode(m))
+    c.input.push(framed)
+}
+
+/// Client side: sends raw bytes to the server, framing included.
+pub fn MemoryConnection.push_bytes(mut c: MemoryConnection, bytes: [u8]) {
+    c.input.push(bytes)
+}
+
+/// Server side: takes the next message, or `.None` when the client has sent nothing more.
+pub fn MemoryConnection.recv(mut c: MemoryConnection) -> Option<Message> fails { ProtocolError } {
+    match c.input.next()? {
+        .Some(body) => .Some(Message.parse(body)?),
+        .None => .None,
+    }
+}
+
+/// Server side: whether a complete message is waiting.
+pub fn MemoryConnection.has_pending(c: MemoryConnection) -> bool {
+    c.input.has_frame()
+}
+
+/// Server side: checks that the client did not stop inside a message.
+pub fn MemoryConnection.finish(mut c: MemoryConnection) fails { ProtocolError } {
+    c.input.finish()?
+}
+
+/// Server side: sends `m` to the client.
+pub fn MemoryConnection.send(mut c: MemoryConnection, m: Message) {
+    let framed: str = frame(Message.encode(m))
+    c.output.push_str(framed)
+}
+
+/// Client side: the bytes the server sent since the last take.
+pub fn MemoryConnection.take_sent_bytes(mut c: MemoryConnection) -> str {
+    let text: str = c.output.to_str() ?? ""
+    c.output.clear()
+    text
+}
+
+/// Client side: the messages the server sent since the last take.
+pub fn MemoryConnection.take_sent(mut c: MemoryConnection) -> Vec<Message> fails { ProtocolError } {
+    let reader: Framer = Framer.new()
+    reader.push(c.output.view_of())
+    c.output.clear()
+    let out: Vec<Message> = []
+    while reader.next()? is .Some(body) {
+        out.push(Message.parse(body)?)
+    }
+    reader.finish()?
+    out
+}

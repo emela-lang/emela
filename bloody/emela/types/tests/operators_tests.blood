@@ -60,7 +60,7 @@ priv fn snap(name: str) -> str {
 /// found later in the definition is decided then.
 test "divert_types_and_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("divert_types_and_errors"), render(r#"
+        binsta.check(snap("divert_types_and_errors"), render(r#"
 error Timeout
 
 fn of_option(o: Option[Int]) {
@@ -95,7 +95,7 @@ fn chained(users: List[Option[Option[Int]]]) {
 /// `e`; `e?` is `Option[A]` and removes only `Option.Missing`. Other errors keep propagating.
 test "rejoin_types_and_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("rejoin_types_and_errors"), render(r#"
+        binsta.check(snap("rejoin_types_and_errors"), render(r#"
 error Timeout
 error DbError
 
@@ -146,7 +146,7 @@ fn round_trip(o: Option[Int], r: Result[Int, Timeout]) {
 /// method can be called on it before the error sets are solved.
 test "rejoin_through_set_variables" {
     provide { std.sys.Host } {
-        snapshot.check(snap("rejoin_through_set_variables"), render(r#"
+        binsta.check(snap("rejoin_through_set_variables"), render(r#"
 fn all(xs: List[Option[Int]]) -> Option[List[Int]] {
   { xs.map(|x| x!) }?
 }
@@ -167,7 +167,7 @@ fn method_on_it(xs: List[Option[Int]]) {
 /// parameter is not a concrete tag: `?` catches only the `Option.Missing` written beside it.
 test "rejoin_leaves_opaque_sets" {
     provide { std.sys.Host } {
-        snapshot.check(snap("rejoin_leaves_opaque_sets"), render(r#"
+        binsta.check(snap("rejoin_leaves_opaque_sets"), render(r#"
 fn attempt[A](f: fn() -> A fails Option.Missing) -> Option[A] {
   f()?
 }
@@ -187,7 +187,7 @@ fn only_set[E](f: fn() -> Int fails E) -> Int fails E {
 /// or its type is not determined when the definition is inferred.
 test "divert_operand_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("divert_operand_errors"), render(r#"
+        binsta.check(snap("divert_operand_errors"), render(r#"
 fn int(x: Int) -> Int {
   x!
 }
@@ -220,7 +220,7 @@ fn undetermined() {
 /// E3205 and W3201 for `?T?` (`[error.escape]`, `[type.rules]`).
 test "rejoin_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("rejoin_errors"), render(r#"
+        binsta.check(snap("rejoin_errors"), render(r#"
 error Timeout
 
 fn nothing(s: String) -> Int fails ParseError {
@@ -242,7 +242,7 @@ fn never_raised(s: String) -> Result[Int, Timeout] fails ParseError {
 /// is written and where a call instantiates one (`Err(5)`, a type parameter written there).
 test "result_takes_an_error" {
     provide { std.sys.Host } {
-        snapshot.check(snap("result_takes_an_error"), render(r#"
+        binsta.check(snap("result_takes_an_error"), render(r#"
 error Timeout
 
 fn written() -> Result[Int, String] {
@@ -277,7 +277,7 @@ fn fine() -> Result[Int, Timeout] {
 /// an error set type parameter.
 test "public_absence" {
     provide { std.sys.Host } {
-        snapshot.check(snap("public_absence"), render(r#"
+        binsta.check(snap("public_absence"), render(r#"
 error NotFound
 
 pub fn written(o: Option[Int]) -> Int fails Option.Missing | NotFound {

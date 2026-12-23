@@ -1,0 +1,145 @@
+namespace blsp
+
+priv fn body_a() -> str {
+    r#"{"jsonrpc":"2.0","method":"a"}"#
+}
+
+test "headers are read as lsp-server reads them" {
+    let b = body_a()
+    assert read_all("Content-Length: 30\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n${b}") == r#"{"jsonrpc":"2.0","method":"a"} | END"#
+    assert read_all("content-length: 30\r\n\r\n${b}") == r#"{"jsonrpc":"2.0","method":"a"} | END"#
+    assert read_all("Content-Length: +30\r\n\r\n${b}") == r#"{"jsonrpc":"2.0","method":"a"} | END"#
+    assert read_all("Content-Length: 99\r\nContent-Length: 30\r\n\r\n${b}") == r#"{"jsonrpc":"2.0","method":"a"} | END"#
+}
+
+test "bad headers are refused" {
+    let b = body_a()
+    assert read_all("Content-Length: 30\n\r\n${b}") == r#"ERR"#
+    assert read_all("Content-Length 30\r\n\r\n${b}") == r#"ERR"#
+    assert read_all("Content-Length:30\r\n\r\n${b}") == r#"ERR"#
+    assert read_all("Content-Length: 3x\r\n\r\n${b}") == r#"ERR"#
+    assert read_all("Content-Length:  30\r\n\r\n${b}") == r#"ERR"#
+    assert read_all("Content-Type: x\r\n\r\n${b}") == r#"ERR"#
+    assert read_all("Content-Length: 99999999999999999999999\r\n\r\n") == "ERR"
+}
+
+test "where the input may end" {
+    assert read_all("") == r#"END"#
+    assert read_all("Content-Length: 30\r\n") == r#"END"#
+    assert read_all("Content-Len") == r#"ERR"#
+    assert read_all("Content-Length: 30\r\n\r\n{\"js") == r#"ERR"#
+}
+
+test "several messages in one read" {
+    let two: str = frame(r#"{"jsonrpc":"2.0","method":"a"}"#)
+    two.push(frame(r#"{"jsonrpc":"2.0","method":"b"}"#))
+    assert read_all(two) == r#"{"jsonrpc":"2.0","method":"a"} | {"jsonrpc":"2.0","method":"b"} | END"#
+}
+
+test "a message split across reads at every byte" {
+    let one: str = frame(r#"{"jsonrpc":"2.0","id":1,"method":"m","params":{"t":"あ😀"}}"#)
+    let bytes: Vec<u8> = std.bytes.of_str(one)
+    for cut in 0..bytes.len() {
+        let f = Framer.new()
+        f.push(bytes.view_of()[..cut])
+        let early: Option<str> = f.next()?
+        assert early.is_none()
+        assert f.has_frame() == false
+        f.push(bytes.view_of()[cut..])
+        assert f.has_frame()
+        let body: Option<str> = f.next()?
+        assert body == .Some(r#"{"jsonrpc":"2.0","id":1,"method":"m","params":{"t":"あ😀"}}"#)
+        assert f.buffered_len() == 0
+    }
+}
+
+test "a message fed one byte at a time" {
+    let input: str = frame("{}")
+    input.push(frame("[]"))
+    let bytes: Vec<u8> = std.bytes.of_str(input)
+    let f = Framer.new()
+    let bodies: Vec<str> = []
+    for i in 0..bytes.len() {
+        f.push(bytes.view_of()[i..i + 1])
+        while f.next()? is .Some(body) {
+            bodies.push(body)
+        }
+    }
+    assert bodies == ["{}", "[]"]
+    f.finish()?
+}
+
+test "a body that is not UTF-8 is refused and the buffer dropped" {
+    let f = Framer.new()
+    f.push("Content-Length: 2\r\n\r\n")
+    let bad: Vec<u8> = [0xffu8, 0xfeu8]
+    f.push(bad)
+    let refused: bool = try {
+        let _b: Option<str> = f.next()?
+        false
+    } catch {
+        ProtocolError { .. } => true,
+    }
+    assert refused
+    assert f.buffered_len() == 0
+}
+
+test "a bad header is refused and the buffer dropped" {
+    let f = Framer.new()
+    f.push("Content-Length 2\r\n\r\n{}")
+    let refused: bool = try {
+        let _b: Option<str> = f.next()?
+        false
+    } catch {
+        ProtocolError { .. } => true,
+    }
+    assert refused
+    assert f.buffered_len() == 0
+}
+
+test "finish drops the buffer" {
+    let f = Framer.new()
+    f.push("Content-Length: 2\r\n")
+    f.finish()?
+    assert f.buffered_len() == 0
+    f.push("Content-Length: 2\r\n\r\n{")
+    let refused: bool = try {
+        f.finish()?
+        false
+    } catch {
+        ProtocolError { .. } => true,
+    }
+    assert refused
+    assert f.buffered_len() == 0
+}
+
+test "Content-Length counts bytes, not characters" {
+    assert frame("あ") == "Content-Length: 3\r\n\r\nあ"
+}
+
+test "messages split at random points come out whole" (seed: u64, mut random: std.Tape) {
+    let bodies: Vec<str> = []
+    let input: str = ""
+    for _ in 0..random.uint_span(0, 4) {
+        let body: str = random.utf8(40)
+        input.push(frame(body))
+        bodies.push(body)
+    }
+    let bytes: Vec<u8> = std.bytes.of_str(input)
+    let f = Framer.new()
+    let got: Vec<str> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end: u64 = at + random.uint_span(1, 16)
+        if end > bytes.len() {
+            end = bytes.len()
+        }
+        f.push(bytes.view_of()[at..end])
+        while f.next()? is .Some(body) {
+            got.push(body)
+        }
+        at = end
+    }
+    assert got == bodies
+    f.finish()?
+}

@@ -21,7 +21,7 @@ pub fn in_main(program: emela.resolve.hir.Program, module: emela.resolve.ModuleI
 }
 
 /// The source text of `range`.
-priv fn range_text(src: str, range: cst.TextRange) -> str {
+priv fn range_text(src: str, range: bcst.TextRange) -> str {
     src[range.start.to_u64()..range.end.to_u64()].clone()
 }
 
@@ -164,7 +164,7 @@ priv fn render(src: str, handlers: bool) -> str needs { std.sys.Fs } {
         }
         for w in withs {
             let text: str = src[w.0..w.1].clone()
-            let head = rsfmt.trim(text.split("{")[0])
+            let head = bdebug_fmt.trim(text.split("{")[0])
             let .Some(hs) = types.with_handlers.get_view(w.3) else {
                 continue
             }

@@ -11,7 +11,7 @@ priv fn snap(name: str) -> str {
 /// `[effect.external]`). Calling one outside a handler is allowed, and puts External in R.
 test "external_functions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("external_functions"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("external_functions"), emela.types.tests.effects.render_effects(r#"
 effect Console {
   fn print_line(text: String) -> ()
 }
@@ -43,7 +43,7 @@ fn outside() {
 /// on it (E4303).
 test "external_suspend_functions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("external_suspend_functions"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("external_suspend_functions"), emela.types.tests.effects.render_effects(r#"
 effect Http {
   suspend fn get(url: String) -> String
 }
@@ -81,7 +81,7 @@ fn main() {
 /// given Async and ProcessHost, not PageHost (E4301).
 test "host_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("host_effects"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("host_effects"), emela.types.tests.effects.render_effects(r#"
 effect Files {
   fn read(path: String) -> String
 }
@@ -137,7 +137,7 @@ fn test_load() {
 /// effect.
 test "external_uses_only_host_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("external_uses_only_host_effects"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("external_uses_only_host_effects"), emela.types.tests.effects.render_effects(r#"
 effect Marker {
   fn mark() -> ()
 }
@@ -171,7 +171,7 @@ fn pure() -> () uses {}
 /// keeps it.
 test "external_effect" {
     provide { std.sys.Host } {
-        snapshot.check(snap("external_effect"), emela.types.tests.effects.render_effects(r##"
+        binsta.check(snap("external_effect"), emela.types.tests.effects.render_effects(r##"
 effect Log {
   fn info(msg: String) -> ()
 }

@@ -13,7 +13,7 @@ namespace emela.resolve.resolver
 /// A `use E` written as an expression (W4401, `[effect.use]`), reported when the item is done.
 priv struct DeprecatedUse {
     expr: emela.resolve.hir.ExprId
-    range: cst.TextRange
+    range: bcst.TextRange
     /// The effect as written after `use` (`State[Int]`).
     effect: str
     form: UseForm
@@ -73,9 +73,9 @@ pub struct Lower {
     /// Innermost last. Rebinding overwrites the name in the same scope. The first is the item's
     /// own scope, which is never closed: names bound outside any other scope go there (the Rust
     /// `bind_all` opens it when no scope is open).
-    locals: Vec<fxmap.FxMap<str, emela.resolve.hir.LocalId>> = [fxmap.FxMap.new()]
+    locals: Vec<bfxhash.FxMap<str, emela.resolve.hir.LocalId>> = [bfxhash.FxMap.new()]
     /// Innermost last ([[emela.resolve.resolver.TypeParamScope]]).
-    type_params: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>> = []
+    type_params: Vec<bfxhash.FxMap<str, emela.resolve.hir.DefId>> = []
     /// Whether `Self` may be written (inside traits and impls).
     self_type: bool = false
     /// The handler being lowered and its constructor, if it has one. `Self` as an expression
@@ -114,7 +114,7 @@ pub struct Lower {
     inner_names: Vec<str> = []
     /// The callee of the record update being lowered and the update as written, taken by the
     /// callee when it names the handler of `init_of` (W4001, E4014).
-    call_update: Option<(cst.TextRange, CallUpdate)> = .None
+    call_update: Option<(bcst.TextRange, CallUpdate)> = .None
 }
 
 /// Starts the lowering of an item of `module` with the resolver that collected the
@@ -128,7 +128,7 @@ pub fn Lower.finish(move lw: Lower) -> Resolver {
     lw.r
 }
 
-pub fn Lower.lower_item(mut lw: Lower, t: cst.Tree, pending: Pending) {
+pub fn Lower.lower_item(mut lw: Lower, t: bcst.Tree, pending: Pending) {
     let item: emela.resolve.hir.Item = match pending.item {
         .Import(_) => return
         .Fn(f) => {
@@ -195,7 +195,7 @@ pub fn alias_name(effect: str) -> str {
         .None => 0
     }
     let last: str = before[start..].clone()
-    let name = rsfmt.trim(last)
+    let name = bdebug_fmt.trim(last)
     let out = ""
     let i: u64 = 0
     for c: u32 in name.chars() {
@@ -212,35 +212,35 @@ pub fn alias_name(effect: str) -> str {
     out
 }
 
-pub fn Lower.span(lw: Lower, range: cst.TextRange) -> emela.resolve.hir.Span {
+pub fn Lower.span(lw: Lower, range: bcst.TextRange) -> emela.resolve.hir.Span {
     emela.resolve.hir.Span { module: lw.module, range }
 }
 
-pub fn Lower.error(mut lw: Lower, range: cst.TextRange, move kind: emela.resolve.DiagnosticKind) {
+pub fn Lower.error(mut lw: Lower, range: bcst.TextRange, move kind: emela.resolve.DiagnosticKind) {
     lw.r.error(lw.module, range, kind)
 }
 
 /// Records into the program's `refs`.
-pub fn Lower.refer(mut lw: Lower, range: cst.TextRange, target: emela.resolve.hir.RefTarget) {
+pub fn Lower.refer(mut lw: Lower, range: bcst.TextRange, target: emela.resolve.hir.RefTarget) {
     lw.r.refer(lw.module, range, target)
 }
 
-pub fn Lower.alloc_expr(mut lw: Lower, move kind: emela.resolve.hir.ExprKind, range: cst.TextRange) -> emela.resolve.hir.ExprId {
+pub fn Lower.alloc_expr(mut lw: Lower, move kind: emela.resolve.hir.ExprKind, range: bcst.TextRange) -> emela.resolve.hir.ExprId {
     let span = lw.span(range)
     lw.r.program.exprs.alloc(emela.resolve.hir.Expr { kind, span })
 }
 
-pub fn Lower.alloc_pat(mut lw: Lower, move kind: emela.resolve.hir.PatKind, range: cst.TextRange) -> emela.resolve.hir.PatId {
+pub fn Lower.alloc_pat(mut lw: Lower, move kind: emela.resolve.hir.PatKind, range: bcst.TextRange) -> emela.resolve.hir.PatId {
     let span = lw.span(range)
     lw.r.program.pats.alloc(emela.resolve.hir.Pat { kind, span })
 }
 
-pub fn Lower.alloc_type(mut lw: Lower, move kind: emela.resolve.hir.TypeKind, range: cst.TextRange) -> emela.resolve.hir.TypeId {
+pub fn Lower.alloc_type(mut lw: Lower, move kind: emela.resolve.hir.TypeKind, range: bcst.TextRange) -> emela.resolve.hir.TypeId {
     let span = lw.span(range)
     lw.r.program.types.alloc(emela.resolve.hir.TypeRef { kind, span: .Some(span) })
 }
 
-pub fn Lower.alloc_local(mut lw: Lower, name: str, kind: emela.resolve.hir.LocalKind, range: cst.TextRange) -> emela.resolve.hir.LocalId {
+pub fn Lower.alloc_local(mut lw: Lower, name: str, kind: emela.resolve.hir.LocalKind, range: bcst.TextRange) -> emela.resolve.hir.LocalId {
     let span = lw.span(range)
     lw.r.program.locals.alloc(emela.resolve.hir.LocalData { name: name.clone(), kind, span })
 }
@@ -274,7 +274,7 @@ priv fn close_innermost(depth: u64, open: u64) -> u64 requires depth == open {
 }
 
 pub fn Lower.push_scope(mut lw: Lower) -> LocalScope {
-    lw.locals.push(fxmap.FxMap.new())
+    lw.locals.push(bfxhash.FxMap.new())
     LocalScope { depth: lw.locals.len() }
 }
 
@@ -292,7 +292,7 @@ pub fn Lower.bind_all(mut lw: Lower, move binder: Binder) {
     }
 }
 
-pub fn Lower.bind(mut lw: Lower, mut binder: Binder, name: str, kind: emela.resolve.hir.LocalKind, range: cst.TextRange) -> emela.resolve.hir.LocalId {
+pub fn Lower.bind(mut lw: Lower, mut binder: Binder, name: str, kind: emela.resolve.hir.LocalKind, range: bcst.TextRange) -> emela.resolve.hir.LocalId {
     for (n, first) in binder.names {
         if n == name {
             let first_range = lw.r.program.locals.at_view(first).span.range
@@ -329,7 +329,7 @@ pub fn Lower.lookup_type_param(lw: Lower, name: str) -> Option<emela.resolve.hir
 
 /// Opens a type parameter scope for [[emela.resolve.resolver.Lower.type_params]] to fill.
 pub fn Lower.push_type_params(mut lw: Lower) -> TypeParamScope {
-    lw.type_params.push(fxmap.FxMap.new())
+    lw.type_params.push(bfxhash.FxMap.new())
     TypeParamScope { depth: lw.type_params.len() }
 }
 
@@ -342,7 +342,7 @@ pub fn Lower.pop_type_params(mut lw: Lower, move scope: TypeParamScope) {
 /// `[A: Ord, Item]`, put in the innermost type parameter scope, which the caller opens with
 /// [[emela.resolve.resolver.Lower.push_type_params]]. Parameters are not told apart by kind (a type, an error set or an
 /// effect set): type inference infers the kind from their uses (`[type.fn]`).
-pub fn Lower.type_params(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.DefId, list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeParam> {
+pub fn Lower.type_params(mut lw: Lower, t: bcst.Tree, owner: emela.resolve.hir.DefId, list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeParam> {
     lw.type_params_in(t, owner, list, false).0
 }
 
@@ -350,13 +350,13 @@ pub fn Lower.type_params(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.De
 /// name or the name of a type is not a type parameter but a malformed head (E3303, spec 10.2),
 /// so neither E2103 nor W2101 is reported; the second value tells whether the head is
 /// malformed. A repeated name still gets a type parameter, so the head keeps its arity.
-pub fn Lower.type_params_in(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.DefId, type_param_list: Option<emela.syntax.SyntaxNode>, impl_head: bool) -> (Vec<emela.resolve.hir.TypeParam>, bool) {
+pub fn Lower.type_params_in(mut lw: Lower, t: bcst.Tree, owner: emela.resolve.hir.DefId, type_param_list: Option<emela.syntax.SyntaxNode>, impl_head: bool) -> (Vec<emela.resolve.hir.TypeParam>, bool) {
     let .Some(list) = type_param_list else {
         return ([], false)
     }
     let params: Vec<(emela.resolve.hir.DefId, emela.syntax.SyntaxNode)> = []
     let malformed = false
-    let seen: Map<str, cst.TextRange> = Map.new()
+    let seen: Map<str, bcst.TextRange> = Map.new()
     for param in list.children(t) {
         if param.kind(t) != .TypeParam {
             continue
@@ -410,7 +410,7 @@ pub fn Lower.type_params_in(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir
     (out, malformed)
 }
 
-priv fn Lower.fn_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, f: emela.syntax.ast.FnDecl) -> emela.resolve.hir.FnItem {
+priv fn Lower.fn_item(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, f: emela.syntax.ast.FnDecl) -> emela.resolve.hir.FnItem {
     let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, f.type_params(t))
     let scope = lw.push_scope()
@@ -442,7 +442,7 @@ priv fn Lower.fn_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, 
 
 /// What the argument of `@entry(T)` names: a fn of this module (`serve`) or of another one
 /// (`Http.serve`), looked up as a value. `.None` if the argument is not one name or path.
-priv fn Lower.entry_adapter(mut lw: Lower, t: cst.Tree, annotation: emela.syntax.ast.Annotation) -> Option<emela.resolve.hir.Res> {
+priv fn Lower.entry_adapter(mut lw: Lower, t: bcst.Tree, annotation: emela.syntax.ast.Annotation) -> Option<emela.resolve.hir.Res> {
     let args: Vec<emela.syntax.SyntaxNode> = []
     for a in annotation.args(t) {
         if a.kind(t) == .AnnotArg {
@@ -501,7 +501,7 @@ priv fn Lower.entry_adapter(mut lw: Lower, t: cst.Tree, annotation: emela.syntax
 }
 
 /// `-> T fails E uses { R }`. `node` is a FN_DECL or OP_SIG.
-pub fn Lower.signature(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, move type_params: Vec<emela.resolve.hir.TypeParam>, move params: Vec<emela.resolve.hir.Param>, is_suspend: bool) -> emela.resolve.hir.FnSig {
+pub fn Lower.signature(mut lw: Lower, t: bcst.Tree, node: emela.syntax.SyntaxNode, move type_params: Vec<emela.resolve.hir.TypeParam>, move params: Vec<emela.resolve.hir.Param>, is_suspend: bool) -> emela.resolve.hir.FnSig {
     let ret: Option<emela.resolve.hir.TypeId> = .None
     if emela.syntax.ast.child_of_kind(node, t, .RetType) is .Some(n) {
         if n.first_child(t) is .Some(ty) {
@@ -520,7 +520,7 @@ pub fn Lower.signature(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode
 }
 
 /// Adds them to the current scope.
-pub fn Lower.params(mut lw: Lower, t: cst.Tree, param_list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> Vec<emela.resolve.hir.Param> {
+pub fn Lower.params(mut lw: Lower, t: bcst.Tree, param_list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> Vec<emela.resolve.hir.Param> {
     let .Some(list) = param_list else {
         return []
     }
@@ -583,7 +583,7 @@ pub struct PatternParams {
 /// becomes a hidden parameter (`PatParam`) and a binding `pattern = parameter` to put at the
 /// head of the body, so type inference checks it as a binding (E3108). Names bound by all
 /// parameters share one binder (E2109).
-pub fn Lower.pattern_params(mut lw: Lower, t: cst.Tree, param_list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> PatternParams {
+pub fn Lower.pattern_params(mut lw: Lower, t: bcst.Tree, param_list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> PatternParams {
     let .Some(list) = param_list else {
         return PatternParams { params: [], lets: [] }
     }
@@ -624,9 +624,9 @@ pub fn Lower.pattern_params(mut lw: Lower, t: cst.Tree, param_list: Option<emela
     PatternParams { params, lets }
 }
 
-pub fn Lower.named_fields(mut lw: Lower, t: cst.Tree, field_list: Option<emela.syntax.ast.FieldList>) -> Option<Vec<emela.resolve.hir.FieldDef>> {
+pub fn Lower.named_fields(mut lw: Lower, t: bcst.Tree, field_list: Option<emela.syntax.ast.FieldList>) -> Option<Vec<emela.resolve.hir.FieldDef>> {
     let list = field_list?
-    let seen: Map<str, cst.TextRange> = Map.new()
+    let seen: Map<str, bcst.TextRange> = Map.new()
     let fields: Vec<emela.resolve.hir.FieldDef> = []
     for field in list.fields(t) {
         let .Some(token) = field.name(t) else {
@@ -646,7 +646,7 @@ pub fn Lower.named_fields(mut lw: Lower, t: cst.Tree, field_list: Option<emela.s
     .Some(fields)
 }
 
-priv fn Lower.derives(mut lw: Lower, t: cst.Tree, derive: Option<emela.syntax.ast.DeriveClause>) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
+priv fn Lower.derives(mut lw: Lower, t: bcst.Tree, derive: Option<emela.syntax.ast.DeriveClause>) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
     let .Some(clause) = derive else {
         return []
     }
@@ -658,7 +658,7 @@ priv fn Lower.derives(mut lw: Lower, t: cst.Tree, derive: Option<emela.syntax.as
     out
 }
 
-priv fn Lower.type_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, ty: emela.syntax.ast.TypeDecl) -> emela.resolve.hir.Item {
+priv fn Lower.type_item(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, ty: emela.syntax.ast.TypeDecl) -> emela.resolve.hir.Item {
     let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, emela.syntax.ast.child_of_kind(ty.syntax, t, .TypeParamList))
     let fields: emela.resolve.hir.Fields = match lw.named_fields(t, ty.field_list(t)) {
@@ -682,7 +682,7 @@ priv fn Lower.type_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
     })
 }
 
-priv fn Lower.enum_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, variants: Vec<emela.resolve.hir.DefId>, e: emela.syntax.ast.EnumDecl) -> emela.resolve.hir.Item {
+priv fn Lower.enum_item(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, variants: Vec<emela.resolve.hir.DefId>, e: emela.syntax.ast.EnumDecl) -> emela.resolve.hir.Item {
     let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, emela.syntax.ast.child_of_kind(e.syntax, t, .TypeParamList))
     let bound = lw.bound(t, e.syntax)
@@ -726,7 +726,7 @@ priv fn Lower.enum_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
 
 /// The effect of `uses E` on a type or enum declaration (`[type.rules]`). The clause names
 /// one effect; further ones are ignored.
-priv fn Lower.bound(mut lw: Lower, t: cst.Tree, decl: emela.syntax.SyntaxNode) -> Option<emela.resolve.hir.EffectRef> {
+priv fn Lower.bound(mut lw: Lower, t: bcst.Tree, decl: emela.syntax.SyntaxNode) -> Option<emela.resolve.hir.EffectRef> {
     let clause = emela.syntax.ast.child_of_kind(decl, t, .UsesClause)?
     let items = lw.effect_set(t, clause).items
     if items.is_empty() {
@@ -735,7 +735,7 @@ priv fn Lower.bound(mut lw: Lower, t: cst.Tree, decl: emela.syntax.SyntaxNode) -
     .Some(items[0].clone())
 }
 
-priv fn Lower.effect_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, children: Vec<emela.resolve.hir.DefId>, e: emela.syntax.ast.EffectDecl) -> emela.resolve.hir.Item {
+priv fn Lower.effect_item(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, children: Vec<emela.resolve.hir.DefId>, e: emela.syntax.ast.EffectDecl) -> emela.resolve.hir.Item {
     // An effect's type parameters (spec 8.1) are usable in its operation signatures.
     let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, e.type_params(t))
@@ -808,7 +808,7 @@ priv fn Lower.effect_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.Def
 }
 
 /// The definition among `defs` with the name `name` declared at `range`.
-priv fn find_by_name_and_range(r: Resolver, defs: Vec<emela.resolve.hir.DefId>, name: str, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+priv fn find_by_name_and_range(r: Resolver, defs: Vec<emela.resolve.hir.DefId>, name: str, range: bcst.TextRange) -> Option<emela.resolve.hir.DefId> {
     for d in defs {
         let data = r.program.defs.at_view(d)
         if data.name == name && data.span is .Some(s) && s.range == range {
@@ -818,7 +818,7 @@ priv fn find_by_name_and_range(r: Resolver, defs: Vec<emela.resolve.hir.DefId>, 
     .None
 }
 
-priv fn Lower.handler_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, h: emela.syntax.ast.HandlerDecl) -> emela.resolve.hir.Item {
+priv fn Lower.handler_item(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, h: emela.syntax.ast.HandlerDecl) -> emela.resolve.hir.Item {
     let outer = std.mem.replace(mut lw.handler, .Some((def, ctor)))
     let names = lw.inner_names.len()
     for (d, _) in lw.r.inner_handlers_of(def) {
@@ -832,7 +832,7 @@ priv fn Lower.handler_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.De
 
 /// The inner handlers of `def` (`[effect.handler]`), lowered as handlers of their own. Each
 /// one implements the handler member of the outer handler's effect with its name.
-priv fn Lower.inner_handlers(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, effects: Vec<emela.resolve.hir.EffectRef>, h: emela.syntax.ast.HandlerDecl) -> Vec<emela.resolve.hir.DefId> {
+priv fn Lower.inner_handlers(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, effects: Vec<emela.resolve.hir.EffectRef>, h: emela.syntax.ast.HandlerDecl) -> Vec<emela.resolve.hir.DefId> {
     let inner = lw.r.inner_handlers_of(def)
     let decls: Vec<emela.syntax.ast.HandlerDecl> = []
     for it in h.inner_handlers(t) {
@@ -845,7 +845,7 @@ priv fn Lower.inner_handlers(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.
     for i in 0..n {
         let (inner_def, inner_ctor) = inner[i]
         let name = lw.r.def_name(inner_def)
-        let range = lw.r.def_range(inner_def) ?? cst.TextRange.empty(0)
+        let range = lw.r.def_range(inner_def) ?? bcst.TextRange.empty(0)
         let member = lw.member_of_effects(effects, name, range, true)
         let item = lw.handler_item(t, inner_def, inner_ctor, decls[i])
         let .Handler(hitem) = item else {
@@ -860,7 +860,7 @@ priv fn Lower.inner_handlers(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.
 /// The type parameters of a handler (`[effect.handler]`) are in scope in its fields, the
 /// effects after `:`, init, release, the operation bodies and the inner handlers. Those of an
 /// inner handler are kept so that their names resolve; type inference reports them (E1213).
-priv fn Lower.handler_body(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, h: emela.syntax.ast.HandlerDecl) -> emela.resolve.hir.Item {
+priv fn Lower.handler_body(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, h: emela.syntax.ast.HandlerDecl) -> emela.resolve.hir.Item {
     let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, h.type_param_list(t))
     let item = lw.handler_body_in(t, def, ctor, h, type_params)
@@ -868,7 +868,7 @@ priv fn Lower.handler_body(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.De
     item
 }
 
-priv fn Lower.handler_body_in(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, h: emela.syntax.ast.HandlerDecl, move type_params: Vec<emela.resolve.hir.TypeParam>) -> emela.resolve.hir.Item {
+priv fn Lower.handler_body_in(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, h: emela.syntax.ast.HandlerDecl, move type_params: Vec<emela.resolve.hir.TypeParam>) -> emela.resolve.hir.Item {
     let fields_opt = lw.named_fields(t, h.field_list(t))
     if ctor is .Some(c) {
         // The constructor of a handler without fields is a value (`ConsoleLogger`).
@@ -984,7 +984,7 @@ priv fn Lower.handler_body_in(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir
 
 /// The implicit `self` of handler operations and `release`, located at the handler's name.
 priv fn Lower.implicit_self(mut lw: Lower, handler: emela.resolve.hir.DefId) -> emela.resolve.hir.LocalId {
-    let range = lw.r.def_range(handler) ?? cst.TextRange.empty(0)
+    let range = lw.r.def_range(handler) ?? bcst.TextRange.empty(0)
     let local = lw.alloc_local("self", .SelfParam, range)
     let top = lw.locals.len() - 1
     let _ = lw.locals[top].insert("self", local)
@@ -992,7 +992,7 @@ priv fn Lower.implicit_self(mut lw: Lower, handler: emela.resolve.hir.DefId) -> 
 }
 
 /// The effects after the `:` of a handler or a handler member (`[grammar.decl]`).
-priv fn Lower.handler_effects(mut lw: Lower, t: cst.Tree, effects: Vec<emela.syntax.ast.HandlerEffect>) -> Vec<emela.resolve.hir.EffectRef> {
+priv fn Lower.handler_effects(mut lw: Lower, t: bcst.Tree, effects: Vec<emela.syntax.ast.HandlerEffect>) -> Vec<emela.resolve.hir.EffectRef> {
     let out: Vec<emela.resolve.hir.EffectRef> = []
     for e in effects {
         let res: emela.resolve.hir.Res = match e.path(t) {
@@ -1020,7 +1020,7 @@ priv fn wanted_member(r: Resolver, d: emela.resolve.hir.DefId, members: bool) ->
 /// Not found is E2102, naming every listed effect. Nothing is reported when one of the
 /// effects did not resolve, or is a label: a handler of a label is E4003, and the operations
 /// of a label are not looked up.
-priv fn Lower.member_of_effects(mut lw: Lower, effects: Vec<emela.resolve.hir.EffectRef>, name: str, range: cst.TextRange, members: bool) -> emela.resolve.hir.Res {
+priv fn Lower.member_of_effects(mut lw: Lower, effects: Vec<emela.resolve.hir.EffectRef>, name: str, range: bcst.TextRange, members: bool) -> emela.resolve.hir.Res {
     let owners: Vec<emela.resolve.hir.DefId> = []
     for effect in effects {
         let .Def(e) = effect.res else {
@@ -1058,7 +1058,7 @@ priv fn Lower.member_of_effects(mut lw: Lower, effects: Vec<emela.resolve.hir.Ef
 }
 
 /// Reports if not found.
-priv fn Lower.member_of(mut lw: Lower, owner_res: emela.resolve.hir.Res, name: str, range: cst.TextRange) -> emela.resolve.hir.Res {
+priv fn Lower.member_of(mut lw: Lower, owner_res: emela.resolve.hir.Res, name: str, range: bcst.TextRange) -> emela.resolve.hir.Res {
     let .Def(owner) = owner_res else {
         return .Err
     }
@@ -1073,7 +1073,7 @@ priv fn Lower.member_of(mut lw: Lower, owner_res: emela.resolve.hir.Res, name: s
     .Err
 }
 
-priv fn Lower.trait_item(mut lw: Lower, t: cst.Tree, fns: Vec<emela.resolve.hir.DefId>, tr: emela.syntax.ast.TraitDecl) -> emela.resolve.hir.Item {
+priv fn Lower.trait_item(mut lw: Lower, t: bcst.Tree, fns: Vec<emela.resolve.hir.DefId>, tr: emela.syntax.ast.TraitDecl) -> emela.resolve.hir.Item {
     let supertraits: Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> = []
     for p in tr.supertraits(t) {
         let res = lw.resolve_type_ns(t, p, .Trait)
@@ -1102,7 +1102,7 @@ priv fn Lower.trait_item(mut lw: Lower, t: cst.Tree, fns: Vec<emela.resolve.hir.
     .Trait(emela.resolve.hir.TraitItem { supertraits, fns: fns.clone() })
 }
 
-priv fn Lower.impl_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, i: emela.syntax.ast.ImplDecl) -> emela.resolve.hir.Item {
+priv fn Lower.impl_item(mut lw: Lower, t: bcst.Tree, def: emela.resolve.hir.DefId, i: emela.syntax.ast.ImplDecl) -> emela.resolve.hir.Item {
     let trait_ref: emela.resolve.hir.Res = match i.trait_ref(t) {
         .Some(p) => lw.resolve_type_ns(t, p, .Trait)
         .None => .Err
@@ -1112,7 +1112,7 @@ priv fn Lower.impl_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
     let (type_params, malformed) = lw.type_params_in(t, def, i.type_params(t), true)
     if malformed {
         if i.self_ty(t) is .Some(node) {
-            let head = std.text.join(rsfmt.split_whitespace(node.text(t).to_owned()), " ")
+            let head = std.text.join(bdebug_fmt.split_whitespace(node.text(t).to_owned()), " ")
             lw.error(node.text_range(t), .ImplHead { head })
         }
     }
@@ -1133,7 +1133,7 @@ priv fn Lower.impl_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
         .None => .None
     }
     lw.self_type = true
-    let seen: Map<str, cst.TextRange> = Map.new()
+    let seen: Map<str, bcst.TextRange> = Map.new()
     let fns: Vec<emela.resolve.hir.ImplFn> = []
     for f in i.fns(t) {
         let .Some(token) = f.name(t) else {
@@ -1174,7 +1174,7 @@ priv fn Lower.impl_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
 /// (`attr`). Skips annotations whose first argument is not a name (`@external("x")`), and
 /// non-string remaining arguments (`@external(js, 1)`, `@external(js, k: "v")`). The parser
 /// reports them (E1301).
-priv fn attrs(t: cst.Tree, f: emela.syntax.ast.FnDecl, attr: str, module: emela.resolve.ModuleId) -> Vec<emela.resolve.hir.ExternalAttr> {
+priv fn attrs(t: bcst.Tree, f: emela.syntax.ast.FnDecl, attr: str, module: emela.resolve.ModuleId) -> Vec<emela.resolve.hir.ExternalAttr> {
     let out: Vec<emela.resolve.hir.ExternalAttr> = []
     for a in f.annotations(t) {
         if !(a.name(t) is .Some(n) && n.text(t) == attr) {

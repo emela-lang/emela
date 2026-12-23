@@ -13,7 +13,7 @@ priv fn snap(name: str) -> str {
 /// functions.
 test "suspend_operations" {
     provide { std.sys.Host } {
-        snapshot.check(snap("suspend_operations"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("suspend_operations"), emela.types.tests.effects.render_effects(r#"
 effect Clock {
   suspend fn sleep(ms: Int) -> ()
   fn now() -> Int
@@ -100,7 +100,7 @@ fn test_waits() {
 /// `use Async` (E4402). It may appear in uses clauses.
 test "async_effect" {
     provide { std.sys.Host } {
-        snapshot.check(snap("async_effect"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("async_effect"), emela.types.tests.effects.render_effects(r#"
 handler MyAsync: Async {
 }
 
@@ -126,7 +126,7 @@ fn main() {
 /// the outer Clock's now with sleep inside the inner `with` satisfies neither and is E4303.
 test "fn_op_bodies_are_checked_per_call" {
     provide { std.sys.Host } {
-        snapshot.check(snap("fn_op_bodies_are_checked_per_call"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("fn_op_bodies_are_checked_per_call"), emela.types.tests.effects.render_effects(r#"
 effect Clock {
   suspend fn sleep(ms: Int) -> ()
   fn now() -> Int
@@ -223,7 +223,7 @@ handler MixedSleep: Clock {
 /// `[ext.boundary]`).
 test "immediate_constraint" {
     provide { std.sys.Host } {
-        snapshot.check(snap("immediate_constraint"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("immediate_constraint"), emela.types.tests.effects.render_effects(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }

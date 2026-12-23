@@ -1,0 +1,261 @@
+/// The events of a CommonMark document, in the shape of `pulldown_cmark::Event`, and the parser
+/// that produces them from `md`'s block and inline events.
+namespace bcmark
+
+/// How a code block was written.
+@derive(Eq, Show)
+pub enum CodeBlockKind {
+    /// Indented by four spaces.
+    Indented
+    /// Between fences; the info string, trimmed, with backslash escapes resolved.
+    Fenced(str)
+}
+
+/// How a link was written.
+@derive(Copy, Eq, Show)
+pub enum LinkKind {
+    /// `[text](dest)` or a reference link.
+    Inline
+    /// `<https://example.com>`.
+    Autolink
+    /// `<someone@example.com>`; the destination has no `mailto:`.
+    Email
+}
+
+/// What a `Start` event opens.
+@derive(Eq, Show)
+pub enum Tag {
+    Paragraph
+    /// The level, 1 to 6.
+    Heading(u64)
+    BlockQuote
+    CodeBlock(CodeBlockKind)
+    /// A block of raw HTML; its lines come as `Html` events.
+    HtmlBlock
+    /// The number of the first item of an ordered list, `.None` for a bullet list.
+    List(Option<u64>)
+    Item
+    Emphasis
+    Strong
+    Strikethrough
+    Link { kind: LinkKind, dest: str, title: str }
+    Image { dest: str, title: str }
+}
+
+/// What an `End` event closes.
+@derive(Copy, Eq, Show)
+pub enum TagEnd {
+    Paragraph
+    Heading(u64)
+    BlockQuote
+    CodeBlock
+    HtmlBlock
+    /// Whether the list is ordered.
+    List(bool)
+    Item
+    Emphasis
+    Strong
+    Strikethrough
+    Link
+    Image
+}
+
+/// One event of a document. Text is decoded (entities and backslash escapes resolved). Inside a
+/// tight list, paragraphs have no `Paragraph` tags, as in `pulldown-cmark`.
+@derive(Eq, Show)
+pub enum Event {
+    Start(Tag)
+    End(TagEnd)
+    Text(str)
+    /// An inline code span, without its backticks.
+    Code(str)
+    /// Raw HTML of an HTML block.
+    Html(str)
+    /// Raw HTML inside a paragraph.
+    InlineHtml(str)
+    SoftBreak
+    HardBreak
+    Rule
+}
+
+/// The events of `src`, parsed as CommonMark without extensions (`pulldown_cmark::Parser::new`).
+pub fn parse(src: str) -> Vec<Event> {
+    let events: Vec<Event> = []
+    let bytes = std.bytes.of_str(src)
+    md.parse_events(src, .CommonMark) { batch, inlines =>
+        for i in 0..batch.events.len {
+            match batch.events[i] {
+                .Quote { count } => {
+                    for _ in 0..count {
+                        events.push(.Start(.BlockQuote))
+                    }
+                }
+                .EndQuote { count } => {
+                    for _ in 0..count {
+                        events.push(.End(.BlockQuote))
+                    }
+                }
+                .Item { kind, position, .. } => {
+                    if position is .First { .. } {
+                        match kind {
+                            .Bullet => events.push(.Start(.List(.None)))
+                            .Ordered { start } => events.push(.Start(.List(.Some(start))))
+                        }
+                    }
+                    events.push(.Start(.Item))
+                }
+                .EndItem => events.push(.End(.Item))
+                .EndList { kind, count } => {
+                    for _ in 0..count {
+                        events.push(.End(.Item))
+                        events.push(.End(.List(kind is .Ordered { .. })))
+                    }
+                }
+                .Heading { level, text } => {
+                    events.push(.Start(.Heading(level)))
+                    cmark_inlines(mut events, mut inlines, text.slice(batch.text))
+                    events.push(.End(.Heading(level)))
+                }
+                .Rule => events.push(.Rule)
+                .Code { info, text } => {
+                    let source = batch.sources[i]
+                    let kind: CodeBlockKind = if cmark_is_fenced(bytes, source.start, source.end) {
+                        .Fenced(cmark_info(cmark_text(info.slice(batch.text))))
+                    } else {
+                        .Indented
+                    }
+                    events.push(.Start(.CodeBlock(kind)))
+                    let code = cmark_at_eof(src, batch.source_span(text), cmark_text(text.slice(batch.text)))
+                    if !code.is_empty() {
+                        events.push(.Text(code))
+                    }
+                    events.push(.End(.CodeBlock))
+                }
+                .Raw { text } => {
+                    events.push(.Start(.HtmlBlock))
+                    events.push(.Html(cmark_at_eof(src, batch.source_span(text), cmark_text(text.slice(batch.text)))))
+                    events.push(.End(.HtmlBlock))
+                }
+                .Para { text, .. } => {
+                    let tight = md.is_tight_para(batch.events, i)
+                    if !tight {
+                        events.push(.Start(.Paragraph))
+                    }
+                    cmark_inlines(mut events, mut inlines, text.slice(batch.text))
+                    if !tight {
+                        events.push(.End(.Paragraph))
+                    }
+                }
+                // Tables are an extension, which `.CommonMark` does not parse.
+                .Table { .. } => {}
+            }
+        }
+    }
+    events
+}
+
+/// The inline events of the text of a paragraph or heading.
+priv fn cmark_inlines(mut events: Vec<Event>, mut inlines: md.Inlines, source: [u8]) {
+    inlines.parse(source) { e =>
+        match e {
+            .Text { text } => events.push(.Text(cmark_text(text)))
+            .Code { text } => events.push(.Code(cmark_text(text)))
+            .Html { text } => events.push(.InlineHtml(cmark_text(text)))
+            .Autolink { kind, text, .. } => {
+                let link_kind: LinkKind = if kind is .Email { .Email } else { .Autolink }
+                let shown = cmark_text(text)
+                events.push(.Start(.Link { kind: link_kind, dest: shown.clone(), title: "" }))
+                events.push(.Text(shown))
+                events.push(.End(.Link))
+            }
+            .Open { tag } => events.push(.Start(cmark_tag(tag)))
+            .Close { tag } => events.push(.End(cmark_tag_end(tag)))
+            .Link { dest, title, .. } => {
+                let shown_title: str = match title {
+                    .Some(t) => cmark_text(t)
+                    .None => ""
+                }
+                events.push(.Start(.Link { kind: .Inline, dest: cmark_text(dest), title: shown_title }))
+            }
+            .EndLink => events.push(.End(.Link))
+            .Image { dest, title, .. } => {
+                let shown_title: str = match title {
+                    .Some(t) => cmark_text(t)
+                    .None => ""
+                }
+                events.push(.Start(.Image { dest: cmark_text(dest), title: shown_title }))
+            }
+            .EndImage => events.push(.End(.Image))
+            .Break { kind } => events.push(if kind is .Hard { Event.HardBreak } else { Event.SoftBreak })
+        }
+    }
+}
+
+priv fn cmark_tag(tag: md.Tag) -> Tag {
+    match tag {
+        .Em => .Emphasis
+        .Strong => .Strong
+        .Del => .Strikethrough
+    }
+}
+
+priv fn cmark_tag_end(tag: md.Tag) -> TagEnd {
+    match tag {
+        .Em => .Emphasis
+        .Strong => .Strong
+        .Del => .Strikethrough
+    }
+}
+
+/// The text of a code or HTML block whose source is `source`. `md` ends the last line of the
+/// input with a newline even when the input has none; `pulldown-cmark` keeps the input as it is,
+/// so a block that runs to the end of an input without a final newline loses that newline.
+priv fn cmark_at_eof(src: str, source: md.Span, text: str) -> str {
+    if source.end >= src.len() && !src.ends_with("\n") && text.ends_with("\n") {
+        return text[..text.len() - 1].clone()
+    }
+    text.clone()
+}
+
+/// `md` hands out UTF-8 slices of its input.
+priv fn cmark_text(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+/// Whether the code block whose source is `src[start..end]` starts with a fence: at most three
+/// spaces, then three backticks or tildes. `md` reports both kinds of code block alike; the
+/// source of an indented one starts with its indentation.
+priv fn cmark_is_fenced(src: [u8], start: u64, end: u64) -> bool {
+    let at = start
+    while at < end && at - start < 4 && src[at] == ' ' {
+        at += 1
+    }
+    if at - start >= 4 || at + 3 > end {
+        return false
+    }
+    let c = src[at]
+    (c == '`' || c == '~') && src[at + 1] == c && src[at + 2] == c
+}
+
+/// The info string of a fence as `pulldown-cmark` reports it: trimmed, with backslash escapes of
+/// ASCII punctuation resolved.
+priv fn cmark_info(raw: str) -> str {
+    let trimmed = raw.trim()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < trimmed.len() {
+        let c = trimmed.byte(i)
+        if c == '\\' && i + 1 < trimmed.len() && cmark_is_ascii_punctuation(trimmed.byte(i + 1)) {
+            out.push_byte(trimmed.byte(i + 1))
+            i += 2
+            continue
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? trimmed
+}
+
+priv fn cmark_is_ascii_punctuation(c: u8) -> bool {
+    (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~')
+}

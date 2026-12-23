@@ -53,7 +53,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("type_checking_reports_in_source_order"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("type_checking_reports_in_source_order"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -179,7 +179,7 @@ fn two_traits(s: Shapes.Square) -> Int {
         "app"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("method_call_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("method_call_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -277,7 +277,7 @@ fn main() {
     ]
     let analysis = typecheck(files, "app")?
     provide { std.sys.Host } {
-        snapshot.check(snap("bytes_names_stay_free"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("bytes_names_stay_free"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -319,7 +319,7 @@ fn main() {
     ]
     let analysis = typecheck(files, "app")?
     provide { std.sys.Host } {
-        snapshot.check(snap("array_names_stay_free"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("array_names_stay_free"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -355,7 +355,7 @@ fn main() {
 "#)], "home/main.emel")?
     assert !analysis.has_errors()
     provide { std.sys.Host } {
-        snapshot.check(snap("guard_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("guard_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 
     let analysis = typecheck([("home/main.emel", "fn where() -> Int {\n  1\n}\n\nfn main() -> Int {\n  where = 1\n  0\n}\n")], "home/main.emel")?
@@ -387,7 +387,7 @@ fn main() {
 "#)], "home/main.emel")?
     assert !analysis.has_errors()
     provide { std.sys.Host } {
-        snapshot.check(snap("future_reserved_name_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("future_reserved_name_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -424,7 +424,7 @@ fn main() -> Int {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("closure_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("closure_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -470,7 +470,7 @@ fn undeclared() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("local_fn_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("local_fn_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -495,7 +495,7 @@ fn typed() -> Int {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("loop_head_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("loop_head_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -548,7 +548,7 @@ fn twice() -> Int {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("loop_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("loop_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -595,7 +595,7 @@ fn main() {
 }
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("unused_type_parameters"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("unused_type_parameters"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -712,7 +712,7 @@ fn both(a: Bool, b: Bool) -> Bool {
 fn main() {}
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("match_on_logical_operator"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("match_on_logical_operator"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -747,7 +747,7 @@ fn main() {}
         "home"
     )?
     provide { std.sys.Host } {
-        snapshot.check(snap("numeric_operand_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("numeric_operand_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -799,7 +799,7 @@ handler Extra: Kv {
 fn main() {}
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("impl_and_handler_param_pattern_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("impl_and_handler_param_pattern_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 
@@ -882,7 +882,7 @@ handler Exact: Jobs {
 fn main() {}
 "#)], "home/main.emel")?
     provide { std.sys.Host } {
-        snapshot.check(snap("impl_and_handler_written_param_types_are_exact"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(snap("impl_and_handler_written_param_types_are_exact"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
 }
 

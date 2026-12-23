@@ -93,7 +93,7 @@ pub fn check_key_tag(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.re
 
 /// Whether `@key` (the annotation `node`) is on a field of a type, of an error declaration or of
 /// the named contents of a variant.
-priv fn attributes_on_field(node: emela.syntax.SyntaxNode, t: cst.Tree) -> bool {
+priv fn attributes_on_field(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> bool {
     let .Some(field) = node.parent(t) else {
         return false
     }
@@ -118,7 +118,7 @@ priv fn attributes_fields_owner(kind: emela.syntax.SyntaxKind) -> bool {
 }
 
 /// Whether an attribute `name` comes before the annotation `node` on the same declaration.
-priv fn attributes_repeats_earlier(node: emela.syntax.SyntaxNode, t: cst.Tree, name: str) -> bool {
+priv fn attributes_repeats_earlier(node: emela.syntax.SyntaxNode, t: bcst.Tree, name: str) -> bool {
     loop (at: Option<emela.syntax.SyntaxNode> = node.prev_sibling(t)) {
         let .Some(n) = at else {
             break false

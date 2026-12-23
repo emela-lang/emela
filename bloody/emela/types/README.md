@@ -91,7 +91,7 @@ crate's. The shape follows Blood:
 - Recursive free functions over types iterate `Ty.children()` and rebuild with
   `Ty.with_children(kids)`, since a closure that calls its enclosing free function is refused.
 - Maps: a Rust `FxHashMap`/`FxHashSet` whose iteration order reaches the output is
-  `fxmap.FxMap`/`FxSet` (same order as Rust on aarch64: the solution of set variables, the set
+  `bfxhash.FxMap`/`FxSet` (same order as Rust on aarch64: the solution of set variables, the set
   variables of task items); maps that are only looked up are `std.Map`/`std.Set`; `SparseMap`
   (a `BTreeMap` in Rust) is a `std.BTreeMap` index over a `Vec`, with `update(id) { mut v => .. }`
   for `get_mut`.

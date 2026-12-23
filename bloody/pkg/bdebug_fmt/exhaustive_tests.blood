@@ -1,0 +1,142 @@
+namespace bdebug_fmt
+
+/// The largest Unicode scalar value.
+priv const CHAR_MAX: u32 = 0x10ffff
+
+/// Whether `c` lies in the inclusive `ranges` (`[lo, hi, lo, hi, ...]`, increasing), for a walk
+/// with increasing `c`: `at` is the pair to look at and moves forward past ranges below `c`.
+priv fn in_ranges(ranges: [u32], mut at: u64, c: u32) -> bool {
+    while 2 * at + 1 < ranges.len() && ranges[2 * at + 1] < c {
+        at += 1
+    }
+    2 * at + 1 < ranges.len() && ranges[2 * at] <= c
+}
+
+priv fn is_surrogate(c: u32) -> bool {
+    c >= 0xd800 && c <= 0xdfff
+}
+
+/// Walks every scalar value and compares `predicate` with `expected`. Returns the mismatches as
+/// text, at most a few of them, so one assert reports them.
+priv fn compare_predicate(name: str, expected: [u32], predicate: u32 -> bool) -> str {
+    let report = ""
+    let count: u64 = 0
+    let at: u64 = 0
+    for c in 0..(CHAR_MAX + 1) {
+        if is_surrogate(c) {
+            continue
+        }
+        let want = in_ranges(expected, mut at, c)
+        if predicate(c) != want {
+            if count < 5 {
+                report.push("$name(U+")
+                std.text.push_hex_u64(mut report, c.to_u64(), 4)
+                report.push(") should be $want; ")
+            }
+            count += 1
+        }
+    }
+    if count > 0 {
+        report.push("$count mismatches")
+    }
+    report
+}
+
+test "the predicates agree with Rust on every scalar value" {
+    assert compare_predicate("is_whitespace", EXPECTED_WHITESPACE) { c => is_whitespace(c) } == ""
+    assert compare_predicate("is_control", EXPECTED_CONTROL) { c => is_control(c) } == ""
+    assert compare_predicate("is_private_use", EXPECTED_PRIVATE_USE) { c => is_private_use(c) } == ""
+    assert compare_predicate("is_format_control", EXPECTED_FORMAT_CONTROL) { c => is_format_control(c) } == ""
+    assert compare_predicate("is_assigned", EXPECTED_ASSIGNED) { c => is_assigned(c) } == ""
+    assert compare_predicate("is_default_ignorable", EXPECTED_DEFAULT_IGNORABLE) { c => is_default_ignorable(c) } == ""
+    assert compare_predicate("is_grapheme_extender", EXPECTED_GRAPHEME_EXTENDER) { c => is_grapheme_extender(c) } == ""
+}
+
+/// The escaped form of `c` that Rust produces, given whether it escapes as `\u{..}` and which
+/// quotes escape. `tools/gen_expected.rs` checks that Rust's output always has this shape.
+priv fn expected_form(c: u32, unicode: bool, single_quote: bool, double_quote: bool) -> str {
+    if c == '"' {
+        return if double_quote { "\\\"" } else { "\"" }
+    }
+    if c == '\'' {
+        return if single_quote { "\\'" } else { "'" }
+    }
+    if c == '\\' {
+        return "\\\\"
+    }
+    if c == '\n' {
+        return "\\n"
+    }
+    if c == '\t' {
+        return "\\t"
+    }
+    if c == '\r' {
+        return "\\r"
+    }
+    if c == 0 {
+        return "\\0"
+    }
+    let out = ""
+    if unicode {
+        out.push("\\u{")
+        std.text.push_hex_u64(mut out, c.to_u64(), 1)
+        out.push("}")
+    } else {
+        out.push_scalar(c)
+    }
+    out
+}
+
+priv fn push_mismatch(mut report: str, mut count: u64, what: str, c: u32, got: str, want: str) {
+    if count < 5 {
+        report.push("$what(U+")
+        std.text.push_hex_u64(mut report, c.to_u64(), 4)
+        report.push(") = ${debug_str(got)}, want ${debug_str(want)}; ")
+    }
+    count += 1
+}
+
+test "the escapes agree with Rust on every scalar value" {
+    let report = ""
+    let count: u64 = 0
+    let at_all: u64 = 0
+    let at_after: u64 = 0
+    for c in 0..(CHAR_MAX + 1) {
+        if is_surrogate(c) {
+            continue
+        }
+        let all = in_ranges(EXPECTED_UNICODE_ESCAPE, mut at_all, c)
+        let after = in_ranges(EXPECTED_UNICODE_ESCAPE_AFTER_FIRST, mut at_after, c)
+        let s = std.text.from_scalar(c)
+
+        let want = expected_form(c, all, true, true)
+        let got = char_escape_debug(c)
+        if got != want {
+            push_mismatch(mut report, mut count, "char_escape_debug", c, got, want)
+        }
+
+        let want = "'${expected_form(c, all, true, false)}'"
+        let got = debug_char(c)
+        if got != want {
+            push_mismatch(mut report, mut count, "debug_char", c, got, want)
+        }
+
+        let want = "\"${expected_form(c, all, false, true)}\""
+        let got = debug_str(s)
+        if got != want {
+            push_mismatch(mut report, mut count, "debug_str", c, got, want)
+        }
+
+        let pair = "a"
+        pair.push(s)
+        let want = "a${expected_form(c, after, true, true)}"
+        let got = escape_debug(pair)
+        if got != want {
+            push_mismatch(mut report, mut count, "escape_debug", c, got, want)
+        }
+    }
+    if count > 0 {
+        report.push("$count mismatches")
+    }
+    assert report == ""
+}

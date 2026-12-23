@@ -1,0 +1,120 @@
+/// The Unicode predicates of Rust's `char`, ported from `library/core/src/char/methods.rs` and
+/// `library/core/src/unicode/unicode_data.rs` of Rust 1.99.1.
+///
+/// Chars are `u32` scalar values. The table-driven predicates read the data in
+/// `tables.blood`, which `tools/gen_tables.rs` copies from the Rust source; the lookups below
+/// follow Rust's `skip_search` and `white_space::lookup` step for step.
+namespace bdebug_fmt
+
+/// `char::is_whitespace`: the Unicode `White_Space` property.
+pub fn is_whitespace(c: u32) -> bool {
+    if c == ' ' || (c >= 0x09 && c <= 0x0d) {
+        return true
+    }
+    if c <= 0x84 {
+        return false
+    }
+    white_space_lookup(c)
+}
+
+/// `char::is_control`: general category `Cc` (U+0000..=U+001F and U+007F..=U+009F).
+pub fn is_control(c: u32) -> bool {
+    c <= 0x1f || (c >= 0x7f && c <= 0x9f)
+}
+
+/// `char::is_private_use`: general category `Co`.
+pub fn is_private_use(c: u32) -> bool {
+    (c >= 0xe000 && c <= 0xf8ff) || (c >= 0xf0000 && c <= 0xffffd) || (c >= 0x100000 && c <= 0x10fffd)
+}
+
+/// `char::is_format_control` (private in Rust): general category `Cf`.
+pub fn is_format_control(c: u32) -> bool {
+    c > 0xac && c >= CF_MIN && skip_search(c, CF_SHORT_OFFSET_RUNS, CF_OFFSETS)
+}
+
+/// `char::is_assigned`: not general category `Cn`. Planes 0 to 3 use the table; the assigned
+/// ranges of planes 4 and above are fixed in the Rust source.
+pub fn is_assigned(c: u32) -> bool {
+    if c <= 0x377 {
+        return true
+    }
+    if c <= 0x3fffd {
+        return !(c >= CN_MIN && skip_search(c, CN_SHORT_OFFSET_RUNS, CN_OFFSETS))
+    }
+    c == 0xe0001
+        || (c >= 0xe0020 && c <= 0xe007f)
+        || (c >= 0xe0100 && c <= 0xe01ef)
+        || (c >= 0xf0000 && c <= 0xffffd)
+        || (c >= 0x100000 && c <= 0x10fffd)
+}
+
+/// `char::is_default_ignorable`: the `Default_Ignorable_Code_Point` property.
+pub fn is_default_ignorable(c: u32) -> bool {
+    c > 0xac && c >= DI_MIN && skip_search(c, DI_SHORT_OFFSET_RUNS, DI_OFFSETS)
+}
+
+/// `char::is_grapheme_extender` (private in Rust): the `Grapheme_Extend` property.
+pub fn is_grapheme_extender(c: u32) -> bool {
+    c > 0x2ff && c >= GE_MIN && skip_search(c, GE_SHORT_OFFSET_RUNS, GE_OFFSETS)
+}
+
+/// `white_space::lookup` for a non-ASCII char: a 256-entry bitmap for U+00xx (bit 0) and
+/// U+20xx (bit 1), and two single code points.
+priv fn white_space_lookup(c: u32) -> bool {
+    let low = (c & 0xff).to_u64()
+    match c >> 8 {
+        0 => WHITESPACE_MAP[low] & 1 != 0,
+        22 => c == 0x1680,
+        32 => WHITESPACE_MAP[low] & 2 != 0,
+        48 => c == 0x3000,
+        _ => false,
+    }
+}
+
+/// `ShortOffsetRunHeader::start_index`.
+priv fn run_start_index(header: u32) -> u64 {
+    (header >> 21).to_u64()
+}
+
+/// `ShortOffsetRunHeader::prefix_sum`.
+priv fn run_prefix_sum(header: u32) -> u32 {
+    header & 0x1fffff
+}
+
+/// Rust's `skip_search`. `runs` splits the code points into runs whose prefix sums are
+/// increasing; inside a run, `offsets` holds the lengths of alternating out/in stretches, so
+/// the parity of the stretch that holds `needle` answers membership.
+///
+/// Rust finds the run with `binary_search_by_key(needle << 11, header << 11)`, which compares
+/// prefix sums; with distinct prefix sums the result is the number of runs whose prefix sum is
+/// at most `needle`.
+priv fn skip_search(needle: u32, runs: [u32], offsets: [u8]) -> bool {
+    let lo: u64 = 0
+    let hi = runs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if run_prefix_sum(runs[mid]) <= needle {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    let last_idx = lo
+    let offset_idx = run_start_index(runs[last_idx])
+    let length = if last_idx + 1 < runs.len() {
+        run_start_index(runs[last_idx + 1]) - offset_idx
+    } else {
+        offsets.len() - offset_idx
+    }
+    let prev: u32 = if last_idx > 0 { run_prefix_sum(runs[last_idx - 1]) } else { 0 }
+    let total = needle - prev
+    let prefix_sum: u32 = 0
+    for _ in 0..(length - 1) {
+        prefix_sum += offsets[offset_idx].to_u32()
+        if prefix_sum > total {
+            break
+        }
+        offset_idx += 1
+    }
+    offset_idx % 2 == 1
+}

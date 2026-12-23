@@ -15,7 +15,7 @@ priv fn snap(name: str) -> str {
 
 test "fn_labels" {
     provide { std.sys.Host } {
-        snapshot.check(snap("fn_labels"), run("""
+        binsta.check(snap("fn_labels"), run("""
 
 fn connect(host: String, port: Int) -> () uses {} { todo() }
 fn map[A, B](xs: List[A], f: fn(A) -> B) -> List[B] uses {} { todo() }
@@ -27,7 +27,7 @@ fn inferred(x: Int) { x }
 
 test "type_ctors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("type_ctors"), run("""
+        binsta.check(snap("type_ctors"), run("""
 
 type User(id: Int, name: String)
 type Pair[A, B](first: A, second: B)
@@ -38,7 +38,7 @@ type Pair[A, B](first: A, second: B)
 
 test "enum_variants" {
     provide { std.sys.Host } {
-        snapshot.check(snap("enum_variants"), run("""
+        binsta.check(snap("enum_variants"), run("""
 
 enum Shape {
   Circle(radius: Float)
@@ -56,7 +56,7 @@ enum Tree[A] {
 
 test "errors_and_consts" {
     provide { std.sys.Host } {
-        snapshot.check(snap("errors_and_consts"), run("""
+        binsta.check(snap("errors_and_consts"), run("""
 
 error NotFound(id: Int)
 error Timeout
@@ -84,6 +84,6 @@ test "prelude_ctors" {
             }
             out.push("$name: ${sig.scheme.display(table.cons)}\n")
         }
-        snapshot.check(snap("prelude_ctors"), out)
+        binsta.check(snap("prelude_ctors"), out)
     }
 }

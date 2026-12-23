@@ -1,0 +1,41 @@
+namespace blsp
+
+test "DiagnosticSeverity is a number" {
+    assert_round_trip(DiagnosticSeverity.ERROR, r#"1"#)?
+    assert_round_trip(DiagnosticSeverity { value: 9 }, "9")?
+}
+
+test "Diagnostic leaves out absent fields" {
+    assert_round_trip(Diagnostic.new(Range.zero(), "m"), r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"message":"m"}"#)?
+    let number = Diagnostic {
+        range: rng(0, 0, 0, 1),
+        severity: .Some(DiagnosticSeverity.HINT),
+        code: .Some(.Number(42)),
+        message: "h",
+    }
+    assert_round_trip(number, r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":4,"code":42,"message":"h"}"#)?
+}
+
+test "Diagnostic with every field" {
+    let related: Vec<DiagnosticRelatedInformation> = [
+        DiagnosticRelatedInformation { location: Location { uri: "file:///p/src/b.txt", range: rng(1, 0, 1, 1) }, message: "here" },
+    ]
+    let d = Diagnostic {
+        range: rng(1, 2, 1, 5),
+        severity: .Some(DiagnosticSeverity.WARNING),
+        code: .Some(.String("W3101")),
+        code_description: .Some(CodeDescription { href: "https://example.com/W3101" }),
+        source: .Some("demo"),
+        message: "w\nnote: n1",
+        related_information: .Some(related),
+        tags: .Some([DiagnosticTag.UNNECESSARY, DiagnosticTag.DEPRECATED]),
+        data: .Some(Any.parse("{\"fix\": 1}")?),
+    }
+    assert_round_trip(d, r#"{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":5}},"severity":2,"code":"W3101","codeDescription":{"href":"https://example.com/W3101"},"source":"demo","message":"w\nnote: n1","relatedInformation":[{"location":{"uri":"file:///p/src/b.txt","range":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}}},"message":"here"}],"tags":[1,2],"data":{"fix":1}}"#)?
+}
+
+test "publishDiagnostics params" {
+    let d = Diagnostic { range: rng(0, 0, 0, 1), severity: .Some(DiagnosticSeverity.ERROR), source: .Some("demo"), message: "e" }
+    assert_round_trip(PublishDiagnosticsParams { uri: "file:///m.txt", diagnostics: [d], version: .Some(2) }, r#"{"uri":"file:///m.txt","diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":1,"source":"demo","message":"e"}],"version":2}"#)?
+    assert_round_trip(PublishDiagnosticsParams { uri: "file:///m.txt", diagnostics: [] }, r#"{"uri":"file:///m.txt","diagnostics":[]}"#)?
+}

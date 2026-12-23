@@ -1,0 +1,89 @@
+namespace bdebug_fmt
+
+test "debug_str escapes the ASCII specials and keeps the single quote" {
+    assert debug_str("\0\t\r\n\\\"'") == "\"\\0\\t\\r\\n\\\\\\\"'\""
+    assert debug_str("") == "\"\""
+    assert debug_str("plain text 123 ~") == "\"plain text 123 ~\""
+}
+
+test "debug_str escapes DEL, non-ASCII whitespace and invisible chars" {
+    assert debug_str("\u{7f}") == "\"\\u{7f}\""
+    assert debug_str("a\u{a0}b\u{3000}c") == "\"a\\u{a0}b\\u{3000}c\""
+    assert debug_str("\u{200b}\u{feff}") == "\"\\u{200b}\\u{feff}\""
+    assert debug_str("\u{1680}x\u{85}y") == "\"\\u{1680}x\\u{85}y\""
+}
+
+test "debug_str escapes grapheme extenders anywhere but U+FF9E and U+FF9F" {
+    assert debug_str("\u{301}a\u{301}") == "\"\\u{301}a\\u{301}\""
+    assert debug_str("e\u{301}") == "\"e\\u{301}\""
+    assert debug_str("\u{ff9e}\u{ff9f}") == "\"\u{ff9e}\u{ff9f}\""
+}
+
+test "debug_str keeps printable non-ASCII text" {
+    assert debug_str("日本語のテキスト") == "\"日本語のテキスト\""
+    assert debug_str("\u{1f600}") == "\"\u{1f600}\""
+}
+
+test "debug_str escapes private use and unassigned chars" {
+    assert debug_str("\u{e000}") == "\"\\u{e000}\""
+    assert debug_str("\u{378}\u{e0080}") == "\"\\u{378}\\u{e0080}\""
+}
+
+test "debug_char escapes the single quote and keeps the double quote" {
+    assert debug_char('\'') == "'\\''"
+    assert debug_char('"') == "'\"'"
+    assert debug_char('\\') == "'\\\\'"
+    assert debug_char(0) == "'\\0'"
+    assert debug_char('\t') == "'\\t'"
+    assert debug_char('\r') == "'\\r'"
+    assert debug_char('\n') == "'\\n'"
+    assert debug_char('a') == "'a'"
+    assert debug_char(' ') == "' '"
+}
+
+test "debug_char escapes like char_escape_debug past the ASCII specials" {
+    assert debug_char(0x7f) == "'\\u{7f}'"
+    assert debug_char(0xa0) == "'\\u{a0}'"
+    assert debug_char(0x3000) == "'\\u{3000}'"
+    assert debug_char(0x200b) == "'\\u{200b}'"
+    assert debug_char(0xfeff) == "'\\u{feff}'"
+    assert debug_char(0x301) == "'\\u{301}'"
+    assert debug_char(0xff9e) == "'\u{ff9e}'"
+    assert debug_char(0x3042) == "'\u{3042}'"
+    assert debug_char(0x1f600) == "'\u{1f600}'"
+    assert debug_char(0xe000) == "'\\u{e000}'"
+    assert debug_char(0x378) == "'\\u{378}'"
+    assert debug_char(0xe0080) == "'\\u{e0080}'"
+    assert debug_char(0x10ffff) == "'\\u{10ffff}'"
+}
+
+test "char_escape_debug escapes both quotes" {
+    assert char_escape_debug('"') == "\\\""
+    assert char_escape_debug('\'') == "\\'"
+    assert char_escape_debug('\\') == "\\\\"
+    assert char_escape_debug(0) == "\\0"
+    assert char_escape_debug('a') == "a"
+    assert char_escape_debug(0x85) == "\\u{85}"
+    assert char_escape_debug(0xad) == "\\u{ad}"
+    assert char_escape_debug(0x301) == "\\u{301}"
+    assert char_escape_debug(0xff9f) == "\u{ff9f}"
+    assert char_escape_debug(0x3042) == "\u{3042}"
+    assert char_escape_debug(0xfffe) == "\\u{fffe}"
+}
+
+test "escape_debug escapes a grapheme extender only at the start" {
+    assert escape_debug("\u{301}a\u{301}") == "\\u{301}a\u{301}"
+    assert escape_debug("e\u{301}") == "e\u{301}"
+}
+
+test "escape_debug escapes both quotes and the ASCII specials" {
+    assert escape_debug("\0\t\r\n\\\"'") == "\\0\\t\\r\\n\\\\\\\"\\'"
+    assert escape_debug("") == ""
+}
+
+test "escape_debug escapes whitespace and invisible chars everywhere" {
+    assert escape_debug(" \u{3000}a b\u{a0}\tc\u{2028} ") == " \\u{3000}a b\\u{a0}\\tc\\u{2028} "
+    assert escape_debug("\u{200b}\u{feff}") == "\\u{200b}\\u{feff}"
+    assert escape_debug("\u{378}\u{e0080}") == "\\u{378}\\u{e0080}"
+    assert escape_debug("日本語のテキスト\u{1f600}") == "日本語のテキスト\u{1f600}"
+}

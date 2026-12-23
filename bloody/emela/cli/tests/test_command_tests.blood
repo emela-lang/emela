@@ -22,7 +22,7 @@ test "invalid_test_functions_are_errors" {
         let run = emela.cli.tests.emela(project.path(), ["test"])?
         assert run.code == .Some(1)
         assert run.stdout == ""
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__test_command__invalid_test_functions_are_errors.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__test_command__invalid_test_functions_are_errors.snap", run.stderr)
     }
 }
 

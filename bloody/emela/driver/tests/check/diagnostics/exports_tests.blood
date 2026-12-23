@@ -52,7 +52,7 @@ test "reachable_external_without_target" {
     let files: Vec<(str, str)> = [("home/main.emel", EXPORTS_WASM_ONLY)]
     let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Lower, emela.core.Module>(files, "home/main.emel", mut emela.driver.Lower.default())?
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("reachable_external_without_target"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+        binsta.check(exports_snap("reachable_external_without_target"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
     // check and the LSP (up to type checking) choose no target, so they do not check.
     let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Typecheck, emela.driver.TypedProgram>(files, "home/main.emel", mut emela.driver.Typecheck.default())?
@@ -110,7 +110,7 @@ test "reserved_js_host_names_are_diagnosed" {
         """
     let output = export_diagnostics([("home/main.emel", src)])?
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("reserved_js_host_names_are_diagnosed"), output)
+        binsta.check(exports_snap("reserved_js_host_names_are_diagnosed"), output)
     }
 }
 
@@ -173,7 +173,7 @@ test "a_suspending_js_export_reserves_start" {
     let output = export_diagnostics([("home/main.emel", src)])?
     std.test.assert_msg(exports_count(output, "error[E5103]") == 1, output)
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("a_suspending_js_export_reserves_start"), output)
+        binsta.check(exports_snap("a_suspending_js_export_reserves_start"), output)
     }
 }
 
@@ -220,7 +220,7 @@ test "a_reserved_name_and_a_duplicate_are_two_diagnostics" {
     let output = export_diagnostics([("home/main.emel", src)])?
     std.test.assert_msg(exports_count(output, "error[E5103]") == 2, output)
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("a_reserved_name_and_a_duplicate_are_two_diagnostics"), output)
+        binsta.check(exports_snap("a_reserved_name_and_a_duplicate_are_two_diagnostics"), output)
     }
 }
 
@@ -238,7 +238,7 @@ test "a_reserved_name_from_entry_is_reported_once_at_the_attribute" {
         """
     let output = export_diagnostics([("home/main.emel", src)])?
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("a_reserved_name_from_entry_is_reported_once_at_the_attribute"), output)
+        binsta.check(exports_snap("a_reserved_name_from_entry_is_reported_once_at_the_attribute"), output)
     }
 }
 
@@ -281,7 +281,7 @@ test "export_types_and_effects" {
         """
     let output = export_diagnostics([("home/main.emel", src)])?
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("export_types_and_effects"), output)
+        binsta.check(exports_snap("export_types_and_effects"), output)
     }
 }
 
@@ -326,7 +326,7 @@ test "export_target_errors" {
     let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Typecheck, emela.driver.TypedProgram>(files, "home/main.emel", mut emela.driver.Typecheck.default())?
     assert emela.driver.render(analysis.diagnostics, analysis.sources, false) == ""
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("export_target_errors"), out)
+        binsta.check(exports_snap("export_target_errors"), out)
     }
 }
 
@@ -427,7 +427,7 @@ test "http_service_targets" {
     let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Typecheck, emela.driver.TypedProgram>(files, "home/main.emel", mut emela.driver.Typecheck.default())?
     assert emela.driver.render(analysis.diagnostics, analysis.sources, false) == ""
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("http_service_targets"), out)
+        binsta.check(exports_snap("http_service_targets"), out)
     }
 }
 
@@ -475,7 +475,7 @@ test "export_placement" {
             """),
     ])?
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("export_placement"), output)
+        binsta.check(exports_snap("export_placement"), output)
     }
 }
 
@@ -528,7 +528,7 @@ test "entry_fits_the_adapter" {
         """
     let output = export_diagnostics([("home/main.emel", src)])?
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("entry_fits_the_adapter"), output)
+        binsta.check(exports_snap("entry_fits_the_adapter"), output)
     }
 }
 
@@ -636,7 +636,7 @@ test "array_boundary_types" {
         """
     let output = export_diagnostics([("home/main.emel", src)])?
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("array_boundary_types"), output)
+        binsta.check(exports_snap("array_boundary_types"), output)
     }
 }
 
@@ -680,7 +680,7 @@ test "main_return_value_discarded" {
         out.push(emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("main_return_value_discarded"), out)
+        binsta.check(exports_snap("main_return_value_discarded"), out)
     }
 }
 
@@ -751,6 +751,6 @@ test "process_in_http_service_and_export" {
         out.push(emela.driver.render(analysis.diagnostics, analysis.sources, false))
     }
     provide { std.sys.Host } {
-        snapshot.check(exports_snap("process_in_http_service_and_export"), out)
+        binsta.check(exports_snap("process_in_http_service_and_export"), out)
     }
 }

@@ -3,7 +3,7 @@ namespace emela.types
 /// An entry of the `origin`-th item, provided by name or not.
 priv fn items_test_entry(origin: u64, named: bool) -> Entry {
     let def = emela.resolve.hir.DefId.from_index(1)
-    let span = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.new(0, 1) }
+    let span = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: bcst.TextRange.new(0, 1) }
     Entry { supplier: .Handler(def), args: .Item(origin), effect: Tag.new(def), span, origin, from_layer: false, named, own: [], ty_args: [], cap_rows: [], layer_path: [], member_uses: .None, member_fails: .None }
 }
 

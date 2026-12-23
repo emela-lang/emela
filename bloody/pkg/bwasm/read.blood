@@ -1,0 +1,401 @@
+/// The reader's primitives: a cursor over the input and the decoders of numbers, names and
+/// types. Each failure carries the offset and the message `wasmparser` gives for the same input.
+namespace bwasm.read
+
+/// A position in the input and the end of the range being read (a section, a body, the file).
+@derive(Copy)
+pub struct Cursor {
+    pub pos: u64
+    pub end: u64
+}
+
+/// The size limit of a name, as in `wasmparser`.
+pub const MAX_STRING_SIZE: u64 = 100_000
+
+/// The size limit of a `br_table`, as in `wasmparser`.
+pub const MAX_BR_TABLE_SIZE: u64 = 7_654_321
+
+/// The size limit of the type list of a typed `select`, as in `wasmparser`.
+pub const MAX_SELECT_TYPES: u64 = 10
+
+/// A failure at `offset`.
+pub fn error(offset: u64, message: str) -> bwasm.Error {
+    bwasm.Error { offset, message: message.clone() }
+}
+
+/// Whether nothing is left before the end of the range.
+pub fn Cursor.at_end(c: Cursor) -> bool {
+    c.pos >= c.end
+}
+
+/// Reads one byte.
+pub fn byte(data: [u8], mut c: Cursor) -> u8 fails { bwasm.Error } {
+    if c.pos >= c.end || c.pos >= data.len() {
+        fail error(c.pos, "unexpected end-of-file")
+    }
+    let b = data[c.pos]
+    c.pos += 1
+    b
+}
+
+/// The next byte, without consuming it.
+pub fn peek(data: [u8], c: Cursor) -> u8 fails { bwasm.Error } {
+    if c.pos >= c.end || c.pos >= data.len() {
+        fail error(c.pos, "unexpected end-of-file")
+    }
+    data[c.pos]
+}
+
+/// Reads an unsigned LEB128 number of at most `bits` bits. `name` is the reader's name in the
+/// messages (`invalid var_u32: integer too large`).
+priv fn var_unsigned(data: [u8], mut c: Cursor, bits: u64, name: str) -> u64 fails { bwasm.Error }
+    requires bits == 32 || bits == 64 {
+    let first = byte(data, mut c)?
+    let result: u64 = (first & 0x7f).to_u64()
+    if first & 0x80 == 0 {
+        return result
+    }
+    let shift: u64 = 7
+    loop {
+        let b = byte(data, mut c)?
+        if shift < 64 {
+            result |= (b & 0x7f).to_u64() << shift
+        }
+        if shift >= bits - 7 && (b.to_u64() >> (bits - shift)) != 0 {
+            let message = if b & 0x80 != 0 {
+                "invalid $name: integer representation too long"
+            } else {
+                "invalid $name: integer too large"
+            }
+            fail error(c.pos - 1, message)
+        }
+        shift += 7
+        if b & 0x80 == 0 {
+            break
+        }
+    }
+    result
+}
+
+/// Reads a signed LEB128 number of at most `bits` bits, sign-extended. `name` is the reader's
+/// name in the messages.
+priv fn var_signed(data: [u8], mut c: Cursor, bits: u64, name: str) -> i64 fails { bwasm.Error }
+    requires bits == 32 || bits == 33 || bits == 64 {
+    let result: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let b = byte(data, mut c)?
+        if shift < 64 {
+            result |= (b & 0x7f).to_u64() << shift
+        }
+        if shift >= bits - 7 {
+            let continuation = b & 0x80 != 0
+            let shifted: i64 = ((b.to_i64() << 1) & 0xff) ^ 0x80
+            let sign_and_unused = (shifted - 0x80) >> (bits - shift).to_i64()
+            if continuation || (sign_and_unused != 0 && sign_and_unused != -1) {
+                let message = if continuation || bits == 33 {
+                    "invalid $name: integer representation too long"
+                } else {
+                    "invalid $name: integer too large"
+                }
+                fail error(c.pos - 1, message)
+            }
+            let keep = 64 - bits
+            return (result << keep).to_i64() >> keep.to_i64()
+        }
+        shift += 7
+        if b & 0x80 == 0 {
+            break
+        }
+    }
+    let keep = 64 - shift
+    (result << keep).to_i64() >> keep.to_i64()
+}
+
+/// Reads an unsigned 32-bit LEB128 number.
+pub fn var_u32(data: [u8], mut c: Cursor) -> u32 fails { bwasm.Error } {
+    var_unsigned(data, mut c, 32, "var_u32")?.to_u32()
+}
+
+/// Reads an unsigned 64-bit LEB128 number.
+pub fn var_u64(data: [u8], mut c: Cursor) -> u64 fails { bwasm.Error } {
+    var_unsigned(data, mut c, 64, "var_u64")?
+}
+
+/// Reads a signed 32-bit LEB128 number.
+pub fn var_i32(data: [u8], mut c: Cursor) -> i32 fails { bwasm.Error } {
+    var_signed(data, mut c, 32, "var_i32")?.to_i32()
+}
+
+/// Reads a signed 64-bit LEB128 number.
+pub fn var_i64(data: [u8], mut c: Cursor) -> i64 fails { bwasm.Error } {
+    var_signed(data, mut c, 64, "var_i64")?
+}
+
+/// Reads a signed 33-bit LEB128 number, the encoding of a type index in a block type.
+pub fn var_s33(data: [u8], mut c: Cursor) -> i64 fails { bwasm.Error } {
+    var_signed(data, mut c, 33, "var_s33")?
+}
+
+/// Fails at the cursor unless `n` more bytes are there.
+priv fn ensure(data: [u8], c: Cursor, n: u64) fails { bwasm.Error } {
+    if c.pos > c.end || n > c.end - c.pos || c.pos + n > data.len() {
+        fail error(c.pos, "unexpected end-of-file")
+    }
+}
+
+/// Reads four bytes, little-endian.
+pub fn fixed_u32(data: [u8], mut c: Cursor) -> u32 fails { bwasm.Error } {
+    ensure(data, c, 4)?
+    let v: u32 = 0
+    for i in 0..4 {
+        let b = byte(data, mut c)?
+        v |= b.to_u32() << (i * 8).to_u32()
+    }
+    v
+}
+
+/// Reads eight bytes, little-endian.
+pub fn fixed_u64(data: [u8], mut c: Cursor) -> u64 fails { bwasm.Error } {
+    ensure(data, c, 8)?
+    let v: u64 = 0
+    for i in 0..8 {
+        let b = byte(data, mut c)?
+        v |= b.to_u64() << (i * 8)
+    }
+    v
+}
+
+/// Reads a count no larger than `limit`.
+pub fn size(data: [u8], mut c: Cursor, limit: u64, what: str) -> u64 fails { bwasm.Error } {
+    let at = c.pos
+    let n = var_u32(data, mut c)?.to_u64()
+    if n > limit {
+        fail error(at, "$what size is out of bounds")
+    }
+    n
+}
+
+/// Reads `n` raw bytes.
+pub fn bytes(data: [u8], mut c: Cursor, n: u64) -> Vec<u8> fails { bwasm.Error } {
+    if n > c.end - c.pos || c.pos + n > data.len() {
+        fail error(c.pos, "unexpected end-of-file")
+    }
+    let out = std.slice.to_vec(data[c.pos..c.pos + n])
+    c.pos += n
+    out
+}
+
+/// Reads a name: a length, then that many bytes of UTF-8.
+pub fn name(data: [u8], mut c: Cursor) -> str fails { bwasm.Error } {
+    let n = var_u32(data, mut c)?.to_u64()
+    if n > MAX_STRING_SIZE {
+        fail error(c.pos - 1, "string size out of bounds")
+    }
+    let raw = bytes(data, mut c, n)?
+    std.text.from_utf8(raw) catch {
+        std.Malformed { .. } => fail error(c.pos - 1, "malformed UTF-8 encoding"),
+    }
+}
+
+/// Reads an abstract heap type byte.
+priv fn abstract_heap(data: [u8], mut c: Cursor, what: str) -> bwasm.AbstractHeapType fails { bwasm.Error } {
+    let at = c.pos
+    let b = byte(data, mut c)?
+    let .Some(ty) = bwasm.AbstractHeapType.from_code(b) else {
+        fail error(at, what)
+    }
+    ty
+}
+
+/// Reads a heap type: a type index as a non-negative 33-bit number, `0x65` before a shared
+/// abstract type, `0x62` before an exact type index, or an abstract type.
+pub fn heap_type(data: [u8], mut c: Cursor) -> bwasm.HeapType fails { bwasm.Error } {
+    let probe = c
+    let s33 = var_s33(data, mut probe)?
+    if s33 >= 0 {
+        c.pos = probe.pos
+        return .Concrete(s33.to_u32())
+    }
+    let b = peek(data, c)?
+    if b == 0x65 {
+        c.pos += 1
+        return .Abstract { shared: true, ty: abstract_heap(data, mut c, "invalid heap type")? }
+    }
+    if b == 0x62 {
+        c.pos += 1
+        return .Exact(var_u32(data, mut c)?)
+    }
+    .Abstract { shared: false, ty: abstract_heap(data, mut c, "invalid heap type")? }
+}
+
+/// Reads a reference type in its long form (`0x63`/`0x64` and a heap type) or its short form (an
+/// abstract heap type, nullable).
+pub fn ref_type(data: [u8], mut c: Cursor) -> bwasm.RefType fails { bwasm.Error } {
+    let at = c.pos
+    let b = peek(data, c)?
+    if b == 0x63 || b == 0x64 {
+        c.pos += 1
+        return bwasm.RefType { nullable: b == 0x63, heap_type: heap_type(data, mut c)? }
+    }
+    if b == 0x62 {
+        fail error(at, "unexpected exact type")
+    }
+    let shared = b == 0x65
+    if shared {
+        c.pos += 1
+    }
+    let ty = abstract_heap(data, mut c, "malformed reference type")?
+    bwasm.RefType { nullable: true, heap_type: .Abstract { shared, ty } }
+}
+
+/// Reads a value type.
+pub fn val_type(data: [u8], mut c: Cursor) -> bwasm.ValType fails { bwasm.Error } {
+    let at = c.pos
+    let b = peek(data, c)?
+    match b {
+        0x7f => {
+            c.pos += 1
+            .I32
+        }
+        0x7e => {
+            c.pos += 1
+            .I64
+        }
+        0x7d => {
+            c.pos += 1
+            .F32
+        }
+        0x7c => {
+            c.pos += 1
+            .F64
+        }
+        0x7b => {
+            c.pos += 1
+            .V128
+        }
+        _ => {
+            if b == 0x63 || b == 0x64 || b == 0x65 || bwasm.AbstractHeapType.from_code(b).is_some() {
+                return .Ref(ref_type(data, mut c)?)
+            }
+            fail error(at, "invalid value type")
+        }
+    }
+}
+
+/// Reads a block type: `0x40`, a value type, or a non-negative type index.
+pub fn block_type(data: [u8], mut c: Cursor) -> bwasm.BlockType fails { bwasm.Error } {
+    let b = peek(data, c)?
+    if b & 0x80 == 0 && b & 0x40 != 0 {
+        if b == 0x40 {
+            c.pos += 1
+            return .Empty
+        }
+        return .Result(val_type(data, mut c)?)
+    }
+    let idx = var_s33(data, mut c)?
+    if idx < 0 || idx > std.u32.MAX.to_i64() {
+        fail error(c.pos, "invalid function type")
+    }
+    .FunctionType(idx.to_u32())
+}
+
+/// Reads the immediate of a load or a store. Bit 6 of the alignment flags says that a memory
+/// index follows.
+pub fn mem_arg(data: [u8], mut c: Cursor) -> bwasm.MemArg fails { bwasm.Error } {
+    let at = c.pos
+    let flags = var_u32(data, mut c)?
+    let memory_index: u32 = 0
+    if flags & 0x40 != 0 {
+        flags = flags ^ 0x40
+        memory_index = var_u32(data, mut c)?
+    }
+    if flags >= 64 {
+        fail error(at, "malformed memop alignment: alignment too large")
+    }
+    let offset = var_u64(data, mut c)?
+    bwasm.MemArg { offset, align: flags, memory_index }
+}
+
+/// Reads limits whose numbers are 64-bit LEB128.
+priv fn limit(data: [u8], mut c: Cursor) -> u64 fails { bwasm.Error } {
+    var_u64(data, mut c)?
+}
+
+/// Reads a table type.
+pub fn table_type(data: [u8], mut c: Cursor) -> bwasm.TableType fails { bwasm.Error } {
+    let element_type = ref_type(data, mut c)?
+    let at = c.pos
+    let flags = byte(data, mut c)?
+    if flags & 0xf8 != 0 {
+        fail error(at, "invalid table resizable limits flags")
+    }
+    let minimum = limit(data, mut c)?
+    let maximum: Option<u64> = if flags & 1 != 0 { .Some(limit(data, mut c)?) } else { .None }
+    bwasm.TableType { element_type, table64: flags & 4 != 0, minimum, maximum, shared: flags & 2 != 0 }
+}
+
+/// Reads a memory type.
+pub fn memory_type(data: [u8], mut c: Cursor) -> bwasm.MemoryType fails { bwasm.Error } {
+    let at = c.pos
+    let flags = byte(data, mut c)?
+    if flags & 0xf0 != 0 {
+        fail error(at, "invalid memory limits flags")
+    }
+    let minimum = limit(data, mut c)?
+    let maximum: Option<u64> = if flags & 1 != 0 { .Some(limit(data, mut c)?) } else { .None }
+    let page_size_log2: Option<u32> = .None
+    if flags & 8 != 0 {
+        let p = var_u32(data, mut c)?
+        if p >= 64 {
+            fail error(at, "invalid custom page size")
+        }
+        page_size_log2 = .Some(p)
+    }
+    bwasm.MemoryType { minimum, maximum, memory64: flags & 4 != 0, shared: flags & 2 != 0, page_size_log2 }
+}
+
+/// Reads a global type.
+pub fn global_type(data: [u8], mut c: Cursor) -> bwasm.GlobalType fails { bwasm.Error } {
+    let val_type = val_type(data, mut c)?
+    let flags = byte(data, mut c)?
+    if flags > 3 {
+        fail error(c.pos - 1, "malformed global flags")
+    }
+    bwasm.GlobalType { val_type, mutable: flags & 1 != 0, shared: flags & 2 != 0 }
+}
+
+/// Reads a tag type: attribute 0, then a type index.
+pub fn tag_type(data: [u8], mut c: Cursor) -> bwasm.TagType fails { bwasm.Error } {
+    let at = c.pos
+    let attribute = byte(data, mut c)?
+    if attribute != 0 {
+        fail error(at, "invalid tag attributes")
+    }
+    bwasm.TagType { func_type_idx: var_u32(data, mut c)? }
+}
+
+/// Reads an export kind, which is also the sort of an import.
+pub fn export_kind(data: [u8], mut c: Cursor) -> bwasm.ExportKind fails { bwasm.Error } {
+    let at = c.pos
+    let b = byte(data, mut c)?
+    match b {
+        0 => .Func,
+        1 => .Table,
+        2 => .Memory,
+        3 => .Global,
+        4 => .Tag,
+        _ => fail error(at, "invalid leading byte (0x${bwasm.hex(b.to_u64())}) for external kind"),
+    }
+}
+
+/// Reads what an import provides: its sort, then its type.
+pub fn entity_type(data: [u8], mut c: Cursor) -> bwasm.EntityType fails { bwasm.Error } {
+    match export_kind(data, mut c)? {
+        .Func => .Function(var_u32(data, mut c)?),
+        .Table => .Table(table_type(data, mut c)?),
+        .Memory => .Memory(memory_type(data, mut c)?),
+        .Global => .Global(global_type(data, mut c)?),
+        .Tag => .Tag(tag_type(data, mut c)?),
+    }
+}

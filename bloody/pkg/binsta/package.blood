@@ -1,0 +1,6 @@
+/// Snapshot assertions that read and write insta's `.snap` files.
+Package {
+    name: "binsta"
+    caps: [.Fs]
+    test_caps: [.Fs, .Env]
+}

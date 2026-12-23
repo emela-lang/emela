@@ -10,7 +10,7 @@ test "ok_snapshots" {
         for name in files {
             let parse = emela.syntax.parse(read("$dir/$name"))
             std.r#test.assert_eq("$name has no diagnostics", parse.diagnostics().len(), 0)
-            snapshot.check("$CRATE/tests/snapshots/tests__parser__ok_snapshots@$name.snap", parse.debug_dump())
+            binsta.check("$CRATE/tests/snapshots/tests__parser__ok_snapshots@$name.snap", parse.debug_dump())
         }
     }
 }
@@ -22,7 +22,7 @@ test "err_snapshots" {
         assert files.len() > 0
         for name in files {
             let parse = emela.syntax.parse(read("$dir/$name"))
-            snapshot.check("$CRATE/tests/snapshots/tests__parser__err_snapshots@$name.snap", parse.debug_dump())
+            binsta.check("$CRATE/tests/snapshots/tests__parser__err_snapshots@$name.snap", parse.debug_dump())
         }
     }
 }

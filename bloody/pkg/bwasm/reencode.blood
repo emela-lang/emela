@@ -1,0 +1,180 @@
+/// Writing a parsed binary back with the encoder. A binary that `wasm-encoder` wrote comes back
+/// byte for byte: sections in their original order, every LEB128 number in its shortest form.
+namespace bwasm.read
+
+/// The encoder's form of a constant expression: its instructions without the final `end`.
+pub fn Expr.to_const_expr(e: Expr) -> bwasm.ConstExpr {
+    let n = e.instructions.len()
+    if n == 0 {
+        return bwasm.ConstExpr.empty()
+    }
+    let last = if e.instructions[n - 1] is .End { n - 1 } else { n }
+    bwasm.ConstExpr.extended(e.instructions.view_of()[0..last])
+}
+
+/// The encoder's form of an element segment.
+priv fn element_segment(e: Element) -> bwasm.ElementSegment {
+    let mode: bwasm.ElementMode = match e.mode {
+        .Passive => .Passive,
+        .Declared => .Declared,
+        .Active { table, offset } => .Active { table, offset: offset.to_const_expr() },
+    }
+    let elements: bwasm.Elements = match e.items {
+        .Functions(fs) => .Functions(fs.clone()),
+        .Expressions(ty, es) => {
+            let out: Vec<bwasm.ConstExpr> = []
+            for x in es {
+                out.push(x.to_const_expr())
+            }
+            .Expressions(ty, out)
+        }
+    }
+    bwasm.ElementSegment { mode, elements }
+}
+
+/// Appends section `info` of `m` to `out`.
+priv fn encode_section(m: Module, info: SectionInfo, mut out: bwasm.Module) {
+    match info.id {
+        0 => {
+            let c = m.customs[info.index].clone()
+            out.section(bwasm.CustomSection { name: c.name, data: c.data })
+        }
+        1 => {
+            let s = bwasm.TypeSection.new()
+            for t in m.types {
+                s.func_type(t)
+            }
+            out.section(s)
+        }
+        2 => {
+            let s = bwasm.ImportSection.new()
+            for i in m.imports {
+                s.imports(i)
+            }
+            out.section(s)
+        }
+        3 => {
+            let s = bwasm.FunctionSection.new()
+            for f in m.functions {
+                s.function(f)
+            }
+            out.section(s)
+        }
+        4 => {
+            let s = bwasm.TableSection.new()
+            for t in m.tables {
+                if t.init is .Some(init) {
+                    s.table_with_init(t.ty, init.to_const_expr())
+                } else {
+                    s.table(t.ty)
+                }
+            }
+            out.section(s)
+        }
+        5 => {
+            let s = bwasm.MemorySection.new()
+            for t in m.memories {
+                s.memory(t)
+            }
+            out.section(s)
+        }
+        13 => {
+            let s = bwasm.TagSection.new()
+            for t in m.tags {
+                s.tag(t)
+            }
+            out.section(s)
+        }
+        6 => {
+            let s = bwasm.GlobalSection.new()
+            for g in m.globals {
+                s.global(g.ty, g.init.to_const_expr())
+            }
+            out.section(s)
+        }
+        7 => {
+            let s = bwasm.ExportSection.new()
+            for e in m.exports {
+                s.export(e.name, e.kind, e.index)
+            }
+            out.section(s)
+        }
+        8 => out.section(bwasm.StartSection { function_index: m.start ?? 0 }),
+        9 => {
+            let s = bwasm.ElementSection.new()
+            for e in m.elements {
+                s.segment(element_segment(e))
+            }
+            out.section(s)
+        }
+        12 => out.section(bwasm.DataCountSection { count: m.data_count ?? 0 }),
+        10 => {
+            let s = bwasm.CodeSection.new()
+            for b in m.code {
+                let f = bwasm.Function.new(b.locals)
+                for ins in b.code.instructions {
+                    f.sink.instruction(ins)
+                }
+                s.function(f)
+            }
+            out.section(s)
+        }
+        11 => {
+            let s = bwasm.DataSection.new()
+            for d in m.data {
+                match d.mode {
+                    .Passive => s.passive(d.data),
+                    .Active { memory_index, offset } => s.active(memory_index, offset.to_const_expr(), d.data),
+                }
+            }
+            out.section(s)
+        }
+        _ => {
+            let u = m.unknown[info.index].clone()
+            out.section(bwasm.RawSection { id: u.id, data: u.data })
+        }
+    }
+}
+
+/// Encodes `m` again, section by section in the order they were read.
+pub fn Module.encode(m: Module) -> Vec<u8> {
+    let out = bwasm.Module.new()
+    for info in m.sections {
+        encode_section(m, info, mut out)
+    }
+    out.finish()
+}
+
+/// The magic number and the version of the component encoding (`0x0d`, layer 1).
+pub const COMPONENT_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]
+
+/// Encodes `c` again: core modules and nested components re-encoded, other sections as read.
+pub fn Component.encode(c: Component) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(COMPONENT_HEADER)
+    for s in c.sections {
+        match s {
+            .CoreModule(m) => {
+                out.push_byte(1)
+                bwasm.leb.push_vec(mut out, m.encode())
+            }
+            .Component(inner) => {
+                out.push_byte(4)
+                bwasm.leb.push_vec(mut out, inner.encode())
+            }
+            .Raw { id, data, .. } => {
+                out.push_byte(id)
+                bwasm.leb.push_vec(mut out, data)
+            }
+        }
+    }
+    out.into_vec()
+}
+
+/// Encodes `b` again.
+pub fn Binary.encode(b: Binary) -> Vec<u8> {
+    match b {
+        .Module(m) => m.encode(),
+        .Component(c) => c.encode(),
+    }
+}

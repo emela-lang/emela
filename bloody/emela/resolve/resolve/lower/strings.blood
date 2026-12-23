@@ -3,7 +3,7 @@ namespace emela.resolve
 
 /// The value of `@key("...")` or `@tag("...")` (`[kw.annotation]`): its one argument when that is
 /// a string literal without interpolation. `.None` for any other argument, which is E3310.
-pub fn string_attr_value(t: cst.Tree, annotation: emela.syntax.ast.Annotation) -> Option<str> {
+pub fn string_attr_value(t: bcst.Tree, annotation: emela.syntax.ast.Annotation) -> Option<str> {
     let args = annotation.args(t)
     if args.len() != 1 {
         return .None
@@ -35,7 +35,7 @@ pub fn string_attr_value(t: cst.Tree, annotation: emela.syntax.ast.Annotation) -
 
 /// The argument of the first attribute `name` of `node`, if it is valid
 /// ([[emela.resolve.string_attr_value]]). A second attribute of the same name is E3310.
-pub fn string_attr(t: cst.Tree, node: emela.syntax.SyntaxNode, name: str) -> Option<str> {
+pub fn string_attr(t: bcst.Tree, node: emela.syntax.SyntaxNode, name: str) -> Option<str> {
     for a in emela.syntax.ast.attrs_annotations(node, t) {
         if a.name(t) is .Some(n) && n.text(t) == name {
             return string_attr_value(t, a)
@@ -49,7 +49,7 @@ pub fn string_attr(t: cst.Tree, node: emela.syntax.SyntaxNode, name: str) -> Opt
 /// indentation is removed from the start of each line (whitespace-only lines may be shallower;
 /// the lexer reports other shallower lines, E1009). This works on the text as written, before
 /// unescaping, so that a `\n` escape does not start a line.
-pub fn string_text(t: cst.Tree, token: emela.syntax.SyntaxToken) -> str {
+pub fn string_text(t: bcst.Tree, token: emela.syntax.SyntaxToken) -> str {
     let string = token.parent(t)
     let triple = match string.first_token(t) {
         .Some(k) => k.kind(t) == .TripleQuote
@@ -103,7 +103,7 @@ pub fn string_text(t: cst.Tree, token: emela.syntax.SyntaxToken) -> str {
             out.push(line)
         } else if line.starts_with(indent) {
             out.push(line[indent.len()..])
-        } else if rsfmt.trim(line).is_empty() {
+        } else if bdebug_fmt.trim(line).is_empty() {
             let k: u64 = 0
             while k < line.len() && (line.byte(k) == ' ' || line.byte(k) == '\t') {
                 k += 1

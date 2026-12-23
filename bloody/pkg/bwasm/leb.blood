@@ -1,0 +1,67 @@
+/// LEB128 numbers as the WebAssembly binary format writes them.
+///
+/// Every writer emits the shortest encoding of its value, which is what `wasm-encoder` emits, so
+/// that two encoders given the same calls agree byte for byte.
+namespace bwasm.leb
+
+/// Appends `v` as an unsigned LEB128 number.
+pub fn push_u32(mut out: std.bytes.Bytes, v: u32) {
+    push_u64(mut out, v.to_u64())
+}
+
+/// Appends `v` as an unsigned LEB128 number.
+pub fn push_u64(mut out: std.bytes.Bytes, v: u64) {
+    let x = v
+    loop {
+        let b: u8 = (x & 0x7f).to_u8()
+        x = x >> 7
+        if x == 0 {
+            out.push_byte(b)
+            break
+        }
+        out.push_byte(b | 0x80)
+    }
+}
+
+/// Appends `v` as a signed LEB128 number.
+pub fn push_i32(mut out: std.bytes.Bytes, v: i32) {
+    push_i64(mut out, v.to_i64())
+}
+
+/// Appends `v` as a signed LEB128 number.
+pub fn push_i64(mut out: std.bytes.Bytes, v: i64) {
+    let x = v
+    loop {
+        let b: u8 = (x & 0x7f).to_u8()
+        x = x >> 7
+        let sign_clear = (b & 0x40) == 0
+        if (x == 0 && sign_clear) || (x == -1 && !sign_clear) {
+            out.push_byte(b)
+            break
+        }
+        out.push_byte(b | 0x80)
+    }
+}
+
+/// The number of bytes [[bwasm.leb.push_u32]] writes for `v`.
+pub fn size_u32(v: u32) -> u64 {
+    let n: u64 = 1
+    let x = v >> 7
+    while x != 0 {
+        n += 1
+        x = x >> 7
+    }
+    n
+}
+
+/// Appends `bytes` prefixed with its length, the encoding of a byte vector and of a name.
+pub fn push_vec(mut out: std.bytes.Bytes, bytes: [u8]) {
+    push_u32(mut out, bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+/// Appends `s` as a name: its UTF-8 length, then its bytes.
+pub fn push_name(mut out: std.bytes.Bytes, s: str) {
+    push_u32(mut out, s.len().to_u32())
+    out.push_str(s)
+}

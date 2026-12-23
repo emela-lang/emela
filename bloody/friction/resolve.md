@@ -37,7 +37,7 @@ Workaround: follow the checker's hint at each site. About 60 sites in this packa
 
 ```blood
 let digits = k.text(t).replace("_", "")   // stored in the HIR: view_escapes (`k` borrows `t`)
-let effect = rsfmt.trim(after)            // pushed into a field: view_escapes (borrows `after`)
+let effect = bdebug_fmt.trim(after)            // pushed into a field: view_escapes (borrows `after`)
 ```
 
 `.clone()` on the result fixed the second and not the first. Workaround: own the input first

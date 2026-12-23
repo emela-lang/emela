@@ -23,7 +23,7 @@ pub fn shown_path(path: str) -> str {
 @derive(Eq)
 pub struct Diagnostic {
     pub file: str
-    pub range: Option<cst.TextRange>
+    pub range: Option<bcst.TextRange>
     pub kind: DiagnosticKind
 }
 
@@ -99,7 +99,7 @@ pub enum DiagnosticKind {
     AmbiguousVariant { name: str, enums: Vec<str>, qualifier: Option<str> }
     /// A duplicate in the same namespace (E2103). `first` is the earlier definition or import in
     /// the same file.
-    Duplicate { name: str, first: Option<cst.TextRange> }
+    Duplicate { name: str, first: Option<bcst.TextRange> }
     /// A non-pub definition imported or referenced qualified from another module (E2104).
     Private { name: str, module: ModuleName }
     /// An opaque type constructed outside its defining module (E2105).
@@ -111,7 +111,7 @@ pub enum DiagnosticKind {
     TypeAsLoopInit { name: str, found: str, param: str }
     /// A call to the name of a loop expression that is not in tail position of its body (E3111,
     /// `[fn.loop]`). `at` is the construct that makes the position not a tail position.
-    LoopCallNotTail { name: str, reason: NotTail, at: cst.TextRange }
+    LoopCallNotTail { name: str, reason: NotTail, at: bcst.TextRange }
     /// The name of a loop expression written as a value, not called (E3112, `[fn.loop]`).
     LoopAsValue { name: str }
     /// The name was found, but its kind cannot be written in that position (E2106).
@@ -146,7 +146,7 @@ pub enum DiagnosticKind {
     /// is written `use E`, which the help suggests.
     EffectAsType { name: str }
     /// The same name bound twice in one pattern or parameter list (E2109).
-    DuplicateBinding { name: str, first: Option<cst.TextRange> }
+    DuplicateBinding { name: str, first: Option<bcst.TextRange> }
     /// The target of a record update `C(f: e, ..r)` is not something with a single constructor
     /// (a type, an error, or a handler with fields) (E2111, spec 5.3). `found` is the kind of
     /// name that was found.

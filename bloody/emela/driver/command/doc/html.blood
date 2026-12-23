@@ -466,11 +466,11 @@ priv fn html_token_class(kind: emela.syntax.SyntaxKind, text: str) -> Option<str
 /// highlighted. Raw HTML in the doc is shown as text, so that a dependency's docs cannot put
 /// scripts on the page.
 priv fn html_markdown(doc: str) -> str {
-    let events: Vec<cmark.Event> = []
+    let events: Vec<bcmark.Event> = []
     // `.Some(is_emela)` inside a code block.
     let code_block: Option<bool> = .None
     let code = ""
-    for event in cmark.parse(doc) {
+    for event in bcmark.parse(doc) {
         match event {
             .Start(.CodeBlock(kind)) => {
                 let is_emela = match kind {
@@ -490,7 +490,7 @@ priv fn html_markdown(doc: str) -> str {
             other => events.push(other.clone())
         }
     }
-    cmark.to_html(events)
+    bcmark.to_html(events)
 }
 
 /// `&`, `<`, `>`, `"` and `'` as entities.

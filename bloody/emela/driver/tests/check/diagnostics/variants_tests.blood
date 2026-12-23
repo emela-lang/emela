@@ -45,7 +45,7 @@ test "ambiguous_variant" {
         ("home/main.emel", main),
     ])?
     provide { std.sys.Host } {
-        snapshot.check(variants_snap("ambiguous_variant"), actual)
+        binsta.check(variants_snap("ambiguous_variant"), actual)
     }
 }
 
@@ -70,6 +70,6 @@ test "variant_of_an_enum_hidden_by_a_module" {
         ("home/main.emel", main),
     ])?
     provide { std.sys.Host } {
-        snapshot.check(variants_snap("variant_of_an_enum_hidden_by_a_module"), actual)
+        binsta.check(variants_snap("variant_of_an_enum_hidden_by_a_module"), actual)
     }
 }

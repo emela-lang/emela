@@ -446,7 +446,7 @@ pub fn doctor(path: str, flag: Option<TargetArg>, format: DoctorFormatArg) -> u8
     code
 }
 
-/// `emela lsp` is milestone 2: the language server (`emela-lsp` on `pkg/lsp`) is not ported yet.
+/// `emela lsp` is milestone 2: the language server (`emela-lsp` on `pkg/blsp`) is not ported yet.
 /// The command exists, with the help of the Rust binary, and fails here.
 pub fn lsp() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("emela lsp: the language server is not ported to the Blood implementation yet")

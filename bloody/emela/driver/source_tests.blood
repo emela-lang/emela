@@ -4,10 +4,10 @@ test "converts_offsets_to_line_col" {
     let db = emela.driver.SourceDb.new()
     let id = db.add("src/main.emel", "let x = 1\nlet あ = 2\n")
     let file = db.file(id)
-    assert file.line_col(0) == line_index.LineCol { line: 0, col: 0 }
-    assert file.line_col(14) == line_index.LineCol { line: 1, col: 4 }
+    assert file.line_col(0) == bline_index.LineCol { line: 0, col: 0 }
+    assert file.line_col(14) == bline_index.LineCol { line: 1, col: 4 }
     // Columns count bytes (`あ` is 3 bytes).
-    assert file.line_col(18) == line_index.LineCol { line: 1, col: 8 }
+    assert file.line_col(18) == bline_index.LineCol { line: 1, col: 8 }
 }
 
 test "same_path_keeps_id" {
@@ -17,7 +17,7 @@ test "same_path_keeps_id" {
     assert a != b
     assert db.add("a.emel", "3\n4") == a
     assert db.file(a).text() == "3\n4"
-    assert db.file(a).line_col(2) == line_index.LineCol { line: 1, col: 0 }
+    assert db.file(a).line_col(2) == bline_index.LineCol { line: 1, col: 0 }
     assert db.file_id("b.emel") == .Some(b)
     assert db.len() == 2
 }

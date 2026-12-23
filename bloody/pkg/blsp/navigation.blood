@@ -1,0 +1,414 @@
+/// Navigation features: hover, go to definition (and declaration, type definition,
+/// implementation), references, document highlights, document and workspace symbols, document
+/// links, folding ranges and selection ranges.
+namespace blsp
+
+/// The params of `textDocument/hover`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct HoverParams {
+    @std.Json(flatten: true) pub text_document_position_params: TextDocumentPositionParams
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+}
+
+/// The result of `textDocument/hover`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Hover {
+    pub contents: HoverContents
+    @std.Json(omit_empty: true) pub range: Option<Range> = .None
+}
+
+/// What a hover shows: a marked string, several, or markup.
+@derive(std.Eq, std.Show)
+pub enum HoverContents {
+    Scalar(MarkedString)
+    Array(Vec<MarkedString>)
+    Markup(MarkupContent)
+}
+
+impl std.Json for HoverContents {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Scalar(s) => std.Json.to_json(s, mut out, mut at),
+            .Array(v) => std.Json.to_json(v, mut out, mut at),
+            .Markup(m) => std.Json.to_json(m, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> HoverContents fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HoverContents fails { std.json.Bad } {
+        if try_from_json<MarkedString>(bytes, mut at, depth) is .Some(s) {
+            return .Scalar(s)
+        }
+        if try_from_json<Vec<MarkedString>>(bytes, mut at, depth) is .Some(v) {
+            return .Array(v)
+        }
+        if try_from_json<MarkupContent>(bytes, mut at, depth) is .Some(m) {
+            return .Markup(m)
+        }
+        fail no_variant(bytes, at, "blsp.HoverContents")
+    }
+    fn absent() -> HoverContents fails { std.json.Bad } {
+        fail missing("blsp.HoverContents")
+    }
+}
+
+/// The params of `textDocument/definition`, also used by `textDocument/declaration`,
+/// `textDocument/typeDefinition` and `textDocument/implementation`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct GotoDefinitionParams {
+    @std.Json(flatten: true) pub text_document_position_params: TextDocumentPositionParams
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+}
+
+/// The result of the go to requests: one location, several, or links.
+@derive(std.Eq, std.Show)
+pub enum GotoDefinitionResponse {
+    Scalar(Location)
+    Array(Vec<Location>)
+    Link(Vec<LocationLink>)
+}
+
+impl std.Json for GotoDefinitionResponse {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Scalar(l) => std.Json.to_json(l, mut out, mut at),
+            .Array(v) => std.Json.to_json(v, mut out, mut at),
+            .Link(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> GotoDefinitionResponse fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GotoDefinitionResponse fails { std.json.Bad } {
+        if try_from_json<Location>(bytes, mut at, depth) is .Some(l) {
+            return .Scalar(l)
+        }
+        if try_from_json<Vec<Location>>(bytes, mut at, depth) is .Some(v) {
+            return .Array(v)
+        }
+        if try_from_json<Vec<LocationLink>>(bytes, mut at, depth) is .Some(v) {
+            return .Link(v)
+        }
+        fail no_variant(bytes, at, "blsp.GotoDefinitionResponse")
+    }
+    fn absent() -> GotoDefinitionResponse fails { std.json.Bad } {
+        fail missing("blsp.GotoDefinitionResponse")
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct ReferenceContext {
+    pub include_declaration: bool
+}
+
+/// The params of `textDocument/references`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ReferenceParams {
+    @std.Json(flatten: true) pub text_document_position: TextDocumentPositionParams
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+    pub context: ReferenceContext
+}
+
+/// The params of `textDocument/documentHighlight`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentHighlightParams {
+    @std.Json(flatten: true) pub text_document_position_params: TextDocumentPositionParams
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+}
+
+/// How a highlighted occurrence is used, written as its number.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+@std.Json(transparent)
+pub struct DocumentHighlightKind {
+    pub value: i32
+}
+
+pub const DocumentHighlightKind.TEXT: DocumentHighlightKind = DocumentHighlightKind { value: 1 }
+pub const DocumentHighlightKind.READ: DocumentHighlightKind = DocumentHighlightKind { value: 2 }
+pub const DocumentHighlightKind.WRITE: DocumentHighlightKind = DocumentHighlightKind { value: 3 }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct DocumentHighlight {
+    pub range: Range
+    @std.Json(omit_empty: true) pub kind: Option<DocumentHighlightKind> = .None
+}
+
+/// The kind of a symbol, written as its number.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+@std.Json(transparent)
+pub struct SymbolKind {
+    pub value: i32
+}
+
+pub const SymbolKind.FILE: SymbolKind = SymbolKind { value: 1 }
+pub const SymbolKind.MODULE: SymbolKind = SymbolKind { value: 2 }
+pub const SymbolKind.NAMESPACE: SymbolKind = SymbolKind { value: 3 }
+pub const SymbolKind.PACKAGE: SymbolKind = SymbolKind { value: 4 }
+pub const SymbolKind.CLASS: SymbolKind = SymbolKind { value: 5 }
+pub const SymbolKind.METHOD: SymbolKind = SymbolKind { value: 6 }
+pub const SymbolKind.PROPERTY: SymbolKind = SymbolKind { value: 7 }
+pub const SymbolKind.FIELD: SymbolKind = SymbolKind { value: 8 }
+pub const SymbolKind.CONSTRUCTOR: SymbolKind = SymbolKind { value: 9 }
+pub const SymbolKind.ENUM: SymbolKind = SymbolKind { value: 10 }
+pub const SymbolKind.INTERFACE: SymbolKind = SymbolKind { value: 11 }
+pub const SymbolKind.FUNCTION: SymbolKind = SymbolKind { value: 12 }
+pub const SymbolKind.VARIABLE: SymbolKind = SymbolKind { value: 13 }
+pub const SymbolKind.CONSTANT: SymbolKind = SymbolKind { value: 14 }
+pub const SymbolKind.STRING: SymbolKind = SymbolKind { value: 15 }
+pub const SymbolKind.NUMBER: SymbolKind = SymbolKind { value: 16 }
+pub const SymbolKind.BOOLEAN: SymbolKind = SymbolKind { value: 17 }
+pub const SymbolKind.ARRAY: SymbolKind = SymbolKind { value: 18 }
+pub const SymbolKind.OBJECT: SymbolKind = SymbolKind { value: 19 }
+pub const SymbolKind.KEY: SymbolKind = SymbolKind { value: 20 }
+pub const SymbolKind.NULL: SymbolKind = SymbolKind { value: 21 }
+pub const SymbolKind.ENUM_MEMBER: SymbolKind = SymbolKind { value: 22 }
+pub const SymbolKind.STRUCT: SymbolKind = SymbolKind { value: 23 }
+pub const SymbolKind.EVENT: SymbolKind = SymbolKind { value: 24 }
+pub const SymbolKind.OPERATOR: SymbolKind = SymbolKind { value: 25 }
+pub const SymbolKind.TYPE_PARAMETER: SymbolKind = SymbolKind { value: 26 }
+
+/// Extra rendering for a symbol, written as its number.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+@std.Json(transparent)
+pub struct SymbolTag {
+    pub value: i32
+}
+
+pub const SymbolTag.DEPRECATED: SymbolTag = SymbolTag { value: 1 }
+
+/// The params of `textDocument/documentSymbol`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentSymbolParams {
+    pub text_document: TextDocumentIdentifier
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+}
+
+/// A symbol in a document outline, with its children nested.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentSymbol {
+    pub name: str
+    @std.Json(omit_empty: true) pub detail: Option<str> = .None
+    pub kind: SymbolKind
+    @std.Json(omit_empty: true) pub tags: Option<Vec<SymbolTag>> = .None
+    @std.Json(omit_empty: true) pub deprecated: Option<bool> = .None
+    pub range: Range
+    pub selection_range: Range
+    @std.Json(omit_empty: true) pub children: Option<Vec<DocumentSymbol>> = .None
+}
+
+/// A symbol with a location, as flat outlines and `workspace/symbol` list them.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SymbolInformation {
+    pub name: str
+    pub kind: SymbolKind
+    @std.Json(omit_empty: true) pub tags: Option<Vec<SymbolTag>> = .None
+    @std.Json(omit_empty: true) pub deprecated: Option<bool> = .None
+    pub location: Location
+    @std.Json(omit_empty: true) pub container_name: Option<str> = .None
+}
+
+/// The result of `textDocument/documentSymbol`: a flat list or a tree.
+@derive(std.Eq, std.Show)
+pub enum DocumentSymbolResponse {
+    Flat(Vec<SymbolInformation>)
+    Nested(Vec<DocumentSymbol>)
+}
+
+impl std.Json for DocumentSymbolResponse {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Flat(v) => std.Json.to_json(v, mut out, mut at),
+            .Nested(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> DocumentSymbolResponse fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DocumentSymbolResponse fails { std.json.Bad } {
+        if try_from_json<Vec<SymbolInformation>>(bytes, mut at, depth) is .Some(v) {
+            return .Flat(v)
+        }
+        if try_from_json<Vec<DocumentSymbol>>(bytes, mut at, depth) is .Some(v) {
+            return .Nested(v)
+        }
+        fail no_variant(bytes, at, "blsp.DocumentSymbolResponse")
+    }
+    fn absent() -> DocumentSymbolResponse fails { std.json.Bad } {
+        fail missing("blsp.DocumentSymbolResponse")
+    }
+}
+
+/// The params of `workspace/symbol`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceSymbolParams {
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    pub query: str
+}
+
+/// A location given only by its URI.
+@derive(std.Json, std.Eq, std.Show)
+pub struct WorkspaceLocation {
+    pub uri: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceSymbol {
+    pub name: str
+    pub kind: SymbolKind
+    @std.Json(omit_empty: true) pub tags: Option<Vec<SymbolTag>> = .None
+    @std.Json(omit_empty: true) pub container_name: Option<str> = .None
+    pub location: OneOf<Location, WorkspaceLocation>
+    @std.Json(omit_empty: true) pub data: Option<Any> = .None
+}
+
+/// The result of `workspace/symbol`.
+@derive(std.Eq, std.Show)
+pub enum WorkspaceSymbolResponse {
+    Flat(Vec<SymbolInformation>)
+    Nested(Vec<WorkspaceSymbol>)
+}
+
+impl std.Json for WorkspaceSymbolResponse {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Flat(v) => std.Json.to_json(v, mut out, mut at),
+            .Nested(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> WorkspaceSymbolResponse fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WorkspaceSymbolResponse fails { std.json.Bad } {
+        if try_from_json<Vec<SymbolInformation>>(bytes, mut at, depth) is .Some(v) {
+            return .Flat(v)
+        }
+        if try_from_json<Vec<WorkspaceSymbol>>(bytes, mut at, depth) is .Some(v) {
+            return .Nested(v)
+        }
+        fail no_variant(bytes, at, "blsp.WorkspaceSymbolResponse")
+    }
+    fn absent() -> WorkspaceSymbolResponse fails { std.json.Bad } {
+        fail missing("blsp.WorkspaceSymbolResponse")
+    }
+}
+
+/// The params of `textDocument/documentLink`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentLinkParams {
+    pub text_document: TextDocumentIdentifier
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DocumentLink {
+    pub range: Range
+    @std.Json(omit_empty: true) pub target: Option<str> = .None
+    @std.Json(omit_empty: true) pub tooltip: Option<str> = .None
+    @std.Json(omit_empty: true) pub data: Option<Any> = .None
+}
+
+/// The params of `textDocument/foldingRange`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct FoldingRangeParams {
+    pub text_document: TextDocumentIdentifier
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+}
+
+/// What a fold is: written as `"comment"`, `"imports"` or `"region"`.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+pub enum FoldingRangeKind {
+    @std.Json(rename: "comment") Comment
+    @std.Json(rename: "imports") Imports
+    @std.Json(rename: "region") Region
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct FoldingRange {
+    pub start_line: u32
+    @std.Json(omit_empty: true) pub start_character: Option<u32> = .None
+    pub end_line: u32
+    @std.Json(omit_empty: true) pub end_character: Option<u32> = .None
+    @std.Json(omit_empty: true) pub kind: Option<FoldingRangeKind> = .None
+    @std.Json(omit_empty: true) pub collapsed_text: Option<str> = .None
+}
+
+/// The params of `textDocument/selectionRange`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SelectionRangeParams {
+    pub text_document: TextDocumentIdentifier
+    pub positions: Vec<Position>
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+}
+
+/// A selection range and the ranges that contain it, innermost first.
+///
+/// `parents` holds the chain that the protocol nests as `parent`: `parents[0]` is the parent,
+/// `parents[1]` its parent, and so on. The chain is a list because a struct cannot hold itself.
+@derive(std.Eq, std.Show)
+pub struct SelectionRange {
+    pub range: Range
+    pub parents: Vec<Range> = []
+}
+
+/// The JSON object of one selection range, read one level at a time.
+@derive(std.Json)
+priv struct SelectionRangeObject {
+    range: Range
+    @std.Json(omit_empty: true) parent: Option<Any> = .None
+}
+
+impl std.Json for SelectionRange {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let n: u64 = x.parents.len()
+        std.json.put(mut out, mut at, "{\"range\":")
+        std.Json.to_json(x.range, mut out, mut at)
+        for i in 0..n {
+            std.json.put(mut out, mut at, ",\"parent\":{\"range\":")
+            std.Json.to_json(x.parents[i], mut out, mut at)
+        }
+        for _i in 0..n {
+            std.json.put(mut out, mut at, "}")
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SelectionRange fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SelectionRange fails { std.json.Bad } {
+        let first: SelectionRangeObject = std.Json.from_json_at(bytes, mut at, depth)?
+        let parents: Vec<Range> = []
+        let next: Option<Any> = first.parent
+        while next is .Some(p) {
+            let obj: SelectionRangeObject = std.json.decode<SelectionRangeObject>(p.json)?
+            parents.push(obj.range)
+            next = obj.parent
+        }
+        SelectionRange { range: first.range, parents }
+    }
+    fn absent() -> SelectionRange fails { std.json.Bad } {
+        fail missing("blsp.SelectionRange")
+    }
+}

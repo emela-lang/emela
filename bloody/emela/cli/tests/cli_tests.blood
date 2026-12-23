@@ -169,7 +169,7 @@ test "check_reports_all_errors" {
         let run = emela.cli.tests.emela(project.path(), ["check"])?
         assert run.code == .Some(1)
         assert run.stdout == ""
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_all_errors.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_all_errors.snap", run.stderr)
     }
 }
 
@@ -261,7 +261,7 @@ test "experimental_flags_of_an_unknown_feature_are_warnings" {
         ])?
         let run = emela.cli.tests.emela(project.path(), ["check", "--experimental-from-the-future", "app"])?
         expect(run.code == .Some(0), describe(run))
-        snapshot.check_inline(run.stderr, "
+        binsta.check_inline(run.stderr, "
     warning[W2304]: unknown experimental feature `from-the-future`
 
     1 warning
@@ -292,7 +292,7 @@ test "check_missing_path" {
         defer std.r#test.TempDir.close_quiet(move project)
         let run = emela.cli.tests.emela(project.path(), ["check", "nowhere.emel"])?
         assert run.code == .Some(1)
-        snapshot.check_inline(run.stderr, "
+        binsta.check_inline(run.stderr, "
     error[E9001]: `nowhere.emel` not found
 
     1 error
@@ -423,7 +423,7 @@ test "run_without_main_is_an_error" {
         emela.cli.tests.write_files(project.path(), [("Pome.toml", ""), ("src/main.emel", "fn helper() {\n  dbg(1)\n}\n")])?
         let run = emela.cli.tests.emela(project.path(), ["run"])?
         assert (run.code, run.stdout) == (.Some(1), "")
-        snapshot.check_inline(run.stderr, "
+        binsta.check_inline(run.stderr, "
     error[E2009]: entry `src/main.emel` has no `main` function
        ─[ src/main.emel ]
 
@@ -442,7 +442,7 @@ test "run_single_file_without_main_is_an_error" {
         emela.cli.tests.write_files(project.path(), [("lone.emel", "const N = 1\n")])?
         let run = emela.cli.tests.emela(project.path(), ["run", "lone.emel"])?
         assert (run.code, run.stdout) == (.Some(1), "")
-        snapshot.check_inline(run.stderr, "
+        binsta.check_inline(run.stderr, "
     error[E2009]: entry `lone.emel` has no `main` function
        ─[ lone.emel ]
 
@@ -479,7 +479,7 @@ test "directory_needs_pome_toml" {
         emela.cli.tests.write_files(project.path(), [("src/main.emel", "")])?
         let run = emela.cli.tests.emela(project.path(), ["check"])?
         assert run.code == .Some(1)
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__cli__directory_needs_pome_toml.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__cli__directory_needs_pome_toml.snap", run.stderr)
     }
 }
 
@@ -534,7 +534,7 @@ test "single_file_reads_only_imported_files" {
         ])?
         let run = emela.cli.tests.emela(project.path(), ["check", "main.emel"])?
         assert run.code == .Some(1)
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__cli__single_file_reads_only_imported_files.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__cli__single_file_reads_only_imported_files.snap", run.stderr)
         // Passes as long as the broken file is not imported.
         let clean = std.r#test.TempDir.with_prefix("emela-cli-single-clean")?
         defer std.r#test.TempDir.close_quiet(move clean)
@@ -556,7 +556,7 @@ test "check_reports_syntax_and_import_errors" {
         ])?
         let run = emela.cli.tests.emela(project.path(), ["check"])?
         assert run.code == .Some(1)
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_syntax_and_import_errors.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_syntax_and_import_errors.snap", run.stderr)
     }
 }
 
@@ -572,7 +572,7 @@ test "check_reports_name_resolution_errors" {
         let run = emela.cli.tests.emela(project.path(), ["check"])?
         assert run.code == .Some(1)
         assert run.stdout == ""
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_name_resolution_errors.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_name_resolution_errors.snap", run.stderr)
     }
 }
 
@@ -600,7 +600,7 @@ test "check_reports_error_set_errors" {
         let run = emela.cli.tests.emela(project.path(), ["check"])?
         assert run.code == .Some(1)
         assert run.stdout == ""
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_error_set_errors.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__cli__check_reports_error_set_errors.snap", run.stderr)
     }
 }
 

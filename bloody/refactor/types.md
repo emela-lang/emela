@@ -379,7 +379,7 @@ Done while porting (structure differs from the Rust code, output does not):
   (`errors_handler`, `errors_layer`); `push_leak` takes what made the capability from
   `errors_leak_from`.
 - `solve_round` solves into `ErrorsSolution` (insertion-ordered) and turns it into the
-  `fxmap.FxMap` once (`friction/types-body-errors.md`).
+  `bfxhash.FxMap` once (`friction/types-body-errors.md`).
 - `origin_of`, `under_platform` and `bound_provider` share `errors_next` (the first
   sub-expression whose row has the element); `tail_span` is a loop instead of recursion.
 - Search loops that set a flag and `break` are `for .. else` expressions (`process` in

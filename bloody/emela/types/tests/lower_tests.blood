@@ -17,13 +17,13 @@ priv fn snap(name: str) -> str {
 
 test "smoke" {
     provide { std.sys.Host } {
-        snapshot.check(snap("smoke"), run("fn f(x: Int) -> Int uses {} { x }\n"))
+        binsta.check(snap("smoke"), run("fn f(x: Int) -> Int uses {} { x }\n"))
     }
 }
 
 test "builtin_types" {
     provide { std.sys.Host } {
-        snapshot.check(snap("builtin_types"), run("""
+        binsta.check(snap("builtin_types"), run("""
 
 fn prims(a: Int, b: Int64, c: Float, d: String, e: Bool) -> () uses {} { todo() }
 fn never() -> Never uses {} { todo() }
@@ -37,7 +37,7 @@ fn list(xs: List[Int]) -> List[List[String]] uses {} { todo() }
 
 test "declared_types" {
     provide { std.sys.Host } {
-        snapshot.check(snap("declared_types"), run("""
+        binsta.check(snap("declared_types"), run("""
 
 type User(id: Int, name: String)
 type Pair[A, B](first: A, second: B)
@@ -57,7 +57,7 @@ fn err(e: NotFound) -> NotFound uses {} { todo() }
 
 test "type_params" {
     provide { std.sys.Host } {
-        snapshot.check(snap("type_params"), run("""
+        binsta.check(snap("type_params"), run("""
 
 fn id[A](x: A) -> A uses {} { x }
 fn swap[A, B](p: (A, B)) -> (B, A) uses {} { todo() }
@@ -69,7 +69,7 @@ fn map[A, B](xs: List[A], f: fn(A) -> B) -> List[B] uses {} { todo() }
 
 test "wrong_type_arg_count" {
     provide { std.sys.Host } {
-        snapshot.check(snap("wrong_type_arg_count"), run("""
+        binsta.check(snap("wrong_type_arg_count"), run("""
 
 type Pair[A, B](first: A, second: B)
 
@@ -84,7 +84,7 @@ fn param[Item](x: Item[Int]) -> Int uses {} { todo() }
 
 test "errors_do_not_cascade" {
     provide { std.sys.Host } {
-        snapshot.check(snap("errors_do_not_cascade"), run("""
+        binsta.check(snap("errors_do_not_cascade"), run("""
 
 fn undefined(x: Nope) -> List[Nope] uses {} { todo() }
 

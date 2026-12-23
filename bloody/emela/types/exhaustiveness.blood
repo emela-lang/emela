@@ -83,7 +83,7 @@ impl std.Show for Lit {
         match x {
             .Int(n) => std.Show.show(n, mut s),
             .Float(f) => s.push("$f"),
-            .Str(t) => s.push(rsfmt.debug_str(t)),
+            .Str(t) => s.push(bdebug_fmt.debug_str(t)),
         }
     }
 }

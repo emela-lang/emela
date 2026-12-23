@@ -1,0 +1,109 @@
+namespace bdebug_fmt
+
+test "is_whitespace covers ASCII and Unicode White_Space" {
+    assert is_whitespace(' ')
+    assert is_whitespace('\t')
+    assert is_whitespace('\n')
+    assert is_whitespace(0x0b)
+    assert is_whitespace(0x0c)
+    assert is_whitespace('\r')
+    assert is_whitespace(0x85)
+    assert is_whitespace(0xa0)
+    assert is_whitespace(0x1680)
+    assert is_whitespace(0x2000)
+    assert is_whitespace(0x200a)
+    assert is_whitespace(0x2028)
+    assert is_whitespace(0x2029)
+    assert is_whitespace(0x202f)
+    assert is_whitespace(0x205f)
+    assert is_whitespace(0x3000)
+    assert !is_whitespace(0)
+    assert !is_whitespace('a')
+    assert !is_whitespace(0x200b)
+    assert !is_whitespace(0xfeff)
+    assert !is_whitespace(0x180e)
+}
+
+test "is_control is Cc" {
+    assert is_control(0)
+    assert is_control(0x1f)
+    assert is_control(0x7f)
+    assert is_control(0x85)
+    assert is_control(0x9f)
+    assert !is_control(' ')
+    assert !is_control(0xa0)
+    assert !is_control(0xad)
+}
+
+test "is_private_use is Co" {
+    assert is_private_use(0xe000)
+    assert is_private_use(0xf8ff)
+    assert is_private_use(0xf0000)
+    assert is_private_use(0x10fffd)
+    assert !is_private_use(0xdfff)
+    assert !is_private_use(0xf900)
+    assert !is_private_use(0xffffe)
+    assert !is_private_use(0x10ffff)
+}
+
+test "is_format_control is Cf" {
+    assert is_format_control(0xad)
+    assert is_format_control(0x600)
+    assert is_format_control(0x200b)
+    assert is_format_control(0xfeff)
+    assert is_format_control(0xe0001)
+    assert !is_format_control(0xac)
+    assert !is_format_control('a')
+    assert !is_format_control(0x301)
+}
+
+test "is_assigned is not Cn" {
+    assert is_assigned(0)
+    assert is_assigned(0x377)
+    assert !is_assigned(0x378)
+    assert is_assigned(0x37a)
+    assert is_assigned(0x3042)
+    assert is_assigned(0x1f600)
+    assert !is_assigned(0xfffe)
+    assert !is_assigned(0xffff)
+    assert !is_assigned(0x3fffe)
+    assert !is_assigned(0x40000)
+    assert is_assigned(0xe0001)
+    assert !is_assigned(0xe0002)
+    assert is_assigned(0xe007f)
+    assert !is_assigned(0xe0080)
+    assert is_assigned(0xe0100)
+    assert is_assigned(0xe000)
+    assert is_assigned(0x10fffd)
+    assert !is_assigned(0x10ffff)
+}
+
+test "is_default_ignorable is Default_Ignorable_Code_Point" {
+    assert is_default_ignorable(0xad)
+    assert is_default_ignorable(0x34f)
+    assert is_default_ignorable(0x200b)
+    assert is_default_ignorable(0xfeff)
+    assert is_default_ignorable(0xe0080)
+    assert is_default_ignorable(0xe0fff)
+    assert !is_default_ignorable(0xac)
+    assert !is_default_ignorable(0x301)
+    assert !is_default_ignorable(0xe1000)
+}
+
+test "is_grapheme_extender is Grapheme_Extend" {
+    assert is_grapheme_extender(0x300)
+    assert is_grapheme_extender(0x301)
+    assert is_grapheme_extender(0x36f)
+    assert is_grapheme_extender(0x200c)
+    assert is_grapheme_extender(0xff9e)
+    assert is_grapheme_extender(0xff9f)
+    assert is_grapheme_extender(0xe0100)
+    assert !is_grapheme_extender(0x2ff)
+    assert !is_grapheme_extender(0x370)
+    assert !is_grapheme_extender('a')
+}
+
+test "the tables come from Rust 1.99.1 and Unicode 17" {
+    assert UNICODE_VERSION == "17.0.0"
+    assert RUST_VERSION.starts_with("rustc 1.99.1 ")
+}

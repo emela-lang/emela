@@ -39,8 +39,8 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
   --path <name>`). So a package here may depend on other `pkg/` packages but never on anything under
   `emela/`, and must make sense on its own (README, docs, its own tests).
   Its tests must pass both here and in kekkijyutsu, where the package sits at the workspace root: read
-  fixtures with `std.sys.Fs.read_text(snapshot.locate("<package>/testdata/<file>"))` (with
-  `test_deps: [Dep { name: "snapshot", caps: [.Fs] }]`), never with a path that starts with `pkg/` or `../`.
+  fixtures with `std.sys.Fs.read_text(binsta.locate("<package>/testdata/<file>"))` (with
+  `test_deps: [Dep { name: "binsta", caps: [.Fs] }]`), never with a path that starts with `pkg/` or `../`.
 - `emela/<crate>/`: one package per Rust crate. `crates/emela-types` becomes `emela/types` with
   `name: "emela.types"` and namespaces under `emela.types`. Keep the Rust module tree: `src/lower/expr.rs`
   becomes `emela/core/lower/expr.blood` (drop `src/`). Name things after their Rust counterparts in
@@ -53,8 +53,8 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
 - Every Rust `#[test]` becomes a Blood `test` whose title is the Rust test function's name. Integration
   tests in `crates/X/tests/foo.rs` go to `emela/X/tests/foo_tests.blood`; a `#[cfg(test)] mod tests` in
   `src/a/b.rs` goes to `emela/X/a/b_tests.blood`. Port the Rust test helpers too.
-- Snapshots: read the Rust crate's `.snap` file in place with `snapshot.check("../crates/X/tests/snapshots/NAME.snap", actual)`,
-  and inline `assert_snapshot!(x, @"...")` with `snapshot.check_inline(actual, "...")`. Never copy, edit
+- Snapshots: read the Rust crate's `.snap` file in place with `binsta.check("../crates/X/tests/snapshots/NAME.snap", actual)`,
+  and inline `assert_snapshot!(x, @"...")` with `binsta.check_inline(actual, "...")`. Never copy, edit
   or regenerate a `.snap` file, and never weaken an assertion to make it pass.
 - Data-driven tests (libtest-mimic, `test_data/` directories) become one Blood test per Rust harness that
   walks the same files and reports every failing case before failing.

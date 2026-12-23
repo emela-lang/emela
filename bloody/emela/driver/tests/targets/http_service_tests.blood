@@ -620,7 +620,7 @@ test "wasm_serves_the_same_as_js" {
         let js_responses = http_fetch_all(js, served.base)?
         std.sys.Clock.sleep(std.time.millis(100))
         let js_lines = served.program_lines()?
-        snapshot.check("../crates/emela-driver/tests/targets/snapshots/tests__targets__http_service__wasm_serves_the_same_as_js.snap", "$js_responses---\n$js_lines")
+        binsta.check("../crates/emela-driver/tests/targets/snapshots/tests__targets__http_service__wasm_serves_the_same_as_js.snap", "$js_responses---\n$js_lines")
     }
 }
 

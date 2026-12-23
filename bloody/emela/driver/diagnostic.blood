@@ -27,10 +27,10 @@ pub enum Severity {
 @derive(Copy, Eq, Hash, Show)
 pub struct Span {
     pub file: FileId
-    pub range: cst.TextRange
+    pub range: bcst.TextRange
 }
 
-pub fn Span.new(file: FileId, range: cst.TextRange) -> Span {
+pub fn Span.new(file: FileId, range: bcst.TextRange) -> Span {
     Span { file, range }
 }
 

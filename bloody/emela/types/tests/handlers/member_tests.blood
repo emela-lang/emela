@@ -44,7 +44,7 @@ priv fn run(src: str) -> str needs { std.sys.Fs } {
 /// through a capability requires the capability (`[effect.use]`).
 test "opening_handler_members" {
     provide { std.sys.Host } {
-        snapshot.check(snap("opening_handler_members"), run(r#"
+        binsta.check(snap("opening_handler_members"), run(r#"
 fn count(f: use ReadFile) -> Int { f.read(1) }
 
 fn by_effect(path: String) {
@@ -81,7 +81,7 @@ fn provided_here() {
 /// (`[effect.with]`): the body's use of Console by name is left to the caller.
 test "binding_handlers" {
     provide { std.sys.Host } {
-        snapshot.check(snap("binding_handlers"), run(r#"
+        binsta.check(snap("binding_handlers"), run(r#"
 handler Out: Console {
   fn print_line(s) { () }
 }
@@ -106,7 +106,7 @@ fn both() {
 /// operations of a capability in a field of `self` add nothing to R (`[effect.use]`).
 test "wrapping_providers" {
     provide { std.sys.Host } {
-        snapshot.check(snap("wrapping_providers"), run(r#"
+        binsta.check(snap("wrapping_providers"), run(r#"
 handler TracedFiles: Files {
   handler Open(inner: use ReadFile): ReadFile {
     init(path: String) { Self(inner: Files.Open(path)) }
@@ -143,7 +143,7 @@ fn opener() -> () fails Missing uses { Files } {
 /// handler member is not E4105 (`[effect.with]`, `[effect.layer]`).
 test "handler_member_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_member_errors"), run(r#"
+        binsta.check(snap("handler_member_errors"), run(r#"
 handler Out: Console {
   fn print_line(s) { () }
 }
@@ -205,7 +205,7 @@ fn f() -> () fails Missing uses { Files } {
 /// Immediate (E4302, `[type.effect-bound]`).
 test "suspending_handler_members" {
     provide { std.sys.Host } {
-        snapshot.check(snap("suspending_handler_members"), run(r#"
+        binsta.check(snap("suspending_handler_members"), run(r#"
 effect Clock {
   suspend fn sleep(ms: Int) -> ()
 }
@@ -256,7 +256,7 @@ fn g() -> () uses { Quick, Slow } {
 /// body requires an effect that is not Immediate.
 test "suspending_member_items_without_a_name" {
     provide { std.sys.Host } {
-        snapshot.check(snap("suspending_member_items_without_a_name"), run(r#"
+        binsta.check(snap("suspending_member_items_without_a_name"), run(r#"
 effect Slow {
   suspend handler Open(path: String): ReadFile
 }
@@ -306,7 +306,7 @@ handler Labelled: Run {
 /// same (#866).
 test "capability_fields_and_suspension" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_fields_and_suspension"), run(r#"
+        binsta.check(snap("capability_fields_and_suspension"), run(r#"
 effect Slow {
   suspend fn wait() -> Int
 }
@@ -361,7 +361,7 @@ fn closing_local(s: use Slow) -> () {
 /// The E of the init of M is the E of the `with`.
 test "member_items_without_a_name" {
     provide { std.sys.Host } {
-        snapshot.check(snap("member_items_without_a_name"), run(r#"
+        binsta.check(snap("member_items_without_a_name"), run(r#"
 effect Query {
   fn query(sql: String) -> Int
 }
@@ -432,7 +432,7 @@ fn provided_here() {
 /// nothing by name.
 test "member_items_and_precedence" {
     provide { std.sys.Host } {
-        snapshot.check(snap("member_items_and_precedence"), run(r#"
+        binsta.check(snap("member_items_and_precedence"), run(r#"
 error Bad
 
 effect Audit of Files
@@ -501,7 +501,7 @@ fn label_used() -> Int fails Missing uses { Files } {
 /// and on the right of `by`.
 test "member_items_right_of_by" {
     provide { std.sys.Host } {
-        snapshot.check(snap("member_items_right_of_by"), run(r#"
+        binsta.check(snap("member_items_right_of_by"), run(r#"
 effect Query {
   fn query(sql: String) -> Int
 }
@@ -588,7 +588,7 @@ fn no_args() {
 /// uses.
 test "member_items_right_of_by_with_type_parameters" {
     provide { std.sys.Host } {
-        snapshot.check(snap("member_items_right_of_by_with_type_parameters"), run(r#"
+        binsta.check(snap("member_items_right_of_by_with_type_parameters"), run(r#"
 effect Log[T] {
   fn put(x: T) -> ()
 }
@@ -630,7 +630,7 @@ fn without_a_name() {
 /// another effect is still E4011.
 test "capability_parameters_of_members_with_type_parameters" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_parameters_of_members_with_type_parameters"), run(r#"
+        binsta.check(snap("capability_parameters_of_members_with_type_parameters"), run(r#"
 effect Counter {
   fn next() -> Int
 }
@@ -682,7 +682,7 @@ fn opened(c: use Counter) -> Int {
 /// of a label nor triggers secondary W4201 or E4011 diagnostics.
 test "handler_member_invalid_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_member_invalid_effects"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("handler_member_invalid_effects"), emela.types.tests.common.render_bodies(r#"
 import Std.Deferred.{Deferred}
 import Std.Semaphore.{Permit}
 import Std.State.{State}
@@ -746,7 +746,7 @@ fn use_bad() uses { Bad } {
 /// `write` on it reports nothing more than the unresolved name.
 test "handler_member_unresolved_effect" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_member_unresolved_effect"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("handler_member_unresolved_effect"), emela.types.tests.common.render_bodies(r#"
 effect Log {
   fn write(s: String) -> ()
 }
@@ -769,7 +769,7 @@ fn use_files() uses { Files } {
 /// it is the type of a single error.
 test "handler_member_type_params_used_as_sets" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_member_type_params_used_as_sets"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("handler_member_type_params_used_as_sets"), emela.types.tests.common.render_bodies(r#"
 effect Log {
   fn write(s: String) -> ()
 }
@@ -809,7 +809,7 @@ effect Single[E] {
 /// may fail with it where the member declares `fails E`.
 test "single_error_type_param_across_operations_and_members" {
     provide { std.sys.Host } {
-        snapshot.check(snap("single_error_type_param_across_operations_and_members"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("single_error_type_param_across_operations_and_members"), emela.types.tests.common.render_bodies(r#"
 error Boom
 
 effect Log {

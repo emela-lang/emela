@@ -54,7 +54,7 @@ The shape follows Blood:
 
 - Every Rust `&mut self` method of `Lowerer` is a companion `Lowerer.<name>(mut cx: Lowerer, ..)`
   over the files of `lower/`; the types more than one file uses are in `lower.blood`.
-- Maps whose iteration order reaches the output are `fxmap.FxMap` (the Rust `FxHashMap` order on
+- Maps whose iteration order reaches the output are `bfxhash.FxMap` (the Rust `FxHashMap` order on
   aarch64); maps only looked up are `std.Map`.
 - Recursive walks call a one-line `priv` helper from the closure (a closure cannot call the
   function that passed it), and trees are edited by taking nodes out (`Expr.take`).

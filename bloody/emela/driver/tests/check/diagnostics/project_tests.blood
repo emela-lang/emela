@@ -42,7 +42,7 @@ test "collects_every_broken_file" {
     ], "app", mut emela.driver.LexOnly {})?
     assert analysis.error_count() == 5
     provide { std.sys.Host } {
-        snapshot.check(project_snap("collects_every_broken_file"), project_render(analysis))
+        binsta.check(project_snap("collects_every_broken_file"), project_render(analysis))
     }
 }
 
@@ -56,7 +56,7 @@ test "clean_project_has_no_output" {
 test "invalid_entry_name" {
     let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.LexOnly, ()>([("app/Pome.toml", ""), ("app/src/Main.emel", "")], "app/src/Main.emel", mut emela.driver.LexOnly {})?
     provide { std.sys.Host } {
-        snapshot.check(project_snap("invalid_entry_name"), project_render(analysis))
+        binsta.check(project_snap("invalid_entry_name"), project_render(analysis))
     }
 }
 
@@ -84,7 +84,7 @@ impl emela.driver.Frontend<Vec<emela.resolve.ModuleId>> for ImportLines {
             let trimmed = import_lines_trim_end(line)
             if trimmed.starts_with("import ") {
                 let path: str = trimmed[7..].clone()
-                parsed.imports.push(emela.resolve.Import { path: emela.resolve.ModuleName.parse(path), range: cst.TextRange.at(offset.to_u32(), trimmed.len().to_u32()) })
+                parsed.imports.push(emela.resolve.Import { path: emela.resolve.ModuleName.parse(path), range: bcst.TextRange.at(offset.to_u32(), trimmed.len().to_u32()) })
             }
             offset = end
         }
@@ -135,7 +135,7 @@ test "single_file_sees_only_its_directory" {
     let names: Vec<str> = ["Main", "Util"]
     assert project_module_names(analysis) == names
     provide { std.sys.Host } {
-        snapshot.check(project_snap("single_file_sees_only_its_directory"), project_render(analysis))
+        binsta.check(project_snap("single_file_sees_only_its_directory"), project_render(analysis))
     }
 }
 
@@ -150,7 +150,7 @@ test "import_graph_through_frontend" {
     // With a cycle there is no dependency order, so the type checker is not called.
     assert !frontend.checked
     provide { std.sys.Host } {
-        snapshot.check(project_snap("import_graph_through_frontend"), project_render(analysis))
+        binsta.check(project_snap("import_graph_through_frontend"), project_render(analysis))
     }
 }
 
@@ -197,12 +197,12 @@ test "type_errors" {
     }
 
     let diagnostics: Vec<emela.driver.Diagnostic> = [
-        emela.driver.Diagnostic.from_type_error(top, cons, emela.driver.Span.new(file, cst.TextRange.new(13, 16))),
-        emela.driver.Diagnostic.from_type_error(nested, cons, emela.driver.Span.new(file, cst.TextRange.new(25, 36))),
-        emela.driver.Diagnostic.from_type_error(infinite, cons, emela.driver.Span.new(file, cst.TextRange.new(50, 54))),
+        emela.driver.Diagnostic.from_type_error(top, cons, emela.driver.Span.new(file, bcst.TextRange.new(13, 16))),
+        emela.driver.Diagnostic.from_type_error(nested, cons, emela.driver.Span.new(file, bcst.TextRange.new(25, 36))),
+        emela.driver.Diagnostic.from_type_error(infinite, cons, emela.driver.Span.new(file, bcst.TextRange.new(50, 54))),
     ]
     provide { std.sys.Host } {
-        snapshot.check(project_snap("type_errors"), emela.driver.render(diagnostics, sources, false))
+        binsta.check(project_snap("type_errors"), emela.driver.render(diagnostics, sources, false))
     }
 }
 
@@ -210,20 +210,20 @@ test "labels_warnings_and_locations" {
     let sources = emela.driver.SourceDb.new()
     let file = sources.add("src/main.emel", "let x = 1\nlet x = 2\n")
     let diagnostics: Vec<emela.driver.Diagnostic> = [
-        emela.driver.Diagnostic.warning("`x` shadows an earlier binding").with_span(emela.driver.Span.new(file, cst.TextRange.new(14, 15))).with_label(emela.driver.Span.new(file, cst.TextRange.new(4, 5)), "the earlier `x` is here").with_note("rename it, or use the earlier `x`"),
+        emela.driver.Diagnostic.warning("`x` shadows an earlier binding").with_span(emela.driver.Span.new(file, bcst.TextRange.new(14, 15))).with_label(emela.driver.Span.new(file, bcst.TextRange.new(4, 5)), "the earlier `x` is here").with_note("rename it, or use the earlier `x`"),
         emela.driver.Diagnostic.error("a problem with the whole file").at(.File(file)),
         emela.driver.Diagnostic.error("cannot read directory").at(.Path("src/secret")),
         emela.driver.Diagnostic.error("`node` not found").with_note("install Node.js"),
     ]
     provide { std.sys.Host } {
-        snapshot.check(project_snap("labels_warnings_and_locations"), emela.driver.render(diagnostics, sources, false))
+        binsta.check(project_snap("labels_warnings_and_locations"), emela.driver.render(diagnostics, sources, false))
     }
 }
 
 test "color_output_has_escapes" {
     let sources = emela.driver.SourceDb.new()
     let file = sources.add("a.emel", "$$")
-    let diagnostics: Vec<emela.driver.Diagnostic> = [emela.driver.Diagnostic.error("認識できない文字").with_span(emela.driver.Span.new(file, cst.TextRange.new(0, 1)))]
+    let diagnostics: Vec<emela.driver.Diagnostic> = [emela.driver.Diagnostic.error("認識できない文字").with_span(emela.driver.Span.new(file, bcst.TextRange.new(0, 1)))]
     assert emela.driver.render(diagnostics, sources, true).contains("\u{1b}")
     assert !emela.driver.render(diagnostics, sources, false).contains("\u{1b}")
 }
@@ -236,7 +236,7 @@ test "syntax_errors_in_every_file" {
         ("app/src/http/client.emel", "enum Method {}\nlet n = 3px\n"),
     ], "app", mut emela.driver.ParseOnly.new())?
     provide { std.sys.Host } {
-        snapshot.check(project_snap("syntax_errors_in_every_file"), project_render(analysis))
+        binsta.check(project_snap("syntax_errors_in_every_file"), project_render(analysis))
     }
 }
 
@@ -269,7 +269,7 @@ test "real_imports_are_checked" {
         ("app/src/selfish.emel", "import Selfish\n"),
     ], "app", mut emela.driver.ParseOnly.new())?
     provide { std.sys.Host } {
-        snapshot.check(project_snap("real_imports_are_checked"), project_render(analysis))
+        binsta.check(project_snap("real_imports_are_checked"), project_render(analysis))
     }
 }
 
@@ -309,7 +309,7 @@ test "single_file_reads_only_what_the_entry_imports" {
     assert read == want
     assert analysis.files.len() == 3
     provide { std.sys.Host } {
-        snapshot.check(project_snap("single_file_reads_only_what_the_entry_imports"), project_render(analysis))
+        binsta.check(project_snap("single_file_reads_only_what_the_entry_imports"), project_render(analysis))
     }
 }
 
@@ -355,7 +355,7 @@ test "core_sources_resolve_as_modules" {
         ("app/src/string.emel", "pub fn length(s: String) -> Int { 0 }\n"),
     ], "app", mut frontend)?
     provide { std.sys.Host } {
-        snapshot.check(project_snap("core_sources_resolve_as_modules"), project_render(analysis))
+        binsta.check(project_snap("core_sources_resolve_as_modules"), project_render(analysis))
     }
 }
 
@@ -408,7 +408,7 @@ test "internal_fns_are_core_only" {
     let want: Vec<Option<str>> = [.Some("E2205"), .Some("E2205"), .Some("E2206")]
     assert codes == want
     provide { std.sys.Host } {
-        snapshot.check(project_snap("internal_fns_are_core_only"), project_render(analysis))
+        binsta.check(project_snap("internal_fns_are_core_only"), project_render(analysis))
     }
 }
 
@@ -425,7 +425,7 @@ test "std_and_core_module_files_are_reserved" {
         ("app/src/std/console.emel", "pub fn f() -> Int { 1 }\n"),
     ], "app", mut emela.driver.Typecheck.default())?
     provide { std.sys.Host } {
-        snapshot.check(project_snap("std_and_core_module_files_are_reserved"), project_render(analysis))
+        binsta.check(project_snap("std_and_core_module_files_are_reserved"), project_render(analysis))
     }
 }
 
@@ -454,13 +454,13 @@ test "license_that_is_not_an_spdx_expression" {
     let analysis = project_check_manifest(project_license_manifest("\"MIT/Apache-2.0\""))?
     assert analysis.error_count() == 0
     provide { std.sys.Host } {
-        snapshot.check(project_snap("license_not_an_expression"), project_render(analysis))
+        binsta.check(project_snap("license_not_an_expression"), project_render(analysis))
     }
 
     let analysis = project_check_manifest(project_license_manifest("[\"MIT\", \"Apache-2.0\"]"))?
     assert analysis.error_count() == 0
     provide { std.sys.Host } {
-        snapshot.check(project_snap("license_not_a_string"), project_render(analysis))
+        binsta.check(project_snap("license_not_a_string"), project_render(analysis))
     }
 
     let clean: Vec<str> = [
@@ -489,13 +489,13 @@ test "experimental_settings_of_the_project" {
     let analysis = project_check_manifest(project_experimental_manifest("from-the-future = true\nalso-unknown = false\n"))?
     assert analysis.error_count() == 0
     provide { std.sys.Host } {
-        snapshot.check(project_snap("experimental_unknown_feature"), project_render(analysis))
+        binsta.check(project_snap("experimental_unknown_feature"), project_render(analysis))
     }
 
     let analysis = project_check_manifest(project_experimental_manifest("from-the-future = \"yes\"\n"))?
     assert analysis.error_count() == 0
     provide { std.sys.Host } {
-        snapshot.check(project_snap("experimental_not_a_boolean"), project_render(analysis))
+        binsta.check(project_snap("experimental_not_a_boolean"), project_render(analysis))
     }
 
     let clean: Vec<str> = [
@@ -527,7 +527,7 @@ test "experimental_flags" {
             project_render(out.analysis)
         }
         provide { std.sys.Host } {
-            snapshot.check(project_snap("experimental_unknown_flag"), rendered)
+            binsta.check(project_snap("experimental_unknown_flag"), rendered)
         }
     }
 }
@@ -537,7 +537,7 @@ test "experimental_flags" {
 test "experimental_feature_note" {
     let diagnostic = emela.driver.Diagnostic.warning("something the feature checks").with_code("W0000").from_experimental_feature("some-feature")
     let diagnostics: Vec<emela.driver.Diagnostic> = [diagnostic]
-    snapshot.check_inline(emela.driver.render(diagnostics, emela.driver.SourceDb.new(), false), "
+    binsta.check_inline(emela.driver.render(diagnostics, emela.driver.SourceDb.new(), false), "
     warning[W0000]: something the feature checks
        = note: experimental feature `some-feature`
 

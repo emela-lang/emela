@@ -125,7 +125,7 @@ Blood feature that Rust lacks would make the code clearer, with the same output.
   rule once; today it is written three times (four with `collect_tests`).
 - `attributes_repeated` returns `(key, first, second, node)` tuples, read as `r.0`..`r.3`. A
   struct (`Repeat { key, first, second, node }`) names them.
-- `impls_header_range` guards `start > end` before `cst.TextRange.new`, whose `requires
+- `impls_header_range` guards `start > end` before `bcst.TextRange.new`, whose `requires
   start <= end` would trap. The guard can never fire (the `impl` keyword starts the node); with a
   refined `TextRange` built from a node's own children it would go away.
 

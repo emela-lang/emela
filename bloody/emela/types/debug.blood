@@ -39,7 +39,7 @@ pub fn debug_list(items: Vec<str>) -> str {
 pub fn debug_strs(items: Vec<str>) -> str {
     let shown: Vec<str> = []
     for s in items {
-        shown.push(rsfmt.debug_str(s))
+        shown.push(bdebug_fmt.debug_str(s))
     }
     debug_list(shown)
 }
@@ -137,7 +137,7 @@ pub fn CapId.debug(id: CapId) -> str {
 }
 
 pub fn CapElem.debug(c: CapElem) -> str {
-    debug_struct("CapElem", [("id", c.id.debug()), ("name", rsfmt.debug_str(c.name)), ("tag", c.tag.debug())])
+    debug_struct("CapElem", [("id", c.id.debug()), ("name", bdebug_fmt.debug_str(c.name)), ("tag", c.tag.debug())])
 }
 
 pub fn RowElem.debug(e: RowElem) -> str {
@@ -171,7 +171,7 @@ pub fn TypeError.debug(e: TypeError) -> str {
 
 pub fn debug_opt_str(o: Option<str>) -> str {
     match o {
-        .Some(v) => "Some(${rsfmt.debug_str(v)})"
+        .Some(v) => "Some(${bdebug_fmt.debug_str(v)})"
         .None => "None"
     }
 }

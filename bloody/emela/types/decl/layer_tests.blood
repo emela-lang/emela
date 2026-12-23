@@ -3,7 +3,7 @@
 namespace emela.types
 
 priv fn layer_test_span() -> emela.resolve.hir.Span {
-    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.new(0, 1) }
+    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: bcst.TextRange.new(0, 1) }
 }
 
 /// An unbound entry of the `origin`-th item of a `with`: the handler `handler` providing the

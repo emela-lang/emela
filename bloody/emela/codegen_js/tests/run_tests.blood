@@ -84,7 +84,7 @@ priv fn run(name: str, move m: emela.core.Module) -> str needs { std.sys.Fs, std
     if !r.stderr.is_empty() {
         std.r#test.fail_msg("node failed:\n${r.stderr}\n${r.js}")
     }
-    snapshot.check(emela.codegen_js.tests.common.snap("run", name), r.js)
+    binsta.check(emela.codegen_js.tests.common.snap("run", name), r.js)
     r.stdout
 }
 
@@ -92,7 +92,7 @@ priv fn run(name: str, move m: emela.core.Module) -> str needs { std.sys.Fs, std
 priv fn run_stderr(name: str, move m: emela.core.Module) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     emela.core.tail.loopify(mut m)
     let r = run_with(name, m, .Import(.None))?
-    snapshot.check(emela.codegen_js.tests.common.snap("run", name), r.js)
+    binsta.check(emela.codegen_js.tests.common.snap("run", name), r.js)
     (r.stdout, r.stderr)
 }
 
@@ -1256,6 +1256,6 @@ test "main_with_a_host_export_keeps_the_launcher_export" {
         assert r.stderr.is_empty()
         assert r.stdout == "41\n"
         assert r.js.contains("export { main, main$$host as run };")
-        snapshot.check(emela.codegen_js.tests.common.snap("run", "main_with_host_export_keeps_the_launcher_export"), r.js)
+        binsta.check(emela.codegen_js.tests.common.snap("run", "main_with_host_export_keeps_the_launcher_export"), r.js)
     }
 }

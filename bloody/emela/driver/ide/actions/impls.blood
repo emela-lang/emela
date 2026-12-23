@@ -28,7 +28,7 @@ pub fn incomplete_impl_diagnostics(hir: emela.resolve.hir.Program, analysis: Ana
             continue
         }
         let t = parse.tree
-        let range: Option<cst.TextRange> = for i in parse.source_file().items(t) {
+        let range: Option<bcst.TextRange> = for i in parse.source_file().items(t) {
             if i is .Impl(decl) && decl.syntax.text_range(t) == span.range {
                 break impls_header_range(decl, t)
             }
@@ -48,7 +48,7 @@ pub fn incomplete_impl_diagnostics(hir: emela.resolve.hir.Program, analysis: Ana
 }
 
 /// From `impl` up to the trait (`impl User: Show`), or up to the type without a trait.
-priv fn impls_header_range(i: emela.syntax.ast.ImplDecl, t: cst.Tree) -> Option<cst.TextRange> {
+priv fn impls_header_range(i: emela.syntax.ast.ImplDecl, t: bcst.Tree) -> Option<bcst.TextRange> {
     let keyword: Option<emela.syntax.SyntaxElement> = for e in i.syntax.children_with_tokens(t) {
         if e.kind(t) == .ImplKw {
             break .Some(e)
@@ -72,7 +72,7 @@ priv fn impls_header_range(i: emela.syntax.ast.ImplDecl, t: cst.Tree) -> Option<
     if start > end {
         return .None
     }
-    .Some(cst.TextRange.new(start, end))
+    .Some(bcst.TextRange.new(start, end))
 }
 
 /// The trait functions without a default implementation that the impl does not implement, in

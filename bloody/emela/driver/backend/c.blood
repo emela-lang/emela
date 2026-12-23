@@ -33,11 +33,11 @@ pub fn cc_flags() -> Vec<str> {
 /// a test provides as `std.sys.Env.Fixed(..)`, so one function does both.
 pub fn cc_command() -> (str, Vec<str>) needs { std.sys.Env } {
     let program: str = "cc"
-    if std.sys.Env.var(CC_ENV) is .Some(v) && !rsfmt.trim(v).is_empty() {
+    if std.sys.Env.var(CC_ENV) is .Some(v) && !bdebug_fmt.trim(v).is_empty() {
         program = v
     }
     let args: Vec<str> = match std.sys.Env.var(CC_ARGS_ENV) {
-        .Some(v) => rsfmt.split_whitespace(v)
+        .Some(v) => bdebug_fmt.split_whitespace(v)
         .None => []
     }
     (program, args)
@@ -72,7 +72,7 @@ priv fn cc_has_whitespace(program: str) -> bool {
     let at: u64 = 0
     while at < program.len() {
         let d = std.text.decode_char(program, at)
-        if rsfmt.is_whitespace(d.c) {
+        if bdebug_fmt.is_whitespace(d.c) {
             return true
         }
         at += d.len

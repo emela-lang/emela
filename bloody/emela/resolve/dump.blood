@@ -128,7 +128,7 @@ priv fn Dumper.ty_args(mut d: Dumper, p: emela.resolve.hir.Program, modules: Mod
 priv fn external_args(ext: emela.resolve.hir.ExternalAttr) -> str {
     let parts: Vec<str> = [ext.target.clone()]
     for a in ext.args {
-        parts.push(rsfmt.debug_str(a))
+        parts.push(bdebug_fmt.debug_str(a))
     }
     std.text.join(parts, ", ")
 }
@@ -542,7 +542,7 @@ priv fn Dumper.expr(mut d: Dumper, p: emela.resolve.hir.Program, modules: Module
             d.line(depth, "interpolated")
             for part in parts {
                 match part {
-                    .Text(text) => d.line(depth + 1, rsfmt.debug_str(text))
+                    .Text(text) => d.line(depth + 1, bdebug_fmt.debug_str(text))
                     .Interp(e) => d.expr(p, modules, depth + 1, e)
                 }
             }
@@ -755,6 +755,6 @@ priv fn literal(lit: emela.resolve.hir.Literal) -> str {
     match lit {
         .Int(n) => n.clone()
         .Float(n) => n.clone()
-        .String(s) => rsfmt.debug_str(s)
+        .String(s) => bdebug_fmt.debug_str(s)
     }
 }

@@ -91,7 +91,7 @@ priv fn finish(rendered: str) -> str {
         if in_string.contains(newline_at) {
             out.push(body)
         } else {
-            out.push(rsfmt.trim_end(body))
+            out.push(bdebug_fmt.trim_end(body))
         }
         out.push("\n")
         line_start = newline_at + 1
@@ -114,7 +114,7 @@ priv fn is_rewritten(diagnostic: emela.syntax.Diagnostic) -> bool {
 
 /// Checks that formatting did not change the meaning: the output must parse without errors, and
 /// its tokens (`normalized_tokens`) and comments must match the input's.
-priv fn verify(t: cst.Tree, before: emela.syntax.SyntaxNode, out: str) fails { FormatError } {
+priv fn verify(t: bcst.Tree, before: emela.syntax.SyntaxNode, out: str) fails { FormatError } {
     let parse = emela.syntax.parse(out)
     let diagnostics = parse.diagnostics()
     if diagnostics.get_view(0) is .Some(d) {
@@ -138,7 +138,7 @@ pub struct NormalToken {
 
 impl std.Show for NormalToken {
     fn show(x: Self, mut s: str) {
-        s.push("(${x.kind}, ${rsfmt.debug_str(x.text)})")
+        s.push("(${x.kind}, ${bdebug_fmt.debug_str(x.text)})")
     }
 }
 
@@ -166,7 +166,7 @@ priv fn tok(kind: emela.syntax.SyntaxKind, move text: str) -> NormalToken {
 /// - the parentheses around the item list of a with, and a comma after its last item
 ///   (`[fmt.wrap]`): the formatter removes them where the header fits on one line and adds them
 ///   where it wraps, and they do not change what the with means (`[effect.with]`)
-pub fn normalized_tokens(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Vec<NormalToken> {
+pub fn normalized_tokens(t: bcst.Tree, root: emela.syntax.SyntaxNode) -> Vec<NormalToken> {
     let tokens: Vec<NormalToken> = []
     meaningful_tokens(t, root, mut tokens)
     let out: Vec<NormalToken> = []
@@ -204,7 +204,7 @@ pub fn normalized_tokens(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Vec<Norm
 
 /// The tokens of `node` that carry meaning, in order, with the forms of anonymous functions made
 /// one (see [[emela.fmt.normalized_tokens]]).
-priv fn meaningful_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
+priv fn meaningful_tokens(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
     for child in node.children_with_tokens(t) {
         match child {
             .Token(k) => {
@@ -219,7 +219,7 @@ priv fn meaningful_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: V
     }
 }
 
-priv fn drops_parens(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+priv fn drops_parens(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     let inner = node.children(t)
     if inner.len() != 1 {
         return false
@@ -259,7 +259,7 @@ priv fn drops_parens(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     }
 }
 
-priv fn lambda_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
+priv fn lambda_tokens(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
     out.push(tok(.LambdaExpr, "<"))
     for child in node.children(t) {
         if child.kind(t) is .ParamList {
@@ -298,7 +298,7 @@ priv fn lambda_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<N
 }
 
 /// The tokens of `node` itself, as `meaningful_tokens` gives those of its children.
-priv fn single_node_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
+priv fn single_node_tokens(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
     match node.kind(t) {
         .ParenExpr | .ParenType if drops_parens(t, node) => {
             if node.first_child(t) is .Some(inner) {
@@ -313,7 +313,7 @@ priv fn single_node_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: 
 
 /// The tokens of a with without the parentheses around its item list and without a comma after
 /// its last item (see [[emela.fmt.normalized_tokens]]).
-priv fn with_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
+priv fn with_tokens(t: bcst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<NormalToken>) {
     let children: Vec<emela.syntax.SyntaxElement> = []
     for e in node.children_with_tokens(t) {
         if !e.kind(t).is_trivia() {
@@ -342,7 +342,7 @@ priv fn with_tokens(t: cst.Tree, node: emela.syntax.SyntaxNode, mut out: Vec<Nor
 /// A token as `normalized_tokens` compares it: `(kind, text)`, with the uses clause in its
 /// canonical form. The keyword becomes `uses`, and a set without braces gets them around its
 /// first and last tokens. The keyword of a guard becomes `where`.
-priv fn uses_clause_tokens(t: cst.Tree, token: emela.syntax.SyntaxToken, mut out: Vec<NormalToken>) {
+priv fn uses_clause_tokens(t: bcst.Tree, token: emela.syntax.SyntaxToken, mut out: Vec<NormalToken>) {
     let kind = token.kind(t)
     // A `\r\n` inside a multiline string compares equal to `\n`.
     let this = tok(kind, token.text(t).to_owned().replace("\r\n", "\n"))
@@ -391,16 +391,16 @@ priv fn uses_clause_tokens(t: cst.Tree, token: emela.syntax.SyntaxToken, mut out
 
 /// Only newlines in a file, block, arm list or declaration body separate anything. The parser
 /// skips newlines after an annotation, before `derive` and inside an effect set.
-priv fn separates(t: cst.Tree, newline: emela.syntax.SyntaxToken) -> bool {
+priv fn separates(t: bcst.Tree, newline: emela.syntax.SyntaxToken) -> bool {
     newline.parent(t).kind(t) is .Root | .BlockExpr | .MatchArmList | .ItemList | .VariantList
 }
 
 /// Comment texts, with trailing whitespace removed.
-pub fn comment_texts(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Vec<str> {
+pub fn comment_texts(t: bcst.Tree, root: emela.syntax.SyntaxNode) -> Vec<str> {
     let out: Vec<str> = []
     for k in root.descendant_tokens(t) {
         if k.kind(t) is .Comment | .DocComment {
-            out.push(rsfmt.trim_end(k.text(t)).clone())
+            out.push(bdebug_fmt.trim_end(k.text(t)).clone())
         }
     }
     out

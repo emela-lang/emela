@@ -6,7 +6,7 @@ priv struct Sink {
     src_len: u32
     pos: u64
     depth: u64
-    builder: cst.Builder
+    builder: bcst.Builder
     diagnostics: Vec<emela.syntax.Diagnostic>
 }
 
@@ -40,18 +40,18 @@ priv fn sink_push_token(mut s: Sink, src: str) {
 }
 
 /// The range of the first non-trivia token from `pos`, or an empty range at the end.
-priv fn sink_error_range(s: Sink) -> cst.TextRange {
+priv fn sink_error_range(s: Sink) -> bcst.TextRange {
     for i in s.pos..s.tokens.len() {
         if !s.tokens[i].kind.is_trivia() {
             return s.tokens[i].range
         }
     }
-    cst.TextRange.empty(s.src_len)
+    bcst.TextRange.empty(s.src_len)
 }
 
 /// The tree and the parser's diagnostics.
 pub struct Built {
-    pub tree: cst.Tree
+    pub tree: bcst.Tree
     pub diagnostics: Vec<emela.syntax.Diagnostic>
 }
 
@@ -70,7 +70,7 @@ pub fn build(src: str, tokens: Vec<emela.syntax.Token>, move events: Vec<Event>)
         src_len: src.len().to_u32(),
         pos: 0,
         depth: 0,
-        builder: cst.Builder.new(),
+        builder: bcst.Builder.new(),
         diagnostics: [],
     }
     let kinds: Vec<emela.syntax.SyntaxKind> = []

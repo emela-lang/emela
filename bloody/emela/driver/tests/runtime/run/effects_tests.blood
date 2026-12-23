@@ -428,7 +428,7 @@ fn main() {
 "#)?
         assert emela.driver.tests.runtime.run.text(output.stderr) == ""
         assert output.code == 0
-        snapshot.check("../crates/emela-driver/tests/runtime/run/snapshots/tests__runtime__run__effects__time_values_run_through_core.snap", emela.driver.tests.runtime.run.text(output.stdout))
+        binsta.check("../crates/emela-driver/tests/runtime/run/snapshots/tests__runtime__run__effects__time_values_run_through_core.snap", emela.driver.tests.runtime.run.text(output.stdout))
     }
 }
 

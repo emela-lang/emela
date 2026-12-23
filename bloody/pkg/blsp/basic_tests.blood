@@ -1,0 +1,89 @@
+namespace blsp
+
+test "Position and Range" {
+    assert_round_trip(pos(1, 2), r#"{"line":1,"character":2}"#)?
+    assert_round_trip(rng(0, 1, 2, 3), r#"{"start":{"line":0,"character":1},"end":{"line":2,"character":3}}"#)?
+}
+
+test "Location and LocationLink" {
+    assert_round_trip(Location { uri: "file:///a/b.txt", range: rng(0, 0, 0, 4) }, r#"{"uri":"file:///a/b.txt","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}"#)?
+    let link = LocationLink {
+        origin_selection_range: .Some(rng(1, 1, 1, 2)),
+        target_uri: "file:///t",
+        target_range: rng(0, 0, 3, 0),
+        target_selection_range: rng(0, 4, 0, 5),
+    }
+    assert_round_trip(link, r#"{"originSelectionRange":{"start":{"line":1,"character":1},"end":{"line":1,"character":2}},"targetUri":"file:///t","targetRange":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"targetSelectionRange":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}}}"#)?
+    let min = LocationLink { target_uri: "file:///t", target_range: rng(0, 0, 3, 0), target_selection_range: rng(0, 4, 0, 5) }
+    assert_round_trip(min, r#"{"targetUri":"file:///t","targetRange":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"targetSelectionRange":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}}}"#)?
+}
+
+test "TextEdit and AnnotatedTextEdit" {
+    assert_round_trip(TextEdit { range: rng(0, 0, 1, 0), new_text: "x\n\"y\"" }, r#"{"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":0}},"newText":"x\n\"y\""}"#)?
+    let annotated = AnnotatedTextEdit { text_edit: TextEdit { range: rng(0, 0, 0, 1), new_text: "z" }, annotation_id: "a1" }
+    assert_round_trip(annotated, r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"z","annotationId":"a1"}"#)?
+}
+
+test "document identifiers" {
+    let item = TextDocumentItem { uri: "file:///m.txt", language_id: "demo", version: 3, text: "fn main() {}\n" }
+    assert_round_trip(item, r#"{"uri":"file:///m.txt","languageId":"demo","version":3,"text":"fn main() {}\n"}"#)?
+    assert_round_trip(VersionedTextDocumentIdentifier { uri: "file:///m.txt", version: -1 }, r#"{"uri":"file:///m.txt","version":-1}"#)?
+    assert_round_trip(OptionalVersionedTextDocumentIdentifier { uri: "file:///m.txt" }, r#"{"uri":"file:///m.txt","version":null}"#)?
+    assert_round_trip(OptionalVersionedTextDocumentIdentifier { uri: "file:///m.txt", version: .Some(7) }, r#"{"uri":"file:///m.txt","version":7}"#)?
+    let at = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, position: pos(4, 5) }
+    assert_round_trip(at, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":4,"character":5}}"#)?
+}
+
+test "Command keeps its arguments as JSON values" {
+    assert_round_trip(Command { title: "Run", command: "demo.run" }, r#"{"title":"Run","command":"demo.run"}"#)?
+    let args: Vec<Any> = [Any.from(1i32), Any.parse("{\"a\": [true, null]}")?, Any.from("s")]
+    assert_round_trip(Command { title: "Run", command: "demo.run", arguments: .Some(args) }, r#"{"title":"Run","command":"demo.run","arguments":[1,{"a":[true,null]},"s"]}"#)?
+}
+
+test "markup" {
+    assert_round_trip(MarkupKind.PlainText, r#""plaintext""#)?
+    assert_round_trip(MarkupContent { kind: .Markdown, value: "**x**" }, r#"{"kind":"markdown","value":"**x**"}"#)?
+    assert_round_trip(MarkedString.String("m"), r#""m""#)?
+    assert_round_trip(MarkedString.LanguageString(LanguageString { language: "demo", value: "x: Int" }), r#"{"language":"demo","value":"x: Int"}"#)?
+    assert_round_trip(Documentation.String("d"), r#""d""#)?
+    assert_round_trip(Documentation.MarkupContent(MarkupContent { kind: .PlainText, value: "p" }), r#"{"kind":"plaintext","value":"p"}"#)?
+    assert_rejects<MarkupKind>("\"html\"")
+}
+
+test "registration mixins" {
+    assert_round_trip(PositionEncodingKind.UTF16, r#""utf-16""#)?
+    assert_round_trip(DocumentFilter { language: .Some("demo"), scheme: .Some("file") }, r#"{"language":"demo","scheme":"file"}"#)?
+    assert_round_trip(TextDocumentRegistrationOptions {}, r#"{"documentSelector":null}"#)?
+    let selector: Vec<DocumentFilter> = [DocumentFilter { pattern: .Some("**/*.txt") }]
+    assert_round_trip(TextDocumentRegistrationOptions { document_selector: .Some(selector) }, r#"{"documentSelector":[{"pattern":"**/*.txt"}]}"#)?
+    assert_round_trip(StaticTextDocumentRegistrationOptions { id: .Some("r1") }, r#"{"documentSelector":null,"id":"r1"}"#)?
+    assert_round_trip(DynamicRegistrationClientCapabilities { dynamic_registration: .Some(true) }, r#"{"dynamicRegistration":true}"#)?
+}
+
+test "progress mixins" {
+    assert_round_trip(WorkDoneProgressOptions { work_done_progress: .Some(true) }, r#"{"workDoneProgress":true}"#)?
+    assert_round_trip(WorkDoneProgressParams { work_done_token: .Some(.String("t")) }, r#"{"workDoneToken":"t"}"#)?
+    assert_round_trip(PartialResultParams { partial_result_token: .Some(.Number(4)) }, r#"{"partialResultToken":4}"#)?
+}
+
+test "NumberOrString and OneOf" {
+    assert_round_trip(NumberOrString.Number(-3), r#"-3"#)?
+    assert_round_trip(NumberOrString.String("abcd"), "\"abcd\"")?
+    assert_rejects<NumberOrString>("1.5")
+    assert_rejects<NumberOrString>("4294967296")
+    let left: OneOf<bool, WorkDoneProgressOptions> = .Left(true)
+    assert_round_trip(left, r#"true"#)?
+    let right: OneOf<bool, WorkDoneProgressOptions> = .Right(WorkDoneProgressOptions { work_done_progress: .Some(false) })
+    assert_round_trip(right, r#"{"workDoneProgress":false}"#)?
+    assert_rejects<OneOf<bool, WorkDoneProgressOptions>>("3")
+}
+
+test "Any is compact JSON text" {
+    let a: Any = Any.parse(" { \"b\" : [1, 2.50, \"x y\"] , \"a\" : null } ")?
+    assert a.json == "{\"b\":[1,2.50,\"x y\"],\"a\":null}"
+    assert_reencodes<Any>("[ 1 , {} ]", "[1,{}]")?
+    assert Any.null().is_null()
+    assert !Any.from(0i32).is_null()
+    assert Any.from(true).decode<bool>()?
+    assert_rejects<Any>("{")
+}

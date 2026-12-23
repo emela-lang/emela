@@ -4,7 +4,7 @@
 namespace emela.types
 
 priv fn hand_span(start: u32) -> emela.resolve.hir.Span {
-    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.at(start, 1) }
+    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: bcst.TextRange.at(start, 1) }
 }
 
 /// A program with one source module named `segments`.

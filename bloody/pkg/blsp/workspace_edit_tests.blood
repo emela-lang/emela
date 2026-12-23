@@ -1,0 +1,43 @@
+namespace blsp
+
+test "WorkspaceEdit without and with empty changes" {
+    assert_round_trip(WorkspaceEdit {}, r#"{}"#)?
+    assert_round_trip(WorkspaceEdit.from_changes(Map.new()), r#"{"changes":{}}"#)?
+}
+
+test "WorkspaceEdit changes map a URI to its edits" {
+    let changes: Map<str, Vec<TextEdit>> = Map.new()
+    changes.insert("file:///a.txt", [TextEdit { range: rng(0, 0, 0, 3), new_text: "abc" }])
+    assert_round_trip(WorkspaceEdit.from_changes(changes), r#"{"changes":{"file:///a.txt":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"newText":"abc"}]}}"#)?
+}
+
+test "WorkspaceEdit document changes and annotations" {
+    let edit = TextDocumentEdit {
+        text_document: OptionalVersionedTextDocumentIdentifier { uri: "file:///a.txt", version: .Some(3) },
+        edits: [.Left(TextEdit { range: rng(0, 0, 0, 1), new_text: "x" })],
+    }
+    let annotations: Map<str, ChangeAnnotation> = Map.new()
+    annotations.insert("a1", ChangeAnnotation { label: "rename", needs_confirmation: .Some(true) })
+    let we = WorkspaceEdit { document_changes: .Some(.Edits([edit])), change_annotations: .Some(annotations) }
+    assert_round_trip(we, r#"{"documentChanges":[{"textDocument":{"uri":"file:///a.txt","version":3},"edits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"x"}]}],"changeAnnotations":{"a1":{"label":"rename","needsConfirmation":true}}}"#)?
+}
+
+test "WorkspaceEdit resource operations carry their kind first" {
+    let ops: Vec<DocumentChangeOperation> = [
+        .Op(.Create(CreateFile { uri: "file:///new.txt", options: .Some(CreateFileOptions { overwrite: .Some(false), ignore_if_exists: .Some(true) }) })),
+        .Op(.Rename(RenameFile { old_uri: "file:///a.txt", new_uri: "file:///b.txt", annotation_id: .Some("a1") })),
+        .Op(.Delete(DeleteFile { uri: "file:///c.txt", options: .Some(DeleteFileOptions { recursive: .Some(true) }) })),
+        .Edit(TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier { uri: "file:///b.txt" },
+            edits: [.Left(TextEdit { range: rng(0, 0, 0, 0), new_text: "y" })],
+        }),
+    ]
+    assert_round_trip(WorkspaceEdit { document_changes: .Some(.Operations(ops)) }, r#"{"documentChanges":[{"kind":"create","uri":"file:///new.txt","options":{"overwrite":false,"ignoreIfExists":true}},{"kind":"rename","oldUri":"file:///a.txt","newUri":"file:///b.txt","annotationId":"a1"},{"kind":"delete","uri":"file:///c.txt","options":{"recursive":true}},{"textDocument":{"uri":"file:///b.txt","version":null},"edits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"y"}]}]}"#)?
+}
+
+test "ResourceOp reads its kind anywhere and refuses an unknown kind" {
+    let op: ResourceOp = std.json.decode<ResourceOp>("{\"uri\":\"file:///c\",\"kind\":\"delete\"}")?
+    assert op == ResourceOp.Delete(DeleteFile { uri: "file:///c" })
+    assert_rejects<ResourceOp>("{\"kind\":\"move\",\"uri\":\"file:///c\"}")
+    assert_rejects<ResourceOp>("{\"uri\":\"file:///c\"}")
+}

@@ -1,6 +1,0 @@
-/// A Wadler-style pretty printer whose layout decisions match the Rust crate `pretty` 0.12.
-Package {
-    name: "pretty"
-    deps: [Dep { name: "unicode_width" }]
-    test_deps: [Dep { name: "snapshot", caps: [.Fs] }]
-}

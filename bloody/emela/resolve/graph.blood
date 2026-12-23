@@ -8,13 +8,13 @@ namespace emela.resolve
 @derive(Eq)
 pub struct Import {
     pub path: ModuleName
-    pub range: cst.TextRange
+    pub range: bcst.TextRange
 }
 
 @derive(Copy, Eq)
 pub struct ImportEdge {
     pub target: ModuleId
-    pub range: cst.TextRange
+    pub range: bcst.TextRange
 }
 
 pub struct ImportGraph {
@@ -208,7 +208,7 @@ priv fn cycle_diagnostic(modules: ModuleMap, graph: ImportGraph, component: Vec<
         cycle = shortest_cycle(graph, component, start)
     }
     let next = if cycle.len() > 1 { cycle[1] } else { start }
-    let range: Option<cst.TextRange> = .None
+    let range: Option<bcst.TextRange> = .None
     for edge in graph.imports(start) {
         if edge.target == next {
             range = .Some(edge.range)

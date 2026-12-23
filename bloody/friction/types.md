@@ -451,7 +451,7 @@ same closure shape (`tag.map_args { a => s.infer_written_caps(a) }`) is accepted
 `BodyInfer.infer_use`; not narrowed down further. Workaround: an explicit loop over `e.effect.args`
 that pushes `s.ctx.resolve(a)`, then `Tag.with_args(e.effect.def, args)`.
 
-### `fxmap.FxMap` changes values only through a closure
+### `bfxhash.FxMap` changes values only through a closure
 
 The Rust `solve_round` grows `solution: FxHashMap<RowVar, Row>` with
 `solution.entry(v).or_default().insert(a)` inside a loop that also reads `solution.get(w)` and

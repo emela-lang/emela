@@ -209,7 +209,7 @@ priv fn experimental_at(mut sources: SourceDb, mut file: Option<FileId>, path: s
             id
         }
     }
-    .Span(Span.new(id, cst.TextRange.new(span.start.to_u32(), span.end.to_u32())))
+    .Span(Span.new(id, bcst.TextRange.new(span.start.to_u32(), span.end.to_u32())))
 }
 
 /// The feature `name` if it can be enabled now; otherwise W2304 without a location (the Rust

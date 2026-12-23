@@ -77,7 +77,7 @@ priv fn doc_defs(program: TypedProgram) -> DocDefs {
 }
 
 /// [[emela.driver.def_at]] through the index.
-priv fn doc_def_at(defs: DocDefs, module: emela.resolve.ModuleId, name: Option<emela.syntax.SyntaxToken>, t: cst.Tree) -> Option<emela.resolve.hir.DefId> {
+priv fn doc_def_at(defs: DocDefs, module: emela.resolve.ModuleId, name: Option<emela.syntax.SyntaxToken>, t: bcst.Tree) -> Option<emela.resolve.hir.DefId> {
     let .Some(token) = name else {
         return .None
     }
@@ -149,7 +149,7 @@ priv fn doc_module(program: TypedProgram, defs: DocDefs, module: emela.resolve.M
 }
 
 /// The name token of a declaration that can be `pub`.
-priv fn doc_item_name(item: emela.syntax.ast.Item, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+priv fn doc_item_name(item: emela.syntax.ast.Item, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     match item {
         .Fn(it) => it.name(t)
         .Type(it) => it.name(t)
@@ -166,7 +166,7 @@ priv fn doc_item_name(item: emela.syntax.ast.Item, t: cst.Tree) -> Option<emela.
 
 /// The signature of a declaration and its children: variants, fields, operations or trait
 /// functions. Opaque types show only their name and type parameters (spec 4.4).
-priv fn doc_describe(program: TypedProgram, defs: DocDefs, module: emela.resolve.ModuleId, item: emela.syntax.ast.Item, t: cst.Tree, def: emela.resolve.hir.DefId) -> (str, Vec<DocChild>) {
+priv fn doc_describe(program: TypedProgram, defs: DocDefs, module: emela.resolve.ModuleId, item: emela.syntax.ast.Item, t: bcst.Tree, def: emela.resolve.hir.DefId) -> (str, Vec<DocChild>) {
     let data = program.hir.def(def)
     let name: str = data.name.clone()
     let opaque = if data.is_opaque { "opaque " } else { "" }
@@ -381,7 +381,7 @@ priv fn doc_ctor_fields(program: TypedProgram, ctor: emela.resolve.hir.DefId) ->
 
 /// One child per named field, pairing the `##` in the AST with the type from the constructor
 /// (fields are not definitions, so they are matched by position).
-priv fn doc_field_children(program: TypedProgram, ctor: emela.resolve.hir.DefId, list: Option<emela.syntax.ast.FieldList>, t: cst.Tree) -> Vec<DocChild> {
+priv fn doc_field_children(program: TypedProgram, ctor: emela.resolve.hir.DefId, list: Option<emela.syntax.ast.FieldList>, t: bcst.Tree) -> Vec<DocChild> {
     let out: Vec<DocChild> = []
     let .Some(field_list) = list else {
         return out

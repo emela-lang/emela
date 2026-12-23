@@ -53,7 +53,7 @@ guard.
 
 ## A free helper named like the method being defined resolves to the method
 
-Inside `pub fn TypeDecl.name(x: TypeDecl, t: cst.Tree)`, a call `name(x.syntax, t)` meant for a
+Inside `pub fn TypeDecl.name(x: TypeDecl, t: bcst.Tree)`, a call `name(x.syntax, t)` meant for a
 `priv fn name(node: SyntaxNode, ...)` in the same namespace was checked against the method and
 refused (`expected TypeDecl, found SyntaxNode`). Workaround: rename the helper (`first_name`).
 
@@ -64,8 +64,8 @@ refused (`expected TypeDecl, found SyntaxNode`). Workaround: rename the helper (
 
 ## Test dependencies need the capability twice
 
-`test_deps: [Dep { name: "snapshot" }]` fails with "hands 'snapshot' the capability 'Fs' it may
-not reach". Workaround: `Dep { name: "snapshot", caps: [.Fs] }` and `test_caps: [.Fs]`.
+`test_deps: [Dep { name: "binsta" }]` fails with "hands 'snapshot' the capability 'Fs' it may
+not reach". Workaround: `Dep { name: "binsta", caps: [.Fs] }` and `test_caps: [.Fs]`.
 
 ## Derived `Show` qualifies enum variants
 

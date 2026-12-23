@@ -322,7 +322,7 @@ priv fn const_debug(c: emela.lir.Const) -> str {
         .Int64(n) => "Int64($n)"
         .Float(_) => "Float(${emela.lir.dump.const_text(c)})"
         .Bool(b) => if b { "Bool(true)" } else { "Bool(false)" }
-        .String(s) => "String(${rsfmt.debug_str(s)})"
+        .String(s) => "String(${bdebug_fmt.debug_str(s)})"
         .Unit => "Unit"
     }
 }

@@ -34,6 +34,6 @@ pub fn check_license(text: str, path: str, mut sources: SourceDb) -> Option<Diag
         "`${license.s}` is not an SPDX license expression"
     }
     let file = sources.add(path, text)
-    let range = cst.TextRange.new(license.span.start.to_u32(), license.span.end.to_u32())
+    let range = bcst.TextRange.new(license.span.start.to_u32(), license.span.end.to_u32())
     .Some(Diagnostic.warning(message).with_code(emela.driver.code.LICENSE_NOT_AN_EXPRESSION).with_help(LICENSE_HELP).at(.Span(Span.new(file, range))))
 }

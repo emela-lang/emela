@@ -10,7 +10,7 @@ priv fn snap(name: str) -> str {
 /// effect, operation body E within the declared fails. A handler with fields needs init.
 test "handler_checks" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_checks"), emela.types.tests.effects.render_effects(r#"
+        binsta.check(snap("handler_checks"), emela.types.tests.effects.render_effects(r#"
 error Boom
 
 effect Logger {
@@ -60,7 +60,7 @@ handler Sleepy: Clock {
 /// (spec 14.2).
 test "stateful_handlers" {
     provide { std.sys.Host } {
-        snapshot.check(snap("stateful_handlers"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("stateful_handlers"), emela.types.tests.effects.render_handlers(r#"
 error DbDown
 
 type Connection(url: String)
@@ -133,7 +133,7 @@ fn logged() {
 /// (E4006), a release that can fail (E4007), the type of init's value, and unknown fields.
 test "stateful_handler_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("stateful_handler_errors"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("stateful_handler_errors"), emela.types.tests.effects.render_handlers(r#"
 error Boom
 
 effect Logger {
@@ -187,7 +187,7 @@ fn lambda() { || Counter(n: 1) }
 /// a handler (in a function, a trait or an impl) it is E2108. It is not a record update target.
 test "self_constructs_in_init" {
     provide { std.sys.Host } {
-        snapshot.check(snap("self_constructs_in_init"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("self_constructs_in_init"), emela.types.tests.effects.render_handlers(r#"
 effect Logger {
   fn info(msg: String) -> ()
 }
@@ -262,7 +262,7 @@ fn main() {
 /// initialized even when a later item provides the same effect (`[effect.with]`).
 test "handler_member_items_in_initialization_order" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_member_items_in_initialization_order"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("handler_member_items_in_initialization_order"), emela.types.tests.effects.render_handlers(r#"
 effect ReadFile {
   fn read(max: Int) -> Int
 }
@@ -317,7 +317,7 @@ fn outside() {
 /// orders its items, and leaves to the outside only what they do not meet, by the same rule.
 test "initialization_order_follows_inferred_requirements_and_capabilities" {
     provide { std.sys.Host } {
-        snapshot.check(snap("initialization_order_follows_inferred_requirements_and_capabilities"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("initialization_order_follows_inferred_requirements_and_capabilities"), emela.types.tests.effects.render_handlers(r#"
 import Std.Task.{Task, TaskGroup, Spawn}
 import Std.Cause.{Cause}
 
@@ -477,7 +477,7 @@ fn capability() -> () uses { Async } {
 /// cycle.
 test "requirement_met_by_a_group_whose_tasks_use_it_is_a_cycle" {
     provide { std.sys.Host } {
-        snapshot.check(snap("requirement_met_by_a_group_whose_tasks_use_it_is_a_cycle"), emela.types.tests.effects.render_handlers(r#"
+        binsta.check(snap("requirement_met_by_a_group_whose_tasks_use_it_is_a_cycle"), emela.types.tests.effects.render_handlers(r#"
 import Std.Task.{Task, TaskGroup}
 
 effect Reader {
@@ -517,7 +517,7 @@ fn written_after() -> () uses { Async } {
 /// to the parameters of those names, and a name the member does not have is E3103.
 test "handler_members_opened_through_a_capability_take_argument_names" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handler_members_opened_through_a_capability_take_argument_names"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("handler_members_opened_through_a_capability_take_argument_names"), emela.types.tests.common.render_bodies(r#"
 effect ReadFile {
   fn read() -> Int
 }

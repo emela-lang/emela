@@ -6,7 +6,7 @@ namespace emela.syntax
 @derive(Copy, Eq)
 pub struct Token {
     pub kind: SyntaxKind
-    pub range: cst.TextRange
+    pub range: bcst.TextRange
 }
 
 /// The tokens of a source, trivia included, and the lexer's diagnostics.
@@ -191,7 +191,7 @@ pub fn close_multi_string(mut lx: Lexer, close: u64, indent: Option<str>) requir
         }
         let line_end = (lx.src.find_from("\n", start)) ?? lx.src.len()
         let line: str = lx.src[start..line_end]
-        if rsfmt.trim(line).is_empty() || line.starts_with(prefix) {
+        if bdebug_fmt.trim(line).is_empty() || line.starts_with(prefix) {
             continue
         }
         let ws: u64 = 0
@@ -237,8 +237,8 @@ pub fn error(mut lx: Lexer, start: u64, end: u64, code: emela.syntax.DiagnosticC
     lx.diagnostics.push(emela.syntax.Diagnostic.new(range(start, end), code, message))
 }
 
-pub fn range(start: u64, end: u64) -> cst.TextRange {
-    cst.TextRange.new(start.to_u32(), end.to_u32())
+pub fn range(start: u64, end: u64) -> bcst.TextRange {
+    bcst.TextRange.new(start.to_u32(), end.to_u32())
 }
 
 /// Whether `src` has `prefix` at byte `pos`.
@@ -262,7 +262,7 @@ pub struct LexError {
 
 /// The kind of a raw token, and the code and message for an error.
 pub fn classify(raw: RawToken, text: str) -> (emela.syntax.SyntaxKind, Option<LexError>) {
-    let shown = rsfmt.escape_debug(text)
+    let shown = bdebug_fmt.escape_debug(text)
     match raw {
         .Word => {
             if emela.syntax.lexer.name.classify_name(text) is .Some(kind) {

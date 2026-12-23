@@ -226,7 +226,7 @@ test "closures_with_captures" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("closures_with_captures"), parts(m, ["adder", "main", "inc"]))
+        binsta.check(snap("closures_with_captures"), parts(m, ["adder", "main", "inc"]))
     }
 }
 
@@ -259,7 +259,7 @@ test "matching_lists_and_enums" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("matching_lists_and_enums"), parts(m, ["count", "sum"]))
+        binsta.check(snap("matching_lists_and_enums"), parts(m, ["count", "sum"]))
     }
 }
 
@@ -291,7 +291,7 @@ test "errors_with_escape" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("errors_with_escape"), parts(m, ["find", "lookup", "ratio"]))
+        binsta.check(snap("errors_with_escape"), parts(m, ["find", "lookup", "ratio"]))
     }
 }
 
@@ -322,7 +322,7 @@ test "with_and_release" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("with_and_release"), parts(m, ["main", "work", "Counted"]))
+        binsta.check(snap("with_and_release"), parts(m, ["main", "work", "Counted"]))
     }
 }
 
@@ -352,7 +352,7 @@ test "defects_through_releases" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("defects_through_releases"), parts(m, ["main", "pick", "Strict$$release"]))
+        binsta.check(snap("defects_through_releases"), parts(m, ["main", "pick", "Strict$$release"]))
     }
 }
 
@@ -407,7 +407,7 @@ test "effects_and_handlers" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("effects_and_handlers"), parts(m, ["main", "report", "Prefixed"]))
+        binsta.check(snap("effects_and_handlers"), parts(m, ["main", "report", "Prefixed"]))
     }
 }
 
@@ -457,7 +457,7 @@ test "suspending_functions_become_state_machines" {
     }
     assert any_suspends
     provide { std.sys.Host } {
-        snapshot.check(snap("suspending_functions_become_state_machines"), parts(m, ["nap", "count", "main$$closure0"]))
+        binsta.check(snap("suspending_functions_become_state_machines"), parts(m, ["nap", "count", "main$$closure0"]))
     }
 }
 
@@ -479,7 +479,7 @@ test "interpolation" {
 
         """)
     provide { std.sys.Host } {
-        snapshot.check(snap("interpolation"), parts(m, ["label", "show$$Shape", "show$$List"]))
+        binsta.check(snap("interpolation"), parts(m, ["label", "show$$Shape", "show$$List"]))
     }
 }
 

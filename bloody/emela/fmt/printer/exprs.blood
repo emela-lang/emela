@@ -4,11 +4,11 @@ namespace emela.fmt.printer
 /// The parts of a block `{ ... }`. The caller decides whether to wrap it in a group.
 @derive(Copy)
 pub struct BlockDoc {
-    pub open: pretty.Doc
-    pub first_break: pretty.Doc
-    pub body: pretty.Doc
-    pub last_break: pretty.Doc
-    pub close: pretty.Doc
+    pub open: bpretty.Doc
+    pub first_break: bpretty.Doc
+    pub body: bpretty.Doc
+    pub last_break: bpretty.Doc
+    pub close: bpretty.Doc
     /// No statements and no comments: printed as `{}`.
     pub empty: bool
     /// Nothing inside, but `{` has a trailing comment: printed as `{ # c⏎}`.
@@ -16,7 +16,7 @@ pub struct BlockDoc {
 }
 
 /// With `force`, the block breaks even if the source had it on one line.
-pub fn BlockDoc.assemble(b: BlockDoc, mut p: Printer, force: bool) -> pretty.Doc {
+pub fn BlockDoc.assemble(b: BlockDoc, mut p: Printer, force: bool) -> bpretty.Doc {
     if b.empty {
         return p.app(b.open, b.close)
     }
@@ -37,20 +37,20 @@ pub fn BlockDoc.assemble(b: BlockDoc, mut p: Printer, force: bool) -> pretty.Doc
 @derive(Copy)
 pub enum LambdaBody {
     Block(BlockDoc)
-    Expr(pretty.Doc)
+    Expr(bpretty.Doc)
 }
 
 /// The parts of a match arm. Head and body are kept apart so that `->` can be aligned.
 @derive(Copy)
 pub struct ArmDoc {
     /// The separator from the previous arm, and leading comments.
-    pub pre: pretty.Doc
-    pub head: pretty.Doc
+    pub pre: bpretty.Doc
+    pub head: bpretty.Doc
     /// Between the head and `->` when the arm is not aligned.
-    pub gap: pretty.Doc
-    pub arrow: pretty.Doc
-    pub after_arrow: pretty.Doc
-    pub body: pretty.Doc
+    pub gap: bpretty.Doc
+    pub arrow: bpretty.Doc
+    pub after_arrow: bpretty.Doc
+    pub body: bpretty.Doc
     /// Widths of the head and body, if the arm may be aligned.
     pub widths: Option<(u64, u64)>
 }
@@ -71,7 +71,7 @@ priv fn op_class(kind: emela.syntax.SyntaxKind) -> u8 {
 
 /// `expr match { ... }` and `expr escape { ... }`. When the left side is a pipe that breaks
 /// across lines, the keyword starts the next line so the arms do not hang off the last link.
-pub fn Printer.arms_expr(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.arms_expr(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let children = significant_children(t, node)
     if children.is_empty() {
         return p.nil()
@@ -80,7 +80,7 @@ pub fn Printer.arms_expr(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxN
     let pipe = if first is .Node(n) { is_pipe(t, n) } else { false }
     let lhs = p.element(t, first)
     let rest = p.nil()
-    let gap: Option<pretty.Doc> = .None
+    let gap: Option<bpretty.Doc> = .None
     for i in 1..children.len() {
         let space = p.space()
         if gap.is_none() {
@@ -107,14 +107,14 @@ pub fn Printer.arms_expr(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxN
 
 /// Renders the left side of `arms_expr` where it stands, followed by the keyword, and picks the
 /// broken form when the pipe breaks.
-priv fn arms_layout(mut a: pretty.Arena<Lay>, col: u64, indent: u64, probe: ArmsProbe) -> pretty.Doc {
+priv fn arms_layout(mut a: bpretty.Arena<Lay>, col: u64, indent: u64, probe: ArmsProbe) -> bpretty.Doc {
     let pad = a.text(" ".repeat(col))
     let kw = a.text(" ${probe.keyword} {")
     let line = a.concat([pad, probe.lhs, kw])
     let doc = a.nest(line, indent.to_i64())
     let link = " ".repeat(indent + INDENT.to_u64())
     link.push("|>")
-    let lines = pretty.render(mut a, doc, probe.width).split("\n")
+    let lines = bpretty.render(mut a, doc, probe.width).split("\n")
     let broke = false
     for i in 1..lines.len() {
         if lines[i].starts_with(link) {
@@ -125,7 +125,7 @@ priv fn arms_layout(mut a: pretty.Arena<Lay>, col: u64, indent: u64, probe: Arms
 }
 
 /// A variant. Each attribute goes on its own line above the name (`@tag("open")⏎Open`).
-pub fn Printer.variant(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.variant(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     for child in significant_children(t, node) {
         let doc = p.element(t, child)
@@ -139,7 +139,7 @@ pub fn Printer.variant(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNod
 }
 
 /// Puts a space between children where `space` says so.
-pub fn Printer.seq(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode, space: Space) -> pretty.Doc {
+pub fn Printer.seq(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode, space: Space) -> bpretty.Doc {
     let out = p.nil()
     let prev: Option<emela.syntax.SyntaxKind> = .None
     for child in significant_children(t, node) {
@@ -157,7 +157,7 @@ pub fn Printer.seq(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode, s
 
 /// For nodes the printer does not expect. Prints the source text as is and marks the
 /// comments inside as printed.
-pub fn Printer.verbatim(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.verbatim(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     // The caller has already printed the leading `##` and newline, so start from the
     // first significant token.
     let .Some(first) = first_significant_token(t, node) else {
@@ -186,7 +186,7 @@ pub fn Printer.verbatim(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNo
 
 /// `{ stmt NL ... }`. A one-line source (at most one statement) stays on one line while it
 /// fits.
-pub fn Printer.block(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> BlockDoc {
+pub fn Printer.block(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> BlockDoc {
     let multi = has_newline_child(t, node)
     let open = if child_token(t, node, .LBrace) is .Some(k) { p.tok(t, k) } else { p.nil() }
     // A trailing comment after `{` forces a newline here.
@@ -228,7 +228,7 @@ pub fn Printer.block(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode)
 }
 
 /// Arms of `match` and `escape`. One-line arms get their `->` aligned.
-pub fn Printer.arm_list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.arm_list(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let multi = has_newline_child(t, node)
     let open = if child_token(t, node, .LBrace) is .Some(k) { p.tok(t, k) } else { p.nil() }
     let forced = p.after_trailing()
@@ -273,7 +273,7 @@ pub fn Printer.arm_list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNo
 /// `"where" expr`. A guard written after `if` (W1401) is printed with `where`
 /// (`[fmt.block]`); the arm measures the printed head, so the `->` are aligned after the
 /// rewrite.
-pub fn Printer.guard(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.guard(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     let children = significant_children(t, node)
     for i in 0..children.len() {
@@ -298,7 +298,7 @@ pub fn Printer.guard(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode)
 }
 
 /// `pattern [ "where" expr ] "->" expr`
-priv fn Printer.arm(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode, pre: pretty.Doc) -> ArmDoc {
+priv fn Printer.arm(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode, pre: bpretty.Doc) -> ArmDoc {
     let head = p.nil()
     let gap = p.nil()
     let arrow = p.nil()
@@ -344,7 +344,7 @@ priv fn Printer.arm(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode, 
 
 /// `if c { a } else if d { b } else { c }`. All blocks share one group for their newlines,
 /// so if one breaks, all break.
-pub fn Printer.if_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.if_chain(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     let nodes: u64 = 0
     for child in significant_children(t, node) {
@@ -393,7 +393,7 @@ pub fn Printer.if_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNo
 /// unless a comment in the source parentheses sits outside the item's own brackets: the
 /// parentheses are then kept, because the comment ends its line and a line break between
 /// the parts of a with outside parentheses ends the statement (`[lex.continuation]`).
-pub fn Printer.with_expr(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.with_expr(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let keyword: Option<emela.syntax.SyntaxToken> = .None
     let open: Option<emela.syntax.SyntaxToken> = .None
     let close: Option<emela.syntax.SyntaxToken> = .None
@@ -470,12 +470,12 @@ pub fn Printer.with_expr(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxN
 /// and printed only when the group breaks.
 priv fn Printer.with_items_in_parens(
     mut p: Printer,
-    t: cst.Tree,
+    t: bcst.Tree,
     open: Option<emela.syntax.SyntaxToken>,
     items: Vec<emela.syntax.SyntaxNode>,
     commas: Vec<Option<emela.syntax.SyntaxToken>>,
     close: Option<emela.syntax.SyntaxToken>,
-) -> pretty.Doc {
+) -> bpretty.Doc {
     let open_paren = p.broken_only("(")
     let open_doc = if open is .Some(o) { p.tok_as(t, o, open_paren) } else { open_paren }
     let n = items.len()
@@ -520,7 +520,7 @@ priv fn Printer.with_items_in_parens(
 }
 
 /// An anonymous function (`[fmt.closure]`), in parentheses where it is an operand.
-pub fn Printer.lambda(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.lambda(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let parens = emela.syntax.rewrite.needs_parens(t, node)
     // A trailing comment at the end of the function goes after the closing parenthesis.
     let held: Vec<str> = if parens && node.last_token(t) is .Some(last) { p.hold_trailing(t, last) } else { [] }
@@ -544,7 +544,7 @@ pub fn Printer.lambda(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode
 }
 
 /// `(a || b)`, laid out as the parentheses the formatter adds around a chain of `||`.
-pub fn Printer.paren_or_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.paren_or_chain(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let .Some(chain_node) = paren_or_chain_node(t, node) else {
         return p.verbatim(t, node)
     }
@@ -559,7 +559,7 @@ pub fn Printer.paren_or_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.Sy
 /// The parameter list and the space after it, and the body. The old form `fn(x) { ... }`
 /// (E1405) is printed in the new form. A body block written on one line with one expression
 /// loses its braces; any other block keeps them.
-priv fn Printer.lambda_parts(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> (pretty.Doc, LambdaBody) {
+priv fn Printer.lambda_parts(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> (bpretty.Doc, LambdaBody) {
     let head = p.nil()
     let body: Option<LambdaBody> = .None
     for child in significant_children(t, node) {
@@ -622,7 +622,7 @@ priv fn Printer.lambda_parts(mut p: Printer, t: cst.Tree, node: emela.syntax.Syn
 /// `|a, b|` or `||`, on one line: outside brackets a newline would end the statement. The
 /// brackets of the old form become `|`. A type with `|` outside brackets (only possible in
 /// the old form) is parenthesized, since there `|` closes the list.
-priv fn Printer.closure_params(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+priv fn Printer.closure_params(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let children = significant_children(t, node)
     let empty = true
     let last_param: Option<u64> = .None
@@ -665,7 +665,7 @@ priv fn Printer.closure_params(mut p: Printer, t: cst.Tree, node: emela.syntax.S
     out
 }
 
-priv fn Printer.closure_param(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+priv fn Printer.closure_param(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     for child in significant_children(t, node) {
         match child {
@@ -694,7 +694,7 @@ priv fn Printer.closure_param(mut p: Printer, t: cst.Tree, node: emela.syntax.Sy
     out
 }
 
-pub fn Printer.call(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.call(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     for child in significant_children(t, node) {
         let doc = match child {
@@ -708,7 +708,7 @@ pub fn Printer.call(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) 
 
 /// If the last argument is a lambda with a block, tries the hugging form that keeps the
 /// parenthesis open around its body (`f(xs, |x| {` ... `})`).
-priv fn Printer.arg_list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+priv fn Printer.arg_list(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let args = node.children(t)
     let last_is_lambda = if args.len() > 0 { is_lambda_arg(t, args[args.len() - 1]) } else { false }
     let huggable = !emela.fmt.comments.has_comments_outside_blocks(t, node) && last_is_lambda
@@ -739,7 +739,7 @@ priv fn Printer.arg_list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxN
 }
 
 /// Returns (the plain form, the hugging form) of the trailing lambda argument.
-pub fn Printer.lambda_arg(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> (pretty.Doc, pretty.Doc) {
+pub fn Printer.lambda_arg(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> (bpretty.Doc, bpretty.Doc) {
     let prefix = p.nil()
     let lambda = node
     if node.kind(t) is .NamedArg {
@@ -778,7 +778,7 @@ pub fn Printer.lambda_arg(mut p: Printer, t: cst.Tree, node: emela.syntax.Syntax
 
 /// String interpolation. The contents never break by width; only forced newlines from
 /// comments and multiline blocks remain.
-pub fn Printer.interp(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.interp(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     // Hugging and arm alignment record the width at build time, so build the contents
     // with no width limit.
     let width = p.width
@@ -795,7 +795,7 @@ pub fn Printer.interp(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode
 }
 
 /// The pieces of a multiline string `"""` are printed verbatim.
-pub fn Printer.string(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.string(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let multiline = child_token(t, node, .TripleQuote).is_some()
     let out = p.nil()
     for child in significant_children(t, node) {
@@ -818,7 +818,7 @@ pub fn Printer.string(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode
 /// A `||` at the start of a line starts an anonymous function (`[lex.continuation]`), so a
 /// chain of `||` that breaks outside brackets is put in parentheses and broken inside them
 /// (`[fmt.wrap]`).
-pub fn Printer.bin_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.bin_chain(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let class = if bin_op(t, node) is .Some(k) { op_class(k.kind(t)) } else { 0 }
     // Left-associative, so collect the chain by following left children.
     let ops: Vec<emela.syntax.SyntaxToken> = []
@@ -849,7 +849,7 @@ pub fn Printer.bin_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxN
     let source_broken = pipe && (for o in ops { if newline_before(t, o) { break true } } else { false })
 
     let first_doc = p.node(t, first)
-    let links: Vec<pretty.Doc> = []
+    let links: Vec<bpretty.Doc> = []
     let tail = p.nil()
     for i in 0..ops.len() {
         let op = ops[i]
@@ -901,7 +901,7 @@ pub fn Printer.bin_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxN
 /// (after a trailing comment). Otherwise the chain is printed flat, alone when `added` (`open`
 /// and `close` are the parentheses the formatter adds) or in its parentheses, so it never
 /// breaks before a `||` outside them.
-priv fn or_chain_in_parens(mut p: Printer, open: pretty.Doc, chain: pretty.Doc, close: pretty.Doc, close_breaks: bool, added: bool) -> pretty.Doc {
+priv fn or_chain_in_parens(mut p: Printer, open: bpretty.Doc, chain: bpretty.Doc, close: bpretty.Doc, close_breaks: bool, added: bool) -> bpretty.Doc {
     let h = p.hardline()
     let inner = p.app(h, chain)
     let nested = p.nest(inner)
@@ -921,7 +921,7 @@ priv fn or_chain_in_parens(mut p: Printer, open: pretty.Doc, chain: pretty.Doc, 
 }
 
 /// The chain of `||` that is the only thing in a PAREN_EXPR.
-pub fn paren_or_chain_node(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxNode> {
+pub fn paren_or_chain_node(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxNode> {
     let inner = node.children(t)
     if inner.len() != 1 {
         return .None
@@ -935,7 +935,7 @@ pub fn paren_or_chain_node(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option
 ///
 /// Only arms that fit on one line are aligned. If alignment pushes any arm past the width, the
 /// arm with the longest head is dropped from the alignment and it is retried.
-priv fn aligned_arms(mut a: pretty.Arena<Lay>, arms: [ArmDoc], indent: u64, width: u64) -> pretty.Doc {
+priv fn aligned_arms(mut a: bpretty.Arena<Lay>, arms: [ArmDoc], indent: u64, width: u64) -> bpretty.Doc {
     let aligned: Vec<bool> = []
     for arm in arms {
         aligned.push(arm.widths.is_some())
@@ -993,12 +993,12 @@ priv fn aligned_arms(mut a: pretty.Arena<Lay>, arms: [ArmDoc], indent: u64, widt
 
 /// Freezes the shape rendered with no width limit. Forced newlines remain, and following lines
 /// are indented relative to the current indentation.
-pub fn Printer.unbreakable(mut p: Printer, doc: pretty.Doc) -> pretty.Doc {
-    let rendered = pretty.render(mut p.arena, doc, HUGE)
+pub fn Printer.unbreakable(mut p: Printer, doc: bpretty.Doc) -> bpretty.Doc {
+    let rendered = bpretty.render(mut p.arena, doc, HUGE)
     p.lines_doc(rendered, false)
 }
 
-priv fn bin_op(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxToken> {
+priv fn bin_op(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxToken> {
     for k in node.child_tokens(t) {
         if op_class(k.kind(t)) != 0 {
             return .Some(k)
@@ -1011,7 +1011,7 @@ priv fn bin_op(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.synta
 /// The old keyword `use` (E1404) is printed as `uses`, and a bare element gets braces
 /// (`uses Db` becomes `uses { Db }`). The formatter does not resolve names, so an effect and
 /// a set type parameter are treated alike.
-pub fn Printer.uses_clause(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+pub fn Printer.uses_clause(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let out = p.nil()
     for child in significant_children(t, node) {
         let kind = child.kind(t)
@@ -1059,7 +1059,7 @@ pub fn Printer.uses_clause(mut p: Printer, t: cst.Tree, node: emela.syntax.Synta
 }
 
 /// Whether there is a newline in the trivia right before the token.
-pub fn newline_before(t: cst.Tree, token: emela.syntax.SyntaxToken) -> bool {
+pub fn newline_before(t: bcst.Tree, token: emela.syntax.SyntaxToken) -> bool {
     let cur = token.prev_token(t)
     while cur is .Some(k) {
         let kind = k.kind(t)
@@ -1075,7 +1075,7 @@ pub fn newline_before(t: cst.Tree, token: emela.syntax.SyntaxToken) -> bool {
 }
 
 /// A `|>` chain.
-priv fn is_pipe(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+priv fn is_pipe(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     if !(node.kind(t) is .BinExpr) {
         return false
     }
@@ -1083,7 +1083,7 @@ priv fn is_pipe(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
 }
 
 /// A lambda whose body is printed as a block, or a named argument whose value is one.
-priv fn is_lambda_arg(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+priv fn is_lambda_arg(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     let lambda: Option<emela.syntax.SyntaxNode> = match node.kind(t) {
         .LambdaExpr => .Some(node),
         .NamedArg => {
@@ -1111,7 +1111,7 @@ priv fn is_lambda_arg(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
 /// The body of an anonymous function as printed: a block written on one line with one
 /// expression is replaced by that expression, repeatedly (`|x| { { x } }` is `|x| x`), so that
 /// formatting twice gives the same result.
-pub fn strip_one_line_blocks(t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.syntax.SyntaxNode {
+pub fn strip_one_line_blocks(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> emela.syntax.SyntaxNode {
     let body = node
     while body.kind(t) is .BlockExpr {
         let .Some(expr) = emela.syntax.rewrite.single_line_expression(t, body) else {
@@ -1123,7 +1123,7 @@ pub fn strip_one_line_blocks(t: cst.Tree, node: emela.syntax.SyntaxNode) -> emel
 }
 
 /// Whether a `|` of the type is outside any bracket inside it.
-priv fn pipe_outside_brackets(t: cst.Tree, ty: emela.syntax.SyntaxNode) -> bool {
+priv fn pipe_outside_brackets(t: bcst.Tree, ty: emela.syntax.SyntaxNode) -> bool {
     let depth: i64 = 0
     for k in ty.descendant_tokens(t) {
         match k.kind(t) {
@@ -1143,7 +1143,7 @@ priv fn pipe_outside_brackets(t: cst.Tree, ty: emela.syntax.SyntaxNode) -> bool 
 /// Whether a comment lies inside the parentheses that `open` starts around a with's item list,
 /// outside the brackets of its items: one that is printed between the items, or between the
 /// parts of an item (`log = # c` then `Console`).
-priv fn comment_between_items(t: cst.Tree, open: emela.syntax.SyntaxToken) -> bool {
+priv fn comment_between_items(t: bcst.Tree, open: emela.syntax.SyntaxToken) -> bool {
     let depth: i64 = 0
     let token = open.next_token(t)
     while token is .Some(k) {
@@ -1170,7 +1170,7 @@ priv fn comment_between_items(t: cst.Tree, open: emela.syntax.SyntaxToken) -> bo
 
 /// Whether a line break here continues the line by rule 2 of `[lex.continuation]`: the
 /// innermost bracket around the node is `(`, `[` or an interpolation, not a block or arm list.
-priv fn inside_brackets(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+priv fn inside_brackets(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bool {
     let ancestors = node.ancestors(t)
     for i in 1..ancestors.len() {
         match ancestors[i].kind(t) {

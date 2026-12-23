@@ -517,7 +517,7 @@ pub fn frontend_entry_main(hir: emela.resolve.hir.Program, entry: emela.resolve.
 /// Whether `range` is an anonymous function that starts a line with `||` and is the last
 /// statement of its block. A type mismatch there gets the help of E1112 (`[diag.list]`): the line
 /// was probably meant to continue the previous one with the logical or.
-priv fn last_lambda_after_or_line(parse: emela.syntax.Parse, range: cst.TextRange) -> bool {
+priv fn last_lambda_after_or_line(parse: emela.syntax.Parse, range: bcst.TextRange) -> bool {
     let t = parse.tree
     let lambda: Option<emela.syntax.SyntaxNode> = .None
     for n in parse.syntax().descendants(t) {
@@ -545,7 +545,7 @@ priv fn last_lambda_after_or_line(parse: emela.syntax.Parse, range: cst.TextRang
 }
 
 /// The text of `range`, or `.None` when it spans more than one line.
-priv fn one_line(text: str, range: cst.TextRange) -> Option<str> {
+priv fn one_line(text: str, range: bcst.TextRange) -> Option<str> {
     let s: str = text[range.start.to_u64()..range.end.to_u64()].clone()
     if s.contains("\n") { .None } else { .Some(s) }
 }
@@ -557,7 +557,7 @@ priv fn one_line(text: str, range: cst.TextRange) -> Option<str> {
 /// a Bool.
 ///
 /// `.None` elsewhere, or when the source is not on one line.
-priv fn rejoin_comparison_help(parse: emela.syntax.Parse, range: cst.TextRange) -> Option<str> {
+priv fn rejoin_comparison_help(parse: emela.syntax.Parse, range: bcst.TextRange) -> Option<str> {
     let t = parse.tree
     let element = parse.syntax().covering_element(t, range)
     let start = match element {
@@ -596,7 +596,7 @@ priv fn rejoin_comparison_help(parse: emela.syntax.Parse, range: cst.TextRange) 
     if !is_comparison || rhs != .Some(node) {
         return .None
     }
-    let .Some(compared) = one_line(text, cst.TextRange { start: parent.text_range(t).start, end: operand.text_range(t).end }) else {
+    let .Some(compared) = one_line(text, bcst.TextRange { start: parent.text_range(t).start, end: operand.text_range(t).end }) else {
         return .None
     }
     .Some("`$op` applies to the right operand only; to apply it to the comparison, write `($compared)$op`")
@@ -610,7 +610,7 @@ priv fn rejoin_comparison_help(parse: emela.syntax.Parse, range: cst.TextRange) 
 priv fn with_match_on_logical(move out: Diagnostic, parse: emela.syntax.Parse, op: str, scrutinee: emela.resolve.hir.Span, rhs: emela.resolve.hir.Span) -> Diagnostic {
     let text: str = parse.tree.text().to_owned()
     let whole = one_line(text, scrutinee.range)
-    let lhs: Option<str> = match one_line(text, cst.TextRange { start: scrutinee.range.start, end: rhs.range.start }) {
+    let lhs: Option<str> = match one_line(text, bcst.TextRange { start: scrutinee.range.start, end: rhs.range.start }) {
         .Some(s) => .Some(trim_end_matches(std.text.trim_end(s), op).trim_end())
         .None => .None
     }

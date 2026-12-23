@@ -53,7 +53,7 @@ priv fn run(src: str) -> str needs { std.sys.Fs } {
 /// capability is the same.
 test "capabilities_in_r" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capabilities_in_r"), run(r#"
+        binsta.check(snap("capabilities_in_r"), run(r#"
 fn direct() {
   with log = Quiet {
     log.info("a")
@@ -83,7 +83,7 @@ fn two() {
 /// (`[type.rules]`).
 test "capability_parameters" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_parameters"), run(r#"
+        binsta.check(snap("capability_parameters"), run(r#"
 fn tell(l: use Logger) { l.info("x") }
 
 fn pick(a: use Logger, b: use Logger, first: Bool) -> use Logger {
@@ -110,7 +110,7 @@ fn main() {
 /// `State`). A closure used up inside is fine (`[effect.escape]`).
 test "capability_leaks" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_leaks"), run(r#"
+        binsta.check(snap("capability_leaks"), run(r#"
 fn value() {
   with log = Quiet { log }
 }
@@ -143,7 +143,7 @@ fn used_up(names: List[String]) {
 /// `uses { Logger }` (E4301, with a help).
 test "capabilities_are_not_widened" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capabilities_are_not_widened"), run(r#"
+        binsta.check(snap("capabilities_are_not_widened"), run(r#"
 fn keep(f: fn() -> () uses { Logger }) { () }
 
 fn main() {
@@ -161,7 +161,7 @@ fn main() {
 /// a capability parameter fits too. A closure without an expected type is not quantified.
 test "quantified_function_types" {
     provide { std.sys.Host } {
-        snapshot.check(snap("quantified_function_types"), run(r#"
+        binsta.check(snap("quantified_function_types"), run(r#"
 fn with_all[T](n: Int, acc: List[use Counter], k: fn(List[use Counter]) -> T) -> T uses { Counters } {
   if n == 0 {
     k(acc)
@@ -205,7 +205,7 @@ fn not_quantified() -> Int {
 /// (`[type.rules]`, E4405). The hidden sets are not shown.
 test "fields_record_capabilities" {
     provide { std.sys.Host } {
-        snapshot.check(snap("fields_record_capabilities"), run(r#"
+        binsta.check(snap("fields_record_capabilities"), run(r#"
 type Pair(first: use Logger, second: use Logger)
 
 fn both(p: Pair) {
@@ -238,7 +238,7 @@ fn leaks() {
 /// (E4406).
 test "capability_bound_types" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_bound_types"), run(r#"
+        binsta.check(snap("capability_bound_types"), run(r#"
 type Ticket(n: Int) uses Tickets
 
 effect Tickets {
@@ -282,7 +282,7 @@ fn leaves() {
 /// storing a parameter of type `use E` of an operation, not calling its operations.
 test "handlers_and_capabilities" {
     provide { std.sys.Host } {
-        snapshot.check(snap("handlers_and_capabilities"), run(r#"
+        binsta.check(snap("handlers_and_capabilities"), run(r#"
 effect Store {
   fn keep(l: use Logger) -> ()
 }
@@ -356,7 +356,7 @@ fn main() {
 /// `c`.
 test "init_capability_parameters" {
     provide { std.sys.Host } {
-        snapshot.check(snap("init_capability_parameters"), run(r#"
+        binsta.check(snap("init_capability_parameters"), run(r#"
 effect Openers {
   handler Open(src: use Counter): Logger
 }
@@ -423,7 +423,7 @@ fn provided_here() {
 /// capability it passes, not its capability parameter of the same index.
 test "init_capability_parameters_elsewhere" {
     provide { std.sys.Host } {
-        snapshot.check(snap("init_capability_parameters_elsewhere"), run(r#"
+        binsta.check(snap("init_capability_parameters_elsewhere"), run(r#"
 error Bad(c: use Counter)
 
 handler Failing(n: Int): Logger {
@@ -484,7 +484,7 @@ fn again(other: use Counter, c: use Counter, n: Int) {
 /// still E4403.
 test "member_capability_parameters" {
     provide { std.sys.Host } {
-        snapshot.check(snap("member_capability_parameters"), run(r#"
+        binsta.check(snap("member_capability_parameters"), run(r#"
 effect Openers {
   handler Open(src: use Counter): Logger
 }
@@ -538,7 +538,7 @@ fn other_effect(log: use Logger) {
 /// function (E5004, `[ext.boundary]`).
 test "callbacks_of_external_functions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("callbacks_of_external_functions"), run(r#"
+        binsta.check(snap("callbacks_of_external_functions"), run(r#"
 @external(js, "setTimeout")
 fn set_timeout(ms: Int, f: fn() -> ()) -> ()
 
@@ -568,7 +568,7 @@ handler Ticking: Counter {
 /// `escape` take the capabilities of the tag, so a value taken out of it cannot leave either.
 test "errors_record_capabilities" {
     provide { std.sys.Host } {
-        snapshot.check(snap("errors_record_capabilities"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("errors_record_capabilities"), emela.types.tests.common.render_bodies(r#"
 import Std.Task.{Task, TaskGroup}
 
 error Leak(f: Task[Int])
@@ -621,7 +621,7 @@ fn taken_out() uses { Async } {
 ///    (E4405).
 test "generic_handlers_and_capabilities" {
     provide { std.sys.Host } {
-        snapshot.check(snap("generic_handlers_and_capabilities"), run(r#"
+        binsta.check(snap("generic_handlers_and_capabilities"), run(r#"
 effect Cell[A] {
   fn read() -> A
 }
@@ -711,7 +711,7 @@ fn into_outer() {
 /// for a value of type `use E` (#866). Each fn is `uses {}`.
 test "field_capabilities_passed_to_operations" {
     provide { std.sys.Host } {
-        snapshot.check(snap("field_capabilities_passed_to_operations"), run(r#"
+        binsta.check(snap("field_capabilities_passed_to_operations"), run(r#"
 type Id(n: Int) uses Pool
 
 effect Pool {
@@ -819,7 +819,7 @@ fn passes() -> Int {
 /// covariant.
 test "quantified_function_variance" {
     provide { std.sys.Host } {
-        snapshot.check(snap("quantified_function_variance"), run(r#"
+        binsta.check(snap("quantified_function_variance"), run(r#"
 type Ticket(n: Int) uses Tickets
 
 effect Tickets {
@@ -1028,7 +1028,7 @@ fn ticket_contra_supply_via_binding() -> Int {
 /// unsatisfied capability subset constraint.
 test "quantified_function_invariant" {
     provide { std.sys.Host } {
-        snapshot.check(snap("quantified_function_invariant"), run(r#"
+        binsta.check(snap("quantified_function_invariant"), run(r#"
 type Holder[T](val: T)
 
 fn take_holder(x: Holder[fn(use Counter) -> ()]) -> () uses { Counters } {
@@ -1143,7 +1143,7 @@ fn inv_consumer_with_c1() -> Int {
 /// function value count at all is emela-lang/spec#29.
 test "skolems_in_captured_fn_params" {
     provide { std.sys.Host } {
-        snapshot.check(snap("skolems_in_captured_fn_params"), run(r#"
+        binsta.check(snap("skolems_in_captured_fn_params"), run(r#"
 fn call_with_fresh_ret[T](g: fn(use Counter) -> T) -> T uses { Counters } {
   with c2 = Counters.Open(2) {
     g(c2)
@@ -1226,7 +1226,7 @@ fn direct_lambda_capture_leaks() {
 /// capability, which ends neither inference nor the report (#1124).
 test "capability_in_its_own_type_argument" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_in_its_own_type_argument"), run(r#"
+        binsta.check(snap("capability_in_its_own_type_argument"), run(r#"
 effect Sink[A] {
   fn put(value: A) -> Bool
 }
@@ -1292,7 +1292,7 @@ fn quantified() -> Bool {
 /// function passed in the capability's type argument (E4405, #1124).
 test "capability_in_its_own_type_argument_through_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("capability_in_its_own_type_argument_through_errors"), run(r#"
+        binsta.check(snap("capability_in_its_own_type_argument_through_errors"), run(r#"
 type Handle(id: Int) uses Sink
 
 error Boom(h: Handle)
@@ -1385,7 +1385,7 @@ fn many() -> () {
 /// still receives the quantified capability set, so using it works and returning it is E4405.
 test "quantified_lambda_with_param_annotation" {
     provide { std.sys.Host } {
-        snapshot.check(snap("quantified_lambda_with_param_annotation"), run(r#"
+        binsta.check(snap("quantified_lambda_with_param_annotation"), run(r#"
 fn with_all[T](n: Int, acc: List[use Counter], k: fn(List[use Counter]) -> T) -> T uses { Counters } {
   if n == 0 {
     k(acc)

@@ -29,7 +29,7 @@ priv fn run_mode(name: str, move m: emela.core.Module, move runtime: emela.codeg
     if !out.stderr.is_empty() {
         std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
     }
-    snapshot.check(emela.codegen_js.tests.common.snap("errors", name), js)
+    binsta.check(emela.codegen_js.tests.common.snap("errors", name), js)
     out.stdout
 }
 

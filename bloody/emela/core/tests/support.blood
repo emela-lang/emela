@@ -10,7 +10,7 @@ pub fn experimental_of(src: str) -> Vec<str> {
     let out: Vec<str> = []
     for line in src.lines() {
         if line.starts_with("# experimental: ") {
-            out.push(rsfmt.trim(line[16..]).clone())
+            out.push(bdebug_fmt.trim(line[16..]).clone())
         }
     }
     out

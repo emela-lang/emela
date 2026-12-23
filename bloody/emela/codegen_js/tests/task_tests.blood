@@ -106,7 +106,7 @@ priv fn run_timed(name: str, m: emela.core.Module) -> (str, u64) needs { std.sys
     if !out.stderr.is_empty() {
         std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
     }
-    snapshot.check(emela.codegen_js.tests.common.snap("task", name), js)
+    binsta.check(emela.codegen_js.tests.common.snap("task", name), js)
     (out.stdout, out.elapsed_ms)
 }
 
@@ -852,7 +852,7 @@ test "fiber_operations_are_dumped" {
     let at = text.find("export suspend fn main")?
     let main: view str = text[at..]
     provide { std.sys.Host } {
-        snapshot.check(emela.codegen_js.tests.common.snap("task", "dump"), main.to_owned())
+        binsta.check(emela.codegen_js.tests.common.snap("task", "dump"), main.to_owned())
     }
 }
 

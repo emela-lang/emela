@@ -40,7 +40,7 @@ test "without_the_feature" {
         """
     let actual = operators_rendered("", src)?
     provide { std.sys.Host } {
-        snapshot.check(operators_snap("without_the_feature"), actual)
+        binsta.check(operators_snap("without_the_feature"), actual)
     }
 }
 
@@ -74,7 +74,7 @@ test "names_of_the_feature" {
         """
     let actual = operators_rendered(OPERATORS_ENABLED, src)?
     provide { std.sys.Host } {
-        snapshot.check(operators_snap("names_of_the_feature"), actual)
+        binsta.check(operators_snap("names_of_the_feature"), actual)
     }
 }
 
@@ -117,7 +117,7 @@ test "names_and_tail_positions" {
         """
     let actual = operators_rendered(OPERATORS_ENABLED, src)?
     provide { std.sys.Host } {
-        snapshot.check(operators_snap("names_and_tail_positions"), actual)
+        binsta.check(operators_snap("names_and_tail_positions"), actual)
     }
 }
 
@@ -166,7 +166,7 @@ test "diagnostics_of_the_operators" {
         """
     let actual = operators_rendered(OPERATORS_ENABLED, src)?
     provide { std.sys.Host } {
-        snapshot.check(operators_snap("diagnostics_of_the_operators"), actual)
+        binsta.check(operators_snap("diagnostics_of_the_operators"), actual)
     }
 }
 
@@ -203,7 +203,7 @@ test "helps_for_precedence" {
         """
     let actual = operators_rendered(OPERATORS_ENABLED, src)?
     provide { std.sys.Host } {
-        snapshot.check(operators_snap("helps_for_precedence"), actual)
+        binsta.check(operators_snap("helps_for_precedence"), actual)
     }
 }
 

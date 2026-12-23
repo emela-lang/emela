@@ -1,0 +1,97 @@
+namespace blsp
+
+test "initialize params write null for a missing process id and root URI" {
+    assert_round_trip(InitializeParams { capabilities: ClientCapabilities {} }, r#"{"processId":null,"rootUri":null,"capabilities":{}}"#)?
+    let p: InitializeParams = std.json.decode<InitializeParams>("{\"capabilities\":{}}")?
+    assert p.root_uri.is_none() && p.process_id.is_none()
+    assert_rejects<InitializeParams>("{\"processId\":1}")
+}
+
+priv fn full_client_capabilities() -> ClientCapabilities fails { std.json.Bad } {
+    let workspace = WorkspaceClientCapabilities {
+        apply_edit: .Some(true),
+        workspace_edit: .Some(WorkspaceEditClientCapabilities {
+            document_changes: .Some(true),
+            resource_operations: .Some([.Create, .Rename, .Delete]),
+            failure_handling: .Some(.TextOnlyTransactional),
+            normalizes_line_endings: .Some(false),
+            change_annotation_support: .Some(ChangeAnnotationWorkspaceEditClientCapabilities { groups_on_label: .Some(true) }),
+        }),
+        did_change_configuration: .Some(DynamicRegistrationClientCapabilities { dynamic_registration: .Some(false) }),
+        did_change_watched_files: .Some(DidChangeWatchedFilesClientCapabilities { dynamic_registration: .Some(true) }),
+        execute_command: .Some(DynamicRegistrationClientCapabilities {}),
+        workspace_folders: .Some(true),
+        configuration: .Some(true),
+        semantic_tokens: .Some(SemanticTokensWorkspaceClientCapabilities {}),
+        code_lens: .Some(RefreshSupportClientCapabilities { refresh_support: .Some(true) }),
+        inlay_hint: .Some(RefreshSupportClientCapabilities { refresh_support: .Some(false) }),
+    }
+    let text_document = TextDocumentClientCapabilities {
+        synchronization: .Some(TextDocumentSyncClientCapabilities { dynamic_registration: .Some(false), will_save: .Some(true), did_save: .Some(true) }),
+        hover: .Some(HoverClientCapabilities { content_format: .Some([.Markdown, .PlainText]) }),
+        references: .Some(DynamicRegistrationClientCapabilities { dynamic_registration: .Some(true) }),
+        definition: .Some(GotoCapability { dynamic_registration: .Some(true), link_support: .Some(true) }),
+        document_link: .Some(DocumentLinkClientCapabilities { tooltip_support: .Some(true) }),
+        rename: .Some(RenameClientCapabilities {
+            prepare_support: .Some(true),
+            prepare_support_default_behavior: .Some(PrepareSupportDefaultBehavior.IDENTIFIER),
+            honors_change_annotations: .Some(false),
+        }),
+        publish_diagnostics: .Some(PublishDiagnosticsClientCapabilities {
+            related_information: .Some(true),
+            tag_support: .Some(DiagnosticTagSupport { value_set: [DiagnosticTag.UNNECESSARY] }),
+            version_support: .Some(true),
+            data_support: .Some(false),
+        }),
+    }
+    let general = GeneralClientCapabilities {
+        regular_expressions: .Some(RegularExpressionsClientCapabilities { engine: "ECMAScript", version: .Some("ES2020") }),
+        markdown: .Some(MarkdownClientCapabilities { parser: "marked", allowed_tags: .Some(["b"]) }),
+        stale_request_support: .Some(StaleRequestSupportClientCapabilities { cancel: true, retry_on_content_modified: ["textDocument/semanticTokens/full"] }),
+        position_encodings: .Some([PositionEncodingKind.UTF8, PositionEncodingKind.UTF16]),
+    }
+    ClientCapabilities {
+        workspace: .Some(workspace),
+        text_document: .Some(text_document),
+        window: .Some(WindowClientCapabilities { work_done_progress: .Some(true), show_document: .Some(ShowDocumentClientCapabilities { support: true }) }),
+        general: .Some(general),
+        experimental: .Some(Any.parse("{\"demo\":1}")?),
+    }
+}
+
+test "initialize params with every field" {
+    let p = InitializeParams {
+        process_id: .Some(4242),
+        root_path: .Some("/p"),
+        root_uri: .Some("file:///p"),
+        initialization_options: .Some(Any.parse("{\"a\":true}")?),
+        capabilities: full_client_capabilities()?,
+        trace: .Some(.Off),
+        workspace_folders: .Some([WorkspaceFolder { uri: "file:///p", name: "p" }]),
+        client_info: .Some(ClientInfo { name: "vscode", version: .Some("1.90") }),
+        locale: .Some("ja"),
+        work_done_token: .Some(.String("init")),
+    }
+    assert_round_trip(p, r#"{"processId":4242,"rootPath":"/p","rootUri":"file:///p","initializationOptions":{"a":true},"capabilities":{"workspace":{"applyEdit":true,"workspaceEdit":{"documentChanges":true,"resourceOperations":["create","rename","delete"],"failureHandling":"textOnlyTransactional","normalizesLineEndings":false,"changeAnnotationSupport":{"groupsOnLabel":true}},"didChangeConfiguration":{"dynamicRegistration":false},"didChangeWatchedFiles":{"dynamicRegistration":true},"executeCommand":{},"workspaceFolders":true,"configuration":true,"semanticTokens":{"refreshSupport":null},"codeLens":{"refreshSupport":true},"inlayHint":{"refreshSupport":false}},"textDocument":{"synchronization":{"dynamicRegistration":false,"willSave":true,"didSave":true},"hover":{"contentFormat":["markdown","plaintext"]},"references":{"dynamicRegistration":true},"definition":{"dynamicRegistration":true,"linkSupport":true},"documentLink":{"tooltipSupport":true},"rename":{"prepareSupport":true,"prepareSupportDefaultBehavior":1,"honorsChangeAnnotations":false},"publishDiagnostics":{"relatedInformation":true,"tagSupport":{"valueSet":[1]},"versionSupport":true,"dataSupport":false}},"window":{"workDoneProgress":true,"showDocument":{"support":true}},"general":{"regularExpressions":{"engine":"ECMAScript","version":"ES2020"},"markdown":{"parser":"marked","allowedTags":["b"]},"staleRequestSupport":{"cancel":true,"retryOnContentModified":["textDocument/semanticTokens/full"]},"positionEncodings":["utf-8","utf-16"]},"experimental":{"demo":1}},"trace":"off","workspaceFolders":[{"uri":"file:///p","name":"p"}],"clientInfo":{"name":"vscode","version":"1.90"},"locale":"ja","workDoneToken":"init"}"#)?
+}
+
+test "client and server info, initialized params" {
+    assert_round_trip(ClientInfo { name: "c" }, r#"{"name":"c"}"#)?
+    assert_round_trip(ServerInfo { name: "demo", version: .Some("0.29.2") }, r#"{"name":"demo","version":"0.29.2"}"#)?
+    assert_round_trip(InitializedParams {}, r#"{}"#)?
+    assert_round_trip(ClientCapabilities {}, r#"{}"#)?
+}
+
+test "client capabilities this package does not type stay as sent" {
+    let text = "{\"textDocument\":{\"completion\":{\"completionItem\":{\"snippetSupport\":true}}},\"unknown\":1}"
+    let caps: ClientCapabilities = std.json.decode<ClientCapabilities>(text)?
+    let .Some(td) = caps.text_document else {
+        assert false
+        return
+    }
+    let .Some(completion) = td.completion else {
+        assert false
+        return
+    }
+    assert completion.json == "{\"completionItem\":{\"snippetSupport\":true}}"
+}

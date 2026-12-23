@@ -48,8 +48,8 @@ pub fn render_one(diagnostic: Diagnostic, sources: SourceDb, color: bool) -> str
 }
 
 /// Every file of the table, under its displayed path (ariadne's source cache).
-priv fn render_sources(sources: SourceDb) -> diag.Sources {
-    let cache = diag.Sources.new()
+priv fn render_sources(sources: SourceDb) -> bariadne.Sources {
+    let cache = bariadne.Sources.new()
     for id in sources.ids() {
         let path: str = sources.file(id).path().to_owned()
         let text: str = sources.file(id).text().to_owned()
@@ -58,31 +58,31 @@ priv fn render_sources(sources: SourceDb) -> diag.Sources {
     cache
 }
 
-priv fn render_span(sources: SourceDb, span: Span) -> diag.Span {
+priv fn render_span(sources: SourceDb, span: Span) -> bariadne.Span {
     let file_path: str = sources.file(span.file).path().to_owned()
     let path = sources.display_path(file_path)
-    diag.Span.new(path, span.range.start.to_u64(), span.range.end.to_u64())
+    bariadne.Span.new(path, span.range.start.to_u64(), span.range.end.to_u64())
 }
 
-priv fn render_with(diagnostic: Diagnostic, sources: SourceDb, cache: diag.Sources, color: bool) -> str {
+priv fn render_with(diagnostic: Diagnostic, sources: SourceDb, cache: bariadne.Sources, color: bool) -> str {
     // The heading follows rustc: `error[E2003]`, or just `error` without a code.
     let (word, kind_color) = match diagnostic.severity {
-        .Error => ("error", diag.Color.Red)
-        .Warning => ("warning", diag.Color.Yellow)
+        .Error => ("error", bariadne.Color.Red)
+        .Warning => ("warning", bariadne.Color.Yellow)
     }
     let heading = match diagnostic.code {
         .Some(code) => "$word[$code]"
         .None => word
     }
     // A diagnostic without a source range gets just its path after ariadne's heading.
-    let report_span: diag.Span = diag.Span.new("", 0, 0)
+    let report_span: bariadne.Span = bariadne.Span.new("", 0, 0)
     let path_only: Option<str> = .None
     match diagnostic.location {
         .Some(.Span(s)) => {
             report_span = render_span(sources, s)
         }
         .Some(.File(file)) => {
-            report_span = render_span(sources, Span.new(file, cst.TextRange { start: 0, end: 0 }))
+            report_span = render_span(sources, Span.new(file, bcst.TextRange { start: 0, end: 0 }))
             let file_path: str = sources.file(file).path().to_owned()
             path_only = .Some(sources.display_path(file_path))
         }
@@ -91,7 +91,7 @@ priv fn render_with(diagnostic: Diagnostic, sources: SourceDb, cache: diag.Sourc
         }
         .None => {}
     }
-    let report = diag.Report.build(diag.Kind.Custom(heading, kind_color), move report_span).with_config(diag.Config { color, index_type: diag.IndexType.Byte }).with_message(diagnostic.message)
+    let report = bariadne.Report.build(bariadne.Kind.Custom(heading, kind_color), move report_span).with_config(bariadne.Config { color, index_type: bariadne.IndexType.Byte }).with_message(diagnostic.message)
     // ariadne lays labels out in the given order and splits frames when the position goes back,
     // so pass them sorted by file and position.
     let labels: Vec<(Span, Option<str>)> = []
@@ -113,9 +113,9 @@ priv fn render_with(diagnostic: Diagnostic, sources: SourceDb, cache: diag.Sourc
     }
     render_sort_labels(mut labels)
     for l in labels {
-        let label = diag.Label.new(render_span(sources, l.0))
+        let label = bariadne.Label.new(render_span(sources, l.0))
         report.add_label(match l.1 {
-            .Some(message) => label.with_message(message).with_color(diag.Color.Blue),
+            .Some(message) => label.with_message(message).with_color(bariadne.Color.Blue),
             // A label without a message is invisible without colour, so it gets an empty message
             // to get the underline.
             .None => label.with_message("").with_color(kind_color),

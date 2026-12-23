@@ -310,7 +310,7 @@ priv fn run_everywhere_with(name: str, files: Vec<(str, str)>, input: emela.driv
 test "reports_each_test_and_keeps_going_after_failures" {
     provide { std.sys.Host } {
         let (report, out) = run_ir("sample", sample(), .None)?
-        snapshot.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__reports_each_test_and_keeps_going_after_failures.snap", out)
+        binsta.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__reports_each_test_and_keeps_going_after_failures.snap", out)
         assert report.passed() == 2 && report.failed() == 4
         assert report.exit_code() == 1
         assert report.results[1].outcome == .Defect("assertion failed: add(1, 2) == 4\n  left: 3\n right: 4")
@@ -395,7 +395,7 @@ test "agent_reporter_prints_only_failures_and_the_summary" {
     provide { std.sys.Host } {
         let (report, out) = run_ir_with("agent", sample(), .None, .Agent, false)?
         assert report.exit_code() == 1
-        snapshot.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__agent_reporter_prints_only_failures_and_the_summary.snap", out)
+        binsta.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__agent_reporter_prints_only_failures_and_the_summary.snap", out)
         assert !out.contains("running")
         assert !out.contains("adds ...")
         // The name of a failure is printed once.
@@ -579,7 +579,7 @@ test "collects_test_functions_from_source" {
         // Just the function name in the entry module; other modules get the module name.
         assert tests == ["Http.Client.gets", "adds"]
         let rendered = emela.driver.render(checked.analysis.diagnostics, checked.analysis.sources, false)
-        snapshot.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__collects_test_functions_from_source.snap", rendered)
+        binsta.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__collects_test_functions_from_source.snap", rendered)
     }
 }
 
@@ -596,7 +596,7 @@ test "source_tests_run_through_lowering" {
         let report = expect_report(r.report)
         let expected: Vec<(str, bool)> = [("adds", true), ("fails", false), ("Util.in_util", true)]
         assert passes(report) == expected
-        snapshot.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__source_tests_run_through_lowering.snap", r.out)
+        binsta.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__source_tests_run_through_lowering.snap", r.out)
     }
 }
 
@@ -632,7 +632,7 @@ test "unhandled_errors_fail_only_that_test" {
         let report = expect_report(r.report)
         let expected: Vec<(str, emela.driver.TestOutcome)> = [("finds", .Passed), ("not_found", .Error("NotFound(id: 0)")), ("escapes", .Passed)]
         assert outcomes(report) == expected
-        snapshot.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__unhandled_errors_fail_only_that_test.snap", r.out)
+        binsta.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__unhandled_errors_fail_only_that_test.snap", r.out)
     }
 }
 
@@ -1001,7 +1001,7 @@ fn in_a_const() {
             ("Util.in_util", .Some("src/util.emel:3:3")),
         ]
         assert r.locations == expected
-        snapshot.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__failures_show_where_the_assert_is.snap", r.out)
+        binsta.check("../crates/emela-driver/tests/runtime/snapshots/tests__runtime__test_runner__failures_show_where_the_assert_is.snap", r.out)
     }
 }
 

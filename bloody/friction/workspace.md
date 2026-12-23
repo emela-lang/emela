@@ -12,7 +12,7 @@ Workaround: develop general-purpose packages under `pkg/` and split `pkg/` out i
 ## Failure messages are cut at 200 bytes
 
 `std.test.fail_msg` shows at most about 200 bytes of the label, which hides most of a multi-line
-snapshot difference. Workaround: `snapshot.check` writes the full actual output to
+snapshot difference. Workaround: `binsta.check` writes the full actual output to
 `target/snapshots/<name>.actual` and puts the first differing line at the front of the message.
 
 ## `blood build` leaves out `*_spec.blood` files

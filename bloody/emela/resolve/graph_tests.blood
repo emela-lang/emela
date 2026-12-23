@@ -39,7 +39,7 @@ priv fn run_graph(files: Vec<FileImports>) -> GraphRun {
         }
         let list: Vec<Import> = []
         for i in 0..f.targets.len() {
-            list.push(Import { path: ModuleName.parse(f.targets[i]), range: cst.TextRange.at((i * 10).to_u32(), 5) })
+            list.push(Import { path: ModuleName.parse(f.targets[i]), range: bcst.TextRange.at((i * 10).to_u32(), 5) })
         }
         imports.insert(id, list)
     }

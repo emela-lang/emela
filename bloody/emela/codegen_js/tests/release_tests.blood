@@ -71,7 +71,7 @@ priv fn run(name: str, mut m: emela.core.Module) -> str needs { std.sys.Fs, std.
     if !out.stderr.is_empty() {
         std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
     }
-    snapshot.check(emela.codegen_js.tests.common.snap("release", name), js)
+    binsta.check(emela.codegen_js.tests.common.snap("release", name), js)
     out.stdout
 }
 

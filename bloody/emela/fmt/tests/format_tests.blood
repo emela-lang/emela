@@ -85,7 +85,7 @@ test "snapshots" {
     provide { std.sys.Host } {
         for input in inputs() {
             let out = check(input.name, input.src, 100)
-            snapshot.check("$CRATE/tests/snapshots/format__snapshots@${input.name}.snap", out)
+            binsta.check("$CRATE/tests/snapshots/format__snapshots@${input.name}.snap", out)
         }
     }
 }
@@ -97,7 +97,7 @@ test "narrow_snapshots" {
             for input in all {
                 if input.name == name {
                     let out = check(name, input.src, 40)
-                    snapshot.check("$CRATE/tests/snapshots/format__${name}_40.snap", out)
+                    binsta.check("$CRATE/tests/snapshots/format__${name}_40.snap", out)
                 }
             }
         }

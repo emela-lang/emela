@@ -69,11 +69,11 @@ impl std.Show for ModuleName {
 }
 
 /// Hashes as the Rust `Vec<SmolStr>` does: the length, then each segment.
-impl fxmap.FxHash for ModuleName {
-    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+impl bfxhash.FxHash for ModuleName {
+    fn fx_hash(v: Self, mut h: bfxhash.FxHasher) {
         h.write_usize(v.segments.len())
         for s in v.segments {
-            fxmap.FxHash.fx_hash(s, mut h)
+            bfxhash.FxHash.fx_hash(s, mut h)
         }
     }
 }

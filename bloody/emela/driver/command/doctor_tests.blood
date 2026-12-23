@@ -45,7 +45,7 @@ test "runtime_headers_match_the_c_sources" {
         for file in ["emela.h", "emela_runtime.h", "emela_runtime.c", "emela_unicode_tables.c", "emela_unicode.c"] {
             let text = std.sys.Fs.read_text("../crates/emela-codegen-c/src/$file")?
             for line in std.text.lines(text) {
-                let l = rsfmt.trim(line).clone()
+                let l = bdebug_fmt.trim(line).clone()
                 if l.starts_with("#include <") && !lines.contains(l) {
                     lines.push(l)
                 }
@@ -523,7 +523,7 @@ test "the_c_compiler_compiles_and_links_a_program" {
             assert probe.contains("#include $header")
         }
         let build_dir = std.sys.Fs.read_text(pwd)?
-        assert !(std.sys.Fs.exists(rsfmt.trim(build_dir)) ?? true)
+        assert !(std.sys.Fs.exists(bdebug_fmt.trim(build_dir)) ?? true)
     }
 }
 
@@ -617,7 +617,7 @@ test "pome_settings_that_are_off" {
 
 test "pome_urls_are_masked" {
     provide { std.sys.Host } {
-        let key = rsfmt.split_whitespace(emela.pome.fetch.DEFAULT_SUMDB)[0].clone()
+        let key = bdebug_fmt.split_whitespace(emela.pome.fetch.DEFAULT_SUMDB)[0].clone()
         let sumdb = "$key https://user:token@sum.example/"
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
@@ -837,7 +837,7 @@ priv fn some_installed_json() -> str needs { std.sys.Process, std.sys.Fs, std.sy
 
 test "text_when_nothing_is_installed" {
     provide { std.sys.Host } {
-        snapshot.check_inline(emela.driver.doctor_render_text(nothing_installed()?, EMELA, false), r"
+        binsta.check_inline(emela.driver.doctor_render_text(nothing_installed()?, EMELA, false), r"
         emela 0.28.0+4e84642
 
         js
@@ -873,7 +873,7 @@ test "emela_cc_args_is_shown_under_the_c_compiler" {
     }
     let out: str = ""
     emela.driver.doctor_program(mut out, false, p)
-    snapshot.check_inline(out, r"
+    binsta.check_inline(out, r"
       ok       cc cc 14 (/usr/bin/cc)
       args     -std=c23 -lsqlite3 (EMELA_CC_ARGS)
     ")
@@ -882,7 +882,7 @@ test "emela_cc_args_is_shown_under_the_c_compiler" {
 test "text_when_some_are_installed" {
     provide { std.sys.Host } {
         let text = some_installed_text(false)?
-        snapshot.check_inline(text, r"
+        binsta.check_inline(text, r"
         emela 0.28.0+4e84642
 
         js (required)
@@ -972,7 +972,7 @@ test "colors_and_marks_only_decorate_the_text" {
 test "marks_go_before_the_results" {
     provide { std.sys.Host } {
         let text = strip_colors(some_installed_text(true)?)
-        snapshot.check_inline(text, r"
+        binsta.check_inline(text, r"
         emela 0.28.0+4e84642
 
         js (required)

@@ -85,7 +85,7 @@ test "syntax_errors_are_reported_and_other_files_are_formatted" {
         let run = fmt_emela(dir, ["fmt"], .None)?
         assert run.code == .Some(1)
         assert run.stdout == ""
-        snapshot.check("../crates/emela-cli/tests/snapshots/tests__fmt_command__syntax_errors_are_reported_and_other_files_are_formatted.snap", run.stderr)
+        binsta.check("../crates/emela-cli/tests/snapshots/tests__fmt_command__syntax_errors_are_reported_and_other_files_are_formatted.snap", run.stderr)
         assert fmt_read(dir, "src/main.emel") == CLEAN
         assert fmt_read(dir, "src/broken.emel") == BROKEN
 

@@ -1,10 +1,10 @@
 /// Lexer, parser and lossless syntax tree, including error recovery.
 ///
-/// The tree is a [[cst.Tree]]. Whitespace, newlines and comments stay in it as tokens.
+/// The tree is a [[bcst.Tree]]. Whitespace, newlines and comments stay in it as tokens.
 ///
 /// The Rust crate's `SyntaxNode`, `SyntaxToken` and `SyntaxElement` (rowan's, over
 /// `SyntaxKind`) are [[emela.syntax.SyntaxNode]], [[emela.syntax.SyntaxToken]] and
-/// [[emela.syntax.SyntaxElement]]: `Copy` handles into a [[cst.Tree]] that every query takes as
+/// [[emela.syntax.SyntaxElement]]: `Copy` handles into a [[bcst.Tree]] that every query takes as
 /// an argument (`node.kind(t)`), since a Blood handle cannot keep the tree alive. The tree of a
 /// parse is [[emela.syntax.Parse]]'s `tree`.
 namespace emela.syntax
@@ -12,7 +12,7 @@ namespace emela.syntax
 /// A tree can be built for any input, and its text always equals the input.
 pub struct Parse {
     /// The syntax tree.
-    pub tree: cst.Tree
+    pub tree: bcst.Tree
     priv diagnostics: Vec<Diagnostic>
     priv warnings: Vec<Diagnostic>
 }
@@ -85,7 +85,7 @@ pub fn parse(src: str) -> Parse {
 }
 
 /// Nodes as `KIND@start..end`, tokens as `KIND@start..end "text"`, indented two spaces per level.
-pub fn debug_tree(t: cst.Tree, node: SyntaxNode) -> str {
+pub fn debug_tree(t: bcst.Tree, node: SyntaxNode) -> str {
     let out = ""
     let depth: u64 = 0
     for event in node.raw.preorder_with_tokens(t) {
@@ -97,7 +97,7 @@ pub fn debug_tree(t: cst.Tree, node: SyntaxNode) -> str {
                 let kind = SyntaxKind.from_raw(e.kind(t))
                 out.push("$kind@${e.text_range(t)}")
                 if e is .Token(k) {
-                    out.push(" ${rsfmt.debug_str(k.text(t))}")
+                    out.push(" ${bdebug_fmt.debug_str(k.text(t))}")
                 } else {
                     depth += 1
                 }

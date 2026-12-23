@@ -17,7 +17,7 @@ priv fn snap(name: str) -> str {
 /// 2.4 Literals: hex and binary, Int64 decided by context, multiline strings and interpolation.
 test "spec_2_4_literals" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_2_4_literals"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_2_4_literals"), emela.types.tests.common.render_bodies(r#"
 fn literals(id: Int) -> String {
   hex = 0xFF
   bin = 0b1010
@@ -38,7 +38,7 @@ fn literals(id: Int) -> String {
 /// 5.3 Types and update. Type arguments may change (`Pair[Int, Bool]` to `Pair[String, Bool]`).
 test "spec_5_3_types_and_update" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_5_3_types_and_update"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_5_3_types_and_update"), emela.types.tests.common.render_bodies(r#"
 type User(id: Int, name: String)
 
 type Pair[A, B](first: A, second: B)
@@ -62,7 +62,7 @@ fn update(user: User, todo: Todo, p: Pair[Int, Bool]) -> Pair[String, Bool] {
 /// 5.4 enum: named, positional and empty variants.
 test "spec_5_4_enum" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_5_4_enum"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_5_4_enum"), emela.types.tests.common.render_bodies(r#"
 enum Shape {
   Circle(radius: Float)     # 名前付き
   Rect(Float, Float)        # 位置引数
@@ -81,7 +81,7 @@ fn shapes() -> List[Shape] {
 /// the same name (`[data.enum]`).
 test "spec_5_4_variants_qualified_by_enum" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_5_4_variants_qualified_by_enum"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_5_4_variants_qualified_by_enum"), emela.types.tests.common.render_bodies(r#"
 enum Shape {
   Circle(radius: Float)
   Rect(Float, Float)
@@ -111,7 +111,7 @@ fn shapes() -> (List[Shape], Mark, Ordering) {
 /// 5.6 const. A const without a type is inferred from its value.
 test "spec_5_6_const" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_5_6_const"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_5_6_const"), emela.types.tests.common.render_bodies(r#"
 type Config(port: Int)  # 補
 
 const MAX_RETRY = 3
@@ -127,7 +127,7 @@ fn port() -> Int {
 /// 6.1 Function declarations. `find` uses `use`, so it is left out until the effect stage.
 test "spec_6_1_functions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_1_functions"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_1_functions"), emela.types.tests.common.render_bodies(r#"
 fn add(x: Int, y: Int) -> Int {
   x + y
 }
@@ -147,7 +147,7 @@ fn inc() -> fn(Int) -> Int {
 /// 2.5: a line that starts with `||` is an anonymous function.
 test "spec_6_1_anonymous_functions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_1_anonymous_functions"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_1_anonymous_functions"), emela.types.tests.common.render_bodies(r#"
 error Timeout
 error Refused
 type Request(url: String, method: String)  # 補
@@ -183,7 +183,7 @@ fn make(n: Int) -> fn() -> Int {
 /// 6.2 Parameters and labels: positional, named and mixed.
 test "spec_6_2_labels" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_2_labels"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_2_labels"), emela.types.tests.common.render_bodies(r#"
 fn connect(host: String, port: Int) { () }
 
 fn calls() {
@@ -199,7 +199,7 @@ fn calls() {
 /// in core, so it is replaced with `List.zip` (補).
 test "spec_6_3_bindings" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_3_bindings"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_3_bindings"), emela.types.tests.common.render_bodies(r#"
 fn is_even(n: Int) -> Bool { n % 2 == 0 }  # 補
 
 fn bindings(xs: List[Int], names: List[String]) -> Int {
@@ -216,7 +216,7 @@ fn bindings(xs: List[Int], names: List[String]) -> Int {
 /// 6.4 if. The body of an if without else may be `fail` (Never).
 test "spec_6_4_if" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_4_if"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_4_if"), emela.types.tests.common.render_bodies(r#"
 error Invalid(input: String)  # 補
 
 fn label(count: Int) -> String {
@@ -235,7 +235,7 @@ fn validate(input: String, valid: Bool) -> String fails Invalid {  # 補
 /// 6.5 match and patterns: guarded arms and exhaustiveness.
 test "spec_6_5_match" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_5_match"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_5_match"), emela.types.tests.common.render_bodies(r#"
 enum Shape {
   Circle(radius: Float)
   Rect(Float, Float)
@@ -257,7 +257,7 @@ fn area(shape: Shape) -> Float {
 /// 6.8 Repetition: a loop expression whose parameter types come from its initial values.
 test "spec_6_8_loop_expression" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_8_loop_expression"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_8_loop_expression"), emela.types.tests.common.render_bodies(r#"
 pub fn range(from: Int, to: Int) -> List[Int] {
   loop onto(to:, acc: []) {
     if to <= from { acc } else { onto(to - 1, [to - 1, ..acc]) }
@@ -271,7 +271,7 @@ pub fn range(from: Int, to: Int) -> List[Int] {
 /// 6.9 Local functions: `onto` captures `from` and calls itself.
 test "spec_6_9_local_functions" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_9_local_functions"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_9_local_functions"), emela.types.tests.common.render_bodies(r#"
 pub fn range(from: Int, to: Int) -> List[Int] {
   ## Builds from the back, so `to - 1` cannot overflow.
   fn onto(to: Int, acc: List[Int]) -> List[Int] {
@@ -285,7 +285,7 @@ pub fn range(from: Int, to: Int) -> List[Int] {
 
 test "spec_6_7_pipe" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_7_pipe"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_7_pipe"), emela.types.tests.common.render_bodies(r#"
 fn is_valid(n: Int) -> Bool { n >= 0 }  # 補
 fn add(acc: Int, n: Int) -> Int { acc + n }  # 補
 
@@ -302,7 +302,7 @@ fn total(scores: List[Int]) -> Int {
 /// compose itself does not fail.
 test "spec_9_2_compose" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_9_2_compose"), emela.types.tests.common.render_bodies(r##"
+        binsta.check(snap("spec_9_2_compose"), emela.types.tests.common.render_bodies(r##"
 fn compose[A, B, C](f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
   |x| g(f(x))
 }
@@ -319,7 +319,7 @@ fn use_it() -> String {
 /// (`type Handler[E, R]`).
 test "spec_9_2_handler_type_params" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_9_2_handler_type_params"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_9_2_handler_type_params"), emela.types.tests.common.render_bodies(r#"
 type Request(path: String)  # 補
 type Response(body: String)  # 補
 error NotFound  # 補
@@ -341,7 +341,7 @@ fn not_found() -> Handler[NotFound, Never] {  # 補．効果の集合の位置�
 /// has the other side's type.
 test "spec_9_4_never_joins" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_9_4_never_joins"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_9_4_never_joins"), emela.types.tests.common.render_bodies(r#"
 fn pick(c: Bool, n: Int) -> Int {
   a = if c { n } else { panic("no") }
   b = c match {
@@ -358,7 +358,7 @@ fn pick(c: Bool, n: Int) -> Int {
 /// ordinary values.
 test "spec_7_1_error_values" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_1_error_values"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_1_error_values"), emela.types.tests.common.render_bodies(r#"
 error NotFound(id: Int)
 error Unauthorized
 
@@ -376,7 +376,7 @@ fn values() -> Int {  # 補
 /// single error.
 test "spec_7_2_fail_and_or_fail" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_2_fail_and_or_fail"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_2_fail_and_or_fail"), emela.types.tests.common.render_bodies(r#"
 type User(id: Int, name: String)  # 補
 error NotFound(id: Int)
 
@@ -402,7 +402,7 @@ fn raise(id: Int) {  # 補
 /// 7.3 escape: recovering, catching only some, converting to another error, treating as a value.
 test "spec_7_3_escape" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_3_escape"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_3_escape"), emela.types.tests.common.render_bodies(r#"
 type User(name: String)  # 補
 type Data(n: Int)  # 補
 error NotFound(id: Int)  # 補
@@ -449,7 +449,7 @@ fn as_value(id: Int) {
 /// any error of a function received as an argument. The calls have no errors.
 test "spec_7_3_escape_wildcard" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_3_escape_wildcard"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_3_escape_wildcard"), emela.types.tests.common.render_bodies(r#"
 type Config(name: String)  # 補
 error NotFound  # 補
 error InvalidText  # 補
@@ -487,7 +487,7 @@ fn callers(path: String) -> Config {  # 補
 /// set is decided at the caller.
 test "spec_7_3_escape_and_set_variables" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_3_escape_and_set_variables"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_3_escape_and_set_variables"), emela.types.tests.common.render_bodies(r#"
 error Timeout(ms: Int)  # 補
 error DbError  # 補
 
@@ -517,7 +517,7 @@ fn callers() {  # 補
 /// function passed to a `fails Timeout | E` parameter, its errors other than Timeout become E.
 test "spec_7_4_annotations" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_4_annotations"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_4_annotations"), emela.types.tests.common.render_bodies(r#"
 type User(name: String)  # 補
 error NotFound  # 補
 error DbError  # 補
@@ -547,7 +547,7 @@ fn no_timeout() {  # 補．Timeout を起こさない関数を渡してもよい
 /// 13.3, 14.3 The E of test functions and `main` may be non-empty.
 test "spec_13_3_tests_and_main_may_fail" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_13_3_tests_and_main_may_fail"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_13_3_tests_and_main_may_fail"), emela.types.tests.common.render_bodies(r#"
 error NotFound(id: Int)  # 補
 
 fn greet(id: Int) -> String fails NotFound { fail NotFound(id:) }  # 補
@@ -574,7 +574,7 @@ fn main() {
 /// 12.7 Exported functions: parameters and return values of boundary types, E empty.
 test "spec_12_7_exports" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_12_7_exports"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_12_7_exports"), emela.types.tests.common.render_bodies(r#"
 @export(c, "TIM2_IRQHandler")
 pub fn on_tick() -> () {}  # 補: the body
 
@@ -589,7 +589,7 @@ pub fn add(a: Int, b: Int) -> Int { a + b }
 /// that takes `self` is `value.function()`.
 test "spec_method_calls" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_method_calls"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_method_calls"), emela.types.tests.common.render_bodies(r#"
 type User(id: Int, name: String)
   derive Show
 
@@ -611,7 +611,7 @@ fn shown(user: User) -> String {  # 補
 /// `Std.Bytes` with their types, Eq and Ord.
 test "spec_api_std_bytes" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_api_std_bytes"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_api_std_bytes"), emela.types.tests.common.render_bodies(r#"
 import Std.Bytes.{Bytes}
 
 const PNG_SIGNATURE = Bytes.hex("89504e47")
@@ -637,7 +637,7 @@ fn round_trip() -> Option[String] {
 /// (`[ext.boundary]`).
 test "spec_api_std_array" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_api_std_array"), emela.types.tests.common.render_bodies(r##"
+        binsta.check(snap("spec_api_std_array"), emela.types.tests.common.render_bodies(r##"
 import Std.Array.{Array}
 
 @external(js, "./host.mjs", "sum")
@@ -683,7 +683,7 @@ fn basics() -> Option[Int] {
 /// proposal (`proposals/std-process.md` in emela-lang/spec), with the arguments and `Process`.
 test "spec_api_std_process" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_api_std_process"), emela.types.tests.common.render_bodies(r##"
+        binsta.check(snap("spec_api_std_process"), emela.types.tests.common.render_bodies(r##"
 import Std.Console.{Console}
 import Std.Process.{Args, Stdin, InvalidInput, Process, StdinFailure}
 
@@ -715,7 +715,7 @@ fn main() {
 /// suspend fn.
 test "spec_api_std_process_stdout" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_api_std_process_stdout"), emela.types.tests.common.render_bodies(r##"
+        binsta.check(snap("spec_api_std_process_stdout"), emela.types.tests.common.render_bodies(r##"
 import Std.Process.{Process, Stderr, StderrText, Stdout, StdoutText, TestStderr, TestStdout}
 import Std.State.{State}
 
@@ -748,7 +748,7 @@ fn greets() -> Bool {
 /// complement.
 test "spec_2_4_out_of_range" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_2_4_out_of_range"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_2_4_out_of_range"), emela.types.tests.common.render_bodies(r#"
 fn f() -> Int {
   a: Int = 0xFFFF_FFFF
   b: Int64 = 0xFFFF_FFFF
@@ -762,7 +762,7 @@ fn f() -> Int {
 /// 5.3 In an update, carried-over fields with conflicting types, or a different type after `..`.
 test "spec_5_3_update_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_5_3_update_errors"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_5_3_update_errors"), emela.types.tests.common.render_bodies(r#"
 type User(id: Int, name: String)
 type Pair[A, B](first: A, second: B)
 
@@ -779,7 +779,7 @@ fn f(u: User, p: Pair[Int, Bool]) -> Int {
 /// 6.4 An if used as a value needs else. The body of an if without else is () or Never.
 test "spec_6_4_if_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_4_if_errors"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_4_if_errors"), emela.types.tests.common.render_bodies(r#"
 fn f(count: Int) -> Int {
   a = if count > 0 { 1 }
   b = if count { 1 } else { 2 }
@@ -793,7 +793,7 @@ fn f(count: Int) -> Int {
 /// Omitting named fields without `..` is an error.
 test "spec_6_5_pattern_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_5_pattern_errors"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_5_pattern_errors"), emela.types.tests.common.render_bodies(r#"
 type User(id: Int, name: String)
 enum Shape {
   Circle(radius: Float)
@@ -820,7 +820,7 @@ fn f(shape: Shape, o: Option[Int], u: User) -> Float {
 /// E3004. `-0.0` is the same value as `0.0`, also for redundancy.
 test "spec_6_5_negative_patterns" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_5_negative_patterns"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_5_negative_patterns"), emela.types.tests.common.render_bodies(r#"
 const MINUS_ONE = -1
 
 fn ints(n: Int) -> Int {
@@ -882,7 +882,7 @@ fn binding(p: (Int, Int)) -> Int {
 /// `+` cannot concatenate strings.
 test "spec_6_6_operator_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_6_6_operator_errors"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_6_6_operator_errors"), emela.types.tests.common.render_bodies(r#"
 fn f(n: Int, big: Int64, s: String) -> Int {
   a = n + big
   b = s + s
@@ -898,7 +898,7 @@ fn f(n: Int, big: Int64, s: String) -> Int {
 /// match.
 test "spec_9_4_list_never_is_not_list_int" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_9_4_list_never_is_not_list_int"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_9_4_list_never_is_not_list_int"), emela.types.tests.common.render_bodies(r#"
 fn nothing() -> List[Never] { [] }
 
 fn f() -> Int {
@@ -913,7 +913,7 @@ fn f() -> Int {
 /// capability value.
 test "spec_8_2_use" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_2_use"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_2_use"), emela.types.tests.common.render_bodies(r#"
 error NotFound(id: Int)  # 補
 type User(name: String)  # 補
 
@@ -950,7 +950,7 @@ fn greet(id: Int) {
 /// alias is not a value.
 test "spec_8_2_effect_alias" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_2_effect_alias"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_2_effect_alias"), emela.types.tests.common.render_bodies(r#"
 error NotFound(id: Int)  # 補
 type User(name: String)  # 補
 
@@ -978,7 +978,7 @@ fn greet(id: Int) {
 /// the call.
 test "spec_8_2_effect_alias_and_capability_value" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_2_effect_alias_and_capability_value"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_2_effect_alias_and_capability_value"), emela.types.tests.common.render_bodies(r#"
 effect Db {  # 補
   fn query(q: String) -> Int
   fn execute(q: String) -> ()
@@ -1013,7 +1013,7 @@ fn main() {  # 補
 /// overrides the same effect.
 test "spec_8_2_copy" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_2_copy"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_2_copy"), emela.types.tests.common.render_bodies(r#"
 type Rows(n: Int)  # 補
 
 effect Db {  # 補
@@ -1050,7 +1050,7 @@ fn main() {  # 補
 /// 8.4 A stateless handler implements every operation of the effect, without parameter types.
 test "spec_8_3_with" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_3_with"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_3_with"), emela.types.tests.common.render_bodies(r#"
 effect Logger {  # 補
   fn info(msg: String) -> ()
 }
@@ -1088,7 +1088,7 @@ fn run() {  # 補．ConsoleLogger だけでは Clock が残る
 /// by name.
 test "spec_8_3_with_parenthesized_items" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_3_with_parenthesized_items"), emela.types.tests.common.render_bodies(r##"
+        binsta.check(snap("spec_8_3_with_parenthesized_items"), emela.types.tests.common.render_bodies(r##"
 effect Users {  # 補
   fn find(id: Int) -> String
 }
@@ -1152,7 +1152,7 @@ fn serve_and_log(db_url: String, kv: String) -> String {  # 補．名前つき�
 /// `-> () uses { R }`.
 test "spec_8_3_with_and_set_variables" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_3_with_and_set_variables"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_3_with_and_set_variables"), emela.types.tests.common.render_bodies(r#"
 effect Logger {  # 補
   fn info(msg: String) -> ()
 }
@@ -1188,7 +1188,7 @@ fn callers() {  # 補
 /// of `with SystemClock`. InstantClock, which resumes immediately, does not require Async.
 test "spec_8_4_suspend_and_async" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_4_suspend_and_async"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_4_suspend_and_async"), emela.types.tests.common.render_bodies(r#"
 type Instant(ms: Int)  # 補
 
 effect Clock {
@@ -1229,7 +1229,7 @@ fn instant() { with InstantClock { nap() } }  # 補
 /// 9.5 The bound `R: Immediate` on effects. 12.1 `@external suspend fn` requires Async.
 test "spec_9_5_immediate" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_9_5_immediate"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_9_5_immediate"), emela.types.tests.common.render_bodies(r#"
 type Ref[A](value: A)  # 補
 
 fn update[A, R: Immediate](
@@ -1253,7 +1253,7 @@ fn bump(r: Ref[Int]) { update(r, |n| n + 1) }  # 補
 /// and the effects join the caller's R.
 test "spec_9_2_effect_free_parameter" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_9_2_effect_free_parameter"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_9_2_effect_free_parameter"), emela.types.tests.common.render_bodies(r#"
 effect Logger {  # 補
   fn info(msg: String) -> ()
 }
@@ -1276,7 +1276,7 @@ fn callers() {  # 補
 /// E3201.
 test "spec_7_4_annotation_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_4_annotation_errors"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_4_annotation_errors"), emela.types.tests.common.render_bodies(r#"
 error NotFound  # 補
 error DbError  # 補
 
@@ -1299,7 +1299,7 @@ const VALUE: Int = find()  # 5.6 const の値は失敗できない
 /// constructors.
 test "spec_7_fail_and_escape_errors" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_7_fail_and_escape_errors"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_7_fail_and_escape_errors"), emela.types.tests.common.render_bodies(r#"
 error NotFound  # 補
 
 fn or_fail[A, E](opt: Option[A], err: E) -> A fails E {  # 補
@@ -1396,7 +1396,7 @@ fn main() {
 /// that made it, is E4405 (`[effect.escape]`). A closure used up inside the `with` is fine.
 test "spec_8_6_capabilities_must_not_leak" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_6_capabilities_must_not_leak"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_8_6_capabilities_must_not_leak"), emela.types.tests.common.render_bodies(r#"
 effect Logger {  # 補
   fn info(msg: String) -> ()
 }
@@ -1423,7 +1423,7 @@ fn used_up(names: List[String]) {  # 補
 /// 9.2 Only functions that cannot fail can be passed to a `fails {}` parameter (E3201).
 test "spec_9_2_pure_parameter" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_9_2_pure_parameter"), emela.types.tests.common.render_bodies(r#"
+        binsta.check(snap("spec_9_2_pure_parameter"), emela.types.tests.common.render_bodies(r#"
 error Timeout  # 補
 
 fn run(f: fn() -> Int fails {}) -> Int { f() }
@@ -1441,7 +1441,7 @@ fn bad_lambda() -> Int { run(|| fail Timeout) }
 /// the operation body of a handler of the module removes it.
 test "spec_8_11_external" {
     provide { std.sys.Host } {
-        snapshot.check(snap("spec_8_11_external"), emela.types.tests.common.render_bodies(r##"
+        binsta.check(snap("spec_8_11_external"), emela.types.tests.common.render_bodies(r##"
 effect Log {  # 補
   fn info(msg: String) -> ()
 }

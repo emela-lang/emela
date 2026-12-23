@@ -58,7 +58,7 @@ test "failing_comparison_shows_both_sides" {
             then_ok(mut m, eq(emela.core.TypeId.STRING, .String, emela.core.build.string("bob"), emela.core.build.string("alice"), "user.name == \"alice\""))
         }?
         assert r.stdout == "defect: assertion failed: user.name == \"alice\"\n  left: \"bob\"\n right: \"alice\"\n"
-        snapshot.check(emela.codegen_js.tests.common.snap("assert", "failing_comparison"), r.js)
+        binsta.check(emela.codegen_js.tests.common.snap("assert", "failing_comparison"), r.js)
     }
 }
 

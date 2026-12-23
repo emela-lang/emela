@@ -17,7 +17,7 @@ priv fn snap(name: str) -> str {
 /// capability's operations have the types of `[task.deferred]`. Written type arguments are kept.
 test "deferred_item" {
     provide { std.sys.Host } {
-        snapshot.check(snap("deferred_item"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("deferred_item"), emela.types.tests.handlers.render_items(r#"
 import Std.Deferred.{Deferred}
 
 fn filled() -> Int uses { Async } {
@@ -45,7 +45,7 @@ fn through() -> Option[Int] {
 /// A Deferred whose type argument nothing determines is E4107 (`[effect.with]`).
 test "deferred_needs_its_type" {
     provide { std.sys.Host } {
-        snapshot.check(snap("deferred_needs_its_type"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("deferred_needs_its_type"), emela.types.tests.handlers.render_items(r#"
 import Std.Deferred.{Deferred}
 
 fn unknown() -> () {
@@ -59,7 +59,7 @@ fn unknown() -> () {
 /// argument is inferred or written, and `offer` and `take` fail with `QueueClosed`.
 test "queue_item" {
     provide { std.sys.Host } {
-        snapshot.check(snap("queue_item"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("queue_item"), emela.types.tests.handlers.render_items(r#"
 import Std.Queue.{Queue, QueueClosed}
 
 type Job(id: Int)
@@ -100,7 +100,7 @@ fn bad_capacity() -> () {
 /// `with_permits` and `try_with_permits` are plain functions with the E and R of `f`.
 test "semaphore_item" {
     provide { std.sys.Host } {
-        snapshot.check(snap("semaphore_item"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("semaphore_item"), emela.types.tests.handlers.render_items(r#"
 import Std.Semaphore.{Semaphore, NoPermits}
 
 error Boom
@@ -134,7 +134,7 @@ fn wrapped() -> (Int, Option[Int]) fails Boom uses { Async } {
 /// so the right of `by` never meets one.
 test "the_name_means_the_handler_only_where_a_handler_is_written" {
     provide { std.sys.Host } {
-        snapshot.check(snap("the_name_means_the_handler_only_where_a_handler_is_written"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("the_name_means_the_handler_only_where_a_handler_is_written"), emela.types.tests.handlers.render_items(r#"
 import Std.Queue.{Queue}
 
 layer Fresh {
@@ -168,7 +168,7 @@ fn layered() -> Int {
 /// for one is E4003, naming the handler that provides it (`[task.deferred]` to `[task.queue]`).
 test "no_handler_for_builtin_effects" {
     provide { std.sys.Host } {
-        snapshot.check(snap("no_handler_for_builtin_effects"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("no_handler_for_builtin_effects"), emela.types.tests.handlers.render_items(r#"
 import Std.Deferred.{Deferred}
 import Std.Queue.{Queue}
 import Std.Semaphore.{Semaphore, Permit}
@@ -203,7 +203,7 @@ handler MyPermit: Permit {
 /// duplicate (E2103), and `@intrinsic` is only for the bundled sources (E2201).
 test "users_cannot_share_the_name_of_an_effect" {
     provide { std.sys.Host } {
-        snapshot.check(snap("users_cannot_share_the_name_of_an_effect"), emela.types.tests.handlers.render_items(r#"
+        binsta.check(snap("users_cannot_share_the_name_of_an_effect"), emela.types.tests.handlers.render_items(r#"
 effect Counter {
   fn next() -> Int
 }

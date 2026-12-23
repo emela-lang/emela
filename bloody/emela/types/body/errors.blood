@@ -783,7 +783,7 @@ pub fn BodyInfer.place_instance_sets(mut s: BodyInfer) {
 /// The solution being computed by `BodyInfer.solve_round` (the Rust `FxHashMap<RowVar, Row>`
 /// `solution`), with the set variables in the order they entered it. That order is the order in
 /// which the Rust map inserted them, so `ErrorsSolution.into_fx` rebuilds the same
-/// [[fxmap.FxMap]], whose iteration order reaches the diagnostics (`BodyInfer.check_leaks`).
+/// [[bfxhash.FxMap]], whose iteration order reaches the diagnostics (`BodyInfer.check_leaks`).
 priv struct ErrorsSolution {
     priv index: Map<RowVar, u64>
     priv vars: Vec<RowVar>
@@ -832,8 +832,8 @@ priv fn ErrorsSolution.set(mut sol: ErrorsSolution, v: RowVar, move row: Row) {
 
 /// The solution as the Rust map holds it: the same keys inserted in the same order, so the
 /// buckets and the iteration order are the same.
-priv fn ErrorsSolution.into_fx(move sol: ErrorsSolution) -> fxmap.FxMap<RowVar, Row> {
-    let out: fxmap.FxMap<RowVar, Row> = fxmap.FxMap.new()
+priv fn ErrorsSolution.into_fx(move sol: ErrorsSolution) -> bfxhash.FxMap<RowVar, Row> {
+    let out: bfxhash.FxMap<RowVar, Row> = bfxhash.FxMap.new()
     let i: u64 = 0
     for row in move sol.rows {
         let _ = out.insert(sol.vars[i], row)

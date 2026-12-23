@@ -1,0 +1,5 @@
+/// Rust's `{:?}` formatting of strings and chars, byte for byte, with the Unicode predicates it
+/// rests on (`char::is_whitespace`, `is_control`, `is_assigned`, ...) ported from Rust 1.99.1.
+Package {
+    name: "bdebug_fmt"
+}

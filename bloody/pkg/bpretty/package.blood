@@ -1,0 +1,6 @@
+/// A Wadler-style pretty printer whose layout decisions match the Rust crate `pretty` 0.12.
+Package {
+    name: "bpretty"
+    deps: [Dep { name: "bunicode_width" }]
+    test_deps: [Dep { name: "binsta", caps: [.Fs] }]
+}

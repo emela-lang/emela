@@ -1,0 +1,195 @@
+/// The hash of the Rust crate `rustc-hash` 2.1.3 (`FxHasher`, without its `nightly` feature),
+/// bit for bit, on a 64-bit host.
+namespace bfxhash
+
+/// The multiplier of `FxHasher::add_to_hash` on 64-bit hosts.
+priv const K: u64 = 0xf1357aea2e62a9c5
+
+priv const SEED1: u64 = 0x243f6a8885a308d3
+priv const SEED2: u64 = 0x13198a2e03707344
+priv const PREVENT_TRIVIAL_ZERO_COLLAPSE: u64 = 0xa4093822299f31d0
+
+/// A running hash. Feed it with the `write_*` functions in the order Rust's `Hash` impls call
+/// them, then read it with [[bfxhash.FxHasher.finish]].
+@derive(Copy, Eq)
+pub struct FxHasher {
+    priv hash: u64
+}
+
+/// A hasher that has seen nothing (`FxHasher::default()`).
+pub fn FxHasher.new() -> FxHasher {
+    FxHasher { hash: 0 }
+}
+
+@overflow(wrap)
+priv fn add_to_hash(mut h: FxHasher, i: u64) {
+    h.hash = (h.hash + i) * K
+}
+
+/// `Hasher::write`: the bytes compressed to one word, then added.
+pub fn FxHasher.write(mut h: FxHasher, bytes: [u8]) {
+    add_to_hash(mut h, hash_bytes(bytes))
+}
+
+/// `Hasher::write_str` as core defines it by default: the bytes, then the byte `0xff`. This is
+/// how a Rust `str` or `String` key hashes.
+pub fn FxHasher.write_str(mut h: FxHasher, s: str) {
+    add_to_hash(mut h, hash_bytes(std.bytes.of_str(s)))
+    add_to_hash(mut h, 0xff)
+}
+
+pub fn FxHasher.write_u8(mut h: FxHasher, i: u8) {
+    add_to_hash(mut h, i.to_u64())
+}
+
+pub fn FxHasher.write_u16(mut h: FxHasher, i: u16) {
+    add_to_hash(mut h, i.to_u64())
+}
+
+pub fn FxHasher.write_u32(mut h: FxHasher, i: u32) {
+    add_to_hash(mut h, i.to_u64())
+}
+
+pub fn FxHasher.write_u64(mut h: FxHasher, i: u64) {
+    add_to_hash(mut h, i)
+}
+
+/// `write_usize`, also what `write_isize` and a derived enum's discriminant come to.
+pub fn FxHasher.write_usize(mut h: FxHasher, i: u64) {
+    add_to_hash(mut h, i)
+}
+
+/// `write_i64`: the bits as a `u64`.
+pub fn FxHasher.write_i64(mut h: FxHasher, i: i64) {
+    add_to_hash(mut h, i.to_u64())
+}
+
+/// The hash: the state rotated left by 26 bits.
+pub fn FxHasher.finish(h: FxHasher) -> u64 {
+    h.hash.rotate_left(26)
+}
+
+/// The low 64 bits of the 128-bit product xor its high 64 bits.
+priv fn multiply_mix(x: u64, y: u64) -> u64 {
+    let w = x.mul_wide(y)
+    w.lo ^ w.hi
+}
+
+/// The little-endian word of `n` bytes (at most 8) starting at `at`.
+priv fn read_le(bytes: [u8], at: u64, n: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..n {
+        out = out | (bytes[at + i].to_u64() << (8 * i))
+    }
+    out
+}
+
+/// `rustc_hash::hash_bytes`.
+@overflow(wrap)
+priv fn hash_bytes(bytes: [u8]) -> u64 {
+    let len = bytes.len()
+    let s0 = SEED1
+    let s1 = SEED2
+    if len <= 16 {
+        if len >= 8 {
+            s0 = s0 ^ read_le(bytes, 0, 8)
+            s1 = s1 ^ read_le(bytes, len - 8, 8)
+        } else if len >= 4 {
+            s0 = s0 ^ read_le(bytes, 0, 4)
+            s1 = s1 ^ read_le(bytes, len - 4, 4)
+        } else if len > 0 {
+            let lo = bytes[0].to_u64()
+            let mid = bytes[len / 2].to_u64()
+            let hi = bytes[len - 1].to_u64()
+            s0 = s0 ^ lo
+            s1 = s1 ^ ((hi << 8) | mid)
+        }
+    } else {
+        // Whole 16-byte chunks of all but the last byte.
+        let at: u64 = 0
+        while at + 16 <= len - 1 {
+            let x = read_le(bytes, at, 8)
+            let y = read_le(bytes, at + 8, 8)
+            let t = multiply_mix(s0 ^ x, PREVENT_TRIVIAL_ZERO_COLLAPSE ^ y)
+            s0 = s1
+            s1 = t
+            at += 16
+        }
+        s0 = s0 ^ read_le(bytes, len - 16, 8)
+        s1 = s1 ^ read_le(bytes, len - 8, 8)
+    }
+    multiply_mix(s0, s1) ^ len
+}
+
+/// A key that hashes as its Rust counterpart's `Hash` impl does under `FxHasher`. Implement it for
+/// a key type by making the same `write_*` calls in the same order: a struct wrapping a `u32`
+/// (`la_arena::Idx`) calls `write_u32`, a tuple hashes its fields in order, and a Rust
+/// `#[derive(Hash)]` enum writes its variant index with `write_usize` before the fields.
+pub trait FxHash {
+    fn fx_hash(v: Self, mut h: FxHasher);
+}
+
+impl FxHash for str {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        h.write_str(v)
+    }
+}
+
+impl FxHash for u8 {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        h.write_u8(v)
+    }
+}
+
+impl FxHash for u16 {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        h.write_u16(v)
+    }
+}
+
+impl FxHash for u32 {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        h.write_u32(v)
+    }
+}
+
+impl FxHash for u64 {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        h.write_u64(v)
+    }
+}
+
+impl FxHash for i64 {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        h.write_i64(v)
+    }
+}
+
+/// `bool` hashes as the `u8` 0 or 1.
+impl FxHash for bool {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        h.write_u8(if v { 1 } else { 0 })
+    }
+}
+
+impl<A: FxHash, B: FxHash> FxHash for (A, B) {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        FxHash.fx_hash(v.0, mut h)
+        FxHash.fx_hash(v.1, mut h)
+    }
+}
+
+impl<A: FxHash, B: FxHash, C: FxHash> FxHash for (A, B, C) {
+    fn fx_hash(v: Self, mut h: FxHasher) {
+        FxHash.fx_hash(v.0, mut h)
+        FxHash.fx_hash(v.1, mut h)
+        FxHash.fx_hash(v.2, mut h)
+    }
+}
+
+/// The value `BuildHasherDefault<FxHasher>::hash_one(k)` gives in Rust.
+pub fn hash_of<T: FxHash>(k: T) -> u64 {
+    let h = FxHasher.new()
+    FxHash.fx_hash(k, mut h)
+    h.finish()
+}

@@ -12,11 +12,11 @@ namespace emela.resolve.resolver
 /// inference reports the second as an argument given twice (E3104), not as a name bound
 /// twice (E2109). An element without a name is reported by syntax validation (E1101); its
 /// expression is still resolved.
-pub fn Lower.loop_expr(mut lw: Lower, t: cst.Tree, lp: emela.syntax.ast.LoopExpr) -> emela.resolve.hir.ExprId {
+pub fn Lower.loop_expr(mut lw: Lower, t: bcst.Tree, lp: emela.syntax.ast.LoopExpr) -> emela.resolve.hir.ExprId {
     let node = lp.syntax
     let range = node.text_range(t)
     let args: Vec<emela.resolve.hir.Arg> = []
-    let params: Vec<(str, cst.TextRange)> = []
+    let params: Vec<(str, bcst.TextRange)> = []
     for param in lp.params(t) {
         let .Some(token) = param.name(t) else {
             if param.value(t) is .Some(value) {
@@ -83,7 +83,7 @@ pub fn Lower.loop_expr(mut lw: Lower, t: cst.Tree, lp: emela.syntax.ast.LoopExpr
 
 /// The initial value of a parameter of a loop expression: `Missing` for a type with arguments,
 /// the lowered expression (with E2106 for a type name), or the punned name.
-priv fn Lower.alloc_or_lower_init(mut lw: Lower, t: cst.Tree, param: emela.syntax.ast.LoopParam, name: str, name_range: cst.TextRange, type_with_args: bool) -> emela.resolve.hir.ExprId {
+priv fn Lower.alloc_or_lower_init(mut lw: Lower, t: bcst.Tree, param: emela.syntax.ast.LoopParam, name: str, name_range: bcst.TextRange, type_with_args: bool) -> emela.resolve.hir.ExprId {
     match param.value(t) {
         .Some(value) => {
             if type_with_args {
@@ -101,7 +101,7 @@ priv fn Lower.alloc_or_lower_init(mut lw: Lower, t: cst.Tree, param: emela.synta
 /// A type name written as the initial value of `param` (`loop go(i: Int)`) is E2106 with a
 /// help that says where the type comes from: the diagnostic that resolving the value
 /// reported at it is replaced.
-priv fn Lower.type_as_init(mut lw: Lower, before: u64, range: cst.TextRange, param: str) {
+priv fn Lower.type_as_init(mut lw: Lower, before: u64, range: bcst.TextRange, param: str) {
     lw.r.reword_since(before) { d =>
         match d.kind {
             .WrongKind { name, found, .. } if d.range == .Some(range) && (found == "type" || found == "enum" || found == "error" || found == "type parameter") => {
@@ -134,7 +134,7 @@ priv fn Lower.check_loop_uses(mut lw: Lower, local: emela.resolve.hir.LocalId, n
 /// with its position, or the name as a value (`.None`).
 priv struct Uses {
     local: emela.resolve.hir.LocalId
-    found: Vec<(cst.TextRange, Option<(emela.resolve.NotTail, cst.TextRange)>)>
+    found: Vec<(bcst.TextRange, Option<(emela.resolve.NotTail, bcst.TextRange)>)>
 }
 
 priv fn Uses.is_name(u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId) -> bool {
@@ -145,18 +145,18 @@ priv fn Uses.is_name(u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve.
 }
 
 /// A call to the name, at `pos`: allowed in tail position.
-priv fn Uses.call(mut u: Uses, p: emela.resolve.hir.Program, call: emela.resolve.hir.ExprId, pos: Option<(emela.resolve.NotTail, cst.TextRange)>) {
+priv fn Uses.call(mut u: Uses, p: emela.resolve.hir.Program, call: emela.resolve.hir.ExprId, pos: Option<(emela.resolve.NotTail, bcst.TextRange)>) {
     if pos is .Some(at) {
         let range = p.exprs.at_view(call).span.range
         u.found.push((range, .Some(at.clone())))
     }
 }
 
-priv fn not_tail(move reason: emela.resolve.NotTail, range: cst.TextRange) -> Option<(emela.resolve.NotTail, cst.TextRange)> {
+priv fn not_tail(move reason: emela.resolve.NotTail, range: bcst.TextRange) -> Option<(emela.resolve.NotTail, bcst.TextRange)> {
     .Some((reason, range))
 }
 
-priv fn Uses.expr(mut u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId, pos: Option<(emela.resolve.NotTail, cst.TextRange)>) {
+priv fn Uses.expr(mut u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId, pos: Option<(emela.resolve.NotTail, bcst.TextRange)>) {
     let e = p.exprs.at_view(expr).to_owned()
     let range = e.span.range
     match e.kind {
@@ -260,7 +260,7 @@ priv fn Uses.expr(mut u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve
     }
 }
 
-priv fn Uses.block(mut u: Uses, p: emela.resolve.hir.Program, block: emela.resolve.hir.Block, range: cst.TextRange, pos: Option<(emela.resolve.NotTail, cst.TextRange)>) {
+priv fn Uses.block(mut u: Uses, p: emela.resolve.hir.Program, block: emela.resolve.hir.Block, range: bcst.TextRange, pos: Option<(emela.resolve.NotTail, bcst.TextRange)>) {
     // A loop expression in the body: its initial values are evaluated before it runs, and
     // its body is the body of another function.
     if block.stmts.len() == 1 && block.stmts[0] is .LocalFn(f) {
@@ -278,7 +278,7 @@ priv fn Uses.block(mut u: Uses, p: emela.resolve.hir.Program, block: emela.resol
         }
     }
     for i in 0..block.stmts.len() {
-        let later: cst.TextRange = if i + 1 < block.stmts.len() {
+        let later: bcst.TextRange = if i + 1 < block.stmts.len() {
             stmt_range(p, block.stmts[i + 1])
         } else {
             match block.tail {
@@ -300,7 +300,7 @@ priv fn Uses.block(mut u: Uses, p: emela.resolve.hir.Program, block: emela.resol
     }
 }
 
-priv fn stmt_range(p: emela.resolve.hir.Program, stmt: emela.resolve.hir.Stmt) -> cst.TextRange {
+priv fn stmt_range(p: emela.resolve.hir.Program, stmt: emela.resolve.hir.Stmt) -> bcst.TextRange {
     match stmt {
         .Let { pat, value, .. } => p.pats.at_view(pat).span.range.cover(p.exprs.at_view(value).span.range)
         .LocalFn(f) => f.span.range

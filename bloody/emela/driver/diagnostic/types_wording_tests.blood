@@ -5,12 +5,12 @@
 namespace emela.driver.diagnostic.types_wording_tests
 
 priv fn span_at(start: u32, end: u32) -> emela.resolve.hir.Span {
-    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange { start, end } }
+    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: bcst.TextRange { start, end } }
 }
 
 /// The span of [[emela.driver.diagnostic.types_wording_tests.span_at]] in the file of module 0.
 priv fn file_span(start: u32, end: u32) -> emela.driver.Span {
-    emela.driver.Span.new(emela.driver.FileId.from_index(0), cst.TextRange { start, end })
+    emela.driver.Span.new(emela.driver.FileId.from_index(0), bcst.TextRange { start, end })
 }
 
 /// Module 0 is in file 0.

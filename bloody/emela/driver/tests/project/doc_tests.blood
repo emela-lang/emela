@@ -163,7 +163,7 @@ priv fn file_paths(files: [emela.driver.OutputFile]) -> Vec<str> {
 test "project_docs" {
     let modules = docs([("main.emel", MAIN_SHAPES), ("shapes.emel", SHAPES)], false)?
     provide { std.sys.Host } {
-        snapshot.check("$SNAPSHOTS/tests__project__doc__project_docs.snap", dump(modules))
+        binsta.check("$SNAPSHOTS/tests__project__doc__project_docs.snap", dump(modules))
     }
 }
 
@@ -221,12 +221,12 @@ test "markdown_pages" {
     let want: Vec<str> = ["index.md", "Main.md", "Shapes.md"]
     assert file_paths(files) == want
     provide { std.sys.Host } {
-        snapshot.check("$SNAPSHOTS/tests__project__doc__markdown_index.snap", files[0].text())
+        binsta.check("$SNAPSHOTS/tests__project__doc__markdown_index.snap", files[0].text())
     }
     // A module with nothing public gets a page with only its name.
     assert files[1].text() == "# Main\n"
     provide { std.sys.Host } {
-        snapshot.check("$SNAPSHOTS/tests__project__doc__markdown_shapes.snap", files[2].text())
+        binsta.check("$SNAPSHOTS/tests__project__doc__markdown_shapes.snap", files[2].text())
     }
 }
 
@@ -241,7 +241,7 @@ test "html_pages" {
     // Children can be linked to.
     assert shapes.contains("<li id=\"Shape.Circle\">")
     provide { std.sys.Host } {
-        snapshot.check("$SNAPSHOTS/tests__project__doc__html_shapes.snap", shapes)
+        binsta.check("$SNAPSHOTS/tests__project__doc__html_shapes.snap", shapes)
     }
 }
 

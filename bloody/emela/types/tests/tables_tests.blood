@@ -85,7 +85,7 @@ priv fn snap(name: str) -> str {
 
 test "tables" {
     provide { std.sys.Host } {
-        snapshot.check(snap("tables"), run(r#"
+        binsta.check(snap("tables"), run(r#"
 type User(id: Int, name: String)
 fn connect(host: String, port: Int) -> Bool { todo() }
 fn add(x: Int, y: Int) -> Int { x }
