@@ -322,3 +322,61 @@ match (v, t) {                      // t: an owned `Type`
 
 `args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
 (`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.
+
+## Group tests-c: `tests/reduce`
+
+What got in the way while porting `crates/emela-core/tests/reduce/*.rs` (the integration tests of
+the reduction rules) to Blood v0.0.19. Newest last.
+
+### A `"""` block string ends without the last newline
+
+Almost every test program in Rust is `"\` + lines + `}\n"`, so it ends with a newline. A block
+string drops the newline before the closer:
+
+```blood
+let s = """
+    fn main() {}
+    """
+assert s == "fn main() {}"      // not "fn main() {}\n"
+```
+
+Workaround: an empty line before the closing `"""`. Block strings also process escapes and `$`, so
+an Emela string escape in a test program is written `\\r\\n`, and `$` is `$$`. A script compared
+every multi-line program of the Rust files with the Blood block strings after these rules; all
+matched.
+
+### A `str` slice split into parts cannot leave the function
+
+```blood
+priv fn body_of(ir: str, name: str) -> str {
+    let start = ..
+    ir[start..].split("\n\n").get_cloned(0) ?? ""   // view_escapes: borrows `ir`
+}
+```
+
+`ir.split(..).get_cloned(1)` on the parameter itself is accepted; only the slice is refused.
+Workaround: `let rest: str = ir[start..].clone()` first, then split `rest`.
+
+### `assert` takes no message
+
+The Rust tests attach the dump or the `Stats` to every check (`assert!(main.contains(..), "{ir}")`).
+A Blood `assert` shows the two sides of a failed `==`, but a failed `main.contains(..)` or
+`stats.zeta > 0` shows neither the dump nor the counters. Once lowering is merged, a failing test
+here has to be rerun with a `dbg(ir)` added by hand. Workaround: none; the messages are dropped and
+a comment states what a bare `assert false` (the Rust `panic!`/`expect` helpers) means.
+
+### Closures kept in a local or an array
+
+The Rust tests build a node twice with `let tuple = || Expr::Tuple(..)`, and
+`each_implemented_rule_can_be_turned_off` keeps seven `fn(&mut Rules)` closures in an array; the
+ceval test helper `count(e, pred: &dyn Fn(&Expr) -> bool)` passes its predicate on through the
+recursion. None of these is possible (closures are second-class, and a closure cannot call the
+function that passed it). Workaround: a `priv fn` per closure (`held_tuple`, `times_two`), an enum of
+the cases with a function that applies one (`TurnOff` / `turn_off`), and an enum of the two
+predicates the tests use (`Node.Div`, `Node.Dbg`).
+
+### No `const` of a struct built from a function call
+
+`const ZETA: Rules = Rules { zeta: true, ..Rules::none() }` and the `const PROGRAM: &[(&str, &str)]`
+inputs have no counterpart. Workaround: a `priv fn zeta() -> emela.core.opt.Rules` (and
+`priv fn program() -> Vec<(str, str)>`) called where the constant was named.
