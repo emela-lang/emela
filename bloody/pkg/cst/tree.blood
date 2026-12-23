@@ -1,0 +1,782 @@
+/// The immutable tree and its handles.
+///
+/// A [[cst.Tree]] keeps every element (node or token) in one arena, in preorder: a node comes
+/// before its children, and the elements of its subtree follow it without a gap. An element is
+/// named by its index, wrapped in [[cst.Node]] or [[cst.Token]]. The handles are plain `Copy`
+/// values: they do not keep the tree alive and carry no reference to it, so every query takes
+/// the tree as an argument (`n.kind(t)`, `n.children(t)`). A handle is only meaningful with the
+/// tree it came from.
+///
+/// Children are found by skipping subtrees: the first child of a node at index `i` is at `i + 1`
+/// (when the node has children), and the element after a child `c` is at `c`'s subtree end.
+/// Each element also records its parent and its previous sibling, so every step of navigation
+/// takes constant time, except listing.
+namespace cst
+
+/// The index standing for "none" in the arena links.
+priv const NONE: u32 = 4_294_967_295u32
+
+/// One element of the arena.
+@derive(Copy, Eq)
+priv struct Slot {
+    kind: u16
+    is_token: bool
+    /// The text range of the element.
+    start: u32
+    end: u32
+    /// The parent node, or `NONE` for the root.
+    parent: u32
+    /// The index just past the element's subtree (`index + 1` for a token).
+    next: u32
+    /// The previous sibling (node or token), or `NONE`.
+    prev: u32
+}
+
+/// A lossless syntax tree: the text of its tokens, in order, is the text it was built from.
+/// Build one with [[cst.Builder]].
+pub struct Tree {
+    priv text: str
+    priv slots: Vec<Slot>
+}
+
+/// A node of a [[cst.Tree]]: an element with a kind and children.
+@derive(Copy, Eq, Hash)
+pub struct Node {
+    pub id: u32
+}
+
+/// A token of a [[cst.Tree]]: a leaf with a kind and text.
+@derive(Copy, Eq, Hash)
+pub struct Token {
+    pub id: u32
+}
+
+/// A node or a token.
+@derive(Copy, Eq, Hash)
+pub enum Element {
+    Node(Node)
+    Token(Token)
+}
+
+/// An event of a preorder walk: entering an element, then, after its subtree, leaving it.
+/// Tokens are entered and left too.
+@derive(Copy, Eq)
+pub enum WalkEvent {
+    Enter(Element)
+    Leave(Element)
+}
+
+/// The tokens at an offset: none (outside the tree, or an empty tree), one inside it, or the two
+/// that meet at it.
+@derive(Copy, Eq)
+pub enum TokenAtOffset {
+    None
+    Single(Token)
+    Between(Token, Token)
+}
+
+/// The direction of [[cst.Node.siblings]].
+@derive(Copy, Eq)
+pub enum Direction {
+    Next
+    Prev
+}
+
+impl std.Show for Node {
+    fn show(x: Self, mut s: str) {
+        s.push("Node#")
+        s.push_u64(x.id.to_u64())
+    }
+}
+
+impl std.Show for Token {
+    fn show(x: Self, mut s: str) {
+        s.push("Token#")
+        s.push_u64(x.id.to_u64())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tree
+
+/// The root node. Every tree has one.
+pub fn Tree.root(t: Tree) -> Node {
+    Node { id: 0 }
+}
+
+/// The whole text of the tree.
+pub fn Tree.text(t: Tree) -> view str {
+    t.text[..]
+}
+
+/// The number of elements (nodes and tokens) in the tree.
+pub fn Tree.len(t: Tree) -> u64 {
+    t.slots.len()
+}
+
+/// The element at arena index `id`, which every element has, from `0` to `len() - 1`, in
+/// preorder.
+pub fn Tree.element(t: Tree, id: u32) -> Element {
+    if t.slots[id.to_u64()].is_token {
+        return .Token(Token { id })
+    }
+    .Node(Node { id })
+}
+
+/// Builds a tree from its parts. Only [[cst.Builder.finish]] calls it.
+priv fn tree_from_parts(move text: str, move slots: Vec<Slot>) -> Tree {
+    Tree { text, slots }
+}
+
+priv fn slot(t: Tree, id: u32) -> Slot {
+    t.slots[id.to_u64()]
+}
+
+priv fn element_at(t: Tree, id: u32) -> Option<Element> {
+    if id == NONE {
+        return .None
+    }
+    .Some(t.element(id))
+}
+
+priv fn node_at(t: Tree, id: u32) -> Option<Node> {
+    if id == NONE {
+        return .None
+    }
+    .Some(Node { id })
+}
+
+/// The next sibling of the element `id` (node or token), or `NONE`.
+priv fn next_index(t: Tree, id: u32) -> u32 {
+    let s = slot(t, id)
+    if s.parent == NONE {
+        return NONE
+    }
+    if s.next < slot(t, s.parent).next {
+        return s.next
+    }
+    NONE
+}
+
+/// The first child of node `id`, or `NONE`.
+priv fn first_index(t: Tree, id: u32) -> u32 {
+    if id + 1 < slot(t, id).next {
+        return id + 1
+    }
+    NONE
+}
+
+/// The last child of node `id`, or `NONE`.
+priv fn last_index(t: Tree, id: u32) -> u32 {
+    let c = first_index(t, id)
+    if c == NONE {
+        return NONE
+    }
+    let last = c
+    loop {
+        let n = next_index(t, last)
+        if n == NONE {
+            break
+        }
+        last = n
+    }
+    last
+}
+
+// ---------------------------------------------------------------------------------------------
+// Nodes
+
+/// The node's kind.
+pub fn Node.kind(n: Node, t: Tree) -> u16 {
+    slot(t, n.id).kind
+}
+
+/// The node's range in the text.
+pub fn Node.text_range(n: Node, t: Tree) -> TextRange {
+    let s = slot(t, n.id)
+    TextRange { start: s.start, end: s.end }
+}
+
+/// The node's text: the text of the tokens in its subtree.
+pub fn Node.text(n: Node, t: Tree) -> view str {
+    let s = slot(t, n.id)
+    t.text[s.start.to_u64()..s.end.to_u64()]
+}
+
+/// The node as an element.
+pub fn Node.element(n: Node) -> Element {
+    .Node(n)
+}
+
+/// The parent node, `.None` for the root.
+pub fn Node.parent(n: Node, t: Tree) -> Option<Node> {
+    node_at(t, slot(t, n.id).parent)
+}
+
+/// The child nodes, in order. Tokens are left out.
+pub fn Node.children(n: Node, t: Tree) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let c = first_index(t, n.id)
+    while c != NONE {
+        if !slot(t, c).is_token {
+            out.push(Node { id: c })
+        }
+        c = next_index(t, c)
+    }
+    out
+}
+
+/// The child nodes and tokens, in order.
+pub fn Node.children_with_tokens(n: Node, t: Tree) -> Vec<Element> {
+    let out: Vec<Element> = []
+    let c = first_index(t, n.id)
+    while c != NONE {
+        out.push(t.element(c))
+        c = next_index(t, c)
+    }
+    out
+}
+
+/// The first child node.
+pub fn Node.first_child(n: Node, t: Tree) -> Option<Node> {
+    let c = first_index(t, n.id)
+    while c != NONE {
+        if !slot(t, c).is_token {
+            return .Some(Node { id: c })
+        }
+        c = next_index(t, c)
+    }
+    .None
+}
+
+/// The last child node.
+pub fn Node.last_child(n: Node, t: Tree) -> Option<Node> {
+    let c = last_index(t, n.id)
+    while c != NONE {
+        if !slot(t, c).is_token {
+            return .Some(Node { id: c })
+        }
+        c = slot(t, c).prev
+    }
+    .None
+}
+
+/// The first child node or token.
+pub fn Node.first_child_or_token(n: Node, t: Tree) -> Option<Element> {
+    element_at(t, first_index(t, n.id))
+}
+
+/// The last child node or token.
+pub fn Node.last_child_or_token(n: Node, t: Tree) -> Option<Element> {
+    element_at(t, last_index(t, n.id))
+}
+
+/// The next sibling node, skipping tokens.
+pub fn Node.next_sibling(n: Node, t: Tree) -> Option<Node> {
+    let c = next_index(t, n.id)
+    while c != NONE {
+        if !slot(t, c).is_token {
+            return .Some(Node { id: c })
+        }
+        c = next_index(t, c)
+    }
+    .None
+}
+
+/// The previous sibling node, skipping tokens.
+pub fn Node.prev_sibling(n: Node, t: Tree) -> Option<Node> {
+    let c = slot(t, n.id).prev
+    while c != NONE {
+        if !slot(t, c).is_token {
+            return .Some(Node { id: c })
+        }
+        c = slot(t, c).prev
+    }
+    .None
+}
+
+/// The next sibling node or token.
+pub fn Node.next_sibling_or_token(n: Node, t: Tree) -> Option<Element> {
+    element_at(t, next_index(t, n.id))
+}
+
+/// The previous sibling node or token.
+pub fn Node.prev_sibling_or_token(n: Node, t: Tree) -> Option<Element> {
+    element_at(t, slot(t, n.id).prev)
+}
+
+/// The node and its sibling nodes in `direction`, starting with the node itself.
+pub fn Node.siblings(n: Node, t: Tree, direction: Direction) -> Vec<Node> {
+    let out: Vec<Node> = [n]
+    let cur = n
+    loop {
+        let step = match direction {
+            .Next => cur.next_sibling(t)
+            .Prev => cur.prev_sibling(t)
+        }
+        let .Some(s) = step else {
+            break
+        }
+        out.push(s)
+        cur = s
+    }
+    out
+}
+
+/// The node and its sibling nodes and tokens in `direction`, starting with the node itself.
+pub fn Node.siblings_with_tokens(n: Node, t: Tree, direction: Direction) -> Vec<Element> {
+    siblings_from(t, n.id, direction)
+}
+
+priv fn siblings_from(t: Tree, id: u32, direction: Direction) -> Vec<Element> {
+    let out: Vec<Element> = []
+    let c = id
+    while c != NONE {
+        out.push(t.element(c))
+        c = match direction {
+            .Next => next_index(t, c)
+            .Prev => slot(t, c).prev
+        }
+    }
+    out
+}
+
+/// The node and its ancestors, innermost first, ending with the root.
+pub fn Node.ancestors(n: Node, t: Tree) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let c = n.id
+    while c != NONE {
+        out.push(Node { id: c })
+        c = slot(t, c).parent
+    }
+    out
+}
+
+/// The node and every node in its subtree, in preorder.
+pub fn Node.descendants(n: Node, t: Tree) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let end = slot(t, n.id).next
+    for i in n.id..end {
+        if !slot(t, i).is_token {
+            out.push(Node { id: i })
+        }
+    }
+    out
+}
+
+/// The node and every node and token in its subtree, in preorder.
+pub fn Node.descendants_with_tokens(n: Node, t: Tree) -> Vec<Element> {
+    let out: Vec<Element> = []
+    let end = slot(t, n.id).next
+    for i in n.id..end {
+        out.push(t.element(i))
+    }
+    out
+}
+
+/// The tokens in the node's subtree, in order.
+pub fn Node.tokens(n: Node, t: Tree) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let end = slot(t, n.id).next
+    for i in n.id..end {
+        if slot(t, i).is_token {
+            out.push(Token { id: i })
+        }
+    }
+    out
+}
+
+/// A preorder walk over the nodes of the subtree: `Enter` before a node's children and `Leave`
+/// after them. Tokens are left out.
+pub fn Node.preorder(n: Node, t: Tree) -> Vec<WalkEvent> {
+    walk(t, n.id, false)
+}
+
+/// A preorder walk over the nodes and tokens of the subtree.
+pub fn Node.preorder_with_tokens(n: Node, t: Tree) -> Vec<WalkEvent> {
+    walk(t, n.id, true)
+}
+
+priv fn walk(t: Tree, root: u32, with_tokens: bool) -> Vec<WalkEvent> {
+    let out: Vec<WalkEvent> = []
+    // The nodes entered and not yet left, innermost last.
+    let open: Vec<u32> = []
+    let end = slot(t, root).next
+    for i in root..end {
+        while open.len() > 0 && slot(t, open[open.len() - 1]).next <= i {
+            let id = open[open.len() - 1]
+            out.push(.Leave(.Node(Node { id })))
+            open.truncate(open.len() - 1)
+        }
+        let s = slot(t, i)
+        if s.is_token {
+            if with_tokens {
+                out.push(.Enter(.Token(Token { id: i })))
+                out.push(.Leave(.Token(Token { id: i })))
+            }
+        } else {
+            out.push(.Enter(.Node(Node { id: i })))
+            open.push(i)
+        }
+    }
+    while open.len() > 0 {
+        let id = open[open.len() - 1]
+        out.push(.Leave(.Node(Node { id })))
+        open.truncate(open.len() - 1)
+    }
+    out
+}
+
+/// The first token of the subtree, found by descending into first children. As in rowan, a
+/// first child that is an empty node ends the search with `.None`.
+pub fn Node.first_token(n: Node, t: Tree) -> Option<Token> {
+    let c = n.id
+    loop {
+        let s = slot(t, c)
+        if s.is_token {
+            return .Some(Token { id: c })
+        }
+        c = first_index(t, c)
+        if c == NONE {
+            return .None
+        }
+    }
+}
+
+/// The last token of the subtree, found by descending into last children. A last child that is
+/// an empty node ends the search with `.None`.
+pub fn Node.last_token(n: Node, t: Tree) -> Option<Token> {
+    let c = n.id
+    loop {
+        let s = slot(t, c)
+        if s.is_token {
+            return .Some(Token { id: c })
+        }
+        c = last_index(t, c)
+        if c == NONE {
+            return .None
+        }
+    }
+}
+
+/// The index of the node among its parent's children and tokens (0 for the root).
+pub fn Node.index(n: Node, t: Tree) -> u64 {
+    index_in_parent(t, n.id)
+}
+
+priv fn index_in_parent(t: Tree, id: u32) -> u64 {
+    let i: u64 = 0
+    let c = slot(t, id).prev
+    while c != NONE {
+        i += 1
+        c = slot(t, c).prev
+    }
+    i
+}
+
+/// The tokens of the subtree at `offset`: the token that contains it, or the two that meet at
+/// it. Empty tokens are never returned. An offset outside the node's range, or a node with an
+/// empty range, gives `.None`.
+pub fn Node.token_at_offset(n: Node, t: Tree, offset: u32) -> TokenAtOffset {
+    let range = n.text_range(t)
+    if !range.contains_inclusive(offset) || range.is_empty() {
+        return .None
+    }
+    let cur = n.id
+    loop {
+        // The first two children with a non-empty range that contains `offset`, inclusively.
+        let left = NONE
+        let right = NONE
+        let c = first_index(t, cur)
+        while c != NONE {
+            let s = slot(t, c)
+            if s.start < s.end && s.start <= offset && offset <= s.end {
+                if left == NONE {
+                    left = c
+                } else {
+                    right = c
+                    break
+                }
+            }
+            c = next_index(t, c)
+        }
+        if left == NONE {
+            return .None
+        }
+        if right != NONE {
+            let l = edge_token(t, left, offset)
+            let r = edge_token(t, right, offset)
+            return .Between(Token { id: l }, Token { id: r })
+        }
+        if slot(t, left).is_token {
+            return .Single(Token { id: left })
+        }
+        cur = left
+    }
+}
+
+/// The token of the element `id` at `offset`, where `offset` is an end of the element: the
+/// element is not split there, so one token touches it.
+priv fn edge_token(t: Tree, id: u32, offset: u32) -> u32 {
+    let cur = id
+    loop {
+        if slot(t, cur).is_token {
+            return cur
+        }
+        let found = NONE
+        let c = first_index(t, cur)
+        while c != NONE {
+            let s = slot(t, c)
+            if s.start < s.end && s.start <= offset && offset <= s.end {
+                found = c
+                break
+            }
+            c = next_index(t, c)
+        }
+        if found == NONE {
+            return cur
+        }
+        cur = found
+    }
+}
+
+/// The deepest element of the subtree that covers `range`, as rowan finds it: descend into the
+/// child that contains the range while there is one. For an empty range at an offset where two
+/// children meet, the left one is taken.
+pub fn Node.covering_element(n: Node, t: Tree, range: TextRange) -> Element {
+    let cur = n.id
+    loop {
+        if slot(t, cur).is_token {
+            return t.element(cur)
+        }
+        let found = child_at_range(t, cur, range)
+        if found == NONE {
+            return t.element(cur)
+        }
+        cur = found
+    }
+}
+
+/// The child of node `id` that contains `range`, chosen as rowan's binary search chooses it.
+priv fn child_at_range(t: Tree, id: u32, range: TextRange) -> u32 {
+    let c = first_index(t, id)
+    if !range.is_empty() {
+        while c != NONE {
+            let s = slot(t, c)
+            if s.start <= range.start && range.end <= s.end {
+                return c
+            }
+            c = next_index(t, c)
+        }
+        return NONE
+    }
+    let p = range.start
+    // A child with the offset strictly inside wins; otherwise the last child that ends at or
+    // before the offset, if it ends at the offset.
+    let last_before = NONE
+    while c != NONE {
+        let s = slot(t, c)
+        if s.start < p && p < s.end {
+            return c
+        }
+        if s.end <= p {
+            last_before = c
+        }
+        c = next_index(t, c)
+    }
+    if last_before != NONE && slot(t, last_before).end == p {
+        return last_before
+    }
+    NONE
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tokens
+
+/// The token's kind.
+pub fn Token.kind(k: Token, t: Tree) -> u16 {
+    slot(t, k.id).kind
+}
+
+/// The token's range in the text.
+pub fn Token.text_range(k: Token, t: Tree) -> TextRange {
+    let s = slot(t, k.id)
+    TextRange { start: s.start, end: s.end }
+}
+
+/// The token's text.
+pub fn Token.text(k: Token, t: Tree) -> view str {
+    let s = slot(t, k.id)
+    t.text[s.start.to_u64()..s.end.to_u64()]
+}
+
+/// The token as an element.
+pub fn Token.element(k: Token) -> Element {
+    .Token(k)
+}
+
+/// The node that holds the token. Every token has one.
+pub fn Token.parent(k: Token, t: Tree) -> Node {
+    Node { id: slot(t, k.id).parent }
+}
+
+/// The ancestors of the token, from its parent to the root.
+pub fn Token.parent_ancestors(k: Token, t: Tree) -> Vec<Node> {
+    k.parent(t).ancestors(t)
+}
+
+/// The next sibling node or token.
+pub fn Token.next_sibling_or_token(k: Token, t: Tree) -> Option<Element> {
+    element_at(t, next_index(t, k.id))
+}
+
+/// The previous sibling node or token.
+pub fn Token.prev_sibling_or_token(k: Token, t: Tree) -> Option<Element> {
+    element_at(t, slot(t, k.id).prev)
+}
+
+/// The token and its siblings in `direction`, starting with the token itself.
+pub fn Token.siblings_with_tokens(k: Token, t: Tree, direction: Direction) -> Vec<Element> {
+    siblings_from(t, k.id, direction)
+}
+
+/// The index of the token among its parent's children and tokens.
+pub fn Token.index(k: Token, t: Tree) -> u64 {
+    index_in_parent(t, k.id)
+}
+
+/// The next token in the tree, in text order. As in rowan, it is the first token of the next
+/// sibling of the token or of its nearest ancestor that has one; an empty node there gives
+/// `.None`.
+pub fn Token.next_token(k: Token, t: Tree) -> Option<Token> {
+    let c = k.id
+    while c != NONE {
+        let n = next_index(t, c)
+        if n != NONE {
+            return t.element(n).first_token(t)
+        }
+        c = slot(t, c).parent
+    }
+    .None
+}
+
+/// The previous token in the tree, in text order: the last token of the previous sibling of the
+/// token or of its nearest ancestor that has one.
+pub fn Token.prev_token(k: Token, t: Tree) -> Option<Token> {
+    let c = k.id
+    while c != NONE {
+        let p = slot(t, c).prev
+        if p != NONE {
+            return t.element(p).last_token(t)
+        }
+        c = slot(t, c).parent
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Elements
+
+/// The element's kind.
+pub fn Element.kind(e: Element, t: Tree) -> u16 {
+    match e {
+        .Node(n) => n.kind(t)
+        .Token(k) => k.kind(t)
+    }
+}
+
+/// The element's range in the text.
+pub fn Element.text_range(e: Element, t: Tree) -> TextRange {
+    match e {
+        .Node(n) => n.text_range(t)
+        .Token(k) => k.text_range(t)
+    }
+}
+
+/// The element's text.
+pub fn Element.text(e: Element, t: Tree) -> view str {
+    let r = e.text_range(t)
+    t.text[r.start.to_u64()..r.end.to_u64()]
+}
+
+/// The node, if the element is one.
+pub fn Element.into_node(e: Element) -> Option<Node> {
+    match e {
+        .Node(n) => .Some(n)
+        .Token(_) => .None
+    }
+}
+
+/// The token, if the element is one.
+pub fn Element.into_token(e: Element) -> Option<Token> {
+    match e {
+        .Node(_) => .None
+        .Token(k) => .Some(k)
+    }
+}
+
+/// The arena index of the element.
+pub fn Element.id(e: Element) -> u32 {
+    match e {
+        .Node(n) => n.id
+        .Token(k) => k.id
+    }
+}
+
+/// The parent node, `.None` for the root.
+pub fn Element.parent(e: Element, t: Tree) -> Option<Node> {
+    node_at(t, slot(t, e.id()).parent)
+}
+
+/// The next sibling node or token.
+pub fn Element.next_sibling_or_token(e: Element, t: Tree) -> Option<Element> {
+    element_at(t, next_index(t, e.id()))
+}
+
+/// The previous sibling node or token.
+pub fn Element.prev_sibling_or_token(e: Element, t: Tree) -> Option<Element> {
+    element_at(t, slot(t, e.id()).prev)
+}
+
+/// The first token of the element ([[cst.Node.first_token]] for a node, the token itself).
+pub fn Element.first_token(e: Element, t: Tree) -> Option<Token> {
+    match e {
+        .Node(n) => n.first_token(t)
+        .Token(k) => .Some(k)
+    }
+}
+
+/// The last token of the element.
+pub fn Element.last_token(e: Element, t: Tree) -> Option<Token> {
+    match e {
+        .Node(n) => n.last_token(t)
+        .Token(k) => .Some(k)
+    }
+}
+
+/// The token for [[cst.TokenAtOffset]]: the left one of two.
+pub fn TokenAtOffset.left_biased(a: TokenAtOffset) -> Option<Token> {
+    match a {
+        .None => .None
+        .Single(k) => .Some(k)
+        .Between(l, _) => .Some(l)
+    }
+}
+
+/// The token for [[cst.TokenAtOffset]]: the right one of two.
+pub fn TokenAtOffset.right_biased(a: TokenAtOffset) -> Option<Token> {
+    match a {
+        .None => .None
+        .Single(k) => .Some(k)
+        .Between(_, r) => .Some(r)
+    }
+}
+
+/// The tokens, one or two, in order.
+pub fn TokenAtOffset.tokens(a: TokenAtOffset) -> Vec<Token> {
+    match a {
+        .None => []
+        .Single(k) => [k]
+        .Between(l, r) => [l, r]
+    }
+}

@@ -1,0 +1,103 @@
+/// Byte ranges in a text.
+namespace cst
+
+/// A range of bytes `start..end` in a text, `start <= end`. Offsets are `u32`, so a text is at
+/// most 4 GiB.
+@derive(Copy, Eq, Hash)
+pub struct TextRange {
+    pub start: u32
+    pub end: u32
+}
+
+/// The range `start..end`.
+pub fn TextRange.new(start: u32, end: u32) -> TextRange requires start <= end {
+    TextRange { start, end }
+}
+
+/// The range of `len` bytes from `offset`.
+pub fn TextRange.at(offset: u32, len: u32) -> TextRange {
+    TextRange { start: offset, end: offset + len }
+}
+
+/// The empty range at `offset`.
+pub fn TextRange.empty(offset: u32) -> TextRange {
+    TextRange { start: offset, end: offset }
+}
+
+/// The range `0..end`.
+pub fn TextRange.up_to(end: u32) -> TextRange {
+    TextRange { start: 0, end }
+}
+
+/// The length of `text` as a text size.
+pub fn size_of_text(text: str) -> u32 {
+    text.len().to_u32()
+}
+
+/// The number of bytes in the range.
+pub fn TextRange.len(r: TextRange) -> u32 {
+    r.end - r.start
+}
+
+/// Whether the range is empty.
+pub fn TextRange.is_empty(r: TextRange) -> bool {
+    r.start == r.end
+}
+
+/// Whether `offset` is in `start..end` (the end excluded).
+pub fn TextRange.contains(r: TextRange, offset: u32) -> bool {
+    r.start <= offset && offset < r.end
+}
+
+/// Whether `offset` is in `start..=end` (the end included).
+pub fn TextRange.contains_inclusive(r: TextRange, offset: u32) -> bool {
+    r.start <= offset && offset <= r.end
+}
+
+/// Whether `other` lies inside the range.
+pub fn TextRange.contains_range(r: TextRange, other: TextRange) -> bool {
+    r.start <= other.start && other.end <= r.end
+}
+
+/// The smallest range that contains both ranges.
+pub fn TextRange.cover(r: TextRange, other: TextRange) -> TextRange {
+    TextRange { start: std.num.min(r.start, other.start), end: std.num.max(r.end, other.end) }
+}
+
+/// The smallest range that contains the range and `offset`.
+pub fn TextRange.cover_offset(r: TextRange, offset: u32) -> TextRange {
+    TextRange { start: std.num.min(r.start, offset), end: std.num.max(r.end, offset) }
+}
+
+/// The common part of both ranges, or `.None` when they do not meet. Ranges that only touch
+/// meet in an empty range.
+pub fn TextRange.intersect(r: TextRange, other: TextRange) -> Option<TextRange> {
+    let start = std.num.max(r.start, other.start)
+    let end = std.num.min(r.end, other.end)
+    if end < start {
+        return .None
+    }
+    .Some(TextRange { start, end })
+}
+
+/// The range moved `offset` bytes towards the start, or `.None` when it would start before 0.
+pub fn TextRange.checked_sub(r: TextRange, offset: u32) -> Option<TextRange> {
+    if r.start < offset {
+        return .None
+    }
+    .Some(TextRange { start: r.start - offset, end: r.end - offset })
+}
+
+/// The range moved `offset` bytes towards the end.
+pub fn TextRange.add(r: TextRange, offset: u32) -> TextRange {
+    TextRange { start: r.start + offset, end: r.end + offset }
+}
+
+/// The range as `start..end`.
+impl std.Show for TextRange {
+    fn show(x: Self, mut s: str) {
+        s.push_u64(x.start.to_u64())
+        s.push("..")
+        s.push_u64(x.end.to_u64())
+    }
+}

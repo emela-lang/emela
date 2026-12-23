@@ -1,0 +1,262 @@
+namespace cst
+
+priv const ROOT: u16 = 0
+priv const BIN: u16 = 1
+priv const NAME: u16 = 2
+priv const OP: u16 = 3
+priv const WS: u16 = 4
+priv const EMPTY: u16 = 5
+
+priv fn kind_name(k: u16) -> str {
+    match k {
+        0 => "ROOT"
+        1 => "BIN"
+        2 => "NAME"
+        3 => "OP"
+        4 => "WS"
+        5 => "EMPTY"
+        _ => "?"
+    }
+}
+
+/// `a + b` as ROOT(BIN(NAME "a", WS, OP "+", WS, NAME "b")), with the BIN opened at a
+/// checkpoint after `a`.
+priv fn sample() -> Tree {
+    let b = Builder.new()
+    b.start_node(ROOT)
+    let cp = b.checkpoint()
+    b.token(NAME, "a")
+    b.start_node_at(cp, BIN)
+    b.token(WS, " ")
+    b.token(OP, "+")
+    b.token(WS, " ")
+    b.token(NAME, "b")
+    b.finish_node()
+    b.finish_node()
+    b.finish()
+}
+
+test "a checkpoint wraps what was added after it" {
+    let t = sample()
+    let want = "ROOT@0..5\n  BIN@0..5\n    NAME@0..1 \"a\"\n    WS@1..2 \" \"\n    OP@2..3 \"+\"\n    WS@3..4 \" \"\n    NAME@4..5 \"b\"\n"
+    assert t.root().dump(t, { k => kind_name(k) }) == want
+    assert t.text() == "a + b"
+    assert t.len() == 7
+}
+
+test "children skip tokens and children_with_tokens keeps them" {
+    let t = sample()
+    let root = t.root()
+    let kids = root.children(t)
+    assert kids.len() == 1
+    let bin = kids[0]
+    assert bin.kind(t) == BIN
+    assert bin.children(t).len() == 0
+    let all = bin.children_with_tokens(t)
+    assert all.len() == 5
+    assert all[2].kind(t) == OP
+    assert all[2].text(t) == "+"
+    assert all[4].text_range(t) == TextRange.new(4, 5)
+    assert bin.parent(t) == .Some(root)
+    assert root.parent(t).is_none()
+    assert bin.text(t) == "a + b"
+}
+
+test "siblings and parents of tokens" {
+    let t = sample()
+    let bin = t.root().children(t)[0]
+    let .Some(first) = bin.first_child_or_token(t) else {
+        assert false
+        return
+    }
+    let .Some(a) = first.into_token() else {
+        assert false
+        return
+    }
+    assert a.text(t) == "a"
+    assert a.parent(t) == bin
+    assert a.prev_sibling_or_token(t).is_none()
+    let .Some(ws) = a.next_sibling_or_token(t) else {
+        assert false
+        return
+    }
+    assert ws.kind(t) == WS
+    let .Some(last) = bin.last_child_or_token(t) else {
+        assert false
+        return
+    }
+    assert last.text(t) == "b"
+    assert last.next_sibling_or_token(t).is_none()
+    assert a.index(t) == 0
+    let .Some(b) = last.into_token() else {
+        assert false
+        return
+    }
+    assert b.index(t) == 4
+    assert a.siblings_with_tokens(t, .Next).len() == 5
+    assert b.siblings_with_tokens(t, .Prev).len() == 5
+    assert b.parent_ancestors(t).len() == 2
+}
+
+test "next_token and prev_token cross node boundaries" {
+    let b = Builder.new()
+    b.start_node(ROOT)
+    b.start_node(BIN)
+    b.token(NAME, "x")
+    b.finish_node()
+    b.token(WS, " ")
+    b.start_node(BIN)
+    b.token(NAME, "y")
+    b.finish_node()
+    b.finish_node()
+    let t = b.finish()
+    let .Some(x) = t.root().first_token(t) else {
+        assert false
+        return
+    }
+    assert x.text(t) == "x"
+    let .Some(ws) = x.next_token(t) else {
+        assert false
+        return
+    }
+    assert ws.text(t) == " "
+    let .Some(y) = ws.next_token(t) else {
+        assert false
+        return
+    }
+    assert y.text(t) == "y"
+    assert y.next_token(t).is_none()
+    assert y.prev_token(t) == .Some(ws)
+    assert ws.prev_token(t) == .Some(x)
+    assert x.prev_token(t).is_none()
+    assert t.root().last_token(t) == .Some(y)
+}
+
+test "an empty first child stops first_token as in rowan" {
+    let b = Builder.new()
+    b.start_node(ROOT)
+    b.start_node(EMPTY)
+    b.finish_node()
+    b.token(NAME, "x")
+    b.finish_node()
+    let t = b.finish()
+    assert t.root().first_token(t).is_none()
+    assert t.root().last_token(t).is_some()
+    let empty = t.root().children(t)[0]
+    assert empty.text_range(t) == TextRange.empty(0)
+    assert empty.text(t) == ""
+    assert empty.first_child_or_token(t).is_none()
+    assert empty.next_sibling(t).is_none()
+}
+
+test "descendants, ancestors and preorder" {
+    let t = sample()
+    let root = t.root()
+    assert root.descendants(t).len() == 2
+    assert root.descendants_with_tokens(t).len() == 7
+    assert root.tokens(t).len() == 5
+    let bin = root.children(t)[0]
+    let anc = bin.ancestors(t)
+    assert anc.len() == 2
+    assert anc[0] == bin
+    assert anc[1] == root
+    let events = root.preorder(t)
+    assert events.len() == 4
+    assert events[0] == .Enter(.Node(root))
+    assert events[1] == .Enter(.Node(bin))
+    assert events[2] == .Leave(.Node(bin))
+    assert events[3] == .Leave(.Node(root))
+    assert root.preorder_with_tokens(t).len() == 14
+}
+
+test "node siblings skip tokens" {
+    let b = Builder.new()
+    b.start_node(ROOT)
+    b.start_node(BIN)
+    b.token(NAME, "x")
+    b.finish_node()
+    b.token(WS, " ")
+    b.start_node(BIN)
+    b.token(NAME, "y")
+    b.finish_node()
+    b.token(WS, " ")
+    b.finish_node()
+    let t = b.finish()
+    let kids = t.root().children(t)
+    assert kids.len() == 2
+    assert kids[0].next_sibling(t) == .Some(kids[1])
+    assert kids[1].prev_sibling(t) == .Some(kids[0])
+    assert kids[1].next_sibling(t).is_none()
+    assert kids[0].siblings(t, .Next).len() == 2
+    assert kids[1].siblings(t, .Prev).len() == 2
+    assert t.root().first_child(t) == .Some(kids[0])
+    assert t.root().last_child(t) == .Some(kids[1])
+    assert kids[1].index(t) == 2
+    assert kids[1].next_sibling_or_token(t).is_some()
+}
+
+test "token_at_offset finds one token inside and two at a boundary" {
+    let t = sample()
+    let root = t.root()
+    let inside = root.token_at_offset(t, 0)
+    assert inside.left_biased().is_some()
+    let .Single(a) = root.token_at_offset(t, 0) else {
+        assert false
+        return
+    }
+    assert a.text(t) == "a"
+    let .Between(l, r) = root.token_at_offset(t, 2) else {
+        assert false
+        return
+    }
+    assert l.text(t) == " "
+    assert r.text(t) == "+"
+    let .Single(end) = root.token_at_offset(t, 5) else {
+        assert false
+        return
+    }
+    assert end.text(t) == "b"
+    assert root.token_at_offset(t, 6) == .None
+    assert root.token_at_offset(t, 2).tokens().len() == 2
+    assert root.token_at_offset(t, 2).right_biased() == .Some(r)
+}
+
+test "covering_element descends to the innermost element" {
+    let t = sample()
+    let root = t.root()
+    let bin = root.children(t)[0]
+    assert root.covering_element(t, TextRange.new(0, 5)) == .Node(bin)
+    let plus = root.covering_element(t, TextRange.new(2, 3))
+    assert plus.kind(t) == OP
+    assert root.covering_element(t, TextRange.new(1, 3)) == .Node(bin)
+    // An empty range where two tokens meet takes the left one.
+    let at = root.covering_element(t, TextRange.empty(2))
+    assert at.kind(t) == WS
+    assert at.text_range(t) == TextRange.new(1, 2)
+}
+
+test "element helpers" {
+    let t = sample()
+    let root = t.root()
+    let e = t.element(1)
+    assert e.kind(t) == BIN
+    assert e.into_node().is_some()
+    assert e.into_token().is_none()
+    assert e.parent(t) == .Some(root)
+    assert e.id() == 1
+    assert e.first_token(t).is_some()
+    assert e.last_token(t).is_some()
+    assert root.element() == .Node(root)
+    assert t.element(2).next_sibling_or_token(t) == .Some(t.element(3))
+    assert t.element(3).prev_sibling_or_token(t) == .Some(t.element(2))
+}
+
+test "dump escapes token text" {
+    let b = Builder.new()
+    b.start_node(ROOT)
+    b.token(NAME, "\"a\\\n\t")
+    b.token(NAME, "日本")
+    b.finish_node()
+    let t = b.finish()
+    assert t.root().dump(t, { k => kind_name(k) }) == "ROOT@0..11\n  NAME@0..5 \"\\\"a\\\\\\n\\t\"\n  NAME@5..11 \"日本\"\n"
+}
