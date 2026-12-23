@@ -1,0 +1,236 @@
+/// Writing events as HTML, byte for byte as `pulldown_cmark::html::push_html` writes them.
+namespace cmark
+
+/// Appends the HTML of `events` to `out`. A block starts on a new line: a newline is written
+/// before it unless the output so far ends with one, as `push_html` does.
+pub fn push_html(mut out: str, events: [Event]) {
+    let w = HtmlWriter { out: std.mem.take(mut out), end_newline: true }
+    let i: u64 = 0
+    while i < events.len() {
+        match events[i] {
+            .Start(tag) => {
+                i = html_start(mut w, tag, events, i)
+            }
+            .End(tag) => html_end(mut w, tag)
+            .Text(text) => {
+                w.out.push(escape_html_body_text(text))
+                w.end_newline = text.ends_with("\n")
+            }
+            .Code(text) => {
+                html_write(mut w, "<code>")
+                w.out.push(escape_html_body_text(text))
+                html_write(mut w, "</code>")
+            }
+            .Html(html) | .InlineHtml(html) => html_write(mut w, html)
+            .SoftBreak => {
+                w.end_newline = true
+                w.out.push("\n")
+            }
+            .HardBreak => html_write(mut w, "<br />\n")
+            .Rule => html_write(mut w, if w.end_newline { "<hr />\n" } else { "\n<hr />\n" })
+        }
+        i += 1
+    }
+    out = w.out
+}
+
+/// The HTML of `events` (a new string with [[cmark.push_html]]).
+pub fn to_html(events: [Event]) -> str {
+    let out = ""
+    push_html(mut out, events)
+    out
+}
+
+priv struct HtmlWriter {
+    out: str
+    /// Whether the output so far ends with a newline (or is empty).
+    end_newline: bool
+}
+
+priv fn html_write(mut w: HtmlWriter, s: str) {
+    w.out.push(s)
+    if !s.is_empty() {
+        w.end_newline = s.ends_with("\n")
+    }
+}
+
+/// `s` on a line of its own: after a newline unless the output ends with one.
+priv fn html_block(mut w: HtmlWriter, s: str) {
+    if w.end_newline {
+        html_write(mut w, s)
+    } else {
+        html_write(mut w, "\n$s")
+    }
+}
+
+/// Writes the opening of `tag`, the `Start` event at `at`, and returns the index of the last event
+/// it consumed (an image consumes its description up to its `End`).
+priv fn html_start(mut w: HtmlWriter, tag: Tag, events: [Event], at: u64) -> u64 {
+    match tag {
+        .HtmlBlock => {}
+        .Paragraph => html_block(mut w, "<p>")
+        .Heading(level) => html_block(mut w, "<h$level>")
+        .BlockQuote => html_block(mut w, "<blockquote>\n")
+        .CodeBlock(kind) => {
+            if !w.end_newline {
+                w.end_newline = true
+                w.out.push("\n")
+            }
+            match kind {
+                .Fenced(info) => {
+                    let lang: str = info.split(" ")[0].clone()
+                    if lang.is_empty() {
+                        html_write(mut w, "<pre><code>")
+                    } else {
+                        html_write(mut w, "<pre><code class=\"language-")
+                        w.out.push(escape_html(lang))
+                        html_write(mut w, "\">")
+                    }
+                }
+                .Indented => html_write(mut w, "<pre><code>")
+            }
+        }
+        .List(.Some(1)) => html_block(mut w, "<ol>\n")
+        .List(.Some(start)) => {
+            html_block(mut w, "<ol start=\"")
+            w.out.push("$start")
+            html_write(mut w, "\">\n")
+        }
+        .List(.None) => html_block(mut w, "<ul>\n")
+        .Item => html_block(mut w, "<li>")
+        .Emphasis => html_write(mut w, "<em>")
+        .Strong => html_write(mut w, "<strong>")
+        .Strikethrough => html_write(mut w, "<del>")
+        .Link { kind, dest, title } => {
+            html_write(mut w, if kind is .Email { "<a href=\"mailto:" } else { "<a href=\"" })
+            w.out.push(escape_href(dest))
+            if !title.is_empty() {
+                html_write(mut w, "\" title=\"")
+                w.out.push(escape_html(title))
+            }
+            html_write(mut w, "\">")
+        }
+        .Image { dest, title } => {
+            html_write(mut w, "<img src=\"")
+            w.out.push(escape_href(dest))
+            html_write(mut w, "\" alt=\"")
+            let last = html_raw_text(mut w, events, at + 1)
+            if !title.is_empty() {
+                html_write(mut w, "\" title=\"")
+                w.out.push(escape_html(title))
+            }
+            html_write(mut w, "\" />")
+            return last
+        }
+    }
+    at
+}
+
+/// The description of an image as plain text, from `from` up to the `End` that closes it; returns
+/// the index of that `End`.
+priv fn html_raw_text(mut w: HtmlWriter, events: [Event], from: u64) -> u64 {
+    let nest: u64 = 0
+    let i = from
+    while i < events.len() {
+        match events[i] {
+            .Start(_) => nest += 1
+            .End(_) => {
+                if nest == 0 {
+                    return i
+                }
+                nest -= 1
+            }
+            .Html(_) => {}
+            .InlineHtml(text) | .Code(text) | .Text(text) => {
+                w.out.push(escape_html(text))
+                w.end_newline = text.ends_with("\n")
+            }
+            .SoftBreak | .HardBreak | .Rule => html_write(mut w, " ")
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn html_end(mut w: HtmlWriter, tag: TagEnd) {
+    match tag {
+        .HtmlBlock => {}
+        .Paragraph => html_write(mut w, "</p>\n")
+        .Heading(level) => html_write(mut w, "</h$level>\n")
+        .BlockQuote => html_write(mut w, "</blockquote>\n")
+        .CodeBlock => html_write(mut w, "</code></pre>\n")
+        .List(ordered) => html_write(mut w, if ordered { "</ol>\n" } else { "</ul>\n" })
+        .Item => html_write(mut w, "</li>\n")
+        .Emphasis => html_write(mut w, "</em>")
+        .Strong => html_write(mut w, "</strong>")
+        .Strikethrough => html_write(mut w, "</del>")
+        .Link => html_write(mut w, "</a>")
+        .Image => {}
+    }
+}
+
+/// `&`, `<`, `>`, `"` and `'` as entities, for attribute values (`pulldown_cmark_escape::escape_html`).
+pub fn escape_html(text: str) -> str {
+    escape_with(text, true)
+}
+
+/// `&`, `<` and `>` as entities, for text between tags
+/// (`pulldown_cmark_escape::escape_html_body_text`).
+pub fn escape_html_body_text(text: str) -> str {
+    escape_with(text, false)
+}
+
+priv fn escape_with(text: str, quotes: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '&' {
+            out.push_str("&amp;")
+        } else if c == '<' {
+            out.push_str("&lt;")
+        } else if c == '>' {
+            out.push_str("&gt;")
+        } else if quotes && c == '"' {
+            out.push_str("&quot;")
+        } else if quotes && c == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Bytes that a URL keeps as they are in `href` (`pulldown_cmark_escape`'s `HREF_SAFE`):
+/// alphanumerics and `! # $ % ( ) * + , - . / : ; = ? @ ^ _ ~`.
+priv fn href_safe(c: u8) -> bool {
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+        return true
+    }
+    match c {
+        '!' | '#' | '$' | '%' | '(' | ')' | '*' | '+' | ',' | '-' | '.' | '/' | ':' | ';' | '=' | '?' | '@' | '^' | '_' | '~' => true
+        _ => false
+    }
+}
+
+/// A URL for `href`: `&` as `&amp;`, `'` as `&#x27;`, and other unsafe bytes (non-ASCII ones
+/// included) percent-encoded (`pulldown_cmark_escape::escape_href`).
+pub fn escape_href(url: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(url.len())
+    let hex = "0123456789ABCDEF"
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c < 0x80 && href_safe(c) {
+            out.push_byte(c)
+        } else if c == '&' {
+            out.push_str("&amp;")
+        } else if c == '\'' {
+            out.push_str("&#x27;")
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}

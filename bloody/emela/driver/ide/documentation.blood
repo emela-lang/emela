@@ -1,0 +1,71 @@
+/// Doc comments shared by API documentation and IDE queries (spec 2.2).
+///
+/// HIR does not retain comments. Name spans join definitions to reparsed source, including
+/// constructors sharing their type's name. Fields have no DefId, so they use their own spans.
+///
+/// Only what `emela doc` needs is ported so far ([[emela.driver.def_at]],
+/// [[emela.driver.doc_text]], [[emela.driver.module_docs]]); the rest of the Rust module belongs
+/// to the IDE.
+namespace emela.driver
+
+/// The doc comment of every declaration, variant, field and operation that has one, keyed by the
+/// range of its name.
+pub fn module_docs(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Map<cst.TextRange, str> {
+    let docs: Map<cst.TextRange, str> = Map.new()
+    for node in root.descendants(t) {
+        let .Some(name) = documentation_name(node, t) else {
+            continue
+        }
+        let doc = doc_text(node, t)
+        if !doc.is_empty() {
+            docs.insert(name.text_range(t), doc)
+        }
+    }
+    docs
+}
+
+/// The name of a node of one of the kinds that [[emela.driver.module_docs]] collects (the Rust
+/// `collect!` list), or `.None` for any other node or a node without a name.
+priv fn documentation_name(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    match node.kind(t) {
+        .FnDecl => emela.syntax.ast.FnDecl { syntax: node }.name(t)
+        .TypeDecl => emela.syntax.ast.TypeDecl { syntax: node }.name(t)
+        .EnumDecl => emela.syntax.ast.EnumDecl { syntax: node }.name(t)
+        .ErrorDecl => emela.syntax.ast.ErrorDecl { syntax: node }.name(t)
+        .ConstDecl => emela.syntax.ast.ConstDecl { syntax: node }.name(t)
+        .EffectDecl => emela.syntax.ast.EffectDecl { syntax: node }.name(t)
+        .HandlerDecl => emela.syntax.ast.HandlerDecl { syntax: node }.name(t)
+        .LayerDecl => emela.syntax.ast.LayerDecl { syntax: node }.name(t)
+        .TraitDecl => emela.syntax.ast.TraitDecl { syntax: node }.name(t)
+        .OpSig => emela.syntax.ast.OpSig { syntax: node }.name(t)
+        .Variant => emela.syntax.ast.Variant { syntax: node }.name(t)
+        .Field => emela.syntax.ast.Field { syntax: node }.name(t)
+        _ => .None
+    }
+}
+
+/// The definition whose name is at `range` in `module`.
+pub fn def_at(program: TypedProgram, module: emela.resolve.ModuleId, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+    for def in program.hir.defs.ids() {
+        if program.hir.def(def).span is .Some(s) && s.module == module && s.range == range {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// The `##` lines of a declaration, each without the marker and one space, joined by newlines;
+/// further indentation is kept for Markdown code blocks. The Rust `doc_text` takes the typed node
+/// (`HasAttrs`); here, its syntax node.
+pub fn doc_text(node: emela.syntax.SyntaxNode, t: cst.Tree) -> str {
+    let lines: Vec<str> = []
+    for token in node.child_tokens(t) {
+        if token.kind(t) != .DocComment {
+            continue
+        }
+        let text: str = token.text(t).to_owned()
+        let line = std.text.strip_prefix(text, "##") ?? text
+        lines.push(std.text.strip_prefix(line, " ") ?? line)
+    }
+    std.text.join(lines, "\n")
+}

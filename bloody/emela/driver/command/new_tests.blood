@@ -1,0 +1,75 @@
+namespace emela.driver.command.new_tests
+
+/// A failure here is the Rust panic "`name` should be accepted".
+priv fn created(name: str, lib: bool) -> emela.driver.NewPome fails { emela.driver.Diagnostic } {
+    emela.driver.NewPome.new(name, lib)?
+}
+
+priv fn contents(pome: emela.driver.NewPome, path: str) -> Option<str> {
+    for file in pome.files {
+        if file.path == path {
+            return .Some(file.contents.clone())
+        }
+    }
+    .None
+}
+
+priv fn rejected(name: str) -> bool {
+    (try emela.driver.NewPome.new(name, false)).is_err()
+}
+
+priv fn sorted_paths(pome: emela.driver.NewPome) -> Vec<str> {
+    let paths: Vec<str> = []
+    for file in pome.files {
+        paths.push(file.path.clone())
+    }
+    paths.sort()
+    paths
+}
+
+test "inputs_become_name_and_directory" {
+    let cases: Vec<(str, str, str)> = [
+        ("hello", "github.com/your-name/hello", "hello"),
+        ("github.com/alice/json-codec", "github.com/alice/json-codec", "json-codec"),
+        ("github:alice/json-codec", "github.com/alice/json-codec", "json-codec"),
+        ("https://github.com/alice/json-codec.git", "github.com/alice/json-codec", "json-codec"),
+    ]
+    for c in cases {
+        let pome = created(c.0, false)?
+        assert pome.dir == c.2
+        let toml = contents(pome, "Pome.toml") ?? ""
+        assert toml.contains("name = \"${c.1}\"\n")
+    }
+}
+
+test "only_a_bare_name_gets_the_placeholder_comment" {
+    let bare = created("hello", false)?
+    assert (contents(bare, "Pome.toml") ?? "").contains("# Replace with")
+    let path = created("github:alice/hello", false)?
+    assert !(contents(path, "Pome.toml") ?? "#").contains("#")
+}
+
+test "rejects_names" {
+    let inputs: Vec<str> = ["Hello", "a", "x_y", "日本語", "1abc", "std", "prelude", "list", "string", "int64", "emela-json", "emela_json", "github.com//x", "github:alice/"]
+    for input in inputs {
+        assert rejected(input)
+    }
+}
+
+test "accepts_digits_after_separators" {
+    assert created("json-codec", false)?.dir == "json-codec"
+    assert created("http_2", false)?.dir == "http_2"
+}
+
+test "application_and_library_files" {
+    let app: Vec<str> = [".gitignore", "Pome.toml", "src/main.emel"]
+    let lib: Vec<str> = [".gitignore", "Pome.toml", "src/lib.emel"]
+    assert sorted_paths(created("hello", false)?) == app
+    assert sorted_paths(created("hello", true)?) == lib
+    assert contents(created("hello", false)?, ".gitignore") == .Some("target/\n")
+}
+
+test "emela_version_is_the_compiler_version" {
+    let toml = contents(created("hello", false)?, "Pome.toml") ?? ""
+    assert toml.contains("emela = \"0.29.2\"\n")
+}

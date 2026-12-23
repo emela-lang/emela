@@ -1,0 +1,46 @@
+namespace cmark.cmark_tests
+
+/// One case of `testdata/pulldown_cases.txt`: Markdown and the HTML that `pulldown-cmark` 0.13.6
+/// writes for it (its command `pulldown-cmark` without options).
+priv struct Case {
+    markdown: str
+    html: str
+}
+
+priv fn cases(text: str) -> Vec<Case> {
+    let out: Vec<Case> = []
+    let at: u64 = 0
+    let open = "@@@ markdown\n"
+    let middle = "\n@@@ html\n"
+    let close = "@@@ end\n"
+    while (try text.find_from(open, at)).ok() is .Some(start) {
+        let md_start = start + open.len()
+        let .Some(mid) = (try text.find_from(middle, md_start)).ok() else {
+            break
+        }
+        let html_start = mid + middle.len()
+        let .Some(end) = (try text.find_from(close, html_start)).ok() else {
+            break
+        }
+        out.push(Case { markdown: text[md_start..mid].clone(), html: text[html_start..end].clone() })
+        at = end + close.len()
+    }
+    out
+}
+
+/// Every case renders as `pulldown-cmark` renders it; the failing ones are listed together.
+test "renders_as_pulldown_cmark" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text(snapshot.locate("cmark/testdata/pulldown_cases.txt"))?
+        let all = cases(text)
+        assert all.len() > 80
+        let failures = ""
+        for c in all {
+            let got = cmark.to_html(cmark.parse(c.markdown))
+            if got != c.html {
+                failures.push("--- markdown\n${c.markdown}\n--- want\n${c.html}--- got\n$got\n")
+            }
+        }
+        assert failures == ""
+    }
+}

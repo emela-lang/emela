@@ -1,0 +1,77 @@
+/// The Blood side of the comparison of `emela fmt` with the oracle (`oracle/fmt_compare.py`).
+///
+/// It runs only when `EMELA_FMT_ORACLE_INPUTS` names a list of inputs and `EMELA_FMT_ORACLE_OUT`
+/// the file to write. Each input is a line `stdin <file>` or `check <path>` (absolute paths):
+///
+/// - `stdin <file>` does what `emela fmt -` does with the file's contents on standard input
+///   ([[emela.driver.format_source]] under [[emela.driver.STDIN_DISPLAY]]): the formatted text, or
+///   the input unchanged, on stdout, or the rendered diagnostics on stderr and status 1.
+/// - `check <path>` does what `emela fmt --check <path>` does ([[emela.driver.fmt_check]] on the
+///   real file system): the rendered report on stderr, the changed files on stdout, and status 1
+///   if there are errors or changed files.
+///
+/// Each result is written as a header line `<input>\t<status>\t<stdout bytes>\t<stderr bytes>`
+/// followed by stdout, stderr and a newline.
+namespace emela.driver.oracle.fmt_tests
+
+test "fmt_oracle_comparison" {
+    provide { std.sys.Host } {
+        let inputs = std.sys.Env.var("EMELA_FMT_ORACLE_INPUTS") ?? ""
+        let out_path = std.sys.Env.var("EMELA_FMT_ORACLE_OUT") ?? ""
+        if inputs.is_empty() || out_path.is_empty() {
+            assert inputs.is_empty() || out_path.is_empty()
+            return
+        }
+        let out = std.bytes.Bytes.new()
+        for line in std.sys.Fs.read_text(inputs)?.lines() {
+            let parts = line.split(" ")
+            if parts.len() < 2 {
+                continue
+            }
+            let target: str = line[parts[0].len() + 1..].clone()
+            let result = if parts[0] == "check" { check_mode(target) } else { stdin_mode(target) }
+            out.push_str("$line\t${result.status}\t${result.stdout.len()}\t${result.stderr.len()}\n")
+            out.push_str(result.stdout)
+            out.push_str(result.stderr)
+            out.push_str("\n")
+        }
+        std.sys.Fs.write(out_path, std.bytes.Bytes.into_vec(move out))?
+        assert true
+    }
+}
+
+priv struct Outcome {
+    status: u8
+    stdout: str
+    stderr: str
+}
+
+/// `emela fmt -` with the contents of `file` on standard input (the CLI's `fmt_stdin`).
+priv fn stdin_mode(file: str) -> Outcome needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => return read_failure(emela.driver.io_message(kind))
+        std.Malformed { .. } => return read_failure("stream did not contain valid UTF-8")
+    }
+    let formatted = emela.driver.format_source(emela.driver.STDIN_DISPLAY, text) catch {
+        failure => return Outcome { status: 1, stdout: "", stderr: emela.driver.render(failure.diagnostics, failure.sources, false) }
+    }
+    Outcome { status: 0, stdout: formatted ?? text, stderr: "" }
+}
+
+priv fn read_failure(message: str) -> Outcome {
+    let d = emela.driver.Diagnostic.error("cannot read standard input: $message").with_code(emela.driver.code.CANNOT_READ)
+    Outcome { status: 1, stdout: "", stderr: emela.driver.render([d], emela.driver.SourceDb.new(), false) }
+}
+
+/// `emela fmt --check <path>` (the CLI's `fmt` with `check`).
+priv fn check_mode(path: str) -> Outcome needs { std.sys.Fs } {
+    let report = provide { emela.driver.FileSystem.Os } {
+        emela.driver.fmt_check([path.clone()])
+    }
+    let stdout = ""
+    for changed in report.changed {
+        stdout.push("$changed\n")
+    }
+    let status: u8 = if report.has_errors() || !report.changed.is_empty() { 1 } else { 0 }
+    Outcome { status, stdout, stderr: report.render(false) }
+}
