@@ -1,0 +1,7 @@
+/// The `emela` command (spec `[cmd]`).
+namespace emela.cli
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    std.sys.Stdio.eprintln("emela: not built yet")
+    1
+}
