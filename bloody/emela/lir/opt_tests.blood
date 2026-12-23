@@ -75,20 +75,20 @@ test "mid_keeps_the_stage" {
     assert m.stage == .ClosuresConverted
 }
 
-/// The precondition is checked: a Flow IR module (before closure conversion) is a bug. (Rust:
-/// `#[should_panic(expected = "the closure optimisations run after closure conversion")]`; the
-/// Blood assertion carries no message.)
-///
-/// The body traps, which is what the test expects. `std.test.expect_trap_kind` would run it in a
-/// forked child through `std.test.TrapChild`, an `extern service` that only a package declaring FFI
-/// in its manifest may provide (even in a skipped test); `emela.lir` declares none (see
-/// `friction/lir.md`).
-@skip("pending: a trap test needs std.test.TrapChild, which needs FFI in the package manifest")
+/// Rust: `#[should_panic(expected = "the closure optimisations run after closure conversion")]`;
+/// the Blood precondition is an `assert` without a message, so the test checks the trap kind.
+/// `std.test.expect_trap_kind` runs the body in a forked child through `std.test.TrapChild`, whose
+/// libc calls the package manifest declares.
 test "mid_rejects_a_flow_module" {
+    provide { std.r#test.TrapChild } {
+        std.r#test.expect_trap_kind(.AssertionFailed) { => run_mid_on_a_flow_module() }
+    }
+}
+
+/// Runs the closure-level stage on a module that is still Flow IR; `run_mid` traps.
+priv fn run_mid_on_a_flow_module() {
     let m = module_with_a_closure()
     let _ = run_mid(mut m, true)
-    // Not reached: `run_mid` traps.
-    assert false
 }
 
 test "mid_leaves_a_function_without_tuples_alone" {

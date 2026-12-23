@@ -1,9 +1,13 @@
 /// The port of `crates/emela-lir`: the low IR below the Core IR (the Flow IR and the Heap IR), its
 /// builder, dump and verifier, the conversion from Core, the Heap IR passes, the LIR optimisation
 /// passes and the reachability analysis the backends share.
+///
+/// The `ffi` symbols are the five libc calls of `std.test.TrapChild`, which a test needs to expect
+/// a trap (`expect_trap_kind`, Rust's `#[should_panic]`); the library itself calls no C.
 Package {
     name: "emela.lir"
     deps: [Dep { name: "emela.core" }, Dep { name: "rsfmt" }]
     test_deps: [Dep { name: "snapshot", caps: [.Fs] }]
-    test_caps: [.Fs]
+    test_caps: [.Fs, .Process]
+    ffi: Ffi { symbols: ["fork", "waitpid", "pipe", "dup2", "alarm"] }
 }
