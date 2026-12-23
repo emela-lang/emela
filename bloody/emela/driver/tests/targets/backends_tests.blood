@@ -1,0 +1,34 @@
+/// Every target (JS, C, WASM; spec chapter 16) is plugged into the pipeline through the same
+/// target-agnostic services ([[emela.driver.Backend]], [[emela.driver.TestBackend]]). A refactor
+/// that renames or splits them has to update every target, and this test fails to compile until it
+/// does. That is the semantic conflict a rebase of one target's work over such a rename runs into
+/// even though git reports no textual conflict.
+///
+/// The C and WASM backends are not ported: only the JS layers are checked, and the Rust test
+/// `every_optimized_target_has_an_optimize_switch` (about C and WASM only) is left out.
+namespace emela.driver.tests.targets.backends
+
+/// Fails to compile unless the layer provided around the call implements the output stage of
+/// `build`/`run` (the Rust `is_backend::<B>()`).
+priv fn backends_is_backend() -> emela.driver.Runner needs { emela.driver.Backend } {
+    emela.driver.Backend.runner()
+}
+
+/// Fails to compile unless the layer provided around the call implements the output stage of
+/// `test` (the Rust `is_test_backend::<B>()`).
+priv fn backends_is_test_backend() -> emela.driver.Runner needs { emela.driver.TestBackend } {
+    emela.driver.TestBackend.runner()
+}
+
+test "every_target_uses_the_target_agnostic_traits" {
+    provide { std.sys.Host } {
+        let backend = provide { emela.driver.Backend.Js } {
+            backends_is_backend()
+        }
+        let test_backend = provide { emela.driver.TestBackend.Js } {
+            backends_is_test_backend()
+        }
+        assert backend == .Node
+        assert test_backend == .Node
+    }
+}
