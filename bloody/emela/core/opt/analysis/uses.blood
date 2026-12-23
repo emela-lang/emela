@@ -94,17 +94,6 @@ pub fn of_module(m: emela.core.Module) -> Map<emela.core.FnId, Map<emela.core.Lo
     all
 }
 
-/// The reads of every local of the module: the counts of [[emela.core.opt.analysis.uses.of_module]]
-/// merged into one map (locals are unique, so they cannot collide). What `Uses.analyze` returns
-/// as a known fact.
-pub fn module_counts(m: emela.core.Module) -> Map<emela.core.Local, u32> {
-    let counts: Map<emela.core.Local, u32> = Map.new()
-    for function in m.functions {
-        count_reads(function.body, mut counts)
-    }
-    counts
-}
-
 /// Adds one to the count of every read under `e`.
 ///
 /// Bindings are not visited: only `Expr.Var` is a read, and a binder is never an `Expr`. The walk
