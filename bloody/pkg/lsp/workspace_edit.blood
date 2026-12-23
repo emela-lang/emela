@@ -187,7 +187,8 @@ pub struct DeleteFile {
 }
 
 /// Writes the object `inner` (JSON text of an object) with `"key":"value"` as its first member.
-pub fn put_tagged(mut out: [u8], mut at: u64, key: str, value: str, inner: str) {
+pub fn put_tagged(mut out: [u8], mut at: u64, key: str, value: str, inner: str)
+    requires is_object_text(inner) {
     std.json.put(mut out, mut at, "{")
     std.json.put_str(mut out, mut at, key)
     std.json.put(mut out, mut at, ":")
@@ -200,6 +201,13 @@ pub fn put_tagged(mut out: [u8], mut at: u64, key: str, value: str, inner: str) 
     } else {
         std.json.put(mut out, mut at, "}")
     }
+}
+
+/// Whether `text` is shaped as one JSON object: `{`, then anything, then `}`, with whitespace
+/// around.
+priv fn is_object_text(text: str) -> bool {
+    let body: view str = text.trim_view()
+    body.starts_with("{") && body.ends_with("}")
 }
 
 /// Reads the string member `key` of the object at `start` without moving past the object.
