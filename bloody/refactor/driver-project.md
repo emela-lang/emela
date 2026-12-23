@@ -3,8 +3,11 @@
 Places in `emela/driver/project*.blood` where a Blood feature that Rust lacks would make the code
 easier to follow. Not done during the port, to keep it a port.
 
-- `DependencyRef.pome` is an index into `Dependencies.pomes`, and `root_names` and
-  `check_dependency_targets` index with it unchecked. A `requires` on the functions that take both
+- Done (`Dependencies.refs_in_range()`, ensured by `project_dependencies` and required by
+  `add_dependencies`; `root_names` requires `dependency_refs_below(refs, pomes.len())`;
+  `check_dependency_targets` only compares the indices, so it needs no contract):
+  `DependencyRef.pome` is an index into `Dependencies.pomes`, and `root_names` and
+  `check_dependency_targets` indexed with it unchecked. A `requires` on the functions that take both
   (every `r.pome < pomes.len()`), checked once where `project_dependencies` builds them, would state
   the invariant the Rust code keeps in a doc comment.
 - `check_compiler_version` compares `(u64, u64, u64)` tuples parsed by hand, with a copy of Rust's

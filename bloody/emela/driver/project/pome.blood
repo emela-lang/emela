@@ -12,7 +12,7 @@ namespace emela.driver
 ///
 /// `Pome.toml`, `Pome.lock` and the manifests of the Pomes are read through
 /// [[emela.driver.FileSystem]]; the cache is the fetcher's, on `std.sys.Fs`.
-pub fn project_dependencies(base: str, fetcher: emela.pome.fetch.Fetcher, tests: bool) -> Dependencies needs { FileSystem, emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { emela.pome.project.PomeError } {
+pub fn project_dependencies(base: str, fetcher: emela.pome.fetch.Fetcher, tests: bool) -> Dependencies needs { FileSystem, emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { emela.pome.project.PomeError } ensures { d => d.refs_in_range() } {
     let manifest_file = emela.resolve.path.join(base, PROJECT_FILE)
     let text = FileSystem.read_to_string(manifest_file) catch {
         IoError { message } => fail emela.pome.project.PomeError.Io("$manifest_file: $message")

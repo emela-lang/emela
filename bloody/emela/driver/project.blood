@@ -72,6 +72,33 @@ pub fn Dependencies.default() -> Dependencies {
     Dependencies {}
 }
 
+/// Whether every [[emela.driver.DependencyRef]] of `d` (of the project, of its
+/// `[dev-dependencies]` and of each Pome) names one of its `pomes`. The Rust code keeps this in a
+/// doc comment; here [[emela.driver.project_dependencies]] ensures it and
+/// [[emela.driver.add_dependencies]], which indexes with the references, requires it.
+pub fn Dependencies.refs_in_range(d: Dependencies) -> bool {
+    let count = d.pomes.len()
+    if !dependency_refs_below(d.project, count) || !dependency_refs_below(d.dev, count) {
+        return false
+    }
+    for p in d.pomes {
+        if !dependency_refs_below(p.dependencies, count) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether every reference of `refs` is an index below `count`.
+pub fn dependency_refs_below(refs: [DependencyRef], count: u64) -> bool {
+    for r in refs {
+        if r.pome >= count {
+            return false
+        }
+    }
+    true
+}
+
 @derive(Eq, Show)
 pub struct DependencyPome {
     /// The source path (`github.com/emela-lang/quince`).
@@ -98,7 +125,8 @@ pub struct DependencyPome {
 /// An entry of `[dependencies]`.
 @derive(Eq, Show)
 pub struct DependencyRef {
-    /// Index into the `pomes` of [[emela.driver.Dependencies]].
+    /// Index into the `pomes` of [[emela.driver.Dependencies]]
+    /// ([[emela.driver.Dependencies.refs_in_range]]).
     pub pome: u64
     /// The root name the depending side gives it (`module` of the entry).
     pub module: Option<str>
