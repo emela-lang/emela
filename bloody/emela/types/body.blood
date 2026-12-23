@@ -1963,11 +1963,3 @@ pub fn cap_effects_name(program: emela.resolve.hir.Program, tags: [Tag]) -> str 
     }
     std.text.join(names, " + ")
 }
-
-/// The value a stub of `body/` returns after its `assert false` (`TODO(port)`), for return types
-/// without a value at hand. Never returns: the `assert` before it traps. Removed once every
-/// function of `body/` is ported.
-pub fn body_port_stub<T>() -> T {
-    assert false
-    body_port_stub()
-}
