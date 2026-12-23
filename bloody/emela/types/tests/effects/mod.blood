@@ -1,0 +1,196 @@
+/// Snapshot tests for effect set inference (spec chapter 8, 9.2 to 9.5), handler checks, and the
+/// restrictions on `@external` and capability values (the Rust `tests/effects/mod.rs`).
+///
+/// `render_effects` prints, besides the `render_bodies` output (declared types and diagnostics),
+/// the expressions of `main.emel` with a non-empty R, in source order, as `expr: R`. A fn named
+/// `main` is checked as `main` (its R must be empty, spec 8.3).
+namespace emela.types.tests.effects
+
+pub fn render_effects(src: str) -> str needs { std.sys.Fs } {
+    render(src, false)
+}
+
+/// `render_effects` plus handler init E, `with` initialization orders, and layer expansions.
+pub fn render_handlers(src: str) -> str needs { std.sys.Fs } {
+    render(src, true)
+}
+
+/// Whether `def` is a definition of `main.emel` (the Rust closure `in_main`).
+pub fn in_main(program: emela.resolve.hir.Program, module: emela.resolve.ModuleId, def: emela.resolve.hir.DefId) -> bool {
+    program.def(def).module == emela.resolve.hir.DefModule.Source(module)
+}
+
+/// The source text of `range`.
+priv fn range_text(src: str, range: cst.TextRange) -> str {
+    src[range.start.to_u64()..range.end.to_u64()].clone()
+}
+
+/// Writes `--- R` and then the expressions of `module` with a non-empty R, as `expr: R`, sorted by
+/// start and then by end descending (the Rust stable `sort_by_key` on
+/// `(range.start(), Reverse(range.end()))`). Line breaks in the quoted source become spaces.
+pub fn write_rows(mut out: str, src: str, program: emela.resolve.hir.Program, types: emela.types.ProgramTypes, module: emela.resolve.ModuleId) {
+    // (start, end, position in `types.effects.ids()`, expr).
+    let rows: Vec<(u64, u64, u64, emela.resolve.hir.ExprId)> = []
+    let ids = types.effects.ids()
+    for i in 0..ids.len() {
+        let expr = ids[i]
+        let .Some(row) = types.effects.get_view(expr) else {
+            continue
+        }
+        if row.is_empty() {
+            continue
+        }
+        let span = program.expr(expr).span
+        if span.module == module {
+            rows.push((span.range.start.to_u64(), span.range.end.to_u64(), i, expr))
+        }
+    }
+    rows.sort_by { a, b =>
+        if a.0 != b.0 {
+            a.0.cmp(b.0)
+        } else if a.1 != b.1 {
+            b.1.cmp(a.1)
+        } else {
+            a.2.cmp(b.2)
+        }
+    }
+    out.push("--- R\n")
+    for r in rows {
+        let piece: str = src[r.0..r.1].clone()
+        let text: str = std.text.replace(piece, "\n", " ")
+        let .Some(row) = types.effects.get_view(r.3) else {
+            continue
+        }
+        out.push("$text: ${row.display_effects(types.ty_table.cons, [])}\n")
+    }
+}
+
+/// Writes one `name: type` line per fn of `main.emel`, or `name: <no type>`; with `locals`, each
+/// followed by its local variables' types as `  name: type`.
+pub fn write_fns(mut out: str, program: emela.resolve.hir.Program, types: emela.types.ProgramTypes, module: emela.resolve.ModuleId, locals: bool) {
+    for def in program.defs.ids() {
+        let data = program.def(def)
+        if !in_main(program, module, def) || data.kind != .Fn {
+            continue
+        }
+        match types.sigs.get(def) {
+            .Some(sig) => out.push("${data.name}: ${sig.scheme.display(types.ty_table.cons)}\n")
+            .None => out.push("${data.name}: <no type>\n")
+        }
+        if !locals {
+            continue
+        }
+        for local in types.locals.ids() {
+            if types.local_owner.get(local) == .Some(def) {
+                if types.locals.get_view(local) is .Some(ty) {
+                    out.push("  ${program.local(local).name}: ${ty.display(types.ty_table.cons)}\n")
+                }
+            }
+        }
+    }
+}
+
+/// Writes `handler H: use R` for each inferred handler of `main.emel`.
+pub fn write_handler_uses(mut out: str, program: emela.resolve.hir.Program, types: emela.types.ProgramTypes, module: emela.resolve.ModuleId) {
+    for def in types.handler_uses.ids() {
+        if !in_main(program, module, def) {
+            continue
+        }
+        if types.handler_uses.get_view(def) is .Some(row) {
+            out.push("handler ${program.def(def).name}: use ${row.display_effects(types.ty_table.cons, [])}\n")
+        }
+    }
+}
+
+priv fn render(src: str, handlers: bool) -> str needs { std.sys.Fs } {
+    let (program, module, resolve_diagnostics) = emela.types.tests.common.resolve_main(src)
+    let main: Option<emela.resolve.hir.DefId> = .None
+    let tests: Vec<emela.resolve.hir.DefId> = []
+    for def in program.defs.ids() {
+        if !in_main(program, module, def) {
+            continue
+        }
+        let data = program.def(def)
+        if main.is_none() && data.kind == .Fn && data.name == "main" {
+            main = .Some(def)
+        }
+        if data.name.starts_with("test_") {
+            tests.push(def)
+        }
+    }
+    let types = emela.types.check_program_with(program, emela.types.CheckOptions { main, tests })
+
+    let out = ""
+    write_fns(mut out, program, types, module, false)
+    write_handler_uses(mut out, program, types, module)
+    if handlers {
+        for def in types.handler_fails.ids() {
+            if !in_main(program, module, def) {
+                continue
+            }
+            if types.handler_fails.get_view(def) is .Some(row) && !row.is_empty() {
+                out.push("handler ${program.def(def).name}: init fails ${row.display(types.ty_table.cons)}\n")
+            }
+        }
+        for def in types.layers.ids() {
+            if !in_main(program, module, def) {
+                continue
+            }
+            let .Some(layer) = types.layers.get_view(def) else {
+                continue
+            }
+            let names: Vec<str> = []
+            for h in layer.handlers {
+                names.push(program.def(h).name.clone())
+            }
+            out.push("layer ${program.def(def).name}: [${std.text.join(names, ", ")}] use ${layer.uses.display_effects(types.ty_table.cons, [])}\n")
+        }
+        // The bundled std has withs of its own (`Std.Http.serve`); only main's are shown.
+        // (start, end, position in `types.with_handlers.ids()`, expr).
+        let withs: Vec<(u64, u64, u64, emela.resolve.hir.ExprId)> = []
+        let ids = types.with_handlers.ids()
+        for i in 0..ids.len() {
+            let span = program.expr(ids[i]).span
+            if span.module == module {
+                withs.push((span.range.start.to_u64(), span.range.end.to_u64(), i, ids[i]))
+            }
+        }
+        withs.sort_by { a, b =>
+            if a.0 != b.0 {
+                a.0.cmp(b.0)
+            } else {
+                a.2.cmp(b.2)
+            }
+        }
+        for w in withs {
+            let text: str = src[w.0..w.1].clone()
+            let head = rsfmt.trim(text.split("{")[0])
+            let .Some(hs) = types.with_handlers.get_view(w.3) else {
+                continue
+            }
+            let names: Vec<str> = []
+            for b in hs.binds {
+                names.push(match b.supplier {
+                    .Handler(h) => if program.label_base(b.effect.def).is_some() {
+                        "${program.def(b.effect.def).name} by ${program.def(h).name}"
+                    } else {
+                        program.def(h).name.clone()
+                    }
+                    .Effect(t) => "${program.def(b.effect.def).name} <- ${program.def(t.def).name}"
+                    .Member { member, .. } => "open ${program.def(member).name}"
+                })
+            }
+            let defaults = ""
+            for d in hs.defaults {
+                defaults.push(" ${program.def(d.0.def).name} from ${d.1}")
+            }
+            out.push("$head: init [${std.text.join(names, ", ")}]$defaults\n")
+        }
+    }
+    for d in resolve_diagnostics {
+        out.push("resolve: $d\n")
+    }
+    emela.types.tests.common.write_diagnostics(mut out, src, types.ty_table.cons, types.diags, module)
+    write_rows(mut out, src, program, types, module)
+    out
+}
