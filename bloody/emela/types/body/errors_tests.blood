@@ -1,0 +1,35 @@
+namespace emela.types
+
+/// A capability of the effect `0`, for the tests of `body/errors.blood`.
+priv fn errors_test_cap(i: u32) -> CapElem {
+    CapElem { id: .Quant(i), name: "any", tag: Tag.new(emela.resolve.hir.DefId.from_index(0)) }
+}
+
+test "occurs_outside_caps_skips_capabilities" {
+    let v = RowVar.from_index(3)
+    let w = RowVar.from_index(4)
+    assert occurs_outside_caps(Row.var(v), v)
+    assert !occurs_outside_caps(Row.var(w), v)
+    // Inside the error set of a function type in a type argument of a tag.
+    let f = Ty.func_sets([], UNIT, Row.var(v), Row.empty())
+    let tag = Tag.with_args(emela.resolve.hir.DefId.from_index(1), [f])
+    assert occurs_outside_caps(Row.of_tag(tag), v)
+    // Inside a capability type it does not count.
+    let cap_ty = Ty.cap([Tag.new(emela.resolve.hir.DefId.from_index(2))], Row.var(v))
+    let in_cap = Tag.with_args(emela.resolve.hir.DefId.from_index(1), [cap_ty.clone()])
+    assert !occurs_outside_caps(Row.of_tag(in_cap), v)
+    assert !ty_occurs_outside_caps(cap_ty, v)
+    let list: Ty = Ty.list(Ty.Set(.Effects, Row.var(v)))
+    assert ty_occurs_outside_caps(list, v)
+}
+
+test "caps_of_collects_capability_sets_and_function_effects" {
+    let a = errors_test_cap(0)
+    let b = errors_test_cap(1)
+    let uses = Row.one(.Cap(b))
+    let f = Ty.func_sets([], UNIT, Row.empty(), uses)
+    let cap_ty = Ty.cap([Tag.new(emela.resolve.hir.DefId.from_index(2))], Row.one(.Cap(a)))
+    let found: Vec<RowElem> = []
+    caps_of(Ty.tuple([cap_ty, f]), mut found)
+    assert found == [RowElem.Cap(errors_test_cap(0)), RowElem.Cap(errors_test_cap(1))]
+}
