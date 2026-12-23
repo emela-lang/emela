@@ -153,14 +153,15 @@ pub fn check(path: str, actual: str) needs { std.sys.Fs, std.r#test.Asserts } {
         return
     }
     let out = "target/snapshots/${base_name(path)}.actual"
-    try {
+    let saved = try {
         std.sys.Fs.make_dir_all("target/snapshots")?
         std.sys.write_text(out, got)?
+        "full output in ${out}"
     } catch {
-        std.sys.IoError { .. } => {}
+        std.sys.IoError { .. } => "could not write ${out}"
     }
     std.r#test.fail_msg(
-        "${base_name(path)}:${m.line} (full output in ${out})\n  want: ${m.want}\n  got:  ${m.got}",
+        "${base_name(path)}:${m.line} (${saved})\n  want: ${m.want}\n  got:  ${m.got}",
     )
 }
 
