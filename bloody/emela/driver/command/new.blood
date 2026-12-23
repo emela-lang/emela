@@ -89,7 +89,7 @@ priv fn new_check_name(last: str) fails { Diagnostic } {
     let root = emela.resolve.to_type_name(snake) catch {
         error => fail Diagnostic.error("`$last` cannot be a Pome name: $error").with_help("use lowercase letters, digits, `_` and `-`, starting with a letter")
     }
-    let core = for module in pending_core_sources() {
+    let core = for module in emela.core.core_sources() {
         if !module.0.contains(".") && module.0 == root {
             break true
         }
