@@ -68,6 +68,11 @@ fn main() {
   ends(none, show)
 
   dbg(Array.to_list(Array.sort_by(Array.from_list([(), (), ()]), |_, _| Greater)))
+  # The length is known only at run time, so nothing here is computed by the compiler.
+  units = Array.from_list(List.map(List.range(0, dbg(3)), |_| ()))
+  dbg(Array.to_list(Array.sort_by(units, |_, _| Greater)))
+  dbg(Array.to_list(Array.set(units, dbg(1), dbg(()))))
+  dbg(Array.to_list(Array.sort_by(units, |_, _| Less) |> Array.map(|_| 1)))
   sorted = Array.sort_by(vs, |a, b| Ord.compare(Float.floor(a.x), Float.floor(b.x)))
   dbg(walk(sorted, 0, "", show))
   dbg(walk(vs, 0, "", show))

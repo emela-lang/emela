@@ -497,6 +497,8 @@ impl<'m> Builder<'m> {
             }
             // Consumes the array (`heap::rc`); the value goes as an 8-byte word.
             ArraySet => {
+                // A `()` has no representation and is not among the arguments; its word is 0.
+                let value = args.get(2);
                 let agg = match &args[0] {
                     Operand::Var(v) => self.inline_array_elem(cx.f.vars[*v].ty).is_some(),
                     Operand::Const(_) => false,
@@ -504,14 +506,14 @@ impl<'m> Builder<'m> {
                 // A value held in locals is boxed for the call and the box is released after it;
                 // the array keeps its own reference (`array_set` dups it) or copies the slots
                 // (`array_set_agg`).
-                let boxed = match &args[2] {
-                    Operand::Var(v) => cx.aggregate(*v).is_some(),
-                    Operand::Const(_) => false,
+                let boxed = match value {
+                    Some(Operand::Var(v)) => cx.aggregate(*v).is_some(),
+                    Some(Operand::Const(_)) | None => false,
                 };
                 self.operand(cx, ins, &args[0]);
                 self.operand(cx, ins, &args[1]);
                 if boxed {
-                    let Operand::Var(v) = &args[2] else {
+                    let Some(Operand::Var(v)) = value else {
                         unreachable!()
                     };
                     let v = *v;
@@ -544,7 +546,7 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, dst, Repr::Ref);
                     return;
                 }
-                match Self::operand_repr(cx.f, &args[2]) {
+                match value.map_or(Repr::Void, |v| Self::operand_repr(cx.f, v)) {
                     Repr::I32 | Repr::Ref => {
                         self.operand(cx, ins, &args[2]);
                         ins.i64_extend_i32_u();

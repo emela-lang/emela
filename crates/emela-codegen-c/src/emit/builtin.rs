@@ -160,7 +160,11 @@ impl Emitter<'_> {
                 }
                 None => {
                     let refs = self.elem_refs(f, args, &a[0]);
-                    let value = self.word(f, &args[2]);
+                    // A `()` has no representation and is not among the arguments.
+                    let value = match args.get(2) {
+                        Some(value) => self.word(f, value),
+                        None => word_of(Repr::Void, "0"),
+                    };
                     let slow = call("em_array_set", [a[0].clone(), a[1].clone(), value.clone()]);
                     match dst {
                         // Scalar elements own nothing, so the write in place is one store.
