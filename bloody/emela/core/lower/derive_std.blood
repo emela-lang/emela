@@ -1,0 +1,736 @@
+/// The derived impls of Encode, Decode and ObjectKey (`Std.Dynamic`) and Shaped (`Std.Shape`)
+/// (`[trait.derive]`).
+///
+/// Unlike the derived Eq, Ord and Show, which monomorphization generates per type
+/// (`mono/derive.blood`), these are generic IR functions made here and put in `Module.dispatch`
+/// like written impls: `impl Tree[A: Encode]: Encode` becomes a function with one type parameter,
+/// and monomorphization copies it per type. Their bodies only construct and take apart values of
+/// the type, compare strings, and call functions: the trait functions for the fields
+/// (`Encode.to_dynamic[A]`), and functions of std whose names start with `derived_`
+/// (`Std.Dynamic.derived_field`). Those take no functions, so no function value, set type
+/// argument or evidence table appears here; what each derivation does to a value is written in
+/// Emela in std, and only the walk over the fields, the keys and the tags is the compiler's.
+///
+/// - Encode of a type is an object of its fields by key, each written by `Encode.to_field` and
+///   left out when that gives None; of an enum, the variant with its tag and contents (an object
+///   written in the same way, Items, or none).
+/// - Decode reads the fields in declaration order: a present key by `Decode.from_dynamic`, a
+///   missing one by `Decode.from_absent` (in `derived_field`). `from_dynamic` stops at the first
+///   failure. `from_dynamic_all` reads each part into an `Attempt`, fails with the failures of all
+///   of them if any failed, and otherwise constructs the value. An enum first reads its tag, and a
+///   variant with positional contents first checks the number of items.
+/// - ObjectKey of an enum whose variants have no contents writes and reads the tags; of a type
+///   with one field, it goes through the ObjectKey of that field. The type checker rejects other
+///   forms (E3311).
+/// - Shaped is `Ref(name)` if `name` is in `visiting`, and otherwise a Record or Variants whose
+///   fields are read with `name` added to `visiting`: what `Std.Shape.visit` gives.
+///
+/// [[emela.core.lower.Lookups]] is defined in `lower.blood` (it is a field of `Lowerer`).
+namespace emela.core.lower
+
+priv const DYNAMIC: str = "Std.Dynamic"
+priv const SHAPE: str = "Std.Shape"
+
+/// A constructor of a deriving type: its fields with their types (the type parameters of the type
+/// as `Type.Param`) and keys, and its tag.
+priv struct Ctor {
+    ctor: emela.core.CtorRef
+    tag: str
+    fields: Vec<(str, emela.core.TypeId)>
+    /// Named fields (or a type's), as opposed to positional contents.
+    named: bool
+}
+
+/// The type a derived impl is for.
+priv struct Deriving {
+    /// `Self`, with the type's parameters as `Type.Param`.
+    ty: emela.core.TypeId
+    /// The name of the type (`Tree`).
+    name: str
+    /// The number of type parameters.
+    params: u64
+    /// An enum, as opposed to a type or an error (a type with one constructor).
+    is_enum: bool
+    ctors: Vec<Ctor>
+}
+
+/// The trait function a derived impl defines.
+@derive(Copy, Eq)
+priv enum Op {
+    Encode
+    Decode
+    DecodeAll
+    ToKey
+    FromKey
+    Shape
+}
+
+/// The derived impls of the trait function `def` of the derivable trait `trait_def` of std
+/// (`Encode.to_dynamic` and the others), as `Dispatch.impls` entries. Empty for a trait function
+/// the derivations leave to its default (`Shaped.shape`) and for other traits.
+pub fn Lowerer.std_derived_impls(mut cx: Lowerer, def: emela.resolve.hir.DefId, trait_def: emela.resolve.hir.DefId) -> Vec<(emela.core.TypeId, emela.core.FnId)> {
+    let .Some(trait_name) = emela.types.derivable(cx.hir, trait_def) else {
+        return []
+    }
+    let fn_name: str = cx.hir.def(def).name.clone()
+    let .Some(op) = derived_op(trait_name, fn_name) else {
+        return []
+    }
+    let out: Vec<(emela.core.TypeId, emela.core.FnId)> = []
+    let tys = cx.types.traits.derived_of(trait_def)
+    tys.sort()
+    for ty_def in tys {
+        let .Some(deriving) = cx.deriving(trait_def, ty_def) else {
+            continue
+        }
+        let f = cx.derived_fn(op, def, trait_name, fn_name, deriving)
+        out.push((deriving.ty, f))
+    }
+    out
+}
+
+/// The derived trait function named `fn_name` of the trait `trait_name`.
+priv fn derived_op(trait_name: str, fn_name: str) -> Option<Op> {
+    if trait_name == "Encode" && fn_name == "to_dynamic" {
+        return .Some(.Encode)
+    }
+    if trait_name == "Decode" && fn_name == "from_dynamic" {
+        return .Some(.Decode)
+    }
+    if trait_name == "Decode" && fn_name == "from_dynamic_all" {
+        return .Some(.DecodeAll)
+    }
+    if trait_name == "ObjectKey" && fn_name == "to_key" {
+        return .Some(.ToKey)
+    }
+    if trait_name == "ObjectKey" && fn_name == "from_key" {
+        return .Some(.FromKey)
+    }
+    if trait_name == "Shaped" && fn_name == "shape_in" {
+        return .Some(.Shape)
+    }
+    .None
+}
+
+/// The type `ty_def` with its constructors, keys and tags.
+priv fn Lowerer.deriving(mut cx: Lowerer, trait_def: emela.resolve.hir.DefId, ty_def: emela.resolve.hir.DefId) -> Option<Deriving> {
+    let .Some(derived) = cx.types.traits.derived(trait_def, ty_def) else {
+        return .None
+    }
+    let self_ty: emela.types.Ty = derived.head.self_ty.clone()
+    let n_params = derived.head.params.len()
+    let ty = cx.ty(self_ty)
+    let ctors: Vec<emela.resolve.hir.DefId> = []
+    let tags: Vec<Option<str>> = []
+    let is_enum = false
+    match cx.hir.item(ty_def) {
+        .Some(item) => match item {
+            .Type(t) => {
+                if t.ctor is .Some(c) {
+                    ctors.push(c)
+                }
+            }
+            .Enum(e) => {
+                ctors = e.variants.clone()
+                tags = e.tags.clone()
+                is_enum = true
+            }
+            .Error(_) => ctors.push(ty_def)
+            _ => return .None
+        }
+        .None => return .None
+    }
+    // A host type has no constructor (E3308 rejects deriving for it).
+    if ctors.is_empty() && !is_enum {
+        return .None
+    }
+    let out: Vec<Ctor> = []
+    for i in 0..ctors.len() {
+        let ctor = ctors[i]
+        let param_tys: Vec<emela.types.Ty> = ctor_param_tys(cx.types, ctor)
+        let field_tys: Vec<emela.core.TypeId> = []
+        for t in param_tys {
+            field_tys.push(cx.ty(t))
+        }
+        let (named, keys) = field_keys(cx.hir, ctor)
+        let tag: str = match tags.get_cloned(i) {
+            .Some(.Some(t)) => t
+            _ => cx.hir.def(ctor).name.clone()
+        }
+        let .Some(ctor_ref) = cx.ctors.get(ctor) else {
+            return .None
+        }
+        // The Rust `zip`: as many fields as the shorter of the two.
+        let fields: Vec<(str, emela.core.TypeId)> = []
+        for j in 0..std.num.min(keys.len(), field_tys.len()) {
+            fields.push((keys[j].clone(), field_tys[j]))
+        }
+        out.push(Ctor { ctor: ctor_ref, tag, fields, named: named || !is_enum })
+    }
+    .Some(Deriving { ty, name: cx.hir.def(ty_def).name.clone(), params: n_params, is_enum, ctors: out })
+}
+
+/// The parameter types of the constructor `ctor`'s signature (its fields), copied.
+priv fn ctor_param_tys(types: emela.types.ProgramTypes, ctor: emela.resolve.hir.DefId) -> Vec<emela.types.Ty> {
+    let .Some(sig) = types.sigs.get(ctor) else {
+        return []
+    }
+    match sig.scheme.ty {
+        .Fn(f) => f.view().params.clone()
+        _ => []
+    }
+}
+
+/// Whether the constructor `ctor` has named fields (or none), and the keys of its fields: the
+/// `@key` or the name of a named field, the index of a positional one.
+priv fn field_keys(hir: emela.resolve.hir.Program, ctor: emela.resolve.hir.DefId) -> (bool, Vec<str>) {
+    let keys: Vec<str> = []
+    let fields: Option<view emela.resolve.hir.Fields> = match hir.item(ctor) {
+        .Some(item) => match item {
+            .Ctor(c) => .Some(c.fields)
+            .Error(e) => .Some(e.fields)
+            _ => .None
+        }
+        .None => .None
+    }
+    let .Some(fields) = fields else {
+        return (true, keys)
+    }
+    match fields {
+        .None => (true, keys)
+        .Named(fs) => {
+            for f in fs {
+                keys.push(f.key.clone() ?? f.name.clone())
+            }
+            (true, keys)
+        }
+        .Positional(ts) => {
+            for i in 0..ts.len() {
+                keys.push("$i")
+            }
+            (false, keys)
+        }
+    }
+}
+
+/// Declares and defines the derived impl function of `op` for `d`.
+priv fn Lowerer.derived_fn(mut cx: Lowerer, op: Op, trait_fn: emela.resolve.hir.DefId, trait_name: str, fn_name: str, d: Deriving) -> emela.core.FnId {
+    let base = "${d.name}: $trait_name.$fn_name"
+    for i in cx.derive_std.named..cx.module.functions.len() {
+        let name: str = cx.module.functions[i].name.clone()
+        let _ = cx.derive_std.names.insert(name)
+    }
+    let name: str = base.clone()
+    let i: u64 = 2
+    while cx.derive_std.names.contains(name) {
+        name = "$base#$i"
+        i += 1
+    }
+    let f = cx.module.declare(name, false)
+    let _ = cx.derive_std.names.insert(name)
+    cx.derive_std.named = cx.module.functions.len()
+    let dynamic = cx.std_type(DYNAMIC, "Dynamic", [])
+    let params: Vec<emela.core.Local> = []
+    let ret = emela.core.TypeId.ANY
+    let body = emela.core.Expr.unit()
+    match op {
+        .Encode => {
+            let x = cx.module.local("self", d.ty)
+            body = cx.encode(trait_fn, d, x)
+            params = [x]
+            ret = dynamic
+        }
+        .Decode | .DecodeAll => {
+            let v = cx.module.local("d", dynamic)
+            body = if op == Op.Decode { cx.decode(d, v) } else { cx.decode_all(d, v) }
+            params = [v]
+            ret = d.ty
+        }
+        .ToKey => {
+            let x = cx.module.local("self", d.ty)
+            body = cx.derive_to_key(trait_fn, d, x)
+            params = [x]
+            ret = emela.core.TypeId.STRING
+        }
+        .FromKey => {
+            let k = cx.module.local("key", emela.core.TypeId.STRING)
+            body = cx.derive_from_key(trait_fn, d, k)
+            params = [k]
+            ret = d.ty
+        }
+        .Shape => {
+            let option = cx.module.option_enum()
+            let proxy_ty = cx.module.intern(emela.core.Type.Enum(option, [d.ty]))
+            let strings = cx.module.list(emela.core.TypeId.STRING)
+            let proxy = cx.module.local("proxy", proxy_ty)
+            let visiting = cx.module.local("visiting", strings)
+            body = cx.shape(trait_fn, d, visiting)
+            ret = cx.std_type(SHAPE, "Shape", [])
+            params = [proxy, visiting]
+        }
+    }
+    cx.module.define(f, params, ret, body)
+    cx.module.functions[f.index()].type_params = d.params
+    cx.module.functions[f.index()].fails = op == Op.Decode || op == Op.DecodeAll || op == Op.FromKey
+    f
+}
+
+// ---- Encode ----
+
+/// Named fields are written through `Encode.to_field`, and `derived_object` leaves out those that
+/// give None; positional contents through `Encode.to_dynamic`.
+priv fn Lowerer.encode(mut cx: Lowerer, to_dynamic: emela.resolve.hir.DefId, d: Deriving, x: emela.core.Local) -> emela.core.Expr {
+    let dynamic = cx.std_type(DYNAMIC, "Dynamic", [])
+    let option = cx.module.option_enum()
+    let field_ty = cx.module.intern(emela.core.Type.Enum(option, [dynamic]))
+    let pair = cx.module.tuple([emela.core.TypeId.STRING, field_ty])
+    let to_field_found = cx.std_def(DYNAMIC, "to_field", emela.resolve.hir.DefKind.TraitFn)
+    // `Std.Dynamic.Encode.to_field`, which derived impls call, is missing.
+    assert to_field_found.is_some()
+    let to_field = to_field_found ?? to_dynamic
+    cx.match_ctors(d, x, CtorBody.Encode { to_dynamic, to_field, dynamic, pair })
+}
+
+/// The arm of `c` in [[emela.core.lower.Lowerer.encode]] (the closure of the Rust function).
+priv fn Lowerer.encode_ctor(mut cx: Lowerer, to_dynamic: emela.resolve.hir.DefId, to_field: emela.resolve.hir.DefId, dynamic: emela.core.TypeId, pair: emela.core.TypeId, d: Deriving, c: Ctor, xs: [emela.core.Local]) -> emela.core.Expr {
+    let n = std.num.min(c.fields.len(), xs.len())
+    let contents: emela.core.Expr = if c.named {
+        let pairs: Vec<emela.core.Expr> = []
+        for j in 0..n {
+            let (key, t) = c.fields[j]
+            let v = cx.trait_call(to_field, t, [.Var(xs[j])])
+            pairs.push(.Tuple([string(key), v]))
+        }
+        let list = emela.core.Expr.List { elem: pair, elems: pairs, tail: .None }
+        cx.std_call(DYNAMIC, "derived_object", [], [list])
+    } else {
+        let values: Vec<emela.core.Expr> = []
+        for j in 0..n {
+            let (_, t) = c.fields[j]
+            values.push(cx.trait_call(to_dynamic, t, [.Var(xs[j])]))
+        }
+        let list = emela.core.Expr.List { elem: dynamic, elems: values, tail: .None }
+        cx.std_call(DYNAMIC, "derived_items", [], [list])
+    }
+    if !d.is_enum {
+        contents
+    } else if c.fields.is_empty() {
+        cx.std_call(DYNAMIC, "derived_unit_variant", [], [string(c.tag)])
+    } else {
+        cx.std_call(DYNAMIC, "derived_variant", [], [string(c.tag), contents])
+    }
+}
+
+// ---- Decode ----
+
+priv fn Lowerer.decode(mut cx: Lowerer, d: Deriving, v: emela.core.Local) -> emela.core.Expr {
+    if !d.is_enum {
+        let c = d.ctors[0]
+        let args: Vec<emela.core.Expr> = []
+        for (key, t) in c.fields {
+            args.push(cx.std_call(DYNAMIC, "derived_field", [t], [var(v), string(key)]))
+        }
+        return cx.construct(d, c, args)
+    }
+    let tag = cx.std_call(DYNAMIC, "tag", [], [var(v)])
+    cx.by_tag(d, tag, "derived_unknown_tag", TagBody.Decode(v))
+}
+
+/// The value of the variant `c` in [[emela.core.lower.Lowerer.decode]] (the closure of the Rust
+/// function).
+priv fn Lowerer.decode_variant(mut cx: Lowerer, d: Deriving, c: Ctor, v: emela.core.Local) -> emela.core.Expr {
+    if c.named {
+        let args: Vec<emela.core.Expr> = []
+        for (key, t) in c.fields {
+            args.push(cx.std_call(DYNAMIC, "derived_contents_field", [t], [var(v), string(key)]))
+        }
+        return cx.construct(d, c, args)
+    }
+    let n = int(c.fields.len())
+    let check = cx.std_call(DYNAMIC, "derived_contents_items", [], [var(v), n])
+    let args: Vec<emela.core.Expr> = []
+    for i in 0..c.fields.len() {
+        let (_, t) = c.fields[i]
+        args.push(cx.std_call(DYNAMIC, "derived_contents_index", [t], [var(v), int(i)]))
+    }
+    let value = cx.construct(d, c, args)
+    cx.then(check, value)
+}
+
+priv fn Lowerer.decode_all(mut cx: Lowerer, d: Deriving, v: emela.core.Local) -> emela.core.Expr {
+    if !d.is_enum {
+        let c = d.ctors[0]
+        let parts: Vec<(emela.core.TypeId, emela.core.Expr)> = []
+        for (key, t) in c.fields {
+            let read = cx.std_call(DYNAMIC, "derived_field_all", [t], [var(v), string(key)])
+            parts.push((t, read))
+        }
+        let value = cx.all_or_fail(d, c, parts)
+        return cx.check_fields(c, "derived_fields_all", v, value)
+    }
+    let tag = cx.std_call(DYNAMIC, "derived_tag_all", [], [var(v)])
+    cx.by_tag(d, tag, "derived_unknown_tag_all", TagBody.DecodeAll(v))
+}
+
+/// The value of the variant `c` in [[emela.core.lower.Lowerer.decode_all]] (the closure of the
+/// Rust function).
+priv fn Lowerer.decode_all_variant(mut cx: Lowerer, d: Deriving, c: Ctor, v: emela.core.Local) -> emela.core.Expr {
+    if c.named {
+        let parts: Vec<(emela.core.TypeId, emela.core.Expr)> = []
+        for (key, t) in c.fields {
+            let read = cx.std_call(DYNAMIC, "derived_contents_field_all", [t], [var(v), string(key)])
+            parts.push((t, read))
+        }
+        let value = cx.all_or_fail(d, c, parts)
+        return cx.check_fields(c, "derived_contents_fields_all", v, value)
+    }
+    let n = int(c.fields.len())
+    let check = cx.std_call(DYNAMIC, "derived_contents_items_all", [], [var(v), n])
+    let parts: Vec<(emela.core.TypeId, emela.core.Expr)> = []
+    for i in 0..c.fields.len() {
+        let (_, t) = c.fields[i]
+        let read = cx.std_call(DYNAMIC, "derived_contents_index_all", [t], [var(v), int(i)])
+        parts.push((t, read))
+    }
+    let value = cx.all_or_fail(d, c, parts)
+    cx.then(check, value)
+}
+
+/// `check(v); value` when `c` has fields: `check` fails once if `v` (or the contents of the
+/// variant `v`) is not Fields, instead of once per field.
+priv fn Lowerer.check_fields(mut cx: Lowerer, c: Ctor, check: str, v: emela.core.Local, move value: emela.core.Expr) -> emela.core.Expr {
+    if c.fields.is_empty() {
+        return value
+    }
+    let checked = cx.std_call(DYNAMIC, check, [], [var(v)])
+    cx.then(checked, value)
+}
+
+/// Reads every part into an `Attempt` in order, fails with all their failures if any failed
+/// (`derived_check`), and otherwise constructs `c` from their values.
+priv fn Lowerer.all_or_fail(mut cx: Lowerer, d: Deriving, c: Ctor, move parts: Vec<(emela.core.TypeId, emela.core.Expr)>) -> emela.core.Expr {
+    if parts.is_empty() {
+        return cx.construct(d, c, [])
+    }
+    let locals: Vec<(emela.core.Local, emela.core.TypeId)> = []
+    let reads: Vec<emela.core.Expr> = []
+    parts.reverse()
+    while (try parts.pop()).ok() is .Some(part) {
+        let (t, read) = move part
+        let attempt = cx.std_type(DYNAMIC, "Attempt", [t])
+        let a = cx.module.local("a", attempt)
+        locals.push((a, t))
+        reads.push(read)
+    }
+    let error = cx.std_type(DYNAMIC, "DecodeError", [])
+    let errors_ty = cx.module.list(error)
+    let errors: Vec<emela.core.Expr> = []
+    for (a, t) in locals {
+        errors.push(cx.std_call(DYNAMIC, "errors_of", [t], [var(a)]))
+    }
+    let list = emela.core.Expr.List { elem: errors_ty, elems: errors, tail: .None }
+    let check = cx.std_call(DYNAMIC, "derived_check", [], [list])
+    let args: Vec<emela.core.Expr> = []
+    for (a, t) in locals {
+        args.push(cx.std_call(DYNAMIC, "derived_decoded", [t], [var(a)]))
+    }
+    let value = cx.construct(d, c, args)
+    let body = cx.then(check, value)
+    let i = locals.len()
+    while (try reads.pop()).ok() is .Some(read) {
+        i -= 1
+        let (a, _) = locals[i]
+        body = .Let { var: a, value: read, body }
+    }
+    body
+}
+
+// ---- ObjectKey ----
+
+priv fn Lowerer.derive_to_key(mut cx: Lowerer, to_key: emela.resolve.hir.DefId, d: Deriving, x: emela.core.Local) -> emela.core.Expr {
+    cx.match_ctors(d, x, CtorBody.ToKey(to_key))
+}
+
+/// The arm of `c` in [[emela.core.lower.Lowerer.derive_to_key]] (the closure of the Rust
+/// function).
+priv fn Lowerer.to_key_ctor(mut cx: Lowerer, to_key: emela.resolve.hir.DefId, d: Deriving, c: Ctor, xs: [emela.core.Local]) -> emela.core.Expr {
+    // A type with one field (E3311 rejects the other forms).
+    if !d.is_enum && !c.fields.is_empty() && !xs.is_empty() {
+        let (_, t) = c.fields[0]
+        return cx.trait_call(to_key, t, [.Var(xs[0])])
+    }
+    string(c.tag)
+}
+
+priv fn Lowerer.derive_from_key(mut cx: Lowerer, from_key: emela.resolve.hir.DefId, d: Deriving, k: emela.core.Local) -> emela.core.Expr {
+    if !d.is_enum {
+        let c = d.ctors[0]
+        let args: Vec<emela.core.Expr> = []
+        for (_, t) in c.fields {
+            args.push(cx.trait_call(from_key, t, [var(k)]))
+        }
+        return cx.construct(d, c, args)
+    }
+    cx.by_tag(d, var(k), "derived_unknown_key", TagBody.FromKey)
+}
+
+// ---- Shaped ----
+
+priv fn Lowerer.shape(mut cx: Lowerer, shape_in: emela.resolve.hir.DefId, d: Deriving, visiting: emela.core.Local) -> emela.core.Expr {
+    let name_ty = emela.core.TypeId.STRING
+    let name: emela.core.Expr = if d.params == 0 {
+        string(d.name)
+    } else {
+        let shape = cx.std_type(SHAPE, "Shape", [])
+        let args: Vec<emela.core.Expr> = []
+        for i in 0..d.params {
+            let p = cx.module.type_param(i)
+            args.push(cx.field_shape(shape_in, p, visiting))
+        }
+        let list = emela.core.Expr.List { elem: shape, elems: args, tail: .None }
+        cx.std_call(SHAPE, "generic_name", [], [string(d.name), list])
+    }
+    let n = cx.module.local("name", name_ty)
+    let strings = cx.module.list(emela.core.TypeId.STRING)
+    let inner = cx.module.local("visiting", strings)
+    let build: emela.core.Expr = if d.is_enum {
+        let variant = cx.std_type(SHAPE, "Variant", [])
+        let variants: Vec<emela.core.Expr> = []
+        for c in d.ctors {
+            variants.push(cx.shape_variant(shape_in, c, inner))
+        }
+        let list = emela.core.Expr.List { elem: variant, elems: variants, tail: .None }
+        cx.std_call(SHAPE, "derived_variants", [], [var(n), list])
+    } else {
+        let fields = cx.shape_fields(shape_in, d.ctors[0], inner)
+        cx.std_call(SHAPE, "derived_record", [], [var(n), fields])
+    }
+    let enter = cx.std_call(SHAPE, "derived_enter", [], [var(n), var(visiting)])
+    let visited = cx.std_call(SHAPE, "derived_visited", [], [var(n), var(visiting)])
+    let reference = cx.std_call(SHAPE, "derived_ref", [], [var(n)])
+    emela.core.Expr.Let {
+        var: n
+        value: name
+        body: .If { cond: visited, then: reference, else_: .Let { var: inner, value: enter, body: build } }
+    }
+}
+
+/// The `Variant` of `c` in [[emela.core.lower.Lowerer.shape]] (the closure of the Rust function).
+priv fn Lowerer.shape_variant(mut cx: Lowerer, shape_in: emela.resolve.hir.DefId, c: Ctor, inner: emela.core.Local) -> emela.core.Expr {
+    if c.fields.is_empty() {
+        return cx.std_call(SHAPE, "derived_no_fields", [], [string(c.tag)])
+    }
+    if c.named {
+        let fields = cx.shape_fields(shape_in, c, inner)
+        return cx.std_call(SHAPE, "derived_named_fields", [], [string(c.tag), fields])
+    }
+    let shape = cx.std_type(SHAPE, "Shape", [])
+    let shapes: Vec<emela.core.Expr> = []
+    for (_, t) in c.fields {
+        shapes.push(cx.field_shape(shape_in, t, inner))
+    }
+    let list = emela.core.Expr.List { elem: shape, elems: shapes, tail: .None }
+    cx.std_call(SHAPE, "derived_positional_fields", [], [string(c.tag), list])
+}
+
+/// `[Field(key, shape), ...]` of the named fields of `c`.
+priv fn Lowerer.shape_fields(mut cx: Lowerer, shape_in: emela.resolve.hir.DefId, c: Ctor, visiting: emela.core.Local) -> emela.core.Expr {
+    let field = cx.std_type(SHAPE, "Field", [])
+    let fields: Vec<emela.core.Expr> = []
+    for (key, t) in c.fields {
+        let shape = cx.field_shape(shape_in, t, visiting)
+        fields.push(cx.std_call(SHAPE, "derived_field", [], [string(key), shape]))
+    }
+    emela.core.Expr.List { elem: field, elems: fields, tail: .None }
+}
+
+/// `Shaped.shape_in(None: Option[t], visiting)`.
+priv fn Lowerer.field_shape(mut cx: Lowerer, shape_in: emela.resolve.hir.DefId, t: emela.core.TypeId, visiting: emela.core.Local) -> emela.core.Expr {
+    let proxy = cx.std_call(SHAPE, "derived_proxy", [t], [])
+    cx.trait_call(shape_in, t, [proxy, var(visiting)])
+}
+
+// ---- Parts ----
+
+/// What [[emela.core.lower.Lowerer.match_ctors]] makes of each constructor (the Rust closure
+/// argument: a closure taking `mut cx` cannot be given a view of a constructor, since the checker
+/// assumes `cx` may keep it).
+@derive(Copy)
+priv enum CtorBody {
+    /// [[emela.core.lower.Lowerer.encode_ctor]].
+    Encode { to_dynamic: emela.resolve.hir.DefId, to_field: emela.resolve.hir.DefId, dynamic: emela.core.TypeId, pair: emela.core.TypeId }
+    /// [[emela.core.lower.Lowerer.to_key_ctor]] with the trait function `to_key`.
+    ToKey(emela.resolve.hir.DefId)
+}
+
+/// What [[emela.core.lower.Lowerer.by_tag]] makes of each variant (the Rust closure argument; see
+/// [[emela.core.lower.CtorBody]]).
+@derive(Copy)
+priv enum TagBody {
+    /// [[emela.core.lower.Lowerer.decode_variant]] of the local `d`.
+    Decode(emela.core.Local)
+    /// [[emela.core.lower.Lowerer.decode_all_variant]] of the local `d`.
+    DecodeAll(emela.core.Local)
+    /// The variant without contents.
+    FromKey
+}
+
+/// `match x { C(xs..) -> body(c, xs) ... }` over the constructors of `d`.
+priv fn Lowerer.match_ctors(mut cx: Lowerer, d: Deriving, x: emela.core.Local, body: CtorBody) -> emela.core.Expr {
+    let arms: Vec<emela.core.Arm> = []
+    for c in d.ctors {
+        let xs: Vec<emela.core.Local> = []
+        for (_, t) in c.fields {
+            xs.push(cx.module.local("x", t))
+        }
+        let made: emela.core.Expr = match body {
+            .Encode { to_dynamic, to_field, dynamic, pair } => cx.encode_ctor(to_dynamic, to_field, dynamic, pair, d, c, xs)
+            .ToKey(to_key) => cx.to_key_ctor(to_key, d, c, xs)
+        }
+        let fields: Vec<emela.core.Pat> = []
+        for l in xs {
+            fields.push(.Bind(l))
+        }
+        arms.push(emela.core.Arm { pat: .Ctor { ctor: c.ctor, fields }, guard: .None, body: made })
+    }
+    emela.core.Expr.Match { scrutinee: .Var(x), arms }
+}
+
+/// `if tag == "A" { a } else if ... else unknown[Self]("one of A, B", tag)`, with `tag` evaluated
+/// once. `unknown` is the function of `Std.Dynamic` that fails for a tag that names no variant.
+priv fn Lowerer.by_tag(mut cx: Lowerer, d: Deriving, move tag: emela.core.Expr, unknown: str, variant: TagBody) -> emela.core.Expr {
+    let t = cx.module.local("tag", emela.core.TypeId.STRING)
+    let tags: Vec<str> = []
+    for c in d.ctors {
+        tags.push(c.tag.clone())
+    }
+    let expected = "one of ${std.text.join(tags, ", ")}"
+    let body = cx.std_call(DYNAMIC, unknown, [d.ty], [string(expected), var(t)])
+    let i = d.ctors.len()
+    while i > 0 {
+        i -= 1
+        let c = d.ctors[i]
+        let then: emela.core.Expr = match variant {
+            .Decode(v) => cx.decode_variant(d, c, v)
+            .DecodeAll(v) => cx.decode_all_variant(d, c, v)
+            .FromKey => cx.construct(d, c, [])
+        }
+        body = .If {
+            cond: .Binary { op: .Eq, ty: .String, lhs: var(t), rhs: string(c.tag) }
+            then
+            else_: body
+        }
+    }
+    emela.core.Expr.Let { var: t, value: tag, body }
+}
+
+/// The value of `c` of `d` from its fields.
+priv fn Lowerer.construct(mut cx: Lowerer, d: Deriving, c: Ctor, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    let ty_args: Vec<emela.core.TypeId> = []
+    for i in 0..d.params {
+        ty_args.push(cx.module.type_param(i))
+    }
+    emela.core.Expr.Ctor { ctor: c.ctor, ty_args, args }
+}
+
+/// `first; then`, with `first` of type `()`.
+priv fn Lowerer.then(mut cx: Lowerer, move first: emela.core.Expr, move then: emela.core.Expr) -> emela.core.Expr {
+    let unit = cx.module.local("checked", emela.core.TypeId.UNIT)
+    emela.core.Expr.Let { var: unit, value: first, body: then }
+}
+
+/// A call of the trait function `def` for `Self` = `ty`.
+priv fn Lowerer.trait_call(mut cx: Lowerer, def: emela.resolve.hir.DefId, ty: emela.core.TypeId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    cx.derived_call(def, [ty], args)
+}
+
+/// A call of the function `name` of the std module `module`.
+priv fn Lowerer.std_call(mut cx: Lowerer, module: str, name: str, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    let found = cx.std_def(module, name, emela.resolve.hir.DefKind.Fn)
+    // `module.name`, which derived impls call, is missing.
+    assert found.is_some()
+    let .Some(def) = found else {
+        return emela.core.Expr.unit()
+    }
+    cx.derived_call(def, ty_args, args)
+}
+
+priv fn Lowerer.derived_call(mut cx: Lowerer, def: emela.resolve.hir.DefId, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    // Derived impls call no function with effects.
+    assert !cx.takes_ev(def)
+    let f = cx.fn_id(def, 0)
+    emela.core.Expr.Call { callee: .Direct { f, ty_args }, args, fails: cx.declared_fails(def), suspends: false }
+}
+
+/// The type `name` of the std module `module` with the type arguments `args`.
+priv fn Lowerer.std_type(mut cx: Lowerer, module: str, name: str, move args: Vec<emela.core.TypeId>) -> emela.core.TypeId {
+    let def: Option<emela.resolve.hir.DefId> = cx.std_def(module, name, emela.resolve.hir.DefKind.Type)
+    if def.is_none() {
+        def = cx.std_def(module, name, emela.resolve.hir.DefKind.Enum)
+    }
+    if def.is_none() {
+        def = cx.std_def(module, name, emela.resolve.hir.DefKind.Error)
+    }
+    let id: Option<emela.core.EnumId> = match def {
+        .Some(d) => cx.enums.get(d)
+        .None => .None
+    }
+    // `module.name`, which derived impls use, is missing.
+    assert id.is_some()
+    let .Some(id) = id else {
+        return emela.core.TypeId.ANY
+    }
+    cx.module.intern(emela.core.Type.Enum(id, args))
+}
+
+/// The definition `name` of kind `kind` in the bundled module `module` (`DYNAMIC` or `SHAPE`).
+priv fn Lowerer.std_def(mut cx: Lowerer, module: str, name: str, kind: emela.resolve.hir.DefKind) -> Option<emela.resolve.hir.DefId> {
+    if cx.derive_std.defs.is_none() {
+        cx.derive_std.defs = .Some(std_defs(cx.hir))
+    }
+    match cx.derive_std.defs {
+        .Some(defs) => defs.lookup((module.clone(), name.clone(), kind))
+        .None => .None
+    }
+}
+
+/// The definitions of the bundled modules `DYNAMIC` and `SHAPE` by (module, name, kind); the
+/// first one wins.
+priv fn std_defs(hir: emela.resolve.hir.Program) -> Map<(str, str, emela.resolve.hir.DefKind), emela.resolve.hir.DefId> {
+    let defs: Map<(str, str, emela.resolve.hir.DefKind), emela.resolve.hir.DefId> = Map.new()
+    for def in hir.defs.ids() {
+        let d = hir.def(def)
+        let .Source(m) = d.module else {
+            continue
+        }
+        let .Some(items) = hir.modules.get_view(m) else {
+            continue
+        }
+        if !items.is_core {
+            continue
+        }
+        let module_name = std.text.show(items.name)
+        if module_name != DYNAMIC && module_name != SHAPE {
+            continue
+        }
+        let key = (module_name, d.name.clone(), d.kind)
+        if !defs.contains(key) {
+            defs.insert(key, def)
+        }
+    }
+    defs
+}
+
+priv fn string(s: str) -> emela.core.Expr {
+    emela.core.Expr.Lit(.String(s.clone()))
+}
+
+priv fn int(n: u64) -> emela.core.Expr {
+    // A field count fits in Int.
+    assert n <= std.i32.MAX.to_u64()
+    emela.core.Expr.Lit(.Int(n.to_i32()))
+}
+
+priv fn var(l: emela.core.Local) -> emela.core.Expr {
+    emela.core.Expr.Var(l)
+}
