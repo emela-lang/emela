@@ -1,0 +1,751 @@
+/// The tests of `opt/sra.rs`, on functions built by hand.
+namespace emela.lir.opt.sra
+
+priv fn int(n: i32) -> emela.lir.Operand { .Const(.Int(n)) }
+
+/// A Core module with the types the tests use, plus a builder that adds a function.
+priv struct Fixture {
+    m: emela.lir.Module
+    pair: emela.core.TypeId
+    list_pair: emela.core.TypeId
+    nested: emela.core.TypeId
+    ref_pair: emela.core.TypeId
+    thunk: emela.core.TypeId
+    /// `type Point(x: Int, y: Int)`: a single-variant record.
+    point: emela.core.TypeId
+    point_ctor: emela.core.CtorRef
+    list_point: emela.core.TypeId
+    /// A record with a reference field.
+    named: emela.core.TypeId
+    named_ctor: emela.core.CtorRef
+    /// A record with a record field.
+    outer: emela.core.TypeId
+    outer_ctor: emela.core.CtorRef
+    inner_ctor: emela.core.CtorRef
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let list_pair = core.list(pair)
+    let nested = core.tuple([pair, emela.core.TypeId.INT])
+    let ref_pair = core.tuple([emela.core.TypeId.STRING, emela.core.TypeId.INT])
+    let thunk = core.func(emela.core.FnType {
+        params: []
+        ret: emela.core.TypeId.INT
+        fails: false
+        suspends: false
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let point_enum = core.add_enum(emela.core.EnumDef {
+        name: "Point"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])]
+        error: false
+        external: false
+    })
+    let point = core.enum_type(point_enum, [])
+    let list_point = core.list(point)
+    let named_enum = core.add_enum(emela.core.EnumDef {
+        name: "Named"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Named", [emela.core.TypeId.STRING, emela.core.TypeId.INT])]
+        error: false
+        external: false
+    })
+    let named = core.enum_type(named_enum, [])
+    let outer_enum = core.add_enum(emela.core.EnumDef {
+        name: "Outer"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Outer", [point, emela.core.TypeId.INT])]
+        error: false
+        external: false
+    })
+    let outer = core.enum_type(outer_enum, [])
+    Fixture {
+        m: emela.lir.Module.new(core)
+        pair
+        list_pair
+        nested
+        ref_pair
+        thunk
+        point
+        point_ctor: emela.core.CtorRef { enum_id: point_enum, variant: 0 }
+        list_point
+        named
+        named_ctor: emela.core.CtorRef { enum_id: named_enum, variant: 0 }
+        outer
+        outer_ctor: emela.core.CtorRef { enum_id: outer_enum, variant: 0 }
+        inner_ctor: emela.core.CtorRef { enum_id: point_enum, variant: 0 }
+    }
+}
+
+priv fn Fixture.build<R>(mut fx: Fixture, name: str, f: (mut emela.lir.FnBuilder) -> R) -> (emela.lir.FnId, R) {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    let r = f(mut b)
+    let function = b.finish()
+    (fx.m.add(function), r)
+}
+
+/// Runs the pass at the stage of its precondition and checks the result. Records are decomposed
+/// too: the tests below cover both rules.
+priv fn Fixture.run(mut fx: Fixture) -> emela.lir.opt.Stats {
+    fx.m.stage = .ClosuresConverted
+    let stats = emela.lir.opt.sra.run(mut fx.m, true)
+    if emela.lir.verify(fx.m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        // SRA produced invalid IR: the comparison shows the errors.
+        assert std.text.join(lines, "\n") == ""
+    }
+    stats
+}
+
+priv fn dump(fx: Fixture, id: emela.lir.FnId) -> str {
+    emela.lir.dump_function(fx.m, fx.m.function(id))
+}
+
+test "a_non_escaping_tuple_becomes_its_fields" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("read") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        let y = b.assign("y", emela.core.TypeId.INT, .TupleGet { base: t, index: 1 })
+        let sum = b.assign("sum", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(x), .Var(y)] })
+        b.term(.Return(.Some(.Var(sum))))
+    }
+    assert fx.run().sra_tuples == 1
+    let text = dump(fx, id)
+    assert !text.contains("tuple(")
+    assert !text.contains("tuple_get")
+}
+
+test "reading_the_same_field_twice_uses_the_same_scalar" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("twice") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let b_ = b.param("b", emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([.Var(a), .Var(b_)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        let y = b.assign("y", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        let z = b.assign("z", emela.core.TypeId.INT, .TupleGet { base: t, index: 1 })
+        let sum = b.assign("sum", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(x), .Var(y)] })
+        let total = b.assign("total", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(sum), .Var(z)] })
+        b.term(.Return(.Some(.Var(total))))
+    }
+    assert fx.run().sra_tuples == 1
+    let text = dump(fx, id)
+    assert !text.contains("tuple_get")
+    assert std.text.count(text, "a") >= 2
+}
+
+/// A `tuple_get` whose index is outside the tuple is refused instead of indexed, so the pass stays
+/// total on a module the verifier rejects. The module is malformed on purpose, so the test calls
+/// the pass directly rather than the fixture's verifying helper.
+test "an_out_of_range_tuple_read_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("bad") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 5 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    fx.m.stage = .ClosuresConverted
+
+    let stats = emela.lir.opt.sra.run(mut fx.m, true)
+
+    // The pass planned an out-of-range read.
+    assert stats.sra_tuples == 0
+    let text = dump(fx, id)
+    assert text.contains("tuple_get")
+}
+
+test "a_constant_field_becomes_a_constant_binding" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("constant") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    assert fx.run().sra_tuples == 1
+    let text = dump(fx, id)
+    assert !text.contains("tuple(")
+    assert !text.contains("tuple_get")
+    assert text.contains("= 1")
+}
+
+test "field_evaluation_order_is_kept" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (f, _) = fx.build("f") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(1))))
+    }
+    let (g, _) = fx.build("g") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(2))))
+    }
+    let (id, _) = fx.build("order") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.assign("a", emela.core.TypeId.INT, .Call { callee: .Direct(f), args: [], suspends: false, on_fail: .None })
+        let b_ = b.assign("b", emela.core.TypeId.INT, .Call { callee: .Direct(g), args: [], suspends: false, on_fail: .None })
+        let t = b.assign("t", pair, .Tuple([.Var(a), .Var(b_)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        let y = b.assign("y", emela.core.TypeId.INT, .TupleGet { base: t, index: 1 })
+        let sum = b.assign("sum", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(x), .Var(y)] })
+        b.term(.Return(.Some(.Var(sum))))
+    }
+    assert fx.run().sra_tuples == 1
+    let text = dump(fx, id)
+    // A call of f, and a call of g (`expect` in Rust).
+    assert text.contains("call f")
+    assert text.contains("call g")
+    let f_at = text.find("call f") ?? 0
+    let g_at = text.find("call g") ?? 0
+    assert f_at < g_at
+}
+
+priv fn no_sra(mut fx: Fixture, build: (mut emela.lir.FnBuilder) -> ()) -> (emela.lir.FnId, str) {
+    let (id, _) = fx.build("deopt", build)
+    let stats = fx.run()
+    // SRA fired where it must not.
+    assert stats.sra_tuples == 0
+    let text = dump(fx, id)
+    (id, text)
+}
+
+test "a_returned_tuple_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (_, text) = no_sra(mut fx) { b =>
+        b.set_ret(pair)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        b.term(.Return(.Some(.Var(t))))
+    }
+    assert text.contains("tuple(")
+}
+
+test "a_tuple_stored_in_a_list_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let list = fx.list_pair
+    let (_, text) = no_sra(mut fx) { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let _ = b.assign("xs", list, .List { elems: [.Var(t)], tail: .None })
+        b.term(.Return(.None))
+    }
+    assert text.contains("tuple(")
+}
+
+test "a_tuple_captured_by_a_closure_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let thunk = fx.thunk
+    // A lifted function taking its closure record as the environment, with one capture.
+    let b = emela.lir.FnBuilder.new(fx.m.core, "g")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", thunk)
+    let _ = env
+    b.term(.Return(.Some(int(0))))
+    let lifted = b.finish()
+    lifted.env = .Some([pair])
+    let g = fx.m.add(lifted)
+    let (_, text) = no_sra(mut fx) { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let _ = b.assign("closure", thunk, .MakeClosure { function: g, captures: [t] })
+        b.term(.Return(.None))
+    }
+    assert text.contains("tuple(")
+}
+
+test "a_tuple_boxed_into_any_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (_, text) = no_sra(mut fx) { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let _ = b.assign("boxed", emela.core.TypeId.ANY, .Coerce(t))
+        b.term(.Return(.None))
+    }
+    assert text.contains("tuple(")
+}
+
+test "a_tuple_used_as_a_loop_variable_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (_, text) = no_sra(mut fx) { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let v = b.var("v", pair)
+        b.loop_(.None, [(v, .Var(t))]) { b => b.term(.Yield(.None)) }
+        b.term(.Return(.None))
+    }
+    assert text.contains("tuple(")
+}
+
+test "a_tuple_with_a_reference_field_is_left_alone" {
+    let fx = Fixture.new()
+    let ref_pair = fx.ref_pair
+    let (_, text) = no_sra(mut fx) { b =>
+        b.set_ret(emela.core.TypeId.STRING)
+        let s = b.param("s", emela.core.TypeId.STRING)
+        let t = b.assign("t", ref_pair, .Tuple([.Var(s), int(1)]))
+        let x = b.assign("x", emela.core.TypeId.STRING, .TupleGet { base: t, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    assert text.contains("tuple(")
+}
+
+test "a_tuple_with_an_unread_effectful_field_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (g, _) = fx.build("g") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(1))))
+    }
+    let (h, _) = fx.build("h") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(2))))
+    }
+    let (_, text) = no_sra(mut fx) { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.assign("a", emela.core.TypeId.INT, .Call { callee: .Direct(g), args: [], suspends: false, on_fail: .None })
+        let other = b.assign("other", emela.core.TypeId.INT, .Call { callee: .Direct(h), args: [], suspends: false, on_fail: .None })
+        let t = b.assign("t", pair, .Tuple([.Var(a), .Var(other)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    // Both calls stay: dropping `other`'s definition would drop a call.
+    assert std.text.count(text, "tuple(") == 1
+    assert text.contains("call g")
+    assert text.contains("call h")
+}
+
+test "a_chain_of_tuples_resolves_to_the_first_field" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("chain") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let b_ = b.param("b", emela.core.TypeId.INT)
+        let t1 = b.assign("t1", pair, .Tuple([.Var(a), .Var(b_)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t1, index: 0 })
+        let z = b.assign("z", emela.core.TypeId.INT, .TupleGet { base: t1, index: 1 })
+        let t2 = b.assign("t2", pair, .Tuple([.Var(x), int(3)]))
+        let y = b.assign("y", emela.core.TypeId.INT, .TupleGet { base: t2, index: 0 })
+        let w = b.assign("w", emela.core.TypeId.INT, .TupleGet { base: t2, index: 1 })
+        let sum = b.assign("sum", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(y), .Var(z)] })
+        let total = b.assign("total", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(sum), .Var(w)] })
+        b.term(.Return(.Some(.Var(total))))
+    }
+    assert fx.run().sra_tuples == 2
+    let text = dump(fx, id)
+    assert !text.contains("tuple(")
+    assert !text.contains("tuple_get")
+    // `y` is the first field of the second tuple, whose value is the first field of the first.
+    assert std.text.count(text, "a") >= 2
+}
+
+test "a_tuple_whose_field_read_is_unused_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (_, text) = no_sra(mut fx) { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let b_ = b.param("b", emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([.Var(a), .Var(b_)]))
+        let _dead = b.assign("dead", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        b.term(.Return(.Some(int(0))))
+    }
+    assert text.contains("tuple(")
+}
+
+test "a_nested_tuple_is_left_alone" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let nested = fx.nested
+    let (_, text) = no_sra(mut fx) { b =>
+        b.set_ret(pair)
+        let inner = b.assign("inner", pair, .Tuple([int(1), int(2)]))
+        let outer = b.assign("outer", nested, .Tuple([.Var(inner), int(3)]))
+        let x = b.assign("x", pair, .TupleGet { base: outer, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    // Both tuples stay: the outer has a reference field, the inner is used by the outer.
+    assert std.text.count(text, "tuple(") == 2
+}
+
+test "the_pass_is_idempotent" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let _ = fx.build("idem") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    assert fx.run().sra_tuples == 1
+    let after_first = emela.lir.dump(fx.m)
+    assert fx.run().sra_tuples == 0
+    assert emela.lir.dump(fx.m) == after_first
+}
+
+test "a_tuple_of_parameters_is_not_escaping_by_itself" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let _ = fx.build("params") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let b_ = b.param("b", emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([.Var(a), .Var(b_)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        let y = b.assign("y", emela.core.TypeId.INT, .TupleGet { base: t, index: 1 })
+        let sum = b.assign("sum", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(x), .Var(y)] })
+        b.term(.Return(.Some(.Var(sum))))
+    }
+    assert fx.run().sra_tuples == 1
+}
+
+// Records (C5/PR-043).
+
+/// Runs the record pass on a function whose record must not be decomposed.
+priv fn no_record_sra(mut fx: Fixture, build: (mut emela.lir.FnBuilder) -> ()) -> (emela.lir.FnId, str) {
+    let (id, _) = fx.build("deopt", build)
+    let stats = fx.run()
+    // Record SRA fired where it must not.
+    assert stats.sra_records == 0
+    // The candidate was not counted as a deopt.
+    assert stats.sra_deopts > 0
+    let text = dump(fx, id)
+    (id, text)
+}
+
+test "a_non_escaping_record_becomes_its_fields" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (id, _) = fx.build("read") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let c = b.param("c", emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [.Var(a), .Var(c)] })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        let y = b.assign("y", emela.core.TypeId.INT, .Field { base: p, ctor, index: 1 })
+        let sum = b.assign("sum", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(x), .Var(y)] })
+        b.term(.Return(.Some(.Var(sum))))
+    }
+    let stats = fx.run()
+    assert stats.sra_records == 1
+    assert stats.sra_deopts == 0
+    let text = dump(fx, id)
+    assert !text.contains("make")
+    assert !text.contains("field")
+    // The fields are the variables that the construction already used.
+    assert std.text.count(text, "a%0") == 2
+}
+
+test "a_constant_record_field_becomes_a_constant_binding" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (id, _) = fx.build("constant") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [int(1), int(2)] })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    assert fx.run().sra_records == 1
+    let text = dump(fx, id)
+    assert !text.contains("make")
+    assert !text.contains("field")
+    assert text.contains("= 1")
+}
+
+test "a_tag_switch_on_a_record_takes_the_known_arm" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (id, _) = fx.build("choose") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [.Var(a), int(2)] })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        let s = b.var("s", emela.core.TypeId.INT)
+        // The arm reads a field of the record the switch looks at.
+        let arm = b.seq { b => b.term(.Yield(.Some(.Var(x)))) }
+        b.switch(.Some(s), .Tag(p), [(.Variant(0), arm)], .None)
+        b.term(.Return(.Some(.Var(s))))
+    }
+    assert fx.run().sra_records == 1
+    let text = dump(fx, id)
+    assert !text.contains("make")
+    assert !text.contains("field")
+    assert !text.contains("switch")
+    // The single arm is now the body of a block with the switch's destination.
+    assert text.contains("block")
+    assert text.contains("yield a%0")
+}
+
+test "a_tag_switch_with_a_default_takes_the_default" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (id, _) = fx.build("fallback") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [int(1), int(2)] })
+        let s = b.var("s", emela.core.TypeId.INT)
+        let arm = b.seq { b => b.term(.Yield(.Some(int(7)))) }
+        b.switch(.Some(s), .Tag(p), [], .Some(arm))
+        b.term(.Return(.Some(.Var(s))))
+    }
+    assert fx.run().sra_records == 1
+    let text = dump(fx, id)
+    assert !text.contains("make")
+    assert !text.contains("switch")
+    assert text.contains("7")
+}
+
+test "a_returned_record_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (_, text) = no_record_sra(mut fx) { b =>
+        b.set_ret(point)
+        let p = b.assign("p", point, .Make { ctor, args: [int(1), int(2)] })
+        b.term(.Return(.Some(.Var(p))))
+    }
+    assert text.contains("make")
+}
+
+test "a_record_stored_in_a_list_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let xs = fx.list_point
+    let (_, text) = no_record_sra(mut fx) { b =>
+        let p = b.assign("p", point, .Make { ctor, args: [int(1), int(2)] })
+        let _ = b.assign("xs", xs, .List { elems: [.Var(p)], tail: .None })
+        b.term(.Return(.None))
+    }
+    assert text.contains("make")
+}
+
+test "a_record_captured_by_a_closure_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let thunk = fx.thunk
+    let b = emela.lir.FnBuilder.new(fx.m.core, "g")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", thunk)
+    let _ = env
+    b.term(.Return(.Some(int(0))))
+    let lifted = b.finish()
+    lifted.env = .Some([point])
+    let g = fx.m.add(lifted)
+    let (_, text) = no_record_sra(mut fx) { b =>
+        let p = b.assign("p", point, .Make { ctor, args: [int(1), int(2)] })
+        let _ = b.assign("closure", thunk, .MakeClosure { function: g, captures: [p] })
+        b.term(.Return(.None))
+    }
+    assert text.contains("make")
+}
+
+test "a_record_with_a_reference_field_is_left_alone" {
+    let fx = Fixture.new()
+    let named = fx.named
+    let ctor = fx.named_ctor
+    let (_, text) = no_record_sra(mut fx) { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let s = b.param("s", emela.core.TypeId.STRING)
+        let r = b.assign("r", named, .Make { ctor, args: [.Var(s), int(1)] })
+        let n = b.assign("n", emela.core.TypeId.INT, .Field { base: r, ctor, index: 1 })
+        let name = b.assign("name", emela.core.TypeId.STRING, .Field { base: r, ctor, index: 0 })
+        // Both fields are read, so only the reference field can be the reason to deopt.
+        let same = b.assign("same", emela.core.TypeId.INT, .Prim { op: .Eq, ty: .String, args: [.Var(name), .Var(s)] })
+        let sum = b.assign("sum", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(same), .Var(n)] })
+        b.term(.Return(.Some(.Var(sum))))
+    }
+    assert text.contains("make")
+}
+
+test "a_record_with_an_unread_effectful_field_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (g, _) = fx.build("g") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(1))))
+    }
+    let (h, _) = fx.build("h") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(2))))
+    }
+    let (_, text) = no_record_sra(mut fx) { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let first = b.assign("first", emela.core.TypeId.INT, .Call { callee: .Direct(g), args: [], suspends: false, on_fail: .None })
+        let other = b.assign("other", emela.core.TypeId.INT, .Call { callee: .Direct(h), args: [], suspends: false, on_fail: .None })
+        let p = b.assign("p", point, .Make { ctor, args: [.Var(first), .Var(other)] })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    // Dropping `other` would drop a call, so the record stays.
+    assert text.contains("call g")
+    assert text.contains("call h")
+}
+
+test "a_record_with_a_defect_landing_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (id, _) = fx.build("landing") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let landing = b.seq { b => b.term(.Return(.Some(int(0)))) }
+        let p = b.var("p", point)
+        let _ = b.stmt(.Let { dst: .Some(p), value: .Make { ctor, args: [.Var(a), int(1)] }, on_defect: .Some(landing), on_suspend: .None })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    // A defect landing cannot exist at `ClosuresConverted` in valid IR, so this asks the planning
+    // step directly instead of building a module the verifier would reject.
+    let f = fx.m.function(id)
+    let escaping = emela.lir.opt.escape.escaping(fx.m, f)
+    let used = uses(f)
+    let p = plan(fx.m, f, escaping, used, true, .Some(escaping))
+    assert p.records == 0
+    assert p.deopts == 1
+}
+
+test "a_record_with_a_suspension_edge_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (id, _) = fx.build("suspend") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let p = b.var("p", point)
+        let _ = b.stmt(.Let { dst: .Some(p), value: .Make { ctor, args: [.Var(a), int(1)] }, on_defect: .None, on_suspend: .Some(emela.lir.Suspend { state: 0, saved: [] }) })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let f = fx.m.function(id)
+    let escaping = emela.lir.opt.escape.escaping(fx.m, f)
+    let used = uses(f)
+    let p = plan(fx.m, f, escaping, used, true, .Some(escaping))
+    assert p.records == 0
+    assert p.deopts == 1
+}
+
+test "an_unknown_escape_answer_is_a_deopt" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (id, _) = fx.build("unknown") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [.Var(a), int(1)] })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let f = fx.m.function(id)
+    let escaping = emela.lir.opt.escape.escaping(fx.m, f)
+    let used = uses(f)
+    let p = plan(fx.m, f, escaping, used, true, .None)
+    // `Unknown` must not be read as `does not escape`.
+    assert p.records == 0
+    assert p.deopts == 1
+}
+
+test "a_nested_record_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let inner_ctor = fx.inner_ctor
+    let outer = fx.outer
+    let outer_ctor = fx.outer_ctor
+    let (id, _) = fx.build("nested") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let inner = b.assign("inner", point, .Make { ctor: inner_ctor, args: [int(1), int(2)] })
+        let o = b.assign("o", outer, .Make { ctor: outer_ctor, args: [.Var(inner), int(3)] })
+        let k = b.assign("k", emela.core.TypeId.INT, .Field { base: o, ctor: outer_ctor, index: 1 })
+        b.term(.Return(.Some(.Var(k))))
+    }
+    let stats = fx.run()
+    assert stats.sra_records == 0
+    // The outer has a reference field, the inner is used by the outer construction.
+    assert stats.sra_deopts == 2
+    let text = dump(fx, id)
+    assert std.text.count(text, "make") == 2
+}
+
+test "a_record_with_no_use_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (_, text) = no_record_sra(mut fx) { b =>
+        let _ = b.assign("p", point, .Make { ctor, args: [int(1), int(2)] })
+        b.term(.Return(.None))
+    }
+    assert text.contains("make")
+}
+
+test "the_record_pass_is_idempotent" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let _ = fx.build("idem") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [.Var(a), int(2)] })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let stats = fx.run()
+    assert stats.sra_records == 1
+    let after_first = emela.lir.dump(fx.m)
+    let again = fx.run()
+    // Record SRA fired again.
+    assert again.sra_records == 0
+    assert emela.lir.dump(fx.m) == after_first
+}
+
+test "the_record_flag_off_leaves_records_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let _ = fx.build("off") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.param("a", emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [.Var(a), int(2)] })
+        let x = b.assign("x", emela.core.TypeId.INT, .Field { base: p, ctor, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    fx.m.stage = .ClosuresConverted
+    let before = emela.lir.dump(fx.m)
+    let stats = emela.lir.opt.sra.run(mut fx.m, false)
+    assert stats.sra_records == 0
+    assert stats.sra_deopts == 0
+    assert emela.lir.dump(fx.m) == before
+}
+
+test "a_record_used_by_tag_as_a_value_is_left_alone" {
+    let fx = Fixture.new()
+    let point = fx.point
+    let ctor = fx.point_ctor
+    let (_, text) = no_record_sra(mut fx) { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.assign("p", point, .Make { ctor, args: [int(1), int(2)] })
+        let t = b.assign("t", emela.core.TypeId.INT, .Tag(p))
+        b.term(.Return(.Some(.Var(t))))
+    }
+    assert text.contains("make")
+}

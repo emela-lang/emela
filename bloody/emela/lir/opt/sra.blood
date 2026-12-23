@@ -1,0 +1,706 @@
+/// Scalar replacement of tuples and records: an aggregate that stays inside its function becomes
+/// its fields.
+///
+/// A tuple or a record of scalars that is built and read in the same function, and whose value
+/// does not escape (see `emela.lir.opt.escape`), needs no allocation: each read of a field returns
+/// a value that was already evaluated when the aggregate was built, and the aggregate itself is
+/// never observed. Replacing the reads with those field values removes the allocation and the
+/// aggregate object, which is most of what an `Option`, a `(Int, Int)` or a record costs in the
+/// benchmarks.
+///
+/// A record here is a `Value.Make` of an enum with exactly one variant, which is neither an error
+/// enum nor `@external`; such a variant with fields is held as a reference. Its reads are
+/// `Value.Field` and `SwitchOn.Tag` switches. Nested records are not decomposed: the inner one is
+/// a reference field of the outer, and it is used by the outer construction.
+///
+/// Closure records (`Value.MakeClosure`, `Value.EnvGet` and a call through `Callee.Indirect`) are
+/// not records of this rule and are not decomposed here. Replacing a closure needs the closure
+/// devirtualisation of E5/PR-037: the pass must turn an indirect call into a direct one, or keep
+/// the closure's function table entry reachable. Records and closures are the two halves of
+/// C5/PR-043; the flag `LirRules.sra_records` covers records only, and the closure half is
+/// `emela.lir.opt.closure_sra` behind `LirRules.sra_closures`.
+///
+/// # Contract: scalar tuples
+///
+/// Preconditions: the module is at `Stage.ClosuresConverted`; the pass runs in
+/// `emela.lir.opt.run_mid`.
+///
+/// Postconditions: a replaced tuple has no construction, no `tuple_get` and no variable left; the
+/// module still verifies.
+///
+/// Preserves: evaluation order, effects, failures, drop points, the evidence tables, and the
+/// order of construction of the tuple's fields (they are operands, evaluated where they were).
+///
+/// Deopt: the pass leaves a tuple alone when
+///
+/// - its value escapes (`emela.lir.opt.escape.escaping`): it is returned, failed with, stored in
+///   a list or another container, captured by a closure, boxed into `Any`, passed to a call or
+///   builtin, or live across a suspension point;
+/// - a field is a reference (first version: only `I32`, `I64` and `F64` fields are replaced, so
+///   that no reference-counting ownership moves);
+/// - a use is not a `tuple_get` (a loop variable, a container, another aggregate, a terminator);
+/// - a variable field is never read through a `tuple_get` whose destination is used: removing the
+///   tuple would make the field's definition unreachable, and that definition may have effects;
+/// - the tuple has no read at all, so removing it could drop the effect of a field's definition;
+/// - the construction has a defect landing or a suspension edge (`on_defect` / `on_suspend`);
+/// - a `tuple_get` of it has a defect landing or a suspension edge;
+/// - a `tuple_get`'s index is outside the tuple. The verifier rejects such a module; the check
+///   only keeps the pass total when it meets one.
+///
+/// A tuple nested inside another tuple is a reference field of the outer one, and the inner one is
+/// used by the outer construction, so the first version replaces neither. That is a safe deopt,
+/// not a wrong answer.
+///
+/// Measures: `Stats.sra_tuples`, the tuples replaced.
+///
+/// # Contract: scalar records
+///
+/// ```text
+/// Rule ID: SRA record (C5/PR-043)
+/// Theory: scalar replacement of aggregates, behind the escape analysis of B3.
+/// Equation: let r = K(a, b) in C[field r K.x, field r K.y, switch tag r { K -> e }]
+///           -> let a' = a, b' = b in C[a', b', e]      (K is the only variant; no allocation)
+/// Preconditions: the construction is a `let` of a `make` of a single-variant, non-error,
+///                non-external enum, without a defect landing or a suspension edge; the escape
+///                analysis answers `Known` and the record is not in its set; every field is
+///                `i32`, `i64` or `f64`; every use is a field read or a tag switch; each variable
+///                field is read through a read whose destination is used.
+/// Postconditions: the construction is gone, no `field` of it is left and no tag switch on it is
+///                  left; the module still verifies.
+/// Preserves: evaluation order, effects, failures, defect and suspension edges, drop points and
+///            the evidence tables. A field value is never moved: a variable field keeps its
+///            existing definition where it was, and a constant field is bound where it was read.
+/// Deopt: the pass leaves a record alone when the escape analysis answers `Unknown` or the record
+///        escapes (returned, failed with, stored in a container, captured, passed on, boxed, live
+///        across a suspension), a field is a reference (a nested record included), a use is not a
+///        field read or a tag switch, a variable field has no read whose destination is used (its
+///        definition may have effects), a field read has a defect landing or a suspension edge,
+///        the construction has one, or the tag switch has no arm for the variant. A record with
+///        no use at all is left alone as well.
+/// Budget: none; the rewrite removes a construction and reads and adds nothing.
+/// Measures: `Stats.sra_records` (records replaced) and `Stats.sra_deopts` (candidates left
+///           alone, one per `make` bound by a `let`).
+/// ```
+///
+/// A field whose value is a constant becomes `dst = const` at each read, as for a tuple; a field
+/// whose value is a variable is that variable, so its existing definition stays where it was and
+/// the field evaluation order is unchanged.
+///
+/// The tag switch is replaced by a block holding the arm for the single variant (its case, or its
+/// default when it has no case). The verifier requires a tag switch without a default to cover
+/// every constructor; a record has exactly one, so the other arms are unreachable and are dropped
+/// with the switch.
+///
+/// `uses`, `plan`, [[emela.lir.opt.sra.Uses]] and [[emela.lir.opt.sra.Plan]] are crate-private in
+/// Rust; they are `pub` here because the tests, in their own file, ask the planning step
+/// directly.
+namespace emela.lir.opt.sra
+
+/// Replaces every non-escaping scalar tuple of every function, and, when `records` is set, every
+/// non-escaping scalar record.
+///
+/// The functions are visited in arena order and the aggregates in statement order, so the result
+/// does not depend on the iteration order of a hash map. A changed function is rebuilt with
+/// `heap.compact`, which drops the removed statements and variables and numbers the rest in the
+/// order met.
+pub fn run(mut m: emela.lir.Module, records: bool) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.Stats.default()
+    // The record rule uses the shared escape analysis behind its API. A module the analysis cannot
+    // answer for makes every record deopt; that is why the answer is an `Option` here and not an
+    // empty set.
+    let record_escapes: Option<Map<emela.lir.FnId, Set<emela.lir.VarId>>> = if records {
+        emela.lir.opt.analysis.escape.analyze(m).known()
+    } else {
+        .None
+    }
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        let .Some(plan) = plan_function(m, id, records, record_escapes) else {
+            continue
+        }
+        stats.sra_deopts += plan.deopts
+        if plan.tuples == 0 && plan.records == 0 {
+            continue
+        }
+        let f = m.functions[i].clone()
+        plan.apply(mut f)
+        m.functions[i] = emela.lir.heap.compact(f)
+        stats.sra_tuples += plan.tuples
+        stats.sra_records += plan.records
+    }
+    stats
+}
+
+/// The plan for the function with the ID, or `.None` for a function without a body. Apart from
+/// [[emela.lir.opt.sra.run]] so that the views into the module end before `run` writes the
+/// rebuilt function back.
+priv fn plan_function(m: emela.lir.Module, id: emela.lir.FnId, records: bool, record_escapes: Option<Map<emela.lir.FnId, Set<emela.lir.VarId>>>) -> Option<Plan> {
+    let f = m.function(id)
+    if f.body.is_none() {
+        return .None
+    }
+    let escaping = emela.lir.opt.escape.escaping(m, f)
+    let uses = uses(f)
+    let record_escape: Option<view Set<emela.lir.VarId>> = match record_escapes {
+        .Some(sets) => sets.get_view(id)
+        .None => .None
+    }
+    .Some(plan(m, f, escaping, uses, records, record_escape))
+}
+
+/// An aggregate to replace: remove its construction, and either substitute each read or bind it to
+/// the field constant; replace a tag switch by its known arm.
+pub struct Plan {
+    /// The `dst = tuple(..)` and `dst = make(..)` statements to remove.
+    constructions: Set<emela.lir.StmtId>
+    /// The `dst = tuple_get t#i` / `dst = field r K.i` statements removed because their
+    /// destination is substituted.
+    reads: Set<emela.lir.StmtId>
+    /// Read destination → the field variable that replaces every use of it.
+    substitution: Map<emela.lir.VarId, emela.lir.VarId>
+    /// Reads kept as `dst = const`, with the field constant.
+    constants: Vec<(emela.lir.StmtId, emela.lir.Const)>
+    /// Tag switches replaced by the arm of the known variant.
+    switches: Vec<(emela.lir.StmtId, emela.lir.SeqId)>
+    /// Tuples replaced, the counter's contribution.
+    pub tuples: u32
+    /// Records replaced, the counter's contribution.
+    pub records: u32
+    /// Records left alone, the counter's contribution.
+    pub deopts: u32
+}
+
+/// An empty plan (`Plan::default()`).
+pub fn Plan.default() -> Plan {
+    Plan {
+        constructions: Set.new()
+        reads: Set.new()
+        substitution: Map.new()
+        constants: []
+        switches: []
+        tuples: 0
+        records: 0
+        deopts: 0
+    }
+}
+
+pub fn Plan.apply(p: Plan, mut f: emela.lir.Function) {
+    for (stmt, value) in p.constants {
+        let old = f.take_stmt(stmt)
+        let new: emela.lir.Stmt = match move old {
+            .Let { dst, on_defect, on_suspend, .. } => .Let { dst, value: .Const(value.clone()), on_defect, on_suspend }
+            // A field read is a let.
+            _ => {
+                assert false
+                return
+            }
+        }
+        f.set_stmt(stmt, new)
+    }
+
+    // Resolve chains such as `y -> x` and `x -> a`, which arise when one aggregate's field is a
+    // read of another aggregate. Every chain ends at a field variable (a definition that is not a
+    // replaced read), so this terminates.
+    let substitution: Map<emela.lir.VarId, emela.lir.VarId> = Map.new()
+    for from in p.substitution.keys_view() {
+        let to = from
+        let steps: u64 = 0
+        while p.substitution.lookup(to) is .Some(next) {
+            to = next
+            steps += 1
+            // A cycle in the SRA substitution.
+            assert steps <= p.substitution.len()
+        }
+        substitution.insert(from, to)
+    }
+
+    // A tag switch on a single-variant record always takes one arm. A block takes the place of the
+    // switch: it keeps the switch's destination, and its body is the arm, so the arm's `yield`
+    // still gives the statement's value. The other arms are unreachable and `compact` drops them.
+    for (stmt, arm) in p.switches {
+        let dst = f.stmt(stmt).dst()
+        let label = f.alloc_label(emela.lir.LabelData { hint: "sra" })
+        f.set_stmt(stmt, .Block { dst, label, body: arm })
+    }
+
+    for stmt in mut f.stmts {
+        rewrite_stmt(mut stmt, substitution)
+    }
+    for seq in mut f.seqs {
+        rewrite_term(mut seq.term, substitution)
+    }
+
+    // `seq.stmts.retain(..)` on a loop binder is refused (`block_expand`), so the kept statements
+    // are collected instead.
+    for seq in mut f.seqs {
+        let kept: Vec<emela.lir.StmtId> = []
+        for s in seq.stmts {
+            if !p.constructions.contains(s) && !p.reads.contains(s) {
+                kept.push(s)
+            }
+        }
+        seq.stmts = kept
+    }
+}
+
+/// What the function does with each variable: its reads, its tag switches, and every other use.
+pub struct Uses {
+    /// `(the read statement, the field index)` for every `tuple_get` with this variable as base.
+    pub tuple_reads: Vec<(emela.lir.StmtId, u64)>
+    /// `(the read statement, the field index, the constructor)` for every `field` read.
+    pub field_reads: Vec<(emela.lir.StmtId, u64, emela.core.CtorRef)>
+    /// The tag switches whose scrutinee is this variable.
+    pub tag_switches: Vec<emela.lir.StmtId>
+    /// Uses other than a read or a tag switch of the variable.
+    pub other: u64
+}
+
+/// No use (`Uses::default()`).
+pub fn Uses.default() -> Uses {
+    Uses { tuple_reads: [], field_reads: [], tag_switches: [], other: 0 }
+}
+
+/// Whether the variable is used at all. SRA asks this of a read's destination: a read whose
+/// destination is unused does not keep the field it reads alive.
+pub fn Uses.is_used(u: Uses) -> bool {
+    u.other + u.tuple_reads.len() + u.field_reads.len() + u.tag_switches.len() > 0
+}
+
+/// Classifies every use in the function. Every statement is in some sequence, so walking the
+/// sequence arena (and not only the body) sees them all; the result is conservative for a
+/// statement left unreachable by an earlier pass.
+pub fn uses(f: emela.lir.Function) -> Map<emela.lir.VarId, Uses> {
+    let uses: Map<emela.lir.VarId, Uses> = Map.new()
+    for seq in f.seqs {
+        for id in seq.stmts {
+            stmt_uses(f, id, mut uses)
+        }
+        term_uses(seq.term, mut uses)
+    }
+    uses
+}
+
+/// The entry of `v`, added without uses if it is missing (`uses.entry(v).or_default()`). Rust
+/// returns the entry by `&mut`; here the caller changes it at the returned index.
+priv fn get(mut uses: Map<emela.lir.VarId, Uses>, v: emela.lir.VarId) -> u64 {
+    uses.ensure(v, Uses.default())
+}
+
+priv fn other_use(mut uses: Map<emela.lir.VarId, Uses>, v: emela.lir.VarId) {
+    let i = get(mut uses, v)
+    uses.with_value_mut(i) { u => u.other += 1 }
+}
+
+priv fn operand_use(mut uses: Map<emela.lir.VarId, Uses>, o: emela.lir.Operand) {
+    if o is .Var(v) {
+        other_use(mut uses, v)
+    }
+}
+
+priv fn operands_use(mut uses: Map<emela.lir.VarId, Uses>, os: [emela.lir.Operand]) {
+    for o in os {
+        operand_use(mut uses, o)
+    }
+}
+
+priv fn stmt_uses(f: emela.lir.Function, id: emela.lir.StmtId, mut uses: Map<emela.lir.VarId, Uses>) {
+    match f.stmt(id) {
+        .Let { value, on_suspend, .. } => {
+            match value {
+                .TupleGet { base, index } => {
+                    let i = get(mut uses, base)
+                    uses.with_value_mut(i) { u => u.tuple_reads.push((id, index)) }
+                }
+                .Field { base, ctor, index } => {
+                    let i = get(mut uses, base)
+                    uses.with_value_mut(i) { u => u.field_reads.push((id, index, ctor)) }
+                }
+                _ => value.for_each_var { v => other_use(mut uses, v) }
+            }
+            if on_suspend is .Some(suspend) {
+                for v in suspend.saved {
+                    other_use(mut uses, v)
+                }
+            }
+        }
+        .If { cond, .. } => operand_use(mut uses, cond)
+        .Switch { on, .. } => {
+            match on {
+                .Tag(v) => {
+                    let i = get(mut uses, v)
+                    uses.with_value_mut(i) { u => u.tag_switches.push(id) }
+                }
+                .Lit(v) => other_use(mut uses, v)
+            }
+        }
+        .Loop { inits, .. } => operands_use(mut uses, inits)
+        .Block { .. } | .Protect { .. } => {}
+        .Dup(v) | .Drop(v) => other_use(mut uses, v)
+    }
+}
+
+priv fn term_uses(t: emela.lir.Term, mut uses: Map<emela.lir.VarId, Uses>) {
+    match t {
+        .Yield(v) | .Return(v) | .Break { value: v, .. } => {
+            if v is .Some(o) {
+                operand_use(mut uses, o)
+            }
+        }
+        .Fail(v) | .Defect(v, _) => operand_use(mut uses, v)
+        .Recur(args) => operands_use(mut uses, args)
+        .Unwind | .Unreachable => {}
+    }
+}
+
+/// Whether the variable has an entry that says it is used (`uses.get(&v).is_some_and(Uses::is_used)`).
+priv fn is_used(uses: Map<emela.lir.VarId, Uses>, v: emela.lir.VarId) -> bool {
+    if uses.get_view(v) is .Some(u) {
+        u.is_used()
+    } else {
+        false
+    }
+}
+
+/// The plan for `f`: every tuple that is built locally, read only by `tuple_get`, has scalar
+/// fields and does not escape; and, when `records` is set, every single-variant record that is
+/// built locally, read only by `field` and tag switches, has scalar fields and does not escape.
+pub fn plan(m: emela.lir.Module, f: emela.lir.Function, escaping: Set<emela.lir.VarId>, uses: Map<emela.lir.VarId, Uses>, records: bool, record_escape: Option<view Set<emela.lir.VarId>>) -> Plan {
+    let plan = Plan.default()
+    for seq in f.seqs {
+        for id in seq.stmts {
+            match f.stmt(id) {
+                .Let { dst: .Some(tuple), value: .Tuple(args), on_defect: .None, on_suspend: .None } => plan_tuple(f, escaping, uses, id, tuple, args, mut plan)
+                .Let { dst: .Some(record), value: .Make { ctor, args }, on_defect, on_suspend } if records => {
+                    if !is_record(m, f, record, ctor, args) {
+                        continue
+                    }
+                    if on_defect.is_some() || on_suspend.is_some() {
+                        plan.deopts += 1
+                        continue
+                    }
+                    if !plan_record(f, record_escape, uses, id, record, ctor, args, mut plan) {
+                        plan.deopts += 1
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    plan
+}
+
+/// A fresh vector of `n` times `false` (`vec![false; n]`).
+priv fn falses(n: u64) -> Vec<bool> {
+    let v: Vec<bool> = []
+    for _ in 0..n {
+        v.push(false)
+    }
+    v
+}
+
+/// Whether some variable field has no read whose destination is used.
+priv fn has_unread_variable_field(args: [emela.lir.Operand], read_used: [bool]) -> bool {
+    for i in 0..args.len() {
+        if args[i] is .Var(_) && !read_used[i] {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the read is a plain `let`, without a defect landing or a suspension edge.
+priv fn is_plain_let(s: emela.lir.Stmt) -> bool {
+    s is .Let { on_defect: .None, on_suspend: .None, .. }
+}
+
+/// Adds the plan for one tuple to `plan`.
+priv fn plan_tuple(f: emela.lir.Function, escaping: Set<emela.lir.VarId>, uses: Map<emela.lir.VarId, Uses>, id: emela.lir.StmtId, tuple: emela.lir.VarId, args: [emela.lir.Operand], mut plan: Plan) {
+    if escaping.contains(tuple) || !all_scalar(f, args) {
+        return
+    }
+    let .Some(used) = uses.get_view(tuple) else {
+        return
+    }
+    if used.other > 0 || !used.field_reads.is_empty() || !used.tag_switches.is_empty() || used.tuple_reads.is_empty() {
+        return
+    }
+    // A read's index must address the tuple. The verifier rejects an out-of-range `TupleGet`, so
+    // this only keeps the pass total on a malformed module; indexing `args` below would trap.
+    for (_, index) in used.tuple_reads {
+        if index >= args.len() {
+            return
+        }
+    }
+    // Every variable field must stay used after the read that binds it goes away, or a later
+    // rebuild of the function would drop its definition (which may have effects). A field read
+    // whose destination is not used does not keep it.
+    let read_used = falses(args.len())
+    for (read, index) in used.tuple_reads {
+        let .Some(dst) = f.stmt(read).dst() else {
+            continue
+        }
+        if is_used(uses, dst) {
+            read_used[index] = true
+        }
+    }
+    if has_unread_variable_field(args, read_used) {
+        return
+    }
+    let reads: Vec<emela.lir.StmtId> = []
+    let substitution: Vec<(emela.lir.VarId, emela.lir.VarId)> = []
+    let constants: Vec<(emela.lir.StmtId, emela.lir.Const)> = []
+    for (read, index) in used.tuple_reads {
+        let read_stmt = f.stmt(read)
+        let .Some(dst) = read_stmt.dst() else {
+            return
+        }
+        if !is_plain_let(read_stmt) {
+            return
+        }
+        match args[index] {
+            .Var(v) => {
+                substitution.push((dst, v))
+                reads.push(read)
+            }
+            .Const(c) => constants.push((read, c.clone()))
+        }
+    }
+    plan.add(id, move reads, move substitution, move constants, [])
+    plan.tuples += 1
+}
+
+/// Adds what one aggregate contributes to the plan (the `extend`s that end `plan_tuple` and
+/// `plan_record`).
+priv fn Plan.add(mut p: Plan, construction: emela.lir.StmtId, move reads: Vec<emela.lir.StmtId>, move substitution: Vec<(emela.lir.VarId, emela.lir.VarId)>, move constants: Vec<(emela.lir.StmtId, emela.lir.Const)>, move switches: Vec<(emela.lir.StmtId, emela.lir.SeqId)>) {
+    let _ = p.constructions.insert(construction)
+    for r in reads {
+        let _ = p.reads.insert(r)
+    }
+    for (from, to) in substitution {
+        p.substitution.insert(from, to)
+    }
+    for c in move constants {
+        p.constants.push(c)
+    }
+    for s in switches {
+        p.switches.push(s)
+    }
+}
+
+/// Whether `ctor` with `args` makes a record this rule may decompose: a single-variant enum that
+/// is neither an error enum nor `@external`, held as a reference, with at least one field.
+priv fn is_record(m: emela.lir.Module, f: emela.lir.Function, record: emela.lir.VarId, ctor: emela.core.CtorRef, args: [emela.lir.Operand]) -> bool {
+    let def = m.core.enums[ctor.enum_id.index()]
+    !def.error && !def.external && def.variants.len() == 1 && ctor.variant == 0 && !args.is_empty() && f.var(record).repr == .Ref
+}
+
+/// Adds the plan for one record to `plan`, or answers `false` when the record must be left alone.
+///
+/// The Rust function takes the construction (`id`, `record`, `ctor`, `args`) as one
+/// `Construction<'a>` struct that borrows the arguments; a Blood struct with a `view [Operand]`
+/// field built from a `match` binding is refused (`type_mismatch`), so they are parameters here.
+priv fn plan_record(f: emela.lir.Function, record_escape: Option<view Set<emela.lir.VarId>>, uses: Map<emela.lir.VarId, Uses>, id: emela.lir.StmtId, record: emela.lir.VarId, ctor: emela.core.CtorRef, args: [emela.lir.Operand], mut plan: Plan) -> bool {
+    // A missing answer is `Unknown`: the pass must not read it as "does not escape".
+    let .Some(escaping) = record_escape else {
+        return false
+    }
+    if escaping.contains(record) {
+        return false
+    }
+    let .Some(used) = uses.get_view(record) else {
+        return false
+    }
+    if used.other > 0 || !used.tuple_reads.is_empty() {
+        return false
+    }
+    if used.field_reads.is_empty() && used.tag_switches.is_empty() {
+        return false
+    }
+    // A reference field (a nested record included) would move an owned reference, which this rule
+    // leaves to reference counting.
+    if !all_scalar(f, args) {
+        return false
+    }
+    let switches: Vec<(emela.lir.StmtId, emela.lir.SeqId)> = []
+    for switch in used.tag_switches {
+        let .Switch { cases, default, .. } = f.stmt(switch) else {
+            return false
+        }
+        // The arm of the only variant: its case, or the default when the switch has no case.
+        let .Some(arm) = known_arm(cases, default, ctor.variant) else {
+            return false
+        }
+        switches.push((switch, arm))
+    }
+    // Every field read must be a plain `let` of that field, and every variable field must have a
+    // read whose destination is used (see `plan_tuple`).
+    let read_used = falses(args.len())
+    let reads: Vec<emela.lir.StmtId> = []
+    let substitution: Vec<(emela.lir.VarId, emela.lir.VarId)> = []
+    let constants: Vec<(emela.lir.StmtId, emela.lir.Const)> = []
+    for (read, index, read_ctor) in used.field_reads {
+        if read_ctor != ctor || index >= args.len() {
+            return false
+        }
+        let read_stmt = f.stmt(read)
+        let .Some(dst) = read_stmt.dst() else {
+            return false
+        }
+        if !is_plain_let(read_stmt) {
+            return false
+        }
+        if is_used(uses, dst) {
+            read_used[index] = true
+        }
+        match args[index] {
+            .Var(v) => {
+                substitution.push((dst, v))
+                reads.push(read)
+            }
+            .Const(c) => constants.push((read, c.clone()))
+        }
+    }
+    if has_unread_variable_field(args, read_used) {
+        return false
+    }
+    plan.add(id, move reads, move substitution, move constants, move switches)
+    plan.records += 1
+    true
+}
+
+/// The arm a tag switch takes on the variant: the first case with its key, else the default.
+priv fn known_arm(cases: [emela.lir.Case], default: Option<emela.lir.SeqId>, variant: u64) -> Option<emela.lir.SeqId> {
+    let key: emela.lir.CaseKey = .Variant(variant)
+    for case in cases {
+        if case.keys.contains(key) {
+            return .Some(case.body)
+        }
+    }
+    default
+}
+
+/// Whether every operand is a field SRA can copy ([[emela.lir.opt.sra.is_scalar]]).
+priv fn all_scalar(f: emela.lir.Function, args: [emela.lir.Operand]) -> bool {
+    for a in args {
+        if !is_scalar(f, a) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a tuple field has a representation SRA can copy (`I32`, `I64`, `F64`). A reference
+/// field would move an owned reference, which the first version leaves to reference counting.
+priv fn is_scalar(f: emela.lir.Function, o: emela.lir.Operand) -> bool {
+    let repr: emela.lir.Repr = match o {
+        .Var(v) => f.var(v).repr
+        .Const(c) => c.repr()
+    }
+    repr is .I32 | .I64 | .F64
+}
+
+/// Renames the variables the statement uses. The statement is taken out, matched by `move` and
+/// rebuilt (see `Value.for_each_var_mut`).
+priv fn rewrite_stmt(mut stmt: emela.lir.Stmt, substitution: Map<emela.lir.VarId, emela.lir.VarId>) {
+    let old = std.mem.replace(mut stmt, emela.lir.Stmt.Drop(emela.lir.VarId.from_index(0)))
+    stmt = match move old {
+        .Let { dst, value, on_defect, on_suspend } => {
+            value.for_each_var_mut { v => rename(mut v, substitution) }
+            let suspend: Option<emela.lir.Suspend> = match move on_suspend {
+                .Some(s) => {
+                    for v in mut s.saved {
+                        rename(mut v, substitution)
+                    }
+                    .Some(s)
+                }
+                .None => .None
+            }
+            emela.lir.Stmt.Let { dst, value, on_defect, on_suspend: suspend }
+        }
+        .If { dst, cond, then, else_ } => {
+            rename_operand(mut cond, substitution)
+            emela.lir.Stmt.If { dst, cond, then, else_ }
+        }
+        .Switch { dst, on, cases, default } => {
+            let renamed: emela.lir.SwitchOn = match on {
+                .Tag(v) => {
+                    let x = v
+                    rename(mut x, substitution)
+                    .Tag(x)
+                }
+                .Lit(v) => {
+                    let x = v
+                    rename(mut x, substitution)
+                    .Lit(x)
+                }
+            }
+            emela.lir.Stmt.Switch { dst, on: renamed, cases, default }
+        }
+        .Loop { dst, vars, inits, body } => {
+            for o in mut inits {
+                rename_operand(mut o, substitution)
+            }
+            emela.lir.Stmt.Loop { dst, vars, inits, body }
+        }
+        .Dup(v) => {
+            let x = v
+            rename(mut x, substitution)
+            emela.lir.Stmt.Dup(x)
+        }
+        .Drop(v) => {
+            let x = v
+            rename(mut x, substitution)
+            emela.lir.Stmt.Drop(x)
+        }
+        other => other
+    }
+}
+
+/// Renames the variables the terminator uses, taken out and rebuilt like a statement.
+priv fn rewrite_term(mut term: emela.lir.Term, substitution: Map<emela.lir.VarId, emela.lir.VarId>) {
+    let old = std.mem.replace(mut term, emela.lir.Term.Unreachable)
+    term = match move old {
+        .Yield(v) => emela.lir.Term.Yield(renamed_option(move v, substitution))
+        .Return(v) => emela.lir.Term.Return(renamed_option(move v, substitution))
+        .Break { label, value } => emela.lir.Term.Break { label, value: renamed_option(move value, substitution) }
+        .Fail(v) => {
+            rename_operand(mut v, substitution)
+            emela.lir.Term.Fail(v)
+        }
+        .Defect(v, at) => {
+            rename_operand(mut v, substitution)
+            emela.lir.Term.Defect(v, at)
+        }
+        .Recur(args) => {
+            for o in mut args {
+                rename_operand(mut o, substitution)
+            }
+            emela.lir.Term.Recur(args)
+        }
+        other => other
+    }
+}
+
+priv fn renamed_option(move o: Option<emela.lir.Operand>, substitution: Map<emela.lir.VarId, emela.lir.VarId>) -> Option<emela.lir.Operand> {
+    match move o {
+        .Some(x) => {
+            rename_operand(mut x, substitution)
+            .Some(x)
+        }
+        .None => .None
+    }
+}
+
+priv fn rename(mut v: emela.lir.VarId, substitution: Map<emela.lir.VarId, emela.lir.VarId>) {
+    if substitution.lookup(v) is .Some(to) {
+        v = to
+    }
+}
+
+priv fn rename_operand(mut o: emela.lir.Operand, substitution: Map<emela.lir.VarId, emela.lir.VarId>) {
+    if o is .Var(v) {
+        let x = v
+        rename(mut x, substitution)
+        o = .Var(x)
+    }
+}
