@@ -1,0 +1,485 @@
+/// Copying statements from one function into another, renaming variables and labels.
+namespace emela.lir.heap.copy
+
+/// Copies sequences of a source function into another. A variable or label is given a new ID the
+/// first time it is seen; pre-seed it with [[emela.lir.heap.copy.Copier.rename]] to substitute
+/// variables.
+///
+/// The Rust `Copier<'a>` borrows its source function. A Blood struct that holds a view taints what
+/// goes into it (`friction/lir.md`), so the copier holds only its maps, and every method that reads
+/// the source takes it as `src`, right after the receiver. Every call on one copier must pass the
+/// same source.
+pub struct Copier {
+    vars: Map<emela.lir.VarId, emela.lir.VarId>
+    labels: Map<emela.lir.LabelId, emela.lir.LabelId>
+}
+
+/// A copier of `src` (the Rust signature; the source is passed to each method instead).
+pub fn Copier.new(src: emela.lir.Function) -> Copier {
+    Copier { vars: Map.new(), labels: Map.new() }
+}
+
+pub fn Copier.var(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, v: emela.lir.VarId) -> emela.lir.VarId {
+    if c.vars.lookup(v) is .Some(n) {
+        return n
+    }
+    c.fresh(src, mut out, v)
+}
+
+/// A new variable in `out` like `v`, recorded as its copy (for a definition).
+pub fn Copier.fresh(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, v: emela.lir.VarId) -> emela.lir.VarId {
+    let n = out.alloc_var(src.vars[v.index()].clone())
+    c.vars.insert(v, n)
+    n
+}
+
+/// Records `to`, a variable of the output, as the copy of `from`.
+pub fn Copier.rename(mut c: Copier, from: emela.lir.VarId, to: emela.lir.VarId) {
+    c.vars.insert(from, to)
+}
+
+/// The copy of `v` if it has one (the Rust code reads the map directly).
+pub fn Copier.copy_of(c: Copier, v: emela.lir.VarId) -> Option<emela.lir.VarId> {
+    c.vars.lookup(v)
+}
+
+/// A new label in `out` like `l`, recorded as its copy (for a block), even if `l` was copied
+/// before.
+pub fn Copier.fresh_label(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, l: emela.lir.LabelId) -> emela.lir.LabelId {
+    let n = out.alloc_label(src.labels[l.index()].clone())
+    c.labels.insert(l, n)
+    n
+}
+
+pub fn Copier.label(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, l: emela.lir.LabelId) -> emela.lir.LabelId {
+    if c.labels.lookup(l) is .Some(n) {
+        return n
+    }
+    let n = out.alloc_label(src.labels[l.index()].clone())
+    c.labels.insert(l, n)
+    n
+}
+
+pub fn Copier.operand(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, o: emela.lir.Operand) -> emela.lir.Operand {
+    match o {
+        .Var(v) => .Var(c.var(src, mut out, v))
+        .Const(k) => .Const(k.clone())
+    }
+}
+
+/// [[emela.lir.heap.copy.Copier.operand]] of an optional operand.
+priv fn Copier.opt_operand(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, o: Option<emela.lir.Operand>) -> Option<emela.lir.Operand> {
+    match o {
+        .Some(x) => .Some(c.operand(src, mut out, x))
+        .None => .None
+    }
+}
+
+pub fn Copier.operands(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, os: [emela.lir.Operand]) -> Vec<emela.lir.Operand> {
+    let r: Vec<emela.lir.Operand> = []
+    for o in os {
+        r.push(c.operand(src, mut out, o))
+    }
+    r
+}
+
+pub fn Copier.vars_of(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, vs: [emela.lir.VarId]) -> Vec<emela.lir.VarId> {
+    let r: Vec<emela.lir.VarId> = []
+    for v in vs {
+        r.push(c.var(src, mut out, v))
+    }
+    r
+}
+
+/// [[emela.lir.heap.copy.Copier.fresh]] of an optional destination.
+priv fn Copier.fresh_dst(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, d: Option<emela.lir.VarId>) -> Option<emela.lir.VarId> {
+    match d {
+        .Some(x) => .Some(c.fresh(src, mut out, x))
+        .None => .None
+    }
+}
+
+/// A deep copy of the sequence.
+pub fn Copier.seq(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, id: emela.lir.SeqId) -> emela.lir.SeqId {
+    let seq = src.seqs[id.index()]
+    let stmts: Vec<emela.lir.StmtId> = []
+    for s in seq.stmts {
+        stmts.push(c.stmt(src, mut out, s))
+    }
+    let term = c.term(src, mut out, seq.term)
+    out.alloc_seq(emela.lir.Seq { stmts, term })
+}
+
+pub fn Copier.term(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, t: emela.lir.Term) -> emela.lir.Term {
+    match t {
+        .Yield(v) => .Yield(c.opt_operand(src, mut out, v))
+        .Return(v) => .Return(c.opt_operand(src, mut out, v))
+        .Fail(v) => .Fail(c.operand(src, mut out, v))
+        .Break { label, value } => {
+            let l = c.label(src, mut out, label)
+            emela.lir.Term.Break { label: l, value: c.opt_operand(src, mut out, value) }
+        }
+        .Recur(args) => .Recur(c.operands(src, mut out, args))
+        .Defect(msg, at) => .Defect(c.operand(src, mut out, msg), at.clone())
+        .Unwind => .Unwind
+        .Unreachable => .Unreachable
+    }
+}
+
+pub fn Copier.stmt(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, id: emela.lir.StmtId) -> emela.lir.StmtId {
+    let stmt: emela.lir.Stmt = match src.stmts[id.index()] {
+        .Let { dst, value, on_defect, on_suspend } => {
+            let v = c.value(src, mut out, value)
+            let d: Option<emela.lir.SeqId> = match on_defect {
+                .Some(l) => .Some(c.seq(src, mut out, l))
+                .None => .None
+            }
+            let su: Option<emela.lir.Suspend> = match on_suspend {
+                .Some(s) => .Some(emela.lir.Suspend { state: s.state, saved: c.vars_of(src, mut out, s.saved) })
+                .None => .None
+            }
+            emela.lir.Stmt.Let { dst: c.fresh_dst(src, mut out, dst), value: v, on_defect: d, on_suspend: su }
+        }
+        .If { dst, cond, then, else_ } => {
+            let k = c.operand(src, mut out, cond)
+            let t = c.seq(src, mut out, then)
+            let e = c.seq(src, mut out, else_)
+            emela.lir.Stmt.If { dst: c.fresh_dst(src, mut out, dst), cond: k, then: t, else_: e }
+        }
+        .Switch { dst, on, cases, default } => {
+            let o: emela.lir.SwitchOn = match on {
+                .Tag(v) => .Tag(c.var(src, mut out, v))
+                .Lit(v) => .Lit(c.var(src, mut out, v))
+            }
+            let cs: Vec<emela.lir.Case> = []
+            for case in cases {
+                cs.push(emela.lir.Case { keys: case.keys.clone(), body: c.seq(src, mut out, case.body) })
+            }
+            let d: Option<emela.lir.SeqId> = match default {
+                .Some(x) => .Some(c.seq(src, mut out, x))
+                .None => .None
+            }
+            emela.lir.Stmt.Switch { dst: c.fresh_dst(src, mut out, dst), on: o, cases: cs, default: d }
+        }
+        .Loop { dst, vars, inits, body } => {
+            let is = c.operands(src, mut out, inits)
+            let vs: Vec<emela.lir.VarId> = []
+            for v in vars {
+                vs.push(c.fresh(src, mut out, v))
+            }
+            let b = c.seq(src, mut out, body)
+            emela.lir.Stmt.Loop { dst: c.fresh_dst(src, mut out, dst), vars: vs, inits: is, body: b }
+        }
+        .Block { dst, label, body } => {
+            // A new label, so that a sequence can be copied twice into one function.
+            let l = c.fresh_label(src, mut out, label)
+            let b = c.seq(src, mut out, body)
+            emela.lir.Stmt.Block { dst: c.fresh_dst(src, mut out, dst), label: l, body: b }
+        }
+        .Dup(v) => .Dup(c.var(src, mut out, v))
+        .Drop(v) => .Drop(c.var(src, mut out, v))
+        .Protect { dst, body, cleanup } => {
+            let b = c.seq(src, mut out, body)
+            let cl = c.seq(src, mut out, cleanup)
+            emela.lir.Stmt.Protect { dst: c.fresh_dst(src, mut out, dst), body: b, cleanup: cl }
+        }
+    }
+    out.alloc_stmt(stmt)
+}
+
+pub fn Copier.on_fail(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, on_fail: Option<emela.lir.OnFail>) -> Option<emela.lir.OnFail> {
+    match on_fail {
+        .None => .None
+        .Some(.Break(l)) => .Some(.Break(c.label(src, mut out, l)))
+        .Some(.Propagate) => .Some(.Propagate)
+        .Some(.Handle { error, body }) => {
+            let e = c.fresh(src, mut out, error)
+            .Some(.Handle { error: e, body: c.seq(src, mut out, body) })
+        }
+    }
+}
+
+pub fn Copier.callee(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, callee: emela.lir.Callee) -> emela.lir.Callee {
+    match callee {
+        .Direct(f) => .Direct(f)
+        .Indirect(x) => .Indirect(c.var(src, mut out, x))
+        .Op { handler, effect, op } => .Op { handler: c.var(src, mut out, handler), effect, op }
+    }
+}
+
+pub fn Copier.value(mut c: Copier, src: emela.lir.Function, mut out: emela.lir.Function, v: emela.lir.Value) -> emela.lir.Value {
+    match v {
+        .Const(k) => .Const(k.clone())
+        .Prim { op, ty, args } => .Prim { op, ty, args: c.operands(src, mut out, args) }
+        .Call { callee, args, suspends, on_fail } => {
+            let ce = c.callee(src, mut out, callee)
+            let a = c.operands(src, mut out, args)
+            emela.lir.Value.Call { callee: ce, args: a, suspends, on_fail: c.on_fail(src, mut out, on_fail) }
+        }
+        .Builtin { op, args } => .Builtin { op, args: c.operands(src, mut out, args) }
+        .Make { ctor, args } => .Make { ctor, args: c.operands(src, mut out, args) }
+        .Field { base, ctor, index } => .Field { base: c.var(src, mut out, base), ctor, index }
+        .Tag(x) => .Tag(c.var(src, mut out, x))
+        .Tuple(es) => .Tuple(c.operands(src, mut out, es))
+        .TupleGet { base, index } => .TupleGet { base: c.var(src, mut out, base), index }
+        .List { elems, tail } => {
+            let es = c.operands(src, mut out, elems)
+            emela.lir.Value.List { elems: es, tail: c.opt_operand(src, mut out, tail) }
+        }
+        .ListIsEmpty(x) => .ListIsEmpty(c.var(src, mut out, x))
+        .ListHead(x) => .ListHead(c.var(src, mut out, x))
+        .ListTail(x) => .ListTail(c.var(src, mut out, x))
+        .FnRef(f) => .FnRef(f)
+        .Closure(cl) => {
+            let captures = c.vars_of(src, mut out, cl.captures)
+            let params: Vec<emela.lir.VarId> = []
+            for p in cl.params {
+                params.push(c.fresh(src, mut out, p))
+            }
+            let body = c.seq(src, mut out, cl.body)
+            emela.lir.Value.Closure(emela.lir.Closure { params, captures, body, suspends: cl.suspends })
+        }
+        .MakeClosure { function, captures } => .MakeClosure { function, captures: c.vars_of(src, mut out, captures) }
+        .EnvGet { env, index } => .EnvGet { env: c.var(src, mut out, env), index }
+        .EvLookup { ev, effect } => .EvLookup { ev: c.var(src, mut out, ev), effect }
+        .EvExtend { base, bindings } => {
+            let b: Option<emela.lir.VarId> = match base {
+                .Some(x) => .Some(c.var(src, mut out, x))
+                .None => .None
+            }
+            let bs: Vec<(emela.core.EffectId, emela.lir.VarId)> = []
+            for (e, h) in bindings {
+                bs.push((e, c.var(src, mut out, h)))
+            }
+            emela.lir.Value.EvExtend { base: b, bindings: bs }
+        }
+        .Handler { name, effect, ops } => .Handler { name: name.clone(), effect, ops: c.vars_of(src, mut out, ops) }
+        .Fiber { op, args, on_fail } => {
+            let a = c.operands(src, mut out, args)
+            emela.lir.Value.Fiber { op, args: a, on_fail: c.on_fail(src, mut out, on_fail) }
+        }
+        .IsError { error, enum_id } => .IsError { error: c.var(src, mut out, error), enum_id }
+        .AsError { error, enum_id } => .AsError { error: c.var(src, mut out, error), enum_id }
+        .Runtime { op, args } => .Runtime { op, args: c.operands(src, mut out, args) }
+        .Coerce(x) => .Coerce(c.var(src, mut out, x))
+    }
+}
+
+/// A function like `f` without arenas, parameters or body.
+pub fn empty_like(f: emela.lir.Function) -> emela.lir.Function {
+    let out = emela.lir.Function.new(f.name)
+    out.exported = f.exported
+    out.borrowed = f.borrowed.clone()
+    out.ret = f.ret
+    out.fails = f.fails
+    out.suspends = f.suspends
+    out.constant = f.constant
+    out.external = f.external.clone()
+    out.env = f.env.clone()
+    out.defects = f.defects
+    // The drop kinds are keyed by statement IDs, so `compact` clears them (it numbers the
+    // statements again); a copy that keeps the IDs keeps the classification.
+    out.drop_kinds = f.drop_kinds.clone()
+    // The reuse map is keyed by statement and variable IDs too.
+    out.reuse = f.reuse.clone()
+    // The local-base markers are keyed by variable IDs: a copy that keeps the numbering keeps
+    // them, like the maps above. `compact` renumbers the variables and remaps them instead.
+    out.rc_local_bases = f.rc_local_bases.clone()
+    out
+}
+
+/// A copy of the function with only the variables, statements, sequences and labels its body
+/// reaches, numbered in the order they are met.
+pub fn compact(f: emela.lir.Function) -> emela.lir.Function {
+    let out = empty_like(f)
+    // The statements get new IDs, so the classification and the reuse map keyed by the old ones no
+    // longer apply.
+    out.drop_kinds.clear()
+    out.reuse.clear()
+    let c = Copier.new(f)
+    let params: Vec<emela.lir.VarId> = []
+    for p in f.params {
+        params.push(c.fresh(f, mut out, p))
+    }
+    out.params = params
+    if f.body is .Some(b) {
+        out.body = .Some(c.seq(f, mut out, b))
+    }
+    // Unlike the maps keyed by statements, the local-base markers are keyed by variables and stay
+    // meaningful: follow the old-to-new variable map. A marker whose variable the body no longer
+    // reaches is dropped with the variable. (Nothing iterates the set, so its order does not
+    // matter.)
+    let bases: Set<emela.lir.VarId> = Set.new()
+    for v in f.rc_local_bases.items_view() {
+        if c.vars.lookup(v) is .Some(n) {
+            let _ = bases.insert(n)
+        }
+    }
+    out.rc_local_bases = bases
+    out
+}
+
+/// A deep copy of the sequence inside its own function: the variables and labels it defines get
+/// new IDs, and the ones defined outside it are kept (so the copy can stand where the original
+/// stands, as a second landing of the same code).
+pub fn clone_seq(mut f: emela.lir.Function, id: emela.lir.SeqId) -> emela.lir.SeqId {
+    let c = Cloner { vars: Map.new(), labels: Map.new() }
+    c.seq(mut f, id)
+}
+
+priv struct Cloner {
+    vars: Map<emela.lir.VarId, emela.lir.VarId>
+    labels: Map<emela.lir.LabelId, emela.lir.LabelId>
+}
+
+priv fn Cloner.use_(c: Cloner, v: emela.lir.VarId) -> emela.lir.VarId {
+    c.vars.lookup(v) ?? v
+}
+
+priv fn Cloner.def(mut c: Cloner, mut f: emela.lir.Function, v: emela.lir.VarId) -> emela.lir.VarId {
+    let data = f.vars[v.index()].clone()
+    let n = f.alloc_var(data)
+    c.vars.insert(v, n)
+    n
+}
+
+priv fn Cloner.def_opt(mut c: Cloner, mut f: emela.lir.Function, d: Option<emela.lir.VarId>) -> Option<emela.lir.VarId> {
+    match d {
+        .Some(x) => .Some(c.def(mut f, x))
+        .None => .None
+    }
+}
+
+priv fn Cloner.operand(c: Cloner, o: emela.lir.Operand) -> emela.lir.Operand {
+    match o {
+        .Var(v) => .Var(c.use_(v))
+        .Const(k) => .Const(k.clone())
+    }
+}
+
+priv fn Cloner.opt(c: Cloner, o: Option<emela.lir.Operand>) -> Option<emela.lir.Operand> {
+    match o {
+        .Some(x) => .Some(c.operand(x))
+        .None => .None
+    }
+}
+
+priv fn Cloner.seq(mut c: Cloner, mut f: emela.lir.Function, id: emela.lir.SeqId) -> emela.lir.SeqId {
+    let seq = f.seqs[id.index()].clone()
+    let stmts: Vec<emela.lir.StmtId> = []
+    for s in seq.stmts {
+        stmts.push(c.stmt(mut f, s))
+    }
+    let term = c.term(seq.term)
+    f.alloc_seq(emela.lir.Seq { stmts, term })
+}
+
+priv fn Cloner.term(c: Cloner, t: emela.lir.Term) -> emela.lir.Term {
+    match t {
+        .Yield(v) => .Yield(c.opt(v))
+        .Return(v) => .Return(c.opt(v))
+        .Fail(v) => .Fail(c.operand(v))
+        .Break { label, value } => .Break { label: c.labels.lookup(label) ?? label, value: c.opt(value) }
+        .Recur(args) => {
+            let a: Vec<emela.lir.Operand> = []
+            for x in args {
+                a.push(c.operand(x))
+            }
+            emela.lir.Term.Recur(a)
+        }
+        .Defect(msg, at) => .Defect(c.operand(msg), at.clone())
+        .Unwind => .Unwind
+        .Unreachable => .Unreachable
+    }
+}
+
+priv fn Cloner.stmt(mut c: Cloner, mut f: emela.lir.Function, id: emela.lir.StmtId) -> emela.lir.StmtId {
+    let old = f.stmts[id.index()].clone()
+    let stmt: emela.lir.Stmt = match move old {
+        .Let { dst, value, on_defect, on_suspend } => {
+            value.for_each_var_mut() { v => v = c.use_(v) }
+            let value = c.handle_landing(mut f, move value)
+            let su: Option<emela.lir.Suspend> = match on_suspend {
+                .Some(s) => {
+                    let saved: Vec<emela.lir.VarId> = []
+                    for v in s.saved {
+                        saved.push(c.use_(v))
+                    }
+                    .Some(emela.lir.Suspend { state: s.state, saved })
+                }
+                .None => .None
+            }
+            let d: Option<emela.lir.SeqId> = match on_defect {
+                .Some(l) => .Some(c.seq(mut f, l))
+                .None => .None
+            }
+            emela.lir.Stmt.Let { dst: c.def_opt(mut f, dst), value, on_defect: d, on_suspend: su }
+        }
+        .If { dst, cond, then, else_ } => {
+            let k = c.operand(cond)
+            let t = c.seq(mut f, then)
+            let e = c.seq(mut f, else_)
+            emela.lir.Stmt.If { dst: c.def_opt(mut f, dst), cond: k, then: t, else_: e }
+        }
+        .Switch { dst, on, cases, default } => {
+            let o: emela.lir.SwitchOn = match on {
+                .Tag(v) => .Tag(c.use_(v))
+                .Lit(v) => .Lit(c.use_(v))
+            }
+            let cs: Vec<emela.lir.Case> = []
+            for case in move cases {
+                let body = c.seq(mut f, case.body)
+                cs.push(emela.lir.Case { keys: case.keys, body })
+            }
+            let d: Option<emela.lir.SeqId> = match default {
+                .Some(x) => .Some(c.seq(mut f, x))
+                .None => .None
+            }
+            emela.lir.Stmt.Switch { dst: c.def_opt(mut f, dst), on: o, cases: cs, default: d }
+        }
+        .Loop { dst, vars, inits, body } => {
+            let is: Vec<emela.lir.Operand> = []
+            for o in inits {
+                is.push(c.operand(o))
+            }
+            let vs: Vec<emela.lir.VarId> = []
+            for v in vars {
+                vs.push(c.def(mut f, v))
+            }
+            let b = c.seq(mut f, body)
+            emela.lir.Stmt.Loop { dst: c.def_opt(mut f, dst), vars: vs, inits: is, body: b }
+        }
+        .Block { dst, label, body } => {
+            let data = f.labels[label.index()].clone()
+            let new = f.alloc_label(data)
+            c.labels.insert(label, new)
+            let b = c.seq(mut f, body)
+            emela.lir.Stmt.Block { dst: c.def_opt(mut f, dst), label: new, body: b }
+        }
+        .Protect { dst, body, cleanup } => {
+            let b = c.seq(mut f, body)
+            let cl = c.seq(mut f, cleanup)
+            emela.lir.Stmt.Protect { dst: c.def_opt(mut f, dst), body: b, cleanup: cl }
+        }
+        .Dup(v) => .Dup(c.use_(v))
+        .Drop(v) => .Drop(c.use_(v))
+    }
+    f.alloc_stmt(stmt)
+}
+
+/// The value with a copy of its failure landing, if it has one (the error variable defined anew).
+priv fn Cloner.handle_landing(mut c: Cloner, mut f: emela.lir.Function, move value: emela.lir.Value) -> emela.lir.Value {
+    match move value {
+        .Call { callee, args, suspends, on_fail: .Some(.Handle { error, body }) } => {
+            let e = c.def(mut f, error)
+            let b = c.seq(mut f, body)
+            emela.lir.Value.Call { callee, args, suspends, on_fail: .Some(.Handle { error: e, body: b }) }
+        }
+        .Fiber { op, args, on_fail: .Some(.Handle { error, body }) } => {
+            let e = c.def(mut f, error)
+            let b = c.seq(mut f, body)
+            emela.lir.Value.Fiber { op, args, on_fail: .Some(.Handle { error: e, body: b }) }
+        }
+        other => other
+    }
+}

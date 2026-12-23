@@ -1,0 +1,188 @@
+/// The suspend state machines: suspending functions become resumable.
+///
+/// A suspending function is compiled once, as an ordinary function whose suspension points (calls
+/// that may suspend, concurrency operations that may wait, fairness yields) each get an
+/// `on_suspend` edge ([[emela.lir.Suspend]]) with a resume point (`state`) and the variables to
+/// save. The backend emits each edge as a test after the value: when it came back suspended, the
+/// function allocates a frame of its own holding the state and the saved variables, pushes it onto
+/// the continuation being captured and returns to its caller, which does the same. Nothing is
+/// allocated on the fast path: a frame exists only once a suspension actually happens, and the
+/// variables stay in locals until then (Koka's lazy capture, `emela-0.20-backend-survey.md`
+/// conclusion 3).
+///
+/// The captured continuation is a list of frames, innermost first. The runtime resumes it from a
+/// driver loop: it pops a frame and enters its function with it, which restores the saved
+/// variables, continues right after the suspended value with the input (a value, or a pending
+/// failure or defect that the landings see), and returns its result to the loop, which passes it
+/// to the next frame. Resuming never nests on the C stack (conclusion 4). A continuation that is
+/// abandoned while suspended is unwound by resuming it with the interruption as the pending
+/// defect: the defect landings run the cleanups (the pending `with` releases, spec 14.5) the same
+/// way as for any defect.
+///
+/// What the pass changes, in each suspending function:
+///
+/// - Before each suspending call it puts a fairness yield (`RuntimeOp.Yield`, or
+///   `RuntimeOp.YieldPerform` before a `suspend fn` operation, which also delivers a pending
+///   interruption; spec 11.1, 11.4). A yield is a suspension point with a copy of the call's
+///   defect landing. They come as often and in the same places as the JS backend's
+///   `$$spend() && (yield $$pause())`.
+/// - Each value that may suspend gets its `on_suspend` edge. The saved variables are those live
+///   after the value on any way on (its landings included) and the references the value borrows:
+///   after reference counting, the resumed function then owns exactly what the uninterrupted one
+///   owns right after the value, so the code after it is the same for both.
+///
+/// Non-suspending functions are left as they are. A suspending call in one of them is a call that
+/// must complete in place (spec 8.7); the backend unwinds what comes back suspended as interrupted
+/// (spec 14.5).
+namespace emela.lir.heap.suspend
+
+/// Makes every suspending function a state machine. The module must be at
+/// `Stage.DefectsExplicit`; it is at `Stage.StateMachines` afterwards.
+pub fn state_machines(mut m: emela.lir.Module) {
+    // The state machines are made after the defect paths are explicit.
+    assert m.stage == .DefectsExplicit
+    for i in 0..m.functions.len() {
+        let .Some(body) = m.functions[i].body else {
+            continue
+        }
+        if !m.functions[i].suspends {
+            continue
+        }
+        let f = m.functions[i].clone()
+        insert_yields(m, mut f, body)
+        mark(m, mut f)
+        m.functions[i] = emela.lir.heap.copy.compact(f)
+    }
+    m.stage = .StateMachines
+}
+
+/// Whether the value may come back suspended: a suspending call, a concurrency operation that may
+/// wait, or a fairness yield.
+pub fn may_suspend(v: emela.lir.Value) -> bool {
+    match v {
+        .Call { suspends, .. } => suspends
+        .Fiber { op, .. } => op.suspends()
+        .Runtime { op, .. } => op is .Yield | .YieldPerform
+        _ => false
+    }
+}
+
+/// The sequences directly inside the statement, in order.
+priv fn children(stmt: emela.lir.Stmt) -> Vec<emela.lir.SeqId> {
+    match stmt {
+        .Let { value, on_defect, .. } => {
+            let out: Vec<emela.lir.SeqId> = []
+            match value {
+                .Call { on_fail: .Some(.Handle { body, .. }), .. } | .Fiber { on_fail: .Some(.Handle { body, .. }), .. } => out.push(body)
+                _ => {}
+            }
+            if on_defect is .Some(d) {
+                out.push(d)
+            }
+            out
+        }
+        .If { then, else_, .. } => [then, else_]
+        .Switch { cases, default, .. } => {
+            let out: Vec<emela.lir.SeqId> = []
+            for c in cases {
+                out.push(c.body)
+            }
+            if default is .Some(d) {
+                out.push(d)
+            }
+            out
+        }
+        .Loop { body, .. } | .Block { body, .. } => [body]
+        .Protect { body, cleanup, .. } => [body, cleanup]
+        .Dup(_) | .Drop(_) => []
+    }
+}
+
+/// Puts a fairness yield before every suspending call in the sequence (nested ones included).
+priv fn insert_yields(m: emela.lir.Module, mut f: emela.lir.Function, seq: emela.lir.SeqId) {
+    let stmts = f.seqs[seq.index()].stmts.clone()
+    let out: Vec<emela.lir.StmtId> = Vec.with_capacity(stmts.len())
+    for s in stmts {
+        for c in children(f.stmts[s.index()]) {
+            insert_yields(m, mut f, c)
+        }
+        // For a suspending call: whether it calls a `suspend fn` operation, and its defect landing.
+        let call: Option<(bool, Option<emela.lir.SeqId>)> = match f.stmts[s.index()] {
+            .Let { value: .Call { callee, suspends, .. }, on_defect, .. } if suspends => {
+                let perform = match callee {
+                    .Op { effect, op, .. } => m.core.effects[effect.index()].ops[op].suspend
+                    _ => false
+                }
+                .Some((perform, on_defect))
+            }
+            _ => .None
+        }
+        if call is .Some((perform, landing)) {
+            let on_defect: Option<emela.lir.SeqId> = match landing {
+                .Some(l) => .Some(emela.lir.heap.copy.clone_seq(mut f, l))
+                .None => .None
+            }
+            let op: emela.lir.RuntimeOp = if perform { .YieldPerform } else { .Yield }
+            let y = f.alloc_stmt(.Let { dst: .None, value: .Runtime { op, args: [] }, on_defect, on_suspend: .None })
+            out.push(y)
+        }
+        out.push(s)
+    }
+    f.seqs[seq.index()].stmts = out
+}
+
+/// The statements of the sequence and the ones nested in it, in order.
+priv fn preorder(f: emela.lir.Function, seq: emela.lir.SeqId, mut out: Vec<emela.lir.StmtId>) {
+    for s in f.seqs[seq.index()].stmts {
+        out.push(s)
+        for c in children(f.stmts[s.index()]) {
+            preorder(f, c, mut out)
+        }
+    }
+}
+
+/// The variables a suspension point saves (see `Suspend.saved`), in variable order.
+pub fn saved_vars(m: emela.lir.Module, f: emela.lir.Function, value: emela.lir.Value, live_on: Set<emela.lir.VarId>) -> Vec<emela.lir.VarId> {
+    let saved = live_on.clone()
+    emela.lir.heap.rc.value_uses(m, f, value) { v, mode =>
+        if mode == .Borrow {
+            let _ = saved.insert(v)
+        }
+    }
+    let out: Vec<emela.lir.VarId> = saved.items()
+    out.sort()
+    out
+}
+
+/// Gives every suspension point its edge, numbering the states in statement order.
+priv fn mark(m: emela.lir.Module, mut f: emela.lir.Function) {
+    let live = emela.lir.heap.live.live_on_lets(f)
+    let order: Vec<emela.lir.StmtId> = []
+    // A function with a body.
+    let .Some(body) = f.body else {
+        assert false
+        return
+    }
+    preorder(f, body, mut order)
+    let state: u32 = 0
+    for s in order {
+        let saved: Vec<emela.lir.VarId> = match f.stmts[s.index()] {
+            .Let { value, .. } if may_suspend(value) => {
+                // Every let has its live set.
+                let .Some(live_on) = live.get_view(s) else {
+                    assert false
+                    return
+                }
+                saved_vars(m, f, value, live_on)
+            }
+            _ => continue
+        }
+        let stmt = f.take_stmt(s)
+        let rebuilt: emela.lir.Stmt = match move stmt {
+            .Let { dst, value, on_defect, .. } => .Let { dst, value, on_defect, on_suspend: .Some(emela.lir.Suspend { state, saved }) }
+            other => other
+        }
+        f.set_stmt(s, rebuilt)
+        state += 1
+    }
+}

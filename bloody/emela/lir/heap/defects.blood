@@ -1,0 +1,562 @@
+/// Explicit defect paths: defects and the cleanups of `protect` become ordinary control.
+///
+/// A defect is passed back like a failure, along its own path, without exceptions or unwinding
+/// tables. The runtime holds the pending defect (one slot per fiber); a function that raises one
+/// (`runtime defect(msg)`) or gets one back from a call leaves with `Term.Unwind`, and each call
+/// that may come back with a pending defect has a landing (`on_defect { … }`) that runs instead of
+/// the rest of the sequence. C and WASM emit a call's landing as a test of the pending slot after
+/// the call (`if (pending) { …landing… }`), and `unwind` as a return of any value. The defect does
+/// not travel with the return value like a failure does, so that functions that cannot fail
+/// (nearly all of them) keep the shape of their return value.
+///
+/// What the pass changes, in each function:
+///
+/// - `defect(msg)` becomes `runtime defect(msg)` followed by `unwind`.
+/// - Integer division and remainder by a divisor that is not a nonzero constant are preceded by a
+///   test that raises `division by zero` (spec 16.1); backends may then divide without checking.
+/// - Every call that may raise a defect gets a landing that unwinds: direct calls to functions that
+///   may (`Function.defects`, found by a fixpoint over the call graph), calls of function values
+///   and operations (the callee is unknown), and the builtins and concurrency operations listed in
+///   [[emela.lir.heap.defects.builtin_call_may_defect]] and
+///   [[emela.lir.heap.defects.fiber_may_defect]]. External functions (a host exception is a
+///   defect, `[ext.exception]`) and suspending functions always may.
+/// - Failure edges get landings of their own (`OnFail.Handle`) that break to the block or fail the
+///   function.
+/// - `protect { body } cleanup { c }` becomes a block of `body` in which a copy of `c` runs on
+///   every way out of `body`: before its final `yield`, before a `break` to a block outside it,
+///   before `return` and `fail` (including those of failure landings), and before `unwind`. On the
+///   way out with a defect, the copy runs with the defect taken out of the pending slot
+///   (`runtime defect_take()`) and put back afterwards (`runtime defect_resume(d)`), so that the
+///   calls in the cleanup can raise and detect their own defects; a defect raised by the cleanup
+///   becomes a note of the first one (spec 14.4) and the unwinding goes on. A defect raised by the
+///   cleanup on another way out replaces that way out. The cleanup is copied once per way out
+///   rather than gathering the ways out into one place with a variable telling which: copying is
+///   simpler and gives a plainer shape after reference counting, and cleanups are small (a call of
+///   the release and `retire`).
+namespace emela.lir.heap.defects
+
+/// Makes defects and cleanups explicit in every function, and sets `Function.defects` on every
+/// function. The module must be at `Stage.ClosuresConverted`; it is at `Stage.DefectsExplicit`
+/// afterwards.
+pub fn explicit_defects(mut m: emela.lir.Module) {
+    // Explicit defects run after closure conversion.
+    assert m.stage == .ClosuresConverted
+    let flags = analyse(m)
+    for i in 0..m.functions.len() {
+        m.functions[i].defects = flags[i]
+    }
+    for i in 0..m.functions.len() {
+        if m.functions[i].body.is_none() {
+            continue
+        }
+        let new = Explicit.run(m, m.functions[i])
+        m.functions[i] = new
+    }
+    m.stage = .DefectsExplicit
+}
+
+/// Whether the value may come back with a pending defect (from `Stage.DefectsExplicit`, when
+/// `Function.defects` is set).
+pub fn may_defect(m: emela.lir.Module, v: emela.lir.Value) -> bool {
+    match v {
+        .Call { callee: .Direct(f), .. } => m.functions[f.index()].defects
+        .Call { .. } => true
+        .Builtin { op, args } => builtin_call_may_defect(op, args)
+        .Fiber { op, .. } => fiber_may_defect(op)
+        .Runtime { op, .. } => runtime_may_defect(op)
+        _ => false
+    }
+}
+
+/// Whether the runtime operation may raise a defect: a fairness yield delivers a pending
+/// interruption as one (spec 11.4).
+priv fn runtime_may_defect(op: emela.lir.RuntimeOp) -> bool {
+    op is .Yield | .YieldPerform
+}
+
+/// Whether this call of the builtin may raise a defect:
+/// [[emela.lir.heap.defects.builtin_may_defect]], except that a shift raises one only for a
+/// negative amount (`[api.int]`), so a shift by a constant amount that is not negative cannot.
+/// Backends rely on it: such a shift has no landing, so they emit it without the test of the
+/// amount.
+pub fn builtin_call_may_defect(op: emela.core.Builtin, args: [emela.lir.Operand]) -> bool {
+    let shift = op is .IntShiftLeft | .IntShiftRight | .IntShiftRightUnsigned | .Int64ShiftLeft | .Int64ShiftRight | .Int64ShiftRightUnsigned
+    if shift && args.len() > 1 && args[1] is .Const(.Int(by)) && by >= 0 {
+        return false
+    }
+    builtin_may_defect(op)
+}
+
+/// Whether the builtin may raise a defect.
+pub fn builtin_may_defect(op: emela.core.Builtin) -> bool {
+    match op {
+        // A negative shift amount (spec 7.5).
+        .IntShiftLeft | .IntShiftRight | .IntShiftRightUnsigned | .Int64ShiftLeft | .Int64ShiftRight | .Int64ShiftRightUnsigned | .UInt8ShiftLeft | .UInt8ShiftRight | .UIntShiftLeft | .UIntShiftRight | .UInt64ShiftLeft | .UInt64ShiftRight => true
+        // NaN, infinities and values out of the range of Int (spec 16.1).
+        .FloatFloor | .FloatCeil | .FloatRound | .FloatTruncate | .Panic | .Todo | .AssertFail => true
+        // A position out of range (`[api.std.array]`).
+        .ArraySet => true
+        // Calls the user's function once per element. A defect is not part of the function's
+        // type, so a pure `f` can still raise one (spec 16), as it can through a closure call.
+        .ArrayMapRange => true
+        .StringLength | .StringByteSize | .StringAppend | .StringContains | .StringStartsWith | .StringEndsWith | .StringChars | .StringSplit | .StringJoin | .StringTrim | .StringCodePoints | .StringFromCodePoint => false
+        // Only ASCII letters change case, so there is no case to reject. Allocation failure aborts
+        // in the C runtime rather than being a defect (`[dyn.memory]`).
+        .StringAsciiLower | .StringAsciiUpper => false
+        .ArrayFromList | .ArrayToList | .ArraySize | .ArrayGet | .ArrayGetOr | .ArrayLoadUnchecked | .ArraySlice | .ArrayConcat => false
+        .BytesFromList | .BytesToList | .BytesSize | .BytesGet | .BytesSlice | .BytesConcat | .BytesEncodeUtf8 | .BytesDecodeValidUtf8 => false
+        .IntToString | .IntParse | .IntCheckedAdd | .IntCheckedSub | .IntBitAnd | .IntBitOr | .IntBitXor | .IntBitNot => false
+        .Int64FromInt | .Int64ToString | .Int64ToInt | .Int64BitAnd | .Int64BitOr | .Int64BitXor | .Int64BitNot | .Int64CheckedAdd | .Int64CheckedSub => false
+        // The conversions are total or give `None`, and the arithmetic wraps or gives `None`.
+        .UInt8ToInt | .UInt8FromInt | .UInt8FromIntBits | .UInt8ToString | .UInt8Parse | .UInt8CheckedAdd | .UInt8CheckedSub | .UInt8BitAnd | .UInt8BitOr | .UInt8BitXor | .UInt8BitNot => false
+        .UIntToInt64 | .UIntFromInt64 | .UIntFromIntBits | .UIntToIntBits | .UIntToString | .UIntParse | .UIntCheckedAdd | .UIntCheckedSub | .UIntBitAnd | .UIntBitOr | .UIntBitXor | .UIntBitNot => false
+        .UInt64FromUInt | .UInt64ToUInt | .UInt64FromInt64 | .UInt64ToInt64 | .UInt64FromInt64Bits | .UInt64ToInt64Bits | .UInt64ToString | .UInt64Parse | .UInt64CheckedAdd | .UInt64CheckedSub | .UInt64BitAnd | .UInt64BitOr | .UInt64BitXor | .UInt64BitNot => false
+        .FloatToString | .FloatFromInt | .FloatParse => false
+        .Dbg | .Inspect | .CellNew | .CellGet | .CellSet | .ShowNested | .ShowString | .DebugPrint => false
+    }
+}
+
+/// Whether the concurrency operation may raise a defect in the current fiber.
+pub fn fiber_may_defect(op: emela.core.FiberOp) -> bool {
+    match op {
+        // A task's defect, a raised cause, a scope's body, or an interruption delivered while
+        // waiting.
+        .Scope { .. } | .Join | .DeferredAwait | .CauseRaise { .. } => true
+        // A group used after it closed (`[task.group]`).
+        .Fork => true
+        // A Semaphore or Queue made with a bad size, permits asked for with a bad number, or a
+        // wait that is interrupted (`[task.semaphore]`, `[task.queue]`).
+        .Semaphore | .Queue | .Acquire | .TryAcquire | .Offer | .Take => true
+        // `attempt` turns the function's defects into a `Failure`, but not an interruption, nor a
+        // defect while the fiber unwinds by one (spec 11.5).
+        .Attempt { .. } => true
+        // A Deferred, Semaphore and Queue live as long as the with that made them, and the types
+        // keep them from leaving it, so using one cannot fail (`[task.deferred]`).
+        .Deferred | .Complete | .Poll | .Available | .TryOffer | .QueuePoll | .Size | .Close | .CauseKind { .. } | .CauseToString | .Release => false
+    }
+}
+
+/// Whether an integer division or remainder needs a test for a zero divisor.
+priv fn needs_zero_test(op: emela.lir.PrimOp, ty: emela.lir.PrimTy, args: [emela.lir.Operand]) -> bool {
+    if !(op is .Div | .Rem) {
+        return false
+    }
+    if !(ty is .I32 | .I64 | .U8 | .U32 | .U64) {
+        return false
+    }
+    if args.len() > 1 {
+        match args[1] {
+            .Const(.Int(n)) if n != 0 => return false
+            .Const(.Int64(n)) if n != 0 => return false
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Applies `visit` to every statement and terminator of the body, nested ones included: each
+/// statement with `Term.Unreachable`, then the sequence's terminator with `.None`.
+pub fn visit(f: emela.lir.Function, seq: emela.lir.SeqId, visit: (Option<view emela.lir.Stmt>, emela.lir.Term) -> ()) {
+    let s = f.seqs[seq.index()]
+    for id in s.stmts {
+        let stmt = f.stmts[id.index()]
+        visit(.Some(stmt), .Unreachable)
+        match stmt {
+            .Let { value, on_defect, .. } => {
+                match value {
+                    .Closure(c) => emela.lir.heap.defects.visit(f, c.body, visit)
+                    .Call { on_fail: .Some(.Handle { body, .. }), .. } | .Fiber { on_fail: .Some(.Handle { body, .. }), .. } => emela.lir.heap.defects.visit(f, body, visit)
+                    _ => {}
+                }
+                if on_defect is .Some(l) {
+                    emela.lir.heap.defects.visit(f, l, visit)
+                }
+            }
+            .If { then, else_, .. } => {
+                emela.lir.heap.defects.visit(f, then, visit)
+                emela.lir.heap.defects.visit(f, else_, visit)
+            }
+            .Switch { cases, default, .. } => {
+                for c in cases {
+                    emela.lir.heap.defects.visit(f, c.body, visit)
+                }
+                if default is .Some(d) {
+                    emela.lir.heap.defects.visit(f, d, visit)
+                }
+            }
+            .Loop { body, .. } | .Block { body, .. } => emela.lir.heap.defects.visit(f, body, visit)
+            .Protect { body, cleanup, .. } => {
+                emela.lir.heap.defects.visit(f, body, visit)
+                emela.lir.heap.defects.visit(f, cleanup, visit)
+            }
+            .Dup(_) | .Drop(_) => {}
+        }
+    }
+    visit(.None, s.term)
+}
+
+/// Which functions may come back with a pending defect: external and suspending ones, those that
+/// raise one or divide by a variable, and those that make a call that may.
+priv fn analyse(m: emela.lir.Module) -> Vec<bool> {
+    let n = m.functions.len()
+    let flags: Vec<bool> = Vec.filled(n, false)
+    let callees: Vec<Vec<u64>> = []
+    for _ in 0..n {
+        callees.push([])
+    }
+    for i in 0..n {
+        let f = m.functions[i]
+        let .Some(body) = f.body else {
+            flags[i] = true
+            continue
+        }
+        // A const's wrapper may raise a defect even when its body has none: a self-reference, or a
+        // defect remembered from the first reference (spec 5.6). Every caller needs a landing.
+        let raises = f.suspends || f.constant
+        visit(f, body) { stmt, term =>
+            match stmt {
+                .Some(.Let { value, .. }) => {
+                    match value {
+                        .Call { callee: .Direct(g), .. } => callees[i].push(g.index())
+                        .Prim { op, ty, args } => raises = raises || needs_zero_test(op, ty, args)
+                        v => raises = raises || may_defect_without_flags(v)
+                    }
+                }
+                .Some(_) => {}
+                .None => raises = raises || (term is .Defect(_, _) | .Unwind)
+            }
+        }
+        flags[i] = raises
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..n {
+            if !flags[i] && callees[i].any({ g => flags[g] }) {
+                flags[i] = true
+                changed = true
+            }
+        }
+    }
+    flags
+}
+
+/// [[emela.lir.heap.defects.may_defect]] for values other than direct calls.
+priv fn may_defect_without_flags(v: emela.lir.Value) -> bool {
+    match v {
+        .Call { callee: .Direct(_), .. } => false
+        .Call { .. } => true
+        .Builtin { op, args } => builtin_call_may_defect(op, args)
+        .Fiber { op, .. } => fiber_may_defect(op)
+        .Runtime { op, .. } => runtime_may_defect(op)
+        _ => false
+    }
+}
+
+/// What encloses the code being rebuilt, innermost last.
+@derive(Copy, Eq)
+priv enum Encl {
+    /// The body of a `protect` with this cleanup (of the source function).
+    Protect(emela.lir.SeqId)
+    /// A cleanup running on the way out with a defect, which was taken into this variable.
+    Stash(emela.lir.VarId)
+}
+
+/// What [[emela.lir.heap.defects.Explicit]] reads: the module and the source function. The Rust
+/// `Explicit<'a>` holds the borrows; a Blood struct that holds a view taints what goes into it, so
+/// they travel as this pair of views (never written) next to the state.
+@derive(Copy)
+priv struct Src {
+    m: view emela.lir.Module
+    f: view emela.lir.Function
+}
+
+/// Rebuilds one function.
+priv struct Explicit {
+    c: emela.lir.heap.copy.Copier
+    out: emela.lir.Function
+    stack: Vec<Encl>
+    /// The depth of `stack` at each block of the source function.
+    depth: Map<emela.lir.LabelId, u64>
+}
+
+priv fn Explicit.run(m: emela.lir.Module, src: emela.lir.Function) -> emela.lir.Function {
+    let r = Src { m, f: src }
+    let x = Explicit { c: emela.lir.heap.copy.Copier.new(src), out: emela.lir.heap.copy.empty_like(src), stack: [], depth: Map.new() }
+    let params: Vec<emela.lir.VarId> = []
+    for p in src.params {
+        params.push(x.c.fresh(src, mut x.out, p))
+    }
+    x.out.params = params
+    // A function with a body.
+    let .Some(body) = src.body else {
+        assert false
+        return x.out
+    }
+    let b = x.seq(r, body, false)
+    x.out.body = .Some(b)
+    x.out
+}
+
+priv fn Explicit.let_(mut x: Explicit, dst: Option<emela.lir.VarId>, move value: emela.lir.Value) -> emela.lir.StmtId {
+    x.out.alloc_stmt(.Let { dst, value, on_defect: .None, on_suspend: .None })
+}
+
+priv fn Explicit.runtime(mut x: Explicit, mut stmts: Vec<emela.lir.StmtId>, op: emela.lir.RuntimeOp, move args: Vec<emela.lir.Operand>) {
+    let s = x.let_(.None, .Runtime { op, args })
+    stmts.push(s)
+}
+
+/// A sequence that runs the code `exit` puts before `term`.
+priv fn Explicit.exit_seq(mut x: Explicit, r: Src, from: u64, unwind: bool, move term: emela.lir.Term) -> emela.lir.SeqId {
+    let stmts: Vec<emela.lir.StmtId> = []
+    x.exit(r, from, unwind, mut stmts)
+    x.out.alloc_seq(emela.lir.Seq { stmts, term })
+}
+
+/// Rebuilds the sequence. `protect_top`: it is the body of a `protect`, so its `yield` leaves the
+/// innermost protect.
+priv fn Explicit.seq(mut x: Explicit, r: Src, id: emela.lir.SeqId, protect_top: bool) -> emela.lir.SeqId {
+    let seq = r.f.seqs[id.index()]
+    let stmts: Vec<emela.lir.StmtId> = []
+    for s in seq.stmts {
+        x.stmt(r, s, mut stmts)
+    }
+    let term = x.term(r, seq.term, protect_top, mut stmts)
+    x.out.alloc_seq(emela.lir.Seq { stmts, term })
+}
+
+/// Appends the cleanups run when leaving the enclosing statements from index `from` of the stack
+/// on, innermost first.
+priv fn Explicit.exit(mut x: Explicit, r: Src, from: u64, unwind: bool, mut stmts: Vec<emela.lir.StmtId>) {
+    let i = x.stack.len()
+    while i > from {
+        i -= 1
+        let e = x.stack[i]
+        match e {
+            .Protect(cleanup) => {
+                // `split_off(i)`: the cleanup runs with only the statements outside it enclosing.
+                let saved = x.stack.slice(i, x.stack.len())
+                x.stack.truncate(i)
+                if unwind {
+                    let d = x.out.alloc_var(emela.lir.VarData { hint: "defect", repr: .Ref, ty: emela.core.TypeId.ANY })
+                    let take = x.let_(.Some(d), .Runtime { op: .DefectTake, args: [] })
+                    stmts.push(take)
+                    x.stack.push(.Stash(d))
+                    let block = x.cleanup(r, cleanup)
+                    stmts.push(block)
+                    let _ = x.stack.try_pop()
+                    x.runtime(mut stmts, .DefectResume, [.Var(d)])
+                } else {
+                    let block = x.cleanup(r, cleanup)
+                    stmts.push(block)
+                }
+                for outer in saved {
+                    x.stack.push(outer)
+                }
+            }
+            .Stash(d) => {
+                // Only unwinding leaves a cleanup.
+                assert unwind
+                x.runtime(mut stmts, .DefectResume, [.Var(d)])
+            }
+        }
+    }
+}
+
+/// A copy of the cleanup, as a block without value.
+priv fn Explicit.cleanup(mut x: Explicit, r: Src, cleanup: emela.lir.SeqId) -> emela.lir.StmtId {
+    let label = x.out.alloc_label(emela.lir.LabelData { hint: "cleanup" })
+    let body = x.seq(r, cleanup, false)
+    x.out.alloc_stmt(.Block { dst: .None, label, body })
+}
+
+/// The depth of the stack at the source block with the label.
+priv fn Explicit.depth_of(x: Explicit, l: emela.lir.LabelId) -> u64 {
+    // A break goes to an enclosing block, which was entered first.
+    let .Some(d) = x.depth.lookup(l) else {
+        assert false
+        return 0
+    }
+    d
+}
+
+/// The copy of an optional operand.
+priv fn Explicit.opt_operand(mut x: Explicit, r: Src, o: Option<emela.lir.Operand>) -> Option<emela.lir.Operand> {
+    match o {
+        .Some(v) => .Some(x.c.operand(r.f, mut x.out, v))
+        .None => .None
+    }
+}
+
+priv fn Explicit.term(mut x: Explicit, r: Src, t: emela.lir.Term, protect_top: bool, mut stmts: Vec<emela.lir.StmtId>) -> emela.lir.Term {
+    match t {
+        .Yield(v) => {
+            let v = x.opt_operand(r, v)
+            if protect_top {
+                x.exit(r, x.stack.len() - 1, false, mut stmts)
+            }
+            .Yield(v)
+        }
+        .Return(v) => {
+            let v = x.opt_operand(r, v)
+            x.exit(r, 0, false, mut stmts)
+            .Return(v)
+        }
+        .Fail(v) => {
+            let v = x.c.operand(r.f, mut x.out, v)
+            x.exit(r, 0, false, mut stmts)
+            .Fail(v)
+        }
+        .Break { label, value } => {
+            let value = x.opt_operand(r, value)
+            let to = x.depth_of(label)
+            let label = x.c.label(r.f, mut x.out, label)
+            x.exit(r, to, false, mut stmts)
+            .Break { label, value }
+        }
+        .Recur(args) => .Recur(x.c.operands(r.f, mut x.out, args))
+        .Defect(msg, at) => {
+            let msg = x.c.operand(r.f, mut x.out, msg)
+            match at {
+                .Some(at) => x.runtime(mut stmts, .DefectAt, [msg, .Const(.String(at.clone()))])
+                .None => x.runtime(mut stmts, .Defect, [msg])
+            }
+            x.exit(r, 0, true, mut stmts)
+            .Unwind
+        }
+        .Unwind => {
+            x.exit(r, 0, true, mut stmts)
+            .Unwind
+        }
+        .Unreachable => .Unreachable
+    }
+}
+
+priv fn Explicit.fresh_dst(mut x: Explicit, r: Src, dst: Option<emela.lir.VarId>) -> Option<emela.lir.VarId> {
+    match dst {
+        .Some(d) => .Some(x.c.fresh(r.f, mut x.out, d))
+        .None => .None
+    }
+}
+
+/// The value without its failure edge, and the edge.
+priv fn split_on_fail(move v: emela.lir.Value) -> (emela.lir.Value, Option<emela.lir.OnFail>) {
+    match move v {
+        .Call { callee, args, suspends, on_fail } => (.Call { callee, args, suspends, on_fail: .None }, on_fail)
+        .Fiber { op, args, on_fail } => (.Fiber { op, args, on_fail: .None }, on_fail)
+        other => (other, .None)
+    }
+}
+
+/// The value with the failure edge put back.
+priv fn with_on_fail(move v: emela.lir.Value, edge: emela.lir.OnFail) -> emela.lir.Value {
+    match move v {
+        .Call { callee, args, suspends, .. } => .Call { callee, args, suspends, on_fail: .Some(edge) }
+        .Fiber { op, args, .. } => .Fiber { op, args, on_fail: .Some(edge) }
+        other => other
+    }
+}
+
+priv fn Explicit.stmt(mut x: Explicit, r: Src, id: emela.lir.StmtId, mut stmts: Vec<emela.lir.StmtId>) {
+    let stmt: emela.lir.Stmt = match r.f.stmts[id.index()] {
+        .Let { dst, value, .. } => {
+            if value is .Prim { ty, args, op } && needs_zero_test(op, ty, args) {
+                x.zero_test(r, ty, args[1], mut stmts)
+            }
+            let (plain, on_fail) = split_on_fail(value.clone())
+            let v = x.c.value(r.f, mut x.out, plain)
+            if on_fail is .Some(edge) {
+                let handle = x.landing(r, edge)
+                v = with_on_fail(move v, handle)
+            }
+            let on_defect: Option<emela.lir.SeqId> = if may_defect(r.m, v) { .Some(x.exit_seq(r, 0, true, .Unwind)) } else { .None }
+            emela.lir.Stmt.Let { dst: x.fresh_dst(r, dst), value: v, on_defect, on_suspend: .None }
+        }
+        .If { dst, cond, then, else_ } => {
+            let k = x.c.operand(r.f, mut x.out, cond)
+            let t = x.seq(r, then, false)
+            let e = x.seq(r, else_, false)
+            emela.lir.Stmt.If { dst: x.fresh_dst(r, dst), cond: k, then: t, else_: e }
+        }
+        .Switch { dst, on, cases, default } => {
+            let o: emela.lir.SwitchOn = match on {
+                .Tag(v) => .Tag(x.c.var(r.f, mut x.out, v))
+                .Lit(v) => .Lit(x.c.var(r.f, mut x.out, v))
+            }
+            let cs: Vec<emela.lir.Case> = []
+            for c in cases {
+                cs.push(emela.lir.Case { keys: c.keys.clone(), body: x.seq(r, c.body, false) })
+            }
+            let d: Option<emela.lir.SeqId> = match default {
+                .Some(s) => .Some(x.seq(r, s, false))
+                .None => .None
+            }
+            emela.lir.Stmt.Switch { dst: x.fresh_dst(r, dst), on: o, cases: cs, default: d }
+        }
+        .Loop { dst, vars, inits, body } => {
+            let is = x.c.operands(r.f, mut x.out, inits)
+            let vs: Vec<emela.lir.VarId> = []
+            for v in vars {
+                vs.push(x.c.fresh(r.f, mut x.out, v))
+            }
+            let b = x.seq(r, body, false)
+            emela.lir.Stmt.Loop { dst: x.fresh_dst(r, dst), vars: vs, inits: is, body: b }
+        }
+        .Block { dst, label, body } => {
+            x.depth.insert(label, x.stack.len())
+            let new = x.c.fresh_label(r.f, mut x.out, label)
+            let b = x.seq(r, body, false)
+            emela.lir.Stmt.Block { dst: x.fresh_dst(r, dst), label: new, body: b }
+        }
+        .Dup(v) => .Dup(x.c.var(r.f, mut x.out, v))
+        .Drop(v) => .Drop(x.c.var(r.f, mut x.out, v))
+        .Protect { dst, body, cleanup } => {
+            x.stack.push(.Protect(cleanup))
+            let b = x.seq(r, body, true)
+            let _ = x.stack.try_pop()
+            let label = x.out.alloc_label(emela.lir.LabelData { hint: "protect" })
+            emela.lir.Stmt.Block { dst: x.fresh_dst(r, dst), label, body: b }
+        }
+    }
+    let s = x.out.alloc_stmt(stmt)
+    stmts.push(s)
+}
+
+/// The landing of a failure edge.
+priv fn Explicit.landing(mut x: Explicit, r: Src, edge: emela.lir.OnFail) -> emela.lir.OnFail {
+    let error = x.out.alloc_var(emela.lir.VarData { hint: "e", repr: .Ref, ty: emela.core.TypeId.ANY })
+    let body: emela.lir.SeqId = match edge {
+        .Break(l) => {
+            let to = x.depth_of(l)
+            let label = x.c.label(r.f, mut x.out, l)
+            x.exit_seq(r, to, false, .Break { label, value: .Some(.Var(error)) })
+        }
+        .Propagate => x.exit_seq(r, 0, false, .Fail(.Var(error)))
+        .Handle { .. } => {
+            // Failure landings come from this pass.
+            assert false
+            return edge
+        }
+    }
+    .Handle { error, body }
+}
+
+/// `if divisor == 0 { runtime defect("division by zero"); unwind }`.
+priv fn Explicit.zero_test(mut x: Explicit, r: Src, ty: emela.lir.PrimTy, divisor: emela.lir.Operand, mut stmts: Vec<emela.lir.StmtId>) {
+    let d = x.c.operand(r.f, mut x.out, divisor)
+    let zero: emela.lir.Const = match ty {
+        .I64 | .U64 => .Int64(0)
+        _ => .Int(0)
+    }
+    let z = x.out.alloc_var(emela.lir.VarData { hint: "zero", repr: .I32, ty: emela.core.TypeId.BOOL })
+    let check = x.let_(.Some(z), .Prim { op: .Eq, ty, args: [d, .Const(zero)] })
+    stmts.push(check)
+    let raise: Vec<emela.lir.StmtId> = []
+    x.runtime(mut raise, .Defect, [.Const(.String("division by zero"))])
+    x.exit(r, 0, true, mut raise)
+    let then = x.out.alloc_seq(emela.lir.Seq { stmts: raise, term: .Unwind })
+    let else_ = x.out.alloc_seq(emela.lir.Seq { stmts: [], term: .Yield(.None) })
+    let s = x.out.alloc_stmt(.If { dst: .None, cond: .Var(z), then, else_ })
+    stmts.push(s)
+}
