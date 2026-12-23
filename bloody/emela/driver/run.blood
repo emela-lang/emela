@@ -1,0 +1,83 @@
+/// Runs the emitted program: the JS on the JS host, a `.wasm` component with `wasmtime`, an
+/// executable as it is (the Rust `run` module).
+namespace emela.driver
+
+/// Why a child process could not start or finish (the Rust `io::Error` that the runner
+/// reports): its kind, and the message Rust's `Display` gives it.
+@derive(Eq, Show)
+pub struct ChildError {
+    pub kind: std.sys.IoKind
+    /// What follows the program in the diagnostic (`No such file or directory (os error 2)`,
+    /// `did not finish within 100ms and was stopped`).
+    pub message: str
+}
+
+/// The error of a failed process operation, with the message Rust gives the OS error.
+pub fn ChildError.of_io(e: std.sys.IoError) -> ChildError {
+    ChildError { kind: e.kind, message: io_message(e.kind) }
+}
+
+/// The error of a child killed for running past `limit_ns` (the Rust `Deadline::stop`).
+pub fn ChildError.timed_out(limit_ns: u64) -> ChildError {
+    ChildError { kind: .TimedOut, message: "did not finish within ${duration_debug(limit_ns)} and was stopped" }
+}
+
+/// `limit_ns` as Rust's `Debug` of `Duration` writes it: `100ms`, `30s`, `1.5s`, `250µs`, `7ns`.
+pub fn duration_debug(ns: u64) -> str {
+    let secs = ns / 1_000_000_000
+    let nanos = ns % 1_000_000_000
+    if secs > 0 {
+        return duration_decimal(secs, nanos, 100_000_000, "s")
+    }
+    if nanos >= 1_000_000 {
+        return duration_decimal(nanos / 1_000_000, nanos % 1_000_000, 100_000, "ms")
+    }
+    if nanos >= 1_000 {
+        return duration_decimal(nanos / 1_000, nanos % 1_000, 100, "µs")
+    }
+    duration_decimal(nanos, 0, 1, "ns")
+}
+
+/// Rust's `fmt_decimal` without a precision: the integer part, then the digits of the fraction
+/// until nothing is left of it.
+priv fn duration_decimal(integer: u64, fraction: u64, divisor: u64, suffix: str) -> str {
+    let out = "$integer"
+    if fraction > 0 {
+        out.push(".")
+        let rest = fraction
+        let d = divisor
+        while rest > 0 && d > 0 {
+            out.push("${rest / d}")
+            rest = rest % d
+            d = d / 10
+        }
+    }
+    out.push(suffix)
+    out
+}
+
+/// What a finished child wrote, byte for byte, and how it ended.
+priv struct Captured {
+    exit: std.sys.Exit
+    stdout: Vec<u8>
+    stderr: Vec<u8>
+}
+
+/// Runs `cmd` with its standard input on the null device and captures its standard output and
+/// error (Rust's `Command::output` with `Stdio::null()`).
+priv fn capture_output(cmd: std.sys.Command) -> Captured needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options)?
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let read: Result<(), std.sys.IoError> = try {
+        while child.read_stdout_some(mut stdout)? > 0 {}
+        while child.read_stderr_some(mut stderr)? > 0 {}
+    }
+    if read is .Err(e) {
+        child.abort()
+        fail e
+    }
+    let exit = child.close_exit()?
+    Captured { exit, stdout: stdout.into_vec(), stderr: stderr.into_vec() }
+}

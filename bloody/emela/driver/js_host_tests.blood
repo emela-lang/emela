@@ -1,0 +1,203 @@
+namespace emela.driver.js_host_tests
+
+/// The program and the warning (message and code) that the environment `pairs` chooses.
+priv struct Chosen {
+    program: str
+    warning: Option<(str, Option<str>)>
+}
+
+priv fn chosen(pairs: Vec<(str, str)>) -> Chosen {
+    let host = emela.driver.js_host_in { key => lookup(pairs, key) }
+    let warning: Option<(str, Option<str>)> = match host.warning {
+        .Some(w) => .Some((w.message.clone(), w.code.clone()))
+        .None => .None
+    }
+    Chosen { program: host.program, warning }
+}
+
+priv fn lookup(pairs: Vec<(str, str)>, key: str) -> Option<str> {
+    for p in pairs {
+        if p.0 == key {
+            return .Some(p.1.clone())
+        }
+    }
+    .None
+}
+
+priv fn warned() -> Option<(str, Option<str>)> {
+    .Some(("EMELA_NODE is deprecated; use EMELA_JS_HOST", .Some("W9101")))
+}
+
+test "the_js_host_is_node_when_nothing_is_set" {
+    let a = chosen([])
+    assert a.program == "node" && a.warning.is_none()
+    let b = chosen([("EMELA_JS_HOST", ""), ("EMELA_NODE", "")])
+    assert b.program == "node" && b.warning.is_none()
+}
+
+test "emela_js_host_names_the_js_host" {
+    let a = chosen([("EMELA_JS_HOST", "bun")])
+    assert a.program == "bun" && a.warning.is_none()
+    let b = chosen([("EMELA_JS_HOST", "/opt/bun/bin/bun")])
+    assert b.program == "/opt/bun/bin/bun" && b.warning.is_none()
+}
+
+test "emela_node_is_read_with_w0902" {
+    let a = chosen([("EMELA_NODE", "/opt/node/bin/node")])
+    assert a.program == "/opt/node/bin/node"
+    assert a.warning == warned()
+    // An empty `EMELA_JS_HOST` chooses nothing.
+    let b = chosen([("EMELA_JS_HOST", ""), ("EMELA_NODE", "bun")])
+    assert b.program == "bun"
+    assert b.warning == warned()
+}
+
+test "emela_js_host_takes_precedence_and_emela_node_still_warns" {
+    let a = chosen([("EMELA_JS_HOST", "bun"), ("EMELA_NODE", "node")])
+    assert a.program == "bun"
+    assert a.warning == warned()
+}
+
+/// The host, the version as written, its major and minor, and whether it is too old.
+@derive(Eq, Show)
+priv struct Parsed {
+    kind: emela.driver.JsHostKind
+    text: str
+    major: Option<u32>
+    minor: Option<u32>
+    too_old: bool
+}
+
+priv fn parsed(out: str) -> Option<Parsed> {
+    let .Some(p) = emela.driver.js_host_parse(out) else {
+        return .None
+    }
+    .Some(Parsed { kind: p.kind, text: p.version.text.clone(), major: p.version.major, minor: p.version.minor, too_old: p.too_old() })
+}
+
+priv fn too_old(out: str) -> bool needs { std.r#test.Asserts } {
+    let .Some(p) = parsed(out) else {
+        std.r#test.fail_msg("`$out` is not a probe's output")
+        return false
+    }
+    p.too_old
+}
+
+test "reads_node_and_bun" {
+    assert parsed("node 24.11.0\n") == .Some(Parsed { kind: .Node, text: "24.11.0", major: .Some(24), minor: .Some(11), too_old: false })
+    assert parsed("bun 1.4.3\n") == .Some(Parsed { kind: .Bun, text: "1.4.3", major: .Some(1), minor: .Some(4), too_old: false })
+    // A wrapper may write other lines first.
+    assert parsed("using a wrapper\r\nnode 22.0.0\r\n") == .Some(Parsed { kind: .Node, text: "22.0.0", major: .Some(22), minor: .Some(0), too_old: false })
+    assert parsed("").is_none()
+    assert parsed("v24.11.0\n").is_none()
+    assert parsed("deno 2.0.0\n").is_none()
+    assert parsed("node\n").is_none()
+}
+
+test "each_host_is_compared_with_its_own_minimum" {
+    // Node 22 or later (`[target]`).
+    assert too_old("node 21.7.3")
+    assert !too_old("node 22.0.0")
+    // Bun 1.4.3 or later, to the patch version; a Bun is not compared with the minimum of Node.
+    assert too_old("bun 1.2.23")
+    assert too_old("bun 1.3.14")
+    assert too_old("bun 1.4.2")
+    assert !too_old("bun 1.4.3")
+    assert !too_old("bun 1.4.10")
+    assert !too_old("bun 1.5.0")
+    assert !too_old("bun 2.0.0")
+    // A missing part counts as 0.
+    assert too_old("bun 1")
+    assert too_old("bun 1.4")
+    assert !too_old("bun 1.5")
+}
+
+test "the_probe_writes_the_host_and_its_version" {
+    assert emela.driver.JS_HOST_PROBE.contains("process.versions")
+    assert emela.driver.JS_HOST_PROBE.contains("`bun $${v.bun}")
+    assert emela.driver.JS_HOST_PROBE.contains("`node $${v.node}")
+}
+
+// Tests that start fake JS hosts written to a temporary directory (the Rust `process_tests`).
+
+/// Writes an executable `script` named `name` under `dir`.
+priv fn fake(dir: str, name: str, script: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = emela.resolve.path.join(dir, name)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 493)?
+    let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str(script))
+    std.sys.Fs.close(move fd)?
+    written?
+    path
+}
+
+/// A host that writes `line` when it is started as `[cmd.build]` says, and `wrong` otherwise.
+priv fn host(dir: str, line: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    fake(dir, "host", "#!/bin/sh\nif [ \"$$1\" = --input-type=module ] && [ \"$$2\" = -e ] && [ $$# = 3 ]; then echo '$line'; else echo wrong; fi\n")?
+}
+
+/// The error of `js_host_check_version`, if it fails.
+priv fn version_error(program: str) -> Option<emela.driver.Diagnostic> needs { std.sys.Process } {
+    try {
+        emela.driver.js_host_check_version(program)?
+        .None
+    } catch {
+        d => .Some(d)
+    }
+}
+
+test "the_probe_starts_the_host_with_the_module" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-js-host")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bun = host(dir.path(), "bun 1.4.3")?
+        let .Some(probed) = emela.driver.js_host_probe(bun)? else {
+            std.r#test.fail_msg("the probe read nothing")
+            return
+        }
+        assert probed.kind == .Bun
+        assert probed.version.text == "1.4.3"
+    }
+}
+
+test "e0904_for_a_node_that_is_too_old" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-js-host")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let node = host(dir.path(), "node 20.11.1")?
+        let .Some(err) = version_error(node) else {
+            std.r#test.fail_msg("no error")
+            return
+        }
+        assert err.code == .Some("E9101")
+        assert err.message == "`$node` is Node 20.11.1, but target `js` needs Node 22 or later"
+        let notes: Vec<str> = ["install Node.js 22 or later or Bun 1.4.3 or later, or set EMELA_JS_HOST to a newer JS host"]
+        assert err.notes == notes
+    }
+}
+
+test "e0904_for_a_bun_that_is_too_old" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-js-host")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bun = host(dir.path(), "bun 1.4.2")?
+        let .Some(err) = version_error(bun) else {
+            std.r#test.fail_msg("no error")
+            return
+        }
+        assert err.message == "`$bun` is Bun 1.4.2, but target `js` needs Bun 1.4.3 or later"
+    }
+}
+
+test "a_host_that_is_new_enough_or_unknown_or_cannot_start_passes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-js-host")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for line in ["node 22.0.0", "bun 1.4.3", "bun 1.4.4", "hello"] {
+            let program = host(dir.path(), line)?
+            assert version_error(program).is_none()
+        }
+        let broken = fake(dir.path(), "broken", "#!/nonexistent/sh\n")?
+        assert version_error(broken).is_none()
+        assert version_error(emela.resolve.path.join(dir.path(), "missing")).is_none()
+    }
+}
