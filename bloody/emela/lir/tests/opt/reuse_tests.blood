@@ -1,0 +1,428 @@
+/// Perceus reuse (C4/PR-042): a uniquely owned record of the same constructor is written again
+/// instead of being dropped and allocated, releasing the references its old fields held.
+///
+/// The pass is off by default, so each test builds a RefCounted function with the `drop` and the
+/// `Make` a reference-counted program would have and runs [[emela.lir.opt.reuse.run]] directly.
+/// The backend half lives in `crates/emela-driver/tests/reuse.rs`.
+namespace emela.lir.tests.opt.reuse
+
+/// An enum with one constructor taking `tys`, interned in `core`.
+priv fn enum_type(mut core: emela.core.Module, name: str, move tys: Vec<emela.core.TypeId>) -> (emela.core.TypeId, emela.core.CtorRef) {
+    let id = core.add_enum(emela.core.EnumDef { name: name.clone(), params: 0, variants: [emela.core.VariantDef.positional(name, tys)], error: false, external: false })
+    let ty = core.enum_type(id, [])
+    (ty, emela.core.CtorRef { enum_id: id, variant: 0 })
+}
+
+/// The IDs of the pair a test looks at.
+priv struct Built {
+    m: emela.lir.Module
+    f: emela.lir.FnId
+    old: emela.lir.VarId
+    new: emela.lir.VarId
+    make: emela.lir.StmtId
+    drop: emela.lir.StmtId
+}
+
+/// `let dst = Make ctor(args)` with no edge.
+priv fn make_stmt(dst: emela.lir.VarId, ctor: emela.core.CtorRef, move args: Vec<emela.lir.Operand>) -> emela.lir.Stmt {
+    .Let { dst: .Some(dst), value: .Make { ctor, args }, on_defect: .None, on_suspend: .None }
+}
+
+/// A function `let a = Make(1, 2); drop a; let b = Make(3, 4); drop b; return ()`, with a scalar
+/// `let` between the drop and the `Make` when `adjacent` is false.
+priv fn build(core: emela.core.Module, ctor: emela.core.CtorRef, ty: emela.core.TypeId, adjacent: bool) -> Built {
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let old = b.assign("a", ty, .Make { ctor, args: [.Const(.Int(1)), .Const(.Int(2))] })
+    let drop = b.stmt(.Drop(old))
+    if !adjacent {
+        let _ = b.assign("n", emela.core.TypeId.INT, .Const(.Int(0)))
+    }
+    let new = b.var("b", ty)
+    let make = b.stmt(make_stmt(new, ctor, [.Const(.Int(3)), .Const(.Int(4))]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.None))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core.clone())
+    let id = m.add(f)
+    m.stage = .RefCounted
+    Built { m, f: id, old, new, make, drop }
+}
+
+/// Whether the sequence of the body still holds `stmt`.
+priv fn holds(m: emela.lir.Module, f: emela.lir.FnId, stmt: emela.lir.StmtId) -> bool {
+    let function = m.functions[f.index()]
+    match function.body {
+        .Some(body) => function.seqs[body.index()].stmts.contains(stmt)
+        .None => false
+    }
+}
+
+/// The module of `f`, at `Stage.RefCounted`.
+priv fn module_of(core: emela.core.Module, move f: emela.lir.Function) -> (emela.lir.Module, emela.lir.FnId) {
+    let m = emela.lir.Module.new(core.clone())
+    let id = m.add(f)
+    m.stage = .RefCounted
+    (m, id)
+}
+
+/// A scalar-field single-variant record is reused: the marker is written, the drop is gone, the
+/// module still verifies and dumping shows the difference.
+test "a_scalar_record_is_reused" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let built = build(core, ctor, ty, true)
+    let m = built.m
+    // The test module verifies.
+    assert emela.lir.verify(m).is_ok()
+    let before = emela.lir.dump(m)
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    // The pair was reused.
+    assert stats.reuse == 1
+    assert stats.reuse_deopts == 0
+    assert m.functions[built.f.index()].reuse.get_cloned(built.make) == .Some(built.old)
+    // The old drop is gone.
+    assert !holds(m, built.f, built.drop)
+    // The Make stays.
+    assert holds(m, built.f, built.make)
+    assert m.functions[built.f.index()].vars[built.new.index()].repr == .Ref
+    // The dump changed.
+    assert emela.lir.dump(m) != before
+    // The rewritten module verifies.
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// Running the pass again finds no drop followed by a `Make` and changes nothing.
+test "the_pass_is_idempotent" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let built = build(core, ctor, ty, true)
+    let m = built.m
+    let first = emela.lir.opt.reuse.run(mut m)
+    assert first.reuse == 1
+    let after = emela.lir.dump(m)
+    let second = emela.lir.opt.reuse.run(mut m)
+    // A second run reused nothing again.
+    assert second.reuse == 0
+    assert second.reuse_deopts == 0
+    assert emela.lir.dump(m) == after
+    assert m.functions[built.f.index()].reuse.len() == 1
+}
+
+/// A second use (a `dup`) disproves uniqueness: the drop and the allocation stay.
+test "a_value_with_another_use_deopts" {
+    // The reference is duplicated and both copies are dropped, so the last drop is adjacent to the
+    // Make and the value is read three times in all (the `dup` and two drops).
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let a = b.assign("a", ty, .Make { ctor, args: [.Const(.Int(1)), .Const(.Int(2))] })
+    let _ = b.stmt(.Dup(a))
+    let _ = b.stmt(.Drop(a))
+    let drop = b.stmt(.Drop(a))
+    let new = b.var("b", ty)
+    let make = b.stmt(make_stmt(new, ctor, [.Const(.Int(3)), .Const(.Int(4))]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.None))
+    let (m, id) = module_of(core, b.finish())
+    assert emela.lir.verify(m).is_ok()
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert m.functions[id.index()].reuse.get_cloned(make) == .None
+    assert holds(m, id, drop)
+    assert holds(m, id, make)
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// A view of the value is a second use: the pair deopts.
+test "a_view_of_the_value_deopts" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let a = b.assign("a", ty, .Make { ctor, args: [.Const(.Int(1)), .Const(.Int(2))] })
+    let x = b.assign("x", emela.core.TypeId.INT, .Field { base: a, ctor, index: 0 })
+    let drop = b.stmt(.Drop(a))
+    let new = b.var("b", ty)
+    let make = b.stmt(make_stmt(new, ctor, [.Var(x), .Const(.Int(4))]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.None))
+    let (m, id) = module_of(core, b.finish())
+    assert emela.lir.verify(m).is_ok()
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert holds(m, id, drop)
+    assert holds(m, id, make)
+}
+
+/// A record with a reference field is reused: the pass marks it and the drop is gone. The
+/// backends release the old field before writing the new one (the runtime tests exercise that);
+/// the LIR keeps the same shape as for a scalar field.
+test "a_ref_field_record_is_reused" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Named", [emela.core.TypeId.STRING, emela.core.TypeId.INT])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.assign("s", emela.core.TypeId.STRING, .Const(.String("old")))
+    let a = b.assign("a", ty, .Make { ctor, args: [.Var(s), .Const(.Int(1))] })
+    let t = b.assign("t", emela.core.TypeId.STRING, .Const(.String("new")))
+    let drop = b.stmt(.Drop(a))
+    let new = b.var("b", ty)
+    let make = b.stmt(make_stmt(new, ctor, [.Var(t), .Const(.Int(2))]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.None))
+    let (m, id) = module_of(core, b.finish())
+    assert emela.lir.verify(m).is_ok()
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    // The pair was reused.
+    assert stats.reuse == 1
+    assert stats.reuse_deopts == 0
+    assert m.functions[id.index()].reuse.get_cloned(make) == .Some(a)
+    // The old drop is gone.
+    assert !holds(m, id, drop)
+    // The Make stays.
+    assert holds(m, id, make)
+    assert emela.lir.verify(m).is_ok()
+
+    // A second run finds no drop followed by a `Make`.
+    let after = emela.lir.dump(m)
+    let second = emela.lir.opt.reuse.run(mut m)
+    assert second.reuse == 0
+    assert emela.lir.dump(m) == after
+}
+
+/// The same constructor with another type argument has another reference layout (the reference
+/// may move to another slot), so the block cannot be written with the other construction's
+/// fields: deopt.
+test "a_value_of_another_instantiation_deopts" {
+    let core = emela.core.Module.new()
+    let param = core.type_param(0)
+    let id = core.add_enum(emela.core.EnumDef { name: "Box", params: 1, variants: [emela.core.VariantDef.positional("Box", [param])], error: false, external: false })
+    let boxed_int = core.enum_type(id, [emela.core.TypeId.INT])
+    let boxed_text = core.enum_type(id, [emela.core.TypeId.STRING])
+    let ctor = emela.core.CtorRef { enum_id: id, variant: 0 }
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let a = b.assign("a", boxed_int, .Make { ctor, args: [.Const(.Int(1))] })
+    let s = b.assign("s", emela.core.TypeId.STRING, .Const(.String("new")))
+    let drop = b.stmt(.Drop(a))
+    let new = b.var("b", boxed_text)
+    let make = b.stmt(make_stmt(new, ctor, [.Var(s)]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.None))
+    let (m, fid) = module_of(core, b.finish())
+    assert emela.lir.verify(m).is_ok()
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    // Another instantiation was not reused.
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert holds(m, fid, drop)
+    assert holds(m, fid, make)
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// A reference-field record whose old value has a second use still deopts: rewriting the block
+/// would be observable through that use.
+test "a_ref_field_value_with_another_use_deopts" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Named", [emela.core.TypeId.STRING, emela.core.TypeId.INT])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_ret(emela.core.TypeId.STRING)
+    let s = b.assign("s", emela.core.TypeId.STRING, .Const(.String("old")))
+    let a = b.assign("a", ty, .Make { ctor, args: [.Var(s), .Const(.Int(1))] })
+    let t = b.assign("t", emela.core.TypeId.STRING, .Const(.String("new")))
+    let x = b.assign("x", emela.core.TypeId.STRING, .Field { base: a, ctor, index: 0 })
+    let _ = b.stmt(.Dup(x))
+    let drop = b.stmt(.Drop(a))
+    let new = b.var("b", ty)
+    let make = b.stmt(make_stmt(new, ctor, [.Var(t), .Const(.Int(2))]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.Some(.Var(x))))
+    let (m, id) = module_of(core, b.finish())
+    assert emela.lir.verify(m).is_ok()
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert holds(m, id, drop)
+    assert holds(m, id, make)
+}
+
+/// A different constructor has another tag and descriptor: deopt.
+test "a_different_constructor_deopts" {
+    let core = emela.core.Module.new()
+    let id = core.add_enum(emela.core.EnumDef {
+        name: "Two"
+        params: 0
+        variants: [
+            emela.core.VariantDef.positional("P", [emela.core.TypeId.INT, emela.core.TypeId.INT]),
+            emela.core.VariantDef.positional("Q", [emela.core.TypeId.INT, emela.core.TypeId.INT]),
+        ]
+        error: false
+        external: false
+    })
+    let ty = core.enum_type(id, [])
+    let p = emela.core.CtorRef { enum_id: id, variant: 0 }
+    let q = emela.core.CtorRef { enum_id: id, variant: 1 }
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let a = b.assign("a", ty, .Make { ctor: p, args: [.Const(.Int(1)), .Const(.Int(2))] })
+    let drop = b.stmt(.Drop(a))
+    let new = b.var("b", ty)
+    let make = b.stmt(make_stmt(new, q, [.Const(.Int(3)), .Const(.Int(4))]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.None))
+    let (m, fid) = module_of(core, b.finish())
+    assert emela.lir.verify(m).is_ok()
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert holds(m, fid, drop)
+    assert holds(m, fid, make)
+}
+
+/// An error value and an `@external` type (a finalizer) keep the drop and the allocation.
+test "an_error_or_host_type_deopts" {
+    let cases: Vec<(bool, bool)> = [(true, false), (false, true)]
+    for (error, external) in cases {
+        let core = emela.core.Module.new()
+        let id = core.add_enum(emela.core.EnumDef {
+            name: "Special"
+            params: 0
+            variants: [emela.core.VariantDef.positional("Special", [emela.core.TypeId.INT, emela.core.TypeId.INT])]
+            error
+            external
+        })
+        let ty = core.enum_type(id, [])
+        let ctor = emela.core.CtorRef { enum_id: id, variant: 0 }
+        let built = build(core, ctor, ty, true)
+        let m = built.m
+        assert emela.lir.verify(m).is_ok()
+
+        let stats = emela.lir.opt.reuse.run(mut m)
+
+        assert stats.reuse == 0
+        assert stats.reuse_deopts == 1
+        assert holds(m, built.f, built.drop)
+        assert holds(m, built.f, built.make)
+    }
+}
+
+/// A value the backend holds by value (`Repr` other than `Ref`) has no block to reuse: the pass
+/// skips it. The LIR has no by-value representation for a record, so the test sets one.
+test "a_value_held_by_value_is_skipped" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let built = build(core, ctor, ty, true)
+    let m = built.m
+    // What the C backend's by-value layout does not tell the LIR: the value is not a reference.
+    m.functions[built.f.index()].vars[built.old.index()].repr = .I32
+    m.functions[built.f.index()].vars[built.new.index()].repr = .I32
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert holds(m, built.f, built.drop)
+    assert holds(m, built.f, built.make)
+}
+
+/// A value a suspension frame saves is read by the frame: deopt.
+test "a_frame_saved_value_deopts" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    // A suspending callee that may not defect: the call needs a suspension edge, not a landing.
+    let gb = emela.lir.FnBuilder.new(core, "g")
+    gb.set_suspends()
+    gb.set_ret(emela.core.TypeId.INT)
+    let n = gb.assign("n", emela.core.TypeId.INT, .Const(.Int(0)))
+    gb.term(.Return(.Some(.Var(n))))
+    let g = gb.finish()
+    let m = emela.lir.Module.new(core)
+    let gid = m.add(g)
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    b.set_suspends()
+    let a = b.assign("a", ty, .Make { ctor, args: [.Const(.Int(1)), .Const(.Int(2))] })
+    let _ = b.stmt(.Let {
+        dst: .None
+        value: .Call { callee: .Direct(gid), args: [], suspends: true, on_fail: .None }
+        on_defect: .None
+        on_suspend: .Some(emela.lir.Suspend { state: 0, saved: [a] })
+    })
+    let drop = b.stmt(.Drop(a))
+    let new = b.var("b", ty)
+    let make = b.stmt(make_stmt(new, ctor, [.Const(.Int(3)), .Const(.Int(4))]))
+    let _ = b.stmt(.Drop(new))
+    b.term(.Return(.None))
+    let func = b.finish()
+    let f = m.add(func)
+    m.stage = .RefCounted
+    assert emela.lir.verify(m).is_ok()
+
+    let stats = emela.lir.opt.reuse.run(mut m)
+
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert holds(m, f, drop)
+    assert holds(m, f, make)
+}
+
+/// A statement between the drop and the `Make` (here the `Prim` of a dead scalar) is not adjacent:
+/// the pair is left alone and the statements are not even counted as candidates.
+test "a_non_adjacent_pair_is_not_a_candidate" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let built = build(core, ctor, ty, false)
+    let m = built.m
+    let stats = emela.lir.opt.reuse.run(mut m)
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 0
+}
+
+/// With the flag off nothing runs: the dump is the same and the counters stay zero. `run_heap`
+/// uses the default rules, where reuse is opt-in.
+test "the_flag_off_leaves_the_heap_ir_alone" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let built = build(core, ctor, ty, true)
+    let m = built.m
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.run_heap(mut m, true)
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 0
+    assert emela.lir.dump(m) == before
+
+    let core2 = emela.core.Module.new()
+    let (ty2, ctor2) = enum_type(mut core2, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let built2 = build(core2, ctor2, ty2, true)
+    let m2 = built2.m
+    let before2 = emela.lir.dump(m2)
+    let stats2 = emela.lir.opt.run_heap_with(mut m2, emela.lir.opt.Options { rules: emela.lir.opt.LirRules { reuse: true, ..emela.lir.opt.LirRules.none() } })
+    assert stats2.reuse == 1
+    assert emela.lir.dump(m2) != before2
+}
+
+/// A module before the Heap IR has no drop and no uniqueness answer: every function is a deopt and
+/// nothing changes.
+test "a_module_before_the_heap_ir_deopts" {
+    let core = emela.core.Module.new()
+    let (ty, ctor) = enum_type(mut core, "Point", [emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let built = build(core, ctor, ty, true)
+    let m = built.m
+    m.stage = .Flow
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.reuse.run(mut m)
+    assert stats.reuse == 0
+    assert stats.reuse_deopts == 1
+    assert emela.lir.dump(m) == before
+}
