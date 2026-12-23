@@ -1,0 +1,64 @@
+/// Laws of the switch helpers that the Rust tests state by example only
+/// (`dense_and_sparse_key_sets_are_recognised` checks three key sets). Each test takes a seed and
+/// draws its inputs from it, so `blood test` runs it on seeds 0 to 7 and `--seeds` on more.
+namespace emela.lir.opt.switch
+
+/// The next state of a xorshift64 generator (never 0 from a state that is not 0).
+priv fn next_draw(x: u64) -> u64 {
+    let y = x ^ (x << 13)
+    let z = y ^ (y >> 7)
+    z ^ (z << 17)
+}
+
+/// `n` keys below `bound` drawn from `seed`, unsorted and with repeats.
+priv fn draw_keys(seed: u64, n: u64, bound: u64) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    let x = seed * 2 + 1
+    for _ in 0..n {
+        x = next_draw(x)
+        keys.push(x % bound)
+    }
+    keys
+}
+
+/// `contiguous_runs` describes exactly the distinct keys: the runs, expanded in order, are the
+/// keys sorted without repeats, every run is non-empty, and two runs never touch (otherwise they
+/// would be one).
+test "contiguous_runs_cover_the_distinct_keys_with_maximal_runs" (seed: u64) {
+    for n in 0..40 {
+        let keys = draw_keys(seed * 64 + n, n, 24)
+        let want = keys.clone()
+        want.sort_unstable()
+        want.dedup()
+        let runs = contiguous_runs(keys)
+        let expanded: Vec<u64> = []
+        for i in 0..runs.len() {
+            let (start, len) = runs[i]
+            assert len >= 1
+            if i > 0 {
+                let (prev, prev_len) = runs[i - 1]
+                assert prev + prev_len < start
+            }
+            for k in start..start + len {
+                expanded.push(k)
+            }
+        }
+        assert expanded == want
+    }
+}
+
+/// `total_key` orders floats as `f64::total_cmp` does: it is injective on bit patterns, and for
+/// two numbers that are not NaN, `a < b` gives `total_key(a) < total_key(b)`.
+test "total_key_keeps_the_order_of_numbers" (seed: u64) {
+    let x = seed * 2 + 1
+    for _ in 0..500 {
+        x = next_draw(x)
+        let a = std.f64.from_bits(x)
+        x = next_draw(x)
+        let b = std.f64.from_bits(x)
+        assert (total_key(a) == total_key(b)) == (a.to_bits() == b.to_bits())
+        if !a.is_nan() && !b.is_nan() && a < b {
+            assert total_key(a) < total_key(b)
+        }
+    }
+}
