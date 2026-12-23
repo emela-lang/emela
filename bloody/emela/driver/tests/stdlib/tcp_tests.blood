@@ -1,0 +1,262 @@
+/// The bundled `Std.Tcp` (`[api.std.tcp]`) through the `emela test` path, against servers that
+/// this file starts on 127.0.0.1: `emela test` cannot start a server itself. The test sources are
+/// `crates/emela-driver/tests/stdlib/tcp/system_tcp.emel`, read in place, whose placeholders are
+/// filled with the ports of the servers and the certificate of the TLS server.
+///
+/// The TLS server is `tcp/tls_server.mjs` on node, with a self-signed certificate of `localhost`
+/// and 127.0.0.1 (`tcp/cert.pem`, valid for 100 years). A self-signed certificate does not pass
+/// the roots that the host trusts, so the tests check that it fails there, and that it passes when
+/// it is given as `Pem`.
+///
+/// The Rust test runs the plain servers on threads of the test process, detached and never
+/// joined. Blood has no detached threads (a `scope` joins every `fork`, and a handler blocked in
+/// `recv` cannot be stopped from outside), so the plain servers run in one node child instead,
+/// [[emela.driver.tests.stdlib.tcp.TCP_SERVERS]], with the same behaviour per connection. It is
+/// stopped when the test ends, as the TLS server is.
+///
+/// Only JS runs the operations so far: native and WASM implement the registry of `SystemTcp` (its
+/// init and release), and their operations are E5001.
+namespace emela.driver.tests.stdlib.tcp
+
+/// The directory of the test sources, relative to `bloody/` (where tests run).
+priv const TCP_DATA: str = "../crates/emela-driver/tests/stdlib/tcp"
+
+/// The plain servers of the Rust test (`echo`, `hello`, `split`, `early`, `watch_server` and
+/// `refused_port`), each on its own port of 127.0.0.1. Prints the ports on one line in that order,
+/// separated by spaces, and ends when its standard input closes.
+priv const TCP_SERVERS: str = r#"import { createServer } from "node:net";
+
+// Starts a server on 127.0.0.1 that runs `serve` on each connection.
+const server = (serve) =>
+  new Promise((resolve) => {
+    const s = createServer({ allowHalfOpen: true }, (socket) => {
+      socket.on("error", () => {});
+      serve(socket);
+    });
+    s.listen(0, "127.0.0.1", () => resolve(s.address().port));
+  });
+
+// Reads until the client closes, then closes.
+const drain = (s) => {
+  s.on("data", () => {});
+  s.on("end", () => s.destroy());
+};
+
+// Echoes until the client closes.
+const echo = (s) => {
+  s.on("data", (d) => s.write(d));
+  s.on("end", () => s.destroy());
+};
+
+const hello = (s) => {
+  s.write("hello");
+  s.end();
+  drain(s);
+};
+
+const split = (s) => {
+  s.write("abc");
+  setTimeout(() => {
+    s.write("def");
+    s.end();
+  }, 50);
+  drain(s);
+};
+
+// Answers the first byte it receives with `Sx`.
+const early = (s) => {
+  let answered = false;
+  s.on("data", () => {
+    if (!answered) {
+      answered = true;
+      s.write("Sx");
+    }
+  });
+  s.on("end", () => s.destroy());
+};
+
+// Tells each later client `closed` once its first client has closed. The first client is the
+// first connection accepted. Answers `open  ` if the first client is still open after 10
+// seconds, so that the test fails instead of waiting.
+let first = null;
+let firstClosed = false;
+const watch = (s) => {
+  if (first === null) {
+    first = s;
+    s.on("data", () => {});
+    s.on("end", () => {
+      firstClosed = true;
+      s.destroy();
+    });
+    s.on("close", () => {
+      firstClosed = true;
+    });
+    return;
+  }
+  let tries = 0;
+  const check = () => {
+    if (firstClosed) {
+      s.write("closed");
+      drain(s);
+    } else if (++tries >= 1000) {
+      s.write("open  ");
+      drain(s);
+    } else {
+      setTimeout(check, 10);
+    }
+  };
+  check();
+};
+
+// A port on which nothing listens.
+const refused = () =>
+  new Promise((resolve) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const port = s.address().port;
+      s.close(() => resolve(port));
+    });
+  });
+
+const ports = [await server(echo), await server(hello), await server(split), await server(early), await server(watch), await refused()];
+console.log(ports.join(" "));
+process.stdin.on("end", () => process.exit(0));
+process.stdin.resume();
+"#
+
+/// The first line the child writes to its standard output, without the newline.
+priv fn tcp_first_stdout_line(mut child: std.sys.IoChild) -> str fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let text = line.to_str() ?? ""
+        if text.contains("\n") || child.read_stdout_some(mut line)? == 0 {
+            break
+        }
+    }
+    let text = line.to_str() ?? ""
+    match (try text.find("\n")).ok() {
+        .Some(at) => text[0..at].clone()
+        .None => text
+    }
+}
+
+/// A node child that prints a line when it is ready and ends when its standard input closes.
+priv struct TcpChild {
+    child: std.sys.IoChild
+    /// The first line it printed.
+    line: str
+}
+
+/// Starts `node argv...` and waits for its first line.
+priv fn TcpChild.start(argv: Vec<str>) -> TcpChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), options)?
+    let read: Result<str, std.sys.IoError> = try tcp_first_stdout_line(mut child)
+    match read {
+        .Ok(line) => TcpChild { child, line }
+        .Err(e) => {
+            child.abort()
+            fail e
+        }
+    }
+}
+
+/// Closes its standard input and waits for it to end.
+priv fn TcpChild.stop(move c: TcpChild) needs { std.sys.Process } {
+    let TcpChild { child, .. } = c
+    child.close_stdin()
+    let _waited: Result<std.sys.Exit, std.sys.IoError> = try child.wait()
+}
+
+/// The source of `tcp/system_tcp.emel` with its placeholders filled in: `ports` is the line of
+/// [[emela.driver.tests.stdlib.tcp.TCP_SERVERS]].
+priv fn tcp_source(ports: str, tls: str) -> str needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let p = ports.split(" ")
+    assert p.len() == 6
+    let cert = std.sys.Fs.read_text("$TCP_DATA/cert.pem")?.replace("\n", "\\n")
+    std.sys.Fs.read_text("$TCP_DATA/system_tcp.emel")?
+        .replace("__ECHO__", p[0])
+        .replace("__HELLO__", p[1])
+        .replace("__SPLIT__", p[2])
+        .replace("__EARLY__", p[3])
+        .replace("__WATCH__", p[4])
+        .replace("__REFUSED__", p[5])
+        .replace("__TLS__", tls)
+        .replace("__CERT__", cert)
+}
+
+/// A test's name and outcome.
+@derive(Eq, Show)
+priv struct TcpOutcome {
+    name: str
+    outcome: emela.driver.TestOutcome
+}
+
+/// The outcome of each test of `main` on JS, by name.
+priv fn tcp_outcomes(main: str) -> Vec<TcpOutcome> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-tcp")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
+    provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.TestBackend.Js } {
+        let input = emela.driver.Input.resolve("app")?
+        let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+        let frontend = emela.driver.LowerTests.default().with_target(.Js)
+        let tested = emela.driver.r#test(input, mut frontend, options) { _ => () }
+        for d in tested.analysis.diagnostics {
+            std.r#test.fail_msg("${d.code ?? "-"} ${d.message}")
+        }
+        let .Some(report) = tested.report else {
+            std.r#test.fail_msg(std.sys.Stdio.Capture.stdout_text() ?? "<bad utf8>")
+            return []
+        }
+        let out: Vec<TcpOutcome> = []
+        for r in report.results {
+            out.push(TcpOutcome { name: r.name.clone(), outcome: r.outcome.clone() })
+        }
+        out
+    }
+}
+
+/// The tests that must end as a defect, and their messages; every other test must pass.
+priv fn tcp_defects() -> Vec<(str, str)> {
+    [
+        ("defect_read_max", "Tcp.read was given max 0, which is less than 1"),
+        ("defect_read_exact_negative", "Tcp.read_exact was given n -1, which is negative"),
+        ("defect_outside_the_with", "a connection was used outside the with of the handler that opened it"),
+        ("defect_another_handler", "a connection was used outside the with of the handler that opened it"),
+        ("defect_two_reads", "two reads of a connection ran at once"),
+        ("defect_upgrade_twice", "Tcp.upgrade_tls was given a connection that is already TLS"),
+        ("defect_upgrade_while_reading", "Tcp.upgrade_tls was given a connection that is being read or written"),
+    ]
+}
+
+test "system_tcp_on_js" {
+    provide { std.sys.Host } {
+        let tls = TcpChild.start(["node", "$TCP_DATA/tls_server.mjs"])?
+        defer TcpChild.stop(move tls)
+        let servers = TcpChild.start(["node", "--input-type=module", "-e", TCP_SERVERS])?
+        defer TcpChild.stop(move servers)
+        let results = tcp_outcomes(tcp_source(servers.line, tls.line.trim())?)?
+        let defects = tcp_defects()
+        let wrong: Vec<TcpOutcome> = []
+        for r in results {
+            let expected: Option<str> = .None
+            for d in defects {
+                if r.name.ends_with(d.0) {
+                    expected = .Some(d.1.clone())
+                    break
+                }
+            }
+            let ok = match expected {
+                .Some(message) => r.outcome == .Defect(message)
+                .None => r.outcome is .Passed
+            }
+            if !ok {
+                wrong.push(r.clone())
+            }
+        }
+        let none: Vec<TcpOutcome> = []
+        std.r#test.assert_eq("wrong", wrong, none)
+        assert results.len() > defects.len()
+    }
+}
