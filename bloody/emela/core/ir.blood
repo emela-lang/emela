@@ -813,8 +813,9 @@ pub struct TypeTable {
     priv ids: Map<Type, TypeId>
 }
 
-/// A table with the fixed types, in the order of the `TypeId` constants.
-pub fn TypeTable.new() -> TypeTable {
+/// A table with the fixed types, in the order of the `TypeId` constants. The contract checks every
+/// constant (the Rust crate checks two of them with `debug_assert_eq!`).
+pub fn TypeTable.new() -> TypeTable ensures { t => t.has_fixed_types() } {
     let table = TypeTable { types: [], has_param_: [], ids: Map.new() }
     let fixed: Vec<Type> = [
         Type.Int, Type.Int64, Type.Float, Type.Bool, Type.String, Type.Unit, Type.Never,
@@ -824,6 +825,17 @@ pub fn TypeTable.new() -> TypeTable {
         let _ = table.intern(move t)
     }
     table
+}
+
+/// Whether each fixed `TypeId` constant (`TypeId.INT` .. `TypeId.UINT64`) names its type.
+priv fn TypeTable.has_fixed_types(t: TypeTable) -> bool {
+    t.ty(TypeId.INT) is .Int && t.ty(TypeId.INT64) is .Int64 && t.ty(TypeId.FLOAT) is .Float
+        && t.ty(TypeId.BOOL) is .Bool && t.ty(TypeId.STRING) is .String
+        && t.ty(TypeId.UNIT) is .Unit && t.ty(TypeId.NEVER) is .Never
+        && t.ty(TypeId.EVIDENCE) is .Evidence && t.ty(TypeId.FIBER_SCOPE) is .FiberScope
+        && t.ty(TypeId.ANY) is .Any && t.ty(TypeId.BYTES) is .Bytes
+        && t.ty(TypeId.UINT8) is .UInt8 && t.ty(TypeId.UINT) is .UInt
+        && t.ty(TypeId.UINT64) is .UInt64
 }
 
 /// The ID of the type, adding it if new. Components must be IDs of this table.
