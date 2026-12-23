@@ -1,0 +1,243 @@
+/// Progress on standard error while a command waits on the network or another program.
+///
+/// It is shown only when standard error is a terminal and the command does not run inside a
+/// coding agent; otherwise nothing is written, so what pipes and tests see is unchanged. It is
+/// not part of the specification.
+///
+/// A [[emela.cli.StatusLine]] has one line that is redrawn in place (a spinner and a message) and
+/// lines that are kept above it ([[emela.cli.StatusLine.keep]]). [[emela.cli.StatusLine.stop]]
+/// erases the redrawn line, so the output that follows starts at the beginning of a line; leaving
+/// the `provide` of the layer stops it too. Nothing else may write to the terminal between
+/// providing a status line and stopping it.
+///
+/// The Rust `StatusLine` is a value with a `Box<dyn Write>` and a ticker thread. Here it is a
+/// service: its layers write through [[std.sys.Stdio]], which a test provides as
+/// `std.sys.Stdio.Capture` (the Rust tests' `Buffer`), and the ticker is
+/// [[emela.cli.with_ticker]], a task forked beside the work for as long as the work runs.
+namespace emela.cli
+
+/// The spinner's frames.
+pub const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/// How often the ticker turns the spinner: 80 ms.
+pub const TICK_NS: u64 = 80_000_000
+
+/// The width when `COLUMNS` does not give one. The standard library cannot ask the terminal.
+pub const DEFAULT_WIDTH: u64 = 80
+
+/// Moves to the start of the line and erases it.
+pub const ERASE: str = "\r\u{1b}[K"
+
+/// A line redrawn in place on standard error, with lines kept above it.
+pub shareable service StatusLine {
+    /// Shows `message` on the redrawn line.
+    fn set(message: str);
+    /// Writes `line`, where it stays, in place of the redrawn line. The work the redrawn line
+    /// showed is over, so it is shown again only by the next `set`.
+    fn keep(line: str);
+    /// Erases the redrawn line and shows nothing more. The kept lines stay.
+    fn stop();
+    /// Turns the spinner one frame and redraws the line if it shows a message. `false` once the
+    /// line is stopped: the ticker ends then.
+    fn tick() -> bool;
+}
+
+/// Writes nothing (the Rust `StatusLine::hidden`).
+pub layer StatusLine.Hidden: StatusLine {
+    fn set(_message: str) {}
+    fn keep(_line: str) {}
+    fn stop() {}
+    fn tick() -> bool {
+        false
+    }
+}
+
+/// Writes to standard error, cutting the redrawn line to `width` columns, whether or not it is a
+/// terminal (the Rust `StatusLine::to`). [[emela.cli.status_width]] says whether to show
+/// progress and how wide (the Rust `StatusLine::stderr`).
+pub layer StatusLine.To(width: u64): StatusLine needs { std.sys.Stdio } {
+    let state: Shared<Mutex<LineState>> = line_state(width)
+    defer line_stop(state)
+    fn set(message: str) {
+        line_set(state, message)
+    }
+    fn keep(line: str) {
+        line_keep(state, line)
+    }
+    fn stop() {
+        line_stop(state)
+    }
+    fn tick() -> bool {
+        line_tick(state)
+    }
+}
+
+/// The width of the status line on standard error, or `.None` when progress is not shown:
+/// standard error is not a terminal, or a coding agent runs the command. The width is
+/// `COLUMNS`, else [[emela.cli.DEFAULT_WIDTH]].
+pub fn status_width() -> Option<u64> needs { std.sys.Stdio, std.sys.Env } {
+    if stderr_shows_status() { .Some(stderr_width()) } else { .None }
+}
+
+/// Whether progress is shown: standard error is a terminal and no coding agent runs the command.
+pub fn stderr_shows_status() -> bool needs { std.sys.Stdio, std.sys.Env } {
+    std.sys.Stdio.is_tty(2) && !emela.driver.runs_in_agent()
+}
+
+/// `COLUMNS` when it is a positive number, else [[emela.cli.DEFAULT_WIDTH]].
+priv fn stderr_width() -> u64 needs { std.sys.Env } {
+    let .Some(columns) = std.sys.Env.var("COLUMNS") else {
+        return DEFAULT_WIDTH
+    }
+    let width = std.num.parse_u64(columns) ?? 0
+    if width > 0 { width } else { DEFAULT_WIDTH }
+}
+
+/// What a shown status line keeps between writes.
+priv struct LineState {
+    width: u64
+    message: Option<str>
+    frame: u64
+    drawn: bool
+    /// Stopped, or never shown: nothing more is written.
+    stopped: bool
+}
+
+priv fn line_state(width: u64) -> Shared<Mutex<LineState>> {
+    Shared.new_mutex<LineState>(LineState { width, message: .None, frame: 0, drawn: false, stopped: false })
+}
+
+priv fn line_set(state: Shared<Mutex<LineState>>, message: str) needs { std.sys.Stdio } {
+    let out: str = Shared.with_mutex(state) { mut s =>
+        if s.stopped {
+            ""
+        } else {
+            s.message = .Some(message.clone())
+            draw(mut s)
+        }
+    }
+    write_status(out)
+}
+
+priv fn line_keep(state: Shared<Mutex<LineState>>, line: str) needs { std.sys.Stdio } {
+    let out: str = Shared.with_mutex(state) { mut s =>
+        if s.stopped {
+            ""
+        } else {
+            let text = erase(mut s)
+            s.message = .None
+            text.push("$line\n")
+            text
+        }
+    }
+    write_status(out)
+}
+
+priv fn line_stop(state: Shared<Mutex<LineState>>) needs { std.sys.Stdio } {
+    let out: str = Shared.with_mutex(state) { mut s =>
+        if s.stopped {
+            ""
+        } else {
+            let text = erase(mut s)
+            s.message = .None
+            s.stopped = true
+            text
+        }
+    }
+    write_status(out)
+}
+
+priv fn line_tick(state: Shared<Mutex<LineState>>) -> bool needs { std.sys.Stdio } {
+    let (going, out): (bool, str) = Shared.with_mutex(state) { mut s =>
+        if s.stopped {
+            (false, "")
+        } else if s.message.is_some() {
+            s.frame = (s.frame + 1) % FRAMES.len()
+            (true, draw(mut s))
+        } else {
+            (true, "")
+        }
+    }
+    write_status(out)
+    going
+}
+
+/// The bytes that redraw the line, or nothing when it shows no message.
+priv fn draw(mut s: LineState) -> str {
+    let .Some(message) = s.message.clone() else {
+        return ""
+    }
+    // One column is left free so that the cursor never wraps to the next line, where `\r`
+    // could not reach the line to erase.
+    let text = take_chars("${FRAMES[s.frame]} $message", if s.width > 0 { s.width - 1 } else { 0 })
+    s.drawn = true
+    "$ERASE$text"
+}
+
+/// The bytes that erase the redrawn line, if one is drawn.
+priv fn erase(mut s: LineState) -> str {
+    if s.drawn {
+        s.drawn = false
+        ERASE
+    } else {
+        ""
+    }
+}
+
+/// The first `n` characters (Unicode scalars) of `text`.
+priv fn take_chars(text: str, n: u64) -> str {
+    let end: u64 = 0
+    let taken: u64 = 0
+    while end < text.len() && taken < n {
+        end += std.text.decode_char(text, end).len
+        taken += 1
+    }
+    text[0..end].clone()
+}
+
+/// Writes and flushes; a failed write is dropped, as the Rust `let _ = write!(..)`.
+priv fn write_status(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() {
+        let _written: bool = (try std.sys.Stdio.write_err_bytes(text)).is_ok()
+    }
+}
+
+/// The ticker (the Rust ticker thread, which `StatusLine::stderr` starts and `stop` joins): turns
+/// the spinner every [[emela.cli.TICK_NS]] until `wake` is set or the line is stopped. Fork it
+/// beside the work, in the same `scope`:
+///
+/// ```blood
+/// let wake = std.sync.WaitFlag.new()
+/// let value = scope {
+///     let ticker = fork { emela.cli.tick_until(wake) }
+///     let value = work()
+///     emela.cli.stop_ticker(wake, move ticker)
+///     value
+/// }
+/// std.sync.WaitFlag.close(move wake)
+/// ```
+///
+/// The work is not a closure parameter of one helper because a closure called inside a `scope`
+/// may not use services that are not `shareable`, and the work uses the file system and the
+/// environment.
+pub fn tick_until(wake: std.sync.WaitFlag) needs { StatusLine } {
+    while !wake.wait_timeout(TICK_NS) && StatusLine.tick() {}
+}
+
+/// Stops the line, then wakes and joins the ticker of [[emela.cli.tick_until]].
+pub fn stop_ticker(wake: std.sync.WaitFlag, move ticker: std.tasks.Task<(), std.tasks.NoError>) needs { StatusLine, std.tasks.Tasks } {
+    StatusLine.stop()
+    wake.notify_all()
+    std.tasks.Task.join_ok(move ticker)
+}
+
+/// An elapsed time as kept lines show it: seconds with one decimal (Rust's `{:.1}s`, which rounds
+/// half to even).
+pub fn seconds(elapsed_ns: u64) -> str {
+    let tenths = elapsed_ns / 100_000_000
+    let rest = elapsed_ns % 100_000_000
+    if rest > 50_000_000 || (rest == 50_000_000 && tenths % 2 == 1) {
+        tenths += 1
+    }
+    "${tenths / 10}.${tenths % 10}s"
+}

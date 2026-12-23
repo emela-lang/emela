@@ -1,0 +1,184 @@
+/// TEMPORARY stub of the command-line definition, replaced by the clap port (`args.blood` and
+/// `clap/`) when it is merged. It parses only well-formed command lines.
+namespace emela.cli
+
+pub const VERSION: str = "0.29.2+cc70949"
+
+pub const EXPERIMENTAL_COMMANDS: [str; 4] = ["check", "build", "run", "test"]
+
+pub struct Cli {
+    pub command: Command
+}
+
+pub enum Command {
+    New { name: str, lib: bool }
+    Check { path: Option<str> }
+    Build { path: Option<str>, out_dir: Option<str>, target: Option<TargetArg>, no_opt: bool }
+    Run { path: Option<str>, out_dir: Option<str>, target: Option<TargetArg>, args: Vec<str>, no_opt: bool }
+    Test { path: Option<str>, filter: Option<str>, out_dir: Option<str>, target: Option<TargetArg>, reporter: Option<ReporterArg>, no_opt: bool }
+    Fmt { paths: Vec<str>, check: bool }
+    Doc { path: Option<str>, std: bool, format: DocFormat, out_dir: Option<str> }
+    Pome(PomeCommand)
+    Lsp
+    Doctor { path: Option<str>, target: Option<TargetArg>, format: DoctorFormatArg }
+}
+
+pub enum PomeCommand {
+    Add { src: str, allow_external: bool, dev: bool }
+    Remove { src: str }
+    Install
+    Update { src: Option<str> }
+    List
+    Verify
+}
+
+@derive(Copy, Eq)
+pub enum TargetArg {
+    Js
+    Native
+    Wasm
+}
+
+pub fn TargetArg.select(t: TargetArg) -> emela.driver.Target {
+    match t {
+        .Js => .Js
+        .Native => .Native
+        .Wasm => .Wasm
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ReporterArg {
+    Pretty
+    Plain
+    Agent
+}
+
+pub fn ReporterArg.reporter(r: ReporterArg) -> emela.driver.Reporter {
+    match r {
+        .Pretty => .Pretty
+        .Plain => .Plain
+        .Agent => .Agent
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DocFormat {
+    Html
+    Md
+}
+
+@derive(Copy, Eq)
+pub enum DoctorFormatArg {
+    Text
+    Json
+}
+
+pub fn DoctorFormatArg.format(f: DoctorFormatArg) -> emela.driver.DoctorFormat {
+    match f {
+        .Text => .Text
+        .Json => .Json
+    }
+}
+
+pub enum Parsed {
+    Run { cli: Cli, experimental: Vec<str> }
+    Exit(emela.cli.clap.Exit)
+}
+
+pub fn parse(args: Vec<str>, colors: emela.cli.clap.Colors) -> Parsed {
+    let words: Vec<str> = []
+    let experimental: Vec<str> = []
+    let program: Vec<str> = []
+    let after = false
+    for i in 1..args.len() {
+        let a = args[i].clone()
+        if after {
+            program.push(a)
+        } else if a == "--" {
+            after = true
+        } else if a.starts_with("--experimental-") {
+            experimental.push(a["--experimental-".len()..].clone())
+        } else {
+            words.push(a)
+        }
+    }
+    let .Some(name) = words.get_cloned(0) else {
+        return .Exit(emela.cli.clap.Exit { stdout: "", stderr: "usage\n", code: 2 })
+    }
+    let path: Option<str> = .None
+    let rest: Vec<str> = []
+    let out_dir: Option<str> = .None
+    let target: Option<TargetArg> = .None
+    let reporter: Option<ReporterArg> = .None
+    let flags: Vec<str> = []
+    let format: Option<str> = .None
+    let i: u64 = 1
+    while i < words.len() {
+        let w = words[i].clone()
+        if w == "--out-dir" {
+            out_dir = words.get_cloned(i + 1)
+            i += 2
+        } else if w == "--target" {
+            let v = words.get_cloned(i + 1) ?? ""
+            target = if v == "js" { .Some(.Js) } else if v == "native" { .Some(.Native) } else { .Some(.Wasm) }
+            i += 2
+        } else if w == "--reporter" {
+            let v = words.get_cloned(i + 1) ?? ""
+            reporter = if v == "pretty" { .Some(.Pretty) } else if v == "agent" { .Some(.Agent) } else { .Some(.Plain) }
+            i += 2
+        } else if w == "--format" {
+            format = words.get_cloned(i + 1)
+            i += 2
+        } else if w.starts_with("--") {
+            flags.push(w)
+            i += 1
+        } else {
+            rest.push(w)
+            i += 1
+        }
+    }
+    path = rest.get_cloned(0)
+    let command: Command = if name == "new" {
+        .New { name: rest.get_cloned(0) ?? "", lib: flags.contains("--lib") }
+    } else if name == "check" {
+        .Check { path }
+    } else if name == "build" {
+        .Build { path, out_dir, target, no_opt: flags.contains("--no-opt") }
+    } else if name == "run" {
+        .Run { path, out_dir, target, args: program, no_opt: flags.contains("--no-opt") }
+    } else if name == "test" {
+        .Test { path, filter: rest.get_cloned(1), out_dir, target, reporter, no_opt: flags.contains("--no-opt") }
+    } else if name == "fmt" {
+        .Fmt { paths: rest, check: flags.contains("--check") }
+    } else if name == "doc" {
+        .Doc { path, std: flags.contains("--std"), format: if (format ?? "") == "md" { .Md } else { .Html }, out_dir }
+    } else if name == "lsp" {
+        .Lsp
+    } else if name == "doctor" {
+        .Doctor { path, target, format: if (format ?? "") == "json" { .Json } else { .Text } }
+    } else if name == "pome" {
+        let sub = rest.get_cloned(0) ?? ""
+        let src = rest.get_cloned(1)
+        .Pome(if sub == "add" {
+            .Add { src: src ?? "", allow_external: flags.contains("--allow-external"), dev: flags.contains("--dev") }
+        } else if sub == "remove" {
+            .Remove { src: src ?? "" }
+        } else if sub == "install" {
+            .Install
+        } else if sub == "update" {
+            .Update { src }
+        } else if sub == "list" {
+            .List
+        } else {
+            .Verify
+        })
+    } else {
+        return .Exit(emela.cli.clap.Exit { stdout: "", stderr: "error: unrecognized subcommand '$name'\n", code: 2 })
+    }
+    .Run { cli: Cli { command }, experimental }
+}
+
+pub fn fmt_stdin_conflict(colors: emela.cli.clap.Colors) -> emela.cli.clap.Exit {
+    emela.cli.clap.Exit { stdout: "", stderr: "error: `-` (standard input) cannot be combined with other paths\n\nUsage: emela fmt [OPTIONS] [PATHS]...\n\nFor more information, try '--help'.\n", code: 2 }
+}
