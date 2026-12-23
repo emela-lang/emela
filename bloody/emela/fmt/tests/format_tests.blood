@@ -261,16 +261,17 @@ test "uses_節は波括弧で書き前の形の_use_は書き換える" {
 /// the clause is written in the old form.
 test "effect_operation_の_uses_節は整形しない" {
     for src in ["effect Store {\n  fn get() -> Int uses { Db }\n}\n", "effect Store {\n  fn get() -> Int use Db\n}\n"] {
+        let codes: Vec<str> = []
         match (try emela.fmt.format(src)) {
             .Err(.Syntax(diagnostics)) => {
-                let codes: Vec<str> = []
                 for d in diagnostics {
                     codes.push(d.code.as_str())
                 }
-                std.r#test.assert_eq_str(src, std.text.join(codes, ","), "E1211")
             }
-            _ => std.r#test.fail_msg("$src was formatted"),
+            .Err(.Internal(message)) => codes.push("internal: $message"),
+            .Ok(_) => codes.push("formatted"),
         }
+        std.r#test.assert_eq_str(src, std.text.join(codes, ","), "E1211")
     }
 }
 

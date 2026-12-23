@@ -121,7 +121,7 @@ priv fn is_rewritten(diagnostic: emela.syntax.Diagnostic) -> bool {
 priv fn verify(t: cst.Tree, before: emela.syntax.SyntaxNode, out: str) fails { FormatError } {
     let parse = emela.syntax.parse(out)
     let diagnostics = parse.diagnostics()
-    if diagnostics.get_cloned(0) is .Some(d) {
+    if diagnostics.get_view(0) is .Some(d) {
         fail FormatError.Internal("the output has a syntax error: ${d.message} at ${d.range}")
     }
     let after = parse.syntax()

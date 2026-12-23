@@ -405,8 +405,9 @@ pub struct ListParts {
     pub hugged: Option<pretty.Doc>
 }
 
-/// One line if it fits; otherwise one element per line with a trailing comma.
-pub fn ListParts.grouped(lp: ListParts, mut p: Printer) -> pretty.Doc {
+/// One line if it fits; otherwise one element per line with a trailing comma. Each element
+/// comes after its break.
+pub fn ListParts.grouped(lp: ListParts, mut p: Printer) -> pretty.Doc requires lp.breaks.len() == lp.elements.len() {
     if lp.elements.is_empty() {
         let inner = p.nest(lp.closing)
         let doc = p.cat([lp.open, inner, lp.end_break, lp.close])
