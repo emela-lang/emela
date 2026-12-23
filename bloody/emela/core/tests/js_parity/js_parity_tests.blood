@@ -1,0 +1,101 @@
+/// The JavaScript the Blood pipeline generates (parse → resolve → types → lowering,
+/// monomorphization, the Core IR passes and loopification → `emela.codegen_js`) equals, byte for
+/// byte, the oracle's `emela build --target js` output.
+///
+/// `js_parity_fixed_set` builds a fixed, representative set of programs and compares their
+/// `main.mjs` with the oracle's, stored in `expected/` (written by `compare.py --update`). Not a
+/// Rust test: the Rust crate is the oracle.
+///
+/// `js_parity_corpus` is the Blood side of `compare.py`, which compares every program the oracle
+/// compiles to JS. It runs only when `EMELA_JS_PARITY_INPUTS` names a list of inputs (`file
+/// <path>` or `project <dir>`, one per line) and `EMELA_JS_PARITY_OUT` a directory: it writes the
+/// output files of input `i` under `<out>/<i>/` (or `<out>/<i>/ERROR` with the errors).
+namespace emela.core.tests.js_parity
+
+/// The fixed set: (name of the file in `expected/`, `file` or `project`, path from `bloody/`).
+priv fn fixed_set() -> Vec<(str, str, str)> {
+    let c = "../crates/emela-codegen-c/tests/programs"
+    let o = "../crates/emela-driver/tests/programs/opt"
+    [
+        ("hello", "project", "../examples/hello"),
+        ("tour", "project", "../examples/tour"),
+        ("traits", "project", "../examples/traits"),
+        ("errors", "project", "../examples/errors"),
+        ("tasks", "project", "../examples/tasks"),
+        ("array", "file", "$c/array.emel"),
+        ("local_fn", "file", "$c/local_fn.emel"),
+        ("loop_expr", "file", "$c/loop_expr.emel"),
+        ("handler_self", "file", "$c/handler_self.emel"),
+        ("handler_init_args", "file", "$c/handler_init_args.emel"),
+        ("suspend_abandoned", "file", "$c/suspend_abandoned.emel"),
+        ("generic_main", "file", "$c/generic_main.emel"),
+        ("exit_code", "file", "$c/exit_code.emel"),
+        ("unsigned", "file", "$c/unsigned.emel"),
+        ("option_error_operators", "file", "$c/option_error_operators.emel"),
+        ("beta_fused", "file", "$o/beta_fused.emel"),
+        ("array_map_map_fused", "file", "$o/array_map_map_fused.emel"),
+    ]
+}
+
+/// The `main.mjs` of the outputs, or the errors.
+priv fn main_mjs(project: bool, path: str) -> str needs { std.sys.Fs } {
+    match build_js(project, path) {
+        .Ok(files) => {
+            for f in files {
+                if f.path == "main.mjs" {
+                    return f.contents.clone()
+                }
+            }
+            "no main.mjs"
+        }
+        .Err(errors) => "ERROR\n${std.text.join(errors, "\n")}"
+    }
+}
+
+test "js_parity_fixed_set" {
+    provide { std.sys.Host } {
+        let differ: Vec<str> = []
+        for (name, kind, path) in fixed_set() {
+            let want = std.sys.Fs.read_text("emela/core/tests/js_parity/expected/$name.mjs")?
+            let got = main_mjs(kind == "project", path)
+            if got != want {
+                differ.push(name.clone())
+            }
+        }
+        // `compare.py --only NAME` shows the difference
+        assert differ == []
+    }
+}
+
+test "js_parity_corpus" {
+    provide { std.sys.Host } {
+        let inputs = std.sys.Env.var("EMELA_JS_PARITY_INPUTS") ?? ""
+        let out = std.sys.Env.var("EMELA_JS_PARITY_OUT") ?? ""
+        if inputs.is_empty() || out.is_empty() {
+            assert inputs.is_empty() || out.is_empty()
+            return
+        }
+        let i: u64 = 0
+        for line in std.sys.Fs.read_text(inputs)?.lines() {
+            let parts = line.split(" ")
+            if parts.len() < 2 {
+                continue
+            }
+            let target: str = line[parts[0].len() + 1..].clone()
+            let dir = "$out/$i"
+            std.sys.Fs.make_dir_all(dir)?
+            match build_js(parts[0] == "project", target) {
+                .Ok(files) => {
+                    for f in files {
+                        let path = "$dir/${f.path}"
+                        std.sys.Fs.make_dir_all(std.path.parent(path) ?? dir)?
+                        std.sys.write_text(path, f.contents)?
+                    }
+                }
+                .Err(errors) => std.sys.write_text("$dir/ERROR", std.text.join(errors, "\n"))?
+            }
+            i += 1
+        }
+        assert true
+    }
+}

@@ -4,6 +4,6 @@
 Package {
     name: "emela.core"
     deps: [Dep { name: "emela.resolve" }, Dep { name: "emela.types" }, Dep { name: "fxmap" }, Dep { name: "rsfmt" }]
-    test_deps: [Dep { name: "emela.syntax" }, Dep { name: "cst" }, Dep { name: "snapshot", caps: [.Fs] }]
+    test_deps: [Dep { name: "emela.codegen_js" }, Dep { name: "emela.syntax" }, Dep { name: "cst" }, Dep { name: "snapshot", caps: [.Fs] }]
     test_caps: [.Fs]
 }

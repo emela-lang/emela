@@ -1,0 +1,302 @@
+/// The JavaScript build of a program, as `emela build --target js` does it, for the comparison of
+/// the generated JS with the oracle (`js_parity_tests.blood`, `compare.py`).
+///
+/// A temporary copy of driver code, like `emela/types/oracle`: module collection (a single file:
+/// the files of its directory; a project: `src`, `test` and its experimental features), the
+/// bundled core under `<core>/`, the import graph, `resolve`, the `@test` functions and the
+/// entry's `main` (`emela.types.oracle.collect_tests` / `check_options`), `add_entry_exports`,
+/// `check_program_with`, `emela.core.lower_with` with the language `js` and the optimisations on,
+/// and `emela.codegen_js.emit_program` with the runtime imported from its own file (the driver's
+/// `CoreJs` backend). The port of `crates/emela-driver` will own this.
+namespace emela.core.tests.js_parity
+
+/// One output file: its path in the output directory and its contents.
+pub struct OutFile {
+    pub path: str
+    pub contents: str
+}
+
+/// What the driver reads for one build.
+priv struct Build {
+    modules: emela.resolve.ModuleMap
+    /// Source texts by file path (core modules by their `<core>/` path).
+    texts: Map<str, str>
+    /// The directory paths are shown relative to (the project, or the file's directory).
+    base: str
+    entry: Option<emela.resolve.ModuleId>
+    library_only: bool
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn parent_dir(p: str) -> str {
+    match (try std.text.rfind(p, "/")).ok() {
+        .Some(i) => if i == 0 { "/" } else { p[0..i].clone() }
+        .None => "."
+    }
+}
+
+/// The experimental features a single file enables, one per line `# experimental: <name>` (the
+/// flags `--experimental-<name>` of `emela build`, which `compare.py` passes to the oracle).
+pub fn experimental_of(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in src.lines() {
+        if line.starts_with("# experimental: ") {
+            out.push(rsfmt.trim(line[16..]).clone())
+        }
+    }
+    out
+}
+
+/// The virtual path of a bundled module: `<core>/list.emel` for `List`, `<core>/std/console.emel`
+/// for `Std.Console` (the driver's `CoreSource::path`).
+priv fn core_path(module: str) -> str {
+    let out = "<core>"
+    let segments = module.split(".")
+    for i in 0..segments.len() {
+        out.push("/")
+        let seg = segments[i]
+        let previous_upper: Option<bool> = .None
+        for k in 0..seg.len() {
+            let c = seg.byte(k)
+            let upper = c >= 'A' && c <= 'Z'
+            if upper && previous_upper is .Some(p) && !p {
+                out.push("_")
+            }
+            let b = std.bytes.Bytes.new()
+            b.push_byte(std.text.ascii_lower(c))
+            out.push(b.to_str() ?? "")
+            previous_upper = .Some(upper)
+        }
+        if i + 1 == segments.len() {
+            out.push(".emel")
+        }
+    }
+    out
+}
+
+priv fn add_core(mut b: Build) {
+    for (module, text) in emela.core.core_sources() {
+        let path = core_path(module)
+        let _ = b.modules.add_core(emela.resolve.ModuleName.parse(module), path)
+        b.texts.insert(path, text.clone())
+    }
+}
+
+priv fn read_module(mut b: Build, file: str) -> Option<str> needs { std.sys.Fs } {
+    if b.texts.lookup(file) is .Some(text) {
+        return .Some(text)
+    }
+    let text = (try std.sys.Fs.read_text(file)).ok()
+    if text is .Some(t) {
+        b.texts.insert(file.clone(), t.clone())
+    }
+    text
+}
+
+/// Builds `path`: a project directory if `project`, else a single `.emel` file (which may lie
+/// inside a project; the driver then builds that project). Returns the output files, or the
+/// errors (as text) that stopped the build.
+pub fn build_js(project: bool, path: str) -> Result<Vec<OutFile>, Vec<str>> needs { std.sys.Fs } {
+    if project {
+        return build_project(path)
+    }
+    build_single(path, parent_dir(path))
+}
+
+/// A single file: the modules of its directory (files only), the entry and what it imports.
+priv fn build_single(entry: str, dir: str) -> Result<Vec<OutFile>, Vec<str>> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !(e.kind is .Dir) {
+            files.push("$dir/${e.name}")
+        }
+    }
+    let collected = provide { emela.resolve.SourceFs.Memory(emela.resolve.MemoryFs.new(files)) } {
+        emela.resolve.collect_modules(dir)
+    }
+    let b = Build { modules: collected.map, texts: Map.new(), base: dir.clone(), entry: .None, library_only: false }
+    add_core(mut b)
+    let entry_id: Option<emela.resolve.ModuleId> = .None
+    for id in b.modules.ids() {
+        if emela.resolve.path.same(b.modules.file(id), entry) {
+            entry_id = .Some(id)
+        }
+    }
+    b.entry = entry_id
+    let features = experimental_of(read_module(mut b, entry) ?? "")
+    for id in b.modules.ids() {
+        if !b.modules.is_core(id) {
+            b.modules.set_features(id, features)
+        }
+    }
+    let work: Vec<emela.resolve.ModuleId> = []
+    if entry_id is .Some(e) {
+        work.push(e)
+    }
+    for id in b.modules.ids() {
+        if b.modules.is_core(id) {
+            work.push(id)
+        }
+    }
+    let queued: Set<emela.resolve.ModuleId> = Set.new()
+    for id in work {
+        let _ = queued.insert(id)
+    }
+    let parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse> = emela.resolve.ArenaMap.new()
+    let imports: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>> = emela.resolve.ArenaMap.new()
+    while work.len() > 0 {
+        let module = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let .Some(text) = read_module(mut b, b.modules.file(module)) else {
+            continue
+        }
+        let parse = emela.syntax.parse(text)
+        let list = emela.resolve.imports(parse)
+        for import in list {
+            if b.modules.lookup(import.path) is .Some(target) {
+                if !queued.contains(target) {
+                    let _ = queued.insert(target)
+                    work.push(target)
+                }
+            }
+        }
+        imports.insert(module, list)
+        parses.insert(module, parse)
+    }
+    finish(b, imports, parses)
+}
+
+/// A project: `src`, `test`, the bundled core and its experimental features.
+priv fn build_project(dir: str) -> Result<Vec<OutFile>, Vec<str>> needs { std.sys.Fs } {
+    let collected = provide { emela.resolve.SourceFs.Os } {
+        emela.resolve.collect_modules("$dir/src")
+    }
+    let b = Build { modules: collected.map, texts: Map.new(), base: dir.clone(), entry: .None, library_only: false }
+    if exists("$dir/test") {
+        let _ = provide { emela.resolve.SourceFs.Os } {
+            b.modules.add_test_root("$dir/test")
+        }
+    }
+    add_core(mut b)
+    let manifest = std.sys.Fs.read_text("$dir/Pome.toml") ?? ""
+    let features: Vec<str> = []
+    if manifest.contains("unsigned-int = true") {
+        features.push(emela.resolve.UNSIGNED_INT.clone())
+    }
+    for id in b.modules.ids() {
+        if !b.modules.is_core(id) {
+            b.modules.set_features(id, features)
+        }
+    }
+    let parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse> = emela.resolve.ArenaMap.new()
+    let imports: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>> = emela.resolve.ArenaMap.new()
+    for module in b.modules.ids() {
+        let .Some(text) = read_module(mut b, b.modules.file(module)) else {
+            continue
+        }
+        let parse = emela.syntax.parse(text)
+        imports.insert(module, emela.resolve.imports(parse))
+        parses.insert(module, parse)
+    }
+    // `src/main.emel`, else `src/lib.emel` for a library-only project.
+    let entry_file = "$dir/src/main.emel"
+    if !exists(entry_file) && exists("$dir/src/lib.emel") {
+        entry_file = "$dir/src/lib.emel"
+        b.library_only = true
+    }
+    for id in b.modules.ids() {
+        if emela.resolve.path.same(b.modules.file(id), entry_file) {
+            b.entry = .Some(id)
+        }
+    }
+    finish(b, imports, parses)
+}
+
+/// Resolution, type checking, lowering and the JS backend.
+priv fn finish(b: Build, imports: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>>, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Result<Vec<OutFile>, Vec<str>> {
+    let graph = emela.resolve.build_import_graph(b.modules, imports)
+    if graph.graph.order().is_none() {
+        return .Err(["import cycle"])
+    }
+    let resolved = emela.resolve.resolve(b.modules, parses, emela.resolve.no_builtins())
+    let program = resolved.program
+    let collected = emela.types.oracle.collect_tests(b.modules, b.entry, parses)
+    let tests = emela.types.oracle.resolve_tests(program, collected.tests)
+    let options = emela.types.oracle.check_options(program, b.entry, b.library_only, tests)
+    let _ = emela.types.add_entry_exports(mut program, b.entry)
+    let types = emela.types.check_program_with(program, emela.types.CheckOptions { entry: options.entry, main: options.main, tests: options.tests.clone() })
+    let errors: Vec<str> = []
+    for d in types.diags {
+        if !d.kind.is_warning() {
+            errors.push(d.kind.debug())
+        }
+    }
+    if !errors.is_empty() {
+        return .Err(errors)
+    }
+    let sources: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let shown_paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    for id in b.modules.ids() {
+        let file = b.modules.file(id)
+        if b.texts.lookup(file) is .Some(text) {
+            sources.insert(id, text)
+            paths.insert(id, file.clone())
+            let shown = match emela.resolve.path.strip_prefix(file, b.base) {
+                .Some(rel) if !rel.is_empty() => rel
+                _ => file.clone()
+            }
+            shown_paths.insert(id, emela.resolve.shown_path(shown))
+        }
+    }
+    let bundled = emela.core.bundled_files()
+    let input = emela.core.LowerInput {
+        hir: program,
+        types,
+        modules: b.modules,
+        sources,
+        entry: b.entry,
+        tests: options.tests,
+        paths,
+        shown_paths,
+        bundled_files: bundled,
+        language: .Some("js"),
+    }
+    let module = match emela.core.lower_with(input, .Exported, true) {
+        .Ok(l) => l.module
+        .Err(errs) => {
+            let out: Vec<str> = []
+            for e in errs {
+                out.push(describe(e))
+            }
+            return .Err(out)
+        }
+    }
+    let files: Vec<OutFile> = [
+        OutFile { path: "main.mjs", contents: emela.codegen_js.emit_program(module, emela.codegen_js.Options { runtime: .Import(.None) }) },
+        OutFile { path: emela.codegen_js.RUNTIME_FILE, contents: emela.codegen_js.RUNTIME },
+    ]
+    if module.http_service {
+        files.push(OutFile { path: emela.codegen_js.SERVE_FILE, contents: emela.codegen_js.SERVE })
+    }
+    for f in module.bundled_files {
+        if f.path.ends_with(".mjs") {
+            files.push(OutFile { path: "${emela.codegen_js.BUNDLED_DIR}/${f.path}", contents: f.contents.clone() })
+        }
+    }
+    .Ok(files)
+}
+
+priv fn describe(e: emela.core.LowerError) -> str {
+    match e {
+        .Unsupported { what, .. } => "unsupported: $what"
+        .MissingExternal { name, language, .. } => "missing $language external $name"
+        .MissingCoreFile { path, .. } => "missing core file $path"
+        .SuspendingExport { name, .. } => "suspending export $name"
+        .WasmExport { name, .. } => "wasm export $name"
+        .HttpServiceOnC { .. } => "HTTP service on c"
+    }
+}
