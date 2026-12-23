@@ -1,0 +1,41 @@
+/// The tests of `pome.blood` (the Rust `pome::tests`).
+namespace emela.cli.pome_tests
+
+/// The kept lines of `update`: one per download and one per phase. The redrawn lines between
+/// them are erased, so only the kept ones remain on the screen.
+test "update_keeps_a_line_per_download_and_phase" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let a = emela.pome.SourcePath.from_input("github.com/acme/a")?
+        let a1 = emela.pome.Version.parse("v1.0.0")?
+        let b = emela.pome.SourcePath.from_input("github.com/acme/b")?
+        let b2 = emela.pome.Version.parse("v2.0.0")?
+        provide { emela.cli.StatusLine.To(200), emela.cli.Progress.Command } {
+            emela.pome.fetch.Progress.start(.Latest, .Some(2))
+            emela.pome.fetch.Progress.step(.Latest(a.clone()))
+            emela.pome.fetch.Progress.step(.Latest(b.clone()))
+            emela.pome.fetch.Progress.finish(.Latest, 2)
+            emela.pome.fetch.Progress.start(.Resolve, .None)
+            emela.pome.fetch.Progress.step(.Manifest { path: a.clone(), version: a1.clone() })
+            emela.pome.fetch.Progress.finish(.Resolve, 2)
+            emela.pome.fetch.Progress.start(.Fetch, .Some(2))
+            emela.pome.fetch.Progress.step(.Fetch { path: a.clone(), version: a1.clone() })
+            emela.pome.fetch.Progress.step(.Fetch { path: b.clone(), version: b2.clone() })
+            emela.pome.fetch.Progress.fetched(b, b2)
+            emela.pome.fetch.Progress.finish(.Fetch, 2)
+            emela.cli.StatusLine.stop()
+        }
+
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        let kept: Vec<str> = []
+        for l in text.split("\n") {
+            // The last part after an erase, up to the elapsed time.
+            let parts = l.split(emela.cli.ERASE)
+            let last = parts[parts.len() - 1].clone()
+            if !last.is_empty() {
+                kept.push(last.split(" (")[0].clone())
+            }
+        }
+        assert kept == ["latest versions: 2 checked", "resolved 2 Pomes", "downloaded github.com/acme/b v2.0.0", "fetched 2 Pomes: 1 downloaded, 1 from the cache"]
+        assert text.contains("⠋ latest versions (2/2) github.com/acme/b") && text.contains("⠋ resolving github.com/acme/a v1.0.0") && text.contains("⠋ fetching (1/2) github.com/acme/a v1.0.0")
+    }
+}

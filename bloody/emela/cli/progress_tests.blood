@@ -1,0 +1,72 @@
+/// The tests of `progress.blood` (the Rust `progress::tests`). The Rust `Buffer` writer is
+/// `std.sys.Stdio.Capture`: the status line writes to standard error, and the test reads what the
+/// capture holds. The Rust helper `line(width)` is `provide { emela.cli.StatusLine.To(width) }`,
+/// and dropping the status line is leaving that `provide`.
+namespace emela.cli.progress_tests
+
+test "kept_lines_stay_and_the_status_is_erased" {
+    provide { std.sys.Stdio.Capture } {
+        provide { emela.cli.StatusLine.To(80) } {
+            emela.cli.StatusLine.set("resolving a v1.0.0")
+            emela.cli.StatusLine.keep("downloaded a v1.0.0")
+            emela.cli.StatusLine.set("resolving b v2.0.0")
+            emela.cli.StatusLine.stop()
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "\r\u{1b}[K⠋ resolving a v1.0.0\r\u{1b}[Kdownloaded a v1.0.0\n\r\u{1b}[K⠋ resolving b v2.0.0\r\u{1b}[K"
+    }
+}
+
+test "a_kept_line_without_a_status_is_only_the_line" {
+    provide { std.sys.Stdio.Capture } {
+        provide { emela.cli.StatusLine.To(80) } {
+            emela.cli.StatusLine.keep("resolved 0 Pomes (0.0s)")
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "resolved 0 Pomes (0.0s)\n"
+    }
+}
+
+test "the_status_is_cut_to_the_width" {
+    provide { std.sys.Stdio.Capture } {
+        provide { emela.cli.StatusLine.To(8) } {
+            emela.cli.StatusLine.set("downloading")
+            emela.cli.StatusLine.stop()
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "\r\u{1b}[K⠋ downl\r\u{1b}[K"
+    }
+}
+
+test "nothing_is_written_after_stop" {
+    provide { std.sys.Stdio.Capture } {
+        provide { emela.cli.StatusLine.To(80) } {
+            emela.cli.StatusLine.stop()
+            emela.cli.StatusLine.set("late")
+            emela.cli.StatusLine.keep("late")
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "the_ticker_turns_the_spinner_and_ends_with_stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture } {
+            provide { emela.cli.StatusLine.To(80) } {
+                emela.cli.StatusLine.set("waiting")
+                let wake = std.sync.WaitFlag.new()
+                scope {
+                    let ticker = fork { emela.cli.tick_until(wake) }
+                    std.sys.Clock.sleep(std.time.Duration { ns: (emela.cli.TICK_NS * 3).to_i64() })
+                    emela.cli.stop_ticker(wake, move ticker)
+                }
+                std.sync.WaitFlag.close(move wake)
+            }
+            let text = std.sys.Stdio.Capture.stderr_text()?
+            assert text.contains("⠙ waiting")
+            assert text.ends_with(emela.cli.ERASE)
+        }
+    }
+}
+
+test "seconds_have_one_decimal" {
+    assert emela.cli.seconds(1_234_000_000) == "1.2s"
+    assert emela.cli.seconds(0) == "0.0s"
+}
