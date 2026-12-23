@@ -1,0 +1,101 @@
+/// IR parts for checking suspension (spec 14.5), shared by `run/effects.rs` and `test_runner.rs`
+/// (the helpers of `tests/runtime/suspend/mod.rs`).
+namespace emela.driver.tests.runtime.suspend
+
+/// An external function calling the host function `path` (a global reference). With `suspends`,
+/// it is an `@external suspend fn`.
+pub fn external(mut m: emela.core.Module, name: str, path: str, params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, suspends: bool) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for t in params {
+        ps.push(m.local("x", t))
+    }
+    m.define_external(f, ps, ret, emela.core.External {
+        bindings: [emela.core.ExternalBinding { target: "js", host: .Global(path.clone()) }]
+    })
+    m.functions[f.index()].suspends = suspends
+    f
+}
+
+/// An external function awaiting `Promise.resolve(x)`.
+pub fn resolve(mut m: emela.core.Module) -> emela.core.FnId {
+    external(mut m, "resolve", "Promise.resolve", [emela.core.TypeId.INT], emela.core.TypeId.INT, true)
+}
+
+/// `setTimeout(callback, ms)`．
+pub fn set_timeout(mut m: emela.core.Module) -> emela.core.FnId {
+    let callback = m.intern(fn_type([], emela.core.TypeId.UNIT))
+    external(mut m, "set_timeout", "setTimeout", [callback, emela.core.TypeId.INT], emela.core.TypeId.UNIT, false)
+}
+
+/// A suspend fn operation `Wait.forever` that drops resume without calling it, and the handler
+/// `Never` implementing it.
+pub fn never(mut m: emela.core.Module) -> (emela.core.FnId, emela.core.EffectId) {
+    let wait = m.add_effect(emela.core.EffectDef.new("Wait", [emela.core.OpDef.suspend_op("forever", [], emela.core.TypeId.UNIT)]))
+    let f = m.declare("Never", false)
+    let resume = m.local("resume", resume_type())
+    let op_ty = op_type(mut m)
+    m.define(f, [], emela.core.Type.Handler(wait), emela.core.Expr.Handler {
+        name: "Never"
+        effect: wait
+        ops: [emela.core.build.lambda([resume], op_ty, emela.core.build.unit())]
+    })
+    (f, wait)
+}
+
+/// `h.forever()`．
+pub fn forever(wait: emela.core.EffectId, h: emela.core.Local) -> emela.core.Expr {
+    emela.core.build.call_op(emela.core.build.var(h), wait, 0, [], emela.core.build.CallMarks { fails: false, suspends: true })
+}
+
+/// `export suspend fn main() -> ret { body }`.
+pub fn main(mut m: emela.core.Module, ret: emela.core.TypeId, move body: emela.core.Expr) {
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = true
+    m.define(main, [], ret, body)
+}
+
+/// An external function calling `console.log(x)`.
+pub fn log(mut m: emela.core.Module) -> emela.core.FnId {
+    external(mut m, "log", "console.log", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT, false)
+}
+
+/// A binding of handler `name` that calls `log(message)` on release. It has no operations of its
+/// own (it resumes `Wait`'s `forever` immediately). Traps if `Wait` was not added with
+/// [[emela.driver.tests.runtime.suspend.never]] first (the Rust `expect`).
+pub fn released(mut m: emela.core.Module, log: emela.core.FnId, h: emela.core.Local, name: str, message: str) -> emela.core.WithBind {
+    let found: Option<emela.core.EffectId> = .None
+    for i in 0..m.effects.len() {
+        if m.effects[i].name == "Wait" {
+            found = .Some(emela.core.EffectId.from_index(i))
+            break
+        }
+    }
+    // add Wait with never first
+    assert found.is_some()
+    let wait = found ?? emela.core.EffectId.from_index(0)
+    let resume = m.local("resume", resume_type())
+    let op_ty = op_type(mut m)
+    let handler = emela.core.Expr.Handler {
+        name: name.clone()
+        effect: wait
+        ops: [emela.core.build.lambda([resume], op_ty, emela.core.build.call_value(emela.core.build.var(resume), [emela.core.build.unit()]))]
+    }
+    emela.core.WithBind.managed(h, handler, name, emela.core.build.call(log, [emela.core.build.string(message)]))
+}
+
+/// The type of `forever`'s implementation, which takes resume: `fn(fn(()) -> ()) -> ()`.
+priv fn op_type(mut m: emela.core.Module) -> emela.core.TypeId {
+    let resume = m.intern(resume_type())
+    m.fn_type([resume], emela.core.TypeId.UNIT)
+}
+
+/// A non-failing, non-suspending function type without an evidence table.
+pub fn fn_type(move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> emela.core.Type {
+    .Fn(emela.core.FnType { params, ret, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+}
+
+/// The type of `forever`'s resume: `fn(()) -> ()`.
+pub fn resume_type() -> emela.core.Type {
+    fn_type([emela.core.TypeId.UNIT], emela.core.TypeId.UNIT)
+}

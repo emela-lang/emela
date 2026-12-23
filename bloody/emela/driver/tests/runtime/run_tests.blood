@@ -1,0 +1,878 @@
+/// Plugs hand-written JS in place of the output stage and runs node through the `emela run`
+/// path. The helpers that `run/effects` and `run/stdlib` share are in `run/mod.blood`.
+namespace emela.driver.tests.runtime.run
+
+/// An output stage returning fixed JS (the Rust `HandWritten::main`): `js` as `main.mjs`, the
+/// runtime, and a `Defect` class in `runtime/defect.mjs`.
+priv layer HandWritten(move js: str): emela.driver.Backend {
+    fn emit(module: emela.core.Module, analysis: emela.driver.Analysis) -> Result<emela.driver.BuildOutput, Vec<emela.driver.Diagnostic>> {
+        assert analysis.entry.is_some()
+        let files: Vec<emela.driver.OutputFile> = [
+            emela.driver.OutputFile.of_text("main.mjs", js),
+            emela.driver.OutputFile.of_text("emela_runtime.mjs", emela.codegen_js.RUNTIME),
+            emela.driver.OutputFile.of_text("runtime/defect.mjs", "export class Defect extends Error {\n  constructor(message) { super(message); this.name = \"Defect\"; }\n}\n"),
+        ]
+        .Ok(emela.driver.BuildOutput { files, entry: "main.mjs" })
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<emela.driver.Diagnostic>> {
+        .Ok(entry.clone())
+    }
+
+    fn runner() -> emela.driver.Runner {
+        .Node
+    }
+}
+
+/// `LexOnly` for a backend that takes the lowered program: it lexes like `LexOnly` and returns an
+/// empty program (the Rust tests plug a `Backend<()>` with `LexOnly`; the Blood
+/// `emela.driver.Backend` always takes an [[emela.core.Module]]).
+@derive(Copy)
+priv struct LexOnlyIr {}
+
+impl emela.driver.Frontend<emela.core.Module> for LexOnlyIr {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: emela.driver.FileId, source: emela.driver.SourceFile) -> emela.driver.Parsed {
+        let lex = emela.driver.LexOnly {}
+        lex.parse(module, file, source)
+    }
+
+    fn check(mut s: Self, analysis: emela.driver.Analysis, order: [emela.resolve.ModuleId]) -> emela.driver.Checked<emela.core.Module> {
+        emela.driver.Checked { program: .Some(emela.core.Module.new()), diagnostics: [] }
+    }
+
+    fn core_sources(s: Self) -> Vec<emela.driver.CoreSource> {
+        []
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        .None
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        false
+    }
+}
+
+priv fn run_js(name: str, sources: Vec<(str, str)>, js: str, args: Vec<str>) -> emela.driver.Ran needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    run_with(name, sources, js, args, "node")?
+}
+
+priv fn run_with(name: str, sources: Vec<(str, str)>, js: str, args: Vec<str>, js_host: str) -> emela.driver.Ran needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let fs = emela.driver.MemoryFiles.new(sources)
+    let options = emela.driver.RunOptions { out_dir: out_dir(tmp, name), js_host: js_host.clone(), args: args.clone(), output: .Capture }
+    let reported: Option<u64> = .None
+    let frontend = LexOnlyIr {}
+    let result = provide { emela.driver.FileSystem.Memory(move fs), HandWritten(js.clone()), emela.driver.ProgramSettings.Unset } {
+        let input = emela.driver.Input.resolve("app")?
+        emela.driver.run(input, mut frontend, options) { analysis, _ => reported = .Some(analysis.diagnostics.len()) }
+    }
+    // Called once before node. A diagnostic about failing to start node is added after it.
+    let called_once = reported is .Some(n) && n <= result.analysis.diagnostics.len()
+    if !called_once {
+        std.r#test.fail_msg("before_start was not called with the diagnostics before node: $reported")
+    }
+    result
+}
+
+/// `ls`, each line ended by `\n`.
+priv fn lines(ls: Vec<str>) -> str {
+    let out = ""
+    for l in ls {
+        out.push(l)
+        out.push("\n")
+    }
+    out
+}
+
+/// The messages of the diagnostics, in order.
+priv fn messages(analysis: emela.driver.Analysis) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in analysis.diagnostics {
+        out.push(d.message.clone())
+    }
+    out
+}
+
+test "prints_stdout" {
+    provide { std.sys.Host } {
+        let ran = run_js("stdout", main_sources(), "import { Defect } from \"./runtime/defect.mjs\";\nconsole.log(\"こんにちは\");\nconsole.error(\"to stderr\");\n", [])?
+        // The programs may still write `use E` as an expression (W4401, deprecated).
+        assert_only_deprecated(ran.analysis)
+        let output = expect_output(ran)?
+        assert text(output.stdout) == "こんにちは\n"
+        assert text(output.stderr) == "to stderr\n"
+        assert output.code == 0
+    }
+}
+
+test "passes_args_and_exit_code" {
+    provide { std.sys.Host } {
+        let ran = run_js("exit", main_sources(), "console.log(process.argv.slice(2).join(\",\"));\nprocess.exitCode = 3;\n", ["a", "b c"])?
+        let output = expect_output(ran)?
+        assert text(output.stdout) == "a,b c\n"
+        assert output.code == 3
+    }
+}
+
+/// A `main.mjs` that launches its `main` through the runtime, as the emitted one does
+/// (`[target.js.module]`).
+priv fn launching(main_body: str) -> str {
+    "import { $$launch } from \"./emela_runtime.mjs\";\nimport { Defect } from \"./runtime/defect.mjs\";\nfunction main() {\n${main_body}}\n$$launch(import.meta.main, import.meta.url, main);\n"
+}
+
+test "defect_has_its_own_exit_code" {
+    provide { std.sys.Host } {
+        let ran = run_js("defect", main_sources(), launching("console.log(\"before\");\nthrow new Defect(\"整数を 0 で割った\");\n"), [])?
+        let output = expect_output(ran)?
+        assert text(output.stdout) == "before\n"
+        assert text(output.stderr) == "defect: 整数を 0 で割った\n"
+        assert output.code == emela.driver.DEFECT_EXIT_CODE
+    }
+}
+
+test "other_exceptions_are_left_to_node" {
+    provide { std.sys.Host } {
+        let ran = run_js("throw", main_sources(), "throw new TypeError(\"boom\");\n", [])?
+        let output = expect_output(ran)?
+        assert output.code == 1
+        assert text(output.stderr).contains("TypeError: boom")
+    }
+}
+
+test "errors_stop_before_node" {
+    provide { std.sys.Host } {
+        let ran = run_js("errors", [("app/Pome.toml", ""), ("app/src/main.emel", "let x = $$\n"), ("app/src/b.emel", "\"")], "console.log(\"never\");\n", [])?
+        assert ran.output.is_none()
+        assert ran.analysis.error_count() == 2
+    }
+}
+
+test "missing_entry" {
+    provide { std.sys.Host } {
+        let ran = run_js("no-entry", [("app/Pome.toml", ""), ("app/src/util.emel", "")], "console.log(\"never\");\n", [])?
+        assert ran.output.is_none()
+        let expected: Vec<str> = ["the entry `src/main.emel` does not exist"]
+        assert messages(ran.analysis) == expected
+    }
+}
+
+test "missing_node_is_a_diagnostic" {
+    provide { std.sys.Host } {
+        let ran = run_with("no-node", main_sources(), "", [], "/nonexistent/node")?
+        assert ran.output.is_none()
+        let expected: Vec<str> = ["`/nonexistent/node` not found"]
+        assert messages(ran.analysis) == expected
+    }
+}
+
+/// `fn fact(n, acc) = if n == 0 then acc else fact(n - 1, acc * n)` and a `main` whose body is
+/// `body`, of type `ret`.
+priv fn fact_module(ret: emela.core.TypeId, body: emela.core.FnId -> emela.core.Expr) -> emela.core.Module {
+    let m = emela.core.Module.new()
+    let fact = m.declare("fact", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    m.define(fact, [n, acc], emela.core.TypeId.INT, emela.core.build.if_(
+        emela.core.build.bin(.Eq, .Int, emela.core.build.var(n), emela.core.build.int(0)),
+        emela.core.build.var(acc),
+        emela.core.build.call(fact, [
+            emela.core.build.bin(.Sub, .Int, emela.core.build.var(n), emela.core.build.int(1)),
+            emela.core.build.bin(.Mul, .Int, emela.core.build.var(acc), emela.core.build.var(n)),
+        ]),
+    ))
+    let main = m.declare("main", true)
+    m.define(main, [], ret, body(fact))
+    m
+}
+
+test "core_ir_runs_through_codegen_js" {
+    provide { std.sys.Host } {
+        // Run the tail recursion 100,000 times, then pass the result out through a panic message.
+        let module = fact_module(emela.core.TypeId.NEVER) { fact =>
+            let big = emela.core.build.call(fact, [emela.core.build.int(100000), emela.core.build.int(1)])
+            let small = emela.core.build.call(fact, [emela.core.build.int(5), emela.core.build.int(1)])
+            emela.core.build.builtin(.Panic, [emela.core.Expr.Concat([
+                emela.core.build.lit_part("fact(5) = "),
+                emela.core.build.value_part(small, emela.core.TypeId.INT),
+                emela.core.build.lit_part(", fact(100000) = "),
+                emela.core.build.value_part(big, emela.core.TypeId.INT),
+            ])])
+        }
+        let output = run_ir("ir-panic", module)?
+        assert text(output.stdout) == ""
+        assert text(output.stderr) == "defect: fact(5) = 120, fact(100000) = 0\n"
+        assert output.code == emela.driver.DEFECT_EXIT_CODE
+
+        // A runtime defect (division by zero) is handled the same way.
+        let module = fact_module(emela.core.TypeId.INT) { _ => emela.core.build.bin(.Div, .Int, emela.core.build.int(1), emela.core.build.int(0)) }
+        let output = run_ir("ir-div", module)?
+        assert text(output.stderr) == "defect: division by zero\n"
+        assert output.code == emela.driver.DEFECT_EXIT_CODE
+
+        // Without a defect, the exit code is 0.
+        let module = fact_module(emela.core.TypeId.INT) { fact => emela.core.build.call(fact, [emela.core.build.int(10), emela.core.build.int(1)]) }
+        let output = run_ir("ir-ok", module)?
+        assert_output(output, 0, "", "")
+    }
+}
+
+/// Bundled host files (`Module.bundled_files`) are written under `emela_core/` in the output
+/// directory and imported relative to the entry output. Relative imports between bundled files
+/// work too.
+test "bundled_files_are_written_next_to_the_output" {
+    provide { std.sys.Host } {
+        let m = emela.core.Module.new()
+        let now = m.declare("HostTest.now", false)
+        m.define_external(now, [], emela.core.TypeId.INT, emela.core.External {
+            bindings: [emela.core.ExternalBinding { target: "js", host: .Import { module: .Bundled("host/now.mjs"), name: "now" } }]
+        })
+        let main = m.declare("main", true)
+        m.define(main, [], emela.core.TypeId.NEVER, emela.core.build.builtin(.Panic, [emela.core.Expr.Concat([
+            emela.core.build.lit_part("now = "),
+            emela.core.build.value_part(emela.core.build.call(now, []), emela.core.TypeId.INT),
+        ])]))
+        m.bundled_files = [
+            emela.core.BundledFile { path: "host/now.mjs", contents: "import { base } from \"../base.mjs\";\nexport const now = () => base + 1;\n" },
+            emela.core.BundledFile { path: "base.mjs", contents: "export const base = 41;\n" },
+        ]
+        let output = run_ir("core-js-files", m)?
+        assert text(output.stderr) == "defect: now = 42\n"
+        assert output.code == emela.driver.DEFECT_EXIT_CODE
+    }
+}
+
+test "const_self_reference_in_if_match_and_through_function_is_a_defect" {
+    provide { std.sys.Host } {
+        let cases: Vec<(str, str)> = [
+            ("const-self-if", "const A: Int = if True { A } else { 0 }\nfn main() {\n  dbg(A)\n  ()\n}\n"),
+            ("const-self-match", "const A: Int = True match {\n  True -> A\n  False -> 0\n}\nfn main() {\n  dbg(A)\n  ()\n}\n"),
+            ("const-self-indirect", "const A: Int = if True { value() } else { 0 }\nfn value() -> Int { A }\nfn main() {\n  dbg(A)\n  ()\n}\n"),
+        ]
+        for case in cases {
+            let output = run_source(case.0, case.1)?
+            assert text(output.stderr) == "defect: const A refers to itself while being evaluated\n"
+            assert output.code == emela.driver.DEFECT_EXIT_CODE
+        }
+    }
+}
+
+/// The diagnostics as `(code, message)` pairs.
+priv fn codes(analysis: emela.driver.Analysis) -> Vec<(Option<str>, str)> {
+    let out: Vec<(Option<str>, str)> = []
+    for d in analysis.diagnostics {
+        out.push((d.code.clone(), d.message.clone()))
+    }
+    out
+}
+
+test "run_without_main_stops_before_node" {
+    // Without main in the entry, run stops with E2009 and does not start node (spec 8.3). Starting
+    // it would add a "node not found" diagnostic, so a missing node is passed to check that.
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let sources: Vec<(str, str)> = [("app/Pome.toml", ""), ("app/src/main.emel", "fn helper() { 1 }\n")]
+        let fs = emela.driver.MemoryFiles.new(sources)
+        let options = emela.driver.RunOptions { out_dir: out_dir(tmp, "no-main"), js_host: "/nonexistent/node", args: [], output: .Capture }
+        provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js, emela.driver.ProgramSettings.Unset } {
+            let input = emela.driver.Input.resolve("app")?
+            let frontend = emela.driver.Lower.default()
+            let ran = emela.driver.run(input, mut frontend, options) { _, _ => () }
+            assert ran.output.is_none()
+            assert !std.sys.Fs.exists(options.out_dir)?
+            let expected: Vec<(Option<str>, str)> = [(.Some("E2009"), "entry `src/main.emel` has no `main` function")]
+            assert codes(ran.analysis) == expected
+
+            // build emits output even without main.
+            let frontend = emela.driver.Lower.default()
+            let built = emela.driver.build(input, mut frontend, options.out_dir)
+            // The programs may still write `use E` as an expression (W4401, deprecated).
+            assert_only_deprecated(built.analysis)
+            assert built.entry.is_some()
+            if built.entry is .Some(entry) {
+                assert std.sys.Fs.exists(entry)?
+            }
+        }
+    }
+}
+
+test "run_stops_at_syntax_error_like_check" {
+    // A syntax error stops run before lowering, as it stops check: lowering assumes an error-free
+    // program, so a recovered tree would add errors without a code (#682).
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let sources: Vec<(str, str)> = [("app/Pome.toml", ""), ("app/src/main.emel", "fn main() {\n  d = 1 +\n    2\n  ()\n}\n")]
+        let fs = emela.driver.MemoryFiles.new(sources)
+        let options = emela.driver.RunOptions { out_dir: out_dir(tmp, "syntax-error"), js_host: "/nonexistent/node", args: [], output: .Capture }
+        provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js, emela.driver.ProgramSettings.Unset } {
+            let input = emela.driver.Input.resolve("app")?
+            let frontend = emela.driver.Lower.default()
+            let ran = emela.driver.run(input, mut frontend, options) { _, _ => () }
+            assert ran.output.is_none()
+            assert !std.sys.Fs.exists(options.out_dir)?
+            let typecheck = emela.driver.Typecheck.default()
+            let checked: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut typecheck)
+            assert codes(ran.analysis) == codes(checked.analysis)
+            for d in ran.analysis.diagnostics {
+                assert d.code == .Some("E1102")
+            }
+        }
+    }
+}
+
+/// Builds `main` (with `pome` as its `Pome.toml`) into `dir` through `Lower` and `Backend.Js`.
+priv fn build_source(dir: str, pome: str, main: str) -> emela.driver.Built needs { std.sys.Fs } fails { emela.driver.Diagnostic } {
+    let sources: Vec<(str, str)> = [("app/Pome.toml", pome.clone()), ("app/src/main.emel", main.clone())]
+    let fs = emela.driver.MemoryFiles.new(sources)
+    provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
+        let input = emela.driver.Input.resolve("app")?
+        let frontend = emela.driver.Lower.default()
+        emela.driver.build(input, mut frontend, dir)
+    }
+}
+
+/// Writes `harness` as `harness.mjs` into `dir` and runs `node harness.mjs` there.
+priv fn run_harness(dir: str, harness: str) -> emela.driver.RunOutput needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, emela.driver.ChildError } {
+    std.sys.write_text(std.path.join(dir, "harness.mjs"), harness)?
+    let cmd = std.sys.argv_command(["node", "harness.mjs"])
+    std.sys.in_dir(mut cmd, dir)
+    provide { emela.driver.ProgramSettings.Unset } {
+        emela.driver.run_child(cmd, .Capture)?
+    }
+}
+
+/// `[target.js.module]`: `@export(js, "name")` is a named export of main.mjs and
+/// `@export(js, "default", "name")` a property of the default export; `@entry` exports the fn
+/// through the adapter (`[ext.entry]`). A pub fn without `@export` is not exported. A fn that does
+/// not suspend returns its value and throws a defect; one that may suspend returns a Promise.
+/// Arguments and return values cross as boundary values (`[target.js.value]`), callbacks too.
+test "js_exports_are_called_by_the_host" {
+    let main = r##"import Std.Clock.{Clock, SystemClock}
+
+@export(js, "add")
+@export(js, "default", "add")
+pub fn add(a: Int, b: Int) -> Int { a + b }
+
+@export(js, "greet")
+fn greet(name: String, suffix: fn(String) -> String fails {} uses {}) -> String {
+  "hello, #{suffix(name)}"
+}
+
+@export(js, "half")
+fn half(n: Int) -> Int { 10 / n }
+
+@export(js, "late")
+fn late(ms: Int) -> Int {
+  with SystemClock { (use Clock).sleep(ms) }
+  ms * 2
+}
+
+@export(js, "late_boom")
+fn late_boom(n: Int) -> Int {
+  with SystemClock { (use Clock).sleep(1) }
+  10 / n
+}
+
+@export(js, "default", "run")
+fn run(app: fn(Int) -> Int fails {} uses {}, x: Int) -> Int { app(x) + 1 }
+
+@entry(run)
+fn twice(x: Int) -> Int { x * 2 }
+
+pub fn hidden() -> Int { 1 }
+
+fn main() {
+  dbg(twice(1))
+  ()
+}
+"##
+    let harness = r#"import host, * as m from "./main.mjs";
+console.log(m.add(2, 3), host.add(4, 5), host.run(10), Object.keys(host).join(","));
+console.log(m.greet("ann", (s) => s + "!"));
+console.log(typeof m.hidden, typeof m.twice, typeof m.run);
+try { m.half(0); } catch (e) { console.log(e.name, e.message); }
+const p = m.late(5);
+console.log(p instanceof Promise, await p);
+await m.late_boom(0).catch((e) => console.log(e.name, e.message));
+"#
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = out_dir(tmp, "js-exports")
+        let built = build_source(dir, "", main)?
+        // The programs may still write `use E` as an expression (W4401, deprecated).
+        assert_only_deprecated(built.analysis)
+        assert built.entry.is_some()
+        let out = run_harness(dir, harness)?
+        assert text(out.stdout) == "5 9 21 add,run\nhello, ann!\nundefined undefined undefined\nDefect division by zero\ntrue 10\nDefect division by zero\n"
+        assert text(out.stderr) == ""
+    }
+}
+
+/// `[target.js.value]`, `[ext.boundary]`: a Bytes crosses as a `Uint8Array`. One from JS (a return
+/// value, a value a suspend fn resolves to, an argument of a callback or of an exported fn) is
+/// copied, only the bytes its view shows; a subclass (`Buffer`) is accepted, and any other value,
+/// including a `Uint8Array` of another realm, is a defect.
+test "js_bytes_cross_as_uint8_array" {
+    let main = r##"import Std.Bytes.{Bytes}
+
+@external(js, "globalThis.hostBytes")
+fn host_bytes() -> Bytes uses {}
+
+@external(js, "globalThis.laterBytes")
+suspend fn later_bytes() -> Bytes
+
+@external(js, "globalThis.mutate")
+fn mutate() -> () uses {}
+
+@external(js, "globalThis.apply")
+fn apply(f: fn(Bytes) -> Int) -> Int uses {}
+
+effect Source {
+  suspend fn next() -> Bytes
+}
+
+handler HostSource: Source {
+  suspend fn next(resume) { resume(later_bytes()) }
+}
+
+@export(js, "size")
+fn size(b: Bytes) -> Int { Bytes.size(b) }
+
+@export(js, "echo")
+fn echo(b: Bytes) -> Bytes { Bytes.append(b, Bytes.hex("ff")) }
+
+@export(js, "fromHost")
+fn from_host() -> String { Bytes.to_hex(host_bytes()) }
+
+@export(js, "copied")
+fn copied() -> String {
+  b = host_bytes()
+  mutate()
+  Bytes.to_hex(b)
+}
+
+@export(js, "later")
+fn later() -> String { with HostSource { Bytes.to_hex((use Source).next()) } }
+
+@export(js, "applied")
+fn applied() -> Int { apply(Bytes.size) }
+
+fn main() {
+  dbg(size(Bytes.empty()))
+  ()
+}
+"##
+    let harness = r#"import vm from "node:vm";
+import * as m from "./main.mjs";
+const show = (f) => { try { console.log(f()); } catch (e) { console.log(e.name, e.message); } };
+const buf = new Uint8Array([0, 1, 2, 3, 4, 5]);
+globalThis.hostBytes = () => buf.subarray(2, 4);
+globalThis.mutate = () => { buf[2] = 99; };
+show(() => m.fromHost());
+show(() => m.copied());
+globalThis.hostBytes = () => Buffer.from([0xab]);
+show(() => m.fromHost());
+const out = m.echo(new Uint8Array([1, 2]));
+console.log(out instanceof Uint8Array, Array.from(out).join(","));
+show(() => m.size(Buffer.from("abc")));
+show(() => m.size(new ArrayBuffer(2)));
+show(() => m.size([1, 2]));
+show(() => m.size(new Int8Array(2)));
+show(() => m.size(vm.runInNewContext("new Uint8Array(2)")));
+globalThis.hostBytes = () => "0203";
+show(() => m.fromHost());
+globalThis.apply = (f) => f(new Uint8Array(3));
+show(() => m.applied());
+globalThis.apply = (f) => f(new DataView(new ArrayBuffer(3)));
+show(() => m.applied());
+globalThis.laterBytes = async () => new Uint8Array([7]);
+console.log(await m.later());
+globalThis.laterBytes = async () => 7;
+await m.later().catch((e) => console.log(e.name, e.message));
+"#
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = out_dir(tmp, "js-bytes")
+        let built = build_source(dir, "", main)?
+        // The programs may still write `use E` as an expression (W4401, deprecated).
+        assert_only_deprecated(built.analysis)
+        assert built.entry.is_some()
+        let out = run_harness(dir, harness)?
+        assert text(out.stdout) == lines([
+            "0203",
+            "0203",
+            "ab",
+            "true 1,2,255",
+            "3",
+            "Defect argument `b` of `size` is not a `Uint8Array`",
+            "Defect argument `b` of `size` is not a `Uint8Array`",
+            "Defect argument `b` of `size` is not a `Uint8Array`",
+            "Defect argument `b` of `size` is not a `Uint8Array`",
+            "Defect external function `host_bytes` returned a value that is not a `Uint8Array`",
+            "3",
+            "Defect argument `1` of `apply` is not a `Uint8Array`",
+            "07",
+            "Defect external function `later_bytes` returned a value that is not a `Uint8Array`",
+        ])
+        assert text(out.stderr) == ""
+    }
+}
+
+/// `[target.js.value]`: a UInt8 or a UInt crosses as a number and a UInt64 as a bigint. One from JS
+/// (a return value, an element of an Array, an argument of an exported fn or of a callback) that
+/// is not an integer in the range of the type (NaN and the infinities included), or not of the
+/// right JS type, is a defect that names the expected type. `-0` is read as 0.
+test "js_unsigned_values_are_checked_from_the_host" {
+    let main = r##"import Std.Array.{Array}
+
+@external(js, "globalThis.hostByte")
+fn host_byte() -> UInt8 uses {}
+
+@external(js, "globalThis.hostLevels")
+fn host_levels() -> Array[UInt8] uses {}
+
+@external(js, "globalThis.hostWord")
+fn host_word() -> UInt uses {}
+
+@external(js, "globalThis.hostLong")
+fn host_long() -> UInt64 uses {}
+
+@external(js, "globalThis.apply")
+fn apply(f: fn(UInt) -> UInt) -> UInt uses {}
+
+@export(js, "byte")
+fn byte() -> UInt8 { host_byte() }
+
+@export(js, "word")
+fn word() -> UInt { host_word() }
+
+@export(js, "long")
+fn long() -> UInt64 { host_long() }
+
+@export(js, "next")
+fn next(n: UInt64) -> UInt64 { n + 1 }
+
+@export(js, "applied")
+fn applied() -> UInt { apply(|n| n + 1) }
+
+@export(js, "levels")
+fn levels() -> Int { Array.size(host_levels()) }
+
+fn main() {
+  ()
+}
+"##
+    let harness = r#"import * as m from "./main.mjs";
+const show = (f) => { try { console.log(f()); } catch (e) { console.log(e.name, e.message); } };
+globalThis.hostByte = () => 255;
+show(() => m.byte());
+globalThis.hostByte = () => 256;
+show(() => m.byte());
+globalThis.hostByte = () => -1;
+show(() => m.byte());
+globalThis.hostWord = () => 4294967295;
+show(() => m.word());
+globalThis.hostWord = () => 1.5;
+show(() => m.word());
+globalThis.hostWord = () => 4294967296;
+show(() => m.word());
+globalThis.hostWord = () => 1n;
+show(() => m.word());
+globalThis.hostLong = () => 18446744073709551615n;
+show(() => m.long());
+globalThis.hostLong = () => 18446744073709551616n;
+show(() => m.long());
+globalThis.hostLong = () => 1;
+show(() => m.long());
+show(() => m.next(18446744073709551614n));
+show(() => m.next(-1n));
+globalThis.apply = (f) => f(4294967294);
+show(() => m.applied());
+globalThis.apply = (f) => f(-1);
+show(() => m.applied());
+globalThis.hostByte = () => -0;
+show(() => Object.is(m.byte(), 0));
+globalThis.hostByte = () => NaN;
+show(() => m.byte());
+globalThis.hostWord = () => Infinity;
+show(() => m.word());
+globalThis.hostLevels = () => [0, 255];
+show(() => m.levels());
+globalThis.hostLevels = () => [0, 256];
+show(() => m.levels());
+"#
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = out_dir(tmp, "js-unsigned")
+        let built = build_source(dir, "[experimental]\nunsigned-int = true\n", main)?
+        assert built.analysis.diagnostics.is_empty()
+        assert built.entry.is_some()
+        let out = run_harness(dir, harness)?
+        assert text(out.stdout) == lines([
+            "255",
+            "Defect external function `host_byte` returned a value outside the range of `UInt8`",
+            "Defect external function `host_byte` returned a value outside the range of `UInt8`",
+            "4294967295",
+            "Defect external function `host_word` returned a value outside the range of `UInt`",
+            "Defect external function `host_word` returned a value outside the range of `UInt`",
+            "Defect external function `host_word` returned a value outside the range of `UInt`",
+            "18446744073709551615n",
+            "Defect external function `host_long` returned a value outside the range of `UInt64`",
+            "Defect external function `host_long` returned a value outside the range of `UInt64`",
+            "18446744073709551615n",
+            "Defect argument `n` of `next` is outside the range of `UInt64`",
+            "4294967295",
+            "Defect argument `1` of `apply` is outside the range of `UInt`",
+            "true",
+            "Defect external function `host_byte` returned a value outside the range of `UInt8`",
+            "Defect external function `host_word` returned a value outside the range of `UInt`",
+            "2",
+            "Defect external function `host_levels` returned a value outside the range of `UInt8`",
+        ])
+        assert text(out.stderr) == ""
+    }
+}
+
+/// The entry's `main` is exported for the launcher even when it also has a host export, so
+/// `emela run` still calls it.
+test "main_with_a_host_export_runs" {
+    provide { std.sys.Host } {
+        let output = run_source("main-host-export", "@export(js, \"run\")\nfn main() -> () {\n  dbg(41)\n  ()\n}\n")?
+        assert text(output.stdout) == ""
+        assert text(output.stderr) == "41\n"
+        assert output.code == 0
+    }
+}
+
+/// `[target.js.value]`, `[ext.boundary]`: an Array crosses as a JS `Array` whose elements are
+/// represented by the same table. One from JS (a return value, a value a suspend fn resolves to, an
+/// argument of a callback or of an exported fn) must satisfy `Array.isArray`; it is copied, each
+/// element converted as a single value would be (a String normalized, a nested Array and a Bytes
+/// checked and copied), and a hole read as `undefined`. An Array passed to JS is a JS `Array`.
+test "js_arrays_cross_as_js_arrays" {
+    let main = r##"import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+@external(js, "globalThis.hostRows")
+fn host_rows() -> Array[String] uses {}
+
+@external(js, "globalThis.hostGrid")
+fn host_grid() -> Array[Array[Int]] uses {}
+
+@external(js, "globalThis.hostChunks")
+fn host_chunks() -> Array[Bytes] uses {}
+
+@external(js, "globalThis.hostUnits")
+fn host_units() -> Array[()] uses {}
+
+@external(js, "globalThis.laterRows")
+suspend fn later_rows() -> Array[String]
+
+@external(js, "globalThis.mutate")
+fn mutate() -> () uses {}
+
+@external(js, "globalThis.sum")
+fn sum(xs: Array[Int]) -> Int uses {}
+
+@external(js, "globalThis.apply")
+fn apply(f: fn(Array[Int]) -> Int) -> Int uses {}
+
+effect Source {
+  suspend fn next() -> Array[String]
+}
+
+handler HostSource: Source {
+  suspend fn next(resume) { resume(later_rows()) }
+}
+
+@export(js, "size")
+fn size(a: Array[Int]) -> Int { Array.size(a) }
+
+@export(js, "echo")
+fn echo(a: Array[Array[String]]) -> Array[Array[String]] {
+  Array.append(a, Array.from_list([Array.from_list(["end"])]))
+}
+
+@export(js, "rows")
+fn rows() -> String { "#{host_rows()}" }
+
+@export(js, "copied")
+fn copied() -> String {
+  a = host_rows()
+  mutate()
+  "#{a}"
+}
+
+@export(js, "grid")
+fn grid() -> String { "#{host_grid()}" }
+
+@export(js, "chunks")
+fn chunks() -> Int { Array.size(host_chunks()) }
+
+@export(js, "units")
+fn units() -> Int { Array.size(host_units()) }
+
+@export(js, "summed")
+fn summed() -> Int { sum(Array.from_list([1, 2, 3])) }
+
+@export(js, "later")
+fn later() -> String { with HostSource { "#{(use Source).next()}" } }
+
+@export(js, "applied")
+fn applied() -> Int { apply(Array.size) }
+
+fn main() {
+  dbg(size(Array.empty()))
+  ()
+}
+"##
+    let harness = r#"import * as m from "./main.mjs";
+const show = (f) => { try { console.log(f()); } catch (e) { console.log(e.name, e.message); } };
+const rows = ["a", "b\uD800"];
+globalThis.hostRows = () => rows;
+globalThis.mutate = () => { rows[0] = "changed"; rows.push("more"); };
+show(() => m.rows());
+show(() => m.copied());
+globalThis.hostRows = () => new Int32Array(2);
+show(() => m.rows());
+globalThis.hostRows = () => ({ length: 1, 0: "a" });
+show(() => m.rows());
+globalThis.hostRows = () => "ab";
+show(() => m.rows());
+globalThis.hostGrid = () => [[1, 2], [], [3]];
+show(() => m.grid());
+globalThis.hostGrid = () => [[1], 2];
+show(() => m.grid());
+globalThis.hostGrid = () => [[1], , [2]];
+show(() => m.grid());
+globalThis.hostChunks = () => [new Uint8Array(1), Buffer.from("ab")];
+show(() => m.chunks());
+globalThis.hostChunks = () => [new Uint8Array(1), [1]];
+show(() => m.chunks());
+globalThis.hostUnits = () => new Array(3);
+show(() => m.units());
+show(() => m.size([1, 2, 3]));
+show(() => m.size([]));
+show(() => m.size(new Int32Array(2)));
+show(() => m.size("abc"));
+const out = m.echo([["x"], ["y", "z"]]);
+console.log(Array.isArray(out), Array.isArray(out[0]), JSON.stringify(out));
+show(() => m.echo([["x"], "y"]));
+globalThis.sum = (xs) => { console.log(Array.isArray(xs)); return xs.reduce((a, b) => a + b, 0); };
+show(() => m.summed());
+globalThis.apply = (f) => f([4, 5]);
+show(() => m.applied());
+globalThis.apply = (f) => f(new Set([1]));
+show(() => m.applied());
+globalThis.laterRows = async () => ["later"];
+console.log(await m.later());
+globalThis.laterRows = async () => "later";
+await m.later().catch((e) => console.log(e.name, e.message));
+"#
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = out_dir(tmp, "js-array")
+        let built = build_source(dir, "", main)?
+        // The programs may still write `use E` as an expression (W4401, deprecated).
+        assert_only_deprecated(built.analysis)
+        assert built.entry.is_some()
+        let out = run_harness(dir, harness)?
+        assert text(out.stdout) == lines([
+            "Array.from_list([\"a\", \"b�\"])",
+            "Array.from_list([\"a\", \"b�\"])",
+            "Defect external function `host_rows` returned a value that is not an array",
+            "Defect external function `host_rows` returned a value that is not an array",
+            "Defect external function `host_rows` returned a value that is not an array",
+            "Array.from_list([Array.from_list([1, 2]), Array.from_list([]), Array.from_list([3])])",
+            "Defect external function `host_grid` returned a value that is not an array",
+            "Defect external function `host_grid` returned a value that is not an array",
+            "2",
+            "Defect external function `host_chunks` returned a value that is not a `Uint8Array`",
+            "3",
+            "3",
+            "0",
+            "Defect argument `a` of `size` is not an array",
+            "Defect argument `a` of `size` is not an array",
+            "true true [[\"x\"],[\"y\",\"z\"],[\"end\"]]",
+            "Defect argument `a` of `echo` is not an array",
+            "true",
+            "6",
+            "2",
+            "Defect argument `1` of `apply` is not an array",
+            "Array.from_list([\"later\"])",
+            "Defect external function `later_rows` returned a value that is not an array",
+        ])
+        assert text(out.stderr) == ""
+    }
+}
+
+test "source_runs_through_lowering" {
+    provide { std.sys.Host } {
+        let output = run_source("lower-dbg", "fn main() {\n  dbg(1 + 2)\n  ()\n}\n")?
+        assert_output(output, 0, "", "3\n")
+    }
+}
+
+test "postfix_match_runs_after_pipes_and_before_escape" {
+    // Spec 6.5: `x match { ... }` binds weaker than `|>` and chains left to right with escape.
+    provide { std.sys.Host } {
+        let output = run_source("postfix-match", r#"error Boom(n: Int)
+
+fn load(n: Int) -> Option[Int] fails Boom {
+  if n < 0 { fail Boom(n:) } else { Some(n) }
+}
+
+fn describe(n: Int) -> String {
+  load(n) match {
+    Some(0) -> "zero"
+    Some(_) -> "some"
+    None -> "none"
+  } escape {
+    Boom(_) -> "boom"
+  }
+}
+
+fn main() {
+  first = [3, 1, 2] |> List.reverse |> List.head match {
+    Some(x) -> x
+    None -> 0
+  }
+  dbg(first)
+  dbg(describe(0))
+  dbg(describe(-1))
+  dbg(Some(Some(5)) match {
+    Some(inner) -> inner match {
+      Some(x) -> x * 2
+      None -> 0
+    }
+    None -> -1
+  })
+  ()
+}
+"#)?
+        assert_output(output, 0, "", "2\n\"zero\"\n\"boom\"\n10\n")
+    }
+}
+
+test "lowered_calls_reorder_named_args_and_reach_core" {
+    // Named arguments are reordered by position, and core's `List.range` is followed and lowered.
+    provide { std.sys.Host } {
+        let output = run_source("lower-calls", "fn main() {\n  dbg(List.range(0, 3))\n  dbg(scale(by: 3, n: String.length(\"emela\")))\n  ()\n}\n\nfn scale(n: Int, by: Int) -> Int {\n  n * by\n}\n")?
+        assert_output(output, 0, "", "[0, 1, 2]\n15\n")
+    }
+}
+
+test "lowered_int_arithmetic_wraps" {
+    // Int overflow wraps at 32 bits (spec 16.1).
+    provide { std.sys.Host } {
+        let output = run_source("lower-wrap", "fn main() {\n  dbg(2147483647 + 1)\n  ()\n}\n")?
+        assert_output(output, 0, "", "-2147483648\n")
+    }
+}
