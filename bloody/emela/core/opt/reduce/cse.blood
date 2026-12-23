@@ -80,7 +80,9 @@
 /// # The Blood port
 ///
 /// The plan, the environment and the blocked keys are vectors searched in order, as in Rust; the
-/// effect summaries are only looked up. Nothing here iterates a hash map.
+/// effect summaries are only looked up. Nothing here iterates a hash map. The top-level set of
+/// finalizer-bearing types is ζ's [[emela.core.opt.reduce.zeta.has_finalizer]], which the Rust
+/// module repeats.
 namespace emela.core.opt.reduce.cse
 
 /// The candidate nodes one function body may contain before the rule deopts the whole body.
@@ -600,8 +602,10 @@ priv fn framed_has_finalizer(m: emela.core.Module, ty: emela.core.TypeId, frames
         return true
     }
     let resolved = resolve_param(m, ty, frames)
+    if emela.core.opt.reduce.zeta.has_finalizer(m, resolved) {
+        return true
+    }
     match m.ty(resolved) {
-        .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Any => true
         // An unresolved parameter has no known representation.
         .Param(_) => true
         .Tuple(ts) => {
