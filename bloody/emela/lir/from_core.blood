@@ -323,10 +323,9 @@ pub fn Lower.function(mut l: Lower, id: emela.core.FnId, body: emela.core.Expr) 
     l.finish()
 }
 
-/// The function built since [[emela.lir.from_core.Lower.start]], with its capture lists.
-pub fn Lower.finish(mut l: Lower) -> emela.lir.Function {
-    // Unbalanced sequences.
-    assert l.open.len() == 1
+/// The function built since [[emela.lir.from_core.Lower.start]], with its capture lists. Every
+/// sequence opened since then is closed but the body's.
+pub fn Lower.finish(mut l: Lower) -> emela.lir.Function requires l.open.len() == 1 {
     let body = l.close()
     l.f.body = .Some(body)
     let f = std.mem.replace(mut l.f, emela.lir.Function.new(""))
@@ -339,9 +338,7 @@ pub fn Lower.open(mut l: Lower) {
 }
 
 /// Ends the innermost open sequence (with `yield` without value unless it has a terminator).
-pub fn Lower.close(mut l: Lower) -> emela.lir.SeqId {
-    // No open sequence.
-    assert !l.open.is_empty()
+pub fn Lower.close(mut l: Lower) -> emela.lir.SeqId requires !l.open.is_empty() {
     let open = l.open.try_pop() ?? Open { stmts: [], term: .None, cache_mark: 0 }
     l.cache.truncate(open.cache_mark)
     let term: emela.lir.Term = match move open.term {
