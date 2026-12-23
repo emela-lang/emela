@@ -1,0 +1,372 @@
+/// Tests for how the LIR dump looks, on hand-built functions that use every construct
+/// (`tests/dump.rs`). Each module also passes the verifier.
+namespace emela.lir.tests.dump
+
+priv fn prim(op: emela.lir.PrimOp, ty: emela.lir.PrimTy, move args: Vec<emela.lir.Operand>) -> emela.lir.Value {
+    .Prim { op, ty, args }
+}
+
+/// The verifier's errors, as their `Display` text.
+priv fn verifier_errors(m: emela.lir.Module) -> Vec<str> {
+    let out: Vec<str> = []
+    if emela.lir.verify(m) is .Err(errors) {
+        for e in errors {
+            out.push("$e")
+        }
+    }
+    out
+}
+
+/// The dump, after checking that the module passes the verifier.
+priv fn checked_dump(m: emela.lir.Module) -> str needs { std.r#test.Asserts } {
+    let none: Vec<str> = []
+    assert verifier_errors(m) == none
+    emela.lir.dump(m)
+}
+
+priv fn snap(name: str) -> str {
+    "../crates/emela-lir/tests/snapshots/tests__dump__$name.snap"
+}
+
+/// Control: `if`, `switch` on tags and literals, `loop` / `recur`, `block` / `break`, `protect`,
+/// and every terminator.
+test "control" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+
+    // export fn fact(n: Int) -> Int, loopified.
+    let b = emela.lir.FnBuilder.new(m.core, "fact")
+    b.set_exported()
+    b.set_ret(emela.core.TypeId.INT)
+    let n = b.param("n", emela.core.TypeId.INT)
+    let i = b.var("i", emela.core.TypeId.INT)
+    let acc = b.var("acc", emela.core.TypeId.INT)
+    let r = b.var("r", emela.core.TypeId.INT)
+    b.loop_(.Some(r), [(i, .Var(n)), (acc, emela.lir.tests.common.int(1))]) { b =>
+        let z = b.assign("z", emela.core.TypeId.BOOL, prim(.Eq, .I32, [.Var(i), emela.lir.tests.common.int(0)]))
+        let v = b.var("v", emela.core.TypeId.INT)
+        b.if_(.Some(v), .Var(z), { b => b.term(.Yield(.Some(.Var(acc)))) }, { b =>
+            let j = b.assign("j", emela.core.TypeId.INT, prim(.Sub, .I32, [.Var(i), emela.lir.tests.common.int(1)]))
+            let a = b.assign("a", emela.core.TypeId.INT, prim(.Mul, .I32, [.Var(acc), .Var(i)]))
+            b.term(.Recur([.Var(j), .Var(a)]))
+        })
+        b.term(.Yield(.Some(.Var(v))))
+    }
+    b.term(.Return(.Some(.Var(r))))
+    let _ = m.add(b.finish())
+
+    // fn area(s: Shape) -> Float: a tag switch without default, with fields.
+    let b = emela.lir.FnBuilder.new(m.core, "area")
+    b.set_ret(emela.core.TypeId.FLOAT)
+    let s = b.param("s", fx.shape_ty)
+    let circle = b.seq() { b =>
+        let r = b.assign("r", emela.core.TypeId.FLOAT, .Field { base: s, ctor: fx.ctor(fx.shape, 0), index: 0 })
+        let a = b.assign("a", emela.core.TypeId.FLOAT, prim(.Mul, .F64, [.Var(r), .Var(r)]))
+        b.term(.Return(.Some(.Var(a))))
+    }
+    let rect = b.seq() { b =>
+        let w = b.assign("w", emela.core.TypeId.FLOAT, .Field { base: s, ctor: fx.ctor(fx.shape, 1), index: 0 })
+        let h = b.assign("h", emela.core.TypeId.FLOAT, .Field { base: s, ctor: fx.ctor(fx.shape, 1), index: 1 })
+        let a = b.assign("a", emela.core.TypeId.FLOAT, prim(.Mul, .F64, [.Var(w), .Var(h)]))
+        b.term(.Return(.Some(.Var(a))))
+    }
+    b.switch(.None, .Tag(s), [(.Variant(0), circle), (.Variant(1), rect)], .None)
+    b.term(.Unreachable)
+    let _ = m.add(b.finish())
+
+    // fn code(n: Int) -> Color: a literal switch with a default defect, and nullary constructors.
+    let b = emela.lir.FnBuilder.new(m.core, "code")
+    b.set_ret(fx.color_ty)
+    let n = b.param("n", emela.core.TypeId.INT)
+    let c = b.var("c", fx.color_ty)
+    let red = b.seq() { b =>
+        let v = b.assign("v", fx.color_ty, .Make { ctor: fx.ctor(fx.color, 0), args: [] })
+        b.term(.Yield(.Some(.Var(v))))
+    }
+    let blue = b.seq() { b =>
+        let v = b.assign("v", fx.color_ty, .Make { ctor: fx.ctor(fx.color, 2), args: [] })
+        b.term(.Yield(.Some(.Var(v))))
+    }
+    let other = b.seq() { b => b.term(.Defect(emela.lir.tests.common.string("no color"), .None)) }
+    b.switch(.Some(c), .Lit(n), [(.Lit(.Int(0)), red), (.Lit(.Int(2)), blue)], .Some(other))
+    // A tag switch on an i32 enum, with a default.
+    let t = b.var("t", fx.color_ty)
+    let green = b.seq() { b =>
+        let v = b.assign("v", fx.color_ty, .Make { ctor: fx.ctor(fx.color, 1), args: [] })
+        b.term(.Yield(.Some(.Var(v))))
+    }
+    let same = b.seq() { b => b.term(.Yield(.Some(.Var(c)))) }
+    b.switch(.Some(t), .Tag(c), [(.Variant(0), green)], .Some(same))
+    let k = b.assign("k", emela.core.TypeId.INT, .Tag(t))
+    let big = b.assign("big", emela.core.TypeId.BOOL, prim(.Gt, .I32, [.Var(k), emela.lir.tests.common.int(1)]))
+    b.if_(.None, .Var(big), { b => b.term(.Return(.Some(.Var(t)))) }, { _ => {} })
+    b.term(.Return(.Some(.Var(c))))
+    let _ = m.add(b.finish())
+
+    // fn first_positive(xs: List[Int]) -> Int: list operations, block / break, protect.
+    let b = emela.lir.FnBuilder.new(m.core, "first_positive")
+    b.set_ret(emela.core.TypeId.INT)
+    let xs = b.param("xs", fx.ints)
+    let found = b.var("found", emela.core.TypeId.INT)
+    let _ = b.block(.Some(found), "found") { b, done =>
+        let l = b.var("l", fx.ints)
+        b.loop_(.None, [(l, .Var(xs))]) { b =>
+            let e = b.assign("e", emela.core.TypeId.BOOL, .ListIsEmpty(l))
+            b.if_(.None, .Var(e), { b => b.term(.Break { label: done, value: .Some(emela.lir.tests.common.int(0)) }) }, { _ => {} })
+            let x = b.assign("x", emela.core.TypeId.INT, .ListHead(l))
+            let p = b.assign("p", emela.core.TypeId.BOOL, prim(.Gt, .I32, [.Var(x), emela.lir.tests.common.int(0)]))
+            b.if_(.None, .Var(p), { b => b.term(.Break { label: done, value: .Some(.Var(x)) }) }, { _ => {} })
+            let rest = b.assign("rest", fx.ints, .ListTail(l))
+            b.term(.Recur([.Var(rest)]))
+        }
+        b.term(.Unreachable)
+    }
+    let out = b.var("out", emela.core.TypeId.INT)
+    b.protect(.Some(out), { b =>
+        let y = b.assign("y", emela.core.TypeId.INT, prim(.Neg, .I32, [.Var(found)]))
+        b.term(.Yield(.Some(.Var(y))))
+    }, { b =>
+        let msg = b.assign("msg", emela.core.TypeId.STRING, .Builtin { op: .IntToString, args: [.Var(found)] })
+        b.let_(.None, .Builtin { op: .Dbg, args: [.Var(msg)] })
+    })
+    b.term(.Return(.Some(.Var(out))))
+    let _ = m.add(b.finish())
+
+    let out = checked_dump(m)
+    provide { std.sys.Host } {
+        snapshot.check(snap("control"), out)
+    }
+}
+
+/// Data and calls: constants, primitive operations, enum values, tuples, lists, failure edges,
+/// external and const functions.
+test "data_and_calls" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    let parse = m.declare("parse")
+    let checked = m.declare("checked")
+
+    // external fn parse(s: String) -> Int fails
+    let b = emela.lir.FnBuilder.new(m.core, "parse")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_fails()
+    let _ = b.param("s", emela.core.TypeId.STRING)
+    m.define(parse, b.finish_external(emela.core.External {
+        bindings: [emela.core.ExternalBinding { target: "js", host: .Import { module: .Bundled("std/parse.mjs"), name: "parse" } }]
+    }))
+
+    // fn checked(n: Int) -> Int fails: `fail` with an error value.
+    let b = emela.lir.FnBuilder.new(m.core, "checked")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_fails()
+    let n = b.param("n", emela.core.TypeId.INT)
+    let neg = b.assign("neg", emela.core.TypeId.BOOL, prim(.Lt, .I32, [.Var(n), emela.lir.tests.common.int(0)]))
+    b.if_(.None, .Var(neg), { b =>
+        let e = b.assign("e", fx.parse_error_ty, .Make { ctor: fx.ctor(fx.parse_error, 0), args: [emela.lir.tests.common.string("negative")] })
+        b.term(.Fail(.Var(e)))
+    }, { _ => {} })
+    b.term(.Return(.Some(.Var(n))))
+    m.define(checked, b.finish())
+
+    // fn parse_or(s: String, default: Int) -> Int: failure edges to a block and outward.
+    let b = emela.lir.FnBuilder.new(m.core, "parse_or")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_fails()
+    let s = b.param("s", emela.core.TypeId.STRING)
+    let default = b.param("default", emela.core.TypeId.INT)
+    let err = b.var("err", fx.parse_error_ty)
+    let _ = b.block(.Some(err), "catch") { b, catch =>
+        let x = b.var("x", emela.core.TypeId.INT)
+        b.let_(.Some(x), .Call { callee: .Direct(parse), args: [.Var(s)], suspends: false, on_fail: .Some(.Break(catch)) })
+        let y = b.var("y", emela.core.TypeId.INT)
+        b.let_(.Some(y), .Call { callee: .Direct(checked), args: [.Var(x)], suspends: false, on_fail: .Some(.Propagate) })
+        b.term(.Return(.Some(.Var(y))))
+    }
+    let input = b.assign("input", emela.core.TypeId.STRING, .Field { base: err, ctor: fx.ctor(fx.parse_error, 0), index: 0 })
+    let empty = b.assign("empty", emela.core.TypeId.BOOL, prim(.Eq, .String, [.Var(input), emela.lir.tests.common.string("")]))
+    let not_empty = b.assign("not_empty", emela.core.TypeId.BOOL, prim(.Not, .I32, [.Var(empty)]))
+    b.if_(.None, .Var(not_empty), { b => b.term(.Return(.Some(.Var(default)))) }, { _ => {} })
+    b.term(.Return(.Some(emela.lir.tests.common.int(0))))
+    let _ = m.add(b.finish())
+
+    // fn values() -> (Int, String): constants of every kind, tuples, lists, Option.
+    let b = emela.lir.FnBuilder.new(m.core, "values")
+    b.set_ret(fx.pair)
+    let one: i64 = 1
+    let _big = b.assign("big", emela.core.TypeId.INT64, prim(.Add, .I64, [.Const(.Int64(one << 40)), .Const(.Int64(-1))]))
+    let half = b.assign("half", emela.core.TypeId.FLOAT, .Const(.Float(0.5)))
+    let _neg = b.assign("neg", emela.core.TypeId.FLOAT, prim(.Neg, .F64, [.Var(half)]))
+    let _yes = b.assign("yes", emela.core.TypeId.BOOL, .Const(.Bool(true)))
+    let _some = b.assign("some", fx.option_int, .Make { ctor: fx.some, args: [emela.lir.tests.common.int(3)] })
+    let _none = b.assign("none", fx.option_int, .Make { ctor: fx.none, args: [] })
+    let tail = b.assign("tail", fx.ints, .List { elems: [], tail: .None })
+    let _xs = b.assign("xs", fx.ints, .List { elems: [emela.lir.tests.common.int(1), emela.lir.tests.common.int(2)], tail: .Some(.Var(tail)) })
+    let t = b.assign("t", fx.pair, .Tuple([emela.lir.tests.common.int(7), emela.lir.tests.common.string("seven")]))
+    let first = b.assign("first", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+    let joined = b.assign("joined", emela.core.TypeId.STRING, .Builtin {
+        op: .StringAppend
+        args: [emela.lir.tests.common.string("n = "), emela.lir.tests.common.string("7")]
+    })
+    let u = b.assign("u", fx.pair, .Tuple([.Var(first), .Var(joined)]))
+    b.term(.Return(.Some(.Var(u))))
+    let _ = m.add(b.finish())
+
+    // const fn answer() -> Int
+    let b = emela.lir.FnBuilder.new(m.core, "answer")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_constant()
+    b.term(.Return(.Some(emela.lir.tests.common.int(42))))
+    let _ = m.add(b.finish())
+
+    let out = checked_dump(m)
+    provide { std.sys.Host } {
+        snapshot.check(snap("data_and_calls"), out)
+    }
+}
+
+/// Functions as values, effects and concurrency: closures with captures, function references,
+/// indirect and operation calls, evidence tables, handler values, fiber operations.
+test "closures_effects_fibers" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let handle_ty = fx.core.intern(.Any)
+    let fork_body = fx.thunk
+    let suspending_thunk = fx.core.func(emela.core.FnType {
+        params: []
+        ret: emela.core.TypeId.INT
+        fails: false
+        suspends: true
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let m = emela.lir.Module.new(fx.core.clone())
+    let greet = m.declare("greet")
+
+    // fn greet(name: String, ev: evidence) -> (): evidence lookup and an operation call.
+    let b = emela.lir.FnBuilder.new(m.core, "greet")
+    let name = b.param("name", emela.core.TypeId.STRING)
+    let ev = b.param("ev", emela.core.TypeId.EVIDENCE)
+    let console = b.assign("console", fx.console_ty, .EvLookup { ev, effect: fx.console })
+    let line = b.assign("line", emela.core.TypeId.STRING, .Builtin {
+        op: .StringAppend
+        args: [emela.lir.tests.common.string("hello, "), .Var(name)]
+    })
+    b.let_(.None, .Call { callee: .Op { handler: console, effect: fx.console, op: 0 }, args: [.Var(line)], suspends: false, on_fail: .None })
+    b.term(.Return(.None))
+    m.define(greet, b.finish())
+
+    // fn run(ev: evidence, prefix: String) -> Int: a handler value of closures, an extended
+    // table, function values.
+    let b = emela.lir.FnBuilder.new(m.core, "run")
+    b.set_ret(emela.core.TypeId.INT)
+    let ev = b.param("ev", emela.core.TypeId.EVIDENCE)
+    let prefix = b.param("prefix", emela.core.TypeId.STRING)
+    let print = b.var("print", fx.string_to_unit)
+    let text = b.var("text", emela.core.TypeId.STRING)
+    b.closure(print, [text], [prefix], false) { b =>
+        let s = b.assign("s", emela.core.TypeId.STRING, .Builtin { op: .StringAppend, args: [.Var(prefix), .Var(text)] })
+        b.let_(.None, .Builtin { op: .Dbg, args: [.Var(s)] })
+        b.term(.Return(.None))
+    }
+    let print_error = b.var("print_error", fx.string_to_unit)
+    let text2 = b.var("text", emela.core.TypeId.STRING)
+    b.closure(print_error, [text2], [], false) { b => b.term(.Return(.None)) }
+    let h = b.assign("h", fx.console_ty, .Handler { name: "Prefixed", effect: fx.console, ops: [print, print_error] })
+    let ev2 = b.assign("ev2", emela.core.TypeId.EVIDENCE, .EvExtend { base: .Some(ev), bindings: [(fx.console, h)] })
+    let _ev3 = b.assign("ev3", emela.core.TypeId.EVIDENCE, .EvExtend { base: .None, bindings: [(fx.console, h)] })
+    b.let_(.None, .Call { callee: .Direct(greet), args: [emela.lir.tests.common.string("world"), .Var(ev2)], suspends: false, on_fail: .None })
+    let _g = b.assign("g", fx.string_to_unit, .FnRef(greet))
+    // A closure with the evidence table as its last parameter and a `()` parameter dropped.
+    let add = b.var("add", fx.with_unit_ev)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let cev = b.var("ev", emela.core.TypeId.EVIDENCE)
+    b.closure(add, [x, cev], [], false) { b =>
+        let y = b.assign("y", emela.core.TypeId.INT, prim(.Add, .I32, [.Var(x), emela.lir.tests.common.int(1)]))
+        b.term(.Return(.Some(.Var(y))))
+    }
+    let r = b.var("r", emela.core.TypeId.INT)
+    b.let_(.Some(r), .Call { callee: .Indirect(add), args: [emela.lir.tests.common.int(41), .Var(ev)], suspends: false, on_fail: .None })
+    b.term(.Return(.Some(.Var(r))))
+    let _ = m.add(b.finish())
+
+    // suspend fn spawn(scope: fiber_scope, f: fn() -> Int) -> Int: fiber operations, a suspending
+    // closure and a suspending direct call.
+    let spawn = m.declare("spawn")
+    let b = emela.lir.FnBuilder.new(m.core, "spawn")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_suspends()
+    let scope = b.param("scope", emela.core.TypeId.FIBER_SCOPE)
+    let f = b.param("f", fork_body)
+    let fiber = b.assign("fiber", handle_ty, .Fiber { op: .Fork, args: [.Var(scope), .Var(f)], on_fail: .None })
+    let v = b.var("v", emela.core.TypeId.INT)
+    b.let_(.Some(v), .Fiber { op: .Join, args: [.Var(fiber)], on_fail: .None })
+    let again = b.var("again", suspending_thunk)
+    b.closure(again, [], [scope, f], true) { b =>
+        let w = b.var("w", emela.core.TypeId.INT)
+        b.let_(.Some(w), .Call { callee: .Direct(spawn), args: [.Var(scope), .Var(f)], suspends: true, on_fail: .None })
+        b.term(.Return(.Some(.Var(w))))
+    }
+    let _ = b.block(.None, "skip") { b, skip => b.term(.Break { label: skip, value: .None }) }
+    b.term(.Return(.Some(.Var(v))))
+    m.define(spawn, b.finish())
+
+    // fn reraise(cause: any) -> Never fails: an operation that may fail, then unreachable.
+    let b = emela.lir.FnBuilder.new(m.core, "reraise")
+    b.set_ret(emela.core.TypeId.NEVER)
+    b.set_fails()
+    let cause = b.param("cause", handle_ty)
+    b.let_(.None, .Fiber { op: .CauseRaise { fails: true }, args: [.Var(cause)], on_fail: .Some(.Propagate) })
+    b.term(.Unreachable)
+    let _ = m.add(b.finish())
+
+    let out = checked_dump(m)
+    provide { std.sys.Host } {
+        snapshot.check(snap("closures_effects_fibers"), out)
+    }
+}
+
+/// The representation of each kind of Core type.
+test "representations" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let cell = fx.core.cell(emela.core.TypeId.INT)
+    let param = fx.core.type_param(0)
+    let any = fx.core.intern(.Any)
+    let opaque = fx.core.add_enum(emela.core.EnumDef { name: "Handle", params: 0, variants: [], error: false, external: true })
+    let opaque_ty = fx.core.enum_type(opaque, [])
+    let not_found = fx.core.add_enum(emela.core.EnumDef {
+        name: "NotFound"
+        params: 0
+        variants: [emela.core.VariantDef.unit("NotFound")]
+        error: true
+        external: false
+    })
+    let not_found_ty = fx.core.enum_type(not_found, [])
+    let cases: Vec<(emela.core.TypeId, emela.lir.Repr)> = [
+        (emela.core.TypeId.INT, .I32),
+        (emela.core.TypeId.BOOL, .I32),
+        (emela.core.TypeId.INT64, .I64),
+        (emela.core.TypeId.FLOAT, .F64),
+        (emela.core.TypeId.UNIT, .Void),
+        (emela.core.TypeId.NEVER, .Void),
+        (emela.core.TypeId.STRING, .Ref),
+        (fx.ints, .Ref),
+        (fx.pair, .Ref),
+        (fx.thunk, .Ref),
+        (fx.console_ty, .Ref),
+        (emela.core.TypeId.EVIDENCE, .Ref),
+        (cell, .Ref),
+        (emela.core.TypeId.FIBER_SCOPE, .Ref),
+        (any, .Ref),
+        (fx.color_ty, .I32),
+        (fx.shape_ty, .Ref),
+        (fx.option_int, .Ref),
+        (fx.parse_error_ty, .Ref),
+        // An error without fields is still a reference: errors must be told apart at run time.
+        (not_found_ty, .Ref),
+        (opaque_ty, .Ref),
+        (param, .Ref),
+    ]
+    for (ty, expected) in cases {
+        std.r#test.assert_msg(emela.lir.repr_of(fx.core, ty) == expected, emela.lir.core_ty(fx.core, ty))
+    }
+}
