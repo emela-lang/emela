@@ -1,0 +1,35 @@
+namespace emela.types
+
+priv fn capabilities_rigid(binder: u64, index: u32) -> RowElem {
+    let tag = Tag.new(emela.resolve.hir.DefId.from_index(1))
+    .Cap(CapElem { id: .Rigid { binder: emela.resolve.hir.ExprId.from_index(binder), index }, name: "db", tag })
+}
+
+test "requantify_row_quantifies_the_rigid_sets_of_its_binder_only" {
+    let binder = emela.resolve.hir.ExprId.from_index(7)
+    let row = Row.from_elems([capabilities_rigid(7, 0), capabilities_rigid(8, 1), .Var(RowVar.from_index(3))])
+    let quantified = Row.empty()
+    let out = requantify_row(row, binder, mut quantified)
+    let tag = Tag.new(emela.resolve.hir.DefId.from_index(1))
+    let q = RowElem.Cap(CapElem { id: .Quant(0), name: "db", tag })
+    assert quantified == Row.one(q.clone())
+    assert out.contains(q)
+    assert out.contains(capabilities_rigid(8, 1))
+    assert !out.contains(capabilities_rigid(7, 0))
+    assert out.len() == 3
+}
+
+test "requantify_ty_keeps_function_types" {
+    let binder = emela.resolve.hir.ExprId.from_index(7)
+    let tag = Tag.new(emela.resolve.hir.DefId.from_index(1))
+    let inner = Ty.func_sets([], UNIT, Row.empty(), Row.one(capabilities_rigid(7, 0)))
+    let ty = Ty.tuple([Ty.cap([tag], Row.one(capabilities_rigid(7, 0))), inner.clone()])
+    let quantified = Row.empty()
+    let out = requantify_ty(ty, binder, mut quantified)
+    let .Tuple(elems) = out else {
+        assert false
+        return
+    }
+    assert elems[1] == inner
+    assert quantified.len() == 1
+}
