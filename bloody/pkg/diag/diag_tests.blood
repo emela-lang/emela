@@ -31,8 +31,43 @@ priv fn num(s: str) -> u64 {
     std.num.parse_u64(s) ?? 0
 }
 
+/// The fixture's escaping of an output: `\\`, `\n` and `\e` (ESC) for a backslash, a newline
+/// and the start of a colour sequence.
 priv fn escape(s: str) -> str {
-    s.replace("\\", "\\\\").replace("\n", "\\n")
+    s.replace("\\", "\\\\").replace("\n", "\\n").replace("\u{1b}", "\\e")
+}
+
+/// Decodes a colour of the fixture: `-` for none, `fixedN`, `rgbR,G,B`, or a name.
+priv fn color_of(s: str) -> Option<Color> {
+    if s.starts_with("fixed") {
+        let n: str = s[5..].clone()
+        return .Some(.Fixed(num(n).to_u8()))
+    }
+    if s.starts_with("rgb") {
+        let rest: str = s[3..].clone()
+        let c = rest.split(",")
+        return .Some(.Rgb(num(c[0]).to_u8(), num(c[1]).to_u8(), num(c[2]).to_u8()))
+    }
+    match s {
+        "primary" => .Some(.Primary),
+        "black" => .Some(.Black),
+        "red" => .Some(.Red),
+        "green" => .Some(.Green),
+        "yellow" => .Some(.Yellow),
+        "blue" => .Some(.Blue),
+        "magenta" => .Some(.Magenta),
+        "cyan" => .Some(.Cyan),
+        "white" => .Some(.White),
+        "brightblack" => .Some(.BrightBlack),
+        "brightred" => .Some(.BrightRed),
+        "brightgreen" => .Some(.BrightGreen),
+        "brightyellow" => .Some(.BrightYellow),
+        "brightblue" => .Some(.BrightBlue),
+        "brightmagenta" => .Some(.BrightMagenta),
+        "brightcyan" => .Some(.BrightCyan),
+        "brightwhite" => .Some(.BrightWhite),
+        _ => .None,
+    }
 }
 
 /// One case of the fixture: the report, its sources, and what `ariadne` printed.
@@ -65,6 +100,7 @@ priv fn parse_cases(text: str) -> Vec<Case> {
                 tab_width: num(f[6]),
                 char_set: if f[7] == "1" { CharSet.Ascii } else { CharSet.Unicode },
                 index_type: if f[8] == "1" { IndexType.Byte } else { IndexType.Char },
+                color: f[9] == "1",
             }
         } else if key == "source" {
             if f[1] == "-" {
@@ -82,7 +118,7 @@ priv fn parse_cases(text: str) -> Vec<Case> {
                 Kind.Advice
             } else {
                 let heading: str = k[2..].clone()
-                Kind.Custom(heading)
+                Kind.Custom(heading, color_of(f[2]) ?? Color.Red)
             }
         } else if key == "code" {
             if unhex_opt(f[1]) is .Some(c) {
@@ -95,7 +131,7 @@ priv fn parse_cases(text: str) -> Vec<Case> {
         } else if key == "label" {
             let order: i32 = std.num.parse_i32(f[4]) ?? 0
             let priority: i32 = std.num.parse_i32(f[5]) ?? 0
-            report.add_label(Label { span: Span.new(unhex(f[1]), num(f[2]), num(f[3])), message: unhex_opt(f[6]), order, priority })
+            report.add_label(Label { span: Span.new(unhex(f[1]), num(f[2]), num(f[3])), message: unhex_opt(f[6]), order, priority, color: color_of(f[7]) })
         } else if key == "help" {
             report.add_help(unhex(f[1]))
         } else if key == "note" {
@@ -108,24 +144,39 @@ priv fn parse_cases(text: str) -> Vec<Case> {
     out
 }
 
+/// Replays the fixture `file` and returns the number of cases and of those that differ; the
+/// differences go to `target/<failures>`.
+priv fn replay(file: str, failures: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(snapshot.locate("diag/testdata/$file"))?
+    let cases = parse_cases(text)
+    let bad: u64 = 0
+    let report = ""
+    for c in cases {
+        let got = escape(c.report.write(c.sources))
+        if got != c.want {
+            report.push("${c.name}\n  got  ${got}\n  want ${c.want}\n")
+            bad += 1
+        }
+    }
+    if bad > 0 {
+        std.sys.Fs.make_dir_all("target")?
+        std.sys.write_text("target/$failures", report)?
+    }
+    (cases.len(), bad)
+}
+
 test "every recorded report renders as ariadne 0.6 renders it" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text(snapshot.locate("diag/testdata/reports.txt"))?
-        let cases = parse_cases(text)
-        let bad: u64 = 0
-        let report = ""
-        for c in cases {
-            let got = escape(c.report.write(c.sources))
-            if got != c.want {
-                report.push("${c.name}\n  got  ${got}\n  want ${c.want}\n")
-                bad += 1
-            }
-        }
-        if bad > 0 {
-            std.sys.Fs.make_dir_all("target")?
-            std.sys.write_text("target/diag_failures.txt", report)?
-        }
-        assert cases.len() > 800
+        let (count, bad) = replay("reports.txt", "diag_failures.txt")?
+        assert count > 800
+        assert bad == 0
+    }
+}
+
+test "every recorded report in colour renders as ariadne 0.6 renders it" {
+    provide { std.sys.Host } {
+        let (count, bad) = replay("reports_color.txt", "diag_color_failures.txt")?
+        assert count > 400
         assert bad == 0
     }
 }
@@ -176,12 +227,13 @@ test "source_from_alternate_line_endings" {
 test "the README example" {
     let sources = Sources.new()
     sources.add("main.emel", "let x: Int = \"text\"\n")
-    let report = Report.build(Kind.Custom("error[E3001]"), Span.new("main.emel", 13, 19))
-        .with_config(Config { index_type: IndexType.Byte })
+    let report = Report.build(Kind.Error, Span.new("main.emel", 13, 19))
+        .with_config(Config { color: false, index_type: IndexType.Byte })
+        .with_code("E3001")
         .with_message("mismatched types")
         .with_label(Label.new(Span.new("main.emel", 13, 19)).with_message("expected `Int`, found `String`"))
     let want = """
-        error[E3001]: mismatched types
+        [E3001] Error: mismatched types
            ╭─[ main.emel:1:14 ]
            │
          1 │ let x: Int = "text"

@@ -96,7 +96,7 @@ priv fn render_with(diagnostic: Diagnostic, sources: SourceDb, cache: diag.Sourc
         }
         .None => {}
     }
-    let report = diag.Report.build(diag.Kind.Custom(heading), move report_span).with_config(diag.Config { index_type: diag.IndexType.Byte }).with_message(diagnostic.message)
+    let report = diag.Report.build(diag.Kind.Custom(heading, diag.Color.Red), move report_span).with_config(diag.Config { color: false, index_type: diag.IndexType.Byte }).with_message(diagnostic.message)
     // ariadne lays labels out in the given order and splits frames when the position goes back,
     // so pass them sorted by file and position.
     let labels: Vec<(Span, Option<str>)> = []
@@ -123,7 +123,8 @@ priv fn render_with(diagnostic: Diagnostic, sources: SourceDb, cache: diag.Sourc
         let message: str = l.1 ?? ""
         report.add_label(diag.Label.new(render_span(sources, l.0)).with_message(message))
     }
-    let out = report.write(cache)
+    // `diag`, as ariadne 0.6, colours a custom heading even with colour off, so strip it.
+    let out = render_strip_ansi(report.write(cache))
     if path_only is .Some(path) {
         out = render_insert_after_first_line(out, "   ─[ $path ]\n")
     }
@@ -153,6 +154,30 @@ priv fn render_sort_labels(mut labels: Vec<(Span, Option<str>)>) {
 
 priv fn render_label_key(s: Span) -> (u32, u32, u32) {
     (s.file.index(), s.range.start, s.range.end)
+}
+
+/// `text` without the colour codes of the form `ESC [ ... m`.
+priv fn render_strip_ansi(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 0x1b {
+            out.push(text[start..i])
+            // Skip to the `m` that ends the sequence, or to the end.
+            while i < text.len() && text.byte(i) != 'm' {
+                i += 1
+            }
+            i += 1
+            start = std.num.min(i, text.len())
+        } else {
+            i += 1
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..])
+    }
+    out
 }
 
 priv fn render_insert_after_first_line(text: str, insert: str) -> str {
