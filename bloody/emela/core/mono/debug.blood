@@ -1,0 +1,162 @@
+/// The debug display of `dbg` for a type that does not satisfy Show (spec 10.6): the value as
+/// constructed in source, like derived Show, with the parts whose types satisfy Show shown
+/// through Show. Functions are `<fn>`, and opaque types show their contents.
+///
+/// A part whose display reaches no written Show impl is shown by the backends' display of the
+/// structure, which already gives this. Other enums and lists get a function per type
+/// (`Plain: debug`), generated here once monomorphization knows the type.
+namespace emela.core.mono
+
+/// `x` (of type `ty`) in the debug display, inside a value: a String quoted.
+pub fn Mono.debug_val(mut mono: Mono, ty: emela.core.TypeId, x: emela.core.Local) -> emela.core.StrPart {
+    if !mono.written_show(ty) {
+        if ty == emela.core.TypeId.STRING {
+            return .Value(.Builtin { op: .ShowString, ty_args: [], args: [.Var(x)] }, emela.core.TypeId.STRING)
+        }
+        return .Value(.Var(x), ty)
+    }
+    if mono.m.traits.show is .Some(show) && mono.shows(ty) {
+        return .Value(mono.trait_call(show, ty, [.Var(x)]), emela.core.TypeId.STRING)
+    }
+    match mono.out.ty(ty).to_owned() {
+        .Tuple(ts) => {
+            let xs = mono.binds("x", ts)
+            let parts = Parts.new()
+            parts.text("(")
+            for i in 0..ts.len() {
+                if i > 0 {
+                    parts.text(", ")
+                }
+                let part = mono.debug_val(ts[i], xs[i])
+                parts.push(move part)
+            }
+            parts.text(")")
+            .Value(take_apart(x, xs, .Concat(parts.parts)), emela.core.TypeId.STRING)
+        }
+        .Enum(_, _) => {
+            let f = mono.debug_fn(ty)
+            .Value(call(f, [.Var(x)]), emela.core.TypeId.STRING)
+        }
+        .List(_) => {
+            let f = mono.debug_fn(ty)
+            let args: Vec<emela.core.Expr> = [.Var(x), .Lit(.String("[")), .Lit(.String(""))]
+            .Value(call(f, move args), emela.core.TypeId.STRING)
+        }
+        // An array of elements without Show (`[api.std.array]`): the form of its Show,
+        // `Array.from_list([...])`, with the list of its elements in the debug display.
+        .Array(elem) => {
+            let list = mono.out.intern(emela.core.Type.List(elem))
+            let f = mono.debug_fn(list)
+            let elems = emela.core.Expr.Builtin { op: .ArrayToList, ty_args: [elem], args: [.Var(x)] }
+            let args: Vec<emela.core.Expr> = [elems, .Lit(.String("[")), .Lit(.String(""))]
+            .Value(
+                .Concat([
+                    .Lit("Array.from_list("),
+                    .Value(call(f, move args), emela.core.TypeId.STRING),
+                    .Lit(")"),
+                ]),
+                emela.core.TypeId.STRING,
+            )
+        }
+        _ => .Value(.Var(x), ty)
+    }
+}
+
+/// The function showing a value of the enum or list type `ty` for `dbg`, created on first
+/// use. An enum's takes the value; a list's takes the rest of the list, the text so far and
+/// the separator, and calls itself in tail position (a loop).
+priv fn Mono.debug_fn(mut mono: Mono, ty: emela.core.TypeId) -> emela.core.FnId {
+    if mono.debug_fns.lookup(ty) is .Some(f) {
+        return f
+    }
+    let list = mono.out.ty(ty) is .List(_)
+    let params: Vec<emela.core.Local> = [mono.out.local("x", ty)]
+    if list {
+        params.push(mono.out.local("acc", emela.core.TypeId.STRING))
+        params.push(mono.out.local("sep", emela.core.TypeId.STRING))
+    }
+    let ty_name = emela.core.type_name(mono.out, mono.out.types, ty)
+    let name = mono.fresh_name("$ty_name: debug")
+    let f = mono.add_function(plain_function(name, params.clone(), emela.core.TypeId.STRING))
+    if mono.m.traits.show is .Some(show) {
+        mono.set_origin(f, show)
+    }
+    mono.debug_fns.insert(ty, f)
+    let body = if list { mono.debug_list(f, ty, params) } else { mono.debug_enum(ty, params[0]) }
+    mono.out.functions[f.index()].body = body
+    if list {
+        // The list function calls itself in tail position on the rest of the list. Lowering
+        // loopified everything before monomorphization, so this one is loopified here, to
+        // keep long lists off the stack.
+        let _ = emela.core.tail.loopify_function(mut mono.out, f)
+    }
+    f
+}
+
+/// `Name`, `Name(a, b)` or `Name(x: a, y: b)`, each part in the debug display.
+priv fn Mono.debug_enum(mut mono: Mono, ty: emela.core.TypeId, x: emela.core.Local) -> emela.core.Expr {
+    let (id, variants) = mono.variants(ty)
+    let arms: Vec<emela.core.Arm> = []
+    for k in 0..variants.len() {
+        let tys = variants[k]
+        let ctor = emela.core.CtorRef { enum_id: id, variant: k }
+        let name = mono.out.enums[id.index()].variants[k].name.clone()
+        let labels = variant_labels(mono.out, ctor)
+        let xs = mono.binds("x", tys)
+        let parts = Parts.new()
+        parts.text(name)
+        for i in 0..tys.len() {
+            parts.text(if i == 0 { "(" } else { ", " })
+            if labels is .Some(ls) {
+                parts.text("${ls[i]}: ")
+            }
+            let part = mono.debug_val(tys[i], xs[i])
+            parts.push(move part)
+        }
+        if !tys.is_empty() {
+            parts.text(")")
+        }
+        arms.push(emela.core.Arm { pat: ctor_pat(ctor, xs), guard: .None, body: .Concat(parts.parts) })
+    }
+    if arms.is_empty() {
+        return .Concat([.Value(.Var(x), ty)])
+    }
+    .Match { scrutinee: .Var(x), arms }
+}
+
+/// `match xs { [] -> "#{acc}]", [x, ..rest] -> f(rest, "#{acc}#{sep}#{x}", ", ") }`.
+priv fn Mono.debug_list(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, params: [emela.core.Local]) -> emela.core.Expr {
+    let elem = match mono.out.ty(ty) {
+        .List(e) => e
+        _ => {
+            // A list's debug function (`unreachable!` in Rust).
+            assert false
+            emela.core.TypeId.UNIT
+        }
+    }
+    let xs = params[0]
+    let acc = params[1]
+    let sep = params[2]
+    let x = mono.out.local("x", elem)
+    let rest = mono.out.local("rest", ty)
+    let shown = mono.debug_val(elem, x)
+    let empty = emela.core.Expr.Concat([.Value(.Var(acc), emela.core.TypeId.STRING), .Lit("]")])
+    let next = emela.core.Expr.Concat([
+        .Value(.Var(acc), emela.core.TypeId.STRING),
+        .Value(.Var(sep), emela.core.TypeId.STRING),
+        shown,
+    ])
+    let more = call(f, [.Var(rest), next, .Lit(.String(", "))])
+    .Match {
+        scrutinee: .Var(xs)
+        arms: [
+            emela.core.Arm { pat: .List { elems: [], rest: .None }, guard: .None, body: empty },
+            emela.core.Arm { pat: .List { elems: [.Bind(x)], rest: .Some(.Bind(rest)) }, guard: .None, body: more },
+        ]
+    }
+}
+
+/// A pure call of the function `f`.
+priv fn call(f: emela.core.FnId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args, fails: false, suspends: false }
+}

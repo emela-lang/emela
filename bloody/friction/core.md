@@ -322,3 +322,368 @@ match (v, t) {                      // t: an owned `Type`
 
 `args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
 (`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.
+
+## Group lower-expr: `lower/{expr,operators,call,local_fn,suspend}`
+
+What got in the way while porting these files on Blood v0.0.19. Newest last.
+
+### A closure cannot move a value it captures
+
+```blood
+let built = emela.core.named.in_written_order(mut cx.module, args) { move positional =>
+    Target.apply(move target, move positional)   // unsupported closure: a closure is second-class
+}
+```
+
+The Rust `named::in_written_order(&mut m, args, |args| target.apply(args))` hands the closure an
+`FnOnce` that consumes `target`. Workaround (`Lowerer.call`): the target goes into an
+`Option<Target>` local, the closure captures it `mut`, and a one-line helper `apply_taken` takes
+it out with `std.mem.replace(mut slot, .None)`. Every Rust `FnOnce` callback that consumes a
+captured value has this shape.
+
+### `.to_owned()` on a payload bound by `match` on a view
+
+```blood
+let tags: Vec<Tag> = match cx.types.exprs.get_view(id) {
+    .Some(.Cap(tags, _)) => tags.to_owned()   // dot_call: no method `.to_owned` on `std.Vec<Tag>`
+    _ => ..
+}
+```
+
+A binding of a nested pattern under a `view` scrutinee is already an owned copy here (`match`
+copies payloads), so `.clone()` is the method; on `cx.ctors.get_view(d)` matched as `.Some(c)`
+the binding is a `view CtorRef` and needs `.to_owned()`. Which one applies is only told by the
+checker. Workaround: `ArenaMap.get` (an owned copy) wherever the value is small, `.clone()` on
+nested payloads.
+
+### A `match move` arm with a guard keeps its bindings as views
+
+```blood
+match move lambda {
+    .Lambda { params, ty, body, suspends } if at_call => .Lambda { .., body: .Let { .., body }, .. }
+    other => ..                     // view_escapes: `body` is a borrowed view
+}
+```
+
+Without the guard the same arm moves `body` out. Workaround (`bind_op_handler`): test the
+condition with an `if` before the `match`.
+
+### The arms of a `match` on an HIR item, decided before lowering
+
+`Lowerer.path` and `Lowerer.callee` match on `cx.hir.item(def)` with guards that call `cx`
+(`cx.has_generic_tags(def)`, `cx.is_state_run(def)`) and arms that take `mut cx`. Not refused,
+but each arm's payload is a view of `cx`; to keep the arms readable they first classify the item
+into a small `@derive(Copy)` enum (`PathKind`, `CalleeKind`) with a read-only companion, then
+lower by that. The same for the pattern of a block statement (`BindingKind`).
+
+## Group lower-handler: `lower/{handler,with,member,builtin_handler}`
+
+What got in the way while porting `lower/handler.rs`, `with.rs`, `member.rs` and
+`builtin_handler.rs`. The port went through with few surprises; these are the ones worth knowing.
+
+### A leading-dot variant in a `match` arm needs the `let`'s type
+
+```blood
+let chosen = match in_with {
+    .Some(c) => .Some(c)          // dot_call: `.Some` has no expected type here
+    .None => cx.opened_cell
+}
+```
+
+Workaround: annotate the `let` (`let chosen: Option<(emela.core.Local, bool)> = ..`).
+
+### `fail` is a keyword; `$` in a constant string
+
+The Rust helper `fn fail(ctor)` is `fail_error` here. The hidden operation `"$cell"` is written
+`"$$cell"` (a bare `$cell` interpolates a variable named `cell`, and the functions around it have
+a local of that name).
+
+### No tuple type alias for map keys
+
+The Rust `type LayerKey = (usize, Vec<(DefId, usize)>)` keys three maps. Blood has no type alias;
+a `priv struct LayerKey { origin, path }` with `@derive(Eq, Hash)` stands in, which reads better
+than the tuple anyway.
+
+### HIR payloads must be copied before calling `mut cx`
+
+As in `friction/types.md` ("A view read through a `view` field borrows the whole struct"):
+`handler`, `open_inner` and `with` clone the `HandlerItem` (and `with`'s caller must pass a copy
+of the `WithItem`s) before lowering anything, since every step takes `mut cx`.
+
+## Group lower-host: `lower/{fiber,host,derive_std,builtin_impls}`
+
+What got in the way while porting `lower/fiber.rs`, `host.rs`, `derive_std.rs` and
+`builtin_impls.rs` on Blood v0.0.19. Newest last.
+
+### A closure taking `mut cx` cannot be given a view when `cx` has view fields
+
+```blood
+priv fn Lowerer.match_ctors(mut cx: Lowerer, d: Deriving, x: Local, body: (mut Lowerer, Ctor, [Local]) -> Expr) -> Expr {
+    for c in d.ctors {
+        let xs: Vec<Local> = ..
+        let made = body(mut cx, c, xs)   // view_escapes: `cx` holds a view of local `xs` past its scope
+        ..
+```
+
+`Lowerer` has `view` fields (`hir`, `types`, ...), so the checker assumes the closure may store
+`c` or `xs` in `cx`. The same shape with `Builder` (no view fields, `builtin_impls.blood`) is
+accepted. Workaround: the Rust closure arguments of `match_ctors` and `by_tag` became small
+`@derive(Copy)` enums (`CtorBody`, `TagBody`) that the helper matches to call the right function.
+
+### `Map.get_view` of a `Copy` value is a view
+
+`found = .Some((def, id))` with `cx.fns.get_view(key) is .Some(id)` is `type_mismatch` (found
+`view FnId`). Workaround: `cx.fns.lookup(key)`, which copies.
+
+### `Module.ty(..).clone()` stays a view
+
+`let ty: emela.core.Type = cx.module.ty(f).clone()` is `type_mismatch` (found `view Type`).
+Workaround: `.to_owned()`.
+
+### No `Vec.split_off`, and `Vec.remove` fails
+
+`items.remove(0)` and `binds.split_off(at + 1)` (`wrap_task_items`) have no direct infallible
+counterpart. Workaround: `reverse`, `pop` and `reverse` again, and `truncate`.
+
+### No `Path::parent` in `emela.resolve.path`
+
+`Lowerer.external` takes the directory of a module's path (`Path::parent`). Workaround: a private
+`path_parent` in `host.blood` over `emela.resolve.path.components`. It belongs in
+`emela.resolve.path` beside `join` if another stage needs it.
+
+### Handler implementations are copied in `unannotated_reachable`
+
+The Rust walk keeps `&Expr`s of handler operations in a map and a stack until they are needed
+(no views in a `Vec` or a `Map`, as in `opt/fusion`). Workaround: the operation lambdas are
+cloned into the map and the stack.
+
+## Group tests-a: `tests/{lower,dump,mono,opt,main}.rs`
+
+What got in the way while porting the integration tests of lowering, the dump, monomorphization
+and the pipeline. Newest last.
+
+### `r#"…"#` ends inside an Emela interpolation
+
+The Emela test programs write `"#{s}@#{t}"`, and `"#` closes a `r#"…"#` literal. Workaround:
+every Emela source is a `r##"…"##` literal (a raw string keeps a leading newline, so the source
+starts on the line of the opener, where the Rust `"\` continuation started it).
+
+### A `for` element of `str.split` is a view
+
+`for part in out.split("\n\n") { mine.push(part) }` is `convention_mismatch` (`push` takes by
+`move`), and `return part` is `view_escapes`. Workaround: `part.clone()` at each push and return.
+
+### `str.find` fails instead of answering `Option`
+
+The Rust `s.find(pat)` is an `Option<usize>`; here it fails `NotFound`. Workaround:
+`s.find(pat) ?? std.u64.MAX` and a sentinel test. There is no `matches(pat).count()` either; a
+`find_from` loop counts.
+
+### A helper's `assert_msg` needs `std.test.Asserts`
+
+`std.test.assert_msg` in a `priv fn` helper of a test file is `service_wiring` until the helper
+says `needs { std.test.Asserts }` (a plain `assert` needs nothing).
+
+### `provide { std.sys.Host, std.sys.Clock }` is refused
+
+```blood
+provide { std.sys.Host, std.sys.Clock } { .. }   // unsupported construct: provide
+```
+
+Workaround: `provide { std.sys.Host }` alone; `std.sys.Clock` has a default layer, so
+`std.time.Timer.start()` works inside it.
+
+### No counterpart of `#[ignore]`, and `conditional_assert` has no allowance
+
+The Rust `mono::measure` is `#[ignore]`d and returns when `EMELA_MONO_BENCH` is unset. `@skip` is
+the only way to keep it out of a run, and the lint refuses a test whose every check sits behind
+the early return (also under `@skip`). Workaround: `@skip("a measurement, run by hand (ignored in
+Rust)")`, and the branch without the variable fails instead of returning.
+
+## Group lower-hub: `lower.rs`, `lower/types.rs`, `lower/traits.rs`
+
+What got in the way while porting the hub of lowering on Blood v0.0.19. Newest last.
+
+### `.to_owned()` on a view, `.clone()` on a field read through one
+
+```blood
+let ty = match cx.types.sigs.get(def) {               // Option<view Signature>
+    .Some(sig) => sig.scheme.ty.to_owned()            // dot_call: no method `.to_owned` on `Ty`
+    .None => emela.types.UNIT.clone()
+}
+```
+
+The view returned by `get_view` / `Signatures.get` needs `.to_owned()` (its `.clone()` is the same
+view), but a field read through that view is typed as an owned `Ty` / `Vec<T>` and refuses
+`.to_owned()`; it takes `.clone()`. And `d.to_owned().head` passed to `Vec.push` is refused as a
+view (`convention_mismatch`) until the owned copy is bound by `let` first. Workaround: `.clone()`
+on every field reached through a view, `.to_owned()` only on the view itself, and a `let` before
+taking a field of the copy.
+
+### A borrowing `for` over a local `Vec` of owned copies, then a `mut` call
+
+```blood
+let heads: Vec<emela.types.ImplHead> = []       // filled with `h.to_owned()` from `cx.types`
+for head in heads {
+    let pattern = cx.ty(head.self_ty)            // LenderKilled at the `for`
+}
+```
+
+The elements are owned copies and `cx.ty` does not touch `heads`, yet the loop is refused.
+Workaround: `for head in move heads` (the vector is not used afterwards).
+
+### Every HIR item is copied before lowering it
+
+The Rust `Lowerer` copies `self.hir` (a `&'a Program`) into a local and matches on its items while
+calling `&mut self` methods. Here `cx.hir.item(def)` is a loan of `cx`, so `define_fn` copies the
+whole item (`i.to_owned()`) and the type-reading methods copy the parts of a signature
+(`f.view().params.clone()`, `sig.scheme.ty.clone()`) before calling `cx.ty`. `Lowerer.expr_ty`
+returns a copy of the type for the same reason. Workaround: the copies; the IR is the same.
+
+## Group mono: `mono/`
+
+What got in the way while porting `mono.rs` and `mono/{capability,derive,debug}.rs` to Blood
+v0.0.19. Newest last.
+
+### A view read through a `view` field borrows the whole struct
+
+```blood
+pub struct S { m: view M, out: Vec<u64> }
+
+pub fn S.direct(mut s: S, i: u64) -> u64 {
+    let f = s.m.fns[i]        // a view into the module `s.m` views
+    let n = s.bump(f.tp)      // LenderKilled: lender was overwritten or dropped while a loan was live
+    n + f.params.len()
+}
+```
+
+The Rust pass reads the input (`self.m`, a shared reference) while it writes the output
+(`self.out`) all the time; in Blood a view taken through `mono.m` is a loan on `mono`, so any
+`mut mono` call ends it. Workaround: copy the scalars and small vectors the function needs
+before it changes `mono` (`Mono.target`, `Mono.effect`, `Mono.root`, `Mono.bind`), and walk an
+old body through the input passed as a separate parameter from the entry
+(`Mono.run(m)`, `Mono.define(m, ..)`), which is not a loan on `mono`.
+
+### Forwarding `s.m` as a parameter is refused once the callee is in a recursive cycle
+
+```blood
+pub fn Mono.target(mut mono: Mono, f: FnId, args: [TypeId]) -> Target {
+    mono.target_in(mono.m, f, args)   // aliased_call_arguments: argument 2 uses the same place argument 1 lends `mut`
+}
+```
+
+The same wrapper over a callee that calls nothing back (`S.with_m(s.m, i)` in a scratch package,
+or `root_type_args`) passes. `target`, `effect`, `bind`, `root` and `define` reach themselves
+through `emela.core.subst_type` → `TypeStore.map_effect` → `Mono.effect` → ..., and there the
+checker assumes the parameter may reach `mono`. Workaround: copies, as above.
+
+### No `mut` borrow in a struct, so no short-lived substitution stores
+
+Rust substitutes through `Subst { mono: &mut Mono, args }` and `KeySubst`, which differ in one
+`TypeStore` method, and capability's `InstanceSubst { finder: &mut Finder, args }`. Workaround:
+`Mono` and `Finder` are the `TypeStore` themselves, with the substitution's type arguments in a
+field (`subst_args`, and `subst_key` for which of the two Rust stores it stands for), saved and
+restored around each `subst_type` because substitutions nest (`map_effect` substitutes the
+effect's own type arguments).
+
+### `str` slices: `.to_owned()` is refused, a returned slice is a view
+
+`text[start..].to_owned()` is `dot_call` refused (slicing a `str` without a `view str`
+annotation already gives a `str`), but returning `rest[..end]` from a function is
+`view_escapes`. Workaround: `rest[..end].clone()` at the return.
+
+## Group tests-c: `tests/reduce`
+
+What got in the way while porting `crates/emela-core/tests/reduce/*.rs` (the integration tests of
+the reduction rules) to Blood v0.0.19. Newest last.
+
+### A `"""` block string ends without the last newline
+
+Almost every test program in Rust is `"\` + lines + `}\n"`, so it ends with a newline. A block
+string drops the newline before the closer:
+
+```blood
+let s = """
+    fn main() {}
+    """
+assert s == "fn main() {}"      // not "fn main() {}\n"
+```
+
+Workaround: an empty line before the closing `"""`. Block strings also process escapes and `$`, so
+an Emela string escape in a test program is written `\\r\\n`, and `$` is `$$`. A script compared
+every multi-line program of the Rust files with the Blood block strings after these rules; all
+matched.
+
+### A `str` slice split into parts cannot leave the function
+
+```blood
+priv fn body_of(ir: str, name: str) -> str {
+    let start = ..
+    ir[start..].split("\n\n").get_cloned(0) ?? ""   // view_escapes: borrows `ir`
+}
+```
+
+`ir.split(..).get_cloned(1)` on the parameter itself is accepted; only the slice is refused.
+Workaround: `let rest: str = ir[start..].clone()` first, then split `rest`.
+
+### `assert` takes no message
+
+The Rust tests attach the dump or the `Stats` to every check (`assert!(main.contains(..), "{ir}")`).
+A Blood `assert` shows the two sides of a failed `==`, but a failed `main.contains(..)` or
+`stats.zeta > 0` shows neither the dump nor the counters. Once lowering is merged, a failing test
+here has to be rerun with a `dbg(ir)` added by hand. Workaround: none; the messages are dropped and
+a comment states what a bare `assert false` (the Rust `panic!`/`expect` helpers) means.
+
+### Closures kept in a local or an array
+
+The Rust tests build a node twice with `let tuple = || Expr::Tuple(..)`, and
+`each_implemented_rule_can_be_turned_off` keeps seven `fn(&mut Rules)` closures in an array; the
+ceval test helper `count(e, pred: &dyn Fn(&Expr) -> bool)` passes its predicate on through the
+recursion. None of these is possible (closures are second-class, and a closure cannot call the
+function that passed it). Workaround: a `priv fn` per closure (`held_tuple`, `times_two`), an enum of
+the cases with a function that applies one (`TurnOff` / `turn_off`), and an enum of the two
+predicates the tests use (`Node.Div`, `Node.Dbg`).
+
+### No `const` of a struct built from a function call
+
+`const ZETA: Rules = Rules { zeta: true, ..Rules::none() }` and the `const PROGRAM: &[(&str, &str)]`
+inputs have no counterpart. Workaround: a `priv fn zeta() -> emela.core.opt.Rules` (and
+`priv fn program() -> Vec<(str, str)>`) called where the constant was named.
+
+## Group tests-b: `tests/analysis/{effect,properties}`, `tests/fusion/*`
+
+What got in the way while porting the integration tests of the effect analysis, the analysis
+properties and the fusion laws. Newest last.
+
+### A `"""` block string has no final newline
+
+The Rust fixtures are `"\` strings that end with a newline. A block string drops the newline
+before its closing `"""`:
+
+```blood
+let s = """
+    fn a() {}
+    """
+assert s == "fn a() {}"   // passes; "fn a() {}\n" does not
+```
+
+Workaround: an empty line before the closing `"""` keeps the final newline, so the source is the
+Rust one byte for byte.
+
+### A tuple literal cannot take a read parameter
+
+`lower_files([("main.emel", source)])` inside `fn module(source: str)` is `moved_read_param`: the
+tuple owns its fields. Workaround: `source.clone()` in the tuple.
+
+### `match try f() { .. }` is a syntax error
+
+`match try name.find("$$") {` stops the load with "expected a newline or ';'". Workaround:
+`match (try name.find("$$")) {`.
+
+### Only a test can provide `std.sys.Host`
+
+A helper that wraps the file reads of the cases (`provide { std.sys.Host } { try cases() }`) is
+refused with `service_wiring` ("only a program root grants it"). The Rust tests `include_str!`
+the driver's programs, so there is no I/O at all. Workaround: the helper declares
+`needs { std.sys.Fs }` and every test that uses it writes
+`let all_cases = provide { std.sys.Host } { cases()? }` itself.

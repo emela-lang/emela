@@ -1,0 +1,263 @@
+/// Local fns (`[fn.local]`), lowered by lambda lifting.
+///
+/// A local fn becomes a function of the module at its declaration. What its body refers to from
+/// the enclosing scopes becomes leading parameters:
+///
+/// the HIR locals of the enclosing scopes that the body refers to (its captures), in the order of
+/// their first reference, and the captures of the local fns the body refers to. The `with`s that
+/// enclose the declaration provide nothing to the body: the side that calls the local fn passes
+/// its R in the evidence table (`[effect.with]`).
+///
+/// Its declared parameters follow, and the evidence table last when its R needs one, as for a
+/// lambda. Every captured local is bound before the declaration and is immutable (`[fn.block]`),
+/// so a call anywhere in the block can pass the same values: a call by name becomes a direct call
+/// with them prepended, and the name used as a value becomes a lambda that makes that call. A self
+/// tail call is then a direct self tail call, which `emela.core.tail.loopify` turns into a loop,
+/// so `[fn.loop]` holds with nothing else. A call inside the body to the enclosing function calls
+/// another function, so it is never a call to itself.
+///
+/// The lifted function has the type parameters of the enclosing function or handler, in the same
+/// order, and is called with them as its type arguments. Its types are lowered while the enclosing
+/// definition is still the current one, so type variables generalized there become the same
+/// `Type.Param`s. Each copy of the enclosing function (suspending copies) lifts its own.
+///
+/// [[emela.core.lower.Lifted]] itself is in `lower.blood`, with the other shared types.
+namespace emela.core.lower
+
+/// Lifts the local fn at its declaration (`Lowerer.local_fns`).
+pub fn Lowerer.local_fn(mut cx: Lowerer, f: emela.resolve.hir.LocalFn) {
+    let .Some(ty) = cx.types.locals.get(f.local) else {
+        cx.report("local function without a type", f.span)
+        return
+    }
+    let fn_ty: emela.types.FnTy = match ty {
+        .Fn(b) => b.get()
+        _ => {
+            cx.report("local function without a type", f.span)
+            return
+        }
+    }
+    let captures: Vec<emela.resolve.hir.LocalId> = []
+    let seen: Set<emela.resolve.hir.LocalId> = Set.new()
+    cx.captures(f.body, mut captures, mut seen)
+    let (type_params, set_params) = cx.enclosing_type_params()
+    let ty_args: Vec<emela.core.TypeId> = []
+    for i in 0..type_params {
+        let param = cx.module.type_param(i)
+        if set_params.contains(i) {
+            let summary = emela.core.SetSummary { fails: false, suspends: false, ev: false, params: [param] }
+            ty_args.push(cx.module.intern(.Set(summary)))
+        } else {
+            ty_args.push(param)
+        }
+    }
+    // Called directly by its name, as a top-level fn is: it takes the table only when its R needs
+    // it. Used as a value, it is wrapped in a lambda that takes it (`Lowerer.lifted_value`).
+    let takes_ev = cx.row_needs_ev(fn_ty.uses)
+    let call = Call { fails: !fn_ty.fails.is_empty(), suspends: cx.ty_suspends(ty) }
+    let own_name = cx.hir.local(f.local).name.clone()
+    let name = cx.lifted_name(own_name)
+    let id = cx.module.declare(name, false)
+    cx.module.functions[id.index()].suspends = call.suspends
+    cx.local_fns.insert(f.local, Lifted { f: id, captures: captures.clone(), ty_args, call, takes_ev })
+
+    // The body sees the captures as the lifted function's parameters.
+    let params: Vec<emela.core.Local> = []
+    let outer_locals: Vec<(emela.resolve.hir.LocalId, emela.core.Local)> = []
+    for l in captures {
+        let .Some(outer) = cx.locals.get(l) else {
+            assert false
+            continue
+        }
+        let hint = cx.module.locals[outer.index()].hint.clone()
+        let local_ty = cx.module.locals[outer.index()].ty
+        let p = cx.module.local(hint, local_ty)
+        params.push(p)
+        outer_locals.push((l, outer))
+        cx.locals.insert(l, p)
+    }
+    let outer_bound = std.mem.take(mut cx.bound)
+    for p in f.sig.params {
+        params.push(cx.local(p.local))
+    }
+    let outer_ev = cx.ev
+    let outer_name = std.mem.replace(mut cx.fn_name, name)
+    let body = if takes_ev {
+        let p = cx.ev_local()
+        params.push(p)
+        cx.body_with_ev(p, f.body)
+    } else {
+        // An empty R needs no table: nothing in the body looks one up, and a `with` in it starts
+        // from an empty one.
+        cx.ev = .None
+        cx.expr(f.body)
+    }
+    cx.fn_name = outer_name
+    cx.ev = outer_ev
+    cx.bound = outer_bound
+    for entry in outer_locals {
+        cx.locals.insert(entry.0, entry.1)
+    }
+
+    let ret = cx.ty(fn_ty.ret)
+    cx.module.define(id, params, ret, body)
+    let sets = cx.fn_sets(fn_ty.fails, fn_ty.uses)
+    let i = id.index()
+    cx.module.functions[i].type_params = type_params
+    cx.module.functions[i].set_params = set_params
+    cx.module.functions[i].fails = call.fails
+    cx.module.functions[i].sets = sets
+}
+
+/// The local fn that `res` names, if it is one lifted in the function being lowered.
+pub fn Lowerer.lifted(cx: Lowerer, res: emela.resolve.hir.Res) -> Option<Lifted> {
+    match res {
+        .Local(l) => match cx.local_fns.get_view(l) {
+            .Some(lifted) => .Some(lifted.to_owned())
+            .None => .None
+        }
+        _ => .None
+    }
+}
+
+/// A call of a lifted local fn by its name: a direct call with the captures first.
+pub fn Lowerer.lifted_target(mut cx: Lowerer, lifted: Lifted) -> Target {
+    let captures = cx.capture_args(lifted)
+    let ev: Option<emela.core.Expr> = if lifted.takes_ev { .Some(cx.ev_arg()) } else { .None }
+    .Lifted { f: lifted.f, ty_args: lifted.ty_args.clone(), call: lifted.call, captures, ev }
+}
+
+/// A lifted local fn used as a value (`[fn.decl]`): a lambda that calls it. `id` is the reference,
+/// whose type is the function value's.
+pub fn Lowerer.lifted_value(mut cx: Lowerer, id: emela.resolve.hir.ExprId, lifted: Lifted) -> emela.core.Expr {
+    let ty = cx.expr_ty(id)
+    let param_tys: Vec<emela.types.Ty> = match ty {
+        .Fn(f) => f.view().params.clone()
+        _ => {
+            // A local fn has a function type.
+            assert false
+            []
+        }
+    }
+    let params: Vec<emela.core.Local> = []
+    for t in param_tys {
+        let param_ty = cx.ty(t)
+        params.push(cx.module.local("x", param_ty))
+    }
+    // A function value takes the evidence table (`ty_takes_ev`), and passes it on when the lifted
+    // function takes it.
+    let ev = cx.ev_local()
+    let args = cx.capture_args(lifted)
+    for p in params {
+        args.push(.Var(p))
+    }
+    if lifted.takes_ev {
+        args.push(.Var(ev))
+    }
+    params.push(ev)
+    let value_ty = cx.ty(ty)
+    let call: emela.core.Expr = .Call {
+        callee: .Direct { f: lifted.f, ty_args: lifted.ty_args.clone() },
+        args,
+        fails: lifted.call.fails,
+        suspends: lifted.call.suspends,
+    }
+    .Lambda { params, ty: value_ty, body: call, suspends: lifted.call.suspends }
+}
+
+/// The values of the captures of `lifted`, at a call in its scope.
+priv fn Lowerer.capture_args(cx: Lowerer, lifted: Lifted) -> Vec<emela.core.Expr> {
+    let out: Vec<emela.core.Expr> = []
+    for l in lifted.captures {
+        let .Some(local) = cx.locals.get(l) else {
+            assert false
+            continue
+        }
+        out.push(.Var(local))
+    }
+    out
+}
+
+/// The body of a function or lambda that takes the evidence table `p`: the table its caller passes
+/// is the body's table (`[effect.with]`). `Lowerer.bound` is empty here.
+pub fn Lowerer.body_with_ev(mut cx: Lowerer, p: emela.core.Local, body: emela.resolve.hir.ExprId) -> emela.core.Expr {
+    let outer = cx.ev
+    cx.ev = .Some(p)
+    let lowered = cx.expr(body)
+    cx.ev = outer
+    lowered
+}
+
+/// Adds to `out` the HIR locals of the enclosing scopes that `expr` refers to: those already
+/// lowered (bound before the declaration), and the captures of the lifted local fns it refers to.
+/// Locals bound inside `expr` are lowered later, so they are not in `Lowerer.locals` yet.
+///
+/// `seen` is a Rust `FxHashSet` that is only looked up.
+priv fn Lowerer.captures(cx: Lowerer, expr: emela.resolve.hir.ExprId, mut out: Vec<emela.resolve.hir.LocalId>, mut seen: Set<emela.resolve.hir.LocalId>) {
+    if cx.hir.expr(expr).kind is .Path(.Local(l)) {
+        let refs: Vec<emela.resolve.hir.LocalId> = match cx.local_fns.get_view(l) {
+            .Some(lifted) => lifted.captures.clone()
+            .None => if cx.locals.contains(l) { [l] } else { [] }
+        }
+        for r in refs {
+            if seen.insert(r) {
+                out.push(r)
+            }
+        }
+    }
+    for child in cx.hir.child_exprs(expr) {
+        cx.captures(child, mut out, mut seen)
+    }
+}
+
+/// The number of type parameters of the definition being lowered and the indices of the set ones,
+/// which a local fn in it shares. Fns and handlers have type parameters. Those of a handler (for
+/// an inner handler, its outer handler's) are the type parameters of all its IR functions, so they
+/// are shared by the local fns in its init, release and operations, and are never sets
+/// (`[effect.handler]`).
+priv fn Lowerer.enclosing_type_params(mut cx: Lowerer) -> (u64, Vec<u64>) {
+    let .Some(def) = cx.current_def else {
+        return (0, [])
+    }
+    if cx.hir.item(def) is .Some(.Handler(_)) {
+        return (cx.handler_type_params(def), [])
+    }
+    let item_is_fn = cx.hir.item(def) is .Some(.Fn(_)) | .Some(.TraitFn(_))
+    let is_fn = item_is_fn || cx.hir.def(def).kind is .TraitFn | .ImplFn
+    if !is_fn {
+        return (0, [])
+    }
+    let (_, n, sets) = cx.signature(def)
+    (n, sets)
+}
+
+/// A name for a lifted local fn, unique in the module: the enclosing function's name, `$` and its
+/// own name (`$` never appears in Emela names).
+priv fn Lowerer.lifted_name(cx: Lowerer, name: str) -> str {
+    let base = cx.fn_name.clone()
+    base.push("$$")
+    base.push(name)
+    if !lifted_name_taken(cx.module, base) {
+        return base
+    }
+    let i: u64 = 2
+    loop {
+        let candidate = base.clone()
+        candidate.push("$$")
+        std.text.push_u64(mut candidate, i)
+        if !lifted_name_taken(cx.module, candidate) {
+            return candidate
+        }
+        i += 1
+    }
+}
+
+/// Whether a function of `m` is named `n` (the Rust closure `taken` of `lifted_name`).
+priv fn lifted_name_taken(m: emela.core.Module, n: str) -> bool {
+    for f in m.functions {
+        if f.name == n {
+            return true
+        }
+    }
+    false
+}

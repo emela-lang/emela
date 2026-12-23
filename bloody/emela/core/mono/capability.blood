@@ -1,0 +1,382 @@
+/// Type parameters for the capabilities in the fields of generic enums.
+///
+/// An enum keeps its generic definition in the output, and a use of it carries its type arguments
+/// (`Type.Enum(id, args)`), from which the type of a field is read by substitution. That does
+/// not work for a field of type `use Cell[T]` (`[effect.use]`), as in `type Held[T](cell: use
+/// Cell[T])` or in the state of `handler Forward[T](inner: use Cell[T])`: the capability type
+/// names an effect instance (`Type.Handler`), and the instance of the definition (`Cell[A]`) is
+/// not one of the output.
+///
+/// So the output's definition gets a type parameter for each such capability type in its fields,
+/// after its own (`Held[A, B](B)`), and each use passes the instance for its type arguments
+/// (`Held[Int, use Cell[Int]]`, `Mono.with_caps`). Capability types that a field reaches through
+/// another enum (`type Outer[T](held: Held[T])`) are parameters of the outer enum too, which
+/// passes them on.
+///
+/// This module finds those capability types and rewrites the field types, still in terms of the
+/// effects of the input ([[emela.core.mono.cap_params]]).
+namespace emela.core.mono
+
+/// How many times a capability type may be passed on through the same enum. An enum that contains
+/// itself at other type arguments (`Nest[List[T]]` in `Nest[T]`) needs an instance for each level,
+/// which has no end.
+priv const MAX_REPEATS: u64 = 8
+/// The most capability types of one enum, for the same reason.
+priv const MAX_CAPS: u64 = 256
+
+/// The enums that get type parameters for capabilities.
+pub struct CapParams {
+    /// The input, whose effects and types are extended with the instances found here
+    /// (`Cell[List[A]]` for a field `Held[List[T]]`). Its enums are as they were.
+    pub module: emela.core.Module
+    /// An `FxHashMap` in Rust; only looked up, and iterated where the order does not matter.
+    pub enums: Map<emela.core.EnumId, CapEnum>
+}
+
+pub struct CapEnum {
+    /// The capability type that each new type parameter stands for, in terms of the enum's own.
+    pub caps: Vec<emela.core.TypeId>
+    /// The field types by variant, with the new type parameters.
+    pub fields: Vec<Vec<emela.core.TypeId>>
+}
+
+/// Finds the enums of `m` with a capability type that mentions a type parameter in their fields.
+/// `None` if there are none.
+///
+/// An enum that would need type parameters without end (`MAX_REPEATS`) is left out: its field
+/// types stay as they are, which the verifier reports.
+pub fn cap_params(m: emela.core.Module) -> Option<CapParams> {
+    if !has_direct_cap(m) {
+        return .None
+    }
+    let finder = Finder.new(m.clone())
+    finder.find()
+    let ids: Vec<emela.core.EnumId> = []
+    for i in 0..finder.m.enums.len() {
+        let id = emela.core.EnumId.from_index(i)
+        if finder.caps.get_view(id) is .Some(c) && !c.is_empty() {
+            ids.push(id)
+        }
+    }
+    let enums: Map<emela.core.EnumId, CapEnum> = Map.new()
+    for id in ids {
+        let fields: Vec<Vec<emela.core.TypeId>> = []
+        for tys in finder.fields(id) {
+            let row: Vec<emela.core.TypeId> = []
+            for t in tys {
+                row.push(finder.rewrite(id, t))
+            }
+            fields.push(row)
+        }
+        let caps: Vec<emela.core.TypeId> = []
+        for c in finder.caps_of(id) {
+            caps.push(c.ty)
+        }
+        enums.insert(id, CapEnum { caps, fields })
+    }
+    let module = std.mem.replace(mut finder.m, emela.core.Module.new())
+    .Some(CapParams { module, enums })
+}
+
+/// Whether a field of an enum of `m` mentions a capability type of a generic effect instance.
+priv fn has_direct_cap(m: emela.core.Module) -> bool {
+    for e in m.enums {
+        for v in e.variants {
+            for t in v.tys {
+                if has_generic_cap(m, t) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether the effect mentions a type parameter.
+priv fn is_generic(m: emela.core.Module, e: emela.core.EffectId) -> bool {
+    for t in m.effects[e.index()].args {
+        if m.types.has_param(t) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `ty` mentions a capability type of a generic effect instance.
+priv fn has_generic_cap(m: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    match m.ty(ty) {
+        .Handler(e) => is_generic(m, e)
+        .Tuple(ts) | .Enum(_, ts) => any_generic_cap(m, ts)
+        .List(t) | .Array(t) | .Cell(t) => has_generic_cap(m, t)
+        .Fn(f) => any_generic_cap(m, f.params) || has_generic_cap(m, f.ret)
+        _ => false
+    }
+}
+
+priv fn any_generic_cap(m: emela.core.Module, tys: [emela.core.TypeId]) -> bool {
+    for t in tys {
+        if has_generic_cap(m, t) {
+            return true
+        }
+    }
+    false
+}
+
+/// A capability type found for an enum.
+priv struct Cap {
+    ty: emela.core.TypeId
+    /// The enums it was passed on through, from the one with the field of that type.
+    path: Vec<emela.core.EnumId>
+}
+
+/// The search for capability types. It is the [[emela.core.TypeStore]] of the substitutions it
+/// makes (`InstanceSubst` in Rust, which borrows it mutably), with their type arguments in
+/// `subst_args`.
+priv struct Finder {
+    m: emela.core.Module
+    /// The effect instance for a declaration and erased type arguments: lowering makes one per
+    /// definition that mentions it, and here those of an enum are one.
+    instances: Map<(str, Vec<emela.core.TypeId>), emela.core.EffectId>
+    caps: Map<emela.core.EnumId, Vec<Cap>>
+    /// The enums that would need type parameters without end.
+    endless: Set<emela.core.EnumId>
+    /// The type arguments of the substitution in progress (`InstanceSubst.args` in Rust).
+    subst_args: Vec<emela.core.TypeId>
+}
+
+priv fn Finder.new(move m: emela.core.Module) -> Finder {
+    let instances: Map<(str, Vec<emela.core.TypeId>), emela.core.EffectId> = Map.new()
+    for i in 0..m.effects.len() {
+        let key = (m.effects[i].decl.clone(), m.effects[i].args.clone())
+        if !instances.contains(key) {
+            instances.insert(key, emela.core.EffectId.from_index(i))
+        }
+    }
+    Finder { m, instances, caps: Map.new(), endless: Set.new(), subst_args: [] }
+}
+
+priv fn Finder.fields(f: Finder, id: emela.core.EnumId) -> Vec<Vec<emela.core.TypeId>> {
+    let out: Vec<Vec<emela.core.TypeId>> = []
+    for v in f.m.enums[id.index()].variants {
+        out.push(v.tys.clone())
+    }
+    out
+}
+
+/// The capability types found for `id` so far (a copy; none if it has no entry).
+priv fn Finder.caps_of(f: Finder, id: emela.core.EnumId) -> Vec<Cap> {
+    f.caps.get_cloned(id) ?? []
+}
+
+/// Collects the capability types of every enum until no enum gets a new one.
+priv fn Finder.find(mut f: Finder) {
+    let n = f.m.enums.len()
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..n {
+            let id = emela.core.EnumId.from_index(i)
+            for tys in f.fields(id) {
+                for ty in tys {
+                    if f.collect(id, ty) {
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Adds the capability types that `ty`, in a field of `id`, mentions.
+priv fn Finder.collect(mut f: Finder, id: emela.core.EnumId, ty: emela.core.TypeId) -> bool {
+    match f.m.ty(ty).to_owned() {
+        .Handler(e) => {
+            let cap = f.canonical(e)
+            f.add(id, Cap { ty: cap, path: [id] })
+        }
+        .Tuple(ts) => f.collect_all(id, ts)
+        .List(t) | .Array(t) | .Cell(t) => f.collect(id, t)
+        .Fn(func) => {
+            // Both sides, as Rust's non-short-circuiting `|`.
+            let params = f.collect_all(id, func.params)
+            let ret = f.collect(id, func.ret)
+            params || ret
+        }
+        .Enum(inner, args) => {
+            let changed = f.collect_all(id, args)
+            for cap in f.caps_of(inner) {
+                let t = f.subst(cap.ty, args)
+                let path = cap.path.clone()
+                path.push(id)
+                if f.add(id, Cap { ty: t, path }) {
+                    changed = true
+                }
+            }
+            changed
+        }
+        _ => false
+    }
+}
+
+priv fn Finder.collect_all(mut f: Finder, id: emela.core.EnumId, tys: [emela.core.TypeId]) -> bool {
+    let changed = false
+    for t in tys {
+        if f.collect(id, t) {
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn Finder.add(mut f: Finder, id: emela.core.EnumId, move cap: Cap) -> bool {
+    if !has_generic_cap(f.m, cap.ty) || f.endless.contains(id) {
+        return false
+    }
+    let caps = f.caps.take_or(id, [])
+    for c in caps {
+        if c.ty == cap.ty {
+            f.caps.insert(id, caps)
+            return false
+        }
+    }
+    let repeats: u64 = 0
+    for e in cap.path {
+        if e == id {
+            repeats += 1
+        }
+    }
+    if repeats > MAX_REPEATS || caps.len() == MAX_CAPS {
+        caps.clear()
+        let _ = f.endless.insert(id)
+    } else {
+        caps.push(cap)
+    }
+    f.caps.insert(id, caps)
+    true
+}
+
+/// The field type `ty` of `id` with the new type parameters: `Type.Param` for each capability
+/// type that has one, and the type arguments for those of the enums inside.
+priv fn Finder.rewrite(mut f: Finder, id: emela.core.EnumId, ty: emela.core.TypeId) -> emela.core.TypeId {
+    let new: emela.core.Type = match f.m.ty(ty).to_owned() {
+        .Handler(e) => {
+            let cap = f.canonical(e)
+            let own = f.m.enums[id.index()].params
+            let caps = f.caps_of(id)
+            let found: Option<u64> = .None
+            for i in 0..caps.len() {
+                if caps[i].ty == cap {
+                    found = .Some(i)
+                    break
+                }
+            }
+            match found {
+                .Some(i) => emela.core.Type.Param(own + i)
+                .None => return ty
+            }
+        }
+        .Tuple(ts) => emela.core.Type.Tuple(f.rewrite_all(id, ts))
+        .List(t) => emela.core.Type.List(f.rewrite(id, t))
+        .Array(t) => emela.core.Type.Array(f.rewrite(id, t))
+        .Cell(t) => emela.core.Type.Cell(f.rewrite(id, t))
+        .Fn(func) => {
+            let params = f.rewrite_all(id, func.params)
+            let ret = f.rewrite(id, func.ret)
+            emela.core.Type.Fn(emela.core.FnType { params, ret, ..func })
+        }
+        .Enum(inner, args) => {
+            let new_args = f.rewrite_all(id, args)
+            for cap in f.caps_of(inner) {
+                let instance = f.subst(cap.ty, args)
+                new_args.push(f.rewrite(id, instance))
+            }
+            emela.core.Type.Enum(inner, new_args)
+        }
+        _ => return ty
+    }
+    f.m.intern(move new)
+}
+
+priv fn Finder.rewrite_all(mut f: Finder, id: emela.core.EnumId, tys: [emela.core.TypeId]) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = []
+    for t in tys {
+        out.push(f.rewrite(id, t))
+    }
+    out
+}
+
+/// Substitution of an enum's type arguments in a field type, in terms of the type parameters of
+/// the enum that has the field.
+priv fn Finder.subst(mut f: Finder, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
+    let saved = std.mem.replace(mut f.subst_args, args.to_vec())
+    let t = emela.core.subst_type(mut f, ty, args)
+    f.subst_args = saved
+    t
+}
+
+/// The capability type of `e`, the same for every instance with its declaration and type
+/// arguments.
+priv fn Finder.canonical(mut f: Finder, e: emela.core.EffectId) -> emela.core.TypeId {
+    let key = (f.m.effects[e.index()].decl.clone(), f.m.effects[e.index()].args.clone())
+    let id = f.instances.lookup(key) ?? e
+    f.m.handler(id)
+}
+
+/// The instance of `e` for the type arguments `args`.
+priv fn Finder.instance(mut f: Finder, e: emela.core.EffectId, args: [emela.core.TypeId]) -> emela.core.EffectId {
+    if !is_generic(f.m, e) {
+        return e
+    }
+    let def = f.m.effects[e.index()].clone()
+    let new_args: Vec<emela.core.TypeId> = []
+    for t in def.args {
+        let substituted = f.subst(t, args)
+        new_args.push(f.m.types.erase_sets(substituted))
+    }
+    let key = (def.decl.clone(), new_args.clone())
+    if f.instances.lookup(key) is .Some(id) {
+        return id
+    }
+    let names: Vec<str> = []
+    for t in new_args {
+        names.push(emela.core.type_name(f.m, f.m.types, t))
+    }
+    // Added before its operations, whose types might mention the effect itself.
+    let id = f.m.add_effect(emela.core.EffectDef {
+        name: "${def.decl}[${std.text.join(names, ", ")}]"
+        args: new_args
+        ops: []
+        ..def.clone()
+    })
+    f.instances.insert(key, id)
+    let ops = def.ops.clone()
+    for op in mut ops {
+        // An operation's own type parameters (only in built-in effects) stay.
+        let a: Vec<emela.core.TypeId> = if op.type_params == 0 { args.to_vec() } else { [] }
+        let params: Vec<emela.core.TypeId> = []
+        for p in op.params {
+            params.push(f.subst(p, a))
+        }
+        op.params = params
+        op.ret = f.subst(op.ret, a)
+    }
+    f.m.effects[id.index()].ops = ops
+    id
+}
+
+impl emela.core.TypeStore for Finder {
+    fn type_at(s: Self, ty: emela.core.TypeId) -> emela.core.Type { s.m.types.ty(ty).to_owned() }
+
+    fn type_has_param(s: Self, ty: emela.core.TypeId) -> bool { s.m.types.has_param(ty) }
+
+    fn intern_type(mut s: Self, move ty: emela.core.Type) -> emela.core.TypeId { s.m.intern(move ty) }
+
+    fn may_change(mut s: Self, ty: emela.core.TypeId) -> bool {
+        s.m.types.has_param(ty) || has_generic_cap(s.m, ty)
+    }
+
+    fn map_effect(mut s: Self, effect: emela.core.EffectId) -> emela.core.EffectId {
+        let args = s.subst_args.clone()
+        s.instance(effect, args)
+    }
+}

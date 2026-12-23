@@ -1,0 +1,42 @@
+/// The tests of `lower/builtin_impls.rs`.
+namespace emela.core.lower
+
+/// The set is exactly the primitive types plus `()`, the types whose Show is interpolation.
+test "the_builtin_show_types_are_the_primitives_and_unit" {
+    for (ty, _) in emela.core.builtin_show_types() {
+        assert emela.core.has_builtin_show(ty)
+    }
+    let m = emela.core.Module.new()
+    let tuple = m.intern(emela.core.Type.Tuple([emela.core.TypeId.INT]))
+    let others: Vec<emela.core.TypeId> = [
+        emela.core.TypeId.NEVER,
+        emela.core.TypeId.EVIDENCE,
+        emela.core.TypeId.FIBER_SCOPE,
+        emela.core.TypeId.ANY,
+        emela.core.TypeId.BYTES,
+        tuple,
+    ]
+    for ty in others {
+        assert !emela.core.has_builtin_show(ty)
+    }
+}
+
+/// Show's dispatch has one impl per type of the set and no other built-in impl.
+test "show_impls_cover_the_builtin_show_types" {
+    let m = emela.core.Module.new()
+    let show = m.declare("Show.show", false)
+    m.define(show, [], emela.core.TypeId.UNIT, emela.core.Expr.Lit(.Unit))
+    m.dispatch.insert(show, emela.core.Dispatch.new())
+    add(mut m, emela.core.PreludeTraits { eq: .None, compare: .None, show: .Some(show) })
+    let types: Vec<emela.core.TypeId> = []
+    if m.dispatch.get_view(show) is .Some(d) {
+        for (ty, _) in d.impls {
+            types.push(ty)
+        }
+    }
+    let expected: Vec<emela.core.TypeId> = []
+    for (ty, _) in emela.core.builtin_show_types() {
+        expected.push(ty)
+    }
+    assert types == expected
+}

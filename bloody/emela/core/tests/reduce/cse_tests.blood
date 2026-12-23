@@ -1,0 +1,398 @@
+/// Tests for common subexpression elimination (`emela.core.opt.reduce.cse`), from
+/// `crates/emela-core/tests/reduce/cse.rs`.
+///
+/// The rule merges two occurrences of a pure computation in one straight-line `let` chain. The
+/// interesting half is what it must leave alone: a call, a division, a value whose type carries a
+/// finalizer, and an occurrence on the other side of a branch, loop or lambda. The rule is off in
+/// `Rules.default` for now, so every test turns on only `cse` with
+/// [[emela.core.tests.support.lower_files_with_rules]] or a hand-built module.
+///
+/// The observable behaviour is checked by the differential harness; the tests here fix the shape
+/// the rule leaves behind and the deopt decisions.
+namespace emela.core.tests.reduce.cse
+
+/// Only CSE is on: no other reduction rule may do part of what a test asserts.
+priv fn cse() -> emela.core.opt.Rules {
+    emela.core.opt.Rules { cse: true, ..emela.core.opt.Rules.none() }
+}
+
+/// The part of the dump for the function whose header starts with `header`.
+///
+/// The dump writes the entry as `export fn main(…)`, so the header includes `export `.
+priv fn function(ir: str, header: str) -> str {
+    // The dump has `header`.
+    let .Some(start) = (try ir.find(header)).ok() else {
+        assert false
+        return ""
+    }
+    let rest: str = ir[start..].clone()
+    let end = rest.len()
+    if (try rest.find("\nfn ")).ok() is .Some(at) {
+        end = std.num.min(end, at)
+    }
+    if (try rest.find("\nexport fn ")).ok() is .Some(at) {
+        end = std.num.min(end, at)
+    }
+    rest[..end].clone()
+}
+
+/// Where `needle` first occurs in `s`, which must contain it.
+priv fn position(s: str, needle: str) -> u64 {
+    let .Some(at) = (try s.find(needle)).ok() else {
+        assert false
+        return 0
+    }
+    at
+}
+
+/// How often `needle` occurs in the body of `header`.
+priv fn count_in(ir: str, header: str, needle: str) -> u64 {
+    std.text.count(function(ir, header), needle)
+}
+
+/// Lowers `source` with only CSE on.
+priv fn with_cse(source: str) -> (emela.core.Module, emela.core.opt.Stats) {
+    emela.core.tests.support.lower_files_with_rules([("main.emel", source.clone())], cse())
+}
+
+/// Lowers `source` with every reduction rule off.
+priv fn without_cse(source: str) -> (emela.core.Module, emela.core.opt.Stats) {
+    emela.core.tests.support.lower_files_with_rules([("main.emel", source.clone())], emela.core.opt.Rules.none())
+}
+
+/// A `let` of `value` into `var`, whose body is `body`.
+priv fn let_(var: emela.core.Local, move value: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Expr {
+    .Let { var, value, body }
+}
+
+/// Runs only CSE on a hand-built module.
+priv fn run_cse(mut m: emela.core.Module) -> emela.core.opt.Stats {
+    emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: cse(), laws: emela.core.opt.fusion.Laws.none() })
+}
+
+/// `(p, 1)`: the tuple of `a_finalizer_bearing_tuple_is_not_merged`. (A closure in the Rust test.)
+priv fn held_tuple(param: emela.core.Local) -> emela.core.Expr {
+    .Tuple([.Var(param), .Lit(.Int(1))])
+}
+
+/// `Record(p, 1).value`: the field read of
+/// `a_plain_field_read_of_a_finalizer_bearing_constructor_is_not_merged`. (A closure in the Rust
+/// test.)
+priv fn held_field(ctor: emela.core.CtorRef, param: emela.core.Local) -> emela.core.Expr {
+    .Field { base: .Ctor { ctor, ty_args: [], args: [.Var(param), .Lit(.Int(1))] }, ctor, index: 1 }
+}
+
+/// `x * 2`: the computation of `an_occurrence_across_a_loop_is_not_merged`. (A closure in the Rust
+/// test.)
+priv fn times_two(x: emela.core.Local) -> emela.core.Expr {
+    .Binary { op: .Mul, ty: .Int, lhs: .Var(x), rhs: .Lit(.Int(2)) }
+}
+
+/// `f(1)` through the local `callee`: the call of `an_unknown_effect_summary_deopts`. (A closure in
+/// the Rust test.)
+priv fn call_of(callee: emela.core.Local) -> emela.core.Expr {
+    .Call { callee: .Indirect(.Var(callee)), args: [.Lit(.Int(1))], fails: false, suspends: false }
+}
+
+/// `x * 2` computed twice in a straight line is computed once; the second binding reads the
+/// first. With the flag off both computations stay.
+test "a_repeated_pure_expression_is_computed_once" {
+    let source = """
+        fn main() {
+          x = 3
+          a = x * 2
+          b = x * 2
+          dbg(a + b)
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse >= 1
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert count_in(ir, "export fn main", "*[Int]") == 1
+    assert main.contains("= a") || main.contains("= a%")
+    assert emela.core.verify(m).is_ok()
+
+    let (off, stats) = without_cse(source)
+    assert stats.cse == 0
+    assert count_in(emela.core.dump(off), "export fn main", "*[Int]") == 2
+}
+
+/// The tail of the chain is a later occurrence too: the final expression reads the local the
+/// earlier computation was bound to.
+test "an_occurrence_in_the_tail_is_merged" {
+    let source = """
+        fn main() -> Int {
+          x = 3
+          a = x * 2
+          a + x * 2
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse >= 1
+    assert count_in(emela.core.dump(m), "export fn main", "*[Int]") == 1
+    assert emela.core.verify(m).is_ok()
+}
+
+/// A second run of the rule finds nothing to remove.
+test "a_second_run_removes_nothing" {
+    let source = """
+        fn main() {
+          x = 3
+          a = x * 2
+          b = x * 2
+          dbg(a + b)
+        }
+
+        """
+    let (m, first) = with_cse(source)
+    assert first.cse >= 1
+    let second = run_cse(mut m)
+    assert second.cse == 0
+    assert second.deopt == 0
+    assert second.passes == 1
+}
+
+/// Two calls of a function that may print are not merged: the call may have an effect, and the
+/// site is a deopt.
+test "an_effectful_call_is_not_merged" {
+    let source = """
+        fn shout(x: Int) -> Int {
+          dbg(x)
+          x
+        }
+
+        fn main() {
+          a = shout(1)
+          b = shout(1)
+          dbg(a + b)
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse == 0
+    assert stats.deopt >= 1
+    assert count_in(emela.core.dump(m), "export fn main", "shout(") == 2
+}
+
+/// A division may raise a defect on a zero divisor, so two divisions are not merged.
+test "a_division_is_not_merged" {
+    let source = """
+        fn main() {
+          x = 3
+          a = x / 2
+          b = x / 2
+          dbg(a + b)
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse == 0
+    assert stats.deopt >= 1
+    assert count_in(emela.core.dump(m), "export fn main", "/[Int]") == 2
+}
+
+/// A repeated tuple of finalizer-free values is one allocation.
+test "a_repeated_finalizer_free_tuple_is_merged" {
+    let source = """
+        fn main() {
+          a = (1, 2)
+          b = (1, 2)
+          dbg(a)
+          dbg(b)
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse >= 1
+    assert count_in(emela.core.dump(m), "export fn main", "(1, 2)") == 1
+    assert emela.core.verify(m).is_ok()
+}
+
+/// A tuple that contains a finalizer-bearing value is a deopt: merging the two tuples would move
+/// the field's last drop. The drop-point rule is ζ's `has_finalizer`, read recursively here.
+test "a_finalizer_bearing_tuple_is_not_merged" {
+    let m = emela.core.Module.new()
+    let cell = m.cell(emela.core.TypeId.INT)
+    let param = m.local("p", cell)
+    let pair = m.tuple([cell, emela.core.TypeId.INT])
+    let a = m.local("a", pair)
+    let b = m.local("b", pair)
+    let result = m.local("result", emela.core.TypeId.INT)
+    let f = m.declare("held", false)
+    m.define(
+        f,
+        [param],
+        emela.core.TypeId.INT,
+        let_(
+            a,
+            held_tuple(param),
+            let_(
+                b,
+                held_tuple(param),
+                let_(result, .Lit(.Int(0)), emela.core.Expr.Var(result))
+            )
+        )
+    )
+    let stats = run_cse(mut m)
+    assert stats.cse == 0
+    assert stats.deopt >= 1
+    assert std.text.count(emela.core.dump(m), "(p%0, 1)") == 2
+    assert emela.core.verify(m).is_ok()
+}
+
+/// A field read whose result is plain is still a deopt when the constructor it reads holds a
+/// finalizer-bearing value: sharing the reads would also merge the constructor allocations.
+test "a_plain_field_read_of_a_finalizer_bearing_constructor_is_not_merged" {
+    let m = emela.core.Module.new()
+    let cell = m.cell(emela.core.TypeId.INT)
+    let def = emela.core.EnumDef {
+        name: "Record",
+        params: 0,
+        variants: [emela.core.VariantDef.named(
+            "Record",
+            [("cell", cell), ("value", emela.core.TypeId.INT)]
+        )],
+        error: false,
+        external: false
+    }
+    let enum_id = m.add_enum(def)
+    let ctor = emela.core.CtorRef {
+        enum_id,
+        variant: 0
+    }
+    let param = m.local("p", cell)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    let f = m.declare("held", false)
+    m.define(
+        f,
+        [param],
+        emela.core.TypeId.INT,
+        let_(a, held_field(ctor, param), let_(b, held_field(ctor, param), .Lit(.Int(0))))
+    )
+    let stats = run_cse(mut m)
+    assert stats.cse == 0
+    assert stats.deopt >= 1
+    assert count_in(emela.core.dump(m), "fn held", ".value#1") == 2
+    assert emela.core.verify(m).is_ok()
+}
+
+/// An occurrence in an `if` arm is on another path: it is not merged with the value before the
+/// branch.
+test "an_occurrence_across_an_if_arm_is_not_merged" {
+    let source = """
+        fn main() {
+          x = 3
+          a = x * 2
+          if x > 0 {
+            dbg(x * 2)
+          } else {
+            dbg(a)
+          }
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse == 0
+    assert count_in(emela.core.dump(m), "export fn main", "*[Int]") == 2
+}
+
+/// An occurrence inside a lambda body is not merged with one outside it.
+test "an_occurrence_inside_a_lambda_is_not_merged" {
+    let source = """
+        fn main() {
+          x = 3
+          a = x * 2
+          f = |y: Int| x * 2 + y
+          dbg(f(a))
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse == 0
+    assert count_in(emela.core.dump(m), "export fn main", "*[Int]") == 2
+}
+
+/// An occurrence inside a loop body is not merged with one before the loop.
+test "an_occurrence_across_a_loop_is_not_merged" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    let f = m.declare("held", false)
+    let step = emela.core.Expr.Binary {
+        op: emela.core.BinOp.Add,
+        ty: emela.core.OpTy.Int,
+        lhs: emela.core.Expr.Var(i),
+        rhs: .Lit(.Int(1))
+    }
+    let body = emela.core.Expr.Loop {
+        vars: [i],
+        inits: [.Lit(.Int(0))],
+        body: emela.core.Expr.If {
+            cond: emela.core.Expr.Binary {
+                op: emela.core.BinOp.Lt,
+                ty: emela.core.OpTy.Int,
+                lhs: emela.core.Expr.Var(i),
+                rhs: .Lit(.Int(1))
+            },
+            then: let_(b, times_two(x), emela.core.Expr.Recur([step])),
+            else_: emela.core.Expr.Var(a)
+        }
+    }
+    m.define(f, [x], emela.core.TypeId.INT, let_(a, times_two(x), body))
+    let stats = run_cse(mut m)
+    assert stats.cse == 0
+    assert std.text.count(emela.core.dump(m), "*[Int]") == 2
+    assert emela.core.verify(m).is_ok()
+}
+
+/// When the first occurrence is a subexpression that no local binds, the rule inserts a `let` at
+/// that point; the later occurrence reads it and the expression is still evaluated once, in
+/// order.
+test "an_unbound_first_occurrence_gets_a_let" {
+    let source = """
+        fn main() {
+          x = 3
+          c = x * 2 + 1
+          d = x * 2
+          dbg(c + d)
+        }
+
+        """
+    let (m, stats) = with_cse(source)
+    assert stats.cse >= 1
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert count_in(ir, "export fn main", "*[Int]") == 1
+    // There are an inserted let and bindings for c and d.
+    let inserted = position(main, "cse%")
+    let c = position(main, "let c%")
+    let d = position(main, "let d%")
+    assert inserted < c && c < d
+    assert emela.core.verify(m).is_ok()
+}
+
+/// A call through a callee whose type gives no summary is a deopt, not a pure expression.
+test "an_unknown_effect_summary_deopts" {
+    let m = emela.core.Module.new()
+    let callee = m.local("f", emela.core.TypeId.ANY)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    let f = m.declare("held", false)
+    m.define(
+        f,
+        [callee],
+        emela.core.TypeId.INT,
+        let_(a, call_of(callee), let_(b, call_of(callee), .Lit(.Int(0))))
+    )
+    let stats = run_cse(mut m)
+    assert stats.cse == 0
+    assert stats.deopt >= 1
+    assert std.text.count(emela.core.dump(m), "(f%0)(1)") == 2
+}
+

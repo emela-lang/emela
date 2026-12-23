@@ -137,3 +137,123 @@ candidates are the sections at the end.
 - `K.Remember` and the memo: the rule that nothing is remembered once a cell exists
   (`Interp.stateful`) could be a service the cell builtins switch, instead of a flag read in two
   places.
+
+## Group lower-expr: `lower/{expr,operators,call,local_fn,suspend}`
+
+- A specialization is a plain `u64` with the invariant "a bit per effect-set type parameter
+  below 64" that `spec_has`, `effect_params` and `collect_effect_params_row` each check
+  (`i < SPEC_BITS`). A refined index type (`type ParamIndex = u32 where self < 64`) built once
+  where a `RowElem.Bound` is read would leave one check, and a `Specialization` struct with
+  `has(i)` / `with(i)` would stop the shifts from being spelled out in four places.
+- `Lowerer.op_value`, `Lowerer.wrap_in_lambda` and `Lowerer.local_fn` save `cx.ev`,
+  `cx.bound` and `cx.fn_name`, set them, lower, and restore them by hand; a missed restore on an
+  early `return` would leak the inner table into the rest of the function. A `defer` (or a
+  service whose `provide` block scopes the evidence table and the `with` stack, `needs { Scope }`)
+  would make the restore structural.
+- `Lowerer.call` computes `positions` with an `assert found.is_some()`: the type checker puts
+  every written argument in `ProgramTypes.calls`. `requires` on `call` (each element of
+  `written` occurs in `calls[id]`) would state the contract instead of a fallback index 0.
+- `lit_value` relies on the type checker's range check (E3004) to truncate `I128.lo` to the
+  literal's width; a refined literal value per width would make the truncation a no-op by type.
+- `Lowerer.callee` returns `Result<Target, Expr>` where `.Err` is the substitute expression after
+  a reported error; a `fails { Unsupported(Expr) }` row would replace the `match .. { .Err(e) =>
+  return e }` at each caller (`call`, `wrap_in_lambda`).
+
+## Group lower-handler: `lower/{handler,with,member,builtin_handler}`
+
+- `Lowerer.with` saves `cx.ev`, `cx.bound.len()` and pushes onto `cx.with_cells` before lowering
+  the body, and restores all three after it by hand; `handler` and `handler_parts` set and reset
+  `cx.self_cap` and `cx.opened_cell` the same way. A scoped helper with `defer` (or a `linear`
+  token returned by the push and consumed by the pop) would make a missed restore on an early
+  `return` impossible. Today an early `return cx.unsupported(..)` in `handler` leaves `self_cap`
+  set, as the Rust code does.
+- `member_index`, `member_part`, `tuple_index` and `op_index` return positions into
+  `EffectDef.ops` or a handler's tuple, checked only by `assert false` fallbacks (the Rust
+  `.expect`). `ensures { r => r < tags.len() }` on `member_part` / `tuple_index` would state what
+  the callers index with.
+- `builtin_handler.blood` switches on the same three display strings three times
+  (`capability_display`, `builtin_of`, `cell_op`: `"<deferred>"` → `HandlerBuiltin.Deferred` →
+  `"Std.Deferred.Deferred"` → `FiberOp.Deferred`). One `const` table of
+  `(module, name, display, runtime name, FiberOp)` rows would state the fact once.
+- `handler` builds `Vec<Vec<Option<Expr>>>` tables and then checks that none is `.None` before
+  unwrapping each with a fallback. A table type whose `finish` returns `Option<Vec<Expr>>` (or a
+  refined "complete table") would carry the E4001 invariant in the type.
+- `Lowerer.opened_cell: Option<(Local, bool)>` and the `with_cells` entries pair a cell with
+  "may suspend"; an `OpenedCell { cell, suspends }` struct would name the `bool`.
+
+## Group lower-host: `lower/{fiber,host,derive_std,builtin_impls}`
+
+- `Lowerer.exit_code_main` declares the wrapper `main` and returns a tuple that
+  `Lowerer.define_exit_code_main` must receive once the source's `main` is lowered. A `linear`
+  struct (`ExitCodeMain { wrapper, main, exit_with }`) consumed by `define_exit_code_main` would
+  make a declared but undefined wrapper a compile error. It changes the signature the hub calls, so
+  it waits for the merge.
+- `StartCall.apply` and `AttemptCall.apply` take exactly one argument; `requires args.len() == 1`
+  would put on the caller the rule that the body now checks with `assert`.
+- `TaskItem.at` is an index into the binds of the with, and `Lowerer.wrap_task_items` relies on the
+  items being in increasing `at` (it subtracts the first one's `at` from the rest). A `requires` on
+  the order, or a refined `at < binds.len()`, would state what the comments only imply.
+- `builtin_impls` builds the tuple impls only for lengths of two or more (`tuple_compare_body`
+  asserts it). A refined `type TupleLen = u64 where self >= 2` for the `lengths` would carry it.
+- `derive_std`'s `int(n)` asserts that a field count fits in `Int`; a refined count type
+  (`where self <= 2147483647`) would make the check part of `Ctor.fields`.
+- `Lookups.defs` is an `Option` filled on first use; the Rust `get_or_insert_with` has no simpler
+  counterpart here. A service (`needs { DeriveDefs }`) provided once per lowering would remove the
+  `Option` and the check at every `std_def`.
+- `Lowerer.check_target`, `bundled_file` and `collect_host_exports` push to `cx.errors`; a
+  diagnostics sink service would separate reporting from the context, as for the other passes.
+
+## Group lower-hub: `lower.rs`, `lower/types.rs`, `lower/traits.rs`
+
+- `Lowerer.errors` is a `Vec` field every construct pushes to, and `lower_with` returns
+  `Result<Lowered, Vec<LowerError>>`. A diagnostics service (`needs { LowerErrors }`) for the
+  pushes and a `fails { LowerErrors }` row for the result would take the field and the
+  `std.mem.replace(mut cx.errors, [])` returns out of the context.
+- `effect_id` and `op_def` save `current_def` (and `spec`), set them, lower some types and restore
+  them by hand. A scoped helper taking a closure, or a `defer` that restores the saved values,
+  would make the restore impossible to forget on an early return.
+- `StateRun.ops` holds the indices of get, set and update in `EffectDef.ops`, a permutation of
+  `0..3`; `StateRun.apply` fills three slots and asserts that none is left empty. A refined
+  `type OpIndex = u64 where self < 3` and a `requires` that the three differ would state what the
+  assertion checks.
+- `define_fn` decides what a definition is with a guarded `match` over a copy of the HIR item
+  (bodiless fn, fn, const, handler, trait fn with or without a body, impl fn) and an
+  `assert false` for the rest. An enum computed once (`DefBody`) would give the cases names and
+  make the impossible one unrepresentable; the same classification is spread over `fn_id`,
+  `fn_suspends` and `takes_ev`.
+- `Specialization` is a bare `u64` (Blood has no type alias), with `SPEC_MAX` meaning "an
+  operation's declared type". A `@derive(Copy)` wrapper with `is_original()`, `suspends_at(i)`
+  (the `i < 64 && (spec >> i) & 1 != 0` of `ty_args`) and `for_impl(params)` (the
+  `(spec >> 1) << params` of `dispatch`) would keep the bit tricks in one place.
+- `resize_type_ids(mut out, n)` could state `ensures` `out.len() == n`, and `match_bound` could
+  require `out` to have one slot per scheme parameter.
+
+## Group mono: `mono/`
+
+- `Mono.subst` / `Mono.key_subst` / `Finder.subst` save `subst_args` (and `subst_key`), set them,
+  substitute and restore them by hand, because substitutions nest. A `defer` restoring them, or a
+  substitution service provided per call (`provide { Subst.With(args) } { .. }` with
+  `needs { Subst }` on the store methods), would make the protocol impossible to get wrong.
+- `structural`, `satisfies` and `written_show_in` push onto `seen` before recursing and truncate
+  after each exit by hand (three copies of the pattern); a `defer seen.truncate(..)` after the
+  push would keep the pop next to the push.
+- `set_summary` (a function's E and R are `Type.Set`), `comparison_text` (an assert's operator is
+  a comparison), `Mono.variants` (derived impls are for enums) and `define_derived`'s Ordering trap
+  with `assert false` where Rust has `unreachable!`. `requires` on their callers' inputs, or
+  refined ids (`type SetTypeId = TypeId where ..` is not expressible against the table, but
+  `requires m.ty(ty) is .Set(_)` is), would state each precondition where it is assumed.
+- `Mono.root_type_args` returns `None` for "a generic root that takes arguments", which
+  `monomorphize_from` passes on as a `None` root for its caller to report. A `fails
+  { GenericRootWithArguments }` row inside the pass would name the reason.
+- `missing_impls` is a `Vec<(str, str)>` filled with a linear `contains` check, beside
+  `Monomorphized` fields the caller reads once. A diagnostics service (`needs { MissingImpls }`)
+  provided by lowering would let the pass report where it finds them.
+- `ORD_LESS` / `ORD_EQUAL` / `ORD_GREATER` are `u64` indices into Prelude's `Ordering`; a refined
+  `type OrderingVariant = u64 where self < 3` (or an enum mapped to the index) would keep other
+  numbers out of `Cmp.ordering`.
+- `Mono.has_handler_` is a `Vec<Option<bool>>` memo indexed by `TypeId`, grown on demand. A small
+  memo type with `get`/`set` (`requires` the index is in the output table) would hold the
+  resizing rule in one place; the same holds for `origins` (`set_origin`).
+- `Monomorphized.origins` is a `Vec<Option<FnId>>` indexed by output `FnId` (Rust's
+  `ArenaMap<FnId, FnId>`); an `IdMap<FnId, FnId>` in `emela.core` shared with lowering would
+  name the pattern once.

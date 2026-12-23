@@ -413,6 +413,1254 @@ pub struct Lookups {
 
 /// The body of [[emela.core.lower_with]].
 pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimize: bool) -> Result<emela.core.Lowered, Vec<emela.core.LowerError>> {
-    // TODO(port): the Rust `lower_with`.
-    .Err([emela.core.LowerError.Unsupported { what: "lowering is not ported yet", span: .None }])
+    let hir = input.hir
+    let true_def = hir.prelude_def("True")
+    let false_def = hir.prelude_def("False")
+    let cx = Lowerer {
+        hir: input.hir
+        types: input.types
+        modules: input.modules
+        sources: input.sources
+        entry: input.entry
+        tests: input.tests
+        pat_guards: []
+        true_def
+        false_def
+        module: emela.core.Module.new()
+        fns: Map.new()
+        worklist: []
+        layer_args: Map.new()
+        layer_arg_work: []
+        current_def: .None
+        spec: 0
+        enums: emela.resolve.ArenaMap.new()
+        ctors: emela.resolve.ArenaMap.new()
+        locals: emela.resolve.ArenaMap.new()
+        effects: Map.new()
+        handler_parts: Map.new()
+        ev: .None
+        opened_cell: .None
+        self_cap: .None
+        with_cells: []
+        bound: []
+        paths: input.paths
+        shown_paths: input.shown_paths
+        bundled_files: input.bundled_files
+        uses_bundled: false
+        errors: []
+        prelude_trait_fns: Map.new()
+        host_exports: []
+        roots
+        local_fns: emela.resolve.ArenaMap.new()
+        fn_name: ""
+        derive_std: Lookups {}
+        core_fns: emela.core.opt.CoreFns.new()
+    }
+    if roots is .Exported {
+        cx.collect_host_exports(input.language)
+        cx.module.http_service = emela.types.is_http_service(hir)
+    }
+    cx.declare_enums()
+    cx.define_ctors()
+    for m in hir.modules.ids() {
+        let items: Vec<emela.resolve.hir.DefId> = match hir.modules.get_view(m) {
+            .Some(data) => data.items.clone()
+            .None => []
+        }
+        for def in items {
+            let is_root = match roots {
+                .Exported => hir.item(def) is .Some(.Fn(_)) && cx.is_main(def)
+                .Public => hir.item(def) is .Some(.Fn(_)) && cx.is_public_root(def)
+                // A built-in handler has no functions (`lower/builtin_handler.blood`).
+                .All => match hir.item(def) {
+                    .Some(.Fn(f)) => f.body.is_some() || f.is_external
+                    .Some(.Const(_)) => true
+                    .Some(.Handler(h)) => !h.is_intrinsic
+                    _ => false
+                }
+                .Tests => false
+            }
+            if is_root {
+                let _ = cx.fn_id(def, 0)
+            }
+        }
+    }
+    for i in 0..cx.host_exports.len() {
+        let def = cx.host_exports[i].def
+        let _ = cx.fn_id(def, 0)
+    }
+    let tests: Vec<emela.core.FnId> = []
+    if roots is .Tests {
+        for i in 0..input.tests.len() {
+            tests.push(cx.fn_id(input.tests[i], 0))
+        }
+    }
+    let exit_main: Option<(emela.core.FnId, emela.core.FnId, emela.core.FnId)> = match roots {
+        .Exported | .Public => cx.exit_code_main()
+        .Tests | .All => .None
+    }
+    loop {
+        if !cx.worklist.is_empty() {
+            let last = cx.worklist.len() - 1
+            let (def, spec) = cx.worklist[last]
+            cx.worklist.truncate(last)
+            cx.define_fn(def, spec)
+        } else if !cx.layer_arg_work.is_empty() {
+            let last = cx.layer_arg_work.len() - 1
+            let (layer, arg) = cx.layer_arg_work[last]
+            cx.layer_arg_work.truncate(last)
+            cx.define_layer_arg(layer, arg)
+        } else {
+            break
+        }
+    }
+    if exit_main is .Some(parts) {
+        cx.define_exit_code_main(parts)
+    }
+    cx.builtin_impls()
+    cx.trait_impls()
+    if cx.uses_bundled {
+        // If any bundled file is used, ship them all, so relative imports between them work.
+        let files: Vec<emela.core.BundledFile> = []
+        for i in 0..input.bundled_files.len() {
+            let path = input.bundled_files[i].0.clone()
+            let contents = input.bundled_files[i].1.clone()
+            files.push(emela.core.BundledFile { path, contents })
+        }
+        cx.module.bundled_files = files
+    }
+    if !cx.errors.is_empty() {
+        return .Err(std.mem.replace(mut cx.errors, []))
+    }
+    // Target-neutral, so done once here: every backend gets self tail calls as loops (16.3).
+    emela.core.tail.loopify(mut cx.module)
+    // The Core IR optimisations also run for every target, before the IR is verified and
+    // monomorphized. They preserve evaluation order, effects, failures, `with` releases and drop
+    // points.
+    let core_fns = std.mem.replace(mut cx.core_fns, emela.core.opt.CoreFns.new())
+    let stats = emela.core.opt.run(mut cx.module, core_fns, optimize)
+    let monomorphizes = roots is .Exported | .Public | .Tests
+    let .Some(target) = input.language else {
+        return .Ok(emela.core.Lowered { module: std.mem.replace(mut cx.module, emela.core.Module.new()), tests, stats })
+    }
+    if !monomorphizes {
+        return .Ok(emela.core.Lowered { module: std.mem.replace(mut cx.module, emela.core.Module.new()), tests, stats })
+    }
+    // Ill-typed IR is a lowering bug, not an error in the program. Checked before
+    // monomorphization, which assumes well-typed IR. (The Rust code checks only in debug builds.)
+    let verified = emela.core.verify(cx.module)
+    assert verified.is_ok()
+    let mono_roots: Vec<emela.core.FnId> = if roots is .Tests {
+        tests.clone()
+    } else {
+        emela.core.mono.exported(cx.module)
+    }
+    let mono = emela.core.monomorphize_traced(cx.module, mono_roots)
+    // Until derive generates impls, the type checker counts a `derive` as an impl
+    // (`emela.types.Traits.satisfies`), so a call can reach a type without one.
+    for (f, ty) in mono.missing_impls {
+        cx.errors.push(emela.core.LowerError.Unsupported { what: "`$f` for `$ty`, which has no impl", span: .None })
+    }
+    // Every root of a normal build (main and the exported fns) is an entry (spec 12.1).
+    let entries: Vec<emela.core.FnId> = mono.roots.clone()
+    cx.check_target(mono, entries, target)
+    if !cx.errors.is_empty() {
+        return .Err(std.mem.replace(mut cx.errors, []))
+    }
+    // The stage after monomorphisation: δ only, on the monomorphic module, with the identity map
+    // rebuilt through `origins`. This is where an effect-polymorphic wrapper (`fn apply(f, x) {
+    // f(x) }`) becomes a candidate; δ left it alone before monomorphisation because of its set
+    // type parameters. The rule keeps its budget and counter; see `opt.reduce.delta`.
+    if optimize {
+        let post_mono = post_mono_core_fns(mono.origins, core_fns)
+        stats.merge(emela.core.opt.delta_after_monomorphization(mut mono.module, post_mono))
+    }
+    let mono_tests: Vec<emela.core.FnId> = if roots is .Tests {
+        std.mem.replace(mut mono.roots, [])
+    } else {
+        []
+    }
+    .Ok(emela.core.Lowered { module: std.mem.replace(mut mono.module, emela.core.Module.new()), tests: mono_tests, stats })
+}
+
+/// The [[emela.core.opt.CoreFns]] map of the monomorphic module: every output function whose input
+/// lowering recorded as a bundled function. Monomorphisation gives each function a new id, so the
+/// identity is followed through `Monomorphized.origins` (output function → the input function it
+/// copies) and lowering's map (input function → `CoreFn`). Without the rebuild, δ would treat a
+/// monomorphised `List.fold` or `List.reverse` as an ordinary function and copy it into every
+/// caller.
+priv fn post_mono_core_fns(origins: [Option<emela.core.FnId>], core_fns: emela.core.opt.CoreFns) -> emela.core.opt.CoreFns {
+    let out = emela.core.opt.CoreFns.new()
+    for i in 0..origins.len() {
+        if origins[i] is .Some(old) && core_fns.get(old) is .Some(kind) {
+            out.insert(emela.core.FnId.from_index(i), kind)
+        }
+    }
+    out
+}
+
+/// Builds the `State.run` expression from positional arguments (initial value, body).
+pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    // `State.run` takes two arguments.
+    if args.len() != 2 {
+        assert false
+        return emela.core.Expr.unit()
+    }
+    let body = std.mem.replace(mut args[1], emela.core.Expr.unit())
+    let initial = std.mem.replace(mut args[0], emela.core.Expr.unit())
+    let cell = run.cell
+    let state = run.state
+    // The function passed to update is pure (spec 8.8), so read, call and write happen in one
+    // step. Being a function value it takes the evidence table, which is empty for it.
+    let update = state_run_set(cell, state, emela.core.Expr.Call {
+        callee: .Indirect(.Var(run.f))
+        args: [state_run_get(cell, state), .Lit(.Unit)]
+        fails: false
+        suspends: false
+    })
+    let (get_ty, set_ty, update_ty) = run.op_tys
+    let slots: Vec<Option<emela.core.Expr>> = [.None, .None, .None]
+    slots[run.ops.0] = .Some(state_run_lambda([], get_ty, state_run_get(cell, state)))
+    slots[run.ops.1] = .Some(state_run_lambda([run.value], set_ty, state_run_set(cell, state, .Var(run.value))))
+    slots[run.ops.2] = .Some(state_run_lambda([run.f], update_ty, update))
+    let ops: Vec<emela.core.Expr> = []
+    for slot in move slots {
+        match move slot {
+            .Some(op) => ops.push(op)
+            // Three operations.
+            .None => assert false
+        }
+    }
+    let handler = emela.core.Expr.Handler { name: "State", effect: run.effect, ops }
+    let invoke = emela.core.Expr.Call {
+        callee: .Indirect(body)
+        args: [.Provide { base: run.base, bindings: [(run.effect, .Var(run.handler))] }]
+        fails: run.call.fails
+        suspends: run.call.suspends
+    }
+    let tuple = emela.core.Expr.Tuple([.Var(run.result), state_run_get(cell, state)])
+    let inner = emela.core.Expr.Let { var: run.result, value: invoke, body: tuple }
+    let middle = emela.core.Expr.Let { var: run.handler, value: handler, body: inner }
+    emela.core.Expr.Let {
+        var: cell
+        value: .Builtin { op: .CellNew, ty_args: [state], args: [initial] }
+        body: middle
+    }
+}
+
+/// `$cellGet` of the `State.run` cell (the Rust closure `get` in `StateRun::apply`).
+priv fn state_run_get(cell: emela.core.Local, state: emela.core.TypeId) -> emela.core.Expr {
+    .Builtin { op: .CellGet, ty_args: [state], args: [.Var(cell)] }
+}
+
+/// `$cellSet` of the `State.run` cell (the Rust closure `set` in `StateRun::apply`).
+priv fn state_run_set(cell: emela.core.Local, state: emela.core.TypeId, move value: emela.core.Expr) -> emela.core.Expr {
+    .Builtin { op: .CellSet, ty_args: [state], args: [.Var(cell), value] }
+}
+
+/// A non-suspending lambda (the Rust closure `lambda` in `StateRun::apply`).
+priv fn state_run_lambda(move params: Vec<emela.core.Local>, ty: emela.core.TypeId, move body: emela.core.Expr) -> emela.core.Expr {
+    .Lambda { params, ty, body, suspends: false }
+}
+
+/// Builds a call with arguments in positional order.
+pub fn Target.apply(move target: Target, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    match move target {
+        .Direct { f, ty_args, call, ev } => {
+            if ev is .Some(table) {
+                args.push(table)
+            }
+            .Call { callee: .Direct { f, ty_args }, args, fails: call.fails, suspends: call.suspends }
+        }
+        .Lifted { f, ty_args, call, captures, ev } => {
+            let all = captures
+            all.append_move(move args)
+            if ev is .Some(table) {
+                all.push(table)
+            }
+            .Call { callee: .Direct { f, ty_args }, args: all, fails: call.fails, suspends: call.suspends }
+        }
+        .Builtin { op, ty_args } => .Builtin { op, ty_args, args }
+        .Ctor { ctor, ty_args } => .Ctor { ctor, ty_args, args }
+        .Value { f, call, ev } => {
+            if ev is .Some(table) {
+                args.push(table)
+            }
+            .Call { callee: .Indirect(f), args, fails: call.fails, suspends: call.suspends }
+        }
+        .Op { handler, effect, op, ty_args, call } => .Call {
+            callee: .Op { handler, effect, op, ty_args }
+            args
+            fails: call.fails
+            suspends: call.suspends
+        }
+        .StateRun(run) => run.apply(move args)
+        .Fiber(op) => .Fiber { op, args }
+        .Start(start) => start.apply(move args)
+        .Attempt(attempt) => attempt.apply(move args)
+    }
+}
+
+/// The IR ID of copy `spec` of a fn. If none exists yet, allocates one and pushes it on the
+/// worklist; fn IDs are created only here. The original function (0) keeps the definition's IR
+/// name; suspending copies are named `name$suspend<bits>` (`$` never appears in Emela names, so
+/// they cannot clash). Only the original function is exported.
+pub fn Lowerer.fn_id(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) -> emela.core.FnId {
+    if cx.fns.lookup((def, spec)) is .Some(id) {
+        return id
+    }
+    let name = cx.ir_name(def)
+    if spec != 0 {
+        name = "${name}$$suspend${spec}"
+    }
+    let exported = spec == 0 && cx.is_exported(def)
+    let id = cx.module.declare(name, exported)
+    if cx.core_fn(def) is .Some(kind) {
+        cx.core_fns.insert(id, kind)
+    }
+    let suspends = cx.fn_suspends(def, spec)
+    cx.module.functions[id.index()].suspends = suspends
+    if spec == 0 {
+        let exports: Option<Vec<emela.core.HostExport>> = .None
+        for e in cx.host_exports {
+            if e.def == def {
+                exports = .Some(e.exports.clone())
+                break
+            }
+        }
+        if exports is .Some(found) {
+            cx.module.functions[id.index()].host_exports = found
+        }
+    }
+    cx.fns.insert((def, spec), id)
+    cx.worklist.push((def, spec))
+    id
+}
+
+/// The IR ID of the fn referenced by `expr`, choosing the copy that matches the instantiation.
+pub fn Lowerer.fn_ref(mut cx: Lowerer, def: emela.resolve.hir.DefId, expr: emela.resolve.hir.ExprId) -> emela.core.FnId {
+    let spec = cx.specialization_of(def, .Some(expr))
+    cx.fn_id(def, spec)
+}
+
+/// Creates the IR local for an HIR local if it does not exist yet.
+pub fn Lowerer.local(mut cx: Lowerer, id: emela.resolve.hir.LocalId) -> emela.core.Local {
+    if cx.locals.get(id) is .Some(l) {
+        return l
+    }
+    let found: Option<emela.types.Ty> = match cx.types.locals.get_view(id) {
+        .Some(t) => .Some(t.to_owned())
+        .None => .None
+    }
+    let ty = match found {
+        .Some(t) => cx.ty(t)
+        .None => emela.core.TypeId.UNIT
+    }
+    let name = cx.hir.local(id).name.clone()
+    let l = cx.module.local(name, ty)
+    cx.locals.insert(id, l)
+    l
+}
+
+/// A fresh evidence table parameter or variable.
+pub fn Lowerer.ev_local(mut cx: Lowerer) -> emela.core.Local {
+    cx.module.local("ev", emela.core.TypeId.EVIDENCE)
+}
+
+/// The IR return type and type parameter count of a definition's declared (or generalized)
+/// type. Non-functions (consts) have no type parameters and return their own type.
+/// The return type, the number of type parameters and the indices of the set ones.
+pub fn Lowerer.signature(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (emela.core.TypeId, u64, Vec<u64>) {
+    let (count, sets, ty): (u64, Vec<u64>, emela.types.Ty) = match cx.types.sigs.get(def) {
+        .Some(sig) => {
+            let params = sig.scheme.params
+            let sets: Vec<u64> = []
+            for i in 0..params.len() {
+                if params[i].kind is .Set {
+                    sets.push(i)
+                }
+            }
+            (params.len(), sets, sig.scheme.ty.clone())
+        }
+        .None => return (emela.core.TypeId.UNIT, 0, [])
+    }
+    let ret = match ty {
+        .Fn(f) => cx.ty(f.view().ret)
+        other => cx.ty(other)
+    }
+    (ret, count, sets)
+}
+
+pub fn Lowerer.define_fn(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) {
+    let .Some(id) = cx.fns.lookup((def, spec)) else {
+        assert false
+        return
+    }
+    let at = id.index()
+    // Each function starts with a fresh evidence table and `with` bindings, and fresh local
+    // mappings (so the original function and suspending copies of the same definition do not
+    // share locals; HIR locals belong to exactly one definition's body).
+    cx.ev = .None
+    cx.bound.clear()
+    cx.locals = emela.resolve.ArenaMap.new()
+    cx.local_fns = emela.resolve.ArenaMap.new()
+    cx.fn_name = cx.module.functions[at].name.clone()
+    cx.current_def = .Some(def)
+    cx.spec = spec
+    let kind = cx.hir.def(def).kind
+    // A copy of the item, so that lowering (which borrows `cx` mutably) can read it.
+    let item: Option<emela.resolve.hir.Item> = match cx.hir.item(def) {
+        .Some(i) => .Some(i.to_owned())
+        .None => .None
+    }
+    let (params, body): (Vec<emela.core.Local>, Option<emela.resolve.hir.ExprId>) = match item {
+        // An `@external suspend fn` has Async in its declared R, so it becomes a suspending
+        // function that awaits the Promise the host function returns (spec 12.2, `fn_id`).
+        .Some(.Fn(f)) if f.body.is_none() => {
+            let params: Vec<emela.core.Local> = []
+            for p in f.sig.params {
+                params.push(cx.local(p.local))
+            }
+            // A bodiless fn's parameters are not in `types.locals`; their types come from the
+            // declared type. Backends decide how they cross the boundary from these types.
+            let declared: Vec<emela.types.Ty> = match cx.types.sigs.get(def) {
+                .Some(sig) => match sig.scheme.ty {
+                    .Fn(t) => t.view().params.clone()
+                    _ => []
+                }
+                .None => []
+            }
+            for i in 0..std.num.min(params.len(), declared.len()) {
+                let t = cx.ty(declared[i])
+                cx.module.locals[params[i].index()].ty = t
+            }
+            let external = cx.external(def, f)
+            let (ret, type_params, set_params) = cx.signature(def)
+            cx.module.define_external(id, move params, ret, move external)
+            cx.module.functions[at].type_params = type_params
+            cx.module.functions[at].set_params = set_params
+            return
+        }
+        .Some(.Fn(f)) => {
+            let params: Vec<emela.core.Local> = []
+            for p in f.sig.params {
+                params.push(cx.local(p.local))
+            }
+            // A fn with a body.
+            assert f.body.is_some()
+            (params, f.body)
+        }
+        // A const's value is evaluated once, at the first reference (spec 5.6). It is not
+        // inlined at its uses: that would bind the locals of its expression more than once.
+        .Some(.Const(c)) => {
+            cx.module.functions[at].constant = true
+            ([], .Some(c.value))
+        }
+        .Some(.Handler(_)) => {
+            let (params, ret, body) = cx.handler(def)
+            cx.module.define(id, move params, ret, move body)
+            let type_params = cx.handler_type_params(def)
+            cx.module.functions[at].type_params = type_params
+            return
+        }
+        // A trait function is generic in `Self`; monomorphization replaces calls of it with
+        // calls of the impl functions (`Lowerer.dispatch`). With a default implementation, its
+        // body is used for impls that do not define it.
+        .Some(.TraitFn(f)) if f.body.is_some() => {
+            cx.dispatch(def, spec, true)
+            let params: Vec<emela.core.Local> = []
+            for p in f.sig.params {
+                params.push(cx.local(p.local))
+            }
+            (params, f.body)
+        }
+        _ if kind == emela.resolve.hir.DefKind.TraitFn => {
+            cx.dispatch(def, spec, false)
+            (cx.declared_params(def), .None)
+        }
+        _ => {
+            let found = cx.hir.impl_fn(def)
+            match found {
+                .Some((_, f)) => {
+                    let params: Vec<emela.core.Local> = []
+                    for p in f.params {
+                        params.push(cx.local(p.local))
+                    }
+                    // An impl function has a body (E1209).
+                    assert f.body.is_some()
+                    (params, f.body)
+                }
+                // `fn_id` got a definition that is not a fn, const, handler, trait function or
+                // impl function.
+                .None => {
+                    assert false
+                    return
+                }
+            }
+        }
+    }
+    let params = params
+    if cx.takes_ev(def) {
+        let ev = cx.ev_local()
+        params.push(ev)
+        cx.ev = .Some(ev)
+    }
+    let lowered = match body {
+        .Some(b) => cx.expr(b)
+        // Without a default implementation the body is never called: monomorphization calls an
+        // impl function instead, and reports a type without one.
+        .None => {
+            let name = cx.ir_name(def)
+            emela.core.Expr.Builtin { op: .Panic, ty_args: [], args: [.Lit(.String("no impl of `$name`"))] }
+        }
+    }
+    let (ret, type_params, set_params) = cx.signature(def)
+    cx.module.define(id, move params, ret, move lowered)
+    let fails = cx.declared_fails(def)
+    let rows: Option<(emela.types.Row, emela.types.Row)> = match cx.types.sigs.get(def) {
+        .Some(sig) => match sig.scheme.ty {
+            .Fn(f) => .Some((f.view().fails.clone(), f.view().uses.clone()))
+            _ => .None
+        }
+        .None => .None
+    }
+    let sets: Option<emela.core.FnSets> = match rows {
+        .Some((errors, effects)) => cx.fn_sets(errors, effects)
+        .None => .None
+    }
+    cx.module.functions[at].type_params = type_params
+    cx.module.functions[at].set_params = set_params
+    // A const's value cannot fail (spec 5.6).
+    let constant = cx.module.functions[at].constant
+    cx.module.functions[at].fails = !constant && fails
+    if !constant {
+        cx.module.functions[at].sets = sets
+    }
+}
+
+/// Whether a fn takes the evidence table as its last argument: yes if the R of its declared
+/// (generalized) type has an element other than Async. Opaque sets (`R(f)`, generalized sets)
+/// also need it, to pass it on to function arguments. Async is provided by the runtime (spec
+/// 8.3, 13.3) and has no handler value, so it needs no table.
+pub fn Lowerer.takes_ev(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    match cx.types.sigs.get(def) {
+        .Some(sig) => match sig.scheme.ty {
+            .Fn(f) => cx.row_needs_ev(f.view().uses)
+            _ => false
+        }
+        .None => false
+    }
+}
+
+/// Whether to pass the evidence table when calling a value of function type: always, whatever its
+/// R. A function value with a smaller R can be used as one with a larger R, also inside a list or
+/// a tuple (spec 9.4), so every function value takes the table and a value never has to be
+/// rewrapped to change its calling convention (#717). Top-level fns called directly still take it
+/// only when their R needs it (`Lowerer.takes_ev`); monomorphization references one used as a
+/// value through an entry that takes it (`Mono.ev_entry`).
+pub fn Lowerer.ty_takes_ev(cx: Lowerer, ty: emela.types.Ty) -> bool {
+    ty is .Fn(_)
+}
+
+/// Whether a function with effect set `row` needs an evidence table: yes if it has an element
+/// other than a host effect or External, which the host provides without evidence
+/// (`[effect.host]`, `[effect.external]`).
+pub fn Lowerer.row_needs_ev(cx: Lowerer, row: emela.types.Row) -> bool {
+    for e in row.elems() {
+        let provided = match e {
+            .Tag(t) => cx.hir.is_provided_by_host(t.def)
+            _ => false
+        }
+        if !provided {
+            return true
+        }
+    }
+    false
+}
+
+/// The current evidence table to pass as a call's last argument, or `()` if there is none (the
+/// callee does not use it; the type checker has checked R, so calls with effects that need a
+/// table only occur where there is one).
+pub fn Lowerer.ev_arg(cx: Lowerer) -> emela.core.Expr {
+    match cx.ev {
+        .Some(ev) => .Var(ev)
+        .None => .Lit(.Unit)
+    }
+}
+
+/// Creates the effect's IR ID if it does not exist yet.
+pub fn Lowerer.effect_id(mut cx: Lowerer, key: EffectKey) -> emela.core.EffectId {
+    if cx.effects.lookup(key.id()) is .Some(id) {
+        return id
+    }
+    let def = key.def
+    let decl = cx.ir_name(def)
+    let name = if key.args.is_empty() { decl.clone() } else { "${decl}[${key.args}]" }
+    // The type arguments as seen from the definition the key was read in, as in `key_ty`.
+    let outer = cx.current_def
+    cx.current_def = key.ctx
+    // Keys leave out E and R (`key_ty`), so the IR type arguments do too: set arguments are the
+    // placeholder `()`, and function types keep only their flags.
+    let args: Vec<emela.core.TypeId> = []
+    for t in key.tag.args {
+        let lowered = cx.ty(t)
+        args.push(cx.module.types.erase_sets(lowered))
+    }
+    cx.current_def = outer
+    // Added before its operations, whose types might mention the effect itself.
+    let display = cx.capability_display(def)
+    let id = cx.module.add_effect(emela.core.EffectDef { name, decl, args: args.clone(), ops: [], label_of: .None, display })
+    cx.effects.insert(key.id(), id)
+    // A label has its base's operations, typed with the base's type arguments
+    // (`effect Hits of State[Int]`), and its handler values are the base's (issue #255). The
+    // base's arguments are concrete: a label has no type parameters.
+    let op_args = args
+    let owner = def
+    let base: Option<emela.types.Tag> = match cx.types.sigs.label_base(def) {
+        .Some(b) => .Some(b.to_owned())
+        .None => .None
+    }
+    if base is .Some(b) {
+        let base_key = cx.tag_key(b, .None)
+        let base_id = cx.effect_id(base_key)
+        cx.module.effects[id.index()].label_of = .Some(base_id)
+        op_args = cx.module.effects[base_id.index()].args.clone()
+        owner = b.def
+    }
+    let ops: Vec<emela.core.OpDef> = []
+    for op in cx.hir.effect_ops(def) {
+        ops.push(cx.op_def(owner, op, op_args))
+    }
+    // Handler members follow the operations (`lower/member.blood`).
+    let members = cx.hir.effect_members(def)
+    if !members.is_empty() {
+        let member_base = cx.types.sigs.base_of(key.tag)
+        for m in members {
+            let op = cx.member_def(m, member_base, key.ctx)
+            ops.push(op)
+        }
+    }
+    // The effect of a built-in handler gets `$cell` last (`lower/builtin_handler.blood`).
+    let shown = cx.module.effects[id.index()].display.clone()
+    let effect_args = cx.module.effects[id.index()].args.clone()
+    let cell = cx.cell_op(shown, effect_args)
+    if cell is .Some(op) {
+        ops.push(op)
+    }
+    cx.module.effects[id.index()].ops = ops
+    id
+}
+
+/// The operation `op` of `effect` for the effect's IR type arguments `args`: its declared type
+/// with the effect's type parameters replaced by `args` and the operation's own (`fork[A]`, spec
+/// 8.1) renumbered from 0.
+pub fn Lowerer.op_def(mut cx: Lowerer, effect: emela.resolve.hir.DefId, op: emela.resolve.hir.DefId, args: [emela.core.TypeId]) -> emela.core.OpDef {
+    let name = cx.hir.def(op).name.clone()
+    let suspend = cx.hir.item(op) is .Some(.Op(o)) && o.sig.is_suspend
+    let found: Option<(emela.types.FnTy, u64)> = match cx.types.sigs.get(op) {
+        .Some(s) => match s.scheme.ty {
+            .Fn(f) => .Some((f.get(), s.scheme.params.len()))
+            _ => .None
+        }
+        .None => .None
+    }
+    let .Some((f, n)) = found else {
+        return emela.core.OpDef { suspend, ..emela.core.OpDef.new(name, [], emela.core.TypeId.UNIT) }
+    }
+    // The scheme's parameters are the effect's, then the operation's own. A declared type has no
+    // type variables, and its set parameters are read as possibly suspending (as in a generic
+    // signature).
+    let own: u64 = if n > args.len() { n - args.len() } else { 0 }
+    let subst: Vec<emela.core.TypeId> = []
+    for a in args {
+        subst.push(a)
+    }
+    for i in 0..own {
+        subst.push(cx.module.type_param(i))
+    }
+    let outer_def = cx.current_def
+    let outer_spec = cx.spec
+    cx.current_def = .None
+    cx.spec = SPEC_MAX
+    let params: Vec<emela.core.TypeId> = []
+    for t in f.params {
+        params.push(cx.ty(t))
+    }
+    let ret = cx.ty(f.ret)
+    cx.current_def = outer_def
+    cx.spec = outer_spec
+    for p in mut params {
+        p = cx.module.types.subst(p, subst)
+    }
+    let ret = cx.module.types.subst(ret, subst)
+    if cx.is_start_op(effect, op) {
+        let wrapped: Vec<emela.core.TypeId> = []
+        for p in params {
+            wrapped.push(cx.wrapped_child(p))
+        }
+        params = wrapped
+    }
+    emela.core.OpDef { name, suspend, type_params: own, params, ret, fails: !f.fails.is_empty() }
+}
+
+/// The IR type arguments of the reference `expr` to operation `index` of `effect`
+/// (`Callee.Op`'s `ty_args`): the type checker's instantiation of the operation's own type
+/// parameters.
+pub fn Lowerer.op_ty_args(mut cx: Lowerer, effect: emela.core.EffectId, index: u64, expr: emela.resolve.hir.ExprId) -> Vec<emela.core.TypeId> {
+    let n = cx.module.effects[effect.index()].ops[index].type_params
+    if n == 0 {
+        return []
+    }
+    let recorded: Vec<emela.types.Ty> = match cx.types.type_args.get_view(expr) {
+        .Some(v) => v.to_owned()
+        .None => []
+    }
+    let out: Vec<emela.core.TypeId> = []
+    for t in recorded {
+        out.push(cx.ty(t))
+    }
+    resize_type_ids(mut out, n)
+    out
+}
+
+/// The Rust `out.resize(n, TypeId::UNIT)`: cuts `out` to `n` or pads it with `()`.
+pub fn resize_type_ids(mut out: Vec<emela.core.TypeId>, n: u64) {
+    if out.len() > n {
+        out.truncate(n)
+        return
+    }
+    out.reserve(n - out.len())
+    while out.len() < n {
+        out.push(emela.core.TypeId.UNIT)
+    }
+}
+
+/// The evidence table key of a tag (spec 8.1). `ctx` is the definition owning type parameters
+/// (`Bound(i)`) and generalized type variables.
+pub fn Lowerer.tag_key(cx: Lowerer, tag: emela.types.Tag, ctx: Option<emela.resolve.hir.DefId>) -> EffectKey {
+    let args: Vec<str> = []
+    for t in tag.args {
+        args.push(cx.key_ty(t, ctx))
+    }
+    EffectKey { def: tag.def, args: std.text.join(args, ", "), tag: tag.clone(), ctx }
+}
+
+/// The key of a tag inside the definition being lowered.
+pub fn Lowerer.key_here(cx: Lowerer, tag: emela.types.Tag) -> EffectKey {
+    cx.tag_key(tag, cx.current_def)
+}
+
+/// The type as written in a key: IR names for named types, and the owning definition's IR name
+/// and index for type parameters. Type variables left undetermined (not generalized) are `_`
+/// (lowering treats them as `()`, so they all share one key).
+pub fn Lowerer.key_ty(cx: Lowerer, ty: emela.types.Ty, ctx: Option<emela.resolve.hir.DefId>) -> str {
+    match ty {
+        .Prim(p) => p.name()
+        .Never => "Never"
+        .List(e) => "List[${cx.key_ty(e.view(), ctx)}]"
+        .Tuple(es) => "(${cx.key_ty_list(es, ctx)})"
+        .Named(id, args) => {
+            let def = cx.types.ty_table.def(id)
+            let name = cx.ir_name(def)
+            let visible = match cx.types.ty_table.decl_caps(def) {
+                .Some(c) => c.visible
+                .None => args.len()
+            }
+            if visible == 0 {
+                name
+            } else {
+                "${name}[${cx.key_ty_list(args[0..visible], ctx)}]"
+            }
+        }
+        // E and R of function types are not in the key. An approximation: two `State`s whose
+        // type arguments are function types differing only in E or R share a key.
+        .Fn(f) => "fn(${cx.key_ty_list(f.view().params, ctx)}) -> ${cx.key_ty(f.view().ret, ctx)}"
+        .Bound(i) => match ctx {
+            .Some(def) => "$$${cx.ir_name(def)}.${i}"
+            .None => "$$${i}"
+        }
+        .Var(v) => match cx.generalized_ty_param(ctx, v) {
+            .Some(i) => cx.key_ty(emela.types.Ty.Bound(i), ctx)
+            .None => "_"
+        }
+        // The effects of a capability type are in the key, so that `State[use Name]` and
+        // `State[use Count]` are different effects (issue #705).
+        .Cap(tags, _) => {
+            let effects: Vec<str> = []
+            for t in tags {
+                let name = cx.ir_name(t.def)
+                if t.args.is_empty() {
+                    effects.push(name)
+                } else {
+                    effects.push("${name}[${cx.key_ty_list(t.args, ctx)}]")
+                }
+            }
+            "use ${std.text.join(effects, " + ")}"
+        }
+        .Set(_, _) | .Error => "_"
+    }
+}
+
+/// The types of a list in a key, joined by `, ` (the Rust closure `list` in `key_ty`).
+priv fn Lowerer.key_ty_list(cx: Lowerer, tys: [emela.types.Ty], ctx: Option<emela.resolve.hir.DefId>) -> str {
+    let parts: Vec<str> = []
+    for t in tys {
+        parts.push(cx.key_ty(t, ctx))
+    }
+    std.text.join(parts, ", ")
+}
+
+/// The current handler for the key's effect: from the innermost `with` providing it in the same
+/// function, or from the evidence table (`use X`, spec 8.3). `None` if neither.
+pub fn Lowerer.lookup_effect(mut cx: Lowerer, key: EffectKey) -> Option<emela.core.Expr> {
+    let n = cx.bound.len()
+    for k in 0..n {
+        let at = n - 1 - k
+        if cx.bound[at].0.same(key) {
+            return .Some(.Var(cx.bound[at].1))
+        }
+    }
+    let .Some(ev) = cx.ev else {
+        return .None
+    }
+    let effect = cx.effect_id(key)
+    .Some(.Use { ctx: .Var(ev), effect })
+}
+
+/// The operation's index in `EffectDef.ops`.
+pub fn Lowerer.op_index(cx: Lowerer, effect: emela.resolve.hir.DefId, op: emela.resolve.hir.DefId) -> Option<u64> {
+    let ops = cx.hir.effect_ops(effect)
+    for i in 0..ops.len() {
+        if ops[i] == op {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The type of a stateful handler's state (self, spec 8.4): init's value, else the handler's
+/// constructor value, else `()` (as built by `handler_parts`).
+///
+/// The type parameters of a handler with them are `Type.Param(i)`, as in its functions
+/// (`Lowerer.handler_type_params`).
+pub fn Lowerer.handler_state_ty(mut cx: Lowerer, def: emela.resolve.hir.DefId, h: emela.resolve.hir.HandlerItem) -> emela.core.TypeId {
+    if h.init is .Some(body) {
+        let ty = cx.expr_ty(body)
+        return cx.ty(ty)
+    }
+    if h.ctor.is_some() && cx.enums.get(def) is .Some(id) {
+        let args = cx.own_ty_args(def)
+        return cx.module.enum_type(id, move args)
+    }
+    emela.core.TypeId.UNIT
+}
+
+/// The number of type parameters of the IR functions of a handler, and of the enum of its state:
+/// its own (`[effect.handler]`), or for an inner handler those of its outer handler, which it is
+/// read with. Monomorphization copies them per item (`[effect.with]`).
+///
+/// The hidden capability sets of its fields (`[type.rules]`) come after them in its type and have
+/// no IR type, so they are not counted.
+pub fn Lowerer.handler_type_params(cx: Lowerer, def: emela.resolve.hir.DefId) -> u64 {
+    let table = cx.types.ty_table
+    match table.decl_caps(def) {
+        .Some(caps) => caps.visible
+        .None => match table.con(def) {
+            .Some(c) => table.cons.data(c).params.len()
+            .None => 0
+        }
+    }
+}
+
+/// `Type.Param(0..n)` for the type parameters of a handler's functions: the type arguments with
+/// which the outer handler's functions call those of an inner handler.
+pub fn Lowerer.own_ty_args(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = []
+    for i in 0..cx.handler_type_params(def) {
+        out.push(cx.module.intern(.Param(i)))
+    }
+    out
+}
+
+/// The IR functions of a stateful handler's init and release (if any), declared if they do not
+/// exist yet. Bodies are lowered in `define_fn` together with the function returning the handler
+/// value (`fn_id(def, 0)`).
+///
+/// Whether they may suspend is decided by the R of the body expressions (init awaiting an
+/// `@external suspend fn`, say).
+pub fn Lowerer.handler_fns(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (emela.core.FnId, Option<emela.core.FnId>) {
+    if cx.handler_parts.lookup(def) is .Some(fns) {
+        return fns
+    }
+    let _ = cx.fn_id(def, 0)
+    // The init and the release of an inner handler of a handler member without `suspend` do not
+    // suspend (E4303, `[effect.decl]`).
+    let (init_body, release_body, plain): (Option<emela.resolve.hir.ExprId>, Option<(emela.resolve.hir.LocalId, emela.resolve.hir.ExprId)>, bool) = match cx.hir.item(def) {
+        .Some(.Handler(h)) => (h.init, h.release, implements_plain_member(cx.hir, h))
+        // A handler definition.
+        _ => {
+            assert false
+            return (emela.core.FnId.from_index(0), .None)
+        }
+    }
+    let name = cx.ir_name(def)
+    let init = cx.module.declare("${name}$$init", false)
+    let init_suspends = match init_body {
+        .Some(b) => cx.handler_body_suspends(b, plain)
+        .None => false
+    }
+    cx.module.functions[init.index()].suspends = init_suspends
+    let init_fails = cx.types.handler_fails.get_view(def) is .Some(r) && !r.is_empty()
+    cx.module.functions[init.index()].fails = init_fails
+    let release: Option<emela.core.FnId> = match release_body {
+        .Some((_, body)) => {
+            let f = cx.module.declare("${name}$$release", false)
+            let suspends = cx.handler_body_suspends(body, plain)
+            cx.module.functions[f.index()].suspends = suspends
+            .Some(f)
+        }
+        .None => .None
+    }
+    cx.handler_parts.insert(def, (init, release))
+    (init, release)
+}
+
+/// Whether the init or release body `body` of a handler may suspend (the Rust closure `suspends`
+/// in `handler_fns`): never for an inner handler of a plain member, else when its R has an effect
+/// other than an Immediate one.
+priv fn Lowerer.handler_body_suspends(cx: Lowerer, body: emela.resolve.hir.ExprId, plain: bool) -> bool {
+    if plain {
+        return false
+    }
+    let .Some(row) = cx.types.effects.get_view(body) else {
+        return false
+    }
+    for t in row.effect_tags() {
+        if !cx.is_immediate_effect(t.def) {
+            return true
+        }
+    }
+    false
+}
+
+/// The effect among `tags` that declares the operation or handler member `op` (a label's are its
+/// base's).
+pub fn Lowerer.op_tag(cx: Lowerer, tags: [emela.types.Tag], op: emela.resolve.hir.DefId) -> Option<emela.types.Tag> {
+    let .Some(parent) = cx.hir.def(op).parent else {
+        return .None
+    }
+    for t in tags {
+        if t.def == parent || cx.types.sigs.base_of(t).def == parent {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
+
+/// The handler of the effect that declares `op` in a capability `value` of `tags`
+/// (`[effect.use]`): `value` itself for one effect, else its element in the tuple of handlers
+/// (`Ty.Cap`).
+pub fn Lowerer.cap_table(mut cx: Lowerer, move value: emela.core.Expr, tags: [emela.types.Tag], op: emela.resolve.hir.DefId) -> Option<(emela.core.Expr, emela.types.Tag)> {
+    let .Some(tag) = cx.op_tag(tags, op) else {
+        return .None
+    }
+    if tags.len() == 1 {
+        return .Some((value, tag))
+    }
+    let position: Option<u64> = .None
+    for i in 0..tags.len() {
+        if tags[i] == tag {
+            position = .Some(i)
+            break
+        }
+    }
+    let .Some(k) = position else {
+        return .None
+    }
+    let key = cx.key_here(tag)
+    let id = cx.effect_id(key)
+    let id = cx.module.handler_effect(id)
+    let ty = cx.module.handler(id)
+    let table = tuple_project(move value, k, tags.len(), ty, mut cx.module)
+    .Some((table, tag))
+}
+
+/// An expression not supported yet. Records a diagnostic and returns `()` to keep going.
+pub fn Lowerer.unsupported(mut cx: Lowerer, what: str, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    cx.report(what, span)
+    .Lit(.Unit)
+}
+
+/// [[emela.core.lower.Lowerer.unsupported]] where the position may be missing.
+pub fn Lowerer.unsupported_at(mut cx: Lowerer, what: str, span: Option<emela.resolve.hir.Span>) -> emela.core.Expr {
+    cx.errors.push(emela.core.LowerError.Unsupported { what: what.clone(), span })
+    .Lit(.Unit)
+}
+
+pub fn Lowerer.report(mut cx: Lowerer, what: str, span: emela.resolve.hir.Span) {
+    cx.errors.push(emela.core.LowerError.Unsupported { what: what.clone(), span: .Some(span) })
+}
+
+/// Whether it is a builtin effect (`@intrinsic effect`).
+pub fn Lowerer.is_intrinsic_effect(cx: Lowerer, effect: emela.resolve.hir.DefId) -> bool {
+    cx.hir.item(effect) is .Some(.Effect(e)) && e.is_intrinsic
+}
+
+/// The type checker has typed every expression. A copy: the Rust method lends `&'a Ty` from the
+/// type checker's results, which a caller can hold while it borrows the `Lowerer` mutably; a view
+/// here would be a loan of `cx`.
+pub fn Lowerer.expr_ty(cx: Lowerer, id: emela.resolve.hir.ExprId) -> emela.types.Ty {
+    match cx.types.exprs.get_view(id) {
+        .Some(t) => t.to_owned()
+        .None => {
+            assert false
+            emela.types.Ty.Error
+        }
+    }
+}
+
+pub fn Lowerer.expr(mut cx: Lowerer, id: emela.resolve.hir.ExprId) -> emela.core.Expr {
+    let value = cx.expr_kind(id)
+    let wanted: Option<Vec<emela.types.Tag>> = match cx.types.narrowings.get_view(id) {
+        .Some(w) => .Some(w.to_owned())
+        .None => .None
+    }
+    match wanted {
+        .Some(w) => cx.narrow(id, move value, w)
+        .None => value
+    }
+}
+
+/// The bundled function `def` is, if a Core IR pass matches it by identity
+/// ([[emela.core.opt.CoreFn]]).
+///
+/// Only a definition in a bundled module counts (`ModuleMap.is_core` is true for the std sources
+/// too), so a user's `Option.or` never matches. Every IR copy (the `$suspend` ones) gets the same
+/// answer; `Lowerer.fn_id` records each.
+pub fn Lowerer.core_fn(cx: Lowerer, def: emela.resolve.hir.DefId) -> Option<emela.core.opt.CoreFn> {
+    let .Source(module) = cx.hir.def(def).module else {
+        return .None
+    }
+    if !cx.modules.is_core(module) {
+        return .None
+    }
+    let module_name = "${cx.modules.name(module)}"
+    let name = cx.hir.def(def).name.clone()
+    if module_name == "Option" {
+        if name == "or" {
+            return .Some(.OptionOr)
+        }
+        return .None
+    }
+    if module_name == "List" {
+        if name == "fold" {
+            return .Some(.ListFold)
+        }
+        if name == "map" {
+            return .Some(.ListMap)
+        }
+        if name == "filter" {
+            return .Some(.ListFilter)
+        }
+        if name == "range" {
+            return .Some(.ListRange)
+        }
+        if name == "reverse" {
+            return .Some(.ListReverse)
+        }
+        // The other collection functions of the core `List` module.
+        return .Some(.Collection)
+    }
+    // The bundled std functions the array pipeline laws match (D4/PR-031). The std modules are
+    // bundled (`is_core` is true for them too: `add_core` adds both the core and the std
+    // sources), and their names are reserved, so this is the bundled function and not a user's.
+    if module_name == "Std.Array" {
+        if name == "map" {
+            return .Some(.ArrayMap)
+        }
+        if name == "fold" {
+            return .Some(.ArrayFold)
+        }
+    }
+    .None
+}
+
+/// The name in the IR: definitions of the entry module keep their names; others get the module
+/// name (`List.map`).
+///
+/// A trait function is named after its trait (`Show.show`), an impl function after its type and
+/// trait (`User: Show.show`).
+///
+/// Enums get the prefix too, because backends derive names from them (show functions such as
+/// `$show$User`, the JS names of constructors without fields). In JS `.` becomes `_`, which
+/// cannot clash: module names contain no `_` (`[module.name]`) and function names start with a
+/// lower-case letter (`[lex.name]`).
+pub fn Lowerer.ir_name(cx: Lowerer, def: emela.resolve.hir.DefId) -> str {
+    let hir = cx.hir
+    let data = hir.def(def)
+    let name: str = match data.kind {
+        .TraitFn => match data.parent {
+            .Some(t) => "${hir.def(t).name}.${data.name}"
+            .None => data.name.clone()
+        }
+        .ImplFn => {
+            let head: Option<(emela.resolve.hir.DefId, emela.resolve.hir.DefId)> = match data.parent {
+                .Some(i) => match cx.types.traits.head(i) {
+                    .Some(h) => .Some((h.ty_def, h.trait_def))
+                    .None => .None
+                }
+                .None => .None
+            }
+            match head {
+                .Some((ty, t)) => "${hir.def(ty).name}: ${hir.def(t).name}.${data.name}"
+                .None => data.name.clone()
+            }
+        }
+        // An inner handler is named after its outer handler (`SystemFiles.Open`).
+        .Handler => loop (name: str = data.name.clone(), parent: Option<emela.resolve.hir.DefId> = data.parent) {
+            let .Some(p) = parent else {
+                break name
+            }
+            continue("${hir.def(p).name}.${name}", hir.def(p).parent)
+        }
+        _ => data.name.clone()
+    }
+    match data.module {
+        .Source(m) => if cx.entry is .Some(e) && e == m { name } else { "${cx.modules.name(m)}.${name}" }
+        .Prelude => name
+        .Builtin(m) => "${m}.${name}"
+    }
+}
+
+/// Whether the handler is stateful (has fields, init or release; spec 8.4, 8.6).
+pub fn is_stateful(h: emela.resolve.hir.HandlerItem) -> bool {
+    !h.fields.is_empty() || h.init.is_some() || h.release.is_some()
+}
+
+/// A direct call to the non-suspending, non-generic function `f`.
+pub fn direct(f: emela.core.FnId, move args: Vec<emela.core.Expr>, fails: bool) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args, fails, suspends: false }
+}
+
+/// `call`, a direct call made by [[emela.core.lower.direct]] or
+/// [[emela.core.lower.direct_marked]], with the type arguments `ty_args` of a generic function
+/// (the functions of a handler with type parameters, `[effect.with]`).
+pub fn generic_call(move call: emela.core.Expr, ty_args: [emela.core.TypeId]) -> emela.core.Expr {
+    match move call {
+        .Call { callee, args, fails, suspends } => {
+            let callee = match move callee {
+                .Direct { f, .. } => {
+                    let copied: Vec<emela.core.TypeId> = []
+                    for t in ty_args {
+                        copied.push(t)
+                    }
+                    emela.core.Callee.Direct { f, ty_args: copied }
+                }
+                other => other
+            }
+            .Call { callee, args, fails, suspends }
+        }
+        other => other
+    }
+}
+
+/// A direct call to the non-generic function `f`, marked as suspending if the function is.
+pub fn direct_marked(m: emela.core.Module, f: emela.core.FnId, move args: Vec<emela.core.Expr>, fails: bool) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args, fails, suspends: m.functions[f.index()].suspends }
+}
+
+/// Whether the expression refers to local `l`.
+pub fn mentions(e: emela.core.Expr, l: emela.core.Local) -> bool {
+    if e is .Var(v) {
+        return v == l
+    }
+    let found = false
+    e.for_each_child { c => found = found || mentions_child(c, l) }
+    found
+}
+
+/// [[emela.core.lower.mentions]] for a child (a closure cannot call the function that passed it).
+priv fn mentions_child(c: emela.core.Expr, l: emela.core.Local) -> bool {
+    mentions(c, l)
+}
+
+/// `None` unless it is a primitive type.
+pub fn prim_op_ty(ty: emela.types.Ty) -> Option<emela.core.OpTy> {
+    let .Prim(p) = ty else {
+        return .None
+    }
+    match p {
+        .Int => .Some(.Int)
+        .Int64 => .Some(.Int64)
+        .UInt8 => .Some(.UInt8)
+        .UInt => .Some(.UInt)
+        .UInt64 => .Some(.UInt64)
+        .Float => .Some(.Float)
+        .Bool => .Some(.Bool)
+        .String => .Some(.String)
+        .Unit => .None
+    }
+}
+
+pub fn comparison(op: emela.resolve.hir.BinaryOp) -> Option<emela.core.BinOp> {
+    match op {
+        .Eq => .Some(.Eq)
+        .Ne => .Some(.Ne)
+        .Lt => .Some(.Lt)
+        .Le => .Some(.Le)
+        .Gt => .Some(.Gt)
+        .Ge => .Some(.Ge)
+        _ => .None
+    }
+}
+
+/// Evaluating it has no effect, so reordering it is unobservable.
+pub fn is_atomic(e: emela.core.Expr) -> bool {
+    e is .Lit(_) | .Var(_) | .Fn { .. } | .Lambda { .. }
+}
+
+/// Records in `out[i]` what `Ty.Bound(i)` in `pattern` corresponds to in `actual`. The Rust
+/// function records references into `actual`; this one records copies.
+pub fn match_bound(pattern: emela.types.Ty, actual: emela.types.Ty, mut out: Vec<Option<emela.types.Ty>>) {
+    match pattern {
+        .Bound(i) => {
+            let k = i.to_u64()
+            if k < out.len() && out[k].is_none() {
+                out[k] = .Some(actual.clone())
+            }
+        }
+        .List(x) => if actual is .List(y) {
+            match_bound(x.view(), y.view(), mut out)
+        }
+        .Tuple(xs) => if actual is .Tuple(ys) {
+            match_bound_all(xs, ys, mut out)
+        }
+        .Named(_, xs) => if actual is .Named(_, ys) {
+            match_bound_all(xs, ys, mut out)
+        }
+        .Fn(f) => if actual is .Fn(g) {
+            match_bound_all(f.view().params, g.view().params, mut out)
+            match_bound(f.view().ret, g.view().ret, mut out)
+        }
+        _ => {}
+    }
+}
+
+/// [[emela.core.lower.match_bound]] over pairs of types (the Rust closure `all`).
+priv fn match_bound_all(xs: [emela.types.Ty], ys: [emela.types.Ty], mut out: Vec<Option<emela.types.Ty>>) {
+    for i in 0..std.num.min(xs.len(), ys.len()) {
+        match_bound(xs[i], ys[i], mut out)
+    }
+}
+
+/// Whether the type contains type parameters (`Ty.Bound`).
+pub fn has_bound(ty: emela.types.Ty) -> bool {
+    let found = ty is .Bound(_)
+    ty.for_each_child { c => found = found || has_bound_child(c) }
+    found
+}
+
+/// [[emela.core.lower.has_bound]] for a child (a closure cannot call the function that passed it).
+priv fn has_bound_child(c: emela.types.Ty) -> bool {
+    has_bound(c)
 }
