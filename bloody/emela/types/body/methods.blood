@@ -38,7 +38,7 @@ pub enum Field {
 /// that take `self` of the traits that the type implements, among those visible by name. A
 /// field is taken when it is not called, without looking further. More than one candidate is
 /// E3110; a function found but not called is E3106.
-pub fn BodyInfer.infer_dot(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, base_ty: Ty, name: emela.resolve.hir.Label, call: bool) -> Dot {
+pub fn BodyInfer.infer_dot(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, base_ty: Ty, name: emela.resolve.hir.Label, call: bool) -> Dot ensures { r => call || r is .Value(_) } {
     let resolved = s.ctx.shallow_resolve(base_ty)
     match resolved {
         .Cap(tags, _) => return .Value(s.infer_op(expr, base, tags, name))

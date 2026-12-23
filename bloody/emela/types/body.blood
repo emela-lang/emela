@@ -1496,7 +1496,7 @@ pub fn BodyInfer.infer_field(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, b
     let base_ty = s.infer_expr(base)
     match s.infer_dot(expr, base, base_ty, name, false) {
         .Value(ty) => ty
-        // A method is found only for a call.
+        // A method is found only for a call (`BodyInfer.infer_dot` ensures it).
         .Method(_) => {
             assert false
             Ty.Error
