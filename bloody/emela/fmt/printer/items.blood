@@ -1,0 +1,225 @@
+/// Files and declarations (spec 17.3).
+namespace emela.fmt.printer
+
+/// Keeps at most one blank line between declarations and ends with a newline.
+pub fn Printer.root(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+    let out = p.nil()
+    let started = false
+    for decl in node.children(t) {
+        if started {
+            let h = p.hard()
+            out = p.app(out, h)
+        }
+        if first_significant_token(t, decl) is .Some(first) {
+            let lead = p.leading_lines(t, first, !started)
+            out = p.app(out, lead)
+        }
+        let d = p.decl(t, decl)
+        out = p.app(out, d)
+        started = true
+    }
+    let items = p.take_leading_eof()
+    let has_comments = has_comment(items)
+    let closing = p.closing_comments(items, started)
+    out = p.app(out, closing)
+    if started || has_comments {
+        let h = p.hard()
+        out = p.app(out, h)
+    }
+    out
+}
+
+priv fn Printer.decl(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+    match node.kind(t) {
+        .FnDecl | .TypeDecl | .ErrorDecl | .EnumDecl | .ConstDecl | .EffectDecl
+        | .HandlerDecl | .LayerDecl | .TraitDecl | .ImplDecl | .Import => p.decl_seq(t, node),
+        _ => p.verbatim(t, node),
+    }
+}
+
+/// Also prints effect operations and handler `init` and `release`.
+///
+/// `@external(...)⏎ [pub] [opaque] type Name[A](x: Int) derive Eq`
+/// `[pub] [suspend] fn name[A](x: Int) -> T fails E uses { R } { ... }`
+///
+/// Each annotation goes on its own line. Type parameter, parameter and field lists attach
+/// to the name.
+pub fn Printer.decl_seq(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+    let out = p.nil()
+    // The `fails` and `uses` clauses read so far, put into `out` as one group (below).
+    let clauses: Option<pretty.Doc> = .None
+    let first = true
+    for child in significant_children(t, node) {
+        let kind = child.kind(t)
+        // `fails` and `uses` clauses go on their own lines, indented, when they do not fit on
+        // the line (rule 4 of spec 2.5), and stay there if the source had them there, like
+        // `derive`. Both clauses are one group, so they break together. The group comes after
+        // the parameter list, so a signature that does not fit moves its clauses first, and
+        // the parameter list breaks only if the first line is still too long; a parameter
+        // list already broken keeps the clauses on its last line while they fit. The body's
+        // `{` stays on the last line. Each clause itself never breaks.
+        if kind is .FailsClause | .UsesClause {
+            let .Node(n) = child else {
+                continue
+            }
+            let on_next_line = if first_significant_token(t, n) is .Some(k) { newline_before(t, k) } else { false }
+            let brk = p.brk(on_next_line)
+            let nd = p.node(t, n)
+            let doc = p.unbreakable(nd)
+            let joined = p.app(brk, doc)
+            let clause = p.nest(joined)
+            clauses = .Some(if clauses is .Some(c) { p.app(c, clause) } else { clause })
+            first = false
+            continue
+        }
+        if clauses is .Some(c) {
+            let g = p.group(c)
+            out = p.app(out, g)
+            clauses = .None
+        }
+        if kind is .Annotation {
+            let doc = p.element(t, child)
+            let h = p.hard()
+            out = p.cat([out, doc, h])
+            continue
+        }
+        let attached = kind is .TypeParamList | .ParamList | .LoopParamList | .FieldList | .TupleFieldList | .ImportList | .Colon
+        if kind is .DeriveClause {
+            // Keep `derive` on the next line if the source had it there; it also moves to
+            // the next line when it does not fit.
+            let on_next_line = if child is .Node(n) && first_significant_token(t, n) is .Some(k) { newline_before(t, k) } else { false }
+            let brk = p.brk(on_next_line)
+            let doc = p.element(t, child)
+            let joined = p.app(brk, doc)
+            let nested = p.nest(joined)
+            let g = p.group(nested)
+            out = p.app(out, g)
+            continue
+        }
+        if !first && !attached {
+            let sp = p.space()
+            out = p.app(out, sp)
+        }
+        first = false
+        let doc = match child {
+            .Token(k) => p.tok(t, k),
+            .Node(n) => match n.kind(t) {
+                .BlockExpr => {
+                    let b = p.block(t, n)
+                    let d = b.assemble(mut p, false)
+                    p.group(d)
+                }
+                // The return type never breaks.
+                .RetType => {
+                    let d = p.node(t, n)
+                    p.unbreakable(d)
+                }
+                .ItemList | .VariantList => p.item_list(t, n),
+                _ => p.node(t, n),
+            },
+        }
+        out = p.app(out, doc)
+    }
+    if clauses is .Some(c) {
+        let g = p.group(c)
+        out = p.app(out, g)
+    }
+    out
+}
+
+/// A declaration body `{ ... }`: enum variants, layer handlers, and the items of effects,
+/// handlers, traits and impls.
+///
+/// A multiline source gets one item per line with the separating commas removed
+/// (`enum Shape {⏎  Circle⏎  Empty⏎}`). A one-line source stays as `{ Red, Green }` while it
+/// fits, and becomes multiline otherwise.
+priv fn Printer.item_list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+    // A variant with attributes has them on lines of their own, so the list is multiline.
+    let annotated = false
+    for c in node.children(t) {
+        if c.kind(t) is .Variant {
+            for a in c.children(t) {
+                if a.kind(t) is .Annotation {
+                    annotated = true
+                }
+            }
+        }
+    }
+    let multi = has_newline_child(t, node) || annotated
+    let open = if child_token(t, node, .LBrace) is .Some(k) { p.tok(t, k) } else { p.nil() }
+    let forced = p.pending
+    let first_break = p.brk(multi)
+    let body = p.nil()
+    let count: u64 = 0
+    let close_token: Option<emela.syntax.SyntaxToken> = .None
+    let children = significant_children(t, node)
+    for i in 0..children.len() {
+        match children[i] {
+            .Token(k) => {
+                let kind = k.kind(t)
+                if kind is .Comma {
+                    // The comma is printed only when the list stays flat on one line.
+                    let last = for j in i + 1..children.len() {
+                        if !(children[j].kind(t) is .RBrace) {
+                            break false
+                        }
+                    } else {
+                        true
+                    }
+                    let doc = if multi || last {
+                        p.nil()
+                    } else {
+                        let n = p.nil()
+                        let comma = p.text(",")
+                        p.flat_alt(n, comma)
+                    }
+                    let d = p.tok_as(t, k, doc)
+                    body = p.app(body, d)
+                } else if kind is .RBrace {
+                    close_token = .Some(k)
+                } else if kind is .LBrace {
+                } else {
+                    let d = p.tok(t, k)
+                    body = p.app(body, d)
+                }
+            }
+            .Node(n) => {
+                if count > 0 {
+                    let b = p.brk(multi)
+                    body = p.app(body, b)
+                }
+                if first_significant_token(t, n) is .Some(first) {
+                    let lead = p.leading_lines(t, first, count == 0)
+                    body = p.app(body, lead)
+                }
+                let doc = p.item(t, n)
+                body = p.app(body, doc)
+                count += 1
+            }
+        }
+    }
+    let has_closing = false
+    if close_token is .Some(k) {
+        let items = p.take_leading(t, k)
+        has_closing = has_comment(items)
+        let cc = p.closing_comments(items, count > 0)
+        body = p.app(body, cc)
+    }
+    let last_break = p.brk(multi)
+    let close = if close_token is .Some(k) { p.tok(t, k) } else { p.nil() }
+    if count == 0 && !has_closing {
+        let inner = if forced { p.hardline() } else { p.nil() }
+        return p.cat([open, inner, close])
+    }
+    let joined = p.app(first_break, body)
+    let nested = p.nest(joined)
+    let doc = p.cat([open, nested, last_break, close])
+    p.group(doc)
+}
+
+priv fn Printer.item(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+    match node.kind(t) {
+        .FnDecl | .OpSig | .MemberSig | .HandlerDecl | .HandlerInit | .HandlerRelease => p.decl_seq(t, node),
+        _ => p.node(t, node),
+    }
+}

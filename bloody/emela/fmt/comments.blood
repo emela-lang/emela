@@ -1,0 +1,157 @@
+/// Attaches comments and blank lines to significant tokens.
+///
+/// A comment runs to the end of its line, so it either shares a line with the preceding token
+/// (a trailing comment) or sits on its own line (a line comment).
+/// - A trailing comment attaches to the preceding significant token.
+/// - Line comments and blank lines attach to the following significant token, or to the end of
+///   the input if there is none.
+///
+/// Significant tokens are those other than trivia and statement-separating NEWLINEs. The printer
+/// claims leading items at structural boundaries (declarations, statements, arms, list elements);
+/// anything left unclaimed is printed with its token. Either way, each item is printed once.
+namespace emela.fmt.comments
+
+/// An item before a significant token.
+@derive(Eq)
+pub enum Leading {
+    Comment(str)
+    /// Consecutive blank lines are collapsed into one.
+    Blank
+}
+
+/// The comments of a tree, keyed by the start offset of the token they attach to.
+pub struct Comments {
+    priv leading: Map<u32, Vec<Leading>>
+    priv trailing: Map<u32, Vec<str>>
+    /// Items after the last token attach to this position.
+    priv eof: u32
+}
+
+priv fn is_comment_kind(k: emela.syntax.SyntaxKind) -> bool {
+    k is .Comment | .DocComment
+}
+
+pub fn Comments.new(t: cst.Tree, root: emela.syntax.SyntaxNode) -> Comments {
+    let comments = Comments { leading: Map.new(), trailing: Map.new(), eof: root.text_range(t).end }
+    let prev: Option<u32> = .None
+    let newlines: u64 = 0
+    let items: Vec<Leading> = []
+    for token in root.descendant_tokens(t) {
+        let kind = token.kind(t)
+        match kind {
+            .Whitespace => {}
+            .Newline | .NewlineCont => newlines += 1
+            .Comment | .DocComment => {
+                let text = rsfmt.trim_end(token.text(t)).clone()
+                if prev is .Some(p) && newlines == 0 && items.is_empty() {
+                    let list = comments.trailing.remove(p) ?? []
+                    list.push(text)
+                    comments.trailing.insert(p, move list)
+                } else {
+                    if newlines >= 2 && (prev.is_some() || !items.is_empty()) {
+                        items.push(.Blank)
+                    }
+                    items.push(.Comment(text))
+                }
+                newlines = 0
+            }
+            _ => {
+                let start = token.text_range(t).start
+                comments.flush(start, mut items, newlines, prev.is_some())
+                prev = .Some(start)
+                newlines = 0
+            }
+        }
+    }
+    let eof = comments.eof
+    comments.flush(eof, mut items, newlines, prev.is_some())
+    comments
+}
+
+priv fn Comments.flush(mut c: Comments, at: u32, mut items: Vec<Leading>, newlines: u64, has_prev: bool) {
+    if newlines >= 2 && (has_prev || !items.is_empty()) {
+        items.push(.Blank)
+    }
+    if !items.is_empty() {
+        let taken = std.mem.take(mut items)
+        c.leading.insert(at, move taken)
+    }
+}
+
+/// Later calls for the same token return nothing.
+pub fn Comments.take_leading(mut c: Comments, t: cst.Tree, token: emela.syntax.SyntaxToken) -> Vec<Leading> {
+    c.leading.remove(token.text_range(t).start) ?? []
+}
+
+/// Comments after the last declaration.
+pub fn Comments.take_leading_eof(mut c: Comments) -> Vec<Leading> {
+    let eof = c.eof
+    c.leading.remove(eof) ?? []
+}
+
+/// Does not claim them.
+pub fn Comments.has_leading_comment(c: Comments, t: cst.Tree, token: emela.syntax.SyntaxToken) -> bool {
+    let .Some(items) = c.leading.get_view(token.text_range(t).start) else {
+        return false
+    }
+    for l in items.view_of() {
+        if l is .Comment(_) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Comments.take_trailing(mut c: Comments, t: cst.Tree, token: emela.syntax.SyntaxToken) -> Vec<str> {
+    c.trailing.remove(token.text_range(t).start) ?? []
+}
+
+/// Checked to be zero after printing, so no comment is silently dropped.
+pub fn Comments.remaining(c: Comments) -> u64 {
+    let n: u64 = 0
+    for items in c.leading.values_view() {
+        for l in items {
+            if l is .Comment(_) {
+                n += 1
+            }
+        }
+    }
+    for list in c.trailing.values_view() {
+        n += list.len()
+    }
+    n
+}
+
+/// Whether a comment sits outside every block and arm list. Blocks print the newline after
+/// their own comments, so turning an outer separator into a space cannot break them.
+pub fn has_comments_outside_blocks(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+    for comment in node.descendant_tokens(t) {
+        if !is_comment_kind(comment.kind(t)) {
+            continue
+        }
+        let inside = for a in comment.parent_ancestors(t) {
+            if a == node {
+                break false
+            }
+            if a.kind(t) is .BlockExpr | .MatchArmList {
+                break true
+            }
+        } else {
+            false
+        }
+        if !inside {
+            return true
+        }
+    }
+    false
+}
+
+/// Excludes comments before the first token and after the last one.
+pub fn has_comments(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+    for k in node.descendant_tokens(t) {
+        if is_comment_kind(k.kind(t)) {
+            return true
+        }
+    }
+    false
+}

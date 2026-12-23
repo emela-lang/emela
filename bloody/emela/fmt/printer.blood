@@ -1,0 +1,710 @@
+/// Builds a `pretty` document from the syntax tree.
+///
+/// The document is always built in source order, because `tok`, `line` and friends hand along
+/// the state (`pending`) that forces a newline after a trailing comment.
+/// When two differently shaped documents are built from the same subtree (hugging the last
+/// argument, aligning arms), the subtree is first checked to have no comments, and the parts
+/// built once are reused.
+///
+/// The Rust printer keeps its documents as `RcDoc`s and the tree inside the nodes. Here the
+/// documents live in the printer's [[pretty.Arena]] (`p.arena`), and every function takes the
+/// [[cst.Tree]] the handles belong to as `t`.
+namespace emela.fmt.printer
+
+pub const INDENT: i64 = 2
+
+/// Rendering width used for measuring, wide enough that every group stays flat.
+pub const HUGE: u64 = 1073741824
+
+/// The documents that depend on where they are placed: the closures the Rust printer hands to
+/// `RcDoc::column` and `RcDoc::nesting`, as the values they capture. [[pretty.Thunk.force]]
+/// builds what each closure returned.
+pub enum Lay {
+    /// `column(|_| nil)`: a zero-width piece.
+    Nil
+    /// One line of a multiline string after a newline, written from column 0 (`raw_tok`); forced
+    /// with the indentation.
+    RawLine(pretty.Doc)
+    /// The layout of `match` or `escape` after a pipe (`arms_expr`); forced with the column.
+    ArmsColumn(ArmsProbe)
+    /// The same, forced with the indentation once the column is known.
+    ArmsNesting { col: u64, probe: ArmsProbe }
+    /// Arms with `->` aligned (`aligned_arms`); forced with the indentation.
+    AlignedArms { arms: Vec<ArmDoc>, width: u64 }
+    /// An argument list that hugs its last argument when that reads better (`arg_list`); forced
+    /// with the column.
+    Hug { flat: Option<u64>, head: u64, width: u64, normal: pretty.Doc, hug: pretty.Doc }
+    /// A single pipe that breaks only inside a hugged body (`bin_chain`); forced with the column.
+    PipeHug { head: u64, width: u64, spaced: pretty.Doc, broken: pretty.Doc }
+}
+
+/// What `arms_expr` needs to decide whether the pipe on its left breaks.
+pub struct ArmsProbe {
+    pub lhs: pretty.Doc
+    pub inline: pretty.Doc
+    pub broken: pretty.Doc
+    pub keyword: str
+    pub width: u64
+}
+
+impl pretty.Thunk for Lay {
+    fn force(t: Self, mut arena: pretty.Arena<Self>, value: u64) -> pretty.Doc {
+        match t {
+            .Nil => arena.nil(),
+            .RawLine(line) => {
+                let marker = arena.column(Lay.Nil)
+                let h = arena.hardline()
+                let doc = arena.concat([h, marker, line])
+                arena.nest(doc, 0 - value.to_i64())
+            }
+            .ArmsColumn(probe) => arena.nesting(Lay.ArmsNesting { col: value, probe: probe.clone() }),
+            .ArmsNesting { col, probe } => arms_layout(mut arena, col, value, probe),
+            .AlignedArms { arms, width } => aligned_arms(mut arena, arms, value, width),
+            .Hug { flat, head, width, normal, hug } => {
+                let fits = if flat is .Some(w) { value + w <= width } else { false }
+                if fits || value + head > width { normal } else { hug }
+            }
+            .PipeHug { head, width, spaced, broken } => {
+                if value + head <= width { spaced } else { broken }
+            }
+        }
+    }
+}
+
+pub struct Printer {
+    pub arena: pretty.Arena<Lay>
+    pub comments: emela.fmt.comments.Comments
+    pub width: u64
+    /// A trailing comment was just printed, so the next separator must be a newline.
+    pub pending: bool
+    /// The last thing printed ended with a forced newline.
+    pub at_break: bool
+}
+
+pub fn Printer.new(t: cst.Tree, root: emela.syntax.SyntaxNode, width: u64) -> Printer {
+    Printer {
+        arena: pretty.Arena.new(),
+        comments: emela.fmt.comments.Comments.new(t, root),
+        width,
+        pending: false,
+        at_break: true,
+    }
+}
+
+pub fn Printer.remaining_comments(p: Printer) -> u64 {
+    p.comments.remaining()
+}
+
+// Building documents
+
+pub fn Printer.nil(p: Printer) -> pretty.Doc {
+    p.arena.nil()
+}
+
+pub fn Printer.text(mut p: Printer, s: str) -> pretty.Doc {
+    p.arena.text(s)
+}
+
+pub fn Printer.app(mut p: Printer, x: pretty.Doc, y: pretty.Doc) -> pretty.Doc {
+    p.arena.append(x, y)
+}
+
+pub fn Printer.cat(mut p: Printer, docs: [pretty.Doc]) -> pretty.Doc {
+    p.arena.concat(docs)
+}
+
+pub fn Printer.nest(mut p: Printer, x: pretty.Doc) -> pretty.Doc {
+    p.arena.nest(x, INDENT)
+}
+
+pub fn Printer.group(mut p: Printer, x: pretty.Doc) -> pretty.Doc {
+    p.arena.group(x)
+}
+
+pub fn Printer.hardline(p: Printer) -> pretty.Doc {
+    p.arena.hardline()
+}
+
+/// `broken` when its group breaks, `flat` when it is flat (Rust `broken.flat_alt(flat)`).
+pub fn Printer.flat_alt(mut p: Printer, broken: pretty.Doc, flat: pretty.Doc) -> pretty.Doc {
+    p.arena.flat_alt(broken, flat)
+}
+
+/// `s` only when its group breaks.
+pub fn Printer.broken_only(mut p: Printer, s: str) -> pretty.Doc {
+    let x = p.arena.text(s)
+    let n = p.arena.nil()
+    p.arena.flat_alt(x, n)
+}
+
+/// The text of `s` split at its newlines, with hard line breaks between the lines.
+pub fn Printer.lines_doc(mut p: Printer, s: str, strip_cr: bool) -> pretty.Doc {
+    let out = p.arena.nil()
+    let lines = s.split("\n")
+    for i in 0..lines.len() {
+        if i > 0 {
+            let h = p.arena.hardline()
+            out = p.arena.append(out, h)
+        }
+        let line = if strip_cr { strip_cr_suffixes(lines[i]) } else { lines[i].clone() }
+        let x = p.arena.text(line)
+        out = p.arena.append(out, x)
+    }
+    out
+}
+
+// Tokens and comments
+
+/// Also prints any unclaimed leading comments and the trailing comments of the token.
+pub fn Printer.tok(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken) -> pretty.Doc {
+    let doc = p.arena.text(token.text(t).to_owned())
+    p.tok_as(t, token, doc)
+}
+
+/// A piece of a multiline string `"""`. The text is printed as is, without adding
+/// indentation after its newlines, because the indentation is part of the value.
+pub fn Printer.raw_tok(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken) -> pretty.Doc {
+    let doc = p.arena.nil()
+    let lines = token.text(t).to_owned().split("\n")
+    for i in 0..lines.len() {
+        let raw = lines[i].clone()
+        let stripped = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw }
+        let line = p.arena.text(stripped)
+        if i == 0 {
+            doc = p.arena.append(doc, line)
+            continue
+        }
+        // Cancel the current indentation and write from column 0. `pretty` takes the
+        // indentation after a newline from the next piece, so the newline and the line's
+        // contents are un-nested together. An empty line still needs a piece right after the
+        // newline, hence the zero-width marker.
+        let piece = p.arena.nesting(Lay.RawLine(line))
+        doc = p.arena.append(doc, piece)
+    }
+    p.tok_as(t, token, doc)
+}
+
+/// Prints `doc` in place of `token`, handling comments as `tok` does.
+pub fn Printer.tok_as(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken, doc: pretty.Doc) -> pretty.Doc {
+    let out = p.arena.nil()
+    if p.pending {
+        out = p.arena.hardline()
+        p.pending = false
+        p.at_break = true
+    }
+    let leading: Vec<str> = []
+    for l in p.comments.take_leading(t, token) {
+        if l is .Comment(c) {
+            leading.push(c.clone())
+        }
+    }
+    if !leading.is_empty() {
+        if !p.at_break {
+            let h = p.arena.hardline()
+            out = p.arena.append(out, h)
+        }
+        for c in leading {
+            let x = p.arena.text(c.clone())
+            let h = p.arena.hardline()
+            out = p.arena.concat([out, x, h])
+        }
+    }
+    out = p.arena.append(out, doc)
+    p.at_break = false
+    let tr = p.trailing(t, token)
+    p.arena.append(out, tr)
+}
+
+/// Forces the next separator to be a newline.
+priv fn Printer.trailing(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken) -> pretty.Doc {
+    let comments = p.comments.take_trailing(t, token)
+    p.print_trailing(comments)
+}
+
+/// Claims the trailing comments of `token` now, to be printed later with
+/// [[emela.fmt.printer.Printer.print_trailing]] (after a parenthesis the printer adds, for one).
+pub fn Printer.hold_trailing(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken) -> Vec<str> {
+    p.comments.take_trailing(t, token)
+}
+
+pub fn Printer.print_trailing(mut p: Printer, comments: Vec<str>) -> pretty.Doc {
+    let out = p.arena.nil()
+    for c in comments {
+        let sp = p.arena.space()
+        let x = p.arena.text(c.clone())
+        out = p.arena.concat([out, sp, x])
+        p.pending = true
+    }
+    out
+}
+
+pub fn Printer.line(mut p: Printer) -> pretty.Doc {
+    let l = p.arena.line()
+    p.soft(l)
+}
+
+pub fn Printer.line_(mut p: Printer) -> pretty.Doc {
+    let l = p.arena.line_()
+    p.soft(l)
+}
+
+/// A newline instead if a trailing comment was just printed.
+pub fn Printer.space(mut p: Printer) -> pretty.Doc {
+    let s = p.arena.space()
+    p.soft(s)
+}
+
+priv fn Printer.soft(mut p: Printer, doc: pretty.Doc) -> pretty.Doc {
+    if p.pending {
+        return p.hard()
+    }
+    p.at_break = false
+    doc
+}
+
+pub fn Printer.hard(mut p: Printer) -> pretty.Doc {
+    p.pending = false
+    p.at_break = true
+    p.arena.hardline()
+}
+
+pub fn Printer.brk(mut p: Printer, hard: bool) -> pretty.Doc {
+    if hard { p.hard() } else { p.line() }
+}
+
+/// Leading items of a declaration, statement or arm. Call at the start of a line. With
+/// `first`, leading blank lines are dropped.
+pub fn Printer.leading_lines(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken, first: bool) -> pretty.Doc {
+    let items = p.comments.take_leading(t, token)
+    p.leading_items(items, first)
+}
+
+priv fn Printer.leading_items(mut p: Printer, items: Vec<emela.fmt.comments.Leading>, first: bool) -> pretty.Doc {
+    let out = p.arena.nil()
+    let emitted = !first
+    for item in items {
+        match item {
+            .Blank => {
+                if emitted {
+                    let h = p.arena.hardline()
+                    out = p.arena.append(out, h)
+                }
+            }
+            .Comment(c) => {
+                let x = p.arena.text(c.clone())
+                let h = p.arena.hardline()
+                out = p.arena.concat([out, x, h])
+                emitted = true
+                p.at_break = true
+            }
+        }
+    }
+    out
+}
+
+/// Leading comments of a list element. Blank lines are dropped.
+pub fn Printer.leading_in_list(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken) -> pretty.Doc {
+    let items: Vec<emela.fmt.comments.Leading> = []
+    for l in p.comments.take_leading(t, token) {
+        if l is .Comment(_) {
+            items.push(l.clone())
+        }
+    }
+    p.leading_items(items, true)
+}
+
+/// Comments before a closing bracket (or the end of the input). Called at the end of the
+/// last element's line. `started` is false when nothing has been printed yet (an empty
+/// block).
+pub fn Printer.closing_comments(mut p: Printer, items: Vec<emela.fmt.comments.Leading>, started: bool) -> pretty.Doc {
+    let out = p.arena.nil()
+    let blank = false
+    let any = started
+    for item in items {
+        match item {
+            .Blank => blank = any,
+            .Comment(c) => {
+                if any {
+                    let h = p.arena.hardline()
+                    out = p.arena.append(out, h)
+                    if blank {
+                        let h2 = p.arena.hardline()
+                        out = p.arena.append(out, h2)
+                    }
+                }
+                let x = p.arena.text(c.clone())
+                out = p.arena.append(out, x)
+                any = true
+                blank = false
+                p.pending = true
+            }
+        }
+    }
+    out
+}
+
+pub fn Printer.take_leading(mut p: Printer, t: cst.Tree, token: emela.syntax.SyntaxToken) -> Vec<emela.fmt.comments.Leading> {
+    p.comments.take_leading(t, token)
+}
+
+pub fn Printer.take_leading_eof(mut p: Printer) -> Vec<emela.fmt.comments.Leading> {
+    p.comments.take_leading_eof()
+}
+
+/// Whether any of the items is a comment.
+pub fn has_comment(items: [emela.fmt.comments.Leading]) -> bool {
+    for l in items {
+        if l is .Comment(_) {
+            return true
+        }
+    }
+    false
+}
+
+// Measuring
+
+pub fn Printer.render(mut p: Printer, doc: pretty.Doc, width: u64) -> str {
+    pretty.render(mut p.arena, doc, width)
+}
+
+/// `.None` if the document contains a forced newline.
+pub fn Printer.flat_width(mut p: Printer, doc: pretty.Doc) -> Option<u64> {
+    let s = pretty.render(mut p.arena, doc, HUGE)
+    if s.contains("\n") { .None } else { .Some(display_width(s)) }
+}
+
+/// Width of the first line when rendered as flat as possible.
+pub fn Printer.first_line_width(mut p: Printer, doc: pretty.Doc) -> u64 {
+    let s = pretty.render(mut p.arena, doc, HUGE)
+    let end = s.find("\n") ?? s.len()
+    display_width(s[0..end].clone())
+}
+
+/// Display width in a terminal, counted as `pretty` counts a text, so it agrees with the
+/// layout.
+pub fn display_width(s: str) -> u64 {
+    pretty.text_width(s)
+}
+
+// Lists
+
+/// The pieces of a bracketed list. Every element except the last includes its separating
+/// comma.
+pub struct ListParts {
+    pub open: pretty.Doc
+    pub breaks: Vec<pretty.Doc>
+    pub elements: Vec<pretty.Doc>
+    /// Printed only when the list breaks.
+    pub last_comma: pretty.Doc
+    /// Comments before the closing bracket.
+    pub closing: pretty.Doc
+    pub end_break: pretty.Doc
+    pub close: pretty.Doc
+    /// The hugging form of the last element, when it was asked for and the element is an
+    /// anonymous function with a block body (`arg_list`).
+    pub hugged: Option<pretty.Doc>
+}
+
+/// One line if it fits; otherwise one element per line with a trailing comma. Each element
+/// comes after its break.
+pub fn ListParts.grouped(lp: ListParts, mut p: Printer) -> pretty.Doc requires lp.breaks.len() == lp.elements.len() {
+    if lp.elements.is_empty() {
+        let inner = p.nest(lp.closing)
+        let doc = p.cat([lp.open, inner, lp.end_break, lp.close])
+        return p.group(doc)
+    }
+    let inner = p.nil()
+    for i in 0..lp.elements.len() {
+        inner = p.cat([inner, lp.breaks[i], lp.elements[i]])
+    }
+    inner = p.cat([inner, lp.last_comma, lp.closing])
+    let nested = p.nest(inner)
+    let doc = p.cat([lp.open, nested, lp.end_break, lp.close])
+    p.group(doc)
+}
+
+pub fn Printer.list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+    let parts = p.list_parts(t, node, false)
+    parts.grouped(mut p)
+}
+
+/// With `hug_last`, the last element is printed by `lambda_arg`, and its hugging form is kept in
+/// `hugged`.
+pub fn Printer.list_parts(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode, hug_last: bool) -> ListParts {
+    let prefix: Vec<emela.syntax.SyntaxToken> = []
+    let open: Option<emela.syntax.SyntaxToken> = .None
+    let close: Option<emela.syntax.SyntaxToken> = .None
+    // An element is a node or a name token (the `.{Json, decode}` of an import).
+    let elements: Vec<emela.syntax.SyntaxElement> = []
+    let commas: Vec<Option<emela.syntax.SyntaxToken>> = []
+    for child in significant_children(t, node) {
+        match child {
+            .Token(k) => {
+                let kind = k.kind(t)
+                if kind is .Comma {
+                    if commas.len() > 0 {
+                        commas[commas.len() - 1] = Option.Some(k)
+                    }
+                } else if kind is .LParen | .LBrack | .LBrace && open.is_none() {
+                    open = .Some(k)
+                } else if kind is .RParen | .RBrack | .RBrace {
+                    close = .Some(k)
+                } else if open.is_none() {
+                    // Tokens before the opening bracket (the `.` of an import).
+                    prefix.push(k)
+                } else {
+                    elements.push(child)
+                    commas.push(.None)
+                }
+            }
+            .Node(_) => {
+                elements.push(child)
+                commas.push(.None)
+            }
+        }
+    }
+    // Effect-set braces get inner spaces (`{ Io, Clock }`); an import's `.{a, b}` does not.
+    let braces = if open is .Some(o) { o.kind(t) is .LBrace && !(node.kind(t) is .ImportList) } else { false }
+    let open_doc = p.nil()
+    for k in prefix {
+        let d = p.tok(t, k)
+        open_doc = p.app(open_doc, d)
+    }
+    if open is .Some(o) {
+        let d = p.tok(t, o)
+        open_doc = p.app(open_doc, d)
+    }
+    let n = elements.len()
+    let breaks: Vec<pretty.Doc> = []
+    let docs: Vec<pretty.Doc> = []
+    let last_comma = p.nil()
+    let hugged: Option<pretty.Doc> = .None
+    for i in 0..n {
+        let brk = if i == 0 && !braces { p.line_() } else { p.line() }
+        breaks.push(brk)
+        let elem = elements[i]
+        let first: Option<emela.syntax.SyntaxToken> = match elem {
+            .Node(x) => first_significant_token(t, x),
+            .Token(k) => .Some(k),
+        }
+        let lead = if first is .Some(f) { p.leading_in_list(t, f) } else { p.nil() }
+        let last = i + 1 == n
+        let elem_doc = match elem {
+            .Node(x) => {
+                if hug_last && last {
+                    let (normal, hug) = p.lambda_arg(t, x)
+                    hugged = .Some(hug)
+                    normal
+                } else {
+                    p.node(t, x)
+                }
+            }
+            .Token(k) => p.tok(t, k),
+        }
+        let doc = p.app(lead, elem_doc)
+        let trailing_comma = p.broken_only(",")
+        match commas[i] {
+            .Some(c) => {
+                if last {
+                    last_comma = p.tok_as(t, c, trailing_comma)
+                } else {
+                    let cd = p.tok(t, c)
+                    doc = p.app(doc, cd)
+                }
+            }
+            .None => {
+                // A comma cannot follow a trailing comment (it would become part of the
+                // comment). The comment forces the list to break anyway, so print no comma.
+                if last && !p.pending {
+                    last_comma = trailing_comma
+                }
+            }
+        }
+        docs.push(doc)
+    }
+    let closing = if close is .Some(c) {
+        let items = p.take_leading(t, c)
+        let has = has_comment(items)
+        let start = if n == 0 && has { p.hard() } else { p.nil() }
+        let cc = p.closing_comments(items, n > 0)
+        p.app(start, cc)
+    } else {
+        p.nil()
+    }
+    let end_break = if braces && n > 0 {
+        p.line()
+    } else if n == 0 {
+        // An empty sequence has no element to put on its own line (`[fmt.wrap]`), so `()`
+        // never breaks, not even when its line does not fit. A comment inside it starts
+        // `closing` with a hard line break, which ends on its own line already.
+        p.nil()
+    } else {
+        p.line_()
+    }
+    let close_doc = if close is .Some(c) { p.tok(t, c) } else { p.nil() }
+    ListParts {
+        open: open_doc,
+        breaks,
+        elements: docs,
+        last_comma,
+        closing,
+        end_break,
+        close: close_doc,
+        hugged,
+    }
+}
+
+// Dispatch
+
+/// Which neighbours `seq` puts a space between (the predicates the Rust printer passes as
+/// closures).
+@derive(Copy)
+pub enum Space {
+    Never
+    Always
+    /// Everywhere except before a child of this kind.
+    NotBefore(emela.syntax.SyntaxKind)
+    /// Not after `{` and not before `}` (`{E1 | E2}` stays tight).
+    InsideBraces
+}
+
+pub fn Space.between(s: Space, prev: emela.syntax.SyntaxKind, cur: emela.syntax.SyntaxKind) -> bool {
+    match s {
+        .Never => false,
+        .Always => true,
+        .NotBefore(k) => cur != k,
+        .InsideBraces => !(prev is .LBrace) && !(cur is .RBrace),
+    }
+}
+
+/// Each kind of node goes to the printer for its kind. Declarations and expressions contain each
+/// other (a local `fn` sits in a block, a block is a function's body), so the choice is made here
+/// rather than in either of them.
+pub fn Printer.node(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
+    let kind = node.kind(t)
+    if kind is .ParenExpr && paren_or_chain_node(t, node).is_some() {
+        return p.paren_or_chain(t, node)
+    }
+    match kind {
+        .Path | .PathType | .TypeVar | .SelfType | .NameRef | .PathExpr | .UnderscoreExpr
+        | .ParenExpr | .FieldExpr | .PrefixExpr | .DivertExpr | .RejoinExpr | .RestExpr
+        | .Literal | .ParenType | .SpreadArg | .WildcardPat | .IdentPat | .ConstPat
+        | .LiteralPat | .VariantPat | .RestPat | .Annotation | .AnnotPath | .CapMember => p.seq(t, node, .Never),
+        // `src = Files.Open(path)` in `with` (`[effect.with]`).
+        .WithBind => p.seq(t, node, .Always),
+        .TypeArgList | .ParamTypeList | .UnitType | .TupleType | .TypeParamList
+        | .ParamList | .UnitExpr | .TupleExpr | .ListExpr | .PatArgList | .UnitPat
+        | .TuplePat | .ListPat | .AnnotArgList | .FieldList | .TupleFieldList
+        | .ImportList | .LoopParamList => p.list(t, node),
+        .Variant => p.variant(t, node),
+        .Field => p.seq(t, node, .NotBefore(.Colon)),
+        .DeriveClause => p.seq(t, node, .NotBefore(.Comma)),
+        // Effect type arguments (`handler H: State[Int]`, `use State[Int]`, `of State[Int]`)
+        // attach to the name.
+        .HandlerEffect | .UseExpr | .EffectLabel | .EffectAlias => p.seq(t, node, .NotBefore(.TypeArgList)),
+        .WithBy => p.seq(t, node, .NotBefore(.TypeArgList)),
+        // `Map[K: Eq, V: Eq]` in `impl Map[K: Eq, V: Eq]: Eq`.
+        .ImplType => p.seq(t, node, .NotBefore(.TypeParamList)),
+        .MatchGuard => p.guard(t, node),
+        .RetType | .FailsClause | .FailExpr | .AssertExpr | .CapType => p.seq(t, node, .Always),
+        .UsesClause => p.uses_clause(t, node),
+        // No space before `:`.
+        .Param | .TypeParam | .NamedArg | .FieldPat | .Binding | .AnnotArg | .LoopParam => p.seq(t, node, .NotBefore(.Colon)),
+        .FnType => p.seq(t, node, .NotBefore(.ParamTypeList)),
+        .ErrorSet => p.seq(t, node, .InsideBraces),
+        .EffectSet => {
+            if child_token(t, node, .LBrace).is_some() { p.list(t, node) } else { p.seq(t, node, .Always) }
+        }
+        .String => p.string(t, node),
+        .Interp => p.interp(t, node),
+        // `WorkerKv(binding: "KV")` in `with` and `layer` reads as a call.
+        .CallExpr | .Supply => p.call(t, node),
+        .BinExpr => p.bin_chain(t, node),
+        .BlockExpr => {
+            let b = p.block(t, node)
+            let d = b.assemble(mut p, false)
+            p.group(d)
+        }
+        // A local fn is laid out as a top-level fn, indented in its block (`[fn.local]`).
+        .LocalFn => p.decl_seq(t, node),
+        // A loop expression has the signature of a local fn, its parentheses laid out as
+        // arguments (`[fn.loop]`, `[fmt.wrap]`).
+        .LoopExpr => p.decl_seq(t, node),
+        .IfExpr => {
+            let d = p.if_chain(t, node)
+            p.group(d)
+        }
+        .MatchExpr | .EscapeExpr => p.arms_expr(t, node),
+        .MatchArmList => p.arm_list(t, node),
+        .WithExpr => p.with_expr(t, node),
+        .LambdaExpr => p.lambda(t, node),
+        _ => p.verbatim(t, node),
+    }
+}
+
+pub fn Printer.element(mut p: Printer, t: cst.Tree, element: emela.syntax.SyntaxElement) -> pretty.Doc {
+    match element {
+        .Token(k) => p.tok(t, k),
+        .Node(n) => p.node(t, n),
+    }
+}
+
+// Tree helpers
+
+/// Children other than trivia and NEWLINE.
+pub fn significant_children(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Vec<emela.syntax.SyntaxElement> {
+    let out: Vec<emela.syntax.SyntaxElement> = []
+    for e in node.children_with_tokens(t) {
+        let k = e.kind(t)
+        if !k.is_trivia() && !(k is .Newline) {
+            out.push(e)
+        }
+    }
+    out
+}
+
+/// Declaration nodes contain the preceding `##` and newline, so leading items are looked up
+/// by this token rather than by `first_token`.
+///
+/// Walks down from the node and stops at the first such token, as the Rust iterator does, so it
+/// does not list the whole subtree.
+pub fn first_significant_token(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxToken> {
+    for e in node.children_with_tokens(t) {
+        match e {
+            .Token(k) => {
+                let kind = k.kind(t)
+                if !kind.is_trivia() && !(kind is .Newline) {
+                    return .Some(k)
+                }
+            }
+            .Node(n) => {
+                if first_significant_token(t, n) is .Some(k) {
+                    return .Some(k)
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn child_token(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
+    for k in node.child_tokens(t) {
+        if k.kind(t) == kind {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+pub fn has_newline_child(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+    child_token(t, node, .Newline).is_some()
+}
+
+/// `s` without the `\r`s at its end (Rust `trim_end_matches('\r')`).
+pub fn strip_cr_suffixes(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '\r' {
+        end -= 1
+    }
+    s[0..end].clone()
+}
