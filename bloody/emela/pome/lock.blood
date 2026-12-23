@@ -1,0 +1,254 @@
+/// `Pome.lock` (spec 4.7): every Pome of the build list with its version, commit and hashes,
+/// including those only `[dev-dependencies]` reach (marked `dev`).
+/// `emela pome` writes it; nothing edits it by hand.
+///
+/// ```toml
+/// version = 1
+///
+/// [[pome]]
+/// path = "github.com/emela-lang/x"
+/// version = "v0.2.0"
+/// commit = "0123456789abcdef0123456789abcdef01234567"
+/// hash = "h1:..."
+/// manifest = "h1:..."
+/// ```
+namespace emela.pome
+
+pub const LOCK_FILE: str = "Pome.lock"
+priv const FORMAT_VERSION: u64 = 1
+
+@derive(Eq)
+pub struct Lock {
+    /// Sorted by source path; one entry per Pome.
+    pub pomes: Vec<Locked>
+}
+
+@derive(Eq)
+pub struct Locked {
+    pub path: SourcePath
+    pub version: Version
+    pub commit: str
+    pub hash: H1
+    pub manifest: H1
+    /// The `.emel` files with `@external` (spec 4.7); empty for a Pome without them. Shown in
+    /// the lock so that a review sees when a new version reaches the host in more places.
+    pub external: Vec<str> = []
+    /// Reached only through `[dev-dependencies]` (spec 4.7): `build` and `run` do not get it.
+    pub dev: bool = false
+}
+
+/// The `.emel` files of a tree with an `@external` annotation, sorted. An annotation is a line
+/// starting with `@external` (comments start with `#`, so they do not count). Files under `test/`
+/// are left out: a dependency's tests are never read (spec 13.1). Lines are scanned without
+/// parsing, so this crate does not depend on emela-syntax.
+pub fn external_files(files: [(str, Vec<u8>)]) -> Vec<str> {
+    let found: Vec<str> = []
+    for f in files {
+        if !f.0.ends_with(".emel") || f.0.starts_with("test/") {
+            continue
+        }
+        let text = std.text.from_utf8_lossy(f.1)
+        for line in text.lines() {
+            if trim_start_unicode(line).starts_with("@external") {
+                found.push(f.0.clone())
+                break
+            }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// Rust's `str::trim_start`: drops leading Unicode white space.
+priv fn trim_start_unicode(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !is_unicode_whitespace(d.c) {
+            break
+        }
+        i += d.len
+    }
+    s[i..].clone()
+}
+
+pub struct LockError {
+    pub message: str
+}
+
+impl std.Show for LockError {
+    fn show(x: Self, mut s: str) {
+        s.push("invalid $LOCK_FILE: ${x.message}")
+    }
+}
+
+pub fn Lock.new(pomes: Vec<Locked>) -> Lock {
+    let sorted = pomes.clone()
+    sorted.sort_by { a, b => a.path.cmp(b.path) }
+    Lock { pomes: sorted }
+}
+
+pub fn Lock.parse(text: str) -> Lock fails { LockError } {
+    let file = decode_lock(text) catch {
+        e => fail LockError { message: emela.pome.de.render(text, e) }
+    }
+    if file.0 != FORMAT_VERSION {
+        fail LockError { message: "unknown format version ${file.0}" }
+    }
+    for p in file.1 {
+        if !is_commit(p.commit) {
+            fail LockError { message: "`${p.path}`: commit must be 40 hex digits" }
+        }
+    }
+    let lock = Lock.new(file.1)
+    for i in 1..lock.pomes.len() {
+        if lock.pomes[i - 1].path == lock.pomes[i].path {
+            fail LockError { message: "`${lock.pomes[i].path}` appears twice" }
+        }
+    }
+    lock
+}
+
+/// 40 lowercase hex digits.
+pub fn is_commit(s: str) -> bool {
+    if s.len() != 40 {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) {
+            return false
+        }
+    }
+    true
+}
+
+/// The lock as `toml::to_string` writes the Rust crate's `File`, after a comment line.
+pub fn Lock.to_toml(l: Lock) -> str {
+    let out = "# Written by `emela pome`. Do not edit.\nversion = $FORMAT_VERSION\n"
+    for p in l.pomes {
+        out.push("\n[[pome]]\n")
+        out.push("path = ${emela.pome.toml_write.string_repr(p.path.as_str().to_owned())}\n")
+        out.push("version = ${emela.pome.toml_write.string_repr(p.version.as_str().to_owned())}\n")
+        out.push("commit = ${emela.pome.toml_write.string_repr(p.commit)}\n")
+        out.push("hash = ${emela.pome.toml_write.string_repr(p.hash.as_str().to_owned())}\n")
+        out.push("manifest = ${emela.pome.toml_write.string_repr(p.manifest.as_str().to_owned())}\n")
+        if !p.external.is_empty() {
+            out.push("external = [")
+            for i in 0..p.external.len() {
+                if i > 0 {
+                    out.push(", ")
+                }
+                out.push(emela.pome.toml_write.string_repr(p.external[i]))
+            }
+            out.push("]\n")
+        }
+        if p.dev {
+            out.push("dev = true\n")
+        }
+    }
+    out
+}
+
+pub fn Lock.get(l: Lock, path: SourcePath) -> Option<Locked> {
+    for p in l.pomes {
+        if p.path == path {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+// ---- The file as written ----------------------------------------------------------------------
+
+priv const LOCK_FIELDS: [str; 2] = ["version", "pome"]
+priv const LOCKED_FIELDS: [str; 7] = ["path", "version", "commit", "hash", "manifest", "external", "dev"]
+
+/// `File { version: u32, pome: Vec<Locked> }`.
+priv fn decode_lock(text: str) -> (u64, Vec<Locked>) fails { emela.pome.de.Error } {
+    let root = emela.pome.de.parse(text)?
+    let file = decode_lock_table(root) catch { e => fail e.within(root.span) }
+    file
+}
+
+priv fn decode_lock_table(root: emela.pome.de.Value) -> (u64, Vec<Locked>) fails { emela.pome.de.Error } {
+    let version: Option<u64> = .None
+    let pomes: Vec<Locked> = []
+    let fields = emela.pome.de.struct_fields(root, LOCK_FIELDS) ?? []
+    for f in fields {
+        let v = f.1
+        if f.0 == 0 {
+            version = .Some(emela.pome.de.de_u32(v) catch { e => fail e.within(v.span) })
+        } else {
+            pomes = decode_locked_list(v) catch { e => fail e.within(v.span) }
+        }
+    }
+    let .Some(n) = version else { fail emela.pome.de.Error.new("missing field `version`") }
+    (n, pomes)
+}
+
+priv fn decode_locked_list(v: emela.pome.de.Value) -> Vec<Locked> fails { emela.pome.de.Error } {
+    if v.kind != .Array {
+        fail emela.pome.de.invalid_type(v, "a sequence")
+    }
+    let out: Vec<Locked> = []
+    for it in v.items {
+        out.push(decode_locked(it) catch { e => fail e.within(it.span) })
+    }
+    out
+}
+
+/// An `H1`, after its string (an error without a span).
+priv fn de_h1(v: emela.pome.de.Value) -> H1 fails { emela.pome.de.Error } {
+    let s = emela.pome.de.de_str(v)?
+    H1.parse(s) catch { e => fail emela.pome.de.Error.new("$e") }
+}
+
+priv fn decode_locked(v: emela.pome.de.Value) -> Locked fails { emela.pome.de.Error } {
+    if v.kind == .Array {
+        let n: u64 = 7
+        return Locked {
+            path: de_source_path(seq_element(v, 0, "Locked", n)?)?
+            version: de_version(seq_element(v, 1, "Locked", n)?)?
+            commit: emela.pome.de.de_str(seq_element(v, 2, "Locked", n)?)?
+            hash: de_h1(seq_element(v, 3, "Locked", n)?)?
+            manifest: de_h1(seq_element(v, 4, "Locked", n)?)?
+            external: match v.items.get_cloned(5) {
+                .Some(x) => emela.pome.de.de_vec_str(x)?,
+                .None => [],
+            }
+            dev: match v.items.get_cloned(6) {
+                .Some(x) => emela.pome.de.de_bool(x)?,
+                .None => false,
+            }
+        }
+    }
+    let .Some(fields) = emela.pome.de.struct_fields(v, LOCKED_FIELDS) else {
+        fail emela.pome.de.invalid_type(v, "struct Locked")
+    }
+    let path: Option<SourcePath> = .None
+    let version: Option<Version> = .None
+    let commit: Option<str> = .None
+    let hash: Option<H1> = .None
+    let manifest: Option<H1> = .None
+    let external: Vec<str> = []
+    let dev = false
+    for f in fields {
+        let x = f.1
+        match f.0 {
+            0 => path = .Some(de_source_path(x) catch { e => fail e.within(x.span) }),
+            1 => version = .Some(de_version(x) catch { e => fail e.within(x.span) }),
+            2 => commit = .Some(emela.pome.de.de_str(x) catch { e => fail e.within(x.span) }),
+            3 => hash = .Some(de_h1(x) catch { e => fail e.within(x.span) }),
+            4 => manifest = .Some(de_h1(x) catch { e => fail e.within(x.span) }),
+            5 => external = emela.pome.de.de_vec_str(x) catch { e => fail e.within(x.span) },
+            _ => dev = emela.pome.de.de_bool(x) catch { e => fail e.within(x.span) },
+        }
+    }
+    let .Some(p) = path else { fail emela.pome.de.Error.new("missing field `path`") }
+    let .Some(ver) = version else { fail emela.pome.de.Error.new("missing field `version`") }
+    let .Some(c) = commit else { fail emela.pome.de.Error.new("missing field `commit`") }
+    let .Some(h) = hash else { fail emela.pome.de.Error.new("missing field `hash`") }
+    let .Some(m) = manifest else { fail emela.pome.de.Error.new("missing field `manifest`") }
+    Locked { path: p, version: ver, commit: c, hash: h, manifest: m, external, dev }
+}
