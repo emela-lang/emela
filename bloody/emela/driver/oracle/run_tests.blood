@@ -57,11 +57,11 @@ test "oracle_run_comparison" {
             }
             if steps.contains("r") {
                 std.sys.Fs.make_dir_all("$dir/run-cwd")?
-                run_write(dir, "run", run_run(path, features, "$dir/run-out", "$dir/run-cwd", seconds * 1_000_000_000))?
+                run_write(dir, "run", run_run(path, features, "$dir/run-out", "$dir/run-cwd", emela.driver.Nanos(seconds * 1_000_000_000)))?
             }
             if steps.contains("t") {
                 std.sys.Fs.make_dir_all("$dir/test-cwd")?
-                run_write(dir, "test", run_test(path, features, "$dir/test-out", "$dir/test-cwd", seconds * 1_000_000_000))?
+                run_write(dir, "test", run_test(path, features, "$dir/test-out", "$dir/test-cwd", emela.driver.Nanos(seconds * 1_000_000_000)))?
             }
         }
         assert true
@@ -174,7 +174,7 @@ priv fn run_timed_out(diagnostics: [emela.driver.Diagnostic]) -> bool {
 }
 
 /// `emela run <path> --target js --out-dir <out>`, run in `cwd`, with stdin closed.
-priv fn run_run(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: u64) -> RunOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn run_run(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: emela.driver.Nanos) -> RunOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let (program, stderr) = run_js_host()
     provide { emela.driver.FileSystem.Os, emela.driver.Backend.Js, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Cwd(cwd.clone()), emela.driver.ProgramSettings.Timeout(timeout_ns) } {
         let input = match run_input(path, false, features) {
@@ -213,14 +213,15 @@ priv fn run_run(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: u
 }
 
 /// `emela test <path> --target js --out-dir <out>`, run in `cwd`.
-priv fn run_test(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: u64) -> RunOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+priv fn run_test(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: emela.driver.Nanos) -> RunOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let (program, stderr) = run_js_host()
     provide { emela.driver.FileSystem.Os, emela.driver.TestBackend.Js, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Cwd(cwd.clone()), emela.driver.ProgramSettings.Timeout(timeout_ns), std.sys.Stdio.Capture } {
         let input = match run_input(path, true, features) {
             .Ok(input) => input
             .Err(outcome) => return RunOutcome { stderr: "$stderr${outcome.stderr}", ..outcome }
         }
-        let reporter = emela.driver.Reporter.detect(emela.driver.runs_in_agent { name => std.sys.Env.var(name) }, false)
+        let in_agent = emela.driver.runs_in_agent { name => std.sys.Env.var(name) }
+        let reporter = emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent, stdout_is_terminal: false })
         let options = emela.driver.TestOptions { out_dir: out.clone(), js_host: program, filter: .None, output: .Capture, reporter, color: false }
         let frontend = emela.driver.LowerTests.default().with_target(.Js).with_optimize(run_optimize())
         let code: u64 = 0
