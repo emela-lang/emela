@@ -82,7 +82,7 @@ priv fn spawn(dir: str, args: [str], options: std.sys.SpawnOptions) -> std.sys.I
     }
     let cmd = std.sys.argv_command(argv)
     std.sys.in_dir(mut cmd, dir)
-    cmd.env = .Some(emela.cli.tests.child_env([("NO_COLOR", "1")], emela.cli.tests.agent_vars()))
+    cmd.env = .Some(emela.cli.tests.child_env([("NO_COLOR", "1")], emela.cli.tests.agent_vars(), false))
     std.sys.spawn_io(cmd, options)?
 }
 
