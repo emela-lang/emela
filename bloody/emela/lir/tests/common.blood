@@ -1,0 +1,110 @@
+/// A Core module with the definitions the hand-built LIR tests refer to (`tests/common/mod.rs`).
+namespace emela.lir.tests.common
+
+pub struct Fixture {
+    pub core: emela.core.Module
+    /// `enum Shape { Circle(Float), Rect(width: Float, height: Float) }`
+    pub shape: emela.core.EnumId
+    pub shape_ty: emela.core.TypeId
+    /// `enum Color { Red, Green, Blue }`
+    pub color: emela.core.EnumId
+    pub color_ty: emela.core.TypeId
+    /// `error ParseError(input: String)`
+    pub parse_error: emela.core.EnumId
+    pub parse_error_ty: emela.core.TypeId
+    /// `effect Console { print_line, print_error_line }`
+    pub console: emela.core.EffectId
+    pub console_ty: emela.core.TypeId
+    pub ints: emela.core.TypeId
+    pub pair: emela.core.TypeId
+    /// `fn(String) -> ()`
+    pub string_to_unit: emela.core.TypeId
+    /// `fn() -> Int`
+    pub thunk: emela.core.TypeId
+    /// `fn(Int) -> Int fails`
+    pub int_to_int_fails: emela.core.TypeId
+    /// `fn(Int, ()) -> Int ev`
+    pub with_unit_ev: emela.core.TypeId
+    /// `Option[Int]`
+    pub option_int: emela.core.TypeId
+    pub some: emela.core.CtorRef
+    pub none: emela.core.CtorRef
+}
+
+/// A function type with the flags (`FnType` with `uses: false` and no sets).
+priv fn fn_type(move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, fails: bool, ev: bool) -> emela.core.FnType {
+    emela.core.FnType { params, ret, fails, suspends: false, ev, uses: false, sets: .None }
+}
+
+pub fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let shape = core.add_enum(emela.core.EnumDef {
+        name: "Shape"
+        params: 0
+        variants: [
+            emela.core.VariantDef.positional("Circle", [emela.core.TypeId.FLOAT]),
+            emela.core.VariantDef.named("Rect", [("width", emela.core.TypeId.FLOAT), ("height", emela.core.TypeId.FLOAT)]),
+        ]
+        error: false
+        external: false
+    })
+    let color = core.add_enum(emela.core.EnumDef {
+        name: "Color"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Red"), emela.core.VariantDef.unit("Green"), emela.core.VariantDef.unit("Blue")]
+        error: false
+        external: false
+    })
+    let parse_error = core.add_enum(emela.core.EnumDef {
+        name: "ParseError"
+        params: 0
+        variants: [emela.core.VariantDef.named("ParseError", [("input", emela.core.TypeId.STRING)])]
+        error: true
+        external: false
+    })
+    let console = core.add_effect(emela.core.EffectDef.new("Console", [
+        emela.core.OpDef.new("print_line", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT),
+        emela.core.OpDef.new("print_error_line", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT),
+    ]))
+    let shape_ty = core.enum_type(shape, [])
+    let color_ty = core.enum_type(color, [])
+    let parse_error_ty = core.enum_type(parse_error, [])
+    let console_ty = core.handler(console)
+    let ints = core.list(emela.core.TypeId.INT)
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.STRING])
+    let string_to_unit = core.func(fn_type([emela.core.TypeId.STRING], emela.core.TypeId.UNIT, false, false))
+    let thunk = core.func(fn_type([], emela.core.TypeId.INT, false, false))
+    let int_to_int_fails = core.func(fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT, true, false))
+    let with_unit_ev = core.func(fn_type([emela.core.TypeId.INT, emela.core.TypeId.UNIT], emela.core.TypeId.INT, false, true))
+    let some = core.some_ctor()
+    let none = core.none_ctor()
+    let option_int = core.enum_type(some.enum_id, [emela.core.TypeId.INT])
+    Fixture {
+        core
+        shape
+        shape_ty
+        color
+        color_ty
+        parse_error
+        parse_error_ty
+        console
+        console_ty
+        ints
+        pair
+        string_to_unit
+        thunk
+        int_to_int_fails
+        with_unit_ev
+        option_int
+        some
+        none
+    }
+}
+
+pub fn Fixture.ctor(fx: Fixture, enum_id: emela.core.EnumId, variant: u64) -> emela.core.CtorRef {
+    emela.core.CtorRef { enum_id, variant }
+}
+
+pub fn int(n: i32) -> emela.lir.Operand { .Const(.Int(n)) }
+
+pub fn string(s: str) -> emela.lir.Operand { .Const(.String(s.clone())) }
