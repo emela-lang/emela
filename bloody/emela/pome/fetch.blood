@@ -1,0 +1,377 @@
+/// Getting Pomes (spec 4.7): from the proxies and `direct` in the order of `EMELA_POMEPROXY`,
+/// checked against the checksum database or `Pome.lock`, and kept in the cache.
+///
+/// - [[Fetcher.download]] is for writing a version into the lock: its content is checked against
+///   the checksum database (unless the Pome is private or the database is off).
+/// - [[Fetcher.ensure]] is for building from the lock: its content is checked against the hash in
+///   the lock, and the checksum database is not asked.
+///
+/// The network and the progress report are the services `Transport` and `Progress`; git runs
+/// through `std.sys.Process`, and the cache through `std.sys.Fs`. A fetcher without sources (the
+/// language server, with `Transport.Offline`) only finds what is in the cache.
+namespace emela.pome.fetch
+
+pub enum FetchError {
+    /// The version does not exist, or cannot be a Pome (a proxy or the repository said so).
+    NotFound(str)
+    /// The content differs from the checksum database or the lock: possibly tampered with.
+    Verify(str)
+    /// No answer, or an unexpected one, from a proxy, the checksum database or git.
+    Network(str)
+    /// Reading or writing the cache failed.
+    Cache(str)
+    /// A dependency's `Pome.toml` is malformed.
+    Manifest(str)
+    /// `EMELA_POMEPROXY=off` (or only proxies for a private Pome).
+    NoSource(str)
+}
+
+impl std.Show for FetchError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message())
+    }
+}
+
+pub fn FetchError.message(e: FetchError) -> str {
+    match e {
+        .NotFound(m) => m.clone(),
+        .Verify(m) => m.clone(),
+        .Network(m) => m.clone(),
+        .Cache(m) => m.clone(),
+        .Manifest(m) => m.clone(),
+        .NoSource(m) => m.clone(),
+    }
+}
+
+pub struct Fetcher {
+    priv config: Config
+    priv cache: Cache
+    priv direct: Direct
+}
+
+pub fn Fetcher.new(config: Config) -> Fetcher {
+    Fetcher { config: config.clone(), cache: Cache.new(config.cache_dir), direct: Direct.default() }
+}
+
+pub fn Fetcher.with_direct(f: Fetcher, direct: Direct) -> Fetcher {
+    Fetcher { direct: direct.clone(), ..f.clone() }
+}
+
+pub fn Fetcher.cache(f: Fetcher) -> Cache {
+    f.cache.clone()
+}
+
+pub fn Fetcher.config(f: Fetcher) -> Config {
+    f.config.clone()
+}
+
+/// The versions of a Pome, in ascending order.
+pub fn Fetcher.versions(f: Fetcher, path: emela.pome.SourcePath) -> Vec<emela.pome.Version> needs { Transport, std.sys.Process, std.sys.Env } fails { FetchError } {
+    let sources = sources_or_fail(f, path)?
+    let last: str = ""
+    for source in sources {
+        let got = try {
+            match source {
+                .Proxy(base) => {
+                    let body = proxy_get(base, "${path.escaped()}/@v/list")?
+                    let versions: Vec<emela.pome.Version> = []
+                    for l in std.text.from_utf8_lossy(body).lines() {
+                        let parsed = (try emela.pome.Version.parse(l.trim())).ok()
+                        if parsed is .Some(v) && path.is_version_of(v) {
+                            versions.push(v)
+                        }
+                    }
+                    versions.sort()
+                    versions
+                }
+                .Direct => f.direct.versions(path)?,
+            }
+        }
+        match got {
+            .Ok(v) => return v,
+            .Err(e) => {
+                let .NotFound(m) = e else { fail e }
+                last = m.clone()
+            }
+        }
+    }
+    fail FetchError.NotFound(last)
+}
+
+/// The version `emela pome add` picks when none is given: the proxy's `@latest`, which skips
+/// versions that cannot be ingested. `direct` takes the largest release, else the largest
+/// prerelease.
+pub fn Fetcher.latest(f: Fetcher, path: emela.pome.SourcePath) -> emela.pome.Version needs { Transport, Progress, std.sys.Process, std.sys.Env } fails { FetchError } {
+    Progress.step(.Latest(path.clone()))
+    let sources = sources_or_fail(f, path)?
+    let last: str = ""
+    for source in sources {
+        let got = try {
+            match source {
+                .Proxy(base) => {
+                    let body = proxy_get(base, "${path.escaped()}/@latest")?
+                    let info = parse_info(body) catch { e => fail FetchError.Network("$base: bad @latest of $path: ${e.message}") }
+                    emela.pome.Version.parse(info.version) catch { e => fail FetchError.Network("$base: $e") }
+                }
+                .Direct => {
+                    let candidates = emela.pome.latest_candidates(f.direct.versions(path)?)
+                    let .Some(v) = candidates.get_cloned(0) else { fail FetchError.NotFound("$path: no version tags") }
+                    v
+                }
+            }
+        }
+        match got {
+            .Ok(v) => return v,
+            .Err(e) => {
+                let .NotFound(m) = e else { fail e }
+                last = m.clone()
+            }
+        }
+    }
+    fail FetchError.NotFound(last)
+}
+
+/// The `Pome.toml` of a version: checked against `locked` (its hash in the lock) when given,
+/// else against the checksum database. A cached one was checked when it was stored.
+pub fn Fetcher.manifest(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version, locked: Option<emela.pome.H1>) -> Vec<u8> needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+    let file = f.cache.manifest_file(path, version)
+    let cached = f.cache.read_file(file)
+    Progress.step(.Manifest { path: path.clone(), version: version.clone() })
+    let content: Vec<u8> = match cached {
+        .Some(c) => c.clone(),
+        .None => fetch_manifest(f, path, version)?,
+    }
+    let got = emela.pome.manifest_hash(content)
+    match locked {
+        .Some(want) => {
+            if got != want {
+                fail mismatch(path, version, emela.pome.MANIFEST_FILE, got, want, emela.pome.LOCK_FILE)
+            }
+        }
+        .None => {
+            if cached.is_none() {
+                if lookup(f, path, version)? is .Some(record) {
+                    if got != record.manifest {
+                        fail mismatch(path, version, emela.pome.MANIFEST_FILE, got, record.manifest, "the checksum database")
+                    }
+                }
+            }
+        }
+    }
+    if cached.is_none() {
+        f.cache.put_file(file, content) catch { e => fail FetchError.Cache(e.message) }
+    }
+    content
+}
+
+priv fn fetch_manifest(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version) -> Vec<u8> needs { Transport, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+    let sources = sources_or_fail(f, path)?
+    let last: str = ""
+    for source in sources {
+        let got = try {
+            match source {
+                .Proxy(base) => proxy_get(base, "${path.escaped()}/@v/$version.toml")?,
+                .Direct => {
+                    let fetched = f.direct.fetch(path, version)?
+                    manifest_of(path, version, fetched.files)?
+                }
+            }
+        }
+        match got {
+            .Ok(v) => return v,
+            .Err(e) => {
+                let .NotFound(m) = e else { fail e }
+                last = m.clone()
+            }
+        }
+    }
+    fail FetchError.NotFound(last)
+}
+
+/// The `[dependencies]` of a version, from its `Pome.toml` (see [[Fetcher.manifest]]).
+pub fn Fetcher.requirements_of(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version, locked: Option<emela.pome.H1>) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+    let content = f.manifest(path, version, locked)?
+    let text = std.text.from_utf8(content) catch { _ => fail FetchError.Manifest("$path@$version: Pome.toml is not UTF-8") }
+    let manifest = emela.pome.Manifest.parse(text) catch { e => fail FetchError.Manifest("$path@$version: $e") }
+    if manifest.name != path {
+        fail FetchError.Manifest("$path@$version: Pome.toml names `${manifest.name}`")
+    }
+    let out: Vec<(emela.pome.SourcePath, emela.pome.Version)> = []
+    for d in manifest.dependencies {
+        out.push((d.0.clone(), d.1.version.clone()))
+    }
+    out
+}
+
+/// Gets a version to write it into the lock, checking it against the checksum database.
+pub fn Fetcher.download(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version) -> emela.pome.Locked needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+    Progress.step(.Fetch { path: path.clone(), version: version.clone() })
+    let got = files(f, path, version)?
+    let commit = got.0
+    let fs = got.1
+    let hashes = hashes_of(path, version, fs)?
+    let tree = hashes.0
+    let manifest = hashes.1
+    if lookup(f, path, version)? is .Some(record) {
+        if tree != record.tree {
+            fail mismatch(path, version, "content", tree, record.tree, "the checksum database")
+        }
+        if manifest != record.manifest {
+            fail mismatch(path, version, emela.pome.MANIFEST_FILE, manifest, record.manifest, "the checksum database")
+        }
+    }
+    let _ = f.cache.put_dir(path, version, fs) catch { e => fail FetchError.Cache(e.message) }
+    let content = manifest_of(path, version, fs)?
+    f.cache.put_file(f.cache.manifest_file(path, version), content) catch { e => fail FetchError.Cache(e.message) }
+    Progress.fetched(path, version)
+    emela.pome.Locked {
+        path: path.clone()
+        version: version.clone()
+        commit
+        hash: tree
+        manifest
+        external: emela.pome.external_files(fs)
+        dev: false
+    }
+}
+
+/// The directory of a locked version: from the cache, or fetched and checked against the lock.
+pub fn Fetcher.ensure(f: Fetcher, locked: emela.pome.Locked) -> str needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+    Progress.step(.Fetch { path: locked.path.clone(), version: locked.version.clone() })
+    let dir = f.cache.dir(locked.path, locked.version)
+    if exists(dir) {
+        return dir
+    }
+    let got = files(f, locked.path, locked.version)?
+    let tree = hashes_of(locked.path, locked.version, got.1)?.0
+    if tree != locked.hash {
+        fail mismatch(locked.path, locked.version, "content", tree, locked.hash, emela.pome.LOCK_FILE)
+    }
+    let put = f.cache.put_dir(locked.path, locked.version, got.1) catch { e => fail FetchError.Cache(e.message) }
+    Progress.fetched(locked.path, locked.version)
+    put
+}
+
+/// Hashes a cached version again (`emela pome verify`). `None` if it is not in the cache.
+pub fn Fetcher.rehash(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version) -> Option<emela.pome.H1> needs { std.sys.Fs } fails { FetchError } {
+    let dir = f.cache.dir(path, version)
+    if !exists(dir) {
+        return .None
+    }
+    let fs = read_dir_files(dir) catch { e => fail FetchError.Cache(e.message) }
+    let h = emela.pome.tree_hash(fs) catch { e => fail FetchError.Verify("$path@$version in the cache: $e") }
+    .Some(h)
+}
+
+/// The commit and files of a version, from the first source that has it.
+priv fn files(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version) -> (str, Vec<(str, Vec<u8>)>) needs { Transport, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+    let sources = sources_or_fail(f, path)?
+    let last: str = ""
+    for source in sources {
+        let got = try {
+            match source {
+                .Proxy(base) => {
+                    let info_body = proxy_get(base, "${path.escaped()}/@v/$version.info")?
+                    let info = parse_info(info_body) catch { e => fail FetchError.Network("$base: bad .info of $path@$version: ${e.message}") }
+                    if !emela.pome.is_commit(info.commit) {
+                        fail FetchError.Network("$base: bad commit in .info of $path@$version")
+                    }
+                    let archive = proxy_get(base, "${path.escaped()}/@v/$version.tar.gz")?
+                    let fs = emela.pome.fetch.archive.read_tar_gz(archive) catch { e => fail FetchError.Verify("$path@$version from $base: ${e.message}") }
+                    (info.commit.clone(), fs)
+                }
+                .Direct => {
+                    let fetched = f.direct.fetch(path, version)?
+                    (fetched.commit.clone(), fetched.files.clone())
+                }
+            }
+        }
+        match got {
+            .Ok(v) => return v,
+            .Err(e) => {
+                let .NotFound(m) = e else { fail e }
+                last = m.clone()
+            }
+        }
+    }
+    fail FetchError.NotFound(last)
+}
+
+/// The sources for `path`; failing when there are none. Only "not found" (404, 410) moves on from
+/// one source to the next.
+priv fn sources_or_fail(f: Fetcher, path: emela.pome.SourcePath) -> Vec<Source> fails { FetchError } {
+    let sources = f.config.sources_for(path)
+    if sources.is_empty() {
+        fail FetchError.NoSource("$path: nowhere to get it from (EMELA_POMEPROXY)")
+    }
+    sources
+}
+
+priv fn proxy_get(base: str, rest: str) -> Vec<u8> needs { Transport } fails { FetchError } {
+    let url = "$base/$rest"
+    let res = Transport.get(url) catch { e => fail FetchError.Network(e.message) }
+    if res.status == 200 {
+        return res.body
+    }
+    if res.status == 404 || res.status == 410 {
+        fail FetchError.NotFound(res.text())
+    }
+    fail FetchError.Network("GET $url: ${res.status} ${res.text()}")
+}
+
+priv fn lookup(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version) -> Option<emela.pome.sumdb.record.Record> needs { Transport, std.sys.Fs } fails { FetchError } {
+    match f.config.sumdb_for(path) {
+        .Some(config) => .Some(sumdb_lookup(config, f.cache, path, version)?),
+        .None => .None,
+    }
+}
+
+/// The `.info` and `@latest` documents: `{"version": ..., "commit": ...}`, `commit` optional.
+priv struct Info {
+    version: str
+    commit: str
+}
+
+priv struct InfoError {
+    message: str
+}
+
+priv fn parse_info(body: [u8]) -> Info fails { InfoError } {
+    let v = std.json.decode_value_bytes(body, 128) catch { e => fail InfoError { message: "$e" } }
+    if !(v is .Object { .. }) {
+        fail InfoError { message: "invalid type: expected struct Info" }
+    }
+    let version = match v.get_view("version") {
+        .Some(x) => match x.as_str() {
+            .Some(s) => s,
+            .None => fail InfoError { message: "invalid type: expected a string" },
+        },
+        .None => fail InfoError { message: "missing field `version`" },
+    }
+    let commit = match v.get_view("commit") {
+        .Some(x) => match x.as_str() {
+            .Some(s) => s,
+            .None => fail InfoError { message: "invalid type: expected a string" },
+        },
+        .None => "",
+    }
+    Info { version, commit }
+}
+
+priv fn manifest_of(path: emela.pome.SourcePath, version: emela.pome.Version, fs: [(str, Vec<u8>)]) -> Vec<u8> fails { FetchError } {
+    for f in fs {
+        if f.0 == emela.pome.MANIFEST_FILE {
+            return f.1.clone()
+        }
+    }
+    fail FetchError.NotFound("$path@$version: no ${emela.pome.MANIFEST_FILE}")
+}
+
+priv fn hashes_of(path: emela.pome.SourcePath, version: emela.pome.Version, fs: [(str, Vec<u8>)]) -> (emela.pome.H1, emela.pome.H1) fails { FetchError } {
+    let tree = emela.pome.tree_hash(fs) catch { e => fail FetchError.Verify("$path@$version: $e") }
+    (tree, emela.pome.manifest_hash(manifest_of(path, version, fs)?))
+}
+
+priv fn mismatch(path: emela.pome.SourcePath, version: emela.pome.Version, what: str, got: emela.pome.H1, want: emela.pome.H1, by: str) -> FetchError {
+    FetchError.Verify("$path@$version: the $what hash $got differs from $want in $by; the download may have been tampered with")
+}

@@ -1,0 +1,249 @@
+/// Getting Pomes from a fake proxy and checksum database held in memory, and from local git
+/// repositories for `direct`.
+namespace emela.pome.tests
+
+test "downloads_from_the_proxy_and_checks_the_checksum_database" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        for i in 0..300 {
+            registry_add(registry, "github.com/acme/filler$i", "v1.0.0", [("Pome.toml", "x")], false)?
+        }
+        let x = pome("github.com/acme/x", "v1.2.0", "")
+        let files: Vec<(str, str)> = [("Pome.toml", x.clone()), ("src/lib.emel", "pub fn f() -> Int { 1 }\n")]
+        registry_add(registry, "github.com/acme/x", "v1.2.0", files, true)?
+
+        let f = fetcher(cache_of(d), repos_of(d))?
+        provide { RegistryTransport(registry), emela.pome.fetch.Progress.Silent } {
+            let locked = f.download(p("github.com/acme/x")?, v("v1.2.0")?)?
+            let c40 = ""
+            for _ in 0..40 {
+                c40.push("c")
+            }
+            assert locked.commit == c40
+            let dir = f.cache().dir(p("github.com/acme/x")?, v("v1.2.0")?)
+            assert std.sys.Fs.read_text("$dir/src/lib.emel")? == files[1].1
+            assert (std.sys.Fs.stat("$dir/src/lib.emel")?.mode & 0o222) == 0
+            assert emela.pome.fetch.exists(f.cache().checkpoint_file("sum.example.test"))
+
+            // Building from the lock uses the cache and does not ask anyone.
+            let before = requests(registry).len()
+            assert f.ensure(locked)? == dir
+            assert requests(registry).len() == before
+            assert f.rehash(locked.path, locked.version)? == .Some(locked.hash)
+        }
+    }
+}
+
+test "refuses_content_that_differs_from_the_checksum_database" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        let x = pome("github.com/acme/x", "v1.0.0", "")
+        registry_add(registry, "github.com/acme/x", "v1.0.0", [("Pome.toml", x.clone()), ("src/lib.emel", "good\n")], false)?
+        registry_serve(registry, "github.com/acme/x", "v1.0.0", [("Pome.toml", x), ("src/lib.emel", "evil\n")])?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        provide { RegistryTransport(registry), emela.pome.fetch.Progress.Silent } {
+            let verify = try {
+                let _ = f.download(p("github.com/acme/x")?, v("v1.0.0")?)?
+                false
+            } catch {
+                emela.pome.fetch.FetchError.Verify(_) => true,
+                _ => false,
+            }
+            assert verify
+            assert !emela.pome.fetch.exists(f.cache().dir(p("github.com/acme/x")?, v("v1.0.0")?))
+        }
+    }
+}
+
+test "falls_back_to_direct_when_the_proxy_does_not_have_it" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        let y = pome("github.com/acme/y", "v0.1.0", "")
+        let files: Vec<(str, str)> = [("Pome.toml", y.clone()), ("src/lib.emel", "pub fn g() -> Int { 2 }\n")]
+        git_repo(repos_of(d), "github.com/acme/y", [("v0.1.0", files.clone())])?
+        registry_add(registry, "github.com/acme/y", "v0.1.0", files, false)?
+
+        let f = fetcher(cache_of(d), repos_of(d))?
+        provide { RegistryTransport(registry), emela.pome.fetch.Progress.Silent } {
+            assert f.versions(p("github.com/acme/y")?)? == [v("v0.1.0")?]
+            let locked = f.download(p("github.com/acme/y")?, v("v0.1.0")?)?
+            assert locked.commit.len() == 40
+            assert requested(registry, "$SUMDB/lookup/") == 1
+        }
+    }
+}
+
+test "takes_a_pome_in_a_directory_of_its_repository" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        let pkg = pome("github.com/acme/mono/pkg", "v1.0.0", "")
+        let files: Vec<(str, str)> = [("Pome.toml", pkg.clone()), ("src/lib.emel", "pub fn g() -> Int { 2 }\n")]
+        // The repository has another Pome at its root, and the directory's tags are prefixed.
+        let root = pome("github.com/acme/mono", "v3.0.0", "")
+        git_repo(repos_of(d), "github.com/acme/mono", [
+            ("v1.0.0", [("Pome.toml", root.clone())]),
+            ("pkg/v1.0.0", [("pkg/Pome.toml", pkg), ("pkg/src/lib.emel", files[1].1.clone())]),
+        ])?
+        registry_add(registry, "github.com/acme/mono/pkg", "v1.0.0", files, false)?
+
+        let f = fetcher(cache_of(d), repos_of(d))?
+        provide { RegistryTransport(registry), emela.pome.fetch.Progress.Silent } {
+            let path = p("github.com/acme/mono/pkg")?
+            assert f.versions(path)? == [v("v1.0.0")?]
+            let _ = f.download(path, v("v1.0.0")?)?
+            let dir = f.cache().dir(path, v("v1.0.0")?)
+            assert emela.pome.fetch.exists("$dir/src/lib.emel") && !emela.pome.fetch.exists("$dir/pkg")
+        }
+    }
+}
+
+test "takes_private_pomes_directly_without_the_checksum_database" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        let z = pome("github.com/private/z", "v1.0.0", "")
+        git_repo(repos_of(d), "github.com/private/z", [("v1.0.0", [("Pome.toml", z.clone())])])?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        provide { RegistryTransport(registry), emela.pome.fetch.Progress.Silent } {
+            let _ = f.download(p("github.com/private/z")?, v("v1.0.0")?)?
+            assert requests(registry).is_empty()
+        }
+    }
+}
+
+/// A proxy that answers 502 to everything, before the registry.
+priv layer FailingTransport(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>): emela.pome.fetch.Transport {
+    fn get(url: str) -> emela.pome.fetch.Response fails { emela.pome.fetch.TransportError } {
+        if url.starts_with(PROXY) {
+            return emela.pome.fetch.Response { status: 502, body: std.bytes.of_str("bad gateway") }
+        }
+        std.sync.Shared.with_mutex(reg) { mut s => registry_get(mut s, url) }
+    }
+}
+
+test "stops_at_a_proxy_failure_other_than_not_found" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        registry_put(registry, "$PROXY/github.com/acme/w/@v/list", "x")
+        let config = fetcher(cache_of(d), repos_of(d))?.config()
+        let f = emela.pome.fetch.Fetcher.new(config)
+        provide { FailingTransport(registry), emela.pome.fetch.Progress.Silent } {
+            let network = try {
+                let _ = f.versions(p("github.com/acme/w")?)?
+                false
+            } catch {
+                emela.pome.fetch.FetchError.Network(_) => true,
+                _ => false,
+            }
+            assert network
+        }
+    }
+}
+
+test "notices_a_checksum_database_that_forked" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let x = pome("github.com/acme/x", "v1.0.0", "")
+        let files: Vec<(str, str)> = [("Pome.toml", x.clone())]
+
+        let honest = registry_new()?
+        defer release(move honest)
+        registry_add(honest, "github.com/acme/a", "v1.0.0", [("Pome.toml", "a")], false)?
+        registry_add(honest, "github.com/acme/x", "v1.0.0", files, true)?
+        provide { RegistryTransport(honest), emela.pome.fetch.Progress.Silent } {
+            let _ = fetcher(cache_of(d), repos_of(d))?.download(p("github.com/acme/x")?, v("v1.0.0")?)?
+        }
+
+        // The same key signs a tree with a different history to someone who has seen the first one.
+        let forked = registry_new()?
+        defer release(move forked)
+        registry_add(forked, "github.com/acme/b", "v1.0.0", [("Pome.toml", "b")], false)?
+        registry_add(forked, "github.com/acme/x", "v1.0.0", files, false)?
+        registry_add(forked, "github.com/acme/y", "v1.0.0", files, true)?
+        provide { RegistryTransport(forked), emela.pome.fetch.Progress.Silent } {
+            let message = try {
+                let _ = fetcher(cache_of(d), repos_of(d))?.download(p("github.com/acme/y")?, v("v1.0.0")?)?
+                ""
+            } catch {
+                emela.pome.fetch.FetchError.Verify(m) => m,
+                _ => "",
+            }
+            std.test.assert_msg(message.contains("not consistent"), message)
+        }
+    }
+}
+
+test "checks_the_lock_when_building" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        let x = pome("github.com/acme/x", "v1.0.0", "")
+        registry_add(registry, "github.com/acme/x", "v1.0.0", [("Pome.toml", x.clone())], true)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let other = dirs()?
+        defer close_dirs(move other)
+        let fresh = fetcher(cache_of(other), repos_of(other))?
+        provide { RegistryTransport(registry), emela.pome.fetch.Progress.Silent } {
+            let locked = f.download(p("github.com/acme/x")?, v("v1.0.0")?)?
+            locked.hash = emela.pome.H1.parse("h1:+Thj6XlK+eABClH7yw779GrFFl/umwEs9PO0k3JjISY=")?
+            let verify = try {
+                let _ = fresh.ensure(locked)?
+                false
+            } catch {
+                emela.pome.fetch.FetchError.Verify(_) => true,
+                _ => false,
+            }
+            assert verify
+        }
+    }
+}
+
+test "selects_versions_over_the_proxy" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let registry = registry_new()?
+        defer release(move registry)
+        let adds: Vec<(str, str, str)> = [
+            ("github.com/acme/app-dep", "v1.0.0", "\"github.com/acme/d\" = \"v1.1.0\"\n"),
+            ("github.com/acme/d", "v1.1.0", ""),
+            ("github.com/acme/d", "v1.3.0", ""),
+            ("github.com/acme/d/v2", "v2.0.0", ""),
+        ]
+        for a in adds {
+            let m = pome(a.0, a.1, a.2)
+            registry_add(registry, a.0, a.1, [("Pome.toml", m.clone())], true)?
+        }
+        let f = fetcher(cache_of(d), repos_of(d))?
+        provide { RegistryTransport(registry), emela.pome.fetch.Progress.Silent } {
+            let root = [(p("github.com/acme/app-dep")?, v("v1.0.0")?), (p("github.com/acme/d/v2")?, v("v2.0.0")?)]
+            let list = emela.pome.mvs.build_list(root) { path, version => f.requirements_of(path, version, .None)? }?
+            let got: Vec<str> = []
+            for e in list {
+                got.push("${e.0}@${e.1}")
+            }
+            assert got == ["github.com/acme/app-dep@v1.0.0", "github.com/acme/d@v1.1.0", "github.com/acme/d/v2@v2.0.0"]
+            assert f.versions(p("github.com/acme/d")?)? == [v("v1.1.0")?, v("v1.3.0")?]
+        }
+    }
+}

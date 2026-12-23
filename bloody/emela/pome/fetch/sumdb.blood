@@ -1,0 +1,89 @@
+/// The checksum database client (spec 4.7).
+///
+/// A lookup is trusted only after:
+/// 1. the checkpoint in it is signed by the configured key and names that key as its origin,
+/// 2. the record is in that checkpoint's tree (rebuilt from tiles),
+/// 3. that tree and the largest tree seen before are one a prefix of the other.
+///
+/// The largest checkpoint seen is kept in the cache, so a database that shows different trees to
+/// different people, or drops records, is caught on a later lookup.
+///
+/// Tiles are not cached on disk. One proof reads one or two tiles per level, so fetching them each
+/// time is cheap enough.
+namespace emela.pome.fetch
+
+/// The record of a version. Asking for a version not recorded yet makes the database ingest it.
+pub fn sumdb_lookup(config: SumdbConfig, cache: Cache, path: emela.pome.SourcePath, version: emela.pome.Version) -> emela.pome.sumdb.record.Record needs { Transport, std.sys.Fs } fails { FetchError } {
+    let url = "${config.url}/lookup/${path.escaped()}@$version"
+    let res = Transport.get(url) catch { e => fail FetchError.Network(e.message) }
+    if res.status == 404 || res.status == 410 {
+        fail FetchError.NotFound("checksum database: ${res.text()}")
+    }
+    if res.status != 200 {
+        fail FetchError.Network("GET $url: ${res.status} ${res.text()}")
+    }
+    let body = std.text.from_utf8(res.body) catch { _ => fail sumdb_bad(config, "the lookup is not UTF-8") }
+    let .Some(lookup) = emela.pome.sumdb.record.Lookup.parse(body) else { fail sumdb_bad(config, "malformed lookup") }
+    if lookup.record.path != path || lookup.record.version != version {
+        fail sumdb_bad(config, "asked for $path@$version, got ${lookup.record.path}@${lookup.record.version}")
+    }
+    let checkpoint = sumdb_open(config, lookup.signed_checkpoint)?
+    try {
+        emela.pome.sumdb.tlog.verify_inclusion(checkpoint.size, checkpoint.root, lookup.index, std.bytes.of_str(lookup.data)) { tile => sumdb_tile(config, tile)? }?
+    } catch {
+        emela.pome.sumdb.tlog.ProofError.BadTile(t) => fail sumdb_bad(config, "${t.path()} has the wrong size"),
+        emela.pome.sumdb.tlog.ProofError.Mismatch => fail sumdb_bad(config, "the record is not in the signed tree"),
+        e => fail e,
+    }
+    sumdb_advance(config, cache, checkpoint, lookup.signed_checkpoint)?
+    lookup.record
+}
+
+priv fn sumdb_open(config: SumdbConfig, signed: str) -> emela.pome.sumdb.note.Checkpoint fails { FetchError } {
+    let text = emela.pome.sumdb.note.open(signed, config.verifier) catch { e => fail sumdb_bad(config, "$e") }
+    let checkpoint = emela.pome.sumdb.note.Checkpoint.parse(text) catch { e => fail sumdb_bad(config, "$e") }
+    if checkpoint.origin != config.verifier.name {
+        fail sumdb_bad(config, "checkpoint of `${checkpoint.origin}`")
+    }
+    checkpoint
+}
+
+/// Checks the new checkpoint against the largest one seen, and keeps the larger.
+priv fn sumdb_advance(config: SumdbConfig, cache: Cache, new: emela.pome.sumdb.note.Checkpoint, signed: str) -> () needs { Transport, std.sys.Fs } fails { FetchError } {
+    let file = cache.checkpoint_file(config.verifier.name)
+    let seen_text: Option<str> = match cache.read_file(file) {
+        .Some(b) => (try std.text.from_utf8(b)).ok(),
+        .None => .None,
+    }
+    let .Some(text) = seen_text else {
+        cache.put_file(file, std.bytes.of_str(signed)) catch { e => fail FetchError.Cache(e.message) }
+        return
+    }
+    let seen = sumdb_open(config, text)?
+    let older_first = seen.size <= new.size
+    let old = if older_first { seen.clone() } else { new.clone() }
+    let newer = if older_first { new.clone() } else { seen.clone() }
+    try {
+        emela.pome.sumdb.tlog.verify_consistency(old.size, old.root, newer.size, newer.root) { tile => sumdb_tile(config, tile)? }?
+    } catch {
+        emela.pome.sumdb.tlog.ProofError.BadTile(t) => fail sumdb_bad(config, "${t.path()} has the wrong size"),
+        emela.pome.sumdb.tlog.ProofError.Mismatch => fail sumdb_bad(config, "the checksum database's tree is not consistent with the one seen before"),
+        e => fail e,
+    }
+    if new.size > seen.size {
+        cache.put_file(file, std.bytes.of_str(signed)) catch { e => fail FetchError.Cache(e.message) }
+    }
+}
+
+priv fn sumdb_tile(config: SumdbConfig, tile: emela.pome.sumdb.tlog.Tile) -> Vec<u8> needs { Transport } fails { FetchError } {
+    let url = "${config.url}/${tile.path()}"
+    let res = Transport.get(url) catch { e => fail FetchError.Network(e.message) }
+    if res.status != 200 {
+        fail FetchError.Network("GET $url: ${res.status}")
+    }
+    res.body
+}
+
+priv fn sumdb_bad(config: SumdbConfig, message: str) -> FetchError {
+    FetchError.Verify("checksum database ${config.verifier.name}: $message")
+}
