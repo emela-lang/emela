@@ -1,0 +1,111 @@
+/// Incomplete impl diagnostics (spec 10.1–10.2). Stub generation (`insert_stubs`) is part of the
+/// IDE and not ported yet.
+namespace emela.driver
+
+/// E3301 for each impl that leaves out a trait function without a default implementation, at
+/// the impl's header (`impl User: Show`). `parses` are the trees of the modules that were read
+/// (the Rust `parse_of`).
+pub fn incomplete_impl_diagnostics(hir: emela.resolve.hir.Program, analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    for def in hir.items.ids() {
+        let .Some(it) = hir.items.get_view(def) else {
+            continue
+        }
+        let .Impl(item) = it else {
+            continue
+        }
+        let missing = impls_missing_methods(hir, item)
+        if missing.is_empty() {
+            continue
+        }
+        let .Some(span) = hir.def(def).span else {
+            continue
+        }
+        let .Some(file) = analysis.files.get(span.module) else {
+            continue
+        }
+        let .Some(parse) = parses.get_view(span.module) else {
+            continue
+        }
+        let t = parse.tree
+        let range: Option<cst.TextRange> = for i in parse.source_file().items(t) {
+            if i is .Impl(decl) && decl.syntax.text_range(t) == span.range {
+                break impls_header_range(decl, t)
+            }
+        } else {
+            .None
+        }
+        let .Some(range) = range else {
+            continue
+        }
+        let names: Vec<str> = []
+        for d in missing {
+            names.push("`${hir.def(d).name}`")
+        }
+        out.push(Diagnostic.error("incomplete impl: missing methods ${std.text.join(names, ", ")}").with_code(emela.driver.code.INCOMPLETE_IMPL).with_span(Span.new(file, range)))
+    }
+    out
+}
+
+/// From `impl` up to the trait (`impl User: Show`), or up to the type without a trait.
+priv fn impls_header_range(i: emela.syntax.ast.ImplDecl, t: cst.Tree) -> Option<cst.TextRange> {
+    let keyword: Option<emela.syntax.SyntaxElement> = for e in i.syntax.children_with_tokens(t) {
+        if e.kind(t) == .ImplKw {
+            break .Some(e)
+        }
+    } else {
+        .None
+    }
+    let .Some(keyword) = keyword else {
+        return .None
+    }
+    let end = match i.trait_ref(t) {
+        .Some(r) => r.syntax.text_range(t).end
+        .None => {
+            let .Some(ty) = i.self_ty(t) else {
+                return .None
+            }
+            ty.text_range(t).end
+        }
+    }
+    let start = keyword.text_range(t).start
+    if start > end {
+        return .None
+    }
+    .Some(cst.TextRange.new(start, end))
+}
+
+/// The trait functions without a default implementation that the impl does not implement, in
+/// the trait's order.
+priv fn impls_missing_methods(hir: emela.resolve.hir.Program, item: emela.resolve.hir.ImplItem) -> Vec<emela.resolve.hir.DefId> {
+    let .Def(trait_def) = item.trait_ref else {
+        return []
+    }
+    let .Some(trait_item) = hir.item(trait_def) else {
+        return []
+    }
+    let .Trait(tr) = trait_item else {
+        return []
+    }
+    let out: Vec<emela.resolve.hir.DefId> = []
+    for def in tr.fns {
+        let required = match hir.item(def) {
+            .Some(.TraitFn(f)) => f.body.is_none()
+            _ => false
+        }
+        if !required {
+            continue
+        }
+        let implemented = for f in item.fns {
+            if f.trait_fn == .Def(def) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !implemented {
+            out.push(def)
+        }
+    }
+    out
+}
