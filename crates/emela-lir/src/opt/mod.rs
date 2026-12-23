@@ -506,15 +506,16 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
 /// Deopt: [`rc`] leaves a `dup`/`drop` pair alone when the reference it takes may be the only thing
 /// keeping the value alive (a view whose base is not the borrowed environment of the call, or, with
 /// [`LirRules::rc_borrow`], a local base whose uniqueness or liveness is not known), when the
-/// variable is consumed between the two, or when the `drop` is not reached on every path. [`dce`]
-/// leaves a `let` alone when its value is not known to be pure, when its destination is a
-/// reference, when it has a defect landing or a suspension edge, or when liveness answers
-/// `Unknown`. [`switch`] leaves cases with different bodies, landings or suspension edges
-/// unmerged. [`drop_spec`] leaves a `drop` generic when the value's payload may hold a reference
-/// or the type has a finalizer. [`reuse`] leaves a `drop` and its `Make` alone unless the value is
-/// read only by that drop, both are references of the same type, and the constructor has no
-/// error, host handle or finalizer; a reference field is released before it is overwritten (see
-/// [`reuse`]).
+/// variable is consumed between the two, when a path leaves without reaching the `drop`, or when a
+/// path that has reached it meets one that has not. An arm that reaches the `drop` and leaves, such
+/// as the panicking arm of a bounds check, meets none. [`dce`] leaves a `let` alone when its value
+/// is not known to be pure, when its destination is a reference, when it has a defect landing or a
+/// suspension edge, or when liveness answers `Unknown`. [`switch`] leaves cases with different
+/// bodies, landings or suspension edges unmerged. [`drop_spec`] leaves a `drop` generic when the
+/// value's payload may hold a reference or the type has a finalizer. [`reuse`] leaves a `drop` and
+/// its `Make` alone unless the value is read only by that drop, both are references of the same
+/// type, and the constructor has no error, host handle or finalizer; a reference field is released
+/// before it is overwritten (see [`reuse`]).
 ///
 /// This is [`run_heap_with`] with [`Options::default`] (the `rc` cleanup with the local-base
 /// borrow elision, DCE and switch normalisation on; drop specialisation and reuse are opt-in).

@@ -280,6 +280,20 @@ and in machine code. The largest growth is 22.8% of C source and 0.5% of machine
 (`owned_updates`, a small program of loops that write arrays). The benchmark above, which is loops
 over arrays throughout, grows by 6.6% in machine code with clang and by 31% in C source.
 
+### References across a bounds check
+
+A function value that reads an array it captures needs no reference of its own: the closure record
+keeps the array alive during the call. Reference counting still puts a `dup` before the reads and a
+`drop` on every path after them, and the rc cleanup removes the pair. The arm of a bounds check that
+raises a defect or fails gives the reference back and leaves, so it meets no path that still holds
+it and does not keep the pair. An arm that gives the reference back and goes on after the check
+does.
+
+Measured on a map over 1,000 positions that adds two neighbours of a captured `Array[Float]`, each
+read behind a panicking arm, 50,000 times (arm64, ms before and after): 112 to 52 on native and 204
+to 104 on WASM. The C source of the programs of `crates/emela-codegen-c/tests/programs` shrinks by
+less than 0.01%: four of the 130 change.
+
 ## Terms
 
 | Term | Meaning |
