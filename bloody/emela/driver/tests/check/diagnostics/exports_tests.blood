@@ -46,7 +46,6 @@ const EXPORTS_WASM_ONLY: str = """
 
     """
 
-@skip("pending: needs emela.core lowering")
 test "reachable_external_without_target" {
     // Lowering for build, run and test requires JS annotations on external functions reachable
     // from main (spec 12.1).
@@ -80,7 +79,6 @@ const EXPORTS_CONSTRAINED_PUB_FNS: str = """
 
     """
 
-@skip("pending: needs emela.core lowering")
 test "pub_fns_are_not_exported" {
     let files: Vec<(str, str)> = [("home/main.emel", EXPORTS_CONSTRAINED_PUB_FNS)]
     let targets: Vec<emela.driver.Target> = [.Js, .Native]
@@ -291,7 +289,6 @@ test "export_types_and_effects" {
 /// `[target.native.export]`), a callback on `c` (not supported yet), and on `wasm` any `@export(wasm, ...)`
 /// a user writes (`[target.wasm.external]`), also through `@entry`. Each target reports only its
 /// own exports, and check (no target) reports none.
-@skip("pending: needs emela.core lowering")
 test "export_target_errors" {
     let src = """
         import Std.Clock.{Clock, SystemClock}
@@ -338,7 +335,6 @@ test "export_target_errors" {
 /// Async (E5105 otherwise). The native target does not support
 /// HTTP services (E5203); an entry adapter of the program's own named `serve` in a module `Http`
 /// is not one. check (no target) reports nothing.
-@skip("pending: needs emela.core lowering")
 test "http_service_targets" {
     let files: Vec<(str, str)> = [
         ("home/main.emel", """
@@ -569,7 +565,6 @@ priv fn exports_render_main(template: str, call: str) -> str fails { emela.drive
     emela.driver.render(analysis.diagnostics, analysis.sources, false)
 }
 
-@skip("pending: needs emela.core lowering")
 test "only_called_operations_are_checked_for_the_target" {
     assert exports_render_main(EXPORTS_PARTIAL_HANDLER, "(use Clock).now()")? == ""
     let called = exports_render_main(EXPORTS_PARTIAL_HANDLER, "(use Clock).sleep(1)")?
@@ -607,7 +602,6 @@ const EXPORTS_STORES: str = """
 
     """
 
-@skip("pending: needs emela.core lowering")
 test "operations_are_checked_per_effect_instance" {
     assert exports_render_main(EXPORTS_STORES, "(use Store[String]).put(\"a\")")? == ""
     let int = exports_render_main(EXPORTS_STORES, "(use Store[Int]).put(1)")?
