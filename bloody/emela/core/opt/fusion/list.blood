@@ -354,10 +354,20 @@ priv struct LoopParts {
     marks: emela.core.build.CallMarks
     b: emela.core.TypeId
     f_ty: emela.core.TypeId
+    /// Whether `f` takes an evidence table: always what `f_ty` says
+    /// ([[emela.core.opt.fusion.list.LoopParts.ev_agrees]]).
     takes_ev: bool
 }
 
-priv fn fold_loop(mut m: emela.core.Module, move p: LoopParts) -> emela.core.Expr {
+/// Whether `p.f_ty` is a function type and `p.takes_ev` is what it says about the evidence table.
+/// [[emela.core.opt.fusion.list.fold_loop]] and [[emela.core.opt.fusion.list.map_loop]] require it:
+/// they call `f` with the table exactly when `takes_ev` holds, and bind `f` to a local of type
+/// `f_ty`.
+priv fn LoopParts.ev_agrees(p: LoopParts, m: emela.core.Module) -> bool {
+    takes_ev(m, p.f_ty) is .Some(t) && t == p.takes_ev
+}
+
+priv fn fold_loop(mut m: emela.core.Module, move p: LoopParts) -> emela.core.Expr requires p.ev_agrees(m) {
     let lo_local = m.local("lo", emela.core.TypeId.INT)
     let hi_local = m.local("hi", emela.core.TypeId.INT)
     let init_local = m.local("init", p.b)
@@ -388,7 +398,7 @@ priv fn fold_loop(mut m: emela.core.Module, move p: LoopParts) -> emela.core.Exp
     .Let { var: lo_local, value: p.lo.take(), body: .Let { var: hi_local, value: p.hi.take(), body: .Let { var: init_local, value: p.init.take(), body: inner } } }
 }
 
-priv fn map_loop(mut m: emela.core.Module, move p: LoopParts, reverse: emela.core.FnId) -> emela.core.Expr {
+priv fn map_loop(mut m: emela.core.Module, move p: LoopParts, reverse: emela.core.FnId) -> emela.core.Expr requires p.ev_agrees(m) {
     let lo_local = m.local("lo", emela.core.TypeId.INT)
     let hi_local = m.local("hi", emela.core.TypeId.INT)
     let i = m.local("i", emela.core.TypeId.INT)
