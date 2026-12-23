@@ -1425,15 +1425,13 @@ pub fn Mono.structural(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId
         }
     }
     seen.push(ty)
-    let ok = for t in parts {
+    defer seen.truncate(seen.len() - 1)
+    for t in parts {
         if !mono.structural(f, t, mut seen) {
-            break false
+            return false
         }
-    } else {
-        true
     }
-    seen.truncate(seen.len() - 1)
-    ok
+    true
 }
 
 /// The field types of every constructor of the enum `id` for the type arguments `args`, in
@@ -1512,22 +1510,17 @@ priv fn Mono.satisfies(mono: Mono, tr: u64, ty: emela.core.TypeId, mut seen: Vec
             continue
         }
         seen.push((tr, ty))
-        let ok = true
+        defer seen.truncate(seen.len() - 1)
         for k in 0..bound.len() {
             if bound[k] is .Some(arg) {
                 for b in bounds[k] {
                     if !mono.satisfies(b, arg, mut seen) {
-                        ok = false
-                        break
+                        return false
                     }
                 }
             }
-            if !ok {
-                break
-            }
         }
-        seen.truncate(seen.len() - 1)
-        return ok
+        return true
     }
     let .Some(op) = traits.builtin else { return false }
     match t {
@@ -1535,15 +1528,13 @@ priv fn Mono.satisfies(mono: Mono, tr: u64, ty: emela.core.TypeId, mut seen: Vec
         .Int | .Int64 | .UInt8 | .UInt | .UInt64 | .Bool | .String | .Unit => true
         .Tuple(ts) => {
             seen.push((tr, ty))
-            let ok = for x in ts {
+            defer seen.truncate(seen.len() - 1)
+            for x in ts {
                 if !mono.satisfies(tr, x, mut seen) {
-                    break false
+                    return false
                 }
-            } else {
-                true
             }
-            seen.truncate(seen.len() - 1)
-            ok
+            true
         }
         _ => false
     }
@@ -1585,15 +1576,13 @@ priv fn Mono.written_show_in(mut mono: Mono, show: emela.core.FnId, ty: emela.co
         _ => return false
     }
     seen.push(ty)
-    let found = for t in parts {
+    defer seen.truncate(seen.len() - 1)
+    for t in parts {
         if mono.written_show_in(show, t, mut seen) {
-            break true
+            return true
         }
-    } else {
-        false
     }
-    seen.truncate(seen.len() - 1)
-    found
+    false
 }
 
 /// Records how a failure with an error of type `ty` is shown if it reaches the entry or a
