@@ -267,14 +267,11 @@ priv fn Lower.fail_exit(mut l: Lower, fail_to: Option<emela.lir.LabelId>) {
 }
 
 priv fn Lower.arm_body(mut l: Lower, body: emela.core.Expr, mut target: emela.lir.from_core.pat.Target) {
-    match (try l.expr(body)) {
-        .Ok(v) => {
-            if target.ty.is_none() {
-                target.ty = .Some(v.ty)
-            }
-            l.term(.Break { label: target.label, value: v.op })
+    if (try l.expr(body)) is .Ok(v) {
+        if target.ty.is_none() {
+            target.ty = .Some(v.ty)
         }
-        .Err(_) => {}
+        l.term(.Break { label: target.label, value: v.op })
     }
 }
 
@@ -303,10 +300,7 @@ priv fn Lower.compile(mut l: Lower, move rows: Vec<emela.lir.from_core.pat.Row>,
         match arm.guard {
             .None => l.arm_body(arm.body, mut target)
             .Some(g) => {
-                let c = match (try l.expr(g)) {
-                    .Ok(c) => c
-                    .Err(_) => return
-                }
+                let c = l.expr(g) catch { Div {} => return }
                 let cond = c.op ?? .Const(.Bool(false))
                 l.open()
                 l.arm_body(arm.body, mut target)

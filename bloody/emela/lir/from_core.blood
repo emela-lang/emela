@@ -316,9 +316,9 @@ pub fn Lower.function(mut l: Lower, id: emela.core.FnId, body: emela.core.Expr) 
         l.open.clear()
         return std.mem.replace(mut l.f, emela.lir.Function.new(""))
     }
-    match (try l.expr(body)) {
-        .Ok(v) => l.term(.Return(v.op))
-        .Err(_) => {}
+    // `Div`: the body ends control itself and its sequence has its terminator.
+    if (try l.expr(body)) is .Ok(v) {
+        l.term(.Return(v.op))
     }
     l.finish()
 }
@@ -475,13 +475,12 @@ pub fn Lower.bind(mut l: Lower, var: emela.core.Local, value: emela.core.Expr) f
 /// control does not reach the end.
 pub fn Lower.branch(mut l: Lower, e: emela.core.Expr) -> (emela.lir.SeqId, Option<emela.core.TypeId>) {
     l.open()
-    let ty: Option<emela.core.TypeId> = match (try l.expr(e)) {
-        .Ok(v) => {
-            let t = v.ty
-            l.term(.Yield(v.op))
-            .Some(t)
-        }
-        .Err(_) => .None
+    let ty: Option<emela.core.TypeId> = try {
+        let v = l.expr(e)?
+        l.term(.Yield(v.op))
+        .Some(v.ty)
+    } catch {
+        Div {} => .None
     }
     (l.close(), ty)
 }
