@@ -70,9 +70,10 @@ pub fn Builder.token(mut b: Builder, kind: u16, text: str) {
 }
 
 /// Closes the innermost open node.
-pub fn Builder.finish_node(mut b: Builder) {
+pub fn Builder.finish_node(mut b: Builder)
+    requires b.open.len() > 0
+{
     let n = b.open.len()
-    assert n > 0
     let top = b.open[n - 1]
     b.open.truncate(n - 1)
     let first = b.child_ids.len().to_u32()
@@ -93,20 +94,19 @@ pub fn Builder.checkpoint(b: Builder) -> Checkpoint {
 
 /// Opens a node of `kind` at `checkpoint`, so that it holds everything added to the innermost
 /// open node since then. The checkpoint must have been taken inside the innermost open node.
-pub fn Builder.start_node_at(mut b: Builder, checkpoint: Checkpoint, kind: u16) {
-    assert checkpoint.pos <= b.children.len()
-    if b.open.len() > 0 {
-        assert checkpoint.pos >= b.open[b.open.len() - 1].first
-    }
+pub fn Builder.start_node_at(mut b: Builder, checkpoint: Checkpoint, kind: u16)
+    requires checkpoint.pos <= b.children.len()
+    requires b.open.is_empty() || checkpoint.pos >= b.open[b.open.len() - 1].first
+{
     b.open.push(Open { kind, first: checkpoint.pos })
 }
 
 /// The tree. Every opened node must be closed, and exactly one node must be left at the top.
-pub fn Builder.finish(move b: Builder) -> Tree {
-    assert b.open.is_empty()
-    assert b.children.len() == 1
+pub fn Builder.finish(move b: Builder) -> Tree
+    requires b.open.is_empty() && b.children.len() == 1
+    requires !b.pending[b.children[0].to_u64()].is_token
+{
     let root = b.children[0]
-    assert !b.pending[root.to_u64()].is_token
     let slots: Vec<Slot> = Vec.with_capacity(b.pending.len())
     // The open frames of the layout: a node's arena index, its pending id, the next child to
     // lay out, and the arena index of the last child laid out.
