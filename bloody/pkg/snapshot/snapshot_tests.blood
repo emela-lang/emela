@@ -56,11 +56,13 @@ test "first_mismatch is none for equal texts" {
     assert first_mismatch("a\nb", "a\nb").is_none()
 }
 
-test "check passes against a real Rust snapshot" {
+test "check passes against a snapshot file" {
     provide { std.sys.Host } {
-        let path = "../crates/emela-resolve/tests/snapshots/resolve__private_items.snap"
-        let text = std.sys.Fs.read_text(path)?
-        let body = parse_file(text)
-        check(path, body)
+        let dir = std.r#test.TempDir.with_prefix("snapshot")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "resolve__private_items.snap")
+        let file = "---\nsource: crates/emela-resolve/tests/resolve.rs\nexpression: \"diagnostics()\"\n---\nerror src/main.emel@29..35 `secret`: `secret` is private to module `Lib`\nerror src/main.emel@52..59 `Missing`: `Lib` has no `Missing`\n"
+        std.sys.write_text(path, file)?
+        check(path, "error src/main.emel@29..35 `secret`: `secret` is private to module `Lib`\nerror src/main.emel@52..59 `Missing`: `Lib` has no `Missing`\n")
     }
 }
