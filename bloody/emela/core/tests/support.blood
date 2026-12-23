@@ -1,0 +1,309 @@
+/// Lowering helpers shared by the integration tests (the Rust `tests/support/mod.rs`).
+///
+/// The Rust helpers take `&[(&str, &str)]` pairs of a path under `src/` and its source; here they
+/// are `[(str, str)]`. A Rust helper that panics on an error asserts here: the assertion shows the
+/// errors, and the helper then returns an empty module.
+namespace emela.core.tests.support
+
+/// The experimental features a test program enables, one per line `# experimental: <name>`.
+pub fn experimental_of(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in src.lines() {
+        if line.starts_with("# experimental: ") {
+            out.push(rsfmt.trim(line[16..]).clone())
+        }
+    }
+    out
+}
+
+/// What [[emela.core.tests.support.resolve_files]] returns.
+pub struct Resolved {
+    pub program: emela.resolve.hir.Program
+    pub modules: emela.resolve.ModuleMap
+    pub entry: emela.resolve.ModuleId
+    pub texts: emela.resolve.ArenaMap<emela.resolve.ModuleId, str>
+}
+
+/// Resolves `files` (paths from `src` and sources) together with the bundled Prelude and core
+/// sources `core`. The first file is the entry. Syntax and resolution errors are not allowed.
+pub fn resolve_files(files: [(str, str)], core: [(str, str)]) -> Resolved {
+    let paths: Vec<str> = []
+    for (path, _) in files {
+        paths.push("src/$path")
+    }
+    let collected = provide { emela.resolve.SourceFs.Memory(emela.resolve.MemoryFs.new(paths)) } {
+        emela.resolve.collect_modules("src")
+    }
+    assert collected.diagnostics.is_empty()
+    let modules = collected.map
+    let texts: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let entry: Option<emela.resolve.ModuleId> = .None
+    for (path, src) in files {
+        let file = emela.resolve.path.join("src", path)
+        for id in modules.ids() {
+            if modules.file(id) == file {
+                texts.insert(id, src.clone())
+                if entry.is_none() {
+                    entry = .Some(id)
+                }
+            }
+        }
+    }
+    let .Some(entry) = entry else {
+        assert false
+        return Resolved { program: emela.resolve.hir.Program.new(), modules, entry: emela.resolve.ModuleId.from_index(0), texts }
+    }
+    // A test program enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`): it is a single file, without a `Pome.toml`.
+    for id in texts.ids() {
+        let names = experimental_of(texts.get(id) ?? "")
+        modules.set_features(id, names)
+    }
+    for (name, text) in core {
+        let added = modules.add_core(emela.resolve.ModuleName.parse(name), emela.resolve.path.join("<core>", name))
+        assert added.shadowed.is_none()
+        texts.insert(added.id, text.clone())
+    }
+
+    let trees: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse> = emela.resolve.ArenaMap.new()
+    let import_lists: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>> = emela.resolve.ArenaMap.new()
+    for id in texts.ids() {
+        let text: str = match texts.get_view(id) {
+            .Some(t) => t.to_owned()
+            .None => ""
+        }
+        let parse = emela.syntax.parse(text)
+        assert parse.diagnostics().is_empty()
+        import_lists.insert(id, emela.resolve.imports(parse))
+        trees.insert(id, parse)
+    }
+    let graph = emela.resolve.build_import_graph(modules, import_lists)
+    assert graph.diagnostics.is_empty()
+    let resolved = emela.resolve.resolve(modules, trees, emela.resolve.no_builtins())
+    // E1204 is still allowed: it used to be reported on the `@intrinsic` declarations of the
+    // bundled sources. The syntax check exempts them now (`emela.syntax` validation).
+    // W4401 (`use E` written as an expression is deprecated, `[effect.use]`) is checked by the
+    // tests of diagnostics; the programs here still use the deprecated forms.
+    let diagnostics: Vec<str> = []
+    for d in resolved.diagnostics {
+        let shown = "$d"
+        if !shown.contains("E1204") && !(d.kind is .DeprecatedUse { .. }) {
+            diagnostics.push(shown)
+        }
+    }
+    assert diagnostics == []
+    Resolved { program: resolved.program, modules, entry, texts }
+}
+
+/// Lowers from the exported roots with the Core IR optimisations off.
+///
+/// This is the shape lowering produces, which the snapshots pin: an optimisation must not be
+/// baked into them. Tests of the passes use [[emela.core.tests.support.lower_files_with]] with
+/// `optimize = true`.
+pub fn lower_files(files: [(str, str)]) -> emela.core.Module {
+    match try_lower_off(files, .Exported) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+}
+
+/// Lowers after type checking with the Core IR optimisations on (the build's default path).
+/// Errors are formatted as `` `source text` what ``.
+pub fn try_lower(files: [(str, str)], roots: emela.core.Roots) -> Result<emela.core.Module, Vec<str>> {
+    try_lower_with(files, roots, emela.core.core_sources(), emela.core.bundled_files())
+}
+
+/// [[emela.core.tests.support.try_lower]] with the Core IR optimisations off: the shape of
+/// lowering, for its snapshots.
+pub fn try_lower_off(files: [(str, str)], roots: emela.core.Roots) -> Result<emela.core.Module, Vec<str>> {
+    try_lower_with_off(files, roots, emela.core.core_sources(), emela.core.bundled_files())
+}
+
+/// [[emela.core.tests.support.try_lower]] with the bundled core sources (`core`) and host files
+/// (`bundled_files`) replaced.
+pub fn try_lower_with(files: [(str, str)], roots: emela.core.Roots, core: [(str, str)], bundled_files: [(str, str)]) -> Result<emela.core.Module, Vec<str>> {
+    try_lower_rooted(files, roots, core, bundled_files, true)
+}
+
+/// [[emela.core.tests.support.try_lower_with]] with the Core IR optimisations off.
+pub fn try_lower_with_off(files: [(str, str)], roots: emela.core.Roots, core: [(str, str)], bundled_files: [(str, str)]) -> Result<emela.core.Module, Vec<str>> {
+    try_lower_rooted(files, roots, core, bundled_files, false)
+}
+
+/// [[emela.core.tests.support.try_lower_with]] with the Core IR optimisations turned on or off.
+pub fn try_lower_with_opt(files: [(str, str)], roots: emela.core.Roots, core: [(str, str)], bundled_files: [(str, str)], optimize: bool) -> Result<emela.core.Module, Vec<str>> {
+    try_lower_rooted(files, roots, core, bundled_files, optimize)
+}
+
+/// Lowers from the exported roots, with the Core IR optimisations turned on or off.
+pub fn lower_files_with(files: [(str, str)], optimize: bool) -> emela.core.Module {
+    match try_lower_with_opt(files, .Exported, emela.core.core_sources(), emela.core.bundled_files(), optimize) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+}
+
+/// [[emela.core.tests.support.lower_files_with]], also returning what the Core IR passes changed.
+pub fn lower_files_with_stats(files: [(str, str)], optimize: bool) -> (emela.core.Module, emela.core.opt.Stats) {
+    match try_lower_lowered(files, .Exported, emela.core.core_sources(), emela.core.bundled_files(), optimize, .None) {
+        .Ok(l) => (l.module, l.stats)
+        .Err(e) => {
+            assert e == []
+            (emela.core.Module.new(), emela.core.opt.Stats {})
+        }
+    }
+}
+
+/// Lowers from the exported roots with a target language, so the result is monomorphised as a
+/// build's lowering is, and returns what the Core IR passes and the post-monomorphisation δ stage
+/// changed.
+pub fn lower_files_mono_with_stats(files: [(str, str)], language: str, optimize: bool) -> (emela.core.Module, emela.core.opt.Stats) {
+    match try_lower_lowered(files, .Exported, emela.core.core_sources(), emela.core.bundled_files(), optimize, .Some(language.clone())) {
+        .Ok(l) => (l.module, l.stats)
+        .Err(e) => {
+            assert e == []
+            (emela.core.Module.new(), emela.core.opt.Stats {})
+        }
+    }
+}
+
+/// Lowers with the Core IR passes off, then runs the reduction pipeline with `rules`.
+///
+/// This is how a rule's tests isolate it: the module arrives at the pipeline as lowering made it,
+/// and only the requested reduction rules are on. The loop unswitch has no flag and still runs,
+/// and the fusion laws use their own defaults. `core_fns` is empty, so a fusion that matches a
+/// bundled `List` function does not fire; a rule test does not depend on one.
+pub fn lower_files_with_rules(files: [(str, str)], rules: emela.core.opt.Rules) -> (emela.core.Module, emela.core.opt.Stats) {
+    let module = lower_files(files)
+    let core_fns = emela.core.opt.CoreFns.new()
+    let stats = emela.core.opt.run_with(mut module, core_fns, emela.core.opt.Options { rules, ..emela.core.opt.Options.default() })
+    (module, stats)
+}
+
+priv fn try_lower_rooted(files: [(str, str)], roots: emela.core.Roots, core: [(str, str)], bundled_files: [(str, str)], optimize: bool) -> Result<emela.core.Module, Vec<str>> {
+    match try_lower_lowered(files, roots, core, bundled_files, optimize, .None) {
+        .Ok(l) => .Ok(l.module)
+        .Err(e) => .Err(e)
+    }
+}
+
+/// Lowers `files` with a target language or none. `Some` selects the build's path: the result is
+/// monomorphised, and lowering runs the δ stage after monomorphisation. (The Rust
+/// `try_lower_rooted_lowered_lang`.)
+pub fn try_lower_lowered(files: [(str, str)], roots: emela.core.Roots, core: [(str, str)], bundled_files: [(str, str)], optimize: bool, language: Option<str>) -> Result<emela.core.Lowered, Vec<str>> {
+    let r = resolve_files(files, core)
+    let types = emela.types.check_program(r.program)
+    // A program that tests how a type parameter that no call determines is instantiated gets
+    // W3002 (`[fn.decl]`).
+    let diags: Vec<str> = []
+    for d in types.diags {
+        if !(d.kind is .UnusedTypeParam { .. }) {
+            diags.push(d.kind.debug())
+        }
+    }
+    assert diags == []
+    // The files under `src`, as diagnostics would show them (the bundled sources have none).
+    let shown_paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    for id in r.modules.ids() {
+        let file = r.modules.file(id)
+        if file.starts_with("src") {
+            shown_paths.insert(id, emela.resolve.shown_path(file))
+        }
+    }
+    let no_tests: Vec<emela.resolve.hir.DefId> = []
+    let no_paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let bundled: Vec<(str, str)> = []
+    for b in bundled_files {
+        bundled.push(b.clone())
+    }
+    let input = emela.core.LowerInput {
+        hir: r.program,
+        types,
+        modules: r.modules,
+        sources: r.texts,
+        entry: .Some(r.entry),
+        tests: no_tests,
+        paths: no_paths,
+        shown_paths,
+        bundled_files: bundled,
+        language: language.clone(),
+    }
+    let lowered = emela.core.lower_with(input, roots, optimize)
+    match lowered {
+        .Ok(l) => {
+            assert_well_typed(l.module)
+            if language.is_some() {
+                if emela.core.verify_monomorphic(l.module) is .Err(errors) {
+                    let lines: Vec<str> = []
+                    for e in errors {
+                        lines.push(e.to_string())
+                    }
+                    // not monomorphic
+                    assert lines == []
+                }
+            }
+            .Ok(l)
+        }
+        .Err(errors) => {
+            let out: Vec<str> = []
+            for e in errors {
+                out.push(describe_error(r, e))
+            }
+            .Err(out)
+        }
+    }
+}
+
+/// A lowering error as `` `source text` what ``; errors in other modules show the module name and
+/// the first line of the expression.
+priv fn describe_error(r: Resolved, e: emela.core.LowerError) -> str {
+    let (what, span): (str, Option<emela.resolve.hir.Span>) = match e {
+        .Unsupported { what, span } => (what.clone(), span)
+        .MissingExternal { name, language, span } => ("missing $language external $name", span)
+        .MissingCoreFile { path, span } => ("missing core file $path", span)
+        .SuspendingExport { name, span } => ("suspending export $name", span)
+        .WasmExport { name, span } => ("wasm export $name", span)
+        .HttpServiceOnC { span } => ("HTTP service on c", span)
+    }
+    let .Some(span) = span else {
+        return "<no span> $what"
+    }
+    let src: str = r.texts.get(span.module) ?? ""
+    let text: str = src[span.range.start.to_u64()..span.range.end.to_u64()].clone()
+    if span.module == r.entry {
+        "`$text` $what"
+    } else {
+        let lines = text.lines()
+        let first: str = if lines.is_empty() { "" } else { lines[0].clone() }
+        "${r.modules.name(span.module)}: `$first` $what"
+    }
+}
+
+/// Checks with the verifier that the lowered module is well typed, before and after self tail
+/// call loopification.
+pub fn assert_well_typed(m: emela.core.Module) {
+    if emela.core.verify(m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // ill-typed IR
+        assert lines == []
+    }
+    let looped = m.clone()
+    emela.core.tail.loopify(mut looped)
+    if emela.core.verify(looped) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // ill-typed IR after loopification
+        assert lines == []
+    }
+}
