@@ -1,0 +1,7 @@
+/// The port of `crates/emela-core`: the Core IR, its dump, typing and verifier, self tail call
+/// loopification and the Core IR optimiser. Lowering from the typed tree and monomorphization
+/// (which need `emela-types`) come later.
+Package {
+    name: "emela.core"
+    deps: [Dep { name: "rsfmt" }]
+}

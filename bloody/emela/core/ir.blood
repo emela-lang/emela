@@ -1,0 +1,1998 @@
+/// The Core IR.
+///
+/// The typed tree after desugaring; backends (JS / WASM) see only this. Everything is referred to
+/// by ID: functions by `FnId`, locals by `Local`, enums by `EnumId`, types by `TypeId`. Display
+/// names (`name` / `hint`) exist only to make output readable.
+///
+/// A `Local` is bound at most once in the whole module, so substitutions and rewrites never have
+/// to think about shadowing. Passes that copy code (loopification, suspending copies,
+/// monomorphization) allocate fresh locals instead of reusing old ones.
+///
+/// The Rust IR keeps its definitions in `la_arena` arenas indexed by `Idx<T>`; here each arena is
+/// a `Vec` and each ID a `Copy` struct holding the raw index (`m.functions[f.index()]`). The
+/// recursive `Box<Expr>` fields of the Rust IR are plain `Expr` fields: a Blood enum cell is
+/// uniquely owned already. Since a `match` copies payloads, a pass that rewrites an expression in
+/// place takes the node out (`Expr.take`), matches it by `move` and puts the rebuilt node back
+/// ([[emela.core.Expr.for_each_child_mut]]).
+namespace emela.core
+
+/// A function, by its index in [[emela.core.Module]]'s `functions`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct FnId {
+    pub raw: u32
+}
+
+/// An enum, by its index in [[emela.core.Module]]'s `enums`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct EnumId {
+    pub raw: u32
+}
+
+/// A local, by its index in [[emela.core.Module]]'s `locals`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct Local {
+    pub raw: u32
+}
+
+/// An effect, by its index in [[emela.core.Module]]'s `effects`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct EffectId {
+    pub raw: u32
+}
+
+pub fn FnId.from_index(i: u64) -> FnId { FnId { raw: i.to_u32() } }
+pub fn FnId.index(f: FnId) -> u64 { f.raw.to_u64() }
+pub fn EnumId.from_index(i: u64) -> EnumId { EnumId { raw: i.to_u32() } }
+pub fn EnumId.index(e: EnumId) -> u64 { e.raw.to_u64() }
+pub fn Local.from_index(i: u64) -> Local { Local { raw: i.to_u32() } }
+pub fn Local.index(l: Local) -> u64 { l.raw.to_u64() }
+pub fn EffectId.from_index(i: u64) -> EffectId { EffectId { raw: i.to_u32() } }
+pub fn EffectId.index(e: EffectId) -> u64 { e.raw.to_u64() }
+
+pub struct Module {
+    pub enums: Vec<EnumDef>
+    pub functions: Vec<Function>
+    pub locals: Vec<LocalData>
+    /// Effects (spec 8.1), used for evidence table keys and handler operation names.
+    pub effects: Vec<EffectDef>
+    /// The ID of Prelude's `Option`, if added (`option_enum`).
+    pub option: Option<EnumId>
+    /// Host files bundled with the compiler that the output needs (`.mjs` for JS). Present only
+    /// when an external function points to a bundled file ([[emela.core.HostModule]]'s
+    /// `Bundled`); then all of them are here, so relative imports between them work. Where they
+    /// go in the output is up to the backend.
+    pub bundled_files: Vec<BundledFile>
+    /// Every type the module mentions, each once.
+    pub types: TypeTable
+    /// Trait functions (spec 10.3) → their impls. A call of a trait function is generic in
+    /// `Self`, its first type argument; monomorphization replaces it with a direct call of the
+    /// impl function for that type (no dictionary passing). Empty after monomorphization.
+    ///
+    /// The Rust map is an `FxHashMap`; nothing in this half of the crate iterates it.
+    pub dispatch: Map<FnId, Dispatch>
+    /// The Prelude's trait functions, if lowered. Monomorphization calls them where `==`,
+    /// interpolation and `Builtin.ShowNested` cannot use the structure (spec 10.6).
+    pub traits: PreludeTraits
+    /// Every trait's impls, written and derived, indexed by a trait's number (`TraitRef` in
+    /// Rust): what monomorphization needs to tell whether a type satisfies Show where the type
+    /// checker does not ask (`dbg`, assert, errors reaching the entry, spec 10.6, 13.2, 14.3).
+    /// Kept by monomorphization, which the C and WASM backends run again on its output.
+    pub trait_impls: Vec<TraitImpls>
+    /// The Prelude's Show in `trait_impls`.
+    pub show_trait: Option<u64>
+    /// How a failure reaching the entry or a test shows an error enum (spec 13.3, 14.3). Filled
+    /// by monomorphization for the errors the functions construct. An error not here is shown by
+    /// its name (its type does not satisfy Show).
+    pub error_display: Map<EnumId, ErrorDisplay>
+    /// Whether the program is an HTTP service (`[lib.http-service]`): its entry is exposed
+    /// through `Std.Http.serve` instead of `main`. Set only for the normal build; the backends
+    /// write the host's server for it (`serve.mjs` on JS).
+    pub http_service: bool
+}
+
+/// The impls of one trait (`Module.trait_impls`).
+@derive(Eq)
+pub struct TraitImpls {
+    /// Eq, Ord or Show of the Prelude, which the compiler implements for the basic types and
+    /// tuples (spec 10.6; Float has no Ord).
+    pub builtin: Option<DeriveOp>
+    /// Per impl (written or derived), its type with the impl's type parameters as `Type.Param`
+    /// (`Wrap[$0]`), and per type parameter the traits it is constrained with (`[A: Eq]`).
+    pub impls: Vec<(TypeId, Vec<Vec<u64>>)>
+}
+
+/// How an error reaching the entry is shown (`Module.error_display`).
+@derive(Copy, Eq)
+pub enum ErrorDisplay {
+    /// By the backend's display of the structure, which is what its Show gives (derived only).
+    Structure
+    /// By calling the function, its Show impl (`fn(E) -> String`).
+    Impl(FnId)
+}
+
+/// The IR functions of the Prelude's trait functions (`Module.traits`).
+@derive(Copy, Eq)
+pub struct PreludeTraits {
+    pub eq: Option<FnId>
+    pub compare: Option<FnId>
+    pub show: Option<FnId>
+}
+
+/// The impls of one trait function.
+@derive(Eq)
+pub struct Dispatch {
+    /// The impl's type, with the impl's type parameters as `Type.Param` (`Pair[$0, $1]`), and the
+    /// impl function. The impl function's type parameters are the impl's, then the trait
+    /// function's own (all but `Self`).
+    pub impls: Vec<(TypeId, FnId)>
+    /// The trait function has a default implementation: its own body, used for types whose impl
+    /// does not define the function.
+    pub default: bool
+    /// Impl functions that give what the structural operation gives (`==` by
+    /// `OpTy.Structural`, interpolation's show): the impls of the compiler, and those of core
+    /// for `List` and `Option` (spec 10.6). Other impls in core and std (Duration's Show) are
+    /// written ones.
+    pub structural: Vec<FnId>
+    /// For the functions of the derivable traits (`Eq.eq`, `Ord.compare`, `Show.show`), which
+    /// one, and the enums that derive the trait (spec 10.5). Monomorphization generates their
+    /// impl functions per type.
+    pub derived: Option<Derived>
+}
+
+/// A `Dispatch` without impls, default, structural impls or derived enums.
+pub fn Dispatch.new() -> Dispatch {
+    Dispatch { impls: [], default: false, structural: [], derived: .None }
+}
+
+/// The enums deriving a trait, for one function of it.
+@derive(Eq)
+pub struct Derived {
+    pub op: DeriveOp
+    pub enums: Vec<EnumId>
+}
+
+/// The function of a derivable trait (spec 10.5).
+@derive(Copy, Eq)
+pub enum DeriveOp {
+    /// `Eq.eq(self, other) -> Bool`.
+    Eq
+    /// `Ord.compare(self, other) -> Ordering`.
+    Compare
+    /// `Show.show(self) -> String`.
+    Show
+}
+
+/// A host file bundled with the compiler (under `lib/`).
+@derive(Eq)
+pub struct BundledFile {
+    /// Relative to `lib/`, `/`-separated (`std/clock.mjs`). `HostModule.Bundled` uses the same
+    /// path.
+    pub path: str
+    pub contents: str
+}
+
+/// An empty module: no definitions, and a type table with only the fixed types.
+pub fn Module.new() -> Module {
+    Module {
+        enums: []
+        functions: []
+        locals: []
+        effects: []
+        option: .None
+        bundled_files: []
+        types: TypeTable.new()
+        dispatch: Map.new()
+        traits: PreludeTraits { eq: .None, compare: .None, show: .None }
+        trait_impls: []
+        show_trait: .None
+        error_display: Map.new()
+        http_service: false
+    }
+}
+
+/// The structure of the type.
+pub fn Module.ty(m: Module, id: TypeId) -> view Type from { m } {
+    m.types.types[id.index()]
+}
+
+/// The ID of the type (`TypeTable.intern`).
+pub fn Module.intern(mut m: Module, move ty: Type) -> TypeId {
+    m.types.intern(move ty)
+}
+
+pub fn Module.list(mut m: Module, elem: TypeId) -> TypeId { m.types.list(elem) }
+
+pub fn Module.tuple(mut m: Module, move elems: Vec<TypeId>) -> TypeId { m.types.tuple(move elems) }
+
+pub fn Module.enum_type(mut m: Module, id: EnumId, move args: Vec<TypeId>) -> TypeId {
+    m.types.enum_type(id, move args)
+}
+
+pub fn Module.func(mut m: Module, move f: FnType) -> TypeId { m.types.func(move f) }
+
+pub fn Module.cell(mut m: Module, content: TypeId) -> TypeId { m.types.cell(content) }
+
+pub fn Module.type_param(mut m: Module, i: u64) -> TypeId { m.types.type_param(i) }
+
+pub fn Module.handler(mut m: Module, effect: EffectId) -> TypeId { m.types.handler(effect) }
+
+/// A function type that neither fails, suspends nor takes the evidence table.
+pub fn Module.fn_type(mut m: Module, move params: Vec<TypeId>, ret: TypeId) -> TypeId {
+    m.types.func(FnType.pure(move params, ret))
+}
+
+/// `hint` is a naming hint for the output and need not be unique. `ty` is a [[emela.core.TypeId]]
+/// or a [[emela.core.Type]] interned here ([[emela.core.IntoTypeId]]).
+pub fn Module.local<T: IntoTypeId>(mut m: Module, hint: str, move ty: T) -> Local {
+    let id = T.into_type_id(move ty, mut m.types)
+    let name: str = if hint.is_empty() { "v" } else { hint.clone() }
+    let l = Local.from_index(m.locals.len())
+    m.locals.push(LocalData { hint: name, ty: id })
+    l
+}
+
+/// The body is filled in later with `define` (for mutual recursion). `name` must be unique in
+/// the module. (The Rust crate checks that with a `debug_assert!`, which is left out here.)
+pub fn Module.declare(mut m: Module, name: str, exported: bool) -> FnId {
+    let id = FnId.from_index(m.functions.len())
+    m.functions.push(Function {
+        name: name.clone()
+        exported
+        host_exports: []
+        params: []
+        ret: TypeId.UNIT
+        type_params: 0
+        set_params: []
+        fails: false
+        body: Expr.unit()
+        external: .None
+        suspends: false
+        constant: false
+        sets: .None
+    })
+    id
+}
+
+/// Makes the function external (spec chapter 12). The body is unused.
+pub fn Module.define_external<T: IntoTypeId>(mut m: Module, f: FnId, move params: Vec<Local>, move ret: T, move external: External) {
+    let ret_id = T.into_type_id(move ret, mut m.types)
+    m.functions[f.index()].params = params
+    m.functions[f.index()].ret = ret_id
+    m.functions[f.index()].external = .Some(external)
+}
+
+/// The effect whose handler values a table key holds: the base for a label, else `effect`.
+pub fn Module.handler_effect(m: Module, effect: EffectId) -> EffectId {
+    m.effects[effect.index()].label_of ?? effect
+}
+
+/// `def.name` must be unique in the module.
+pub fn Module.add_effect(mut m: Module, move def: EffectDef) -> EffectId {
+    let id = EffectId.from_index(m.effects.len())
+    m.effects.push(def)
+    id
+}
+
+pub fn Module.define<T: IntoTypeId>(mut m: Module, f: FnId, move params: Vec<Local>, move ret: T, move body: Expr) {
+    let ret_id = T.into_type_id(move ret, mut m.types)
+    m.functions[f.index()].params = params
+    m.functions[f.index()].ret = ret_id
+    m.functions[f.index()].body = body
+}
+
+pub fn Module.add_enum(mut m: Module, move def: EnumDef) -> EnumId {
+    let id = EnumId.from_index(m.enums.len())
+    m.enums.push(def)
+    id
+}
+
+/// Adds Prelude's `Option[A]` (`Some(A)` then `None`) and returns its ID. Later calls return
+/// the same ID.
+///
+/// One per module, so that builtins returning Option (`List.get`, `Int.checked_add`) and the
+/// user's `Some` / `None` refer to the same definition.
+pub fn Module.option_enum(mut m: Module) -> EnumId {
+    if m.option is .Some(id) {
+        return id
+    }
+    let a = m.types.type_param(0)
+    let id = EnumId.from_index(m.enums.len())
+    m.enums.push(EnumDef.option(a))
+    m.option = .Some(id)
+    id
+}
+
+/// `Some`.
+pub fn Module.some_ctor(mut m: Module) -> CtorRef {
+    CtorRef { enum_id: m.option_enum(), variant: OPTION_SOME }
+}
+
+/// `None`.
+pub fn Module.none_ctor(mut m: Module) -> CtorRef {
+    CtorRef { enum_id: m.option_enum(), variant: OPTION_NONE }
+}
+
+/// The constructor's definition. A copy: Blood refuses a view two indexings deep.
+pub fn Module.variant(m: Module, ctor: CtorRef) -> VariantDef {
+    m.enums[ctor.enum_id.index()].variants[ctor.variant].clone()
+}
+
+/// Whether the function takes the evidence table as its last argument.
+pub fn Module.takes_ev(m: Module, f: FnId) -> bool {
+    let params = m.functions[f.index()].params
+    if params.is_empty() {
+        return false
+    }
+    let p = params[params.len() - 1]
+    m.locals[p.index()].ty == TypeId.EVIDENCE
+}
+
+pub struct LocalData {
+    pub hint: str
+    pub ty: TypeId
+}
+
+pub struct Function {
+    /// Unique in the module.
+    pub name: str
+    /// A root of the output: the entry's `main`, an exported fn (`host_exports`), or a test
+    /// function. The output exposes it to the runtime's launcher (`main`, the test functions) or
+    /// to the host.
+    pub exported: bool
+    /// The names the host sees the function under, for the build target (`[ext.export]`): the
+    /// `@export`s of an exported fn, or of the entry adapter for a fn made by `@entry`. Empty for
+    /// other functions.
+    pub host_exports: Vec<HostExport>
+    /// Their types are the locals' types (`LocalData.ty`). The evidence table, if taken, is last,
+    /// and it is the only parameter of type `Type.Evidence` (`Module.takes_ev`).
+    pub params: Vec<Local>
+    pub ret: TypeId
+    /// The number of type parameters, referred to by `Type.Param(i)` in the types of the
+    /// parameters, the return value and the locals of the body. Includes set parameters (`R(f)`),
+    /// which no type refers to, so that indices match the type checker's.
+    pub type_params: u64
+    /// The indices of the set type parameters among `type_params` (sorted). The others are
+    /// ordinary types. Monomorphization uses them to instantiate a generic root.
+    pub set_params: Vec<u64>
+    /// Whether a call may fail: the declared E is not empty (spec 7.2). A set type parameter
+    /// counts as not empty, so an instantiation may never fail. Always false for external
+    /// functions (spec 12.5) and consts (spec 5.6).
+    pub fails: bool
+    pub body: Expr
+    /// For an external function (spec chapter 12), the host function. `body` is then unused.
+    ///
+    /// Lowering checks the build target's binding only for external functions reachable from the
+    /// roots (main and the exported fns, or the test functions; E5001). One without a binding can
+    /// still be lowered when nothing reaches it from them; backends then emit a function that is
+    /// a defect when called.
+    pub external: Option<External>
+    /// Whether it may suspend (spec 8.1, 16.5). If true, the body may contain suspending calls
+    /// (`Expr.Call`'s `suspends`). For an external function this is `@external suspend fn`
+    /// (spec 12.2), and the host function returns a value to await (a Promise in JS). Output for
+    /// a non-suspending function knows nothing about suspension.
+    pub suspends: bool
+    /// The value of a const (spec 5.6). Takes no arguments; the body is evaluated once, on the
+    /// first call, and the value is remembered. A defect while evaluating carries the const's
+    /// name (`name`), and a reference to the const while it is being evaluated is a defect.
+    pub constant: bool
+    /// The function's own E and R, when they contain set type parameters (`R(f)` of `List.map`);
+    /// `None` otherwise. Then `fails`, `suspends` and whether it takes the evidence table
+    /// over-approximate its instantiations, as for `FnType.sets`, and monomorphization works out
+    /// the exact ones per instantiation.
+    pub sets: Option<FnSets>
+}
+
+/// One `@export(js, "default", "fetch")` (`[ext.export]`): `interface` is the middle argument of
+/// the three-argument form.
+@derive(Eq)
+pub struct HostExport {
+    pub target: str
+    pub interface: Option<str>
+    pub name: str
+}
+
+/// The host function of an external function (spec 12.1). How the parameters and the return
+/// value cross the boundary (spec 12.4, 12.5) is decided by each backend from their types.
+@derive(Eq)
+pub struct External {
+    /// The per-target `@external` arguments, in written order.
+    pub bindings: Vec<ExternalBinding>
+}
+
+/// The binding for `target` (`js`, `wasm`), if any. If the target appears twice, the first.
+pub fn External.binding(e: External, target: str) -> Option<ExternalBinding> {
+    for b in e.bindings {
+        if b.target == target {
+            return .Some(b.clone())
+        }
+    }
+    .None
+}
+
+/// One `@external(js, "./http_ffi.mjs", "fetchText")`.
+@derive(Eq)
+pub struct ExternalBinding {
+    pub target: str
+    pub host: HostRef
+}
+
+/// What an `@external` points to in the host (spec 12.1). What a name means is up to the
+/// target's backend.
+@derive(Eq)
+pub enum HostRef {
+    /// One argument, `@external(js, "console.log")`: a name the host resolves on its own (a
+    /// global reference in JS).
+    Global(str)
+    /// Two arguments, `@external(wasm, "env", "sin")`: `name` exported by `module`.
+    Import { module: HostModule, name: str }
+}
+
+/// The module of `HostRef.Import`.
+@derive(Eq)
+pub enum HostModule {
+    /// A module the host finds by name (`node:fs`, `env`, `wasi:http/client`).
+    Named(str)
+    /// A file next to a project source (written starting with `./` or `../`), as an absolute
+    /// path resolved from the declaring source's directory.
+    File(str)
+    /// A file bundled with the compiler (written in a bundled source starting with `./` or
+    /// `../`), relative to `lib/` (`std/clock.mjs`). Its contents are in `Module.bundled_files`.
+    Bundled(str)
+}
+
+/// An effect (spec 8.1). An effect with type arguments is one `EffectDef` per instantiation
+/// (`State[Int]` and `State[String]` are different effects), and the types of its operations are
+/// the instantiated ones.
+@derive(Eq)
+pub struct EffectDef {
+    /// Unique in the module; used as the evidence table key.
+    pub name: str
+    /// The IR name of the effect declaration this instantiates (`State.State` for
+    /// `State.State[Int]`); the same as `name` for an effect without type parameters.
+    pub decl: str
+    /// The type arguments of the instantiation, in the declaration's parameter order. Set type
+    /// arguments (`TaskGroup[E, R]`, `[task.group]`) have no IR type and are the placeholder
+    /// `()`. A `Type.Param(i)` is a type parameter of the function whose body uses the effect
+    /// (the key `State[$modify.0]` is used only in the body of `modify`), as in that function's
+    /// local types.
+    pub args: Vec<TypeId>
+    /// In declaration order; indexed by `Callee.Op`'s `op` and `Expr.Handler`'s `ops`.
+    pub ops: Vec<OpDef>
+    /// For a label (`effect AuditLog of Console`, issue #255), the effect it stands for. The
+    /// label is its own key in evidence tables, but its handler values are the base's: `Use` of a
+    /// label has type `Type.Handler(base)`, and a table binding of the label holds a handler of
+    /// the base. `ops` are the base's.
+    pub label_of: Option<EffectId>
+    /// How the debug display (`dbg`) shows a capability of the effect: `<deferred>`, `<queue>`
+    /// and `<semaphore>` for those of the built-in handlers (`[task.deferred]`, `[task.queue]`,
+    /// `[task.semaphore]`). `None` for every other effect, whose capabilities cannot be shown.
+    pub display: Option<str>
+}
+
+/// An effect without type parameters.
+pub fn EffectDef.new(name: str, move ops: Vec<OpDef>) -> EffectDef {
+    EffectDef { name: name.clone(), decl: name.clone(), args: [], ops, label_of: .None, display: .None }
+}
+
+/// An effect operation (spec 8.1), with its types for the instantiation of its effect.
+///
+/// An operation may have type parameters of its own only in built-in effects (`fork[A]` and
+/// `deferred[A]` of Scope, spec 8.1, 11.2). They are `Type.Param(0..type_params)` in `params` and
+/// `ret`, instantiated per call by `Callee.Op`'s `ty_args`. The type arguments of built-in effects
+/// are sets (`TaskGroup[E, R]`), so such an operation's types contain no other `Type.Param`. A
+/// handler implements a generic operation for every instantiation at once, so its implementation
+/// sees the operation's own type parameters as `Type.Any`.
+///
+/// Why type parameters rather than `Any` in the `OpDef` itself: so that the value of a call
+/// (`Task[Int]` from `tasks.start[Int](..)`) has a type the IR alone determines. The type checker
+/// records the instantiation at the operation reference, so filling `Callee.Op`'s `ty_args` costs
+/// no more than for a direct call.
+@derive(Eq)
+pub struct OpDef {
+    pub name: str
+    /// Whether it is a `suspend fn`. If true, the handler's implementation (a lambda in
+    /// `Expr.Handler`'s `ops`) takes resume (`fn(ret) -> ()`) as its last argument and returns
+    /// `()`, and operation calls (`Callee.Op`) are suspending calls (spec 8.4, 14.5).
+    pub suspend: bool
+    /// The number of the operation's own type parameters (see above); 0 outside built-in
+    /// effects.
+    pub type_params: u64
+    /// The declared parameters' types. For Scope's fork, the IR passes the child function wrapped
+    /// to take the evidence table as an ordinary parameter (`fn(evidence) -> A`, see
+    /// `lower/fiber.rs`), and the type says so.
+    pub params: Vec<TypeId>
+    pub ret: TypeId
+    /// Whether a call may fail: the operation's E is not empty (spec 7.2).
+    pub fails: bool
+}
+
+/// An `fn` operation that does not fail.
+pub fn OpDef.new(name: str, move params: Vec<TypeId>, ret: TypeId) -> OpDef {
+    OpDef { name: name.clone(), suspend: false, type_params: 0, params, ret, fails: false }
+}
+
+/// A `suspend fn` operation that does not fail.
+pub fn OpDef.suspend_op(name: str, move params: Vec<TypeId>, ret: TypeId) -> OpDef {
+    OpDef { suspend: true, ..OpDef.new(name, move params, ret) }
+}
+
+/// The same operation, failing.
+pub fn OpDef.failing(move o: OpDef) -> OpDef {
+    OpDef { fails: true, ..o }
+}
+
+/// An enum definition. A `type` is an enum with one constructor.
+pub struct EnumDef {
+    pub name: str
+    /// The number of type parameters. `Type.Param(i)` in field types refers to the `i`th.
+    pub params: u64
+    pub variants: Vec<VariantDef>
+    /// Whether it is an error declaration (spec 7.1): one constructor, no type parameters. It
+    /// can be passed to `Expr.Fail` and written in `Expr.Escape` arm patterns. Backends must
+    /// represent it so the error can be identified at run time.
+    pub error: bool
+    /// Whether it is an `@external type` (spec 12.3): an opaque host value with no
+    /// constructors, which Emela only passes around (`Std.Task.Task` is one too, made by the
+    /// runtime). Backends represent its values as host handles. An enum without constructors
+    /// that is not external has no values.
+    pub external: bool
+}
+
+/// The index of `Some` in Prelude's `Option`.
+pub const OPTION_SOME: u64 = 0
+/// The index of `None` in Prelude's `Option`.
+pub const OPTION_NONE: u64 = 1
+
+/// How the debug display (`dbg`) shows a value of an external type that the runtime holds: a
+/// Semaphore as `<semaphore>` and a Queue as `<queue>` (`[trait.builtin]`, `[task.semaphore]`,
+/// `[task.queue]`). `None` for every other type.
+pub fn EnumDef.runtime_display(def: EnumDef) -> Option<str> {
+    if !def.external {
+        return .None
+    }
+    if def.name == "Std.Semaphore.Semaphore" {
+        return .Some("<semaphore>")
+    }
+    if def.name == "Std.Queue.Queue" {
+        return .Some("<queue>")
+    }
+    .None
+}
+
+/// Prelude's `enum Option[A] { Some(A), None }`. `a` is `Type.Param(0)`.
+pub fn EnumDef.option(a: TypeId) -> EnumDef {
+    EnumDef {
+        name: "Option"
+        params: 1
+        variants: [VariantDef.positional("Some", [a]), VariantDef.unit("None")]
+        error: false
+        external: false
+    }
+}
+
+pub struct VariantDef {
+    pub name: str
+    pub fields: VariantFields
+    /// Field types, in `fields` order. Used to build show functions (the stand-in for Show) from
+    /// types.
+    pub tys: Vec<TypeId>
+}
+
+pub fn VariantDef.unit(name: str) -> VariantDef {
+    VariantDef { name: name.clone(), fields: .Unit, tys: [] }
+}
+
+pub fn VariantDef.positional(name: str, move tys: Vec<TypeId>) -> VariantDef {
+    VariantDef { name: name.clone(), fields: .Positional(tys.len()), tys }
+}
+
+pub fn VariantDef.named(name: str, fields: Vec<(str, TypeId)>) -> VariantDef {
+    let names: Vec<str> = []
+    let tys: Vec<TypeId> = []
+    for f in fields {
+        names.push(f.0.clone())
+        tys.push(f.1)
+    }
+    VariantDef { name: name.clone(), fields: .Named(names), tys }
+}
+
+/// The type of an IR value, as an index into the module's type table (`Module.types`). Types are
+/// hash-consed: equal types get equal IDs, so comparing IDs compares types. The structure is read
+/// with `Module.ty`.
+///
+/// The types without components have fixed IDs (`TypeId.INT`, ...), usable without the module.
+///
+/// Why IDs rather than trees: when types were held as `Box` / `Vec` trees and cloned into every
+/// local and expression, large programs used 5–10% more memory, and comparing types meant
+/// walking them.
+@derive(Copy, Eq, Hash, Ord)
+pub struct TypeId {
+    priv raw: u32
+}
+
+pub const TypeId.INT: TypeId = TypeId { raw: 0 }
+pub const TypeId.INT64: TypeId = TypeId { raw: 1 }
+pub const TypeId.FLOAT: TypeId = TypeId { raw: 2 }
+pub const TypeId.BOOL: TypeId = TypeId { raw: 3 }
+pub const TypeId.STRING: TypeId = TypeId { raw: 4 }
+pub const TypeId.UNIT: TypeId = TypeId { raw: 5 }
+pub const TypeId.NEVER: TypeId = TypeId { raw: 6 }
+pub const TypeId.EVIDENCE: TypeId = TypeId { raw: 7 }
+pub const TypeId.FIBER_SCOPE: TypeId = TypeId { raw: 8 }
+pub const TypeId.ANY: TypeId = TypeId { raw: 9 }
+pub const TypeId.BYTES: TypeId = TypeId { raw: 10 }
+pub const TypeId.UINT8: TypeId = TypeId { raw: 11 }
+pub const TypeId.UINT: TypeId = TypeId { raw: 12 }
+pub const TypeId.UINT64: TypeId = TypeId { raw: 13 }
+
+/// The position in the type table.
+pub fn TypeId.index(t: TypeId) -> u64 { t.raw.to_u64() }
+
+/// The types whose Show is built in, with the name of their impl, in registration order.
+///
+/// Their Show is interpolation: no user impl is called, so `dbg` and `inspect` of these types
+/// need no dispatch. The ids are the fixed primitive ids, so [[emela.core.has_builtin_show]] tests
+/// a [[emela.core.TypeId]] without the module's type table.
+pub fn builtin_show_types() -> Vec<(TypeId, str)> {
+    [
+        (TypeId.INT, "Int"),
+        (TypeId.INT64, "Int64"),
+        (TypeId.UINT8, "UInt8"),
+        (TypeId.UINT, "UInt"),
+        (TypeId.UINT64, "UInt64"),
+        (TypeId.FLOAT, "Float"),
+        (TypeId.BOOL, "Bool"),
+        (TypeId.STRING, "String"),
+        (TypeId.UNIT, "()"),
+    ]
+}
+
+/// Whether `ty` is one of the types whose Show is built in ([[emela.core.builtin_show_types]]).
+pub fn has_builtin_show(ty: TypeId) -> bool {
+    ty == TypeId.INT || ty == TypeId.INT64 || ty == TypeId.UINT8 || ty == TypeId.UINT
+        || ty == TypeId.UINT64 || ty == TypeId.FLOAT || ty == TypeId.BOOL || ty == TypeId.STRING
+        || ty == TypeId.UNIT
+}
+
+/// The structure of an IR type, with components as [[emela.core.TypeId]]s. Used for showing (the
+/// stand-in for Show), for builtins whose behavior depends on the type, and by backends that need
+/// value representations.
+///
+/// The type checker's `Ty` rewritten with IR names (`EnumId`, `EffectId`). No type variables: a
+/// type variable left undetermined (an unused `None`'s `Option[?]`) becomes `Unit`, as any
+/// representation behaves the same.
+@derive(Eq, Hash)
+pub enum Type {
+    Int
+    Int64
+    /// 8-bit unsigned (`[data.basic]`).
+    UInt8
+    /// 32-bit unsigned.
+    UInt
+    /// 64-bit unsigned.
+    UInt64
+    Float
+    Bool
+    String
+    /// `Std.Bytes.Bytes` (`[api.std.bytes]`), the built-in type of an `@intrinsic` type
+    /// declaration. Immutable; the `Builtin.Bytes*` functions make and read it.
+    Bytes
+    /// `Std.Array.Array[A]` (`[api.std.array]`), the built-in type of an `@intrinsic` type
+    /// declaration with one type parameter: the element type. Immutable as seen by the program;
+    /// the `Builtin.Array*` functions make and read it.
+    Array(TypeId)
+    Unit
+    Never
+    /// Two or more elements.
+    Tuple(Vec<TypeId>)
+    List(TypeId)
+    /// An enum / type application. The argument count is `EnumDef.params`.
+    Enum(EnumId, Vec<TypeId>)
+    /// The `i`th type parameter of the enclosing definition: the `EnumDef` in field types, the
+    /// function otherwise.
+    Param(u64)
+    /// A function value (spec 10.6: cannot be shown).
+    Fn(FnType)
+    /// A capability value (spec 8.2): the handler value of the effect, returned by `use X`
+    /// (`Expr.Use`). Cannot be shown or compared.
+    ///
+    /// The capability value is the handler value itself, not a reference into a table. A
+    /// capability taken out earlier sits in a variable, so it keeps pointing at that handler even
+    /// when an inner `with` provides the effect again (`[effect.with]`), and a closure that
+    /// captures it (`[effect.use]`) only captures the variable.
+    Handler(EffectId)
+    /// An evidence table (`Expr.Provide`, spec 16.5).
+    Evidence
+    /// A mutable cell holding a value of the type (the state of `State.run`, `Builtin.CellNew`).
+    Cell(TypeId)
+    /// The run-time scope that `FiberOp.Scope` passes to its body and `FiberOp.Fork` takes
+    /// (`[task.group]`). Not the capability value of the group, which is a `Handler`.
+    FiberScope
+    /// A value whose type differs per use and is not tracked: inside the handler of a group, the
+    /// task function that start receives (the `A` of `start[A]`, `[task.group]`) and the handles
+    /// that `FiberOp.Fork` and `FiberOp.Deferred` return. Only built-in effects have generic
+    /// operations (spec 8.1), and lowering builds their handlers. Backends give it a uniform
+    /// representation. A handler's implementation of a generic operation sees the operation's
+    /// own type parameters as `Any` too (`OpDef`).
+    ///
+    /// The verifier accepts `Any` where any type is expected and the other way round.
+    Any
+    /// What decides calling conventions about an error or effect set: the argument of a set type
+    /// parameter (`R(f)` of `List.map`) in `ty_args` and in enum type arguments, and the E and R
+    /// of a function type with set type parameters ([[emela.core.FnSets]]). Not the type of a
+    /// value.
+    Set(SetSummary)
+}
+
+/// An error or effect set reduced to what decides how a function with it is called (`Type.Set`).
+/// The flags are those of the set's elements other than set type parameters, which are listed in
+/// `params` (as `Type.Param`, sorted, each once). With `params` empty, the set is fully known.
+///
+/// The flags are worked out without knowing whether the set is an E or an R, so only the ones
+/// that matter for its position are read: `fails` for an E, `suspends` and `ev` for an R.
+@derive(Eq, Hash)
+pub struct SetSummary {
+    /// The set is not empty (as an E: a call may fail).
+    pub fails: bool
+    /// As an R: a call may suspend (not Immediate, spec 9.5).
+    pub suspends: bool
+    /// As an R: it has an element other than Async, so the function takes the evidence table.
+    pub ev: bool
+    pub params: Vec<TypeId>
+}
+
+/// A summary with no flags and no parameters (`SetSummary::default()`).
+pub fn SetSummary.empty() -> SetSummary {
+    SetSummary { fails: false, suspends: false, ev: false, params: [] }
+}
+
+/// The summary of a set whose elements are all unknown: every flag set. What replacing a set
+/// type parameter with something other than a `Type.Set` (the `()` placeholder of effect type
+/// arguments) gives.
+pub fn SetSummary.unknown() -> SetSummary {
+    SetSummary { fails: true, suspends: true, ev: true, params: [] }
+}
+
+/// Adds the elements of `other` (flags and parameters; `params` may need sorting afterwards).
+pub fn SetSummary.merge(mut s: SetSummary, other: SetSummary) {
+    s.fails = s.fails || other.fails
+    s.suspends = s.suspends || other.suspends
+    s.ev = s.ev || other.ev
+    for p in other.params {
+        s.params.push(p)
+    }
+}
+
+/// The E and R of a function type that contain set type parameters, as `Type.Set`s
+/// (`FnType.sets`).
+@derive(Copy, Eq, Hash)
+pub struct FnSets {
+    pub errors: TypeId
+    pub effects: TypeId
+}
+
+/// A function type, with what decides how a value of it is called.
+@derive(Eq, Hash)
+pub struct FnType {
+    /// The declared parameters, without the evidence table.
+    pub params: Vec<TypeId>
+    pub ret: TypeId
+    /// Whether a call may fail (the E is not empty, spec 7.2); the same as `Expr.Call`'s `fails`.
+    pub fails: bool
+    /// Whether a call may suspend (the R is not Immediate, spec 9.5); the same as `Expr.Call`'s
+    /// `suspends` for `Callee.Indirect`.
+    pub suspends: bool
+    /// Whether the function takes the evidence table as its last argument. Every function value
+    /// of the language does, whatever its R (`Lowerer::ty_takes_ev`, #717); function types that
+    /// lowering builds for the runtime (handler operation implementations, resume, the fiber
+    /// wrappers) do not.
+    pub ev: bool
+    /// Whether the R has an element that needs the evidence table (an effect other than a host
+    /// effect, or a set type parameter, spec 16.5): `false` means a call uses no handler. It
+    /// decides nothing about how the function is called.
+    pub uses: bool
+    /// The E and R when they contain set type parameters of the enclosing definition (`R(f)`),
+    /// `None` otherwise. Then the flags above over-approximate every instantiation (a set type
+    /// parameter counts as failing and needing the evidence table; whether it may suspend follows
+    /// the suspending copy being lowered), and substituting known sets for the parameters
+    /// ([[emela.core.subst_type]]) makes them exact.
+    pub sets: Option<FnSets>
+}
+
+/// A function type that neither fails, suspends nor takes the evidence table.
+pub fn FnType.pure(move params: Vec<TypeId>, ret: TypeId) -> FnType {
+    FnType { params, ret, fails: false, suspends: false, ev: false, uses: false, sets: .None }
+}
+
+/// The types of a module, each stored once (`Module.types`).
+pub struct TypeTable {
+    priv types: Vec<Type>
+    /// Whether the type contains a `Type.Param`, by ID (so that `subst` can skip it).
+    priv has_param_: Vec<bool>
+    /// The Rust table is an `FxHashMap`, used only for lookups.
+    priv ids: Map<Type, TypeId>
+}
+
+/// A table with the fixed types, in the order of the `TypeId` constants.
+pub fn TypeTable.new() -> TypeTable {
+    let table = TypeTable { types: [], has_param_: [], ids: Map.new() }
+    let fixed: Vec<Type> = [
+        Type.Int, Type.Int64, Type.Float, Type.Bool, Type.String, Type.Unit, Type.Never,
+        Type.Evidence, Type.FiberScope, Type.Any, Type.Bytes, Type.UInt8, Type.UInt, Type.UInt64,
+    ]
+    for t in move fixed {
+        let _ = table.intern(move t)
+    }
+    table
+}
+
+/// The ID of the type, adding it if new. Components must be IDs of this table.
+pub fn TypeTable.intern(mut t: TypeTable, move ty: Type) -> TypeId {
+    if t.ids.lookup(ty) is .Some(id) {
+        return id
+    }
+    let id = TypeId { raw: t.types.len().to_u32() }
+    let has_param = match ty {
+        .Param(_) => true
+        .Tuple(ts) => t.any_has_param(ts)
+        .Enum(_, ts) => t.any_has_param(ts)
+        .List(e) => t.has_param(e)
+        .Array(e) => t.has_param(e)
+        .Cell(e) => t.has_param(e)
+        .Fn(f) => t.any_has_param(f.params) || t.has_param(f.ret) || f.sets.is_some()
+        .Set(s) => !s.params.is_empty()
+        _ => false
+    }
+    t.ids.insert(ty.clone(), id)
+    t.types.push(ty)
+    t.has_param_.push(has_param)
+    id
+}
+
+priv fn TypeTable.any_has_param(t: TypeTable, ts: Vec<TypeId>) -> bool {
+    for x in ts {
+        if t.has_param(x) {
+            return true
+        }
+    }
+    false
+}
+
+/// The ID of the type if the table has it.
+pub fn TypeTable.get(t: TypeTable, ty: Type) -> Option<TypeId> {
+    t.ids.lookup(ty)
+}
+
+/// The structure of the type (`table[id]` in Rust).
+pub fn TypeTable.ty(t: TypeTable, id: TypeId) -> view Type from { t } {
+    t.types[id.index()]
+}
+
+/// Every type, in the order of their IDs (a copy).
+pub fn TypeTable.all(t: TypeTable) -> Vec<Type> {
+    t.types.clone()
+}
+
+/// The number of distinct types.
+pub fn TypeTable.len(t: TypeTable) -> u64 { t.types.len() }
+
+pub fn TypeTable.is_empty(t: TypeTable) -> bool { t.types.is_empty() }
+
+pub fn TypeTable.list(mut t: TypeTable, elem: TypeId) -> TypeId { t.intern(Type.List(elem)) }
+
+pub fn TypeTable.tuple(mut t: TypeTable, move elems: Vec<TypeId>) -> TypeId {
+    t.intern(Type.Tuple(elems))
+}
+
+pub fn TypeTable.enum_type(mut t: TypeTable, id: EnumId, move args: Vec<TypeId>) -> TypeId {
+    t.intern(Type.Enum(id, args))
+}
+
+pub fn TypeTable.func(mut t: TypeTable, move f: FnType) -> TypeId { t.intern(Type.Fn(f)) }
+
+pub fn TypeTable.cell(mut t: TypeTable, content: TypeId) -> TypeId { t.intern(Type.Cell(content)) }
+
+pub fn TypeTable.type_param(mut t: TypeTable, i: u64) -> TypeId { t.intern(Type.Param(i)) }
+
+pub fn TypeTable.handler(mut t: TypeTable, effect: EffectId) -> TypeId {
+    t.intern(Type.Handler(effect))
+}
+
+/// Whether the type contains a `Type.Param`.
+pub fn TypeTable.has_param(t: TypeTable, ty: TypeId) -> bool {
+    t.has_param_[ty.index()]
+}
+
+/// Replaces `Type.Param(i)` with `args[i]` ([[emela.core.subst_type]]).
+pub fn TypeTable.subst(mut t: TypeTable, ty: TypeId, args: [TypeId]) -> TypeId {
+    subst_type(mut t, ty, args)
+}
+
+/// The type with every `Type.Set` inside replaced by `()`, every `FnType.sets` dropped and
+/// `FnType.uses` cleared (keeping the flags that decide how a value is called). For evidence
+/// table keys, which leave out E and R, and for comparing representations.
+pub fn TypeTable.erase_sets(mut t: TypeTable, ty: TypeId) -> TypeId {
+    let cur: Type = t.types[ty.index()].clone()
+    let new: Type = match move cur {
+        .Set(_) => return TypeId.UNIT
+        .Tuple(ts) => Type.Tuple(t.erase_all(ts))
+        .List(e) => Type.List(t.erase_sets(e))
+        .Array(e) => Type.Array(t.erase_sets(e))
+        .Enum(id, ts) => Type.Enum(id, t.erase_all(ts))
+        .Cell(e) => Type.Cell(t.erase_sets(e))
+        .Fn(f) => {
+            let params = t.erase_all(f.params)
+            let ret = t.erase_sets(f.ret)
+            Type.Fn(FnType { params, ret, uses: false, sets: .None, ..f })
+        }
+        _ => return ty
+    }
+    t.intern(move new)
+}
+
+priv fn TypeTable.erase_all(mut t: TypeTable, ts: Vec<TypeId>) -> Vec<TypeId> {
+    let out: Vec<TypeId> = []
+    for x in ts {
+        out.push(t.erase_sets(x))
+    }
+    out
+}
+
+/// A type table that types can be added to, for [[emela.core.subst_type]]:
+/// [[emela.core.TypeTable]] itself, the verifier's [[emela.core.Typer]], and monomorphization,
+/// which also maps capability types.
+///
+/// The Rust trait hands out the whole table (`fn table(&self) -> &TypeTable`); here a store
+/// answers for one type at a time, so a [[emela.core.Typer]] can keep its own types beside the
+/// module's.
+pub trait TypeStore {
+    /// The structure of the type.
+    fn type_at(s: Self, ty: TypeId) -> Type;
+    /// Whether the type contains a `Type.Param`.
+    fn type_has_param(s: Self, ty: TypeId) -> bool;
+    fn intern_type(mut s: Self, move ty: Type) -> TypeId;
+    /// Whether `ty` may change under substitution. By default, whether it contains a
+    /// `Type.Param`.
+    fn may_change(mut s: Self, ty: TypeId) -> bool { Self.type_has_param(s, ty) }
+    /// The effect that a capability type `Type.Handler(effect)` becomes. By default, the same.
+    fn map_effect(mut s: Self, effect: EffectId) -> EffectId { effect }
+    /// The type arguments that the enum `id` gets for its substituted type arguments `args`. By
+    /// default, the same.
+    fn enum_args(mut s: Self, id: EnumId, move args: Vec<TypeId>) -> Vec<TypeId> { args }
+}
+
+impl TypeStore for TypeTable {
+    fn type_at(s: Self, ty: TypeId) -> Type { s.types[ty.index()].clone() }
+    fn type_has_param(s: Self, ty: TypeId) -> bool { s.has_param_[ty.index()] }
+    fn intern_type(mut s: Self, move ty: Type) -> TypeId { s.intern(move ty) }
+}
+
+/// Replaces `Type.Param(i)` with `args[i]` in `ty`. A parameter without an argument is left as is
+/// (only in malformed IR, which the verifier reports).
+///
+/// Set type parameters are replaced inside `Type.Set`s: a parameter whose argument is a set
+/// summary is merged into it, and one whose argument is something else (the `()` placeholder) is
+/// read as an unknown set (`SetSummary.unknown`). A function type whose E and R become fully known
+/// gets exact flags from them and no `FnType.sets`; one still with set type parameters keeps its
+/// flags, raised by what became known ([[emela.core.fn_with_sets]]).
+pub fn subst_type<S: TypeStore>(mut s: S, ty: TypeId, args: [TypeId]) -> TypeId {
+    if !S.may_change(mut s, ty) {
+        return ty
+    }
+    let new: Type = match S.type_at(s, ty) {
+        .Param(i) => return if i < args.len() { args[i] } else { ty }
+        .Tuple(ts) => Type.Tuple(subst_all(mut s, ts, args))
+        .List(t) => Type.List(subst_type(mut s, t, args))
+        .Array(t) => Type.Array(subst_type(mut s, t, args))
+        .Enum(id, ts) => {
+            let ts = subst_all(mut s, ts, args)
+            Type.Enum(id, S.enum_args(mut s, id, move ts))
+        }
+        .Cell(t) => Type.Cell(subst_type(mut s, t, args))
+        .Handler(e) => Type.Handler(S.map_effect(mut s, e))
+        .Set(set) => Type.Set(subst_set(s, set, args))
+        .Fn(f) => {
+            let params = subst_all(mut s, f.params, args)
+            let ret = subst_type(mut s, f.ret, args)
+            match f.sets {
+                .None => Type.Fn(FnType { params, ret, ..f })
+                .Some(sets) => {
+                    let errors = subst_type(mut s, sets.errors, args)
+                    let effects = subst_type(mut s, sets.effects, args)
+                    Type.Fn(fn_with_sets(s, move params, ret, f, errors, effects))
+                }
+            }
+        }
+        _ => return ty
+    }
+    S.intern_type(mut s, move new)
+}
+
+priv fn subst_all<S: TypeStore>(mut s: S, tys: [TypeId], args: [TypeId]) -> Vec<TypeId> {
+    let out: Vec<TypeId> = []
+    for t in tys {
+        out.push(subst_type(mut s, t, args))
+    }
+    out
+}
+
+priv fn subst_set<S: TypeStore>(s: S, set: SetSummary, args: [TypeId]) -> SetSummary {
+    let out = SetSummary { params: [], ..set.clone() }
+    for p in set.params {
+        let arg: TypeId = match S.type_at(s, p) {
+            .Param(i) => if i < args.len() { args[i] } else { p }
+            _ => p
+        }
+        match S.type_at(s, arg) {
+            .Set(a) => out.merge(a)
+            .Param(_) => out.params.push(arg)
+            _ => out.merge(SetSummary.unknown())
+        }
+    }
+    out.params.sort()
+    dedup_type_ids(mut out.params)
+    out
+}
+
+/// Removes consecutive repeats (`Vec::dedup`).
+pub fn dedup_type_ids(mut v: Vec<TypeId>) {
+    let out: Vec<TypeId> = []
+    for t in v {
+        if out.is_empty() || out[out.len() - 1] != t {
+            out.push(t)
+        }
+    }
+    v = out
+}
+
+/// A function type like `old` with parameters `params`, return type `ret`, E `errors` and R
+/// `effects` (both `Type.Set`). If neither set has set type parameters left, the flags come from
+/// them; otherwise `old`'s flags are kept, raised by the known parts. Whether the function takes
+/// the evidence table is a calling convention fixed by lowering, not by R, and stays `old`'s.
+pub fn fn_with_sets<S: TypeStore>(types: S, move params: Vec<TypeId>, ret: TypeId, old: FnType, errors: TypeId, effects: TypeId) -> FnType {
+    let e = set_summary_of(S.type_at(types, errors))
+    let r = set_summary_of(S.type_at(types, effects))
+    if e.params.is_empty() && r.params.is_empty() {
+        FnType { params, ret, fails: e.fails, suspends: r.suspends, ev: old.ev, uses: r.ev, sets: .None }
+    } else {
+        FnType {
+            params
+            ret
+            fails: old.fails || e.fails
+            suspends: old.suspends || r.suspends
+            ev: old.ev
+            uses: old.uses || r.ev
+            sets: .Some(FnSets { errors, effects })
+        }
+    }
+}
+
+/// The summary of a `Type.Set`. The E and R of a function type are always sets; anything else
+/// is a compiler bug (`unreachable!` in Rust), which traps.
+priv fn set_summary_of(move t: Type) -> SetSummary {
+    match move t {
+        .Set(s) => s
+        _ => {
+            assert false
+            SetSummary.unknown()
+        }
+    }
+}
+
+/// A type given by ID, or by structure and interned where it is used (`Module.local`,
+/// `Module.define`). Taking a `Type` keeps tests that build IR by hand short.
+pub trait IntoTypeId {
+    fn into_type_id(move t: Self, mut types: TypeTable) -> TypeId;
+}
+
+impl IntoTypeId for TypeId {
+    fn into_type_id(move t: Self, mut types: TypeTable) -> TypeId { t }
+}
+
+impl IntoTypeId for Type {
+    fn into_type_id(move t: Self, mut types: TypeTable) -> TypeId { types.intern(move t) }
+}
+
+/// The three forms of variants.
+@derive(Eq)
+pub enum VariantFields {
+    /// `Red`
+    Unit
+    /// `Some(T)`. The value is the field count.
+    Positional(u64)
+    /// `Point { x: Int, y: Int }`. In definition order.
+    Named(Vec<str>)
+}
+
+pub fn VariantFields.len(f: VariantFields) -> u64 {
+    match f {
+        .Unit => 0
+        .Positional(n) => n
+        .Named(names) => names.len()
+    }
+}
+
+pub fn VariantFields.is_empty(f: VariantFields) -> bool { f.len() == 0 }
+
+@derive(Copy, Eq, Hash)
+pub struct CtorRef {
+    pub enum_id: EnumId
+    /// An index into `EnumDef.variants`.
+    pub variant: u64
+}
+
+@derive(Eq)
+pub enum Lit {
+    /// 32-bit signed.
+    Int(i32)
+    Int64(i64)
+    UInt8(u8)
+    UInt(u32)
+    UInt64(u64)
+    /// binary64.
+    Float(f64)
+    /// Bool is the Prelude enum `False | True` in source, but a builtin type in the IR
+    /// (`TypeId.BOOL`, `OpTy.Bool`): its values and patterns are literals, not constructors.
+    Bool(bool)
+    String(str)
+    Unit
+}
+
+@derive(Eq)
+pub enum Expr {
+    Lit(Lit)
+    Var(Local)
+    /// A top-level function used as a value. `ty_args` instantiate its type parameters, as in
+    /// `Callee.Direct`.
+    Fn { f: FnId, ty_args: Vec<TypeId> }
+    /// `let var = value; body`.
+    Let { var: Local, value: Expr, body: Expr }
+    /// Arguments are in positional order; use `emela.core.named.in_written_order` to reorder
+    /// named arguments. `fails` tells whether the callee may fail (the function type's E is not
+    /// empty, spec 7.2). If false, the result need not be checked; if true, it does not always
+    /// fail.
+    ///
+    /// `suspends` tells whether the call may suspend (spec 8.1, 14.5). Inside a non-suspending
+    /// function, a true call occurs only inside a `with` of a handler that resumes immediately
+    /// (spec 8.7). Backends run it to completion on the spot, and if it is not resumed, treat it
+    /// as unwound while suspended. Rules per callee:
+    ///
+    /// - `Callee.Direct`: must equal the called function's `Function.suspends`.
+    /// - `Callee.Indirect`: true if the R of the callee expression's type may suspend. When true,
+    ///   the function value actually called may or may not suspend; when false, it must not
+    ///   suspend.
+    /// - `Callee.Op`: must be true for a suspend fn operation (`OpDef.suspend`). True for an fn
+    ///   operation means, as with `Indirect`, the implementation may or may not suspend.
+    Call { callee: Callee, args: Vec<Expr>, fails: bool, suspends: bool }
+    /// A builtin call (`intrinsics`). `ty_args` instantiate the builtin's type parameters (the
+    /// count is `Builtin.info().ty_params`): `Sig.Param(i)` in its parameter and return types is
+    /// `ty_args[i]`, except for the cell builtins, whose cell types a `Sig` cannot write
+    /// (`Builtin.CellNew` and the others take the content type). Builtins whose behavior depends
+    /// on the type, such as `dbg`, use them too.
+    Builtin { op: Builtin, ty_args: Vec<TypeId>, args: Vec<Expr> }
+    /// Arguments are in field definition order. `ty_args` are the enum's type arguments (the
+    /// count is `EnumDef.params`), so the value's type is known without its arguments (`None` of
+    /// `Option[Int]`).
+    Ctor { ctor: CtorRef, ty_args: Vec<TypeId>, args: Vec<Expr> }
+    /// `base` must be a value of `ctor` (intended for `type` values).
+    Field { base: Expr, ctor: CtorRef, index: u64 }
+    /// Two or more elements; `()` is `Lit.Unit`.
+    Tuple(Vec<Expr>)
+    /// `[a, b]` or `[a, b, ..tail]`. `elem` is the element type (the value is a `List[elem]`, and
+    /// `tail` too).
+    List { elem: TypeId, elems: Vec<Expr>, tail: Option<Expr> }
+    If { cond: Expr, then: Expr, else_: Expr }
+    /// Evaluates the scrutinee once and tries arms top to bottom. A defect if no arm matches.
+    ///
+    /// Kept as the list of arms, not compiled to a decision tree: that is an optimization a
+    /// backend can make, and every pass in between is simpler on the arms as written.
+    Match { scrutinee: Expr, arms: Vec<Arm> }
+    Binary { op: BinOp, ty: OpTy, lhs: Expr, rhs: Expr }
+    Unary { op: UnOp, ty: OpTy, operand: Expr }
+    /// Free variables are captured as is (capture sets are computed at the WASM stage).
+    /// `suspends` means the same as `Function.suspends`.
+    ///
+    /// `ty` is the lambda's type, a `Type.Fn`: its `params` are the types of `params` without the
+    /// evidence table, which is the last parameter exactly when `ev` is set. If `suspends` is
+    /// true, so is the type's (the converse need not hold: a type may say a call may suspend when
+    /// this lambda does not, as for an fn-operation implementation).
+    Lambda { params: Vec<Local>, ty: TypeId, body: Expr, suspends: bool }
+    /// String interpolation `"a#{x}b"`. Parts are evaluated left to right and concatenated.
+    Concat(Vec<StrPart>)
+    /// Made by self tail call loopification (`emela.core.tail.loopify`). Initializes `vars` with
+    /// `inits` and evaluates `body`. `vars` are bound afresh on each iteration.
+    Loop { vars: Vec<Local>, inits: Vec<Expr>, body: Expr }
+    /// Continues with the next iteration of the enclosing `Loop`. Occurs only in tail position
+    /// of a `Loop` body.
+    Recur(Vec<Expr>)
+    /// `assert expr` (spec 13.2). The value is `()`; a defect if false.
+    Assert(Assert)
+    /// `fail e` (spec 7.2). Evaluates `e` and ends the current computation with its value (an
+    /// error enum value). The failure propagates outward until the innermost catching `Escape` or
+    /// the function's caller. The type is Never.
+    Fail(Expr)
+    /// `body escape { arms }` (spec 7.3). Catches failures raised while evaluating `body`.
+    ///
+    /// Arm patterns are error constructors (`Pat.Ctor`) or `Pat.Wild` without a guard. Arms are
+    /// tried top to bottom, and the body of the first arm whose pattern and guard match is the
+    /// escape's value. `Pat.Wild` matches every failure, whatever its error, so the arms below it
+    /// are never tried (`[error.escape]`). Defects and interruptions are not failures and never
+    /// reach the arms. A failure that no arm matches propagates outward, whether its error is
+    /// named in no arm or only in arms that do not match its value (`NotFound(id: 1)` against
+    /// `NotFound(id: 2)`, `[error.escape]`). Failures inside arms propagate outward. `body` is
+    /// not in tail position (spec 6.8).
+    ///
+    /// The IR does not record whether the arms cover an error: the type checker removes an error
+    /// from E only when they do, so an error some value of which may go unmatched is still in E,
+    /// and backends always emit the propagation.
+    Escape { body: Expr, arms: Vec<Arm> }
+    /// Looks up the current handler of the effect in the evidence table `ctx` (`use X`, spec
+    /// 8.2).
+    ///
+    /// The evidence table maps effects to handler values and is passed as the last argument of
+    /// functions and lambdas whose R is not empty (evidence passing, spec 16.5).
+    ///
+    /// The table is one value, not one argument per effect: a caller of a function whose R is
+    /// opaque (`R(f)` of `List.map`) cannot tell which effects the callee needs, so it passes the
+    /// whole current table.
+    Use { ctx: Expr, effect: EffectId }
+    /// A new table: `base` plus `bindings`. `base` is unchanged, and later bindings of the same
+    /// effect win. With `base` of `None`, bindings are added to an empty table.
+    Provide { base: Option<Expr>, bindings: Vec<(EffectId, Expr)> }
+    /// A stateless handler value (spec 8.4). `ops` are lambdas in the effect's operation
+    /// declaration order.
+    ///
+    /// Lambdas for suspend fn operations (`OpDef.suspend`) take one extra argument, resume, after
+    /// the declared parameters. resume is a function value taking one value and returning `()`;
+    /// calling it resumes the suspended caller (spec 8.4, 14.5). It may be called at most once; a
+    /// second call is a defect. `name` is the handler's name, used in that defect's message.
+    Handler { name: str, effect: EffectId, ops: Vec<Expr> }
+    /// `with` (spec 8.3, 14.2). Evaluates and binds `binds` in order (handler values and evidence
+    /// tables), then evaluates `body`. Same meaning as `Let`, but `body` is not in tail position
+    /// (spec 6.8).
+    ///
+    /// For a binding with release (`WithBind.release`, spec 8.4), once bound, its release is
+    /// evaluated however the `with` ends (value, failure, defect, unwinding while suspended).
+    /// Releases run in reverse binding order. If evaluating a binding's value fails, later
+    /// bindings and `body` are not evaluated; only the releases bound so far run, in reverse,
+    /// before the failure propagates (spec 14.2). A defect in a release is merged into the
+    /// `with`'s result by the rules of spec 14.4, and all remaining releases are still evaluated.
+    With { binds: Vec<WithBind>, body: Expr }
+    /// A concurrency operation (spec chapter 11). The number and meaning of `args` depend on the
+    /// `FiberOp` (`FiberOp.arity`), as do whether it may suspend (`FiberOp.suspends`) and fail
+    /// (`FiberOp.fails`). Suspending operations occur only in bodies of suspending functions and
+    /// lambdas (they require Async). `FiberOp.Attempt` depends on `f` and follows the same rule
+    /// as `Expr.Call`'s `suspends`.
+    Fiber { op: FiberOp, args: Vec<Expr> }
+}
+
+/// `()`, the placeholder a pass leaves where it took an expression out.
+pub fn Expr.unit() -> Expr { Expr.Lit(Lit.Unit) }
+
+/// Takes the expression out, leaving `()` (`std::mem::replace(e, Expr::Lit(Lit::Unit))`).
+pub fn Expr.take(mut e: Expr) -> Expr {
+    std.mem.replace(mut e, Expr.Lit(Lit.Unit))
+}
+
+/// Applies `f` to every direct subexpression (not patterns), not necessarily in evaluation
+/// order.
+///
+/// A closure that recurses into the function that passed it is refused by Blood
+/// (`bad_callback`); such a caller passes a closure that calls a one-line helper, which calls the
+/// recursive function.
+pub fn Expr.for_each_child(e: Expr, f: Expr -> ()) {
+    match e {
+        .Lit(_) | .Var(_) | .Fn { .. } => {}
+        .Let { value, body, .. } => {
+            f(value)
+            f(body)
+        }
+        .Call { callee, args, .. } => {
+            match callee {
+                .Direct { .. } => {}
+                .Indirect(c) => f(c)
+                .Op { handler, .. } => f(handler)
+            }
+            for a in args {
+                f(a)
+            }
+        }
+        .Builtin { args, .. } | .Ctor { args, .. } => {
+            for a in args {
+                f(a)
+            }
+        }
+        .Tuple(args) | .Recur(args) => {
+            for a in args {
+                f(a)
+            }
+        }
+        .Handler { ops, .. } => {
+            for a in ops {
+                f(a)
+            }
+        }
+        .Field { base, .. } => f(base)
+        .Use { ctx, .. } => f(ctx)
+        .List { elems, tail, .. } => {
+            for x in elems {
+                f(x)
+            }
+            if tail is .Some(t) {
+                f(t)
+            }
+        }
+        .If { cond, then, else_ } => {
+            f(cond)
+            f(then)
+            f(else_)
+        }
+        .Match { scrutinee, arms } => {
+            f(scrutinee)
+            for arm in arms {
+                if arm.guard is .Some(g) {
+                    f(g)
+                }
+                f(arm.body)
+            }
+        }
+        .Escape { body, arms } => {
+            f(body)
+            for arm in arms {
+                if arm.guard is .Some(g) {
+                    f(g)
+                }
+                f(arm.body)
+            }
+        }
+        .Binary { lhs, rhs, .. } => {
+            f(lhs)
+            f(rhs)
+        }
+        .Unary { operand, .. } => f(operand)
+        .Lambda { body, .. } => f(body)
+        .Fail(x) => f(x)
+        .Concat(parts) => {
+            for p in parts {
+                if p is .Value(v, _) {
+                    f(v)
+                }
+            }
+        }
+        .Loop { inits, body, .. } => {
+            for x in inits {
+                f(x)
+            }
+            f(body)
+        }
+        .Assert(a) => {
+            match a.cond {
+                .Compare { lhs, rhs, .. } => {
+                    f(lhs)
+                    f(rhs)
+                }
+                .Shown { cond, lhs, rhs, .. } => {
+                    f(cond)
+                    f(lhs)
+                    f(rhs)
+                }
+                .Bool(x) => f(x)
+            }
+        }
+        .Provide { base, bindings } => {
+            if base is .Some(b) {
+                f(b)
+            }
+            for b in bindings {
+                f(b.1)
+            }
+        }
+        .With { binds, body } => {
+            for b in binds {
+                f(b.value)
+                if b.release is .Some(r) {
+                    f(r.body)
+                }
+            }
+            f(body)
+        }
+        .Fiber { args, .. } => {
+            for a in args {
+                f(a)
+            }
+        }
+    }
+}
+
+/// Applies `f` to every direct subexpression (not patterns), in place (`tail::for_each_child_mut`
+/// in Rust, which lives in `tail.rs`). The children are visited in the order of
+/// [[emela.core.Expr.for_each_child]].
+///
+/// The node is taken out, matched by `move`, and rebuilt with the children `f` changed.
+pub fn Expr.for_each_child_mut(mut e: Expr, f: (mut Expr) -> ()) {
+    let old = e.take()
+    e = match move old {
+        .Let { var, value, body } => {
+            f(mut value)
+            f(mut body)
+            Expr.Let { var, value, body }
+        }
+        .Call { callee, args, fails, suspends } => {
+            let callee: Callee = match move callee {
+                .Indirect(c) => {
+                    f(mut c)
+                    Callee.Indirect(c)
+                }
+                .Op { handler, effect, op, ty_args } => {
+                    f(mut handler)
+                    Callee.Op { handler, effect, op, ty_args }
+                }
+                d => d
+            }
+            for a in mut args {
+                f(mut a)
+            }
+            Expr.Call { callee, args, fails, suspends }
+        }
+        .Builtin { op, ty_args, args } => {
+            for a in mut args {
+                f(mut a)
+            }
+            Expr.Builtin { op, ty_args, args }
+        }
+        .Ctor { ctor, ty_args, args } => {
+            for a in mut args {
+                f(mut a)
+            }
+            Expr.Ctor { ctor, ty_args, args }
+        }
+        .Tuple(args) => {
+            for a in mut args {
+                f(mut a)
+            }
+            Expr.Tuple(args)
+        }
+        .Recur(args) => {
+            for a in mut args {
+                f(mut a)
+            }
+            Expr.Recur(args)
+        }
+        .Field { base, ctor, index } => {
+            f(mut base)
+            Expr.Field { base, ctor, index }
+        }
+        .List { elem, elems, tail } => {
+            for x in mut elems {
+                f(mut x)
+            }
+            let tail: Option<Expr> = match move tail {
+                .Some(t) => {
+                    f(mut t)
+                    .Some(t)
+                }
+                .None => .None
+            }
+            Expr.List { elem, elems, tail }
+        }
+        .If { cond, then, else_ } => {
+            f(mut cond)
+            f(mut then)
+            f(mut else_)
+            Expr.If { cond, then, else_ }
+        }
+        .Match { scrutinee, arms } => {
+            f(mut scrutinee)
+            for arm in mut arms {
+                arm.for_each_expr_mut(f)
+            }
+            Expr.Match { scrutinee, arms }
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            f(mut lhs)
+            f(mut rhs)
+            Expr.Binary { op, ty, lhs, rhs }
+        }
+        .Unary { op, ty, operand } => {
+            f(mut operand)
+            Expr.Unary { op, ty, operand }
+        }
+        .Lambda { params, ty, body, suspends } => {
+            f(mut body)
+            Expr.Lambda { params, ty, body, suspends }
+        }
+        .Concat(parts) => {
+            for p in mut parts {
+                p.for_each_expr_mut(f)
+            }
+            Expr.Concat(parts)
+        }
+        .Loop { vars, inits, body } => {
+            for x in mut inits {
+                f(mut x)
+            }
+            f(mut body)
+            Expr.Loop { vars, inits, body }
+        }
+        .Assert(a) => {
+            a.for_each_operand_mut(f)
+            Expr.Assert(a)
+        }
+        .Fail(x) => {
+            f(mut x)
+            Expr.Fail(x)
+        }
+        .Escape { body, arms } => {
+            f(mut body)
+            for arm in mut arms {
+                arm.for_each_expr_mut(f)
+            }
+            Expr.Escape { body, arms }
+        }
+        .Use { ctx, effect } => {
+            f(mut ctx)
+            Expr.Use { ctx, effect }
+        }
+        .Provide { base, bindings } => {
+            let base: Option<Expr> = match move base {
+                .Some(b) => {
+                    f(mut b)
+                    .Some(b)
+                }
+                .None => .None
+            }
+            for b in mut bindings {
+                f(mut b.1)
+            }
+            Expr.Provide { base, bindings }
+        }
+        .Handler { name, effect, ops } => {
+            for o in mut ops {
+                f(mut o)
+            }
+            Expr.Handler { name, effect, ops }
+        }
+        .With { binds, body } => {
+            for b in mut binds {
+                b.for_each_expr_mut(f)
+            }
+            f(mut body)
+            Expr.With { binds, body }
+        }
+        .Fiber { op, args } => {
+            for a in mut args {
+                f(mut a)
+            }
+            Expr.Fiber { op, args }
+        }
+        leaf => leaf
+    }
+}
+
+/// Applies `f` to the guard (if any), then the body.
+pub fn Arm.for_each_expr_mut(mut arm: Arm, f: (mut Expr) -> ()) {
+    let guard: Option<Expr> = match move arm.guard {
+        .Some(g) => {
+            f(mut g)
+            .Some(g)
+        }
+        .None => .None
+    }
+    arm.guard = guard
+    f(mut arm.body)
+}
+
+/// Applies `f` to the embedded value of a `StrPart.Value`.
+pub fn StrPart.for_each_expr_mut(mut p: StrPart, f: (mut Expr) -> ()) {
+    let old = std.mem.replace(mut p, StrPart.Lit(""))
+    p = match move old {
+        .Value(v, ty) => {
+            f(mut v)
+            StrPart.Value(v, ty)
+        }
+        l => l
+    }
+}
+
+/// Applies `f` to the value, then the release's body (if any).
+pub fn WithBind.for_each_expr_mut(mut b: WithBind, f: (mut Expr) -> ()) {
+    f(mut b.value)
+    let release: Option<Release> = match move b.release {
+        .Some(r) => {
+            f(mut r.body)
+            .Some(r)
+        }
+        .None => .None
+    }
+    b.release = release
+}
+
+/// Concurrency operations (spec chapter 11). The `args` of `Expr.Fiber` are in the order given
+/// for each variant.
+///
+/// `Expr.Fiber` carries no `fails` / `suspends` marks of its own, unlike `Expr.Call`: for most
+/// operations they follow from the operation. The two that vary carry them in the variant
+/// (`Scope { fails }`, from the body's E, and `Attempt { suspends }`, from `f`'s R).
+///
+/// Run-time scopes of groups, tasks (`Task[A]`), Deferreds, Semaphores, Queues and causes
+/// (`Cause[E]`) are opaque values chosen by the backend. Capability values may be put in evidence
+/// tables with `Expr.Provide`. Exit (`Std.Exit`) and CauseKind (`Std.Cause`) are represented like
+/// user enums, with constructor order given by `EXIT_SUCCESS`, `EXIT_FAILURE` and `CAUSE_FAIL`,
+/// `CAUSE_DIE`.
+@derive(Copy, Eq)
+pub enum FiberOp {
+    /// The run-time scope of an item of a with that names `Task.Group` or `Task.Background`
+    /// (`[task.group]`, `[task.background]`). `[body]`, where `body` is a function value taking
+    /// the run-time scope; it runs the rest of the with (`lower/fiber.rs`). `fails` tells whether
+    /// the body's (and the tasks') E is not empty.
+    ///
+    /// A group (`background` false): when the body returns a value, the remaining tasks are
+    /// interrupted, and the value is returned after all tasks end. The first failure (Fail, Die)
+    /// of a task or the body is the result, and a failure of a task interrupts its siblings and
+    /// the body.
+    ///
+    /// A background (`background` true): when the body ends, with a value or a failure, the tasks
+    /// are waited for without being interrupted, and the result is the body's. A failure of a
+    /// task (only a defect of `on_failure`, since lowering wraps each task in attempt) stops
+    /// nothing: it becomes the result if the body ended with a value or an error, and a note
+    /// otherwise. When the body unwinds by an interruption, or one arrives while the tasks are
+    /// waited for, the tasks are interrupted.
+    Scope { fails: bool, background: bool }
+    /// `tasks.start(f)` (`[task.group]`). `[scope, f]`, where `f` is a parameterless function
+    /// value run as a task. The value is the task. Not a suspension point (the task starts when
+    /// the starting task next suspends).
+    Fork
+    /// The init of the built-in handler `Deferred` (`[task.deferred]`). `[]`. The value is an
+    /// empty Deferred.
+    Deferred
+    /// `Task.join(task)` (`[task.cause]`). `[task]`. The task's value. If the task failed or was
+    /// interrupted (seen only while a release holds off an interruption), the caller unwinds as
+    /// interrupted.
+    Join
+    /// `Exit.attempt(f)` (`[task.cause]`). `[f]`. Calls `f` on the spot and turns Fail and Die
+    /// into `Failure` of the `exit` enum. Interrupt is not caught. `suspends` tells whether `f`
+    /// may suspend (the same rule as `Callee.Indirect` of `Expr.Call`'s `suspends`).
+    Attempt { exit: EnumId, suspends: bool }
+    /// `complete(value)` of a Deferred (`[task.deferred]`). `[deferred, value]`. The value is a
+    /// Bool. Not a suspension point.
+    Complete
+    /// `await()` of a Deferred (`[task.deferred]`). `[deferred]`. Waits until a value is set.
+    DeferredAwait
+    /// `poll()` of a Deferred (`[task.deferred]`). `[deferred]`. The value is Prelude's Option
+    /// (`Module.option_enum`).
+    Poll
+    /// The init of the built-in handler `Semaphore` (`[task.semaphore]`). `[permits]`. The value
+    /// is a new Semaphore with `permits` permits; a defect if `permits` is less than 1.
+    Semaphore
+    /// The init of the built-in handler `Queue` (`[task.queue]`). `[capacity]`. The value is a
+    /// new empty Queue; a defect if `capacity` is less than 1.
+    Queue
+    /// Waits until `n` permits of the semaphore are free and takes them (`[task.semaphore]`).
+    /// `[semaphore, n]`. The value is `()`. It is the init of the handler member `Permits`, whose
+    /// release is `Release`: a fiber interrupted while it waits takes no permit. Defects name
+    /// `Permits`.
+    Acquire
+    /// Takes `n` permits if they are free and no fiber waits (`[task.semaphore]`).
+    /// `[semaphore, n]`. The value is a Bool. Not a suspension point. It is the init of the
+    /// handler member `TryPermits`, and defects name it.
+    TryAcquire
+    /// Gives `n` permits back (`[task.semaphore]`). `[semaphore, n]`. The value is `()`. Not a
+    /// suspension point.
+    Release
+    /// `available()` of a Semaphore (`[task.semaphore]`). `[semaphore]`. The value is an Int.
+    Available
+    /// `offer(value)` of a Queue without the failure (`[task.queue]`). `[queue, value]`. Waits
+    /// while the queue is full. The value is a Bool: False when the queue is closed (lowering
+    /// turns it into the failure `QueueClosed`).
+    Offer
+    /// `take()` of a Queue without the failure (`[task.queue]`). `[queue]`. Waits while the queue
+    /// is empty. The value is Prelude's Option: `None` when the queue is closed and empty.
+    Take
+    /// `try_offer(value)` of a Queue (`[task.queue]`). `[queue, value]`. The value is a Bool.
+    TryOffer
+    /// `poll()` of a Queue (`[task.queue]`). `[queue]`. The value is Prelude's Option.
+    QueuePoll
+    /// `size()` of a Queue (`[task.queue]`). `[queue]`. The value is an Int.
+    Size
+    /// `close()` of a Queue (`[task.queue]`). `[queue]`. The value is `()`.
+    Close
+    /// `Cause.kind(c)` (`[task.cause]`). `[cause]`. The value is of the `kind` enum (CauseKind).
+    CauseKind { kind: EnumId }
+    /// `Cause.to_string(c)` (`[task.cause]`). `[cause]`. `error: …` or `defect: …`.
+    CauseToString
+    /// `Cause.raise(c)` (`[task.cause]`). `[cause]`. Fail becomes a failure and Die a defect. The
+    /// type is Never, but it may fail. `fails` tells whether the cause's E is not empty.
+    CauseRaise { fails: bool }
+}
+
+/// The index of `Success(A)` in `Exit`.
+pub const EXIT_SUCCESS: u64 = 0
+/// The index of `Failure(Cause[E])` in `Exit`.
+pub const EXIT_FAILURE: u64 = 1
+/// The index of `Fail` in `CauseKind`.
+pub const CAUSE_FAIL: u64 = 0
+/// The index of `Die` in `CauseKind`.
+pub const CAUSE_DIE: u64 = 1
+
+pub fn FiberOp.arity(op: FiberOp) -> u64 {
+    match op {
+        .Deferred => 0
+        .Fork | .Complete | .Acquire | .TryAcquire | .Release | .Offer | .TryOffer => 2
+        _ => 1
+    }
+}
+
+pub fn FiberOp.suspends(op: FiberOp) -> bool {
+    match op {
+        .Scope { .. } | .Join | .DeferredAwait | .Acquire | .Offer | .Take => true
+        .Attempt { suspends, .. } => suspends
+        _ => false
+    }
+}
+
+/// Whether it may fail (whether the result must be checked).
+pub fn FiberOp.fails(op: FiberOp) -> bool {
+    match op {
+        .Scope { fails, .. } => fails
+        .CauseRaise { fails } => fails
+        _ => false
+    }
+}
+
+/// The name in dumps.
+pub fn FiberOp.name(op: FiberOp) -> str {
+    match op {
+        .Scope { .. } => "scope"
+        .Fork => "fork"
+        .Deferred => "deferred"
+        .Join => "join"
+        .Attempt { .. } => "attempt"
+        .Complete => "complete"
+        .DeferredAwait => "deferred_await"
+        .Poll => "poll"
+        .Semaphore => "semaphore"
+        .Queue => "queue"
+        .Acquire => "acquire"
+        .TryAcquire => "try_acquire"
+        .Release => "release"
+        .Available => "available"
+        .Offer => "offer"
+        .Take => "take"
+        .TryOffer => "try_offer"
+        .QueuePoll => "queue_poll"
+        .Size => "size"
+        .Close => "close"
+        .CauseKind { .. } => "cause_kind"
+        .CauseToString => "cause_to_string"
+        .CauseRaise { .. } => "cause_raise"
+    }
+}
+
+/// One binding of `Expr.With`.
+@derive(Eq)
+pub struct WithBind {
+    pub var: Local
+    pub value: Expr
+    /// If the bound value is a handler value with init and release (spec 8.4), its cleanup.
+    /// `None` means the same as `Let`.
+    ///
+    /// The init is the bound value itself, not a separate field. Then the rules of `[dyn.with]`
+    /// (a failed init runs no release of its own, only those bound before it, in reverse) reduce
+    /// to "each binding with release guards the bindings after it and the body".
+    pub release: Option<Release>
+}
+
+/// A binding without release (stateless handler values and evidence tables).
+pub fn WithBind.new(var: Local, move value: Expr) -> WithBind {
+    WithBind { var, value, release: .None }
+}
+
+/// A binding of a handler value with init and release. `value` is the init (it may fail or
+/// suspend).
+pub fn WithBind.managed(var: Local, move value: Expr, handler: str, move release: Expr) -> WithBind {
+    WithBind { var, value, release: .Some(Release { handler: handler.clone(), body: release, mark: true }) }
+}
+
+/// A binding whose release is a cleanup that does not belong to a handler value: the releases of
+/// the handler members that an init opened (`[effect.handler]`). `value` is not marked released.
+/// `handler` names the handler they belong to, for a defect in `release`.
+pub fn WithBind.cleanup(var: Local, move value: Expr, handler: str, move release: Expr) -> WithBind {
+    WithBind { var, value, release: .Some(Release { handler: handler.clone(), body: release, mark: false }) }
+}
+
+/// The cleanup when leaving a `with` (spec 8.4, 14.2).
+///
+/// After evaluating `body` and discarding its value, the bound handler value is marked released:
+/// the backends remember its name for the note of a release that fails while another defect
+/// unwinds (spec 14.4). Using a handler after its release cannot be written: the types keep a
+/// capability inside its `with` (`[effect.escape]`). `body` may refer to the variables of the
+/// same `with` up to and including this binding. `body` cannot fail (release's E is empty, spec
+/// 8.4) but may suspend; the IR does not check that it cannot fail.
+@derive(Eq)
+pub struct Release {
+    /// The handler's name (as in source), used in the use-after-release defect message.
+    pub handler: str
+    pub body: Expr
+    /// Whether the bound value is a handler value to mark released. False for a cleanup
+    /// (`WithBind.cleanup`).
+    pub mark: bool
+}
+
+/// `assert expr`.
+@derive(Eq)
+pub struct Assert {
+    pub cond: AssertCond
+    /// The source text of the expression (`user.name == "alice"`), shown on failure. May be
+    /// empty.
+    pub text: str
+    /// Where the assert expression is, as `<path>:<line>:<column>` (`[test.assert]`). The defect
+    /// of a failed assert carries it outside its message, for the test runner. `None` for an
+    /// assert without a source path.
+    pub location: Option<str>
+}
+
+/// The shape of an assert expression. The compiler looks at it and, for a comparison, shows both
+/// sides (spec 13.2).
+@derive(Eq)
+pub enum AssertCond {
+    /// `lhs op rhs`, where `op` is one of `Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`. Each side is
+    /// evaluated once, left first, and compared; if false, both sides are shown in a defect.
+    /// `op_ty` is the comparison's meaning (as in `Expr.Binary`), and `ty` is the sides' type
+    /// (used to build show functions).
+    Compare { op: BinOp, op_ty: OpTy, ty: TypeId, lhs: Expr, rhs: Expr }
+    /// A comparison decided by `cond`, which calls an impl (`Eq.eq`, `Ord.compare`, spec 10.3).
+    /// `lhs` and `rhs` are the sides, already evaluated into variables (`Expr.Var`) before the
+    /// assert, so evaluating them again has no effect; if `cond` is false, both are shown as with
+    /// `Compare`. `op` is the comparison written in the source, for the message.
+    Shown { cond: Expr, op: BinOp, ty: TypeId, lhs: Expr, rhs: Expr }
+    /// Not a comparison; only the expression's value is checked.
+    Bool(Expr)
+}
+
+/// A comparison assert.
+pub fn Assert.compare(op: BinOp, op_ty: OpTy, ty: TypeId, move lhs: Expr, move rhs: Expr, text: str) -> Expr {
+    Expr.Assert(Assert { cond: .Compare { op, op_ty, ty, lhs, rhs }, text: text.clone(), location: .None })
+}
+
+/// A non-comparison assert.
+pub fn Assert.bool(move cond: Expr, text: str) -> Expr {
+    Expr.Assert(Assert { cond: .Bool(cond), text: text.clone(), location: .None })
+}
+
+/// Sets the location of the assert that `expr` is, or ends with (the bindings of
+/// `Assert.shown`).
+pub fn Assert.at(move expr: Expr, move location: Option<str>) -> Expr {
+    match move expr {
+        .Assert(a) => Expr.Assert(Assert { location, ..a })
+        .Let { var, value, body } => Expr.Let { var, value, body: Assert.at(move body, move location) }
+        other => other
+    }
+}
+
+/// A comparison decided by `cond` (`AssertCond.Shown`): `let a = lhs; let b = rhs; assert(cond)`,
+/// showing `a` and `b` if it fails. `cond` refers to `a` and `b`.
+pub fn Assert.shown(move cond: Expr, op: BinOp, ty: TypeId, move lhs: (Local, Expr), move rhs: (Local, Expr), text: str) -> Expr {
+    let (a, lhs_value) = lhs
+    let (b, rhs_value) = rhs
+    let assert = Expr.Assert(Assert {
+        cond: .Shown { cond, op, ty, lhs: .Var(a), rhs: .Var(b) }
+        text: text.clone()
+        location: .None
+    })
+    Expr.Let { var: a, value: lhs_value, body: Expr.Let { var: b, value: rhs_value, body: assert } }
+}
+
+/// Applies `f` to subexpressions in evaluation order.
+pub fn Assert.for_each_operand_mut(mut a: Assert, f: (mut Expr) -> ()) {
+    let old = std.mem.replace(mut a.cond, AssertCond.Bool(Expr.unit()))
+    a.cond = match move old {
+        .Compare { op, op_ty, ty, lhs, rhs } => {
+            f(mut lhs)
+            f(mut rhs)
+            AssertCond.Compare { op, op_ty, ty, lhs, rhs }
+        }
+        .Shown { cond, op, ty, lhs, rhs } => {
+            f(mut cond)
+            f(mut lhs)
+            f(mut rhs)
+            AssertCond.Shown { cond, op, ty, lhs, rhs }
+        }
+        .Bool(x) => {
+            f(mut x)
+            AssertCond.Bool(x)
+        }
+    }
+}
+
+@derive(Eq)
+pub enum Callee {
+    /// A direct call to a top-level function. `ty_args` instantiate the function's type
+    /// parameters (`Type.Param(i)` in its parameter and return types becomes `ty_args[i]`); the
+    /// count is `Function.type_params`. A set type parameter (`R(f)`, spec 9.2) has no IR type of
+    /// values; its position holds the summary of the instantiating set (`Type.Set`), which
+    /// monomorphization uses to make calling conventions exact.
+    Direct { f: FnId, ty_args: Vec<TypeId> }
+    /// A call to a closure value.
+    Indirect(Expr)
+    /// A call to an operation of the handler value `handler` (`log.info(...)`, spec 8.2). `op` is
+    /// an index into `EffectDef.ops`. No evidence table is passed (the operation body's effects
+    /// were fixed by `with`). `ty_args` instantiate the operation's own type parameters (the
+    /// count is `OpDef.type_params`; empty except for the generic operations of built-in effects,
+    /// as in `s.fork[Int](..)`).
+    Op { handler: Expr, effect: EffectId, op: u64, ty_args: Vec<TypeId> }
+}
+
+@derive(Eq)
+pub struct Arm {
+    pub pat: Pat
+    /// Evaluated after the pattern matches.
+    pub guard: Option<Expr>
+    pub body: Expr
+}
+
+@derive(Eq)
+pub enum Pat {
+    Wild
+    Bind(Local)
+    Lit(Lit)
+    /// `fields` are in field definition order, with omitted fields filled with `Wild`.
+    Ctor { ctor: CtorRef, fields: Vec<Pat> }
+    Tuple(Vec<Pat>)
+    /// `[]`, `[x, y]`, `[x, ..rest]`, `[x, ..]`. With `rest` of `None`, the length is exactly
+    /// `elems.len()`.
+    List { elems: Vec<Pat>, rest: Option<Pat> }
+}
+
+@derive(Eq)
+pub enum StrPart {
+    Lit(str)
+    /// Embeds the value as a string, using the show function the backend builds from its type
+    /// (showing the structure). The type must be concrete, without `Type.Param`.
+    /// Monomorphization keeps this only where the structure gives what Show gives; a value whose
+    /// Show is written in source becomes a `Show.show` call first.
+    Value(Expr, TypeId)
+}
+
+@derive(Copy, Eq)
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    /// Short-circuiting.
+    And
+    /// Short-circuiting.
+    Or
+}
+
+@derive(Copy, Eq)
+pub enum UnOp {
+    Neg
+    Not
+}
+
+/// The operand type of an operation, used by backends to pick the meaning: the same operator
+/// means different things on Int (32-bit, wrapping), Int64, the unsigned types (wrapping modulo
+/// 2^n, unsigned division and comparison, `[fn.operator]`) and Float.
+@derive(Copy, Eq)
+pub enum OpTy {
+    Int
+    Int64
+    UInt8
+    UInt
+    UInt64
+    Float
+    Bool
+    String
+    /// Only for structural equality (`==` / `!=`), which monomorphization may replace with a
+    /// call of an Eq impl. Ordering has no structural form: on other types, lowering turns `<`
+    /// and the rest into `Ord.compare`.
+    Structural
+}

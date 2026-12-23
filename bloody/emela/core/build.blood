@@ -1,0 +1,173 @@
+/// Small helpers for building IR, used by tests and lowering.
+namespace emela.core.build
+
+pub fn int(n: i32) -> emela.core.Expr { .Lit(.Int(n)) }
+
+pub fn int64(n: i64) -> emela.core.Expr { .Lit(.Int64(n)) }
+
+pub fn uint8(n: u8) -> emela.core.Expr { .Lit(.UInt8(n)) }
+
+pub fn uint(n: u32) -> emela.core.Expr { .Lit(.UInt(n)) }
+
+pub fn uint64(n: u64) -> emela.core.Expr { .Lit(.UInt64(n)) }
+
+pub fn float(x: f64) -> emela.core.Expr { .Lit(.Float(x)) }
+
+pub fn bool(b: bool) -> emela.core.Expr { .Lit(.Bool(b)) }
+
+pub fn string(s: str) -> emela.core.Expr { .Lit(.String(s.clone())) }
+
+pub fn unit() -> emela.core.Expr { .Lit(.Unit) }
+
+pub fn var(l: emela.core.Local) -> emela.core.Expr { .Var(l) }
+
+pub fn let_(var: emela.core.Local, move value: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Expr {
+    .Let { var, value, body }
+}
+
+/// A function used as a value, without type arguments.
+pub fn fn_ref(f: emela.core.FnId) -> emela.core.Expr { .Fn { f, ty_args: [] } }
+
+/// A generic function used as a value, with its type arguments.
+pub fn fn_ref_ty(f: emela.core.FnId, move ty_args: Vec<emela.core.TypeId>) -> emela.core.Expr {
+    .Fn { f, ty_args }
+}
+
+/// A direct call to a generic function, with its type arguments.
+pub fn call_ty(f: emela.core.FnId, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args }, args, fails: false, suspends: false }
+}
+
+/// A direct call to a function without type parameters.
+pub fn call(f: emela.core.FnId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args, fails: false, suspends: false }
+}
+
+pub fn call_value(move callee: emela.core.Expr, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Indirect(callee), args, fails: false, suspends: false }
+}
+
+/// A direct call to a fallible function (`fails: true`).
+pub fn call_fails(f: emela.core.FnId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args, fails: true, suspends: false }
+}
+
+/// A call to a fallible function value (`fails: true`).
+pub fn call_value_fails(move callee: emela.core.Expr, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Indirect(callee), args, fails: true, suspends: false }
+}
+
+/// A direct call to a suspending function (`suspends: true`).
+pub fn call_suspends(f: emela.core.FnId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args, fails: false, suspends: true }
+}
+
+/// A call to a suspending function value (`suspends: true`).
+pub fn call_value_suspends(move callee: emela.core.Expr, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Call { callee: .Indirect(callee), args, fails: false, suspends: true }
+}
+
+/// Whether a call may fail and whether it may suspend (`Expr.Call`'s `fails` and `suspends`).
+@derive(Copy, Eq)
+pub struct CallMarks {
+    pub fails: bool
+    pub suspends: bool
+}
+
+/// A call to an operation of the handler value `handler` (spec 8.2). The Rust helper takes
+/// `fails` and `suspends` as two `bool`s; Blood's lint asks for one value.
+pub fn call_op(move handler: emela.core.Expr, effect: emela.core.EffectId, op: u64, move args: Vec<emela.core.Expr>, marks: CallMarks) -> emela.core.Expr {
+    .Call { callee: .Op { handler, effect, op, ty_args: [] }, args, fails: marks.fails, suspends: marks.suspends }
+}
+
+/// `fail e`.
+pub fn fail(move e: emela.core.Expr) -> emela.core.Expr { .Fail(e) }
+
+/// `body escape { arms }`.
+pub fn escape(move body: emela.core.Expr, move arms: Vec<emela.core.Arm>) -> emela.core.Expr {
+    .Escape { body, arms }
+}
+
+pub fn builtin(op: emela.core.Builtin, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Builtin { op, ty_args: [], args }
+}
+
+/// A call to a builtin that takes type arguments (`dbg`).
+pub fn builtin_ty(op: emela.core.Builtin, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Builtin { op, ty_args, args }
+}
+
+/// A constructor of an enum without type parameters.
+pub fn ctor(c: emela.core.CtorRef, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Ctor { ctor: c, ty_args: [], args }
+}
+
+/// A constructor of a generic enum, with the enum's type arguments.
+pub fn ctor_ty(c: emela.core.CtorRef, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Ctor { ctor: c, ty_args, args }
+}
+
+pub fn field(move base: emela.core.Expr, c: emela.core.CtorRef, index: u64) -> emela.core.Expr {
+    .Field { base, ctor: c, index }
+}
+
+pub fn if_(move cond: emela.core.Expr, move then: emela.core.Expr, move else_: emela.core.Expr) -> emela.core.Expr {
+    .If { cond, then, else_ }
+}
+
+pub fn match_(move scrutinee: emela.core.Expr, move arms: Vec<emela.core.Arm>) -> emela.core.Expr {
+    .Match { scrutinee, arms }
+}
+
+pub fn arm(move pat: emela.core.Pat, move body: emela.core.Expr) -> emela.core.Arm {
+    emela.core.Arm { pat, guard: .None, body }
+}
+
+pub fn arm_if(move pat: emela.core.Pat, move guard: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Arm {
+    emela.core.Arm { pat, guard: .Some(guard), body }
+}
+
+pub fn bin(op: emela.core.BinOp, ty: emela.core.OpTy, move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    .Binary { op, ty, lhs, rhs }
+}
+
+pub fn unary(op: emela.core.UnOp, ty: emela.core.OpTy, move operand: emela.core.Expr) -> emela.core.Expr {
+    .Unary { op, ty, operand }
+}
+
+/// A lambda of type `ty` (a `Type.Fn`; `Module.fn_type` makes one that neither fails, suspends
+/// nor takes the evidence table).
+pub fn lambda(move params: Vec<emela.core.Local>, ty: emela.core.TypeId, move body: emela.core.Expr) -> emela.core.Expr {
+    .Lambda { params, ty, body, suspends: false }
+}
+
+/// A suspending lambda (`suspends: true`). Its type `ty` must say it suspends.
+pub fn suspend_lambda(move params: Vec<emela.core.Local>, ty: emela.core.TypeId, move body: emela.core.Expr) -> emela.core.Expr {
+    .Lambda { params, ty, body, suspends: true }
+}
+
+/// A list of elements of type `elem`.
+pub fn list(elem: emela.core.TypeId, move elems: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .List { elem, elems, tail: .None }
+}
+
+pub fn list_with_tail(elem: emela.core.TypeId, move elems: Vec<emela.core.Expr>, move tail: emela.core.Expr) -> emela.core.Expr {
+    .List { elem, elems, tail: .Some(tail) }
+}
+
+pub fn lit_part(s: str) -> emela.core.StrPart { .Lit(s.clone()) }
+
+pub fn value_part(move e: emela.core.Expr, ty: emela.core.TypeId) -> emela.core.StrPart { .Value(e, ty) }
+
+pub fn p_ctor(c: emela.core.CtorRef, move fields: Vec<emela.core.Pat>) -> emela.core.Pat {
+    .Ctor { ctor: c, fields }
+}
+
+pub fn p_list(move elems: Vec<emela.core.Pat>, move rest: Option<emela.core.Pat>) -> emela.core.Pat {
+    .List { elems, rest }
+}
+
+/// A concurrency operation (spec chapter 11).
+pub fn fiber(op: emela.core.FiberOp, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Fiber { op, args }
+}

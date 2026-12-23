@@ -1,0 +1,14 @@
+/// The Core IR and the passes over it.
+///
+/// The Rust crate re-exports its IR (`ir::*`), `ir::dump::dump`, `ir::typing::Typer` and the
+/// builtin table at its root; here they live in the namespace `emela.core` itself. The modules
+/// that need the type checker (`lower`, `mono`, `build`'s callers, `sources`) are not ported yet;
+/// their paths (`emela.core.lower`, `emela.core.mono`, `emela.core.sources`) are kept free.
+namespace emela.core
+
+/// The name of the Prelude source module (`crate::PRELUDE` in `sources.rs`), which
+/// [[emela.core.Builtin.lookup_intrinsic]] needs.
+pub const PRELUDE: str = "Prelude"
+
+/// The name of the standard library's root module (`crate::STD`).
+pub const STD: str = "Std"

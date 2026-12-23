@@ -1,0 +1,482 @@
+/// The crate-level tests of `src/tests.rs`: loopification, named arguments, the builtin table,
+/// types, the typer and the verifier, on IR built by hand.
+///
+/// `builtin_schemes` is not here: it builds the type checker's schemes (`BuiltinInfo::scheme`),
+/// which belong with the port of `emela-types`.
+namespace emela.core
+
+/// `fn fact(n, acc) = if n == 0 then acc else fact(n - 1, acc * n)`
+priv fn fact_module() -> (Module, FnId) {
+    let m = Module.new()
+    let fact = m.declare("fact", true)
+    let n = m.local("n", TypeId.INT)
+    let acc = m.local("acc", TypeId.INT)
+    let body = emela.core.build.if_(
+        emela.core.build.bin(.Eq, .Int, .Var(n), emela.core.build.int(0)),
+        .Var(acc),
+        emela.core.build.call(fact, [
+            emela.core.build.bin(.Sub, .Int, .Var(n), emela.core.build.int(1)),
+            emela.core.build.bin(.Mul, .Int, .Var(acc), .Var(n)),
+        ]),
+    )
+    m.define(fact, [n, acc], TypeId.INT, move body)
+    (m, fact)
+}
+
+test "loopify_rewrites_tail_self_call" {
+    let (m, fact) = fact_module()
+    assert emela.core.tail.loopify_function(mut m, fact)
+    let f = m.functions[fact.index()]
+    let .Loop { vars, inits, body } = f.body else {
+        assert false
+        return
+    }
+    // Loop variables are fresh, distinct from the parameters, and start from the arguments.
+    assert vars.len() == 2
+    for v in vars {
+        assert !f.params.contains(v)
+    }
+    let want_inits: Vec<Expr> = [.Var(f.params[0]), .Var(f.params[1])]
+    assert inits == want_inits
+    // Occurrences of the parameters in the body become loop variables, and the tail call becomes
+    // Recur.
+    let .If { cond, then, else_ } = body else {
+        assert false
+        return
+    }
+    assert cond == emela.core.build.bin(.Eq, .Int, .Var(vars[0]), emela.core.build.int(0))
+    assert then == Expr.Var(vars[1])
+    let want: Expr = .Recur([
+        emela.core.build.bin(.Sub, .Int, .Var(vars[0]), emela.core.build.int(1)),
+        emela.core.build.bin(.Mul, .Int, .Var(vars[1]), .Var(vars[0])),
+    ])
+    assert else_ == want
+}
+
+test "loopify_does_not_rewrite_const_initializers" {
+    let m = Module.new()
+    let constant = m.declare("A", false)
+    m.functions[constant.index()].constant = true
+    m.define(constant, [], TypeId.INT, emela.core.build.call(constant, []))
+
+    assert !emela.core.tail.loopify_function(mut m, constant)
+    assert m.functions[constant.index()].body == emela.core.build.call(constant, [])
+}
+
+test "loopify_leaves_non_tail_calls" {
+    // fn sum(n) = if n == 0 then 0 else n + sum(n - 1)
+    let m = Module.new()
+    let sum = m.declare("sum", false)
+    let n = m.local("n", TypeId.INT)
+    let body = emela.core.build.if_(
+        emela.core.build.bin(.Eq, .Int, .Var(n), emela.core.build.int(0)),
+        emela.core.build.int(0),
+        emela.core.build.bin(.Add, .Int, .Var(n), emela.core.build.call(sum, [emela.core.build.bin(.Sub, .Int, .Var(n), emela.core.build.int(1))])),
+    )
+    m.define(sum, [n], TypeId.INT, body.clone())
+    emela.core.tail.loopify(mut m)
+    assert m.functions[sum.index()].body == body
+}
+
+test "loopify_ignores_calls_inside_lambda_and_other_functions" {
+    // fn f(n) = (fn() => f(n))()   a call inside a lambda is not in f's tail position
+    // fn g(n) = f(n)               tail calls to other functions are out of scope
+    let m = Module.new()
+    let f = m.declare("f", false)
+    let g = m.declare("g", false)
+    let n = m.local("n", TypeId.INT)
+    let n2 = m.local("n", TypeId.INT)
+    let thunk = m.fn_type([], TypeId.INT)
+    let fb = emela.core.build.call_value(emela.core.build.lambda([], thunk, emela.core.build.call(f, [.Var(n)])), [])
+    m.define(f, [n], TypeId.INT, fb.clone())
+    m.define(g, [n2], TypeId.INT, emela.core.build.call(f, [.Var(n2)]))
+    assert verify(m) is .Ok(_)
+    emela.core.tail.loopify(mut m)
+    assert m.functions[f.index()].body == fb
+    assert m.functions[g.index()].body == emela.core.build.call(f, [.Var(n2)])
+}
+
+test "loopify_through_let_and_match" {
+    // fn len(xs, acc) = let ys = xs; match ys { [] => acc, [_, ..rest] => len(rest, acc + 1) }
+    let m = Module.new()
+    let len = m.declare("len", false)
+    let ints = m.list(TypeId.INT)
+    let xs = m.local("xs", ints)
+    let acc = m.local("acc", TypeId.INT)
+    let ys = m.local("ys", ints)
+    let rest = m.local("rest", ints)
+    let body = emela.core.build.let_(
+        ys,
+        .Var(xs),
+        emela.core.build.match_(.Var(ys), [
+            emela.core.build.arm(emela.core.build.p_list([], .None), .Var(acc)),
+            emela.core.build.arm(
+                emela.core.build.p_list([Pat.Wild], .Some(Pat.Bind(rest))),
+                emela.core.build.call(len, [.Var(rest), emela.core.build.bin(.Add, .Int, .Var(acc), emela.core.build.int(1))]),
+            ),
+        ]),
+    )
+    m.define(len, [xs, acc], TypeId.INT, move body)
+    assert emela.core.tail.loopify_function(mut m, len)
+    let .Loop { vars, body, .. } = m.functions[len.index()].body else {
+        assert false
+        return
+    }
+    let .Let { value, body: inner, .. } = body else {
+        assert false
+        return
+    }
+    assert value == Expr.Var(vars[0])
+    let .Match { arms, .. } = inner else {
+        assert false
+        return
+    }
+    let want: Expr = .Recur([.Var(rest), emela.core.build.bin(.Add, .Int, .Var(vars[1]), emela.core.build.int(1))])
+    assert arms[1].body == want
+}
+
+test "named_args_in_positional_order_are_untouched" {
+    let m = Module.new()
+    let f = m.declare("f", false)
+    let e = emela.core.named.in_written_order(mut m, [(0, emela.core.build.int(1), TypeId.INT), (1, emela.core.build.int(2), TypeId.INT)]) { move args => emela.core.build.call(f, move args) }
+    assert e == emela.core.build.call(f, [emela.core.build.int(1), emela.core.build.int(2)])
+}
+
+test "named_args_keep_written_evaluation_order" {
+    // f(b: g(), a: 1, c: h()) → let arg0 = g(); let arg1 = h(); f(1, arg0, arg1)
+    let m = Module.new()
+    let f = m.declare("f", false)
+    let g = m.declare("g", false)
+    let h_ty = m.func(FnType { params: [], ret: TypeId.INT, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+    let h = m.local("h", h_ty)
+    let e = emela.core.named.in_written_order(mut m, [
+        (1, emela.core.build.call(g, []), TypeId.INT),
+        (0, emela.core.build.int(1), TypeId.INT),
+        (2, emela.core.build.call_value(.Var(h), []), TypeId.INT),
+    ]) { move args => emela.core.build.call(f, move args) }
+    let .Let { var: a0, value: v0, body } = e else {
+        assert false
+        return
+    }
+    assert v0 == emela.core.build.call(g, [])
+    let .Let { var: a1, value: v1, body: rest } = body else {
+        assert false
+        return
+    }
+    assert v1 == emela.core.build.call_value(.Var(h), [])
+    assert rest == emela.core.build.call(f, [emela.core.build.int(1), .Var(a0), .Var(a1)])
+}
+
+test "loopify_through_short_circuit" {
+    // fn all_pos(xs) = match xs { [] => true, [x, ..rest] => x > 0 && all_pos(rest) }
+    // fn any_zero(xs) = match xs { [] => false, [x, ..rest] => x == 0 || any_zero(rest) }
+    let m = Module.new()
+    let cases: Vec<(str, BinOp)> = [("all_pos", .And), ("any_zero", .Or)]
+    for c in cases {
+        let (name, op) = c
+        let f = m.declare(name, false)
+        let ints = m.list(TypeId.INT)
+        let xs = m.local("xs", ints)
+        let x = m.local("x", TypeId.INT)
+        let rest = m.local("rest", ints)
+        let test_expr = emela.core.build.bin(.Gt, .Int, .Var(x), emela.core.build.int(0))
+        m.define(f, [xs], TypeId.BOOL, emela.core.build.match_(.Var(xs), [
+            emela.core.build.arm(emela.core.build.p_list([], .None), emela.core.build.bool(op == .And)),
+            emela.core.build.arm(
+                emela.core.build.p_list([Pat.Bind(x)], .Some(Pat.Bind(rest))),
+                emela.core.build.bin(op, .Bool, test_expr.clone(), emela.core.build.call(f, [.Var(rest)])),
+            ),
+        ]))
+        assert emela.core.tail.loopify_function(mut m, f)
+        let .Loop { body, .. } = m.functions[f.index()].body else {
+            assert false
+            return
+        }
+        let .Match { arms, .. } = body else {
+            assert false
+            return
+        }
+        let recur_expr: Expr = .Recur([.Var(rest)])
+        let expected = if op == .And {
+            emela.core.build.if_(test_expr, recur_expr, emela.core.build.bool(false))
+        } else {
+            emela.core.build.if_(test_expr, emela.core.build.bool(true), recur_expr)
+        }
+        assert arms[1].body == expected
+    }
+}
+
+test "builtin_names_are_unique_and_found_by_lookup" {
+    for op in Builtin.all() {
+        let i = op.info()
+        assert Builtin.lookup(i.module, i.name) == .Some(op)
+        assert i.pure
+    }
+    assert Builtin.lookup(.Some("String"), "length") == .Some(Builtin.StringLength)
+    assert Builtin.lookup(.None, "dbg") == .Some(Builtin.Dbg)
+    assert Builtin.lookup(.None, "inspect") == .Some(Builtin.Inspect)
+    // Prelude functions are not qualified.
+    assert Builtin.lookup(.Some("Prelude"), "panic") == .None
+    assert Builtin.lookup(.Some("List"), "map") == .None
+}
+
+test "option_enum_is_shared" {
+    let m = Module.new()
+    let a = m.option_enum()
+    let b = m.option_enum()
+    assert a == b
+    assert m.enums.len() == 1
+    assert m.some_ctor().variant == OPTION_SOME
+    let none = m.none_ctor()
+    assert m.variant(none).name == "None"
+    let a0 = m.type_param(0)
+    let want: Vec<TypeId> = [a0]
+    assert m.enums[a.index()].variants[OPTION_SOME].tys == want
+}
+
+test "type_subst_replaces_params" {
+    let m = Module.new()
+    let opt = m.option_enum()
+    let a = m.type_param(0)
+    let opt_a = m.enum_type(opt, [a])
+    let t = m.list(opt_a)
+    let pair = m.tuple([TypeId.INT, TypeId.STRING])
+    let opt_pair = m.enum_type(opt, [pair])
+    let expected = m.list(opt_pair)
+    assert m.types.subst(t, [pair]) == expected
+    // A type without parameters is returned as is, and equal types are one ID.
+    assert m.types.subst(pair, [TypeId.BOOL]) == pair
+    assert m.tuple([TypeId.INT, TypeId.STRING]) == pair
+    assert m.types.has_param(t)
+    assert !m.types.has_param(expected)
+}
+
+test "types_are_interned" {
+    let m = Module.new()
+    assert m.intern(Type.Int) == TypeId.INT
+    assert m.intern(Type.Any) == TypeId.ANY
+    assert m.ty(TypeId.FIBER_SCOPE) == Type.FiberScope
+    let f = FnType { params: [TypeId.INT], ret: TypeId.BOOL, fails: false, suspends: false, ev: false, uses: false, sets: .None }
+    let a = m.func(f.clone())
+    let b = m.func(f.clone())
+    assert a == b
+    let c = m.func(FnType { fails: true, ..f })
+    assert a != c
+    let n = m.types.len()
+    let _ = m.list(a)
+    let _ = m.list(b)
+    assert m.types.len() == n + 1
+}
+
+/// `fn id[A](x: A) -> A { x }`.
+priv fn id_fn(mut m: Module) -> FnId {
+    let id = m.declare("id", false)
+    let a = m.type_param(0)
+    let x = m.local("x", a)
+    m.define(id, [x], a, Expr.Var(x))
+    m.functions[id.index()].type_params = 1
+    id
+}
+
+test "type_of_follows_type_arguments" {
+    let m = Module.new()
+    let id = id_fn(mut m)
+    let none = m.none_ctor()
+    let some = m.some_ctor()
+    let opt_int = m.enum_type(none.enum_id, [TypeId.INT])
+    let ints = m.list(TypeId.INT)
+    // A function used as a value takes the evidence table (`Typer.fn_value`).
+    let id_str = m.func(FnType { ev: true, ..FnType.pure([TypeId.STRING], TypeId.STRING) })
+    let exprs: Vec<(Expr, TypeId)> = [
+        (emela.core.build.call_ty(id, [TypeId.INT], [emela.core.build.int(1)]), TypeId.INT),
+        (emela.core.build.fn_ref_ty(id, [TypeId.STRING]), id_str),
+        (emela.core.build.ctor_ty(none, [TypeId.INT], []), opt_int),
+        (emela.core.build.ctor_ty(some, [TypeId.INT], [emela.core.build.int(1)]), opt_int),
+        (emela.core.build.list(TypeId.INT, []), ints),
+        // The first branch that is not `Never` decides.
+        (emela.core.build.if_(emela.core.build.bool(true), emela.core.build.fail(emela.core.build.unit()), emela.core.build.string("s")), TypeId.STRING),
+        (emela.core.build.builtin(.IntParse, [emela.core.build.string("1")]), opt_int),
+        (emela.core.build.builtin(.Todo, []), TypeId.NEVER),
+    ]
+    let t = Typer.new(m)
+    for c in exprs {
+        assert t.type_of(c.0) == c.1
+    }
+}
+
+test "type_of_remembers_let_chains" {
+    // let x0 = 0; let x1 = 1; ...; "end"
+    let m = Module.new()
+    let xs: Vec<Local> = []
+    for _ in 0..2000 {
+        xs.push(m.local("x", TypeId.INT))
+    }
+    let chain = emela.core.build.string("end")
+    let i: u64 = xs.len()
+    while i > 0 {
+        i -= 1
+        chain = emela.core.build.let_(xs[i], emela.core.build.int(i.to_i32()), move chain)
+    }
+    let t = Typer.new(m)
+    // Asking at every node gives the type of the chain's end.
+    let visited: u64 = 0
+    loop (e: view Expr = chain) {
+        match e {
+            .Let { value, body, .. } => {
+                assert t.type_of(e) == TypeId.STRING
+                assert t.type_of(value) == TypeId.INT
+                visited += 1
+                continue(body)
+            }
+            _ => break
+        }
+    }
+    assert visited == 2000
+}
+
+test "verify_accepts_well_typed_ir" {
+    let m = Module.new()
+    let id = id_fn(mut m)
+    let main = m.declare("main", true)
+    let none = m.none_ctor()
+    let opt_int = m.enum_type(none.enum_id, [TypeId.INT])
+    // A function used as a value takes the evidence table (`Typer.fn_value`).
+    let id_str = m.func(FnType { ev: true, ..FnType.pure([TypeId.STRING], TypeId.STRING) })
+    let a = m.local("a", TypeId.INT)
+    let b = m.local("b", id_str)
+    let c = m.local("c", opt_int)
+    let body = emela.core.build.let_(
+        a,
+        emela.core.build.call_ty(id, [TypeId.INT], [emela.core.build.int(1)]),
+        emela.core.build.let_(
+            b,
+            emela.core.build.fn_ref_ty(id, [TypeId.STRING]),
+            emela.core.build.let_(
+                c,
+                emela.core.build.ctor_ty(none, [TypeId.INT], []),
+                emela.core.build.call_value(.Var(b), [emela.core.build.string("s"), emela.core.build.unit()]),
+            ),
+        ),
+    )
+    m.define(main, [], TypeId.STRING, move body)
+    assert verify(m) is .Ok(_)
+}
+
+/// The errors of `verify` as text.
+priv fn verify_errors(m: Module) -> Vec<str> {
+    let out: Vec<str> = []
+    if verify(m) is .Err(errors) {
+        for e in errors {
+            out.push(e.to_string())
+        }
+    }
+    out
+}
+
+test "verify_reports_every_ill_typed_place" {
+    let m = Module.new()
+    let id = id_fn(mut m)
+    let main = m.declare("main", true)
+    let some = m.some_ctor()
+    let ints = m.list(TypeId.INT)
+    let int_fn = m.fn_type([], TypeId.INT)
+    let a = m.local("a", TypeId.INT)
+    let b = m.local("b", ints)
+    let body = emela.core.build.let_(
+        a,
+        // An argument of the wrong type, then a missing type argument.
+        emela.core.build.call_ty(id, [TypeId.INT], [emela.core.build.string("s")]),
+        emela.core.build.let_(
+            b,
+            emela.core.build.list(TypeId.INT, [emela.core.build.call(id, [emela.core.build.int(1)])]),
+            Expr.Tuple([
+                emela.core.build.ctor_ty(some, [TypeId.INT], [emela.core.build.string("s")]),
+                emela.core.build.if_(emela.core.build.bool(true), emela.core.build.int(1), emela.core.build.string("s")),
+                emela.core.build.lambda([], int_fn, emela.core.build.string("s")),
+                Expr.Recur([]),
+            ]),
+        ),
+    )
+    m.define(main, [], TypeId.UNIT, move body)
+    let want: Vec<str> = [
+        "main: let a%1 > arg 0: value: expected Int, found String",
+        // Without type arguments, `A` is left as is.
+        "main: let b%2 > elem 0: 0 type arguments for id with 1",
+        "main: let b%2 > elem 0 > arg 0: value: expected A, found Int",
+        "main: let b%2 > elem 0: value: expected Int, found A",
+        "main: elem 0 > arg 0: value: expected Int, found String",
+        "main: elem 1: branches of types Int and String",
+        "main: elem 2 > lambda: body: expected Int, found String",
+        "main: elem 3: recur outside a loop",
+        "main: body: expected (), found (Option[Int], Int, fn() -> Int, Never)",
+    ]
+    assert verify_errors(m) == want
+}
+
+/// An effect with one operation `get() -> ret`, where `ret` is its first type argument or `()`.
+priv fn generic_effect(mut m: Module, name: str, decl: str, move args: Vec<TypeId>) -> EffectId {
+    let ret = if args.is_empty() { TypeId.UNIT } else { args[0] }
+    m.add_effect(EffectDef {
+        name: name.clone()
+        decl: decl.clone()
+        args
+        ops: [OpDef.new("get", [], ret)]
+        label_of: .None
+        display: .None
+    })
+}
+
+priv fn handler_value(effect: EffectId, move ops: Vec<Expr>) -> Expr {
+    Expr.Handler { name: "X", effect, ops }
+}
+
+/// Operation calls, handler implementations and evidence bindings are checked against `OpDef`s
+/// and what each `EffectDef` instantiates.
+test "verify_checks_operations" {
+    let m = Module.new()
+    let e = m.add_effect(EffectDef.new("E", [
+        OpDef.new("get", [TypeId.INT], TypeId.STRING),
+        OpDef.suspend_op("wait", [], TypeId.INT),
+    ]))
+    // `G[Int]`, `G[$f.0]` (the key in a generic `f`) and an unrelated `H`.
+    let a = m.type_param(0)
+    let g_int = generic_effect(mut m, "G[Int]", "G", [TypeId.INT])
+    let g_a = generic_effect(mut m, "G[$$f.0]", "G", [a])
+    let h = generic_effect(mut m, "H", "H", [])
+    let main = m.declare("main", true)
+    let str_fn = m.fn_type([TypeId.STRING], TypeId.STRING)
+    let unit_fn = m.fn_type([], TypeId.UNIT)
+    let int_fn = m.fn_type([], TypeId.INT)
+    let e_ty = m.handler(e)
+    let x = m.local("x", TypeId.STRING)
+    let hv = m.local("h", e_ty)
+    let r = m.local("r", TypeId.INT)
+    let body = emela.core.build.let_(
+        hv,
+        // `get` takes an Int, and `wait`'s implementation lacks resume.
+        handler_value(e, [
+            emela.core.build.lambda([x], str_fn, .Var(x)),
+            emela.core.build.lambda([], unit_fn, emela.core.build.unit()),
+        ]),
+        emela.core.build.let_(
+            r,
+            emela.core.build.call_op(.Var(hv), e, 0, [emela.core.build.string("s")], emela.core.build.CallMarks { fails: false, suspends: false }),
+            Expr.Provide {
+                base: .None
+                bindings: [
+                    (g_a, handler_value(g_int, [emela.core.build.lambda([], int_fn, emela.core.build.int(1))])),
+                    (g_int, handler_value(h, [emela.core.build.lambda([], unit_fn, emela.core.build.unit())])),
+                ]
+            },
+        ),
+    )
+    m.define(main, [], TypeId.EVIDENCE, move body)
+    let want: Vec<str> = [
+        "main: let h%1 > op 0: parameter: expected String, found Int",
+        "main: let h%1 > op 1: operation wait with 1 parameters implemented with 0",
+        "main: let r%2 > arg 0: value: expected Int, found String",
+        "main: let r%2: value: expected Int, found String",
+        "main: binding 1: expected handler G[Int], found handler H",
+    ]
+    assert verify_errors(m) == want
+}

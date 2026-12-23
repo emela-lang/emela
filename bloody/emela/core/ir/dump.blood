@@ -1,0 +1,805 @@
+/// Renders the Core IR as readable text, for test snapshots and investigation.
+///
+/// It looks like Emela, but uses marks that Emela lacks so it is not mistaken for source: `let`
+/// for bindings, `%n` for locals (with their types where bound, as in `x%0: Int`), `@` for
+/// builtins, `[OpTy]` on operators, `?` after fallible calls, `!` after suspending calls,
+/// `error enum` for error enums, `external enum` for `@external type`s, `use[X](ctx)` and
+/// `provide(..)` for evidence tables, `h.X#op(..)` for operation calls, and `fiber#op(..)` for
+/// concurrency operations. Suspending functions and lambdas, and suspend fn operations, are
+/// prefixed with `suspend`; functions and lambdas whose calls may fail get `fails` after the
+/// return type, and a lambda that does not suspend but whose type says a call may gets
+/// `may_suspend`. Everything the IR distinguishes is written distinctly. It is not meant to be
+/// parsed back.
+///
+/// The `n` of a local counts from 0 in each function, in the order in which the locals are first
+/// written: the parameters, then the body. It is not the raw [[emela.core.Local]] index, which
+/// counts across the whole module (the standard library included), so that a snapshot of a
+/// function does not change when a binding is added to another function. Two locals of one
+/// function never share a number. `verify` writes the raw index.
+///
+/// Type arguments follow the name in brackets: direct calls and function values
+/// (`List.map[Shape, Float](xs%1, f%2)`), constructors (`Option.None[Int]`,
+/// `Option.Some[Int](1)`), builtins (`@dbg[Int](x%0)`) and operation calls
+/// (`s%6.Std.Task.TaskGroup[_, _]#start[Int]()`). A list literal is followed by its type
+/// (`[1, 2]: List[Int]`), and a lambda by its return type (`fn(x%0: Int) -> Int { .. }`).
+///
+/// Effects list their operations' types, and an effect with type arguments also what it
+/// instantiates (`effect Std.State.State[$modify.0] = Std.State.State[A] { fn get() -> A .. }`).
+///
+/// ```text
+/// enum Shapes.Shape {
+///   Circle(Float)
+///   Rect(width: Float, height: Float)
+/// }
+///
+/// export fn main() -> Int {
+///   let x%0: Int = (1 +[Int] 2)
+///   let xs%1: List[Int] = [x%0]: List[Int]
+///   @dbg[Int](x%0)
+/// }
+/// ```
+namespace emela.core.ir.dump
+
+/// Enums first, then functions, each in ID order.
+pub fn dump(m: emela.core.Module) -> str {
+    let p = Printer { m, out: "", indent: 0, numbers: Map.new() }
+    for def in m.enums {
+        p.enum_def(def)
+        p.out.push("\n")
+    }
+    for def in m.effects {
+        p.effect_def(def)
+        p.out.push("\n")
+    }
+    for f in m.functions {
+        p.numbers = Map.new()
+        if f.exported {
+            p.out.push("export ")
+        }
+        if f.suspends {
+            p.out.push("suspend ")
+        }
+        if f.constant {
+            p.out.push("const ")
+        }
+        let params: Vec<str> = []
+        for l in f.params {
+            params.push(p.binder(l))
+        }
+        let ty_params: str = if f.type_params == 0 { "" } else { "[${param_names(f.type_params)}]" }
+        let ret = p.ty(f.ret)
+        if f.fails {
+            ret.push(" fails")
+        }
+        if f.external is .Some(ext) {
+            let bindings: Vec<str> = []
+            for b in ext.bindings {
+                bindings.push("${b.target}[${host_ref(b.host)}]")
+            }
+            p.out.push("external fn ${f.name}$ty_params(${std.text.join(params, ", ")}) -> $ret = ${std.text.join(bindings, " ")}\n\n")
+            continue
+        }
+        p.out.push("fn ${f.name}$ty_params(${std.text.join(params, ", ")}) -> $ret ")
+        p.braced(f.body)
+        p.out.push("\n\n")
+    }
+    let out: str = rsfmt.trim_end(p.out).clone()
+    out.push("\n")
+    out
+}
+
+priv struct Printer {
+    m: view emela.core.Module
+    out: str
+    indent: u64
+    /// The number written for each local of the current function, given in the order of first
+    /// writing (see the module documentation). Cleared at the start of each function.
+    numbers: Map<emela.core.Local, u32>
+}
+
+/// `A, B, ...` for `n` type parameters.
+priv fn param_names(n: u64) -> str {
+    let names: Vec<str> = []
+    for i in 0..n {
+        names.push(param_name(i))
+    }
+    std.text.join(names, ", ")
+}
+
+/// `effect Name = Decl[Args] { .. }`, with one operation per line. The instantiation is written
+/// only for an effect with type arguments.
+priv fn Printer.effect_def(mut p: Printer, def: emela.core.EffectDef) {
+    p.out.push("effect ${def.name}")
+    if !def.args.is_empty() {
+        let args: Vec<str> = []
+        for t in def.args {
+            args.push(p.ty(t))
+        }
+        p.out.push(" = ${def.decl}[${std.text.join(args, ", ")}]")
+    }
+    p.out.push(" {")
+    for op in def.ops {
+        let ty_params: str = if op.type_params == 0 { "" } else { "[${param_names(op.type_params)}]" }
+        let params: Vec<str> = []
+        for t in op.params {
+            params.push(p.ty(t))
+        }
+        let suspend: str = if op.suspend { "suspend " } else { "" }
+        let fails: str = if op.fails { " fails" } else { "" }
+        let text: str = "\n  ${suspend}fn ${op.name}$ty_params(${std.text.join(params, ", ")}) -> ${p.ty(op.ret)}$fails"
+        p.out.push(text)
+    }
+    p.out.push("\n}\n")
+}
+
+priv fn Printer.enum_def(mut p: Printer, def: emela.core.EnumDef) {
+    if def.external {
+        p.out.push("external ")
+    }
+    if def.error {
+        p.out.push("error ")
+    }
+    if def.params == 0 {
+        p.out.push("enum ${def.name} {")
+    } else {
+        p.out.push("enum ${def.name}[${param_names(def.params)}] {")
+    }
+    for v in def.variants {
+        let tys: Vec<str> = []
+        for t in v.tys {
+            tys.push(p.ty(t))
+        }
+        let fields: str = match v.fields {
+            .Unit => ""
+            .Positional(_) => "(${std.text.join(tys, ", ")})"
+            .Named(names) => {
+                let fs: Vec<str> = []
+                let n = std.num.min(names.len(), tys.len())
+                for i in 0..n {
+                    fs.push("${names[i]}: ${tys[i]}")
+                }
+                "(${std.text.join(fs, ", ")})"
+            }
+        }
+        p.out.push("\n  ${v.name}$fields")
+    }
+    p.out.push("\n}\n")
+}
+
+priv fn Printer.ty(p: Printer, ty: emela.core.TypeId) -> str {
+    type_name(p.m, p.m.types, ty)
+}
+
+priv fn Printer.local(mut p: Printer, l: emela.core.Local) -> str {
+    let n: u32 = match p.numbers.lookup(l) {
+        .Some(n) => n
+        .None => {
+            let next = p.numbers.len().to_u32()
+            p.numbers.insert(l, next)
+            next
+        }
+    }
+    "${p.m.locals[l.index()].hint}%$n"
+}
+
+/// A local where it is bound, with its type.
+priv fn Printer.binder(mut p: Printer, l: emela.core.Local) -> str {
+    let name = p.local(l)
+    "$name: ${p.ty(p.m.locals[l.index()].ty)}"
+}
+
+/// Joins enum and variant names, as in `Shapes.Shape.Rect`.
+priv fn Printer.ctor_name(p: Printer, c: emela.core.CtorRef) -> str {
+    "${p.m.enums[c.enum_id.index()].name}.${p.m.enums[c.enum_id.index()].variants[c.variant].name}"
+}
+
+priv fn Printer.newline(mut p: Printer) {
+    p.out.push("\n")
+    for _ in 0..p.indent {
+        p.out.push("  ")
+    }
+}
+
+/// Prints as a block in `{` and `}`, with nested `let`s stacked vertically.
+priv fn Printer.braced(mut p: Printer, e: emela.core.Expr) {
+    p.out.push("{")
+    p.indent += 1
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { var, value, body } => {
+                p.newline()
+                let b = p.binder(var)
+                p.out.push("let $b = ")
+                p.expr(value)
+                continue(body)
+            }
+            _ => {
+                p.newline()
+                p.expr(cur)
+                break
+            }
+        }
+    }
+    p.indent -= 1
+    p.newline()
+    p.out.push("}")
+}
+
+/// `[A, B]` after a name; nothing without type arguments.
+priv fn Printer.ty_args(mut p: Printer, ty_args: [emela.core.TypeId]) {
+    if !ty_args.is_empty() {
+        let tys: Vec<str> = []
+        for t in ty_args {
+            tys.push(p.ty(t))
+        }
+        p.out.push("[${std.text.join(tys, ", ")}]")
+    }
+}
+
+priv fn Printer.exprs(mut p: Printer, es: [emela.core.Expr]) {
+    for i in 0..es.len() {
+        if i > 0 {
+            p.out.push(", ")
+        }
+        p.expr(es[i])
+    }
+}
+
+priv fn Printer.expr(mut p: Printer, e: emela.core.Expr) {
+    match e {
+        .Lit(lit) => p.out.push(lit_text(lit))
+        .Var(l) => {
+            let s = p.local(l)
+            p.out.push(s)
+        }
+        .Fn { f, ty_args } => {
+            let text: str = p.m.functions[f.index()].name.clone()
+            p.out.push(text)
+            p.ty_args(ty_args)
+        }
+        .Let { .. } => p.braced(e)
+        .Call { callee, args, fails, suspends } => {
+            match callee {
+                .Direct { f, ty_args } => {
+                    let text: str = p.m.functions[f.index()].name.clone()
+                    p.out.push(text)
+                    p.ty_args(ty_args)
+                }
+                // Calls to values parenthesize the callee to tell them from direct calls.
+                .Indirect(f) => {
+                    p.out.push("(")
+                    p.expr(f)
+                    p.out.push(")")
+                }
+                // An operation is written `handler.Effect#op`.
+                .Op { handler, effect, op, ty_args } => {
+                    p.atom(handler)
+                    let text: str = ".${p.m.effects[effect.index()].name}#${p.m.effects[effect.index()].ops[op].name}"
+                    p.out.push(text)
+                    p.ty_args(ty_args)
+                }
+            }
+            p.out.push("(")
+            p.exprs(args)
+            p.out.push(")")
+            if suspends {
+                p.out.push("!")
+            }
+            if fails {
+                p.out.push("?")
+            }
+        }
+        .Builtin { op, ty_args, args } => {
+            let text: str = "@${op.info().path()}"
+            p.out.push(text)
+            p.ty_args(ty_args)
+            p.out.push("(")
+            p.exprs(args)
+            p.out.push(")")
+        }
+        .Ctor { ctor, ty_args, args } => {
+            let text: str = p.ctor_name(ctor)
+            p.out.push(text)
+            p.ty_args(ty_args)
+            if args.is_empty() {
+                return
+            }
+            p.out.push("(")
+            let names: Option<Vec<str>> = match p.m.enums[ctor.enum_id.index()].variants[ctor.variant].fields {
+                .Named(names) => .Some(names.clone())
+                _ => .None
+            }
+            for i in 0..args.len() {
+                if i > 0 {
+                    p.out.push(", ")
+                }
+                if names is .Some(ns) && i < ns.len() {
+                    p.out.push("${ns[i]}: ")
+                }
+                p.expr(args[i])
+            }
+            p.out.push(")")
+        }
+        .Field { base, ctor, index } => {
+            p.atom(base)
+            // The index is what the IR holds; the name is added for readability if present.
+            match p.m.enums[ctor.enum_id.index()].variants[ctor.variant].fields {
+                .Named(names) if index < names.len() => p.out.push(".${names[index]}#$index")
+                _ => p.out.push(".#$index")
+            }
+        }
+        .Tuple(es) => {
+            p.out.push("(")
+            p.exprs(es)
+            p.out.push(")")
+        }
+        .List { elem, elems, tail } => {
+            p.out.push("[")
+            p.exprs(elems)
+            if tail is .Some(t) {
+                if !elems.is_empty() {
+                    p.out.push(", ")
+                }
+                p.out.push("..")
+                p.expr(t)
+            }
+            let text: str = "]: List[${p.ty(elem)}]"
+            p.out.push(text)
+        }
+        .If { cond, then, else_ } => {
+            p.out.push("if ")
+            p.expr(cond)
+            p.out.push(" ")
+            p.braced(then)
+            p.out.push(" else ")
+            p.braced(else_)
+        }
+        .Match { scrutinee, arms } => {
+            p.out.push("match ")
+            p.expr(scrutinee)
+            p.out.push(" {")
+            p.indent += 1
+            for arm in arms {
+                p.newline()
+                p.arm(arm)
+            }
+            p.indent -= 1
+            p.newline()
+            p.out.push("}")
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            // Always parenthesize binary operations so precedence cannot be misread.
+            p.out.push("(")
+            p.expr(lhs)
+            p.out.push(" ${bin_op(op)}[${op_ty(ty)}] ")
+            p.expr(rhs)
+            p.out.push(")")
+        }
+        .Unary { op, ty, operand } => {
+            let o: str = match op {
+                .Neg => "-"
+                .Not => "!"
+            }
+            p.out.push("($o[${op_ty(ty)}] ")
+            p.expr(operand)
+            p.out.push(")")
+        }
+        .Lambda { params, ty, body, suspends } => {
+            let ps: Vec<str> = []
+            for l in params {
+                ps.push(p.binder(l))
+            }
+            if suspends {
+                p.out.push("suspend ")
+            }
+            p.out.push("fn(${std.text.join(ps, ", ")}) -> ")
+            // The parameters show whether it takes the evidence table; the flags are written only
+            // where the type says more than the lambda does.
+            match p.m.ty(ty) {
+                .Fn(f) => {
+                    let text: str = p.ty(f.ret)
+                    p.out.push(text)
+                    if f.fails {
+                        p.out.push(" fails")
+                    }
+                    if f.suspends && !suspends {
+                        p.out.push(" may_suspend")
+                    }
+                }
+                _ => {
+                    let text: str = "<not a function: ${p.ty(ty)}>"
+                    p.out.push(text)
+                }
+            }
+            p.out.push(" ")
+            p.braced(body)
+        }
+        .Concat(parts) => {
+            p.out.push("concat(")
+            for i in 0..parts.len() {
+                if i > 0 {
+                    p.out.push(", ")
+                }
+                match parts[i] {
+                    .Lit(s) => p.out.push(rsfmt.debug_str(s))
+                    .Value(x, ty) => {
+                        p.expr(x)
+                        let text: str = " as ${p.ty(ty)}"
+                        p.out.push(text)
+                    }
+                }
+            }
+            p.out.push(")")
+        }
+        .Loop { vars, inits, body } => {
+            p.out.push("loop(")
+            let n = std.num.min(vars.len(), inits.len())
+            for i in 0..n {
+                if i > 0 {
+                    p.out.push(", ")
+                }
+                let b = p.binder(vars[i])
+                p.out.push("$b = ")
+                p.expr(inits[i])
+            }
+            p.out.push(") ")
+            p.braced(body)
+        }
+        .Recur(args) => {
+            p.out.push("recur(")
+            p.exprs(args)
+            p.out.push(")")
+        }
+        .Assert(a) => {
+            p.out.push("assert(")
+            match a.cond {
+                .Compare { op, op_ty: oty, ty, lhs, rhs } => {
+                    p.expr(lhs)
+                    p.out.push(" ${bin_op(op)}[${op_ty(oty)}] ")
+                    p.expr(rhs)
+                    let text: str = ", ty: ${p.ty(ty)}"
+                    p.out.push(text)
+                }
+                .Shown { cond, op, ty, lhs, rhs } => {
+                    p.expr(cond)
+                    p.out.push(", shows ")
+                    p.expr(lhs)
+                    p.out.push(" ${bin_op(op)} ")
+                    p.expr(rhs)
+                    let text: str = ", ty: ${p.ty(ty)}"
+                    p.out.push(text)
+                }
+                .Bool(x) => p.expr(x)
+            }
+            p.out.push(", text: ${rsfmt.debug_str(a.text)}")
+            if a.location is .Some(location) {
+                p.out.push(", at: ${rsfmt.debug_str(location)}")
+            }
+            p.out.push(")")
+        }
+        .Fail(x) => {
+            p.out.push("fail ")
+            p.expr(x)
+        }
+        .Escape { body, arms } => {
+            p.braced(body)
+            p.out.push(" escape {")
+            p.indent += 1
+            for arm in arms {
+                p.newline()
+                p.arm(arm)
+            }
+            p.indent -= 1
+            p.newline()
+            p.out.push("}")
+        }
+        .Use { ctx, effect } => {
+            let text: str = "use[${p.m.effects[effect.index()].name}]("
+            p.out.push(text)
+            p.expr(ctx)
+            p.out.push(")")
+        }
+        .Provide { base, bindings } => {
+            p.out.push("provide(")
+            if base is .Some(b) {
+                p.expr(b)
+            }
+            p.out.push(";")
+            for b in bindings {
+                let text: str = " ${p.m.effects[b.0.index()].name} = "
+                p.out.push(text)
+                p.expr(b.1)
+            }
+            p.out.push(")")
+        }
+        .Handler { name, effect, ops } => {
+            let text: str = "handler $name: ${p.m.effects[effect.index()].name} {"
+            p.out.push(text)
+            p.indent += 1
+            let def_ops = p.m.effects[effect.index()].ops.clone()
+            let n = std.num.min(def_ops.len(), ops.len())
+            for i in 0..n {
+                p.newline()
+                p.out.push("${def_ops[i].name}: ")
+                p.expr(ops[i])
+            }
+            p.indent -= 1
+            p.newline()
+            p.out.push("}")
+        }
+        .With { binds, body } => {
+            p.out.push("with {")
+            p.indent += 1
+            for b in binds {
+                p.newline()
+                let binder = p.binder(b.var)
+                p.out.push("let $binder = ")
+                p.expr(b.value)
+                if b.release is .Some(r) {
+                    let kind: str = if r.mark { "release" } else { "cleanup" }
+                    p.out.push(" $kind ${r.handler} ")
+                    p.braced(r.body)
+                }
+            }
+            p.indent -= 1
+            p.newline()
+            p.out.push("} ")
+            p.braced(body)
+        }
+        .Fiber { op, args } => {
+            let text: str = "fiber#${op.name()}"
+            p.out.push(text)
+            match op {
+                .Scope { background: true, .. } => p.out.push("[background]")
+                .Attempt { exit, .. } => {
+                    let text: str = "[${p.m.enums[exit.index()].name}]"
+                    p.out.push(text)
+                }
+                .CauseKind { kind } => {
+                    let text: str = "[${p.m.enums[kind.index()].name}]"
+                    p.out.push(text)
+                }
+                _ => {}
+            }
+            p.out.push("(")
+            p.exprs(args)
+            p.out.push(")")
+            if op.suspends() {
+                p.out.push("!")
+            }
+            if op.fails() {
+                p.out.push("?")
+            }
+        }
+    }
+}
+
+/// The left side of a field access. Anything but variables, functions and literals is
+/// parenthesized.
+priv fn Printer.atom(mut p: Printer, e: emela.core.Expr) {
+    match e {
+        .Var(_) | .Fn { .. } | .Lit(_) => p.expr(e)
+        _ => {
+            p.out.push("(")
+            p.expr(e)
+            p.out.push(")")
+        }
+    }
+}
+
+priv fn Printer.arm(mut p: Printer, arm: emela.core.Arm) {
+    let pat = p.pat(arm.pat)
+    p.out.push(pat)
+    if arm.guard is .Some(g) {
+        p.out.push(" if ")
+        p.expr(g)
+    }
+    p.out.push(" -> ")
+    p.expr(arm.body)
+}
+
+priv fn Printer.pats(mut p: Printer, ps: [emela.core.Pat]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in ps {
+        out.push(p.pat(x))
+    }
+    out
+}
+
+priv fn Printer.pat(mut p: Printer, pat: emela.core.Pat) -> str {
+    match pat {
+        .Wild => "_"
+        .Bind(l) => p.local(l)
+        .Lit(lit) => lit_text(lit)
+        .Ctor { ctor, fields } => {
+            let name = p.ctor_name(ctor)
+            if fields.is_empty() {
+                return name
+            }
+            let fs = p.pats(fields)
+            let shown: Vec<str> = match p.m.enums[ctor.enum_id.index()].variants[ctor.variant].fields {
+                .Named(names) => {
+                    let out: Vec<str> = []
+                    let n = std.num.min(names.len(), fs.len())
+                    for i in 0..n {
+                        out.push("${names[i]}: ${fs[i]}")
+                    }
+                    out
+                }
+                _ => fs
+            }
+            "$name(${std.text.join(shown, ", ")})"
+        }
+        .Tuple(ps) => "(${std.text.join(p.pats(ps), ", ")})"
+        .List { elems, rest } => {
+            let ps = p.pats(elems)
+            if rest is .Some(r) {
+                ps.push("..${p.pat(r)}")
+            }
+            "[${std.text.join(ps, ", ")}]"
+        }
+    }
+}
+
+/// The type as the dump writes it. `types` is the module's table or an extension of it (the
+/// table of a [[emela.core.Typer]]).
+pub fn type_name<S: emela.core.TypeStore>(m: emela.core.Module, types: S, ty: emela.core.TypeId) -> str {
+    match S.type_at(types, ty) {
+        .Int => "Int"
+        .Int64 => "Int64"
+        .UInt8 => "UInt8"
+        .UInt => "UInt"
+        .UInt64 => "UInt64"
+        .Float => "Float"
+        .Bool => "Bool"
+        .String => "String"
+        .Bytes => "Bytes"
+        .Array(t) => "Array[${type_name(m, types, t)}]"
+        .Unit => "()"
+        .Never => "Never"
+        .Tuple(ts) => "(${type_list(m, types, ts)})"
+        .List(t) => "List[${type_name(m, types, t)}]"
+        .Enum(id, ts) => {
+            if ts.is_empty() {
+                m.enums[id.index()].name.clone()
+            } else {
+                "${m.enums[id.index()].name}[${type_list(m, types, ts)}]"
+            }
+        }
+        .Param(i) => param_name(i)
+        .Fn(f) => {
+            let s = "fn(${type_list(m, types, f.params)}) -> ${type_name(m, types, f.ret)}"
+            if f.fails {
+                s.push(" fails")
+            }
+            if f.suspends {
+                s.push(" suspends")
+            }
+            if f.ev {
+                s.push(" ev")
+            }
+            if f.sets is .Some(sets) {
+                s.push(" (E ${type_name(m, types, sets.errors)}, R ${type_name(m, types, sets.effects)})")
+            }
+            s
+        }
+        // `{ev, suspends, C}`: the flags, then the set type parameters.
+        .Set(set) => {
+            let parts: Vec<str> = []
+            if set.fails {
+                parts.push("fails")
+            }
+            if set.suspends {
+                parts.push("suspends")
+            }
+            if set.ev {
+                parts.push("ev")
+            }
+            for x in set.params {
+                parts.push(type_name(m, types, x))
+            }
+            "{${std.text.join(parts, ", ")}}"
+        }
+        .Handler(e) => "handler ${m.effects[e.index()].name}"
+        .Evidence => "evidence"
+        .Cell(t) => "cell ${type_name(m, types, t)}"
+        .FiberScope => "fiber_scope"
+        .Any => "any"
+    }
+}
+
+priv fn type_list<S: emela.core.TypeStore>(m: emela.core.Module, types: S, ts: [emela.core.TypeId]) -> str {
+    let names: Vec<str> = []
+    for t in ts {
+        names.push(type_name(m, types, t))
+    }
+    std.text.join(names, ", ")
+}
+
+/// Named `A`, `B`, ….
+priv fn param_name(i: u64) -> str {
+    let b: u8 = 'A'
+    let s = ""
+    s.push(std.text.from_utf8([b + i.to_u8()]) ?? "?")
+    s
+}
+
+/// Int64 gets an `i64` suffix and the unsigned types `u8`, `u32` and `u64`, and Float always has
+/// a decimal point or exponent. Bool is an IR builtin, so it prints as `true`, not Emela's
+/// `True`.
+pub fn lit_text(lit: emela.core.Lit) -> str {
+    match lit {
+        .Int(n) => "$n"
+        .Int64(n) => "${n}i64"
+        .UInt8(n) => "${n}u8"
+        .UInt(n) => "${n}u32"
+        .UInt64(n) => "${n}u64"
+        .Float(x) => {
+            let s = ""
+            s.push_f64_shortest(x)
+            s
+        }
+        .Bool(b) => if b { "true" } else { "false" }
+        .String(s) => rsfmt.debug_str(s)
+        .Unit => "()"
+    }
+}
+
+pub fn bin_op(op: emela.core.BinOp) -> str {
+    match op {
+        .Add => "+"
+        .Sub => "-"
+        .Mul => "*"
+        .Div => "/"
+        .Rem => "%"
+        .Eq => "=="
+        .Ne => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        .And => "&&"
+        .Or => "||"
+    }
+}
+
+pub fn op_ty(ty: emela.core.OpTy) -> str {
+    match ty {
+        .Int => "Int"
+        .Int64 => "Int64"
+        .UInt8 => "UInt8"
+        .UInt => "UInt"
+        .UInt64 => "UInt64"
+        .Float => "Float"
+        .Bool => "Bool"
+        .String => "String"
+        .Structural => "Structural"
+    }
+}
+
+/// `"console.log"`, `"env", "sin"`, `bundled "std/clock.mjs", "now"`, `file "/app/x.mjs", "f"`.
+priv fn host_ref(host: emela.core.HostRef) -> str {
+    match host {
+        .Global(name) => rsfmt.debug_str(name)
+        .Import { module, name } => {
+            let m: str = match module {
+                .Named(x) => rsfmt.debug_str(x)
+                .File(path) => "file ${rsfmt.debug_str(path)}"
+                .Bundled(path) => "bundled ${rsfmt.debug_str(path)}"
+            }
+            "$m, ${rsfmt.debug_str(name)}"
+        }
+    }
+}
+
+namespace emela.core
+
+/// Renders the module as text ([[emela.core.ir.dump.dump]]; `emela_core::dump` in Rust).
+pub fn dump(m: Module) -> str {
+    emela.core.ir.dump.dump(m)
+}
+
+/// The type as the dump writes it ([[emela.core.ir.dump.type_name]]).
+pub fn type_name<S: TypeStore>(m: Module, types: S, ty: TypeId) -> str {
+    emela.core.ir.dump.type_name(m, types, ty)
+}
