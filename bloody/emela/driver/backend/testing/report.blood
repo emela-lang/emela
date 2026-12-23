@@ -141,7 +141,12 @@ pub fn runs_in_agent() -> bool needs { std.sys.Env } {
 /// Writes results with a [[emela.driver.Reporter]] as the test runner reports them (the Rust
 /// `report::Display`), to [[std.sys.Stdio]]'s standard output. Write errors are ignored: a closed
 /// stdout does not change which tests pass.
-pub struct TestDisplay {
+///
+/// It gets [[emela.driver.TestDisplay.start]], then the results, then either
+/// [[emela.driver.TestDisplay.finish]] with the report or, when the run fails with a diagnostic,
+/// [[emela.driver.TestDisplay.abandon]]. It is linear, so a path that forgets the summary does not
+/// compile (Rust drops its `Display` at the end of the scope, which says nothing).
+pub linear struct TestDisplay {
     priv reporter: Reporter
     /// Only for [[emela.driver.Reporter.Pretty]].
     priv color: bool
@@ -221,8 +226,8 @@ pub fn TestDisplay.result(mut d: TestDisplay, result: TestResult) needs { std.sy
     }
 }
 
-/// Called once after the last result.
-pub fn TestDisplay.finish(mut d: TestDisplay, report: TestReport) needs { std.sys.Clock, std.sys.Stdio } {
+/// Called once after the last result: writes the summary and ends the display.
+pub fn TestDisplay.finish(move d: TestDisplay, report: TestReport) needs { std.sys.Clock, std.sys.Stdio } {
     match d.reporter {
         .Plain => report_write(report_summary(report))
         .Pretty => report_write(d.pretty_summary(report))
@@ -231,6 +236,18 @@ pub fn TestDisplay.finish(mut d: TestDisplay, report: TestReport) needs { std.sy
             report_write("$blank${report_summary_line(report)}")
         }
     }
+    d.close()
+}
+
+/// Ends the display without a summary, when the run failed with a diagnostic (the program could
+/// not be started, it ran out of time, or its output could not be read). What was written so far
+/// stays; nothing more is written.
+pub fn TestDisplay.abandon(move d: TestDisplay) {
+    d.close()
+}
+
+priv fn TestDisplay.close(move d: TestDisplay) {
+    let TestDisplay { reporter: _, color: _, output: _, failures: _, width: _, started: _, last: _ } = d
 }
 
 /// `   ✓ <name>  <time>ms`, the name padded to the width of the longest.

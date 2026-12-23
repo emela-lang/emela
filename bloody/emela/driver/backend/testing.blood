@@ -269,10 +269,11 @@ pub fn r#test<F: Frontend<TestModule>>(input: Input, mut frontend: F, options: T
     match ran {
         .Ok(run) => {
             let report = TestReport { results: run.results.clone(), filtered_out: p.filtered_out, stderr: run.stderr.clone() }
-            display.finish(report)
+            TestDisplay.finish(move display, report)
             Tested { analysis, report: .Some(report) }
         }
         .Err(d) => {
+            TestDisplay.abandon(move display)
             analysis.diagnostics.push(d.clone())
             Tested { analysis, report: .None }
         }

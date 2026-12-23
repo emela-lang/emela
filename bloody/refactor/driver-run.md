@@ -19,9 +19,13 @@ Left for the refactoring pass:
   self > 0` would rule out a zero budget, which `std.sys.Command` reads as "no budget".
 - `run.blood`, `exit_code` returns `i32`; a refined type (`0..=255` or `128 + signal`) would state
   what codes the runner reports.
-- `backend/testing/report.blood`, `TestDisplay` must get `start`, then results, then `finish`
-  exactly once; a `linear struct` consumed by `finish` would make a forgotten summary a compile
-  error.
+- Done: `backend/testing/report.blood`, `TestDisplay` is a `linear struct` consumed by
+  `finish(move d, report)`, or by `abandon(move d)` on the path where the run fails with a
+  diagnostic (the Rust `Display` is dropped there without a summary). A path that forgets either
+  does not compile. `start` is still a plain `mut` call: the display is made before
+  `testing_run` spawns the child and started only once the child runs, so folding `start` into
+  the constructor would mean returning the display from `testing_run` and consuming it before each
+  of its `fail`s.
 - `backend/testing/report.blood`, `Reporter.detect(in_agent: bool, stdout_is_terminal: bool)`
   keeps the Rust signature (the runtime tests call it with two literals); a struct of the two facts
   would satisfy the `bool_param_flag` lint advice.
