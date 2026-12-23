@@ -297,5 +297,62 @@ pub fn render_signatures(src: str, show_labels: bool, include: (emela.resolve.hi
     out
 }
 
-// TODO(render_bodies): `render_bodies`, `render_bodies_recovering` and `render_resolved_bodies`
-// go here once `check_program` is ported.
+/// Type-checks the whole program for `main.emel` and renders each fn's declared type, its local
+/// variables' types, and the type diagnostics as [[emela.types.tests.common.write_diagnostics]]
+/// writes them: those without a span, then those of `main.emel` in source order.
+pub fn render_bodies(src: str) -> str needs { std.sys.Fs } {
+    let (program, module, resolve_diagnostics) = resolve_main(src)
+    render_resolved_bodies(src, program, module, resolve_diagnostics)
+}
+
+/// [[emela.types.tests.common.render_bodies]] for a `main.emel` with syntax errors: the syntax
+/// errors come first, each as its code, its line and byte column, and the source it points at;
+/// then the bodies of the tree the parser recovered.
+pub fn render_bodies_recovering(src: str) -> str needs { std.sys.Fs } {
+    let r = resolve_sources(src, [])
+    let out = ""
+    for d in r.syntax {
+        let start = d.range.start.to_u64()
+        let before: str = src[0..start].clone()
+        let line: u64 = 1
+        let line_start: u64 = 0
+        for i in 0..before.len() {
+            if before.byte(i) == '\n' {
+                line += 1
+                line_start = i + 1
+            }
+        }
+        let column = before.len() - line_start + 1
+        let text: str = src[start..d.range.end.to_u64()].clone()
+        out.push("syntax: ${d.code.as_str()} $line:$column `$text`\n")
+    }
+    out.push(render_resolved_bodies(src, r.program, r.main, r.diagnostics))
+    out
+}
+
+priv fn render_resolved_bodies(src: str, program: emela.resolve.hir.Program, module: emela.resolve.ModuleId, resolve_diagnostics: Vec<emela.resolve.Diagnostic>) -> str {
+    let types = emela.types.check_program(program)
+    let out = ""
+    for def in program.defs.ids() {
+        let data = program.def(def)
+        if data.module != emela.resolve.hir.DefModule.Source(module) || data.kind != .Fn {
+            continue
+        }
+        match types.sigs.get(def) {
+            .Some(sig) => out.push("${data.name}: ${sig.scheme.display(types.ty_table.cons)}\n")
+            .None => out.push("${data.name}: <no type>\n")
+        }
+        for local in types.locals.ids() {
+            if types.local_owner.get(local) == .Some(def) {
+                if types.locals.get_view(local) is .Some(ty) {
+                    out.push("  ${program.local(local).name}: ${ty.display(types.ty_table.cons)}\n")
+                }
+            }
+        }
+    }
+    for d in resolve_diagnostics {
+        out.push("resolve: $d\n")
+    }
+    write_diagnostics(mut out, src, types.ty_table.cons, types.diags, module)
+    out
+}
