@@ -1,0 +1,174 @@
+/// The tests of `src/opt/reduce/eta.rs`.
+namespace emela.core.opt.reduce.eta
+
+/// The type of a function value of the language, which takes the evidence table.
+priv fn value_type(mut m: emela.core.Module, move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> emela.core.TypeId {
+    m.func(emela.core.FnType { ev: true, ..emela.core.FnType.pure(move params, ret) })
+}
+
+/// A module with `f`, an `Int` → `Int` function whose body is `x`, and `main`, whose body is
+/// the lambda `|x| f(x)`. `fails` sets whether `f` may fail. Returns the module and `main`.
+priv fn wrapper_module(fails: bool) -> (emela.core.Module, emela.core.FnId) {
+    let m = emela.core.Module.new()
+    let f = m.declare("f", false)
+    let p = m.local("x", emela.core.TypeId.INT)
+    m.define(f, [p], emela.core.TypeId.INT, emela.core.Expr.Var(p))
+    m.functions[f.index()].fails = fails
+
+    let main = m.declare("main", true)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let ty = value_type(mut m, [emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let body = emela.core.Expr.Lambda {
+        params: [x, ev]
+        ty
+        body: .Call { callee: .Direct { f, ty_args: [] }, args: [.Var(x)], fails: false, suspends: false }
+        suspends: false
+    }
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    (m, main)
+}
+
+/// An exact match reduces the wrapper to the function value.
+test "an_exact_type_reduces" {
+    let (m, main) = wrapper_module(false)
+    let stats = eta(mut m)
+    assert stats.applied == 1
+    assert stats.deopt == 0
+    assert m.functions[main.index()].body is .Fn { .. }
+}
+
+/// `verify` accepts a wider function type, but the value's type decides the calling convention
+/// (`fails`), so a lambda whose type says it cannot fail is left alone when `f` can.
+test "a_type_that_only_matches_up_to_compatibility_does_not_reduce" {
+    let (m, main) = wrapper_module(true)
+    let stats = eta(mut m)
+    assert stats.applied == 0
+    assert stats.deopt == 1
+    assert m.functions[main.index()].body is .Lambda { .. }
+}
+
+/// A call through a local of exactly the lambda's non-suspending type reduces to the local.
+test "indirect_through_a_local_reduces" {
+    let m = emela.core.Module.new()
+    let main = m.declare("main", true)
+    let ty = m.func(emela.core.FnType.pure([emela.core.TypeId.INT], emela.core.TypeId.INT))
+    let g = m.local("g", ty)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let body = emela.core.Expr.Lambda {
+        params: [x]
+        ty
+        body: .Call { callee: .Indirect(.Var(g)), args: [.Var(x)], fails: false, suspends: false }
+        suspends: false
+    }
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    let stats = eta(mut m)
+    assert stats.applied == 1
+    assert m.functions[main.index()].body == emela.core.Expr.Var(g)
+}
+
+/// A call through anything but a local (here a nested lambda) is left alone.
+test "indirect_through_anything_else_does_not_reduce" {
+    let m = emela.core.Module.new()
+    let main = m.declare("main", true)
+    let ty = m.func(emela.core.FnType.pure([emela.core.TypeId.INT], emela.core.TypeId.INT))
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let inner = emela.core.Expr.Lambda { params: [y], ty, body: .Var(y), suspends: false }
+    let body = emela.core.Expr.Lambda {
+        params: [x]
+        ty
+        body: .Call { callee: .Indirect(inner), args: [.Var(x)], fails: false, suspends: false }
+        suspends: false
+    }
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    let stats = eta(mut m)
+    assert stats.applied == 0
+    assert stats.deopt == 1
+}
+
+/// A suspending lambda is a suspension point of its own; its value is not the callee's.
+test "a_suspending_lambda_does_not_reduce" {
+    let (m, main) = wrapper_module(false)
+    let old = m.functions[main.index()].body.take()
+    let .Lambda { params, ty, body, .. } = old else {
+        assert false
+        return
+    }
+    m.functions[main.index()].body = .Lambda { params, ty, body, suspends: true }
+    let stats = eta(mut m)
+    assert stats.applied == 0
+    assert stats.deopt == 1
+    assert m.functions[main.index()].body is .Lambda { .. }
+}
+
+/// A lambda whose type does not take the evidence table its parameters end with, or whose
+/// type has set type parameters, is left alone.
+test "ev_and_sets_do_not_reduce" {
+    let sets = emela.core.FnSets { errors: emela.core.TypeId.UNIT, effects: emela.core.TypeId.UNIT }
+    let cases: Vec<(bool, Option<emela.core.FnSets>)> = [(false, .None), (true, .Some(sets))]
+    for c in cases {
+        let (ev, sets) = c
+        let (m, main) = wrapper_module(false)
+        let ty = value_type(mut m, [emela.core.TypeId.INT], emela.core.TypeId.INT)
+        let ft: emela.core.FnType = match m.ty(ty) {
+            .Fn(ft) => ft.clone()
+            _ => {
+                assert false
+                return
+            }
+        }
+        let ty = m.func(emela.core.FnType { ev, sets, ..ft })
+        let old = m.functions[main.index()].body.take()
+        let .Lambda { params, body, suspends, .. } = old else {
+            assert false
+            return
+        }
+        m.functions[main.index()].body = .Lambda { params, ty, body, suspends }
+        let stats = eta(mut m)
+        assert stats.applied == 0
+        assert stats.deopt == 1
+    }
+}
+
+/// The module of `a_direct_callee_with_ty_args_must_instantiate_exactly`: `f[A](x: A) -> A` and
+/// `main`, whose body is `|x, ev| f[ty_args](x)`.
+priv fn ty_args_module(move ty_args: Vec<emela.core.TypeId>) -> (emela.core.Module, emela.core.FnId) {
+    let m = emela.core.Module.new()
+    let param = m.intern(emela.core.Type.Param(0))
+    let f = m.declare("f", false)
+    let p = m.local("x", param)
+    m.define(f, [p], param, emela.core.Expr.Var(p))
+    m.functions[f.index()].type_params = 1
+
+    let main = m.declare("main", true)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let ty = value_type(mut m, [emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let body = emela.core.Expr.Lambda {
+        params: [x, ev]
+        ty
+        body: .Call { callee: .Direct { f, ty_args }, args: [.Var(x)], fails: false, suspends: false }
+        suspends: false
+    }
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    (m, main)
+}
+
+/// A direct callee with type parameters must be instantiated exactly as the lambda's type
+/// says: `f[Int](x)` reduces when it instantiates to the lambda's type, and a call with the
+/// wrong number of type arguments is left alone.
+test "a_direct_callee_with_ty_args_must_instantiate_exactly" {
+    let (m, main) = ty_args_module([emela.core.TypeId.INT])
+    let stats = eta(mut m)
+    assert stats.applied == 1
+    assert stats.deopt == 0
+    let want: Vec<emela.core.TypeId> = [emela.core.TypeId.INT]
+    assert m.functions[main.index()].body is .Fn { ty_args, .. } && ty_args == want
+
+    let (m, main) = ty_args_module([])
+    let stats = eta(mut m)
+    assert stats.applied == 0
+    assert stats.deopt == 1
+    assert m.functions[main.index()].body is .Lambda { .. }
+}

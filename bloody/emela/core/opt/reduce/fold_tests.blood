@@ -1,0 +1,96 @@
+/// The tests of `src/opt/reduce/fold.rs`.
+namespace emela.core.opt.reduce.fold
+
+priv fn binary(op: emela.core.BinOp, ty: emela.core.OpTy, move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    .Binary { op, ty, lhs, rhs }
+}
+
+priv fn unary(op: emela.core.UnOp, ty: emela.core.OpTy, move operand: emela.core.Expr) -> emela.core.Expr {
+    .Unary { op, ty, operand }
+}
+
+/// The minimum divided by `-1` wraps to the minimum, as `i32::wrapping_div` says.
+test "the_int_minimum_divided_by_negative_one_wraps" {
+    let e = binary(.Div, .Int, emela.core.build.int(std.i32.MIN), emela.core.build.int(-1))
+    assert fold_expr(e) == Outcome.Folded(.Lit(.Int(std.i32.MIN)))
+}
+
+/// The same for Int64.
+test "the_int64_minimum_divided_by_negative_one_wraps" {
+    let e = binary(.Div, .Int64, emela.core.build.int64(std.i64.MIN), emela.core.build.int64(-1))
+    assert fold_expr(e) == Outcome.Folded(.Lit(.Int64(std.i64.MIN)))
+}
+
+/// Zero divisors are a defect, not a value: the node stays and the site is a deopt.
+test "a_zero_divisor_is_a_deopt" {
+    let ops: Vec<emela.core.BinOp> = [.Div, .Rem]
+    for op in ops {
+        let e = binary(op, .Int, emela.core.build.int(1), emela.core.build.int(0))
+        assert fold_expr(e) == Outcome.Deopt
+        let e = binary(op, .Int64, emela.core.build.int64(1), emela.core.build.int64(0))
+        assert fold_expr(e) == Outcome.Deopt
+    }
+}
+
+/// `Int64` comparisons fold to a Bool literal, like the `Int` ones.
+test "int64_comparisons_fold" {
+    let cases: Vec<(emela.core.BinOp, i64, i64, bool)> = [
+        (.Lt, 1, 2, true),
+        (.Le, 2, 2, true),
+        (.Gt, 1, 2, false),
+        (.Ge, 2, 3, false),
+        (.Eq, 3, 3, true),
+        (.Ne, 3, 3, false),
+    ]
+    for c in cases {
+        let (op, a, b, expected) = c
+        let e = binary(op, .Int64, emela.core.build.int64(a), emela.core.build.int64(b))
+        assert fold_expr(e) == Outcome.Folded(.Lit(.Bool(expected)))
+    }
+}
+
+/// Bool has no ordering: only `Eq` and `Ne` are folded.
+test "bool_has_only_equality_comparisons" {
+    let e = binary(.Eq, .Bool, emela.core.build.bool(true), emela.core.build.bool(false))
+    assert fold_expr(e) == Outcome.Folded(.Lit(.Bool(false)))
+    let ops: Vec<emela.core.BinOp> = [.Lt, .Le, .Gt, .Ge]
+    for op in ops {
+        let e = binary(op, .Bool, emela.core.build.bool(true), emela.core.build.bool(false))
+        assert fold_expr(e) == Outcome.Keep
+    }
+}
+
+/// Float arithmetic is not a candidate, but a Float sign flip is exact.
+test "float_arithmetic_is_not_folded_and_negation_is" {
+    let add = binary(.Add, .Float, emela.core.build.float(1.5), emela.core.build.float(2.5))
+    assert fold_expr(add) == Outcome.Keep
+    let neg = unary(.Neg, .Float, emela.core.build.float(0.0))
+    let .Folded(.Lit(.Float(v))) = fold_expr(neg) else {
+        assert false
+        return
+    }
+    assert v == 0.0
+    assert v.to_bits() & std.f64.SIGN != 0
+}
+
+/// The unsigned types wrap modulo 2^n and divide and compare as unsigned (`[fn.operator]`).
+test "unsigned_arithmetic_wraps_and_compares_as_unsigned" {
+    let cases: Vec<(emela.core.Expr, emela.core.Lit)> = [
+        (binary(.Add, .UInt8, emela.core.build.uint8(250), emela.core.build.uint8(10)), .UInt8(4)),
+        (binary(.Sub, .UInt8, emela.core.build.uint8(0), emela.core.build.uint8(1)), .UInt8(255)),
+        (binary(.Mul, .UInt, emela.core.build.uint(3_000_000_000), emela.core.build.uint(3)), .UInt(410_065_408)),
+        (binary(.Div, .UInt, emela.core.build.uint(std.u32.MAX), emela.core.build.uint(3)), .UInt(1_431_655_765)),
+        (binary(.Sub, .UInt64, emela.core.build.uint64(0), emela.core.build.uint64(1)), .UInt64(std.u64.MAX)),
+        (binary(.Rem, .UInt64, emela.core.build.uint64(std.u64.MAX), emela.core.build.uint64(10)), .UInt64(5)),
+        (binary(.Gt, .UInt, emela.core.build.uint(2_147_483_648), emela.core.build.uint(1)), .Bool(true)),
+        (binary(.Lt, .UInt64, emela.core.build.uint64(std.u64.MAX), emela.core.build.uint64(1)), .Bool(false)),
+    ]
+    for c in cases {
+        assert fold_expr(c.0) == Outcome.Folded(.Lit(c.1.clone()))
+    }
+    let ops: Vec<emela.core.BinOp> = [.Div, .Rem]
+    for op in ops {
+        let e = binary(op, .UInt, emela.core.build.uint(1), emela.core.build.uint(0))
+        assert fold_expr(e) == Outcome.Deopt
+    }
+}
