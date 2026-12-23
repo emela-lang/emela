@@ -1,0 +1,249 @@
+/// The import graph: resolves import targets, finds cycles, and returns the dependency order.
+///
+/// Cycles are found with Tarjan's strongly connected components. One diagnostic is reported per
+/// component, so every cycle is reported.
+namespace emela.resolve
+
+/// For `import A.B.{x, Y}`, `path` is `A.B`. The list of imported names is not handled here.
+@derive(Eq)
+pub struct Import {
+    pub path: ModuleName
+    pub range: cst.TextRange
+}
+
+@derive(Copy, Eq)
+pub struct ImportEdge {
+    pub target: ModuleId
+    pub range: cst.TextRange
+}
+
+pub struct ImportGraph {
+    priv edges: ArenaMap<ModuleId, Vec<ImportEdge>>
+    priv order: Option<Vec<ModuleId>>
+}
+
+/// In source order.
+pub fn ImportGraph.imports(g: ImportGraph, module: ModuleId) -> Vec<ImportEdge> {
+    match g.edges.get_view(module) {
+        .Some(edges) => edges.to_owned()
+        .None => []
+    }
+}
+
+/// Dependency order (imported modules first), or `.None` if there is a cycle. Used to order
+/// type checking. Imports of undefined modules are not edges, so they do not withhold the
+/// order.
+pub fn ImportGraph.order(g: ImportGraph) -> Option<Vec<ModuleId>> {
+    g.order.clone()
+}
+
+/// The graph and diagnostics of [[emela.resolve.build_import_graph]].
+pub struct BuiltGraph {
+    pub graph: ImportGraph
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// Collects all diagnostics. Modules missing from `imports` are treated as importing nothing.
+pub fn build_import_graph(modules: ModuleMap, imports: ArenaMap<ModuleId, Vec<Import>>) -> BuiltGraph {
+    let diagnostics: Vec<Diagnostic> = []
+    let edges: ArenaMap<ModuleId, Vec<ImportEdge>> = ArenaMap.new()
+    for id in modules.ids() {
+        let resolved: Vec<ImportEdge> = []
+        if imports.get_view(id) is .Some(list) {
+            for k in 0..list.len() {
+                let import = list[k]
+                match modules.lookup_from(id, import.path) {
+                    .Some(target) => resolved.push(ImportEdge { target, range: import.range })
+                    .None => {
+                        let kind: DiagnosticKind = if modules.is_test_only(id, import.path) {
+                            .TestOnlyModule { name: import.path.clone() }
+                        } else {
+                            .UndefinedModule { name: import.path.clone() }
+                        }
+                        diagnostics.push(Diagnostic { file: modules.file(id), range: .Some(import.range), kind })
+                    }
+                }
+            }
+        }
+        edges.insert(id, resolved)
+    }
+    let graph = ImportGraph { edges, order: .None }
+    let components = tarjan(modules, graph)
+    let has_cycle = false
+    for component in components {
+        if cycle_diagnostic(modules, graph, component) is .Some(d) {
+            has_cycle = true
+            diagnostics.push(d)
+        }
+    }
+    // Sort diagnostics by module; Tarjan's output is in dependency order, which reads poorly.
+    diagnostics.sort_by { a, b => emela.resolve.path.compare(a.file, b.file) }
+    if !has_cycle {
+        // Tarjan closes the components depended on first, so this is already dependency order.
+        let order: Vec<ModuleId> = []
+        for component in components {
+            for id in component {
+                order.push(id)
+            }
+        }
+        graph.order = .Some(order)
+    }
+    BuiltGraph { graph, diagnostics }
+}
+
+@derive(Copy)
+priv struct NodeState {
+    index: u64
+    lowlink: u64
+    on_stack: bool
+}
+
+@derive(Copy)
+priv struct Work {
+    node: ModuleId
+    /// The index of the next edge to visit.
+    edge: u64
+}
+
+/// Strongly connected components in dependency order (imported modules first). Written without
+/// recursion so that deep import chains cannot overflow the stack.
+priv fn tarjan(modules: ModuleMap, graph: ImportGraph) -> Vec<Vec<ModuleId>> {
+    let state: Vec<Option<NodeState>> = []
+    for _ in 0..modules.len() {
+        state.push(.None)
+    }
+    let stack: Vec<ModuleId> = []
+    let components: Vec<Vec<ModuleId>> = []
+    let next_index: u64 = 0
+    for root in modules.ids() {
+        if state[root.index()].is_some() {
+            continue
+        }
+        let work: Vec<Work> = [Work { node: root, edge: 0 }]
+        while work.len() > 0 {
+            let top = work.len() - 1
+            let node = work[top].node
+            let edge = work[top].edge
+            if edge == 0 && state[node.index()].is_none() {
+                state[node.index()] = .Some(NodeState { index: next_index, lowlink: next_index, on_stack: true })
+                next_index += 1
+                stack.push(node)
+            }
+            let imports = graph.imports(node)
+            if edge < imports.len() {
+                work[top].edge = edge + 1
+                let target = imports[edge].target
+                match state[target.index()] {
+                    .None => work.push(Work { node: target, edge: 0 })
+                    .Some(t) => {
+                        if t.on_stack {
+                            let .Some(s) = state[node.index()] else {
+                                continue
+                            }
+                            state[node.index()] = .Some(NodeState { lowlink: std.num.min(s.lowlink, t.index), ..s })
+                        }
+                    }
+                }
+                continue
+            }
+            work.truncate(top)
+            let .Some(s) = state[node.index()] else {
+                continue
+            }
+            if work.len() > 0 {
+                let parent = work[work.len() - 1].node
+                if state[parent.index()] is .Some(p) {
+                    state[parent.index()] = .Some(NodeState { lowlink: std.num.min(p.lowlink, s.lowlink), ..p })
+                }
+            }
+            if s.lowlink == s.index {
+                let component: Vec<ModuleId> = []
+                while stack.len() > 0 {
+                    let member = stack[stack.len() - 1]
+                    stack.truncate(stack.len() - 1)
+                    if state[member.index()] is .Some(m) {
+                        state[member.index()] = .Some(NodeState { on_stack: false, ..m })
+                    }
+                    component.push(member)
+                    if member == node {
+                        break
+                    }
+                }
+                component.sort()
+                components.push(component)
+            }
+        }
+    }
+    components
+}
+
+/// A diagnostic if the component is a cycle, located at the first module's import of the next
+/// module.
+///
+/// When the component is not a simple cycle (it has extra edges), shows the shortest cycle
+/// through the first module.
+priv fn cycle_diagnostic(modules: ModuleMap, graph: ImportGraph, component: Vec<ModuleId>) -> Option<Diagnostic> {
+    if component.is_empty() {
+        return .None
+    }
+    let start = component[0]
+    let cycle: Vec<ModuleId> = []
+    if component.len() == 1 {
+        let self_import = false
+        for edge in graph.imports(start) {
+            if edge.target == start {
+                self_import = true
+            }
+        }
+        if !self_import {
+            return .None
+        }
+        cycle.push(start)
+    } else {
+        cycle = shortest_cycle(graph, component, start)
+    }
+    let next = if cycle.len() > 1 { cycle[1] } else { start }
+    let range: Option<cst.TextRange> = .None
+    for edge in graph.imports(start) {
+        if edge.target == next {
+            range = .Some(edge.range)
+            break
+        }
+    }
+    let names: Vec<ModuleName> = []
+    for id in cycle {
+        names.push(modules.name(id))
+    }
+    .Some(Diagnostic { file: modules.file(start), range, kind: .ImportCycle { modules: names } })
+}
+
+/// The shortest path from `start` back to `start` within the component (starting at `start` and
+/// ending just before returning).
+priv fn shortest_cycle(graph: ImportGraph, component: Vec<ModuleId>, start: ModuleId) -> Vec<ModuleId> {
+    let parent: Map<ModuleId, ModuleId> = Map.new()
+    let queue: Vec<ModuleId> = [start]
+    let head: u64 = 0
+    while head < queue.len() {
+        let node = queue[head]
+        head += 1
+        for edge in graph.imports(node) {
+            let target = edge.target
+            if target == start {
+                let path: Vec<ModuleId> = [node]
+                let current = node
+                while current != start {
+                    current = parent.lookup(current) ?? start
+                    path.push(current)
+                }
+                path.reverse()
+                return path
+            }
+            if component.contains(target) && !parent.contains(target) {
+                parent.insert(target, node)
+                queue.push(target)
+            }
+        }
+    }
+    // A strongly connected component has a path back to start.
+    [start]
+}
