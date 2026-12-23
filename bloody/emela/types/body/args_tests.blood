@@ -1,0 +1,11 @@
+namespace emela.types
+
+test "label_slot_finds_the_parameter_or_says_why_not" {
+    let labels: Option<Vec<Option<str>>> = .Some([.Some("x"), .None, .Some("y")])
+    let slots: Vec<Option<u32>> = [.None, .None, .Some(7)]
+    assert label_slot(.Some("f"), labels, slots, "x") == .Ok(0)
+    assert label_slot(.Some("f"), labels, slots, "y") == .Err(.DuplicateArg { label: "y" })
+    assert label_slot(.Some("f"), labels, slots, "z") == .Err(.UnknownLabel { callee: "f", label: "z" })
+    assert label_slot(.None, labels, slots, "z") == .Err(.UnknownLabel { callee: "", label: "z" })
+    assert label_slot(.Some("f"), .None, slots, "x") == .Err(.LabelOnUnnamedCallee { label: "x" })
+}
