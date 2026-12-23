@@ -1243,7 +1243,6 @@ test "forward moves a binding to a first read after inert expressions only" {
     """)
 }
 
-@skip("pending: needs analysis/effect from bloody-core-opt-analysis (a composed lambda calls its steps indirectly)")
 test "a pipeline law composes at most sixteen sites in one body" {
     let b = base()
     let int_ty = emela.core.TypeId.INT
