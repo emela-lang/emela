@@ -10,7 +10,7 @@ test "window messages" {
 
 test "cancel and trace params" {
     assert_round_trip(CancelParams { id: .Number(7) }, r#"{"id":7}"#)?
-    assert_round_trip(CancelParams { id: .String("emela/watchFiles") }, r#"{"id":"emela/watchFiles"}"#)?
+    assert_round_trip(CancelParams { id: .String("demo/watchFiles") }, r#"{"id":"demo/watchFiles"}"#)?
     assert_round_trip(TraceValue.Messages, r#""messages""#)?
     assert_round_trip(SetTraceParams { value: .Verbose }, r#"{"value":"verbose"}"#)?
     assert_round_trip(LogTraceParams { message: "m", verbose: .Some("v") }, r#"{"message":"m","verbose":"v"}"#)?

@@ -6,17 +6,17 @@ priv fn crlf(framed: str) -> str {
 }
 
 priv fn hover_params_any() -> Any fails { std.json.Bad } {
-    Any.parse("{\"textDocument\":{\"uri\":\"file:///m.emel\"},\"position\":{\"line\":0,\"character\":1}}")?
+    Any.parse("{\"textDocument\":{\"uri\":\"file:///m.txt\"},\"position\":{\"line\":0,\"character\":1}}")?
 }
 
 test "messages are written as lsp-server writes them" {
     let request = Message.Request(Request { id: .Int(1), method: "textDocument/hover", params: hover_params_any()? })
-    assert frame(Message.encode(request)) == crlf(r#"Content-Length: 141<CRLF><CRLF>{"jsonrpc":"2.0","id":1,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///m.emel"},"position":{"line":0,"character":1}}}"#)
-    let registration = Message.Request(Request.new(RequestId.Str("emela/watchFiles"), "client/registerCapability", RegistrationParams { registrations: [] }))
-    assert frame(Message.encode(registration)) == crlf(r#"Content-Length: 108<CRLF><CRLF>{"jsonrpc":"2.0","id":"emela/watchFiles","method":"client/registerCapability","params":{"registrations":[]}}"#)
+    assert frame(Message.encode(request)) == crlf(r#"Content-Length: 140<CRLF><CRLF>{"jsonrpc":"2.0","id":1,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///m.txt"},"position":{"line":0,"character":1}}}"#)
+    let registration = Message.Request(Request.new(RequestId.Str("demo/watchFiles"), "client/registerCapability", RegistrationParams { registrations: [] }))
+    assert frame(Message.encode(registration)) == crlf(r#"Content-Length: 107<CRLF><CRLF>{"jsonrpc":"2.0","id":"demo/watchFiles","method":"client/registerCapability","params":{"registrations":[]}}"#)
     assert frame(Message.encode(.Request(Request { id: .Int(2), method: "shutdown" }))) == crlf(r#"Content-Length: 44<CRLF><CRLF>{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#)
-    let publish = Message.Notification(Notification.new("textDocument/publishDiagnostics", PublishDiagnosticsParams { uri: "file:///m.emel", diagnostics: [] }))
-    assert frame(Message.encode(publish)) == crlf(r#"Content-Length: 111<CRLF><CRLF>{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///m.emel","diagnostics":[]}}"#)
+    let publish = Message.Notification(Notification.new("textDocument/publishDiagnostics", PublishDiagnosticsParams { uri: "file:///m.txt", diagnostics: [] }))
+    assert frame(Message.encode(publish)) == crlf(r#"Content-Length: 110<CRLF><CRLF>{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///m.txt","diagnostics":[]}}"#)
     assert frame(Message.encode(.Notification(Notification { method: "exit" }))) == crlf(r#"Content-Length: 33<CRLF><CRLF>{"jsonrpc":"2.0","method":"exit"}"#)
     let log = Message.Notification(Notification.new("window/logMessage", LogMessageParams { typ: MessageType.LOG, message: "あ😀\n\"q\"" }))
     assert frame(Message.encode(log)) == crlf(r#"Content-Length: 93<CRLF><CRLF>{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":4,"message":"あ😀\n\"q\""}}"#)

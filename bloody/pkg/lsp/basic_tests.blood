@@ -6,7 +6,7 @@ test "Position and Range" {
 }
 
 test "Location and LocationLink" {
-    assert_round_trip(Location { uri: "file:///a/b.emel", range: rng(0, 0, 0, 4) }, r#"{"uri":"file:///a/b.emel","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}"#)?
+    assert_round_trip(Location { uri: "file:///a/b.txt", range: rng(0, 0, 0, 4) }, r#"{"uri":"file:///a/b.txt","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}"#)?
     let link = LocationLink {
         origin_selection_range: .Some(rng(1, 1, 1, 2)),
         target_uri: "file:///t",
@@ -25,26 +25,26 @@ test "TextEdit and AnnotatedTextEdit" {
 }
 
 test "document identifiers" {
-    let item = TextDocumentItem { uri: "file:///m.emel", language_id: "emela", version: 3, text: "fn main() {}\n" }
-    assert_round_trip(item, r#"{"uri":"file:///m.emel","languageId":"emela","version":3,"text":"fn main() {}\n"}"#)?
-    assert_round_trip(VersionedTextDocumentIdentifier { uri: "file:///m.emel", version: -1 }, r#"{"uri":"file:///m.emel","version":-1}"#)?
-    assert_round_trip(OptionalVersionedTextDocumentIdentifier { uri: "file:///m.emel" }, r#"{"uri":"file:///m.emel","version":null}"#)?
-    assert_round_trip(OptionalVersionedTextDocumentIdentifier { uri: "file:///m.emel", version: .Some(7) }, r#"{"uri":"file:///m.emel","version":7}"#)?
-    let at = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.emel" }, position: pos(4, 5) }
-    assert_round_trip(at, r#"{"textDocument":{"uri":"file:///m.emel"},"position":{"line":4,"character":5}}"#)?
+    let item = TextDocumentItem { uri: "file:///m.txt", language_id: "demo", version: 3, text: "fn main() {}\n" }
+    assert_round_trip(item, r#"{"uri":"file:///m.txt","languageId":"demo","version":3,"text":"fn main() {}\n"}"#)?
+    assert_round_trip(VersionedTextDocumentIdentifier { uri: "file:///m.txt", version: -1 }, r#"{"uri":"file:///m.txt","version":-1}"#)?
+    assert_round_trip(OptionalVersionedTextDocumentIdentifier { uri: "file:///m.txt" }, r#"{"uri":"file:///m.txt","version":null}"#)?
+    assert_round_trip(OptionalVersionedTextDocumentIdentifier { uri: "file:///m.txt", version: .Some(7) }, r#"{"uri":"file:///m.txt","version":7}"#)?
+    let at = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, position: pos(4, 5) }
+    assert_round_trip(at, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":4,"character":5}}"#)?
 }
 
 test "Command keeps its arguments as JSON values" {
-    assert_round_trip(Command { title: "Run", command: "emela.run" }, r#"{"title":"Run","command":"emela.run"}"#)?
+    assert_round_trip(Command { title: "Run", command: "demo.run" }, r#"{"title":"Run","command":"demo.run"}"#)?
     let args: Vec<Any> = [Any.from(1i32), Any.parse("{\"a\": [true, null]}")?, Any.from("s")]
-    assert_round_trip(Command { title: "Run", command: "emela.run", arguments: .Some(args) }, r#"{"title":"Run","command":"emela.run","arguments":[1,{"a":[true,null]},"s"]}"#)?
+    assert_round_trip(Command { title: "Run", command: "demo.run", arguments: .Some(args) }, r#"{"title":"Run","command":"demo.run","arguments":[1,{"a":[true,null]},"s"]}"#)?
 }
 
 test "markup" {
     assert_round_trip(MarkupKind.PlainText, r#""plaintext""#)?
     assert_round_trip(MarkupContent { kind: .Markdown, value: "**x**" }, r#"{"kind":"markdown","value":"**x**"}"#)?
     assert_round_trip(MarkedString.String("m"), r#""m""#)?
-    assert_round_trip(MarkedString.LanguageString(LanguageString { language: "emela", value: "x: Int" }), r#"{"language":"emela","value":"x: Int"}"#)?
+    assert_round_trip(MarkedString.LanguageString(LanguageString { language: "demo", value: "x: Int" }), r#"{"language":"demo","value":"x: Int"}"#)?
     assert_round_trip(Documentation.String("d"), r#""d""#)?
     assert_round_trip(Documentation.MarkupContent(MarkupContent { kind: .PlainText, value: "p" }), r#"{"kind":"plaintext","value":"p"}"#)?
     assert_rejects<MarkupKind>("\"html\"")
@@ -52,10 +52,10 @@ test "markup" {
 
 test "registration mixins" {
     assert_round_trip(PositionEncodingKind.UTF16, r#""utf-16""#)?
-    assert_round_trip(DocumentFilter { language: .Some("emela"), scheme: .Some("file") }, r#"{"language":"emela","scheme":"file"}"#)?
+    assert_round_trip(DocumentFilter { language: .Some("demo"), scheme: .Some("file") }, r#"{"language":"demo","scheme":"file"}"#)?
     assert_round_trip(TextDocumentRegistrationOptions {}, r#"{"documentSelector":null}"#)?
-    let selector: Vec<DocumentFilter> = [DocumentFilter { pattern: .Some("**/*.emel") }]
-    assert_round_trip(TextDocumentRegistrationOptions { document_selector: .Some(selector) }, r#"{"documentSelector":[{"pattern":"**/*.emel"}]}"#)?
+    let selector: Vec<DocumentFilter> = [DocumentFilter { pattern: .Some("**/*.txt") }]
+    assert_round_trip(TextDocumentRegistrationOptions { document_selector: .Some(selector) }, r#"{"documentSelector":[{"pattern":"**/*.txt"}]}"#)?
     assert_round_trip(StaticTextDocumentRegistrationOptions { id: .Some("r1") }, r#"{"documentSelector":null,"id":"r1"}"#)?
     assert_round_trip(DynamicRegistrationClientCapabilities { dynamic_registration: .Some(true) }, r#"{"dynamicRegistration":true}"#)?
 }

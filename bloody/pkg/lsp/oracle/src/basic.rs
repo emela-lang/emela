@@ -1,0 +1,35 @@
+use super::*;
+pub fn run() {
+    out("position", &pos(1, 2));
+    out("range", &rng(0, 1, 2, 3));
+    out("location", &Location { uri: uri("file:///a/b.txt"), range: rng(0, 0, 0, 4) });
+    out("location_link", &LocationLink { origin_selection_range: Some(rng(1, 1, 1, 2)), target_uri: uri("file:///t"), target_range: rng(0, 0, 3, 0), target_selection_range: rng(0, 4, 0, 5) });
+    out("location_link_min", &LocationLink { origin_selection_range: None, target_uri: uri("file:///t"), target_range: rng(0, 0, 3, 0), target_selection_range: rng(0, 4, 0, 5) });
+    out("text_edit", &TextEdit { range: rng(0, 0, 1, 0), new_text: "x\n\"y\"".into() });
+    out("annotated_text_edit", &AnnotatedTextEdit { text_edit: TextEdit { range: rng(0, 0, 0, 1), new_text: "z".into() }, annotation_id: "a1".into() });
+    out("text_document_item", &TextDocumentItem { uri: uri("file:///m.txt"), language_id: "demo".into(), version: 3, text: "fn main() {}\n".into() });
+    out("versioned_id", &VersionedTextDocumentIdentifier { uri: uri("file:///m.txt"), version: -1 });
+    out("optional_versioned_id_none", &OptionalVersionedTextDocumentIdentifier { uri: uri("file:///m.txt"), version: None });
+    out("optional_versioned_id_some", &OptionalVersionedTextDocumentIdentifier { uri: uri("file:///m.txt"), version: Some(7) });
+    out("text_document_position", &TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri("file:///m.txt") }, position: pos(4, 5) });
+    out("command", &Command { title: "Run".into(), command: "demo.run".into(), arguments: None });
+    out("command_args", &Command { title: "Run".into(), command: "demo.run".into(), arguments: Some(vec![serde_json::json!(1), serde_json::json!({"a": [true, null]}), serde_json::json!("s")]) });
+    out("markup_kind_plain", &MarkupKind::PlainText);
+    out("markup_content", &MarkupContent { kind: MarkupKind::Markdown, value: "**x**".into() });
+    out("marked_string", &MarkedString::String("m".into()));
+    out("marked_string_lang", &MarkedString::LanguageString(LanguageString { language: "demo".into(), value: "x: Int".into() }));
+    out("documentation_string", &Documentation::String("d".into()));
+    out("documentation_markup", &Documentation::MarkupContent(MarkupContent { kind: MarkupKind::PlainText, value: "p".into() }));
+    out("position_encoding", &PositionEncodingKind::UTF16);
+    out("document_filter", &DocumentFilter { language: Some("demo".into()), scheme: Some("file".into()), pattern: None });
+    out("text_document_registration_options_null", &TextDocumentRegistrationOptions { document_selector: None });
+    out("text_document_registration_options", &TextDocumentRegistrationOptions { document_selector: Some(vec![DocumentFilter { language: None, scheme: None, pattern: Some("**/*.txt".into()) }]) });
+    out("static_text_document_registration_options", &StaticTextDocumentRegistrationOptions { document_selector: None, id: Some("r1".into()) });
+    out("work_done_progress_options", &WorkDoneProgressOptions { work_done_progress: Some(true) });
+    out("work_done_progress_params", &WorkDoneProgressParams { work_done_token: Some(NumberOrString::String("t".into())) });
+    out("partial_result_params", &PartialResultParams { partial_result_token: Some(NumberOrString::Number(4)) });
+    out("number_or_string_number", &NumberOrString::Number(-3));
+    out("one_of_left", &OneOf::<bool, WorkDoneProgressOptions>::Left(true));
+    out("one_of_right", &OneOf::<bool, WorkDoneProgressOptions>::Right(WorkDoneProgressOptions { work_done_progress: Some(false) }));
+    out("dynamic_registration", &DynamicRegistrationClientCapabilities { dynamic_registration: Some(true) });
+}

@@ -1,16 +1,16 @@
 namespace lsp
 
 priv fn here(line: u32, character: u32) -> TextDocumentPositionParams {
-    TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.emel" }, position: pos(line, character) }
+    TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, position: pos(line, character) }
 }
 
 test "completion params" {
     let context = CompletionContext { trigger_kind: CompletionTriggerKind.TRIGGER_CHARACTER, trigger_character: .Some(".") }
-    assert_round_trip(CompletionParams { text_document_position: here(3, 7), context: .Some(context) }, r#"{"textDocument":{"uri":"file:///m.emel"},"position":{"line":3,"character":7},"context":{"triggerKind":2,"triggerCharacter":"."}}"#)?
-    assert_round_trip(CompletionParams { text_document_position: here(3, 7) }, r#"{"textDocument":{"uri":"file:///m.emel"},"position":{"line":3,"character":7}}"#)?
+    assert_round_trip(CompletionParams { text_document_position: here(3, 7), context: .Some(context) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":3,"character":7},"context":{"triggerKind":2,"triggerCharacter":"."}}"#)?
+    assert_round_trip(CompletionParams { text_document_position: here(3, 7) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":3,"character":7}}"#)?
 }
 
-test "completion items as emela-lsp builds them" {
+test "completion items as a server builds them" {
     let items: Vec<CompletionItem> = [
         CompletionItem {
             label: "twice",
@@ -55,7 +55,7 @@ test "completion item with every field" {
 test "signature help" {
     let active = SignatureHelp { signatures: [SignatureInformation { label: "f()" }] }
     let context = SignatureHelpContext { trigger_kind: SignatureHelpTriggerKind.INVOKED, is_retrigger: true, active_signature_help: .Some(active) }
-    assert_round_trip(SignatureHelpParams { context: .Some(context), text_document_position_params: here(0, 2) }, r#"{"context":{"triggerKind":1,"isRetrigger":true,"activeSignatureHelp":{"signatures":[{"label":"f()"}]}},"textDocument":{"uri":"file:///m.emel"},"position":{"line":0,"character":2}}"#)?
+    assert_round_trip(SignatureHelpParams { context: .Some(context), text_document_position_params: here(0, 2) }, r#"{"context":{"triggerKind":1,"isRetrigger":true,"activeSignatureHelp":{"signatures":[{"label":"f()"}]}},"textDocument":{"uri":"file:///m.txt"},"position":{"line":0,"character":2}}"#)?
     let params: Vec<ParameterInformation> = [
         ParameterInformation { label: .LabelOffsets(9, 15) },
         ParameterInformation { label: .LabelOffsets(17, 21) },
@@ -81,8 +81,8 @@ test "code action params" {
         only: .Some([CodeActionKind.QUICKFIX]),
         trigger_kind: .Some(CodeActionTriggerKind.INVOKED),
     }
-    let p = CodeActionParams { text_document: TextDocumentIdentifier { uri: "file:///m.emel" }, range: rng(0, 0, 0, 5), context }
-    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.emel"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"context":{"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"d"}],"only":["quickfix"],"triggerKind":1}}"#)?
+    let p = CodeActionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, range: rng(0, 0, 0, 5), context }
+    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.txt"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"context":{"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"d"}],"only":["quickfix"],"triggerKind":1}}"#)?
 }
 
 test "code actions and commands" {
@@ -90,11 +90,11 @@ test "code actions and commands" {
         range: rng(2, 2, 2, 7),
         severity: .Some(DiagnosticSeverity.ERROR),
         code: .Some(.String("E3001")),
-        source: .Some("emela"),
+        source: .Some("demo"),
         message: "m",
     }
     let changes: Map<str, Vec<TextEdit>> = Map.new()
-    changes.insert("file:///m.emel", [TextEdit { range: rng(3, 0, 3, 0), new_text: "  B => 0,\n" }])
+    changes.insert("file:///m.txt", [TextEdit { range: rng(3, 0, 3, 0), new_text: "  B => 0,\n" }])
     let actions: Vec<CodeActionOrCommand> = [
         .CodeAction(CodeAction {
             title: "Add the missing arm",
@@ -102,7 +102,7 @@ test "code actions and commands" {
             diagnostics: .Some([diagnostic]),
             edit: .Some(WorkspaceEdit.from_changes(changes)),
         }),
-        .Command(Command { title: "Run", command: "emela.run", arguments: .Some([Any.from("x")]) }),
+        .Command(Command { title: "Run", command: "demo.run", arguments: .Some([Any.from("x")]) }),
         .CodeAction(CodeAction {
             title: "t",
             kind: .Some(CodeActionKind.REFACTOR_REWRITE),
@@ -112,17 +112,17 @@ test "code actions and commands" {
             data: .Some(Any.null()),
         }),
     ]
-    assert std.json.encode(actions) == r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"emela","message":"m"}],"edit":{"changes":{"file:///m.emel":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"emela.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"},"data":null}]"#
+    assert std.json.encode(actions) == r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"demo","message":"m"}],"edit":{"changes":{"file:///m.txt":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"demo.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"},"data":null}]"#
     // A `null` data reads back as absent, as it does with lsp-types.
-    assert_reencodes<Vec<CodeActionOrCommand>>(r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"emela","message":"m"}],"edit":{"changes":{"file:///m.emel":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"emela.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"},"data":null}]"#, r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"emela","message":"m"}],"edit":{"changes":{"file:///m.emel":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"emela.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"}}]"#)?
+    assert_reencodes<Vec<CodeActionOrCommand>>(r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"demo","message":"m"}],"edit":{"changes":{"file:///m.txt":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"demo.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"},"data":null}]"#, r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"demo","message":"m"}],"edit":{"changes":{"file:///m.txt":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"demo.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"}}]"#)?
 }
 
 test "formatting params keep unknown options in order" {
     let options = FormattingOptions { tab_size: 4, insert_spaces: true }
-    let p = DocumentFormattingParams { text_document: TextDocumentIdentifier { uri: "file:///m.emel" }, options }
-    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.emel"},"options":{"tabSize":4,"insertSpaces":true}}"#)?
+    let p = DocumentFormattingParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, options }
+    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.txt"},"options":{"tabSize":4,"insertSpaces":true}}"#)?
     let properties: Map<str, FormattingProperty> = Map.new()
-    properties.insert("emela.width", .Number(100))
+    properties.insert("demo.width", .Number(100))
     let full = FormattingOptions {
         tab_size: 2,
         insert_spaces: false,
@@ -131,20 +131,20 @@ test "formatting params keep unknown options in order" {
         insert_final_newline: .Some(false),
         trim_final_newlines: .Some(true),
     }
-    assert_round_trip(full, r#"{"tabSize":2,"insertSpaces":false,"emela.width":100,"trimTrailingWhitespace":true,"insertFinalNewline":false,"trimFinalNewlines":true}"#)?
+    assert_round_trip(full, r#"{"tabSize":2,"insertSpaces":false,"demo.width":100,"trimTrailingWhitespace":true,"insertFinalNewline":false,"trimFinalNewlines":true}"#)?
     assert_rejects<FormattingOptions>("{\"tabSize\":4,\"insertSpaces\":true,\"x\":[1]}")
     assert_rejects<FormattingOptions>("{\"insertSpaces\":true}")
     let range = DocumentRangeFormattingParams {
-        text_document: TextDocumentIdentifier { uri: "file:///m.emel" },
+        text_document: TextDocumentIdentifier { uri: "file:///m.txt" },
         range: rng(1, 0, 2, 0),
         options: FormattingOptions { tab_size: 4, insert_spaces: true },
         work_done_token: .Some(.Number(1)),
     }
-    assert_round_trip(range, r#"{"textDocument":{"uri":"file:///m.emel"},"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"options":{"tabSize":4,"insertSpaces":true},"workDoneToken":1}"#)?
+    assert_round_trip(range, r#"{"textDocument":{"uri":"file:///m.txt"},"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"options":{"tabSize":4,"insertSpaces":true},"workDoneToken":1}"#)?
 }
 
 test "rename and prepareRename" {
-    assert_round_trip(RenameParams { text_document_position: here(1, 4), new_name: "next" }, r#"{"textDocument":{"uri":"file:///m.emel"},"position":{"line":1,"character":4},"newName":"next"}"#)?
+    assert_round_trip(RenameParams { text_document_position: here(1, 4), new_name: "next" }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":1,"character":4},"newName":"next"}"#)?
     assert_round_trip(PrepareRenameResponse.Range(rng(1, 4, 1, 8)), r#"{"start":{"line":1,"character":4},"end":{"line":1,"character":8}}"#)?
     assert_round_trip(PrepareRenameResponse.RangeWithPlaceholder { range: rng(1, 4, 1, 8), placeholder: "name" }, r#"{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":8}},"placeholder":"name"}"#)?
     assert_round_trip(PrepareRenameResponse.DefaultBehavior { default_behavior: true }, r#"{"defaultBehavior":true}"#)?

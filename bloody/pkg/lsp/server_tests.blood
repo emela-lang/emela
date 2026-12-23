@@ -10,7 +10,7 @@ priv fn note(method_name: str) -> Message {
 }
 
 priv fn hover_request(id: i32) -> Message {
-    let at = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.emel" }, position: pos(0, 4) }
+    let at = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, position: pos(0, 4) }
     .Request(Request.new(RequestId.Int(id), lsp.method.HOVER, HoverParams { text_document_position_params: at }))
 }
 
@@ -161,23 +161,23 @@ test "the server sends requests and notifications to the client" {
     let s = Server.new(test_result())
     assert s.handle(init_request(1)) is .Initialize { .. }
     let _ = s.take_outbox()
-    let options = DidChangeWatchedFilesRegistrationOptions { watchers: [FileSystemWatcher { glob_pattern: .String("**/*.emel") }] }
+    let options = DidChangeWatchedFilesRegistrationOptions { watchers: [FileSystemWatcher { glob_pattern: .String("**/*.txt") }] }
     let registration = Registration { id: lsp.method.DID_CHANGE_WATCHED_FILES, method: lsp.method.DID_CHANGE_WATCHED_FILES, register_options: .Some(Any.from(options)) }
-    s.request_with_id(.Str("emela/watchFiles"), lsp.method.REGISTER_CAPABILITY, RegistrationParams { registrations: [registration] })
+    s.request_with_id(.Str("demo/watchFiles"), lsp.method.REGISTER_CAPABILITY, RegistrationParams { registrations: [registration] })
     let id: RequestId = s.create_progress(.String("index"))
     assert id == RequestId.Int(1)
     s.progress(.String("index"), .Begin(WorkDoneProgressBegin { title: "Indexing" }))
-    s.publish_diagnostics(PublishDiagnosticsParams { uri: "file:///m.emel", diagnostics: [], version: .Some(1) })
+    s.publish_diagnostics(PublishDiagnosticsParams { uri: "file:///m.txt", diagnostics: [], version: .Some(1) })
     s.log_message(MessageType.INFO, "ready")
     let c = MemoryConnection.new()
     for m in move s.take_outbox() {
         c.send(m)
     }
-    let expected: str = frame(r#"{"jsonrpc":"2.0","id":"emela/watchFiles","method":"client/registerCapability","params":{"registrations":[{"id":"workspace/didChangeWatchedFiles","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.emel"}]}}]}}"#)
+    let expected: str = frame(r#"{"jsonrpc":"2.0","id":"demo/watchFiles","method":"client/registerCapability","params":{"registrations":[{"id":"workspace/didChangeWatchedFiles","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.txt"}]}}]}}"#)
     expected.push(frame(r#"{"jsonrpc":"2.0","id":1,"method":"window/workDoneProgress/create","params":{"token":"index"}}"#))
     expected.push(frame(r#"{"jsonrpc":"2.0","method":"$/progress","params":{"token":"index","value":{"kind":"begin","title":"Indexing"}}}"#))
-    expected.push(frame(r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///m.emel","diagnostics":[],"version":1}}"#))
+    expected.push(frame(r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///m.txt","diagnostics":[],"version":1}}"#))
     expected.push(frame(r#"{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":3,"message":"ready"}}"#))
     assert c.take_sent_bytes() == expected
-    assert s.handle(.Response(Response.ok_null(.Str("emela/watchFiles")))) == .Response(Response.ok_null(.Str("emela/watchFiles")))
+    assert s.handle(.Response(Response.ok_null(.Str("demo/watchFiles")))) == .Response(Response.ok_null(.Str("demo/watchFiles")))
 }

@@ -20,40 +20,40 @@ test "TextDocumentSyncCapability is a kind or options" {
 }
 
 test "didOpen, didChange, didSave and didClose params" {
-    let item = TextDocumentItem { uri: "file:///m.emel", language_id: "emela", version: 1, text: "fn main() { x }\n" }
-    assert_round_trip(DidOpenTextDocumentParams { text_document: item }, r#"{"textDocument":{"uri":"file:///m.emel","languageId":"emela","version":1,"text":"fn main() { x }\n"}}"#)?
+    let item = TextDocumentItem { uri: "file:///m.txt", language_id: "demo", version: 1, text: "fn main() { x }\n" }
+    assert_round_trip(DidOpenTextDocumentParams { text_document: item }, r#"{"textDocument":{"uri":"file:///m.txt","languageId":"demo","version":1,"text":"fn main() { x }\n"}}"#)?
     let full = DidChangeTextDocumentParams {
-        text_document: VersionedTextDocumentIdentifier { uri: "file:///m.emel", version: 2 },
+        text_document: VersionedTextDocumentIdentifier { uri: "file:///m.txt", version: 2 },
         content_changes: [TextDocumentContentChangeEvent { text: "y" }],
     }
-    assert_round_trip(full, r#"{"textDocument":{"uri":"file:///m.emel","version":2},"contentChanges":[{"text":"y"}]}"#)?
+    assert_round_trip(full, r#"{"textDocument":{"uri":"file:///m.txt","version":2},"contentChanges":[{"text":"y"}]}"#)?
     let ranged = DidChangeTextDocumentParams {
-        text_document: VersionedTextDocumentIdentifier { uri: "file:///m.emel", version: 3 },
+        text_document: VersionedTextDocumentIdentifier { uri: "file:///m.txt", version: 3 },
         content_changes: [TextDocumentContentChangeEvent { range: .Some(rng(0, 1, 0, 2)), range_length: .Some(1), text: "z" }],
     }
-    assert_round_trip(ranged, r#"{"textDocument":{"uri":"file:///m.emel","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"rangeLength":1,"text":"z"}]}"#)?
-    let doc = TextDocumentIdentifier { uri: "file:///m.emel" }
-    assert_round_trip(DidSaveTextDocumentParams { text_document: doc.clone() }, r#"{"textDocument":{"uri":"file:///m.emel"}}"#)?
-    assert_round_trip(DidSaveTextDocumentParams { text_document: doc.clone(), text: .Some("t") }, r#"{"textDocument":{"uri":"file:///m.emel"},"text":"t"}"#)?
-    assert_round_trip(DidCloseTextDocumentParams { text_document: doc.clone() }, r#"{"textDocument":{"uri":"file:///m.emel"}}"#)?
-    assert_round_trip(WillSaveTextDocumentParams { text_document: doc, reason: TextDocumentSaveReason.AFTER_DELAY }, r#"{"textDocument":{"uri":"file:///m.emel"},"reason":2}"#)?
+    assert_round_trip(ranged, r#"{"textDocument":{"uri":"file:///m.txt","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"rangeLength":1,"text":"z"}]}"#)?
+    let doc = TextDocumentIdentifier { uri: "file:///m.txt" }
+    assert_round_trip(DidSaveTextDocumentParams { text_document: doc.clone() }, r#"{"textDocument":{"uri":"file:///m.txt"}}"#)?
+    assert_round_trip(DidSaveTextDocumentParams { text_document: doc.clone(), text: .Some("t") }, r#"{"textDocument":{"uri":"file:///m.txt"},"text":"t"}"#)?
+    assert_round_trip(DidCloseTextDocumentParams { text_document: doc.clone() }, r#"{"textDocument":{"uri":"file:///m.txt"}}"#)?
+    assert_round_trip(WillSaveTextDocumentParams { text_document: doc, reason: TextDocumentSaveReason.AFTER_DELAY }, r#"{"textDocument":{"uri":"file:///m.txt"},"reason":2}"#)?
 }
 
 test "watched files and configuration" {
     let changes: Vec<FileEvent> = [
-        FileEvent { uri: "file:///p/Pome.toml", typ: FileChangeType.CHANGED },
+        FileEvent { uri: "file:///p/config.toml", typ: FileChangeType.CHANGED },
         FileEvent { uri: "file:///p/src", typ: FileChangeType.DELETED },
     ]
-    assert_round_trip(DidChangeWatchedFilesParams { changes }, r#"{"changes":[{"uri":"file:///p/Pome.toml","type":2},{"uri":"file:///p/src","type":3}]}"#)?
-    assert_round_trip(DidChangeConfigurationParams { settings: Any.parse("{\"emela\":{\"trace\":\"off\"}}")? }, r#"{"settings":{"emela":{"trace":"off"}}}"#)?
+    assert_round_trip(DidChangeWatchedFilesParams { changes }, r#"{"changes":[{"uri":"file:///p/config.toml","type":2},{"uri":"file:///p/src","type":3}]}"#)?
+    assert_round_trip(DidChangeConfigurationParams { settings: Any.parse("{\"demo\":{\"trace\":\"off\"}}")? }, r#"{"settings":{"demo":{"trace":"off"}}}"#)?
     let caps = DidChangeWatchedFilesClientCapabilities { dynamic_registration: .Some(true), relative_pattern_support: .Some(false) }
     assert_round_trip(caps, r#"{"dynamicRegistration":true,"relativePatternSupport":false}"#)?
 }
 
 test "file system watchers" {
     let watchers: Vec<FileSystemWatcher> = [
-        FileSystemWatcher { glob_pattern: .String("**/*.emel") },
-        FileSystemWatcher { glob_pattern: .String("**/Pome.toml"), kind: .Some(WatchKind.CREATE.union(WatchKind.DELETE)) },
+        FileSystemWatcher { glob_pattern: .String("**/*.txt") },
+        FileSystemWatcher { glob_pattern: .String("**/config.toml"), kind: .Some(WatchKind.CREATE.union(WatchKind.DELETE)) },
         FileSystemWatcher {
             glob_pattern: .Relative(RelativePattern { base_uri: .Right("file:///p"), pattern: "*.lock" }),
             kind: .Some(WatchKind.CHANGE),
@@ -62,17 +62,17 @@ test "file system watchers" {
             glob_pattern: .Relative(RelativePattern { base_uri: .Left(WorkspaceFolder { uri: "file:///w", name: "w" }), pattern: "x" }),
         },
     ]
-    assert_round_trip(DidChangeWatchedFilesRegistrationOptions { watchers }, r#"{"watchers":[{"globPattern":"**/*.emel"},{"globPattern":"**/Pome.toml","kind":5},{"globPattern":{"baseUri":"file:///p","pattern":"*.lock"},"kind":2},{"globPattern":{"baseUri":{"uri":"file:///w","name":"w"},"pattern":"x"}}]}"#)?
+    assert_round_trip(DidChangeWatchedFilesRegistrationOptions { watchers }, r#"{"watchers":[{"globPattern":"**/*.txt"},{"globPattern":"**/config.toml","kind":5},{"globPattern":{"baseUri":"file:///p","pattern":"*.lock"},"kind":2},{"globPattern":{"baseUri":{"uri":"file:///w","name":"w"},"pattern":"x"}}]}"#)?
 }
 
 test "capability registration" {
-    let options = DidChangeWatchedFilesRegistrationOptions { watchers: [FileSystemWatcher { glob_pattern: .String("**/*.emel") }] }
+    let options = DidChangeWatchedFilesRegistrationOptions { watchers: [FileSystemWatcher { glob_pattern: .String("**/*.txt") }] }
     let registration = Registration {
-        id: "emela/watchFiles",
+        id: "demo/watchFiles",
         method: "workspace/didChangeWatchedFiles",
         register_options: .Some(Any.from(options)),
     }
-    assert_round_trip(RegistrationParams { registrations: [registration] }, r#"{"registrations":[{"id":"emela/watchFiles","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.emel"}]}}]}"#)?
+    assert_round_trip(RegistrationParams { registrations: [registration] }, r#"{"registrations":[{"id":"demo/watchFiles","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.txt"}]}}]}"#)?
     assert_round_trip(Registration { id: "r", method: "textDocument/hover" }, r#"{"id":"r","method":"textDocument/hover"}"#)?
     let un = UnregistrationParams { unregisterations: [Unregistration { id: "r", method: "textDocument/hover" }] }
     assert_round_trip(un, r#"{"unregisterations":[{"id":"r","method":"textDocument/hover"}]}"#)?

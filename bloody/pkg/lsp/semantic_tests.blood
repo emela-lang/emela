@@ -1,9 +1,9 @@
 namespace lsp
 
 test "semantic token params" {
-    let doc = TextDocumentIdentifier { uri: "file:///m.emel" }
-    assert_round_trip(SemanticTokensParams { text_document: doc.clone() }, r#"{"textDocument":{"uri":"file:///m.emel"}}"#)?
-    assert_round_trip(SemanticTokensRangeParams { text_document: doc, range: rng(0, 0, 9, 0) }, r#"{"textDocument":{"uri":"file:///m.emel"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}}}"#)?
+    let doc = TextDocumentIdentifier { uri: "file:///m.txt" }
+    assert_round_trip(SemanticTokensParams { text_document: doc.clone() }, r#"{"textDocument":{"uri":"file:///m.txt"}}"#)?
+    assert_round_trip(SemanticTokensRangeParams { text_document: doc, range: rng(0, 0, 9, 0) }, r#"{"textDocument":{"uri":"file:///m.txt"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}}}"#)?
 }
 
 test "semantic tokens are a flat array of five integers each" {
@@ -24,8 +24,8 @@ test "semantic tokens are a flat array of five integers each" {
 }
 
 test "inlay hints" {
-    let p = InlayHintParams { text_document: TextDocumentIdentifier { uri: "file:///m.emel" }, range: rng(0, 0, 10, 0) }
-    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.emel"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}"#)?
+    let p = InlayHintParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, range: rng(0, 0, 10, 0) }
+    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.txt"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}"#)?
     let hints: Vec<InlayHint> = [
         InlayHint { position: pos(1, 9), label: .String(": Int"), kind: .Some(InlayHintKind.TYPE), padding_left: .Some(false) },
         InlayHint { position: pos(2, 0), label: .String("with Console"), kind: .Some(InlayHintKind.PARAMETER), padding_left: .Some(true) },

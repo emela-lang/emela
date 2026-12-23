@@ -1,9 +1,17 @@
 /// Basic structures of LSP 3.17: positions, ranges, locations, text edits, document identifiers,
-/// markup and the mixins that many params and options flatten in.
+/// markup and the progress mixins.
 ///
 /// Field names, optionality and order follow `lsp-types` 0.97: an optional field that it skips
 /// when absent is `omit_empty`, and one it writes as `null` is a plain `Option`. URIs are plain
 /// strings.
+///
+/// `lsp-types` flattens the mixins `WorkDoneProgressParams`, `PartialResultParams`,
+/// `WorkDoneProgressOptions` and the registration options into many params and options. Here
+/// their fields (`work_done_token`, `partial_result_token`, `work_done_progress`,
+/// `document_selector`, `id`) are written into those types directly, at the same place in the
+/// JSON, because `@derive(std.Json)` refuses a default on a flattened field and every params value
+/// would otherwise have to spell out its empty mixins. The mixin types remain for code that wants
+/// them on their own.
 namespace lsp
 
 /// A zero-based line and character offset. `character` counts in the negotiated position
