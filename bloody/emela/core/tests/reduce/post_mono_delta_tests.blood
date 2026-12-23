@@ -1,0 +1,135 @@
+/// Tests for the δ stage after monomorphisation (`emela.core.opt.reduce.delta`, second stage), from
+/// `crates/emela-core/tests/reduce/post_mono_delta.rs`.
+///
+/// Before monomorphisation a callee whose E or R still has a set type parameter is left as a call.
+/// After monomorphisation every function is concrete, so an effect-polymorphic wrapper becomes a
+/// candidate. The reserved bundled collection functions must stay calls in this stage too,
+/// because lowering rebuilds the `CoreFns` identity map through `Monomorphized.origins`.
+///
+/// The observable behaviour of the stage is checked on a real higher-order program by the mutation
+/// pair `higher_order_fused.emel` / `higher_order_expanded.emel` in `emela-driver/tests/opt_diff.rs`.
+namespace emela.core.tests.reduce.post_mono_delta
+
+/// The functions whose IR name starts with `prefix`. A monomorphised copy has its type arguments
+/// in the name (`List.reverse[Int]`), and a written function the entry module declares keeps its
+/// plain name before monomorphisation (`apply`).
+priv fn functions(m: emela.core.Module, prefix: str) -> Vec<emela.core.FnId> {
+    let found: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].name.starts_with(prefix) {
+            found.push(emela.core.FnId.from_index(i))
+        }
+    }
+    found
+}
+
+/// The one function whose name starts with `prefix`.
+priv fn function(m: emela.core.Module, prefix: str) -> emela.core.FnId {
+    let found = functions(m, prefix)
+    // Exactly one function's name starts with `prefix`.
+    assert found.len() == 1
+    found.get_cloned(0) ?? emela.core.FnId.from_index(0)
+}
+
+/// The number of direct calls to any function whose name starts with `prefix` in the body of
+/// `owner`. Monomorphisation may produce more than one copy of a generic function.
+priv fn calls_to_family_in(m: emela.core.Module, owner: emela.core.FnId, prefix: str) -> u64 {
+    let n: u64 = 0
+    for f in functions(m, prefix) {
+        n += calls_in(m, owner, f)
+    }
+    n
+}
+
+/// The number of direct calls to `target` in `e`.
+priv fn direct_calls(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    let count: u64 = match e {
+        .Call { callee: .Direct { f, .. }, .. } if f == target => 1
+        _ => 0
+    }
+    e.for_each_child { c => count += direct_calls_child(c, target) }
+    count
+}
+
+priv fn direct_calls_child(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    direct_calls(e, target)
+}
+
+/// The number of direct calls to `target` in the body of `owner`.
+priv fn calls_in(m: emela.core.Module, owner: emela.core.FnId, target: emela.core.FnId) -> u64 {
+    direct_calls(m.functions[owner.index()].body, target)
+}
+
+/// The number of direct calls to `target` anywhere in the module.
+priv fn calls_anywhere(m: emela.core.Module, target: emela.core.FnId) -> u64 {
+    let n: u64 = 0
+    for f in m.functions {
+        n += direct_calls(f.body, target)
+    }
+    n
+}
+
+/// An effect-polymorphic wrapper. Before monomorphisation `apply` has set type parameters, so δ
+/// leaves its call; after monomorphisation its copy is concrete and the call is expanded.
+priv fn apply() -> Vec<(str, str)> {
+    [("main.emel", """
+        fn apply(f: fn(Int) -> Int, x: Int) -> Int {
+          f(x)
+        }
+
+        fn main() {
+          fs = List.map([1, 2, 3], |k| { |x| x + k })
+          dbg(List.fold(fs, from: 0, f: |acc, f| acc + apply(f, 10)))
+        }
+
+        """)]
+}
+
+/// Before monomorphisation the wrapper is left as a call: its E and R are set type parameters.
+test "an_effect_polymorphic_wrapper_is_left_before_monomorphisation" {
+    let (m, stats) = emela.core.tests.support.lower_files_with_stats(apply(), true)
+    assert stats.delta == 0
+    let apply = function(m, "apply")
+    assert calls_anywhere(m, apply) == 1
+}
+
+/// After monomorphisation the same call is expanded: the copy has no set type parameters, no
+/// failure and no suspension, and its body is small.
+test "an_effect_polymorphic_wrapper_is_inlined_after_monomorphisation" {
+    let (m, stats) = emela.core.tests.support.lower_files_mono_with_stats(apply(), "c", true)
+    assert stats.delta == 1
+    let apply = function(m, "apply")
+    assert calls_anywhere(m, apply) == 0
+}
+
+/// `--no-opt` keeps the wrapper call; monomorphisation alone does not inline.
+test "no_opt_keeps_the_wrapper_after_monomorphisation" {
+    let (m, stats) = emela.core.tests.support.lower_files_mono_with_stats(apply(), "c", false)
+    assert stats.is_empty()
+    let apply = function(m, "apply")
+    assert calls_anywhere(m, apply) == 1
+}
+
+/// The bundled collection functions are recorded by identity. Their monomorphised copies have
+/// new function ids, so the stage's `CoreFns` map has to be rebuilt through
+/// `Monomorphized.origins`; an empty map would let δ copy `List.map` and `List.reverse` into
+/// `main`. Their bodies are small enough to be candidates without that map.
+test "reserved_collection_functions_are_not_inlined_after_monomorphisation" {
+    let files = [("main.emel", """
+            fn main() {
+              ys = List.map([1, 2, dbg(3)], |x| x + 1)
+              dbg(List.reverse(ys))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", true)
+    // The `dbg` in the list keeps compile-time evaluation from computing the calls.
+    // Other small functions (the prelude's and the std's) may be expanded in both stages; the
+    // reserved collection functions are the calls this test is about.
+    assert stats.delta > 0
+    let main = function(m, "main")
+    for name in ["List.map", "List.reverse"] {
+        assert calls_to_family_in(m, main, name) == 1
+    }
+}
+
