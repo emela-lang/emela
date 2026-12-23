@@ -348,6 +348,8 @@ priv fn check_library_only(source: str) needs { std.sys.Env, std.sys.Fs, std.sys
     }
 }
 
+/// About sixty runs of `emela`, so it needs more than the default 30 seconds.
+@timeout(ms: 600000)
 test "library_only_project_uses_lib_as_entry_for_check_and_test" {
     provide { std.sys.Host } {
         for source in [
