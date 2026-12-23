@@ -1,0 +1,28 @@
+namespace emela.pome.toml_write
+
+/// A string of up to eight pieces drawn from the characters that pick one spelling or another:
+/// quotes, backslashes, line breaks, control characters, and the bare-key bytes.
+priv fn drawn_text(mut random: std.Tape) -> str {
+    let pieces = ["a", "Z", "0", "-", "_", " ", ".", "/", ":", "'", "\"", "\\", "\n", "\t", "\r", "\u{1}", "\u{7f}", "é"]
+    let out = ""
+    for _ in 0..random.uint_span(0, 8) {
+        out.push(pieces[random.pick(18)])
+    }
+    out
+}
+
+/// Not a Rust test: whichever spelling `string_repr` picks, reading it back as TOML gives the
+/// string again.
+test "a string's spelling reads back as the string" (seed: u64, mut random: std.Tape) {
+    let s = drawn_text(mut random)
+    let doc = emela.pome.de.parse("k = ${string_repr(s)}\n")?
+    assert doc.entries.len() == 1 && doc.entries[0].value.s == s
+}
+
+/// Not a Rust test: whichever spelling `key_repr` picks, reading it back as a TOML key gives the
+/// key again.
+test "a key's spelling reads back as the key" (seed: u64, mut random: std.Tape) {
+    let k = drawn_text(mut random)
+    let doc = emela.pome.de.parse("${key_repr(k)} = 1\n")?
+    assert doc.entries.len() == 1 && doc.entries[0].key == k
+}
