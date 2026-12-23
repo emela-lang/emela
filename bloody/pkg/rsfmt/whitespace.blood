@@ -1,0 +1,75 @@
+/// `str::split_whitespace` and `str::trim*` with Rust's Unicode `White_Space` semantics
+/// ([[rsfmt.is_whitespace]]), not only ASCII whitespace.
+namespace rsfmt
+
+/// `s.split_whitespace()`: the non-empty pieces between runs of whitespace.
+pub fn split_whitespace(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    let start: u64 = 0
+    let in_word = false
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if is_whitespace(d.c) {
+            if in_word {
+                out.push(s[start..at].clone())
+                in_word = false
+            }
+        } else if !in_word {
+            start = at
+            in_word = true
+        }
+        at += d.len
+    }
+    if in_word {
+        out.push(s[start..].clone())
+    }
+    out
+}
+
+/// `s.trim()`: `s` without leading and trailing whitespace.
+pub fn trim(s: str) -> str {
+    let start = start_of_content(s)
+    let end = end_of_content(s)
+    if start >= end {
+        return ""
+    }
+    s[start..end]
+}
+
+/// `s.trim_start()`: `s` without leading whitespace.
+pub fn trim_start(s: str) -> str {
+    s[start_of_content(s)..]
+}
+
+/// `s.trim_end()`: `s` without trailing whitespace.
+pub fn trim_end(s: str) -> str {
+    s[..end_of_content(s)]
+}
+
+/// The byte where the first non-whitespace char starts, or `s.len()`.
+priv fn start_of_content(s: str) -> u64 {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !is_whitespace(d.c) {
+            return at
+        }
+        at += d.len
+    }
+    at
+}
+
+/// The byte just past the last non-whitespace char, or 0.
+priv fn end_of_content(s: str) -> u64 {
+    let end = s.len()
+    while end > 0 {
+        let start = s.floor_char_boundary(end - 1)
+        let d = std.text.decode_char(s, start)
+        if !is_whitespace(d.c) {
+            return end
+        }
+        end = start
+    }
+    0
+}
