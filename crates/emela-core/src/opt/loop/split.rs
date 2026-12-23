@@ -61,7 +61,7 @@ use rustc_hash::FxHashMap;
 
 use crate::ir::{Arm, CtorRef, EnumId, Expr, Lit, Local, Module, Pat, Type, TypeId};
 use crate::opt::reduce::has_finalizer;
-use crate::opt::reduce::subst::{freshen, size, use_count};
+use crate::opt::reduce::subst::{fresh_like, freshen, rename, size, use_count};
 use crate::opt::{PassStats, each_body};
 
 /// The most numbers one loop variable becomes, in both variants together. Eight hold two points and
@@ -508,6 +508,13 @@ struct Splitter<'a> {
 
 impl Splitter<'_> {
     fn go(&mut self, e: Expr, env: &Env, mode: Mode<'_>) -> Option<Expr> {
+        if matches!(mode, Mode::Tail) && !continues(&e) {
+            return self.leave(e, env);
+        }
+        self.walk(e, env, mode)
+    }
+
+    fn walk(&mut self, e: Expr, env: &Env, mode: Mode<'_>) -> Option<Expr> {
         match e {
             Expr::Let { var, value, body } => {
                 if matches!(mode, Mode::Tail) && self.is_next(&body, var) {
@@ -539,7 +546,8 @@ impl Splitter<'_> {
             Expr::Match { scrutinee, arms } => self.match_(*scrutinee, arms, env, mode),
             Expr::Recur(args) if matches!(mode, Mode::Tail) => self.recur(args, env),
             e => match mode {
-                Mode::Tail => self.leave(e, env),
+                // It continues the loop from inside something that is not a branch.
+                Mode::Tail => None,
                 Mode::Next(rest) => self.next(e, env, rest),
                 Mode::Value => self.value(e, env),
             },
@@ -880,16 +888,50 @@ impl Splitter<'_> {
         ok.then_some(e)
     }
 
-    /// A path that leaves the loop. It runs once, so it may build the variable again, when that is
-    /// its value.
+    /// A path that leaves the loop. It runs once, so a variable that it reads whole is built again,
+    /// in the branch that reads it.
     fn leave(&mut self, e: Expr, env: &Env) -> Option<Expr> {
-        let Expr::Var(x) = e else {
-            return self.go(e, env, Mode::Value);
+        if !env.is_read_in(&e) {
+            return Some(e);
+        }
+        if let Expr::Var(x) = e {
+            return Some(self.build(x, env));
+        }
+        let mode = match e {
+            Expr::If { .. } | Expr::Match { .. } => Mode::Tail,
+            _ => Mode::Value,
         };
+        let copied = self.copied;
+        if let Some(e) = self.walk(e.clone(), env, mode) {
+            return Some(e);
+        }
+        self.copied = copied;
+        let mut read: Vec<Local> = env
+            .whole
+            .keys()
+            .chain(env.parts.keys())
+            .copied()
+            .filter(|&x| use_count(&e, x) > 0)
+            .collect();
+        read.sort_by_key(|x| x.into_raw());
+        let mut names = FxHashMap::default();
+        let mut binds = Vec::new();
+        for x in read {
+            let built = fresh_like(self.m, x);
+            names.insert(x, built);
+            binds.push(Bind::Let(built, self.build(x, env)));
+        }
+        let mut e = e;
+        rename(&mut e, &names);
+        Some(bind_all(binds, e))
+    }
+
+    /// The value of a tracked variable, built again.
+    fn build(&self, x: Local, env: &Env) -> Expr {
         let Some(split) = env.whole.get(&x) else {
-            return self.value(e, env);
+            return env.parts[&x].build(self.m);
         };
-        let build = |variant: usize| Expr::Ctor {
+        let variant = |variant: usize| Expr::Ctor {
             ctor: CtorRef {
                 enum_id: self.shape.enum_id,
                 variant,
@@ -900,14 +942,14 @@ impl Splitter<'_> {
                 .map(|p| p.build(self.m))
                 .collect(),
         };
-        Some(match split.known() {
-            Some(variant) => build(variant),
+        match split.known() {
+            Some(known) => variant(known),
             None => Expr::If {
                 cond: Box::new(split.tag.clone()),
-                then: Box::new(build(0)),
-                else_: Box::new(build(1)),
+                then: Box::new(variant(0)),
+                else_: Box::new(variant(1)),
             },
-        })
+        }
     }
 }
 
@@ -927,6 +969,19 @@ fn bind_part(pat: Pat, part: &Part, env: &mut Env, binds: &mut Vec<Bind>) -> Opt
         _ => return None,
     }
     Some(())
+}
+
+/// Whether `e` has a `Recur` of the loop whose body it is in.
+fn continues(e: &Expr) -> bool {
+    match e {
+        Expr::Recur(_) => true,
+        Expr::Loop { .. } | Expr::Lambda { .. } => false,
+        _ => {
+            let mut found = false;
+            e.for_each_child(&mut |c| found = found || continues(c));
+            found
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1102,6 +1157,38 @@ mod tests {
         x.m.define(x.f, vec![], x.found, body);
         let (n, ir) = run(&mut x.m, x.f);
         assert_eq!(n, 2, "{ir}");
+    }
+
+    /// A `Recur` in an `escape` arm, which the source cannot write (E3111 of `[fn.loop]`: the arms are no
+    /// tail position) and the IR allows. The rule does not look for one there, and leaves the whole
+    /// loop alone.
+    #[test]
+    fn a_loop_that_continues_from_an_escape_arm() {
+        // loop (i = 0, best = Nowhere) {
+        //   if i < 9 { recur(i + 1, At(i)) }
+        //   else { At(1) escape { _ -> recur(i + 1, Nowhere) } }
+        // }
+        let mut x = fixture();
+        let i = x.m.local("i", TypeId::INT);
+        let best = x.m.local("best", x.found);
+        let body = loop_(
+            vec![i, best],
+            vec![int(0), ctor(x.nowhere, vec![])],
+            if_(
+                lt(var(i), int(9)),
+                Expr::Recur(vec![inc(var(i)), ctor(x.at, vec![var(i)])]),
+                escape(
+                    ctor(x.at, vec![int(1)]),
+                    vec![arm(
+                        Pat::Wild,
+                        Expr::Recur(vec![inc(var(i)), ctor(x.nowhere, vec![])]),
+                    )],
+                ),
+            ),
+        );
+        x.m.define(x.f, vec![], x.found, body);
+        let (n, ir) = run(&mut x.m, x.f);
+        assert_eq!(n, 0, "{ir}");
     }
 
     /// An array on its way to the next iteration is not given a second name: that would turn the
