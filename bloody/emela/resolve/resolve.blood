@@ -30,7 +30,7 @@ pub enum Ns {
     Value
 }
 
-/// The index of the namespace in the per-namespace tables.
+/// The index of the namespace in the per-namespace tables, which have three entries.
 pub fn Ns.index(ns: Ns) -> u64 {
     match ns {
         .Type => 0
@@ -64,7 +64,7 @@ pub struct Entry<T> {
 
 pub struct ModuleScope {
     /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
-    names: Vec<fxmap.FxMap<str, Entry<emela.resolve.hir.DefId>>>
+    names: [fxmap.FxMap<str, Entry<emela.resolve.hir.DefId>>; 3]
     pub modules: fxmap.FxMap<str, Entry<ModRef>>
     /// The variants the module defines, by name, of every enum. The constructor namespace keeps
     /// one of them per name; two enums of one module MAY have variants with the same name
@@ -126,8 +126,8 @@ pub struct Resolver {
     pub program: emela.resolve.hir.Program
     /// Per module, by its index.
     scopes: Vec<ModuleScope>
-    /// One table per namespace.
-    prelude: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>>
+    /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
+    prelude: [fxmap.FxMap<str, emela.resolve.hir.DefId>; 3]
     /// Trait functions and effect operations, looked up by name.
     members: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>
     /// Effects declared as labels (`effect AuditLog of Console`, issue #255).
@@ -292,7 +292,7 @@ pub fn has_child_annotation(t: cst.Tree, node: emela.syntax.SyntaxNode, name: st
 priv fn Resolver.new(modules: emela.resolve.ModuleMap, builtins: emela.resolve.BuiltinTable) -> Resolver {
     let program = emela.resolve.hir.Program.new()
     emela.resolve.build_prelude(mut program)
-    let prelude: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>> = [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
+    let prelude: [fxmap.FxMap<str, emela.resolve.hir.DefId>; 3] = [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
     for def in program.prelude.defs {
         let data = program.defs.at_view(def)
         let ns: Ns = match data.kind {
