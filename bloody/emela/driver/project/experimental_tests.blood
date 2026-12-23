@@ -1,0 +1,115 @@
+namespace emela.driver.project.experimental_tests
+
+priv const REGISTRY: [emela.driver.Feature; 3] = [
+    emela.driver.Feature { name: "trying", since: "0.29.0", stage: .Experimental, summary: "" },
+    emela.driver.Feature { name: "settled", since: "0.27.0", stage: .Stable, summary: "" },
+    emela.driver.Feature { name: "dropped", since: "0.27.0", stage: .Removed, summary: "" },
+]
+
+/// The enabled names and the rendered diagnostics of `[experimental]` with `table` and the flags.
+priv fn project(table: str, flags: [str]) -> (Vec<str>, str) {
+    let text = "[experimental]\n$table"
+    let sources = emela.driver.SourceDb.new()
+    let found = emela.driver.project_features_in(REGISTRY, .Some((text, "Pome.toml")), flags.to_vec(), mut sources)
+    (found.features.names(), emela.driver.render(found.diagnostics, sources, false))
+}
+
+/// `[intro.experimental]`, `[pome.manifest]`: an experimental feature set to `true` is enabled;
+/// `false` leaves it off. A stable or removed name is W2304 with its own message, at the key, and
+/// enables nothing.
+test "reads_the_table" {
+    let (enabled, rendered) = project("trying = true\nsettled = true\ndropped = false\n", [])
+    assert enabled == ["trying"]
+    snapshot.check_inline(rendered, "
+        warning[W2304]: experimental feature `settled` is now stable and always on
+           ╭─[ Pome.toml:3:1 ]
+           │
+         3 │ settled = true
+           │ ───┬───  
+           │    ╰───── 
+        ───╯
+
+        warning[W2304]: experimental feature `dropped` was removed
+           ╭─[ Pome.toml:4:1 ]
+           │
+         4 │ dropped = false
+           │ ───┬───  
+           │    ╰───── 
+        ───╯
+
+        2 warnings
+        ")
+    let empty: Vec<str> = []
+    assert project("trying = false\n", []) == (empty, "")
+}
+
+/// `[pome.manifest]`: a value that is not a boolean is W2305 at the value, and the key has no
+/// effect.
+test "a_value_that_is_not_a_boolean_has_no_effect" {
+    let (enabled, rendered) = project("trying = \"yes\"\n", [])
+    assert enabled.is_empty()
+    snapshot.check_inline(rendered, "
+        warning[W2305]: `[experimental].trying` must be `true` or `false`
+           ╭─[ Pome.toml:2:10 ]
+           │
+         2 │ trying = \"yes\"
+           │          ──┬──  
+           │            ╰──── 
+        ───╯
+
+        1 warning
+        ")
+}
+
+/// `[cmd.build]`: a flag adds to `[experimental]` and cannot disable what it enables. A flag of a
+/// stable, removed or unknown feature is W2304 without a location.
+test "flags_add_to_the_table" {
+    let trying: Vec<str> = ["trying"]
+    assert project("trying = true\n", ["trying"]) == (trying.clone(), "")
+    assert project("trying = false\n", ["trying"]) == (trying, "")
+    let (enabled, rendered) = project("", ["settled", "dropped", "nope", "nope"])
+    assert enabled.is_empty()
+    snapshot.check_inline(rendered, "
+        warning[W2304]: experimental feature `dropped` was removed
+
+        warning[W2304]: unknown experimental feature `nope`
+
+        warning[W2304]: experimental feature `settled` is now stable and always on
+
+        3 warnings
+        ")
+}
+
+/// `[module.pome]`: a dependency enables the experimental features its own `[experimental]` sets
+/// to `true`; other names are ignored without a warning.
+test "features_of_a_dependency" {
+    let settings: Vec<(str, bool)> = [("nope", true), ("settled", true), ("trying", true)]
+    assert emela.driver.features_enabled_in(REGISTRY, settings) == emela.driver.Features.new(["trying"])
+    let off: Vec<(str, bool)> = [("trying", false)]
+    assert emela.driver.features_enabled_in(REGISTRY, off).is_empty()
+}
+
+/// `[intro.experimental]`: names are lower-case English words joined by `-`, and each feature is
+/// listed once.
+test "names_of_the_features" {
+    let features = emela.driver.FEATURES
+    for i in 0..features.len() {
+        let name = features[i].name
+        let words_ok = true
+        for w in name.split("-") {
+            if w.is_empty() {
+                words_ok = false
+            }
+            for j in 0..w.len() {
+                let b = w.byte(j)
+                if b < 'a' || b > 'z' {
+                    words_ok = false
+                }
+            }
+        }
+        assert words_ok
+        for k in 0..i {
+            assert features[k].name != name
+        }
+    }
+}

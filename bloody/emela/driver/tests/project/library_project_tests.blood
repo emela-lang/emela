@@ -1,0 +1,238 @@
+/// Library-only directory inputs are checks, not executable builds (#266).
+///
+/// `run` is not ported yet: its calls are kept as comments marked `pending: run`, to be restored
+/// with it, and the tests that use it are skipped.
+namespace emela.driver.tests.project.library_project
+
+/// Either hook being called for a library-only project is a bug, including `finish` (which may
+/// invoke a native compiler). This does not depend on any installed backend tools. A call traps,
+/// as the Rust `panic!` does.
+priv layer NoBackend: emela.driver.Backend {
+    fn emit(module: emela.core.Module, analysis: emela.driver.Analysis) -> Result<emela.driver.BuildOutput, Vec<emela.driver.Diagnostic>> {
+        // library-only build must not emit
+        assert false
+        .Err([])
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<emela.driver.Diagnostic>> {
+        // library-only build must not finish
+        assert false
+        .Err([])
+    }
+
+    fn runner() -> emela.driver.Runner {
+        .Node
+    }
+}
+
+/// Records that `emit` was called, and stops the build there.
+priv layer EmitCalled(called: std.sync.Shared<std.sync.Mutex<bool>>): emela.driver.Backend {
+    fn emit(module: emela.core.Module, analysis: emela.driver.Analysis) -> Result<emela.driver.BuildOutput, Vec<emela.driver.Diagnostic>> {
+        std.sync.Shared.with_mutex(called) { mut c => c = true }
+        .Err([])
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<emela.driver.Diagnostic>> {
+        // the build stops at emit
+        assert false
+        .Err([])
+    }
+
+    fn runner() -> emela.driver.Runner {
+        .Node
+    }
+}
+
+/// The output directory of a test (the Rust `options(name).out_dir`): a directory under `tmp`
+/// that nothing creates.
+priv fn out_dir(tmp: std.r#test.TempDir, name: str) -> str {
+    std.path.join(tmp.path(), "emela-library-project-$name")
+}
+
+priv fn resolve(files: Vec<(str, str)>, path: str) -> emela.driver.Input fails { emela.driver.Diagnostic } {
+    let fs = emela.driver.MemoryFiles.new(files)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        emela.driver.Input.resolve(path)?
+    }
+}
+
+test "directory_library_selection_does_not_change_explicit_file_inputs" {
+    let files: Vec<(str, str)> = [("app/Pome.toml", ""), ("app/src/lib.emel", "pub fn f() -> Int { 1 }"), ("app/src/nested/util.emel", "")]
+    for path in ["app", "app/src", "app/src/nested"] {
+        let input = resolve(files, path)?
+        assert input.entry == .Some("/app/src/lib.emel")
+        assert input.library_only
+    }
+    let file = resolve(files, "app/src/lib.emel")?
+    assert !file.library_only
+    assert !file.single_file
+
+    let file = resolve([("lib.emel", "")], "lib.emel")?
+    assert !file.library_only
+    assert file.single_file
+
+    let input = resolve([("app/Pome.toml", ""), ("app/src/main.emel", ""), ("app/src/lib.emel", "")], "app")?
+    assert input.entry == .Some("/app/src/main.emel")
+    assert !input.library_only
+}
+
+@skip("pending: needs emela.core lowering")
+test "library_build_only_typechecks_and_never_calls_backend_hooks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-library-project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // A check-only build must not lower exports or call the backend (`NoBackend` traps), and
+        // leaves no output directory. `show` is an export, so a build of the file lowers it.
+        let files: Vec<(str, str)> = [
+            ("app/Pome.toml", ""),
+            ("app/src/lib.emel", "import Std.Console.{Console, SystemConsole}\n\n@export(js, \"show\")\npub fn show() -> String {\n  with SystemConsole {\n    c <- Console\n    c.print_line(\"shown\")\n    \"shown\"\n  }\n}\n"),
+        ]
+        let fs = emela.driver.MemoryFiles.new(files)
+        provide { emela.driver.FileSystem.Memory(move fs) } {
+            let input = emela.driver.Input.resolve("app")?
+            let targets: Vec<emela.driver.Target> = [.Js, .Native, .Wasm]
+            for target in targets {
+                let dir = out_dir(tmp, "check-only-${target.name()}")
+                let frontend = emela.driver.Lower.default().with_target(target)
+                let built = provide { NoBackend } {
+                    emela.driver.build(input, mut frontend, dir)
+                }
+                assert built.analysis.diagnostics.is_empty()
+                assert built.entry.is_none()
+                assert !std.sys.Fs.exists(dir)?
+            }
+        }
+
+        // A library-only build produces no `main.mjs`, so the launcher's names are not reserved
+        // even when a host export may suspend.
+        let launcher: Vec<(str, str)> = [
+            ("app/Pome.toml", ""),
+            ("app/src/lib.emel", "@export(js, \"late\")\npub fn late() uses { Async } { () }\n\n@export(js, \"$$start\")\npub fn start() -> Int { 1 }\n"),
+        ]
+        let launcher_fs = emela.driver.MemoryFiles.new(launcher)
+        provide { emela.driver.FileSystem.Memory(move launcher_fs) } {
+            let launcher_input = emela.driver.Input.resolve("app")?
+            let frontend = emela.driver.Lower.default()
+            let built = provide { NoBackend } {
+                emela.driver.build(launcher_input, mut frontend, out_dir(tmp, "launcher-names"))
+            }
+            assert built.analysis.diagnostics.is_empty()
+            assert built.entry.is_none()
+        }
+
+        let fs = emela.driver.MemoryFiles.new(files)
+        provide { emela.driver.FileSystem.Memory(move fs) } {
+            // Explicit files retain normal build semantics: the file is lowered and emitted.
+            let file = emela.driver.Input.resolve("app/src/lib.emel")?
+            let called = std.sync.Shared.new_mutex<bool>(false)
+            let frontend = emela.driver.Lower.default()
+            let built = provide { EmitCalled(called) } {
+                emela.driver.build(file, mut frontend, out_dir(tmp, "explicit-lowering"))
+            }
+            assert !built.analysis.has_errors()
+            assert std.sync.Shared.with_mutex(called) { c => c }
+            std.sync.Shared.release_mutex(move called)
+        }
+    }
+}
+
+@skip("pending: needs run from backend/testing")
+test "library_run_is_e0230_even_if_lib_defines_main" {
+    let sources: Vec<(str, str)> = [
+        ("no-main", "pub fn f() -> Int { 1 }\n"),
+        ("with-main", "fn main() { panic(\"must not run\") }\n"),
+        ("effectful-main", "effect Logger { fn info(msg: String) -> () }\nfn main() {\n  log <- Logger\n  log.info(\"not an executable boundary\")\n}\n"),
+    ]
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-library-project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (name, source) in sources {
+            let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/lib.emel", source.clone())])
+            provide { emela.driver.FileSystem.Memory(move fs) } {
+                let input = emela.driver.Input.resolve("app")?
+                let targets: Vec<emela.driver.Target> = [.Js, .Native, .Wasm]
+                for target in targets {
+                    let dir = out_dir(tmp, "run-$name-${target.name()}")
+                    let frontend = emela.driver.Lower.default().with_target(target)
+                    let _ = input
+                    let _ = frontend
+                    // pending: run
+                    // let called: u64 = 0
+                    // let ran = provide { NoBackend } {
+                    //     emela.driver.run(input, mut frontend, RunOptions { out_dir: dir, js_host: "/nonexistent/node", args: [], output: .Capture }) { _, _ => called += 1 }
+                    // }
+                    // assert called == 1
+                    // assert ran.output.is_none()
+                    // assert ran.analysis.diagnostics.len() == 1
+                    // assert ran.analysis.diagnostics[0].code == .Some("E2009")
+                    // assert ran.analysis.diagnostics[0].message == "entry `src/lib.emel` has no `main` function"
+                    assert !std.sys.Fs.exists(dir)?
+                }
+            }
+        }
+    }
+}
+
+@skip("pending: needs run from backend/testing")
+test "library_build_and_run_do_not_hide_type_errors" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-library-project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/lib.emel", "pub fn f() -> Int { \"wrong\" }\n")])
+        provide { emela.driver.FileSystem.Memory(move fs) } {
+            let input = emela.driver.Input.resolve("app")?
+            let typecheck = emela.driver.Typecheck.default()
+            let checked: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut typecheck)
+            let dir = out_dir(tmp, "type-error")
+            let lower = emela.driver.Lower.default()
+            let built = provide { NoBackend } {
+                emela.driver.build(input, mut lower, dir)
+            }
+            // pending: run
+            // let lower = emela.driver.Lower.default()
+            // let ran = provide { NoBackend } {
+            //     emela.driver.run(input, mut lower, RunOptions { out_dir: dir, js_host: "/nonexistent/node", args: [], output: .Capture }) { _, _ => () }
+            // }
+            assert built.entry.is_none()
+            // assert ran.output.is_none()
+            assert !std.sys.Fs.exists(dir)?
+            // for analysis in [checked.analysis, built.analysis, ran.analysis] {
+            for analysis in [checked.analysis, built.analysis] {
+                assert analysis.diagnostics.len() == 1
+                assert analysis.diagnostics[0].code == .Some("E3001")
+            }
+        }
+    }
+}
+
+@skip("pending: needs run from backend/testing")
+test "projects_with_neither_entry_still_report_e0209" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-library-project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/util.emel", "")])
+        provide { emela.driver.FileSystem.Memory(move fs) } {
+            let input = emela.driver.Input.resolve("app")?
+            assert input.entry.is_none()
+            assert !input.library_only
+            let dir = out_dir(tmp, "no-entry")
+            let lower = emela.driver.Lower.default()
+            let built = provide { NoBackend } {
+                emela.driver.build(input, mut lower, dir)
+            }
+            // pending: run
+            // let lower = emela.driver.Lower.default()
+            // let ran = provide { NoBackend } {
+            //     emela.driver.run(input, mut lower, RunOptions { out_dir: dir, js_host: "/nonexistent/node", args: [], output: .Capture }) { _, _ => () }
+            // }
+            assert built.entry.is_none()
+            // assert ran.output.is_none()
+            // for analysis in [built.analysis, ran.analysis] {
+            for analysis in [built.analysis] {
+                assert analysis.diagnostics.len() == 1
+                assert analysis.diagnostics[0].code == .Some("E2007")
+            }
+            assert !std.sys.Fs.exists(dir)?
+        }
+    }
+}

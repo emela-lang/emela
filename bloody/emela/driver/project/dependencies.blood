@@ -1,5 +1,10 @@
-/// The Pomes a project depends on, added to the module table under their root names (spec 4.7).
+/// Dependencies (spec 4.7): adds the modules of the Pomes the project depends on to the module
+/// map, gives each depending side's root names, and checks those names and `[pome].emela`.
 namespace emela.driver
+
+/// The compiler version `[pome].emela` is compared with (the Rust `CARGO_PKG_VERSION` of the
+/// reference commit).
+pub const COMPILER_VERSION: str = "0.29.2"
 
 /// The diagnostics of [[emela.driver.add_dependencies]]: the driver's own, and those of module
 /// collection in the dependencies (the Rust pair).
@@ -8,10 +13,249 @@ pub struct AddedDependencies {
     pub resolve: Vec<emela.resolve.Diagnostic>
 }
 
-/// Adds the modules of every dependency to `modules` (the Rust `dependencies::add`).
-// pending: the port of `dependencies::add` (stub: adds nothing).
+/// Adds the modules of every dependency to `modules`, gives the project and each Pome the root
+/// names of their dependencies, and checks those names and `[pome].emela` (the Rust
+/// `dependencies::add`).
 pub fn add_dependencies(mut modules: emela.resolve.ModuleMap, dependencies: Dependencies) -> AddedDependencies needs { emela.resolve.SourceFs } {
-    let _ = modules.len()
-    let _ = dependencies.pomes.len()
-    AddedDependencies { diagnostics: [], resolve: [] }
+    let diagnostics: Vec<Diagnostic> = []
+    let resolve_diagnostics: Vec<emela.resolve.Diagnostic> = []
+    let ids: Vec<u64> = []
+    for pome in dependencies.pomes {
+        let manifest = emela.resolve.path.join(pome.dir, PROJECT_FILE)
+        let preferred = dependencies_default_root_name(pome) ?? "Pome"
+        let added = modules.add_package(pome.name, preferred, emela.resolve.path.join(pome.dir, SOURCE_DIR))
+        resolve_diagnostics.append_move(move added.diagnostics)
+        ids.push(added.id)
+        if dependencies.allow_external.contains(pome.name) {
+            modules.allow_external(added.id)
+        }
+        if pome.emela is .Some(wanted) {
+            if check_compiler_version(pome, wanted, manifest) is .Some(d) {
+                diagnostics.push(d)
+            }
+        }
+    }
+
+    for allowed in dependencies.allow_external {
+        let depended = false
+        for p in dependencies.pomes {
+            if p.name == allowed {
+                depended = true
+            }
+        }
+        if !depended {
+            diagnostics.push(Diagnostic.warning("`$allowed` is allowed in [external] but not depended on").with_code(emela.driver.code.UNUSED_EXTERNAL_ALLOW).at(.Path(dependencies.manifest.clone())))
+        }
+    }
+
+    // The project's own top-level names: its modules' first segments.
+    let own: Vec<str> = []
+    for id in modules.ids() {
+        if !modules.is_core(id) && !modules.is_dependency(id) {
+            own.push(modules.name(id).segment(0))
+        }
+    }
+    // `[dependencies]` and `[dev-dependencies]` share the root names of the project.
+    let refs: Vec<DependencyRef> = dependencies.project.clone()
+    for r in dependencies.dev {
+        refs.push(r.clone())
+    }
+    let names = root_names(refs, dependencies.pomes, own, modules, dependencies.manifest, mut diagnostics)
+    let project_names: Vec<(str, u64)> = []
+    let dev_names: Vec<(str, u64)> = []
+    for (name, p) in names {
+        let is_dev = false
+        for d in dependencies.dev {
+            if d.pome == p {
+                is_dev = true
+            }
+        }
+        if is_dev {
+            dev_names.push((name.clone(), ids[p]))
+        } else {
+            project_names.push((name.clone(), ids[p]))
+        }
+    }
+    modules.set_dependencies(.None, project_names)
+    modules.set_dev_dependencies(dev_names)
+
+    for i in 0..dependencies.pomes.len() {
+        let pome = dependencies.pomes[i]
+        let own: Vec<str> = []
+        for n in modules.package(ids[i]).local_names() {
+            own.push(n.segment(0))
+        }
+        let manifest = emela.resolve.path.join(pome.dir, PROJECT_FILE)
+        let names = root_names(pome.dependencies, dependencies.pomes, own, modules, manifest, mut diagnostics)
+        let given: Vec<(str, u64)> = []
+        for (name, p) in names {
+            given.push((name.clone(), ids[p]))
+        }
+        modules.set_dependencies(.Some(ids[i]), given)
+    }
+    AddedDependencies { diagnostics, resolve: resolve_diagnostics }
+}
+
+/// The root name the author gives a Pome: `[pome].module`, else its last element in PascalCase
+/// (`json-codec` -> `JsonCodec`). `.None` if the last element cannot be converted.
+priv fn dependencies_default_root_name(pome: DependencyPome) -> Option<str> {
+    match pome.module {
+        .Some(m) => .Some(m.clone())
+        .None => (try emela.resolve.to_type_name(pome.last_element.replace("-", "_"))).ok()
+    }
+}
+
+/// The root names one Pome (or the project) gives its dependencies, checked: a type name, not
+/// `Std`, `Prelude` or a core module, and not the same as its own modules or another dependency.
+/// Sorted by name (the Rust `BTreeMap`), each with the index of its Pome.
+priv fn root_names(refs: [DependencyRef], pomes: [DependencyPome], own: Vec<str>, modules: emela.resolve.ModuleMap, manifest: str, mut diagnostics: Vec<Diagnostic>) -> Vec<(str, u64)> {
+    let names: Vec<(str, u64)> = []
+    for r in refs {
+        let pome = pomes[r.pome]
+        let name: str = match r.module {
+            .Some(m) => m.clone()
+            .None => match dependencies_default_root_name(pome) {
+                .Some(n) => n
+                .None => {
+                    diagnostics.push(Diagnostic.error("cannot make a root name from `${pome.last_element}` of `${pome.name}`").with_code(emela.driver.code.INVALID_ROOT_NAME).with_note("give it one with `module` in the entry of `${pome.name}`").at(.Path(manifest.clone())))
+                    continue
+                }
+            }
+        }
+        let other: Option<u64> = .None
+        for (n, p) in names {
+            if n == name {
+                other = .Some(p)
+            }
+        }
+        let error: Option<(str, str)> = if !emela.resolve.is_type_name(name) {
+            .Some(("`$name` (the root name of `${pome.name}`) is not a module name", emela.driver.code.INVALID_ROOT_NAME))
+        } else if name == emela.resolve.STD || name == emela.resolve.PRELUDE || dependencies_is_core_module(modules, name) {
+            .Some(("`$name` is reserved and cannot be the root name of `${pome.name}`", emela.driver.code.RESERVED_MODULE_NAME))
+        } else if own.contains(name) {
+            .Some(("the root name `$name` of `${pome.name}` is also a module of this Pome", emela.driver.code.DUPLICATE_MODULE))
+        } else if other is .Some(o) {
+            .Some(("`${pomes[o].name}` and `${pome.name}` have the same root name `$name`", emela.driver.code.DUPLICATE_MODULE))
+        } else {
+            .None
+        }
+        match error {
+            .Some((message, code)) => diagnostics.push(Diagnostic.error(message).with_code(code).with_note("give `${pome.name}` another root name with `module` in its entry").at(.Path(manifest.clone())))
+            .None => names.push((name, r.pome))
+        }
+    }
+    names.sort_by { a, b => a.0.cmp(b.0) }
+    names
+}
+
+priv fn dependencies_is_core_module(modules: emela.resolve.ModuleMap, name: str) -> bool {
+    match modules.lookup(emela.resolve.ModuleName.single(name)) {
+        .Some(id) => modules.is_core(id)
+        .None => false
+    }
+}
+
+/// A version as major.minor.patch, missing parts as 0; `.None` if a written part is not a number.
+/// Parts after the third are not read.
+priv fn dependencies_parse_version(v: str) -> Option<(u64, u64, u64)> {
+    let parts = v.split(".")
+    let numbers: Vec<u64> = []
+    for i in 0..std.num.min(parts.len(), 3) {
+        let .Some(n) = dependencies_parse_u64(parts[i]) else {
+            return .None
+        }
+        numbers.push(n)
+    }
+    let major = numbers.get_cloned(0) ?? 0
+    let minor = numbers.get_cloned(1) ?? 0
+    let patch = numbers.get_cloned(2) ?? 0
+    .Some((major, minor, patch))
+}
+
+/// Rust's `str::parse::<u64>`: an optional `+`, then at least one ASCII digit, without overflow.
+priv fn dependencies_parse_u64(s: str) -> Option<u64> {
+    let digits: str = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    if digits.is_empty() {
+        return .None
+    }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+        let .Some(times) = (try n.checked_mul(10)).ok() else {
+            return .None
+        }
+        let .Some(next) = (try times.checked_add((b - '0').to_u64())).ok() else {
+            return .None
+        }
+        n = next
+    }
+    .Some(n)
+}
+
+/// `[pome].emela` newer than the compiler is an error; an older minor is a warning (the Pome is
+/// still built). Versions are compared as major.minor.patch, missing parts as 0.
+priv fn check_compiler_version(pome: DependencyPome, wanted: str, manifest: str) -> Option<Diagnostic> {
+    let release = COMPILER_VERSION.split("-")[0].clone()
+    let .Some(compiler) = dependencies_parse_version(release) else {
+        return .None
+    }
+    let .Some(required) = dependencies_parse_version(wanted) else {
+        return .Some(Diagnostic.error("`[pome].emela` of `${pome.name}` is not a version: `$wanted`").with_code(emela.driver.code.NEWER_COMPILER_NEEDED).at(.Path(manifest.clone())))
+    }
+    if required > compiler {
+        return .Some(Diagnostic.error("`${pome.name}` needs emela $wanted or newer; this is $COMPILER_VERSION").with_code(emela.driver.code.NEWER_COMPILER_NEEDED).at(.Path(manifest.clone())))
+    }
+    if (required.0, required.1) < (compiler.0, compiler.1) {
+        return .Some(Diagnostic.warning("`${pome.name}` is written for emela $wanted; this is $COMPILER_VERSION").with_code(emela.driver.code.OLDER_COMPILER_DEPENDENCY).with_note("it is built anyway; errors inside it may come from changes between the versions").at(.Path(manifest.clone())))
+    }
+    .None
+}
+
+/// Dependencies whose `[pome].targets` does not include `target` (E2307, spec 4.7). Only build,
+/// run and test have a target; check and the language server do not call this.
+pub fn check_dependency_targets(dependencies: Dependencies, target: Target) -> Vec<Diagnostic> {
+    let diagnostics: Vec<Diagnostic> = []
+    for i in 0..dependencies.pomes.len() {
+        let pome = dependencies.pomes[i]
+        let .Some(written) = pome.targets else {
+            continue
+        }
+        // The deprecated name `c` reads as `native` (`[target.native]`).
+        let targets: Vec<str> = []
+        for t in written {
+            targets.push(match Target.parse(t) {
+                .Some(known) => known.name()
+                .None => t.clone()
+            })
+        }
+        if targets.contains(target.name()) {
+            continue
+        }
+        let required_by: str = "this Pome"
+        let direct = false
+        for r in dependencies.project {
+            if r.pome == i {
+                direct = true
+            }
+        }
+        if !direct {
+            for p in dependencies.pomes {
+                let found = false
+                for r in p.dependencies {
+                    if r.pome == i {
+                        found = true
+                    }
+                }
+                if found {
+                    required_by = "`${p.name}`"
+                    break
+                }
+            }
+        }
+        diagnostics.push(Diagnostic.error("`${pome.name}` supports only ${std.text.join(targets, ", ")}, not ${target.name()}").with_code(emela.driver.code.UNSUPPORTED_TARGET).with_note("required by $required_by").with_note("${HELP_PREFIX}build for ${std.text.join(targets, " or ")}, or move the ${target.name()} entry to a Pome that does not depend on it").at(.Path(emela.resolve.path.join(pome.dir, PROJECT_FILE))))
+    }
+    diagnostics
 }
