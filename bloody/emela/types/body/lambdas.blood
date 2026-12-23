@@ -1,0 +1,56 @@
+/// Lambdas and local fns.
+namespace emela.types
+
+/// A local fn (`[fn.local]`), checked at its position in the block. Its name is bound to its
+/// function type before the body is checked, so a call to itself in the body has the type
+/// being inferred and is not generalized (`[type.rules]`).
+///
+/// The signature follows `[type.inference]` as for a top-level fn: parameter types are
+/// written (E3006), an omitted return type is inferred with E, an omitted `fails` with a
+/// return type means no errors, and an omitted `uses` is inferred. The E and R of function
+/// types in the parameters whose clauses are omitted are set variables shared by every use,
+/// and those the body can call are part of the declared E and R. The E and R of the body are
+/// constrained to the type's E and R when E and R are computed (`body/errors.blood`,
+/// `body/effects.blood`); the declaration itself has none.
+pub fn BodyInfer.infer_local_fn(mut s: BodyInfer, f: emela.resolve.hir.LocalFn) {
+    // TODO(port): body/lambdas.rs
+    assert false
+}
+
+/// A loop expression (`[fn.loop]`), lowered to the block `{ fn go(p, ...) { body }⏎ go(p:
+/// e, ...) }` (`LocalKind.Loop`). It is checked as that local fn and its call, except that
+/// the parameters take inference variables in place of written types, and the call, with
+/// the initial values, is checked before the body: the initial values come first, so a type
+/// they determine is known in the body (a field access, `[type.rules]`). Each parameter is
+/// monomorphic and not generalized (`[fn.block]`).
+pub fn BodyInfer.infer_loop(mut s: BodyInfer, f: emela.resolve.hir.LocalFn, call: emela.resolve.hir.ExprId, expected: Option<view Ty>) -> Ty {
+    // TODO(port): body/lambdas.rs
+    assert false
+    Ty.Error
+}
+
+/// The type of a local fn, bound to its name, with the parameters bound to their types.
+/// Returns its return type.
+pub fn BodyInfer.local_fn_head(mut s: BodyInfer, f: emela.resolve.hir.LocalFn) -> Ty {
+    // TODO(port): body/lambdas.rs
+    assert false
+    Ty.Error
+}
+
+/// Checks the body of a local fn against its return type `ret`, after
+/// `BodyInfer.local_fn_head`.
+pub fn BodyInfer.local_fn_body(mut s: BodyInfer, f: emela.resolve.hir.LocalFn, ret: Ty) {
+    // TODO(port): body/lambdas.rs
+    assert false
+}
+
+/// If the expected type is a function type with the same number of parameters, its parameter
+/// types are passed to the lambda's parameters first. The body's E and R do not escape; they
+/// are enclosed in the function type's E and R (fresh set variables) (spec 9.4). The
+/// constraints putting the body's E and R into those set variables are added when the body's
+/// E and R are computed (`body/errors.blood`, `body/effects.blood`).
+pub fn BodyInfer.infer_lambda(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, params: [emela.resolve.hir.Param], body: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span, expected: Option<view Ty>) -> Ty {
+    // TODO(port): body/lambdas.rs
+    assert false
+    Ty.Error
+}

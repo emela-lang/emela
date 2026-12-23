@@ -1,0 +1,168 @@
+/// Inference of effect sets R (spec chapter 8, 9.4).
+///
+/// As with E, after expression types are inferred the HIR is walked again to compute each
+/// expression's R. Constraints go into the same table as E and are solved together in
+/// `body/errors.blood`.
+///
+/// - The R of `use X` is `{X}`. Even inside a branch it lands in the whole function's R, since
+///   sub-expressions' R flows into the parent (spec 8.2).
+/// - A call adds the callee function type's R. A capability operation's type has that effect as
+///   its R.
+/// - The R of `with H1, ..., Hn { e }` is `e`'s R minus the provided effects, plus each handler's
+///   dependencies (spec 9.4). Layers expand into their handlers (spec 8.5, `crate::decl::layer`). A
+///   handler dependency met by a handler in the same `with` providing another effect is not
+///   added (spec 14.2). Effects are removed from set variables by replacing them with fresh set
+///   variables whose solutions exclude those effects; nothing is removed from set type
+///   parameters (sets with unknown contents).
+/// - A lambda encloses its body's R in its function type.
+/// - Calling an operation of a capability adds the capabilities its type records (`RowElem::Cap`,
+///   set variables and the set type parameters of capability parameters, `[effect.use]`). The
+///   `with` that made a capability removes it. A capability parameter's set stays in the R of
+///   its function, and a call puts the argument's set in its place by instantiation.
+/// - A closure or a local fn also has in its R the capabilities in the types of the values it
+///   captures (`[effect.use]`).
+/// - The `self` of a handler (`ty.CapId.SelfOf`) is removed at the end of the body
+///   of its operation, init or release.
+/// - A body's R is contained in the declared R. Without a `uses` clause the declared R is a set
+///   variable, and the body's R becomes its solution as is (spec 9.3). The bodies of `main` and
+///   test functions must have an empty R apart from Async (spec 8.3, 13.3), since the runtime
+///   provides Async.
+/// - A handler's dependencies are the union of the R of init, release and the operation bodies
+///   (a set variable). A suspend fn implementation that may call resume later also depends on
+///   Async (spec 8.7, `body/suspend.blood`).
+namespace emela.types
+
+/// Computes the R of inferred definition bodies and adds constraints that they are contained
+/// in the declared R.
+pub fn BodyInfer.infer_effects(mut s: BodyInfer) {
+    // TODO(port): body/effects.rs
+    assert false
+}
+
+/// Sub-expressions' R flows into the parent (spec 9.4). Records the computed R per
+/// expression.
+pub fn BodyInfer.expr_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+pub fn BodyInfer.sub_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+pub fn BodyInfer.callee_uses(mut s: BodyInfer, callee: emela.resolve.hir.ExprId) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+/// The R of `with H1, ..., Hn { body }` (spec 8.3, 8.5, 9.4). Layers are expanded, and for
+/// providers of the same effect the later one is kept (`crate::decl::layer::with_entries`).
+///
+/// A label `L` listed alone provides its base and depends on `L`; `L by P` provides `L` and
+/// depends on what `P` depends on (a handler's dependencies, or the effect `P`). A provider of
+/// an effect also provides the effect's labels declared `default`, unless the same `with`
+/// gives them a provider; those are removed from the body's R only, not from the other
+/// providers' dependencies (issue #255).
+///
+/// The arguments of init are evaluated outside the `with`, so their R is added as is: the
+/// items of the same `with` do not provide it. The R of the arguments of a handler a later
+/// item overrides is not added, since they are not evaluated (`[effect.with]`).
+pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+/// `row` without the `self` of the handler `def` (`CapId.SelfOf`): it ends with the body
+/// of the operation, the init or the release (`[effect.handler]`). With `fields`, in an
+/// operation body or the release, also without the sets of its fields (`Bound(i)`,
+/// `BodyInfer.field_sets`): the capabilities they hold belong to a with around the
+/// handler's, so they are not requirements of the handler, also when they are passed to an
+/// operation or recorded in a value (#866). In init, `Bound(i)` are the sets of init's
+/// parameters.
+///
+/// The External of the module of the handler is removed too: only the init, the release and
+/// the operation bodies of the handlers of a module remove it, before requires(H) is computed
+/// (`[effect.external]`). It stays in the types of the closures and local fns written in the
+/// body, and enters this R where they are called.
+pub fn BodyInfer.end_self(mut s: BodyInfer, row: Row, def: emela.resolve.hir.DefId, fields: bool) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+/// The capabilities in the types of the values that the closure or local fn `binder`
+/// captures (`[effect.use]`): they are in its R. A captured `self` is the capability of its
+/// handler.
+pub fn BodyInfer.captured_caps(mut s: BodyInfer, binder: emela.resolve.hir.ExprId) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+/// The local variables referred to inside `binder` (the expression of a closure, or the body
+/// of a local fn) that are bound outside it.
+pub fn BodyInfer.captured_locals(s: BodyInfer, binder: emela.resolve.hir.ExprId) -> Vec<emela.resolve.hir.LocalId> {
+    // TODO(port): body/effects.rs
+    assert false
+    []
+}
+
+/// Removes tags and capabilities from `row`, as `BodyInfer.subtract` does tags. A tag removes
+/// only the same tag, and a capability only the same variable.
+pub fn BodyInfer.subtract_elems(mut s: BodyInfer, row: Row, minus: [RowElem]) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+/// Removes the tags `tags` from `row`. Inference set variables are replaced with fresh ones
+/// whose solutions exclude those tags; nothing is removed from set type parameters. Effects
+/// with type arguments are removed only with matching type arguments (spec 8.1); undetermined
+/// type arguments are unified first (`InferCtx::same_tag`).
+pub fn BodyInfer.subtract(mut s: BodyInfer, row: Row, tags: [Tag]) -> Row {
+    // TODO(port): body/effects.rs
+    assert false
+    Row.empty()
+}
+
+/// Decides the initialization order of handlers listed in the same `with` (spec 14.2); a
+/// dependency cycle is E4101. Checked with the solved dependencies after sets are solved.
+/// Cycles only inside a layer are reported at the layer declaration.
+pub fn BodyInfer.check_handler_cycles(mut s: BodyInfer) {
+    // TODO(port): body/effects.rs
+    assert false
+}
+
+/// `supplier` with the type arguments of the effect whose handler member it opens resolved:
+/// those of a provider with type parameters (`Store[T]`) are known only once sets are solved,
+/// after the item is inferred (`[effect.handler]`).
+pub fn BodyInfer.resolve_supplier(mut s: BodyInfer, supplier: Supplier) -> Supplier {
+    // TODO(port): body/effects.rs
+    assert false
+    body_port_stub()
+}
+
+/// W4201 for label items of a `with` (`with L`, `L by P`, issue #255) whose effect neither
+/// the body nor another provider of the same `with` uses. Only when the body's R is fully
+/// known: a set with unknown contents (`f()` with `f`'s R a set parameter) may use it.
+pub fn BodyInfer.unused_label_providers(mut s: BodyInfer, entries: [Entry], deps: [Row], body: Row) {
+    // TODO(port): body/effects.rs
+    assert false
+}
+
+/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
+/// and capability-bound types, and the capabilities in the R of its function types. In R, the
+/// name of an effect is the effect.
+///
+/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
+/// caller can exclude `CapId::Quant` and `CapId::Skolem` while keeping real capabilities.
+/// Quantified sets in `f.uses` are bound by the function type itself and are not added.
+pub fn caps_in(ty: Ty, in_fn_param: bool, mut out: Row, mut fn_param_out: Row) {
+    // TODO(port): body/effects.rs
+    assert false
+}

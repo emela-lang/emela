@@ -1,0 +1,217 @@
+/// The type arguments of handlers with type parameters at the items of a `with`, of a layer and on
+/// the right of `by` (`[effect.with]`, `[effect.layer]`, `[effect.label]`).
+///
+/// Each item instantiates the handler's type parameters with fresh type variables, once, at the
+/// item. They are unified with the type arguments written after the handler, with the arguments
+/// of init, with the underlying effect of the label left of `by`, and, by the ordinary rules,
+/// with how a name bound to the item is used. The R of the body and the requirements of the
+/// other items of the same `with` unify with the effects the item provides when they are
+/// removed (`BodyInfer::subtract`), as for `State.run`.
+///
+/// Where inference cannot decide, the type arguments are written (E4107):
+///
+/// - an item whose type arguments are neither written nor determined by the arguments of init,
+///   and one of whose effects unifies with an effect another item of the same `with` provides,
+///   may override it or be overridden by it (`BodyInfer.check_item_overrides`);
+/// - two or more effects of the body and of the requirements of the other items fit an effect
+///   the item provides (`BodyInfer.check_several_fits`);
+/// - a type variable left when the enclosing top-level declaration is inferred that is not
+///   generalized with it (`BodyInfer.check_items_determined`). A layer infers them only from
+///   the arguments of init.
+namespace emela.types
+
+/// The type arguments an item gives a handler with type parameters. Every field has a default,
+/// so `ItemInst {}` is the Rust `ItemInst::default()`.
+pub struct ItemInst {
+    /// Type variables of the group, unified with what determines them. Empty for an item that
+    /// does not name a handler with type parameters.
+    pub args: Vec<Ty> = []
+    /// The handler, for E4107.
+    pub handler: Option<emela.resolve.hir.DefId> = .None
+    pub span: Option<emela.resolve.hir.Span> = .None
+    /// Whether the type arguments are written or determined by the arguments of init. Only such
+    /// an item takes part in overriding another item of the same `with` (`[effect.with]`).
+    pub determined: bool = false
+    /// The definition whose body has the item.
+    pub owner: Option<emela.resolve.hir.DefId> = .None
+    /// An item of a layer, which infers its type arguments only from the arguments of init.
+    pub in_layer: bool = false
+    /// E4107 has been reported for it.
+    pub reported: bool = false
+    /// The handler member that the item opens, once it is found (`OpenedMember` of
+    /// `decl/layer.rs`).
+    pub member: Option<OpenedMember> = .None
+}
+
+/// Instantiates the handler named by `target` at an item, and unifies its type arguments with
+/// those written (`written`). Type arguments written for anything other than a handler with
+/// type parameters, or a wrong number of them, are E3101; the bounds of the type parameters
+/// are checked once types are settled (E3302).
+pub fn BodyInfer.instantiate_item(mut s: BodyInfer, target: emela.resolve.hir.Res, written: [emela.resolve.hir.TypeId], span: emela.resolve.hir.Span, in_layer: bool) -> ItemInst {
+    // TODO(port): body/items.rs
+    assert false
+    ItemInst {}
+}
+
+/// The type arguments of the items of the `with` `expr`, with those of the members of the
+/// layers it lists (`ItemsInsts`).
+pub fn BodyInfer.item_insts(s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem]) -> Insts {
+    // TODO(port): body/items.rs
+    assert false
+    body_port_stub()
+}
+
+pub fn BodyInfer.items_insts(s: BodyInfer) -> ItemsInsts from { s } {
+    // TODO(port): body/items.rs
+    assert false
+    body_port_stub()
+}
+
+/// The E (`SetKind::Errors`) or the R (`SetKind::Effects`) that the built-in handler
+/// `handler` adds to its `with`, at an item with the type arguments `ty_args`: the sets of
+/// its set type parameters of that kind, and Async for the R (`[task.group]`,
+/// `[task.background]`). The errors of the tasks of a handler whose init takes parameters
+/// (`Background(on_failure:)`) go to them, not to the `with`. `None` for other handlers.
+pub fn BodyInfer.builtin_handler_sets(s: BodyInfer, handler: emela.resolve.hir.DefId, ty_args: [Ty], kind: SetKind) -> Option<Row> {
+    // TODO(port): body/items.rs
+    assert false
+    .None
+}
+
+/// Replaces the type arguments of `inst` with what they resolve to once they contain no
+/// type variable (`ItemsInsts`).
+pub fn BodyInfer.freeze(mut s: BodyInfer, mut inst: ItemInst) {
+    // TODO(port): body/items.rs
+    assert false
+}
+
+/// The capability sets that the item of `entry` in the `with` `expr` gives the parameters of
+/// the init it runs (`BodyInfer.infer_supply_args`), for `BodyInfer.instantiate_facts`. For a
+/// handler expanded from a layer (`ArgsSource::Layer`), these are the layer item's capability
+/// arguments composed with the capability arguments passed to enclosing layers
+/// (`Entry.cap_rows`, `[effect.layer]`).
+pub fn BodyInfer.item_cap_rows(s: BodyInfer, expr: emela.resolve.hir.ExprId, entry: Entry) -> Vec<Row> {
+    // TODO(port): body/items.rs
+    assert false
+    []
+}
+
+/// requires(H) (`uses`) or the E of init (`fails`) of `handler`, instantiated with the type
+/// arguments of an item (`[type.rules]`) and with the capability sets `rows` that the item
+/// gives the parameters of init (`Bound(i)`, `InitParams`): a
+/// capability received as an argument of init is the argument's capability at the item
+/// (`[effect.handler]`). For a handler of an earlier group the set is known and its type
+/// parameters and sets are replaced. For one of this group it is a set variable not solved
+/// yet: a fresh set variable stands for it, which contains its solution with the type
+/// arguments and sets placed once solved, as for a reference to a definition of the same
+/// group (`InstanceSet`).
+pub fn BodyInfer.instantiate_facts(mut s: BodyInfer, move facts: Row, ty_args: [Ty], rows: [Row], kind: SetKind) -> Row {
+    // TODO(port): body/items.rs
+    assert false
+    Row.empty()
+}
+
+/// Unifies the effect of the handler with type parameters on the right of `by` that serves
+/// the label `label` with the underlying effect of the label (`[effect.label]`). A label has
+/// no type parameters, so its underlying effect fits in one way only.
+pub fn BodyInfer.unify_with_label(mut s: BodyInfer, label: emela.resolve.hir.Res, inst: ItemInst) {
+    // TODO(port): body/items.rs
+    assert false
+}
+
+/// Whether the type arguments of `inst` contain no type variable.
+pub fn BodyInfer.inst_known(mut s: BodyInfer, inst: ItemInst) -> bool {
+    // TODO(port): body/items.rs
+    assert false
+    false
+}
+
+/// E4107 for an unbound item whose type arguments are neither written nor determined
+/// by the arguments of init, when one of its effects unifies with an effect another unbound
+/// item of the same `with` provides (`[effect.with]`): whether one overrides the
+/// other would depend on what inference picks. The other items include the handlers of a
+/// layer.
+pub fn BodyInfer.check_item_overrides(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, entries: [Entry]) {
+    // TODO(port): body/items.rs
+    assert false
+}
+
+/// E4107 for an unbound item none of whose type arguments the arguments of init
+/// determine, when two or more effects of `candidates` (the R of the body and the
+/// requirements of the other items) fit an effect it provides (`[effect.with]`). The item
+/// does not pick one.
+pub fn BodyInfer.check_several_fits(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, entries: [Entry], body: Row, deps: [Row]) {
+    // TODO(port): body/items.rs
+    assert false
+}
+
+/// E4107 for the type variables left in the type arguments of items once the group is
+/// inferred and its definitions generalized (`[effect.with]`): one that appears in the type
+/// of the enclosing declaration is generalized with it (`generalized`), the others are not
+/// determined. A layer has nothing to generalize into.
+pub fn BodyInfer.check_items_determined(mut s: BodyInfer, generalized: [(emela.resolve.hir.DefId, Vec<(TyVar, u32)>)]) {
+    // TODO(port): body/items.rs
+    assert false
+}
+
+/// Reports E4107 for the `i`-th item of the `with` `expr`, once.
+pub fn BodyInfer.report_item(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, i: u64, move reason: HandlerArgsReason) {
+    // TODO(port): body/items.rs
+    assert false
+}
+
+pub fn BodyInfer.push_unknown(mut s: BodyInfer, inst: ItemInst, move reason: HandlerArgsReason) {
+    // TODO(port): body/items.rs
+    assert false
+}
+
+/// `State[Int]`, for diagnostics.
+pub fn BodyInfer.show_tag(mut s: BodyInfer, tag: Tag) -> str {
+    // TODO(port): body/items.rs
+    assert false
+    ""
+}
+
+pub fn ItemsInsts.of(s: ItemsInsts, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem]) -> Insts {
+    // TODO(port): body/items.rs
+    assert false
+    body_port_stub()
+}
+
+/// `Memory[S]`: a handler with its type parameters, for diagnostics.
+pub fn handler_with_params(program: emela.resolve.hir.Program, ty_table: TyTable, handler: emela.resolve.hir.DefId) -> str {
+    // TODO(port): body/items.rs
+    assert false
+    ""
+}
+
+/// Whether the `origin`-th item of a `with` is bound to a name: its entries provide nothing by
+/// name (`Entry.named`). Such an item neither overrides nor is overridden, and its type
+/// arguments are not inferred from the R of the body (`[effect.with]`), so the checks of E4107
+/// for unbound items skip it.
+pub fn bound_item(entries: [Entry], origin: u64) -> bool {
+    // TODO(port): body/items.rs
+    assert false
+    false
+}
+
+/// The type arguments of the items of the `with`s and layers of a group, for `with_entries`
+/// (`decl/layer.rs`).
+///
+/// They are read without following unification: those that the written type arguments, the
+/// arguments of init or the label left of `by` determine are already the types they resolve to
+/// (`BodyInfer.freeze`), so that whether an item overrides another compares them as types.
+/// Those left as type variables differ from every other type, and an item with them does not
+/// override another (E4107 when it could, `BodyInfer.check_item_overrides`); the effects
+/// they give unify with others where effects are removed, as for `State.run`.
+pub struct ItemsInsts {
+    pub program: view emela.resolve.hir.Program
+    pub items: view SparseMap<emela.resolve.hir.ExprId, Vec<ItemInst>>
+    pub earlier: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Ty>>>
+    pub here: view Vec<(emela.resolve.hir.DefId, Vec<ItemInst>)>
+    pub earlier_members: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>>
+    pub here_members: view Vec<(emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>)>
+    pub earlier_caps: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Row>>>
+    pub here_caps: view Vec<(emela.resolve.hir.DefId, Vec<Vec<Row>>)>
+    pub with_layer_caps: view SparseMap<emela.resolve.hir.ExprId, Vec<Vec<Row>>>
+}

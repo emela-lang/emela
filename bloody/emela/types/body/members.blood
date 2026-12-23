@@ -1,0 +1,125 @@
+/// Field access, capability operations and handler members, and updates of constructors.
+namespace emela.types
+
+/// The type of a capability operation `log.info` (spec 8.2): the declared operation type with
+/// the effect added to R. Effect type parameters are replaced with the capability value's
+/// type arguments (`get` of `use State[Int]` is `fn() -> Int`, spec 8.1).
+///
+/// When `base` is a capability value captured by the closure or local fn being inferred, the
+/// R is the capability itself (`uses { primary }`, `[effect.use]`); it widens to the effect.
+/// An operation on a capability of `tags`. Only the operations of those effects can be
+/// called (`[effect.use]`); calling one adds its own effect (`[type.rules]`).
+pub fn BodyInfer.infer_op(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, tags: [Tag], name: emela.resolve.hir.Label) -> Ty {
+    // TODO(port): body/members.rs
+    assert false
+    Ty.Error
+}
+
+/// The name of the effect that declares the handler member `member`.
+pub fn BodyInfer.member_effect_name(s: BodyInfer, member: emela.resolve.hir.DefId) -> str {
+    // TODO(port): body/members.rs
+    assert false
+    ""
+}
+
+/// Whether `expr` is a capability held in a field of the handler, and its name: a field of
+/// the implicit `self` (`self.inner`), or a local variable bound to one (`p` after
+/// `p = self.inner`). The type of such a local variable has a set variable whose solution is
+/// not known yet, so the binding is followed instead.
+pub fn BodyInfer.field_capability(s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Option<str> {
+    // TODO(port): body/members.rs
+    assert false
+    .None
+}
+
+/// The sets of the fields of `handler` as they are in its operation bodies and release: the
+/// hidden set type parameters of the handler's type, `Bound(i)` after the written type
+/// parameters (`[effect.handler]`). They are decided at each item of a with that runs the
+/// init. The written set type parameters of a built-in handler (`Background[E, R]`) are not.
+pub fn BodyInfer.field_sets(s: BodyInfer, handler: emela.resolve.hir.DefId) -> Vec<RowElem> {
+    // TODO(port): body/members.rs
+    assert false
+    []
+}
+
+/// Opening a handler member is written only as an item of `with` and, as a call, inside an
+/// init (E4106, `[effect.use]`, `[effect.handler]`). Records the opening.
+pub fn BodyInfer.check_member_open(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, member: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) {
+    // TODO(port): body/members.rs
+    assert false
+}
+
+/// Records the innermost `with` inside the init that provides the handler `expr` opens
+/// `member` through: the capability `base`, or the name of its effect.
+pub fn BodyInfer.record_open_with(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, member: emela.resolve.hir.DefId, base: Option<emela.resolve.hir.ExprId>) {
+    // TODO(port): body/members.rs
+    assert false
+}
+
+/// The type `ty` of opening `member` at `expr`, with the capability opened recording the
+/// `with` inside the init that provides its provider, if any (`BodyInfer.record_open_with`):
+/// it cannot leave that `with` (`[effect.handler]`).
+pub fn BodyInfer.opened_in_init(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, member: emela.resolve.hir.DefId, move ty: Ty) -> Ty {
+    // TODO(port): body/members.rs
+    assert false
+    Ty.Error
+}
+
+/// The type of opening the handler member `name` through the capability `base` of `tag`
+/// (`fs.Open`, `[type.rules]`): the member's type with the effect's type parameters replaced
+/// by the capability's type arguments, and the capability itself as its R, as for an
+/// operation (`BodyInfer.infer_op`).
+pub fn BodyInfer.infer_cap_member(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, tags: [Tag], name: emela.resolve.hir.Label) -> Ty {
+    // TODO(port): body/members.rs
+    assert false
+    Ty.Error
+}
+
+/// The type of opening `member` through the capability `cap` of `tag`. The effect's type
+/// parameters are the capability's type arguments. The set type parameters that follow them,
+/// those of the capabilities in the parameter types of the init, get fresh sets at each
+/// opening, which the arguments decide, as at a call (`[type.rules]`).
+pub fn BodyInfer.cap_member_ty(mut s: BodyInfer, cap: emela.resolve.hir.ExprId, tag: Tag, member: emela.resolve.hir.DefId) -> Ty {
+    // TODO(port): body/members.rs
+    assert false
+    Ty.Error
+}
+
+/// What calling an operation of `tag` on the capability `base` adds to R: the capabilities
+/// it may be (`[effect.use]`). Each counts as `tag` for whether the call may suspend. The
+/// name of an effect is the effect itself in R.
+pub fn BodyInfer.receiver_uses(mut s: BodyInfer, base: emela.resolve.hir.ExprId, tag: Tag) -> Row {
+    // TODO(port): body/members.rs
+    assert false
+    Row.empty()
+}
+
+/// The type of field `field` of type definition `type_def` applied to `args`. Fields come from
+/// the constructor's declared type (labels and parameter types).
+pub fn BodyInfer.field_ty(mut s: BodyInfer, type_def: emela.resolve.hir.DefId, args: [Ty], field: str) -> FieldTy {
+    // TODO(port): body/members.rs
+    assert false
+    FieldTy.NotARecord
+}
+
+/// Pushes a field diagnostic at the field name and returns `Ty::Error`.
+pub fn BodyInfer.field_error(mut s: BodyInfer, name: emela.resolve.hir.Label, move kind: DiagnosticKind) -> Ty {
+    // TODO(port): body/members.rs
+    assert false
+    Ty.Error
+}
+
+/// The type of an update `C(f: e, ..base)` (spec 5.3).
+///
+/// The constructor's type is instantiated twice: once for the value being built and once for
+/// `base`, and the type arguments may differ. Written fields are checked against the first;
+/// unwritten fields are carried over from `base`, so their types in the two instances are
+/// unified.
+///
+/// In the reordered arguments, only written fields are `Some`; unwritten ones are `None`
+/// (carried over from `base`).
+pub fn BodyInfer.infer_update(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, ctor: emela.resolve.hir.ExprId, fields: [emela.resolve.hir.Arg], base: emela.resolve.hir.ExprId) -> Ty {
+    // TODO(port): body/members.rs
+    assert false
+    Ty.Error
+}

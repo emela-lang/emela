@@ -1,0 +1,183 @@
+/// suspend, Async and Immediate (spec 8.4, 8.7, 9.5).
+///
+/// Function types carry no suspend flag. That a call may suspend is expressed by the effects in
+/// its R (an effect with a suspend fn, or Async); whether an operation suspends is read from its
+/// declaration (`OpItem::sig.is_suspend` in the HIR).
+///
+/// - If the body of a suspend fn implementation uses `resume` in any way other than calling it
+///   directly (`resume(v)`), resume is assumed to be callable later (spec 8.7). This is decided
+///   syntactically. References inside a lambda do not count as direct calls even if they look
+///   like one, since the closure captured `resume`. Async is added to that operation body's R
+///   (making it a handler dependency).
+/// - When a definition with a type parameter bounded by `R: Immediate` is referenced, the
+///   instantiating set is recorded and checked for Immediate after sets are solved: each effect
+///   must have no suspend fn and not be Async, and each set type parameter must have an
+///   `Immediate` bound. Set variables not yet generalized get the `Immediate` bound when they are
+///   generalized.
+/// - Invisible sets from an omitted `uses` on a function-typed parameter of an external function
+///   carry an `Immediate` bound (callbacks must be Immediate, spec 9.5), so the same mechanism
+///   checks them.
+/// - The body of an fn operation implementation must either have an Immediate R or contain no
+///   call that may suspend (E4303, spec 8.1). Whether a call may suspend is decided by the
+///   operation's declaration (`suspend fn` or not) for operation calls, always for
+///   `@external suspend fn`, and by the callee type's R (not Immediate) for functions and
+///   function values.
+///
+/// The Rust type alias `Resumed = Option<(Span, bool)>` (where resume may have been called on some
+/// path so far: the span of the direct call or of the other use, and whether it was another use,
+/// `passed`) is spelled out, since Blood has no type alias.
+namespace emela.types
+
+/// A reference to `def` instantiated type parameters `params` with the sets `rows`. Records
+/// the instantiations of set type parameters with an `Immediate` bound, to check later.
+/// For an external function, the External of its module may be in the R of a callback
+/// (`[ext.boundary]`, `[effect.external]`): the host calls it as a host side effect that a
+/// handler of that module gave the host.
+pub fn BodyInfer.require_immediate(mut s: BodyInfer, def: emela.resolve.hir.DefId, params: [TyParam], rows: [Row], span: emela.resolve.hir.Span) {
+    // TODO(port): body/suspend.rs
+    assert false
+}
+
+/// Whether the parameter of the external function `def` that the invisible set `set` (`R(f)`)
+/// belongs to is `@borrowed` (`[ext.boundary]`).
+pub fn BodyInfer.borrowed_param(s: BodyInfer, def: emela.resolve.hir.DefId, set: str) -> bool {
+    // TODO(port): body/suspend.rs
+    assert false
+    false
+}
+
+/// Checks that the recorded sets are Immediate (E4302). Call after sets are solved.
+pub fn BodyInfer.check_immediates(mut s: BodyInfer) {
+    // TODO(port): body/suspend.rs
+    assert false
+}
+
+/// Checks that fn operation implementation bodies do not suspend (E4303, spec 8.1). For an fn
+/// operation, "the caller continues as soon as the handler returns a value", so callers are
+/// emitted assuming no suspension. Call after sets are solved.
+///
+/// Passes if the body's R is Immediate or the body contains no call that may suspend; either
+/// alone guarantees the body does not suspend. The latter looks at each call in the body
+/// (`BodyInfer.suspending_call`). Calls inside a lambda's body count where the lambda is called,
+/// as a call of a function value. If neither holds, each call that may suspend is reported.
+///
+/// The init and the release of an inner handler that implements a handler member without
+/// `suspend` are checked the same way (`[effect.decl]`).
+pub fn BodyInfer.check_fn_op_bodies(mut s: BodyInfer) {
+    // TODO(port): body/suspend.rs
+    assert false
+}
+
+/// Why a call of `callee` may suspend, if it may (spec 8.1).
+///
+/// - A capability operation call may suspend if the operation is declared `suspend fn`.
+/// - A call of an `@external suspend fn` may suspend.
+/// - A call of a function or function value may suspend if the callee type's R is not
+///   Immediate. Not suspending is never inferred from the function's body, since signatures
+///   carry no suspension marker.
+pub fn BodyInfer.suspending_call(mut s: BodyInfer, callee: emela.resolve.hir.ExprId) -> Option<SuspendingCall> {
+    // TODO(port): body/suspend.rs
+    assert false
+    .None
+}
+
+/// Why opening `member` may suspend: it is a `suspend handler` (`[effect.decl]`).
+pub fn BodyInfer.suspending_member(s: BodyInfer, member: emela.resolve.hir.DefId) -> Option<SuspendingCall> {
+    // TODO(port): body/suspend.rs
+    assert false
+    .None
+}
+
+/// Why the `i`-th item of the `with` `expr` may suspend: it opens a `suspend handler` member,
+/// and no later item overrides it (`[effect.with]`).
+pub fn BodyInfer.suspending_member_item(s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], i: u64) -> Option<SuspendingCall> {
+    // TODO(port): body/suspend.rs
+    assert false
+    .None
+}
+
+/// Whether the body `body` of a suspend fn implementation uses `resume` (the local `resume`)
+/// in any way other than calling it directly (spec 8.7). Calling directly means writing
+/// `resume(v)` or `v |> resume` outside any lambda. The arguments of a handler a later item of
+/// a `with` overrides are not evaluated (`[effect.with]`), so `resume` in them does not count.
+pub fn BodyInfer.resume_escapes(s: BodyInfer, body: emela.resolve.hir.ExprId, resume: emela.resolve.hir.LocalId) -> bool {
+    // TODO(port): body/suspend.rs
+    assert false
+    false
+}
+
+/// The first mention of `resume` in `expr`, including inside lambdas and local fns: a use of it
+/// that is not a direct call where the implementation runs (`[effect.async]`).
+pub fn BodyInfer.mention_of(s: BodyInfer, expr: emela.resolve.hir.ExprId, resume: emela.resolve.hir.LocalId) -> Option<(emela.resolve.hir.Span, bool)> {
+    // TODO(port): body/suspend.rs
+    assert false
+    .None
+}
+
+pub fn Walker.run(move w: Walker, body: emela.resolve.hir.ExprId) -> bool {
+    // TODO(port): body/suspend.rs
+    assert false
+    false
+}
+
+pub fn Walker.is_resume(w: Walker, expr: emela.resolve.hir.ExprId) -> bool {
+    // TODO(port): body/suspend.rs
+    assert false
+    false
+}
+
+/// An expression in callee position. For resume, a direct call outside any lambda.
+pub fn Walker.callee(mut w: Walker, callee: emela.resolve.hir.ExprId, in_lambda: bool) {
+    // TODO(port): body/suspend.rs
+    assert false
+}
+
+pub fn Walker.expr(mut w: Walker, expr: emela.resolve.hir.ExprId, in_lambda: bool) {
+    // TODO(port): body/suspend.rs
+    assert false
+}
+
+/// Checks that no call that may suspend can be evaluated after resume may have been called
+/// in a suspend fn implementation (E4305, `[effect.handler]`). Call after sets are solved.
+///
+/// The check follows the order of evaluation (`[dyn.order]`) and joins the paths of the
+/// branches of an if, a match and an escape: what follows a branch that may resume is after
+/// resume. resume may be called at a direct call of it (`resume(v)`, `v |> resume`), and at
+/// any other mention of it, including inside a lambda or a local fn, which lets a callback or
+/// another fiber call it while the implementation is still running (`[effect.async]`). A
+/// call inside a lambda runs where the lambda is called, so it is checked as a call of a
+/// function value there.
+pub fn BodyInfer.check_suspend_after_resume(mut s: BodyInfer) {
+    // TODO(port): body/suspend.rs
+    assert false
+}
+
+/// Walks `expr` given where resume may have been called before it, reports the calls that may
+/// suspend after it, and returns where resume may have been called after `expr`.
+pub fn BodyInfer.after_resume(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, resume: emela.resolve.hir.LocalId, state: Option<(emela.resolve.hir.Span, bool)>) -> Option<(emela.resolve.hir.Span, bool)> {
+    // TODO(port): body/suspend.rs
+    assert false
+    .None
+}
+
+/// Reports the call `call` of `callee` if it may suspend and resume may have been called.
+pub fn BodyInfer.report_after_resume(mut s: BodyInfer, callee: emela.resolve.hir.ExprId, call: emela.resolve.hir.Span, state: Option<(emela.resolve.hir.Span, bool)>) {
+    // TODO(port): body/suspend.rs
+    assert false
+}
+
+pub fn is_local(program: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId, local: emela.resolve.hir.LocalId) -> bool {
+    // TODO(port): body/suspend.rs
+    assert false
+    false
+}
+
+/// Walks the body of a suspend fn implementation for `BodyInfer.resume_escapes`.
+pub struct Walker {
+    pub program: view emela.resolve.hir.Program
+    pub sigs: view Signatures
+    pub ty_table: view TyTable
+    pub insts: ItemsInsts
+    pub resume: emela.resolve.hir.LocalId
+    pub escapes: bool
+}

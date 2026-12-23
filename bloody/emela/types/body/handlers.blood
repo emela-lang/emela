@@ -1,0 +1,54 @@
+/// Handler bodies: init, release and the operation bodies, and the handlers that a handler's init
+/// provides to its members (`[effect.handler]`).
+namespace emela.types
+
+/// Infers a handler's init, release and operation bodies (spec 8.4).
+///
+/// - init's value is the handler value. If the handler has fields, init is required (E4006).
+/// - `self` in release and operation bodies is the handler value. release's value is dropped.
+/// - Operation parameter and return types come from the effect operation's declaration. A
+///   suspend fn implementation takes `resume` as its last parameter: a function taking a value
+///   of the operation's return type and returning `()`. The body's value is `()`.
+/// - Handlers for a host effect cannot be written (`[effect.host]`).
+pub fn BodyInfer.infer_handler(mut s: BodyInfer, def: emela.resolve.hir.DefId, item: emela.resolve.hir.HandlerItem) {
+    // TODO(port): body/handlers.rs
+    assert false
+}
+
+/// The type of opening `member` as the handler `handler` implements it: the member's type
+/// with the effect's type parameters replaced with the type arguments of the effect of
+/// `handler`'s outer handler (`[effect.handler]`). The set type parameters that follow them in
+/// the member's scheme, those of the capabilities in the parameter types of the init, become
+/// `Bound(0)` and on, as in the parameters of the init of `handler`
+/// (`InitParams`). A type argument that replaces a single error type
+/// parameter (the `Boom` for the `E` of `fails E`) becomes the tag of that error, as the
+/// `fails Boom` written in the init is.
+pub fn BodyInfer.inner_member_ty(mut s: BodyInfer, handler: emela.resolve.hir.DefId, member: emela.resolve.hir.DefId) -> Option<FnTy> {
+    // TODO(port): body/handlers.rs
+    assert false
+    .None
+}
+
+/// An inner handler implements the handler member of its name (`[effect.handler]`): it
+/// implements the effect the member declares, and its init takes the member's parameters with
+/// the same names and types (E4011).
+pub fn BodyInfer.check_inner_handler(mut s: BodyInfer, def: emela.resolve.hir.DefId, member: emela.resolve.hir.DefId, item: emela.resolve.hir.HandlerItem) {
+    // TODO(port): body/handlers.rs
+    assert false
+}
+
+/// A handler's dependencies (the union of the R of init, release and the operation bodies):
+/// computed in an earlier group, or a set variable within this group. Empty for handlers not
+/// inferred (Async handlers).
+pub fn BodyInfer.handler_deps(s: BodyInfer, handler: emela.resolve.hir.DefId) -> Row {
+    // TODO(port): body/handlers.rs
+    assert false
+    Row.empty()
+}
+
+/// `ty`, the type `def` names, with its hidden capability sets replaced by fresh set variables.
+pub fn BodyInfer.fresh_hidden_caps(mut s: BodyInfer, def: emela.resolve.hir.DefId, ty: Ty) -> Ty {
+    // TODO(port): body/handlers.rs
+    assert false
+    Ty.Error
+}

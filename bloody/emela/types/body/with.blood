@@ -1,0 +1,100 @@
+/// The items of a `with` and of a layer: handlers, handler members and bound items, and the
+/// arguments of their init (`[effect.with]`, `[effect.layer]`).
+namespace emela.types
+
+/// What the items of `with` and layers supply arguments to (the Rust enum `Target` local to
+/// `infer_supply_args`).
+@derive(Copy, Eq)
+pub enum SupplyTarget {
+    Handler(emela.resolve.hir.DefId)
+    Layer(emela.resolve.hir.DefId)
+}
+
+/// The arguments of init written on the items of a `with` (`[effect.with]`). Every item's
+/// arguments are checked, including those of a handler a later item overrides.
+///
+/// An item that opens a handler member (`Files.Open(p)`, `x = fs.Open(p)`, and the right of
+/// `by` in `Source by Files.Open(p)`) takes the arguments of the member's init, and is
+/// recorded with effects(M) (`OpenedMember`), so that it provides them
+/// as the other items do (`[effect.with]`, `[effect.label]`). Bound to x, it binds x to the
+/// capability of effects(M), or of the label left of `by`. Another bound item binds x to the
+/// capability of the effect it provides.
+///
+/// The handler with type parameters that supplies an item is instantiated first
+/// (`body/items.blood`), so that the effects the item provides, the type of a name bound to it
+/// and the parameters of its init have the same type variables.
+pub fn BodyInfer.infer_with_args(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem]) {
+    // TODO(port): body/with.rs
+    assert false
+}
+
+/// Records the handler member `member` that the `i`-th item of the `with` `expr` opens, with
+/// effects(M) as they resolve now, after the arguments of the item are checked
+/// (`OpenedMember`). From then on the item provides them as the other
+/// items do (`crate::decl::layer::with_entries`).
+pub fn BodyInfer.record_member(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, i: u64, item: emela.resolve.hir.WithItem, member: emela.resolve.hir.DefId, f: FnTy) {
+    // TODO(port): body/with.rs
+    assert false
+}
+
+/// The handler member an item of `with` opens (`Files.Open(p)` or `fs.Open(p)`, also on the
+/// right of `by`).
+pub fn BodyInfer.member_item(s: BodyInfer, item: emela.resolve.hir.WithItem) -> Option<emela.resolve.hir.DefId> {
+    // TODO(port): body/with.rs
+    assert false
+    .None
+}
+
+/// For an item of `with` that opens a handler member, also on the right of `by`, the type of
+/// opening it (`[type.rules]`): the parameters of the init, the capability opened, the
+/// member's E, and the R that names the effect (`Files`), the label (`Audit`) or the
+/// capability (`fs`).
+pub fn BodyInfer.infer_member_item(mut s: BodyInfer, item: emela.resolve.hir.WithItem) -> Option<(FnTy, emela.resolve.hir.DefId)> {
+    // TODO(port): body/with.rs
+    assert false
+    .None
+}
+
+/// Checks a handler member item inside a layer (`E.M(args)` or `c.M(args)`, `[effect.layer]`).
+/// Returns `None` if `m` is not a handler member item.
+pub fn BodyInfer.infer_layer_member(mut s: BodyInfer, m: emela.resolve.hir.LayerMember) -> Option<(Option<LayerMemberOpened>, Vec<Option<emela.resolve.hir.ExprId>>)> {
+    // TODO(port): body/with.rs
+    assert false
+    .None
+}
+
+/// Checks the arguments written after `target` (`WorkerKv(binding: "KV")` or
+/// `AppLive(db_url: url)`) against the parameters of its init or of the layer, as the
+/// arguments of a call (`[effect.handler]`, `[effect.layer]`, spec 6.2), and returns them
+/// reordered by parameter, with the capability sets the item gives the parameters (`Bound(i)`
+/// of `InitParams`). A handler whose init takes parameters or a
+/// layer with parameters needs them (E4104); anything else takes none (E4104). `span` is
+/// where `target` is written.
+///
+/// For a handler with type parameters, the types of the parameters are instantiated with
+/// `ty_args`, the type arguments of the item (`[effect.with]`).
+pub fn BodyInfer.infer_supply_args(mut s: BodyInfer, target: emela.resolve.hir.Res, args: Option<emela.resolve.hir.SupplyArgs>, span: emela.resolve.hir.Span, ty_args: [Ty]) -> (Vec<Option<emela.resolve.hir.ExprId>>, Vec<Row>) {
+    // TODO(port): body/with.rs
+    assert false
+}
+
+/// A handler value's constructor can only be used inside that handler's init (E4005, spec
+/// 8.4), since constructing it elsewhere would skip init and release.
+pub fn BodyInfer.check_handler_ctor(mut s: BodyInfer, def: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) {
+    // TODO(port): body/with.rs
+    assert false
+}
+
+/// A value of a capability-bound type of E can be constructed only inside a handler of E
+/// (E4407, `[type.rules]`). Returns the capability the value records: the handler's `self`.
+pub fn BodyInfer.check_bound_ctor(mut s: BodyInfer, def: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) -> Option<CapElem> {
+    // TODO(port): body/with.rs
+    assert false
+    .None
+}
+
+/// Puts `cap` in the set of the capability-bound type that the constructor type `ty` makes.
+pub fn BodyInfer.record_maker(mut s: BodyInfer, ty: Ty, move cap: CapElem) {
+    // TODO(port): body/with.rs
+    assert false
+}

@@ -1,0 +1,68 @@
+/// References to definitions: instantiation of their declared types, and the trait bounds their
+/// type arguments must satisfy.
+namespace emela.types
+
+/// Replaces the declared type's type parameters with fresh type variables.
+///
+/// Definitions in the same group without a declared type use their monomorphic type as is
+/// (not instantiated).
+pub fn BodyInfer.infer_def_ref(mut s: BodyInfer, def: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) -> Ty {
+    // TODO(port): body/refs.rs
+    assert false
+    Ty.Error
+}
+
+/// Gives the reference's function type `instance` its own E and R where the referenced
+/// definition's are inferred (contain set variables). Their solutions can name that
+/// definition's type parameters and invisible sets, so they are placed with the reference's
+/// arguments once solved (`InstanceSet`) instead of being shared.
+///
+/// `ty` is the referenced definition's monomorphic type, resolved.
+pub fn BodyInfer.instance_sets(mut s: BodyInfer, ty: Ty, move instance: Ty, args: [Ty], rows: [Row]) -> Ty {
+    // TODO(port): body/refs.rs
+    assert false
+    Ty.Error
+}
+
+/// Remembers that `ty` must satisfy the Prelude's trait `name` at `span`: the operand of
+/// `==` (Eq) or a comparison (Ord, Float aside), or an interpolated value (Show) (spec 10.3).
+pub fn BodyInfer.require_prelude_trait(mut s: BodyInfer, ty: Ty, name: str, span: emela.resolve.hir.Span) {
+    // TODO(port): body/refs.rs
+    assert false
+}
+
+/// Remembers the `Self` of a trait function whose parameters do not mention `Self`
+/// (`Parse.parse`): only the result type picks the impl, so it must be known once the group is
+/// inferred (E3307, spec 10.3).
+pub fn BodyInfer.require_known_self(mut s: BodyInfer, def: emela.resolve.hir.DefId, scheme: Scheme, tys: [Ty], span: emela.resolve.hir.Span) {
+    // TODO(port): body/refs.rs
+    assert false
+}
+
+/// Reports the `Self` of trait functions left undetermined (E3307, spec 10.3). No type is
+/// chosen by default.
+pub fn BodyInfer.check_known_selves(mut s: BodyInfer) {
+    // TODO(port): body/refs.rs
+    assert false
+}
+
+/// Checks the trait constraints remembered at references (E3302, spec 10.3). A type
+/// parameter of the definition with the reference satisfies what its own constraints imply,
+/// supertraits included.
+pub fn BodyInfer.check_traits(mut s: BodyInfer) {
+    // TODO(port): body/refs.rs
+    assert false
+}
+
+pub fn without_set_vars(ty: Ty) -> Ty {
+    // TODO(port): body/refs.rs
+    assert false
+    Ty.Error
+}
+
+/// Whether `ty` mentions the type parameter `Ty::Bound(index)`.
+pub fn refs_mentions_bound(ty: Ty, index: u32) -> bool {
+    // TODO(port): body/refs.rs
+    assert false
+    false
+}

@@ -1,0 +1,400 @@
+/// Connects the exhaustiveness check (`exhaustiveness.blood`) to the results of type inference.
+///
+/// Converts HIR patterns into the checker's patterns and implements the table that looks up
+/// constructor shapes from types. The check runs after inference of a definition group has
+/// settled the types (`body.blood`).
+namespace emela.types
+
+/// Types are passed with unification bindings followed.
+@derive(Copy)
+pub struct Shapes {
+    pub program: view emela.resolve.hir.Program
+    pub ty_table: view TyTable
+    pub sigs: view Signatures
+    /// The module whose matches are checked sees the definitions of `unsigned-int`
+    /// (`ModuleItems.unsigned_int`). Otherwise the variants of the feature are hidden.
+    pub unsigned_int: bool
+}
+
+impl CtorTable<Ty> for Shapes {
+    fn shape(table: Self, ty: Ty) -> TyShape<Ty> {
+        match ty {
+            .Prim(.Bool) => match table.program.prelude_def("Bool") {
+                .Some(bool_def) => .Enum(table.variants(bool_def, [])),
+                .None => .Opaque,
+            },
+            .Prim(.Unit) => .Tuple([]),
+            .Tuple(elems) => .Tuple(elems.clone()),
+            .List(elem) => .List(elem.get()),
+            .Named(id, args) => {
+                let def = table.ty_table.def(id)
+                match table.program.item(def) {
+                    .Some(.Enum(_)) => .Enum(table.variants(def, args)),
+                    .Some(.Type(item)) => match item.ctor {
+                        .Some(ctor) => .Enum([table.variant(ctor, args)]),
+                        .None => .Opaque,
+                    },
+                    .Some(.Error(_)) => .Enum([table.variant(def, args)]),
+                    .Some(.Handler(item)) => match item.ctor {
+                        .Some(ctor) => .Enum([table.variant(ctor, args)]),
+                        .None => .Opaque,
+                    },
+                    _ => .Opaque,
+                }
+            }
+            _ => .Opaque,
+        }
+    }
+}
+
+/// Checks the arms (of `match` or `escape`) applied to a value of type `ty`.
+pub fn Shapes.check_arms(shapes: Shapes, ty: Ty, arms: [emela.resolve.hir.Arm]) -> MatchCheck {
+    let checked: Vec<Arm> = []
+    for arm in arms {
+        checked.push(shapes.arm(arm.pat, ty, arm.guard.is_some()))
+    }
+    check_match(shapes, ty, checked)
+}
+
+/// The checker's arm for the pattern `pat` applied to a value of type `ty`. An arm whose
+/// pattern has a const that is not made only of literals and constructors is treated like a
+/// guarded arm (spec 5.6, 6.5): such a const stands for any value of its type, and the arm is
+/// neither counted for exhaustiveness nor covers the arms below it.
+pub fn Shapes.arm(shapes: Shapes, pat: emela.resolve.hir.PatId, ty: Ty, guarded: bool) -> Arm {
+    let computed = false
+    let p = shapes.pat(pat, ty, mut computed)
+    Arm { pat: p, guarded: guarded || computed }
+}
+
+/// In declaration order.
+pub fn Shapes.variants(shapes: Shapes, enum_def: emela.resolve.hir.DefId, args: [Ty]) -> Vec<VariantShape<Ty>> {
+    let out: Vec<VariantShape<Ty>> = []
+    if shapes.program.item(enum_def) is .Some(.Enum(item)) {
+        for v in item.variants {
+            out.push(shapes.variant(v, args))
+        }
+    }
+    out
+}
+
+/// Field types come from the constructor's declared type, with type arguments substituted.
+pub fn Shapes.variant(shapes: Shapes, ctor: emela.resolve.hir.DefId, args: [Ty]) -> VariantShape<Ty> {
+    let fields: Vec<Ty> = []
+    if shapes.sigs.get(ctor) is .Some(sig) {
+        if sig.scheme.ty is .Fn(f) {
+            for p in f.view().params {
+                fields.push(substitute_bound(p, args))
+            }
+        }
+    }
+    let name = shapes.program.def(ctor).name.clone()
+    VariantShape { hidden: !shapes.unsigned_int && shapes.experimental(ctor), name, fields }
+}
+
+/// Whether `ctor` is a variant of the bundled core that only `unsigned-int` provides
+/// (`emela.resolve.experimental_feature`).
+pub fn Shapes.experimental(shapes: Shapes, ctor: emela.resolve.hir.DefId) -> bool {
+    let data = shapes.program.def(ctor)
+    let .Source(owner) = data.module else {
+        return false
+    }
+    match shapes.program.modules.get_view(owner) {
+        .Some(items) => items.is_core && emela.resolve.experimental_feature(.Some(items.name.segments()), data.name) == Option.Some(emela.resolve.UNSIGNED_INT)
+        .None => false
+    }
+}
+
+/// Parts that do not fit the type (the type checker has reported them) become wildcards so
+/// that the check does not break down. A const whose value cannot be known
+/// (`Shapes.const_pat`) becomes a wildcard and sets `computed`.
+pub fn Shapes.pat(shapes: Shapes, pat: emela.resolve.hir.PatId, ty: Ty, mut computed: bool) -> Pat {
+    let shape = CtorTable.shape(shapes, ty)
+    match shapes.program.pat(pat).kind {
+        .Wild | .Bind(_) | .Missing => Pat.Wild
+        .Lit(lit) => if shape is .Opaque { Pat.Lit(lit_value(lit, false)) } else { Pat.Wild }
+        .Const(.Def(def)) => {
+            let seen: Vec<emela.resolve.hir.DefId> = []
+            match shapes.const_pat(def, ty, mut seen) {
+                .Some(p) => p
+                .None => {
+                    computed = true
+                    Pat.Wild
+                }
+            }
+        }
+        .Unit => match shape {
+            .Tuple(tys) => if tys.is_empty() { Pat.Tuple([]) } else { Pat.Wild }
+            _ => Pat.Wild
+        }
+        .Tuple(elems) => match shape {
+            .Tuple(tys) => {
+                if elems.len() != tys.len() {
+                    return Pat.Wild
+                }
+                let out: Vec<Pat> = []
+                for i in 0..elems.len() {
+                    out.push(shapes.pat(elems[i], tys[i], mut computed))
+                }
+                Pat.Tuple(out)
+            }
+            _ => Pat.Wild
+        }
+        .List { elems, rest } => match shape {
+            .List(elem_ty) => {
+                let prefix: Vec<Pat> = []
+                for p in elems {
+                    prefix.push(shapes.pat(p, elem_ty, mut computed))
+                }
+                Pat.List { prefix, rest: rest.is_some() }
+            }
+            _ => Pat.Wild
+        }
+        .Ctor { res: .Def(ctor), args, .. } => match shape {
+            .Enum(variants) => {
+                let .Some(variant) = shapes.variant_index(ctor, ty) else {
+                    return Pat.Wild
+                }
+                let field_tys = variants[variant].fields
+                let fields: Vec<(u64, Pat)> = []
+                let next_positional: u64 = 0
+                if args is .Some(args) {
+                    for arg in args {
+                        let position: Option<u64> = match arg.label {
+                            .None => {
+                                let i = next_positional
+                                next_positional += 1
+                                .Some(i)
+                            }
+                            .Some(label) => shapes.label_position(ctor, label.name)
+                        }
+                        // Fields that could not be placed have been reported by the type
+                        // checker.
+                        if position is .Some(i) {
+                            if field_tys.get_view(i) is .Some(field_ty) {
+                                fields.push((i, shapes.pat(arg.pat, field_ty, mut computed)))
+                            }
+                        }
+                    }
+                }
+                Pat.Variant { variant, fields }
+            }
+            _ => Pat.Wild
+        }
+        _ => Pat.Wild
+    }
+}
+
+/// The position of the field labelled `name` among the labels of the constructor `ctor` (the
+/// Rust `labels.iter().position(..)` over `self.sigs.get(ctor).map(|sig| &sig.labels)`).
+pub fn Shapes.label_position(shapes: Shapes, ctor: emela.resolve.hir.DefId, name: str) -> Option<u64> {
+    let .Some(sig) = shapes.sigs.get(ctor) else {
+        return .None
+    }
+    for i in 0..sig.labels.len() {
+        if sig.labels[i] is .Some(l) && l == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The type definition (type, enum, error, or the Bool enum).
+pub fn Shapes.ty_def(shapes: Shapes, ty: Ty) -> Option<emela.resolve.hir.DefId> {
+    match ty {
+        .Named(id, _) => .Some(shapes.ty_table.def(id))
+        .Prim(.Bool) => shapes.program.prelude_def("Bool")
+        _ => .None
+    }
+}
+
+/// `.None` if `ctor` does not construct `ty`.
+pub fn Shapes.variant_index(shapes: Shapes, ctor: emela.resolve.hir.DefId, ty: Ty) -> Option<u64> {
+    let .Some(ty_def) = shapes.ty_def(ty) else {
+        return .None
+    }
+    match shapes.program.item(ctor) {
+        // An error is its own constructor.
+        .Some(.Error(_)) => if ctor == ty_def { .Some(0) } else { .None }
+        .Some(.Ctor(item)) => {
+            if item.owner != ty_def {
+                return .None
+            }
+            match shapes.program.item(ty_def) {
+                .Some(.Enum(e)) => {
+                    for i in 0..e.variants.len() {
+                        if e.variants[i] == ctor {
+                            return .Some(i)
+                        }
+                    }
+                    .None
+                }
+                _ => .Some(0)
+            }
+        }
+        _ => .None
+    }
+}
+
+/// The value of the const `def` as a pattern for a value of type `ty`, if its value is made
+/// only of literals, negated numeric literals, constructors, tuples, lists and other such
+/// consts (spec 5.6). `.None` otherwise, and for a const that refers to itself (`seen` holds
+/// the consts being expanded; E2113 has been reported).
+pub fn Shapes.const_pat(shapes: Shapes, def: emela.resolve.hir.DefId, ty: Ty, mut seen: Vec<emela.resolve.hir.DefId>) -> Option<Pat> {
+    let .Some(.Const(item)) = shapes.program.item(def) else {
+        return .None
+    }
+    if seen.contains(def) {
+        return .None
+    }
+    seen.push(def)
+    let p = shapes.value_pat(item.value, ty, mut seen)
+    seen.truncate(seen.len() - 1)
+    p
+}
+
+/// The value of the expression `expr` as a pattern (`Shapes.const_pat`).
+pub fn Shapes.value_pat(shapes: Shapes, expr: emela.resolve.hir.ExprId, ty: Ty, mut seen: Vec<emela.resolve.hir.DefId>) -> Option<Pat> {
+    let shape = CtorTable.shape(shapes, ty)
+    match shapes.program.expr(expr).kind {
+        .Lit(lit) => if shape is .Opaque { .Some(Pat.Lit(lit_value(lit, false))) } else { .None }
+        .Unary { op: .Neg, operand } => {
+            if !(shape is .Opaque) {
+                return .None
+            }
+            match shapes.program.expr(operand).kind {
+                .Lit(lit) => if lit is .Int(_) | .Float(_) { .Some(Pat.Lit(lit_value(lit, true))) } else { .None }
+                _ => .None
+            }
+        }
+        .Unit => match shape {
+            .Tuple(tys) => if tys.is_empty() { .Some(Pat.Tuple([])) } else { .None }
+            _ => .None
+        }
+        .Tuple(elems) => match shape {
+            .Tuple(tys) => {
+                if elems.len() != tys.len() {
+                    return .None
+                }
+                let out: Vec<Pat> = []
+                for i in 0..elems.len() {
+                    let .Some(p) = shapes.value_pat(elems[i], tys[i], mut seen) else {
+                        return .None
+                    }
+                    out.push(p)
+                }
+                .Some(Pat.Tuple(out))
+            }
+            _ => .None
+        }
+        .List { elems, rest } => match shape {
+            .List(elem_ty) => {
+                let prefix: Vec<Pat> = []
+                for e in elems {
+                    let .Some(p) = shapes.value_pat(e, elem_ty, mut seen) else {
+                        return .None
+                    }
+                    prefix.push(p)
+                }
+                // `[x, ..REST]` with a known list `REST`.
+                if rest is .Some(rest) {
+                    let .Some(tail) = shapes.value_pat(rest, ty, mut seen) else {
+                        return .None
+                    }
+                    match move tail {
+                        .List { prefix: tail, rest: false } => {
+                            for p in move tail {
+                                prefix.push(p)
+                            }
+                        }
+                        _ => return .None
+                    }
+                }
+                .Some(Pat.List { prefix, rest: false })
+            }
+            _ => .None
+        }
+        .Path(.Def(def)) => match shapes.program.item(def) {
+            .Some(.Const(_)) => shapes.const_pat(def, ty, mut seen)
+            _ => shapes.ctor_pat(def, [], ty, mut seen)
+        }
+        .Call { callee, args } => match shapes.program.expr(callee).kind {
+            .Path(.Def(ctor)) => shapes.ctor_pat(ctor, args, ty, mut seen)
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+/// The constructor `ctor` applied to `args` as a pattern. `.None` unless `ctor` constructs `ty`
+/// and every field is given a known value.
+pub fn Shapes.ctor_pat(shapes: Shapes, ctor: emela.resolve.hir.DefId, args: [emela.resolve.hir.Arg], ty: Ty, mut seen: Vec<emela.resolve.hir.DefId>) -> Option<Pat> {
+    let .Enum(variants) = CtorTable.shape(shapes, ty) else {
+        return .None
+    }
+    let .Some(variant) = shapes.variant_index(ctor, ty) else {
+        return .None
+    }
+    let field_tys = variants[variant].fields
+    if args.len() != field_tys.len() {
+        return .None
+    }
+    let has_labels = shapes.sigs.get(ctor).is_some()
+    let fields: Vec<(u64, Pat)> = []
+    let next_positional: u64 = 0
+    for arg in args {
+        let i = match arg.label {
+            .None => {
+                let i = next_positional
+                next_positional += 1
+                i
+            }
+            .Some(label) => {
+                if !has_labels {
+                    return .None
+                }
+                let .Some(i) = shapes.label_position(ctor, label.name) else {
+                    return .None
+                }
+                i
+            }
+        }
+        for f in fields {
+            if f.0 == i {
+                return .None
+            }
+        }
+        let .Some(field_ty) = field_tys.get_view(i) else {
+            return .None
+        }
+        let .Some(p) = shapes.value_pat(arg.value, field_ty, mut seen) else {
+            return .None
+        }
+        fields.push((i, p))
+    }
+    .Some(Pat.Variant { variant, fields })
+}
+
+/// Integers are compared as values, also out-of-range ones (reported by the type checker), as a
+/// positive `0xFFFF_FFFF` written for an Int is, so two arms with the same such value are still
+/// redundant, and `0xFF` and `255` are the same UInt8. Only those beyond i128, which no integer
+/// type holds, become values that overlap nothing.
+///
+/// `negative` is for a const's unary minus; a pattern's literal carries its own `-` in its text
+/// (spec 6.5). The value is read with `int_literal_value`, the same function the range check and
+/// lowering use, so the three agree.
+pub fn lit_value(lit: emela.resolve.hir.Literal, negative: bool) -> Lit {
+    match lit {
+        .Int(text) => match emela.resolve.hir.int_literal_value(text) {
+            .Some(n) => Lit.Int(if negative { n.neg() } else { n })
+            .None => Lit.Str("\u{0}int $text")
+        }
+        .Float(text) => {
+            let parsed = try std.num.parse_f64(text)
+            match parsed {
+                .Ok(x) => Lit.Float(if negative { -x } else { x })
+                .Err(_) => Lit.Str("\u{0}float $text")
+            }
+        }
+        .String(s) => Lit.Str(s.clone())
+    }
+}

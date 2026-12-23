@@ -1,0 +1,89 @@
+/// Capability sets (`[type.rules]`): the capabilities that `use E` and the capability types in
+/// signatures stand for, and the names of effects provided by name.
+///
+/// A capability value is an ordinary value (`[effect.use]`): it can be passed as an argument,
+/// stored in a data structure and returned. Leaving the `with` that made it is checked with the
+/// scopes of type and set variables (`crate::scopes`, `body/errors.blood`).
+namespace emela.types
+
+/// The capability set of `use E` written as the expression `expr`. An effect alias (and
+/// `(use E).op`) is the effect itself, resolved at the call. A value of `use E` (W4401) is a
+/// capability of the name E (`BodyInfer.anchor_name`).
+pub fn BodyInfer.use_caps(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, tag: Tag) -> Row {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Row.empty()
+}
+
+/// The name of the effect of `tag` at the expression being inferred: the named effect of the
+/// innermost `with` that provides it by name in the same function (`CapId.Named`), or the
+/// effect itself when no `with` of the function provides it (the caller does).
+pub fn BodyInfer.anchor_name(mut s: BodyInfer, tag: Tag) -> RowElem {
+    // TODO(port): body/capabilities.rs
+    assert false
+    RowElem.Bound(0)
+}
+
+/// The capability that the `item`-th item of the `with` expression `with` makes, named by
+/// `name` (`[effect.with]`). `tag` is its first effect.
+pub fn BodyInfer.item_cap(s: BodyInfer, with: emela.resolve.hir.ExprId, item: u64, move name: str, move tag: Tag) -> RowElem {
+    // TODO(port): body/capabilities.rs
+    assert false
+    RowElem.Bound(0)
+}
+
+/// `ty` with each capability set in a position that only gives values (the type itself, the
+/// elements of lists and tuples, the type arguments of named types) replaced by a fresh set
+/// variable that contains it. A variable then fits where capabilities of other `with`s are
+/// put together with it (`[x, y]`): unification takes the union of sets (`[type.rules]`).
+/// Positions inside function types are kept as they are.
+pub fn BodyInfer.fresh_caps(mut s: BodyInfer, ty: Ty) -> Ty {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Ty.Error
+}
+
+/// `ty`, written where omitted clauses are empty, with each capability set given a fresh set
+/// variable: a capability type written in an expression records the capabilities it is
+/// used with (`[type.rules]`).
+pub fn BodyInfer.infer_written_caps(mut s: BodyInfer, ty: Ty) -> Ty {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Ty.Error
+}
+
+/// `ty`, the type of a reference to a definition, with each name of an effect in a capability
+/// set given to the `with` that provides the effect by name at the reference
+/// (`BodyInfer.anchor_name`). A name in a signature stands for the effect that the caller
+/// provides.
+pub fn BodyInfer.anchor_names(mut s: BodyInfer, ty: Ty) -> Ty {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Ty.Error
+}
+
+pub fn BodyInfer.anchor_row(mut s: BodyInfer, caps: Row) -> Row {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Row.empty()
+}
+
+/// `ty`, the type of the lambda `binder`, with its unknown sets (`CapId.Rigid`) quantified
+/// again, and in its R (`[type.rules]`).
+pub fn BodyInfer.requantify(mut s: BodyInfer, ty: Ty, binder: emela.resolve.hir.ExprId) -> Ty {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Ty.Error
+}
+
+pub fn requantify_row(row: Row, binder: emela.resolve.hir.ExprId, mut quantified: Row) -> Row {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Row.empty()
+}
+
+pub fn requantify_ty(ty: Ty, binder: emela.resolve.hir.ExprId, mut quantified: Row) -> Ty {
+    // TODO(port): body/capabilities.rs
+    assert false
+    Ty.Error
+}

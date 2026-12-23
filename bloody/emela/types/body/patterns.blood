@@ -1,0 +1,20 @@
+/// Patterns: binding the locals they introduce and checking them against the scrutinee's type.
+namespace emela.types
+
+/// Also records the types of the variables the pattern binds.
+///
+/// `ty` is the type of the incoming value, so it is the expected side and the pattern's type
+/// the actual side: a mismatch reads as the pattern not fitting the value. Patterns that
+/// cannot be placed (an extra field) get `Ty::Error`.
+pub fn BodyInfer.bind_pat(mut s: BodyInfer, pat: emela.resolve.hir.PatId, ty: Ty) {
+    // TODO(port): body/patterns.rs
+    assert false
+}
+
+/// Constructor patterns: instantiates the constructor's type, checks the constructed type
+/// against `ty`, and passes types to the fields. Fields are reordered like call arguments;
+/// omitting fields without `..` is E3105 (spec 6.5).
+pub fn BodyInfer.bind_ctor_pat(mut s: BodyInfer, pat: emela.resolve.hir.PatId, def: emela.resolve.hir.DefId, args: Option<Vec<emela.resolve.hir.PatArg>>, rest: bool, ty: Ty) {
+    // TODO(port): body/patterns.rs
+    assert false
+}
