@@ -33,42 +33,7 @@ pub fn check_program_with(program: emela.resolve.hir.Program, options: CheckOpti
     let traits = traits_collect(program, ty_table, mut sigs, mut diags)
     const_cycle_check(program, mut diags)
 
-    let types = ProgramTypes {
-        ty_table
-        sigs: Signatures.new()
-        exprs: emela.resolve.ArenaMap.new()
-        pats: emela.resolve.ArenaMap.new()
-        locals: emela.resolve.ArenaMap.new()
-        local_owner: emela.resolve.ArenaMap.new()
-        fields: emela.resolve.ArenaMap.new()
-        calls: emela.resolve.ArenaMap.new()
-        type_args: emela.resolve.ArenaMap.new()
-        type_rows: emela.resolve.ArenaMap.new()
-        generalized_rows: emela.resolve.ArenaMap.new()
-        generalized_tys: emela.resolve.ArenaMap.new()
-        pat_fields: emela.resolve.ArenaMap.new()
-        errors: emela.resolve.ArenaMap.new()
-        effects: emela.resolve.ArenaMap.new()
-        ops: emela.resolve.ArenaMap.new()
-        members: emela.resolve.ArenaMap.new()
-        methods: emela.resolve.ArenaMap.new()
-        handler_uses: emela.resolve.ArenaMap.new()
-        handler_fails: emela.resolve.ArenaMap.new()
-        with_handlers: emela.resolve.ArenaMap.new()
-        layers: emela.resolve.ArenaMap.new()
-        with_args: emela.resolve.ArenaMap.new()
-        narrowings: emela.resolve.ArenaMap.new()
-        self_caps: Set.new()
-        member_open_withs: emela.resolve.ArenaMap.new()
-        bound_item_redirects: []
-        layer_args: emela.resolve.ArenaMap.new()
-        with_ty_args: emela.resolve.ArenaMap.new()
-        layer_ty_args: emela.resolve.ArenaMap.new()
-        layer_members: emela.resolve.ArenaMap.new()
-        layer_cap_args: emela.resolve.ArenaMap.new()
-        traits
-        diags
-    }
+    let types = ProgramTypes { ty_table, sigs: Signatures.new(), traits, diags }
 
     for group in groups(program, sigs) {
         let facts = HandlerFacts {
