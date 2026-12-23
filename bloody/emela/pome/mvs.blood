@@ -1,0 +1,92 @@
+/// Minimal version selection (spec 4.7).
+///
+/// Every version reachable from the root's requirements is visited, including versions that end
+/// up not selected, and each Pome gets the largest version required anywhere. New tags never
+/// change the result unless someone raises a requirement.
+///
+/// The Rust `Requirements` trait is a callback here: `requirements(path, version)` gives the
+/// `[dependencies]` of one version of a Pome, read from the `Pome.toml` of that version (from the
+/// proxy, the cache, or a `[replace]` directory), and its failures pass through.
+namespace emela.pome.mvs
+
+/// The build list: the selected version of every Pome the root depends on, directly or not,
+/// sorted by source path. The root itself is not in it.
+pub fn build_list(
+    root: [(emela.pome.SourcePath, emela.pome.Version)],
+    requirements: (emela.pome.SourcePath, emela.pome.Version) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> fails E,
+) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> fails E {
+    let selected: Map<emela.pome.SourcePath, emela.pome.Version> = Map.new()
+    let visited: Set<(emela.pome.SourcePath, str)> = Set.new()
+    let queue: Vec<(emela.pome.SourcePath, emela.pome.Version)> = []
+    for r in root {
+        queue.push(r.clone())
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let path = queue[head].0.clone()
+        let version = queue[head].1.clone()
+        head += 1
+        if !visited.insert((path.clone(), version.as_str().to_owned())) {
+            continue
+        }
+        let raise = match selected.get_view(path) {
+            .Some(current) => current < version,
+            .None => true,
+        }
+        if raise {
+            selected.insert(path.clone(), version.clone())
+        }
+        for r in requirements(path, version)? {
+            queue.push(r.clone())
+        }
+    }
+    sorted(selected)
+}
+
+/// The Pomes of `selected` that the requirements `roots` reach: those of their own build list,
+/// and those required by the selected version of a reached Pome, sorted. `selected` is a build
+/// list of a larger set of requirements (`[dependencies]` with `[dev-dependencies]`, spec 4.7), so
+/// a Pome it raises may require Pomes that `roots` alone would not.
+pub fn reached(
+    roots: [(emela.pome.SourcePath, emela.pome.Version)],
+    selected: [(emela.pome.SourcePath, emela.pome.Version)],
+    requirements: (emela.pome.SourcePath, emela.pome.Version) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> fails E,
+) -> Vec<emela.pome.SourcePath> fails E {
+    let seen: Set<emela.pome.SourcePath> = Set.new()
+    let queue: Vec<emela.pome.SourcePath> = []
+    for entry in build_list(roots, requirements)? {
+        seen.insert(entry.0.clone())
+        queue.push(entry.0.clone())
+    }
+    while (try queue.pop()).ok() is .Some(path) {
+        let .Some(version) = selected_version(selected, path) else { continue }
+        for r in requirements(path, version)? {
+            if seen.insert(r.0.clone()) {
+                queue.push(r.0.clone())
+            }
+        }
+    }
+    let out: Vec<emela.pome.SourcePath> = []
+    for p in seen.items_view() {
+        out.push(p.clone())
+    }
+    out.sort()
+    out
+}
+
+/// The version `list` selects for `path`.
+pub fn selected_version(list: [(emela.pome.SourcePath, emela.pome.Version)], path: emela.pome.SourcePath) -> Option<emela.pome.Version> {
+    for entry in list {
+        if entry.0 == path {
+            return .Some(entry.1.clone())
+        }
+    }
+    .None
+}
+
+priv fn sorted(m: Map<emela.pome.SourcePath, emela.pome.Version>) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> {
+    let out: Vec<(emela.pome.SourcePath, emela.pome.Version)> = []
+    m.for_each { k, v => out.push((k.clone(), v.clone())) }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}

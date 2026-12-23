@@ -1,0 +1,274 @@
+/// The cache (`~/.emela/pomes`, spec 4.7).
+///
+/// ```text
+/// <cache>/<escaped path>@<version>/        the files of a version, read-only
+/// <cache>/download/<escaped path>/@v/<version>.toml   a verified Pome.toml
+/// <cache>/sumdb/<key name>/latest          the largest checkpoint seen, signed
+/// ```
+///
+/// Every write goes to a temporary file or directory first and is renamed into place, so a
+/// concurrent `emela` sees a version either whole or not at all. The files of a version are made
+/// read-only (0444, directories 0555) and a single file is written 0600, the modes the Rust crate
+/// leaves (its `tempfile` files are 0600).
+namespace emela.pome.fetch
+
+pub struct Cache {
+    priv root: str
+}
+
+pub fn Cache.new(root: str) -> Cache {
+    Cache { root: root.clone() }
+}
+
+pub fn Cache.root(c: Cache) -> str {
+    c.root.clone()
+}
+
+/// The directory of a version's files.
+pub fn Cache.dir(c: Cache, path: emela.pome.SourcePath, version: emela.pome.Version) -> str {
+    path_join(c.root, "${path.escaped()}@$version")
+}
+
+pub fn Cache.manifest_file(c: Cache, path: emela.pome.SourcePath, version: emela.pome.Version) -> str {
+    path_join(path_join(path_join(path_join(c.root, "download"), path.escaped()), "@v"), "$version.toml")
+}
+
+pub fn Cache.checkpoint_file(c: Cache, key_name: str) -> str {
+    path_join(path_join(path_join(c.root, "sumdb"), key_name), "latest")
+}
+
+/// A failure of the file system, as the Rust crate words it: `<path>: <io::Error>`.
+pub struct CacheError {
+    pub message: str
+}
+
+/// Rust's `io::Error` display: the OS text and the error number.
+pub fn io_error_text(e: std.sys.IoError) -> str {
+    let code: i64 = match e.kind {
+        .NotFound => 2,
+        .Denied => 13,
+        .Exists => 17,
+        .NotDir => 20,
+        .IsDir => 21,
+        .Invalid => 22,
+        .BrokenPipe => 32,
+        .NotEmpty => if std.os.target() is .Linux { 39 } else { 66 },
+        .TimedOut => if std.os.target() is .Linux { 110 } else { 60 },
+        .WouldBlock => if std.os.target() is .Linux { 11 } else { 35 },
+        .Other { code } => code.to_i64(),
+        .UnexpectedEof => -1,
+    }
+    if code < 0 {
+        return "failed to fill whole buffer"
+    }
+    "${e.kind.message()} (os error $code)"
+}
+
+priv fn io_err(path: str, e: std.sys.IoError) -> CacheError {
+    CacheError { message: "$path: ${io_error_text(e)}" }
+}
+
+priv fn parent_of(path: str) -> str {
+    match (try path.rfind("/")).ok() {
+        .Some(0) => "/",
+        .Some(i) => path[..i].clone(),
+        .None => "",
+    }
+}
+
+/// Writes the files of a version and makes them read-only. Does nothing if it is already there.
+pub fn Cache.put_dir(c: Cache, path: emela.pome.SourcePath, version: emela.pome.Version, files: [(str, Vec<u8>)]) -> str needs { std.sys.Fs } fails { CacheError } {
+    let dir = c.dir(path, version)
+    if exists(dir) {
+        return dir
+    }
+    let parent = parent_of(dir)
+    std.sys.Fs.make_dir_all(parent) catch { e => fail io_err(parent, e) }
+    let tmp = temp_dir_in(parent, ".tmp-")?
+    for f in files {
+        let name = f.0
+        // The callers hash the files first, which rejects these too; this keeps writes inside.
+        let bad = name.starts_with("/")
+        for e in name.split("/") {
+            if e.is_empty() || e == "." || e == ".." {
+                bad = true
+            }
+        }
+        if bad {
+            remove_read_only(tmp)
+            fail CacheError { message: "refusing to write `$name` outside the version's directory" }
+        }
+        let file = path_join(tmp, name)
+        let d = parent_of(file)
+        std.sys.Fs.make_dir_all(d) catch { e => fail io_err(d, e) }
+        std.sys.Fs.write(file, f.1) catch { e => fail io_err(file, e) }
+    }
+    make_read_only(tmp) catch { e => fail io_err(tmp, e) }
+    let renamed = try std.sys.Fs.rename(tmp, dir)
+    match renamed {
+        .Ok(_) => dir,
+        .Err(e) => {
+            // Someone else put the same version first.
+            if exists(dir) {
+                remove_read_only(tmp)
+                return dir
+            }
+            fail io_err(dir, e)
+        }
+    }
+}
+
+/// Writes a file atomically.
+pub fn Cache.put_file(_c: Cache, file: str, content: [u8]) -> () needs { std.sys.Fs } fails { CacheError } {
+    write_atomic(file, content, 0o600)?
+}
+
+/// Writes `file` through a new file beside it, renamed over it, with the permission bits `mode`.
+pub fn write_atomic(file: str, content: [u8], mode: u32) -> () needs { std.sys.Fs } fails { CacheError } {
+    let parent = parent_of(file)
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch { e => fail io_err(parent, e) }
+    }
+    let seed = std.sys.Fs.temp_seed(file)
+    let n: u64 = 0
+    loop {
+        let name = path_join(parent, ".tmp${seed.0}-${seed.1 + n}")
+        let opened = try std.sys.Fs.open(name, .CreateNew)
+        match opened {
+            .Ok(fd) => {
+                let written = try {
+                    std.sys.Fs.write_all(fd, content)?
+                    std.sys.set_file_mode(fd, mode)?
+                }
+                std.sys.Fs.close_quiet(move fd)
+                if written is .Err(e) {
+                    let _ = removed(name)
+                    fail io_err(file, e)
+                }
+                std.sys.Fs.rename(name, file) catch {
+                    e => {
+                        let _ = removed(name)
+                        fail io_err(file, e)
+                    }
+                }
+                return
+            }
+            .Err(e) => {
+                if e.kind is .Exists && n < 100 {
+                    n += 1
+                    continue
+                }
+                fail io_err(parent, e)
+            }
+        }
+    }
+}
+
+pub fn Cache.read_file(_c: Cache, file: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    (try std.sys.Fs.read(file)).ok()
+}
+
+/// Whether something is at `path`.
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// A new empty directory in `parent` named `prefix` and a unique suffix.
+priv fn temp_dir_in(parent: str, prefix: str) -> str needs { std.sys.Fs } fails { CacheError } {
+    let seed = std.sys.Fs.temp_seed(prefix)
+    let n: u64 = 0
+    loop {
+        let dir = path_join(parent, "$prefix${seed.0}-${seed.1 + n}")
+        let made = try std.sys.Fs.create_dir_mode(dir, 0o700)
+        match made {
+            .Ok(_) => return dir,
+            .Err(e) => {
+                if e.kind is .Exists && n < 100 {
+                    n += 1
+                    continue
+                }
+                fail io_err(parent, e)
+            }
+        }
+    }
+}
+
+/// The files of a directory, as (relative `/`-separated path, content), for hashing it again.
+pub fn read_dir_files(dir: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { CacheError } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let stack: Vec<str> = [dir.clone()]
+    while (try stack.pop()).ok() is .Some(d) {
+        let entries = std.sys.Fs.list(d) catch { e => fail io_err(d, e) }
+        for entry in entries {
+            let path = path_join(d, entry.name)
+            match entry.kind {
+                .Dir => stack.push(path),
+                .File => {
+                    let rel: str = path[dir.len() + 1..].clone()
+                    let content = std.sys.Fs.read(path) catch { e => fail io_err(path, e) }
+                    out.push((rel, content))
+                }
+                _ => fail CacheError { message: "$path: not a regular file" },
+            }
+        }
+    }
+    out
+}
+
+priv fn set_mode(path: str, mode: u32) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let changed = try std.sys.set_file_mode(fd, mode)
+    std.sys.Fs.close_quiet(move fd)
+    if changed is .Err(e) {
+        fail e
+    }
+}
+
+priv fn make_read_only(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = path_join(dir, entry.name)
+        if entry.kind is .Dir {
+            make_read_only(path)?
+            set_mode(path, 0o555)?
+        } else {
+            set_mode(path, 0o444)?
+        }
+    }
+    set_mode(dir, 0o555)?
+}
+
+/// Makes a read-only tree writable again and removes it, ignoring failures.
+pub fn remove_read_only(dir: str) needs { std.sys.Fs } {
+    let writable = match (try make_writable(dir)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    let _ = writable && removed_tree(dir)
+}
+
+/// Removes a file left behind, telling whether it went: a failure leaves only a stray file.
+priv fn removed(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.remove(path)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn removed_tree(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.remove_tree(path)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn make_writable(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    set_mode(dir, 0o755)?
+    for entry in std.sys.Fs.list(dir)? {
+        let path = path_join(dir, entry.name)
+        if entry.kind is .Dir {
+            make_writable(path)?
+        } else {
+            set_mode(path, 0o644)?
+        }
+    }
+}

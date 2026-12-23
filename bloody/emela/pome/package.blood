@@ -1,0 +1,15 @@
+/// `emela.pome`: Pome (spec 4.7), the unit of distribution and dependency. The port of
+/// `crates/emela-pome`: source paths and versions, `Pome.toml` and `Pome.lock`, minimal version
+/// selection, the content hash `h1:`, the checksum database, and getting Pomes into the cache.
+///
+/// The network is behind the service `emela.pome.fetch.Transport`, which this package does not
+/// implement over sockets: `emela.pome.net` does (the Rust crate's `net` feature), and the
+/// language server provides `Transport.Offline` and reads only the cache.
+Package {
+    name: "emela.pome"
+    deps: [
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "tar", source: .Blood }
+    ]
+    test_caps: [.Fs, .Process, .Env]
+}

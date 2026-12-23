@@ -1,0 +1,199 @@
+/// `[pome].license`: the syntax of an SPDX license expression (spec `[pome.manifest]`, SPDX
+/// specification 2.3 annex D).
+///
+/// Only the syntax is checked. Identifiers are not looked up in the SPDX License List, so a
+/// license identifier and a license exception identifier are any idstring (letters, digits, `-`
+/// and `.`). The grammar, with `WITH` binding tighter than `AND` and `AND` tighter than `OR`:
+///
+/// ```text
+/// expression = and { "OR" and }
+/// and        = term { "AND" term }
+/// term       = "(" expression ")" | simple [ "WITH" idstring ]
+/// simple     = idstring [ "+" ] | [ "DocumentRef-" idstring ":" ] "LicenseRef-" idstring
+/// ```
+///
+/// Words are separated by whitespace or parentheses; `+` follows its identifier directly.
+namespace emela.pome
+
+priv const LICENSE_REF: str = "LicenseRef-"
+priv const DOCUMENT_REF: str = "DocumentRef-"
+
+/// Whether `text` is an SPDX license expression.
+pub fn is_license_expression(text: str) -> bool {
+    let tokens = license_tokenize(text)
+    let p = LicenseParser { tokens, next: 0 }
+    license_expression(mut p) && p.next == p.tokens.len()
+}
+
+@derive(Eq)
+priv enum LicenseToken {
+    Open
+    Close
+    Word(str)
+}
+
+/// Whitespace is what Rust's `char::is_whitespace` accepts (Unicode `White_Space`).
+priv fn license_tokenize(text: str) -> Vec<LicenseToken> {
+    let tokens: Vec<LicenseToken> = []
+    let start: Option<u64> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let c = d.c
+        if is_unicode_whitespace(c) || c == '(' || c == ')' {
+            if start is .Some(s) {
+                tokens.push(.Word(text[s..i].clone()))
+                start = .None
+            }
+            if c == '(' {
+                tokens.push(.Open)
+            } else if c == ')' {
+                tokens.push(.Close)
+            }
+        } else if start.is_none() {
+            start = .Some(i)
+        }
+        i += d.len
+    }
+    if start is .Some(s) {
+        tokens.push(.Word(text[s..].clone()))
+    }
+    tokens
+}
+
+/// Rust's `char::is_whitespace`: the Unicode `White_Space` property.
+pub fn is_unicode_whitespace(c: u32) -> bool {
+    (c >= 0x09 && c <= 0x0d) || c == 0x20 || c == 0x85 || c == 0xa0 || c == 0x1680
+        || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f
+        || c == 0x205f || c == 0x3000
+}
+
+priv struct LicenseParser {
+    tokens: Vec<LicenseToken>
+    next: u64
+}
+
+/// Takes the next token if it is the operator `op`.
+priv fn license_operator(mut p: LicenseParser, op: str) -> bool {
+    let found = match p.tokens.get_view(p.next) {
+        .Some(t) => t is .Word(w) && w == op,
+        .None => false,
+    }
+    if found {
+        p.next += 1
+    }
+    found
+}
+
+priv fn license_expression(mut p: LicenseParser) -> bool {
+    if !license_and(mut p) {
+        return false
+    }
+    while license_operator(mut p, "OR") {
+        if !license_and(mut p) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn license_and(mut p: LicenseParser) -> bool {
+    if !license_term(mut p) {
+        return false
+    }
+    while license_operator(mut p, "AND") {
+        if !license_term(mut p) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn license_term(mut p: LicenseParser) -> bool {
+    let .Some(token) = p.tokens.get_cloned(p.next) else { return false }
+    match token {
+        .Open => {
+            p.next += 1
+            if !license_expression(mut p) {
+                return false
+            }
+            let closed = match p.tokens.get_view(p.next) {
+                .Some(t) => t is .Close,
+                .None => false,
+            }
+            if closed {
+                p.next += 1
+            }
+            closed
+        }
+        .Word(word) => {
+            if !is_simple(word) {
+                return false
+            }
+            p.next += 1
+            if license_operator(mut p, "WITH") {
+                let .Some(next) = p.tokens.get_cloned(p.next) else { return false }
+                if next is .Word(exception) && is_id(exception) {
+                    p.next += 1
+                    return true
+                }
+                return false
+            }
+            true
+        }
+        .Close => false,
+    }
+}
+
+/// A simple expression: a license identifier, optionally followed by `+`, or a reference.
+priv fn is_simple(word: str) -> bool {
+    if is_operator(word) {
+        return false
+    }
+    if word.starts_with(LICENSE_REF) || word.starts_with(DOCUMENT_REF) {
+        return is_license_ref(word)
+    }
+    if word.ends_with("+") {
+        return is_idstring(word[..word.len() - 1].clone())
+    }
+    is_idstring(word)
+}
+
+/// `[DocumentRef-<idstring>:]LicenseRef-<idstring>`.
+priv fn is_license_ref(word: str) -> bool {
+    let reference: str = word.clone()
+    if word.starts_with(DOCUMENT_REF) {
+        let rest: str = word[DOCUMENT_REF.len()..].clone()
+        let .Some(colon) = (try rest.find(":")).ok() else { return false }
+        if !is_idstring(rest[..colon].clone()) {
+            return false
+        }
+        reference = rest[colon + 1..].clone()
+    }
+    if !reference.starts_with(LICENSE_REF) {
+        return false
+    }
+    is_idstring(reference[LICENSE_REF.len()..].clone())
+}
+
+/// A license exception identifier.
+priv fn is_id(word: str) -> bool {
+    !is_operator(word) && is_idstring(word)
+}
+
+priv fn is_operator(word: str) -> bool {
+    word == "AND" || word == "OR" || word == "WITH"
+}
+
+priv fn is_idstring(word: str) -> bool {
+    if word.is_empty() {
+        return false
+    }
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        if !(is_ascii_alphanumeric(b) || b == '-' || b == '.') {
+            return false
+        }
+    }
+    true
+}

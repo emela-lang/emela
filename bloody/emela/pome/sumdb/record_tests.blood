@@ -1,0 +1,18 @@
+namespace emela.pome.sumdb.record
+
+test "round_trips_a_record_and_a_lookup" {
+    let h = "h1:+Thj6XlK+eABClH7yw779GrFFl/umwEs9PO0k3JjISY="
+    let text = "github.com/acme/x v1.0.0 $h\ngithub.com/acme/x v1.0.0/Pome.toml $h\n"
+    let parsed = Record.parse(text)
+    assert parsed.is_some()
+    let .Some(record) = parsed else { return }
+    assert record.to_text() == text
+    let lookup = Lookup.parse("7\n$text\nsum.example.test\n1\nAAAA\n\n\u{2014} k sig\n")
+    assert lookup.is_some()
+    let .Some(lookup) = lookup else { return }
+    assert lookup.index == 7
+    assert lookup.record == record
+    assert lookup.data == text
+    assert lookup.signed_checkpoint.starts_with("sum.example.test\n")
+    assert Record.parse(text.replace("v1.0.0/Pome.toml", "v1.0.1/Pome.toml")).is_none()
+}

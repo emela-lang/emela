@@ -1,0 +1,25 @@
+/// The Rust integration tests are one binary whose `main.rs` declares every file as a module, and
+/// `every_file_is_a_module` fails when one is missing. Blood finds `*_tests.blood` files by
+/// itself, so the same guard here checks that every Rust test file has its Blood counterpart:
+/// `tests/<name>.rs` is ported to `tests/<name>_tests.blood`.
+namespace emela.pome.tests
+
+test "every_file_is_a_module" {
+    provide { std.sys.Host } {
+        let rust = "../crates/emela-pome/tests"
+        let own: Vec<str> = []
+        for entry in std.sys.Fs.list(rust)? {
+            if !(entry.kind is .File) || !entry.name.ends_with(".rs") {
+                continue
+            }
+            let module: str = entry.name[..entry.name.len() - 3].clone()
+            if module == "main" || own.contains(module) {
+                continue
+            }
+            let ported = "emela/pome/tests/${module}_tests.blood"
+            std.test.assert_msg(std.sys.Fs.exists(ported)?, "tests/${entry.name} has no counterpart $ported")
+        }
+        // `common` is a directory module in Rust (`tests/common/mod.rs`).
+        assert std.sys.Fs.exists("emela/pome/tests/common_tests.blood")?
+    }
+}

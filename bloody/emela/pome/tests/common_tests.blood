@@ -1,0 +1,328 @@
+/// A fake proxy and checksum database held in memory, and local git repositories for `direct`.
+///
+/// The Rust tests share the registry by reference with interior mutability and hand it to the
+/// fetcher as its transport. Here the registry is a `Shared<Mutex<..>>` that the test keeps, and
+/// `RegistryTransport(registry)` provides the `Transport` service over it, so a test can still
+/// look at the requests afterwards.
+namespace emela.pome.tests
+
+pub const PROXY: str = "https://proxy.test"
+pub const SUMDB: str = "https://sum.example.test"
+
+priv fn vectors() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    data("tlog-vectors.json")?
+}
+
+priv struct RegistryState {
+    proxy: Map<str, Vec<u8>>
+    nodes: Map<(u64, u64), [u8; 32]>
+    records: Vec<(str, str)>
+    requests: Vec<str>
+    seed: [u8; 32]
+    key_hash: u32
+}
+
+/// A proxy and a checksum database in memory, signing with the key of the test vectors.
+priv fn registry_new() -> std.sync.Shared<std.sync.Mutex<RegistryState>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let v = vectors()?
+    let signer = json_str(field(v, "signerKey"))
+    let parts = signer.split("+")
+    let raw = b64(parts[parts.len() - 1])?
+    let seed: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        seed[i] = raw[i + 1]
+    }
+    let hash_hex = parts[3].clone()
+    let key_hash: u32 = 0
+    for i in 0..hash_hex.len() {
+        key_hash = (key_hash << 4) | (std.enc.hex_nibble(hash_hex.byte(i)) ?? 0).to_u32()
+    }
+    std.sync.Shared.new_mutex<RegistryState>(RegistryState { proxy: Map.new(), nodes: Map.new(), records: [], requests: [], seed, key_hash })
+}
+
+priv fn files_of(files: [(str, str)]) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    for f in files {
+        out.push((f.0.clone(), std.bytes.of_str(f.1)))
+    }
+    out
+}
+
+priv fn manifest_in(files: [(str, str)]) -> str {
+    for f in files {
+        if f.0 == "Pome.toml" {
+            return f.1.clone()
+        }
+    }
+    ""
+}
+
+/// Records a version in the checksum database and, if `proxy`, serves it from the proxy.
+priv fn registry_add(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>, path: str, version: str, files: [(str, str)], proxy: bool) -> () fails { emela.pome.HashError, emela.pome.SourcePathError, emela.pome.VersionError, tar.Error } {
+    let tree = emela.pome.tree_hash(files_of(files))?
+    let manifest = emela.pome.manifest_hash(std.bytes.of_str(manifest_in(files)))
+    let record = emela.pome.sumdb.record.Record {
+        path: emela.pome.SourcePath.parse(path)?
+        version: emela.pome.Version.parse(version)?
+        tree
+        manifest
+    }
+    let key = "${record.path.escaped()}@$version"
+    let text = record.to_text()
+    std.sync.Shared.with_mutex(reg) { mut s => registry_append(mut s, key, text) }
+    if proxy {
+        registry_serve(reg, path, version, files)?
+    }
+}
+
+priv fn registry_serve(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>, path: str, version: str, files: [(str, str)]) -> () fails { emela.pome.SourcePathError, tar.Error } {
+    let escaped = emela.pome.SourcePath.parse(path)?.escaped()
+    let base = "$PROXY/$escaped/@v"
+    let commit = ""
+    for _ in 0..40 {
+        commit.push("c")
+    }
+    let info = std.bytes.of_str("{\"version\":\"$version\",\"commit\":\"$commit\",\"time\":\"2026-10-18T00:00:00Z\"}")
+    let toml = std.bytes.of_str(manifest_in(files))
+    let archive = tar_gz(files)?
+    std.sync.Shared.with_mutex(reg) { mut s =>
+        s.proxy.insert("$base/$version.info", info.clone())
+        s.proxy.insert("$base/$version.toml", toml.clone())
+        s.proxy.insert("$base/$version.tar.gz", archive.clone())
+        let list: Vec<u8> = s.proxy.lookup("$base/list") ?? []
+        for b in std.bytes.of_str("$version\n") {
+            list.push(b)
+        }
+        s.proxy.insert("$base/list", list)
+    }
+}
+
+/// Serves `body` at `url` from the proxy.
+priv fn registry_put(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>, url: str, body: str) {
+    std.sync.Shared.with_mutex(reg) { mut s => s.proxy.insert(url.clone(), std.bytes.of_str(body)) }
+}
+
+priv fn registry_append(mut s: RegistryState, key: str, data: str) {
+    let level: u64 = 0
+    let index = s.records.len()
+    let hash = emela.pome.sumdb.tlog.record_hash(std.bytes.of_str(data))
+    s.nodes.insert((0, index), hash)
+    while index % 2 == 1 {
+        let left: [u8; 32] = s.nodes.lookup((level, index - 1)) ?? [0; 32]
+        hash = emela.pome.sumdb.tlog.node_hash(left, hash)
+        level += 1
+        index /= 2
+        s.nodes.insert((level, index), hash)
+    }
+    s.records.push((key.clone(), data.clone()))
+}
+
+priv fn registry_checkpoint(s: RegistryState) -> str {
+    let n = s.records.len()
+    // The root of n leaves from the stored complete subtrees, folded from the right.
+    let subtrees: Vec<[u8; 32]> = []
+    let start: u64 = 0
+    for k in 0..64 {
+        let level: u64 = 63 - k
+        if n - start >= (1 << level) {
+            subtrees.push(s.nodes.lookup((level, start >> level)) ?? [0; 32])
+            start += 1 << level
+        }
+    }
+    let root: [u8; 32] = subtrees[subtrees.len() - 1]
+    let i = subtrees.len() - 1
+    while i > 0 {
+        i -= 1
+        root = emela.pome.sumdb.tlog.node_hash(subtrees[i], root)
+    }
+    let text = "sum.example.test\n$n\n${std.enc.base64_str(root, .Standard)}\n"
+    let sig = std.crypto.ed25519_sign_bytes(s.seed, std.bytes.of_str(text))
+    let blob: Vec<u8> = [(s.key_hash >> 24).to_u8(), (s.key_hash >> 16).to_u8(), (s.key_hash >> 8).to_u8(), s.key_hash.to_u8()]
+    for b in sig {
+        blob.push(b)
+    }
+    "$text\n\u{2014} sum.example.test ${std.enc.base64_str(blob, .Standard)}\n"
+}
+
+priv fn not_found() -> emela.pome.fetch.Response {
+    emela.pome.fetch.Response { status: 404, body: std.bytes.of_str("not found") }
+}
+
+priv fn registry_get(mut s: RegistryState, url: str) -> emela.pome.fetch.Response {
+    s.requests.push(url.clone())
+    if s.proxy.get_view(url) is .Some(body) {
+        return emela.pome.fetch.Response { status: 200, body: body.to_owned() }
+    }
+    let prefix = "$SUMDB/"
+    if !url.starts_with(prefix) {
+        return not_found()
+    }
+    let rest: str = url[prefix.len()..].clone()
+    if rest.starts_with("lookup/") {
+        let key: str = rest["lookup/".len()..].clone()
+        for i in 0..s.records.len() {
+            if s.records[i].0 == key {
+                let body = "$i\n${s.records[i].1}\n${registry_checkpoint(s)}"
+                return emela.pome.fetch.Response { status: 200, body: std.bytes.of_str(body) }
+            }
+        }
+        return not_found()
+    }
+    if rest.starts_with("tile/") {
+        let tile = parse_tile(rest) catch { std.Malformed { .. } | std.Overflow { .. } => return not_found() }
+        let body: Vec<u8> = []
+        for i in 0..tile.width {
+            let .Some(h) = s.nodes.lookup((tile.level * emela.pome.sumdb.tlog.TILE_HEIGHT, tile.index * emela.pome.sumdb.tlog.TILE_WIDTH + i)) else { return not_found() }
+            for b in h {
+                body.push(b)
+            }
+        }
+        return emela.pome.fetch.Response { status: 200, body }
+    }
+    not_found()
+}
+
+/// How many requests started with `prefix`.
+priv fn requested(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>, prefix: str) -> u64 {
+    std.sync.Shared.with_mutex(reg) { s =>
+        let n: u64 = 0
+        for u in s.requests {
+            if u.starts_with(prefix) {
+                n += 1
+            }
+        }
+        n
+    }
+}
+
+priv fn requests(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(reg) { s => s.requests.clone() }
+}
+
+/// The registry as the fetcher's transport.
+priv layer RegistryTransport(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>): emela.pome.fetch.Transport {
+    fn get(url: str) -> emela.pome.fetch.Response fails { emela.pome.fetch.TransportError } {
+        std.sync.Shared.with_mutex(reg) { mut s => registry_get(mut s, url) }
+    }
+}
+
+priv fn tar_gz(files: [(str, str)]) -> Vec<u8> fails { tar.Error } {
+    let out: Vec<u8> = []
+    let w = tar.Writer.new()
+    for f in files {
+        let content = std.bytes.of_str(f.1)
+        w.write_entry(tar.Header.file(f.0, content.len()), content, mut out)?
+    }
+    w.finish(mut out)?
+    std.compress.gzip.compress(out)
+}
+
+priv fn verifier() -> emela.pome.sumdb.note.Verifier needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, emela.pome.sumdb.note.NoteError } {
+    emela.pome.sumdb.note.Verifier.parse(json_str(field(vectors()?, "verifierKey")))?
+}
+
+priv fn fetcher(cache: str, repos: str) -> emela.pome.fetch.Fetcher needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, emela.pome.sumdb.note.NoteError } {
+    let config = emela.pome.fetch.Config {
+        sources: [.Proxy(PROXY), .Direct]
+        sumdb: .Some(emela.pome.fetch.SumdbConfig { verifier: verifier()?, url: SUMDB })
+        private: ["github.com/private"]
+        cache_dir: cache.clone()
+    }
+    emela.pome.fetch.Fetcher.new(config).with_direct(emela.pome.fetch.Direct { base: "file://$repos/", suffix: "" })
+}
+
+priv fn pome(name: str, version: str, deps: str) -> str {
+    "[pome]\nname = \"$name\"\nversion = \"${version[1..]}\"\nemela = \"0.20.1\"\n\n[dependencies]\n$deps"
+}
+
+priv fn p(s: str) -> emela.pome.SourcePath fails { emela.pome.SourcePathError } {
+    emela.pome.SourcePath.parse(s)?
+}
+
+priv fn v(s: str) -> emela.pome.Version fails { emela.pome.VersionError } {
+    emela.pome.Version.parse(s)?
+}
+
+priv struct GitFailed {
+    args: str
+}
+
+priv fn git_in(dir: str, args: [str]) -> () needs { std.sys.Process } fails { GitFailed } {
+    let cmd = std.sys.command("git")
+    for a in ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"] {
+        cmd.args.push(a.clone())
+    }
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    cmd.cwd = dir.clone()
+    let out = std.sys.run_bytes(cmd, 0) catch { _ => fail GitFailed { args: std.text.join(args.to_vec(), " ") } }
+    if !(out.status is .Code { code: 0 }) {
+        fail GitFailed { args: std.text.join(args.to_vec(), " ") }
+    }
+}
+
+/// A git repository with one commit per (version, files) and a tag for each.
+priv fn git_repo(root: str, repo: str, versions: [(str, Vec<(str, str)>)]) -> () needs { std.sys.Process, std.sys.Fs } fails { GitFailed, std.sys.IoError } {
+    let dir = emela.pome.fetch.path_join(root, repo)
+    std.sys.Fs.make_dir_all(dir)?
+    git_in(dir, ["init", "-q", "-b", "main"])?
+    for ver in versions {
+        for f in ver.1 {
+            let file = emela.pome.fetch.path_join(dir, f.0)
+            let parent: str = file[..(try file.rfind("/")).ok() ?? 0].clone()
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.write_text(file, f.1)?
+        }
+        git_in(dir, ["add", "-A"])?
+        git_in(dir, ["commit", "-q", "-m", ver.0.clone()])?
+        git_in(dir, ["tag", ver.0.clone()])?
+    }
+}
+
+/// A temporary directory for a test, with `cache/` and `repos/` in it.
+priv fn dirs() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.with_prefix("pome")?
+}
+
+priv fn cache_of(t: std.r#test.TempDir) -> str {
+    emela.pome.fetch.path_join(t.path(), "cache")
+}
+
+priv fn repos_of(t: std.r#test.TempDir) -> str {
+    emela.pome.fetch.path_join(t.path(), "repos")
+}
+
+/// The cache is read-only; makes it writable again so that the temporary directory can be
+/// removed.
+priv fn close_dirs(move t: std.r#test.TempDir) needs { std.sys.Fs } {
+    make_writable(t.path())
+    std.r#test.TempDir.close_quiet(move t)
+}
+
+/// Clears the read-only bits on `path` and everything below it.
+priv fn make_writable(path: str) needs { std.sys.Fs } {
+    if emela.pome.fetch.exists(path) {
+        let _: Option<()> = try make_writable_tree(path)
+    }
+}
+
+priv fn make_writable_tree(path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    if st.kind is .Symlink {
+        return
+    }
+    let fd = std.sys.Fs.open(path, .Read)?
+    let _: Option<()> = try std.sys.set_file_mode(fd, (st.mode.to_u32() & 0o777) | 0o200)
+    std.sys.Fs.close_quiet(move fd)
+    if st.kind is .Dir {
+        for e in std.sys.Fs.list(path)? {
+            make_writable_tree(emela.pome.fetch.path_join(path, e.name))?
+        }
+    }
+}
+
+/// `make_writable` on the cache of a fetcher.
+priv fn release(move reg: std.sync.Shared<std.sync.Mutex<RegistryState>>) {
+    std.sync.Shared.release_mutex(move reg)
+}

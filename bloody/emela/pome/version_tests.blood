@@ -1,0 +1,41 @@
+namespace emela.pome
+
+priv fn v(s: str) -> Version fails { VersionError } {
+    Version.parse(s)?
+}
+
+test "parses_semver_tags" {
+    let x = v("v1.2.3-rc.1")?
+    assert x.major == 1 && x.minor == 2 && x.patch == 3
+    assert x.prerelease == ["rc", "1"]
+    assert x.without_v() == "1.2.3-rc.1"
+    for bad in ["1.2.3", "v1.2", "v01.2.3", "v1.2.3+build", "v1.2.3-", "v1.2.3-01", "v1.2.3-a..b", "latest"] {
+        assert (try Version.parse(bad)).is_err()
+    }
+}
+
+test "orders_by_semver_precedence" {
+    let ordered = [
+        "v1.0.0-alpha",
+        "v1.0.0-alpha.1",
+        "v1.0.0-alpha.beta",
+        "v1.0.0-beta",
+        "v1.0.0-beta.2",
+        "v1.0.0-beta.11",
+        "v1.0.0-rc.1",
+        "v1.0.0",
+        "v1.10.0",
+    ]
+    for i in 1..ordered.len() {
+        assert v(ordered[i - 1])? < v(ordered[i])?
+    }
+}
+
+test "tries_releases_before_prereleases" {
+    let vs = [v("v1.0.0")?, v("v1.1.0-rc.1")?, v("v0.9.0")?, v("v1.0.1-rc.1")?]
+    let order: Vec<str> = []
+    for x in latest_candidates(vs) {
+        order.push(x.as_str().to_owned())
+    }
+    assert order == ["v1.0.0", "v0.9.0", "v1.1.0-rc.1", "v1.0.1-rc.1"]
+}

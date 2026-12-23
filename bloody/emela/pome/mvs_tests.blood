@@ -1,0 +1,84 @@
+namespace emela.pome.mvs
+
+priv struct Unknown {
+    message: str
+}
+
+priv struct Graph {
+    edges: Map<(str, str), Vec<(emela.pome.SourcePath, emela.pome.Version)>>
+}
+
+priv fn graph_requirements(g: Graph, p: emela.pome.SourcePath, v: emela.pome.Version) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> fails { Unknown } {
+    match g.edges.get_view(("$p", "$v")) {
+        .Some(reqs) => reqs.to_owned(),
+        .None => fail Unknown { message: "unknown $p@$v" },
+    }
+}
+
+priv fn req(p: str, v: str) -> (emela.pome.SourcePath, emela.pome.Version) fails { emela.pome.SourcePathError, emela.pome.VersionError } {
+    (emela.pome.SourcePath.parse("example.com/$p")?, emela.pome.Version.parse(v)?)
+}
+
+priv fn put(mut g: Graph, p: str, v: str, reqs: Vec<(emela.pome.SourcePath, emela.pome.Version)>) {
+    g.edges.insert(("example.com/$p", v.clone()), reqs.clone())
+}
+
+// The example graph: A requires B 1.2 and C 1.2; B 1.2 requires D 1.3; C 1.2 requires D 1.4;
+// C 1.2 is not the latest C, and the older D 1.3 is still visited.
+priv fn example() -> Graph fails { emela.pome.SourcePathError, emela.pome.VersionError } {
+    let g = Graph { edges: Map.new() }
+    put(mut g, "b", "v1.2.0", [req("d", "v1.3.0")?])
+    put(mut g, "c", "v1.2.0", [req("d", "v1.4.0")?])
+    put(mut g, "c", "v1.3.0", [req("d", "v1.5.0")?])
+    put(mut g, "d", "v1.3.0", [req("e", "v1.0.0")?])
+    put(mut g, "d", "v1.4.0", [])
+    put(mut g, "e", "v1.0.0", [])
+    g
+}
+
+priv fn names(list: [(emela.pome.SourcePath, emela.pome.Version)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in list {
+        out.push("${e.0}@${e.1}")
+    }
+    out
+}
+
+test "selects_the_largest_required_version" {
+    let g = example()?
+    let list = build_list([req("b", "v1.2.0")?, req("c", "v1.2.0")?]) { p, v => graph_requirements(g, p, v)? }?
+    // E stays: D 1.3 requires it even though D 1.4 is selected.
+    assert names(list) == ["example.com/b@v1.2.0", "example.com/c@v1.2.0", "example.com/d@v1.4.0", "example.com/e@v1.0.0"]
+}
+
+test "keeps_two_majors_apart" {
+    let g = Graph { edges: Map.new() }
+    put(mut g, "h", "v1.4.0", [])
+    put(mut g, "h/v2", "v2.1.0", [])
+    let list = build_list([req("h", "v1.4.0")?, req("h/v2", "v2.1.0")?]) { p, v => graph_requirements(g, p, v)? }?
+    assert list.len() == 2
+}
+
+test "handles_cycles" {
+    let g = Graph { edges: Map.new() }
+    put(mut g, "a", "v1.0.0", [req("b", "v1.0.0")?])
+    put(mut g, "b", "v1.0.0", [req("a", "v1.0.0")?])
+    let list = build_list([req("a", "v1.0.0")?]) { p, v => graph_requirements(g, p, v)? }?
+    assert list.len() == 2
+}
+
+test "reaches_what_a_raised_version_requires" {
+    // The tests require C 1.3, which requires D 1.5 and so F; B alone reaches only D 1.3 and E.
+    let g = example()?
+    put(mut g, "c", "v1.3.0", [req("d", "v1.5.0")?])
+    put(mut g, "d", "v1.5.0", [req("f", "v1.0.0")?])
+    put(mut g, "f", "v1.0.0", [])
+    put(mut g, "t", "v1.0.0", [req("c", "v1.3.0")?])
+    let all = build_list([req("b", "v1.2.0")?, req("t", "v1.0.0")?]) { p, v => graph_requirements(g, p, v)? }?
+    let built = reached([req("b", "v1.2.0")?], all) { p, v => graph_requirements(g, p, v)? }?
+    let got: Vec<str> = []
+    for p in built {
+        got.push("$p")
+    }
+    assert got == ["example.com/b", "example.com/d", "example.com/e", "example.com/f"]
+}

@@ -1,0 +1,265 @@
+/// Source paths (spec 4.7): `host/path`, the canonical name of a Pome. A Pome of major v2 or
+/// above ends in `/vN`; the path without it is where the Pome is. On github.com that is
+/// `github.com/<owner>/<repo>` and a directory in the repository after it; on other hosts the
+/// whole path is the repository.
+namespace emela.pome
+
+priv const MAX_LENGTH: u64 = 255
+
+/// The host whose repositories are `<host>/<owner>/<repo>`, with Pomes in their directories.
+priv const GITHUB: str = "github.com"
+
+/// Ordered by the bytes of the path, as the Rust `String` it wraps.
+@derive(Eq, Ord, Hash)
+pub struct SourcePath {
+    priv path: str
+}
+
+pub struct SourcePathError {
+    pub input: str
+    pub reason: str
+}
+
+impl std.Show for SourcePathError {
+    fn show(x: Self, mut s: str) {
+        s.push("invalid source path `${x.input}`: ${x.reason}")
+    }
+}
+
+impl std.Show for SourcePath {
+    fn show(x: Self, mut s: str) {
+        s.push(x.path)
+    }
+}
+
+priv fn source_path_error(input: str, reason: str) -> SourcePathError {
+    SourcePathError { input: input.clone(), reason: reason.clone() }
+}
+
+/// The canonical form, as written in `Pome.toml` and `Pome.lock`.
+pub fn SourcePath.parse(input: str) -> SourcePath fails { SourcePathError } {
+    if input.is_empty() || input.len() > MAX_LENGTH {
+        fail source_path_error(input, "length must be 1..255")
+    }
+    let parts = input.split("/")
+    let host = parts[0].clone()
+    if !is_host(host) {
+        fail source_path_error(input, "host must be a lowercase domain name")
+    }
+    let rest_len = parts.len() - 1
+    if rest_len == 0 {
+        fail source_path_error(input, "path is missing")
+    }
+    for i in 1..parts.len() {
+        if !is_element(parts[i]) {
+            fail source_path_error(input, "a path element is empty or has characters other than letters, digits, `.`, `_` and `-`")
+        }
+    }
+    if input.ends_with(".git") {
+        fail source_path_error(input, "must not end with `.git`")
+    }
+    let has_major = false
+    if major_digits(input) is .Some(digits) {
+        has_major = true
+        let small = ((try std.num.parse_u64(digits)).ok() ?? 0) < 2
+        if digits.starts_with("0") || small {
+            fail source_path_error(input, "a major suffix must be `/v2` or above, without leading zeros")
+        }
+        if rest_len < 2 {
+            fail source_path_error(input, "repository path is missing before the major suffix")
+        }
+    }
+    let location = if has_major { rest_len - 1 } else { rest_len }
+    if host == GITHUB && location < 2 {
+        fail source_path_error(input, "a github.com path needs the owner and the repository")
+    }
+    SourcePath { path: input.clone() }
+}
+
+/// What a command accepts: a source path, optionally with `https://` and `.git`, or the
+/// shorthand `github:owner/repo`. Only commands take these forms (spec 4.7).
+pub fn SourcePath.from_input(input: str) -> SourcePath fails { SourcePathError } {
+    let s: str = if input.starts_with("github:") {
+        "github.com/${input["github:".len()..]}"
+    } else if input.starts_with("https://") {
+        input["https://".len()..].clone()
+    } else {
+        input.clone()
+    }
+    if s.ends_with(".git") {
+        s = s[..s.len() - 4].clone()
+    }
+    SourcePath.parse(s)?
+}
+
+pub fn SourcePath.as_str(p: SourcePath) -> view str {
+    p.path
+}
+
+pub fn SourcePath.host(p: SourcePath) -> str {
+    let i = (try p.path.find("/")).ok() ?? p.path.len()
+    p.path[..i].clone()
+}
+
+/// N of the trailing `/vN`; `None` for a Pome of v0 or v1.
+pub fn SourcePath.major(p: SourcePath) -> Option<u64> {
+    let .Some(d) = major_digits(p.path) else { return .None }
+    (try std.num.parse_u64(d)).ok()
+}
+
+/// Where the Pome is: the path without `/vN`.
+pub fn SourcePath.location(p: SourcePath) -> str {
+    match major_digits(p.path) {
+        .Some(d) => p.path[..p.path.len() - d.len() - 2].clone(),
+        .None => p.path.clone(),
+    }
+}
+
+/// The repository to fetch: `github.com/<owner>/<repo>` on github.com, else the location.
+pub fn SourcePath.repository(p: SourcePath) -> str {
+    let location = p.location()
+    if p.host() != GITHUB {
+        return location
+    }
+    let seen: u64 = 0
+    for i in 0..location.len() {
+        if location.byte(i) == '/' {
+            if seen == 2 {
+                return location[..i].clone()
+            }
+            seen += 1
+        }
+    }
+    location
+}
+
+/// The directory of the Pome in its repository (`platform-cloudflare`); `None` at the root.
+pub fn SourcePath.directory(p: SourcePath) -> Option<str> {
+    let location = p.location()
+    let repository = p.repository()
+    if !location.starts_with(repository) {
+        return .None
+    }
+    let rest: str = location[repository.len()..].clone()
+    if !rest.starts_with("/") {
+        return .None
+    }
+    .Some(rest[1..].clone())
+}
+
+/// The git tag of a version: the directory, then `/`, before the version for a Pome in a
+/// directory (`platform-cloudflare/v0.1.0`).
+pub fn SourcePath.tag(p: SourcePath, version: Version) -> str {
+    match p.directory() {
+        .Some(dir) => "$dir/$version",
+        .None => "$version",
+    }
+}
+
+/// The version a tag of the repository names for this Pome, if it is one of its tags.
+pub fn SourcePath.version_of_tag(p: SourcePath, tag: str) -> Option<Version> {
+    let version: str = match p.directory() {
+        .Some(dir) => {
+            let prefix = "$dir/"
+            if !tag.starts_with(prefix) {
+                return .None
+            }
+            tag[prefix.len()..].clone()
+        }
+        .None => tag.clone(),
+    }
+    let v = Version.parse(version) catch { VersionError { .. } => return .None }
+    if p.is_version_of(v) { .Some(v) } else { .None }
+}
+
+/// The last element that names the Pome, ignoring `/vN`. The default root name comes from
+/// it (spec 4.7).
+pub fn SourcePath.last_element(p: SourcePath) -> str {
+    let location = p.location()
+    let parts = location.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Whether a tag is a version of this Pome: major N with `/vN`, else v0 or v1.
+pub fn SourcePath.is_version_of(p: SourcePath, version: Version) -> bool {
+    match p.major() {
+        .Some(n) => version.major == n,
+        .None => version.major <= 1,
+    }
+}
+
+/// The form used in proxy URLs and cache directories: an uppercase letter becomes `!` and
+/// the lowercase letter, so that case-insensitive storage keeps `Foo` and `foo` apart.
+pub fn SourcePath.escaped(p: SourcePath) -> str {
+    let out = std.bytes.Bytes.with_capacity(p.path.len())
+    for i in 0..p.path.len() {
+        let b = p.path.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte('!')
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// The digits of a trailing `/v<digits>`.
+priv fn major_digits(path: str) -> Option<str> {
+    let slash = (try path.rfind("/")).ok()
+    let .Some(i) = slash else { return .None }
+    let last: str = path[i + 1..].clone()
+    if !last.starts_with("v") {
+        return .None
+    }
+    let digits: str = last[1..].clone()
+    if digits.is_empty() {
+        return .None
+    }
+    for j in 0..digits.len() {
+        let b = digits.byte(j)
+        if b < '0' || b > '9' {
+            return .None
+        }
+    }
+    .Some(digits)
+}
+
+/// A lowercase domain name with at least one dot: labels of [a-z0-9-], not starting or ending
+/// with `-`.
+priv fn is_host(host: str) -> bool {
+    let labels = host.split(".")
+    if labels.len() < 2 {
+        return false
+    }
+    for l in labels {
+        if l.is_empty() || l.starts_with("-") || l.ends_with("-") {
+            return false
+        }
+        for i in 0..l.len() {
+            let b = l.byte(i)
+            if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Letters, digits, `.`, `_` and `-`; starts with a letter or digit and does not end with `.`.
+priv fn is_element(e: str) -> bool {
+    if e.is_empty() || !is_ascii_alphanumeric(e.byte(0)) || e.ends_with(".") {
+        return false
+    }
+    for i in 0..e.len() {
+        let b = e.byte(i)
+        if !(is_ascii_alphanumeric(b) || b == '.' || b == '_' || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_ascii_alphanumeric(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
