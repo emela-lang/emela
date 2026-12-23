@@ -1,0 +1,49 @@
+namespace lsp
+
+test "semantic token params" {
+    let doc = TextDocumentIdentifier { uri: "file:///m.emel" }
+    assert_round_trip(SemanticTokensParams { text_document: doc.clone() }, r#"{"textDocument":{"uri":"file:///m.emel"}}"#)?
+    assert_round_trip(SemanticTokensRangeParams { text_document: doc, range: rng(0, 0, 9, 0) }, r#"{"textDocument":{"uri":"file:///m.emel"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}}}"#)?
+}
+
+test "semantic tokens are a flat array of five integers each" {
+    let data: Vec<SemanticToken> = [
+        SemanticToken { delta_line: 1, delta_start: 4, length: 3, token_type: 0, token_modifiers_bitset: 1 },
+        SemanticToken { delta_line: 0, delta_start: 6, length: 2, token_type: 0, token_modifiers_bitset: 1 },
+    ]
+    assert_round_trip(SemanticTokensResult.Tokens(SemanticTokens { data }), r#"{"data":[1,4,3,0,1,0,6,2,0,1]}"#)?
+    assert_round_trip(SemanticTokensRangeResult.Tokens(SemanticTokens { result_id: .Some("r1") }), r#"{"resultId":"r1","data":[]}"#)?
+    let partial = SemanticTokensPartialResult { data: [SemanticToken { delta_line: 2, delta_start: 0, length: 1, token_type: 3, token_modifiers_bitset: 0 }] }
+    assert_round_trip(partial, r#"{"data":[2,0,1,3,0]}"#)?
+    assert_rejects<SemanticTokens>("{\"data\":[1,2,3]}")
+    let legend = SemanticTokensLegend {
+        token_types: [SemanticTokenType.TYPE_PARAMETER, SemanticTokenType.ENUM_MEMBER],
+        token_modifiers: [SemanticTokenModifier.DEFAULT_LIBRARY],
+    }
+    assert_round_trip(legend, r#"{"tokenTypes":["typeParameter","enumMember"],"tokenModifiers":["defaultLibrary"]}"#)?
+}
+
+test "inlay hints" {
+    let p = InlayHintParams { text_document: TextDocumentIdentifier { uri: "file:///m.emel" }, range: rng(0, 0, 10, 0) }
+    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.emel"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}"#)?
+    let hints: Vec<InlayHint> = [
+        InlayHint { position: pos(1, 9), label: .String(": Int"), kind: .Some(InlayHintKind.TYPE), padding_left: .Some(false) },
+        InlayHint { position: pos(2, 0), label: .String("with Console"), kind: .Some(InlayHintKind.PARAMETER), padding_left: .Some(true) },
+    ]
+    assert_round_trip(hints, r#"[{"position":{"line":1,"character":9},"label":": Int","kind":1,"paddingLeft":false},{"position":{"line":2,"character":0},"label":"with Console","kind":2,"paddingLeft":true}]"#)?
+    let part = InlayHintLabelPart {
+        value: "T",
+        tooltip: .Some(.MarkupContent(MarkupContent { kind: .PlainText, value: "t" })),
+        location: .Some(Location { uri: "file:///a", range: rng(0, 0, 0, 1) }),
+        command: .Some(Command { title: "c", command: "k" }),
+    }
+    let full = InlayHint {
+        position: pos(0, 1),
+        label: .LabelParts([part]),
+        text_edits: .Some([TextEdit { range: rng(0, 1, 0, 1), new_text: ": T" }]),
+        tooltip: .Some(.String("tip")),
+        padding_right: .Some(true),
+        data: .Some(Any.parse("[1, 2]")?),
+    }
+    assert_round_trip(full, r#"{"position":{"line":0,"character":1},"label":[{"value":"T","tooltip":{"kind":"plaintext","value":"t"},"location":{"uri":"file:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}},"command":{"title":"c","command":"k"}}],"textEdits":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":1}},"newText":": T"}],"tooltip":"tip","paddingRight":true,"data":[1,2]}"#)?
+}
