@@ -997,16 +997,19 @@ pub fn Lowerer.effect_id(mut cx: Lowerer, key: EffectKey) -> emela.core.EffectId
     let decl = cx.ir_name(def)
     let name = if key.args.is_empty() { decl.clone() } else { "${decl}[${key.args}]" }
     // The type arguments as seen from the definition the key was read in, as in `key_ty`.
-    let outer = cx.current_def
-    cx.current_def = key.ctx
     // Keys leave out E and R (`key_ty`), so the IR type arguments do too: set arguments are the
     // placeholder `()`, and function types keep only their flags.
-    let args: Vec<emela.core.TypeId> = []
-    for t in key.tag.args {
-        let lowered = cx.ty(t)
-        args.push(cx.module.types.erase_sets(lowered))
+    let args: Vec<emela.core.TypeId> = {
+        let outer = cx.current_def
+        defer cx.current_def = outer
+        cx.current_def = key.ctx
+        let args: Vec<emela.core.TypeId> = []
+        for t in key.tag.args {
+            let lowered = cx.ty(t)
+            args.push(cx.module.types.erase_sets(lowered))
+        }
+        args
     }
-    cx.current_def = outer
     // Added before its operations, whose types might mention the effect itself.
     let display = cx.capability_display(def)
     let id = cx.module.add_effect(emela.core.EffectDef { name, decl, args: args.clone(), ops: [], label_of: .None, display })
@@ -1078,17 +1081,21 @@ pub fn Lowerer.op_def(mut cx: Lowerer, effect: emela.resolve.hir.DefId, op: emel
     for i in 0..own {
         subst.push(cx.module.type_param(i))
     }
-    let outer_def = cx.current_def
-    let outer_spec = cx.spec
-    cx.current_def = .None
-    cx.spec = SPEC_MAX
-    let params: Vec<emela.core.TypeId> = []
-    for t in f.params {
-        params.push(cx.ty(t))
+    let (params, ret) = {
+        let outer_def = cx.current_def
+        let outer_spec = cx.spec
+        defer {
+            cx.current_def = outer_def
+            cx.spec = outer_spec
+        }
+        cx.current_def = .None
+        cx.spec = SPEC_MAX
+        let params: Vec<emela.core.TypeId> = []
+        for t in f.params {
+            params.push(cx.ty(t))
+        }
+        (params, cx.ty(f.ret))
     }
-    let ret = cx.ty(f.ret)
-    cx.current_def = outer_def
-    cx.spec = outer_spec
     for p in mut params {
         p = cx.module.types.subst(p, subst)
     }

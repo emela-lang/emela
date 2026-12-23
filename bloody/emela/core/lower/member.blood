@@ -46,14 +46,16 @@ pub fn Lowerer.member_def(mut cx: Lowerer, member: emela.resolve.hir.DefId, tag:
     let .Some(.Fn(f)) = declared else {
         return emela.core.OpDef { suspend, ..emela.core.OpDef.new(name, [], emela.core.TypeId.UNIT) }
     }
-    let outer = cx.current_def
-    cx.current_def = ctx
-    let params: Vec<emela.core.TypeId> = []
-    for t in f.view().params {
-        params.push(cx.ty(t))
+    let (params, handler) = {
+        let outer = cx.current_def
+        defer cx.current_def = outer
+        cx.current_def = ctx
+        let params: Vec<emela.core.TypeId> = []
+        for t in f.view().params {
+            params.push(cx.ty(t))
+        }
+        (params, cx.ty(f.view().ret))
     }
-    let handler = cx.ty(f.view().ret)
-    cx.current_def = outer
     let ret = cx.module.tuple([handler, release])
     emela.core.OpDef {
         name
