@@ -21,6 +21,35 @@ fn shift_right(a: Array[Int], i: Int) -> Array[Int] {
   }
 }
 
+# The way out of a loop reads the array after it wrote to it, and must see the old one.
+fn fill_and_mark(a: Array[Int], i: Int, n: Int) -> (Array[Int], Array[Int]) {
+  if i >= n { (Array.set(a, 0, 99), a) } else { fill_and_mark(Array.set(a, i, i * 2), i + 1, n) }
+}
+
+error Small
+
+fn first(a: Array[Int]) -> Int {
+  Array.get(a, 0) match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+fn large(a: Array[Int]) -> Int fails Small {
+  if first(a) < 100 { fail Small } else { first(a) }
+}
+
+# As `fill_and_mark`, where the read is in the arm of an `escape`.
+fn fill_and_check(a: Array[Int], i: Int, n: Int) -> Int {
+  if i >= n {
+    large(Array.set(a, 0, 99)) escape {
+      Small -> first(a)
+    }
+  } else {
+    fill_and_check(Array.set(a, i, i * 2), i + 1, n)
+  }
+}
+
 fn build(i: Int, n: Int, acc: String) -> String {
   if i >= n { acc } else { build(i + 1, n, "#{acc}#{i}") }
 }
@@ -33,6 +62,9 @@ fn main() {
   dbg(fill(filled, 0, 3))
   dbg(filled)
   dbg(shift_right(Array.from_list([1, 2, 3, 4]), 3))
+  dbg(fill_and_mark(zeros, 0, 5))
+  dbg(fill_and_check(zeros, 0, 5))
+  dbg(zeros)
 
   start = "x"
   grown = build(0, 5, start)
