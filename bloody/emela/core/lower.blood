@@ -343,6 +343,15 @@ pub struct StateRun {
     pub result: emela.core.Local
 }
 
+/// The wrapper `main` that [[emela.core.lower.Lowerer.exit_code_main]] declared, with the source's
+/// `main` and `exit_with` it calls. Linear: every path that declares the wrapper must define it
+/// with [[emela.core.lower.Lowerer.define_exit_code_main]], which consumes this.
+pub linear struct ExitCodeMain {
+    pub wrapper: emela.core.FnId
+    pub main: emela.core.FnId
+    pub exit_with: emela.core.FnId
+}
+
 /// A fn exposed to the host, with its names for the build target (`Lowerer.host_exports`).
 pub struct Exposed {
     pub def: emela.resolve.hir.DefId
@@ -519,7 +528,7 @@ pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimiz
             tests.push(cx.fn_id(input.tests[i], Specialization.ORIGINAL))
         }
     }
-    let exit_main: Option<(emela.core.FnId, emela.core.FnId, emela.core.FnId)> = match roots {
+    let exit_main: Option<ExitCodeMain> = match roots {
         .Exported | .Public => cx.exit_code_main()
         .Tests | .All => .None
     }
@@ -538,8 +547,9 @@ pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimiz
             break
         }
     }
-    if exit_main is .Some(parts) {
-        cx.define_exit_code_main(parts)
+    match move exit_main {
+        .Some(parts) => cx.define_exit_code_main(move parts)
+        .None => {}
     }
     cx.builtin_impls()
     cx.trait_impls()
