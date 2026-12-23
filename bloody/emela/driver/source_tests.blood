@@ -1,0 +1,75 @@
+namespace emela.driver.source_tests
+
+test "converts_offsets_to_line_col" {
+    let db = emela.driver.SourceDb.new()
+    let id = db.add("src/main.emel", "let x = 1\nlet あ = 2\n")
+    let file = db.file(id)
+    assert file.line_col(0) == line_index.LineCol { line: 0, col: 0 }
+    assert file.line_col(14) == line_index.LineCol { line: 1, col: 4 }
+    // Columns count bytes (`あ` is 3 bytes).
+    assert file.line_col(18) == line_index.LineCol { line: 1, col: 8 }
+}
+
+test "same_path_keeps_id" {
+    let db = emela.driver.SourceDb.new()
+    let a = db.add("a.emel", "1")
+    let b = db.add("b.emel", "2")
+    assert a != b
+    assert db.add("a.emel", "3\n4") == a
+    assert db.file(a).text() == "3\n4"
+    assert db.file(a).line_col(2) == line_index.LineCol { line: 1, col: 0 }
+    assert db.file_id("b.emel") == .Some(b)
+    assert db.len() == 2
+}
+
+/// The names in the listing of `dir`, a directory with a trailing `/`.
+priv fn source_listing(fs: emela.driver.MemoryFiles, dir: str) -> Vec<str> fails { emela.resolve.SourceFsError } {
+    let out: Vec<str> = []
+    for e in fs.read_dir(dir)? {
+        out.push(if e.is_dir { "${e.name}/" } else { e.name.clone() })
+    }
+    out
+}
+
+test "memory_files" {
+    let fs = emela.driver.MemoryFiles.new([("p/src/main.emel", "main"), ("p/src/a/b.emel", "b")])
+    assert fs.is_dir("p")
+    assert fs.is_dir("p/src/a")
+    assert !fs.is_dir("p/src/main.emel")
+    assert fs.is_file("p/src/main.emel")
+    assert !fs.is_file("p/src")
+    assert fs.read_to_string("p/src/a/b.emel")? == "b"
+    assert (try fs.read_to_string("p/x.emel")).is_err()
+    assert fs.is_file("./p/src/main.emel")
+    assert fs.is_dir(".")
+    let root: Vec<str> = ["p/"]
+    assert source_listing(fs, ".")? == root
+    let src: Vec<str> = ["a/", "main.emel"]
+    assert source_listing(fs, "p/src")? == src
+    assert (try fs.read_dir("q")).is_err()
+    assert fs.absolute("./p/src/../src/a")? == "/p/src/a"
+    assert (try fs.absolute("p/missing")).is_err()
+}
+
+test "display_path_is_relative_to_base" {
+    let db = emela.driver.SourceDb.new()
+    assert db.display_path("/p/src/a.emel") == "/p/src/a.emel"
+    db.set_base("/p")
+    assert db.display_path("/p/src/a.emel") == "src/a.emel"
+    assert db.display_path("/p") == "/p"
+    assert db.display_path("/q/a.emel") == "/q/a.emel"
+}
+
+/// A path under the base is shown with `/` between its components on every OS (#812). The base
+/// is under the temporary directory, as Rust's `std::env::temp_dir()` gives it (`TMPDIR`, else
+/// `/tmp`).
+test "display_path_separates_with_slash" {
+    provide { std.sys.Host } {
+        let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let base = emela.resolve.path.join(tmp, "p")
+        let db = emela.driver.SourceDb.new()
+        db.set_base(base)
+        let file = emela.resolve.path.join(emela.resolve.path.join(emela.resolve.path.join(base, "src"), "http"), "client.emel")
+        assert db.display_path(file) == "src/http/client.emel"
+    }
+}
