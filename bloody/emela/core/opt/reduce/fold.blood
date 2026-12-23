@@ -140,21 +140,21 @@ priv fn into_outcome(move v: Value) -> Outcome {
     }
 }
 
-/// `a / b` wrapping: `i32.MIN / -1` is `i32.MIN` (Rust's `i32::wrapping_div`). `b` is not zero.
-priv fn wrapping_div_i32(a: i32, b: i32) -> i32 {
+/// `a / b` wrapping: `i32.MIN / -1` is `i32.MIN` (Rust's `i32::wrapping_div`).
+priv fn wrapping_div_i32(a: i32, b: i32) -> i32 requires b != 0 {
     if a == std.i32.MIN && b == -1 { a } else { a / b }
 }
 
-/// `a % b` wrapping: `i32.MIN % -1` is `0` (Rust's `i32::wrapping_rem`). `b` is not zero.
-priv fn wrapping_rem_i32(a: i32, b: i32) -> i32 {
+/// `a % b` wrapping: `i32.MIN % -1` is `0` (Rust's `i32::wrapping_rem`).
+priv fn wrapping_rem_i32(a: i32, b: i32) -> i32 requires b != 0 {
     if b == -1 { 0 } else { a % b }
 }
 
-priv fn wrapping_div_i64(a: i64, b: i64) -> i64 {
+priv fn wrapping_div_i64(a: i64, b: i64) -> i64 requires b != 0 {
     if a == std.i64.MIN && b == -1 { a } else { a / b }
 }
 
-priv fn wrapping_rem_i64(a: i64, b: i64) -> i64 {
+priv fn wrapping_rem_i64(a: i64, b: i64) -> i64 requires b != 0 {
     if b == -1 { 0 } else { a % b }
 }
 
