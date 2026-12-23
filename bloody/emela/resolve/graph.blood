@@ -22,6 +22,11 @@ pub struct ImportGraph {
     priv order: Option<Vec<ModuleId>>
 }
 
+/// The empty graph, without an order (the Rust `ImportGraph::default()`).
+pub fn ImportGraph.new() -> ImportGraph {
+    ImportGraph { edges: ArenaMap.new(), order: .None }
+}
+
 /// In source order.
 pub fn ImportGraph.imports(g: ImportGraph, module: ModuleId) -> Vec<ImportEdge> {
     match g.edges.get_view(module) {
