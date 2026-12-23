@@ -1,0 +1,155 @@
+/// Consts that refer to each other by name only (E2113, spec 5.6).
+///
+/// A const's value is evaluated on its first reference. If evaluating it always evaluates
+/// another const, which in turn always evaluates the first (`const A = B`, `const B = A`), every
+/// reference is a defect, so this is an error at compile time. Only references that are certainly
+/// evaluated count: those in a branch of `if` or `match`, the right side of `&&` and `||`, a lambda
+/// body, or a function called from the value are left to the defect at run time.
+namespace emela.types
+
+/// The Rust `edges` is an `FxHashMap` that is only looked up, so it is a `Map` here.
+pub fn const_cycle_check(program: emela.resolve.hir.Program, mut diags: Vec<Diagnostic>) {
+    let consts: Vec<emela.resolve.hir.DefId> = []
+    for def in program.defs.ids() {
+        if program.item(def) is .Some(.Const(_)) {
+            consts.push(def)
+        }
+    }
+    let edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>> = Map.new()
+    for def in consts {
+        let .Some(.Const(item)) = program.item(def) else {
+            continue
+        }
+        let refs: Vec<emela.resolve.hir.DefId> = []
+        eager_refs(program, item.value, mut refs)
+        refs.dedup()
+        edges.insert(def, refs)
+    }
+
+    let groups = strongly_connected(consts, edges)
+    groups.sort_by_key { group => group[0] }
+    for group in groups {
+        let start = group[0]
+        let .Some(cycle) = shortest_cycle(start, group, edges) else {
+            continue
+        }
+        let names: Vec<str> = []
+        for def in cycle {
+            names.push(program.def(def).name.clone())
+        }
+        diags.push(Diagnostic { span: program.def(start).span, kind: .ConstCycle { cycle: names } })
+    }
+}
+
+/// The shortest path from `start` back to itself within `group`, both ends included. `None` if
+/// there is none (a single const that does not refer to itself).
+priv fn shortest_cycle(start: emela.resolve.hir.DefId, group: Vec<emela.resolve.hir.DefId>, edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>) -> Option<Vec<emela.resolve.hir.DefId>> {
+    let prev: Map<emela.resolve.hir.DefId, emela.resolve.hir.DefId> = Map.new()
+    let queue: Vec<emela.resolve.hir.DefId> = [start]
+    let head: u64 = 0
+    while head < queue.len() {
+        let def = queue[head]
+        head += 1
+        let .Some(nexts) = edges.get_view(def) else {
+            continue
+        }
+        for next in nexts.view_of() {
+            if next == start {
+                let path: Vec<emela.resolve.hir.DefId> = [start, def]
+                let at = def
+                while at != start {
+                    at = prev.get(at) ?? start
+                    path.push(at)
+                }
+                path.reverse()
+                return .Some(path)
+            }
+            if group.contains(next) && !prev.contains(next) {
+                prev.insert(next, def)
+                queue.push(next)
+            }
+        }
+    }
+    .None
+}
+
+/// The consts that evaluating `expr` certainly evaluates, in source order.
+priv fn eager_refs(program: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId, mut out: Vec<emela.resolve.hir.DefId>) {
+    match program.expr(expr).kind {
+        .Path(.Def(def)) => {
+            if program.item(def) is .Some(.Const(_)) {
+                out.push(def)
+            }
+        }
+        .Missing | .Lit(_) | .Path(_) | .Unit | .Use { .. } | .Lambda { .. } => {}
+        .Interpolated(parts) => {
+            for part in parts {
+                if part is .Interp(e) {
+                    eager_refs(program, e, mut out)
+                }
+            }
+        }
+        .Field { base, .. } => eager_refs(program, base, mut out)
+        .Call { callee, args } => {
+            eager_refs(program, callee, mut out)
+            for arg in args {
+                eager_refs(program, arg.value, mut out)
+            }
+        }
+        .Unary { operand, .. } => eager_refs(program, operand, mut out)
+        .Binary { op, lhs, rhs } => {
+            eager_refs(program, lhs, mut out)
+            if !(op is .And | .Or) {
+                eager_refs(program, rhs, mut out)
+            }
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                eager_refs(program, e, mut out)
+            }
+        }
+        .List { elems, rest } => {
+            for e in elems {
+                eager_refs(program, e, mut out)
+            }
+            if rest is .Some(r) {
+                eager_refs(program, r, mut out)
+            }
+        }
+        .Block(block) => eager_block_refs(program, block, mut out)
+        .If { cond, .. } => eager_refs(program, cond, mut out)
+        .Match { scrutinee, .. } => eager_refs(program, scrutinee, mut out)
+        .Escape { expr: scrutinee, .. } => eager_refs(program, scrutinee, mut out)
+        .Fail(e) | .Assert(e) | .Divert(e) => eager_refs(program, e, mut out)
+        .Rejoin { expr: e, .. } => eager_refs(program, e, mut out)
+        .Update { ctor, fields, base } => {
+            eager_refs(program, ctor, mut out)
+            for field in fields {
+                eager_refs(program, field.value, mut out)
+            }
+            eager_refs(program, base, mut out)
+        }
+        .With { handlers, body } => {
+            for item in handlers {
+                for e in item_args(item) {
+                    eager_refs(program, e, mut out)
+                }
+            }
+            eager_refs(program, body, mut out)
+        }
+    }
+}
+
+priv fn eager_block_refs(program: emela.resolve.hir.Program, block: emela.resolve.hir.Block, mut out: Vec<emela.resolve.hir.DefId>) {
+    for stmt in block.stmts {
+        match stmt {
+            .Let { value, .. } => eager_refs(program, value, mut out)
+            // The body of a local fn is not evaluated by its declaration.
+            .LocalFn(_) => {}
+            .Expr(e) => eager_refs(program, e, mut out)
+        }
+    }
+    if block.tail is .Some(tail) {
+        eager_refs(program, tail, mut out)
+    }
+}

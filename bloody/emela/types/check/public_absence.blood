@@ -1,0 +1,97 @@
+/// W3203 (Experimental `option-error-operators`, `[error.fails]`): `Option.Missing` in the E of a
+/// public declaration.
+///
+/// Every postfix `!` on an Option raises the same `Option.Missing`, so a postfix `?` cannot tell
+/// one that its own `!` raised from one that a called function let through. The warning keeps it
+/// inside the module where `!` and `?` pass it: in the E of a `pub fn` (its fails clause, or the
+/// E inferred without one), and in the fails clauses of the functions of a `pub` trait and of the
+/// operations and handler members of a `pub` effect. The fails of the function types inside a
+/// signature are not looked at, and an error set type parameter is not a concrete tag.
+namespace emela.types
+
+pub fn public_absence_check(program: emela.resolve.hir.Program, sigs: Signatures, cons: TyCons, mut diags: Vec<Diagnostic>) {
+    let .Some(missing) = program.option_missing() else {
+        return
+    }
+    let error = cons.tag_name(missing) ?? program.def(missing).name.clone()
+    for def in program.items.ids() {
+        let .Some(item) = program.item(def) else {
+            continue
+        }
+        let data = program.def(def)
+        let .Source(module) = data.module else {
+            continue
+        }
+        let .Some(items) = program.modules.get_view(module) else {
+            continue
+        }
+        if items.is_core || !items.option_error_operators {
+            continue
+        }
+        let parent_pub = match data.parent {
+            .Some(p) => program.def(p).is_pub
+            .None => false
+        }
+        // The spans of `Option.Missing` written in the fails clause that applies, if any.
+        let spans: Vec<emela.resolve.hir.Span> = []
+        match item {
+            .Fn(f) => {
+                if !data.is_pub {
+                    continue
+                }
+                if f.sig.fails.is_some() {
+                    spans = written_missing(f.sig.fails, missing)
+                } else {
+                    // The E inferred when the clause is omitted (`[module.pub-signature]`), at the
+                    // name of the fn.
+                    let .Some(sig) = sigs.get(def) else {
+                        continue
+                    }
+                    let .Fn(ty) = sig.scheme.ty else {
+                        continue
+                    }
+                    if ty.view().fails.has_tag_def(missing) {
+                        diags.push(public_absence(data.span, error, data.name))
+                    }
+                    continue
+                }
+            }
+            .TraitFn(f) => {
+                if parent_pub {
+                    spans = written_missing(f.sig.fails, missing)
+                }
+            }
+            .Op(op) => {
+                if parent_pub {
+                    spans = written_missing(op.sig.fails, missing)
+                }
+            }
+            .Member(m) => {
+                if parent_pub {
+                    spans = written_missing(m.sig.fails, missing)
+                }
+            }
+            _ => {}
+        }
+        for span in spans {
+            diags.push(public_absence(.Some(span), error, data.name))
+        }
+    }
+}
+
+priv fn public_absence(span: Option<emela.resolve.hir.Span>, error: str, decl: str) -> Diagnostic {
+    Diagnostic { span, kind: .PublicAbsence { error: error.clone(), decl: decl.clone() } }
+}
+
+/// The spans where `missing` is written in a fails clause.
+priv fn written_missing(fails: Option<emela.resolve.hir.ErrorSet>, missing: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.Span> {
+    let out: Vec<emela.resolve.hir.Span> = []
+    if fails is .Some(set) {
+        for (res, span) in set.items {
+            if res == .Def(missing) {
+                out.push(span)
+            }
+        }
+    }
+    out
+}
