@@ -1,0 +1,431 @@
+/// Tests for the borrow analysis (`opt.analysis.borrow`): which parameters a function may receive
+/// without taking ownership. The functions are built by hand so that a test names the exact use it
+/// is about (`tests/analysis/borrow.rs`).
+namespace emela.lir.tests.analysis.borrow
+
+priv fn int(n: i32) -> emela.lir.Operand { .Const(.Int(n)) }
+
+/// A call without a failure edge that does not suspend.
+priv fn call(callee: emela.lir.Callee, move args: Vec<emela.lir.Operand>) -> emela.lir.Value {
+    .Call { callee, args, suspends: false, on_fail: .None }
+}
+
+priv fn builtin(op: emela.core.Builtin, move args: Vec<emela.lir.Operand>) -> emela.lir.Value {
+    .Builtin { op, args }
+}
+
+priv fn add(a: emela.lir.Operand, b: emela.lir.Operand) -> emela.lir.Value {
+    .Prim { op: .Add, ty: .I32, args: [a.clone(), b.clone()] }
+}
+
+/// A Core module with the types the tests use, plus a builder that adds a function.
+priv struct Fixture {
+    m: emela.lir.Module
+    pair: emela.core.TypeId
+    list_pair: emela.core.TypeId
+    thunk: emela.core.TypeId
+    array_pair: emela.core.TypeId
+    option_pair: emela.core.TypeId
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let list_pair = core.list(pair)
+    let thunk = core.func(emela.core.FnType { params: [pair], ret: emela.core.TypeId.INT, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+    let array_pair = core.intern(.Array(pair))
+    let option = core.option_enum()
+    let option_pair = core.intern(.Enum(option, [pair]))
+    Fixture { m: emela.lir.Module.new(core), pair, list_pair, thunk, array_pair, option_pair }
+}
+
+priv fn Fixture.build<R>(mut fx: Fixture, name: str, f: (mut emela.lir.FnBuilder) -> R) -> (emela.lir.FnId, R) {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    let r = f(mut b)
+    let function = b.finish()
+    (fx.m.add(function), r)
+}
+
+priv fn Fixture.declare(mut fx: Fixture, name: str) -> emela.lir.FnId {
+    fx.m.declare(name)
+}
+
+priv fn Fixture.define<R>(mut fx: Fixture, id: emela.lir.FnId, f: (mut emela.lir.FnBuilder) -> R) -> R {
+    let name = fx.m.functions[id.index()].name.clone()
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    let r = f(mut b)
+    fx.m.define(id, b.finish())
+    r
+}
+
+priv fn Fixture.external(mut fx: Fixture, name: str, params: [emela.core.TypeId]) -> emela.lir.FnId {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    for i in 0..params.len() {
+        let _ = b.param("p$i", params[i])
+    }
+    let function = b.finish_external(emela.core.External { bindings: [] })
+    fx.m.add(function)
+}
+
+priv fn Fixture.facts(fx: Fixture) -> emela.lir.opt.analysis.borrow.BorrowFacts {
+    let facts = emela.lir.opt.analysis.borrow.analyze(fx.m).known()
+    // A well-formed module has borrow facts.
+    assert facts.is_some()
+    facts ?? emela.lir.opt.analysis.borrow.BorrowFacts.default()
+}
+
+priv fn Fixture.params(fx: Fixture, id: emela.lir.FnId) -> Vec<bool> {
+    fx.facts().borrowed_params.get_cloned(id) ?? []
+}
+
+test "a_parameter_only_read_is_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("first") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_returned_parameter_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("id") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.term(.Return(.Some(.Var(x))))
+    }
+    assert fx.params(id) == [false]
+}
+
+test "a_parameter_stored_in_a_list_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let list = fx.list_pair
+    let (id, _) = fx.build("store") { b =>
+        b.set_ret(list)
+        let x = b.param("x", pair)
+        let xs = b.assign("xs", list, .List { elems: [.Var(x)], tail: .None })
+        b.term(.Return(.Some(.Var(xs))))
+    }
+    assert fx.params(id) == [false]
+}
+
+test "a_parameter_captured_by_a_closure_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let thunk = fx.thunk
+    let (g, _) = fx.build("g") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (id, _) = fx.build("capture") { b =>
+        let x = b.param("x", pair)
+        let _ = b.assign("closure", thunk, .MakeClosure { function: g, captures: [x] })
+        b.term(.Return(.None))
+    }
+    assert fx.params(id) == [false]
+}
+
+test "a_parameter_saved_by_a_suspension_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("suspender") { b =>
+        b.set_suspends()
+        let x = b.param("x", pair)
+        let yield_ = emela.lir.Value.Runtime { op: .Yield, args: [] }
+        let _ = b.stmt(.Let { dst: .None, value: yield_, on_defect: .None, on_suspend: .Some(emela.lir.Suspend { state: 0, saved: [x] }) })
+        b.term(.Return(.None))
+    }
+    assert fx.params(id) == [false]
+}
+
+test "a_parameter_passed_to_a_borrowable_callee_is_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (read, _) = fx.build("read") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    let (caller, _) = fx.build("caller") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let n = b.assign("n", emela.core.TypeId.INT, call(.Direct(read), [.Var(x)]))
+        b.term(.Return(.Some(.Var(n))))
+    }
+    assert fx.params(caller) == [true]
+}
+
+test "a_parameter_passed_to_a_non_borrowable_callee_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("id") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let (caller, _) = fx.build("caller") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        let y = b.assign("y", pair, call(.Direct(id), [.Var(x)]))
+        b.term(.Return(.Some(.Var(y))))
+    }
+    assert fx.params(caller) == [false]
+}
+
+/// The sharpest hazard: the runtime writes the array in place when the actual reference count is
+/// one, so a borrowed array argument would mutate the caller's array.
+test "the_array_argument_of_array_set_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let array = fx.array_pair
+    let (id, _) = fx.build("set") { b =>
+        b.set_ret(array)
+        let a = b.param("a", array)
+        let i = b.param("i", emela.core.TypeId.INT)
+        let v = b.param("v", pair)
+        let r = b.assign("r", array, builtin(.ArraySet, [.Var(a), .Var(i), .Var(v)]))
+        b.term(.Return(.Some(.Var(r))))
+    }
+    // The array is written in place and the value is stored in it; only the index is read.
+    assert fx.params(id) == [false, true, false]
+}
+
+/// The runtime only reads the array of `Array.get` and `Array.size`: the result is a new `Option`
+/// cell or a scalar, and the element read out of the array is owned once more.
+test "the_array_of_array_get_and_array_size_is_borrowable" {
+    let fx = Fixture.new()
+    let array = fx.array_pair
+    let option = fx.option_pair
+    let (id, _) = fx.build("last") { b =>
+        b.set_ret(option)
+        let a = b.param("a", array)
+        let n = b.assign("n", emela.core.TypeId.INT, builtin(.ArraySize, [.Var(a)]))
+        let r = b.assign("r", option, builtin(.ArrayGet, [.Var(a), .Var(n)]))
+        b.term(.Return(.Some(.Var(r))))
+    }
+    assert fx.params(id) == [true]
+}
+
+/// A read through `Array.get` does not make up for another use that keeps the array.
+test "an_array_read_by_array_get_and_also_set_or_stored_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let array = fx.array_pair
+    let option = fx.option_pair
+    let (set, _) = fx.build("get_then_set") { b =>
+        b.set_ret(array)
+        let a = b.param("a", array)
+        let v = b.param("v", pair)
+        let _ = b.assign("r", option, builtin(.ArrayGet, [.Var(a), int(0)]))
+        let s = b.assign("s", array, builtin(.ArraySet, [.Var(a), int(0), .Var(v)]))
+        b.term(.Return(.Some(.Var(s))))
+    }
+    assert fx.params(set) == [false, false]
+
+    let arrays = fx.m.core.list(array)
+    let (store, _) = fx.build("get_then_store") { b =>
+        b.set_ret(arrays)
+        let a = b.param("a", array)
+        let _ = b.assign("r", option, builtin(.ArrayGet, [.Var(a), int(0)]))
+        let xs = b.assign("xs", arrays, .List { elems: [.Var(a)], tail: .None })
+        b.term(.Return(.Some(.Var(xs))))
+    }
+    assert fx.params(store) == [false]
+}
+
+/// `Array.get_or` gives back its default when the index is out of range, so the default may be the
+/// result; the array is only read.
+test "the_default_of_array_get_or_is_not_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let array = fx.array_pair
+    let (id, _) = fx.build("get_or") { b =>
+        b.set_ret(pair)
+        let a = b.param("a", array)
+        let i = b.param("i", emela.core.TypeId.INT)
+        let d = b.param("d", pair)
+        let r = b.assign("r", pair, builtin(.ArrayGetOr, [.Var(a), .Var(i), .Var(d)]))
+        b.term(.Return(.Some(.Var(r))))
+    }
+    assert fx.params(id) == [true, true, false]
+}
+
+/// Both strings of `String.contains` are compared in place, as is the string of `String.length`; a
+/// builtin outside the list (`String.append` may return either argument) keeps its arguments.
+test "strings_only_read_by_string_builtins_are_borrowable" {
+    let fx = Fixture.new()
+    let (id, _) = fx.build("has") { b =>
+        b.set_ret(emela.core.TypeId.BOOL)
+        let s = b.param("s", emela.core.TypeId.STRING)
+        let t = b.param("t", emela.core.TypeId.STRING)
+        let u = b.param("u", emela.core.TypeId.STRING)
+        let _ = b.assign("n", emela.core.TypeId.INT, builtin(.StringLength, [.Var(s)]))
+        let _ = b.assign("w", emela.core.TypeId.STRING, builtin(.StringAppend, [.Var(u), .Var(u)]))
+        let r = b.assign("r", emela.core.TypeId.BOOL, builtin(.StringContains, [.Var(s), .Var(t)]))
+        b.term(.Return(.Some(.Var(r))))
+    }
+    assert fx.params(id) == [true, true, false]
+}
+
+test "an_indirect_call_makes_its_arguments_non_borrowable_but_not_its_callee" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let thunk = fx.thunk
+    let (id, _) = fx.build("apply") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let callee = b.param("callee", thunk)
+        let x = b.param("x", pair)
+        let n = b.assign("n", emela.core.TypeId.INT, call(.Indirect(callee), [.Var(x)]))
+        b.term(.Return(.Some(.Var(n))))
+    }
+    assert fx.params(id) == [true, false]
+}
+
+test "an_external_callee_makes_its_arguments_non_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let host = fx.external("host", [pair])
+    assert fx.params(host) == [false]
+    let (caller, _) = fx.build("caller") { b =>
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Direct(host), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    assert fx.params(caller) == [false]
+}
+
+/// A cycle that only passes the value around proves nothing, so the least fixed point keeps both
+/// parameters unborrowable.
+test "a_cycle_that_only_passes_the_value_keeps_it_unborrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let a = fx.declare("a")
+    let b = fx.declare("b")
+    fx.define(a) { b_ =>
+        let x = b_.param("x", pair)
+        b_.let_(.None, call(.Direct(b), [.Var(x)]))
+        b_.term(.Return(.None))
+    }
+    fx.define(b) { b_ =>
+        let y = b_.param("y", pair)
+        b_.let_(.None, call(.Direct(a), [.Var(y)]))
+        b_.term(.Return(.None))
+    }
+    assert fx.params(a) == [false]
+    assert fx.params(b) == [false]
+}
+
+/// A cycle that reaches a read-only function becomes borrowable through the fixpoint: the fact is
+/// added once the read-only callee has been proved.
+test "a_cycle_that_reaches_a_read_is_borrowable_at_the_fixpoint" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let read = fx.declare("read")
+    let (a, _) = fx.build("a") { b =>
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Direct(read), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    fx.define(read) { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let n = b.assign("n", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(n))))
+    }
+    assert fx.params(read) == [true]
+    assert fx.params(a) == [true]
+}
+
+/// The environment parameter of a lifted function is read by `env_get`; the caller keeps the
+/// closure record alive.
+test "an_environment_parameter_read_by_env_get_is_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let thunk = fx.thunk
+    let (id, _) = fx.build("lifted") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let env = b.param("env", thunk)
+        let x = b.assign("x", pair, .EnvGet { env, index: 0 })
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    fx.m.functions[id.index()].env = .Some([pair])
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_read_by_every_view_is_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let list = fx.list_pair
+    let (id, _) = fx.build("views") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let xs = b.param("xs", list)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        let tag = b.assign("tag", emela.core.TypeId.INT, .Tag(x))
+        let empty = b.assign("empty", emela.core.TypeId.BOOL, .ListIsEmpty(xs))
+        let n = b.assign("n", emela.core.TypeId.INT, add(.Var(a), int(0)))
+        let m = b.assign("m", emela.core.TypeId.INT, add(.Var(n), .Var(empty)))
+        let k = b.assign("k", emela.core.TypeId.INT, add(.Var(m), .Var(tag)))
+        b.term(.Return(.Some(.Var(k))))
+    }
+    assert fx.params(id) == [true, true]
+}
+
+test "the_facts_are_deterministic" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (read, _) = fx.build("read") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    let _ = fx.build("caller") { b =>
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Direct(read), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    assert emela.lir.opt.analysis.borrow.analyze(fx.m) == emela.lir.opt.analysis.borrow.analyze(fx.m)
+}
+
+test "only_a_malformed_module_has_no_facts" {
+    let fx = Fixture.new()
+    assert emela.lir.opt.analysis.borrow.analyze(fx.m).is_known()
+
+    let malformed = emela.lir.Module.new(emela.core.Module.new())
+    let _ = malformed.declare("declared_but_never_defined")
+    assert emela.lir.opt.analysis.borrow.analyze(malformed).is_unknown()
+    // Unknown is not an empty set of facts.
+    assert emela.lir.opt.analysis.borrow.analyze(malformed).known().is_none()
+}
+
+/// `Fact.Unknown` from a query is not "not borrowable": the consumer deopts.
+test "an_unkeyed_position_is_unknown_not_unborrowable" {
+    let fx = Fixture.new()
+    let (id, _) = fx.build("f") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let _ = b.param("x", emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let facts = fx.facts()
+    assert facts.borrowed(id, 99) == emela.lir.opt.analysis.Fact.Unknown
+}
+
+test "an_unused_parameter_is_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("ignore") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let _ = b.param("x", pair)
+        b.term(.Return(.Some(int(0))))
+    }
+    // No use takes the reference.
+    assert fx.params(id) == [true]
+}

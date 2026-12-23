@@ -1,0 +1,553 @@
+/// Borrow inference: which parameters a function may receive without taking the caller's
+/// reference, written as a calling-convention fact on the function.
+///
+/// `insert_borrow_signature` runs at `Stage.StateMachines`, after the state machines have made
+/// every suspension edge explicit and before `emela.lir.heap.insert_rc` inserts `dup` and `drop`. It
+/// reads the B6 borrow facts (`emela.lir.opt.analysis.borrow`) and writes
+/// `Function.borrowed`; reference counting and its balance check
+/// then treat those parameters as borrowed instead of owned.
+///
+/// This slice (C2a) only carries the signature through the ownership rules. C2b wires it into
+/// `emela.lir.to_heap_with` behind `LirRules.borrow`, which is on
+/// by default since M3.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: borrow-inference/calling-convention
+/// Theory: Perceus reference counting with borrowed parameters. A parameter is borrowed when the
+///         callee only reads the value: it never takes the reference, so the caller may keep it
+///         and need not `dup` the argument. The B6 borrow facts prove that this is safe, but they
+///         are only a necessary condition: a borrow also has to pay for itself. A borrowed
+///         parameter saves the callee one drop and makes every caller keep its reference across
+///         the call and drop it afterwards. It removes work in the callee when the callee reads
+///         a counted view out of the parameter (directly, or through other views) and does not
+///         consume that view, because the owned convention would give the view its own
+///         `dup`/`drop` pair. It removes work at a call site when the caller passes a value it
+///         does not own (one of its counted views, or one of its own borrowed parameters), because
+///         the owned convention would make that caller `dup` the argument for the call. The second
+///         reason counts only when the callee reads no counted view out of the parameter at all:
+///         a callee that consumes every view it reads (stores, returns, or passes it at an owned
+///         position) is one where the owned convention lets Perceus reuse the parameter's cell in
+///         place, which outweighs a caller's `dup`. Any other position only moves a drop and is
+///         cleared.
+/// Equation: keep a borrowed position  ⇒  ∃ counted view whose base chain reaches the parameter
+///         and which no use consumes under the tentative signatures, or no counted view reaches
+///         the parameter and some direct call passes, at that position, a counted view of the
+///         caller or a parameter the caller does not own under the tentative signatures.
+/// Preconditions: the module is at Stage.StateMachines; the borrow analysis answers `Known`; the
+///         function has a body, is not exported, its value is never taken (no `FnRef`, no
+///         `MakeClosure` of it), and it is not the environment slot of a lifted function.
+/// Postconditions: Function.borrowed is parallel to Function.params and is a subset of the B6
+///         facts after the suspension cascade; it is empty unless some parameter is borrowed.
+///         `heap.rc.borrowed_param` answers `true` for the marked positions, `heap.rc.Bases`
+///         keeps them (unless a frame saves them), `value_uses` borrows the matching arguments of
+///         direct calls, and `rc_check` counts their initial reference as zero. The rule runs to
+///         a fixpoint: clearing a position can make a caller's view consumed at that call site and
+///         so clear the caller's position too. It terminates because every round clears at least
+///         one `true` slot and no slot is ever set again.
+/// Preserves: evaluation order, effects, failures, defect landings, suspension points and the
+///         variables a frame saves. The pass changes no statement; it only writes the signature.
+///         The narrowing is sound by construction: it only clears borrowed positions, so reference
+///         counting sees a subset of the signatures the B6 facts justify, and the owned convention
+///         that replaces a cleared position is balanced by `rc_check`.
+/// Deopt: `Unknown` borrow facts leave every signature empty. Exported functions and functions
+///         whose value is taken keep the owned convention, because an indirect or host caller
+///         passes owned arguments. A parameter position passed a counted argument at a call that
+///         may suspend keeps the owned convention, because the caller's suspension frame was
+///         built before this pass and does not save an argument the call leaves owned. A position
+///         with views that are all consumed keeps the owned convention, because the borrow removes
+///         no counting work and the owned parameter can be reused in place. A position with no
+///         view that every caller passes an owned value keeps the owned convention, because the
+///         borrow removes no `dup` at any call site. An external function has no body and no
+///         signature.
+/// Budget: one borrow analysis of the module, one walk of every value to find the functions whose
+///         value is taken, and the suspension cascade plus the C2 fixpoint. Each fixpoint round
+///         walks the statements of every function once to collect the call sites that justify a
+///         position and once more for the functions with a borrowed position, and clears at least
+///         one slot, so there are at most as many rounds as borrowed slots.
+/// Measures: the signature is a fact, not a rewrite. `BorrowReport` counts the functions and
+///         parameter slots of the final narrowed signature, and the call-site positions that
+///         reference counting now borrows (the `dup`s it can remove);
+///         `Stats.{borrow_functions, borrow_params, borrow_args}` carry them.
+/// ```
+///
+/// # Soundness conditions
+///
+/// The counting pass and the balance check rely on all of these together; a violation makes the
+/// signature unsound even when the analysis itself said "borrowed":
+///
+/// - **The callee never drops a borrowed parameter.** Reference counting leaves it out of the
+///   function's owned set (the counting pass), so it only gets a `dup` when something inside the
+///   callee consumes it. B6 proves that no use of the parameter consumes it.
+/// - **The caller never `dup`s a borrowed argument.** `emela.lir.heap.rc.value_uses` reports the matching
+///   position of a direct call as a borrow. The caller still releases its own reference when it is
+///   done with the value, as for any other value it owns.
+/// - **An address-taken or exported function keeps the owned convention.** A function whose value
+///   is taken (a `FnRef`, or a `MakeClosure` record) may be called through
+///   `Callee.Indirect`, and the indirect caller passes owned
+///   arguments because the signature is not visible at that call. Exported functions are called by
+///   the host and the entry with owned arguments, and the runtime calls the error `show` functions
+///   of `Module.error_shows` with an owned error. All are forced
+///   to `false`.
+/// - **A frame-saved borrowed parameter is `dup`'d and owned.** A suspension frame may keep the
+///   value after the call returned suspended, and the caller may release its reference then. When
+///   a frame saves a borrowed parameter, reference counting inserts a `dup` at the start of the
+///   function and drops the parameter like any other owned variable, and
+///   `emela.lir.heap.rc.Bases` no longer treats views of it as borrowed. The environment parameter of a
+///   lifted function has always had this treatment (`emela.lir.heap.rc.owned_borrowed`).
+/// - **A counted argument of a suspending call is not borrowed.** The caller's frame is made before
+///   borrow inference and saves what the owned convention leaves owned. A borrowed argument stays
+///   owned in the caller, so the frame would have to save it; it does not. Such a position keeps
+///   the owned convention, and the call consumes the argument as before.
+/// - **`Array.set` keeps its array argument owned.** The runtime writes the array in place when the
+///   actual count is one, so a borrowed last reference would let the callee mutate the caller's
+///   array. B6 refuses to mark the array argument of `Array.set` borrowed, so the signature never
+///   does. (`insert_borrow_signature` itself does not special-case it; it trusts the analysis,
+///   which does.)
+/// - **The environment argument stays borrowed.** The first argument of a direct call of a lifted
+///   function is its closure record; the caller keeps it alive for the call. The environment slot
+///   is left out of the signature (it is handled by `Function.env`)
+///   so that a reader cannot confuse the two mechanisms.
+///
+/// # End-to-end contract (C2b)
+///
+/// With `LirRules.borrow` on, `emela.lir.to_heap_with_options` runs
+/// this pass between the state machines and `emela.lir.heap.insert_rc`. The resulting program is
+/// balanced:
+///
+/// - the caller does not `dup` a borrowed argument; it still owns and drops its own reference when
+///   it no longer needs the value;
+/// - the callee does not drop a borrowed parameter; if something inside the callee consumes it
+///   (a view is consumed, or a forced-owned callee takes it), the counting pass `dup`s first;
+/// - the verifier's balance check (`emela.lir.heap.rc_check`) counts a borrowed parameter as starting
+///   with zero references, accepts a reference-less read of it, and still checks each use;
+/// - the guards above keep the convention sound: an address-taken or exported function, a runtime
+///   `show` function, and a frame-saved parameter are owned; `Array.set` keeps its array owned.
+///
+/// The flag is on by default since M3. The counters (`BorrowReport`) are facts about the calling
+/// convention, not a rewrite; the observable effect is the call-site `dup`s that reference
+/// counting no longer emits.
+///
+/// The Rust crate root re-exports `BorrowReport` and `insert_borrow_signature` (`pub use`). A
+/// function is forwarded from `emela.lir` at the end of this file; a type cannot be, so callers
+/// name [[emela.lir.opt.borrow_signature.BorrowReport]] by its own path.
+namespace emela.lir.opt.borrow_signature
+
+/// What [[emela.lir.opt.borrow_signature.insert_borrow_signature]] wrote: how many functions and
+/// parameter slots got a borrowed signature, and how many direct-call positions reference counting
+/// now treats as borrowed.
+///
+/// `args` counts counted variables passed at marked positions (excluding the environment argument
+/// of a lifted call), so it is the number of call-site `dup`s the flag can remove when the argument
+/// stays live. It is a fact about the calling convention, not a rewrite of the Heap IR.
+@derive(Copy, Eq)
+pub struct BorrowReport {
+    /// Functions that got a non-empty signature (at least one `true`).
+    pub functions: u32
+    /// Borrowed parameter slots written across those functions.
+    pub params: u32
+    /// Direct-call argument positions that are borrowed because of a signature.
+    pub args: u32
+}
+
+/// Every counter zero (`BorrowReport::default()`).
+pub fn BorrowReport.default() -> BorrowReport {
+    BorrowReport { functions: 0, params: 0, args: 0 }
+}
+
+/// The report as the counters of [[emela.lir.opt.Stats]].
+pub fn BorrowReport.into_stats(r: BorrowReport) -> emela.lir.opt.Stats {
+    emela.lir.opt.Stats { borrow_functions: r.functions, borrow_params: r.params, borrow_args: r.args, ..emela.lir.opt.Stats.default() }
+}
+
+/// Writes each function's borrowed-parameter signature from the B6 borrow facts.
+///
+/// The module must be at `Stage.StateMachines`. The signature is `Function.borrowed`, parallel to
+/// `Function.params`: `true` at a position means the caller keeps its reference for the call and
+/// the callee must not drop it (see the module documentation for the soundness conditions).
+///
+/// A function whose signature has no `true` gets an empty vector, which means the owned calling
+/// convention. The facts are narrowed after the suspension cascade: a position whose counted views
+/// are all consumed saves no reference counting work and is cleared, to a fixpoint (C2). The pass
+/// is idempotent: a second run recomputes the same facts from the analysis (which does not read the
+/// signature) and writes the same vectors.
+///
+/// Returns what it wrote ([[emela.lir.opt.borrow_signature.BorrowReport]]); the report is not a
+/// rewrite count.
+pub fn insert_borrow_signature(mut m: emela.lir.Module) -> BorrowReport {
+    // Borrow inference runs after the state machines are made and before reference counting.
+    assert m.stage == .StateMachines
+    // `Unknown` is the top of the analysis lattice and is not a negative fact: leave every function
+    // with the owned convention.
+    let facts: emela.lir.opt.analysis.borrow.BorrowFacts = match move emela.lir.opt.analysis.borrow.analyze(m) {
+        .Known(facts) => facts
+        .Unknown => return BorrowReport.default()
+    }
+    let taken = functions_taken_as_values(m)
+    let host_called: Set<emela.lir.FnId> = Set.new()
+    for (_, f) in m.error_shows {
+        let _ = host_called.insert(f)
+    }
+    let n = m.functions.len()
+    let signatures: Map<emela.lir.FnId, Vec<bool>> = Map.new()
+    for fi in 0..n {
+        let id = emela.lir.FnId.from_index(fi)
+        let f = m.functions[fi]
+        let .Some(from_analysis) = facts.borrowed_params.get_view(id) else {
+            continue
+        }
+        // An external function has no body to prove anything about, and a bodyless function cannot
+        // have been a `Known` answer anyway.
+        if f.body.is_none() {
+            continue
+        }
+        let borrowed: Vec<bool> = from_analysis.to_owned()
+        // `resize(f.params.len(), false)`.
+        borrowed.truncate(f.params.len())
+        while borrowed.len() < f.params.len() {
+            borrowed.push(false)
+        }
+        // The environment is borrowed according to `f.env`; keep it out of the signature so that
+        // there is one mechanism per slot.
+        if f.env.is_some() && !borrowed.is_empty() {
+            borrowed[0] = false
+        }
+        // The host, the entry and indirect callers pass owned arguments.
+        if f.exported || taken.contains(id) || host_called.contains(id) {
+            for b in mut borrowed {
+                b = false
+            }
+        }
+        signatures.insert(id, borrowed)
+    }
+    // A borrowed argument is not consumed, so it stays owned in the caller across the call. A
+    // suspension frame was built before this pass, under the owned convention, and does not save
+    // it. Clear a borrowed position wherever a counted argument the caller owns is passed to a
+    // call that may suspend; the call site then consumes it as before. Clearing a caller's own
+    // signature can make more of its arguments owned, so repeat until nothing changes.
+    loop {
+        let changed = false
+        for ci in 0..n {
+            let caller_id = emela.lir.FnId.from_index(ci)
+            let caller = m.functions[ci]
+            if caller.body.is_none() {
+                continue
+            }
+            for stmt in caller.stmts {
+                let .Let { value: .Call { callee: .Direct(g), args, suspends: true, .. }, .. } = stmt else {
+                    continue
+                }
+                let callee = m.functions[g.index()]
+                let start: u64 = if callee.env.is_some() { 1 } else { 0 }
+                for i in start..args.len() {
+                    let .Var(v) = args[i] else {
+                        continue
+                    }
+                    if !emela.lir.heap.rc.counted(caller, v) || !caller_owns(signatures, caller_id, caller, v) {
+                        continue
+                    }
+                    if is_marked(signatures, g, i) {
+                        let _ = signatures.modify(g) { s => s[i] = false }
+                        changed = true
+                    }
+                }
+            }
+        }
+        if !changed {
+            break
+        }
+    }
+    clear_borrows_that_save_nothing(mut m, n, mut signatures)
+    let report = BorrowReport.default()
+    for fi in 0..n {
+        let id = emela.lir.FnId.from_index(fi)
+        let .Some(borrowed) = signatures.get_cloned(id) else {
+            continue
+        }
+        if borrowed.contains(true) {
+            report.functions += 1
+            report.params += borrowed.count({ b => b }).to_u32()
+            m.functions[fi].borrowed = borrowed
+        } else {
+            m.functions[fi].borrowed.clear()
+        }
+    }
+    report.args = borrowed_args(m)
+    report
+}
+
+/// Whether position `i` of `f`'s tentative signature is borrowed.
+priv fn is_marked(signatures: Map<emela.lir.FnId, Vec<bool>>, f: emela.lir.FnId, i: u64) -> bool {
+    match signatures.get_view(f) {
+        .Some(sig) => i < sig.len() && sig[i]
+        .None => false
+    }
+}
+
+/// Clears the borrowed positions that do not remove reference counting work inside their function
+/// (C2).
+///
+/// A borrowed parameter saves the callee one drop, but every caller then keeps its reference alive
+/// across the call and drops it afterwards. A position is kept when one of these holds:
+///
+/// - the callee reads a counted view out of the parameter (directly, or through other views) and
+///   does not consume that view: under the owned convention the view would need its own
+///   `dup`/`drop` pair, and borrowing the base is what removes it;
+/// - the callee reads no counted view out of the parameter at all, and some caller passes a value
+///   it does not own there (`justified_by_callers`): under the owned convention that caller
+///   would `dup` the argument for the call, and the borrow removes that `dup` and its `drop`.
+///
+/// A callee whose views of the parameter are all consumed (stored, returned, passed at an owned
+/// position) stays owned even when a caller would have to `dup`: the owned convention is what lets
+/// Perceus reuse the parameter's cell in place there, and that reuse saves more than the caller's
+/// pair. Any other position moves a drop and removes nothing, so it goes back to the owned
+/// convention.
+///
+/// Only `true` slots are cleared, starting from the facts and the suspension cascade. Clearing a
+/// position can make a caller's view consumed at that call site, or make a caller's parameter
+/// owned so that it no longer justifies its callee's position, which can clear more positions, so
+/// the rule repeats until no position changes. The callers' justification is recomputed every round
+/// from the tentative signatures; it only shrinks as slots are cleared. The number of positions is
+/// finite and every round clears at least one, so the loop terminates; the rounds are bounded by
+/// the total number of borrowed slots.
+///
+/// `n` is the number of functions (the Rust `ids`, every function in arena order).
+priv fn clear_borrows_that_save_nothing(mut m: emela.lir.Module, n: u64, mut signatures: Map<emela.lir.FnId, Vec<bool>>) {
+    // `value_uses` reads the tentative signatures to decide which call arguments are consumed.
+    write_signatures(mut m, n, signatures)
+    loop {
+        let justified = justified_by_callers(m, n, signatures)
+        let to_clear: Vec<(emela.lir.FnId, Vec<u64>)> = []
+        for fi in 0..n {
+            let id = emela.lir.FnId.from_index(fi)
+            let f = m.functions[fi]
+            if f.body.is_none() {
+                continue
+            }
+            let .Some(sig) = signatures.get_view(id) else {
+                continue
+            }
+            if !sig.contains(true) {
+                continue
+            }
+            let (consumed, bases) = consumed_and_views(m, f)
+            let clear: Vec<u64> = []
+            for i in 0..f.params.len() {
+                if !(i < sig.len() && sig[i]) {
+                    continue
+                }
+                let p = f.params[i]
+                let views: Vec<emela.lir.VarId> = []
+                for view in bases.keys_view() {
+                    if reaches_base(bases, view, p) {
+                        views.push(view)
+                    }
+                }
+                // A view the callee reads and keeps: borrowing removes its `dup`/`drop`.
+                if views.any({ view => !consumed.contains(view) }) {
+                    continue
+                }
+                // A caller passes a value it does not own, and the callee stores nothing read out
+                // of the parameter (a stored view is what the owned convention lets Perceus reuse
+                // in place): borrowing removes the caller's `dup`.
+                if !(views.is_empty() && justified.contains((id, i))) {
+                    clear.push(i)
+                }
+            }
+            if !clear.is_empty() {
+                to_clear.push((id, clear))
+            }
+        }
+        if to_clear.is_empty() {
+            break
+        }
+        for (id, clear) in move to_clear {
+            let _ = signatures.modify(id) { sig =>
+                for i in clear {
+                    sig[i] = false
+                }
+            }
+        }
+        write_signatures(mut m, n, signatures)
+    }
+}
+
+/// The borrowed positions that some caller passes a value it does not own: one of its counted
+/// views, or one of its own borrowed parameters. Under the owned convention that caller would
+/// `dup` the argument for the call, so the borrow removes a `dup`/`drop` pair at that call site
+/// even when the callee reads no view out of the parameter.
+priv fn justified_by_callers(m: emela.lir.Module, n: u64, signatures: Map<emela.lir.FnId, Vec<bool>>) -> Set<(emela.lir.FnId, u64)> {
+    let out: Set<(emela.lir.FnId, u64)> = Set.new()
+    for ci in 0..n {
+        let caller_id = emela.lir.FnId.from_index(ci)
+        let caller = m.functions[ci]
+        if caller.body.is_none() {
+            continue
+        }
+        let views = view_bases(caller)
+        for stmt in caller.stmts {
+            let .Let { value: .Call { callee: .Direct(g), args, .. }, .. } = stmt else {
+                continue
+            }
+            if !signatures.contains(g) {
+                continue
+            }
+            let start: u64 = if m.functions[g.index()].env.is_some() { 1 } else { 0 }
+            for i in start..args.len() {
+                let .Var(v) = args[i] else {
+                    continue
+                }
+                if !is_marked(signatures, g, i) || !emela.lir.heap.rc.counted(caller, v) {
+                    continue
+                }
+                if views.contains(v) || !caller_owns(signatures, caller_id, caller, v) {
+                    let _ = out.insert((g, i))
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The counted views of `f` and, for each, the variable it reads its value out of.
+priv fn view_bases(f: emela.lir.Function) -> Map<emela.lir.VarId, emela.lir.VarId> {
+    let bases: Map<emela.lir.VarId, emela.lir.VarId> = Map.new()
+    for stmt in f.stmts {
+        let .Let { dst: .Some(d), value, .. } = stmt else {
+            continue
+        }
+        if emela.lir.heap.rc.counted(f, d) && emela.lir.heap.rc.view_base(f, value) is .Some(base) {
+            bases.insert(d, base)
+        }
+    }
+    bases
+}
+
+/// The counted variables a use of `f` consumes, and its counted views (`view_bases`).
+priv fn consumed_and_views(m: emela.lir.Module, f: emela.lir.Function) -> (Set<emela.lir.VarId>, Map<emela.lir.VarId, emela.lir.VarId>) {
+    let consumed: Set<emela.lir.VarId> = Set.new()
+    for stmt in f.stmts {
+        if stmt is .Let { value, .. } {
+            emela.lir.heap.rc.value_uses(m, f, value) { v, mode =>
+                if mode == .Consume {
+                    let _ = consumed.insert(v)
+                }
+            }
+        }
+    }
+    for seq in f.seqs {
+        for v in emela.lir.heap.rc.term_consumes(f, seq.term) {
+            let _ = consumed.insert(v)
+        }
+    }
+    (consumed, view_bases(f))
+}
+
+/// Whether the base chain of `view` reaches `param` through the counted views in `bases`.
+///
+/// A view is defined before its base is used, so a chain is no longer than the number of views;
+/// the bound also stops a malformed cycle.
+priv fn reaches_base(bases: Map<emela.lir.VarId, emela.lir.VarId>, view: emela.lir.VarId, param: emela.lir.VarId) -> bool {
+    let cur = view
+    for _ in 0..=bases.len() {
+        if cur == param {
+            return true
+        }
+        match bases.get_cloned(cur) {
+            .Some(next) => cur = next
+            .None => return false
+        }
+    }
+    false
+}
+
+/// Writes the tentative signatures into the module, so that `heap.rc.value_uses` reads the
+/// call-site modes of the current round.
+priv fn write_signatures(mut m: emela.lir.Module, n: u64, signatures: Map<emela.lir.FnId, Vec<bool>>) {
+    for fi in 0..n {
+        let id = emela.lir.FnId.from_index(fi)
+        match signatures.get_view(id) {
+            .Some(sig) if sig.contains(true) => m.functions[fi].borrowed = sig.to_owned()
+            _ => m.functions[fi].borrowed.clear()
+        }
+    }
+}
+
+/// Whether `v` is owned by `caller` at the call that uses it: a local, a frame-owned parameter, or
+/// a parameter whose tentative signature is owned. A parameter that is still borrowed (and not
+/// saved by a frame) is kept alive by the caller of `caller`, not by this frame.
+priv fn caller_owns(signatures: Map<emela.lir.FnId, Vec<bool>>, caller_id: emela.lir.FnId, caller: emela.lir.Function, v: emela.lir.VarId) -> bool {
+    if caller.env.is_some() && !caller.params.is_empty() && caller.params[0] == v {
+        return false
+    }
+    let .Some(i) = caller.params.find_index({ p => p == v }) else {
+        return true
+    }
+    let borrowed = is_marked(signatures, caller_id, i)
+    !borrowed || emela.lir.heap.rc.saved_by_a_frame(caller, v)
+}
+
+/// The counted direct-call argument positions that a signature marks borrowed.
+///
+/// The environment argument of a lifted call is borrowed by the calling convention, not by a
+/// signature, so it is not counted. A position whose argument is not a counted variable would
+/// have no `dup` to remove and is not counted either.
+priv fn borrowed_args(m: emela.lir.Module) -> u32 {
+    let n: u32 = 0
+    for f in m.functions {
+        for stmt in f.stmts {
+            let .Let { value: .Call { callee: .Direct(g), args, .. }, .. } = stmt else {
+                continue
+            }
+            let callee = m.functions[g.index()]
+            if callee.external.is_some() {
+                continue
+            }
+            let start: u64 = if callee.env.is_some() { 1 } else { 0 }
+            for i in start..args.len() {
+                if !(i < callee.borrowed.len() && callee.borrowed[i]) {
+                    continue
+                }
+                if args[i] is .Var(v) && emela.lir.heap.rc.counted(f, v) {
+                    n += 1
+                }
+            }
+        }
+    }
+    n
+}
+
+/// The functions the module uses as values: a `FnRef`, or the target of a `MakeClosure` record.
+///
+/// Such a function may be called through `Callee.Indirect`, which cannot see the signature, so it
+/// must keep the owned convention. An unreachable value left in an arena only adds a conservative
+/// `false`.
+priv fn functions_taken_as_values(m: emela.lir.Module) -> Set<emela.lir.FnId> {
+    let taken: Set<emela.lir.FnId> = Set.new()
+    for f in m.functions {
+        for stmt in f.stmts {
+            let .Let { value, .. } = stmt else {
+                continue
+            }
+            match value {
+                .FnRef(g) => {
+                    let _ = taken.insert(g)
+                }
+                .MakeClosure { function, .. } => {
+                    let _ = taken.insert(function)
+                }
+                _ => {}
+            }
+        }
+    }
+    taken
+}
+
+namespace emela.lir
+
+/// Writes each function's borrowed-parameter signature
+/// ([[emela.lir.opt.borrow_signature.insert_borrow_signature]]).
+pub fn insert_borrow_signature(mut m: Module) -> emela.lir.opt.borrow_signature.BorrowReport {
+    emela.lir.opt.borrow_signature.insert_borrow_signature(mut m)
+}

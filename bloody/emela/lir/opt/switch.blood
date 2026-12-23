@@ -1,0 +1,471 @@
+/// Switch normalisation: the target-independent form of a `switch`, made once in the LIR.
+///
+/// Both backends used to decide how to dispatch a `switch` themselves, and each re-derived facts
+/// about its cases. This pass writes the canonical form instead, so the C and WASM emitters only
+/// encode what is left: C lists the labels of a case and lets its compiler choose between a jump
+/// table and comparisons; WASM asks [[emela.lir.opt.switch.variant_span]] whether a `br_table` is
+/// worth its bytes and otherwise writes the chain of `if`s.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: E4 switch normalisation (canonical cases, shared bodies, direct body)
+/// Theory: canonical form of a multi-way branch (case grouping and ordering)
+/// Equation:
+///   switch s { k1 -> B, k2 -> B }        becomes  switch s { k1, k2 -> B }
+///   switch s { k1 -> B }                 becomes  B                      (when no other arm)
+///   switch s { k1 -> B, ..., default -> B } becomes B                   (all arms the same)
+///   switch s { 0 -> B, 2 -> C }          becomes  switch s { 0 -> B, 2 -> C } (canonical order)
+/// Preconditions: the module is at Stage::RefCounted. The pass reads `Stmt::Switch`; Flow IR
+///                and the stages before reference counting are left alone.
+/// Postconditions: the module is still at Stage::RefCounted and passes the verifier. Every case
+///                 has at least one key, the keys of a case are sorted and distinct, the cases are
+///                 ordered by their least key, no key occurs in two cases, and two cases share one
+///                 body only when their bodies are the same sequence. A switch whose arms all run
+///                 the same body, or a tag switch whose single case covers every constructor, is
+///                 replaced by a `block` with that body (or by an unreachable block when it has no
+///                 arm at all); the sequences of the dropped arms are unreachable and are removed
+///                 by `heap::compact`.
+/// Preserves: evaluation order, effects, fail and defect edges, suspension points and the frames
+///            they save, the order and count of releases, the evidence tables and drop points.
+///            The pass only joins arms that are structurally the same sequence (same statements,
+///            same terminators, same landings, same variables), so the body it keeps has the same
+///            effects and the same edges as the one it replaces. A direct body is chosen only when
+///            every arm is that same sequence, so exactly one arm still runs, and it is that body.
+///            stdout, stderr, exit code and test results are unchanged.
+/// Deopt: a switch whose cases have different bodies, different landings or different suspension
+///        edges has them left unmerged. A literal switch is not made direct while its default has
+///        a different body (it is reachable for every other literal), and a tag switch is not made
+///        direct while it has a default with a different body. A case whose keys are unordered is
+///        only reordered, never split; a key that already appears in another case is dropped with
+///        the duplicate (the verifier rejects such a module, so this only keeps the pass total).
+/// Budget: one walk of every function's statements; the body comparison of each pair of cases in
+///         one switch is O(size of the bodies). Statistically O(statements) for the switches the
+///         corpus has.
+/// Measures: `Stats::switch_cases_merged` (case bodies joined) and `Stats::switch_direct`
+///           (switches replaced by a direct block).
+/// ```
+///
+/// # Reachability
+///
+/// The walk follows the same edges the rest of the Heap IR does: a statement's nested sequences, a
+/// `let`'s defect landing, and the body of a failing call's `Handle` (the landing where a failure
+/// is caught and handled). A switch inside a failure handler is therefore normalised like one in
+/// the function body.
+///
+/// # Why the body comparison is structural
+///
+/// The pattern compiler gives each arm its own sequence, even when two variants have the same
+/// arm (`Circle(_) | Rect(_) -> 0`): the rows are compiled per variant, so two equal bodies are
+/// two `SeqId`s. Joining only cases that already share a `SeqId` would find almost nothing.
+/// `same_body` compares the two trees statement by statement instead. It compares variables by
+/// identity, so two arms that bind their own local variables are left alone unless those
+/// variables are the same; that is the conservative slice. Landings and suspension edges are part
+/// of the compared statements, so arms that fail, raise a defect or suspend differently are never
+/// joined.
+///
+/// # Position in the pipeline
+///
+/// [[emela.lir.opt.run_heap_with]] runs it after the `rc` cleanup and DCE (the last point at which
+/// bodies can become equal or dead) and before drop specialisation and reuse. Those two write maps
+/// keyed by statement IDs, so they must see the final numbering; the pass compacts a function it
+/// changed, and its own counters are independent of the IDs.
+///
+/// # Status
+///
+/// Behind `LirRules.switch`, on by default: the rewrite only joins identical sequences or removes
+/// a dispatch whose every arm is the same sequence, so it is behaviour-preserving. It makes the
+/// emitted C and WASM smaller and is the canonical form the backends read.
+namespace emela.lir.opt.switch
+
+/// Normalises every switch of the module and returns what it changed.
+///
+/// Preconditions, postconditions, preserved behaviour, deopt, budget and measures: see the module
+/// documentation. Running it again finds every switch canonical and changes nothing (it is
+/// idempotent).
+pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.Stats.default()
+    if m.stage != .RefCounted {
+        // The canonical form is what the Heap IR backends read, and the stage before reference
+        // counting may still rewrite or remove a switch. Leave it alone rather than guess.
+        return stats
+    }
+    for fi in 0..m.functions.len() {
+        if m.functions[fi].body.is_none() {
+            continue
+        }
+        let f = m.functions[fi].clone()
+        let reachable = reachable_seqs(f)
+        let changed = false
+        for sid in reachable {
+            let stmts = f.seqs[sid.index()].stmts.clone()
+            for stmt in stmts {
+                let (dst, on, cases, default) = match f.stmts[stmt.index()] {
+                    .Switch { dst, on, cases, default } => (dst, on, cases.clone(), default)
+                    _ => continue
+                }
+                let before = cases.len()
+                let original = cases.clone()
+                let cases = normalize_cases(f, move cases)
+                let merged: u32 = if before > cases.len() { (before - cases.len()).to_u32() } else { 0 }
+                match direct_body(m.core, f, on, cases, default) {
+                    .Some(direct) => {
+                        let body: emela.lir.SeqId = match direct {
+                            .Some(body) => body
+                            // No arm at all: the switch never continues, whatever its
+                            // destination.
+                            .None => f.alloc_seq(emela.lir.Seq { stmts: [], term: .Unreachable })
+                        }
+                        let label = f.alloc_label(emela.lir.LabelData { hint: "switch" })
+                        f.set_stmt(stmt, .Block { dst, label, body })
+                        stats.switch_direct += 1
+                        stats.switch_cases_merged += merged
+                        changed = true
+                    }
+                    .None => {
+                        if cases != original {
+                            f.set_stmt(stmt, .Switch { dst, on, cases, default })
+                            changed = true
+                        }
+                        stats.switch_cases_merged += merged
+                    }
+                }
+            }
+        }
+        if changed {
+            // The joined-away bodies are unreachable now. `compact` drops them and numbers what is
+            // left; no map keyed by a statement or variable ID has been written yet in this stage
+            // (drop specialisation and reuse run after this pass).
+            m.functions[fi] = emela.lir.heap.compact(f)
+        }
+    }
+    stats
+}
+
+/// The sequences reachable from the function body, so that a pass does not rewrite an arm it has
+/// just made unreachable.
+priv fn reachable_seqs(f: emela.lir.Function) -> Vec<emela.lir.SeqId> {
+    let seen: Set<emela.lir.SeqId> = Set.new()
+    let out: Vec<emela.lir.SeqId> = []
+    if f.body is .Some(body) {
+        push_seq(f, body, mut seen, mut out)
+    }
+    out
+}
+
+priv fn push_seq(f: emela.lir.Function, id: emela.lir.SeqId, mut seen: Set<emela.lir.SeqId>, mut out: Vec<emela.lir.SeqId>) {
+    if !seen.insert(id) {
+        return
+    }
+    out.push(id)
+    for stmt in f.seqs[id.index()].stmts {
+        for child in child_seqs(f.stmts[stmt.index()]) {
+            push_seq(f, child, mut seen, mut out)
+        }
+    }
+}
+
+/// Every sequence a statement holds, in the order the Rust walk visits them.
+///
+/// The Rust walk calls a visitor closure; a list is the same order without one.
+priv fn child_seqs(stmt: emela.lir.Stmt) -> Vec<emela.lir.SeqId> {
+    let out: Vec<emela.lir.SeqId> = []
+    match stmt {
+        .Let { value, on_defect, .. } => {
+            if on_defect is .Some(landing) {
+                out.push(landing)
+            }
+            match value {
+                .Call { on_fail: .Some(.Handle { body, .. }), .. } | .Fiber { on_fail: .Some(.Handle { body, .. }), .. } => out.push(body)
+                _ => {}
+            }
+        }
+        .If { then, else_, .. } => {
+            out.push(then)
+            out.push(else_)
+        }
+        .Switch { cases, default, .. } => {
+            for case in cases {
+                out.push(case.body)
+            }
+            if default is .Some(d) {
+                out.push(d)
+            }
+        }
+        .Loop { body, .. } | .Block { body, .. } => out.push(body)
+        .Protect { body, cleanup, .. } => {
+            out.push(body)
+            out.push(cleanup)
+        }
+        .Dup(_) | .Drop(_) => {}
+    }
+    out
+}
+
+/// Sorts the keys and drops the duplicates of each run (`sort_by` then `dedup_by`).
+priv fn canonical_keys(mut keys: Vec<emela.lir.CaseKey>) {
+    keys.sort_by { a, b => key_order(a, b) }
+    keys.dedup_by { a, b => key_order(a, b) == .Equal }
+}
+
+/// The canonical cases: keys sorted and distinct, cases ordered by their least key, and cases
+/// with the same body joined.
+priv fn normalize_cases(f: emela.lir.Function, move cases: Vec<emela.lir.Case>) -> Vec<emela.lir.Case> {
+    let canonical: Vec<emela.lir.Case> = Vec.with_capacity(cases.len())
+    for case in move cases {
+        let keys = std.mem.replace(mut case.keys, [])
+        canonical_keys(mut keys)
+        if keys.is_empty() {
+            continue
+        }
+        canonical.push(emela.lir.Case { keys, body: case.body })
+    }
+    canonical.sort_by { a, b => key_order(a.first_key(), b.first_key()) }
+    // A key belongs to the first case that lists it. The verifier rejects duplicates; keeping the
+    // first keeps the pass total on a module that does not.
+    let used: Vec<emela.lir.CaseKey> = []
+    for case in mut canonical {
+        let keys = std.mem.replace(mut case.keys, [])
+        keys.retain { key =>
+            if used.any({ seen => key_order(seen, key) == .Equal }) {
+                false
+            } else {
+                used.push(key.clone())
+                true
+            }
+        }
+        case.keys = keys
+    }
+    canonical.retain { case => !case.keys.is_empty() }
+
+    let joined: Vec<emela.lir.Case> = Vec.with_capacity(canonical.len())
+    for case in move canonical {
+        match joined.find_index({ group => same_body(f, group.body, case.body) }) {
+            .Some(i) => joined[i].keys.append_move(move case.keys)
+            .None => joined.push(case)
+        }
+    }
+    for case in mut joined {
+        let keys = std.mem.replace(mut case.keys, [])
+        keys.sort_by { a, b => key_order(a, b) }
+        case.keys = keys
+    }
+    joined
+}
+
+/// The body a switch always runs, if it has one: `.Some(.Some(body))` for the body,
+/// `.Some(.None)` when there is no arm at all (so the switch never yields), and `.None` when the
+/// switch still has to dispatch.
+priv fn direct_body(core: emela.core.Module, f: emela.lir.Function, on: emela.lir.SwitchOn, cases: [emela.lir.Case], default: Option<emela.lir.SeqId>) -> Option<Option<emela.lir.SeqId>> {
+    if cases.is_empty() {
+        return .Some(default)
+    }
+    let first = cases[0].body
+    let all_same = cases.all({ case => same_body(f, first, case.body) }) && match default {
+        .None => true
+        .Some(d) => same_body(f, first, d)
+    }
+    if all_same {
+        return .Some(.Some(first))
+    }
+    // A tag switch whose single case covers every constructor takes the case whatever the tag is,
+    // so its default (if the compiler emitted one) cannot run.
+    if cases.len() == 1 && variants_covered(core, f, on, cases[0].keys) {
+        return .Some(.Some(cases[0].body))
+    }
+    .None
+}
+
+/// Whether `keys` are exactly the variants of the enum the tag switch scrutinises.
+priv fn variants_covered(core: emela.core.Module, f: emela.lir.Function, on: emela.lir.SwitchOn, keys: [emela.lir.CaseKey]) -> bool {
+    let .Tag(v) = on else {
+        return false
+    }
+    let .Enum(id, _) = core.ty(f.vars[v.index()].ty) else {
+        return false
+    }
+    let count = core.enums[id.index()].variants.len()
+    keys.len() == count && keys.all({ key => key is .Variant(k) && k < count })
+}
+
+/// Whether two sequences are the same code: the same statements with the same operands and
+/// variables, the same landings and suspension edges, the same nested sequences, and the same
+/// terminator.
+priv fn same_body(f: emela.lir.Function, a: emela.lir.SeqId, b: emela.lir.SeqId) -> bool {
+    let seen: Set<(emela.lir.SeqId, emela.lir.SeqId)> = Set.new()
+    same_seq(f, a, b, mut seen)
+}
+
+priv fn same_seq(f: emela.lir.Function, a: emela.lir.SeqId, b: emela.lir.SeqId, mut seen: Set<(emela.lir.SeqId, emela.lir.SeqId)>) -> bool {
+    if a == b {
+        return true
+    }
+    if !seen.insert((a, b)) {
+        // Already being compared further up: the trees agree so far.
+        return true
+    }
+    let sa = f.seqs[a.index()]
+    let sb = f.seqs[b.index()]
+    if sa.stmts.len() != sb.stmts.len() {
+        return false
+    }
+    for i in 0..sa.stmts.len() {
+        if !same_stmt(f, sa.stmts[i], sb.stmts[i], mut seen) {
+            return false
+        }
+    }
+    sa.term == sb.term
+}
+
+/// Whether both optional landings are absent, or both present and the same code.
+priv fn same_landing(f: emela.lir.Function, a: Option<emela.lir.SeqId>, b: Option<emela.lir.SeqId>, mut seen: Set<(emela.lir.SeqId, emela.lir.SeqId)>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => same_seq(f, x, y, mut seen)
+        _ => false
+    }
+}
+
+priv fn same_stmt(f: emela.lir.Function, a: emela.lir.StmtId, b: emela.lir.StmtId, mut seen: Set<(emela.lir.SeqId, emela.lir.SeqId)>) -> bool {
+    if a == b {
+        return true
+    }
+    match (f.stmts[a.index()], f.stmts[b.index()]) {
+        (.Let { dst: d1, value: v1, on_defect: l1, on_suspend: s1 }, .Let { dst: d2, value: v2, on_defect: l2, on_suspend: s2 }) => {
+            d1 == d2 && v1 == v2 && s1 == s2 && same_landing(f, l1, l2, mut seen)
+        }
+        (.If { dst: d1, cond: c1, then: t1, else_: e1 }, .If { dst: d2, cond: c2, then: t2, else_: e2 }) => {
+            d1 == d2 && c1 == c2 && same_seq(f, t1, t2, mut seen) && same_seq(f, e1, e2, mut seen)
+        }
+        (.Switch { dst: d1, on: o1, cases: c1, default: f1 }, .Switch { dst: d2, on: o2, cases: c2, default: f2 }) => {
+            if d1 != d2 || o1 != o2 || c1.len() != c2.len() {
+                return false
+            }
+            for i in 0..c1.len() {
+                if c1[i].keys != c2[i].keys || !same_seq(f, c1[i].body, c2[i].body, mut seen) {
+                    return false
+                }
+            }
+            same_landing(f, f1, f2, mut seen)
+        }
+        (.Loop { dst: d1, vars: v1, inits: i1, body: b1 }, .Loop { dst: d2, vars: v2, inits: i2, body: b2 }) => {
+            d1 == d2 && v1 == v2 && i1 == i2 && same_seq(f, b1, b2, mut seen)
+        }
+        (.Block { dst: d1, label: l1, body: b1 }, .Block { dst: d2, label: l2, body: b2 }) => {
+            d1 == d2 && l1 == l2 && same_seq(f, b1, b2, mut seen)
+        }
+        (.Protect { dst: d1, body: b1, cleanup: c1 }, .Protect { dst: d2, body: b2, cleanup: c2 }) => {
+            d1 == d2 && same_seq(f, b1, b2, mut seen) && same_seq(f, c1, c2, mut seen)
+        }
+        (.Dup(x), .Dup(y)) | (.Drop(x), .Drop(y)) => x == y
+        _ => false
+    }
+}
+
+/// The order of two values of an ordered type (Rust's `Ord::cmp`).
+priv fn order_u64(a: u64, b: u64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+/// The key of `f64::total_cmp`: the bits, with negative numbers flipped so that the unsigned order
+/// of the keys is the total order (`-NaN < -inf < ... < -0.0 < 0.0 < ... < inf < NaN`).
+priv fn total_key(x: f64) -> u64 {
+    let bits = x.to_bits()
+    if bits >> 63 == 1 { ~bits } else { bits | (1 << 63) }
+}
+
+/// A total order on keys: variant numbers ascending, literal values ascending. A switch holds one
+/// kind of key (the verifier checks it), so the order between a variant and a literal is only a
+/// tie-break that keeps the pass total.
+priv fn key_order(a: emela.lir.CaseKey, b: emela.lir.CaseKey) -> Ordering {
+    match (a, b) {
+        (.Variant(x), .Variant(y)) => order_u64(x, y)
+        (.Lit(x), .Lit(y)) => const_order(x, y)
+        (.Variant(_), .Lit(_)) => .Less
+        (.Lit(_), .Variant(_)) => .Greater
+    }
+}
+
+priv fn const_rank(c: emela.lir.Const) -> u64 {
+    match c {
+        .Int(_) => 0
+        .Int64(_) => 1
+        .Bool(_) => 2
+        .Float(_) => 3
+        .String(_) => 4
+        .Unit => 5
+    }
+}
+
+priv fn const_order(a: emela.lir.Const, b: emela.lir.Const) -> Ordering {
+    match (a, b) {
+        (.Int(x), .Int(y)) => if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        (.Int64(x), .Int64(y)) => if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        (.Bool(x), .Bool(y)) => if x == y { .Equal } else if !x { .Less } else { .Greater }
+        (.Float(x), .Float(y)) => order_u64(total_key(x), total_key(y))
+        (.String(x), .String(y)) => std.text.cmp(x, y)
+        _ => order_u64(const_rank(a), const_rank(b))
+    }
+}
+
+/// The variant keys of a tag switch, every key of every case, in the canonical case order.
+///
+/// `.None` if a case holds a literal key (that is not a tag switch). Backends use this and
+/// [[emela.lir.opt.switch.variant_span]] instead of collecting and indexing the keys again.
+pub fn variant_keys(cases: [emela.lir.Case]) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for case in cases {
+        for key in case.keys {
+            match key {
+                .Variant(k) => out.push(k)
+                .Lit(_) => return .None
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// One past the largest variant key of a tag switch (`0` when it has no case): the number of
+/// slots a `br_table` covering every key needs. `.None` if the switch is not a tag switch.
+pub fn variant_span(cases: [emela.lir.Case]) -> Option<u64> {
+    let keys = variant_keys(cases)?
+    let span: u64 = 0
+    for k in keys {
+        // `saturating_add(1)` of the largest key.
+        let next = if k == std.u64.MAX { k } else { k + 1 }
+        if next > span {
+            span = next
+        }
+    }
+    .Some(span)
+}
+
+/// The maximal contiguous runs of `keys`, as `(start, length)` in ascending order. One run that
+/// starts at 0 and has as many slots as there are keys says the key set is dense (no gaps); more
+/// than one run says it is sparse.
+pub fn contiguous_runs(keys: [u64]) -> Vec<(u64, u64)> {
+    let sorted: Vec<u64> = []
+    for k in keys {
+        sorted.push(k)
+    }
+    sorted.sort_unstable()
+    sorted.dedup()
+    let runs: Vec<(u64, u64)> = []
+    for key in sorted {
+        let last = runs.len()
+        if last > 0 && runs[last - 1].0 + runs[last - 1].1 == key {
+            runs[last - 1].1 += 1
+        } else {
+            runs.push((key, 1))
+        }
+    }
+    runs
+}
+
+/// Whether the variant keys of a tag switch are a contiguous run starting at 0.
+pub fn is_dense(cases: [emela.lir.Case]) -> Option<bool> {
+    let keys = variant_keys(cases)?
+    let runs = contiguous_runs(keys)
+    let n = keys.len()
+    .Some(n == 0 || (runs.len() == 1 && runs[0] == (0, n)))
+}

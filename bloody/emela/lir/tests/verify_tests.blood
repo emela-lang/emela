@@ -1,0 +1,567 @@
+/// Tests for the verifier: one hand-built function per kind of error (`tests/verify.rs`).
+namespace emela.lir.tests.verify
+
+priv fn module() -> (emela.lir.tests.common.Fixture, emela.lir.Module) {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    (fx, m)
+}
+
+priv fn kinds(m: emela.lir.Module, f: emela.lir.Function) -> Vec<emela.lir.verify.ErrorKind> {
+    let ks: Vec<emela.lir.verify.ErrorKind> = []
+    for e in emela.lir.verify_function(m, f) {
+        ks.push(e.kind)
+    }
+    ks
+}
+
+/// The errors as their `Display` text.
+priv fn texts(errors: [emela.lir.verify.VerifyError]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in errors {
+        out.push("$e")
+    }
+    out
+}
+
+priv fn add(move a: emela.lir.Operand, move b: emela.lir.Operand) -> emela.lir.Value {
+    .Prim { op: .Add, ty: .I32, args: [a, b] }
+}
+
+/// `fn name(n: Int) -> Int { return n }`, with `flags` applied.
+priv fn identity(mut m: emela.lir.Module, name: str, flags: (mut emela.lir.FnBuilder) -> ()) -> emela.lir.FnId {
+    let b = emela.lir.FnBuilder.new(m.core, name)
+    b.set_ret(emela.core.TypeId.INT)
+    flags(mut b)
+    let n = b.param("n", emela.core.TypeId.INT)
+    b.term(.Return(.Some(.Var(n))))
+    let f = b.finish()
+    m.add(f)
+}
+
+/// A direct call without failure edge.
+priv fn call(f: emela.lir.FnId, move args: Vec<emela.lir.Operand>) -> emela.lir.Value {
+    .Call { callee: .Direct(f), args, suspends: false, on_fail: .None }
+}
+
+priv fn stmt_drop(mut b: emela.lir.FnBuilder, v: emela.lir.VarId) {
+    let _ = b.stmt(.Drop(v))
+}
+
+test "a_valid_module_passes" {
+    let (_, m) = module()
+    let _ = identity(mut m, "id") { _ => {} }
+    assert emela.lir.verify(m).is_ok()
+}
+
+test "use_before_definition_and_outside_scope" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    b.set_ret(emela.core.TypeId.INT)
+    let c = b.param("c", emela.core.TypeId.BOOL)
+    let later = b.var("later", emela.core.TypeId.INT)
+    let _ = b.assign("early", emela.core.TypeId.INT, add(.Var(later), emela.lir.tests.common.int(1)))
+    b.let_(.Some(later), .Const(.Int(1)))
+    let inner = b.var("inner", emela.core.TypeId.INT)
+    b.if_(.None, .Var(c), { b => b.let_(.Some(inner), .Const(.Int(2))) }, { _ => {} })
+    b.term(.Return(.Some(.Var(inner))))
+    let f = b.finish()
+    let errors = emela.lir.verify_function(m, f)
+    let want: Vec<str> = [
+        "fn f: variable later%1 is used before its definition",
+        "fn f: variable inner%3 is used outside its scope",
+    ]
+    assert texts(errors) == want
+    assert errors.all({ e => e.kind == .UseOutOfScope })
+}
+
+test "redefined" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let x = b.var("x", emela.core.TypeId.INT)
+    b.let_(.Some(x), .Const(.Int(1)))
+    b.let_(.Some(x), .Const(.Int(2)))
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.Redefined]
+    assert kinds(m, b.finish()) == want
+}
+
+test "uncaptured" {
+    let (fx, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let prefix = b.param("prefix", emela.core.TypeId.STRING)
+    let print = b.var("print", fx.string_to_unit)
+    let text = b.var("text", emela.core.TypeId.STRING)
+    // Uses `prefix` without listing it.
+    b.closure(print, [text], [], false) { b =>
+        b.let_(.None, .Builtin { op: .StringAppend, args: [.Var(prefix), .Var(text)] })
+        b.term(.Return(.None))
+    }
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.Uncaptured]
+    assert kinds(m, b.finish()) == want
+}
+
+test "bad_variables" {
+    let (_, m) = module()
+    let param = m.core.type_param(0)
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let _ = b.var("generic", param)
+    b.term(.Return(.None))
+    let f = b.finish()
+    let _ = f.alloc_var(emela.lir.VarData { hint: "unit", repr: .Void, ty: emela.core.TypeId.UNIT })
+    let _ = f.alloc_var(emela.lir.VarData { hint: "wide", repr: .I64, ty: emela.core.TypeId.INT })
+    let want: Vec<emela.lir.verify.ErrorKind> = [.Polymorphic, .VoidVariable, .VarRepr]
+    assert kinds(m, f) == want
+}
+
+test "repr_mismatch" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.param("x", emela.core.TypeId.FLOAT)
+    // An i32 operation on an f64, and a destination of the wrong representation.
+    let _ = b.assign("y", emela.core.TypeId.INT, add(.Var(x), emela.lir.tests.common.int(1)))
+    let _ = b.assign("z", emela.core.TypeId.INT, .Const(.Float(1.0)))
+    b.term(.Return(.Some(.Var(x))))
+    let errors = emela.lir.verify_function(m, b.finish())
+    let messages: Vec<str> = []
+    for e in errors {
+        messages.push(e.message.clone())
+    }
+    let want: Vec<str> = [
+        "+[i32]: argument 0: expected i32, found f64",
+        "destination z%2 is i32, but the value is f64",
+        "return: expected i32, found f64",
+    ]
+    assert messages == want
+    assert errors.all({ e => e.kind == .ReprMismatch })
+}
+
+test "arity" {
+    let (_, m) = module()
+    let id = identity(mut m, "id") { _ => {} }
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    b.let_(.None, call(id, [emela.lir.tests.common.int(1), emela.lir.tests.common.int(2)]))
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.Arity]
+    assert kinds(m, b.finish()) == want
+}
+
+test "void_destination" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "unit")
+    b.term(.Return(.None))
+    let f = b.finish()
+    let unit = m.add(f)
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let _ = b.assign("x", emela.core.TypeId.INT, call(unit, []))
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.VoidDestination]
+    assert kinds(m, b.finish()) == want
+}
+
+test "closure_without_destination" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let body = b.seq() { b => b.term(.Return(.None)) }
+    b.let_(.None, .Closure(emela.lir.Closure { params: [], captures: [], body, suspends: false }))
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.MissingDestination]
+    assert kinds(m, b.finish()) == want
+}
+
+test "wrong_type_and_bad_index" {
+    let (fx, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let n = b.param("n", emela.core.TypeId.INT)
+    let s = b.param("s", fx.shape_ty)
+    let _ = b.assign("t", emela.core.TypeId.INT, .Tag(n))
+    let _ = b.assign("w", emela.core.TypeId.FLOAT, .Field { base: s, ctor: fx.ctor(fx.shape, 0), index: 5 })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.WrongType, .BadIndex]
+    assert kinds(m, b.finish()) == want
+}
+
+test "bad_prim" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let _ = b.assign("s", emela.core.TypeId.STRING, .Prim {
+        op: .Add
+        ty: .String
+        args: [emela.lir.tests.common.string("a"), emela.lir.tests.common.string("b")]
+    })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.BadPrim]
+    assert kinds(m, b.finish()) == want
+}
+
+test "a_case_with_several_keys_covers_its_constructors" {
+    let (fx, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let s = b.param("s", fx.shape_ty)
+    let body = b.seq() { b => b.term(.Yield(.None)) }
+    let _ = b.stmt(.Switch {
+        dst: .None
+        on: .Tag(s)
+        cases: [emela.lir.Case { keys: [.Variant(0), .Variant(1)], body }]
+        default: .None
+    })
+    b.term(.Return(.None))
+    assert kinds(m, b.finish()).is_empty()
+}
+
+test "switch_errors" {
+    let (fx, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let s = b.param("s", fx.shape_ty)
+    let n = b.param("n", emela.core.TypeId.INT)
+    // A literal case in a tag switch, a duplicate constructor, and Rect missing without default.
+    let a = b.seq() { _ => {} }
+    let c = b.seq() { _ => {} }
+    let d = b.seq() { _ => {} }
+    b.switch(.None, .Tag(s), [(.Lit(.Int(0)), a), (.Variant(0), c), (.Variant(0), d)], .None)
+    // A literal switch without default.
+    let e = b.seq() { _ => {} }
+    b.switch(.None, .Lit(n), [(.Lit(.Int(0)), e)], .None)
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.BadCase, .DuplicateCase, .NonExhaustiveSwitch, .NonExhaustiveSwitch]
+    assert kinds(m, b.finish()) == want
+}
+
+test "labels" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    // A break to a label whose block does not enclose it.
+    let elsewhere = b.block(.None, "elsewhere") { _, _ => {} }
+    let _ = b.block(.None, "here") { b, _ => b.term(.Break { label: elsewhere, value: .None }) }
+    // A second block with the same label.
+    let body = b.seq() { _ => {} }
+    let _ = b.stmt(.Block { dst: .None, label: elsewhere, body })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.UnknownLabel, .LabelRedefined]
+    assert kinds(m, b.finish()) == want
+}
+
+test "break_value_mismatch" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let x = b.var("x", emela.core.TypeId.INT)
+    let _ = b.block(.Some(x), "done") { b, done =>
+        b.term(.Break { label: done, value: .Some(emela.lir.tests.common.string("no")) })
+    }
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.ReprMismatch]
+    assert kinds(m, b.finish()) == want
+}
+
+test "recur_outside_loop_or_across_protect" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let i = b.var("i", emela.core.TypeId.INT)
+    b.loop_(.None, [(i, emela.lir.tests.common.int(0))]) { b =>
+        b.protect(.None, { b => b.term(.Recur([emela.lir.tests.common.int(1)])) }, { _ => {} })
+        // The right arity, the wrong representation.
+        b.term(.Recur([emela.lir.tests.common.string("one")]))
+    }
+    b.term(.Recur([]))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.RecurOutsideLoop, .ReprMismatch, .RecurOutsideLoop]
+    assert kinds(m, b.finish()) == want
+}
+
+test "missing_terminator" {
+    let (fx, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let print = b.var("print", fx.string_to_unit)
+    let text = b.var("text", emela.core.TypeId.STRING)
+    // The closure body and the function body both reach their ends.
+    b.closure(print, [text], [], false) { _ => {} }
+    let want: Vec<emela.lir.verify.ErrorKind> = [.MissingTerminator, .MissingTerminator]
+    assert kinds(m, b.finish()) == want
+}
+
+test "failing" {
+    let (fx, m) = module()
+    let fallible = identity(mut m, "fallible") { b => b.set_fails() }
+    let id = identity(mut m, "id") { _ => {} }
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    // A fallible call without failure edge, an infallible one with one (which also fails a body
+    // that cannot fail), and `fail`.
+    b.let_(.None, call(fallible, [emela.lir.tests.common.int(1)]))
+    b.let_(.None, .Call { callee: .Direct(id), args: [emela.lir.tests.common.int(1)], suspends: false, on_fail: .Some(.Propagate) })
+    let e = b.assign("e", fx.parse_error_ty, .Make { ctor: fx.ctor(fx.parse_error, 0), args: [emela.lir.tests.common.string("x")] })
+    b.term(.Fail(.Var(e)))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.FailEdge, .FailEdge, .FailInInfallible, .FailInInfallible]
+    assert kinds(m, b.finish()) == want
+}
+
+test "failure_edge_to_a_block_of_another_type" {
+    let (_, m) = module()
+    let fallible = identity(mut m, "fallible") { b => b.set_fails() }
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let x = b.var("x", emela.core.TypeId.INT)
+    let _ = b.block(.Some(x), "catch") { b, catch =>
+        b.let_(.None, .Call { callee: .Direct(fallible), args: [emela.lir.tests.common.int(1)], suspends: false, on_fail: .Some(.Break(catch)) })
+        b.term(.Unreachable)
+    }
+    b.term(.Return(.None))
+    let errors = emela.lir.verify_function(m, b.finish())
+    assert errors.len() == 1
+    assert errors[0].kind == .ReprMismatch
+    assert errors[0].message == "failure edge to 'catch%0: expected ref, found i32"
+}
+
+test "escape_from_cleanup" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let _ = b.block(.None, "out") { b, out =>
+        b.protect(.None, { _ => {} }, { b => b.term(.Break { label: out, value: .None }) })
+        b.protect(.None, { _ => {} }, { b => b.term(.Return(.None)) })
+    }
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.EscapeFromCleanup, .EscapeFromCleanup]
+    assert kinds(m, b.finish()) == want
+}
+
+test "suspend_mismatch" {
+    let (_, m) = module()
+    let id = identity(mut m, "id") { _ => {} }
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    b.set_suspends()
+    b.let_(.None, .Call { callee: .Direct(id), args: [emela.lir.tests.common.int(1)], suspends: true, on_fail: .None })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.SuspendMismatch]
+    assert kinds(m, b.finish()) == want
+}
+
+test "missing_body" {
+    let (_, m) = module()
+    let want: Vec<emela.lir.verify.ErrorKind> = [.MissingBody]
+    assert kinds(m, emela.lir.Function.new("declared")) == want
+}
+
+test "shared_node" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let c = b.param("c", emela.core.TypeId.BOOL)
+    let arm = b.seq() { _ => {} }
+    let _ = b.stmt(.If { dst: .None, cond: .Var(c), then: arm, else_: arm })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.SharedNode]
+    assert kinds(m, b.finish()) == want
+}
+
+test "make_checks_fields_with_type_arguments" {
+    let (fx, m) = module()
+    // `type Box[A](value: A, tag: ())`: the `()` field takes the placeholder `()`, the `A` field
+    // a value of the type argument's representation.
+    let a = m.core.type_param(0)
+    let boxed = m.core.add_enum(emela.core.EnumDef {
+        name: "Box"
+        params: 1
+        variants: [emela.core.VariantDef.positional("Box", [a, emela.core.TypeId.UNIT])]
+        error: false
+        external: false
+    })
+    let box_float = m.core.enum_type(boxed, [emela.core.TypeId.FLOAT])
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let _ = b.assign("ok", box_float, .Make { ctor: fx.ctor(boxed, 0), args: [.Const(.Float(1.0)), .Const(.Unit)] })
+    let _ = b.assign("bad", box_float, .Make { ctor: fx.ctor(boxed, 0), args: [emela.lir.tests.common.int(1), .Const(.Unit)] })
+    // The `()` field still has its slot.
+    let _ = b.assign("short", box_float, .Make { ctor: fx.ctor(boxed, 0), args: [.Const(.Float(1.0))] })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.ReprMismatch, .Arity]
+    assert kinds(m, b.finish()) == want
+}
+
+test "all_errors_of_all_functions_are_reported" {
+    let (_, m) = module()
+    let b = emela.lir.FnBuilder.new(m.core, "one")
+    b.set_ret(emela.core.TypeId.INT)
+    b.term(.Return(.None))
+    let f = b.finish()
+    let _ = m.add(f)
+    let b = emela.lir.FnBuilder.new(m.core, "two")
+    b.term(.Recur([]))
+    let f = b.finish()
+    let _ = m.add(f)
+    let .Err(errors) = emela.lir.verify(m) else {
+        assert false
+        return
+    }
+    let want: Vec<str> = [
+        "fn one: return: expected i32, found void",
+        "fn two: recur outside a loop of the same body, or across protect",
+    ]
+    assert texts(errors) == want
+}
+
+test "closures_and_the_stage" {
+    let (fx, m) = module()
+    // A nested closure and a function reference after closure conversion.
+    let target = identity(mut m, "id") { _ => {} }
+    let b = emela.lir.FnBuilder.new(m.core, "nested")
+    let body = b.seq() { b => b.term(.Return(.Some(emela.lir.tests.common.int(1)))) }
+    let c = b.var("c", fx.thunk)
+    b.let_(.Some(c), .Closure(emela.lir.Closure { params: [], captures: [], body, suspends: false }))
+    let _ = b.assign("r", fx.thunk, .FnRef(target))
+    b.term(.Return(.None))
+    let nested = b.finish()
+    // A closure record of a function that is not lifted.
+    let b = emela.lir.FnBuilder.new(m.core, "record")
+    let _ = b.assign("c", fx.thunk, .MakeClosure { function: target, captures: [] })
+    b.term(.Return(.None))
+    let record = b.finish()
+    let want: Vec<emela.lir.verify.ErrorKind> = [.StageViolation, .BadEnvironment]
+    assert kinds(m, record) == want
+    m.stage = .ClosuresConverted
+    let want: Vec<emela.lir.verify.ErrorKind> = [.StageViolation, .StageViolation]
+    assert kinds(m, nested) == want
+    let want: Vec<emela.lir.verify.ErrorKind> = [.BadEnvironment]
+    assert kinds(m, record) == want
+}
+
+test "defects_and_the_stage" {
+    let (fx, m) = module()
+    let id = identity(mut m, "id") { _ => {} }
+    m.functions[id.index()].defects = true
+    m.stage = .DefectsExplicit
+    // Flow IR constructs: protect, a failure edge without landing, defect.
+    let b = emela.lir.FnBuilder.new(m.core, "flow")
+    b.set_fails()
+    let g = b.param("g", fx.int_to_int_fails)
+    b.protect(.None, { b => b.term(.Yield(.None)) }, { _ => {} })
+    let landing = b.seq() { b => b.term(.Unwind) }
+    let _ = b.stmt(.Let {
+        dst: .None
+        value: .Call { callee: .Indirect(g), args: [emela.lir.tests.common.int(1)], suspends: false, on_fail: .Some(.Propagate) }
+        on_defect: .Some(landing)
+        on_suspend: .None
+    })
+    b.term(.Defect(emela.lir.tests.common.string("boom"), .None))
+    let f = b.finish()
+    f.defects = true
+    let want: Vec<emela.lir.verify.ErrorKind> = [.StageViolation, .StageViolation, .StageViolation]
+    assert kinds(m, f) == want
+    // A call that may raise a defect without landing; unwind in a function that does not.
+    let b = emela.lir.FnBuilder.new(m.core, "edges")
+    b.let_(.None, call(id, [emela.lir.tests.common.int(1)]))
+    b.term(.Unwind)
+    let want: Vec<emela.lir.verify.ErrorKind> = [.DefectEdge, .DefectEdge]
+    assert kinds(m, b.finish()) == want
+    // A landing that yields, and one on a value that cannot raise a defect.
+    let b = emela.lir.FnBuilder.new(m.core, "landings")
+    let yields = b.seq() { _ => {} }
+    let unwinds = b.seq() { b => b.term(.Unwind) }
+    let _ = b.stmt(.Let { dst: .None, value: call(id, [emela.lir.tests.common.int(1)]), on_defect: .Some(yields), on_suspend: .None })
+    let _ = b.stmt(.Let { dst: .None, value: .Const(.Int(1)), on_defect: .Some(unwinds), on_suspend: .None })
+    b.term(.Return(.None))
+    let f = b.finish()
+    f.defects = true
+    let want: Vec<emela.lir.verify.ErrorKind> = [.MissingTerminator, .DefectEdge]
+    assert kinds(m, f) == want
+    // Landings are not allowed in the Flow IR.
+    m.stage = .Flow
+    let want: Vec<emela.lir.verify.ErrorKind> = [.StageViolation, .MissingTerminator, .StageViolation, .StageViolation]
+    assert kinds(m, f) == want
+}
+
+test "reference_counts" {
+    let (_, m) = module()
+    m.stage = .RefCounted
+    // fn keep(s: String) -> String { return s }
+    let b = emela.lir.FnBuilder.new(m.core, "keep")
+    b.set_ret(emela.core.TypeId.STRING)
+    let s = b.param("s", emela.core.TypeId.STRING)
+    b.term(.Return(.Some(.Var(s))))
+    let keep = b.finish()
+    let keep = m.add(keep)
+    assert emela.lir.verify(m).is_ok()
+    // A leak.
+    let b = emela.lir.FnBuilder.new(m.core, "leak")
+    let _ = b.param("s", emela.core.TypeId.STRING)
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.RcImbalance]
+    assert kinds(m, b.finish()) == want
+    // A second consumption, and a borrowed use after the last reference.
+    let b = emela.lir.FnBuilder.new(m.core, "twice")
+    b.set_ret(emela.core.TypeId.STRING)
+    let s = b.param("s", emela.core.TypeId.STRING)
+    let a = b.assign("a", emela.core.TypeId.STRING, call(keep, [.Var(s)]))
+    let _ = b.stmt(.Drop(a))
+    let _ = b.assign("n", emela.core.TypeId.INT, .Builtin { op: .StringLength, args: [.Var(s)] })
+    b.term(.Return(.Some(.Var(s))))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.RcImbalance, .RcImbalance]
+    assert kinds(m, b.finish()) == want
+    // Different references on the two edges into the end of an `if`.
+    let b = emela.lir.FnBuilder.new(m.core, "join")
+    let c = b.param("c", emela.core.TypeId.BOOL)
+    let s = b.param("s", emela.core.TypeId.STRING)
+    b.if_(.None, .Var(c), { b => stmt_drop(mut b, s) }, { _ => {} })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.RcImbalance]
+    assert kinds(m, b.finish()) == want
+    // A dup and drop before the stage.
+    m.stage = .DefectsExplicit
+    let b = emela.lir.FnBuilder.new(m.core, "early")
+    let s = b.param("s", emela.core.TypeId.STRING)
+    let _ = b.stmt(.Drop(s))
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.StageViolation]
+    assert kinds(m, b.finish()) == want
+}
+
+/// A view of a live local base may be borrowed without a reference only when reference counting
+/// recorded it in `rc_local_bases` for the local-base rule. An unmarked view is still reported, so
+/// the relaxation does not hide a missing reference when the rule is off or did not prove it.
+test "a_local_base_view_needs_the_marker_to_be_borrowed_without_a_reference" {
+    let (fx, m) = module()
+    m.stage = .RefCounted
+    let b = emela.lir.FnBuilder.new(m.core, "local_base")
+    b.set_ret(emela.core.TypeId.INT)
+    let root = b.assign("root", fx.ints, .List { elems: [emela.lir.tests.common.int(1), emela.lir.tests.common.int(2)], tail: .None })
+    // The view owns no reference of its own; its base keeps the value alive while `t` is read.
+    let t = b.assign("t", fx.ints, .ListTail(root))
+    let h = b.assign("h", emela.core.TypeId.INT, .ListHead(t))
+    let _ = b.stmt(.Drop(root))
+    b.term(.Return(.Some(.Var(h))))
+    let f = b.finish()
+    let want: Vec<emela.lir.verify.ErrorKind> = [.RcImbalance]
+    assert kinds(m, f) == want
+    let _ = f.rc_local_bases.insert(t)
+    // A marked local-base view is kept alive by its base.
+    assert emela.lir.verify_function(m, f).is_empty()
+}
+
+test "environments" {
+    let (fx, m) = module()
+    m.stage = .ClosuresConverted
+    // fn lifted(env: fn() -> Int) -> Int env[Int] { x = env_get env#0; return x }
+    let b = emela.lir.FnBuilder.new(m.core, "lifted")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", fx.thunk)
+    let x = b.assign("x", emela.core.TypeId.INT, .EnvGet { env, index: 0 })
+    b.term(.Return(.Some(.Var(x))))
+    let f = b.finish()
+    f.env = .Some([emela.core.TypeId.INT])
+    let lifted = m.add(f)
+    assert emela.lir.verify(m).is_ok()
+    // Captures of another type, and env_get outside a lifted function.
+    let b = emela.lir.FnBuilder.new(m.core, "user")
+    let p = b.param("p", fx.thunk)
+    let s = b.assign("s", emela.core.TypeId.STRING, .Const(.String("a")))
+    let _ = b.assign("c", fx.thunk, .MakeClosure { function: lifted, captures: [s] })
+    let _ = b.assign("y", emela.core.TypeId.INT, .EnvGet { env: p, index: 0 })
+    b.term(.Return(.None))
+    let want: Vec<emela.lir.verify.ErrorKind> = [.BadEnvironment, .BadEnvironment]
+    assert kinds(m, b.finish()) == want
+    // A capture out of range.
+    let b = emela.lir.FnBuilder.new(m.core, "far")
+    let env = b.param("env", fx.thunk)
+    let _ = b.assign("y", emela.core.TypeId.INT, .EnvGet { env, index: 1 })
+    b.term(.Return(.None))
+    let f = b.finish()
+    f.env = .Some([emela.core.TypeId.INT])
+    let want: Vec<emela.lir.verify.ErrorKind> = [.BadIndex]
+    assert kinds(m, f) == want
+}

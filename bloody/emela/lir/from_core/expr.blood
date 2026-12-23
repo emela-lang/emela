@@ -1,0 +1,203 @@
+/// Expressions: the traversal, and the statements for each kind of expression.
+///
+/// `expr` walks `let` chains without recursion and leaves the rest to `node`, which converts one
+/// expression in the current sequence. A compound expression is converted in a new sequence
+/// (`branch`) and its value read from the destination of the statement just pushed (`joined`).
+namespace emela.lir.from_core
+
+pub fn Lower.node(mut l: Lower, e: emela.core.Expr) -> Val fails { Div } {
+    match e {
+        .Lit(lit) => emela.lir.from_core.value.lit_val(lit)
+        .Var(lo) => {
+            let ty = l.sh.core.locals[lo.index()].ty
+            let op: Option<emela.lir.Operand> = match l.locals.lookup(lo) {
+                .Some(op) => op
+                .None => {
+                    let hint = l.sh.core.locals[lo.index()].hint.clone()
+                    l.error("local $hint%${lo.index()} is used unbound")
+                    .None
+                }
+            }
+            l.val(op, ty)?
+        }
+        .Fn { f, .. } => {
+            let ty = l.fn_value_type(f)
+            let target = l.sh.fn_map[f.index()]
+            l.emit(ty, .FnRef(target))?
+        }
+        .Let { .. } => l.expr(e)?
+        .With { binds, body } => l.with_(binds, body)?
+        .Call { callee, args, suspends, .. } => l.call(callee, args, suspends)?
+        .Builtin { op, ty_args, args } => l.builtin(op, ty_args, args)?
+        .Ctor { ctor, ty_args, args } => {
+            let ops = l.slots(args)?
+            let ty = l.intern(.Enum(ctor.enum_id, ty_args.clone()))
+            l.emit(ty, .Make { ctor, args: ops })?
+        }
+        .Field { base, ctor, index } => {
+            let b = l.expr(base)?
+            let t: emela.core.Type = l.ty(b.ty).to_owned()
+            let .Enum(_, args) = t else {
+                l.error("a field of a value that is not an enum")
+                return Val { op: .None, ty: emela.core.TypeId.UNIT }
+            }
+            let variant = l.sh.core.variant(ctor)
+            let ty = l.subst(variant.tys[index], args)
+            if l.repr(ty) == .Void {
+                return l.val(.None, ty)?
+            }
+            let bv = l.must_var(b, "a field's base")
+            l.emit(ty, .Field { base: bv, ctor, index })?
+        }
+        .Tuple(es) => {
+            let ops: Vec<emela.lir.Operand> = []
+            let tys: Vec<emela.core.TypeId> = []
+            for x in es {
+                let v = l.expr(x)?
+                tys.push(v.ty)
+                ops.push(v.op ?? .Const(.Unit))
+            }
+            let ty = l.intern(.Tuple(tys))
+            l.emit(ty, .Tuple(ops))?
+        }
+        .List { elem, elems, tail } => {
+            let ops = l.slots(elems)?
+            let t: Option<emela.lir.Operand> = match tail {
+                .Some(x) => {
+                    let v = l.expr(x)?
+                    v.op
+                }
+                .None => .None
+            }
+            let ty = l.intern(.List(elem))
+            if ops.is_empty() && t.is_some() {
+                return l.val(t, ty)?
+            }
+            l.emit(ty, .List { elems: ops, tail: t })?
+        }
+        .If { cond, then, else_ } => {
+            let c = l.expr(cond)?
+            let cnd = c.op ?? .Const(.Bool(false))
+            let (th, t) = l.branch(then)
+            let (el, f) = l.branch(else_)
+            let ty: Option<emela.core.TypeId> = if t.is_some() { t } else { f }
+            let dst: Option<emela.lir.VarId> = match ty {
+                .Some(x) => l.new_var(TMP, x)
+                .None => .None
+            }
+            l.push(.If { dst, cond: cnd, then: th, else_: el })
+            l.joined(dst, ty)?
+        }
+        .Match { scrutinee, arms } => l.match_(scrutinee, arms)?
+        .Binary { op, ty, lhs, rhs } => l.binary(op, ty, lhs, rhs)?
+        .Unary { op, ty, operand } => {
+            let v = l.expr(operand)?
+            let vty = v.ty
+            let a = v.op ?? .Const(.Int(0))
+            let (pop, pty, rty): (emela.lir.PrimOp, emela.lir.PrimTy, emela.core.TypeId) = match op {
+                .Neg => (.Neg, emela.lir.from_core.value.prim_ty(ty), vty)
+                .Not => (.Not, .I32, emela.core.TypeId.BOOL)
+            }
+            l.emit(rty, .Prim { op: pop, ty: pty, args: [a] })?
+        }
+        .Lambda { params, ty, body, .. } => l.lambda(params, ty, body)
+        .Concat(parts) => l.interpolate(parts)?
+        .Loop { vars, inits, body } => {
+            let init_ops: Vec<emela.lir.Operand> = []
+            for i in inits {
+                let v = l.expr(i)?
+                if v.op is .Some(o) {
+                    init_ops.push(o.clone())
+                }
+            }
+            let loop_vars: Vec<emela.lir.VarId> = []
+            for lo in vars {
+                if l.local_var(lo) is .Some(x) {
+                    loop_vars.push(x)
+                }
+            }
+            let (b, ty) = l.branch(body)
+            let dst: Option<emela.lir.VarId> = match ty {
+                .Some(x) => l.new_var(TMP, x)
+                .None => .None
+            }
+            l.push(.Loop { dst, vars: loop_vars, inits: init_ops, body: b })
+            l.joined(dst, ty)?
+        }
+        .Recur(args) => {
+            let ops: Vec<emela.lir.Operand> = []
+            for a in args {
+                let v = l.expr(a)?
+                if v.op is .Some(o) {
+                    ops.push(o.clone())
+                }
+            }
+            l.term(.Recur(ops))
+            fail Div {}
+        }
+        .Assert(a) => l.assert_(a)?
+        .Fail(x) => {
+            let v = l.expr(x)?
+            let error = v.op ?? .Const(.Unit)
+            let t = l.fail_term(error)
+            l.term(t)
+            fail Div {}
+        }
+        .Escape { body, arms } => l.escape(body, arms)?
+        .Use { ctx, effect } => {
+            let c = l.expr(ctx)?
+            let ev = l.must_var(c, "an evidence table")
+            let handled = l.sh.core.handler_effect(effect)
+            let ty = l.intern(.Handler(handled))
+            l.emit(ty, .EvLookup { ev, effect })?
+        }
+        .Provide { base, bindings } => {
+            let b: Option<emela.lir.VarId> = match base {
+                .Some(x) => {
+                    let v = l.expr(x)?
+                    .Some(l.must_var(v, "an evidence table"))
+                }
+                .None => .None
+            }
+            let bs: Vec<(emela.core.EffectId, emela.lir.VarId)> = []
+            for binding in bindings {
+                let v = l.expr(binding.1)?
+                bs.push((binding.0, l.must_var(v, "a handler")))
+            }
+            l.emit(emela.core.TypeId.EVIDENCE, .EvExtend { base: b, bindings: bs })?
+        }
+        .Handler { name, effect, ops } => l.handler(name, effect, ops)?
+        .Fiber { op, args } => l.fiber(op, args)?
+    }
+}
+
+/// String interpolation: the values left to right, then the string. A String is embedded as is;
+/// other values are shown.
+priv fn Lower.interpolate(mut l: Lower, parts: [emela.core.StrPart]) -> Val fails { Div } {
+    let values: Vec<(Option<emela.lir.Operand>, emela.core.TypeId)> = []
+    for p in parts {
+        if p is .Value(x, ty) {
+            let v = l.expr(x)?
+            values.push((v.op, ty))
+        }
+    }
+    let pieces: Vec<emela.lir.from_core.concat.Piece> = []
+    let k: u64 = 0
+    for p in parts {
+        match p {
+            .Lit(text) => pieces.push(.Text(text.clone()))
+            .Value(_, _) => {
+                // One value per part.
+                let (op, ty) = std.mem.replace(mut values[k], (.None, emela.core.TypeId.UNIT))
+                k += 1
+                let shown: emela.lir.Operand = match move op {
+                    .Some(o) if ty == emela.core.TypeId.STRING => o
+                    other => l.show(ty, other)
+                }
+                pieces.push(.Op(shown))
+            }
+        }
+    }
+    let s = l.concat(pieces)
+    Val { op: .Some(s), ty: emela.core.TypeId.STRING }
+}

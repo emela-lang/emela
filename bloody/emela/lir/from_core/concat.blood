@@ -1,0 +1,85 @@
+/// Strings built from pieces: interpolation and assert messages, concatenated with
+/// `String.append` or one `concat`.
+///
+/// Three lowerings of the syntax are here, all known from the syntax alone (no analysis):
+///
+/// - Adjacent texts are merged into one, and empty strings are dropped
+///   ([[emela.lir.from_core.concat.normalize]]).
+/// - Two pieces are appended in that order; a single piece is itself and no piece is the empty
+///   string.
+/// - Three or more pieces are one `concat` (`RuntimeOp.Concat`): the runtime adds up the byte
+///   lengths, allocates one String and copies the pieces into it. A chain of appends would copy
+///   the bytes once per append (`a + (b + c)` allocates twice for three pieces) and hold the
+///   intermediate strings. The value is the same, byte for byte; what changes is how many
+///   allocations the copy takes and so when a program runs out of memory. The pieces are values
+///   only (constants and variables), so no evaluation order changes.
+///
+/// With two pieces the chain associates to the right ([[emela.lir.from_core.concat.chain]]):
+/// `a + (b + c)` rather than `(a + b) + c`. A String is immutable and append is associative, so
+/// the value is the same. Interpolation usually puts the string it grows first (a fold's
+/// accumulator) and short suffixes after it, and the right chain then copies that first piece
+/// once instead of once per later piece.
+namespace emela.lir.from_core.concat
+
+/// A piece of a string to build.
+pub enum Piece {
+    Text(str)
+    Op(emela.lir.Operand)
+}
+
+/// The operands of the appends: adjacent texts merged into one and empty ones dropped, in order.
+/// A constant String operand counts as text, so it merges too.
+///
+/// Rust keeps the pending text as an `Option<String>` that is `Some` once a non-empty text was
+/// added; here it is a `str` that is not empty exactly then.
+pub fn normalize(move pieces: Vec<Piece>) -> Vec<emela.lir.Operand> {
+    let ops: Vec<emela.lir.Operand> = []
+    let text: str = ""
+    for p in move pieces {
+        let o: emela.lir.Operand = match move p {
+            .Text(t) => .Const(.String(t))
+            .Op(o) => o
+        }
+        match move o {
+            .Const(.String(t)) => text.push(t)
+            other => {
+                if !text.is_empty() {
+                    ops.push(.Const(.String(std.mem.replace(mut text, ""))))
+                }
+                ops.push(other)
+            }
+        }
+    }
+    if !text.is_empty() {
+        ops.push(.Const(.String(text)))
+    }
+    ops
+}
+
+/// Folds the operands with `append` so that the chain associates to the right: the rightmost pair
+/// is appended first and the leftmost operand is the outermost append. Without operands, the empty
+/// string.
+pub fn chain(move ops: Vec<emela.lir.Operand>, append: (move emela.lir.Operand, move emela.lir.Operand) -> emela.lir.Operand) -> emela.lir.Operand {
+    let .Some(last) = ops.try_pop() else {
+        return .Const(.String(""))
+    }
+    let acc = last
+    while ops.try_pop() is .Some(o) {
+        acc = append(move o, move acc)
+    }
+    acc
+}
+
+namespace emela.lir.from_core
+
+/// The string of `pieces`: one `concat` for three or more pieces, otherwise `String.append` in a
+/// right-associated chain ([[emela.lir.from_core.concat.chain]]).
+pub fn Lower.concat(mut l: Lower, move pieces: Vec<emela.lir.from_core.concat.Piece>) -> emela.lir.Operand {
+    let ops = emela.lir.from_core.concat.normalize(move pieces)
+    if ops.len() > 2 {
+        return .Var(l.assign("s", emela.core.TypeId.STRING, .Runtime { op: .Concat, args: ops }))
+    }
+    emela.lir.from_core.concat.chain(move ops) { move left, move right =>
+        emela.lir.Operand.Var(l.assign("s", emela.core.TypeId.STRING, .Builtin { op: .StringAppend, args: [left, right] }))
+    }
+}

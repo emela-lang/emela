@@ -1,0 +1,146 @@
+/// The tests of `from_core/concat.rs`.
+namespace emela.lir.from_core.concat
+
+priv fn shared() -> emela.lir.from_core.Shared {
+    emela.lir.from_core.Shared {
+        core: emela.core.Module.new()
+        functions: []
+        fn_map: []
+        names: Set.new()
+        derived: Map.new()
+        pending: []
+        errors: []
+    }
+}
+
+priv fn text(s: str) -> Piece {
+    .Text(s.clone())
+}
+
+priv fn const_str(s: str) -> emela.lir.Operand {
+    .Const(.String(s.clone()))
+}
+
+priv fn const_int(n: i32) -> emela.lir.Operand {
+    .Const(.Int(n))
+}
+
+/// A string variable of `lower`.
+priv fn var(mut lower: emela.lir.from_core.Lower, hint: str) -> emela.lir.Operand {
+    .Var(lower.var(hint, emela.core.TypeId.STRING))
+}
+
+/// The argument lists of the `concat` statements of `lower`, in creation order.
+priv fn concats(lower: emela.lir.from_core.Lower) -> Vec<Vec<emela.lir.Operand>> {
+    let out: Vec<Vec<emela.lir.Operand>> = []
+    for stmt in lower.f.stmts {
+        if stmt is .Let { value: .Runtime { op: .Concat, args }, .. } {
+            out.push(args.clone())
+        }
+    }
+    out
+}
+
+/// The destination of each `concat` statement of `lower`, in creation order.
+priv fn concat_dsts(lower: emela.lir.from_core.Lower) -> Vec<emela.lir.Operand> {
+    let out: Vec<emela.lir.Operand> = []
+    for stmt in lower.f.stmts {
+        if stmt is .Let { dst: .Some(dst), value: .Runtime { op: .Concat, .. }, .. } {
+            out.push(.Var(dst))
+        }
+    }
+    out
+}
+
+test "adjacent_texts_merge" {
+    let lower = emela.lir.from_core.Lower.new(shared(), "test")
+    let v = var(mut lower, "v")
+    let want: Vec<emela.lir.Operand> = [const_str("ab"), v.clone(), const_str("c")]
+    assert normalize([text("a"), text("b"), .Op(v.clone()), text("c")]) == want
+}
+
+test "a_constant_string_merges_like_text" {
+    let want: Vec<emela.lir.Operand> = [const_str("ab")]
+    assert normalize([text("a"), .Op(const_str("b"))]) == want
+}
+
+test "empty_texts_are_dropped" {
+    let want: Vec<emela.lir.Operand> = [const_str("ab")]
+    assert normalize([text(""), .Op(const_str("")), text("a"), text(""), .Op(const_str("")), text("b")]) == want
+}
+
+test "all_empty_is_the_empty_string" {
+    let ops = normalize([text(""), .Op(const_str("")), .Op(const_str(""))])
+    assert ops.is_empty()
+    let s = chain(move ops) { move left, move _right =>
+        // No append without operands.
+        assert false
+        left
+    }
+    assert s == const_str("")
+}
+
+test "a_single_operand_is_itself" {
+    let lower = emela.lir.from_core.Lower.new(shared(), "test")
+    let v = var(mut lower, "v")
+    let s = chain([v.clone()]) { move left, move _right =>
+        // No append.
+        assert false
+        left
+    }
+    assert s == v
+}
+
+test "chain_associates_to_the_right" {
+    let seen: Vec<(emela.lir.Operand, emela.lir.Operand)> = []
+    let result = chain([const_int(1), const_int(2), const_int(3)]) { move left, move right =>
+        seen.push((left, right))
+        const_int(10 + seen.len().to_i32())
+    }
+    // `1 + (2 + 3)`: the rightmost pair first, then the left operand with that result.
+    let want: Vec<(emela.lir.Operand, emela.lir.Operand)> = [(const_int(2), const_int(3)), (const_int(1), const_int(11))]
+    assert seen == want
+    assert result == const_int(12)
+}
+
+/// An assert with two sides: its four pieces are one `concat`, which copies them in order into a
+/// single allocation.
+test "assert_message_is_one_concat" {
+    let lower = emela.lir.from_core.Lower.new(shared(), "test")
+    let left = var(mut lower, "left")
+    let right = var(mut lower, "right")
+    let head = "assertion failed: left == right\n  left: "
+    let msg = lower.concat([text(head), .Op(left.clone()), text("\n right: "), .Op(right.clone())])
+    let want: Vec<Vec<emela.lir.Operand>> = [[const_str(head), left, const_str("\n right: "), right]]
+    assert concats(lower) == want
+    assert msg == concat_dsts(lower)[0]
+}
+
+/// Three pieces are one `concat`, in source order.
+test "three_pieces_are_one_concat" {
+    let lower = emela.lir.from_core.Lower.new(shared(), "test")
+    let a = var(mut lower, "a")
+    let b = var(mut lower, "b")
+    let c = var(mut lower, "c")
+    let s = lower.concat([.Op(a.clone()), .Op(b.clone()), .Op(c.clone())])
+    let want: Vec<Vec<emela.lir.Operand>> = [[a, b, c]]
+    assert concats(lower) == want
+    assert s == concat_dsts(lower)[0]
+}
+
+/// Two pieces are one `String.append`: it already copies once and needs no runtime helper.
+test "two_pieces_are_one_append" {
+    let lower = emela.lir.from_core.Lower.new(shared(), "test")
+    let a = var(mut lower, "a")
+    let b = var(mut lower, "b")
+    let s = lower.concat([.Op(a.clone()), .Op(b.clone())])
+    assert concats(lower).is_empty()
+    let appends: Vec<(emela.lir.Operand, Vec<emela.lir.Operand>)> = []
+    for stmt in lower.f.stmts {
+        if stmt is .Let { dst: .Some(dst), value: .Builtin { op: .StringAppend, args }, .. } {
+            appends.push((.Var(dst), args.clone()))
+        }
+    }
+    let want: Vec<(emela.lir.Operand, Vec<emela.lir.Operand>)> = [(s, [a, b])]
+    assert appends == want
+}

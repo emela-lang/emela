@@ -1,0 +1,362 @@
+/// The tests of `src/opt/escape.rs`.
+namespace emela.lir.opt.escape
+
+priv fn int(n: i32) -> emela.lir.Operand { .Const(.Int(n)) }
+
+/// A Core module with the definitions the tests use, plus a builder that adds a function.
+priv struct Fixture {
+    m: emela.lir.Module
+    pair: emela.core.TypeId
+    list_pair: emela.core.TypeId
+    nested: emela.core.TypeId
+    thunk: emela.core.TypeId
+    effect: emela.core.EffectId
+    handler: emela.core.TypeId
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let list_pair = core.list(pair)
+    let nested = core.tuple([pair, emela.core.TypeId.INT])
+    let thunk = core.func(emela.core.FnType { params: [], ret: emela.core.TypeId.INT, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+    let effect = core.add_effect(emela.core.EffectDef.new("TestEffect", []))
+    let handler = core.handler(effect)
+    Fixture { m: emela.lir.Module.new(core), pair, list_pair, nested, thunk, effect, handler }
+}
+
+priv fn Fixture.build<R>(mut fx: Fixture, name: str, f: (mut emela.lir.FnBuilder) -> R) -> (emela.lir.FnId, R) {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    let r = f(mut b)
+    let function = b.finish()
+    (fx.m.add(function), r)
+}
+
+priv fn Fixture.escaping(fx: Fixture, id: emela.lir.FnId) -> Set<emela.lir.VarId> {
+    escaping(fx.m, fx.m.functions[id.index()])
+}
+
+/// The variable of the function with the hint, if any.
+priv fn var_named(f: emela.lir.Function, hint: str) -> Option<emela.lir.VarId> {
+    for i in 0..f.vars.len() {
+        if f.vars[i].hint == hint {
+            return .Some(emela.lir.VarId.from_index(i))
+        }
+    }
+    .None
+}
+
+test "a_tuple_read_through_a_field_does_not_escape" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, t) = fx.build("read") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+        t
+    }
+    assert !fx.escaping(id).contains(t)
+}
+
+test "a_returned_tuple_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, t) = fx.build("ret") { b =>
+        b.set_ret(pair)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        b.term(.Return(.Some(.Var(t))))
+        t
+    }
+    assert fx.escaping(id).contains(t)
+}
+
+test "a_tuple_stored_in_a_list_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let list = fx.list_pair
+    let (id, t) = fx.build("list") { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let _ = b.assign("xs", list, .List { elems: [.Var(t)], tail: .None })
+        b.term(.Return(.None))
+        t
+    }
+    assert fx.escaping(id).contains(t)
+}
+
+test "a_tuple_captured_by_a_closure_escapes" {
+    let fx = Fixture.new()
+    let thunk = fx.thunk
+    let (g, _) = fx.build("g") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let pair = fx.pair
+    let (id, t) = fx.build("capture") { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let _ = b.assign("closure", thunk, .MakeClosure { function: g, captures: [t] })
+        b.term(.Return(.None))
+        t
+    }
+    assert fx.escaping(id).contains(t)
+}
+
+test "a_tuple_passed_to_an_indirect_call_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let thunk = fx.thunk
+    let (id, t) = fx.build("indirect") { b =>
+        let callee = b.param("callee", thunk)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        b.let_(.None, .Call { callee: .Indirect(callee), args: [.Var(t)], suspends: false, on_fail: .None })
+        b.term(.Return(.None))
+        t
+    }
+    assert fx.escaping(id).contains(t)
+}
+
+test "a_boxed_tuple_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, t) = fx.build("box") { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let _ = b.assign("boxed", emela.core.TypeId.ANY, .Coerce(t))
+        b.term(.Return(.None))
+        t
+    }
+    assert fx.escaping(id).contains(t)
+}
+
+test "a_parameter_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, p) = fx.build("param") { b =>
+        let p = b.param("p", pair)
+        b.term(.Return(.None))
+        p
+    }
+    assert fx.escaping(id).contains(p)
+}
+
+test "a_field_of_an_escaping_aggregate_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let nested = fx.nested
+    let (id, inner) = fx.build("nested") { b =>
+        b.set_ret(nested)
+        let inner = b.assign("inner", pair, .Tuple([int(1), int(2)]))
+        let outer = b.assign("outer", nested, .Tuple([.Var(inner), int(3)]))
+        b.term(.Return(.Some(.Var(outer))))
+        inner
+    }
+    assert fx.escaping(id).contains(inner)
+}
+
+test "a_value_live_across_a_suspension_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (g, _) = fx.build("suspend_once") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (id, t) = fx.build("live") { b =>
+        b.set_suspends()
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        b.let_(.None, .Call { callee: .Direct(g), args: [], suspends: true, on_fail: .None })
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        b.term(.Return(.Some(.Var(x))))
+        t
+    }
+    assert fx.escaping(id).contains(t)
+}
+
+test "a_value_dead_at_a_suspension_does_not_escape" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (g, _) = fx.build("suspend_again") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (id, t) = fx.build("dead") { b =>
+        b.set_suspends()
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        b.let_(.None, .Call { callee: .Direct(g), args: [], suspends: true, on_fail: .None })
+        b.term(.Return(.Some(.Var(x))))
+        t
+    }
+    assert !fx.escaping(id).contains(t)
+}
+
+test "a_value_stored_in_an_evidence_table_escapes" {
+    let fx = Fixture.new()
+    let handler = fx.handler
+    let effect = fx.effect
+    let (id, h) = fx.build("evidence") { b =>
+        let h = b.param("h", handler)
+        let _ = b.assign("ev", emela.core.TypeId.EVIDENCE, .EvExtend { base: .None, bindings: [(effect, h)] })
+        b.term(.Return(.None))
+        h
+    }
+    assert fx.escaping(id).contains(h)
+    // The table itself is an observable value.
+    let f = fx.m.functions[id.index()]
+    let ev = fx.escaping(id)
+    assert ev.items_view().any({ v => f.vars[v.index()].hint == "ev" })
+}
+
+test "a_value_stored_in_a_runtime_object_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, t) = fx.build("deferred") { b =>
+        let d = b.var("d", emela.core.TypeId.ANY)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        b.let_(.None, .Fiber { op: .Complete, args: [.Var(d), .Var(t)], on_fail: .None })
+        b.term(.Return(.None))
+        t
+    }
+    assert fx.escaping(id).contains(t)
+    // The runtime value itself has a finalizer (`fin`).
+    let d = var_named(fx.m.functions[id.index()], "d")
+    assert d.is_some()
+    assert fx.escaping(id).contains(d ?? emela.lir.VarId.from_index(0))
+}
+
+test "a_dropped_local_does_not_escape_by_being_dropped" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, t) = fx.build("drop") { b =>
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        let x = b.assign("x", emela.core.TypeId.INT, .TupleGet { base: t, index: 0 })
+        let _ = b.stmt(.Drop(t))
+        b.term(.Return(.Some(.Var(x))))
+        t
+    }
+    assert !fx.escaping(id).contains(t)
+}
+
+/// Lowers a program to the stage SRA runs at: monomorphic, in the Flow IR, closures lifted.
+///
+/// The Rust helper lowers the source with the type checker and Core lowering
+/// (`support::try_lower_with_opt` with `Roots::Exported`), monomorphises from the exported
+/// functions (`monomorphize_from`, then `verify_monomorphic`), converts to the Flow IR
+/// (`from_core`) and lifts the closures (`convert_closures`). The type checker and Core lowering
+/// are not ported yet, so this placeholder traps; the test that calls it is skipped.
+priv fn mid(source: str) -> emela.lir.Module {
+    // Pending: lowering from source needs the port of `emela-types` and of the Core lowering.
+    assert source.is_empty()
+    emela.lir.Module.new(emela.core.Module.new())
+}
+
+/// The function named `name`, or the monomorphised instance `name[...]` of it.
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId {
+    for i in 0..m.functions.len() {
+        let n = m.functions[i].name
+        if n == name || (n.starts_with(name) && n.len() > name.len() && n.byte(name.len()) == '[') {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    // No function with that name.
+    assert false
+    emela.lir.FnId.from_index(0)
+}
+
+priv fn variable(m: emela.lir.Module, id: emela.lir.FnId, hint: str) -> emela.lir.VarId {
+    let v = var_named(m.functions[id.index()], hint)
+    // The function has a variable with that hint.
+    assert v.is_some()
+    v ?? emela.lir.VarId.from_index(0)
+}
+
+/// A program with a local tuple, a returned tuple, a captured value, a value stored in a list and a
+/// value passed to a call.
+priv const FIXTURE: str = """
+    fn id(x: (Int, Int)) -> (Int, Int) { x }
+
+    fn local(a: Int) -> Int {
+      t = (a, a + 1)
+      (x, y) = t
+      x + y
+    }
+
+    fn ret(a: Int) -> (Int, Int) {
+      (a, a + 1)
+    }
+
+    fn capture(a: Int) -> Int {
+      t = (a, a + 1)
+      f = |x| {
+        (p, q) = t
+        p + q + x
+      }
+      f(1)
+    }
+
+    fn store(a: Int) -> List[(Int, Int)] {
+      t = (a, a + 1)
+      [t]
+    }
+
+    fn pass(t: (Int, Int)) {
+      u = id(t)
+      ()
+    }
+
+    fn main() {
+      t = (1, 2)
+      pass(t)
+      dbg(local(1))
+      dbg(ret(2))
+      dbg(capture(5))
+      dbg(store(6))
+    }
+    """
+
+/// The analysis behind the shared API answers exactly the set SRA reads, and that set has the
+/// shapes the module documentation promises.
+@skip("pending: lowering from source needs the port of emela-types and of the Core lowering")
+test "the_analysis_api_returns_the_sets_sra_reads" {
+    let m = mid(FIXTURE)
+    let known = emela.lir.opt.analysis.escape.analyze(m).known()
+    // The escape analysis answers for a well-formed module.
+    assert known.is_some()
+    let sets = known ?? Map.new()
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        // The function has the same set behind the API.
+        assert (sets.get_cloned(id) ?? Set.new()) == escaping(m, m.functions[i])
+    }
+
+    // A tuple built and read only through its fields stays.
+    let local = function(m, "local")
+    let t = variable(m, local, "t")
+    assert !(sets.get_cloned(local) ?? Set.new()).contains(t)
+
+    // A tuple returned from the function leaves it.
+    let ret = function(m, "ret")
+    let ret_set = sets.get_cloned(ret) ?? Set.new()
+    let ret_f = m.functions[ret.index()]
+    let returned = false
+    for v in 0..ret_f.vars.len() {
+        if ret_f.vars[v].repr == .Ref && ret_set.contains(emela.lir.VarId.from_index(v)) {
+            returned = true
+        }
+    }
+    // A returned tuple escapes.
+    assert returned
+
+    // A captured tuple leaves the function that built it.
+    let capture = function(m, "capture")
+    let t = variable(m, capture, "t")
+    assert (sets.get_cloned(capture) ?? Set.new()).contains(t)
+
+    // A tuple put into a list is stored in the container.
+    let store = function(m, "store")
+    let t = variable(m, store, "t")
+    assert (sets.get_cloned(store) ?? Set.new()).contains(t)
+
+    // A local passed to a call is paid for by the caller.
+    let main = function(m, "main")
+    let t = variable(m, main, "t")
+    assert (sets.get_cloned(main) ?? Set.new()).contains(t)
+}

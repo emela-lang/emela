@@ -1,0 +1,566 @@
+/// Values: the variables and types of the Flow IR, primitives, calls, closures and concurrency
+/// operations.
+///
+/// A value of a type without representation has no operand (`Val.op` is `.None`); the helpers here
+/// keep that distinction, and read a value into a variable only where one is needed.
+namespace emela.lir.from_core.value
+
+pub fn lit_val(lit: emela.core.Lit) -> emela.lir.from_core.Val {
+    let (c, ty): (emela.lir.Const, emela.core.TypeId) = match lit {
+        .Int(n) => (.Int(n), emela.core.TypeId.INT)
+        .Int64(n) => (.Int64(n), emela.core.TypeId.INT64)
+        // An unsigned constant is its bits in its representation (`repr_of`).
+        .UInt8(n) => (.Int(n.to_i32()), emela.core.TypeId.UINT8)
+        .UInt(n) => (.Int(n.to_i32()), emela.core.TypeId.UINT)
+        .UInt64(n) => (.Int64(n.to_i64()), emela.core.TypeId.UINT64)
+        .Float(x) => (.Float(x), emela.core.TypeId.FLOAT)
+        .Bool(b) => (.Bool(b), emela.core.TypeId.BOOL)
+        .String(s) => (.String(s.clone()), emela.core.TypeId.STRING)
+        .Unit => return emela.lir.from_core.Val { op: .None, ty: emela.core.TypeId.UNIT }
+    }
+    emela.lir.from_core.Val { op: .Some(.Const(c)), ty }
+}
+
+pub fn lit_const(lit: emela.core.Lit) -> Option<emela.lir.Const> {
+    match move lit_val(lit).op {
+        .Some(.Const(c)) => .Some(c)
+        .Some(.Var(_)) => {
+            assert false
+            .None
+        }
+        .None => .None
+    }
+}
+
+pub fn prim_ty(ty: emela.core.OpTy) -> emela.lir.PrimTy {
+    match ty {
+        .Int | .Bool => .I32
+        .Int64 => .I64
+        .UInt8 => .U8
+        .UInt => .U32
+        .UInt64 => .U64
+        .Float => .F64
+        .String | .Structural => .String
+    }
+}
+
+/// The return type of a function type (`Never` stays `Never`, anything else is `Any`): a closure
+/// of `Lower::fiber_result` in Rust.
+priv fn fn_ret(l: emela.lir.from_core.Lower, t: emela.core.TypeId) -> emela.core.TypeId {
+    match l.ty(t) {
+        .Fn(f) => f.ret
+        .Never => emela.core.TypeId.NEVER
+        _ => emela.core.TypeId.ANY
+    }
+}
+
+/// The first type argument of an enum type: a closure of `Lower::fiber_result` in Rust.
+priv fn enum_arg(l: emela.lir.from_core.Lower, t: emela.core.TypeId) -> emela.core.TypeId {
+    match l.ty(t) {
+        .Enum(_, args) => if args.is_empty() { emela.core.TypeId.ANY } else { args[0] }
+        .Never => emela.core.TypeId.NEVER
+        _ => emela.core.TypeId.ANY
+    }
+}
+
+/// `exit[a, (), ..]`: a closure of `Lower::fiber_result` in Rust.
+priv fn exit_type(mut l: emela.lir.from_core.Lower, exit: emela.core.EnumId, a: emela.core.TypeId) -> emela.core.TypeId {
+    let n = l.sh.core.enums[exit.index()].params
+    let args: Vec<emela.core.TypeId> = []
+    for i in 0..n {
+        args.push(if i == 0 { a } else { emela.core.TypeId.UNIT })
+    }
+    l.intern(.Enum(exit, args))
+}
+
+namespace emela.lir.from_core
+
+pub fn Lower.repr(l: Lower, ty: emela.core.TypeId) -> emela.lir.Repr {
+    emela.lir.repr_of(l.sh.core, ty)
+}
+
+pub fn Lower.intern(mut l: Lower, move ty: emela.core.Type) -> emela.core.TypeId {
+    l.sh.core.intern(move ty)
+}
+
+/// A new variable if the type has a representation.
+pub fn Lower.new_var(mut l: Lower, hint: str, ty: emela.core.TypeId) -> Option<emela.lir.VarId> {
+    if l.repr(ty) != .Void {
+        .Some(l.var(hint, ty))
+    } else {
+        .None
+    }
+}
+
+/// A variable for a Core local (a parameter or loop variable), mapped for its uses.
+pub fn Lower.local_var(mut l: Lower, lo: emela.core.Local) -> Option<emela.lir.VarId> {
+    let hint = l.sh.core.locals[lo.index()].hint.clone()
+    let ty = l.sh.core.locals[lo.index()].ty
+    let v = l.new_var(hint, ty)
+    l.locals.insert(lo, op_of(v))
+    v
+}
+
+pub fn Lower.label(mut l: Lower, hint: str) -> emela.lir.LabelId {
+    l.f.alloc_label(emela.lir.LabelData { hint: hint.clone() })
+}
+
+/// `dst = value`, with a destination if the type has a representation.
+pub fn Lower.let_(mut l: Lower, hint: str, ty: emela.core.TypeId, move value: emela.lir.Value) -> Option<emela.lir.VarId> {
+    let dst = l.new_var(hint, ty)
+    l.push(.Let { dst, value, on_defect: .None, on_suspend: .None })
+    dst
+}
+
+/// A runtime operation without arguments or value.
+pub fn Lower.runtime(mut l: Lower, op: emela.lir.RuntimeOp) {
+    let _ = l.let_(TMP, emela.core.TypeId.UNIT, .Runtime { op, args: [] })
+}
+
+/// Whether a value of type `from` needs `Value.Coerce` to be used at type `to`: the types differ
+/// other than in set type arguments (`Exit[Int, ()]` and `Exit[Int, {}]` are the same values), and
+/// `to` has a representation.
+pub fn Lower.differs(mut l: Lower, from: emela.core.TypeId, to: emela.core.TypeId) -> bool {
+    if from == to || l.repr(to) == .Void {
+        return false
+    }
+    let a = l.sh.core.types.erase_sets(from)
+    let b = l.sh.core.types.erase_sets(to)
+    a != b
+}
+
+/// A temporary bound to `value`, as the expression's value.
+pub fn Lower.emit(mut l: Lower, ty: emela.core.TypeId, move value: emela.lir.Value) -> Val fails { Div } {
+    let dst = l.let_(TMP, ty, value)
+    l.val(op_of(dst), ty)?
+}
+
+/// The value, or `unreachable` if its type is `Never`.
+pub fn Lower.val(mut l: Lower, move op: Option<emela.lir.Operand>, ty: emela.core.TypeId) -> Val fails { Div } {
+    if ty == emela.core.TypeId.NEVER {
+        l.term(.Unreachable)
+        fail Div {}
+    }
+    Val { op, ty }
+}
+
+/// The value as a variable (constants are bound to one). `.None` without representation.
+pub fn Lower.as_var(mut l: Lower, v: Val) -> Option<emela.lir.VarId> {
+    match v.op {
+        .Some(.Var(x)) => .Some(x)
+        .Some(.Const(c)) => .Some(l.assign(TMP, v.ty, .Const(c.clone())))
+        .None => .None
+    }
+}
+
+/// `as_var` for a value that must have a representation.
+pub fn Lower.must_var(mut l: Lower, v: Val, what: str) -> emela.lir.VarId {
+    match l.as_var(v) {
+        .Some(x) => x
+        .None => {
+            l.error("$what has no representation")
+            l.assign(TMP, emela.core.TypeId.ANY, .Const(.Int(0)))
+        }
+    }
+}
+
+/// The type of a top-level function used as a value (`Typer.fn_value`).
+pub fn Lower.fn_value_type(mut l: Lower, f: emela.core.FnId) -> emela.core.TypeId {
+    let ev = l.sh.core.takes_ev(f)
+    let params: Vec<emela.core.TypeId> = []
+    let count = l.sh.core.functions[f.index()].params.len() - (if ev { 1 } else { 0 })
+    for i in 0..count {
+        let p = l.sh.core.functions[f.index()].params[i]
+        params.push(l.sh.core.locals[p.index()].ty)
+    }
+    let fn_ty = emela.core.FnType {
+        params
+        ret: l.sh.core.functions[f.index()].ret
+        fails: l.sh.core.functions[f.index()].fails
+        suspends: l.sh.core.functions[f.index()].suspends
+        ev
+        uses: ev
+        sets: .None
+    }
+    l.intern(.Fn(fn_ty))
+}
+
+pub fn Lower.call(mut l: Lower, callee: emela.core.Callee, args: [emela.core.Expr], suspends: bool) -> Val fails { Div } {
+    let (c, ret, fails): (emela.lir.Callee, emela.core.TypeId, bool) = match callee {
+        .Direct { f, .. } => {
+            let ret = l.sh.core.functions[f.index()].ret
+            let fails = l.sh.core.functions[f.index()].fails
+            (.Direct(l.sh.fn_map[f.index()]), ret, fails)
+        }
+        .Indirect(x) => {
+            let v = l.expr(x)?
+            let t: emela.core.Type = l.ty(v.ty).to_owned()
+            let .Fn(ft) = t else {
+                l.error("a call of a value that is not a function")
+                return Val { op: .None, ty: emela.core.TypeId.UNIT }
+            }
+            let cv = l.must_var(v, "a function value")
+            (.Indirect(cv), ft.ret, ft.fails)
+        }
+        .Op { handler, effect, op, ty_args } => {
+            let v = l.expr(handler)?
+            let h = l.must_var(v, "a handler")
+            let ret0 = l.sh.core.effects[effect.index()].ops[op].ret
+            let fails = l.sh.core.effects[effect.index()].ops[op].fails
+            let ret = l.subst(ret0, ty_args)
+            (.Op { handler: h, effect, op }, ret, fails)
+        }
+    }
+    // The operation's own type parameters (Scope's `fork[A]`) are boxed (`Any`): a child
+    // function whose value is not a reference is wrapped to box it.
+    let generic: Option<Vec<emela.core.TypeId>> = match c {
+        .Op { effect, op, .. } => {
+            if l.sh.core.effects[effect.index()].ops[op].type_params > 0 {
+                .Some(l.sh.core.effects[effect.index()].ops[op].params.clone())
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+    let ops: Vec<emela.lir.Operand> = []
+    for i in 0..args.len() {
+        let v = l.expr(args[i])?
+        let vty = v.ty
+        let boxed: Option<emela.core.TypeId> = match generic {
+            .Some(ps) => ps.get_cloned(i)
+            .None => .None
+        }
+        match move v.op {
+            .Some(.Var(x)) => {
+                match boxed {
+                    .Some(param) => ops.push(.Var(l.box_result(x, vty, param)))
+                    .None => ops.push(.Var(x))
+                }
+            }
+            .Some(o) => ops.push(o)
+            .None => {}
+        }
+    }
+    let on_fail: Option<emela.lir.OnFail> = if fails { .Some(l.on_fail()) } else { .None }
+    l.emit(ret, .Call { callee: c, args: ops, suspends, on_fail })?
+}
+
+/// The function value `f` (of type `ty`) passed where the parameter type `param` returns a type
+/// parameter of the operation (`Any`, a box): `f` itself if it returns a reference, otherwise a
+/// closure that calls it and boxes its value. A value without representation becomes an empty
+/// string (any reference does: nothing reads it).
+priv fn Lower.box_result(mut l: Lower, f: emela.lir.VarId, ty: emela.core.TypeId, param: emela.core.TypeId) -> emela.lir.VarId {
+    let t1: emela.core.Type = l.ty(ty).to_owned()
+    let t2: emela.core.Type = l.ty(param).to_owned()
+    let .Fn(ft) = t1 else { return f }
+    let .Fn(pt) = t2 else { return f }
+    let returns_param = l.ty(pt.ret) is .Param(_)
+    if !returns_param || l.repr(ft.ret) == .Ref {
+        return f
+    }
+    let saved_fail = std.mem.replace(mut l.fail, [])
+    let saved_fails = std.mem.replace(mut l.fails, ft.fails)
+    let params: Vec<emela.lir.VarId> = []
+    for p in ft.params {
+        if l.new_var("x", p) is .Some(x) {
+            params.push(x)
+        }
+    }
+    if ft.ev {
+        params.push(l.var("ev", emela.core.TypeId.EVIDENCE))
+    }
+    l.open()
+    let on_fail: Option<emela.lir.OnFail> = if ft.fails { .Some(l.on_fail()) } else { .None }
+    let args: Vec<emela.lir.Operand> = []
+    for p in params {
+        args.push(.Var(p))
+    }
+    let r = l.let_("r", ft.ret, .Call { callee: .Indirect(f), args, suspends: ft.suspends, on_fail })
+    let value: emela.lir.Operand = match r {
+        .Some(x) => .Var(l.assign("a", emela.core.TypeId.ANY, .Coerce(x)))
+        .None => .Const(.String(""))
+    }
+    let never = l.ty(ft.ret) is .Never
+    if never {
+        l.term(.Unreachable)
+    } else {
+        l.term(.Return(.Some(value)))
+    }
+    let body = l.close()
+    l.fail = saved_fail
+    l.fails = saved_fails
+    let suspends = ft.suspends
+    let boxed_ty = l.intern(.Fn(emela.core.FnType { ret: emela.core.TypeId.ANY, ..ft }))
+    let dst = l.var("f", boxed_ty)
+    l.push(.Let {
+        dst: .Some(dst)
+        value: .Closure(emela.lir.Closure { params, captures: [], body, suspends })
+        on_defect: .None
+        on_suspend: .None
+    })
+    dst
+}
+
+pub fn Lower.builtin(mut l: Lower, op: emela.core.Builtin, ty_args: [emela.core.TypeId], args: [emela.core.Expr]) -> Val fails { Div } {
+    match op {
+        .Dbg => {
+            let v = l.expr(args[0])?
+            let shown = l.show(ty_args[0], v.op.clone())
+            let _ = l.let_(TMP, emela.core.TypeId.UNIT, .Runtime { op: .DebugPrint, args: [shown] })
+            v
+        }
+        .DebugPrint => {
+            let v = l.expr(args[0])?
+            let text = v.op ?? .Const(.String(""))
+            let _ = l.let_(TMP, emela.core.TypeId.UNIT, .Runtime { op: .DebugPrint, args: [text] })
+            Val { op: .None, ty: emela.core.TypeId.UNIT }
+        }
+        .Inspect => {
+            let v = l.expr(args[0])?
+            let shown = l.show(ty_args[0], v.op)
+            Val { op: .Some(shown), ty: emela.core.TypeId.STRING }
+        }
+        .Panic => {
+            let v = l.expr(args[0])?
+            let msg = v.op ?? .Const(.String(""))
+            l.term(.Defect(msg, .None))
+            fail Div {}
+        }
+        .Todo => {
+            l.term(.Defect(.Const(.String("not yet implemented")), .None))
+            fail Div {}
+        }
+        .AssertFail => {
+            let v = l.expr(args[0])?
+            let msg = v.op ?? .Const(.String(""))
+            // Invalid IR: the location of an assert is not a string literal.
+            let .Lit(.String(at)) = args[1] else {
+                assert false
+                fail Div {}
+            }
+            l.term(.Defect(msg, .Some(at.clone())))
+            fail Div {}
+        }
+        .ShowString => {
+            let v = l.expr(args[0])?
+            let shown = l.show(emela.core.TypeId.STRING, v.op)
+            l.val(.Some(shown), emela.core.TypeId.STRING)?
+        }
+        .ShowNested => {
+            // Monomorphization replaces String.show_nested.
+            assert false
+            fail Div {}
+        }
+        .CellNew | .CellGet | .CellSet => {
+            // A cell is a container: its `()` contents keep a slot.
+            let ops = l.slots(args)?
+            let content = ty_args[0]
+            let ty: emela.core.TypeId = match op {
+                .CellNew => l.intern(.Cell(content))
+                .CellGet => content
+                _ => emela.core.TypeId.UNIT
+            }
+            l.emit(ty, .Builtin { op, args: ops })?
+        }
+        _ => {
+            let ops: Vec<emela.lir.Operand> = []
+            for a in args {
+                let v = l.expr(a)?
+                if v.op is .Some(o) {
+                    ops.push(o.clone())
+                }
+            }
+            let ty = l.sig_type(op.info().ret, ty_args)
+            l.emit(ty, .Builtin { op, args: ops })?
+        }
+    }
+}
+
+priv fn Lower.sig_type(mut l: Lower, sig: emela.core.Sig, ty_args: [emela.core.TypeId]) -> emela.core.TypeId {
+    match sig {
+        .Int => emela.core.TypeId.INT
+        .Int64 => emela.core.TypeId.INT64
+        .UInt8 => emela.core.TypeId.UINT8
+        .UInt => emela.core.TypeId.UINT
+        .UInt64 => emela.core.TypeId.UINT64
+        .Float => emela.core.TypeId.FLOAT
+        .Bool => emela.core.TypeId.BOOL
+        .String => emela.core.TypeId.STRING
+        .Bytes => emela.core.TypeId.BYTES
+        .Array(t) => {
+            let e = l.sig_type(t, ty_args)
+            l.intern(.Array(e))
+        }
+        .Unit => emela.core.TypeId.UNIT
+        .Never => emela.core.TypeId.NEVER
+        .List(t) => {
+            let e = l.sig_type(t, ty_args)
+            l.intern(.List(e))
+        }
+        .Option(t) => {
+            let e = l.sig_type(t, ty_args)
+            let option = l.sh.core.option_enum()
+            l.intern(.Enum(option, [e]))
+        }
+        .Param(i) => if i.to_u64() < ty_args.len() { ty_args[i.to_u64()] } else { emela.core.TypeId.ANY }
+    }
+}
+
+pub fn Lower.binary(mut l: Lower, op: emela.core.BinOp, ty: emela.core.OpTy, lhs: emela.core.Expr, rhs: emela.core.Expr) -> Val fails { Div } {
+    if op is .And | .Or {
+        let a = l.expr(lhs)?
+        let cond = a.op ?? .Const(.Bool(false))
+        let short = emela.lir.Operand.Const(.Bool(op == .Or))
+        let (right, _) = l.branch(rhs)
+        l.open()
+        l.term(.Yield(.Some(short)))
+        let shorted = l.close()
+        let (then, else_) = if op == .And { (right, shorted) } else { (shorted, right) }
+        let dst = l.var(TMP, emela.core.TypeId.BOOL)
+        l.push(.If { dst: .Some(dst), cond, then, else_ })
+        return l.val(.Some(.Var(dst)), emela.core.TypeId.BOOL)?
+    }
+    let a = l.expr(lhs)?
+    let b = l.expr(rhs)?
+    let (o, t) = l.binop(op, ty, a, b)
+    l.val(.Some(o), t)?
+}
+
+/// A binary operation other than `&&` / `||` on converted operands, and its type.
+pub fn Lower.binop(mut l: Lower, op: emela.core.BinOp, ty: emela.core.OpTy, a: Val, b: Val) -> (emela.lir.Operand, emela.core.TypeId) {
+    let zero = emela.lir.Operand.Const(.Int(0))
+    let x = a.op.clone() ?? zero.clone()
+    let y = b.op.clone() ?? zero
+    if ty == .Structural {
+        let eq = l.eq(a.ty, a.op.clone(), b.op.clone())
+        let r: emela.lir.Operand = match op {
+            .Eq => eq
+            _ => .Var(l.assign(TMP, emela.core.TypeId.BOOL, .Prim { op: .Not, ty: .I32, args: [eq] }))
+        }
+        return (r, emela.core.TypeId.BOOL)
+    }
+    let prim: emela.lir.PrimOp = match op {
+        .Add => .Add
+        .Sub => .Sub
+        .Mul => .Mul
+        .Div => .Div
+        .Rem => .Rem
+        .Eq => .Eq
+        .Ne => .Ne
+        .Lt => .Lt
+        .Le => .Le
+        .Gt => .Gt
+        .Ge => .Ge
+        .And | .Or => {
+            // Short-circuiting operators are branches.
+            assert false
+            .Add
+        }
+    }
+    let rty = if prim.is_comparison() { emela.core.TypeId.BOOL } else { a.ty }
+    let v = l.assign(TMP, rty, .Prim { op: prim, ty: emela.lir.from_core.value.prim_ty(ty), args: [x, y] })
+    (.Var(v), rty)
+}
+
+pub fn Lower.lambda(mut l: Lower, params: [emela.core.Local], ty: emela.core.TypeId, body: emela.core.Expr) -> Val {
+    let t: emela.core.Type = l.ty(ty).to_owned()
+    let .Fn(ft) = t else {
+        l.error("a lambda whose type is not a function type")
+        return Val { op: .None, ty: emela.core.TypeId.UNIT }
+    }
+    // A closure body has its own failure target.
+    let saved_fail = std.mem.replace(mut l.fail, [])
+    let saved_fails = std.mem.replace(mut l.fails, ft.fails)
+    let ps: Vec<emela.lir.VarId> = []
+    for p in params {
+        if l.local_var(p) is .Some(v) {
+            ps.push(v)
+        }
+    }
+    l.open()
+    match (try l.expr(body)) {
+        .Ok(v) => l.term(.Return(v.op))
+        .Err(_) => {}
+    }
+    let b = l.close()
+    l.fail = saved_fail
+    l.fails = saved_fails
+    let dst = l.var("f", ty)
+    // A closure whose type says it may suspend is made suspending even if its body does not:
+    // calls of a function value follow its type.
+    l.push(.Let {
+        dst: .Some(dst)
+        value: .Closure(emela.lir.Closure { params: ps, captures: [], body: b, suspends: ft.suspends })
+        on_defect: .None
+        on_suspend: .None
+    })
+    Val { op: .Some(.Var(dst)), ty }
+}
+
+pub fn Lower.handler(mut l: Lower, name: str, effect: emela.core.EffectId, ops: [emela.core.Expr]) -> Val fails { Div } {
+    let vs: Vec<emela.lir.VarId> = []
+    for op in ops {
+        let v = l.expr(op)?
+        vs.push(l.must_var(v, "an operation's implementation"))
+    }
+    let ty = l.intern(.Handler(effect))
+    l.emit(ty, .Handler { name: name.clone(), effect, ops: vs })?
+}
+
+pub fn Lower.fiber(mut l: Lower, op: emela.core.FiberOp, args: [emela.core.Expr]) -> Val fails { Div } {
+    let ops: Vec<emela.lir.Operand> = []
+    let first: Option<emela.core.TypeId> = .None
+    for a in args {
+        let v = l.expr(a)?
+        if first.is_none() {
+            first = .Some(v.ty)
+        }
+        ops.push(v.op ?? .Const(.Unit))
+    }
+    let ty = l.fiber_result(op, first)
+    // The `fails` of a scope and of `Cause.raise` over-approximates a set type argument that
+    // monomorphisation made empty. When their failure would leave a body that cannot fail,
+    // the types say it cannot fail (the raised cause is then a `Cause[{}]`).
+    let cannot_fail = !l.fails && l.fail.is_empty()
+    let o: emela.core.FiberOp = match op {
+        .Scope { fails: true, background } if cannot_fail => .Scope { fails: false, background }
+        .CauseRaise { fails: true } if cannot_fail => .CauseRaise { fails: false }
+        other => other
+    }
+    let on_fail: Option<emela.lir.OnFail> = if o.fails() { .Some(l.on_fail()) } else { .None }
+    l.emit(ty, .Fiber { op: o, args: ops, on_fail })?
+}
+
+/// The type of a concurrency operation (`Typer.fiber_result`). `first` is the type of its first
+/// argument.
+priv fn Lower.fiber_result(mut l: Lower, op: emela.core.FiberOp, first: Option<emela.core.TypeId>) -> emela.core.TypeId {
+    let arg = first ?? emela.core.TypeId.ANY
+    match op {
+        .Scope { .. } => emela.lir.from_core.value.fn_ret(l, arg)
+        .Fork | .Deferred | .Semaphore | .Queue => emela.core.TypeId.ANY
+        .Join | .DeferredAwait => emela.lir.from_core.value.enum_arg(l, arg)
+        .Attempt { exit, .. } => {
+            let a = emela.lir.from_core.value.fn_ret(l, arg)
+            emela.lir.from_core.value.exit_type(mut l, exit, a)
+        }
+        .Acquire | .Release | .Close => emela.core.TypeId.UNIT
+        .Complete | .TryAcquire | .Offer | .TryOffer => emela.core.TypeId.BOOL
+        .Available | .Size => emela.core.TypeId.INT
+        .Poll | .Take | .QueuePoll => {
+            let a = emela.lir.from_core.value.enum_arg(l, arg)
+            let option = l.sh.core.option_enum()
+            l.intern(.Enum(option, [a]))
+        }
+        .CauseKind { kind } => {
+            let n = l.sh.core.enums[kind.index()].params
+            let args: Vec<emela.core.TypeId> = []
+            for _ in 0..n {
+                args.push(emela.core.TypeId.UNIT)
+            }
+            l.intern(.Enum(kind, args))
+        }
+        .CauseToString => emela.core.TypeId.STRING
+        .CauseRaise { .. } => emela.core.TypeId.NEVER
+    }
+}

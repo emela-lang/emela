@@ -1,0 +1,154 @@
+/// Capture lists of closures, computed after a function is built.
+///
+/// A closure captures the variables its body uses but does not define, in first-use order. A
+/// nested closure is done first, and its captures count as uses in the enclosing body, so a
+/// closure between a variable's definition and its use captures it too (as the verifier wants).
+namespace emela.lir.from_core.captures
+
+/// Fills in `Closure.captures` of every closure of the function.
+pub fn fill(mut f: emela.lir.Function) {
+    let .Some(body) = f.body else {
+        return
+    }
+    let found: Vec<(emela.lir.StmtId, Vec<emela.lir.VarId>)> = []
+    let body_uses = Uses.new()
+    seq(f, body, mut body_uses, mut found)
+    for entry in move found {
+        let (stmt, captures) = entry
+        let s = f.take_stmt(stmt)
+        let rebuilt: emela.lir.Stmt = match move s {
+            .Let { dst, value, on_defect, on_suspend } => {
+                let v: emela.lir.Value = match move value {
+                    .Closure(c) => .Closure(emela.lir.Closure { captures, ..c })
+                    other => other
+                }
+                emela.lir.Stmt.Let { dst, value: v, on_defect, on_suspend }
+            }
+            other => other
+        }
+        f.set_stmt(stmt, rebuilt)
+    }
+}
+
+/// The variables a body defines and uses (each once, in first-use order). (The sets are
+/// `FxHashSet`s in Rust; only asked for membership.)
+priv struct Uses {
+    defined: Set<emela.lir.VarId>
+    seen: Set<emela.lir.VarId>
+    used: Vec<emela.lir.VarId>
+}
+
+priv fn Uses.new() -> Uses {
+    Uses { defined: Set.new(), seen: Set.new(), used: [] }
+}
+
+priv fn Uses.use_(mut u: Uses, v: emela.lir.VarId) {
+    if u.seen.insert(v) {
+        u.used.push(v)
+    }
+}
+
+priv fn Uses.operand(mut u: Uses, o: emela.lir.Operand) {
+    if o is .Var(v) {
+        u.use_(v)
+    }
+}
+
+/// Rust's `define` with an `Option` (a statement's destination).
+priv fn Uses.define(mut u: Uses, v: Option<emela.lir.VarId>) {
+    if v is .Some(x) {
+        let _ = u.defined.insert(x)
+    }
+}
+
+/// Rust's `define` with a list (parameters, loop variables).
+priv fn Uses.define_all(mut u: Uses, vs: [emela.lir.VarId]) {
+    for v in vs {
+        let _ = u.defined.insert(v)
+    }
+}
+
+/// The variables used but not defined, in first-use order: the captures of a closure body.
+priv fn Uses.free(u: Uses) -> Vec<emela.lir.VarId> {
+    let out: Vec<emela.lir.VarId> = []
+    for v in u.used {
+        if !u.defined.contains(v) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+priv fn seq(f: emela.lir.Function, id: emela.lir.SeqId, mut uses: Uses, mut found: Vec<(emela.lir.StmtId, Vec<emela.lir.VarId>)>) {
+    let s = f.seqs[id.index()]
+    for stmt in s.stmts {
+        match f.stmts[stmt.index()] {
+            .Let { dst, value, .. } => {
+                if value is .Closure(c) {
+                    let inner = Uses.new()
+                    inner.define_all(c.params)
+                    seq(f, c.body, mut inner, mut found)
+                    let captures = inner.free()
+                    for v in captures {
+                        uses.use_(v)
+                    }
+                    found.push((stmt, captures))
+                } else {
+                    value.for_each_var { v => uses.use_(v) }
+                }
+                uses.define(dst)
+            }
+            .If { dst, cond, then, else_ } => {
+                uses.operand(cond)
+                seq(f, then, mut uses, mut found)
+                seq(f, else_, mut uses, mut found)
+                uses.define(dst)
+            }
+            .Switch { dst, on, cases, default } => {
+                let v: emela.lir.VarId = match on {
+                    .Tag(x) | .Lit(x) => x
+                }
+                uses.use_(v)
+                for c in cases {
+                    seq(f, c.body, mut uses, mut found)
+                }
+                if default is .Some(d) {
+                    seq(f, d, mut uses, mut found)
+                }
+                uses.define(dst)
+            }
+            .Loop { dst, vars, inits, body } => {
+                for o in inits {
+                    uses.operand(o)
+                }
+                uses.define_all(vars)
+                seq(f, body, mut uses, mut found)
+                uses.define(dst)
+            }
+            .Block { dst, body, .. } => {
+                seq(f, body, mut uses, mut found)
+                uses.define(dst)
+            }
+            .Dup(v) | .Drop(v) => uses.use_(v)
+            .Protect { dst, body, cleanup } => {
+                seq(f, body, mut uses, mut found)
+                seq(f, cleanup, mut uses, mut found)
+                uses.define(dst)
+            }
+        }
+    }
+    match s.term {
+        .Yield(v) | .Return(v) | .Break { value: v, .. } => {
+            if v is .Some(o) {
+                uses.operand(o)
+            }
+        }
+        .Fail(o) | .Defect(o, _) => uses.operand(o)
+        .Recur(args) => {
+            for o in args {
+                uses.operand(o)
+            }
+        }
+        .Unwind | .Unreachable => {}
+    }
+}

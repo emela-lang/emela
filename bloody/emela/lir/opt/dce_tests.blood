@@ -1,0 +1,73 @@
+/// The tests of `opt/dce.rs`.
+namespace emela.lir.opt.dce
+
+/// A module with one function, at `stage`.
+priv fn module(stage: emela.lir.Stage) -> (emela.lir.Module, emela.lir.FnId) {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.assign("x", emela.core.TypeId.INT, .Const(.Int(1)))
+    b.term(.Return(.Some(.Var(x))))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core)
+    let id = m.add(f)
+    m.stage = stage
+    (m, id)
+}
+
+/// A primitive operation of two `i32` constants.
+priv fn prim(op: emela.lir.PrimOp) -> emela.lir.Value {
+    .Prim { op, ty: .I32, args: [.Const(.Int(1)), .Const(.Int(2))] }
+}
+
+/// Before the Heap IR the analysis answers `Unknown`: the pass changes nothing and reports one
+/// deopt per function, rather than reading `Unknown` as "not live".
+test "unknown_liveness_deopts_the_whole_function" {
+    let (m, _) = module(.Flow)
+    let before = emela.lir.dump(m)
+    let stats = run(mut m)
+    assert stats.dce == 0
+    assert stats.dce_deopts == 1
+    assert emela.lir.dump(m) == before
+}
+
+/// Only constants and safe primitive operations are pure; every other value is kept.
+test "only_constants_and_safe_primitives_are_pure" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "g")
+    let p = b.var("p", emela.core.TypeId.INT)
+    b.term(.Return(.Some(.Var(p))))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core)
+    let _ = m.add(f)
+    assert is_pure_value(m, .Const(.Int(1)))
+    assert is_pure_value(m, prim(.Add))
+    assert !is_pure_value(m, prim(.Div))
+    assert !is_pure_value(m, prim(.Rem))
+    assert !is_pure_value(m, .Tuple([.Const(.Int(1))]))
+    assert !is_pure_value(m, .List { elems: [.Const(.Int(1))], tail: .None })
+    assert !is_pure_value(m, .Builtin { op: .StringLength, args: [.Const(.String("x"))] })
+    assert !is_pure_value(m, .Runtime { op: .DebugPrint, args: [.Const(.String("x"))] })
+    assert !is_pure_value(m, .Call { callee: .Indirect(p), args: [], suspends: false, on_fail: .None })
+}
+
+/// A dead reference is kept: the pass has no ownership proof for it.
+test "a_dead_reference_is_kept" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "ref")
+    b.set_ret(emela.core.TypeId.INT)
+    let s = b.var("s", emela.core.TypeId.STRING)
+    let stmt = b.stmt(.Let { dst: .Some(s), value: .Const(.String("dead")), on_defect: .None, on_suspend: .None })
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core)
+    let id = m.add(f)
+    m.stage = .RefCounted
+    let .Known(sets) = emela.lir.opt.analysis.liveness.analyze(m) else {
+        // Liveness is unknown at the Heap IR.
+        assert false
+        return
+    }
+    let uses: Map<emela.lir.VarId, u32> = Map.new()
+    assert !removable(m, m.functions[id.index()], id, sets, stmt, uses)
+}

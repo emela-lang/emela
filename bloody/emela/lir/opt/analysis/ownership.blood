@@ -1,0 +1,595 @@
+/// Ownership facts: which references are known to be uniquely owned (reference count one).
+///
+/// # Contract
+///
+/// ```text
+/// Analysis ID: AnalysisId.Ownership
+/// Domain / lattice: for each function, for each `let` statement, a fact per counted variable
+///                   after the statement. `Known(true)` means the variable owns the only reference
+///                   to its value; `Known(false)` means it is provably not the only owner (it is a
+///                   view, a second binding, or some use takes or duplicates the reference);
+///                   a variable without an entry is `Unknown`, the top element.
+/// Transfer: forward over the control flow, derived from the reference counting pass
+///           (`heap.rc`). A destination is `Known(true)` when its value makes a new reference
+///           (`make`, `list`, `tuple`, `make_closure`) and it is not a view and no frame saves it.
+///           A view (`field`, `tuple_get`, `list_head`, `list_tail`, `env_get`, `ev_lookup`,
+///           `as_error`, `coerce` of a `ref`, the bases `heap.rc.Bases` records) is
+///           `Known(false)`: its value lives in its base, and the counting pass gives it a `dup`
+///           when it is live after the statement. A `dup`, a `drop`, a consuming use (a call, a
+///           container, a capture, an evidence table, a handler, `Array.set`, `defect_resume`, a
+///           yielded/broken/recurred/returned/failed value), a saved variable and the base of a
+///           second binding are `Known(false)`. A builtin or concurrency operation may store an
+///           argument, so its arguments are `Known(false)` as well; a primitive operation reads. A
+///           direct call borrows an argument at a position whose callee parameter the borrow
+///           analysis proves borrowable; the reference then stays with the caller. Everything
+///           else (a parameter, a call result, a compound statement's result) is `Unknown`
+///           unless proven otherwise. Joins intersect the `Known(true)` facts and union the
+///           `Known(false)` ones; a loop iterates to a fixpoint. A variable is uniquely owned only
+///           while no other live variable may alias it. The analysis is defined where B4 liveness
+///           is, and reads whether a view is live after its own definition (the counting pass then
+///           gives it the `dup` that shares the value) from the uses of the destination, because
+///           `liveness.live_after` excludes a statement's own destination by design. The
+///           `as_error` and `coerce` views share the base's own reference, not an inner one.
+/// Soundness: `Known(true)` means reference count one on every path to that point, so mutating or
+///            reusing the value in place is not observable. The analysis never claims uniqueness
+///            for a value that may be shared, and it never claims it for a value it cannot follow.
+/// Deopt (unknown): a consumer that gets `Unknown` does not reuse the constructor, mutate in place
+///                  or remove the copy. It must not read `Unknown` as "uniquely owned"; the deopt
+///                  rule is "no answer means no change". `Known(false)` is also a deopt, not an
+///                  error: it says only that uniqueness is disproved.
+/// Consumers: Perceus reuse / FBIP (C4/PR-042), in-place array and record updates, and the
+///            `Array.set` decision. Borrow inference (C2/PR-026) reads the borrow facts this
+///            analysis uses, not the ownership set.
+/// ```
+///
+/// # Stage
+///
+/// The facts are computed where liveness is defined, `Stage.DefectsExplicit` and later, and they
+/// use `liveness` and `borrow`. Before that stage the answer is `Unknown` (no liveness: a `protect`
+/// cleanup is not modelled). At `Stage.RefCounted` the explicit `dup`/`drop` are read as facts
+/// about the reference, so the analysis agrees with the verifier's balance on those stages too.
+///
+/// # Consumer
+///
+/// `emela.lir.opt.reuse` (C4/PR-042) reads the facts and accepts only a candidate the analysis does
+/// not call `Known(false)`, together with its own exact one-use proof. The analysis is computed
+/// after reference counting, so the explicit `dup` and `drop` are facts about the reference it
+/// sees.
+///
+/// # Types
+///
+/// The Rust type aliases `StatementFacts` (`FxHashMap<VarId, Fact<bool>>`) and `UniqueRefs`
+/// (`FxHashMap<FnId, FxHashMap<StmtId, StatementFacts>>`) are written out at each use: Blood has no
+/// plain type aliases. The facts are only looked up and compared (order-independently), so the
+/// order of the maps is not observable.
+///
+/// # Status
+///
+/// B6/PR-024: implemented behind the B0/PR-002 API.
+namespace emela.lir.opt.analysis.ownership
+
+/// The ownership fact of `v` after the `let` `s` of `f`.
+///
+/// `Fact.Unknown` means the analysis has no answer (the statement is not a keyed `let`, or the
+/// variable was not followed); a consumer must deopt, not read it as "not unique".
+pub fn unique_after(refs: Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>, f: emela.lir.FnId, s: emela.lir.StmtId, v: emela.lir.VarId) -> emela.lir.opt.analysis.Fact<bool> {
+    let .Some(facts) = facts_after(refs, f, s) else { return .Unknown }
+    facts.get_cloned(v) ?? .Unknown
+}
+
+/// The facts after the `let` `s` of `f`, or `.None` if the statement is not keyed.
+pub fn facts_after(refs: Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>, f: emela.lir.FnId, s: emela.lir.StmtId) -> Option<view Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>> from { refs } {
+    let .Some(by_stmt) = refs.get_view(f) else { return .None }
+    by_stmt.get_view(s)
+}
+
+/// The uniquely owned references of `m`, or `Unknown` (see the module contract).
+pub fn analyze(m: emela.lir.Module) -> emela.lir.opt.analysis.Fact<Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>> {
+    // The ownership facts are defined where liveness is: before `DefectsExplicit` a `protect`
+    // cleanup can be reached through an exit the liveness walk does not model, so neither analysis
+    // guesses.
+    if emela.lir.opt.analysis.liveness.analyze(m).is_unknown() {
+        return .Unknown
+    }
+    let .Known(borrows) = emela.lir.opt.analysis.borrow.analyze(m) else { return .Unknown }
+    let refs: Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>> = Map.new()
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        if f.body.is_none() {
+            continue
+        }
+        let id = emela.lir.FnId.from_index(i)
+        refs.insert(id, function_facts(m, id, f, borrows))
+    }
+    .Known(refs)
+}
+
+// The forward dataflow.
+//
+// A node is the point before a statement or before a sequence's terminator. The state maps the
+// counted variables the analysis follows to a two-valued fact; a variable without an entry is
+// unknown. The join is "the variable is unique only if every predecessor says so, and not unique
+// if any predecessor says so".
+
+/// A program point of one function.
+@derive(Copy, Eq, Hash)
+priv enum Node {
+    /// Before statement `index` of the sequence.
+    Stmt { seq: emela.lir.SeqId, index: u64 }
+    /// Before the terminator of the sequence.
+    Term(emela.lir.SeqId)
+}
+
+priv fn entry_of(f: emela.lir.Function, id: emela.lir.SeqId) -> Node {
+    if f.seqs[id.index()].stmts.is_empty() {
+        .Term(id)
+    } else {
+        .Stmt { seq: id, index: 0 }
+    }
+}
+
+priv struct Cfg {
+    /// The successors of each point, in a deterministic order.
+    succ: Map<Node, Vec<Node>>
+    /// The innermost loop's variables for each sequence, for `Term.Recur`.
+    loop_vars: Map<emela.lir.SeqId, Vec<emela.lir.VarId>>
+    /// Where a `Term.Break` to a label continues.
+    label_exit: Map<emela.lir.LabelId, Option<Node>>
+}
+
+/// The innermost loop around a sequence: its body's entry and its variables.
+priv struct LoopCx {
+    head: Node
+    vars: Vec<emela.lir.VarId>
+}
+
+priv fn next_node(f: emela.lir.Function, id: emela.lir.SeqId, i: u64) -> Node {
+    if i + 1 < f.seqs[id.index()].stmts.len() {
+        .Stmt { seq: id, index: i + 1 }
+    } else {
+        .Term(id)
+    }
+}
+
+/// Builds the points of `id`, whose normal yield continues at `after` and whose `recur` targets
+/// `loop_` (the innermost loop's body entry and variables).
+///
+/// The Rust builder struct borrows the function; here the function is a parameter and the graph
+/// being built is `mut cfg`.
+priv fn build(mut cfg: Cfg, f: emela.lir.Function, id: emela.lir.SeqId, after: Option<Node>, loop_: Option<LoopCx>) {
+    if loop_ is .Some(l) {
+        cfg.loop_vars.insert(id, l.vars.clone())
+    }
+    let len = f.seqs[id.index()].stmts.len()
+    for i in 0..len {
+        let sid = f.seqs[id.index()].stmts[i]
+        let node = Node.Stmt { seq: id, index: i }
+        let next = next_node(f, id, i)
+        let out: Vec<Node> = []
+        match f.stmts[sid.index()] {
+            .Let { value, on_defect, .. } => {
+                out.push(next)
+                if on_defect is .Some(landing) {
+                    build(mut cfg, f, landing, .None, loop_)
+                    out.push(entry_of(f, landing))
+                }
+                let fail: Option<emela.lir.SeqId> = match value {
+                    .Call { on_fail: .Some(.Handle { body, .. }), .. } | .Fiber { on_fail: .Some(.Handle { body, .. }), .. } => .Some(body)
+                    _ => .None
+                }
+                if fail is .Some(body) {
+                    build(mut cfg, f, body, .None, loop_)
+                    out.push(entry_of(f, body))
+                }
+            }
+            .If { then, else_, .. } => {
+                build(mut cfg, f, then, .Some(next), loop_)
+                build(mut cfg, f, else_, .Some(next), loop_)
+                out.push(entry_of(f, then))
+                out.push(entry_of(f, else_))
+            }
+            .Switch { cases, default, .. } => {
+                for case in cases {
+                    build(mut cfg, f, case.body, .Some(next), loop_)
+                    out.push(entry_of(f, case.body))
+                }
+                if default is .Some(d) {
+                    build(mut cfg, f, d, .Some(next), loop_)
+                    out.push(entry_of(f, d))
+                }
+            }
+            .Loop { vars, body, .. } => {
+                let head = entry_of(f, body)
+                build(mut cfg, f, body, .Some(next), .Some(LoopCx { head, vars: vars.clone() }))
+                out.push(head)
+            }
+            .Block { label, body, .. } => {
+                cfg.label_exit.insert(label, .Some(next))
+                build(mut cfg, f, body, .Some(next), loop_)
+                out.push(entry_of(f, body))
+            }
+            .Protect { body, cleanup, .. } => {
+                // Not present from `DefectsExplicit` on; built for completeness.
+                let cleanup_entry = entry_of(f, cleanup)
+                build(mut cfg, f, body, .Some(cleanup_entry), loop_)
+                build(mut cfg, f, cleanup, after, loop_)
+                out.push(entry_of(f, body))
+            }
+            .Dup(_) | .Drop(_) => out.push(next)
+        }
+        cfg.succ.insert(node, out)
+    }
+
+    let out: Vec<Node> = []
+    match f.seqs[id.index()].term {
+        .Yield(_) => {
+            if after is .Some(a) {
+                out.push(a)
+            }
+        }
+        .Break { label, .. } => {
+            if cfg.label_exit.get_cloned(label) is .Some(.Some(exit)) {
+                out.push(exit)
+            }
+        }
+        .Recur(_) => {
+            if loop_ is .Some(l) {
+                out.push(l.head)
+            }
+        }
+        .Return(_) | .Fail(_) | .Defect(_, _) | .Unwind | .Unreachable => {}
+    }
+    cfg.succ.insert(Node.Term(id), out)
+}
+
+/// The per-function facts, from the function's entry to a fixpoint over the control-flow graph.
+///
+/// The worklist is first-in first-out (a `VecDeque` in Rust): a `Vec` with a read position.
+priv fn function_facts(m: emela.lir.Module, f_id: emela.lir.FnId, f: emela.lir.Function, borrows: emela.lir.opt.analysis.borrow.BorrowFacts) -> Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>> {
+    let facts: Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>> = Map.new()
+    let .Some(body) = f.body else { return facts }
+    let used = uses_of(f)
+    let cfg = Cfg { succ: Map.new(), loop_vars: Map.new(), label_exit: Map.new() }
+    build(mut cfg, f, body, .None, .None)
+
+    let entry: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>> = Map.new()
+    for index in 0..f.params.len() {
+        let p = f.params[index]
+        if !emela.lir.heap.rc.counted(f, p) {
+            continue
+        }
+        // The environment parameter of a lifted function is borrowed by the caller, unless a frame
+        // may keep it (`owned_borrowed`); reference counting then dups it at the start, so it is
+        // not the only owner either way. Any other parameter is kept by the caller when the borrow
+        // analysis proves the callee may borrow it; an owned parameter may or may not have been
+        // duplicated at the call site, so its uniqueness is not known.
+        let env = index == 0 && f.env.is_some()
+        let borrowed = borrows.borrowed(f_id, index) == emela.lir.opt.analysis.Fact.Known(true)
+        if env || borrowed {
+            entry.insert(p, .Known(false))
+        }
+    }
+
+    let start = entry_of(f, body)
+    let states: Map<Node, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>> = Map.new()
+    states.insert(start, entry)
+    let work: Vec<Node> = [start]
+    let head: u64 = 0
+    let bound = (f.vars.len() + 1) * (f.stmts.len() + 1) * 3 + 1
+    let steps: u64 = 0
+    while head < work.len() {
+        let node = work[head]
+        head += 1
+        steps += 1
+        // The ownership analysis converges.
+        assert steps <= bound
+        let state = states.get_cloned(node) ?? Map.new()
+        let out = match node {
+            .Stmt { seq, index } => {
+                let sid = f.seqs[seq.index()].stmts[index]
+                let after = transfer(m, f, borrows, used, sid, state)
+                if f.stmts[sid.index()] is .Let { .. } {
+                    let record = match facts.get_view(sid) {
+                        .Some(old) => join(old, after)
+                        .None => after.clone()
+                    }
+                    facts.insert(sid, record)
+                }
+                after
+            }
+            .Term(seq) => term_transfer(f, cfg, seq, state)
+        }
+        let succs: Vec<Node> = cfg.succ.get_cloned(node) ?? []
+        for succ in succs {
+            let covered = match states.get_view(succ) {
+                .Some(old) => join(old, out)
+                .None => out.clone()
+            }
+            let same = match states.get_view(succ) {
+                .Some(old) => old == covered
+                .None => false
+            }
+            if !same {
+                states.insert(succ, covered)
+                work.push(succ)
+            }
+        }
+    }
+    facts
+}
+
+/// The join of two states: a variable is unique only if both agree, and not unique if either says
+/// so. An absent entry is unknown, so it cannot support a `Known(true)`.
+priv fn join(a: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>, b: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>) -> Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>> {
+    let out: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>> = Map.new()
+    let a_keys = a.keys_view()
+    let a_values = a.values_view()
+    for i in 0..a_keys.len() {
+        let v = a_keys[i]
+        let fa = a_values[i]
+        match b.get_view(v) {
+            .Some(fb) => {
+                let both = fa == emela.lir.opt.analysis.Fact.Known(true) && fb == emela.lir.opt.analysis.Fact.Known(true)
+                out.insert(v, .Known(both))
+            }
+            // true joined with unknown stays unknown; false survives on its own.
+            .None => {
+                if fa == emela.lir.opt.analysis.Fact.Known(false) {
+                    out.insert(v, .Known(false))
+                }
+            }
+        }
+    }
+    let b_keys = b.keys_view()
+    let b_values = b.values_view()
+    for i in 0..b_keys.len() {
+        if !a.contains(b_keys[i]) && b_values[i] == emela.lir.opt.analysis.Fact.Known(false) {
+            out.insert(b_keys[i], .Known(false))
+        }
+    }
+    out
+}
+
+priv fn not_unique(mut state: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>, v: emela.lir.VarId) {
+    state.insert(v, .Known(false))
+}
+
+/// The state after `sid`.
+priv fn transfer(m: emela.lir.Module, f: emela.lir.Function, borrows: emela.lir.opt.analysis.borrow.BorrowFacts, used: Set<emela.lir.VarId>, sid: emela.lir.StmtId, move state: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>) -> Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>> {
+    match f.stmts[sid.index()] {
+        .Let { dst, value, on_suspend, .. } => {
+            apply_uses(m, f, borrows, value, mut state)
+
+            // A `Make` that reuses the block of an old variable consumes it (C4/PR-042): the old
+            // variable owns no reference after it, whatever the analysis proved before.
+            if f.reuse.get_cloned(sid) is .Some(old) && emela.lir.heap.rc.counted(f, old) {
+                not_unique(mut state, old)
+            }
+
+            if dst is .Some(d) && emela.lir.heap.rc.counted(f, d) {
+                let saved = match on_suspend {
+                    .Some(s) => s.saved.contains(d)
+                    .None => false
+                }
+                let view = emela.lir.heap.rc.is_view(f, value)
+                if saved {
+                    state.insert(d, .Known(false))
+                } else if is_fresh(value) && !view {
+                    state.insert(d, .Known(true))
+                } else if view || value is .Const(_) {
+                    state.insert(d, .Known(false))
+                } else {
+                    // A parameter, a call or builtin result, a compound value: not proven.
+                    let _ = state.remove(d)
+                }
+            }
+
+            // A view that is used after its definition gets a `dup` from the counting pass, so the
+            // value it reads has a second reference. A view of an inner reference (`field`,
+            // `list_head`, …) shares that inner value with its base; a view of the same reference
+            // (`coerce`, `as_error`) shares the base's own reference, so the base is not unique.
+            // A view that is never used again is dropped without a `dup` and shares nothing. B4
+            // decides the live variables; this reads the use of the destination from the same
+            // walk, because the liveness sets exclude a statement's own destination.
+            if emela.lir.heap.rc.is_view(f, value) {
+                if emela.lir.heap.rc.view_base(f, value) is .Some(base) {
+                    let dst_used = match dst {
+                        .Some(d) => used.contains(d)
+                        .None => false
+                    }
+                    if emela.lir.heap.rc.counted(f, base) && same_value_view(f, value) && dst_used {
+                        not_unique(mut state, base)
+                    }
+                }
+            }
+
+            // A suspension edge moves the saved variables into a heap frame.
+            if on_suspend is .Some(suspend) {
+                for v in suspend.saved {
+                    if emela.lir.heap.rc.counted(f, v) {
+                        not_unique(mut state, v)
+                    }
+                }
+            }
+        }
+        .If { dst, .. } | .Switch { dst, .. } | .Block { dst, .. } | .Protect { dst, .. } => {
+            if dst is .Some(d) {
+                let _ = state.remove(d)
+            }
+        }
+        .Loop { dst, vars, inits, .. } => {
+            if dst is .Some(d) {
+                let _ = state.remove(d)
+            }
+            // The initial values move into the loop variables, which are rebound at the head and
+            // by every `recur`.
+            for o in inits {
+                if o is .Var(v) && emela.lir.heap.rc.counted(f, v) {
+                    not_unique(mut state, v)
+                }
+            }
+            for v in vars {
+                let _ = state.remove(v)
+            }
+        }
+        // A second reference exists after a `dup`, and the value leaves on a `drop`.
+        .Dup(v) | .Drop(v) => not_unique(mut state, v)
+    }
+    state
+}
+
+/// Marks the operand's variable not unique if it is counted.
+priv fn consumed(f: emela.lir.Function, mut state: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>, o: emela.lir.Operand) {
+    if o is .Var(v) && emela.lir.heap.rc.counted(f, v) {
+        not_unique(mut state, v)
+    }
+}
+
+/// The state after the terminator of `id`.
+priv fn term_transfer(f: emela.lir.Function, cfg: Cfg, id: emela.lir.SeqId, move state: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>) -> Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>> {
+    match f.seqs[id.index()].term {
+        .Yield(.Some(o)) | .Break { value: .Some(o), .. } => consumed(f, mut state, o)
+        .Recur(args) => {
+            if cfg.loop_vars.get_view(id) is .Some(vars) {
+                for i in 0..vars.len() {
+                    let _ = state.remove(vars[i])
+                }
+            }
+            for o in args {
+                consumed(f, mut state, o)
+            }
+        }
+        .Return(.Some(o)) => consumed(f, mut state, o)
+        .Fail(o) | .Defect(o, _) => consumed(f, mut state, o)
+        .Yield(.None) | .Return(.None) | .Break { value: .None, .. } | .Unwind | .Unreachable => {}
+    }
+    state
+}
+
+/// Applies the reference counting use modes of `value` to the state. A call is charged by its
+/// borrowing convention: a direct callee's borrowable parameter keeps the argument owned by the
+/// caller, every other argument may be kept or duplicated.
+priv fn apply_uses(m: emela.lir.Module, f: emela.lir.Function, borrows: emela.lir.opt.analysis.borrow.BorrowFacts, value: emela.lir.Value, mut state: Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>) {
+    match value {
+        .Call { callee, args, .. } => match callee {
+            .Direct(g) => {
+                let external = m.functions[g.index()].external.is_some()
+                for i in 0..args.len() {
+                    let .Var(v) = args[i] else { continue }
+                    if !emela.lir.heap.rc.counted(f, v) {
+                        continue
+                    }
+                    let borrowed = !external && borrows.borrowed(g, i) == emela.lir.opt.analysis.Fact.Known(true)
+                    if !borrowed {
+                        not_unique(mut state, v)
+                    }
+                }
+            }
+            // The callee value of an indirect or operation call is borrowed; the arguments are
+            // not.
+            .Indirect(_) | .Op { .. } => {
+                for o in args {
+                    consumed(f, mut state, o)
+                }
+            }
+        }
+        // The runtime dups what it keeps, but a builtin or concurrency operation may store an
+        // argument in an object this analysis does not follow. Only a primitive operation is a
+        // pure read.
+        .Builtin { args, .. } | .Fiber { args, .. } => {
+            for o in args {
+                consumed(f, mut state, o)
+            }
+        }
+        _ => {
+            let uses: Vec<(emela.lir.VarId, emela.lir.heap.rc.Mode)> = []
+            emela.lir.heap.rc.value_uses(m, f, value, { v, mode => uses.push((v, mode)) })
+            for (v, mode) in uses {
+                if mode == .Consume {
+                    not_unique(mut state, v)
+                }
+            }
+        }
+    }
+}
+
+/// A value that makes a new reference when it is bound to its destination.
+priv fn is_fresh(value: emela.lir.Value) -> bool {
+    value is .Make { .. } | .Tuple(_) | .List { .. } | .MakeClosure { .. }
+}
+
+/// A view that reads the same reference as its base (`coerce` of a `ref`, `as_error`), rather than
+/// an inner value held by the base.
+priv fn same_value_view(f: emela.lir.Function, value: emela.lir.Value) -> bool {
+    match value {
+        .Coerce(x) => f.vars[x.index()].repr == .Ref
+        .AsError { .. } => true
+        _ => false
+    }
+}
+
+/// Every variable some statement or terminator reads, including the unreachable ones. A variable
+/// is used only after its definition, so this is the liveness fact the view rule needs for a
+/// statement's own destination, which `liveness.live_after` excludes by design.
+priv fn uses_of(f: emela.lir.Function) -> Set<emela.lir.VarId> {
+    let used: Set<emela.lir.VarId> = Set.new()
+    for stmt in f.stmts {
+        match stmt {
+            .Let { value, on_suspend, .. } => {
+                value.for_each_var({ v =>
+                    let _ = used.insert(v)
+                })
+                if on_suspend is .Some(suspend) {
+                    for v in suspend.saved {
+                        let _ = used.insert(v)
+                    }
+                }
+            }
+            .If { cond, .. } => {
+                if cond is .Var(v) {
+                    let _ = used.insert(v)
+                }
+            }
+            .Switch { on, .. } => {
+                let v = match on {
+                    .Tag(x) | .Lit(x) => x
+                }
+                let _ = used.insert(v)
+            }
+            .Loop { inits, .. } => {
+                for o in inits {
+                    if o is .Var(v) {
+                        let _ = used.insert(v)
+                    }
+                }
+            }
+            .Block { .. } | .Protect { .. } => {}
+            .Dup(v) | .Drop(v) => {
+                let _ = used.insert(v)
+            }
+        }
+    }
+    for seq in f.seqs {
+        match seq.term {
+            .Yield(v) | .Return(v) | .Break { value: v, .. } => {
+                if v is .Some(.Var(x)) {
+                    let _ = used.insert(x)
+                }
+            }
+            .Fail(v) | .Defect(v, _) => {
+                if v is .Var(x) {
+                    let _ = used.insert(x)
+                }
+            }
+            .Recur(args) => {
+                for o in args {
+                    if o is .Var(x) {
+                        let _ = used.insert(x)
+                    }
+                }
+            }
+            .Unwind | .Unreachable => {}
+        }
+    }
+    used
+}

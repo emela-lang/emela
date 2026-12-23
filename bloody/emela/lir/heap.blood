@@ -1,0 +1,85 @@
+/// The passes from the Flow IR to the Heap IR (memory made explicit), shared by the C and WASM
+/// backends. They run in this order, each moving the module to the next [[emela.lir.Stage]]:
+///
+/// 1. [[emela.lir.heap.convert_closures]]: closures become lifted functions and closure records.
+/// 2. [[emela.lir.heap.explicit_defects]]: defects and the cleanups of `protect` become explicit
+///    control.
+/// 3. [[emela.lir.heap.state_machines]]: suspending functions become resumable state machines,
+///    with their suspension points and the frames they save explicit.
+/// 4. [[emela.lir.heap.insert_rc]]: `dup` and `drop` (Perceus), last, on the final control flow
+///    (the suspension edges included).
+///
+/// `emela.lir.to_heap_with_options` runs them, with the LIR optimisation passes between them.
+/// Borrow inference (`emela.lir.insert_borrow_signature`, behind `emela.lir.opt.LirRules`'s
+/// `borrow`, on by default since M3; C2b) is one of those and runs between the state machines and
+/// `insert_rc`.
+///
+/// Each pass rebuilds the functions it changes (`copy.compact`), numbering the reachable
+/// variables, statements, sequences and labels in the order met, so the dump's numbers differ from
+/// those before the pass.
+///
+/// The Rust module re-exports items of its submodules (`pub use`); here each is a forwarding
+/// function. `Copier` is a type and cannot be forwarded: it is [[emela.lir.heap.copy.Copier]].
+namespace emela.lir.heap
+
+/// [[emela.lir.heap.closures.convert_closures]].
+pub fn convert_closures(mut m: emela.lir.Module) { emela.lir.heap.closures.convert_closures(mut m) }
+
+/// [[emela.lir.heap.copy.compact]].
+pub fn compact(f: emela.lir.Function) -> emela.lir.Function { emela.lir.heap.copy.compact(f) }
+
+/// [[emela.lir.heap.defects.may_defect]].
+pub fn may_defect(m: emela.lir.Module, v: emela.lir.Value) -> bool { emela.lir.heap.defects.may_defect(m, v) }
+
+/// [[emela.lir.heap.defects.builtin_call_may_defect]].
+pub fn builtin_call_may_defect(op: emela.core.Builtin, args: [emela.lir.Operand]) -> bool {
+    emela.lir.heap.defects.builtin_call_may_defect(op, args)
+}
+
+/// [[emela.lir.heap.defects.builtin_may_defect]].
+pub fn builtin_may_defect(op: emela.core.Builtin) -> bool { emela.lir.heap.defects.builtin_may_defect(op) }
+
+/// [[emela.lir.heap.defects.explicit_defects]].
+pub fn explicit_defects(mut m: emela.lir.Module) { emela.lir.heap.defects.explicit_defects(mut m) }
+
+/// [[emela.lir.heap.defects.fiber_may_defect]].
+pub fn fiber_may_defect(op: emela.core.FiberOp) -> bool { emela.lir.heap.defects.fiber_may_defect(op) }
+
+/// [[emela.lir.heap.rc.insert_rc]].
+pub fn insert_rc(mut m: emela.lir.Module) { emela.lir.heap.rc.insert_rc(mut m) }
+
+/// [[emela.lir.heap.suspend.may_suspend]].
+pub fn may_suspend(v: emela.lir.Value) -> bool { emela.lir.heap.suspend.may_suspend(v) }
+
+/// [[emela.lir.heap.suspend.state_machines]].
+pub fn state_machines(mut m: emela.lir.Module) { emela.lir.heap.suspend.state_machines(mut m) }
+
+namespace emela.lir
+
+/// Lifts every closure of the module ([[emela.lir.heap.closures.convert_closures]]).
+pub fn convert_closures(mut m: Module) { emela.lir.heap.closures.convert_closures(mut m) }
+
+/// Makes defects and cleanups explicit ([[emela.lir.heap.defects.explicit_defects]]).
+pub fn explicit_defects(mut m: Module) { emela.lir.heap.defects.explicit_defects(mut m) }
+
+/// Makes every suspending function a state machine ([[emela.lir.heap.suspend.state_machines]]).
+pub fn state_machines(mut m: Module) { emela.lir.heap.suspend.state_machines(mut m) }
+
+/// Inserts `dup` and `drop` into every function ([[emela.lir.heap.rc.insert_rc]]).
+pub fn insert_rc(mut m: Module) { emela.lir.heap.rc.insert_rc(mut m) }
+
+/// Whether the value may come back suspended ([[emela.lir.heap.suspend.may_suspend]]).
+pub fn may_suspend(v: Value) -> bool { emela.lir.heap.suspend.may_suspend(v) }
+
+/// Whether this call of the builtin may raise a defect
+/// ([[emela.lir.heap.defects.builtin_call_may_defect]]).
+pub fn builtin_call_may_defect(op: emela.core.Builtin, args: [Operand]) -> bool {
+    emela.lir.heap.defects.builtin_call_may_defect(op, args)
+}
+
+/// Whether the builtin may raise a defect ([[emela.lir.heap.defects.builtin_may_defect]]).
+pub fn builtin_may_defect(op: emela.core.Builtin) -> bool { emela.lir.heap.defects.builtin_may_defect(op) }
+
+/// Whether the concurrency operation may raise a defect
+/// ([[emela.lir.heap.defects.fiber_may_defect]]).
+pub fn fiber_may_defect(op: emela.core.FiberOp) -> bool { emela.lir.heap.defects.fiber_may_defect(op) }

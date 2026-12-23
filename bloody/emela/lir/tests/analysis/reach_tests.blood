@@ -1,0 +1,381 @@
+/// Reachability and function pruning on hand-built modules, at both LIR stages
+/// (`tests/analysis/reach.rs`).
+///
+/// The tests build the shapes the backends see: the Flow IR (a closure body nested in its
+/// function) and the Heap IR (a lifted closure body as its own function, a handler value and
+/// operation calls). The two-op `Console` effect of the fixture plays the role of the design
+/// note's `Ping` program: only `print_line` is performed, so `print_error_line` must be
+/// `referenced` but not `called`.
+namespace emela.lir.tests.analysis.reach
+
+/// A direct call of `callee` without arguments, which neither suspends nor fails.
+priv fn direct(callee: emela.lir.FnId) -> emela.lir.Value {
+    .Call { callee: .Direct(callee), args: [], suspends: false, on_fail: .None }
+}
+
+/// A call of operation `op` of the handler value `h` of the fixture's `Console`.
+priv fn perform(h: emela.lir.VarId, effect: emela.core.EffectId, op: u64) -> emela.lir.Value {
+    .Call { callee: .Op { handler: h, effect, op }, args: [emela.lir.tests.common.string("x")], suspends: false, on_fail: .None }
+}
+
+/// A function of the fixture's Core module with a body that calls `callee` directly.
+priv fn caller(fx: emela.lir.tests.common.Fixture, name: str, callee: emela.lir.FnId) -> emela.lir.Function {
+    let b = emela.lir.FnBuilder.new(fx.core, name)
+    b.let_(.None, direct(callee))
+    b.term(.Return(.None))
+    b.finish()
+}
+
+/// A body that calls `callee` directly and returns.
+priv fn call_body(mut b: emela.lir.FnBuilder, callee: emela.lir.FnId) {
+    b.let_(.None, direct(callee))
+    b.term(.Return(.None))
+}
+
+priv fn leaf(fx: emela.lir.tests.common.Fixture, name: str) -> emela.lir.Function {
+    let b = emela.lir.FnBuilder.new(fx.core, name)
+    b.term(.Return(.None))
+    b.finish()
+}
+
+/// An external function without bindings, named `name`.
+priv fn external(fx: emela.lir.tests.common.Fixture, name: str) -> emela.lir.Function {
+    emela.lir.Function { name: name.clone(), external: .Some(emela.core.External { bindings: [] }), ..leaf(fx, name) }
+}
+
+/// `make_closure function[]`.
+priv fn record(function: emela.lir.FnId) -> emela.lir.Value {
+    .MakeClosure { function, captures: [] }
+}
+
+/// A handler value of the fixture's `Console` with the operation closures.
+priv fn handler(fx: emela.lir.tests.common.Fixture, move ops: Vec<emela.lir.VarId>) -> emela.lir.Value {
+    .Handler { name: "Test", effect: fx.console, ops }
+}
+
+/// A closure value without parameters or captures with the body.
+priv fn closure(body: emela.lir.SeqId) -> emela.lir.Value {
+    .Closure(emela.lir.Closure { params: [], captures: [], body, suspends: false })
+}
+
+/// `main() { h = mk(); h.print_line("x") (when `op` is given); return }`.
+priv fn main_performing(fx: emela.lir.tests.common.Fixture, mk: emela.lir.FnId, op: Option<u64>) -> emela.lir.Function {
+    let b = emela.lir.FnBuilder.new(fx.core, "main")
+    let h = b.assign("h", fx.console_ty, direct(mk))
+    if op is .Some(o) {
+        b.let_(.None, perform(h, fx.console, o))
+    }
+    b.term(.Return(.None))
+    b.finish()
+}
+
+test "direct_calls_are_followed" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    let c = m.add(leaf(fx, "c"))
+    let b = m.add(caller(fx, "b", c))
+    let a = m.add(caller(fx, "a", b))
+    let unused = m.add(leaf(fx, "unused"))
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [a])
+    assert reach.is_called(a)
+    assert reach.is_called(b)
+    assert reach.is_called(c)
+    assert reach.is_referenced(c)
+    assert !reach.is_called(unused)
+    assert !reach.is_referenced(unused)
+}
+
+test "flow_closure_bodies_are_followed" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    let c = m.add(leaf(fx, "c"))
+    // fn build() { f = closure() { c() }; return }
+    let b = emela.lir.FnBuilder.new(fx.core, "build")
+    let body = b.seq() { b =>
+        b.let_(.None, direct(c))
+        b.term(.Return(.None))
+    }
+    let _ = b.assign("f", fx.thunk, closure(body))
+    b.term(.Return(.None))
+    let build = m.add(b.finish())
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [build])
+    assert reach.is_called(build)
+    // The closure body's call is reached.
+    assert reach.is_called(c)
+}
+
+test "fn_ref_names_and_reaches_its_target" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    let g = m.add(leaf(fx, "g"))
+    let b = emela.lir.FnBuilder.new(fx.core, "main")
+    let _ = b.assign("f", fx.thunk, .FnRef(g))
+    b.term(.Return(.None))
+    let main = m.add(b.finish())
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert reach.is_called(g)
+    assert reach.is_referenced(g)
+}
+
+test "flow_handler_operation_is_deferred_until_performed" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    let ping = m.add(leaf(fx, "ping_body"))
+    let pong = m.add(leaf(fx, "pong_body"))
+
+    // fn mk() -> handler Console { the two op closures; handler { print_line: p, print_error_line: q } }
+    let b = emela.lir.FnBuilder.new(fx.core, "mk")
+    let pbody = b.seq() { b => call_body(mut b, ping) }
+    let p = b.assign("p", fx.string_to_unit, closure(pbody))
+    let qbody = b.seq() { b => call_body(mut b, pong) }
+    let q = b.assign("q", fx.string_to_unit, closure(qbody))
+    let h = b.assign("h", fx.console_ty, handler(fx, [p, q]))
+    b.term(.Return(.Some(.Var(h))))
+    let mk = m.add(b.finish())
+    let main = m.add(main_performing(fx, mk, .Some(0)))
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert reach.performed().contains((fx.console, 0))
+    assert !reach.performed().contains((fx.console, 1))
+    assert reach.is_called(ping)
+    // An operation no reachable code performs does not run.
+    assert !reach.is_called(pong)
+}
+
+test "heap_handler_operation_is_referenced_but_not_called" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    m.stage = .ClosuresConverted
+
+    let host = m.add(external(fx, "host"))
+    let ping = m.add(leaf(fx, "ping_body"))
+    let pong = m.add(caller(fx, "pong_body", host))
+
+    let b = emela.lir.FnBuilder.new(fx.core, "mk")
+    let p = b.assign("p", fx.string_to_unit, record(ping))
+    let q = b.assign("q", fx.string_to_unit, record(pong))
+    let h = b.assign("h", fx.console_ty, handler(fx, [p, q]))
+    b.term(.Return(.Some(.Var(h))))
+    let mk = m.add(b.finish())
+    let main = m.add(main_performing(fx, mk, .Some(0)))
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert reach.is_called(ping)
+    assert reach.is_referenced(ping)
+    // The handler record names the unused operation's function.
+    assert reach.is_referenced(pong)
+    // The unused operation does not run.
+    assert !reach.is_called(pong)
+    // The host is only called by an operation no reachable code performs.
+    assert !reach.externals().contains(host)
+}
+
+test "heap_handler_operation_also_called_indirectly_is_called" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    m.stage = .ClosuresConverted
+    let pong = m.add(leaf(fx, "pong_body"))
+
+    let b = emela.lir.FnBuilder.new(fx.core, "mk")
+    let q = b.assign("q", fx.string_to_unit, record(pong))
+    b.let_(.None, .Call { callee: .Indirect(q), args: [emela.lir.tests.common.string("y")], suspends: false, on_fail: .None })
+    let h = b.assign("h", fx.console_ty, handler(fx, [q]))
+    b.term(.Return(.Some(.Var(h))))
+    let mk = m.add(b.finish())
+    let main = m.add(main_performing(fx, mk, .None))
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert !reach.performed().contains((fx.console, 0))
+    // The indirect call of the operation closure runs its body.
+    assert reach.is_called(pong)
+}
+
+test "one_closure_in_two_handler_slots_keeps_both_operations" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    m.stage = .ClosuresConverted
+    let pong = m.add(leaf(fx, "pong_body"))
+
+    let b = emela.lir.FnBuilder.new(fx.core, "mk")
+    let q = b.assign("q", fx.string_to_unit, record(pong))
+    let h = b.assign("h", fx.console_ty, handler(fx, [q, q]))
+    b.term(.Return(.Some(.Var(h))))
+    let mk = m.add(b.finish())
+    // Perform the second operation only; the first stays unperformed.
+    let main = m.add(main_performing(fx, mk, .Some(1)))
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert reach.performed().contains((fx.console, 1))
+    // The shared closure is the implementation of both slots.
+    assert reach.is_called(pong)
+}
+
+test "handler_operation_follows_a_coerced_temporary" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    m.stage = .ClosuresConverted
+    let host = m.add(leaf(fx, "host_body"))
+    let pong = m.add(caller(fx, "pong_body", host))
+    let ping = m.add(leaf(fx, "ping_body"))
+
+    let b = emela.lir.FnBuilder.new(fx.core, "mk")
+    let p = b.assign("p", fx.string_to_unit, record(ping))
+    let q0 = b.assign("q0", fx.string_to_unit, record(pong))
+    // The operation slot names a copy of the record, not the `make_closure` destination.
+    let q = b.assign("q", fx.string_to_unit, .Coerce(q0))
+    let h = b.assign("h", fx.console_ty, handler(fx, [p, q]))
+    b.term(.Return(.Some(.Var(h))))
+    let mk = m.add(b.finish())
+    let main = m.add(main_performing(fx, mk, .Some(0)))
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert reach.is_called(ping)
+    assert reach.is_referenced(pong)
+    // The coerced slot still belongs to the unperformed operation.
+    assert !reach.is_called(pong)
+}
+
+test "performing_the_operation_in_another_function_reaches_the_body" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    m.stage = .ClosuresConverted
+    let pong = m.add(leaf(fx, "pong_body"))
+
+    let b = emela.lir.FnBuilder.new(fx.core, "mk")
+    let q = b.assign("q", fx.string_to_unit, record(pong))
+    let h = b.assign("h", fx.console_ty, handler(fx, [q]))
+    b.term(.Return(.Some(.Var(h))))
+    let mk = m.add(b.finish())
+
+    // The handler value is passed to another function, which performs the operation.
+    let b = emela.lir.FnBuilder.new(fx.core, "perform")
+    let h = b.param("h", fx.console_ty)
+    b.let_(.None, perform(h, fx.console, 0))
+    b.term(.Return(.None))
+    let performer = m.add(b.finish())
+
+    let b = emela.lir.FnBuilder.new(fx.core, "main")
+    let h = b.assign("h", fx.console_ty, direct(mk))
+    b.let_(.None, .Call { callee: .Direct(performer), args: [.Var(h)], suspends: false, on_fail: .None })
+    b.term(.Return(.None))
+    let main = m.add(b.finish())
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert reach.performed().contains((fx.console, 0))
+    assert reach.is_called(pong)
+}
+
+test "error_shows_and_consts_are_roots" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    let show = m.add(leaf(fx, "show$$E"))
+    let b = emela.lir.FnBuilder.new(fx.core, "K")
+    b.set_constant()
+    b.term(.Return(.None))
+    let konst = m.add(b.finish())
+    let b = emela.lir.FnBuilder.new(fx.core, "main")
+    b.term(.Return(.None))
+    let main = m.add(b.finish())
+    m.error_shows.push((fx.parse_error, show))
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert reach.is_called(show)
+    assert reach.is_called(konst)
+}
+
+test "externals_are_recorded_in_call_order" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    let e2 = m.add(external(fx, "e2"))
+    let e1 = m.add(external(fx, "e1"))
+    let b = emela.lir.FnBuilder.new(fx.core, "main")
+    for callee in [e1, e2] {
+        b.let_(.None, direct(callee))
+    }
+    b.term(.Return(.None))
+    let main = m.add(b.finish())
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    let want: Vec<emela.lir.FnId> = [e1, e2]
+    assert reach.externals() == want
+}
+
+test "pruning_remaps_every_function_name" {
+    let fx = emela.lir.tests.common.Fixture.new()
+    let m = emela.lir.Module.new(fx.core.clone())
+    m.stage = .ClosuresConverted
+    let show = m.add(leaf(fx, "show$$E"))
+    let called = m.add(leaf(fx, "called"))
+    let only_from_stub = m.add(leaf(fx, "only_from_stub"))
+    // The referenced-only function's body names a function of its own: with the body replaced by
+    // a stub, that name can be removed too.
+    let referenced = m.add(caller(fx, "referenced", only_from_stub))
+    let unused = m.add(leaf(fx, "unused"))
+    m.error_shows.push((fx.parse_error, show))
+
+    // fn main() { called(); h = handler { print_line: make_closure referenced[] }; return }
+    // No reachable code performs the operation, so `referenced` is not called.
+    let b = emela.lir.FnBuilder.new(fx.core, "main")
+    b.let_(.None, direct(called))
+    let f = b.assign("f", fx.string_to_unit, record(referenced))
+    let _ = b.assign("h", fx.console_ty, handler(fx, [f]))
+    b.term(.Return(.None))
+    let main = m.add(b.finish())
+
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    assert !reach.is_called(unused)
+    assert !reach.is_referenced(unused)
+
+    let prune = emela.lir.analysis.reach.prune_functions(mut m, [main], reach)
+    assert prune.removed == 2
+    assert prune.roots.len() == 1
+    let names: Vec<str> = []
+    for g in m.functions {
+        names.push(g.name.clone())
+    }
+    assert !names.contains("unused")
+    assert !names.contains("only_from_stub")
+    assert names.contains("called")
+    assert names.contains("referenced")
+    assert names.contains("show$$E")
+
+    let new_main = emela.lir.FnId.from_index(names.find_index({ n => n == "main" }) ?? 0)
+    assert names[new_main.index()] == "main"
+    assert prune.roots[0] == new_main
+
+    // The `make_closure` still names `referenced`, and the error show is remapped.
+    let main_fn = m.functions[new_main.index()]
+    let target: Option<emela.lir.FnId> = .None
+    for s in main_fn.stmts {
+        if s is .Let { value: .MakeClosure { function, .. }, .. } {
+            target = .Some(function)
+            break
+        }
+    }
+    let .Some(referenced) = target else {
+        assert false
+        return
+    }
+    assert m.functions[referenced.index()].name == "referenced"
+    // A referenced but never called body is a stub: its own callee's name is gone.
+    let .Some(body) = m.functions[referenced.index()].body else {
+        assert false
+        return
+    }
+    assert m.functions[referenced.index()].seqs[body.index()].term == emela.lir.Term.Unreachable
+    let (_, show) = m.error_shows[0]
+    assert m.functions[show.index()].name == "show$$E"
+
+    // The pruned module is still a consistent arena: every function name is an index, and the
+    // root still finds its function.
+    for g in m.functions {
+        for s in g.stmts {
+            if s is .Let { value: .Call { callee: .Direct(id), .. }, .. } {
+                assert id.index() < m.functions.len()
+            }
+        }
+    }
+}

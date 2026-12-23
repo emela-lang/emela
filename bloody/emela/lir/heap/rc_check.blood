@@ -1,0 +1,339 @@
+/// The reference counting balance check of the verifier (Heap IR at `Stage.RefCounted`).
+///
+/// Follows every path of a function, counting the references each `ref` variable owns under the
+/// ownership rules of `heap.rc`: a definition gives one (none for views and the borrowed
+/// environment), `dup` adds one, `drop` and each consuming use take one. It reports a reference
+/// taken that is not there, a borrowed use of a variable without a reference, references left when
+/// leaving the function or a scope, and edges into a join point (the end of a compound statement, a
+/// loop head) that bring different references.
+///
+/// A view may be borrowed without a reference of its own while a variable of its base chain owns
+/// one (`Check.kept_by_a_base`), but only when the view is in `Function.rc_local_bases`: that set
+/// records the views whose `dup`/`drop` pair `opt.rc`'s local-base rule removed because it proved
+/// the base stays alive for the whole region. A view that is not in the set must own a reference,
+/// whether or not the local-base rule ran (it is never marked when `LirRules.rc_borrow` is off), so
+/// reference counting forgetting to give a view its reference is still reported.
+///
+/// A `let` whose value is a `Make` that reuses an old block (`Function.reuse`, C4/PR-042) consumes
+/// the old variable: the drop that released it is gone and the reference moved to the destination
+/// of the `Make`. Without that rule the old variable would leave its scope with a reference.
+///
+/// The ownership rules are shared with the pass, so a mistake in the rules themselves is not caught
+/// here.
+namespace emela.lir.heap.rc_check
+
+/// The messages of the imbalances found in the function.
+pub fn check(m: emela.lir.Module, f: emela.lir.Function) -> Vec<str> {
+    let r = Src { m, f }
+    let c = Check { bases: emela.lir.heap.rc.Bases.new(f), scope: [], slots: [], labels: Map.new(), errors: [] }
+    let .Some(body) = f.body else {
+        return []
+    }
+    let tokens: Vec<i32> = Vec.filled(f.vars.len(), 0)
+    for p in f.params {
+        if emela.lir.heap.rc.counted(f, p) {
+            let n: i32 = if emela.lir.heap.rc.borrowed_param(f, p) { 0 } else { 1 }
+            tokens[p.index()] = n
+            c.scope.push(p)
+        }
+    }
+    c.seq(r, body, move tokens, .None, .None)
+    c.errors
+}
+
+/// A join point: the end of a compound statement or a loop head.
+priv struct Slot {
+    /// The length of the scope at the statement: variables before it are outer.
+    mark: u64
+    /// The references of the outer variables, set by the first edge (or the loop entry).
+    expected: Option<Vec<i32>>
+}
+
+/// What the check reads (the Rust `Check<'a>` borrows them): a pair of views next to the state,
+/// never written.
+@derive(Copy)
+priv struct Src {
+    m: view emela.lir.Module
+    f: view emela.lir.Function
+}
+
+/// The state of the check. The references per variable (`Tokens` in Rust, a `Vec<i32>` by variable
+/// index) travel along the paths as values.
+priv struct Check {
+    /// What keeps a value alive when the variable owns no reference
+    /// ([[emela.lir.heap.rc.Bases.borrows_from_a_borrowed]]).
+    bases: emela.lir.heap.rc.Bases
+    /// Counted variables in scope, in definition order.
+    scope: Vec<emela.lir.VarId>
+    slots: Vec<Slot>
+    /// The slot of each block.
+    labels: Map<emela.lir.LabelId, u64>
+    errors: Vec<str>
+}
+
+priv fn name(r: Src, v: emela.lir.VarId) -> str {
+    "${r.f.vars[v.index()].hint}%${v.index()}"
+}
+
+priv fn Check.error(mut c: Check, move message: str) {
+    c.errors.push(message)
+}
+
+priv fn Check.define(mut c: Check, r: Src, mut tokens: Vec<i32>, v: emela.lir.VarId, n: i32) {
+    if emela.lir.heap.rc.counted(r.f, v) {
+        tokens[v.index()] = n
+        c.scope.push(v)
+    }
+}
+
+priv fn Check.take(mut c: Check, r: Src, mut tokens: Vec<i32>, v: emela.lir.VarId, what: str) {
+    tokens[v.index()] -= 1
+    if tokens[v.index()] < 0 {
+        c.error("$what ${name(r, v)}, which owns no reference")
+        tokens[v.index()] = 0
+    }
+}
+
+priv fn Check.borrow(mut c: Check, r: Src, tokens: Vec<i32>, v: emela.lir.VarId) {
+    if tokens[v.index()] < 1 && !c.bases.borrows_from_a_borrowed(v) && !c.kept_by_a_base(r, tokens, v) {
+        c.error("${name(r, v)} is used without a reference (after its last one)")
+    }
+}
+
+/// Whether the marked view `v` is kept alive by a reference a variable of its base chain owns: a
+/// view reads its value out of its base, so the base's reference is enough while the base holds
+/// it. `opt.rc`'s local-base rule removes the reference it gives a view when it proves the base
+/// stays alive for the whole region, and records that view in `Function.rc_local_bases`; only such
+/// a view may be borrowed without a reference. [[emela.lir.heap.rc.Bases.view_base]] names the
+/// chain. Each use is checked separately, so a base released before a later use is still reported
+/// there.
+priv fn Check.kept_by_a_base(c: Check, r: Src, tokens: Vec<i32>, v: emela.lir.VarId) -> bool {
+    if !r.f.rc_local_bases.contains(v) {
+        return false
+    }
+    let cur = v
+    for _ in 0..r.f.vars.len() {
+        match c.bases.view_base(cur) {
+            .Some(base) if tokens[base.index()] > 0 => return true
+            .Some(base) => cur = base
+            .None => return false
+        }
+    }
+    false
+}
+
+/// Leaves to the slot (or out of the function with `.None`) with the state.
+priv fn Check.deliver(mut c: Check, r: Src, slot: Option<u64>, tokens: Vec<i32>) {
+    let mark: u64 = match slot {
+        .Some(s) => c.slots[s].mark
+        .None => 0
+    }
+    for i in mark..c.scope.len() {
+        let v = c.scope[i]
+        let n = tokens[v.index()]
+        if n != 0 {
+            c.error("${name(r, v)} leaves its scope with $n references")
+        }
+    }
+    let .Some(s) = slot else {
+        return
+    }
+    let outer: Vec<i32> = []
+    for i in 0..mark {
+        outer.push(tokens[c.scope[i].index()])
+    }
+    match c.slots[s].expected.clone() {
+        .None => c.slots[s].expected = .Some(outer)
+        .Some(expected) => {
+            let differ: Vec<emela.lir.VarId> = []
+            for i in 0..mark {
+                if expected[i] != outer[i] {
+                    differ.push(c.scope[i])
+                }
+            }
+            for v in differ {
+                c.error("${name(r, v)} has different references on the edges into a join point")
+            }
+        }
+    }
+}
+
+/// The state after a join point, or `.None` if no edge reaches it.
+priv fn Check.joined(c: Check, slot: u64, move tokens: Vec<i32>) -> Option<Vec<i32>> {
+    let s = c.slots[slot]
+    let .Some(expected) = s.expected else {
+        return .None
+    }
+    for i in 0..s.mark {
+        tokens[c.scope[i].index()] = expected[i]
+    }
+    .Some(tokens)
+}
+
+priv fn Check.new_slot(mut c: Check) -> u64 {
+    c.slots.push(Slot { mark: c.scope.len(), expected: .None })
+    c.slots.len() - 1
+}
+
+/// Checks the sequence from the state. `yield_to` and `head` are the slots of `yield` and `recur`.
+priv fn Check.seq(mut c: Check, r: Src, id: emela.lir.SeqId, move tokens: Vec<i32>, yield_to: Option<u64>, head: Option<u64>) {
+    c.seq_with(r, id, move tokens, [], yield_to, head)
+}
+
+/// [[emela.lir.heap.rc_check.Check.seq]] with variables defined at its start.
+priv fn Check.seq_with(mut c: Check, r: Src, id: emela.lir.SeqId, move tokens: Vec<i32>, defs: [(emela.lir.VarId, i32)], yield_to: Option<u64>, head: Option<u64>) {
+    let mark = c.scope.len()
+    for (v, n) in defs {
+        c.define(r, mut tokens, v, n)
+    }
+    let seq = r.f.seqs[id.index()]
+    let state: Option<Vec<i32>> = .Some(tokens)
+    for s in seq.stmts {
+        let .Some(t) = std.mem.replace(mut state, .None) else {
+            break
+        }
+        state = c.stmt(r, s, move t, head)
+    }
+    if state is .Some(t) {
+        let consumed = emela.lir.heap.rc.term_consumes(r.f, seq.term)
+        for v in consumed {
+            c.take(r, mut t, v, "the terminator consumes")
+        }
+        match seq.term {
+            .Yield(_) => c.deliver(r, yield_to, t)
+            .Break { label, .. } => {
+                let slot = c.labels.lookup(label)
+                if slot.is_some() {
+                    c.deliver(r, slot, t)
+                }
+            }
+            .Recur(_) => {
+                if head.is_some() {
+                    c.deliver(r, head, t)
+                }
+            }
+            .Return(_) | .Fail(_) | .Unwind | .Defect(_, _) => c.deliver(r, .None, t)
+            .Unreachable => {}
+        }
+    }
+    c.scope.truncate(mark)
+}
+
+priv fn Check.stmt(mut c: Check, r: Src, s: emela.lir.StmtId, move tokens: Vec<i32>, head: Option<u64>) -> Option<Vec<i32>> {
+    let f = r.f
+    let stmt = f.stmts[s.index()]
+    match stmt {
+        .Let { dst, value, on_suspend, .. } => {
+            let uses: Vec<(emela.lir.VarId, emela.lir.heap.rc.Mode)> = []
+            emela.lir.heap.rc.value_uses(r.m, f, value) { v, mode => uses.push((v, mode)) }
+            for (v, mode) in uses {
+                if mode == .Consume {
+                    c.take(r, mut tokens, v, "a consuming use of")
+                }
+            }
+            // A `Make` that reuses the block of an old variable consumes it (C4/PR-042,
+            // `opt.reuse`): the `drop` that would have released it is gone, and its reference
+            // moved to the destination of the `Make`.
+            if f.reuse.lookup(s) is .Some(old) {
+                c.take(r, mut tokens, old, "the reuse of")
+            }
+            for (v, mode) in uses {
+                if mode == .Borrow {
+                    c.borrow(r, tokens, v)
+                }
+            }
+            let (fail, defect) = emela.lir.heap.rc.landings(stmt)
+            if on_suspend.is_some() {
+                // Suspended: the saved variables move into the frame, and nothing else may own a
+                // reference.
+                let t = tokens.clone()
+                for v in emela.lir.heap.rc.suspend_saved(f, stmt) {
+                    c.take(r, mut t, v, "a suspension edge saves")
+                }
+                c.deliver(r, .None, t)
+            }
+            if fail is .Some((e, body)) {
+                c.seq_with(r, body, tokens.clone(), [(e, 1)], .None, head)
+            }
+            if defect is .Some(l) {
+                c.seq(r, l, tokens.clone(), .None, head)
+            }
+            if dst is .Some(d) {
+                let n: i32 = if emela.lir.heap.rc.is_view(f, value) { 0 } else { 1 }
+                c.define(r, mut tokens, d, n)
+            }
+            .Some(tokens)
+        }
+        .Dup(v) => {
+            tokens[v.index()] += 1
+            .Some(tokens)
+        }
+        .Drop(v) => {
+            c.take(r, mut tokens, v, "drop of")
+            .Some(tokens)
+        }
+        .If { dst, then, else_, .. } => {
+            let slot = c.new_slot()
+            c.seq(r, then, tokens.clone(), .Some(slot), head)
+            c.seq(r, else_, tokens.clone(), .Some(slot), head)
+            c.after(r, slot, move tokens, dst)
+        }
+        .Switch { dst, on, cases, default } => {
+            match on {
+                .Tag(v) | .Lit(v) => {
+                    if emela.lir.heap.rc.counted(f, v) {
+                        c.borrow(r, tokens, v)
+                    }
+                }
+            }
+            let slot = c.new_slot()
+            for case in cases {
+                c.seq(r, case.body, tokens.clone(), .Some(slot), head)
+            }
+            if default is .Some(d) {
+                c.seq(r, d, tokens.clone(), .Some(slot), head)
+            }
+            c.after(r, slot, move tokens, dst)
+        }
+        .Block { dst, label, body } => {
+            let slot = c.new_slot()
+            c.labels.insert(label, slot)
+            c.seq(r, body, tokens.clone(), .Some(slot), head)
+            c.after(r, slot, move tokens, dst)
+        }
+        .Loop { dst, vars, inits, body } => {
+            let consumed = emela.lir.heap.rc.operand_vars(f, inits)
+            for v in consumed {
+                c.take(r, mut tokens, v, "a loop's initial value consumes")
+            }
+            let exit = c.new_slot()
+            let at_head = c.new_slot()
+            let outer: Vec<i32> = []
+            for v in c.scope {
+                outer.push(tokens[v.index()])
+            }
+            c.slots[at_head].expected = .Some(outer)
+            let defs: Vec<(emela.lir.VarId, i32)> = []
+            for v in vars {
+                defs.push((v, 1))
+            }
+            c.seq_with(r, body, tokens.clone(), defs, .Some(exit), .Some(at_head))
+            c.after(r, exit, move tokens, dst)
+        }
+        .Protect { .. } => {
+            c.error("protect in reference-counted code")
+            .None
+        }
+    }
+}
+
+/// The state after a compound statement: the joined one, with its destination defined.
+priv fn Check.after(mut c: Check, r: Src, slot: u64, move tokens: Vec<i32>, dst: Option<emela.lir.VarId>) -> Option<Vec<i32>> {
+    let .Some(t) = c.joined(slot, move tokens) else {
+        return .None
+    }
+    if dst is .Some(d) {
+        c.define(r, mut t, d, 1)
+    }
+    .Some(t)
+}

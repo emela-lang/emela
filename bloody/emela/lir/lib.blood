@@ -1,0 +1,20 @@
+/// The low IR (LIR) below the Core IR, for the WASM (and later C) backends.
+///
+/// The low IR has two stages: the Flow IR (control made explicit) and the Heap IR (memory made
+/// explicit: closure conversion, the suspend state machine and reference counting). Values are
+/// variables or constants; control is explicit through `if`, `switch`, `loop` / `recur`,
+/// `block` / `break`, `protect` / `cleanup` and terminators, with failure edges on fallible calls.
+/// Each variable has a representation type ([[emela.lir.Repr]]) and its Core type (an
+/// `emela.core.TypeId` of the Core module the LIR module owns). Closures keep their bodies nested,
+/// with explicit capture lists. Functions store their variables, statements, sequences and labels
+/// in arenas, so analyses can keep results in side tables keyed by ID.
+///
+/// `from_core` converts monomorphized Core IR to the Flow IR. `to_heap` runs the passes of the
+/// second stage, the Heap IR, on the same data types ([[emela.lir.Stage]] says which have run):
+/// closure conversion, explicit defect paths, the suspend state machines and reference counting.
+///
+/// The Rust crate re-exports its IR, builder, dump, verifier and passes at its root; here the IR,
+/// the representation types and the builder live in the namespace `emela.lir` itself, and each
+/// module keeps its Rust path (`emela.lir.heap.rc`, `emela.lir.opt.sra`) with forwarding functions
+/// at the root for what the crate re-exports.
+namespace emela.lir

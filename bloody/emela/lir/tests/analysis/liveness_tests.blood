@@ -1,0 +1,291 @@
+/// Tests for the shared liveness analysis (`opt.analysis.liveness`, `tests/analysis/liveness.rs`).
+///
+/// The functions are built by hand so that a test can name the exact statement whose live set it
+/// asks about. They use the shapes the Heap IR has: explicit defect landings, suspension edges and
+/// `dup`/`drop` are handled by the same walk.
+namespace emela.lir.tests.analysis.liveness
+
+/// A module with one function at `stage`.
+priv fn module(move f: emela.lir.Function, stage: emela.lir.Stage) -> (emela.lir.Module, emela.lir.FnId) {
+    let m = emela.lir.Module.new(emela.core.Module.new())
+    let id = m.add(f)
+    m.stage = stage
+    (m, id)
+}
+
+/// The live sets of `m`, which must be `Known`.
+priv fn known(m: emela.lir.Module) -> Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>> {
+    match move emela.lir.opt.analysis.liveness.analyze(m) {
+        .Known(sets) => sets
+        .Unknown => {
+            // Liveness is unknown at this stage.
+            assert false
+            Map.new()
+        }
+    }
+}
+
+/// Whether `v` is in the set live after `s`, which must be keyed.
+priv fn live(sets: Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>, f: emela.lir.FnId, s: emela.lir.StmtId, v: emela.lir.VarId) -> bool {
+    let .Some(set) = emela.lir.opt.analysis.liveness.live_after(sets, f, s) else {
+        // The statement is keyed.
+        assert false
+        return false
+    }
+    set.contains(v)
+}
+
+/// `value + 0`, a value that reads `value`.
+priv fn read(value: emela.lir.VarId) -> emela.lir.Value {
+    .Prim { op: .Add, ty: .I32, args: [.Var(value), .Const(.Int(0))] }
+}
+
+priv fn let_(dst: Option<emela.lir.VarId>, move value: emela.lir.Value) -> emela.lir.Stmt {
+    .Let { dst, value, on_defect: .None, on_suspend: .None }
+}
+
+/// A variable read at the end is live after every earlier `let`; a variable defined and never read
+/// is not live after its own definition.
+test "straight_line_liveness_reaches_the_end_and_kills_unused_definitions" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "straight")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let dead = b.var("dead", emela.core.TypeId.INT)
+    let _sx = b.stmt(let_(.Some(x), .Const(.Int(1))))
+    let marker = b.stmt(let_(.None, .Const(.Int(0))))
+    let sdead = b.stmt(let_(.Some(dead), .Const(.Int(2))))
+    b.term(.Return(.Some(.Var(x))))
+    let (m, f) = module(b.finish(), .RefCounted)
+
+    let sets = known(m)
+    // A value returned at the end is live after the statements in between.
+    assert live(sets, f, marker, x)
+    // A value returned at the end is live after the later statements.
+    assert live(sets, f, sdead, x)
+    // A value that is never read is not live after its only definition.
+    assert !live(sets, f, sdead, dead)
+}
+
+/// A variable live in one arm of an `if` is live before the branch, and the join takes the union.
+test "an_if_join_takes_the_union_of_its_arms" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "branch")
+    b.set_ret(emela.core.TypeId.INT)
+    let cond = b.param("cond", emela.core.TypeId.BOOL)
+    let then_only = b.var("then_only", emela.core.TypeId.INT)
+    let else_only = b.var("else_only", emela.core.TypeId.INT)
+    let result = b.var("result", emela.core.TypeId.INT)
+    let s_then = b.stmt(let_(.Some(then_only), .Const(.Int(1))))
+    let s_else = b.stmt(let_(.Some(else_only), .Const(.Int(2))))
+    let join = b.stmt(let_(.None, .Const(.Int(0))))
+    b.if_(.Some(result), .Var(cond), { b =>
+        let t = b.assign("t", emela.core.TypeId.INT, read(then_only))
+        b.term(.Yield(.Some(.Var(t))))
+    }, { b =>
+        let e = b.assign("e", emela.core.TypeId.INT, read(else_only))
+        b.term(.Yield(.Some(.Var(e))))
+    })
+    b.term(.Return(.Some(.Var(result))))
+    let (m, f) = module(b.finish(), .RefCounted)
+
+    let sets = known(m)
+    // Live in the then arm.
+    assert live(sets, f, join, then_only)
+    // Live in the else arm.
+    assert live(sets, f, join, else_only)
+    // The condition is read by the branch.
+    assert live(sets, f, join, cond)
+
+    // A variable defined in the other arm is not live before its definition.
+    assert !live(sets, f, s_then, else_only)
+    // The then arm's variable is still live at the else arm's definition.
+    assert live(sets, f, s_else, then_only)
+}
+
+/// A variable live in any case of a `switch` (or in its default) is live before the switch.
+test "a_switch_join_takes_the_union_of_its_cases" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "switch")
+    b.set_ret(emela.core.TypeId.INT)
+    let scrutinee = b.var("scrutinee", emela.core.TypeId.INT)
+    let case0 = b.var("case0", emela.core.TypeId.INT)
+    let case1 = b.var("case1", emela.core.TypeId.INT)
+    let result = b.var("result", emela.core.TypeId.INT)
+    let _s_scrutinee = b.stmt(let_(.Some(scrutinee), .Const(.Int(0))))
+    let _s_case0 = b.stmt(let_(.Some(case0), .Const(.Int(1))))
+    let s_case1 = b.stmt(let_(.Some(case1), .Const(.Int(2))))
+    let join = b.stmt(let_(.None, .Const(.Int(0))))
+    let body0 = b.seq() { b =>
+        let v = b.assign("v0", emela.core.TypeId.INT, read(case0))
+        b.term(.Yield(.Some(.Var(v))))
+    }
+    let body1 = b.seq() { b =>
+        let v = b.assign("v1", emela.core.TypeId.INT, read(case1))
+        b.term(.Yield(.Some(.Var(v))))
+    }
+    let default = b.seq() { b => b.term(.Yield(.Some(.Var(case0)))) }
+    b.switch(.Some(result), .Lit(scrutinee), [(.Lit(.Int(0)), body0), (.Lit(.Int(1)), body1)], .Some(default))
+    b.term(.Return(.Some(.Var(result))))
+    let (m, f) = module(b.finish(), .RefCounted)
+
+    let sets = known(m)
+    // Live in a case and in the default.
+    assert live(sets, f, join, case0)
+    // Live in another case.
+    assert live(sets, f, join, case1)
+    // Read by the switch.
+    assert live(sets, f, join, scrutinee)
+
+    // Live in a case and the default.
+    assert live(sets, f, s_case1, case0)
+    // A definition's destination is not live after it.
+    assert !live(sets, f, s_case1, case1)
+}
+
+/// A variable used again on the next iteration is live after the statements of the body that come
+/// before the back edge; the loop fixpoint terminates. The loop variable is bound at the head, so
+/// only an outer variable carried around the back edge is live before the loop.
+test "a_loop_carries_a_variable_around_its_back_edge_to_a_fixpoint" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "loop")
+    b.set_ret(emela.core.TypeId.UNIT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let i = b.var("i", emela.core.TypeId.INT)
+    let n = b.var("n", emela.core.TypeId.INT)
+    let _sx = b.stmt(let_(.Some(x), .Const(.Int(10))))
+    let before_loop = b.stmt(let_(.None, .Const(.Int(0))))
+    let s_body: Option<emela.lir.StmtId> = .None
+    b.loop_(.None, [(i, .Const(.Int(0)))], { b =>
+        s_body = .Some(b.stmt(let_(.Some(n), read(x))))
+        b.term(.Recur([.Var(i)]))
+    })
+    // The loop body has a statement.
+    assert s_body.is_some()
+    let s_body = s_body ?? emela.lir.StmtId.from_index(0)
+    b.term(.Return(.None))
+    let (m, f) = module(b.finish(), .RefCounted)
+
+    let sets = known(m)
+    // The loop head needs `x` again.
+    assert live(sets, f, before_loop, x)
+    // The next iteration reads `x` before defining it.
+    assert live(sets, f, s_body, x)
+    // The back edge reads the loop variable.
+    assert live(sets, f, s_body, i)
+
+    // The body below the first statement is also keyed: the fixpoint reached every statement.
+    let keyed = match sets.get_view(f) {
+        .Some(by_stmt) => by_stmt.contains(s_body)
+        .None => false
+    }
+    // The loop walk keyed the body statement.
+    assert keyed
+}
+
+/// A variable read only by a defect landing is live before the statement that may defect.
+test "a_defect_landing_keeps_its_variables_live_before_the_statement" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "defect")
+    b.set_ret(emela.core.TypeId.INT)
+    let landing_use = b.param("landing_use", emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let y = b.var("y", emela.core.TypeId.INT)
+    let d = b.var("d", emela.core.TypeId.INT)
+    let before = b.stmt(let_(.Some(x), .Const(.Int(1))))
+    let landing = b.seq() { b =>
+        let _ = b.stmt(let_(.Some(y), read(landing_use)))
+        b.term(.Unwind)
+    }
+    let may_defect = b.stmt(.Let { dst: .Some(d), value: .Const(.Int(2)), on_defect: .Some(landing), on_suspend: .None })
+    b.term(.Return(.Some(.Var(d))))
+    let (m, f) = module(b.finish(), .RefCounted)
+
+    let sets = known(m)
+    // The landing reads the parameter.
+    assert live(sets, f, may_defect, landing_use)
+    // The landing use is live before the statement that may defect.
+    assert live(sets, f, before, landing_use)
+    // The destination is not live after its definition.
+    assert !live(sets, f, may_defect, d)
+}
+
+/// A variable saved by a `Suspend` and read after it is live before the suspension point.
+test "a_suspension_keeps_a_saved_variable_live_before_the_suspension_point" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "suspend")
+    b.set_ret(emela.core.TypeId.INT)
+    let v = b.var("v", emela.core.TypeId.INT)
+    let d = b.var("d", emela.core.TypeId.INT)
+    let u = b.var("u", emela.core.TypeId.INT)
+    let _before = b.stmt(let_(.Some(v), .Const(.Int(1))))
+    let before_suspension = b.stmt(let_(.None, .Const(.Int(0))))
+    let suspension = b.stmt(.Let { dst: .Some(d), value: .Const(.Int(2)), on_defect: .None, on_suspend: .Some(emela.lir.Suspend { state: 0, saved: [v] }) })
+    let _ = b.stmt(let_(.Some(u), read(v)))
+    b.term(.Return(.Some(.Var(u))))
+    let (m, f) = module(b.finish(), .StateMachines)
+
+    let sets = known(m)
+    // The resumed continuation reads the saved variable.
+    assert live(sets, f, suspension, v)
+    // The saved variable is live before the suspension point.
+    assert live(sets, f, before_suspension, v)
+}
+
+/// Unreachable terminators do not panic the walk, and a use on the reachable arm still counts.
+test "unreachable_statements_are_handled_without_panicking" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "unreachable")
+    b.set_ret(emela.core.TypeId.INT)
+    let cond = b.param("cond", emela.core.TypeId.BOOL)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let _sx = b.stmt(let_(.Some(x), .Const(.Int(3))))
+    let marker = b.stmt(let_(.None, .Const(.Int(0))))
+    b.if_(.None, .Var(cond), { b => b.term(.Unreachable) }, { b => b.term(.Return(.Some(.Var(x)))) })
+    b.term(.Unreachable)
+    let (m, f) = module(b.finish(), .RefCounted)
+
+    let sets = known(m)
+    // The reachable arm reads `x`.
+    assert live(sets, f, marker, x)
+}
+
+/// Before defects are explicit a `protect` cleanup can be reached through an exit the walk does not
+/// model, so the analysis answers `Unknown` instead of guessing.
+test "flow_and_closure_stages_answer_unknown" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "flow")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let _ = b.stmt(let_(.Some(x), .Const(.Int(1))))
+    b.term(.Return(.Some(.Var(x))))
+    let f = b.finish()
+
+    let stages: Vec<emela.lir.Stage> = [.Flow, .ClosuresConverted]
+    for stage in stages {
+        let (m, _) = module(f.clone(), stage)
+        // No liveness before defects are explicit.
+        assert emela.lir.opt.analysis.liveness.analyze(m).is_unknown()
+    }
+}
+
+/// From `DefectsExplicit` on the statements are the Heap IR ones the walk handles, so the sets are
+/// known even before `insert_rc` adds `dup`/`drop`.
+test "heap_stages_answer_known" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "heap")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let _sx = b.stmt(let_(.Some(x), .Const(.Int(1))))
+    let marker = b.stmt(let_(.None, .Const(.Int(0))))
+    b.term(.Return(.Some(.Var(x))))
+    let f = b.finish()
+
+    let stages: Vec<emela.lir.Stage> = [.DefectsExplicit, .StateMachines, .RefCounted]
+    for stage in stages {
+        let (m, id) = module(f.clone(), stage)
+        let sets = known(m)
+        // The statement is keyed at this stage.
+        assert live(sets, id, marker, x)
+    }
+}

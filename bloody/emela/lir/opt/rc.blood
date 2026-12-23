@@ -1,0 +1,513 @@
+/// Reference counting cleanup: take back a reference that reference counting gives a value only to
+/// give it back.
+///
+/// Reference counting (`heap.rc`) emits `dup v` before a use that does not consume the
+/// last reference, and `drop v` at the last use. Most of those pairs are needed. One shape is not:
+/// a variable that reads its value out of something else (a view: `env_get`, `field`,
+/// `tuple_get`, …) gets a reference of its own right after the statement that defines it, so that
+/// the base may be released before the view's last use, and gives that reference back at the last
+/// use. When the base is a borrowed parameter (the environment of a lifted function, or a
+/// parameter borrow inference marks borrowed), the value lives in the caller, which keeps it alive
+/// for the whole call, so the reference buys nothing: the pairs are pure work in the hot path of
+/// every function that reads a capture.
+///
+/// The pass removes a `dup v` together with the `drop v` that gives the reference back, when
+///
+/// - every use of the variable between the two only borrows it: no consuming use, no second `dup`,
+///   no frame that saves it;
+/// - every path from the `dup` reaches a `drop v` before it consumes the variable or leaves for
+///   `recur`, `break`, `return`, `fail` or `unwind`. The walk follows the sequence and descends
+///   into every arm of a compound statement (`if`, `switch`, `block`, `loop`) and into the failure
+///   and defect landings of a statement; an arm that flows back into the sequence makes the walk
+///   go on after the statement, which is the form the counting pass emits when the last use is
+///   inside the arms;
+/// - the value cannot die in between: either the variable owns a reference itself (a parameter, a
+///   `let` of a value that is not a view, a loop variable, a compound statement's result), which
+///   the region neither consumes nor drops, or the value lives in a borrowed parameter
+///   (`Bases.borrows_from_a_borrowed`).
+///
+/// A view of anything else is left alone by default: the reference the `dup` takes may be the only
+/// thing keeping its base alive.
+///
+/// # A view of a live local base (`LirRules.rc_borrow`)
+///
+/// With `LirRules.rc_borrow` the pass also removes the pair of a
+/// counted view whose base chain ends at a local variable, when that root variable keeps the value
+/// alive across the whole region:
+///
+/// - the statement before the `dup` is the `let` that defines the view (the shape reference
+///   counting emits: a view that is live after its definition gets its reference right after it);
+/// - the root owns the only reference to its value at that point (B6, `ownership`: the fact after
+///   the view's definition is `Known(true)`), and it is live after it (B4, `liveness`);
+/// - the region neither takes, adds nor releases the root's reference: no `dup`, `drop`, consuming
+///   use, loop initial value, frame save or redefinition of the root on any path from the `dup` to
+///   the paired `drop`. A view reads its value out of its base, so a root that owns a reference and
+///   keeps it on every path keeps the value alive for the whole region.
+///
+/// The pass records each such view in
+/// `Function.rc_local_bases`. The verifier's balance check
+/// accepts a borrowed use of a marked view without a reference of its own, and of no other view:
+/// the marker is the proof that the base's reference is what keeps the value alive. It is also
+/// why the relaxation does not depend on the flag: when the rule is off, no view is marked, and a
+/// view reference counting forgot to give a reference is still reported.
+///
+/// A call consumes its arguments under the calling convention, so a region that contains a call
+/// that consumes the view (or the root) deopts: removing the `dup` would underflow the callee.
+/// Call-site borrow elision is not part of this rule; it needs the calling convention to change
+/// (C2/PR-026).
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: rc-cleanup/borrow-local
+/// Theory: Perceus reference counting. A view never owns the value it reads; it only needs a
+///         reference of its own because its base may be released before the view's last use.
+///         When the base is uniquely owned and not released in the region, the base's reference
+///         is enough, and the `dup`/`drop` pair is counting work with no keep-alive function.
+/// Equation: dup v; …; drop v  ⇒  …            (v a view, base live and unique on every path)
+/// Preconditions: the module is at Stage.RefCounted (`insert_rc` has run); the pass runs in
+///         `run_heap`. For a local-base pair (flag on): the analyses answer for the function and
+///         prove the root unique and live; the view's definition is the statement before the dup.
+/// Postconditions: the module is still at Stage.RefCounted and passes the verifier: every
+///         remaining `dup` has its `drop` on every path, and the variables of a removed pair are
+///         still used and still owned by what owns them. A pair the local-base rule removed leaves
+///         its view in `Function.rc_local_bases`; the balance check reads the marker.
+/// Preserves: evaluation order, effects, failure landings, defect landings, the evidence tables,
+///         drop points, `Suspend.saved`, and the order and count of the releases of `with` and of
+///         the remaining drops. The `drop` of a pair cannot be the one that frees the value,
+///         because the `dup` proved a reference is held elsewhere; no release (and so no
+///         finalizer or effect a release may run) moves or disappears. What changes is the count a
+///         value carries in the region (one lower), and so memory use, in-place `Array.set`, and
+///         when a program runs out of memory (implementation defined).
+/// Deopt: a view whose base is not the borrowed environment unless the local-base proof above
+///         holds; a variable that is consumed (a call, `Array.set`, a container, a terminator) or
+///         duplicated inside the region; the root being dropped, duplicated, consumed or saved by
+///         a frame inside the region; a path that leaves the sequence without giving the reference
+///         back (`recur`, `break`, `return`, `fail`, `unwind`, or the end of the body); a statement
+///         the pass does not model (`protect`, which the Heap IR does not have); and `Unknown` from
+///         B4/B6, which is counted as `Stats.rc_borrow_deopts`.
+/// Budget: one pass over the statements of each function, repeated until a round removes nothing;
+///         the two analyses run once per module when the flag is on.
+/// Measures: Stats.rc_pairs (all pairs), Stats.rc_borrow_pairs (the local-base pairs),
+///         Stats.rc_borrow_deopts (pairs left alone because B4/B6 answered Unknown).
+/// ```
+///
+/// `Ctx` keeps the analyses' per-function maps as views: a struct of views only, never written,
+/// is what Blood accepts for the Rust `Ctx<'a>` of references.
+namespace emela.lir.opt.rc
+
+/// Removes every `dup`/`drop` pair of every function that the contract allows.
+///
+/// The functions are visited in arena order and the pairs in statement order, so the result does
+/// not depend on the iteration order of a hash map. Removing a pair can expose another one
+/// (`dup x; dup x; drop x; drop x`), so a function is cleaned until nothing changes; the loop
+/// terminates because every round removes at least one statement. A changed function is rebuilt
+/// with `heap.compact`, which drops the removed statements and numbers what is left in the order
+/// met.
+///
+/// `borrow` is `LirRules.rc_borrow`: when it is off, only the pairs the pass has always removed.
+/// When it is on, the analyses the local-base proof needs are computed once for the module. A
+/// removed `dup`/`drop` pair is two fewer references; it can only remove a "not unique" event, so
+/// a fact from the module before the round stays sound (it may be more conservative than the
+/// rewritten function).
+pub fn run(mut m: emela.lir.Module, borrow: bool) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.Stats.default()
+    let live: Option<Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>> = if borrow { known(emela.lir.opt.analysis.liveness.analyze(m)) } else { .None }
+    let own: Option<Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>> = if borrow { known(emela.lir.opt.analysis.ownership.analyze(m)) } else { .None }
+    for fi in 0..m.functions.len() {
+        if m.functions[fi].body.is_none() {
+            continue
+        }
+        let id = emela.lir.FnId.from_index(fi)
+        let ctx = Ctx {
+            borrow
+            live: match live {
+                .Some(sets) => sets.get_view(id)
+                .None => .None
+            }
+            own: match own {
+                .Some(sets) => sets.get_view(id)
+                .None => .None
+            }
+        }
+        let f = m.functions[fi].clone()
+        let removed: u32 = 0
+        let borrowed: u32 = 0
+        // The analysis was computed for the module before this function changed. A candidate that
+        // survives a round survives every later round, so the deopts are counted once.
+        let first = true
+        loop {
+            let p = plan(m, f, ctx)
+            if first {
+                stats.rc_borrow_deopts += p.deopts
+                first = false
+            }
+            if p.count == 0 {
+                break
+            }
+            p.apply(mut f)
+            removed += p.count
+            borrowed += p.borrowed
+        }
+        if removed > 0 {
+            m.functions[fi] = emela.lir.heap.compact(f)
+            stats.rc_pairs += removed
+            stats.rc_borrow_pairs += borrowed
+        }
+    }
+    stats
+}
+
+/// The value of a known fact (`Fact::known`).
+priv fn known<T>(move fact: emela.lir.opt.analysis.Fact<T>) -> Option<T> {
+    match move fact {
+        .Known(x) => .Some(x)
+        .Unknown => .None
+    }
+}
+
+/// The `dup`/`drop` pairs of one function.
+priv struct Plan {
+    /// The pairs removed, as the statements to unlink.
+    remove: Set<emela.lir.StmtId>
+    /// The view variables whose pair needed the local-base proof. The balance check may accept a
+    /// borrowed use of one of them without a reference; see `Function.rc_local_bases`.
+    local_bases: Set<emela.lir.VarId>
+    /// Pairs, the counter's contribution.
+    count: u32
+    /// The pairs that needed the local-base proof.
+    borrowed: u32
+    /// Candidates the local-base proof left alone because B4 or B6 answered `Unknown`.
+    deopts: u32
+}
+
+priv fn Plan.default() -> Plan {
+    Plan { remove: Set.new(), local_bases: Set.new(), count: 0, borrowed: 0, deopts: 0 }
+}
+
+/// What the pass knows about the function it plans.
+@derive(Copy)
+priv struct Ctx {
+    /// Whether to elide the reference of a view of a live local base.
+    borrow: bool
+    /// The variables live after each `let` of the function (B4).
+    live: Option<view Map<emela.lir.StmtId, Set<emela.lir.VarId>>>
+    /// The ownership facts after each `let` of the function (B6).
+    own: Option<view Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>
+}
+
+/// No local-base rule and no facts (`Ctx::default()`).
+///
+/// A free function: a `priv` companion (`Ctx.default`) is visible in its own file only, and the
+/// tests in the sibling file need it.
+priv fn default_ctx() -> Ctx {
+    Ctx { borrow: false, live: .None, own: .None }
+}
+
+/// The base a local view reads out of, as far as the flag's proof got.
+@derive(Copy, Eq)
+priv enum Base {
+    /// The counted root of the view chain, and its facts are known.
+    Root(emela.lir.VarId)
+    /// A rule of the proof failed: keep the pair.
+    Unsafe
+    /// B4 or B6 has no answer: keep the pair and count a deopt.
+    Unknown
+}
+
+priv fn Plan.apply(p: Plan, mut f: emela.lir.Function) {
+    for seq in mut f.seqs {
+        // `retain` on a local: Blood refuses an inline closure call whose `mut` receiver is a
+        // field path (`block_expand`).
+        let stmts = std.mem.replace(mut seq.stmts, [])
+        stmts.retain { s => !p.remove.contains(s) }
+        seq.stmts = stmts
+    }
+    for v in p.local_bases.items_view() {
+        let _ = f.rc_local_bases.insert(v)
+    }
+}
+
+/// The pairs of `f` that can be removed in one round.
+priv fn plan(m: emela.lir.Module, f: emela.lir.Function, ctx: Ctx) -> Plan {
+    let bases = emela.lir.heap.rc.Bases.new(f)
+    let p = Plan.default()
+    for si in 0..f.seqs.len() {
+        let seq = emela.lir.SeqId.from_index(si)
+        let stmts = f.seqs[si].stmts
+        for i in 0..stmts.len() {
+            let id = stmts[i]
+            let .Dup(v) = f.stmts[id.index()] else {
+                continue
+            }
+            // A view of the closure record, or a variable that keeps its value alive by itself,
+            // needs no further proof. A view of anything else needs the local-base proof below.
+            let guard: Option<emela.lir.VarId> = if bases.view_base(v).is_some() && !bases.borrows_from_a_borrowed(v) {
+                if !ctx.borrow {
+                    continue
+                }
+                match local_base(f, bases, seq, i, v, ctx) {
+                    .Root(root) => .Some(root)
+                    .Unsafe => continue
+                    .Unknown => {
+                        p.deopts += 1
+                        continue
+                    }
+                }
+            } else {
+                .None
+            }
+            let drops: Vec<emela.lir.StmtId> = []
+            // A path that reaches the end of the body without giving the reference back, or that
+            // leaves through a terminator: not a pair.
+            if !(r#region(m, f, seq, i + 1, v, guard, mut drops) is .Some(.Closed)) {
+                continue
+            }
+            // Two pairs never give the same reference back; a shared `drop` would be a counting
+            // pass bug, not something to remove twice.
+            if drops.any({ d => p.remove.contains(d) }) {
+                continue
+            }
+            let _ = p.remove.insert(id)
+            for d in drops {
+                let _ = p.remove.insert(d)
+            }
+            p.count += 1
+            if guard.is_some() {
+                let _ = p.local_bases.insert(v)
+                p.borrowed += 1
+            }
+        }
+    }
+    p
+}
+
+/// The counted root of the view chain that starts at `v`, when the root keeps the value alive
+/// across the region of the `dup` at `i`.
+///
+/// The chain is `v`'s base, its base, and so on. The root is the first variable that is not a
+/// view; a borrowed parameter is not one (a pair that borrows from it is the pass's original
+/// case). A view of a root that is not counted, or a `dup` that does not immediately follow the
+/// view's definition, is a shape the proof does not cover.
+priv fn local_base(f: emela.lir.Function, bases: emela.lir.heap.rc.Bases, seq: emela.lir.SeqId, i: u64, v: emela.lir.VarId, ctx: Ctx) -> Base {
+    let root = v
+    let found = for _ in 0..=f.vars.len() {
+        match bases.view_base(root) {
+            .Some(base) => {
+                if bases.borrows_from_a_borrowed(root) {
+                    return .Unsafe
+                }
+                root = base
+            }
+            .None => break true
+        }
+    } else {
+        false
+    }
+    if !found || root == v || !emela.lir.heap.rc.counted(f, root) {
+        return .Unsafe
+    }
+    if i == 0 {
+        return .Unsafe
+    }
+    let prev = f.seqs[seq.index()].stmts[i - 1]
+    let defines_v = match f.stmts[prev.index()] {
+        .Let { dst: .Some(d), .. } => d == v
+        _ => false
+    }
+    if !defines_v {
+        return .Unsafe
+    }
+    // B6: the root owns the only reference to its value after the view is defined.
+    let .Some(own) = ctx.own else {
+        return .Unknown
+    }
+    let .Some(facts) = own.get_view(prev) else {
+        return .Unknown
+    }
+    match facts.get_view(root) {
+        .Some(.Known(true)) => {}
+        .Some(.Known(false)) => return .Unsafe
+        _ => return .Unknown
+    }
+    // B4: the root is live where the region starts.
+    let .Some(live) = ctx.live else {
+        return .Unknown
+    }
+    let .Some(after) = live.get_view(prev) else {
+        return .Unknown
+    }
+    if !after.contains(root) {
+        return .Unsafe
+    }
+    .Root(root)
+}
+
+/// What a statement may do with a variable's references.
+@derive(Copy, Eq)
+priv enum Action {
+    /// Gives a reference back: the end of the region.
+    Drop
+    /// Takes or adds a reference (a consuming use, a `dup`, a frame that saves the variable).
+    Consume
+    /// Leaves the references as they are.
+    Borrow
+}
+
+/// Whether the walk still has paths that must reach the `drop`.
+@derive(Copy, Eq)
+priv enum Ends {
+    /// Every path has reached its `drop`: the region ends before the rest of the sequence, which is
+    /// only reachable without the reference being given back.
+    Closed
+    /// A path flows on past the statement: the scan continues after it.
+    Open
+}
+
+priv fn action(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.StmtId, v: emela.lir.VarId) -> Action {
+    match f.stmts[id.index()] {
+        .Dup(x) if x == v => .Consume
+        .Drop(x) if x == v => .Drop
+        .Let { dst, value, on_suspend, .. } => {
+            // A variable is defined once, so the region cannot reach its definition; a landing
+            // that redefines it is a malformed function and a deopt.
+            if dst == .Some(v) {
+                return .Consume
+            }
+            let consume = match on_suspend {
+                .Some(s) => s.saved.contains(v)
+                .None => false
+            }
+            if !consume {
+                emela.lir.heap.rc.value_uses(m, f, value) { x, mode =>
+                    if x == v && mode == .Consume {
+                        consume = true
+                    }
+                }
+            }
+            if consume { .Consume } else { .Borrow }
+        }
+        .Loop { inits, .. } => {
+            if inits.any({ o => o == emela.lir.Operand.Var(v) }) { .Consume } else { .Borrow }
+        }
+        // Not in the Heap IR; never pair across one.
+        .Protect { .. } => .Consume
+        .Dup(_) | .Drop(_) | .If { .. } | .Switch { .. } | .Block { .. } => .Borrow
+    }
+}
+
+/// Whether every path from `from` on in the sequence reaches a `drop v` before it does anything
+/// else with the variable's references. The drops that end the region are collected in `drops`.
+///
+/// `guard` is the root whose reference must keep the value alive: no path may take, add or release
+/// it before the region closes. `.None` for a variable that keeps its value alive by itself.
+priv fn r#region(m: emela.lir.Module, f: emela.lir.Function, seq: emela.lir.SeqId, from: u64, v: emela.lir.VarId, guard: Option<emela.lir.VarId>, mut drops: Vec<emela.lir.StmtId>) -> Option<Ends> {
+    let stmts = f.seqs[seq.index()].stmts
+    for k in from..stmts.len() {
+        let id = stmts[k]
+        if guard is .Some(g) && action(m, f, id, g) != .Borrow {
+            return .None
+        }
+        match action(m, f, id, v) {
+            .Consume => return .None
+            .Drop => {
+                drops.push(id)
+                return .Some(.Closed)
+            }
+            .Borrow => {
+                // Every path through the statement ends at one of its own drops; what follows
+                // only runs for paths that gave the reference back.
+                if statement(m, f, id, v, guard, mut drops)? == .Closed {
+                    return .Some(.Closed)
+                }
+            }
+        }
+    }
+    match f.seqs[seq.index()].term {
+        // A `yield` continues after the statement that holds this sequence, which is the scan of
+        // the enclosing sequence: the path is still open there.
+        .Yield(value) => {
+            // The yielded value is consumed: the root no longer owns a reference.
+            if guard is .Some(g) && value == .Some(emela.lir.Operand.Var(g)) {
+                return .None
+            }
+            if value == .Some(emela.lir.Operand.Var(v)) { .None } else { .Some(.Open) }
+        }
+        // `recur`, `break`, `return`, `fail` and `unwind` leave this sequence without giving the
+        // reference back: removing the `dup` would leave that path short one reference.
+        // `unreachable` (after a call that does not return) and `defect` (Flow IR only) are not
+        // paths to pair either.
+        .Recur(_) | .Break { .. } | .Return(_) | .Fail(_) | .Unwind | .Unreachable | .Defect(_, _) => .None
+    }
+}
+
+/// What the paths inside a statement do with the variable. A `let` continues on its own path after
+/// the statement, whatever its landings do; the arms of an `if`, a `switch`, a `block` or a `loop`
+/// are its paths, and they must agree (`.None` when one of them closes the region and another flows
+/// on, which the counting pass never emits: the references of a join point match).
+priv fn statement(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.StmtId, v: emela.lir.VarId, guard: Option<emela.lir.VarId>, mut drops: Vec<emela.lir.StmtId>) -> Option<Ends> {
+    let seqs: Vec<emela.lir.SeqId> = []
+    let landing: bool = match f.stmts[id.index()] {
+        .Let { value, on_defect, .. } => {
+            match value {
+                .Call { on_fail: .Some(.Handle { body, .. }), .. } | .Fiber { on_fail: .Some(.Handle { body, .. }), .. } => seqs.push(body)
+                _ => {}
+            }
+            if on_defect is .Some(d) {
+                seqs.push(d)
+            }
+            true
+        }
+        .If { then, else_, .. } => {
+            seqs.push(then)
+            seqs.push(else_)
+            false
+        }
+        .Switch { cases, default, .. } => {
+            for c in cases {
+                seqs.push(c.body)
+            }
+            if default is .Some(d) {
+                seqs.push(d)
+            }
+            false
+        }
+        .Block { body, .. } | .Loop { body, .. } => {
+            seqs.push(body)
+            false
+        }
+        .Protect { .. } => return .None
+        .Dup(_) | .Drop(_) => return .Some(.Open)
+    }
+    if landing {
+        // A landing leaves the function, the enclosing block or a loop, so it must give the
+        // reference back before it does: the variable is in its scope with a reference that the
+        // `dup` added.
+        for s in seqs {
+            if r#region(m, f, s, 0, v, guard, mut drops)? == .Open {
+                return .None
+            }
+        }
+        return .Some(.Open)
+    }
+    if seqs.is_empty() {
+        return .Some(.Open)
+    }
+    let all_closed = true
+    let all_open = true
+    for s in seqs {
+        match r#region(m, f, s, 0, v, guard, mut drops)? {
+            .Closed => all_open = false
+            .Open => all_closed = false
+        }
+    }
+    if all_closed {
+        .Some(.Closed)
+    } else if all_open {
+        .Some(.Open)
+    } else {
+        // One arm closes the region and another flows on: their join point would not carry the
+        // same references after the removal, so the counting pass cannot have emitted this.
+        .None
+    }
+}

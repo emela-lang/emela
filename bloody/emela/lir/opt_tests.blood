@@ -1,0 +1,214 @@
+/// The tests of `opt/mod.rs`: where the stages sit in the pipeline, their stage checks, and the
+/// counters and flags.
+namespace emela.lir.opt
+
+/// A Flow IR module with one nested closure, so that closure conversion has something to lift.
+priv fn module_with_a_closure() -> emela.lir.Module {
+    let core = emela.core.Module.new()
+    let thunk = core.func(emela.core.FnType { params: [], ret: emela.core.TypeId.INT, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+    let b = emela.lir.FnBuilder.new(core, "lift")
+    let n = b.assign("n", emela.core.TypeId.INT, .Const(.Int(1)))
+    let f = b.var("f", thunk)
+    b.closure(f, [], [n], false) { b =>
+        b.term(.Return(.Some(.Var(n))))
+    }
+    b.term(.Return(.None))
+    let function = b.finish()
+    let m = emela.lir.Module.new(core)
+    let _ = m.add(function)
+    m
+}
+
+/// What the observer of the closure-level stage saw.
+@derive(Copy)
+priv struct Seen {
+    called: bool
+    closures_converted: bool
+    suspend_edges: u64
+    nested_closures: u64
+    records: u64
+}
+
+/// Looks at the module where the closure-level stage runs.
+priv fn observe(mut seen: Seen, m: emela.lir.Module) {
+    seen.called = true
+    seen.closures_converted = m.stage == .ClosuresConverted
+    for f in m.functions {
+        for stmt in f.stmts {
+            let .Let { value, on_suspend, .. } = stmt else {
+                continue
+            }
+            if on_suspend.is_some() {
+                seen.suspend_edges += 1
+            }
+            match value {
+                .Closure(_) | .FnRef(_) => seen.nested_closures += 1
+                .MakeClosure { .. } => seen.records += 1
+                _ => {}
+            }
+        }
+    }
+}
+
+test "mid_runs_between_closure_conversion_and_the_state_machines" {
+    for optimize in [false, true] {
+        let m = module_with_a_closure()
+        let seen = Seen { called: false, closures_converted: false, suspend_edges: 0, nested_closures: 0, records: 0 }
+        let _ = emela.lir.to_heap_with_options_observed(mut m, optimize, Options.default()) { x => observe(mut seen, x) }
+        // run_mid ran.
+        assert seen.called
+        assert seen.closures_converted
+        // No suspension edge exists before `state_machines`.
+        assert seen.suspend_edges == 0
+        // No nested closure is still there after closure conversion.
+        assert seen.nested_closures == 0
+        // A lifted closure record.
+        assert seen.records > 0
+    }
+}
+
+test "mid_keeps_the_stage" {
+    let m = module_with_a_closure()
+    emela.lir.convert_closures(mut m)
+    assert m.stage == .ClosuresConverted
+    let _ = run_mid(mut m, true)
+    assert m.stage == .ClosuresConverted
+}
+
+/// The precondition is checked: a Flow IR module (before closure conversion) is a bug. (Rust:
+/// `#[should_panic(expected = "the closure optimisations run after closure conversion")]`; the
+/// Blood assertion carries no message.)
+///
+/// The body traps, which is what the test expects. `std.test.expect_trap_kind` would run it in a
+/// forked child through `std.test.TrapChild`, an `extern service` that only a package declaring FFI
+/// in its manifest may provide (even in a skipped test); `emela.lir` declares none (see
+/// `friction/lir.md`).
+@skip("pending: a trap test needs std.test.TrapChild, which needs FFI in the package manifest")
+test "mid_rejects_a_flow_module" {
+    let m = module_with_a_closure()
+    let _ = run_mid(mut m, true)
+    // Not reached: `run_mid` traps.
+    assert false
+}
+
+test "mid_leaves_a_function_without_tuples_alone" {
+    let m = module_with_a_closure()
+    emela.lir.convert_closures(mut m)
+    let before = emela.lir.dump(m)
+    let _ = run_mid(mut m, true)
+    assert emela.lir.dump(m) == before
+}
+
+test "merge_adds_the_counters" {
+    let total = Stats.default()
+    total.merge(Stats {
+        sra_tuples: 2
+        sra_records: 1
+        sra_deopts: 1
+        sra_closures: 1
+        sra_closure_deopts: 2
+        rc_pairs: 1
+        devirt: 4
+        devirt_deopts: 2
+        rc_borrow_pairs: 1
+        rc_borrow_deopts: 1
+        dce: 3
+        dce_deopts: 1
+        borrow_functions: 1
+        borrow_params: 2
+        borrow_args: 3
+        drop_specialized: 2
+        drop_deopts: 1
+        reuse: 1
+        reuse_deopts: 2
+        switch_cases_merged: 1
+        switch_direct: 1
+    })
+    total.merge(Stats {
+        sra_tuples: 3
+        sra_records: 4
+        sra_deopts: 2
+        sra_closures: 3
+        sra_closure_deopts: 1
+        rc_pairs: 4
+        devirt: 5
+        devirt_deopts: 1
+        rc_borrow_pairs: 2
+        rc_borrow_deopts: 2
+        dce: 5
+        dce_deopts: 2
+        borrow_functions: 2
+        borrow_params: 3
+        borrow_args: 4
+        drop_specialized: 3
+        drop_deopts: 2
+        reuse: 4
+        reuse_deopts: 1
+        switch_cases_merged: 1
+        switch_direct: 2
+    })
+    total.merge(Stats.default())
+    assert total.sra_tuples == 5
+    assert total.sra_records == 5
+    assert total.sra_deopts == 3
+    assert total.sra_closures == 4
+    assert total.sra_closure_deopts == 3
+    assert total.rc_pairs == 5
+    assert total.devirt == 9
+    assert total.devirt_deopts == 3
+    assert total.rc_borrow_pairs == 3
+    assert total.rc_borrow_deopts == 3
+    assert total.borrow_functions == 3
+    assert total.borrow_params == 5
+    assert total.borrow_args == 7
+    assert total.drop_specialized == 5
+    assert total.drop_deopts == 3
+    assert total.dce == 8
+    assert total.dce_deopts == 3
+    assert total.reuse == 5
+    assert total.reuse_deopts == 3
+    assert total.switch_cases_merged == 2
+    assert total.switch_direct == 3
+}
+
+test "the_lir_rule_flags_have_the_m3_defaults" {
+    let all = LirRules.all()
+    assert all.sra && all.sra_records && all.rc_cleanup && all.rc_borrow && all.devirt && all.dce && all.sra_closures && all.drop_spec && all.borrow && all.reuse && all.switch
+    let default = LirRules.default()
+    assert default.sra && default.rc_cleanup
+    assert default.rc_borrow && default.dce && default.borrow && default.switch
+    assert default.devirt && default.sra_closures
+    assert !default.sra_records && !default.drop_spec && !default.reuse
+    let none = LirRules.none()
+    assert !none.sra && !none.sra_records && !none.rc_cleanup && !none.rc_borrow && !none.devirt && !none.sra_closures && !none.drop_spec && !none.borrow && !none.reuse && !none.switch
+}
+
+test "a_disabled_pass_leaves_the_stage_alone" {
+    let m = module_with_a_closure()
+    emela.lir.convert_closures(mut m)
+    let before = emela.lir.dump(m)
+    let stats = run_mid_with(mut m, Options { rules: LirRules.none() })
+    assert stats.sra_tuples == 0
+    assert stats.sra_records == 0
+    assert stats.sra_deopts == 0
+    assert stats.sra_closures == 0
+    assert stats.sra_closure_deopts == 0
+    assert stats.rc_pairs == 0
+    assert stats.devirt == 0
+    assert stats.dce == 0
+    assert stats.switch_cases_merged == 0
+    assert stats.switch_direct == 0
+    assert emela.lir.dump(m) == before
+}
+
+test "the_heap_wrapper_keeps_its_stage_check" {
+    let m = module_with_a_closure()
+    emela.lir.convert_closures(mut m)
+    m.stage = .RefCounted
+    let stats = run_heap_with(mut m, Options { rules: LirRules.none() })
+    assert stats.sra_tuples == 0
+    assert stats.sra_records == 0
+    assert stats.sra_deopts == 0
+    assert stats.rc_pairs == 0
+    assert stats.dce == 0
+}

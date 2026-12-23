@@ -1,0 +1,138 @@
+/// Drop specialisation (C3/PR-027): a type-directed drop for values whose payload holds no
+/// reference and no finalizer.
+///
+/// Rule ID: C3/PR-027 (drop specialisation).
+///
+/// Theory: Perceus frees an object when its reference count reaches zero. The generic drop reads
+/// the object's descriptor and releases every slot the descriptor marks as a reference, then gives
+/// the block back. When the type of the value proves that the descriptor marks no slot and has no
+/// finalizer, the same release is a block release: check the count (so static data with `rc == 0`
+/// is never touched), give the block back, and walk nothing. The type decides each drop, and the
+/// decision is stored per `Stmt.Drop` for the backend.
+///
+/// Equation: `drop(v: T)` becomes the block drop when [[emela.lir.opt.drop_spec.has_reference]]`(T)`
+/// and [[emela.lir.opt.drop_spec.has_finalizer]]`(T)` are both false; it stays the generic drop
+/// otherwise.
+///
+/// Preconditions: the module is at `Stage.RefCounted`, so every `drop` is explicit, and the pass
+/// runs last in [[emela.lir.opt.run_heap_with]], after the `rc` cleanup and DCE have settled which
+/// drops exist.
+///
+/// Postconditions: the module is unchanged except for `Function.drop_kinds`, which has an entry
+/// for exactly the drops this pass specialises. A missing entry means the generic drop.
+///
+/// Preserves: every drop point; the order and count of releases, including the release order of
+/// `with`; the evidence tables; evaluation order, effects, failure and suspension edges.
+///
+/// Deopt: a drop whose value type the analysis cannot place leaves no entry: a type whose payload
+/// may hold a reference (a list, a function, an array of references, a tuple or enum with a
+/// reference field) and a type with a finalizer (a handler, an evidence table, a cell, a fiber
+/// scope, `Any`, an `@external` type).
+///
+/// Budget: one walk of each function's statements; O(statements).
+///
+/// Measures: `Stats.drop_specialized` and `Stats.drop_deopts`.
+///
+/// # Why the field test uses the representation
+///
+/// Whether a slot of a tuple, record or array holds a reference is decided by the *slot's*
+/// representation, which both backends take from [[emela.lir.repr_of]]: a tuple field, an array
+/// element and an enum field are inline scalars only when their representation is not `ref`, and
+/// a value held by value is boxed when it is stored in a slot that needs a reference. A field of
+/// type `String` is therefore a reference even though a `String` block itself holds none.
+/// Recursing into a field's payload would miss that, so `has_reference` stops at the outermost
+/// constructor of a field and no type is walked twice; a recursive type such as
+/// `enum Tree { Node(Tree) }` ends at the first `ref` field.
+///
+/// The Rust module re-exports `crate::ir::DropKind` (`pub use`); a type cannot be forwarded, so
+/// callers name [[emela.lir.DropKind]] directly.
+namespace emela.lir.opt.drop_spec
+
+/// Classifies every `drop` of the module and records the block drops on its functions.
+///
+/// Preconditions, postconditions, preserved behaviour, deopt, budget and measures: see the module
+/// documentation. Running it again recomputes the same entries (it is idempotent).
+pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.Stats.default()
+    for fi in 0..m.functions.len() {
+        let kinds: Map<emela.lir.StmtId, emela.lir.DropKind> = Map.new()
+        {
+            let f = m.functions[fi]
+            for si in 0..f.stmts.len() {
+                let .Drop(v) = f.stmts[si] else {
+                    continue
+                }
+                match classify(m.core, f.vars[v.index()].ty) {
+                    .Block => {
+                        kinds.insert(emela.lir.StmtId.from_index(si), emela.lir.DropKind.Block)
+                        stats.drop_specialized += 1
+                    }
+                    .Generic => stats.drop_deopts += 1
+                }
+            }
+        }
+        m.functions[fi].drop_kinds = kinds
+    }
+    stats
+}
+
+/// How the drop of a value of `ty` must release it.
+///
+/// `Block` only when freeing the object may not read or release any child: no slot of its
+/// descriptor is a reference, and it has no finalizer.
+pub fn classify(core: emela.core.Module, ty: emela.core.TypeId) -> emela.lir.DropKind {
+    if has_reference(core, ty) || has_finalizer(core, ty) {
+        .Generic
+    } else {
+        .Block
+    }
+}
+
+/// Whether the block of a value of `ty` holds a reference in its payload, so that freeing it must
+/// release child objects.
+///
+/// The fields of a tuple, the elements of an array and the fields of an enum variant are tested
+/// with the representation of the field ([[emela.lir.repr_of]], [[emela.lir.repr_of_subst]] for a
+/// type argument): exactly the slots a backend's descriptor marks as references.
+pub fn has_reference(core: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    match core.ty(ty) {
+        // Scalar payloads, and the two blocks whose bytes are data only (a String and a Bytes are
+        // one kind of block with a length and bytes; neither holds a reference).
+        .Int | .Int64 | .UInt8 | .UInt | .UInt64 | .Float | .Bool | .Unit | .Never | .String | .Bytes => false
+        // An array whose elements are references holds them in slots 1 to the length.
+        .Array(elem) => is_reference(core, elem)
+        .Tuple(fields) => fields.any({ t => is_reference(core, t) })
+        .Enum(id, args) => {
+            let def = core.enums[id.index()]
+            def.external || def.variants.any({ v => v.tys.any({ t => is_reference_subst(core, t, args) }) })
+        }
+        // Conservative for this first slice: the tail of a list cell is always a reference, a
+        // closure record may capture references, and the rest are the finalizer-bearing or
+        // untracked types below.
+        .List(_) | .Fn(_) | .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Any | .Param(_) | .Set(_) => true
+    }
+}
+
+/// Whether a value of `ty` has a finalizer the runtime must run when it is freed, so that the
+/// block drop cannot be used even if no slot holds a reference.
+///
+/// A container of such a value is `has_reference` already (the field is held as a reference), so
+/// this need not look inside one.
+pub fn has_finalizer(core: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    match core.ty(ty) {
+        .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Any => true
+        // An `@external type` is a host handle, whose release the host decides.
+        .Enum(id, _) => core.enums[id.index()].external
+        _ => false
+    }
+}
+
+/// Whether a slot of type `ty` holds a reference (`ref`) rather than inline data.
+priv fn is_reference(core: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    emela.lir.repr_of(core, ty) == .Ref
+}
+
+/// `is_reference` with the type arguments of the enclosing application substituted.
+priv fn is_reference_subst(core: emela.core.Module, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> bool {
+    emela.lir.repr_of_subst(core, ty, args) == .Ref
+}

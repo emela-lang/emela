@@ -1,0 +1,260 @@
+/// Dead code elimination: remove a `let` whose value is pure and whose destination is never read.
+///
+/// Liveness is the only analysis this pass needs. At the Heap IR a variable is defined once, so
+/// the question "is the destination live after its `let`?" is the question "is the variable read
+/// anywhere on a way on from the statement?": its failure and defect landings, the continuations
+/// after a suspension, the arms of a compound statement, the loop back edge and the terminators
+/// all included. The pass asks `opt.analysis.liveness` for that (its contract excludes the
+/// statement's own destination, so the pass also counts the uses of the destination over the
+/// function; the two agree because there is exactly one definition).
+///
+/// Removing a read is only allowed when the statement can also be thrown away. A call, a builtin,
+/// a runtime or concurrency operation, an allocation and a `dup`/`drop` may run effects, raise a
+/// defect, suspend, allocate, or release a value with a finalizer, so the pass removes only
+/// constants and primitive arithmetic. Deleting a defect or an effect is forbidden (parent plan
+/// §3.3, audit C0/C7).
+///
+/// Suspension frame pruning is **not** part of this pass. It would rewrite `Suspend.saved`, which
+/// fixes which variables a frame owns and whether a lifted function's environment is borrowed at
+/// each view; `opt.frame_prune` documents the ownership proof it needs and the reason it has no
+/// candidate on the corpus (no pass of the Heap IR can make a saved reference dead, and the only
+/// pass that can make a saved scalar dead, this one, removes nothing on the corpus).
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: C7 LIR DCE (dead pure `let`)
+/// Theory: liveness-based dead code elimination
+/// Equation: `let d = v in e -> e` when `d` is not read after the statement and `v` is pure
+/// Preconditions: the module is at Stage::RefCounted (B4 has an answer); the statement is a
+///                `let` with no defect landing and no suspension edge; its value is a constant or
+///                a primitive operation other than integer division or remainder; a destination
+///                has a scalar representation (not Repr::Ref) and no use on any way on, or there
+///                is no destination at all
+/// Postconditions: the module is still at Stage::RefCounted and passes the verifier; every
+///                 remaining `dup`/`drop` still balances, and the removed statement's variables
+///                 and sequences are renumbered by `heap::compact`
+/// Preserves: evaluation order, effects, the order and count of effects, fail and defect edges,
+///            suspension points and the frames they save, the releases of `with`, drop points and
+///            their relative order, the evidence tables, stdout/stderr/exit code and test results.
+///            A removed value allocates nothing, owns no reference and may not defect, so no
+///            release, finalizer or effect disappears, and no reference count changes.
+/// Deopt: `Unknown` (or no answer for a statement) from liveness; any value the pass cannot
+///        classify as pure (a call, builtin, runtime or fiber operation, allocation, view,
+///        coercion); a `Repr::Ref` destination, even when its variable is dead; a statement with
+///        a defect landing or a suspension edge; and any statement the pass does not model
+///        (`Dup`, `Drop`, `Protect` and compound statements are never removed). Nothing is
+///        guessed: an unclassified value is left alone.
+/// Budget: none. Each removal strictly decreases the number of statements, and the pass reaches
+///         its fixed point inside one run, so a second run removes nothing.
+/// Measures: `Stats::dce` (removed statements) and `Stats::dce_deopts` (functions left alone
+///           because liveness answered `Unknown`).
+/// ```
+namespace emela.lir.opt.dce
+
+/// Removes the dead pure `let`s of every function whose liveness the analysis knows.
+///
+/// Preconditions: the module is at `Stage.RefCounted` in the pipeline
+/// ([[emela.lir.opt.run_heap_with]] calls it there). The pass itself accepts any stage and deopts
+/// on every function when liveness answers `Unknown`, which is what the stages before
+/// `DefectsExplicit` do; tests use that to check the deopt.
+///
+/// The functions are visited in arena order and the statements in sequence order, so the result
+/// does not depend on the iteration order of a hash map. Removing a statement can make the
+/// definitions it read dead in turn (`a = 1; b = a + 1; c = b + 1`), so the pass works the
+/// definitions in a queue until nothing changes; one run reaches the fixed point. A changed
+/// function is rebuilt with `heap.compact`, which drops the removed statements and numbers what
+/// is left in the order met.
+pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.Stats.default()
+    let sets: Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>> = match move emela.lir.opt.analysis.liveness.analyze(m) {
+        .Known(sets) => sets
+        // `Unknown` is "no answer", not "not live". Do not touch a single function.
+        .Unknown => {
+            stats.dce_deopts = m.functions.count({ f => f.body.is_some() }).to_u32()
+            return stats
+        }
+    }
+    for fi in 0..m.functions.len() {
+        if m.functions[fi].body.is_none() {
+            continue
+        }
+        let id = emela.lir.FnId.from_index(fi)
+        let removed = plan(m, m.functions[fi], id, sets)
+        if removed.is_empty() {
+            continue
+        }
+        let f = m.functions[fi].clone()
+        unlink(mut f, removed)
+        m.functions[fi] = emela.lir.heap.compact(f)
+        stats.dce += removed.len().to_u32()
+    }
+    stats
+}
+
+/// Takes the statements out of every sequence that holds them (`seq.stmts.retain`).
+///
+/// `retain` is called on a local: Blood refuses an inline closure call whose `mut` receiver is a
+/// field path such as `seq.stmts` (`block_expand`), so the vector is taken out and put back.
+priv fn unlink(mut f: emela.lir.Function, removed: Set<emela.lir.StmtId>) {
+    for seq in mut f.seqs {
+        let stmts = std.mem.replace(mut seq.stmts, [])
+        stmts.retain { s => !removed.contains(s) }
+        seq.stmts = stmts
+    }
+}
+
+/// The statements of `f` the pass removes, at the fixed point.
+priv fn plan(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.FnId, sets: Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>) -> Set<emela.lir.StmtId> {
+    let uses: Map<emela.lir.VarId, u32> = Map.new()
+    let defs: Map<emela.lir.VarId, emela.lir.StmtId> = Map.new()
+    collect(f, mut uses, mut defs)
+
+    let removed: Set<emela.lir.StmtId> = Set.new()
+    // A FIFO queue: `queue[head..]` is still to be worked.
+    let queue: Vec<emela.lir.StmtId> = []
+    for seq in f.seqs {
+        for s in seq.stmts {
+            if removable(m, f, id, sets, s, uses) {
+                queue.push(s)
+            }
+        }
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let s = queue[head]
+        head += 1
+        if !removed.insert(s) {
+            continue
+        }
+        let .Let { value, .. } = f.stmts[s.index()] else {
+            let _ = removed.remove(s)
+            continue
+        }
+        let vars: Vec<emela.lir.VarId> = []
+        value.for_each_var { v => vars.push(v) }
+        for v in vars {
+            let .Some(count) = uses.get_cloned(v) else {
+                continue
+            }
+            let left: u32 = if count == 0 { 0 } else { count - 1 }
+            uses.insert(v, left)
+            if left == 0 && defs.get_cloned(v) is .Some(def) && !removed.contains(def) && removable(m, f, id, sets, def, uses) {
+                queue.push(def)
+            }
+        }
+    }
+    removed
+}
+
+/// Whether `s` may be removed: a pure `let` with no edge, whose destination is dead.
+priv fn removable(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.FnId, sets: Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>, s: emela.lir.StmtId, uses: Map<emela.lir.VarId, u32>) -> bool {
+    let .Let { dst, value, on_defect, on_suspend } = f.stmts[s.index()] else {
+        return false
+    }
+    // A defect or suspension edge is a way out of the statement and part of its meaning.
+    if on_defect.is_some() || on_suspend.is_some() {
+        return false
+    }
+    if !is_pure_value(m, value) {
+        return false
+    }
+    // `None` is "no answer", not "not live"; the analysis must have keyed the statement.
+    if emela.lir.opt.analysis.liveness.live_after(sets, id, s).is_none() {
+        return false
+    }
+    match dst {
+        // Nothing is produced or observed.
+        .None => true
+        // A reference may be owned, released or saved by a frame even when no later statement
+        // reads it. Scalars are the safe first case; references are deferred to an ownership
+        // proof (audit C0/C7).
+        .Some(d) => f.vars[d.index()].repr != .Ref && (uses.get_cloned(d) ?? 0) == 0
+    }
+}
+
+/// Whether evaluating `v` and throwing the result away changes nothing observable.
+///
+/// Deliberately small: a constant, or a primitive operation other than division and remainder
+/// (whose zero divisor is a defect). Everything else returns `false`: a call, builtin,
+/// runtime or fiber operation may effect, fail, defect or suspend and may consume its arguments; an
+/// allocation, tuple, list, closure, handler or evidence extension allocates and may have a
+/// finalizer to run at the release; a view or coercion may keep a reference alive or box a value.
+/// Not being able to classify a value is a reason to keep it.
+priv fn is_pure_value(m: emela.lir.Module, v: emela.lir.Value) -> bool {
+    // Deleting a value that may raise a defect is forbidden (parent plan §3.3).
+    if emela.lir.heap.may_defect(m, v) {
+        return false
+    }
+    match v {
+        .Const(_) => true
+        .Prim { op: .Div | .Rem, .. } => false
+        .Prim { .. } => true
+        _ => false
+    }
+}
+
+/// Adds one read of `v`.
+priv fn bump(mut uses: Map<emela.lir.VarId, u32>, v: emela.lir.VarId) {
+    let n = uses.get_cloned(v) ?? 0
+    uses.insert(v, n + 1)
+}
+
+/// Counts every read of every variable of `f`, and the statement that defines it.
+priv fn collect(f: emela.lir.Function, mut uses: Map<emela.lir.VarId, u32>, mut defs: Map<emela.lir.VarId, emela.lir.StmtId>) {
+    for seq in f.seqs {
+        for s in seq.stmts {
+            match f.stmts[s.index()] {
+                .Let { dst, value, on_suspend, .. } => {
+                    if dst is .Some(d) {
+                        defs.insert(d, s)
+                    }
+                    value.for_each_var { v => bump(mut uses, v) }
+                    if on_suspend is .Some(edge) {
+                        for v in edge.saved {
+                            bump(mut uses, v)
+                        }
+                    }
+                }
+                .If { cond, .. } => operand(cond, mut uses)
+                .Switch { on, .. } => {
+                    let v: emela.lir.VarId = match on {
+                        .Tag(x) | .Lit(x) => x
+                    }
+                    bump(mut uses, v)
+                }
+                .Loop { inits, .. } => {
+                    for o in inits {
+                        operand(o, mut uses)
+                    }
+                }
+                .Block { .. } | .Protect { .. } => {}
+                .Dup(v) | .Drop(v) => bump(mut uses, v)
+            }
+        }
+        term(seq.term, mut uses)
+    }
+}
+
+priv fn operand(o: emela.lir.Operand, mut uses: Map<emela.lir.VarId, u32>) {
+    if o is .Var(v) {
+        bump(mut uses, v)
+    }
+}
+
+priv fn term(t: emela.lir.Term, mut uses: Map<emela.lir.VarId, u32>) {
+    match t {
+        .Yield(v) | .Return(v) | .Break { value: v, .. } => {
+            if v is .Some(o) {
+                operand(o, mut uses)
+            }
+        }
+        .Fail(v) | .Defect(v, _) => operand(v, mut uses)
+        .Recur(args) => {
+            for o in args {
+                operand(o, mut uses)
+            }
+        }
+        .Unwind | .Unreachable => {}
+    }
+}
