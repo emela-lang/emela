@@ -1,0 +1,161 @@
+/// Liveness of every variable (all representations) over the structured control: a backward
+/// analysis with a fixpoint at loops, like the one of reference counting (`heap.rc`), which only
+/// follows counted variables.
+///
+/// The state machine pass uses it to find what a resume point must save, and the verifier to check
+/// the saved variables.
+///
+/// The Rust module names `type Set = FxHashSet<VarId>`; Blood has no plain type aliases, so it is
+/// written out as `Set<emela.lir.VarId>`. Nothing iterates these sets where the order shows: the
+/// state machines sort the saved variables, and the verifier only asks for membership.
+namespace emela.lir.heap.live
+
+/// The variables live on after each `let` of a function: live after it (its destination excluded)
+/// on any way on, its failure and defect landings included.
+pub fn live_on_lets(f: emela.lir.Function) -> Map<emela.lir.StmtId, Set<emela.lir.VarId>> {
+    let l = Live { after_label: Map.new(), live_on: Map.new() }
+    if f.body is .Some(body) {
+        let _ = l.seq(f, body, Set.new(), .None)
+    }
+    l.live_on
+}
+
+priv struct Live {
+    after_label: Map<emela.lir.LabelId, Set<emela.lir.VarId>>
+    live_on: Map<emela.lir.StmtId, Set<emela.lir.VarId>>
+}
+
+priv fn operands(os: [emela.lir.Operand], mut out: Set<emela.lir.VarId>) {
+    for o in os {
+        if o is .Var(v) {
+            let _ = out.insert(v)
+        }
+    }
+}
+
+priv fn operand(o: emela.lir.Operand, mut out: Set<emela.lir.VarId>) {
+    if o is .Var(v) {
+        let _ = out.insert(v)
+    }
+}
+
+priv fn term_uses(t: emela.lir.Term, mut out: Set<emela.lir.VarId>) {
+    match t {
+        .Yield(v) | .Return(v) | .Break { value: v, .. } => {
+            if v is .Some(x) {
+                operand(x, mut out)
+            }
+        }
+        .Fail(v) | .Defect(v, _) => operand(v, mut out)
+        .Recur(args) => operands(args, mut out)
+        .Unwind | .Unreachable => {}
+    }
+}
+
+/// Adds every element of `from` to `into` (`Extend`).
+priv fn extend(mut into: Set<emela.lir.VarId>, from: Set<emela.lir.VarId>) {
+    for v in from.items_view() {
+        let _ = into.insert(v)
+    }
+}
+
+/// The live variables at the start of the sequence. `yield_live`: live after the statement a
+/// `yield` goes to; `head`: live outer variables at the innermost loop head.
+priv fn Live.seq(mut l: Live, f: emela.lir.Function, id: emela.lir.SeqId, yield_live: Set<emela.lir.VarId>, head: Option<Set<emela.lir.VarId>>) -> Set<emela.lir.VarId> {
+    let seq = f.seqs[id.index()]
+    let live: Set<emela.lir.VarId> = match seq.term {
+        .Yield(_) => yield_live.clone()
+        .Break { label, .. } => l.after_label.get_cloned(label) ?? Set.new()
+        .Recur(_) => head.clone() ?? Set.new()
+        _ => Set.new()
+    }
+    term_uses(seq.term, mut live)
+    let n = seq.stmts.len()
+    for i in 0..n {
+        let s = seq.stmts[n - 1 - i]
+        live = l.stmt(f, s, move live, yield_live, head)
+    }
+    live
+}
+
+priv fn Live.stmt(mut l: Live, f: emela.lir.Function, s: emela.lir.StmtId, move after: Set<emela.lir.VarId>, yield_live: Set<emela.lir.VarId>, head: Option<Set<emela.lir.VarId>>) -> Set<emela.lir.VarId> {
+    let stmt = f.stmts[s.index()]
+    if stmt.dst() is .Some(d) {
+        let _ = after.remove(d)
+    }
+    match stmt {
+        .Let { value, on_defect, .. } => {
+            match value {
+                .Call { on_fail: .Some(.Handle { error, body }), .. } | .Fiber { on_fail: .Some(.Handle { error, body }), .. } => {
+                    let x = l.seq(f, body, yield_live, head)
+                    let _ = x.remove(error)
+                    extend(mut after, x)
+                }
+                _ => {}
+            }
+            if on_defect is .Some(d) {
+                let x = l.seq(f, d, yield_live, head)
+                extend(mut after, x)
+            }
+            l.live_on.insert(s, after.clone())
+            value.for_each_var() { v =>
+                let _ = after.insert(v)
+            }
+            after
+        }
+        .Dup(v) | .Drop(v) => {
+            let _ = after.insert(v)
+            after
+        }
+        .If { cond, then, else_, .. } => {
+            let x = l.seq(f, then, after, head)
+            let y = l.seq(f, else_, after, head)
+            extend(mut x, y)
+            operand(cond, mut x)
+            x
+        }
+        .Switch { on, cases, default, .. } => {
+            let x: Set<emela.lir.VarId> = Set.new()
+            for c in cases {
+                let y = l.seq(f, c.body, after, head)
+                extend(mut x, y)
+            }
+            if default is .Some(d) {
+                let y = l.seq(f, d, after, head)
+                extend(mut x, y)
+            }
+            match on {
+                .Tag(v) | .Lit(v) => {
+                    let _ = x.insert(v)
+                }
+            }
+            x
+        }
+        .Block { label, body, .. } => {
+            l.after_label.insert(label, after.clone())
+            l.seq(f, body, after, head)
+        }
+        .Loop { vars, inits, body, .. } => {
+            let h: Set<emela.lir.VarId> = Set.new()
+            loop {
+                let x = l.seq(f, body, after, .Some(h.clone()))
+                for v in vars {
+                    let _ = x.remove(v)
+                }
+                if x == h {
+                    break
+                }
+                h = x
+            }
+            operands(inits, mut h)
+            h
+        }
+        .Protect { body, cleanup, .. } => {
+            // Flow IR only; the cleanup runs after the body however it leaves.
+            let after_cleanup = l.seq(f, cleanup, after, head)
+            let x = l.seq(f, body, after_cleanup, head)
+            extend(mut x, after_cleanup)
+            x
+        }
+    }
+}
