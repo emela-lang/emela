@@ -715,8 +715,10 @@ priv fn Resolver.collect(mut r: Resolver, module: emela.resolve.ModuleId, t: cst
 }
 
 priv fn Resolver.set_def_flags(mut r: Resolver, def: emela.resolve.hir.DefId, is_pub: bool, is_opaque: bool) {
-    let data = r.program.defs.at_view(def).to_owned()
-    r.program.defs.set_at(def, emela.resolve.hir.DefData { is_pub, is_opaque, ..data })
+    r.program.defs.update_at(def) { mut data =>
+        data.is_pub = is_pub
+        data.is_opaque = is_opaque
+    }
 }
 
 priv fn Resolver.push_module_item(mut r: Resolver, module: emela.resolve.ModuleId, def: emela.resolve.hir.DefId) {

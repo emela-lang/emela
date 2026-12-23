@@ -588,8 +588,9 @@ priv fn Lower.arms(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, es
 }
 
 priv fn Lower.set_local_kind(mut lw: Lower, local: emela.resolve.hir.LocalId, kind: emela.resolve.hir.LocalKind) {
-    let data = lw.r.program.locals.at_view(local).to_owned()
-    lw.r.program.locals.set_at(local, emela.resolve.hir.LocalData { kind, ..data })
+    lw.r.program.locals.update_at(local) { mut data =>
+        data.kind = kind
+    }
 }
 
 priv fn Lower.string(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
