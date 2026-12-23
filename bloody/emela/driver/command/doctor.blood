@@ -149,7 +149,8 @@ pub fn cc_version(out: str) -> Option<Version> {
 /// Whether `path` is a file that can be started: on Unix, a file with an execute bit; on
 /// Windows there is no execute bit, so any file.
 pub fn doctor_is_executable(path: str) -> bool needs { std.sys.Fs } {
-    let .Some(st) = (try std.sys.Fs.stat(path)).ok() else {
+    // `Path::metadata` follows symbolic links (`std.sys.Fs.stat` does not).
+    let .Some(st) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok() else {
         return false
     }
     if !(st.kind is .File) {
@@ -206,7 +207,7 @@ pub fn doctor_find_executable(program: str, env: str -> Option<str>) -> Option<s
 }
 
 /// Rust's `std::path::absolute` on Unix: a relative path is joined to the working directory and
-/// `.` components after the first are dropped; `..` and symbolic links are kept as they are.
+/// `.` components are dropped; `..` and symbolic links are kept as they are.
 priv fn doctor_absolute(p: str) -> Option<str> needs { std.sys.Fs } {
     let out: str = ""
     if emela.resolve.path.is_absolute(p) {
@@ -227,6 +228,8 @@ priv fn doctor_absolute(p: str) -> Option<str> needs { std.sys.Fs } {
                     out = "/"
                 }
             }
+            // A leading `./` is dropped too.
+            .CurDir => {}
             _ => {
                 out = emela.resolve.path.join(out, emela.resolve.path.component_text(c))
             }
