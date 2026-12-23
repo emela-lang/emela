@@ -1,0 +1,126 @@
+/// The helpers of `tests/runtime/run.rs` that its child modules (`run/effects.rs`,
+/// `run/stdlib.rs`) use too: running hand-built Core IR and sources on node through the
+/// `emela run` path.
+namespace emela.driver.tests.runtime.run
+
+/// A per-test output directory under `tmp`, which nothing creates yet (the Rust `out_dir`, which
+/// is a fresh directory under the system's temporary directory). Removing `tmp` removes it.
+pub fn out_dir(tmp: std.r#test.TempDir, name: str) -> str {
+    std.path.join(tmp.path(), "emela-driver-run-$name")
+}
+
+/// The program's output as text. Traps when it is not UTF-8 (the Rust `unwrap`).
+pub fn text(bytes: Vec<u8>) -> str {
+    std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => {
+            // the output is UTF-8
+            assert false
+            ""
+        }
+    }
+}
+
+/// Fails the test unless every diagnostic is W4401: the programs may still write `use E` as an
+/// expression (deprecated).
+pub fn assert_only_deprecated(analysis: emela.driver.Analysis) needs { std.r#test.Asserts } {
+    for d in analysis.diagnostics {
+        if !d.has_code(emela.driver.code.DEPRECATED_USE) {
+            std.r#test.fail_msg("unexpected diagnostic: ${d.code ?? "-"} ${d.message}")
+        }
+    }
+}
+
+/// Fails the test unless the program exited with `code` and wrote `stdout` and `stderr` (the Rust
+/// `assert_eq!` of the tuple `(code, stdout, stderr)`).
+pub fn assert_output(output: emela.driver.RunOutput, code: i32, stdout: str, stderr: str) needs { std.r#test.Asserts } {
+    let out = text(output.stdout)
+    let err = text(output.stderr)
+    if output.code != code || out != stdout || err != stderr {
+        std.r#test.fail_msg("expected (${code}, ${std.text.show(stdout)}, ${std.text.show(stderr)}), got (${output.code}, ${std.text.show(out)}, ${std.text.show(err)})")
+    }
+}
+
+/// What the program did, or a failure when it did not run (the Rust `output.unwrap()`).
+pub fn expect_output(ran: emela.driver.Ran) -> emela.driver.RunOutput fails { emela.driver.Diagnostic } {
+    match ran.output {
+        .Some(output) => output.clone()
+        .None => fail emela.driver.Diagnostic.error("the program did not run")
+    }
+}
+
+/// A frontend that returns hand-built Core IR in place of the type checking results (the Rust
+/// `HandBuiltIr`). Like `emela.core.lower`, it hands the IR on loopified.
+pub struct HandBuiltIr {
+    pub module: emela.core.Module
+}
+
+impl emela.driver.Frontend<emela.core.Module> for HandBuiltIr {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: emela.driver.FileId, source: emela.driver.SourceFile) -> emela.driver.Parsed {
+        emela.driver.Parsed { imports: [], diagnostics: [] }
+    }
+
+    fn check(mut s: Self, analysis: emela.driver.Analysis, order: [emela.resolve.ModuleId]) -> emela.driver.Checked<emela.core.Module> {
+        let module = s.module.clone()
+        emela.core.tail.loopify(mut module)
+        emela.driver.Checked { program: .Some(module), diagnostics: [] }
+    }
+
+    fn core_sources(s: Self) -> Vec<emela.driver.CoreSource> {
+        []
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        .None
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        false
+    }
+}
+
+/// The Rust `MAIN`: a project whose entry defines no `main`.
+pub fn main_sources() -> Vec<(str, str)> {
+    [("app/Pome.toml", ""), ("app/src/main.emel", "let x = 1\n")]
+}
+
+/// Runs `module` through emela.codegen_js on the JS host that `EMELA_JS_HOST` names, on the
+/// `emela run` path.
+pub fn run_ir(name: str, move module: emela.core.Module) -> emela.driver.RunOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let fs = emela.driver.MemoryFiles.new(main_sources())
+    let frontend = HandBuiltIr { module }
+    let options = emela.driver.RunOptions { out_dir: out_dir(tmp, name), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+    let ran = provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js, emela.driver.ProgramSettings.Unset } {
+        let input = emela.driver.Input.resolve("app")?
+        emela.driver.run(input, mut frontend, options) { _, _ => () }
+    }
+    assert_only_deprecated(ran.analysis)
+    expect_output(ran)?
+}
+
+/// Runs source through `Lower` (name resolution, type checking, lowering) and `Backend.Js` on the
+/// `emela run` path.
+pub fn run_source(name: str, main: str) -> emela.driver.RunOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let frontend = emela.driver.Lower.default()
+    run_source_with(name, main, mut frontend)?
+}
+
+pub fn run_source_with(name: str, main: str, mut frontend: emela.driver.Lower) -> emela.driver.RunOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    run_source_in(name, main, mut frontend, "node")?
+}
+
+/// Like [[emela.driver.tests.runtime.run.run_source_with]], with a given node executable.
+pub fn run_source_in(name: str, main: str, mut frontend: emela.driver.Lower, js_host: str) -> emela.driver.RunOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-run")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let sources: Vec<(str, str)> = [("app/Pome.toml", ""), ("app/src/main.emel", main.clone())]
+    let fs = emela.driver.MemoryFiles.new(sources)
+    let options = emela.driver.RunOptions { out_dir: out_dir(tmp, name), js_host: js_host.clone(), args: [], output: .Capture }
+    let ran = provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js, emela.driver.ProgramSettings.Unset } {
+        let input = emela.driver.Input.resolve("app")?
+        emela.driver.run(input, mut frontend, options) { _, _ => () }
+    }
+    assert_only_deprecated(ran.analysis)
+    expect_output(ran)?
+}
