@@ -1,0 +1,465 @@
+/// Lowering concurrency (spec chapter 11).
+///
+/// `@intrinsic` functions of `Std.Task`, `Std.Exit` and `Std.Cause` are lowered to `Expr.Fiber`
+/// in the Core IR ([[emela.core.lower.FiberFn]]). An item of a with that names the built-in handler
+/// `Task.Group` or `Task.Background` makes a run-time scope, and its capability is a handler value
+/// that lowering builds there ([[emela.core.lower.TaskItem]]). Its operation start becomes an
+/// ordinary operation call that wraps the task function at the call site
+/// ([[emela.core.lower.StartCall]]). The built-in handlers Deferred, Queue and Semaphore are
+/// lowered in `lower/builtin_handler.blood`.
+///
+/// The rest of the with (the items after the group and the body) runs inside the run-time scope:
+///
+/// ```text
+/// with a = A, tasks = Task.Group, b = B { body }
+/// ⇒ with a = A {
+///     fiber#scope(fn(s) {
+///       with tasks = TaskGroup { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }, b = B { body }
+///     })
+///   }
+/// ```
+///
+/// So the release of the group (waiting for its tasks) runs after those of the items after it and
+/// before those of the items before it (`[effect.with]`). A task uses the handlers in effect
+/// outside the with, and those of the items before the group (`[task.group]`): `ev` is that table,
+/// captured by the handler value, and start's implementation calls the task with it. The group
+/// itself is the capability value that started the task (added when the call site wraps the task
+/// function), so a task can start siblings.
+///
+/// Why a handler value, rather than passing the run-time scope to `FiberOp.Fork` directly: the
+/// task's table must be tied to the capability value, since it is the table at the with, not where
+/// `tasks.start` is. The lambdas of a handler value just capture it.
+///
+/// A background (`[task.background]`) is the same run-time scope in its background mode
+/// (`FiberOp.Scope`'s `background`): its release waits without interrupting, and a failure of a
+/// task does not stop the others. The failure goes to `on_failure`, which is called in the task:
+/// the task function runs inside `Exit.attempt`, and a `Failure` is passed to `on_failure`. An
+/// interruption is not caught by attempt, so `on_failure` is not called for it.
+///
+/// The TaskGroup key is always `Std.Task.TaskGroup[_, _]`: its type arguments are sets, which keys
+/// leave out. In nested groups, `use TaskGroup` finds the innermost handler, and a capability value
+/// taken out in an outer group starts into that outer group. Since a task's table holds the
+/// capability value that started it, the tasks of an inner group start their siblings into it.
+///
+/// `TaskItem`, `OnFailure`, `StartCall` and `AttemptCall` are defined in `lower.blood`, so that
+/// every file of the namespace sees them; their methods are here.
+namespace emela.core.lower
+
+/// `@intrinsic` functions that lowering maps to `Expr.Fiber`.
+@derive(Copy, Eq)
+pub enum FiberFn {
+    Join
+    Attempt
+    CauseKind
+    CauseToString
+    CauseRaise
+}
+
+/// Looks up from a bundled declaration (module name, function name).
+pub fn FiberFn.lookup(module: str, name: str) -> Option<FiberFn> {
+    if module == "Std.Task" && name == "join" {
+        return .Some(.Join)
+    }
+    if module == "Std.Exit" && name == "attempt" {
+        return .Some(.Attempt)
+    }
+    if module == "Std.Cause" && name == "kind" {
+        return .Some(.CauseKind)
+    }
+    if module == "Std.Cause" && name == "to_string" {
+        return .Some(.CauseToString)
+    }
+    if module == "Std.Cause" && name == "raise" {
+        return .Some(.CauseRaise)
+    }
+    .None
+}
+
+/// Lowers `tasks.start(f)` with its one argument `f`:
+///
+/// ```text
+/// let c = tasks
+/// let x = f
+/// c.start(fn(ev) { x(ev + { TaskGroup: c }) })
+/// ```
+///
+/// The wrapped function is called by start's implementation in the handler value of the item
+/// ([[emela.core.lower.TaskItem]]) with the table at the with. The task's TaskGroup is the
+/// capability value `c` that started it, so the task can start siblings (`[task.group]`). If `f`'s
+/// R needs no table, none is passed.
+pub fn StartCall.apply(move s: StartCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    // Start takes one argument.
+    assert args.len() == 1
+    let f: emela.core.Expr = (try args.pop()).ok() ?? emela.core.Expr.unit()
+    let child_args: Vec<emela.core.Expr> = if s.f_takes_ev {
+        [emela.core.Expr.Provide { base: .Some(.Var(s.ev)), bindings: [(s.effect, .Var(s.cap))] }]
+    } else {
+        []
+    }
+    let g = emela.core.Expr.Lambda {
+        params: [s.ev]
+        ty: s.g_ty
+        body: .Call { callee: .Indirect(.Var(s.f)), args: child_args, fails: s.f_call.fails, suspends: s.f_call.suspends }
+        suspends: s.f_call.suspends
+    }
+    let start = emela.core.Expr.Call {
+        callee: .Op { handler: .Var(s.cap), effect: s.effect, op: s.op, ty_args: s.ty_args }
+        args: [g]
+        fails: false
+        suspends: false
+    }
+    let inner = emela.core.Expr.Let { var: s.f, value: f, body: start }
+    emela.core.Expr.Let { var: s.cap, value: s.handler, body: inner }
+}
+
+/// Lowers `Exit.attempt(f)` with its one argument `f`. If `f`'s R needs a table, `f` is wrapped in
+/// a parameterless function that calls it with the current table (the runtime calls `f` with no
+/// arguments).
+pub fn AttemptCall.apply(move a: AttemptCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    // Exit.attempt takes one argument.
+    assert args.len() == 1
+    let f: emela.core.Expr = (try args.pop()).ok() ?? emela.core.Expr.unit()
+    let op = emela.core.FiberOp.Attempt { exit: a.exit, suspends: a.f_call.suspends }
+    let ev: Option<emela.core.Expr> = std.mem.replace(mut a.ev, .None)
+    let .Some(ev) = move ev else {
+        return emela.core.Expr.Fiber { op, args: [f] }
+    }
+    let wrapped = emela.core.Expr.Lambda {
+        params: []
+        ty: a.wrapped_ty
+        body: .Call { callee: .Indirect(.Var(a.f)), args: [ev], fails: a.f_call.fails, suspends: a.f_call.suspends }
+        suspends: a.f_call.suspends
+    }
+    emela.core.Expr.Let { var: a.f, value: f, body: .Fiber { op, args: [wrapped] } }
+}
+
+/// If the `@intrinsic` fn `def` is a chapter 11 function, its callee. `callee` is the referencing
+/// expression.
+pub fn Lowerer.fiber_target(mut cx: Lowerer, def: emela.resolve.hir.DefId, callee: emela.resolve.hir.ExprId, call: Call, span: emela.resolve.hir.Span) -> Option<Result<Target, emela.core.Expr>> {
+    let module: str = match cx.hir.def(def).module {
+        .Source(m) => std.text.show(cx.modules.name(m))
+        _ => return .None
+    }
+    let name: str = cx.hir.def(def).name.clone()
+    let .Some(which) = FiberFn.lookup(module, name) else {
+        return .None
+    }
+    let callee_ty = cx.expr_ty(callee)
+    let .Fn(fn_ty) = callee_ty else {
+        return .Some(.Err(cx.unsupported("$module.$name", span)))
+    }
+    match which {
+        .Join => .Some(.Ok(.Fiber(.Join)))
+        .CauseToString => .Some(.Ok(.Fiber(.CauseToString)))
+        .CauseRaise => .Some(.Ok(.Fiber(.CauseRaise { fails: call.fails })))
+        .CauseKind => match cx.ret_enum(fn_ty.view()) {
+            .Some(kind) => .Some(.Ok(.Fiber(.CauseKind { kind })))
+            .None => .Some(.Err(cx.unsupported("Cause.kind", span)))
+        }
+        .Attempt => {
+            let exit_found = cx.ret_enum(fn_ty.view())
+            let f_ty_found: Option<emela.types.Ty> = fn_ty.view().params.get_cloned(0)
+            let .Some(exit) = exit_found else {
+                return .Some(.Err(cx.unsupported("Exit.attempt", span)))
+            }
+            let .Some(f_ty) = f_ty_found else {
+                return .Some(.Err(cx.unsupported("Exit.attempt", span)))
+            }
+            let f_call = Call { fails: fails_nonempty(f_ty), suspends: cx.ty_suspends(f_ty) }
+            let ev: Option<emela.core.Expr> = if cx.ty_takes_ev(f_ty) { .Some(cx.ev_arg()) } else { .None }
+            let wrapped_ty = cx.wrapped_ty(f_ty, [], f_call)
+            let f_ir_ty = cx.ty(f_ty)
+            let f = cx.module.local("f", f_ir_ty)
+            .Some(.Ok(.Attempt(AttemptCall { exit, f_call, ev, wrapped_ty, f })))
+        }
+    }
+}
+
+/// Whether `ty` is a function type with a non-empty E (the Rust
+/// `matches!(f_ty, Ty::Fn(f) if !f.fails.is_empty())`).
+priv fn fails_nonempty(ty: emela.types.Ty) -> bool {
+    match ty {
+        .Fn(f) => !f.view().fails.is_empty()
+        _ => false
+    }
+}
+
+/// The enum of the return type (Exit, CauseKind).
+priv fn Lowerer.ret_enum(cx: Lowerer, fn_ty: emela.types.FnTy) -> Option<emela.core.EnumId> {
+    match fn_ty.ret {
+        .Named(con, _) => cx.enums.get(cx.types.ty_table.def(con))
+        _ => .None
+    }
+}
+
+/// Whether the built-in handler that provides `effect` makes a run-time scope: the effect has the
+/// operation start (TaskGroup, Spawn). `.Some(true)` for a background: start returns `()` (Spawn,
+/// `[task.background]`).
+pub fn Lowerer.task_handler(cx: Lowerer, effect: emela.core.EffectId) -> Option<bool> {
+    for o in cx.module.effects[effect.index()].ops {
+        if o.name == "start" {
+            return .Some(o.ret == emela.core.TypeId.UNIT)
+        }
+    }
+    .None
+}
+
+/// The index of the operation start of the IR effect `effect`.
+priv fn Lowerer.start_op(cx: Lowerer, effect: emela.core.EffectId) -> Option<u64> {
+    let ops = cx.module.effects[effect.index()].ops
+    for i in 0..ops.len() {
+        if ops[i].name == "start" {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// `with` binds and body, with the rest of the with after each of `items` put inside its run-time
+/// scope (see the namespace documentation).
+pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithBind>, move body: emela.core.Expr, ret: emela.core.TypeId, move items: Vec<TaskItem>) -> emela.core.Expr {
+    if items.is_empty() {
+        return emela.core.Expr.With { binds, body }
+    }
+    items.reverse()
+    let popped: Option<TaskItem> = (try items.pop()).ok()
+    items.reverse()
+    let .Some(item) = move popped else {
+        assert false
+        return emela.core.Expr.With { binds, body }
+    }
+    // `binds.split_off(item.at + 1)`, then `binds.pop()`.
+    let after: Vec<emela.core.WithBind> = []
+    binds.reverse()
+    while binds.len() > item.at + 1 {
+        if (try binds.pop()).ok() is .Some(b) {
+            after.push(b)
+        }
+    }
+    binds.reverse()
+    binds.truncate(item.at)
+    for other in mut items {
+        other.at -= item.at
+    }
+    let scope = cx.module.local("s", emela.core.TypeId.FIBER_SCOPE)
+    let on_failure: Option<emela.core.Local> = match item.background {
+        .Some(f) => .Some(cx.module.local("on_failure", f.ty))
+        .None => .None
+    }
+    let handler = cx.task_handler_value(item, scope, on_failure)
+    let inner: Vec<emela.core.WithBind> = [emela.core.WithBind.new(item.local, handler)]
+    inner.append_move(move after)
+    let inner_body = cx.wrap_task_items(move inner, move body, ret, move items)
+    let inner_ty = cx.module.func(emela.core.FnType {
+        params: [emela.core.TypeId.FIBER_SCOPE]
+        ret
+        fails: item.fails
+        suspends: true
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let run = emela.core.Expr.Fiber {
+        op: .Scope { fails: item.fails, background: item.background.is_some() }
+        args: [.Lambda { params: [scope], ty: inner_ty, body: inner_body, suspends: true }]
+    }
+    let run: emela.core.Expr = match (on_failure, item.background) {
+        (.Some(l), .Some(f)) => .Let { var: l, value: f.value.clone(), body: run }
+        _ => run
+    }
+    if binds.is_empty() {
+        return run
+    }
+    emela.core.Expr.With { binds, body: run }
+}
+
+/// The handler value of a group or a background on the run-time scope `scope`:
+///
+/// ```text
+/// TaskGroup { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }
+/// Spawn { start: fn(g) { fiber#fork(s, fn() { attempt(fn() { g(ev) }) match {
+///   Failure(c) -> on_failure(c), _ -> () } }); () } }
+/// ```
+///
+/// `on_failure` is the local the background's `on_failure` (`item.background`) is bound to; the
+/// Rust function takes the pair of the local and the `OnFailure`.
+priv fn Lowerer.task_handler_value(mut cx: Lowerer, item: TaskItem, scope: emela.core.Local, on_failure: Option<emela.core.Local>) -> emela.core.Expr {
+    let effect = item.effect
+    let ops_len = cx.module.effects[effect.index()].ops.len()
+    let start_found = cx.start_op(effect)
+    // A task handler's effect has start.
+    assert start_found.is_some()
+    let start = start_found ?? 0
+    let background = on_failure.is_some()
+    let ret = if background { emela.core.TypeId.UNIT } else { emela.core.TypeId.ANY }
+    // The task function as wrapped by `StartCall`: it takes the table at the with and returns the
+    // task's value, whose type each start chooses.
+    let g_ty = cx.module.func(emela.core.FnType {
+        params: [emela.core.TypeId.EVIDENCE]
+        ret
+        fails: item.fails
+        suspends: true
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let g = cx.module.local("g", g_ty)
+    let child_ty = cx.module.func(emela.core.FnType {
+        params: []
+        ret
+        fails: item.fails && !background
+        suspends: true
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let call_g = emela.core.Expr.Call { callee: .Indirect(.Var(g)), args: [item.ev.clone()], fails: item.fails, suspends: true }
+    // Tasks run as suspending functions (the runtime steps them along even if they do not
+    // suspend).
+    let task: emela.core.Expr = match (on_failure, item.background) {
+        (.Some(f), .Some(info)) => cx.attempted_task(item, move call_g, f, info)
+        _ => call_g
+    }
+    let child = emela.core.Expr.Lambda { params: [], ty: child_ty, body: task, suspends: true }
+    let fork = emela.core.Expr.Fiber { op: .Fork, args: [.Var(scope), child] }
+    // start of Spawn returns `()`, not the task.
+    let fork: emela.core.Expr = if background {
+        let ignored = cx.module.local("_", emela.core.TypeId.ANY)
+        .Let { var: ignored, value: fork, body: .Lit(.Unit) }
+    } else {
+        fork
+    }
+    let start_ty = cx.module.fn_type([g_ty], if background { emela.core.TypeId.UNIT } else { emela.core.TypeId.ANY })
+    let lambda: Option<emela.core.Expr> = .Some(.Lambda { params: [g], ty: start_ty, body: fork, suspends: false })
+    let ops: Vec<emela.core.Expr> = []
+    for i in 0..ops_len {
+        if i == start {
+            let taken = std.mem.replace(mut lambda, .None)
+            ops.push(taken ?? emela.core.Expr.unit())
+        } else {
+            ops.push(.Lit(.Unit))
+        }
+    }
+    emela.core.Expr.Handler { name: if background { "Background" } else { "Group" }, effect, ops }
+}
+
+/// The task of a background: `call_g` inside attempt, with a `Failure` passed to `on_failure`
+/// (the local `f`, `info` how to call it). A part of the Rust `task_handler_value`, split out.
+priv fn Lowerer.attempted_task(mut cx: Lowerer, item: TaskItem, move call_g: emela.core.Expr, f: emela.core.Local, info: OnFailure) -> emela.core.Expr {
+    let attempted_ty = cx.module.func(emela.core.FnType {
+        params: []
+        ret: emela.core.TypeId.UNIT
+        fails: item.fails
+        suspends: true
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let exit_found = cx.exit_enum()
+    // Std.Exit is bundled.
+    assert exit_found.is_some()
+    let exit = exit_found ?? emela.core.EnumId.from_index(0)
+    let exit_ty = cx.module.enum_type(exit, [emela.core.TypeId.UNIT, emela.core.TypeId.UNIT])
+    let x = cx.module.local("exit", exit_ty)
+    let cause_ty: emela.core.TypeId = match cx.module.ty(info.ty) {
+        .Fn(ft) => ft.params.get_cloned(0) ?? emela.core.TypeId.ANY
+        _ => emela.core.TypeId.ANY
+    }
+    let c = cx.module.local("cause", cause_ty)
+    let args: Vec<emela.core.Expr> = [.Var(c)]
+    if info.takes_ev {
+        args.push(item.ev.clone())
+    }
+    let report = emela.core.Expr.Call { callee: .Indirect(.Var(f)), args, fails: false, suspends: info.suspends }
+    let failure = emela.core.Arm {
+        pat: .Ctor { ctor: emela.core.CtorRef { enum_id: exit, variant: emela.core.EXIT_FAILURE }, fields: [.Bind(c)] }
+        guard: .None
+        body: report
+    }
+    let otherwise = emela.core.Arm { pat: .Wild, guard: .None, body: .Lit(.Unit) }
+    emela.core.Expr.Let {
+        var: x
+        value: .Fiber {
+            op: .Attempt { exit, suspends: true }
+            args: [.Lambda { params: [], ty: attempted_ty, body: call_g, suspends: true }]
+        }
+        body: .Match { scrutinee: .Var(x), arms: [failure, otherwise] }
+    }
+}
+
+/// The enum `Exit` of `Std.Exit`.
+priv fn Lowerer.exit_enum(cx: Lowerer) -> Option<emela.core.EnumId> {
+    for def in cx.hir.defs.ids() {
+        let data = cx.hir.def(def)
+        let here = match data.module {
+            .Source(m) => std.text.show(cx.modules.name(m)) == "Std.Exit"
+            _ => false
+        }
+        if here && data.name == "Exit" {
+            if cx.enums.get(def) is .Some(id) {
+                return .Some(id)
+            }
+        }
+    }
+    .None
+}
+
+/// Prepares lowering a start call on the capability value `handler` (whose type's tag is `tag`,
+/// TaskGroup or Spawn). `op_ty` is the instantiated type of start.
+pub fn Lowerer.start_call(mut cx: Lowerer, move handler: emela.core.Expr, tag: emela.types.Tag, op_ty: emela.types.Ty, expr: emela.resolve.hir.ExprId) -> Option<StartCall> {
+    let key = cx.key_here(tag)
+    let effect = cx.effect_id(key)
+    let .Some(start) = cx.start_op(effect) else {
+        return .None
+    }
+    let .Fn(op_fn) = op_ty else {
+        return .None
+    }
+    let .Some(f_ty) = op_fn.view().params.get_cloned(0) else {
+        return .None
+    }
+    let f_ir_ty = cx.ty(f_ty)
+    let cap_ty = cx.module.handler(effect)
+    let f_call = Call { fails: fails_nonempty(f_ty), suspends: cx.ty_suspends(f_ty) }
+    let g_ty = cx.wrapped_ty(f_ty, [emela.core.TypeId.EVIDENCE], f_call)
+    let ty_args = cx.op_ty_args(effect, start, expr)
+    let f_takes_ev = cx.ty_takes_ev(f_ty)
+    let cap = cx.module.local("tasks", cap_ty)
+    let f = cx.module.local("f", f_ir_ty)
+    let ev = cx.ev_local()
+    .Some(StartCall { handler, effect, op: start, ty_args, f_call, f_takes_ev, g_ty, cap, f, ev })
+}
+
+/// The type of a lambda with parameters `params` that calls a value of type `f_ty` with the mark
+/// `call` and returns its value.
+priv fn Lowerer.wrapped_ty(mut cx: Lowerer, f_ty: emela.types.Ty, move params: Vec<emela.core.TypeId>, call: Call) -> emela.core.TypeId {
+    let ret: emela.core.TypeId = match f_ty {
+        .Fn(f) => cx.ty(f.view().ret)
+        _ => emela.core.TypeId.ANY
+    }
+    cx.module.func(emela.core.FnType {
+        params
+        ret
+        fails: call.fails
+        suspends: call.suspends
+        ev: false
+        uses: false
+        sets: .None
+    })
+}
+
+/// The type of start's parameter in the IR (`OpDef.params`): the task function `f` as wrapped by
+/// [[emela.core.lower.StartCall]], which takes the evidence table as an ordinary parameter and
+/// returns `f`'s value.
+pub fn Lowerer.wrapped_child(mut cx: Lowerer, f: emela.core.TypeId) -> emela.core.TypeId {
+    let ty: emela.core.Type = cx.module.ty(f).to_owned()
+    match move ty {
+        .Fn(ft) => cx.module.func(emela.core.FnType { params: [emela.core.TypeId.EVIDENCE], ev: false, sets: .None, ..ft })
+        _ => f
+    }
+}
+
+/// Whether operation `op` on a capability value is start of TaskGroup or Spawn.
+pub fn Lowerer.is_start_op(cx: Lowerer, effect: emela.resolve.hir.DefId, op: emela.resolve.hir.DefId) -> bool {
+    cx.is_intrinsic_effect(effect) && cx.hir.def(op).name == "start"
+}

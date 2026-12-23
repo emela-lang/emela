@@ -1,0 +1,106 @@
+/// Stubs of the functions the `host` group (`fiber`, `host`, `derive_std`, `builtin_impls`) calls
+/// in the files of the other groups, so that its files type-check alone. The coordinator deletes
+/// this file when merging.
+namespace emela.core.lower
+
+/// `lower.rs`: `&'a Ty` returned as a copy.
+pub fn Lowerer.expr_ty(cx: Lowerer, id: emela.resolve.hir.ExprId) -> emela.types.Ty {
+    assert false
+    emela.types.Ty.Never
+}
+
+/// `lower.rs`.
+pub fn Lowerer.unsupported(mut cx: Lowerer, what: str, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    assert false
+    emela.core.Expr.unit()
+}
+
+/// `lower.rs`.
+pub fn Lowerer.ty_takes_ev(cx: Lowerer, ty: emela.types.Ty) -> bool {
+    assert false
+    false
+}
+
+/// `lower.rs`.
+pub fn Lowerer.ev_arg(cx: Lowerer) -> emela.core.Expr {
+    assert false
+    emela.core.Expr.unit()
+}
+
+/// `lower.rs`.
+pub fn Lowerer.effect_id(mut cx: Lowerer, key: EffectKey) -> emela.core.EffectId {
+    assert false
+    emela.core.EffectId.from_index(0)
+}
+
+/// `lower.rs`.
+pub fn Lowerer.key_here(cx: Lowerer, tag: emela.types.Tag) -> EffectKey {
+    assert false
+    EffectKey { def: tag.def, args: "", tag: tag.clone(), ctx: .None }
+}
+
+/// `lower.rs`.
+pub fn Lowerer.op_ty_args(mut cx: Lowerer, effect: emela.core.EffectId, index: u64, expr: emela.resolve.hir.ExprId) -> Vec<emela.core.TypeId> {
+    assert false
+    []
+}
+
+/// `lower.rs`.
+pub fn Lowerer.ev_local(mut cx: Lowerer) -> emela.core.Local {
+    assert false
+    emela.core.Local.from_index(0)
+}
+
+/// `lower.rs`.
+pub fn Lowerer.is_intrinsic_effect(cx: Lowerer, effect: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+/// `lower.rs`.
+pub fn Lowerer.fn_id(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) -> emela.core.FnId {
+    assert false
+    emela.core.FnId.from_index(0)
+}
+
+/// `lower.rs`.
+pub fn Lowerer.takes_ev(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+/// `lower/types.rs`.
+pub fn Lowerer.ty(mut cx: Lowerer, ty: emela.types.Ty) -> emela.core.TypeId {
+    assert false
+    emela.core.TypeId.ANY
+}
+
+/// `lower/types.rs`.
+pub fn Lowerer.declared_fails(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+/// `lower/suspend.rs`.
+pub fn Lowerer.ty_suspends(cx: Lowerer, ty: emela.types.Ty) -> bool {
+    assert false
+    false
+}
+
+/// `lower/suspend.rs`.
+pub fn Lowerer.fn_suspends(cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) -> bool {
+    assert false
+    false
+}
+
+namespace emela.core
+
+/// `mono.rs`'s `Monomorphized`, as far as `Lowerer.check_target` reads it. `origins` is the Rust
+/// `ArenaMap<FnId, FnId>` (per function of `module`, the function of the input it copies),
+/// indexed here by `FnId.index()`.
+pub struct Monomorphized {
+    pub module: emela.core.Module
+    pub roots: Vec<emela.core.FnId>
+    pub origins: Vec<emela.core.FnId>
+    pub missing_impls: Vec<(str, str)>
+}
