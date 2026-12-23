@@ -1,0 +1,69 @@
+namespace wasm
+
+test "the validator agrees with wasmparser on every case, message and offset included" {
+    let failures: u64 = 0
+    for case in validation_cases() {
+        let got = try {
+            validate(unhex(case.1))?
+            "VALID"
+        } catch {
+            e => e.to_text()
+        }
+        if got != case.2 {
+            std.r#test.fail_msg("${case.0}: got `$got`, want `${case.2}`")
+            failures += 1
+        }
+    }
+    assert failures == 0
+}
+
+test "the compiler-shaped fixture and the component are valid" {
+    validate(unhex(fixture_program()))?
+    validate(unhex(fixture_component()))?
+    assert true
+}
+
+test "the validation cases cover valid and invalid modules" {
+    let valid: u64 = 0
+    let invalid: u64 = 0
+    for case in validation_cases() {
+        if case.2 == "VALID" {
+            valid += 1
+        } else {
+            invalid += 1
+        }
+    }
+    assert valid >= 8
+    assert invalid >= 70
+}
+
+test "a module that uses SIMD is reported as unsupported, not accepted" {
+    let m = Module.new()
+    let t = TypeSection.new()
+    t.function([.V128], [])
+    m.section(t)
+    let got = try {
+        validate(m.finish())?
+        "VALID"
+    } catch {
+        e => e.to_text()
+    }
+    assert got == "SIMD (`v128`) is not supported by this validator (at offset 0xb)"
+}
+
+test "a module with an exception tag is reported as unsupported" {
+    let m = Module.new()
+    let t = TypeSection.new()
+    t.function([], [])
+    m.section(t)
+    let tags = TagSection.new()
+    tags.tag(TagType { func_type_idx: 0 })
+    m.section(tags)
+    let got = try {
+        validate(m.finish())?
+        "VALID"
+    } catch {
+        e => e.to_text()
+    }
+    assert got == "exception tags are not supported by this validator (at offset 0x10)"
+}

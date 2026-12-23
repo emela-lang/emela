@@ -66,6 +66,8 @@ pub struct Element {
     pub mode: ElementMode
     pub items: ElementItems
     pub offset: u64
+    /// The offset of each function index or expression.
+    pub item_offsets: Vec<u64>
 }
 
 /// How a data segment is used.
@@ -621,18 +623,21 @@ priv fn read_elements(data: [u8], mut s: Cursor, mut m: Module) fails { wasm.Err
             }
         }
         let count = var_u32(data, mut s)?
+        let item_offsets: Vec<u64> = []
         if exprs {
             let es: Vec<Expr> = []
             for _ in 0..count {
+                item_offsets.push(s.pos)
                 es.push(const_expr(data, mut s)?)
             }
-            m.elements.push(Element { mode, items: .Expressions(ty, es), offset: at })
+            m.elements.push(Element { mode, items: .Expressions(ty, es), offset: at, item_offsets })
         } else {
             let fs: Vec<u32> = []
             for _ in 0..count {
+                item_offsets.push(s.pos)
                 fs.push(var_u32(data, mut s)?)
             }
-            m.elements.push(Element { mode, items: .Functions(fs), offset: at })
+            m.elements.push(Element { mode, items: .Functions(fs), offset: at, item_offsets })
         }
     }
     expect_section_end(s)?
