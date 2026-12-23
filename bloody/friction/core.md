@@ -322,3 +322,51 @@ match (v, t) {                      // t: an owned `Type`
 
 `args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
 (`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.
+
+## Group tests-b: `emela-lir` `tests/opt/{borrow_call,closure_sra,dce,devirt,drop_spec,frame_prune,rc_borrow,sra,sra_records}`
+
+What got in the way while porting these LIR integration tests to Blood v0.0.19. Newest last.
+
+### A block string drops the newline before its closing line
+
+```blood
+let s = """
+    fn main() {}
+    """          // "fn main() {}", without the "\n" that Rust's "\
+                 // fn main() {}\n" ends with
+```
+
+Workaround: every Emela program ends with an empty line before the closing `"""`, so the text
+is the same bytes as the Rust literal (`"fn main() {}\n"`).
+
+### `try f() catch { .. }` is refused as an unreachable arm
+
+```blood
+let at = try s.find(pat) catch { NotFound => .None }   // unreachable_catch_arm
+```
+
+`try` already turns the call into a `Result`, so the `catch` sees nothing to catch. Workaround:
+`(try s.find(pat)).ok()` for Rust's `str::find`, or `s.find(pat) catch { NotFound => break }`
+without `try`.
+
+### No derived `Debug` text
+
+Rust prints `frame_prune::Report` with `{report:?}` (the totals of the corpus scan). The Blood
+struct derives `Copy, Eq` only. Workaround: a `report_debug` helper in the test that writes the same
+`Report { edges: .., .. }` text. Where Rust compares two `Debug` texts (`Stats` in
+`the_default_options_match_to_heap_with`), the port compares the values with the derived `Eq`,
+which checks the same fields.
+
+### Writing one field of an enum payload in place
+
+Rust edits a call's `suspends` with `let Stmt::Let { value: Value::Call { suspends, .. }, .. } =
+&mut f.stmts[call] else { unreachable!() }; *suspends = true`. Blood has no `mut` pattern binding.
+Workaround: `Function.take_stmt`, a `match move` that rebuilds the statement with the field
+changed, and `Function.set_stmt`.
+
+### A stub can live in another package's namespace
+
+The Core API these tests need (`emela.core.monomorphize_from`) is ported on another branch. A file
+of the `emela.lir` package can declare `namespace emela.core` and define the function there, so the
+tests call it by its final name and the stub file (`emela/lir/tests/zz_stubs_b.blood`) is deleted
+without touching a call site. Not a defect; noted because it was not obvious that Blood allows it.
