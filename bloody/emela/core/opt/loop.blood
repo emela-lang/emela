@@ -199,11 +199,28 @@ priv fn unswitch_loop(e: emela.core.Expr, mut budget: u64) -> Option<emela.core.
 priv struct FusedTest {
     cond: emela.core.Expr
     array: emela.core.Local
-    /// The index the test and the load share: a variable bound outside the loop, or a literal
-    /// (`Array.get(a, 0)` in a loop is the same shape with a constant index).
-    index: emela.core.Expr
+    /// The index the test and the load share.
+    index: Index
     /// The local the then branch binds to the loaded element.
     value: emela.core.Local
+}
+
+/// The index of a fused bounds test: a variable, or a literal (`Array.get(a, 0)` in a loop is the
+/// same shape with a constant index). [[emela.core.opt.loop.in_range]] accepts no other
+/// expression, so [[emela.core.opt.loop.outside]] has only these two cases to decide (the Rust code
+/// keeps an `Expr` and matches it again there).
+@derive(Eq)
+priv enum Index {
+    Var(emela.core.Local)
+    Lit(emela.core.Lit)
+}
+
+/// Whether `e` is the expression `index` stands for.
+priv fn Index.is(index: Index, e: emela.core.Expr) -> bool {
+    match index {
+        .Var(v) => e is .Var(x) && x == v
+        .Lit(l) => e is .Lit(k) && k == l
+    }
 }
 
 /// The first `if` in `e` that is the bounds test of a fused `Array.get`, outside any nested loop
@@ -261,45 +278,45 @@ priv fn as_fused_test(e: emela.core.Expr, bound: Set<emela.core.Local>) -> Optio
 
 /// Whether `e` is `ArrayLoadUnchecked(array, index)` (the Rust code matches the first two
 /// arguments, `args.first()` and `args.get(1)`).
-priv fn is_load(e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr) -> bool {
+priv fn is_load(e: emela.core.Expr, array: emela.core.Local, index: Index) -> bool {
     let .Builtin { op: .ArrayLoadUnchecked, args, .. } = e else {
         return false
     }
     if args.len() < 2 {
         return false
     }
-    args[0] == emela.core.Expr.Var(array) && args[1] == index
+    args[0] == emela.core.Expr.Var(array) && index.is(args[1])
 }
 
 /// Whether the index of a bounds test is the same in every iteration: a literal, or a variable
 /// bound outside the loop.
-priv fn outside(index: emela.core.Expr, bound: Set<emela.core.Local>) -> bool {
+priv fn outside(index: Index, bound: Set<emela.core.Local>) -> bool {
     match index {
         .Lit(_) => true
         .Var(v) => !bound.contains(v)
-        _ => false
     }
 }
 
 /// The `(index, array)` of the bounds test `(i >= 0) && (i < Array.size(a))`.
-priv fn in_range(cond: emela.core.Expr) -> Option<(emela.core.Expr, emela.core.Local)> {
+priv fn in_range(cond: emela.core.Expr) -> Option<(Index, emela.core.Local)> {
     let .Binary { op: .And, ty: .Bool, lhs, rhs } = cond else {
         return .None
     }
     let .Binary { op: .Ge, ty: .Int, lhs: lower, rhs: zero } = lhs else {
         return .None
     }
-    if !(lower is .Var(_) | .Lit(_)) {
-        return .None
+    let index: Index = match lower {
+        .Var(v) => .Var(v)
+        .Lit(l) => .Lit(l.clone())
+        _ => return .None
     }
-    let index = lower.clone()
     if zero != emela.core.Expr.Lit(.Int(0)) {
         return .None
     }
     let .Binary { op: .Lt, ty: .Int, lhs: upper, rhs: size } = rhs else {
         return .None
     }
-    if upper != index {
+    if !index.is(upper) {
         return .None
     }
     let .Builtin { op: .ArraySize, args, .. } = size else {
@@ -346,7 +363,7 @@ priv fn replace_test_child(mut e: emela.core.Expr, bound: Set<emela.core.Local>,
 }
 
 /// Copies `let value = ArrayLoadUnchecked(array, index)` out of the loop `e`.
-priv fn hoist_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr, value: emela.core.Local) {
+priv fn hoist_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, index: Index, value: emela.core.Local) {
     if !(e is .Loop { .. }) {
         return
     }
@@ -369,7 +386,7 @@ priv fn hoist_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, inde
 /// `let` may hold the load (`p = Array.get(a, 0) match { … }` keeps the match, and the load the
 /// test guards, inside the value of `let p`), so a `let` that is not the load is searched in its
 /// value, then its body, the order of `Expr.for_each_child_mut`.
-priv fn take_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr, value_var: emela.core.Local, mut load: Option<emela.core.Expr>) {
+priv fn take_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, index: Index, value_var: emela.core.Local, mut load: Option<emela.core.Expr>) {
     if load.is_some() {
         return
     }
@@ -394,7 +411,7 @@ priv fn take_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, index
     e.for_each_child_mut { c => take_guarded_load_child(mut c, array, index, value_var, mut load) }
 }
 
-priv fn take_guarded_load_child(mut e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr, value_var: emela.core.Local, mut load: Option<emela.core.Expr>) {
+priv fn take_guarded_load_child(mut e: emela.core.Expr, array: emela.core.Local, index: Index, value_var: emela.core.Local, mut load: Option<emela.core.Expr>) {
     take_guarded_load(mut e, array, index, value_var, mut load)
 }
 
