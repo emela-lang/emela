@@ -1,0 +1,10 @@
+/// `emela.pome.net`: the network transport of `emela.pome`, over Blood's `http` client (the Rust
+/// crate's `net` feature and its `Http` transport over `ureq`). The command line provides it; the
+/// language server does not depend on it and reads only the cache (`Transport.Offline`).
+Package {
+    name: "emela.pome.net"
+    deps: [
+        Dep { name: "emela.pome" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
