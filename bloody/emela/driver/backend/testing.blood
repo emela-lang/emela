@@ -367,13 +367,26 @@ priv struct TestRun {
 
 /// A result line written by the test runner (`test_runner.mjs`). The C and WASM test programs
 /// write the same lines to stdout, so reading and showing results is shared by every target.
-@derive(Eq, Show)
+///
+/// Read as the Rust `serde` derive of `Event` reads it (`tag = "event"`, `rename_all =
+/// "lowercase"`): the tag `event` (`result` or `done`), a required `name` and `outcome` for a
+/// result, `message` empty when absent, `location` `.None` when absent or `null`, other members
+/// ignored, and a member given twice refused.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "event", rename_all: "lowercase")
 pub enum TestEvent {
-    Result { name: str, outcome: TestEventOutcome, message: str, location: Option<str> }
+    Result {
+        name: str
+        outcome: TestEventOutcome
+        message: str = ""
+        /// The location of a failed assert's defect (`[test.assert]`).
+        location: Option<str>
+    }
     Done
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
 pub enum TestEventOutcome {
     Ok
     Defect
@@ -381,67 +394,10 @@ pub enum TestEventOutcome {
     Interrupted
 }
 
-/// Reads the JSON of a result line as the Rust `serde` derive of `Event` does: the tag `event`
-/// (`result` or `done`), a required `name` and `outcome` for a result, `message` empty when
-/// absent, `location` `.None` when absent or `null`, and other members ignored. `.None` when the
-/// line is not such an event.
+/// The event of a result line (the JSON after the prefix), or `.None` when the line is not one.
 pub fn test_event(json: [u8]) -> Option<TestEvent> {
-    let value = std.json.Value.parse_bytes(json) catch {
-        std.json.Bad { .. } => return .None
-    }
-    if !value.is_object() {
-        return .None
-    }
-    let .Some(tag) = value.get_view("event") else {
-        return .None
-    }
-    let .Some(event) = tag.as_str() else {
-        return .None
-    }
-    match event {
-        "done" => .Some(.Done)
-        "result" => {
-            let .Some(name_value) = value.get_view("name") else {
-                return .None
-            }
-            let .Some(name) = name_value.as_str() else {
-                return .None
-            }
-            let .Some(outcome_value) = value.get_view("outcome") else {
-                return .None
-            }
-            let outcome: TestEventOutcome = match outcome_value.as_str() {
-                .Some(o) => match o {
-                    "ok" => .Ok
-                    "defect" => .Defect
-                    "error" => .Error
-                    "interrupted" => .Interrupted
-                    _ => return .None
-                }
-                .None => return .None
-            }
-            let message: str = match value.get_view("message") {
-                .Some(m) => match m.as_str() {
-                    .Some(text) => text
-                    .None => return .None
-                }
-                .None => ""
-            }
-            let location: Option<str> = match value.get_view("location") {
-                .Some(l) => if l.is_null() {
-                    .None
-                } else {
-                    match l.as_str() {
-                        .Some(text) => .Some(text)
-                        .None => return .None
-                    }
-                }
-                .None => .None
-            }
-            .Some(.Result { name, outcome, message, location })
-        }
-        _ => .None
-    }
+    let decoded: Result<TestEvent, std.json.Bad> = try std.json.decode_bytes<TestEvent>(json)
+    decoded.ok()
 }
 
 /// What reading the runner's stdout has found so far.

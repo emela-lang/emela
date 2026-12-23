@@ -29,9 +29,11 @@ Left for the refactoring pass:
 - `backend/testing/report.blood`, `Reporter.detect(in_agent: bool, stdout_is_terminal: bool)`
   keeps the Rust signature (the runtime tests call it with two literals); a struct of the two facts
   would satisfy the `bool_param_flag` lint advice.
-- `backend/testing.blood`, `test_event` reads the runner's JSON by hand with `std.json.Value`; a
-  `@derive(std.Json)` tagged enum would state the event shape once, if derived JSON supports a tag
-  field and defaults the way serde does.
+- Done: `backend/testing.blood`, `TestEvent` derives `std.Json` with `@std.Json(tag: "event",
+  rename_all: "lowercase")` and `message: str = ""`, and `test_event` is one `decode_bytes`. It
+  reads what the hand-written reader read, and also refuses a member given twice, as serde's
+  derive does (the hand-written reader took the last one). `backend/testing_tests.blood` pins the
+  cases.
 - `backend/testing.blood`, `TestBackend` and `Backend` share `finish` and `runner`; one service
   with the test emission as an extra op would remove the parallel layers `Js` / `NoJs`.
 - `output/host_files.blood`, `place` keeps two sorted, deduplicated `Vec`s for the Rust
