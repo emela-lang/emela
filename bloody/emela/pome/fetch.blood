@@ -11,6 +11,11 @@
 /// language server, with `Transport.Offline`) only finds what is in the cache.
 namespace emela.pome.fetch
 
+/// Everything getting a Pome may need: the network and the progress report, the cache
+/// (`std.sys.Fs`), and git for `direct` (`std.sys.Process`, which reads `std.sys.Env`). A
+/// function that names it needs those five services, so a caller may also list them one by one.
+pub bundle Fetching = { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env }
+
 pub enum FetchError {
     /// The version does not exist, or cannot be a Pome (a proxy or the repository said so).
     NotFound(str)
@@ -133,7 +138,7 @@ pub fn Fetcher.latest(f: Fetcher, path: emela.pome.SourcePath) -> emela.pome.Ver
 
 /// The `Pome.toml` of a version: checked against `locked` (its hash in the lock) when given,
 /// else against the checksum database. A cached one was checked when it was stored.
-pub fn Fetcher.manifest(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version, locked: Option<emela.pome.H1>) -> Vec<u8> needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+pub fn Fetcher.manifest(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version, locked: Option<emela.pome.H1>) -> Vec<u8> needs { Fetching } fails { FetchError } {
     let file = f.cache.manifest_file(path, version)
     let cached = f.cache.read_file(file)
     Progress.step(.Manifest { path: path.clone(), version: version.clone() })
@@ -189,7 +194,7 @@ priv fn fetch_manifest(f: Fetcher, path: emela.pome.SourcePath, version: emela.p
 }
 
 /// The `[dependencies]` of a version, from its `Pome.toml` (see [[Fetcher.manifest]]).
-pub fn Fetcher.requirements_of(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version, locked: Option<emela.pome.H1>) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+pub fn Fetcher.requirements_of(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version, locked: Option<emela.pome.H1>) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> needs { Fetching } fails { FetchError } {
     let content = f.manifest(path, version, locked)?
     let text = std.text.from_utf8(content) catch { _ => fail FetchError.Manifest("$path@$version: Pome.toml is not UTF-8") }
     let manifest = emela.pome.Manifest.parse(text) catch { e => fail FetchError.Manifest("$path@$version: $e") }
@@ -204,7 +209,7 @@ pub fn Fetcher.requirements_of(f: Fetcher, path: emela.pome.SourcePath, version:
 }
 
 /// Gets a version to write it into the lock, checking it against the checksum database.
-pub fn Fetcher.download(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version) -> emela.pome.Locked needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+pub fn Fetcher.download(f: Fetcher, path: emela.pome.SourcePath, version: emela.pome.Version) -> emela.pome.Locked needs { Fetching } fails { FetchError } {
     Progress.step(.Fetch { path: path.clone(), version: version.clone() })
     let got = files(f, path, version)?
     let commit = got.0
@@ -236,7 +241,7 @@ pub fn Fetcher.download(f: Fetcher, path: emela.pome.SourcePath, version: emela.
 }
 
 /// The directory of a locked version: from the cache, or fetched and checked against the lock.
-pub fn Fetcher.ensure(f: Fetcher, locked: emela.pome.Locked) -> str needs { Transport, Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { FetchError } {
+pub fn Fetcher.ensure(f: Fetcher, locked: emela.pome.Locked) -> str needs { Fetching } fails { FetchError } {
     Progress.step(.Fetch { path: locked.path.clone(), version: locked.version.clone() })
     let dir = f.cache.dir(locked.path, locked.version)
     if exists(dir) {

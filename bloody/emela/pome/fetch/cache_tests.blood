@@ -1,0 +1,23 @@
+namespace emela.pome.fetch
+
+/// Not a Rust test: when writing a version's files fails, its temporary directory goes too, as the
+/// Rust crate's `tempfile::TempDir` does when dropped.
+test "a failed put_dir leaves no temporary directory" {
+    provide { std.sys.Host } {
+        let path = emela.pome.SourcePath.parse("example.com/a")?
+        let version = emela.pome.Version.parse("v1.0.0")?
+        let t = std.r#test.TempDir.with_prefix("pome")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cache = Cache.new(t.path())
+        // `a` is a file, so the directory for `a/b` cannot be made.
+        let files: Vec<(str, Vec<u8>)> = [("a", std.bytes.of_str("x")), ("a/b", std.bytes.of_str("y"))]
+        let put = try cache.put_dir(path, version, files)
+        assert put.is_err()
+        // The temporary directory is made beside the version's directory.
+        let left: Vec<str> = []
+        for entry in std.sys.Fs.list(path_join(t.path(), "example.com"))? {
+            left.push(entry.name.clone())
+        }
+        assert left == []
+    }
+}

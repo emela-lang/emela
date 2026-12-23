@@ -64,10 +64,9 @@ pub fn runtime_fn(op: emela.core.FiberOp) -> (str, Wait) {
 
 namespace emela.codegen_js.emit
 
-/// The JS expression of a fiber operation. A failure is not checked here.
-pub fn Emitter.fiber(mut e: Emitter, m: emela.core.Module, op: emela.core.FiberOp, args: [emela.core.Expr]) -> str {
-    // invalid IR: wrong number of arguments to the fiber operation
-    assert args.len() == op.arity()
+/// The JS expression of a fiber operation. A failure is not checked here. An IR that passes the
+/// operation another number of arguments than it takes is invalid.
+pub fn Emitter.fiber(mut e: Emitter, m: emela.core.Module, op: emela.core.FiberOp, args: [emela.core.Expr]) -> str requires args.len() == op.arity() {
     match op {
         .Attempt { exit, .. } => check_exit(m, exit)
         .CauseKind { kind } => check_cause_kind(m, kind)

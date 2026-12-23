@@ -14,7 +14,8 @@
 /// Rust's `Hash` alias is spelled out as `[u8; 32]`: Blood has no plain type aliases.
 ///
 /// Where the Rust code takes a `TileSource` trait object, these functions take the source as a
-/// callback, whose own failures pass through (`fails E`).
+/// callback, whose own failures pass through (`fails E`). What the Rust code leaves to its callers
+/// (a range inside the tree, a hash inside the tile) is stated as `requires`.
 namespace emela.pome.sumdb.tlog
 
 pub const TILE_HEIGHT: u64 = 8
@@ -95,8 +96,10 @@ pub fn TreeReader.new(size: u64) -> TreeReader {
     TreeReader { size, tiles: Map.new() }
 }
 
-/// The root of the first `n` leaves (n ≤ size).
-pub fn TreeReader.root(mut r: TreeReader, n: u64, source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E } {
+/// The root of the first `n` leaves of the tree the reader was made for.
+pub fn TreeReader.root(mut r: TreeReader, n: u64, source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E }
+    requires n <= r.size
+{
     if n == 0 {
         let empty: [u8; 0] = []
         return std.crypto.sha256(empty)
@@ -105,13 +108,17 @@ pub fn TreeReader.root(mut r: TreeReader, n: u64, source: Tile -> Vec<u8> fails 
 }
 
 /// The root of the first `n` leaves with leaf `index` replaced by `leaf`.
-pub fn TreeReader.root_with_leaf(mut r: TreeReader, n: u64, index: u64, leaf: [u8; 32], source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E } {
+pub fn TreeReader.root_with_leaf(mut r: TreeReader, n: u64, index: u64, leaf: [u8; 32], source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E }
+    requires index < n && n <= r.size
+{
     tree_range(mut r, 0, n, .Some((index, leaf)), source)?
 }
 
 /// RFC 6962 MTH over leaves [lo, hi): split at the largest power of two below the width. An
 /// aligned power-of-two range not containing the replaced leaf is one stored subtree.
-priv fn tree_range(mut r: TreeReader, lo: u64, hi: u64, leaf: Option<(u64, [u8; 32])>, source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E } {
+priv fn tree_range(mut r: TreeReader, lo: u64, hi: u64, leaf: Option<(u64, [u8; 32])>, source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E }
+    requires lo < hi && hi <= r.size
+{
     let width = hi - lo
     let inside: Option<(u64, [u8; 32])> = match leaf {
         .Some(l) => if l.0 >= lo && l.0 < hi { .Some(l) } else { .None },
@@ -168,7 +175,9 @@ priv fn tree_subtree(mut r: TreeReader, height: u64, index: u64, source: Tile ->
 }
 
 /// The `i`th 32-byte hash of a tile.
-pub fn hash_at(data: [u8], i: u64) -> [u8; 32] {
+pub fn hash_at(data: [u8], i: u64) -> [u8; 32]
+    requires i < data.len() / 32
+{
     let out: [u8; 32] = [0; 32]
     for j in 0..32 {
         out[j] = data[i * 32 + j]

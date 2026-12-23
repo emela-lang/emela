@@ -119,3 +119,27 @@ not when the body needs locals the helper allocated before it. Workaround: two-s
 
 Every IR constructor is `emela.core.build.int(..)`, `emela.core.TypeId.INT`. Each test file has
 a few `priv fn` wrappers (`int`, `var`, `call`, `bin`) and `priv const` types instead.
+
+## `assert` is an exit path for a live `linear` value
+
+Found in the refactoring pass (the linear `emit.Block`). An `assert` in a function that holds a
+`linear` value refuses the function, as a `return` would:
+
+```blood
+let body = e.open("function f() {")
+assert variant.tys.len() == variant.fields.len()   // linear_not_consumed: `body`
+e.close(move body, "}")
+```
+
+Workaround: the checks of an invalid IR move to the entry as `requires` (`variants_typed`,
+`escape_arms_valid`), before any block is open.
+
+## `requires` cannot read a `move` linear parameter
+
+```blood
+pub fn Emitter.dedent(mut e: Emitter, move b: Block) requires e.indent == b.depth + 1 { .. }
+// linear_not_consumed: `b`
+```
+
+The same clause on a borrowed `b: Block` (`Emitter.middle`) is accepted. Workaround: `dedent`
+destructures the block first and checks the depth with `assert`.

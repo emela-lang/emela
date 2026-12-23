@@ -32,11 +32,9 @@ pub fn Emitter.assert(mut e: Emitter, m: emela.core.Module, a: emela.core.Assert
         .Bool(cond) => {
             let c = e.value(m, cond)
             let fail = e.rt("$$assertFail")
-            e.line("if (!(${unparen(c)})) {")
-            e.indent += 1
+            let failed = e.open("if (!(${unparen(c)})) {")
             e.line("$fail(${fail_args(a)});")
-            e.indent -= 1
-            e.line("}")
+            e.close(move failed, "}")
         }
     }
 }
@@ -59,16 +57,14 @@ priv fn Emitter.assert_compare(mut e: Emitter, m: emela.core.Module, a: emela.co
     let left = e.show_call(m, ty, l)
     let right = e.show_call(m, ty, r)
     let fail = e.rt("$$assertCmp")
-    e.line("if (!$check) {")
-    e.indent += 1
+    let failed = e.open("if (!$check) {")
     let text = js_string(a.text)
     let at: str = match a.location {
         .Some(loc) => ", ${js_string(loc)}"
         .None => ""
     }
     e.line("$fail($text, ${js_string(op_text)}, $left, $right$at);")
-    e.indent -= 1
-    e.line("}")
+    e.close(move failed, "}")
 }
 
 /// The arguments of `$assertFail`: the source text, and the location if the assert has one. The

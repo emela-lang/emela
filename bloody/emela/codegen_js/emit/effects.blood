@@ -176,11 +176,10 @@ pub fn Emitter.provide(mut e: Emitter, m: emela.core.Module, base: Option<emela.
 }
 
 /// `{ print_line: (text) => …, … }`. Suspend fn operations are tagged with the handler and
-/// operation names via `$suspendOp`, for the defect message of a second resume (spec 14.5).
-pub fn Emitter.handler(mut e: Emitter, m: emela.core.Module, handler: str, effect: emela.core.EffectId, ops: [emela.core.Expr]) -> str {
+/// operation names via `$suspendOp`, for the defect message of a second resume (spec 14.5). An
+/// IR whose handler has another number of operations than its effect is invalid.
+pub fn Emitter.handler(mut e: Emitter, m: emela.core.Module, handler: str, effect: emela.core.EffectId, ops: [emela.core.Expr]) -> str requires ops.len() == m.effects[effect.index()].ops.len() {
     let names = m.effects[effect.index()].ops
-    // invalid IR: wrong number of handler operations
-    assert names.len() == ops.len()
     let vs = e.values_in_order(m, ops)
     let fields: Vec<str> = []
     for i in 0..names.len() {
@@ -241,63 +240,56 @@ pub fn Emitter.bind(mut e: Emitter, m: emela.core.Module, b: emela.core.WithBind
 /// }
 /// ```
 pub fn Emitter.with_(mut e: Emitter, m: emela.core.Module, binds: [emela.core.WithBind], body: emela.core.Expr, dest: Dest) {
-    // The temporaries for what the body threw, with the index of their binding.
-    let open: Vec<(str, u64)> = []
-    for i in 0..binds.len() {
-        let _ = e.bind(m, binds[i])
-        if binds[i].release.is_some() {
-            let thrown = e.tmp()
-            e.line("let $thrown;")
-            e.line("try {")
-            e.indent += 1
-            open.push((thrown, i))
-        }
+    e.with_from(m, binds, 0, body, dest)
+}
+
+/// `with_` from the binding at `i` on: the binding, and when it has release, the rest inside the
+/// `try` whose `finally` evaluates it.
+priv fn Emitter.with_from(mut e: Emitter, m: emela.core.Module, binds: [emela.core.WithBind], i: u64, body: emela.core.Expr, dest: Dest) {
+    if i == binds.len() {
+        e.stmt(m, body, dest)
+        return
     }
-    e.stmt(m, body, dest)
-    let k = open.len()
-    while k > 0 {
-        k -= 1
-        let thrown = open[k].0.clone()
-        let .Some(r) = binds[open[k].1].release else {
-            assert false
-            return
-        }
-        e.indent -= 1
-        e.line("} catch ($$e) {")
-        e.line("  $thrown = $$e;")
-        e.line("  throw $$e;")
-        e.line("} finally {")
-        e.indent += 1
-        // A release that may suspend is not interrupted until it ends (spec 11.4).
-        let hold: Option<str> = .None
-        if emela.codegen_js.emit.effects.may_suspend(r.body) {
-            let h = e.tmp()
-            let f = e.rt("$$hold")
-            e.line("const $h = $f();")
-            hold = .Some(h)
-        }
-        e.line("try {")
-        e.indent += 1
-        // The release value is discarded. It cannot fail (E is empty, spec 8.4), so it needs no
-        // target.
-        let v = e.value(m, r.body)
-        if !is_atom(r.body) {
-            e.line("$v;")
-        }
-        e.indent -= 1
-        let handler = js_string(r.handler)
-        let merge = e.rt("$$releaseDefect")
-        e.line("} catch ($$e) {")
-        e.line("  throw $merge($thrown, $$e, $handler);")
-        e.line("} finally {")
-        if hold is .Some(h) {
-            let f = e.rt("$$unhold")
-            e.line("  $f($h);")
-        }
-        e.line("}")
-        e.indent -= 1
-        e.line("}")
+    let _ = e.bind(m, binds[i])
+    let .Some(r) = binds[i].release else {
+        e.with_from(m, binds, i + 1, body, dest)
+        return
     }
+    // What the body threw.
+    let thrown = e.tmp()
+    e.line("let $thrown;")
+    let guarded = e.open("try {")
+    e.with_from(m, binds, i + 1, body, dest)
+    e.middle(guarded, "} catch ($$e) {")
+    e.line("$thrown = $$e;")
+    e.line("throw $$e;")
+    e.middle(guarded, "} finally {")
+    // A release that may suspend is not interrupted until it ends (spec 11.4).
+    let hold: Option<str> = .None
+    if emela.codegen_js.emit.effects.may_suspend(r.body) {
+        let h = e.tmp()
+        let f = e.rt("$$hold")
+        e.line("const $h = $f();")
+        hold = .Some(h)
+    }
+    let release = e.open("try {")
+    // The release value is discarded. It cannot fail (E is empty, spec 8.4), so it needs no
+    // target.
+    let v = e.value(m, r.body)
+    if !is_atom(r.body) {
+        e.line("$v;")
+    }
+    let handler = js_string(r.handler)
+    let merge = e.rt("$$releaseDefect")
+    e.middle(release, "} catch ($$e) {")
+    e.line("throw $merge($thrown, $$e, $handler);")
+    e.middle(release, "} finally {")
+    if hold is .Some(h) {
+        let f = e.rt("$$unhold")
+        e.line("$f($h);")
+    }
+    e.close(move release, "}")
+    e.close(move guarded, "}")
 }
 
 /// The wrapper of an external function. Without a JS `@external`, calling it is a defect
@@ -316,8 +308,7 @@ pub fn Emitter.external_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.
         params.push(local(m, p))
         param_tys.push(m.locals[p.index()].ty)
     }
-    e.line("${function_keyword(f.suspends)} ${e.fn_js(id)}(${std.text.join(params, ", ")}) {")
-    e.indent += 1
+    let wrapper = e.open("${function_keyword(f.suspends)} ${e.fn_js(id)}(${std.text.join(params, ", ")}) {")
     let callee: Option<str> = match ext.binding("js") {
         .None => .None
         .Some(b) => match b.host {
@@ -342,13 +333,11 @@ pub fn Emitter.external_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.
             let foreign = e.rt("$$foreign")
             if f.suspends {
                 e.suspending_external(m, callee, args, f.ret, foreign, site)
-                e.indent -= 1
-                e.line("}")
+                e.close(move wrapper, "}")
                 return
             }
             let call = "$callee(${std.text.join(args, ", ")})"
-            e.line("try {")
-            e.indent += 1
+            let guarded = e.open("try {")
             if f.ret == emela.core.TypeId.UNIT {
                 e.line("$call;")
                 e.line("return undefined;")
@@ -356,18 +345,16 @@ pub fn Emitter.external_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.
                 let v = e.convert(m, f.ret, call, .FromHost, 0, site)
                 e.line("return $v;")
             }
-            e.indent -= 1
-            e.line("} catch ($$e) {")
-            e.line("  throw $foreign($$e);")
-            e.line("}")
+            e.middle(guarded, "} catch ($$e) {")
+            e.line("throw $foreign($$e);")
+            e.close(move guarded, "}")
         }
         .None => {
             let no = e.rt("$$noExternal")
             e.line("return $no(${js_string(source_name(f.name))});")
         }
     }
-    e.indent -= 1
-    e.line("}")
+    e.close(move wrapper, "}")
 }
 
 /// The function the host calls for an exported fn (`[target.js.module]`), named `name`. It
@@ -390,8 +377,7 @@ pub fn Emitter.host_export_fn(mut e: Emitter, m: emela.core.Module, id: emela.co
         params.push("$$env")
         params.push("$$ctx")
     }
-    e.line("function $name(${std.text.join(params, ", ")}) {")
-    e.indent += 1
+    let wrapper = e.open("function $name(${std.text.join(params, ", ")}) {")
     let fn_name = source_name(f.name)
     let args: Vec<str> = []
     for i in 0..f.params.len() {
@@ -417,8 +403,7 @@ pub fn Emitter.host_export_fn(mut e: Emitter, m: emela.core.Module, id: emela.co
         let value = e.convert(m, f.ret, call, .ToHost, 0, site)
         e.line("return $value;")
     }
-    e.indent -= 1
-    e.line("}")
+    e.close(move wrapper, "}")
 }
 
 /// Calls the host function `callee` with `args` (converted JS expressions) and an AbortSignal as
