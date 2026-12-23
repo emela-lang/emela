@@ -1,0 +1,221 @@
+/// Tests for how the IR dump (`emela.core.dump`) looks, from `crates/emela-core/tests/dump.rs`.
+/// The IR is built by hand with the `build` helpers.
+namespace emela.core.tests.dump
+
+test "every_kind_of_expression" {
+    let m = emela.core.Module.new()
+    let shape = m.add_enum(emela.core.EnumDef {
+        name: "Shapes.Shape"
+        params: 0
+        variants: [
+            emela.core.VariantDef.positional("Circle", [emela.core.TypeId.FLOAT]),
+            emela.core.VariantDef.named("Rect", [("width", emela.core.TypeId.FLOAT), ("height", emela.core.TypeId.FLOAT)]),
+        ]
+        error: false
+        external: false
+    })
+    let a = m.type_param(0)
+    let b = m.type_param(1)
+    let pair = m.add_enum(emela.core.EnumDef {
+        name: "Pair"
+        params: 2
+        variants: [emela.core.VariantDef.named("Pair", [("first", a), ("second", b)])]
+        error: false
+        external: false
+    })
+    // `@external type Connection` (spec 12.3).
+    let _ = m.add_enum(emela.core.EnumDef {
+        name: "Host.Connection"
+        params: 0
+        variants: []
+        error: false
+        external: true
+    })
+    let circle = emela.core.CtorRef { enum_id: shape, variant: 0 }
+    let rect = emela.core.CtorRef { enum_id: shape, variant: 1 }
+    let pair_ctor = emela.core.CtorRef { enum_id: pair, variant: 0 }
+    let some = m.some_ctor()
+    let none = m.none_ctor()
+    let .Some(dbg) = emela.core.Builtin.lookup(.None, "dbg") else {
+        assert false
+        return
+    }
+    let .Some(length) = emela.core.Builtin.lookup(.Some("String"), "length") else {
+        assert false
+        return
+    }
+
+    // fn area(s) { match s { Circle(r) -> r * r * 2.5, Rect(width: w, height: _) where w > 0.0 -> w, _ -> 0.0 } }
+    let area = m.declare("Shapes.area", false)
+    let shape_ty = m.enum_type(shape, [])
+    let s = m.local("s", shape_ty)
+    let r = m.local("r", emela.core.TypeId.FLOAT)
+    let w = m.local("w", emela.core.TypeId.FLOAT)
+    let area_body = emela.core.build.match_(
+        emela.core.build.var(s),
+        [
+            emela.core.build.arm(
+                emela.core.build.p_ctor(circle, [.Bind(r)]),
+                emela.core.build.bin(
+                    .Mul,
+                    .Float,
+                    emela.core.build.bin(.Mul, .Float, emela.core.build.var(r), emela.core.build.var(r)),
+                    emela.core.build.float(2.5),
+                ),
+            ),
+            emela.core.build.arm_if(
+                emela.core.build.p_ctor(rect, [.Bind(w), .Wild]),
+                emela.core.build.bin(.Gt, .Float, emela.core.build.var(w), emela.core.build.float(0.0)),
+                emela.core.build.var(w),
+            ),
+            emela.core.build.arm(.Wild, emela.core.build.float(0.0)),
+        ],
+    )
+    m.define(area, [s], emela.core.TypeId.FLOAT, move area_body)
+
+    // fn sum(xs, acc) { loop(...) { match xs { [] -> acc, [x, ..rest] -> recur(rest, acc + x) } } }
+    let sum = m.declare("sum", false)
+    let ints = m.list(emela.core.TypeId.INT)
+    let xs = m.local("xs", ints)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    let lxs = m.local("xs", ints)
+    let lacc = m.local("acc", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let rest = m.local("rest", ints)
+    let sum_body: emela.core.Expr = .Loop {
+        vars: [lxs, lacc],
+        inits: [emela.core.build.var(xs), emela.core.build.var(acc)],
+        body: emela.core.build.match_(
+            emela.core.build.var(lxs),
+            [
+                emela.core.build.arm(emela.core.build.p_list([], .None), emela.core.build.var(lacc)),
+                emela.core.build.arm(
+                    emela.core.build.p_list([.Bind(x)], .Some(.Bind(rest))),
+                    .Recur([
+                        emela.core.build.var(rest),
+                        emela.core.build.bin(.Add, .Int, emela.core.build.var(lacc), emela.core.build.var(x)),
+                    ]),
+                ),
+            ],
+        ),
+    }
+    m.define(sum, [xs, acc], emela.core.TypeId.INT, move sum_body)
+
+    // fn id[A](v: A) -> A { v }
+    let id = m.declare("id", false)
+    let v = m.local("v", a)
+    m.define(id, [v], a, emela.core.build.var(v))
+    m.functions[id.index()].type_params = 1
+
+    let main = m.declare("main", true)
+    let pair_ty = m.enum_type(pair, [emela.core.TypeId.INT, emela.core.TypeId.STRING])
+    let inc_ty = m.func(emela.core.FnType {
+        params: [emela.core.TypeId.INT64]
+        ret: emela.core.TypeId.INT64
+        fails: false
+        suspends: false
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let area_ty = m.func(emela.core.FnType {
+        params: [shape_ty]
+        ret: emela.core.TypeId.FLOAT
+        fails: false
+        suspends: false
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let p = m.local("p", pair_ty)
+    let f = m.local("f", inc_ty)
+    let y = m.local("y", emela.core.TypeId.INT64)
+    let name = m.local("name", emela.core.TypeId.STRING)
+    let z = m.local("z", emela.core.TypeId.UNIT)
+    let option_int = m.enum_type(some.enum_id, [emela.core.TypeId.INT])
+    let id_ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let main_ret = m.tuple([
+        emela.core.TypeId.INT,
+        emela.core.TypeId.INT64,
+        emela.core.TypeId.INT,
+        emela.core.TypeId.FLOAT,
+        area_ty,
+        pair_ty,
+        emela.core.TypeId.INT,
+        emela.core.TypeId.STRING,
+        option_int,
+        option_int,
+        emela.core.TypeId.UNIT,
+        emela.core.TypeId.UNIT,
+        emela.core.TypeId.STRING,
+        id_ty,
+    ])
+    let elems: Vec<emela.core.Expr> = [
+        emela.core.build.field(emela.core.build.var(p), pair_ctor, 0),
+        emela.core.build.call_value(emela.core.build.var(f), [emela.core.build.int64(41)]),
+        emela.core.build.call(
+            sum,
+            [
+                emela.core.build.list_with_tail(
+                    emela.core.TypeId.INT,
+                    [emela.core.build.int(1), emela.core.build.int(2)],
+                    emela.core.build.list(emela.core.TypeId.INT, []),
+                ),
+                emela.core.build.int(0),
+            ],
+        ),
+        emela.core.build.call(
+            area,
+            [emela.core.build.ctor(circle, [emela.core.build.unary(.Neg, .Float, emela.core.build.float(1.5))])],
+        ),
+        emela.core.build.fn_ref(area),
+        emela.core.build.builtin_ty(dbg, [pair_ty], [emela.core.build.var(p)]),
+        emela.core.build.builtin(length, [emela.core.build.var(name)]),
+        .Concat([
+            emela.core.build.lit_part("n = "),
+            emela.core.build.value_part(emela.core.build.var(name), emela.core.TypeId.STRING),
+        ]),
+        emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [emela.core.build.int(1)]),
+        emela.core.build.ctor_ty(none, [emela.core.TypeId.INT], []),
+        emela.core.Assert.compare(.Eq, .Structural, pair_ty, emela.core.build.var(p), emela.core.build.var(p), "p == p"),
+        emela.core.Assert.bool(emela.core.build.bool(true), "True"),
+        emela.core.build.call_ty(id, [emela.core.TypeId.STRING], [emela.core.build.string("s")]),
+        emela.core.build.fn_ref_ty(id, [emela.core.TypeId.INT]),
+    ]
+    let main_body = emela.core.build.let_(
+        p,
+        emela.core.build.ctor_ty(
+            pair_ctor,
+            [emela.core.TypeId.INT, emela.core.TypeId.STRING],
+            [emela.core.build.int(1), emela.core.build.string("a")],
+        ),
+        emela.core.build.let_(
+            f,
+            emela.core.build.lambda(
+                [y],
+                inc_ty,
+                emela.core.build.bin(.Add, .Int64, emela.core.build.var(y), emela.core.build.int64(1)),
+            ),
+            emela.core.build.let_(
+                name,
+                emela.core.build.if_(
+                    emela.core.build.bin(
+                        .And,
+                        .Bool,
+                        emela.core.build.bool(true),
+                        emela.core.build.unary(.Not, .Bool, emela.core.build.bool(false)),
+                    ),
+                    emela.core.build.string("yes"),
+                    emela.core.build.let_(z, emela.core.build.unit(), emela.core.build.string("no")),
+                ),
+                .Tuple(move elems),
+            ),
+        ),
+    )
+    m.define(main, [], main_ret, move main_body)
+
+    assert emela.core.verify(m).is_ok()
+    provide { std.sys.Host } {
+        snapshot.check("../crates/emela-core/tests/snapshots/tests__dump__every_kind_of_expression.snap", emela.core.dump(m))
+    }
+}
