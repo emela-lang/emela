@@ -84,6 +84,35 @@ test "a body that is not UTF-8 is refused and the buffer dropped" {
     assert f.buffered_len() == 0
 }
 
+test "a bad header is refused and the buffer dropped" {
+    let f = Framer.new()
+    f.push("Content-Length 2\r\n\r\n{}")
+    let refused: bool = try {
+        let _b: Option<str> = f.next()?
+        false
+    } catch {
+        ProtocolError { .. } => true,
+    }
+    assert refused
+    assert f.buffered_len() == 0
+}
+
+test "finish drops the buffer" {
+    let f = Framer.new()
+    f.push("Content-Length: 2\r\n")
+    f.finish()?
+    assert f.buffered_len() == 0
+    f.push("Content-Length: 2\r\n\r\n{")
+    let refused: bool = try {
+        f.finish()?
+        false
+    } catch {
+        ProtocolError { .. } => true,
+    }
+    assert refused
+    assert f.buffered_len() == 0
+}
+
 test "Content-Length counts bytes, not characters" {
     assert frame("あ") == "Content-Length: 3\r\n\r\nあ"
 }
