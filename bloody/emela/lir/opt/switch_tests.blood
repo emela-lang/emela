@@ -1,0 +1,394 @@
+/// The tests of `opt/switch.rs`.
+namespace emela.lir.opt.switch
+
+/// A fresh core with one enum of `variants` unit constructors, and its type.
+priv fn colors(variants: Vec<str>) -> (emela.core.Module, emela.core.TypeId) {
+    let core = emela.core.Module.new()
+    let vs: Vec<emela.core.VariantDef> = []
+    for name in variants {
+        vs.push(emela.core.VariantDef.unit(name))
+    }
+    let id = core.add_enum(emela.core.EnumDef { name: "Color", params: 0, variants: vs, error: false, external: false })
+    let ty = core.enum_type(id, [])
+    (core, ty)
+}
+
+priv fn module(core: emela.core.Module, move f: emela.lir.Function) -> (emela.lir.Module, emela.lir.FnId) {
+    let m = emela.lir.Module.new(core.clone())
+    let id = m.add(f)
+    m.stage = .RefCounted
+    (m, id)
+}
+
+priv fn yield_unit(mut b: emela.lir.FnBuilder) {
+    b.term(.Yield(.None))
+}
+
+/// `let _ = n; yield` for a body that differs from [[emela.lir.opt.switch.yield_unit]].
+priv fn let_then_yield(mut b: emela.lir.FnBuilder, n: i32) {
+    b.let_(.None, .Const(.Int(n)))
+    b.term(.Yield(.None))
+}
+
+priv fn dump(m: emela.lir.Module, id: emela.lir.FnId) -> str {
+    emela.lir.dump_function(m, m.functions[id.index()])
+}
+
+/// How many times `pat` occurs in `text`, without overlaps (`str::matches(..).count()`).
+priv fn count_matches(text: str, pat: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at <= text.len() {
+        let i = text.find_from(pat, at) ?? std.u64.MAX
+        if i == std.u64.MAX {
+            break
+        }
+        n += 1
+        at = i + pat.len()
+    }
+    n
+}
+
+/// A switch over an enum whose two variants share one arm becomes one case with two keys,
+/// while the third keeps its own body.
+test "cases_with_the_same_body_are_joined" {
+    let (core, ty) = colors(["Red", "Green", "Blue"])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.param("s", ty)
+    let red = b.seq { b => yield_unit(mut b) }
+    let green = b.seq { b => let_then_yield(mut b, 1) }
+    let blue = b.seq { b => yield_unit(mut b) }
+    b.switch(.None, .Tag(s), [(.Variant(0), red), (.Variant(1), green), (.Variant(2), blue)], .None)
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+
+    let stats = run(mut m)
+
+    assert stats.switch_cases_merged == 1
+    assert stats.switch_direct == 0
+    let text = dump(m, id)
+    assert text.contains("case Color.Red, Color.Blue")
+    assert text.contains("case Color.Green")
+    // The rewritten module verifies.
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// A tag switch whose single case covers every constructor has nothing to dispatch on: it
+/// becomes a block with that body.
+test "a_single_case_covering_every_constructor_is_direct" {
+    let (core, ty) = colors(["Only"])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.param("s", ty)
+    let only = b.seq { b => yield_unit(mut b) }
+    b.switch(.None, .Tag(s), [(.Variant(0), only)], .None)
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+
+    let stats = run(mut m)
+
+    assert stats.switch_direct == 1
+    let text = dump(m, id)
+    assert !text.contains("switch tag")
+    assert text.contains("block")
+    // The rewritten module verifies.
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// A switch whose every arm is the same body runs that body whatever the value is, even when
+/// it is a literal switch with a default.
+test "a_switch_whose_arms_all_agree_is_direct" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let n = b.param("n", emela.core.TypeId.INT)
+    let case = b.seq { b => yield_unit(mut b) }
+    let default = b.seq { b => yield_unit(mut b) }
+    b.switch(.None, .Lit(n), [(.Lit(.Int(0)), case)], .Some(default))
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+
+    let stats = run(mut m)
+
+    assert stats.switch_direct == 1
+    assert !dump(m, id).contains("switch tag")
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// A tag switch with one case and a default with another body must still dispatch.
+test "a_reachable_default_keeps_the_dispatch" {
+    let (core, ty) = colors(["Red", "Green"])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.param("s", ty)
+    let red = b.seq { b => yield_unit(mut b) }
+    let default = b.seq { b => let_then_yield(mut b, 1) }
+    b.switch(.None, .Tag(s), [(.Variant(0), red)], .Some(default))
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+
+    let stats = run(mut m)
+
+    assert stats.switch_direct == 0
+    assert dump(m, id).contains("switch")
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// Cases with different bodies are left as they are.
+test "different_bodies_are_not_merged" {
+    let (core, ty) = colors(["Red", "Green"])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.param("s", ty)
+    let red = b.seq { b => yield_unit(mut b) }
+    let green = b.seq { b => let_then_yield(mut b, 1) }
+    b.switch(.None, .Tag(s), [(.Variant(0), red), (.Variant(1), green)], .None)
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+    let before = dump(m, id)
+
+    let stats = run(mut m)
+
+    assert stats.switch_cases_merged == 0
+    assert stats.switch_direct == 0
+    assert dump(m, id) == before
+}
+
+/// A duplicated key keeps its first case and loses the later one, so the result verifies.
+test "a_duplicate_key_is_dropped" {
+    let (core, ty) = colors(["Red", "Green"])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.param("s", ty)
+    let first = b.seq { b => yield_unit(mut b) }
+    let duplicate = b.seq { b => let_then_yield(mut b, 1) }
+    let green = b.seq { b => let_then_yield(mut b, 2) }
+    b.switch(.None, .Tag(s), [(.Variant(0), first), (.Variant(0), duplicate), (.Variant(1), green)], .None)
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+
+    let stats = run(mut m)
+
+    assert stats.switch_cases_merged == 1
+    let text = dump(m, id)
+    assert count_matches(text, "case Color.Red") == 1
+    // The rewritten module verifies.
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// A module with a failing function `call` and a caller whose only statement calls it with a
+/// failure handler built by `handler`. `handler` sees the caught error and the caller's `s`.
+priv fn caller_with_handler(core: emela.core.Module, ty: emela.core.TypeId, handler: (mut emela.lir.FnBuilder, emela.lir.VarId, emela.lir.VarId) -> emela.lir.SeqId) -> (emela.lir.Module, emela.lir.FnId) {
+    let cb = emela.lir.FnBuilder.new(core, "call")
+    cb.set_fails()
+    cb.term(.Return(.None))
+    let call = cb.finish()
+    let m = emela.lir.Module.new(core.clone())
+    let call_id = m.add(call)
+
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_fails()
+    let s = b.param("s", ty)
+    // The failure edge binds the caught error, a reference (`TypeId.ANY` as `defects` does).
+    let error = b.var("e", emela.core.TypeId.ANY)
+    let body = handler(mut b, s, error)
+    let _ = b.stmt(.Let {
+        dst: .None
+        value: .Call { callee: .Direct(call_id), args: [], suspends: false, on_fail: .Some(.Handle { error, body }) }
+        on_defect: .None
+        on_suspend: .None
+    })
+    b.term(.Return(.None))
+    let id = m.add(b.finish())
+    m.stage = .RefCounted
+    (m, id)
+}
+
+/// The walk follows a failing call's handler, so `reachable_seqs` contains the handler body.
+test "a_failure_handler_body_is_reachable" {
+    let (core, _ty) = colors(["Red", "Green"])
+    let handler: Option<emela.lir.SeqId> = .None
+    let (m, id) = caller_with_handler(core, emela.core.TypeId.INT) { b, _s, error =>
+        let body = b.seq { b => b.term(.Fail(.Var(error))) }
+        handler = .Some(body)
+        body
+    }
+    // The handler was built.
+    let .Some(h) = handler else {
+        assert false
+        return
+    }
+
+    let reachable = reachable_seqs(m.functions[id.index()])
+
+    // The walk reached the failure handler.
+    assert reachable.contains(h)
+}
+
+/// A switch inside a failure handler is normalised like one in the function body.
+test "a_switch_in_a_failure_handler_is_normalised" {
+    let (core, ty) = colors(["Red", "Green", "Blue"])
+    let (m, id) = caller_with_handler(core, ty) { b, s, error =>
+        let red = b.seq { b => yield_unit(mut b) }
+        let green = b.seq { b => yield_unit(mut b) }
+        let blue = b.seq { b => let_then_yield(mut b, 1) }
+        b.seq { b =>
+            b.switch(.None, .Tag(s), [(.Variant(0), red), (.Variant(1), green), (.Variant(2), blue)], .None)
+            b.term(.Fail(.Var(error)))
+        }
+    }
+
+    let stats = run(mut m)
+
+    assert stats.switch_cases_merged == 1
+    assert stats.switch_direct == 0
+    let text = dump(m, id)
+    assert text.contains("case Color.Red, Color.Green")
+    assert text.contains("case Color.Blue")
+}
+
+/// The keys and their runs describe a dense set and a sparse one.
+test "dense_and_sparse_key_sets_are_recognised" {
+    let dense_keys: Vec<u64> = [0, 1, 2]
+    let sparse_keys: Vec<u64> = [0, 2, 3]
+    let no_keys: Vec<u64> = []
+    let one_run: Vec<(u64, u64)> = [(0, 3)]
+    let two_runs: Vec<(u64, u64)> = [(0, 1), (2, 2)]
+    let no_runs: Vec<(u64, u64)> = []
+    assert contiguous_runs(dense_keys) == one_run
+    assert contiguous_runs(sparse_keys) == two_runs
+    assert contiguous_runs(no_keys) == no_runs
+
+    let (core, ty) = colors(["A", "B", "C", "D"])
+    let dense = emela.lir.FnBuilder.new(core, "dense")
+    let s = dense.param("s", ty)
+    let cases: Vec<(emela.lir.CaseKey, emela.lir.SeqId)> = []
+    for k in 0..4 {
+        let body = dense.seq { b => yield_unit(mut b) }
+        cases.push((.Variant(k), body))
+    }
+    dense.switch(.None, .Tag(s), cases, .None)
+    dense.term(.Return(.None))
+
+    let sparse = emela.lir.FnBuilder.new(core, "sparse")
+    let s2 = sparse.param("s", ty)
+    let a = sparse.seq { b => yield_unit(mut b) }
+    let c = sparse.seq { b => let_then_yield(mut b, 1) }
+    let default = sparse.seq { b => yield_unit(mut b) }
+    sparse.switch(.None, .Tag(s2), [(.Variant(0), a), (.Variant(2), c)], .Some(default))
+    sparse.term(.Return(.None))
+
+    let (dense_m, dense_id) = module(core, dense.finish())
+    let (sparse_m, sparse_id) = module(core, sparse.finish())
+    let dense_cases = switch_cases(dense_m, dense_id)
+    let sparse_cases = switch_cases(sparse_m, sparse_id)
+
+    let want_dense: Option<Vec<u64>> = .Some([0, 1, 2, 3])
+    let want_sparse: Option<Vec<u64>> = .Some([0, 2])
+    assert variant_keys(dense_cases) == want_dense
+    assert variant_span(dense_cases) == .Some(4)
+    assert is_dense(dense_cases) == .Some(true)
+    assert variant_keys(sparse_cases) == want_sparse
+    assert variant_span(sparse_cases) == .Some(3)
+    assert is_dense(sparse_cases) == .Some(false)
+}
+
+/// The cases of the function's first switch (in arena order).
+priv fn switch_cases(m: emela.lir.Module, id: emela.lir.FnId) -> Vec<emela.lir.Case> {
+    for stmt in m.functions[id.index()].stmts {
+        if stmt is .Switch { cases, .. } {
+            return cases.clone()
+        }
+    }
+    // No switch.
+    assert false
+    []
+}
+
+/// Constants compare by their bits: an arm that returns `-0.0` is not the arm that returns
+/// `0.0`, even though the language's `==` says the two numbers are equal.
+test "signed_zero_bodies_are_different" {
+    assert emela.lir.Const.Float(-0.0) != emela.lir.Const.Float(0.0)
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_ret(emela.core.TypeId.FLOAT)
+    let n = b.param("n", emela.core.TypeId.INT)
+    let negative = b.seq { b => b.term(.Return(.Some(.Const(.Float(-0.0))))) }
+    let positive = b.seq { b => b.term(.Return(.Some(.Const(.Float(0.0))))) }
+    b.switch(.None, .Lit(n), [(.Lit(.Int(0)), negative)], .Some(positive))
+    b.term(.Return(.Some(.Const(.Float(1.0)))))
+    let (m, id) = module(core, b.finish())
+
+    let stats = run(mut m)
+
+    assert stats.switch_direct == 0
+    assert stats.switch_cases_merged == 0
+    assert dump(m, id).contains("switch")
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// A body of one `let 1` with the landing and suspension edge given, then `return`.
+priv fn let_with_edges(mut b: emela.lir.FnBuilder, on_defect: Option<emela.lir.SeqId>, move on_suspend: Option<emela.lir.Suspend>) {
+    let _ = b.stmt(.Let { dst: .None, value: .Const(.Int(1)), on_defect, on_suspend })
+    b.term(.Return(.None))
+}
+
+/// Bodies that differ in their landing or their suspension edge are not the same body.
+test "different_landings_and_suspensions_are_not_merged" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let landing_a = b.seq { b => b.term(.Return(.None)) }
+    let landing_a2 = b.seq { b => b.term(.Return(.None)) }
+    let landing_b = b.seq { b =>
+        b.let_(.None, .Const(.Int(2)))
+        b.term(.Return(.None))
+    }
+    let body_a = b.seq { b => let_with_edges(mut b, .Some(landing_a), .None) }
+    let body_a2 = b.seq { b => let_with_edges(mut b, .Some(landing_a2), .None) }
+    let body_b = b.seq { b => let_with_edges(mut b, .Some(landing_b), .None) }
+    let param = b.param("s", emela.core.TypeId.INT)
+    let body_c = b.seq { b => let_with_edges(mut b, .None, .Some(emela.lir.Suspend { state: 0, saved: [] })) }
+    let body_d = b.seq { b => let_with_edges(mut b, .None, .Some(emela.lir.Suspend { state: 0, saved: [param] })) }
+    let f = b.finish()
+
+    // The landing sequences are structurally equal but the bodies point at different ones, so
+    // the comparison has to follow the edge.
+    assert same_body(f, body_a, body_a2)
+    assert !same_body(f, body_a, body_b)
+    assert !same_body(f, body_c, body_d)
+}
+
+/// A second run changes nothing.
+test "the_pass_is_idempotent" {
+    let (core, ty) = colors(["Red", "Green", "Blue"])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.param("s", ty)
+    let red = b.seq { b => yield_unit(mut b) }
+    let green = b.seq { b => yield_unit(mut b) }
+    let blue = b.seq { b => let_then_yield(mut b, 1) }
+    b.switch(.None, .Tag(s), [(.Variant(0), red), (.Variant(1), green), (.Variant(2), blue)], .None)
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+
+    let first = run(mut m)
+    assert first.switch_cases_merged == 1
+    let text = dump(m, id)
+    let second = run(mut m)
+    assert second.switch_cases_merged == 0
+    assert second.switch_direct == 0
+    assert dump(m, id) == text
+}
+
+/// With the flag off the stage does not touch the module or its counters.
+test "the_flag_off_leaves_the_stage_alone" {
+    let (core, ty) = colors(["Red", "Green"])
+    let b = emela.lir.FnBuilder.new(core, "f")
+    let s = b.param("s", ty)
+    let red = b.seq { b => yield_unit(mut b) }
+    let green = b.seq { b => yield_unit(mut b) }
+    b.switch(.None, .Tag(s), [(.Variant(0), red), (.Variant(1), green)], .None)
+    b.term(.Return(.None))
+    let (m, id) = module(core, b.finish())
+    let before = dump(m, id)
+
+    let stats = emela.lir.opt.run_heap_with(mut m, emela.lir.opt.Options { rules: emela.lir.opt.LirRules.none() })
+
+    assert stats.switch_cases_merged == 0
+    assert stats.switch_direct == 0
+    assert dump(m, id) == before
+}

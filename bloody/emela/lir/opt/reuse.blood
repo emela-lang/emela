@@ -1,0 +1,317 @@
+/// Perceus reuse / FBIP (C4/PR-042): a uniquely owned object of a constructor is written again
+/// with the same constructor, instead of being released and allocated again. Every reference held
+/// by a field of the old object is released before the new value is written into that slot.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: C4 Perceus reuse (constructor reuse, same constructor)
+/// Theory: Perceus reuse / FBIP (Reinking et al.); uniqueness from the ownership analysis (B6)
+///         and the reference-counting drop point
+/// Equation: `let v = Make C(args0); …; drop v; let d = Make C(args1)` becomes
+///           `let v = Make C(args0); …; let d = Make C(args1)` with `d` reusing the block of `v`;
+///           the backend releases every slot of the old block that holds a reference, in slot
+///           order, and then writes the new fields into the same slots
+/// Preconditions: the module is at Stage.RefCounted; `v` is defined in the same function by a
+///                `let` whose value is `Make` with the same constructor as the new one; `v` is
+///                read exactly once in the whole function and that read is this `drop`; `v` and
+///                the new destination are `Repr.Ref` and have the same type; the constructor is
+///                neither an error enum nor `@external` and its type has no finalizer; the new
+///                `let` has no defect landing and no suspension edge; the ownership analysis does
+///                not answer `Known(false)` for `v` after its definition. A field may be held as
+///                a reference: it is released exactly once, before it is overwritten.
+/// Postconditions: the module is still at Stage.RefCounted and passes the verifier. The `drop`
+///                 is removed and `Function.reuse` maps the new
+///                 `Make` statement to `v`; the backends assign the destination the old block,
+///                 release each old field whose type is held as a reference, and write the new
+///                 fields into it. The variable `v` is consumed by that `Make` (the balance check
+///                 and the ownership analysis read the map): its reference moves to the
+///                 destination instead of leaving on the drop.
+/// Preserves: evaluation order and every effect, failure, defect and suspension edge; the
+///            arguments are values computed before the `Make`, as they were; the fields of the old
+///            block release the references they own, once each, at the point of the removed drop
+///            (the two statements are adjacent), in slot order; the order and count of the
+///            releases of `with` and of every other drop; the evidence tables; stdout, stderr, exit
+///            code and test results. Only the lifetime of one block and the number of
+///            allocations change, both implementation-defined (`[target.unspecified]`).
+/// Deopt: `Known(false)` from the ownership analysis at `v`'s definition (`Unknown` is not a veto:
+///        the exact one-use proof stands on its own); a `v`
+///        with a use other than the drop (a `dup`, a view or its base, a call argument, a
+///        container, a capture, a switch or condition, a loop initial value, a terminator, a
+///        frame save, a landing); `v` not defined by a `Make` of the same constructor in the
+///        function; a destination or a value that is not `Repr.Ref`, or a destination of another
+///        type than `v` (the same constructor of other type arguments has other reference slots);
+///        an error enum, an `@external` type or a type with a finalizer; a defect landing or a
+///        suspension edge on the new `let`. A `Drop` not immediately before the `Make` is not a
+///        candidate.
+/// Budget: one use count and one scan of every function's sequences; O(statements).
+/// Measures: `Stats.reuse` (reused constructors) and `Stats.reuse_deopts` (candidate pairs
+///           left alone).
+/// ```
+///
+/// # Position in the pipeline
+///
+/// `run_heap_with` runs this pass last, after the `rc` cleanup, DCE
+/// and drop specialisation. Reference counting has then placed every `drop`, so `drop v`
+/// immediately before a `Make` is a real last use of `v`; DCE has removed the dead scalar `let`s
+/// that would otherwise sit between the two; and drop specialisation has recorded the kind of
+/// every drop the pass may remove. A drop removed here leaves no entry in
+/// `Function.drop_kinds` because the pass deletes the entry
+/// with the statement. Drop specialisation may already have counted that drop in
+/// `Stats.drop_specialized`: the counters describe each
+/// pass's own run, in order, not the statements that remain at the end.
+///
+/// # Why the proof is "one use, and it is the drop"
+///
+/// The reuse writes the fields of a live block. That is only not observable when nothing else can
+/// read the block: no other reference, no view of it, no frame that keeps it, no alias that a
+/// container or an evidence table holds. The ownership analysis sees a variable's own uses but not
+/// aliases made through a value the pass does not follow; the stronger and exact proof is that the
+/// variable is read exactly once in the whole function, by the drop that is being removed. A
+/// second reference would need a `dup`, a view, a consuming use or a frame save, and each of those
+/// is a read of the variable, so the count of one excludes all of them. This is why the pass also
+/// accepts `Unknown` from the ownership analysis (it is a belt-and-braces check) while it would
+/// never accept `Known(false)`.
+///
+/// # Why a reference field can be released before it is overwritten
+///
+/// At `Stage.RefCounted` the balance check (`heap.rc_check`) holds
+/// every function to the ownership rules of `heap.rc`. A field of `Make` is a
+/// consuming use (`heap.rc.value_uses`), so the reference counting pass gave
+/// the operand an owned reference before the statement: the variable's own last reference, or a
+/// `dup` when it stays live, and a view without a `dup` is rejected by the balance check. A
+/// `Repr.Ref` constant is static data (`rc == 0`) and carries no count. The operand therefore
+/// keeps its value alive on its own, independently of the old block.
+///
+/// The old slot owns one reference too, the one the old `Make` moved into it. Releasing the old
+/// slot with the same drop the removed `drop` would have run returns exactly that one reference;
+/// the block stays alive as the destination. When the operand and the old field denote the same
+/// object, its count is at least two (the slot's reference and the operand's), so the release
+/// leaves at least one and the following store cannot free it. A release in this runtime runs no
+/// user code: the finalizers of the C and WASM runtimes are the runtime's own fiber, scope,
+/// `Deferred` and resume bookkeeping, so releasing the slots one at a time in slot order has no
+/// observable order. The set of references released is exactly the one the old block's drop would
+/// have released, once each.
+///
+/// The one-use proof also rules out reaching the old fields through another variable: a view of
+/// the old value or of one of its fields reads the old variable, and a second reference to the old
+/// block (a `dup`, a container, a frame) reads it as well. The block is therefore not reachable
+/// from anywhere else. The objects its fields point to may have other owners; their references
+/// are exactly what keeps them alive when the old slot's reference is released.
+///
+/// Arrays, lists, closures and tuples are not constructors of this rule.
+///
+/// # Why the drop must be immediately before the `Make`
+///
+/// The rewrite removes the release and gives the block to the value the `Make` builds, so the two
+/// statements must be adjacent in the same sequence. A statement between them could be left
+/// without running the `Make` (a defect landing that returns or unwinds, or a later way out of the
+/// region), and the block would then be owned by nobody on that path: the balance check would
+/// reject the function and a backend would leak the block. Adjacent statements run the same number
+/// of times on every path, so the owner changes exactly where the release was, and the pass has
+/// the same amount of allocation (one object) on every path.
+///
+/// # Status
+///
+/// C4/PR-042: same-constructor reuse of a uniquely owned value, reference fields included. Behind
+/// `LirRules.reuse`, off by default.
+namespace emela.lir.opt.reuse
+
+/// Reuses the uniquely owned constructors of the module and returns what it changed.
+///
+/// Preconditions, postconditions, preserved behaviour, deopt, budget and measures: see the module
+/// documentation. Running it again finds no `drop` followed by a `Make`, so it changes nothing (it
+/// is idempotent).
+pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.Stats.default()
+    if m.stage != .RefCounted {
+        // Before the Heap IR there is no drop to consume and no uniqueness answer: every function
+        // is a deopt, and nothing is read as "not unique". This is the same rule DCE uses.
+        stats.reuse_deopts = m.functions.count({ f => f.body.is_some() }).to_u32()
+        return stats
+    }
+    // `.None` is "no answer": the exact one-use proof below stands on its own, and the analysis is
+    // only allowed to veto a candidate with `Known(false)`.
+    let facts: Option<Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>> = match move emela.lir.opt.analysis.ownership.analyze(m) {
+        .Known(refs) => .Some(refs)
+        .Unknown => .None
+    }
+    for fi in 0..m.functions.len() {
+        if m.functions[fi].body.is_none() {
+            continue
+        }
+        let id = emela.lir.FnId.from_index(fi)
+        let uses = uses_of(m.functions[fi])
+        let defs = defs_of(m.functions[fi])
+        for si in 0..m.functions[fi].seqs.len() {
+            let i: u64 = 0
+            loop {
+                let f = m.functions[fi]
+                let stmts = f.seqs[si].stmts
+                if i + 1 >= stmts.len() {
+                    break
+                }
+                let drop_id = stmts[i]
+                let make_id = stmts[i + 1]
+                let .Drop(v) = f.stmts[drop_id.index()] else {
+                    i += 1
+                    continue
+                }
+                // The candidate must be a `let d = Make` with no edge of its own.
+                let (d, ctor) = match f.stmts[make_id.index()] {
+                    .Let { dst: .Some(d), value: .Make { ctor, .. }, on_defect: .None, on_suspend: .None } => (d, ctor)
+                    _ => {
+                        i += 1
+                        continue
+                    }
+                }
+                // Without a definition by a `Make` in this function, `v` is not a constructor this
+                // rule could reuse: it is not a candidate, not a deopt.
+                let .Some(def_id) = defs.get_cloned(v) else {
+                    i += 1
+                    continue
+                }
+                let c0 = match f.stmts[def_id.index()] {
+                    .Let { dst: .Some(dv), value: .Make { ctor: c0, .. }, on_defect: .None, on_suspend: .None } if dv == v => c0
+                    _ => {
+                        i += 1
+                        continue
+                    }
+                }
+                if eligible(m.core, f, facts, id, def_id, uses, v, d, c0, ctor) {
+                    // The owner of the block moves to `d` at the `Make`; the old variable is dead
+                    // and the balance check reads the map (see `heap.rc_check`).
+                    let _ = m.functions[fi].seqs[si].stmts.try_remove(i)
+                    m.functions[fi].reuse.insert(make_id, v)
+                    let _ = m.functions[fi].drop_kinds.remove(drop_id)
+                    stats.reuse += 1
+                } else {
+                    stats.reuse_deopts += 1
+                    i += 1
+                }
+            }
+        }
+    }
+    stats
+}
+
+/// Whether the pair is a sound reuse: every condition of the module contract.
+priv fn eligible(core: emela.core.Module, f: emela.lir.Function, facts: Option<Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>>, function: emela.lir.FnId, def: emela.lir.StmtId, uses: Map<emela.lir.VarId, u32>, v: emela.lir.VarId, d: emela.lir.VarId, old_ctor: emela.core.CtorRef, new_ctor: emela.core.CtorRef) -> bool {
+    let old = f.vars[v.index()]
+    let new = f.vars[d.index()]
+    // A value held by value has no block to reuse: the destination and the value are both
+    // references when the backend may have allocated one.
+    if v == d || old.repr != .Ref || new.repr != .Ref {
+        return false
+    }
+    // The same type fixes the same field layout, and so the same reference slots: the same
+    // constructor of other type arguments can hold a reference in other slots.
+    if old.ty != new.ty {
+        return false
+    }
+    // The descriptor, the tag and the number of non-representation slots come from the
+    // constructor: the same constructor gives the same descriptor.
+    if old_ctor != new_ctor {
+        return false
+    }
+    // The exact uniqueness proof: one read in the whole function. The drop is a read, so it is
+    // that one read.
+    if (uses.get_cloned(v) ?? 0) != 1 {
+        return false
+    }
+    // Error values are told apart at run time and their descriptors are not shared by constructor
+    // alone; an `@external` type and every finalizer-bearing type must run a release, which this
+    // rule does not model. A reference field is fine: the backends release the old field before
+    // they overwrite it (see the module documentation). (An enum type is never
+    // Handler/Evidence/Cell/FiberScope/Any; the finalizer test is stated in terms of the type,
+    // like drop specialisation states it.)
+    let .Enum(enum_id, _) = core.ty(old.ty) else {
+        return false
+    }
+    if enum_id != new_ctor.enum_id {
+        return false
+    }
+    let enum_def = core.enums[enum_id.index()]
+    if enum_def.error || enum_def.external || emela.lir.opt.drop_spec.has_finalizer(core, old.ty) {
+        return false
+    }
+    // The ownership analysis may only veto. `Known(false)` says some use shares the value;
+    // `Unknown` is not a "not unique" answer for this consumer.
+    if facts is .Some(refs) && emela.lir.opt.analysis.ownership.unique_after(refs, function, def, v) is .Known(false) {
+        return false
+    }
+    true
+}
+
+/// Adds one read of `v`.
+priv fn add(mut uses: Map<emela.lir.VarId, u32>, v: emela.lir.VarId) {
+    let n = uses.get_cloned(v) ?? 0
+    uses.insert(v, n + 1)
+}
+
+/// Adds one read of the operand's variable, if it is one.
+priv fn add_operand(mut uses: Map<emela.lir.VarId, u32>, o: emela.lir.Operand) {
+    if o is .Var(v) {
+        add(mut uses, v)
+    }
+}
+
+/// How many times every variable of `f` is read, including the reads of landings, of suspension
+/// frames and of unreachable statements (a conservative over-count).
+priv fn uses_of(f: emela.lir.Function) -> Map<emela.lir.VarId, u32> {
+    let uses: Map<emela.lir.VarId, u32> = Map.new()
+    for stmt in f.stmts {
+        match stmt {
+            .Let { value, on_suspend, .. } => {
+                value.for_each_var { v => add(mut uses, v) }
+                if on_suspend is .Some(edge) {
+                    for v in edge.saved {
+                        add(mut uses, v)
+                    }
+                }
+            }
+            .If { cond, .. } => add_operand(mut uses, cond)
+            .Switch { on, .. } => {
+                let v: emela.lir.VarId = match on {
+                    .Tag(x) | .Lit(x) => x
+                }
+                add(mut uses, v)
+            }
+            .Loop { inits, .. } => {
+                for o in inits {
+                    add_operand(mut uses, o)
+                }
+            }
+            .Block { .. } | .Protect { .. } => {}
+            .Dup(v) | .Drop(v) => add(mut uses, v)
+        }
+    }
+    for seq in f.seqs {
+        match seq.term {
+            .Yield(v) | .Return(v) | .Break { value: v, .. } => {
+                if v is .Some(o) {
+                    add_operand(mut uses, o)
+                }
+            }
+            .Fail(v) | .Defect(v, _) => add_operand(mut uses, v)
+            .Recur(args) => {
+                for o in args {
+                    add_operand(mut uses, o)
+                }
+            }
+            .Unwind | .Unreachable => {}
+        }
+    }
+    uses
+}
+
+/// The `let` statement that defines each variable of `f`.
+priv fn defs_of(f: emela.lir.Function) -> Map<emela.lir.VarId, emela.lir.StmtId> {
+    let defs: Map<emela.lir.VarId, emela.lir.StmtId> = Map.new()
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { dst: .Some(d), .. } {
+            defs.insert(d, emela.lir.StmtId.from_index(i))
+        }
+    }
+    defs
+}

@@ -1,0 +1,441 @@
+/// The tests of `opt/rc.rs`.
+namespace emela.lir.opt.rc
+
+/// A module with the types the tests use.
+priv struct Fixture {
+    m: emela.lir.Module
+    /// `List[Int]`.
+    list: emela.core.TypeId
+    /// `fn() -> Int`, the type of the closure record a lifted function takes as its environment.
+    thunk: emela.core.TypeId
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let list = core.list(emela.core.TypeId.INT)
+    let thunk = core.func(emela.core.FnType { params: [], ret: emela.core.TypeId.INT, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+    Fixture { m: emela.lir.Module.new(core), list, thunk }
+}
+
+priv fn Fixture.build(mut fx: Fixture, name: str, f: (mut emela.lir.FnBuilder) -> ()) -> emela.lir.FnId {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    f(mut b)
+    let function = b.finish()
+    fx.m.add(function)
+}
+
+/// Runs the pass at the stage of its precondition and checks the result.
+priv fn Fixture.run(mut fx: Fixture) -> emela.lir.opt.Stats {
+    fx.run_with(false)
+}
+
+/// [[emela.lir.opt.rc.Fixture.run]] with `LirRules.rc_borrow` on or off.
+priv fn Fixture.run_with(mut fx: Fixture, borrow: bool) -> emela.lir.opt.Stats {
+    fx.m.stage = .RefCounted
+    let stats = run(mut fx.m, borrow)
+    let invalid = ""
+    if emela.lir.verify(fx.m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        invalid = "rc_cleanup produced invalid IR:\n${std.text.join(lines, "\n")}"
+    }
+    assert invalid == ""
+    stats
+}
+
+priv fn Fixture.dump(fx: Fixture, id: emela.lir.FnId) -> str {
+    emela.lir.dump_function(fx.m, fx.m.functions[id.index()])
+}
+
+/// The pairs the pass would remove from `function` (a unit of the analysis, without needing a
+/// module the verifier accepts).
+priv fn Fixture.pairs(fx: Fixture, function: emela.lir.Function) -> u32 {
+    plan(fx.m, function, default_ctx()).count
+}
+
+/// The plan of `function` under `ctx`, without applying it.
+priv fn Fixture.plan_of(fx: Fixture, function: emela.lir.Function, ctx: Ctx) -> Plan {
+    plan(fx.m, function, ctx)
+}
+
+/// How many times `pat` occurs in `text`, without overlaps (`str::matches(..).count()`).
+priv fn count_matches(text: str, pat: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at <= text.len() {
+        let i = text.find_from(pat, at) ?? std.u64.MAX
+        if i == std.u64.MAX {
+            break
+        }
+        n += 1
+        at = i + pat.len()
+    }
+    n
+}
+
+/// `c = 1 == 1`, the condition of the tests' `if`s.
+priv fn one_is_one(mut b: emela.lir.FnBuilder) -> emela.lir.VarId {
+    b.assign("c", emela.core.TypeId.BOOL, .Prim { op: .Eq, ty: .I32, args: [.Const(.Int(1)), .Const(.Int(1))] })
+}
+
+/// A `dup`/`drop` pair of a variable that owns a reference itself is removed: the reference is
+/// an extra one while the region runs, and nothing in the region consumes it.
+test "a_pair_of_an_owned_variable_is_removed" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let id = fx.build("owned") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.param("p", list)
+        // `dup p; a = list_head p; drop p; b = list_head p; drop p; return a` — the shape the
+        // counting pass emits when a variable is used more than once and given back at the
+        // last use.
+        let _ = b.stmt(.Dup(p))
+        let a = b.assign("a", emela.core.TypeId.INT, .ListHead(p))
+        let _ = b.stmt(.Drop(p))
+        let _b = b.assign("b", emela.core.TypeId.INT, .ListHead(p))
+        let _ = b.stmt(.Drop(p))
+        b.term(.Return(.Some(.Var(a))))
+    }
+    assert fx.run().rc_pairs == 1
+    let text = fx.dump(id)
+    assert count_matches(text, "dup") == 0
+    assert count_matches(text, "drop") == 1
+}
+
+/// The same for a view of the borrowed environment parameter: the value lives in the closure
+/// record, which the caller keeps alive for the whole call, so the reference buys nothing.
+test "a_pair_of_a_view_of_the_environment_is_removed" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let thunk = fx.thunk
+    let b = emela.lir.FnBuilder.new(fx.m.core, "lifted")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", thunk)
+    let d = b.assign("d", list, .EnvGet { env, index: 0 })
+    let _ = b.stmt(.Dup(d))
+    let a = b.assign("a", emela.core.TypeId.INT, .ListHead(d))
+    let _ = b.stmt(.Drop(d))
+    b.term(.Return(.Some(.Var(a))))
+    let f = b.finish()
+    f.env = .Some([list])
+    let id = fx.m.add(f)
+    assert fx.run().rc_pairs == 1
+    let text = fx.dump(id)
+    assert count_matches(text, "dup") == 0
+    assert count_matches(text, "drop") == 0
+}
+
+/// A view of anything else is left alone: the reference the `dup` takes may be the only thing
+/// keeping its base alive.
+test "a_pair_of_a_view_of_a_local_is_left_alone" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let id = fx.build("local") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.param("p", list)
+        let t = b.assign("t", list, .ListTail(p))
+        let _ = b.stmt(.Dup(t))
+        let _ = b.stmt(.Drop(p))
+        let h = b.assign("h", emela.core.TypeId.INT, .ListHead(t))
+        let _ = b.stmt(.Drop(t))
+        b.term(.Return(.Some(.Var(h))))
+    }
+    let f = fx.m.functions[id.index()].clone()
+    // A view of a local lost its reference otherwise.
+    assert fx.pairs(f) == 0
+    assert fx.run().rc_pairs == 0
+    let text = fx.dump(id)
+    assert text.contains("dup")
+}
+
+/// A consuming use inside the region needs the reference: not a pair.
+test "a_consuming_use_inside_the_region_is_left_alone" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let g = fx.build("g") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let _p = b.param("p", list)
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    let id = fx.build("consume") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.param("p", list)
+        let _ = b.stmt(.Dup(p))
+        let n = b.assign("n", emela.core.TypeId.INT, .Call { callee: .Direct(g), args: [.Var(p)], suspends: false, on_fail: .None })
+        let _ = b.stmt(.Drop(p))
+        b.term(.Return(.Some(.Var(n))))
+    }
+    let f = fx.m.functions[id.index()].clone()
+    // A consuming use inside the region was ignored otherwise.
+    assert fx.pairs(f) == 0
+}
+
+/// The drop must come on every path out of the region: an `if` whose arms disagree is left
+/// alone.
+test "a_drop_on_one_path_only_is_left_alone" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let id = fx.build("branch") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.param("p", list)
+        let c = one_is_one(mut b)
+        let _ = b.stmt(.Dup(p))
+        let r = b.var("r", emela.core.TypeId.INT)
+        b.if_(.Some(r), .Var(c), { b =>
+            let _ = b.stmt(.Drop(p))
+            b.term(.Yield(.Some(.Const(.Int(0)))))
+        }, { b => b.term(.Yield(.Some(.Const(.Int(1))))) })
+        let _ = b.stmt(.Drop(p))
+        b.term(.Return(.Some(.Var(r))))
+    }
+    let f = fx.m.functions[id.index()].clone()
+    // A drop on one path only was paired otherwise.
+    assert fx.pairs(f) == 0
+}
+
+/// A drop in each arm is a pair: the region ends inside the arms, and what follows only runs
+/// for paths that gave the reference back.
+test "a_drop_in_every_arm_is_a_pair" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let id = fx.build("arms") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.param("p", list)
+        let c = one_is_one(mut b)
+        let _ = b.stmt(.Dup(p))
+        let a = b.assign("a", emela.core.TypeId.INT, .ListHead(p))
+        let r = b.var("r", emela.core.TypeId.INT)
+        b.if_(.Some(r), .Var(c), { b =>
+            let _ = b.stmt(.Drop(p))
+            b.term(.Yield(.Some(.Var(a))))
+        }, { b =>
+            let _ = b.stmt(.Drop(p))
+            b.term(.Yield(.Some(.Const(.Int(1)))))
+        })
+        let _ = b.stmt(.Drop(p))
+        b.term(.Return(.Some(.Var(r))))
+    }
+    assert fx.run().rc_pairs == 1
+    let text = fx.dump(id)
+    assert count_matches(text, "dup") == 0
+    // The two arm drops and the one before the return became one: the pair's drops and the
+    // variable's own last release.
+    assert count_matches(text, "drop") == 1
+}
+
+/// The `drop` lines of a dump, each cut at its first `%` (`drop d` for `drop d%1`).
+priv fn drop_order(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.lines() {
+        let t = l.trim()
+        if t.starts_with("drop") {
+            let parts = t.split("%")
+            out.push(parts[0].clone())
+        }
+    }
+    out
+}
+
+/// The releases the pass does not remove stay where they were, in the same order.
+test "other_drops_keep_their_order" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let thunk = fx.thunk
+    let b = emela.lir.FnBuilder.new(fx.m.core, "order")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", thunk)
+    let d = b.assign("d", list, .EnvGet { env, index: 0 })
+    let q = b.param("q", list)
+    let r = b.param("r", list)
+    let _ = b.stmt(.Dup(d))
+    let a = b.assign("a", emela.core.TypeId.INT, .ListHead(d))
+    let _ = b.stmt(.Drop(d))
+    let _ = b.stmt(.Drop(q))
+    let _ = b.stmt(.Drop(r))
+    b.term(.Return(.Some(.Var(a))))
+    let f = b.finish()
+    f.env = .Some([list])
+    let id = fx.m.add(f)
+    let before = fx.dump(id)
+    assert fx.run().rc_pairs == 1
+    let after = fx.dump(id)
+    // The pair of `d` is gone; the releases of `q` and `r` come in the same order as before,
+    // and nothing else moved.
+    let want_before: Vec<str> = ["drop d", "drop q", "drop r"]
+    let want_after: Vec<str> = ["drop q", "drop r"]
+    assert drop_order(before) == want_before
+    assert drop_order(after) == want_after
+}
+
+/// A defect landing that drops the reference is part of the region: the `dup` is given back on
+/// that path too, which is the shape the counting pass emits for a view that is live across a
+/// call that may raise a defect.
+test "a_landing_that_drops_the_reference_is_a_pair" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let thunk = fx.thunk
+    let h = fx.build("h") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    fx.m.functions[h.index()].defects = true
+    let b = emela.lir.FnBuilder.new(fx.m.core, "landing")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", thunk)
+    let d = b.assign("d", list, .EnvGet { env, index: 0 })
+    let _ = b.stmt(.Dup(d))
+    let n = b.var("n", emela.core.TypeId.INT)
+    let landing = b.seq { b =>
+        let _ = b.stmt(.Drop(d))
+        b.term(.Unwind)
+    }
+    let _ = b.stmt(.Let {
+        dst: .Some(n)
+        value: .Call { callee: .Direct(h), args: [], suspends: false, on_fail: .None }
+        on_defect: .Some(landing)
+        on_suspend: .None
+    })
+    let _a = b.assign("a", emela.core.TypeId.INT, .ListHead(d))
+    let _ = b.stmt(.Drop(d))
+    b.term(.Return(.Some(.Var(n))))
+    let f = b.finish()
+    f.env = .Some([list])
+    f.defects = true
+    let id = fx.m.add(f)
+    assert fx.run().rc_pairs == 1
+    let text = fx.dump(id)
+    assert !text.contains("dup")
+    assert !text.contains("drop")
+}
+
+/// A landing that leaves without giving the reference back keeps the pair: the counting pass
+/// would have dropped the view there too.
+test "a_landing_that_keeps_the_reference_is_left_alone" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let thunk = fx.thunk
+    let h = fx.build("h2") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    fx.m.functions[h.index()].defects = true
+    let b = emela.lir.FnBuilder.new(fx.m.core, "kept")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", thunk)
+    let d = b.assign("d", list, .EnvGet { env, index: 0 })
+    let _ = b.stmt(.Dup(d))
+    let n = b.var("n", emela.core.TypeId.INT)
+    let landing = b.seq { b =>
+        let _s = b.assign("s", emela.core.TypeId.INT, .ListHead(d))
+        b.term(.Unwind)
+    }
+    let _ = b.stmt(.Let {
+        dst: .Some(n)
+        value: .Call { callee: .Direct(h), args: [], suspends: false, on_fail: .None }
+        on_defect: .Some(landing)
+        on_suspend: .None
+    })
+    let _a = b.assign("a", emela.core.TypeId.INT, .ListHead(d))
+    let _ = b.stmt(.Drop(d))
+    b.term(.Return(.Some(.Var(n))))
+    let f = b.finish()
+    f.env = .Some([list])
+    f.defects = true
+    assert plan(fx.m, f, default_ctx()).count == 0
+}
+
+/// A frame that may save the environment parameter makes it owned (`heap.rc` dup's it at the
+/// start), so a view read out of it needs a reference of its own again: the pass leaves it
+/// alone, and the verifier keeps checking those borrows.
+test "a_view_of_an_environment_a_frame_saves_is_left_alone" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let thunk = fx.thunk
+    let b = emela.lir.FnBuilder.new(fx.m.core, "saved")
+    b.set_ret(emela.core.TypeId.INT)
+    let env = b.param("env", thunk)
+    let d = b.var("d", list)
+    let _ = b.stmt(.Let {
+        dst: .Some(d)
+        value: .EnvGet { env, index: 0 }
+        on_defect: .None
+        on_suspend: .Some(emela.lir.Suspend { state: 0, saved: [env] })
+    })
+    let _ = b.stmt(.Dup(d))
+    let a = b.assign("a", emela.core.TypeId.INT, .ListHead(d))
+    let _ = b.stmt(.Drop(d))
+    b.term(.Return(.Some(.Var(a))))
+    let f = b.finish()
+    f.suspends = true
+    f.env = .Some([list])
+    let bases = emela.lir.heap.rc.Bases.new(f)
+    // The environment is not owned.
+    assert !bases.borrows_from_a_borrowed(env)
+    // A view of an owned environment is not borrowed.
+    assert !bases.borrows_from_a_borrowed(d)
+    assert plan(fx.m, f, default_ctx()).count == 0
+}
+
+/// A second run changes nothing.
+test "the_pass_is_idempotent" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let _ = fx.build("idem") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.param("p", list)
+        let _ = b.stmt(.Dup(p))
+        let a = b.assign("a", emela.core.TypeId.INT, .ListHead(p))
+        let _ = b.stmt(.Drop(p))
+        let _b = b.assign("b", emela.core.TypeId.INT, .ListHead(p))
+        let _ = b.stmt(.Drop(p))
+        b.term(.Return(.Some(.Var(a))))
+    }
+    assert fx.run().rc_pairs == 1
+    let after_first = emela.lir.dump(fx.m)
+    assert fx.run().rc_pairs == 0
+    assert emela.lir.dump(fx.m) == after_first
+}
+
+/// `root = [1, 2]; t = list_tail root; dup t; h = list_head t; drop t; e = list_is_empty root;
+/// drop root; return h`: a view of a fresh local list whose root stays alive across the region.
+priv fn live_local(mut b: emela.lir.FnBuilder, list: emela.core.TypeId) {
+    b.set_ret(emela.core.TypeId.INT)
+    let root = b.assign("root", list, .List { elems: [.Const(.Int(1)), .Const(.Int(2))], tail: .None })
+    let t = b.assign("t", list, .ListTail(root))
+    let _ = b.stmt(.Dup(t))
+    let h = b.assign("h", emela.core.TypeId.INT, .ListHead(t))
+    let _ = b.stmt(.Drop(t))
+    let _e = b.assign("e", emela.core.TypeId.BOOL, .ListIsEmpty(root))
+    let _ = b.stmt(.Drop(root))
+    b.term(.Return(.Some(.Var(h))))
+}
+
+/// A fresh list whose tail is read into a view, used once, with the list used again before its
+/// drop: the view's base is uniquely owned and alive across the region, so the flag removes the
+/// pair. This is the shape reference counting emits for a local base.
+test "a_pair_of_a_view_of_a_live_local_is_removed_with_the_flag" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let id = fx.build("local") { b => live_local(mut b, list) }
+    assert fx.run_with(false).rc_borrow_pairs == 0
+    assert fx.run_with(true).rc_borrow_pairs == 1
+    let text = fx.dump(id)
+    assert count_matches(text, "dup") == 0
+    assert count_matches(text, "drop") == 1
+}
+
+/// The facts the local-base proof needs may be missing: the pair is left alone and counted as
+/// a deopt, not read as "safe".
+test "an_unknown_ownership_fact_deopts_a_local_view" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let id = fx.build("unknown") { b => live_local(mut b, list) }
+    fx.m.stage = .RefCounted
+    let f = fx.m.functions[id.index()].clone()
+    let p = fx.plan_of(f, Ctx { borrow: true, live: .None, own: .None })
+    // An unknown fact removed a pair otherwise.
+    assert p.count == 0
+    assert p.deopts == 1
+}
