@@ -1,0 +1,93 @@
+/// Snapshot tests for converting type expressions (`TyTable.lower`).
+///
+/// For each top-level fn of one module (`main.emel`), prints the declared type (`Signatures`) as
+/// `∀ A. fn(List[A]) -> Option[A]`, quantifying the fn's type parameters.
+namespace emela.types.tests.lower
+
+/// Test fns write a return type and `uses {}`; fns without them get no declared type and are not
+/// shown (spec 9.3).
+priv fn run(src: str) -> str needs { std.sys.Fs } {
+    emela.types.tests.common.render_signatures(src, false) { program, def => program.def(def).kind == .Fn }
+}
+
+/// The Rust snapshot of the test `name`.
+priv fn snap(name: str) -> str {
+    "../crates/emela-types/tests/snapshots/tests__lower__$name.snap"
+}
+
+test "smoke" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("smoke"), run("fn f(x: Int) -> Int uses {} { x }\n"))
+    }
+}
+
+test "builtin_types" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("builtin_types"), run("""
+
+fn prims(a: Int, b: Int64, c: Float, d: String, e: Bool) -> () uses {} { todo() }
+fn never() -> Never uses {} { todo() }
+fn tuple(p: (Int, String)) -> (Int, (Bool, Float)) uses {} { todo() }
+fn func(f: fn(Int, String) -> Bool) -> fn() -> () fails {} uses {} uses {} { todo() }
+fn list(xs: List[Int]) -> List[List[String]] uses {} { todo() }
+
+"""))
+    }
+}
+
+test "declared_types" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("declared_types"), run("""
+
+type User(id: Int, name: String)
+type Pair[A, B](first: A, second: B)
+enum Shape {
+  Circle(radius: Float)
+  Empty
+}
+error NotFound(id: Int)
+
+fn user(u: User) -> Pair[User, Shape] uses {} { todo() }
+fn option(x: Option[Int]) -> Option[Option[String]] uses {} { todo() }
+fn err(e: NotFound) -> NotFound uses {} { todo() }
+
+"""))
+    }
+}
+
+test "type_params" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("type_params"), run("""
+
+fn id[A](x: A) -> A uses {} { x }
+fn swap[A, B](p: (A, B)) -> (B, A) uses {} { todo() }
+fn map[A, B](xs: List[A], f: fn(A) -> B) -> List[B] uses {} { todo() }
+
+"""))
+    }
+}
+
+test "wrong_type_arg_count" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("wrong_type_arg_count"), run("""
+
+type Pair[A, B](first: A, second: B)
+
+fn too_many(x: List[Int, Int]) -> Int[String] uses {} { todo() }
+fn too_few(x: List) -> Option uses {} { todo() }
+fn pair(p: Pair[Int]) -> Bool[Int] uses {} { todo() }
+fn param[Item](x: Item[Int]) -> Int uses {} { todo() }
+
+"""))
+    }
+}
+
+test "errors_do_not_cascade" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("errors_do_not_cascade"), run("""
+
+fn undefined(x: Nope) -> List[Nope] uses {} { todo() }
+
+"""))
+    }
+}

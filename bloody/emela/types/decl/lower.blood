@@ -1,0 +1,2019 @@
+/// Converts HIR type expressions ([[emela.resolve.hir.TypeRef]]) into [[emela.types.Ty]].
+///
+/// Registers type, enum and error definitions in [[emela.types.TyCons]] to build the type table,
+/// then looks type expressions up in it.
+namespace emela.types
+
+/// What omitted `fails` and `uses` clauses on a function type mean, decided by where they are
+/// written (spec 9.2).
+///
+/// The Rust enum borrows the state it updates (`&mut FieldCaps`, `&mut Hidden`, `&mut InferCtx`,
+/// `&mut Row`). A Blood struct cannot hold a `mut` borrow, so each variant owns its state: the
+/// caller moves it in when it makes the [[emela.types.Scope]] and takes it back with
+/// [[emela.types.Scope.finish]] and `into_fields`, `into_hidden`, `into_ctx` or `into_local`
+/// (for an [[emela.types.InferCtx]]: `std.mem.replace(mut owner.ctx, InferCtx.new())` in, the
+/// result of `into_ctx` back).
+pub enum Omitted {
+    /// Inside a declaration (fields, consts, ...): empty.
+    Empty
+    /// The field types of a type, enum or error declaration: omitted clauses are empty, and each
+    /// capability set is a hidden set type parameter of the declaration
+    /// ([[emela.types.FieldCaps]]).
+    Fields(FieldCaps)
+    /// Inside a top-level fn's parameter types: adds an invisible set type parameter.
+    Hidden(Hidden)
+    /// Return type and binding annotations, lambda parameters: inferred from the body, so a fresh
+    /// set variable. Lambdas are not generalized, so their parameters get set variables rather
+    /// than invisible set type parameters.
+    Fresh(InferCtx)
+    /// A local fn's parameter types (`[fn.local]`): a fresh set variable, as for `Fresh`, since a
+    /// local fn is not generalized. The ones in positive positions (functions the body can call)
+    /// are also added to `positive` (error sets) and `positive_uses` (effect sets), to be
+    /// included in the declared E and R as [[emela.types.Hidden]] does for a top-level fn.
+    Local { ctx: InferCtx, positive: Row, positive_uses: Row }
+}
+
+/// The state of `Omitted.Fields`; `.None` for any other variant.
+pub fn Omitted.into_fields(move o: Omitted) -> Option<FieldCaps> {
+    match move o {
+        .Fields(f) => .Some(f)
+        _ => .None
+    }
+}
+
+/// The state of `Omitted.Hidden`; `.None` for any other variant.
+pub fn Omitted.into_hidden(move o: Omitted) -> Option<Hidden> {
+    match move o {
+        .Hidden(h) => .Some(h)
+        _ => .None
+    }
+}
+
+/// The context of `Omitted.Fresh` or `Omitted.Local`; `.None` for any other variant.
+pub fn Omitted.into_ctx(move o: Omitted) -> Option<InferCtx> {
+    match move o {
+        .Fresh(ctx) => .Some(ctx)
+        .Local { ctx, .. } => .Some(ctx)
+        _ => .None
+    }
+}
+
+/// The state of `Omitted.Local`: the context and the positive error and effect sets.
+pub fn Omitted.into_local(move o: Omitted) -> Option<(InferCtx, Row, Row)> {
+    match move o {
+        .Local { ctx, positive, positive_uses } => .Some((ctx, positive, positive_uses))
+        _ => .None
+    }
+}
+
+/// Invisible set type parameters inside parameter types (spec 9.2), placed after the written
+/// type parameters.
+pub struct Hidden {
+    /// The number of written type parameters; invisible ones are indexed after these.
+    priv base: u64
+    priv params: Vec<TyParam>
+    /// The current parameter's name, used to name invisible set type parameters (`E(f)`, `R(f)`).
+    priv param: str
+    /// How many error sets, effect sets and capability sets were added for the current
+    /// parameter (the Rust `in_param: [usize; 3]`).
+    priv in_errors: u64
+    priv in_effects: u64
+    priv in_caps: u64
+    /// Invisible error sets in positive positions of parameter types (functions the body can
+    /// call). Included in the declared E.
+    priv positive: Row
+    /// Likewise for invisible effect sets; included in the declared R.
+    priv positive_uses: Row
+    /// Whether invisible effect sets get an `Immediate` bound. Callbacks of external functions
+    /// must be Immediate (spec 9.5).
+    priv immediate: bool
+    /// The capability sets of the capability types in the parameter types, with the effects of
+    /// each (`[type.rules]`). The result type of the function takes its sets from them.
+    priv caps: Vec<(Vec<emela.resolve.hir.DefId>, Row)>
+}
+
+/// `immediate` gives the invisible effect sets an `Immediate` bound.
+pub fn Hidden.new(base: u64, immediate: bool) -> Hidden {
+    Hidden {
+        base
+        params: []
+        param: ""
+        in_errors: 0
+        in_effects: 0
+        in_caps: 0
+        positive: Row.empty()
+        positive_uses: Row.empty()
+        immediate
+        caps: []
+    }
+}
+
+/// `declared` (the written type parameters) followed by the invisible set type parameters.
+pub fn Hidden.all_params(h: Hidden, declared: [TyParam]) -> Vec<TyParam> {
+    let out: Vec<TyParam> = []
+    for p in declared {
+        out.push(p.clone())
+    }
+    for p in h.params {
+        out.push(p.clone())
+    }
+    out
+}
+
+/// The written `fails` set united with the invisible error sets in positive positions.
+pub fn Hidden.declared_fails(h: Hidden, written: Row) -> Row {
+    written.union(h.positive)
+}
+
+/// The written `uses` set united with the invisible effect sets in positive positions.
+pub fn Hidden.declared_uses(h: Hidden, written: Row) -> Row {
+    written.union(h.positive_uses)
+}
+
+/// `scope` for the result type: a capability type there takes its set from the capability
+/// types of the parameters (`[type.rules]`).
+pub fn Hidden.result_scope(h: Hidden, move scope: Scope) -> Scope {
+    let s = scope
+    s.result_caps = .Some(h.caps.clone())
+    s
+}
+
+pub fn Hidden.start_param(mut h: Hidden, name: str) {
+    h.param = name.clone()
+    h.in_errors = 0
+    h.in_effects = 0
+    h.in_caps = 0
+}
+
+/// Adds the invisible set type parameter of a capability type `use E1 + ... + En` written in
+/// a parameter type (`C(db)`, `[type.rules]`). The function's R includes it, as it does the
+/// sets of a written `uses` clause (`[type.inference]`).
+priv fn Hidden.fresh_caps(mut h: Hidden, effects: [Tag]) -> Row {
+    h.in_caps += 1
+    let name = if h.in_caps == 1 { "C(${h.param})" } else { "C(${h.param}, ${h.in_caps})" }
+    let i = index_u32(h.base + h.params.len())
+    let param = TyParam.set(name)
+    param.caps = .Some(effects.to_vec())
+    h.params.push(param)
+    let row = Row.one(.Bound(i))
+    h.positive_uses.extend(row)
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    for t in effects {
+        defs.push(t.def)
+    }
+    h.caps.push((defs, row.clone()))
+    row
+}
+
+/// Adds an invisible set type parameter: an effect set (`R(f)`) if `effects`, otherwise an
+/// error set (`E(f)`).
+priv fn Hidden.fresh(mut h: Hidden, positive: bool, effects: bool) -> Row {
+    let count: u64 = 0
+    let prefix = ""
+    if effects {
+        h.in_effects += 1
+        count = h.in_effects
+        prefix = "R"
+    } else {
+        h.in_errors += 1
+        count = h.in_errors
+        prefix = "E"
+    }
+    let name = if count == 1 { "$prefix(${h.param})" } else { "$prefix(${h.param}, $count)" }
+    let i = index_u32(h.base + h.params.len())
+    let param = TyParam.set(name)
+    if effects && h.immediate {
+        param.bounds.push(IMMEDIATE.clone())
+    }
+    h.params.push(param)
+    let row = Row.one(.Bound(i))
+    if positive {
+        if effects {
+            h.positive_uses.extend(row)
+        } else {
+            h.positive.extend(row)
+        }
+    }
+    row
+}
+
+/// The hidden capability set type parameters of a type, enum or error declaration
+/// (`[type.rules]`), placed after its written type parameters: first the set of a
+/// capability-bound type (`uses E`), then one for each place a capability type or a type with
+/// hidden sets of its own is written in the fields, in the order of the fields.
+@derive(Eq)
+pub struct DeclCaps {
+    /// The number of written type parameters.
+    pub visible: u64
+    /// The effect of a capability-bound type: its `uses E`.
+    pub bound: Option<emela.resolve.hir.DefId>
+    /// The effects of each hidden set.
+    pub effects: Vec<Vec<Tag>>
+}
+
+/// Gives the capability sets in the field types of `owner` its hidden set type parameters
+/// ([[emela.types.DeclCaps]]).
+pub struct FieldCaps {
+    /// The declaration whose fields are read; `.None` for parameters.
+    priv owner: Option<emela.resolve.hir.DefId>
+    /// The index of the next hidden set type parameter.
+    priv next: u32
+    /// While the sets are being found: the effects and the name of each one found. Otherwise the
+    /// sets are known, and `end` is past the last one.
+    priv found: Option<Vec<(Vec<Tag>, str)>>
+    priv end: u32
+    /// The name of the field being read, for naming its sets (`C(read)`), and how many it has.
+    priv field: str
+    priv in_field: u64
+}
+
+/// Finds the capability sets of parameters (of an init or an operation), numbered from `next`;
+/// [[emela.types.FieldCaps.found]] gives them.
+pub fn FieldCaps.finding(owner: Option<emela.resolve.hir.DefId>, next: u32) -> FieldCaps {
+    FieldCaps { owner, next, found: .Some([]), end: 0, field: "", in_field: 0 }
+}
+
+/// The effects and names of the sets found.
+pub fn FieldCaps.found(move f: FieldCaps) -> Vec<(Vec<Tag>, str)> {
+    f.found ?? []
+}
+
+/// For the constructor of `owner`, whose hidden sets are known.
+pub fn FieldCaps.new(table: TyTable, owner: emela.resolve.hir.DefId) -> FieldCaps {
+    let next: u32 = 0
+    let end: u32 = 0
+    if table.decl_caps(owner) is .Some(caps) {
+        let bound: u64 = if caps.bound.is_some() { 1 } else { 0 }
+        next = index_u32(caps.visible + bound)
+        end = index_u32(caps.visible + caps.effects.len())
+    }
+    FieldCaps { owner: .Some(owner), next, found: .None, end, field: "", in_field: 0 }
+}
+
+pub fn FieldCaps.start_field(mut f: FieldCaps, name: str) {
+    f.field = name.clone()
+    f.in_field = 0
+}
+
+priv fn FieldCaps.next_caps(mut f: FieldCaps, effects: [Tag]) -> Row {
+    if f.found is .Some(_) {
+        f.in_field += 1
+        let name = if f.in_field == 1 { "C(${f.field})" } else { "C(${f.field}, ${f.in_field})" }
+        let found = std.mem.replace(mut f.found, .None) ?? []
+        found.push((effects.to_vec(), name))
+        f.found = .Some(found)
+    } else if f.next >= f.end {
+        return Row.empty()
+    }
+    let row = Row.one(.Bound(f.next))
+    f.next += 1
+    row
+}
+
+/// Context for reading type expressions: type parameters (`params[i]` is `Bound(i)`), their
+/// kinds, and what an omitted `fails` means.
+///
+/// The Rust `Scope<'a>` borrows its parameters, kinds, `Self` type and result capability sets,
+/// and mutably borrows the state of `omitted`. Here the scope owns all of them: the lists are
+/// short (the type parameters of one declaration), `view` slices in a field cannot be walked,
+/// and a `mut` borrow cannot be stored at all. The state of `omitted` is moved in and taken back
+/// with [[emela.types.Scope.finish]].
+pub struct Scope {
+    pub params: Vec<emela.resolve.hir.DefId>
+    pub kinds: Vec<ParamKind>
+    pub omitted: Omitted
+    /// Whether set type parameters may be written. Type parameters of declarations such as
+    /// `type` cannot be sets (not supported yet); the same holds inside effect operation
+    /// declarations.
+    pub sets: bool
+    /// What `Self` stands for: `Bound(0)` in a trait's functions, the impl's type in an impl.
+    /// `.None` elsewhere, where name resolution has reported `Self` (E2108).
+    pub self_ty: Option<Ty>
+    /// In the result type of a function: the capability sets of its parameter types
+    /// ([[emela.types.Hidden]]'s `caps`). A capability type there records the union of the sets
+    /// of the same effects, or the name of the effect when there is none (`[type.rules]`).
+    pub result_caps: Option<Vec<(Vec<emela.resolve.hir.DefId>, Row)>>
+    /// Inside the parameter types of a function type: how many capability sets that function
+    /// type has quantified so far (`[type.rules]`). A capability type there is quantified at it.
+    pub quant: Option<u32>
+}
+
+/// A scope with no `Self` type, no result capability sets and no quantification.
+pub fn Scope.new(params: [emela.resolve.hir.DefId], kinds: [ParamKind], move omitted: Omitted, sets: bool) -> Scope {
+    Scope { params: params.to_vec(), kinds: kinds.to_vec(), omitted, sets, self_ty: .None, result_caps: .None, quant: .None }
+}
+
+/// A scope with no type parameters, where omitted clauses are empty.
+pub fn Scope.empty() -> Scope {
+    Scope.new([], [], .Empty, false)
+}
+
+/// Gives back the state of `omitted`.
+pub fn Scope.finish(move s: Scope) -> Omitted {
+    s.omitted
+}
+
+/// The scope for the type arguments of an effect ([[emela.types.TyTable.effect_tag]]): the same
+/// type parameters, with omitted clauses empty and no `Self`.
+priv fn Scope.inner(s: Scope) -> Scope {
+    Scope {
+        params: s.params.clone()
+        kinds: s.kinds.clone()
+        omitted: .Empty
+        sets: s.sets
+        self_ty: .None
+        result_caps: s.result_caps.clone()
+        quant: .None
+    }
+}
+
+/// The index of the type parameter `def` in the scope.
+priv fn Scope.position(s: Scope, def: emela.resolve.hir.DefId) -> Option<u64> {
+    for i in 0..s.params.len() {
+        if s.params[i] == def {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The kind of the `i`-th type parameter, if the scope has one.
+priv fn Scope.kind(s: Scope, i: u64) -> Option<ParamKind> {
+    s.kinds.get_cloned(i)
+}
+
+/// The capability set of a capability type of `effects` written here (`[type.rules]`).
+priv fn Scope.caps_row(mut s: Scope, effects: [Tag]) -> Row {
+    if s.quant is .Some(n) {
+        s.quant = .Some(n + 1)
+        return Row.one(quant_elem(n, effects))
+    }
+    if s.result_caps is .Some(params) {
+        let row = Row.empty()
+        for (defs, set) in params {
+            let hit = false
+            for t in effects {
+                if defs.contains(t.def) {
+                    hit = true
+                }
+            }
+            if hit {
+                row.extend(set)
+            }
+        }
+        if row.is_empty() {
+            let elems: Vec<RowElem> = []
+            for t in effects {
+                elems.push(.Tag(t.clone()))
+            }
+            row = Row.from_elems(elems)
+        }
+        return row
+    }
+    let omitted = std.mem.replace(mut s.omitted, .Empty)
+    match move omitted {
+        .Empty => Row.empty()
+        .Fields(fields) => {
+            let row = fields.next_caps(effects)
+            s.omitted = .Fields(fields)
+            row
+        }
+        .Hidden(hidden) => {
+            let row = hidden.fresh_caps(effects)
+            s.omitted = .Hidden(hidden)
+            row
+        }
+        .Fresh(ctx) => {
+            let row = Row.var(ctx.new_row_var())
+            s.omitted = .Fresh(ctx)
+            row
+        }
+        .Local { ctx, positive, positive_uses } => {
+            let row = Row.var(ctx.new_row_var())
+            positive_uses.extend(row)
+            s.omitted = .Local { ctx, positive, positive_uses }
+            row
+        }
+    }
+}
+
+/// The set for an omitted `fails` clause (`uses` clause if `effects`).
+priv fn Scope.omitted_row(mut s: Scope, positive: bool, effects: bool) -> Row {
+    let omitted = std.mem.replace(mut s.omitted, .Empty)
+    match move omitted {
+        .Empty => Row.empty()
+        .Fields(fields) => {
+            s.omitted = .Fields(fields)
+            Row.empty()
+        }
+        .Hidden(hidden) => {
+            let row = hidden.fresh(positive, effects)
+            s.omitted = .Hidden(hidden)
+            row
+        }
+        .Fresh(ctx) => {
+            let row = Row.var(ctx.new_row_var())
+            s.omitted = .Fresh(ctx)
+            row
+        }
+        .Local { ctx, positive: fails, positive_uses: uses } => {
+            let row = Row.var(ctx.new_row_var())
+            if positive {
+                if effects {
+                    uses.extend(row)
+                } else {
+                    fails.extend(row)
+                }
+            }
+            s.omitted = .Local { ctx, positive: fails, positive_uses: uses }
+            row
+        }
+    }
+}
+
+/// Whether `omitted` reads the fields of `def` itself (`Omitted.Fields` with `def` as owner).
+priv fn Scope.fields_owner(s: Scope) -> Option<emela.resolve.hir.DefId> {
+    match s.omitted {
+        .Fields(f) => f.owner
+        _ => .None
+    }
+}
+
+/// Built from type, enum and error definitions.
+pub struct TyTable {
+    /// Used to look up names when displaying types.
+    pub cons: TyCons
+    priv by_def: emela.resolve.ArenaMap<emela.resolve.hir.DefId, TyConId>
+    /// Prelude's Bool enum. Not registered in TyCons; maps to `BOOL`.
+    priv bool_def: Option<emela.resolve.hir.DefId>
+    /// Prelude's `Result`, looked up once (the Rust code looks it up at each named type).
+    priv result_def: Option<emela.resolve.hir.DefId>
+    /// The inverse of `by_def`.
+    priv def_of: emela.resolve.ArenaMap<TyConId, emela.resolve.hir.DefId>
+    /// The set kinds of type and enum type parameters (`type Handler[E, R]` in spec 9.2).
+    priv sets: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>>
+    /// Inner handlers (`[effect.handler]`), whose type parameters are their outer handler's.
+    priv inner_handlers: Set<emela.resolve.hir.DefId>
+    /// The hidden capability sets of declarations that have them (`[type.rules]`).
+    priv caps: emela.resolve.ArenaMap<emela.resolve.hir.DefId, DeclCaps>
+    /// The order the hidden sets of declarations were found in: one whose fields refer to
+    /// another comes after it, unless they refer to each other.
+    priv caps_order: emela.resolve.ArenaMap<emela.resolve.hir.DefId, u32>
+}
+
+pub fn TyTable.new(program: emela.resolve.hir.Program) -> TyTable {
+    let cons = TyCons.new()
+    let by_def: emela.resolve.ArenaMap<emela.resolve.hir.DefId, TyConId> = emela.resolve.ArenaMap.new()
+    let def_of: emela.resolve.ArenaMap<TyConId, emela.resolve.hir.DefId> = emela.resolve.ArenaMap.new()
+    let bool_def = program.prelude_def("Bool")
+    let sets = decl_sets(program)
+    let missing = program.option_missing()
+
+    for def in program.defs.ids() {
+        let data = program.def(def)
+        // `Option.Missing` is written with its module, outside the Prelude, so it is shown
+        // with it (`[api.option]`).
+        let name: str = if missing == .Some(def) { qualified_name(program, def) } else { data.name.clone() }
+        let kind: TyConKind = match data.kind {
+            .Type => .Type
+            .Enum => .Enum
+            .Error => {
+                cons.set_tag_name(def, name)
+                .Error
+            }
+            // The External of a module is shown with its module (`Log.External`,
+            // `[effect.external]`).
+            .Effect => {
+                let shown: str = match program.external_module(def) {
+                    .Some(m) => match program.modules.get_view(m) {
+                        .Some(items) => "${items.name}.${data.name}"
+                        .None => data.name.clone()
+                    }
+                    .None => data.name.clone()
+                }
+                cons.set_tag_name(def, shown)
+                continue
+            }
+            .Handler => .Handler
+            _ => continue
+        }
+        if bool_def == .Some(def) {
+            continue
+        }
+        let no_sets: Vec<Option<SetKind>> = []
+        let params = match sets.get_view(def) {
+            .Some(s) => decl_params(program, def, s.view_of())
+            .None => decl_params(program, def, no_sets)
+        }
+        let id = cons.alloc(TyConData { name, kind, params })
+        by_def.insert(def, id)
+        def_of.insert(id, def)
+    }
+
+    let inner_handlers: Set<emela.resolve.hir.DefId> = Set.new()
+    for def in program.defs.ids() {
+        let d = program.def(def)
+        if d.kind == .Handler && d.parent is .Some(p) && program.def(p).kind == .Handler {
+            let _ = inner_handlers.insert(def)
+        }
+    }
+    let table = TyTable {
+        cons
+        by_def
+        bool_def
+        result_def: program.prelude_def("Result")
+        def_of
+        sets
+        inner_handlers
+        caps: emela.resolve.ArenaMap.new()
+        caps_order: emela.resolve.ArenaMap.new()
+    }
+    table.find_decl_caps(program)
+    table
+}
+
+/// The hidden capability sets of a declaration, if it has any.
+pub fn TyTable.decl_caps(t: TyTable, def: emela.resolve.hir.DefId) -> Option<view DeclCaps> {
+    t.caps.get_view(def)
+}
+
+/// The effect of a capability-bound type (`[type.rules]`).
+pub fn TyTable.bound_effect(t: TyTable, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    match t.caps.get_view(def) {
+        .Some(c) => c.bound
+        .None => .None
+    }
+}
+
+/// Finds the hidden capability sets of every type, enum and error declaration
+/// ([[emela.types.DeclCaps]]). A declaration whose fields have a type with hidden sets of its own
+/// gets a set for each of them, so the declarations are read in the order of their references. A
+/// declaration that refers to itself passes its own sets; one that refers to a declaration that
+/// refers back to it gives that one empty sets.
+priv fn TyTable.find_decl_caps(mut t: TyTable, program: emela.resolve.hir.Program) {
+    let order: Vec<emela.resolve.hir.DefId> = []
+    let state: Map<emela.resolve.hir.DefId, bool> = Map.new()
+    for def in program.defs.ids() {
+        let kind = program.def(def).kind
+        if (kind == .Type || kind == .Enum || kind == .Error || kind == .Handler) && t.by_def.contains(def) {
+            visit_decl(program, def, mut state, mut order)
+        }
+    }
+    for i in 0..order.len() {
+        t.caps_order.insert(order[i], index_u32(i))
+    }
+    for def in order {
+        let .Some(id) = t.by_def.get(def) else {
+            continue
+        }
+        let visible = t.cons.data(id).params.len()
+        let bound: Option<emela.resolve.hir.DefId> = match program.item(def) {
+            .Some(.Type(ty)) => bound_effect_of(program, ty.bound)
+            .Some(.Enum(e)) => bound_effect_of(program, e.bound)
+            _ => .None
+        }
+        let first: u64 = if bound.is_some() { 1 } else { 0 }
+        let fields = FieldCaps {
+            owner: .Some(def)
+            next: index_u32(visible + first)
+            found: .Some([])
+            end: 0
+            field: ""
+            in_field: 0
+        }
+        let ignored: Vec<Diagnostic> = []
+        let _ = t.lower_fields(program, def, def, mut fields, mut ignored)
+        let found = fields.found()
+        if bound.is_none() && found.is_empty() {
+            continue
+        }
+        let effects: Vec<Vec<Tag>> = []
+        let params: Vec<TyParam> = []
+        if bound is .Some(e) {
+            effects.push([Tag.new(e)])
+            let p = TyParam.set("C")
+            p.caps = .Some([Tag.new(e)])
+            params.push(p)
+        }
+        for (tags, name) in found {
+            let p = TyParam.set(name)
+            p.caps = .Some(tags.clone())
+            params.push(p)
+            effects.push(tags.clone())
+        }
+        let kinds: Vec<Option<SetKind>> = match t.sets.get_view(def) {
+            .Some(k) => k.to_owned()
+            .None => []
+        }
+        // The Rust `kinds.resize(visible, None)`.
+        kinds.truncate(visible)
+        for _ in kinds.len()..visible {
+            kinds.push(.None)
+        }
+        for _ in 0..params.len() {
+            kinds.push(.Some(.Caps))
+        }
+        t.sets.insert(def, kinds)
+        t.cons.extend_params(id, params)
+        t.caps.insert(def, DeclCaps { visible, bound, effects })
+    }
+}
+
+/// The effect of the `uses E` of a capability-bound type, when it names an effect.
+priv fn bound_effect_of(program: emela.resolve.hir.Program, bound: Option<emela.resolve.hir.EffectRef>) -> Option<emela.resolve.hir.DefId> {
+    let .Some(b) = bound else {
+        return .None
+    }
+    match b.res {
+        .Def(e) if program.def(e).kind == .Effect => .Some(e)
+        _ => .None
+    }
+}
+
+/// Reads the field types of `owner` with `fields` giving its hidden sets, and returns those
+/// of the constructor `ctor`. The fields of the other constructors are read too, for the
+/// numbering of the sets, without their diagnostics.
+///
+/// The Rust `fields: &mut FieldCaps` is moved into each field's scope and taken back after it.
+pub fn TyTable.lower_fields(t: TyTable, program: emela.resolve.hir.Program, owner: emela.resolve.hir.DefId, ctor: emela.resolve.hir.DefId, mut fields: FieldCaps, mut diags: Vec<Diagnostic>) -> Vec<Ty> {
+    let defs = type_param_defs(program, owner)
+    let kinds: Vec<ParamKind> = []
+    if t.by_def.get(owner) is .Some(id) {
+        for p in t.cons.data(id).params {
+            kinds.push(p.kind)
+        }
+    }
+    let out: Vec<Ty> = []
+    let others: Vec<Diagnostic> = []
+    for (of, name, ty) in decl_fields(program, owner) {
+        fields.start_field(name)
+        let taken = std.mem.replace(mut fields, FieldCaps.finding(.None, 0))
+        let scope = Scope.new(defs, kinds, .Fields(taken), true)
+        if of == ctor {
+            out.push(t.lower_in(program, mut scope, ty, true, mut diags))
+        } else {
+            let _ = t.lower_in(program, mut scope, ty, true, mut others)
+        }
+        fields = scope.finish().into_fields() ?? FieldCaps.finding(.None, 0)
+    }
+    out
+}
+
+/// The kinds of `params` from where `types` use them ([[emela.types.classify_params]]).
+pub fn TyTable.classify_params(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId]) -> Vec<ParamKind> {
+    emela.types.classify_params(program, t.sets, params, types)
+}
+
+/// [[emela.types.classify_sets]] for a function's type parameters, with its `uses` clause
+/// ([[emela.types.classify_fn_sets]]).
+pub fn TyTable.classify_fn_sets(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId], uses: Option<emela.resolve.hir.EffectSet>) -> Vec<Option<SetKind>> {
+    emela.types.classify_fn_sets(program, t.sets, params, types, uses)
+}
+
+/// How `types` write each of `params` ([[emela.types.mark_all]]).
+pub fn TyTable.mark_all(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId]) -> Vec<(bool, Option<SetKind>)> {
+    emela.types.mark_all(program, t.sets, params, types)
+}
+
+/// The set kind of the `i`-th type parameter of a type, enum or built-in effect, if it is a
+/// set.
+pub fn TyTable.set_kind(t: TyTable, def: emela.resolve.hir.DefId, i: u64) -> Option<SetKind> {
+    match t.sets.get_view(def) {
+        .Some(s) => s.get_cloned(i) ?? .None
+        .None => .None
+    }
+}
+
+/// The kinds of the type parameters of an effect (`[effect.decl]`), decided once from the
+/// whole effect ([[emela.types.effect_param_types]]) so that all its operations and handler
+/// members read them the same way. One written as an ordinary type anywhere in the effect is an
+/// ordinary type everywhere, and where it is written in `fails` it is a single error type
+/// (`[error.fail]`). Those of a built-in effect are decided with the declarations
+/// (`decl_sets`). A set type parameter of a user effect is E4009 (`check_effect_params`); it is
+/// read as a set so errors do not cascade.
+pub fn TyTable.effect_param_kinds(t: TyTable, program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> Vec<ParamKind> {
+    let params: Vec<emela.resolve.hir.DefId> = []
+    for tp in effect_params(program, effect) {
+        params.push(tp.def)
+    }
+    if is_intrinsic_effect(program, effect) {
+        return t.param_kinds(effect, params.len())
+    }
+    t.classify_params(program, params, effect_param_types(program, effect))
+}
+
+/// The kinds of the `n` type parameters of `def`: a set where
+/// [[emela.types.TyTable.set_kind]] says so (the `E` and `R` of the built-in handler
+/// `Group[E, R]`, `[task.group]`).
+pub fn TyTable.param_kinds(t: TyTable, def: emela.resolve.hir.DefId, n: u64) -> Vec<ParamKind> {
+    let out: Vec<ParamKind> = []
+    for i in 0..n {
+        out.push(if t.set_kind(def, i).is_some() { ParamKind.Set } else { ParamKind.Type })
+    }
+    out
+}
+
+/// `.None` for Bool and for definitions other than type, enum, error and handler.
+pub fn TyTable.con(t: TyTable, def: emela.resolve.hir.DefId) -> Option<TyConId> {
+    t.by_def.get(def)
+}
+
+pub fn TyTable.def(t: TyTable, id: TyConId) -> emela.resolve.hir.DefId {
+    t.def_of.get(id) ?? emela.resolve.hir.DefId.from_index(0)
+}
+
+/// The type parameters of a handler that an item of a `with`, of a layer or the right of `by`
+/// gives type arguments to (`[effect.with]`), with the traits of their bounds. Empty for an
+/// inner handler: its declaration is read with the type parameters of its outer handler, whose
+/// instance opens it.
+///
+/// Returns a copy (the Rust function returns a slice of the table).
+pub fn TyTable.handler_params(t: TyTable, handler: emela.resolve.hir.DefId) -> Vec<TyParam> {
+    if t.inner_handlers.contains(handler) {
+        return []
+    }
+    let .Some(id) = t.con(handler) else {
+        return []
+    }
+    // The hidden capability sets of its fields come after them (`[type.rules]`): each item
+    // decides them as it decides those of the parameters of init.
+    let params = t.cons.data(id).params
+    let visible = match t.caps.get_view(handler) {
+        .Some(c) => c.visible
+        .None => params.len()
+    }
+    params.slice(0, visible)
+}
+
+/// Named error type → that error's definition.
+pub fn TyTable.error_tags(t: TyTable) -> Map<TyConId, emela.resolve.hir.DefId> {
+    let out: Map<TyConId, emela.resolve.hir.DefId> = Map.new()
+    for id in t.cons.ids() {
+        if t.cons.data(id).kind == .Error {
+            out.insert(id, t.def(id))
+        }
+    }
+    out
+}
+
+/// `params` are the declaration's type parameters; the one at position i becomes
+/// `Ty.Bound(i)`. Reads the type as inside a declaration (omitted `fails` on a function type is
+/// empty; type parameters are ordinary types).
+pub fn TyTable.lower(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], ty: emela.resolve.hir.TypeId, mut diags: Vec<Diagnostic>) -> Ty {
+    let kinds: Vec<ParamKind> = []
+    for _ in 0..params.len() {
+        kinds.push(.Type)
+    }
+    let scope = Scope.new(params, kinds, .Empty, false)
+    t.lower_in(program, mut scope, ty, true, mut diags)
+}
+
+/// Converts in the context `scope`. `positive` tells whether the position receives values as
+/// seen from the body (it flips inside function parameter types); it decides whether invisible
+/// set type parameters join the declared E.
+pub fn TyTable.lower_in(t: TyTable, program: emela.resolve.hir.Program, mut scope: Scope, ty: emela.resolve.hir.TypeId, positive: bool, mut diags: Vec<Diagnostic>) -> Ty {
+    let type_ref = program.ty(ty)
+    match type_ref.kind {
+        .Missing => .Error
+        // Sets may only be written as set type arguments of named types (`lower_set_arg`).
+        .ErrorSet(_) | .EffectSet(_) => {
+            diags.push(Diagnostic { span: type_ref.span, kind: .SetAsType })
+            .Error
+        }
+        .Unit => UNIT
+        .SelfType => scope.self_ty.clone() ?? .Error
+        .Tuple(elems) => {
+            let tys: Vec<Ty> = []
+            for e in elems {
+                tys.push(t.lower_in(program, mut scope, e, positive, mut diags))
+            }
+            Ty.tuple(tys)
+        }
+        .Fn { params: fn_params, ret, fails, uses } => {
+            // Invisible set type parameters are numbered from the outer function type (for
+            // `f: fn(fn() -> A) -> B`, f's own E is `E(f)`).
+            let fails_row = match fails {
+                .Some(set) => t.lower_error_set(program, scope, set, mut diags)
+                .None => scope.omitted_row(positive, false)
+            }
+            let uses_row = match uses {
+                .Some(set) => t.lower_effect_set(program, scope, set, mut diags)
+                .None => scope.omitted_row(positive, true)
+            }
+            let outer = scope.quant
+            scope.quant = .None
+            let ret_ty: Ty = match ret {
+                .Some(r) => t.lower_in(program, mut scope, r, positive, mut diags)
+                .None => .Error
+            }
+            // A capability type in the parameter types is quantified at this function type;
+            // its R has the quantified sets (`[type.rules]`).
+            scope.quant = .Some(0)
+            let quantified: Vec<RowElem> = []
+            let param_tys: Vec<Ty> = []
+            for p in fn_params {
+                let pty = t.lower_in(program, mut scope, p, !positive, mut diags)
+                collect_quant(pty, mut quantified)
+                param_tys.push(pty)
+            }
+            scope.quant = outer
+            for q in move quantified {
+                uses_row.insert(q)
+            }
+            Ty.func_of(param_tys, ret_ty, fails_row, uses_row)
+        }
+        .Path { res, args } => t.lower_path(program, mut scope, type_ref.span, res, args, positive, mut diags)
+        // `use E1 + ... + En` (`[effect.use]`): the type of the capability values of those
+        // effects, the same type as that of the expression `use E` for one. Name resolution has
+        // already reported a name that is not an effect.
+        .Cap(effects) => {
+            let tags: Vec<Tag> = []
+            for effect in effects {
+                let .Def(def) = effect.res else {
+                    return .Error
+                }
+                if program.def(def).kind != .Effect {
+                    return .Error
+                }
+                match t.effect_tag(program, scope, def, effect.args, .Some(effect.span), .None, mut diags) {
+                    .Some(tag) => tags.push(tag)
+                    .None => return .Error
+                }
+            }
+            let caps = scope.caps_row(tags)
+            Ty.cap(tags, caps)
+        }
+    }
+}
+
+/// The set of a `fails` clause. Errors become tags, set type parameters `RowElem.Bound`, and
+/// type parameters also used as values the error type (`RowElem.Of`).
+pub fn TyTable.lower_error_set(t: TyTable, program: emela.resolve.hir.Program, scope: Scope, set: emela.resolve.hir.ErrorSet, mut diags: Vec<Diagnostic>) -> Row {
+    let row = Row.empty()
+    for (res, span) in set.items {
+        let .Def(def) = res else {
+            continue
+        }
+        match program.def(def).kind {
+            .Error => row.insert(.Tag(Tag.new(def)))
+            .TypeParam => {
+                let .Some(i) = scope.position(def) else {
+                    continue
+                }
+                match scope.kind(i) {
+                    // Type parameters of declarations such as `type` cannot be sets (not
+                    // supported yet).
+                    .Some(.Set) => {
+                        if scope.sets {
+                            row.insert(.Bound(index_u32(i)))
+                        } else {
+                            diags.push(Diagnostic { span: .Some(span), kind: .Unsupported { what: "error set type parameters on type declarations" } })
+                        }
+                    }
+                    _ => row.insert(.Of(.Bound(index_u32(i))))
+                }
+            }
+            _ => {}
+        }
+    }
+    row
+}
+
+/// The set of a `uses` clause. Effects become tags, set type parameters `RowElem.Bound`.
+pub fn TyTable.lower_effect_set(t: TyTable, program: emela.resolve.hir.Program, scope: Scope, set: emela.resolve.hir.EffectSet, mut diags: Vec<Diagnostic>) -> Row {
+    let row = Row.empty()
+    for item in set.items {
+        let .Def(def) = item.res else {
+            continue
+        }
+        match program.def(def).kind {
+            .Effect => {
+                if t.effect_tag(program, scope, def, item.args, .Some(item.span), .None, mut diags) is .Some(tag) {
+                    row.insert(.Tag(tag))
+                }
+            }
+            .TypeParam => {
+                let .Some(i) = scope.position(def) else {
+                    continue
+                }
+                match scope.kind(i) {
+                    .Some(.Set) => {
+                        if scope.sets {
+                            row.insert(.Bound(index_u32(i)))
+                        } else {
+                            diags.push(Diagnostic { span: .Some(item.span), kind: .Unsupported { what: "effect set type parameters on type declarations" } })
+                        }
+                    }
+                    // A type parameter also written as a value type is not an effect set.
+                    _ => diags.push(Diagnostic { span: .Some(item.span), kind: .Unsupported { what: "type parameters used both as a type and in `use`" } })
+                }
+            }
+            _ => {}
+        }
+    }
+    row
+}
+
+/// The tag of an effect with its type arguments (spec 8.1). Type arguments are read as
+/// ordinary types; omitted `fails` and `uses` on function types inside them are empty (as in
+/// declarations).
+///
+/// Missing type arguments on an effect with type parameters are E4008 (`handler` names the
+/// handler when written in a handler head); a wrong count is E3101. Both return a tag with the
+/// arguments filled with `Ty.Error`, which unifies with anything so errors do not cascade.
+pub fn TyTable.effect_tag(t: TyTable, program: emela.resolve.hir.Program, scope: Scope, effect: emela.resolve.hir.DefId, args: [emela.resolve.hir.TypeId], span: Option<emela.resolve.hir.Span>, handler: Option<str>, mut diags: Vec<Diagnostic>) -> Option<Tag> {
+    let params = effect_params(program, effect)
+    if params.is_empty() && args.is_empty() {
+        return .Some(Tag.new(effect))
+    }
+    let name = program.def(effect).name.clone()
+    if args.is_empty() {
+        let names: Vec<str> = []
+        for tp in params {
+            names.push(program.def(tp.def).name.clone())
+        }
+        diags.push(Diagnostic { span, kind: .MissingEffectTypeArgs { effect: name, params: names, handler: handler.clone() } })
+        return .Some(Tag.with_args(effect, errors(params.len())))
+    }
+    if !check_arity(name, params.len(), args, span, mut diags) {
+        return .Some(Tag.with_args(effect, errors(params.len())))
+    }
+    let inner = scope.inner()
+    // Set type parameters of built-in effects (the `E` and `R` of `TaskGroup[E, R]`) take sets,
+    // written like set type arguments of named types (spec 8.1, 9.2).
+    let tys: Vec<Ty> = []
+    for i in 0..args.len() {
+        let a = args[i]
+        match t.set_kind(effect, i) {
+            .Some(kind) => tys.push(t.lower_set_arg(program, inner, effect, i, kind, a, mut diags))
+            .None => tys.push(t.lower_in(program, mut inner, a, true, mut diags))
+        }
+    }
+    .Some(Tag.with_args(effect, tys))
+}
+
+/// `n` copies of `Ty.Error`.
+priv fn errors(n: u64) -> Vec<Ty> {
+    let out: Vec<Ty> = []
+    for _ in 0..n {
+        out.push(.Error)
+    }
+    out
+}
+
+pub fn TyTable.lower_all(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], tys: [emela.resolve.hir.TypeId], mut diags: Vec<Diagnostic>) -> Vec<Ty> {
+    let out: Vec<Ty> = []
+    for ty in tys {
+        out.push(t.lower(program, params, ty, mut diags))
+    }
+    out
+}
+
+/// `Ty.Error` if no type is written.
+pub fn TyTable.lower_or_error(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], ty: Option<emela.resolve.hir.TypeId>, mut diags: Vec<Diagnostic>) -> Ty {
+    match ty {
+        .Some(written) => t.lower(program, params, written, mut diags)
+        .None => .Error
+    }
+}
+
+/// The type a type, enum, error or handler definition names, with type arguments filled as
+/// `Bound(0)`, `Bound(1)`, .... Bool is `BOOL`. `.None` for other definitions.
+pub fn TyTable.self_ty(t: TyTable, def: emela.resolve.hir.DefId) -> Option<Ty> {
+    if t.bool_def == .Some(def) {
+        return .Some(BOOL)
+    }
+    let .Some(id) = t.con(def) else {
+        return .None
+    }
+    let n = t.cons.data(id).params.len()
+    let args: Vec<Ty> = []
+    for i in 0..n {
+        match t.set_kind(def, i) {
+            .Some(kind) => args.push(.Set(kind, Row.one(.Bound(index_u32(i)))))
+            .None => args.push(.Bound(index_u32(i)))
+        }
+    }
+    .Some(Ty.named(id, args))
+}
+
+/// Named types (`Int`, `List[A]`, `Option[Int]`, `A`).
+priv fn TyTable.lower_path(t: TyTable, program: emela.resolve.hir.Program, mut scope: Scope, span: Option<emela.resolve.hir.Span>, res: emela.resolve.hir.Res, args: [emela.resolve.hir.TypeId], positive: bool, mut diags: Vec<Diagnostic>) -> Ty {
+    let .Def(def) = res else {
+        return .Error
+    }
+    let data = program.def(def)
+    if data.kind == .Effect {
+        diags.push(Diagnostic { span, kind: .EffectAsType { name: data.name.clone() } })
+        return .Error
+    }
+
+    let expected: u64 = match data.kind {
+        .BuiltinType if data.name == "List" => 1
+        .Type | .Enum | .Error => match t.caps.get_view(def) {
+            .Some(caps) => caps.visible
+            .None => match t.by_def.get(def) {
+                .Some(id) => t.cons.data(id).params.len()
+                .None => 0
+            }
+        }
+        _ => 0
+    }
+
+    if !check_arity(data.name, expected, args, span, mut diags) {
+        return .Error
+    }
+
+    if t.bool_def == .Some(def) {
+        return BOOL
+    }
+
+    match data.kind {
+        .TypeParam => match scope.position(def) {
+            .Some(i) => .Bound(index_u32(i))
+            .None => .Error
+        }
+        .BuiltinType => {
+            if data.name == "Int" {
+                INT
+            } else if data.name == "Int64" {
+                INT64
+            } else if data.name == "UInt8" {
+                UINT8
+            } else if data.name == "UInt" {
+                UINT
+            } else if data.name == "UInt64" {
+                UINT64
+            } else if data.name == "Float" {
+                FLOAT
+            } else if data.name == "String" {
+                STRING
+            } else if data.name == "Never" {
+                .Never
+            } else if data.name == "List" {
+                Ty.list(t.lower_in(program, mut scope, args[0], positive, mut diags))
+            } else {
+                diags.push(Diagnostic { span, kind: .Unsupported { what: "builtin type" } })
+                .Error
+            }
+        }
+        .Type | .Enum | .Error => {
+            let .Some(id) = t.by_def.get(def) else {
+                return .Error
+            }
+            let tys: Vec<Ty> = []
+            for i in 0..args.len() {
+                let a = args[i]
+                match t.set_kind(def, i) {
+                    .Some(kind) => tys.push(t.lower_set_arg(program, scope, def, i, kind, a, mut diags))
+                    .None => tys.push(t.lower_in(program, mut scope, a, positive, mut diags))
+                }
+            }
+            // The second type argument of `Result` is a single error type (E3202,
+            // `[api.result]`). A type parameter written there stands for one.
+            if t.result_def == .Some(def) && args.len() > 1 && tys.len() > 1 {
+                let is_error = match tys[1] {
+                    .Named(con, _) => t.cons.data(con).kind == .Error
+                    .Prim(_) | .Tuple(_) | .List(_) | .Fn(_) | .Cap(_, _) => false
+                    _ => true
+                }
+                if !is_error {
+                    diags.push(Diagnostic { span: program.ty(args[1]).span, kind: .ResultNotError { found: tys[1].clone() } })
+                    // Reported once, here: what is made against this type is not again.
+                    let _ = std.mem.replace(mut tys[1], Ty.Error)
+                }
+            }
+            t.hidden_args(mut scope, def, mut tys)
+            Ty.named(id, tys)
+        }
+        _ => .Error
+    }
+}
+
+/// Adds the hidden capability sets of `def` to the written type arguments `args`, each as a
+/// capability type of its effects written at the same place would have (`[type.rules]`). In the
+/// fields of `def` itself they are its own sets; in the fields of a declaration whose sets were
+/// found before those of `def`, they are empty ([[emela.types.TyTable.find_decl_caps]]).
+priv fn TyTable.hidden_args(t: TyTable, mut scope: Scope, def: emela.resolve.hir.DefId, mut args: Vec<Ty>) {
+    let .Some(caps) = t.caps.get_view(def) else {
+        return
+    }
+    let owner = scope.fields_owner()
+    for j in 0..caps.effects.len() {
+        let row = if owner == .Some(def) {
+            Row.one(.Bound(index_u32(caps.visible + j)))
+        } else if owner is .Some(o) && order_at_least(t.caps_order.get(def), t.caps_order.get(o)) {
+            Row.empty()
+        } else {
+            scope.caps_row(caps.effects[j])
+        }
+        args.push(.Set(.Caps, row))
+    }
+}
+
+/// `a >= b` as Rust orders `Option<&u32>`: `None` before every `Some`.
+priv fn order_at_least(a: Option<u32>, b: Option<u32>) -> bool {
+    match b {
+        .None => true
+        .Some(y) => match a {
+            .Some(x) => x >= y
+            .None => false
+        }
+    }
+}
+
+/// Pushes the diagnostic for something that does not fit the set type parameter `index` of
+/// `decl` (E3007), at `span`, with a description of what was written. The Rust code passes this
+/// as a closure (`ReportMismatch`).
+priv fn push_set_arg_mismatch(program: emela.resolve.hir.Program, decl: emela.resolve.hir.DefId, index: u64, kind: SetKind, span: Option<emela.resolve.hir.Span>, move found: str, mut diags: Vec<Diagnostic>) {
+    let defs = type_param_defs(program, decl)
+    let param: str = match defs.get_cloned(index) {
+        .Some(p) => program.def(p).name.clone()
+        .None => ""
+    }
+    diags.push(Diagnostic {
+        span
+        kind: .SetArgMismatch { param, ty: program.def(decl).name.clone(), effects: kind == .Effects, found }
+    })
+}
+
+/// Converts what is written as a set type argument of a named type into a set
+/// (`Handler[NotFound, Db]`, `Handler[NotFound | Timeout, { Db, Log }]`, `Handler[E, R]`,
+/// `Handler[{}, {}]`). Elements may be tags of the right kind (error or effect names) and set
+/// type parameters. Error sets are joined with `|`; effect sets are wrapped in braces. An empty
+/// `{}` fits either position. Anything else is E3007, and that element is skipped.
+priv fn TyTable.lower_set_arg(t: TyTable, program: emela.resolve.hir.Program, scope: Scope, decl: emela.resolve.hir.DefId, index: u64, kind: SetKind, arg: emela.resolve.hir.TypeId, mut diags: Vec<Diagnostic>) -> Ty {
+    let type_ref = program.ty(arg)
+    let row = Row.empty()
+    match type_ref.kind {
+        .ErrorSet(set) => {
+            if kind != .Errors {
+                if kind == .Effects {
+                    push_set_arg_mismatch(program, decl, index, kind, type_ref.span, "an error set", mut diags)
+                    return .Set(kind, Row.empty())
+                }
+                push_set_arg_mismatch(program, decl, index, kind, type_ref.span, "a type", mut diags)
+                return .Set(kind, Row.empty())
+            }
+            for (res, span) in set.items {
+                row.extend(t.set_elem(program, scope, kind, res, [], .Some(span), decl, index, mut diags))
+            }
+        }
+        .EffectSet(set) => {
+            if kind == .Effects {
+                for item in set.items {
+                    row.extend(t.set_elem(program, scope, kind, item.res, item.args, .Some(item.span), decl, index, mut diags))
+                }
+            } else if kind == .Errors && set.items.is_empty() {
+                return .Set(kind, Row.empty())
+            } else if kind == .Errors {
+                push_set_arg_mismatch(program, decl, index, kind, type_ref.span, "an effect set", mut diags)
+                return .Set(kind, Row.empty())
+            } else {
+                push_set_arg_mismatch(program, decl, index, kind, type_ref.span, "a type", mut diags)
+                return .Set(kind, Row.empty())
+            }
+        }
+        .Missing => return .Set(kind, Row.empty())
+        .Path { res, args } => {
+            let effect_path = kind == .Effects && res is .Def(d) && program.def(d).kind == .Effect
+            if args.is_empty() || effect_path {
+                return .Set(kind, t.set_elem(program, scope, kind, res, args, type_ref.span, decl, index, mut diags))
+            }
+            match res {
+                .Def(def) => push_set_arg_mismatch(program, decl, index, kind, type_ref.span, "type `${program.def(def).name}`", mut diags)
+                _ => push_set_arg_mismatch(program, decl, index, kind, type_ref.span, "a type", mut diags)
+            }
+            return .Set(kind, Row.empty())
+        }
+        _ => {
+            push_set_arg_mismatch(program, decl, index, kind, type_ref.span, "a type", mut diags)
+            return .Set(kind, Row.empty())
+        }
+    }
+    .Set(kind, row)
+}
+
+/// One set element: a tag of the right kind or a set type parameter. `res` and `args` are the
+/// written name and the effect's type arguments.
+priv fn TyTable.set_elem(t: TyTable, program: emela.resolve.hir.Program, scope: Scope, kind: SetKind, res: emela.resolve.hir.Res, args: [emela.resolve.hir.TypeId], span: Option<emela.resolve.hir.Span>, decl: emela.resolve.hir.DefId, index: u64, mut diags: Vec<Diagnostic>) -> Row {
+    // Name resolution has reported this.
+    let .Def(def) = res else {
+        return Row.empty()
+    }
+    let data = program.def(def)
+    match data.kind {
+        .Error if kind == .Errors => Row.tag(def)
+        .Effect if kind == .Effects => match t.effect_tag(program, scope, def, args, span, .None, mut diags) {
+            .Some(tag) => Row.of_tag(tag)
+            .None => Row.empty()
+        }
+        .TypeParam => match scope.position(def) {
+            .Some(i) if scope.kind(i) == .Some(ParamKind.Set) && scope.sets => Row.one(.Bound(index_u32(i)))
+            .Some(i) if scope.kind(i) == .Some(ParamKind.Set) => {
+                diags.push(Diagnostic { span, kind: .Unsupported { what: "set type parameters here" } })
+                Row.empty()
+            }
+            _ => {
+                push_set_arg_mismatch(program, decl, index, kind, span, "type parameter `${data.name}`", mut diags)
+                Row.empty()
+            }
+        }
+        .Effect => {
+            push_set_arg_mismatch(program, decl, index, kind, span, "effect `${data.name}`", mut diags)
+            Row.empty()
+        }
+        .Error => {
+            push_set_arg_mismatch(program, decl, index, kind, span, "error `${data.name}`", mut diags)
+            Row.empty()
+        }
+        _ => {
+            push_set_arg_mismatch(program, decl, index, kind, span, "type `${data.name}`", mut diags)
+            Row.empty()
+        }
+    }
+}
+
+/// `i` as a `u32` index (type parameter indices are small).
+priv fn index_u32(i: u64) -> u32 {
+    i.to_u32()
+}
+
+/// Type parameters of a type or enum declaration. Set type parameters become `ParamKind.Set`,
+/// with an Immediate bound on effect sets if written (spec 9.5).
+priv fn decl_params(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, sets: [Option<SetKind>]) -> Vec<TyParam> {
+    let out: Vec<TyParam> = []
+    match program.item(def) {
+        .Some(.Type(ty)) => decl_params_of(program, ty.type_params, sets, mut out)
+        .Some(.Enum(e)) => decl_params_of(program, e.type_params, sets, mut out)
+        // The type parameters of a handler are ordinary types (E4009), with the traits of their
+        // bounds, which are checked at each item (`[effect.with]`).
+        .Some(.Handler(_)) => {
+            let tps = handler_type_params(program, def)
+            for i in 0..tps.len() {
+                let tp = tps[i]
+                let name = program.def(tp.def).name.clone()
+                // The set type parameters of a built-in handler (`Group[E, R]`).
+                if set_at(sets, i).is_some() {
+                    out.push(TyParam.set(name))
+                    continue
+                }
+                let p = TyParam.new(name)
+                with_traits(program, mut p, tp)
+                out.push(p)
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn decl_params_of(program: emela.resolve.hir.Program, type_params: [emela.resolve.hir.TypeParam], sets: [Option<SetKind>], mut out: Vec<TyParam>) {
+    for i in 0..type_params.len() {
+        let tp = type_params[i]
+        let name = program.def(tp.def).name.clone()
+        match set_at(sets, i) {
+            .Some(kind) => {
+                let p = TyParam.set(name)
+                if kind == .Effects && !immediate_bounds(program, tp).is_empty() {
+                    p.bounds.push(IMMEDIATE.clone())
+                }
+                out.push(p)
+            }
+            .None => out.push(TyParam.new(name))
+        }
+    }
+}
+
+/// Returns true if the type argument count is `expected`; otherwise pushes E3101 and returns
+/// false.
+///
+/// Checked here rather than in name resolution, because the type checker is what knows the
+/// arity of built-in types (`List`).
+priv fn check_arity(name: str, expected: u64, args: [emela.resolve.hir.TypeId], span: Option<emela.resolve.hir.Span>, mut diags: Vec<Diagnostic>) -> bool {
+    if args.len() != expected {
+        diags.push(Diagnostic { span, kind: .WrongTypeArgCount { name: name.clone(), expected, found: args.len() } })
+        false
+    } else {
+        true
+    }
+}
+
+/// The `i`-th set kind, `.None` past the end.
+priv fn set_at(sets: [Option<SetKind>], i: u64) -> Option<SetKind> {
+    if i < sets.len() { sets[i] } else { .None }
+}
+
+/// Type parameter definitions of a type, enum or effect; empty for anything else.
+pub fn type_param_defs(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    match program.item(def) {
+        .Some(.Type(ty)) => {
+            for tp in ty.type_params {
+                out.push(tp.def)
+            }
+        }
+        .Some(.Enum(e)) => {
+            for tp in e.type_params {
+                out.push(tp.def)
+            }
+        }
+        .Some(.Effect(e)) => {
+            for tp in e.type_params {
+                out.push(tp.def)
+            }
+        }
+        .Some(.Handler(_)) => {
+            for tp in handler_type_params(program, def) {
+                out.push(tp.def)
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The type parameters a handler's declaration is read with (`[effect.handler]`): its own, or for
+/// an inner handler, those of its outer handler. The type parameters written on an inner handler
+/// are E1213 and are not among them.
+///
+/// Returns a copy (the Rust function returns a slice of the program).
+pub fn handler_type_params(program: emela.resolve.hir.Program, handler: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.TypeParam> {
+    let def = handler
+    loop {
+        let .Some(outer) = program.def(def).parent else {
+            break
+        }
+        if program.def(outer).kind != .Handler {
+            break
+        }
+        def = outer
+    }
+    match program.item(def) {
+        .Some(.Handler(h)) => h.type_params.clone()
+        _ => []
+    }
+}
+
+/// Effect type parameters (spec 8.1). Empty for effects without them and for non-effects.
+/// Returns a copy (the Rust function returns a slice of the program).
+pub fn effect_params(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.TypeParam> {
+    match program.item(effect) {
+        .Some(.Effect(e)) => e.type_params.clone()
+        _ => []
+    }
+}
+
+/// The names given to schemes and type declarations, from type parameter definitions.
+pub fn ty_params(program: emela.resolve.hir.Program, defs: [emela.resolve.hir.DefId]) -> Vec<TyParam> {
+    let out: Vec<TyParam> = []
+    for def in defs {
+        out.push(TyParam.new(program.def(def).name))
+    }
+    out
+}
+
+/// Adds the trait constraints written on an ordinary type parameter (`A: Ord + Show`).
+/// Immediate is not a trait here; on an ordinary type parameter it is E4304
+/// (`check_bounds` in `decl/signature.blood`).
+pub fn with_traits(program: emela.resolve.hir.Program, mut param: TyParam, tp: emela.resolve.hir.TypeParam) {
+    let immediate = program.prelude_def(IMMEDIATE)
+    for (res, _) in tp.bounds {
+        if res is .Def(tr) && program.def(tr).kind == .Trait && immediate != .Some(tr) && !param.traits.contains(tr) {
+            param.traits.push(tr)
+            param.bounds.push(program.def(tr).name.clone())
+        }
+    }
+}
+
+/// The spans of a type parameter's bounds that refer to the built-in Immediate.
+pub fn immediate_bounds(program: emela.resolve.hir.Program, tp: emela.resolve.hir.TypeParam) -> Vec<emela.resolve.hir.Span> {
+    prelude_bounds(program, tp, IMMEDIATE)
+}
+
+/// The spans of a type parameter's bounds that refer to the Prelude's definition `name`.
+pub fn prelude_bounds(program: emela.resolve.hir.Program, tp: emela.resolve.hir.TypeParam, name: str) -> Vec<emela.resolve.hir.Span> {
+    let out: Vec<emela.resolve.hir.Span> = []
+    if tp.bounds.is_empty() {
+        return out
+    }
+    let def = program.prelude_def(name)
+    for (res, span) in tp.bounds {
+        if res is .Def(d) && def == .Some(d) {
+            out.push(span)
+        }
+    }
+    out
+}
+
+/// Whether an effect is a built-in effect of the bundled sources (`@intrinsic effect TaskGroup`,
+/// spec 11.2). Only built-in effects may have set type parameters and operation type parameters,
+/// and no handler may implement them (spec 8.1).
+pub fn is_intrinsic_effect(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> bool {
+    match program.item(effect) {
+        .Some(.Effect(e)) => e.is_intrinsic
+        _ => false
+    }
+}
+
+/// Whether an effect is Immediate (spec 9.5): it has no suspend fn, no suspend handler member,
+/// and is not Async. An effect whose declaration is unknown (name resolution has reported it)
+/// counts as Immediate, so no further error follows from it. Lowering decides which code may
+/// suspend by the same function.
+pub fn is_immediate_effect(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> bool {
+    if program.prelude_def("Async") == .Some(effect) {
+        return false
+    }
+    // A label is Immediate when its base is (issue #255). A suspend handler member may suspend
+    // when it is opened and released (`[type.effect-bound]`).
+    for op in program.effect_ops(effect) {
+        if program.item(op) is .Some(.Op(o)) && o.sig.is_suspend {
+            return false
+        }
+    }
+    for m in program.effect_members(effect) {
+        if program.item(m) is .Some(.Member(mi)) && mi.sig.is_suspend {
+            return false
+        }
+    }
+    true
+}
+
+/// Decides type parameter kinds from where they are used (spec 9.2). A type parameter written
+/// only in `fails` or `uses` clauses is a set; otherwise an ordinary type (written both as a
+/// value type and in `fails`, it is the type of a single error, spec 7.2). Type parameters
+/// written as set type arguments of named types (the `E` of `Handler[E, R]`) are sets too.
+/// `types` are the type expressions where type parameters may occur (parameters, return type,
+/// field types).
+///
+/// `decls` is the Rust `DeclSets`: the set kind of each type parameter of a named type
+/// declaration (`.None` if not a set), keyed by type and enum definitions.
+pub fn classify_params(program: emela.resolve.hir.Program, decls: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>>, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId]) -> Vec<ParamKind> {
+    let out: Vec<ParamKind> = []
+    for set in classify_sets(program, decls, params, types) {
+        out.push(if set.is_some() { ParamKind.Set } else { ParamKind.Type })
+    }
+    out
+}
+
+/// Decides like [[emela.types.classify_params]], returning the set kind (error or effect set)
+/// for sets. A type parameter written in both is given the kind found first.
+pub fn classify_sets(program: emela.resolve.hir.Program, decls: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>>, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId]) -> Vec<Option<SetKind>> {
+    classify_fn_sets(program, decls, params, types, .None)
+}
+
+/// Decides like [[emela.types.classify_sets]], also counting the set type arguments of built-in
+/// effects in a fn's own `uses` clause (the `E` and `R` of
+/// `fn crawl[E, R](tasks: use TaskGroup[E, R]) -> ()`, `[task.group]`).
+pub fn classify_fn_sets(program: emela.resolve.hir.Program, decls: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>>, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId], uses: Option<emela.resolve.hir.EffectSet>) -> Vec<Option<SetKind>> {
+    let marks = Marks.new(params.len())
+    for ty in types {
+        mark_params(program, decls, params, ty, mut marks)
+    }
+    if uses is .Some(u) {
+        for item in u.items {
+            let .Def(effect) = item.res else {
+                continue
+            }
+            let .Some(sets) = decls.get_view(effect) else {
+                continue
+            }
+            for j in 0..item.args.len() {
+                if (sets.get_cloned(j) ?? .None) is .Some(kind) {
+                    mark_set_arg(program, params, kind, item.args[j], mut marks)
+                }
+            }
+        }
+    }
+    let out: Vec<Option<SetKind>> = []
+    for i in 0..params.len() {
+        out.push(if marks.in_type[i] { .None } else { marks.in_set[i] })
+    }
+    out
+}
+
+/// For each of `params`, whether it is written in `types` as an ordinary type, and the kind of
+/// set it is written as, if any ([[emela.types.classify_sets]] keeps only the second when the
+/// first is false).
+pub fn mark_all(program: emela.resolve.hir.Program, decls: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>>, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId]) -> Vec<(bool, Option<SetKind>)> {
+    let marks = Marks.new(params.len())
+    for ty in types {
+        mark_params(program, decls, params, ty, mut marks)
+    }
+    let out: Vec<(bool, Option<SetKind>)> = []
+    for i in 0..params.len() {
+        out.push((marks.in_type[i], marks.in_set[i]))
+    }
+    out
+}
+
+pub struct Marks {
+    priv in_type: Vec<bool>
+    priv in_set: Vec<Option<SetKind>>
+}
+
+priv fn Marks.new(n: u64) -> Marks {
+    let in_type: Vec<bool> = []
+    let in_set: Vec<Option<SetKind>> = []
+    for _ in 0..n {
+        in_type.push(false)
+        in_set.push(.None)
+    }
+    Marks { in_type, in_set }
+}
+
+priv fn Marks.set(mut m: Marks, i: u64, kind: SetKind) {
+    if m.in_set[i].is_none() {
+        m.in_set[i] = .Some(kind)
+    }
+}
+
+/// The index of the type parameter that `res` names among `params`.
+priv fn param_position(params: [emela.resolve.hir.DefId], res: emela.resolve.hir.Res) -> Option<u64> {
+    let .Def(def) = res else {
+        return .None
+    }
+    for i in 0..params.len() {
+        if params[i] == def {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn mark_params(program: emela.resolve.hir.Program, decls: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>>, params: [emela.resolve.hir.DefId], ty: emela.resolve.hir.TypeId, mut marks: Marks) {
+    match program.ty(ty).kind {
+        .Path { res, args } => {
+            if param_position(params, res) is .Some(i) {
+                marks.in_type[i] = true
+            }
+            if args.is_empty() {
+                return
+            }
+            for j in 0..args.len() {
+                let a = args[j]
+                // A type parameter written as a set type argument is a set.
+                let kind: Option<SetKind> = match res {
+                    .Def(def) => match decls.get_view(def) {
+                        .Some(s) => s.get_cloned(j) ?? .None
+                        .None => .None
+                    }
+                    _ => .None
+                }
+                if kind is .Some(k) && program.ty(a).kind is .Path { res: inner, args: inner_args } && inner_args.is_empty() && param_position(params, inner) is .Some(i) {
+                    marks.set(i, k)
+                    continue
+                }
+                mark_params(program, decls, params, a, mut marks)
+            }
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                mark_params(program, decls, params, e, mut marks)
+            }
+        }
+        .Fn { params: fn_params, ret, fails, uses } => {
+            for p in fn_params {
+                mark_params(program, decls, params, p, mut marks)
+            }
+            if ret is .Some(r) {
+                mark_params(program, decls, params, r, mut marks)
+            }
+            if fails is .Some(f) {
+                for (res, _) in f.items {
+                    if param_position(params, res) is .Some(i) {
+                        marks.set(i, .Errors)
+                    }
+                }
+            }
+            if uses is .Some(u) {
+                for item in u.items {
+                    mark_effect(program, decls, params, item, mut marks)
+                }
+            }
+        }
+        .ErrorSet(set) => {
+            for (res, _) in set.items {
+                if param_position(params, res) is .Some(i) {
+                    marks.set(i, .Errors)
+                }
+            }
+        }
+        .EffectSet(set) => {
+            for item in set.items {
+                mark_effect(program, decls, params, item, mut marks)
+            }
+        }
+        .Cap(effects) => {
+            for effect in effects {
+                mark_effect(program, decls, params, effect, mut marks)
+            }
+        }
+        .SelfType | .Unit | .Missing => {}
+    }
+}
+
+/// Elements of an effect set. A type parameter itself is a set; an effect's type arguments (the
+/// `S` of `State[S]`, spec 8.1) are ordinary types, except at the set type parameters of a
+/// built-in effect (the `E` and `R` of `TaskGroup[E, R]`).
+pub fn mark_effect(program: emela.resolve.hir.Program, decls: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>>, params: [emela.resolve.hir.DefId], item: emela.resolve.hir.EffectRef, mut marks: Marks) {
+    if param_position(params, item.res) is .Some(i) {
+        marks.set(i, .Effects)
+    }
+    for j in 0..item.args.len() {
+        let a = item.args[j]
+        let kind: Option<SetKind> = match item.res {
+            .Def(def) => match decls.get_view(def) {
+                .Some(s) => s.get_cloned(j) ?? .None
+                .None => .None
+            }
+            _ => .None
+        }
+        if kind is .Some(k) {
+            mark_set_arg(program, params, k, a, mut marks)
+            continue
+        }
+        mark_params(program, decls, params, a, mut marks)
+    }
+}
+
+/// Type parameters written in a set type argument of a built-in effect (`TaskGroup[E, R]`,
+/// `TaskGroup[E | Timeout, { R, Log }]`) are sets of that kind.
+priv fn mark_set_arg(program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], kind: SetKind, arg: emela.resolve.hir.TypeId, mut marks: Marks) {
+    match program.ty(arg).kind {
+        .Path { res, args } if args.is_empty() => {
+            if param_position(params, res) is .Some(i) {
+                marks.set(i, kind)
+            }
+        }
+        .ErrorSet(set) => {
+            for (res, _) in set.items {
+                if param_position(params, res) is .Some(i) {
+                    marks.set(i, kind)
+                }
+            }
+        }
+        .EffectSet(set) => {
+            for item in set.items {
+                if param_position(params, item.res) is .Some(i) {
+                    marks.set(i, kind)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Decides the set kinds of type and enum type parameters. Starts from field types; a parameter
+/// passed as a set type argument of a named type (`type Server[E](h: Handler[E, {}])`) is a set
+/// too, so this repeats until nothing changes.
+priv fn decl_sets(program: emela.resolve.hir.Program) -> emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>> {
+    let decls: Vec<(emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>, Vec<emela.resolve.hir.TypeId>)> = []
+    for def in program.defs.ids() {
+        let kind = program.def(def).kind
+        if kind == .Type || kind == .Enum {
+            decls.push((def, type_param_defs(program, def), field_types(program, def)))
+        }
+    }
+    let sets: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<SetKind>>> = emela.resolve.ArenaMap.new()
+    // Built-in effects decide the kinds of their type parameters from the signatures of their
+    // operations and handler members, like the field types of a type (`TaskGroup[E, R]`,
+    // `[task.group]`). Other effects take ordinary types only (E4009, `[effect.decl]`).
+    for def in program.defs.ids() {
+        if !is_intrinsic_effect(program, def) {
+            continue
+        }
+        let params = type_param_defs(program, def)
+        let types = effect_param_types(program, def)
+        let kinds = classify_sets(program, sets, params, types)
+        sets.insert(def, kinds)
+    }
+    loop {
+        let changed = false
+        for (def, params, types) in decls {
+            let kinds = classify_sets(program, sets, params, types)
+            let same = match sets.get_view(def) {
+                .Some(old) => same_kinds(old.view_of(), kinds)
+                .None => false
+            }
+            if !same {
+                sets.insert(def, kinds)
+                changed = true
+            }
+        }
+        if !changed {
+            break
+        }
+    }
+    // Built-in handlers decide them from the effects they implement and the parameters of their
+    // init (`Group[E, R]: TaskGroup[E, R]`, `[task.group]`). They are the only handlers with set
+    // type parameters.
+    for def in program.defs.ids() {
+        let .Some(.Handler(h)) = program.item(def) else {
+            continue
+        }
+        if !h.is_intrinsic || h.type_params.is_empty() || h.effects.is_empty() {
+            continue
+        }
+        let span = h.effects[0].span
+        let params: Vec<emela.resolve.hir.DefId> = []
+        for tp in h.type_params {
+            params.push(tp.def)
+        }
+        let effects = emela.resolve.hir.EffectSet { items: h.effects.clone(), span }
+        let types: Vec<emela.resolve.hir.TypeId> = []
+        for f in h.fields {
+            types.push(f.ty)
+        }
+        for p in h.init_params {
+            if p.ty is .Some(ty) {
+                types.push(ty)
+            }
+        }
+        let kinds = classify_fn_sets(program, sets, params, types, .Some(effects))
+        let any = false
+        for k in kinds {
+            if k.is_some() {
+                any = true
+            }
+        }
+        if any {
+            sets.insert(def, kinds)
+        }
+    }
+    sets
+}
+
+priv fn same_kinds(a: [Option<SetKind>], b: [Option<SetKind>]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// The type expressions of an effect where its type parameters are written (`[effect.decl]`):
+/// the parameter and return types of its operations, the parameter types of its handler
+/// members, and the type arguments of the effects after the `:` of its handler members. The
+/// kind of each type parameter is decided from all of them together
+/// ([[emela.types.TyTable.effect_param_kinds]]).
+priv fn effect_param_types(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.TypeId> {
+    let types: Vec<emela.resolve.hir.TypeId> = []
+    let .Some(.Effect(e)) = program.item(effect) else {
+        return types
+    }
+    let defs: Vec<emela.resolve.hir.DefId> = e.ops.clone()
+    for m in e.members {
+        defs.push(m)
+    }
+    for def in defs {
+        match program.item(def) {
+            .Some(.Op(o)) => {
+                for p in o.sig.params {
+                    if p.ty is .Some(ty) {
+                        types.push(ty)
+                    }
+                }
+                if o.sig.ret is .Some(r) {
+                    types.push(r)
+                }
+            }
+            .Some(.Member(m)) => {
+                for p in m.sig.params {
+                    if p.ty is .Some(ty) {
+                        types.push(ty)
+                    }
+                }
+                for f in m.effects {
+                    for a in f.args {
+                        types.push(a)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    types
+}
+
+/// Visits the declarations that the fields of `def` refer to before `def`, then adds `def` to
+/// `order`. `state` is false while a declaration is being visited, true once added.
+priv fn visit_decl(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, mut state: Map<emela.resolve.hir.DefId, bool>, mut order: Vec<emela.resolve.hir.DefId>) {
+    if state.contains(def) {
+        return
+    }
+    state.insert(def, false)
+    let refs: Vec<emela.resolve.hir.DefId> = []
+    for (_, _, ty) in decl_fields(program, def) {
+        type_refs(program, ty, mut refs)
+    }
+    for r in refs {
+        let kind = program.def(r).kind
+        if kind == .Type || kind == .Enum || kind == .Error {
+            visit_decl(program, r, mut state, mut order)
+        }
+    }
+    state.insert(def, true)
+    order.push(def)
+}
+
+/// The declarations named in the type expression `ty`.
+priv fn type_refs(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeId, mut out: Vec<emela.resolve.hir.DefId>) {
+    match program.ty(ty).kind {
+        .Path { res, args } => {
+            if res is .Def(d) {
+                out.push(d)
+            }
+            for a in args {
+                type_refs(program, a, mut out)
+            }
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                type_refs(program, e, mut out)
+            }
+        }
+        .Fn { params, ret, .. } => {
+            for p in params {
+                type_refs(program, p, mut out)
+            }
+            if ret is .Some(r) {
+                type_refs(program, r, mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The fields of the constructors of a type, enum or error, with their constructor (the error
+/// itself for an error) and their names (the index for an unnamed one).
+priv fn decl_fields(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Vec<(emela.resolve.hir.DefId, str, emela.resolve.hir.TypeId)> {
+    let out: Vec<(emela.resolve.hir.DefId, str, emela.resolve.hir.TypeId)> = []
+    match program.item(def) {
+        .Some(.Type(t)) => {
+            if t.ctor is .Some(c) {
+                ctor_fields_into(program, c, mut out)
+            }
+        }
+        .Some(.Enum(e)) => {
+            for v in e.variants {
+                ctor_fields_into(program, v, mut out)
+            }
+        }
+        .Some(.Error(e)) => fields_into(def, e.fields, mut out)
+        .Some(.Handler(h)) => {
+            if h.ctor is .Some(c) {
+                ctor_fields_into(program, c, mut out)
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn ctor_fields_into(program: emela.resolve.hir.Program, ctor: emela.resolve.hir.DefId, mut out: Vec<(emela.resolve.hir.DefId, str, emela.resolve.hir.TypeId)>) {
+    if program.item(ctor) is .Some(.Ctor(c)) {
+        fields_into(ctor, c.fields, mut out)
+    }
+}
+
+priv fn fields_into(ctor: emela.resolve.hir.DefId, fields: emela.resolve.hir.Fields, mut out: Vec<(emela.resolve.hir.DefId, str, emela.resolve.hir.TypeId)>) {
+    match fields {
+        .None => {}
+        .Positional(tys) => {
+            for i in 0..tys.len() {
+                out.push((ctor, "$i", tys[i]))
+            }
+        }
+        .Named(fs) => {
+            for f in fs {
+                out.push((ctor, f.name.clone(), f.ty))
+            }
+        }
+    }
+}
+
+/// The field type expressions of a type or enum's constructors.
+priv fn field_types(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.TypeId> {
+    let out: Vec<emela.resolve.hir.TypeId> = []
+    let ctors: Vec<emela.resolve.hir.DefId> = []
+    match program.item(def) {
+        .Some(.Type(t)) => {
+            if t.ctor is .Some(c) {
+                ctors.push(c)
+            }
+        }
+        .Some(.Enum(e)) => {
+            for v in e.variants {
+                ctors.push(v)
+            }
+        }
+        _ => {}
+    }
+    for c in ctors {
+        if program.item(c) is .Some(.Ctor(ci)) {
+            match ci.fields {
+                .None => {}
+                .Positional(tys) => {
+                    for ty in tys {
+                        out.push(ty)
+                    }
+                }
+                .Named(fs) => {
+                    for f in fs {
+                        out.push(f.ty)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether the type expression contains a function type with `fails` omitted. If the return
+/// type does, its E is inferred from the body (spec 9.2).
+pub fn has_omitted_fails(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeId) -> bool {
+    has_omitted(program, ty, false)
+}
+
+/// Whether the type expression contains a function type with `uses` omitted. If the return type
+/// does, its R is inferred from the body (spec 9.2).
+pub fn has_omitted_uses(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeId) -> bool {
+    has_omitted(program, ty, true)
+}
+
+/// [[emela.types.has_omitted_fails]] (`uses` false) and [[emela.types.has_omitted_uses]]
+/// (`uses` true), which are two copies of one walk in the Rust code.
+priv fn has_omitted(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeId, uses: bool) -> bool {
+    match program.ty(ty).kind {
+        .Path { args, .. } => {
+            for a in args {
+                if has_omitted(program, a, uses) {
+                    return true
+                }
+            }
+            false
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                if has_omitted(program, e, uses) {
+                    return true
+                }
+            }
+            false
+        }
+        .Cap(effects) => {
+            for e in effects {
+                for a in e.args {
+                    if has_omitted(program, a, uses) {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        .Fn { params, ret, fails, uses: written_uses } => {
+            if (uses && written_uses.is_none()) || (!uses && fails.is_none()) {
+                return true
+            }
+            for p in params {
+                if has_omitted(program, p, uses) {
+                    return true
+                }
+            }
+            match ret {
+                .Some(r) => has_omitted(program, r, uses)
+                .None => false
+            }
+        }
+        .SelfType | .Unit | .Missing | .ErrorSet(_) | .EffectSet(_) => false
+    }
+}
+
+/// The element of the `i`-th capability set quantified at a function type, for a capability
+/// type of `effects` (`[type.rules]`).
+pub fn quant_elem(i: u32, effects: [Tag]) -> RowElem {
+    .Cap(CapElem { id: .Quant(i), name: "any", tag: effects[0].clone() })
+}
+
+/// The quantified sets in `ty`, outside the function types inside it, which bind their own.
+priv fn collect_quant(ty: Ty, mut out: Vec<RowElem>) {
+    match ty {
+        .Fn(_) => return
+        .Cap(_, caps) | .Set(.Caps, caps) => {
+            for e in caps.elems() {
+                if e is .Cap(c) && c.id is .Quant(_) && !out.contains(e) {
+                    out.push(e.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    for child in ty.children() {
+        collect_quant(child, mut out)
+    }
+}
