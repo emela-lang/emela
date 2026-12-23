@@ -30,7 +30,7 @@ pub fn check_program_with(program: emela.resolve.hir.Program, options: CheckOpti
     let builtins = Builtins.new(program)
     let diags: Vec<Diagnostic> = []
     let sigs = Signatures.collect_with_builtins(program, ty_table, builtins, mut diags)
-    let traits = traits_collect(program, ty_table, mut sigs, mut diags)
+    let traits = collect(program, ty_table, mut sigs, mut diags)
     const_cycle_check(program, mut diags)
 
     let types = ProgramTypes { ty_table, sigs: Signatures.new(), traits, diags }
@@ -52,7 +52,7 @@ pub fn check_program_with(program: emela.resolve.hir.Program, options: CheckOpti
         for def in group {
             infer.infer_def(def)
         }
-        let body = BodyInfer.finish(move infer)
+        let body = infer.finish()
         let inferred = std.mem.replace(mut body.inferred, [])
         for (def, sig) in move inferred {
             sigs.insert(def, sig)

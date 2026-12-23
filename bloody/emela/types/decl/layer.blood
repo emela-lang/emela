@@ -227,7 +227,7 @@ pub fn handler_tags(sigs: Signatures, ty_table: TyTable, handler: emela.resolve.
     let own = sigs.handler_effects(handler)
     let n = handler_arity(ty_table, handler)
     if n == 0 {
-        return own.to_vec()
+        return own
     }
     let actual: Vec<Ty> = []
     if args.len() == n {
@@ -700,21 +700,11 @@ priv fn by_tag(program: emela.resolve.hir.Program, sigs: Signatures, ty_table: T
     if program.defs.at_view(by).kind != emela.resolve.hir.DefKind.Effect {
         return .None
     }
-    let no_params: Vec<emela.resolve.hir.DefId> = []
-    let no_kinds: Vec<ParamKind> = []
-    let scope = Scope {
-        params: no_params.view_of()
-        kinds: no_kinds.view_of()
-        omitted: .Empty
-        sets: false
-        self_ty: .None
-        result_caps: .None
-        quant: .None
-    }
+    let scope = Scope.empty()
     let .Some(tag) = ty_table.effect_tag(program, scope, by, args, .None, .None, mut diags) else {
         return .None
     }
-    let provided = sigs.base_of(tag).to_owned()
+    let provided = sigs.base_of(tag)
     let provides: Vec<Tag> = [provided]
     .Some((Supplier.Effect(tag), provides))
 }
