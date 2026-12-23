@@ -1,0 +1,430 @@
+/// Types, effect and error sets, and the paths of type positions and of the left of `.`.
+namespace emela.resolve.resolve
+
+pub fn Lower.lower_type(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.TypeId {
+    let range = node.text_range(t)
+    let type_arg = std.mem.replace(mut lw.type_arg, false)
+    let kind: emela.resolve.hir.TypeKind = match node.kind(t) {
+        .PathType => {
+            let res: emela.resolve.hir.Res = match emela.syntax.ast.child_of_kind(node, t, .Path) {
+                .Some(p) => {
+                    lw.type_arg = type_arg
+                    let res = lw.resolve_type_ns(t, emela.syntax.ast.Path { syntax: p }, .Type)
+                    lw.type_arg = false
+                    res
+                }
+                .None => .Err
+            }
+            let args: Vec<emela.resolve.hir.TypeId> = []
+            if emela.syntax.ast.child_of_kind(node, t, .TypeArgList) is .Some(list) {
+                for c in list.children(t) {
+                    lw.type_arg = true
+                    args.push(lw.lower_type(t, c))
+                }
+            }
+            .Path { res, args }
+        }
+        .TypeVar => .Path { res: lw.type_var(t, node), args: [] }
+        .SelfType => {
+            if lw.self_type {
+                .SelfType
+            } else {
+                lw.error(range, .SelfOutside { self_type: true })
+                .Missing
+            }
+        }
+        // The parentheses of `(fn(A) -> B)` do not change the type.
+        .ParenType => {
+            if node.first_child(t) is .Some(inner) {
+                return lw.lower_type(t, inner)
+            }
+            .Missing
+        }
+        .UnitType => .Unit
+        // A set in a type argument position (spec 9.2). The parser creates these only there.
+        .ErrorSet => .ErrorSet(emela.resolve.hir.ErrorSet { items: lw.set_node_items(t, node, .Error), span: lw.span(range) })
+        .EffectSet => .EffectSet(emela.resolve.hir.EffectSet { items: lw.effect_set_items(t, node), span: lw.span(range) })
+        .TupleType => {
+            let items: Vec<emela.resolve.hir.TypeId> = []
+            for c in node.children(t) {
+                items.push(lw.lower_type(t, c))
+            }
+            .Tuple(items)
+        }
+        .FnType => {
+            let params: Vec<emela.resolve.hir.TypeId> = []
+            if emela.syntax.ast.child_of_kind(node, t, .ParamTypeList) is .Some(list) {
+                for c in list.children(t) {
+                    params.push(lw.lower_type(t, c))
+                }
+            }
+            let ret: Option<emela.resolve.hir.TypeId> = .None
+            if emela.syntax.ast.child_of_kind(node, t, .RetType) is .Some(n) {
+                if n.first_child(t) is .Some(ty) {
+                    ret = .Some(lw.lower_type(t, ty))
+                }
+            }
+            let fails: Option<emela.resolve.hir.ErrorSet> = match emela.syntax.ast.child_of_kind(node, t, .FailsClause) {
+                .Some(c) => .Some(lw.error_set(t, c))
+                .None => .None
+            }
+            let uses: Option<emela.resolve.hir.EffectSet> = match emela.syntax.ast.child_of_kind(node, t, .UsesClause) {
+                .Some(c) => .Some(lw.effect_set(t, c))
+                .None => .None
+            }
+            .Fn { params, ret, fails, uses }
+        }
+        // `use E1 + ... + En` (`[effect.use]`). Each effect item is read as in an effect set.
+        .CapType => {
+            let effects = lw.effect_set_items(t, node)
+            let vars: Vec<emela.syntax.SyntaxNode> = []
+            for c in node.children(t) {
+                if c.kind(t) == .TypeVar {
+                    vars.push(c)
+                }
+            }
+            let ok = !effects.is_empty()
+            for effect in effects {
+                if effect.res is .Def(def) && lw.r.def_kind(def) == .TypeParam {
+                    let name = lw.r.def_name(def)
+                    let at = range
+                    for v in vars {
+                        if v.text_range(t).contains_range(effect.span.range) {
+                            at = v.text_range(t)
+                            break
+                        }
+                    }
+                    lw.error(at, .WrongKind { name, expected: .Effect, found: emela.resolve.hir.DefKind.TypeParam.describe() })
+                    ok = false
+                }
+            }
+            if ok { .Cap(effects) } else { .Missing }
+        }
+        _ => .Missing
+    }
+    lw.alloc_type(kind, range)
+}
+
+/// Uppercase names in type positions. Only type parameters are looked up.
+pub fn Lower.type_var(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.Res {
+    let .Some(token) = child_token(t, node, .UpperName) else {
+        return .Err
+    }
+    let (name, range) = token_name(t, token)
+    if lw.lookup_type_param(name) is .Some(def) {
+        lw.refer(range, .Def(def))
+        return .Def(def)
+    }
+    if lw.ignored_type_params.contains(name) {
+        return .Err
+    }
+    let candidates: Vec<str> = []
+    for scope in lw.type_params {
+        for k in scope.keys() {
+            candidates.push(k.clone())
+        }
+    }
+    let suggestion = emela.resolve.best_match(name, candidates)
+    lw.error(range, .UndefinedName { name, expected: .TypeParam, suggestion })
+    .Err
+}
+
+/// The ERROR_SET inside a `FAILS_CLAUSE`.
+pub fn Lower.error_set(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxNode) -> emela.resolve.hir.ErrorSet {
+    let items = lw.set_items(t, clause, .Error)
+    emela.resolve.hir.ErrorSet { items, span: lw.span(clause.text_range(t)) }
+}
+
+pub fn Lower.effect_set(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxNode) -> emela.resolve.hir.EffectSet {
+    let items: Vec<emela.resolve.hir.EffectRef> = match emela.syntax.ast.child_of_kind(clause, t, .EffectSet) {
+        .Some(set) => lw.effect_set_items(t, set)
+        .None => []
+    }
+    emela.resolve.hir.EffectSet { items, span: lw.span(clause.text_range(t)) }
+}
+
+/// Elements of an EFFECT_SET. An effect with type arguments (`State[Int]`, spec 8.1) is a
+/// PATH_TYPE.
+priv fn Lower.effect_set_items(mut lw: Lower, t: cst.Tree, set: emela.syntax.SyntaxNode) -> Vec<emela.resolve.hir.EffectRef> {
+    let out: Vec<emela.resolve.hir.EffectRef> = []
+    for n in set.children(t) {
+        let res: emela.resolve.hir.Res = .Err
+        let args: Vec<emela.resolve.hir.TypeId> = []
+        match n.kind(t) {
+            .Path => res = lw.resolve_type_ns(t, emela.syntax.ast.Path { syntax: n }, .Effect)
+            .PathType => {
+                let .Some(path) = emela.syntax.ast.child_of_kind(n, t, .Path) else {
+                    continue
+                }
+                res = lw.resolve_type_ns(t, emela.syntax.ast.Path { syntax: path }, .Effect)
+                args = lw.type_arg_list(t, emela.syntax.ast.child_of_kind(n, t, .TypeArgList))
+            }
+            .TypeVar => res = lw.type_var(t, n)
+            _ => continue
+        }
+        out.push(emela.resolve.hir.EffectRef { res, args, span: lw.span(n.text_range(t)) })
+    }
+    out
+}
+
+/// Types in a TYPE_ARG_LIST. Empty if there is no list.
+pub fn Lower.type_arg_list(mut lw: Lower, t: cst.Tree, list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeId> {
+    let .Some(list) = list else {
+        return []
+    }
+    let out: Vec<emela.resolve.hir.TypeId> = []
+    for c in list.children(t) {
+        out.push(lw.lower_type(t, c))
+    }
+    out
+}
+
+priv fn Lower.set_items(mut lw: Lower, t: cst.Tree, clause: emela.syntax.SyntaxNode, expected: emela.resolve.Expected) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
+    for n in clause.children(t) {
+        if n.kind(t) is .ErrorSet | .EffectSet {
+            return lw.set_node_items(t, n, expected)
+        }
+    }
+    []
+}
+
+/// Elements of an ERROR_SET or EFFECT_SET.
+priv fn Lower.set_node_items(mut lw: Lower, t: cst.Tree, set: emela.syntax.SyntaxNode, expected: emela.resolve.Expected) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
+    let out: Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> = []
+    for n in set.children(t) {
+        let res: emela.resolve.hir.Res = match n.kind(t) {
+            .Path => lw.resolve_type_ns(t, emela.syntax.ast.Path { syntax: n }, expected)
+            .TypeVar => lw.type_var(t, n)
+            _ => continue
+        }
+        out.push((res, lw.span(n.text_range(t))))
+    }
+    out
+}
+
+/// Looks up a path in the type namespace and checks its kind. A single segment is looked up
+/// as a type parameter, then a module definition, then the Prelude; `A.B` is the pub type of
+/// module `A`.
+///
+/// In a type argument of a named type an effect also fits `Expected.Type`: which arguments
+/// take a set is known only to type inference, which reports E2110 for the others.
+pub fn Lower.resolve_type_ns(mut lw: Lower, t: cst.Tree, path: emela.syntax.ast.Path, expected: emela.resolve.Expected) -> emela.resolve.hir.Res {
+    let segments = path.segments(t)
+    if segments.is_empty() {
+        return .Err
+    }
+    let last = segments[segments.len() - 1]
+    let prefix = segments.slice(0, segments.len() - 1)
+    let (name, range) = token_name(t, last)
+    let def: emela.resolve.hir.DefId = if prefix.is_empty() {
+        let found: Option<emela.resolve.hir.DefId> = lw.lookup_type_param(name)
+        if found.is_none() {
+            found = lw.r.lookup(lw.module, .Type, name)
+        }
+        if found.is_none() {
+            found = lw.r.builtin_eponymous_type(lw.module, name)
+        }
+        match found {
+            .Some(d) => d
+            .None => {
+                lw.undefined_type(name, range, expected)
+                return .Err
+            }
+        }
+    } else {
+        let .Some(left) = lw.resolve_prefix(t, prefix) else {
+            return .Err
+        }
+        match lw.member_of_left(left, .Type, name, range) {
+            .Some(d) => d
+            .None => return .Err
+        }
+    }
+    // A built-in handler with the name of its effect is named where a handler is expected
+    // (`[module.resolution]`).
+    if expected is .WithItem | .HandlerOrLayer | .HandlerOrEffect {
+        def = lw.r.program.twin_handler(def) ?? def
+    }
+    let kind = lw.r.def_kind(def)
+    let fits = match expected {
+        .Type => (kind is .Type | .Enum | .Error | .BuiltinType | .TypeParam) || (lw.type_arg && kind == .Effect)
+        .Effect => kind is .Effect | .TypeParam
+        .Error => kind is .Error | .TypeParam
+        // Handlers, layers, and handler members (`E.M(...)`) are allowed in a layer
+        // (`[effect.layer]`).
+        .HandlerOrLayer => kind is .Handler | .Layer | .Member
+        .WithItem => kind is .Handler | .Layer | .Effect | .Member
+        .Label => kind == .Effect
+        // A handler member opens a handler to plug into the label (`[effect.label]`).
+        .HandlerOrEffect => kind is .Handler | .Effect | .Member
+        .Trait => kind == .Trait
+        _ => true
+    }
+    // `use X` cannot take type arguments.
+    let fits2 = fits && !(expected == .Effect && kind == .TypeParam && path_in_use_expr(t, path))
+    if !fits2 && expected == .Type && kind == .Effect {
+        lw.error(range, .EffectAsType { name })
+        return .Err
+    }
+    if !fits2 {
+        lw.error(range, .WrongKind { name, expected, found: kind.describe() })
+        return .Err
+    }
+    lw.refer(range, .Def(def))
+    .Def(def)
+}
+
+priv fn Lower.undefined_type(mut lw: Lower, name: str, range: cst.TextRange, expected: emela.resolve.Expected) {
+    // A module name in a type position (the `Email` of spec 4.4).
+    if lw.r.module_in_scope(lw.module, name) {
+        lw.error(range, .WrongKind { name: name.clone(), expected, found: "module" })
+        return
+    }
+    let candidates = lw.r.candidates(lw.module, .Type)
+    for scope in lw.type_params {
+        for k in scope.keys() {
+            candidates.push(k.clone())
+        }
+    }
+    let suggestion = emela.resolve.best_match(name, candidates)
+    lw.error(range, .UndefinedName { name: name.clone(), expected, suggestion })
+}
+
+/// The `A.B` of `A.B.f`. The first segment is looked up as left of `.`, the rest as traits
+/// inside the module.
+pub fn Lower.resolve_prefix(mut lw: Lower, t: cst.Tree, prefix: Vec<emela.syntax.SyntaxToken>) -> Option<DotLeft> {
+    if prefix.is_empty() {
+        return .None
+    }
+    let (name, range) = token_name(t, prefix[0])
+    let .Some(left) = lw.r.lookup_dot_left(lw.module, name, range) else {
+        return .None
+    }
+    match left {
+        .Module(.Source(m)) => lw.refer(range, .Module(m))
+        .Module(.Builtin(_)) => {}
+        .Trait(d) => lw.refer(range, .Def(d))
+        .Effect(d, _) => lw.refer(range, .Def(d))
+        .Enum(d, _) => lw.refer(range, .Def(d))
+        .ModuleOrEffect(_, _, _) => {}
+    }
+    for i in 1..prefix.len() {
+        let (name, range) = token_name(t, prefix[i])
+        let .Some(def) = lw.member_of_left(left, .Type, name, range) else {
+            return .None
+        }
+        // The enum of `Lexer.Token.Word` (`[module.resolution]`).
+        let kind = lw.r.def_kind(def)
+        if !(kind is .Trait | .Effect | .Enum) {
+            lw.error(range, .WrongKind { name, expected: .ModuleOrTrait, found: kind.describe() })
+            return .None
+        }
+        lw.refer(range, .Def(def))
+        left = lw.r.dot_left_def(def, range)
+    }
+    .Some(left)
+}
+
+/// A name inside the left of `.`: a pub definition in namespace `ns` for a module, a function
+/// for a trait.
+pub fn Lower.member_of_left(mut lw: Lower, left: DotLeft, ns: Ns, name: str, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+    match left {
+        .Module(m) => lw.r.module_member(lw.module, m, ns, name, range)
+        .ModuleOrEffect(m, e, effect_range) => {
+            let member: Option<emela.resolve.hir.DefId> = .None
+            if ns != Ns.Value {
+                if lw.r.member(e, name) is .Some(d) && lw.r.def_kind(d) == .Member {
+                    member = .Some(d)
+                }
+            }
+            match member {
+                .Some(def) => {
+                    lw.refer(effect_range, .Def(e))
+                    .Some(def)
+                }
+                .None => {
+                    if m is .Source(id) {
+                        lw.refer(effect_range, .Module(id))
+                    }
+                    lw.r.module_member(lw.module, m, ns, name, range)
+                }
+            }
+        }
+        .Trait(tr) => {
+            let found: Option<emela.resolve.hir.DefId> = if ns == Ns.Value { lw.r.member(tr, name) } else { .None }
+            if found.is_none() {
+                let owner = lw.r.def_name(tr)
+                let suggestion = emela.resolve.best_match(name, lw.r.member_names(tr))
+                lw.error(range, .UndefinedMember { name: name.clone(), owner, owner_kind: "trait", suggestion })
+            }
+            found
+        }
+        // Only variants are named on an enum (`Kind.Whitespace`, `[data.enum]`); anything
+        // else after it is the enum written where a module or a trait is expected (E2106).
+        .Enum(e, enum_range) => {
+            if ns != Ns.Ctor {
+                let ename = lw.r.def_name(e)
+                lw.error(enum_range, .WrongKind { name: ename, expected: .ModuleOrTrait, found: emela.resolve.hir.DefKind.Enum.describe() })
+                return .None
+            }
+            let found: Option<emela.resolve.hir.DefId> = match lw.r.variant(e, name) {
+                .Some(v) => if lw.r.hidden_experimental(lw.module, v) { .None } else { .Some(v) }
+                .None => .None
+            }
+            if found.is_none() {
+                let owner = lw.r.def_name(e)
+                let suggestion = emela.resolve.best_match(name, lw.r.variant_names(e))
+                lw.error(range, .UndefinedMember { name: name.clone(), owner, owner_kind: "enum", suggestion })
+            }
+            found
+        }
+        // Only handler members are named on an effect (`Files.Open`); its operations are
+        // called through a capability (`[effect.use]`).
+        .Effect(e, effect_range) => {
+            if ns == Ns.Value {
+                let ename = lw.r.def_name(e)
+                lw.error(effect_range, .WrongKind { name: ename, expected: .ModuleOrTrait, found: emela.resolve.hir.DefKind.Effect.describe() })
+                return .None
+            }
+            // A label has the handler members of its base (`[effect.label]`).
+            let owner = lw.r.program.label_base(e) ?? e
+            let found: Option<emela.resolve.hir.DefId> = match lw.r.member(owner, name) {
+                .Some(d) => if lw.r.def_kind(d) == .Member { .Some(d) } else { .None }
+                .None => .None
+            }
+            if found.is_some() && owner != e {
+                lw.member_label = .Some(e)
+            }
+            if found.is_none() {
+                let owner_name = lw.r.def_name(e)
+                let names: Vec<str> = []
+                for d in lw.r.members_of(owner) {
+                    if lw.r.def_kind(d) == .Member {
+                        names.push(lw.r.def_name(d))
+                    }
+                }
+                let suggestion = emela.resolve.best_match(name, names)
+                lw.error(range, .UndefinedMember { name: name.clone(), owner: owner_name, owner_kind: "effect", suggestion })
+            }
+            found
+        }
+    }
+}
+
+/// Whether the path names the effect of `use X` or of the type `use X` (CAP_TYPE, with or without
+/// type arguments). Neither takes a type parameter (`[effect.use]`).
+priv fn path_in_use_expr(t: cst.Tree, path: emela.syntax.ast.Path) -> bool {
+    let .Some(parent) = path.syntax.parent(t) else {
+        return false
+    }
+    match parent.kind(t) {
+        .UseExpr | .CapType => true
+        .PathType => {
+            match parent.parent(t) {
+                .Some(p) => p.kind(t) == .CapType
+                .None => false
+            }
+        }
+        _ => false
+    }
+}

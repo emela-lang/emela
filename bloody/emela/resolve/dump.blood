@@ -1,0 +1,760 @@
+/// Prints the HIR in a readable form, for snapshot tests that check where names resolve to.
+///
+/// - Source definitions are `Module.name` (`Module.Parent.name` for variants, operations, type
+///   parameters and the like)
+/// - Prelude definitions are the bare name (`Int`, `Some`)
+/// - Built-in module definitions are `@Module.name`
+/// - Locals are `name#n`, numbered in order of first appearance in the dump
+/// - Unresolved names are `<error>`
+namespace emela.resolve
+
+pub fn dump_module(program: emela.resolve.hir.Program, modules: ModuleMap, module: ModuleId) -> str {
+    let d = Dumper { out: "", locals: Map.new(), indent: 0 }
+    if program.modules.get_view(module) is .Some(items) {
+        for i in 0..items.items.len() {
+            d.item(program, modules, items.items[i])
+        }
+    }
+    move d.out
+}
+
+priv struct Dumper {
+    out: str
+    locals: Map<emela.resolve.hir.LocalId, u64>
+    /// Added to the depth of every line, for inner handlers.
+    indent: u64
+}
+
+priv fn Dumper.line(mut d: Dumper, depth: u64, text: str) {
+    for _ in 0..depth + d.indent {
+        d.out.push("  ")
+    }
+    d.out.push(text)
+    d.out.push("\n")
+}
+
+priv fn def_path(p: emela.resolve.hir.Program, modules: ModuleMap, def: emela.resolve.hir.DefId) -> str {
+    let data = p.defs.at_view(def)
+    if data.parent is .Some(parent) {
+        let path = def_path(p, modules, parent)
+        path.push(".")
+        path.push(data.name)
+        return path
+    }
+    match data.module {
+        .Source(m) => "${modules.name(m)}.${data.name}"
+        .Prelude => data.name.clone()
+        .Builtin(m) => "@$m.${data.name}"
+    }
+}
+
+priv fn Dumper.local(mut d: Dumper, p: emela.resolve.hir.Program, local: emela.resolve.hir.LocalId) -> str {
+    let n: u64 = match d.locals.lookup(local) {
+        .Some(n) => n
+        .None => {
+            let next = d.locals.len()
+            d.locals.insert(local, next)
+            next
+        }
+    }
+    "${p.locals.at_view(local).name}#$n"
+}
+
+priv fn Dumper.res(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, res: emela.resolve.hir.Res) -> str {
+    match res {
+        .Def(def) => def_path(p, modules, def)
+        .Local(local) => d.local(p, local)
+        .Err => "<error>"
+    }
+}
+
+/// One side of an item of `with`: what it names, the label through which it names a handler
+/// member, or the capability whose handler member it opens (`WithItem`).
+priv fn Dumper.supplied(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, res: emela.resolve.hir.Res, label: Option<emela.resolve.hir.DefId>, cap: Option<(emela.resolve.hir.ExprId, emela.resolve.hir.Label)>) -> str {
+    if cap is .Some((cap_expr, name)) {
+        let target: str = match p.exprs.at_view(cap_expr).kind {
+            .Path(r) => d.res(p, modules, r)
+            _ => "?"
+        }
+        return "$target.${name.name}"
+    }
+    let target = d.res(p, modules, res)
+    match label {
+        .Some(l) => "$target (through ${def_path(p, modules, l)})"
+        .None => target
+    }
+}
+
+priv fn Dumper.res_list(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, items: Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)>) -> str {
+    let parts: Vec<str> = []
+    for (r, _) in items {
+        parts.push(d.res(p, modules, r))
+    }
+    std.text.join(parts, ", ")
+}
+
+/// Elements of an effect set. Type arguments are printed as `State[Int]`.
+priv fn Dumper.effect_list(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, items: Vec<emela.resolve.hir.EffectRef>) -> str {
+    d.effects_joined(p, modules, items, ", ")
+}
+
+/// The effects after the `:` of a handler, and of the type `use E1 + E2`.
+priv fn Dumper.effect_sum(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, items: Vec<emela.resolve.hir.EffectRef>) -> str {
+    d.effects_joined(p, modules, items, " + ")
+}
+
+priv fn Dumper.effects_joined(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, items: Vec<emela.resolve.hir.EffectRef>, sep: str) -> str {
+    let parts: Vec<str> = []
+    for item in items {
+        let r = d.res(p, modules, item.res)
+        let args = d.ty_args(p, modules, item.args)
+        parts.push("$r$args")
+    }
+    std.text.join(parts, sep)
+}
+
+/// Empty if there are none.
+priv fn Dumper.ty_args(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, args: Vec<emela.resolve.hir.TypeId>) -> str {
+    if args.is_empty() {
+        return ""
+    }
+    let parts: Vec<str> = []
+    for a in args {
+        parts.push(d.ty(p, modules, a))
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+priv fn external_args(ext: emela.resolve.hir.ExternalAttr) -> str {
+    let parts: Vec<str> = [ext.target.clone()]
+    for a in ext.args {
+        parts.push(rsfmt.debug_str(a))
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn Dumper.item(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, def: emela.resolve.hir.DefId) {
+    let data = p.defs.at_view(def).to_owned()
+    let flags = ""
+    if data.is_pub {
+        flags.push(" pub")
+    }
+    if data.is_opaque {
+        flags.push(" opaque")
+    }
+    let name = def_path(p, modules, def)
+    let .Some(item_view) = p.items.get_view(def) else {
+        d.line(0, "${data.kind.describe()} $name$flags")
+        return
+    }
+    let item = item_view.to_owned()
+    match item {
+        .Fn(f) => {
+            let header = "fn $name$flags"
+            if f.sig.is_suspend {
+                header.push(" suspend")
+            }
+            if f.is_external {
+                header.push(" external")
+            }
+            for ext in f.externals {
+                header.push("(${external_args(ext)})")
+            }
+            for ext in f.exports {
+                header.push(" export(${external_args(ext)})")
+            }
+            for entry in f.entries {
+                let adapter: str = match entry.adapter {
+                    .Some(r) => d.res(p, modules, r)
+                    .None => "?"
+                }
+                header.push(" entry($adapter)")
+            }
+            d.line(0, header)
+            d.fn_body(p, modules, 1, f.sig, f.body)
+        }
+        .Type(ty) => {
+            let intrinsic = if ty.is_intrinsic { " intrinsic" } else { "" }
+            d.line(0, "type $name$flags$intrinsic")
+            d.type_params(p, modules, 1, ty.type_params)
+            d.fields(p, modules, 1, ty.fields)
+            if !ty.derives.is_empty() {
+                let derives = d.res_list(p, modules, ty.derives)
+                d.line(1, "derive $derives")
+            }
+            if ty.ctor is .Some(c) {
+                d.line(1, "ctor ${def_path(p, modules, c)}")
+            }
+        }
+        .Enum(e) => {
+            d.line(0, "enum $name$flags")
+            d.type_params(p, modules, 1, e.type_params)
+            for variant in e.variants {
+                let fields: str = match p.items.get_view(variant) {
+                    .Some(.Ctor(ctor)) => d.fields_inline(p, modules, ctor.fields.clone())
+                    _ => ""
+                }
+                d.line(1, "variant ${def_path(p, modules, variant)}$fields")
+            }
+            if !e.derives.is_empty() {
+                let derives = d.res_list(p, modules, e.derives)
+                d.line(1, "derive $derives")
+            }
+        }
+        .Error(e) => {
+            let fields = d.fields_inline(p, modules, e.fields)
+            d.line(0, "error $name$fields$flags")
+            if !e.derives.is_empty() {
+                let derives = d.res_list(p, modules, e.derives)
+                d.line(1, "derive $derives")
+            }
+        }
+        .Const(c) => {
+            let ty: str = match c.ty {
+                .Some(tid) => ": ${d.ty(p, modules, tid)}"
+                .None => ""
+            }
+            d.line(0, "const $name$ty$flags")
+            d.expr(p, modules, 1, c.value)
+        }
+        .Effect(e) => {
+            let intrinsic = if e.is_intrinsic { " intrinsic" } else { "" }
+            d.line(0, "effect $name$flags$intrinsic")
+            if e.label is .Some(label) {
+                let default = if label.default { " default" } else { "" }
+                let base = d.res(p, modules, label.base)
+                d.line(1, "of $base$default")
+            }
+            d.type_params(p, modules, 1, e.type_params)
+            for op in e.ops {
+                let op_name = def_path(p, modules, op)
+                let .Some(.Op(o)) = p.items.get_view(op) else {
+                    continue
+                }
+                let sig = o.sig.clone()
+                let suspend = if sig.is_suspend { " suspend" } else { "" }
+                d.line(1, "op $op_name$suspend")
+                d.fn_body(p, modules, 2, sig, .None)
+            }
+            for member in e.members {
+                let member_name = def_path(p, modules, member)
+                let .Some(.Member(m)) = p.items.get_view(member) else {
+                    continue
+                }
+                let mi = m.clone()
+                let suspend = if mi.sig.is_suspend { " suspend" } else { "" }
+                let effects = d.effect_sum(p, modules, mi.effects)
+                d.line(1, "handler member $member_name$suspend: $effects")
+                d.fn_body(p, modules, 2, mi.sig, .None)
+            }
+        }
+        .Member(_) => {}
+        .Handler(h) => {
+            let effects = d.effect_sum(p, modules, h.effects)
+            d.line(0, "handler $name$flags: $effects")
+            d.type_params(p, modules, 1, h.type_params)
+            for field in h.fields {
+                let ty = d.ty(p, modules, field.ty)
+                d.line(1, "field ${field.name}: $ty")
+            }
+            if h.ctor is .Some(c) {
+                d.line(1, "ctor ${def_path(p, modules, c)}")
+            }
+            if h.init is .Some(init) {
+                d.line(1, "init")
+                d.params(p, modules, 2, h.init_params)
+                d.expr(p, modules, 2, init)
+            }
+            if h.release is .Some((local, body)) {
+                let l = d.local(p, local)
+                d.line(1, "release $l")
+                d.expr(p, modules, 2, body)
+            }
+            for op in h.ops {
+                let target = d.res(p, modules, op.op)
+                let self_local = d.local(p, op.self_local)
+                let suspend = if op.is_suspend { " suspend" } else { "" }
+                d.line(1, "fn ${op.name.name} -> $target$suspend $self_local")
+                d.params(p, modules, 2, op.params)
+                if op.body is .Some(body) {
+                    d.line(2, "body")
+                    d.expr(p, modules, 3, body)
+                }
+            }
+            if h.member is .Some(member) {
+                let m = d.res(p, modules, member)
+                d.line(1, "implements $m")
+            }
+            for inner in h.inner {
+                d.indent += 1
+                d.item(p, modules, inner)
+                d.indent -= 1
+            }
+        }
+        .Layer(l) => {
+            let parts: Vec<str> = []
+            for m in l.members {
+                let parens = if m.args.is_some() { "(..)" } else { "" }
+                let ty_args = d.ty_args(p, modules, m.ty_args)
+                match m.cap {
+                    .Some((cap, label)) => parts.push("${d.cap_member_str(p, modules, cap, label)}$parens")
+                    .None => parts.push("${d.res(p, modules, m.res)}$ty_args$parens")
+                }
+            }
+            d.line(0, "layer $name$flags { ${std.text.join(parts, ", ")} }")
+            if !l.params.is_empty() {
+                d.params(p, modules, 1, l.params)
+            }
+            for m in l.members {
+                if m.args is .Some(args) {
+                    let target: str = match m.cap {
+                        .Some((cap, label)) => d.cap_member_str(p, modules, cap, label)
+                        .None => d.res(p, modules, m.res)
+                    }
+                    d.line(1, "args $target")
+                    d.args(p, modules, 2, args.args)
+                }
+            }
+        }
+        .Trait(tr) => {
+            let supertraits = if tr.supertraits.is_empty() { "" } else { ": ${d.res_list(p, modules, tr.supertraits)}" }
+            d.line(0, "trait $name$flags$supertraits")
+            for f in tr.fns {
+                d.line(1, "fn ${def_path(p, modules, f)}")
+                if p.items.get_view(f) is .Some(.TraitFn(fi)) {
+                    let item_fn = fi.clone()
+                    d.fn_body(p, modules, 2, item_fn.sig, item_fn.body)
+                }
+            }
+        }
+        .Impl(i) => {
+            let trait_ref = d.res(p, modules, i.trait_ref)
+            let self_ty: str = match i.self_ty {
+                .Some(tid) => d.ty(p, modules, tid)
+                .None => ""
+            }
+            d.line(0, "impl $self_ty: $trait_ref")
+            d.type_params(p, modules, 1, i.type_params)
+            for f in i.fns {
+                let target = d.res(p, modules, f.trait_fn)
+                d.line(1, "fn ${f.name.name} -> $target")
+                d.params(p, modules, 2, f.params)
+                if f.body is .Some(body) {
+                    d.line(2, "body")
+                    d.expr(p, modules, 3, body)
+                }
+            }
+        }
+        .Ctor(_) | .Op(_) | .TraitFn(_) => {}
+    }
+}
+
+priv fn Dumper.fn_body(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, depth: u64, sig: emela.resolve.hir.FnSig, body: Option<emela.resolve.hir.ExprId>) {
+    d.type_params(p, modules, depth, sig.type_params)
+    d.params(p, modules, depth, sig.params)
+    if sig.ret is .Some(ret) {
+        let r = d.ty(p, modules, ret)
+        d.line(depth, "ret $r")
+    }
+    if sig.fails is .Some(fails) {
+        let f = d.res_list(p, modules, fails.items)
+        d.line(depth, "fails {$f}")
+    }
+    if sig.uses is .Some(uses) {
+        let u = d.effect_list(p, modules, uses.items)
+        d.line(depth, "uses {$u}")
+    }
+    if body is .Some(b) {
+        d.line(depth, "body")
+        d.expr(p, modules, depth + 1, b)
+    }
+}
+
+priv fn Dumper.type_params(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, depth: u64, params: Vec<emela.resolve.hir.TypeParam>) {
+    for param in params {
+        let name = def_path(p, modules, param.def)
+        let bounds = if param.bounds.is_empty() { "" } else { ": ${d.res_list(p, modules, param.bounds)}" }
+        d.line(depth, "type-param $name$bounds")
+    }
+}
+
+priv fn Dumper.cap_member_str(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, cap: emela.resolve.hir.ExprId, label: emela.resolve.hir.Label) -> str {
+    let c: str = match p.exprs.at_view(cap).kind {
+        .Path(r) => d.res(p, modules, r)
+        _ => "?"
+    }
+    "$c.${label.name}"
+}
+
+priv fn Dumper.params(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, depth: u64, params: Vec<emela.resolve.hir.Param>) {
+    for param in params {
+        let local = d.local(p, param.local)
+        let ty: str = match param.ty {
+            .Some(tid) => ": ${d.ty(p, modules, tid)}"
+            .None => ""
+        }
+        d.line(depth, "param $local$ty")
+    }
+}
+
+priv fn Dumper.fields(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, depth: u64, fields: emela.resolve.hir.Fields) {
+    match fields {
+        .None => {}
+        .Named(named) => {
+            for field in named {
+                let ty = d.ty(p, modules, field.ty)
+                d.line(depth, "field ${field.name}: $ty")
+            }
+        }
+        .Positional(tys) => {
+            for tid in tys {
+                let ty = d.ty(p, modules, tid)
+                d.line(depth, "field $ty")
+            }
+        }
+    }
+}
+
+priv fn Dumper.fields_inline(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, fields: emela.resolve.hir.Fields) -> str {
+    match fields {
+        .None => ""
+        .Named(named) => {
+            let parts: Vec<str> = []
+            for f in named {
+                parts.push("${f.name}: ${d.ty(p, modules, f.ty)}")
+            }
+            "(${std.text.join(parts, ", ")})"
+        }
+        .Positional(tys) => {
+            let parts: Vec<str> = []
+            for tid in tys {
+                parts.push(d.ty(p, modules, tid))
+            }
+            "(${std.text.join(parts, ", ")})"
+        }
+    }
+}
+
+priv fn Dumper.ty(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, ty: emela.resolve.hir.TypeId) -> str {
+    let kind = p.types.at_view(ty).kind.clone()
+    match kind {
+        .Path { res, args } => {
+            let s = d.res(p, modules, res)
+            if !args.is_empty() {
+                let parts: Vec<str> = []
+                for a in args {
+                    parts.push(d.ty(p, modules, a))
+                }
+                s.push("[${std.text.join(parts, ", ")}]")
+            }
+            s
+        }
+        .SelfType => "Self"
+        .Unit => "()"
+        .Tuple(items) => {
+            let parts: Vec<str> = []
+            for i in items {
+                parts.push(d.ty(p, modules, i))
+            }
+            "(${std.text.join(parts, ", ")})"
+        }
+        .Fn { params, ret, fails, uses } => {
+            let parts: Vec<str> = []
+            for a in params {
+                parts.push(d.ty(p, modules, a))
+            }
+            let s = "fn(${std.text.join(parts, ", ")})"
+            if ret is .Some(r) {
+                s.push(" -> ${d.ty(p, modules, r)}")
+            }
+            if fails is .Some(f) {
+                s.push(" fails {${d.res_list(p, modules, f.items)}}")
+            }
+            if uses is .Some(u) {
+                s.push(" uses {${d.effect_list(p, modules, u.items)}}")
+            }
+            s
+        }
+        .Cap(effects) => "use ${d.effect_sum(p, modules, effects)}"
+        .ErrorSet(set) => "fails {${d.res_list(p, modules, set.items)}}"
+        .EffectSet(set) => "uses {${d.effect_list(p, modules, set.items)}}"
+        .Missing => "missing"
+    }
+}
+
+priv fn Dumper.pat(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, pat: emela.resolve.hir.PatId) -> str {
+    let kind = p.pats.at_view(pat).kind.clone()
+    match kind {
+        .Wild => "_"
+        .Bind(local) => d.local(p, local)
+        .Lit(lit) => literal(lit)
+        .Const(r) => "const ${d.res(p, modules, r)}"
+        .Ctor { res, args, rest } => {
+            let s = d.res(p, modules, res)
+            if args is .Some(list) {
+                let items: Vec<str> = []
+                for arg in list {
+                    let inner = d.pat(p, modules, arg.pat)
+                    match arg.label {
+                        .Some(label) => items.push("${label.name}: $inner")
+                        .None => items.push(inner)
+                    }
+                }
+                if rest {
+                    items.push("..")
+                }
+                s.push("(${std.text.join(items, ", ")})")
+            }
+            s
+        }
+        .Unit => "()"
+        .Tuple(items) => {
+            let parts: Vec<str> = []
+            for i in items {
+                parts.push(d.pat(p, modules, i))
+            }
+            "(${std.text.join(parts, ", ")})"
+        }
+        .List { elems, rest } => {
+            let parts: Vec<str> = []
+            for e in elems {
+                parts.push(d.pat(p, modules, e))
+            }
+            if rest is .Some(r) {
+                let name: str = match r.binding {
+                    .Some(l) => d.local(p, l)
+                    .None => ""
+                }
+                parts.push("..$name")
+            }
+            "[${std.text.join(parts, ", ")}]"
+        }
+        .Missing => "missing"
+    }
+}
+
+priv fn Dumper.expr(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, depth: u64, expr: emela.resolve.hir.ExprId) {
+    let kind = p.exprs.at_view(expr).kind.clone()
+    match kind {
+        .Missing => d.line(depth, "missing")
+        .Lit(lit) => d.line(depth, literal(lit))
+        .Interpolated(parts) => {
+            d.line(depth, "interpolated")
+            for part in parts {
+                match part {
+                    .Text(text) => d.line(depth + 1, rsfmt.debug_str(text))
+                    .Interp(e) => d.expr(p, modules, depth + 1, e)
+                }
+            }
+        }
+        .Path(r) => {
+            let s = d.res(p, modules, r)
+            d.line(depth, s)
+        }
+        .Field { base, name } => {
+            d.line(depth, "field .${name.name}")
+            d.expr(p, modules, depth + 1, base)
+        }
+        .Update { ctor, fields, base } => {
+            d.line(depth, "update")
+            d.expr(p, modules, depth + 1, ctor)
+            d.args(p, modules, depth + 1, fields)
+            d.line(depth + 1, "..")
+            d.expr(p, modules, depth + 2, base)
+        }
+        .Call { callee, args } => {
+            d.line(depth, "call")
+            d.expr(p, modules, depth + 1, callee)
+            d.args(p, modules, depth + 1, args)
+        }
+        .Unary { op, operand } => {
+            d.line(depth, op.name())
+            d.expr(p, modules, depth + 1, operand)
+        }
+        .Binary { op, lhs, rhs } => {
+            d.line(depth, op.name())
+            d.expr(p, modules, depth + 1, lhs)
+            d.expr(p, modules, depth + 1, rhs)
+        }
+        .Unit => d.line(depth, "()")
+        .Tuple(items) => {
+            d.line(depth, "tuple")
+            for item in items {
+                d.expr(p, modules, depth + 1, item)
+            }
+        }
+        .List { elems, rest } => {
+            d.line(depth, "list")
+            for e in elems {
+                d.expr(p, modules, depth + 1, e)
+            }
+            if rest is .Some(r) {
+                d.line(depth + 1, "..")
+                d.expr(p, modules, depth + 2, r)
+            }
+        }
+        .Block(block) => {
+            d.line(depth, "block")
+            for stmt in block.stmts {
+                match stmt {
+                    .Let { pat, ty, value } => {
+                        let ps = d.pat(p, modules, pat)
+                        let ts: str = match ty {
+                            .Some(tid) => ": ${d.ty(p, modules, tid)}"
+                            .None => ""
+                        }
+                        d.line(depth + 1, "let $ps$ts =")
+                        d.expr(p, modules, depth + 2, value)
+                    }
+                    .LocalFn(f) => {
+                        let name = d.local(p, f.local)
+                        let params: Vec<str> = []
+                        for param in f.sig.params {
+                            let ts: str = match param.ty {
+                                .Some(tid) => ": ${d.ty(p, modules, tid)}"
+                                .None => ""
+                            }
+                            params.push("${d.local(p, param.local)}$ts")
+                        }
+                        let ret: str = match f.sig.ret {
+                            .Some(tid) => " -> ${d.ty(p, modules, tid)}"
+                            .None => ""
+                        }
+                        // A loop expression is lowered to a local fn called in place.
+                        let keyword = if p.locals.at_view(f.local).kind == .Loop { "loop" } else { "fn" }
+                        d.line(depth + 1, "$keyword $name(${std.text.join(params, ", ")})$ret")
+                        d.expr(p, modules, depth + 2, f.body)
+                    }
+                    .Expr(e) => d.expr(p, modules, depth + 1, e)
+                }
+            }
+            if block.tail is .Some(tail) {
+                d.expr(p, modules, depth + 1, tail)
+            }
+        }
+        .If { cond, then_branch, else_branch } => {
+            d.line(depth, "if")
+            d.expr(p, modules, depth + 1, cond)
+            d.expr(p, modules, depth + 1, then_branch)
+            if else_branch is .Some(e) {
+                d.line(depth, "else")
+                d.expr(p, modules, depth + 1, e)
+            }
+        }
+        .Match { scrutinee, arms } => {
+            d.line(depth, "match")
+            d.expr(p, modules, depth + 1, scrutinee)
+            d.arms(p, modules, depth + 1, arms)
+        }
+        .Escape { expr: inner, arms } => {
+            d.line(depth, "escape")
+            d.expr(p, modules, depth + 1, inner)
+            d.arms(p, modules, depth + 1, arms)
+        }
+        .Fail(e) => {
+            d.line(depth, "fail")
+            d.expr(p, modules, depth + 1, e)
+        }
+        .Divert(e) => {
+            d.line(depth, "divert !")
+            d.expr(p, modules, depth + 1, e)
+        }
+        .Rejoin { expr: inner, error } => {
+            match error {
+                .Some((r, _)) => {
+                    let s = d.res(p, modules, r)
+                    d.line(depth, "rejoin ?$s?")
+                }
+                .None => d.line(depth, "rejoin ?")
+            }
+            d.expr(p, modules, depth + 1, inner)
+        }
+        .Assert(e) => {
+            d.line(depth, "assert")
+            d.expr(p, modules, depth + 1, e)
+        }
+        .Use { effect, args } => {
+            let e = d.res(p, modules, effect)
+            let a = d.ty_args(p, modules, args)
+            d.line(depth, "use $e$a")
+        }
+        .With { handlers, body } => {
+            let names: Vec<str> = []
+            for item in handlers {
+                let target = d.supplied(p, modules, item.res, item.label, item.cap.clone())
+                let bind: str = match item.bind {
+                    .Some(local) => "${d.local(p, local)} = "
+                    .None => ""
+                }
+                let ty_args = d.ty_args(p, modules, item.ty_args)
+                let parens = if item.args.is_some() { "(..)" } else { "" }
+                let label = "$bind$target$ty_args$parens"
+                match item.by {
+                    .Some((by, _)) => {
+                        let b = d.supplied(p, modules, by, item.by_label, item.by_cap.clone())
+                        let by_args = d.ty_args(p, modules, item.by_args)
+                        let by_parens = if item.by_init_args.is_some() { "(..)" } else { "" }
+                        names.push("$label by $b$by_args$by_parens")
+                    }
+                    .None => names.push(label)
+                }
+            }
+            d.line(depth, "with ${std.text.join(names, ", ")}")
+            for item in handlers {
+                if item.args is .Some(a) {
+                    d.line(depth + 1, "args")
+                    d.args(p, modules, depth + 2, a.args)
+                }
+                if item.by_init_args is .Some(a) {
+                    d.line(depth + 1, "args")
+                    d.args(p, modules, depth + 2, a.args)
+                }
+            }
+            d.expr(p, modules, depth + 1, body)
+        }
+        .Lambda { params, body } => {
+            let names: Vec<str> = []
+            for param in params {
+                names.push(d.local(p, param.local))
+            }
+            d.line(depth, "lambda(${std.text.join(names, ", ")})")
+            d.expr(p, modules, depth + 1, body)
+        }
+    }
+}
+
+priv fn Dumper.args(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, depth: u64, args: Vec<emela.resolve.hir.Arg>) {
+    for arg in args {
+        match arg.label {
+            .Some(label) => {
+                if arg.punned {
+                    d.line(depth, "${label.name}: (punned)")
+                } else {
+                    d.line(depth, "${label.name}:")
+                }
+                d.expr(p, modules, depth + 1, arg.value)
+            }
+            .None => d.expr(p, modules, depth, arg.value)
+        }
+    }
+}
+
+priv fn Dumper.arms(mut d: Dumper, p: emela.resolve.hir.Program, modules: ModuleMap, depth: u64, arms: Vec<emela.resolve.hir.Arm>) {
+    for arm in arms {
+        let ps = d.pat(p, modules, arm.pat)
+        d.line(depth, "arm $ps")
+        if arm.guard is .Some(g) {
+            d.line(depth + 1, "guard")
+            d.expr(p, modules, depth + 2, g)
+        }
+        d.expr(p, modules, depth + 1, arm.body)
+    }
+}
+
+priv fn literal(lit: emela.resolve.hir.Literal) -> str {
+    match lit {
+        .Int(n) => n.clone()
+        .Float(n) => n.clone()
+        .String(s) => rsfmt.debug_str(s)
+    }
+}
