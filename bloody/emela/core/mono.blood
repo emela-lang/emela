@@ -419,14 +419,14 @@ pub fn Mono.key_subst(mut mono: Mono, ty: emela.core.TypeId, args: [emela.core.T
     mono.subst_as(true, ty, args)
 }
 
+/// Substitutions nest (a store method substitutes again), so the outer `subst_args` and
+/// `subst_key` are restored by `defer` on the way out.
 priv fn Mono.subst_as(mut mono: Mono, key: bool, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
     let saved_args = std.mem.replace(mut mono.subst_args, args.to_vec())
-    let saved_key = mono.subst_key
-    mono.subst_key = key
-    let t = emela.core.subst_type(mut mono, ty, args)
-    mono.subst_args = saved_args
-    mono.subst_key = saved_key
-    t
+    defer mono.subst_args = saved_args
+    let saved_key = std.mem.replace(mut mono.subst_key, key)
+    defer mono.subst_key = saved_key
+    emela.core.subst_type(mut mono, ty, args)
 }
 
 impl emela.core.TypeStore for Mono {

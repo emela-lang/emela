@@ -309,9 +309,8 @@ priv fn Finder.rewrite_all(mut f: Finder, id: emela.core.EnumId, tys: [emela.cor
 /// the enum that has the field.
 priv fn Finder.subst(mut f: Finder, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
     let saved = std.mem.replace(mut f.subst_args, args.to_vec())
-    let t = emela.core.subst_type(mut f, ty, args)
-    f.subst_args = saved
-    t
+    defer f.subst_args = saved
+    emela.core.subst_type(mut f, ty, args)
 }
 
 /// The capability type of `e`, the same for every instance with its declaration and type
