@@ -14,6 +14,12 @@ namespace emela.cli
 /// The exit status of a command that reported errors.
 pub const DIAGNOSTIC_FAILURE: u8 = 1
 
+/// A command stops after it has printed why: diagnostics, or a Pome error. Its exit status is
+/// [[emela.cli.DIAGNOSTIC_FAILURE]]. The Rust functions return `Option<Input>` or `None` after
+/// printing, and each caller turns `None` into `ExitCode::from(DIAGNOSTIC_FAILURE)`; a failure
+/// row says the same once, in [[emela.cli.run_command]].
+pub struct Reported {}
+
 /// Everything a command can reach: the host's file system, processes, environment, stdio and
 /// clock, and the network through the fetcher of `emela.pome.net`.
 pub fn main() -> u8 needs { std.sys.Host } {
@@ -42,15 +48,21 @@ priv fn exit_with(exit: emela.cli.clap.Exit) -> u8 needs { std.sys.Stdio } {
     exit.code
 }
 
+/// Runs the command; its exit status. A command that has printed why it stops fails
+/// [[emela.cli.Reported]], which is [[emela.cli.DIAGNOSTIC_FAILURE]].
 priv fn run_command(command: Command, experimental: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    dispatch(command, experimental) ?? DIAGNOSTIC_FAILURE
+}
+
+priv fn dispatch(command: Command, experimental: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Reported } {
     match command {
         .New { name, lib } => new_pome(name, lib)
-        .Check { path } => check(path_or_current(path), experimental)
-        .Build { path, out_dir, target, no_opt } => build(path_or_current(path), out_dir, target, experimental, !no_opt)
-        .Run { path, out_dir, target, args, no_opt } => run(path_or_current(path), out_dir, target, args, experimental, !no_opt)
-        .Test { path, filter, out_dir, target, reporter, no_opt } => r#test(path_or_current(path), filter, out_dir, target, reporter, experimental, !no_opt)
+        .Check { path } => check(path_or_current(path), experimental)?
+        .Build { path, out_dir, target, no_opt } => build(path_or_current(path), out_dir, target, experimental, !no_opt)?
+        .Run { path, out_dir, target, args, no_opt } => run(path_or_current(path), out_dir, target, args, experimental, !no_opt)?
+        .Test { path, filter, out_dir, target, reporter, no_opt } => r#test(path_or_current(path), filter, out_dir, target, reporter, experimental, !no_opt)?
         .Fmt { paths, check } => fmt(paths, check)
-        .Doc { path, std, format, out_dir } => doc(path, std, format, out_dir)
+        .Doc { path, std, format, out_dir } => doc(path, std, format, out_dir)?
         .Pome(command) => emela.cli.pome(command)
         .Lsp => lsp()
         .Doctor { path, target, format } => doctor(path_or_current(path), target, format)
@@ -103,11 +115,9 @@ priv fn path_or_current(path: Option<str>) -> str {
 }
 
 /// `emela check`.
-pub fn check(path: str, experimental: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+pub fn check(path: str, experimental: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Reported } {
     provide { emela.driver.FileSystem.Os } {
-        let .Some(input) = resolve_input(path, true, experimental) else {
-            return DIAGNOSTIC_FAILURE
-        }
+        let input = resolve_input(path, true, experimental)?
         let frontend = emela.driver.Typecheck.default()
         let checked: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut frontend)
         let analysis = checked.analysis
@@ -123,10 +133,10 @@ pub fn check(path: str, experimental: Vec<str>) -> u8 needs { std.sys.Host, std.
     }
 }
 
-/// The target: `--target`, else `[build].target` of Pome.toml (spec 4.7), else `default`. `.None`
+/// The target: `--target`, else `[build].target` of Pome.toml (spec 4.7), else `default`. Fails
 /// after printing E2302 for an unknown target in Pome.toml, or E2307 when a dependency does not
 /// support the target (spec 4.7).
-priv fn resolve_target(input: emela.driver.Input, flag: Option<TargetArg>, default: emela.driver.Target) -> Option<emela.driver.Target> needs { emela.driver.FileSystem, std.sys.Stdio, std.sys.Env } {
+priv fn resolve_target(input: emela.driver.Input, flag: Option<TargetArg>, default: emela.driver.Target) -> emela.driver.Target needs { emela.driver.FileSystem, std.sys.Stdio, std.sys.Env } fails { Reported } {
     let target: emela.driver.Target = match flag {
         .Some(flag) => flag.select()
         .None => {
@@ -135,7 +145,7 @@ priv fn resolve_target(input: emela.driver.Input, flag: Option<TargetArg>, defau
                 .Ok(t) => t ?? default
                 .Err(d) => {
                     print_diagnostics([d], project_sources(input))
-                    return .None
+                    fail Reported {}
                 }
             }
         }
@@ -143,9 +153,9 @@ priv fn resolve_target(input: emela.driver.Input, flag: Option<TargetArg>, defau
     let unsupported = emela.driver.check_dependency_targets(input.dependencies, target)
     if !unsupported.is_empty() {
         print_diagnostics(unsupported, project_sources(input))
-        return .None
+        fail Reported {}
     }
-    .Some(target)
+    target
 }
 
 /// An empty source database that shows paths relative to the project, as the diagnostics of the
@@ -157,14 +167,10 @@ priv fn project_sources(input: emela.driver.Input) -> emela.driver.SourceDb {
 }
 
 /// `emela build`.
-pub fn build(path: str, out_dir: Option<str>, flag: Option<TargetArg>, experimental: Vec<str>, optimize: bool) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+pub fn build(path: str, out_dir: Option<str>, flag: Option<TargetArg>, experimental: Vec<str>, optimize: bool) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Reported } {
     provide { emela.driver.FileSystem.Os } {
-        let .Some(input) = resolve_input(path, false, experimental) else {
-            return DIAGNOSTIC_FAILURE
-        }
-        let .Some(target) = resolve_target(input, flag, emela.driver.Target.default()) else {
-            return DIAGNOSTIC_FAILURE
-        }
+        let input = resolve_input(path, false, experimental)?
+        let target = resolve_target(input, flag, emela.driver.Target.default())?
         let out = out_dir.clone() ?? input.default_out_dir_for(target)
         let frontend = emela.driver.Lower.default().with_target(target).with_optimize(optimize)
         let built: emela.driver.Built = match target {
@@ -176,14 +182,10 @@ pub fn build(path: str, out_dir: Option<str>, flag: Option<TargetArg>, experimen
 }
 
 /// `emela run`.
-pub fn run(path: str, out_dir: Option<str>, flag: Option<TargetArg>, args: Vec<str>, experimental: Vec<str>, optimize: bool) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+pub fn run(path: str, out_dir: Option<str>, flag: Option<TargetArg>, args: Vec<str>, experimental: Vec<str>, optimize: bool) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Reported } {
     provide { emela.driver.FileSystem.Os } {
-        let .Some(input) = resolve_input(path, false, experimental) else {
-            return DIAGNOSTIC_FAILURE
-        }
-        let .Some(target) = resolve_target(input, flag, emela.driver.Target.default()) else {
-            return DIAGNOSTIC_FAILURE
-        }
+        let input = resolve_input(path, false, experimental)?
+        let target = resolve_target(input, flag, emela.driver.Target.default())?
         let options = emela.driver.RunOptions { out_dir: out_dir.clone() ?? input.default_out_dir_for(target), js_host: js_host(target), args: args.clone(), output: .Inherit }
         provide { emela.driver.ProgramSettings.Unset } {
             match target {
@@ -227,14 +229,10 @@ priv fn rest_of(analysis: emela.driver.Analysis, reported: u64, diagnostics_code
 }
 
 /// `emela test`.
-pub fn r#test(path: str, filter: Option<str>, out_dir: Option<str>, flag: Option<TargetArg>, reporter: Option<ReporterArg>, experimental: Vec<str>, optimize: bool) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+pub fn r#test(path: str, filter: Option<str>, out_dir: Option<str>, flag: Option<TargetArg>, reporter: Option<ReporterArg>, experimental: Vec<str>, optimize: bool) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Reported } {
     provide { emela.driver.FileSystem.Os } {
-        let .Some(input) = resolve_input(path, true, experimental) else {
-            return DIAGNOSTIC_FAILURE
-        }
-        let .Some(target) = resolve_target(input, flag, emela.driver.Target.default()) else {
-            return DIAGNOSTIC_FAILURE
-        }
+        let input = resolve_input(path, true, experimental)?
+        let target = resolve_target(input, flag, emela.driver.Target.default())?
         let chosen: emela.driver.Reporter = match reporter {
             .Some(r) => r.reporter()
             .None => emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent: emela.driver.runs_in_agent(), stdout_is_terminal: std.sys.Stdio.is_tty(1) })
@@ -273,19 +271,16 @@ priv fn test_with(input: emela.driver.Input, options: emela.driver.TestOptions, 
 
 /// `emela doc`: documents the project at `path`, or the bundled core and std with `std`. Nothing
 /// is written if there are errors, since broken types would show up in the signatures.
-pub fn doc(path: Option<str>, std: bool, format: DocFormat, out_dir: Option<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
-    let documented: Option<Documented> = if std {
+pub fn doc(path: Option<str>, std: bool, format: DocFormat, out_dir: Option<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Reported } {
+    let d: Documented = if std {
         // The core and std modules are read for any input, so an empty single file is enough.
         provide { emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([("std/doc.emel", "")])) } {
-            document("std/doc.emel", true)
+            document("std/doc.emel", true)?
         }
     } else {
         provide { emela.driver.FileSystem.Os } {
-            document(path_or_current(path), false)
+            document(path_or_current(path), false)?
         }
-    }
-    let .Some(d) = documented else {
-        return DIAGNOSTIC_FAILURE
     }
     let code = report(d.analysis)
     let .Some(program) = d.program else {
@@ -317,18 +312,16 @@ priv struct Documented {
     default_out_dir: str
 }
 
-priv fn document(path: str, core: bool) -> Option<Documented> needs { emela.driver.FileSystem, std.sys.Host, std.tasks.Tasks } {
-    let .Some(input) = resolve_input(path, false, []) else {
-        return .None
-    }
+priv fn document(path: str, core: bool) -> Documented needs { emela.driver.FileSystem, std.sys.Host, std.tasks.Tasks } fails { Reported } {
+    let input = resolve_input(path, false, [])?
     let frontend = emela.driver.Typecheck.default()
     let checked: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut frontend)
     if core {
-        return .Some(Documented { analysis: checked.analysis, program: checked.program, title: "Emela core and std", default_out_dir: emela.driver.DOC_OUT_DIR })
+        return Documented { analysis: checked.analysis, program: checked.program, title: "Emela core and std", default_out_dir: emela.driver.DOC_OUT_DIR }
     }
     // Pome.toml is not read yet, so the project is named after its directory.
     let title = emela.resolve.path.file_name(input.base) ?? "docs"
-    .Some(Documented { analysis: checked.analysis, program: checked.program, title, default_out_dir: input.default_doc_out_dir() })
+    Documented { analysis: checked.analysis, program: checked.program, title, default_out_dir: input.default_doc_out_dir() }
 }
 
 /// `emela fmt`.
@@ -463,11 +456,11 @@ pub fn lsp() -> u8 needs { std.sys.Stdio } {
 /// `Pome.lock` (fetched if missing from the cache, spec 4.7). With `tests` (check and test), the
 /// test root and `[dev-dependencies]` are read too (spec 13.1). `experimental` are the names of
 /// the flags `--experimental-<name>` (`[cmd.build]`).
-priv fn resolve_input(path: str, tests: bool, experimental: Vec<str>) -> Option<emela.driver.Input> needs { emela.driver.FileSystem, std.sys.Host, std.tasks.Tasks } {
+priv fn resolve_input(path: str, tests: bool, experimental: Vec<str>) -> emela.driver.Input needs { emela.driver.FileSystem, std.sys.Host, std.tasks.Tasks } fails { Reported } {
     let resolved = emela.driver.Input.resolve(path) catch {
         d => {
             print_diagnostics([d], emela.driver.SourceDb.new())
-            return .None
+            fail Reported {}
         }
     }
     let input = if tests { resolved.with_tests() } else { resolved }
@@ -476,12 +469,12 @@ priv fn resolve_input(path: str, tests: bool, experimental: Vec<str>) -> Option<
         let dependencies = emela.cli.dependencies(input.base, tests) catch {
             e => {
                 std.sys.Stdio.eprintln("error: $e")
-                return .None
+                fail Reported {}
             }
         }
         input.dependencies = dependencies
     }
-    .Some(input)
+    input
 }
 
 /// The backend of a target that is not ported yet (milestone 2): the program is checked and
