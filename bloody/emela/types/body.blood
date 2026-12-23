@@ -1189,24 +1189,21 @@ pub fn BodyInfer.infer_expr_kind(mut s: BodyInfer, expr: emela.resolve.hir.ExprI
                 }
             }
             s.name_providers.push(.Some((expr, provides)))
+            defer s.name_providers.truncate(s.name_providers.len() - 1)
             s.ctx.enter_scope(expr)
+            defer s.ctx.exit_scope()
             let in_init = s.in_init.is_some()
             if in_init {
                 s.init_withs.push(expr)
             }
-            let ty = match expected {
+            defer if in_init { s.init_withs.truncate(s.init_withs.len() - 1) }
+            match expected {
                 .Some(exp) => {
                     s.check_expr(body, exp)
                     exp.to_owned()
                 }
                 .None => s.infer_expr(body)
             }
-            if in_init {
-                s.init_withs.truncate(s.init_withs.len() - 1)
-            }
-            s.ctx.exit_scope()
-            s.name_providers.truncate(s.name_providers.len() - 1)
-            ty
         }
     }
 }

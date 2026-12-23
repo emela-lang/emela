@@ -131,10 +131,8 @@ pub fn BodyInfer.withs_around(s: BodyInfer, expr: emela.resolve.hir.ExprId, mut 
         if inside {
             withs.push(expr)
         }
+        defer if inside { withs.truncate(withs.len() - 1) }
         let out = s.withs_around(sub, mut withs, found)
-        if inside {
-            withs.truncate(withs.len() - 1)
-        }
         if out.is_some() {
             return out
         }
@@ -159,10 +157,8 @@ pub fn BodyInfer.collect_use_sites(s: BodyInfer, expr: emela.resolve.hir.ExprId,
         if inside {
             withs.push(expr)
         }
+        defer if inside { withs.truncate(withs.len() - 1) }
         s.collect_use_sites(sub, Option.Some(sub) == base, mut withs, mut out)
-        if inside {
-            withs.truncate(withs.len() - 1)
-        }
     }
 }
 

@@ -114,12 +114,12 @@ pub fn BodyInfer.local_fn_head(mut s: BodyInfer, f: emela.resolve.hir.LocalFn) -
 pub fn BodyInfer.local_fn_body(mut s: BodyInfer, f: emela.resolve.hir.LocalFn, ret: Ty) {
     let outer = s.binder
     s.binder = .Some(f.body)
+    defer s.binder = outer
     s.name_providers.push(.None)
+    defer s.name_providers.truncate(s.name_providers.len() - 1)
     s.ctx.enter_scope(f.body)
+    defer s.ctx.exit_scope()
     s.check_expr(f.body, ret)
-    s.ctx.exit_scope()
-    s.name_providers.truncate(s.name_providers.len() - 1)
-    s.binder = outer
 }
 
 /// If the expected type is a function type with the same number of parameters, its parameter
