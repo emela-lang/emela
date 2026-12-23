@@ -1,0 +1,888 @@
+/// Diagnostics of type checking: method calls, names that stay free, closures, local functions
+/// and type parameters.
+namespace emela.driver.tests.check.diagnostics.types
+
+/// The Rust snapshot of the test `name`.
+priv fn snap(name: str) -> str {
+    "../crates/emela-driver/tests/check/diagnostics/snapshots/tests__check__diagnostics__types__$name.snap"
+}
+
+/// `check_files` with `Typecheck::default()`.
+priv fn typecheck(files: Vec<(str, str)>, path: str) -> emela.driver.Analysis fails { emela.driver.Diagnostic } {
+    let f = emela.driver.Typecheck.default()
+    emela.driver.tests.check.diagnostics.check_files<emela.driver.Typecheck, emela.driver.TypedProgram>(files, path, mut f)?
+}
+
+/// The codes of the diagnostics.
+priv fn codes_of(diagnostics: Vec<emela.driver.Diagnostic>) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    for d in diagnostics {
+        out.push(d.code.clone())
+    }
+    out
+}
+
+test "type_checking_reports_in_source_order" {
+    let analysis = typecheck([("home/main.emel", r#"type User(id: Int, name: String)
+
+enum Shape {
+  Circle(radius: Float)
+  Rect(Float, Float)
+  Empty
+}
+
+fn connect(host: String, port: Int) -> Bool { todo() }
+
+fn area(s: Shape) -> Float {
+  s match {
+    Circle(radius:) -> radius
+    Rect(w, h) -> w * h
+    _ -> 0.0
+    Empty -> 1.0
+  }
+}
+
+fn main() {
+  u = User(id: 1, name: "a")
+  a: Int = u.name
+  b = connect("x", prot: 1)
+  c: Int = 3000000000
+  Some(x) = Some(1)
+  User(name:) = u
+  d = u.nmae
+}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("type_checking_reports_in_source_order"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// The diagnostics of method calls (`[type.rules]`, `[data.type]`): no field or function (E3106,
+/// also for a function written without a call), a type without fields (E3107), an undetermined
+/// type (E3005), a fn named like a field (E3109) and more than one candidate (E3110). A trait
+/// reached only as `Traits.Named` is not looked up, and a private fn is not found outside its
+/// module.
+test "method_call_diagnostics" {
+    let analysis = typecheck(
+        [
+            ("app/Pome.toml", ""),
+            (
+                "app/src/traits.emel",
+                r#"pub trait Seq {
+  fn size(self) -> Int
+}
+
+pub trait Named {
+  fn label(self) -> String
+}
+"#
+            ),
+            (
+                "app/src/shapes.emel",
+                r#"import Traits.{Seq, Named}
+
+pub type Square(side: Int)
+
+pub type Box(width: Int)
+
+pub fn area(s: Square) -> Int {
+  s.side * s.side
+}
+
+fn secret(s: Square) -> Int {
+  s.side
+}
+
+pub fn width(b: Box) -> Int {
+  b.width
+}
+
+impl Square: Seq {
+  fn size(self) { 4 }
+}
+
+impl Square: Named {
+  fn label(self) { "square" }
+}
+"#
+            ),
+            (
+                "app/src/main.emel",
+                r#"import Shapes
+import Traits
+import Traits.{Seq}
+
+trait Big {
+  fn size(self) -> Int
+}
+
+type Point(x: Int)
+
+type Rec(size: Int)
+
+impl Point: Seq {
+  fn size(self) { 1 }
+}
+
+impl Rec: Seq {
+  fn size(self) { 2 }
+}
+
+impl Shapes.Square: Big {
+  fn size(self) { 3 }
+}
+
+fn size(p: Point) -> Int {
+  p.x
+}
+
+fn private(s: Shapes.Square) -> Int {
+  s.secret()
+}
+
+fn qualified_only(s: Shapes.Square) -> String {
+  s.label()
+}
+
+fn not_called(s: Shapes.Square) -> Int {
+  f = s.area
+  0
+}
+
+fn misspelled(s: Shapes.Square) -> Int {
+  s.aera()
+}
+
+fn no_fields(n: Int) -> Int {
+  n.nmae()
+}
+
+fn unknown() -> Int {
+  f = |x| x.area()
+  0
+}
+
+fn module_and_trait(p: Point) -> Int {
+  p.size()
+}
+
+fn field_and_trait(r: Rec) -> Int {
+  r.size()
+}
+
+fn two_traits(s: Shapes.Square) -> Int {
+  s.size()
+}
+"#
+            ),
+        ],
+        "app"
+    )?
+    provide { std.sys.Host } {
+        snapshot.check(snap("method_call_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// A method call needs no import of the module that defines the type (`[module.resolution]`),
+/// and finds the traits imported by name, defined in the module, and of the Prelude.
+test "method_calls_without_imports_check_cleanly" {
+    let analysis = typecheck(
+        [
+            ("app/Pome.toml", ""),
+            (
+                "app/src/shapes.emel",
+                r#"pub type Square(side: Int)
+  derive Show
+
+pub fn area(s: Square) -> Int {
+  s.side * s.side
+}
+
+pub fn grow(s: Square, by: Int) -> Square {
+  Square(side: s.side + by)
+}
+"#
+            ),
+            (
+                "app/src/factory.emel",
+                r#"import Shapes.{Square}
+
+pub fn unit() -> Square {
+  Square(side: 1)
+}
+"#
+            ),
+            (
+                "app/src/main.emel",
+                r#"import Factory
+
+trait Doubled {
+  fn doubled(self) -> Int
+}
+
+impl Int: Doubled {
+  fn doubled(self) { self * 2 }
+}
+
+fn main() {
+  s = Factory.unit()
+  t = s.grow(by: 2)
+  label = t.show()
+  label.length() + t.area().doubled() + ["a", "b"].join(", ").length()
+  ()
+}
+"#
+            ),
+        ],
+        "app"
+    )?
+    assert emela.driver.render(analysis.diagnostics, analysis.sources, false) == ""
+}
+
+/// `[api.std.bytes]`, compatibility: `Bytes` is reached only through `import Std.Bytes`, so a
+/// module `bytes.emel` and a user type named `Bytes` keep working. Outside `Std.Bytes`, a Bytes is
+/// made only by its functions: it has no constructor to call or match.
+test "bytes_names_stay_free" {
+    let files: Vec<(str, str)> = [
+        ("app/Pome.toml", ""),
+        (
+            "app/src/bytes.emel",
+            "pub type Bytes(value: Int)\n\npub fn count(b: Bytes) -> Int { b.value }\n"
+        ),
+        (
+            "app/src/main.emel",
+            "import Bytes\n\nfn main() {\n  dbg(Bytes.count(Bytes.Bytes(value: 1)))\n  ()\n}\n"
+        ),
+    ]
+    let analysis = typecheck(files, "app")?
+    assert emela.driver.render(analysis.diagnostics, analysis.sources, false) == ""
+
+    let files: Vec<(str, str)> = [
+        ("app/Pome.toml", ""),
+        (
+            "app/src/main.emel",
+            r#"import Std.Bytes.{Bytes}
+
+fn size(b: Bytes) -> Int {
+  b match {
+    Bytes() -> 0
+  }
+}
+
+fn main() {
+  dbg(Bytes())
+}
+"#
+        ),
+    ]
+    let analysis = typecheck(files, "app")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("bytes_names_stay_free"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// `[api.std.array]`, compatibility: `Array` is reached only through `import Std.Array`, so a
+/// module `array.emel` and a user type named `Array` keep working. Outside `Std.Array`, an Array
+/// is made only by its functions: it has no constructor to call or match.
+test "array_names_stay_free" {
+    let files: Vec<(str, str)> = [
+        ("app/Pome.toml", ""),
+        (
+            "app/src/array.emel",
+            "pub type Array(n: Int)\n\npub fn count(a: Array) -> Int { a.n }\n"
+        ),
+        (
+            "app/src/main.emel",
+            "import Array\n\nfn main() {\n  dbg(Array.count(Array.Array(n: 1)))\n  ()\n}\n"
+        ),
+    ]
+    let analysis = typecheck(files, "app")?
+    assert emela.driver.render(analysis.diagnostics, analysis.sources, false) == ""
+
+    let files: Vec<(str, str)> = [
+        ("app/Pome.toml", ""),
+        (
+            "app/src/main.emel",
+            r#"import Std.Array.{Array}
+
+fn size(a: Array[Int]) -> Int {
+  a match {
+    Array() -> 0
+  }
+}
+
+fn main() {
+  dbg(Array())
+}
+"#
+        ),
+    ]
+    let analysis = typecheck(files, "app")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("array_names_stay_free"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// A guard written after `if` is W1401 at `if`, in a match arm and in an escape arm; the program
+/// keeps its meaning and has no error. A guard after `where` has no diagnostic, and `where` is
+/// not an identifier (`[grammar.expr]`, `[kw.reserved]`, `[diag.list]`).
+test "guard_diagnostics" {
+    let analysis = typecheck([("home/main.emel", r#"error Boom(code: Int)
+
+fn f(o: Option[Int]) -> Int {
+  o match {
+    Some(x) if x > 0 -> x
+    Some(x) where x < 0 -> -x
+    _ -> 0
+  }
+}
+
+fn g() -> Int fails Boom {
+  fail Boom(code: 1)
+}
+
+fn h() -> Int {
+  g() escape {
+    Boom(code:) if code > 0 -> code
+    Boom(_) -> 0
+  }
+}
+
+fn main() {
+  dbg(f(Some(1)) + h())
+  ()
+}
+"#)], "home/main.emel")?
+    assert !analysis.has_errors()
+    provide { std.sys.Host } {
+        snapshot.check(snap("guard_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+
+    let analysis = typecheck([("home/main.emel", "fn where() -> Int {\n  1\n}\n\nfn main() -> Int {\n  where = 1\n  0\n}\n")], "home/main.emel")?
+    let codes: Vec<Option<str>> = []
+    for d in analysis.diagnostics {
+        if d.is_error() {
+            codes.push(d.code.clone())
+        }
+    }
+    let expected: Vec<Option<str>> = [.Some("E1101"), .Some("E1102"), .Some("E1109")]
+    assert codes == expected
+}
+
+/// Until 0.30, a word added to `[kw.future]` written as an identifier keeps its meaning and is
+/// W1001 at the word, with a help that names the release: in a declaration, a parameter, a
+/// field, a local and a use. The program has no error (`[kw.future]`, `[diag.list]`).
+test "future_reserved_name_diagnostics" {
+    let analysis = typecheck([("home/main.emel", r#"type Box(nil: Int)
+
+fn typeof(for: Int) -> Int {
+  null = Box(nil: for)
+  null.nil
+}
+
+fn main() {
+  dbg(typeof(for: 1))
+  ()
+}
+"#)], "home/main.emel")?
+    assert !analysis.has_errors()
+    provide { std.sys.Host } {
+        snapshot.check(snap("future_reserved_name_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// The old form of an anonymous function (E1405) shows its rewrite; an anonymous function before
+/// the last statement of a block is E1112; a line that starts with `||` gets a help on E1112 and
+/// on E3001 (`[fn.decl]`, `[fn.block]`, `[diag.list]`).
+test "closure_diagnostics" {
+    let analysis = typecheck([("home/main.emel", r#"fn old(xs: List[Int]) -> List[Int] {
+  ys = List.map(xs, fn(x) { x + 1 })
+  List.map(ys, fn(y) {
+    z = y * 2
+    z
+  })
+}
+
+fn unused() -> Int {
+  |x| x
+  1
+}
+
+fn continued(a: Bool, b: Bool) -> Bool {
+  x = a
+  || b
+  x
+}
+
+fn last(a: Bool, b: Bool) -> Bool {
+  x = a
+  || b
+}
+
+fn main() -> Int {
+  0
+}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("closure_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// What a local fn cannot have (E1212, E1213), a local fn as the last statement of its block (E1214),
+/// a parameter without a type (E3006), and its written `fails` and `uses` (E3201, E4301), as the
+/// user sees them (`[fn.local]`, `[diag.list]`).
+test "local_fn_diagnostics" {
+    let analysis = typecheck([("home/main.emel", r#"error Boom
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+fn modifiers() -> Int {
+  fn generic[A](x: A) -> A { x }
+  @test
+  fn annotated() -> Int { 1 }
+  pub fn public() -> Int { 1 }
+  suspend fn later() -> Int { 1 }
+  1
+}
+
+fn last() {
+  fn go(n: Int) -> Int { n }
+}
+
+fn untyped() -> Int {
+  fn go(n) -> Int { 1 }
+  go(1)
+}
+
+fn unhandled() -> Int {
+  fn go() -> Int { fail Boom }
+  go()
+}
+
+fn undeclared() {
+  fn say() -> () uses {} {
+    log = use Log
+    log.info("x")
+  }
+  say()
+}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("local_fn_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// The elements of the parentheses of a loop expression that are not a name followed by `:`
+/// (E1101), and a type written as an initial value (E1101 before `[`, E2106), each with its help
+/// (`[fn.loop]`, `[diag.list]`).
+test "loop_head_diagnostics" {
+    let analysis = typecheck([("home/main.emel", r#"fn shorthand(i: Int) -> Int {
+  loop go(i) { 1 }
+}
+
+fn positional(x: Int) -> Int {
+  a = loop go(0) { 1 }
+  b = loop go(x + 1) { 1 }
+  a + b
+}
+
+fn typed() -> Int {
+  a = loop go(i: Int) { 1 }
+  b = loop go(xs: List[Int]) { 1 }
+  a + b
+}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("loop_head_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// The name of a loop expression called out of tail position (E3111, with the reason in the
+/// label), written as a value (E3112), and a parameter written twice (E3104), as the user sees
+/// them (`[fn.loop]`, `[diag.list]`).
+test "loop_diagnostics" {
+    let analysis = typecheck([("home/main.emel", r#"error Timeout
+
+fn fetch() -> Int fails Timeout { fail Timeout }
+
+fn sum(xs: List[Int]) -> Int {
+  loop go(xs:) {
+    xs match {
+      [] -> 0
+      [x, ..rest] -> x + go(rest)
+    }
+  }
+}
+
+fn retry(n: Int) -> Int {
+  loop go(n:) {
+    fetch() escape { Timeout -> if n > 0 { go(n - 1) } else { 0 } }
+  }
+}
+
+fn statement(n: Int) -> Int {
+  loop go(i: n) {
+    go(i)
+    i
+  }
+}
+
+fn inside(n: Int) -> Int {
+  loop go(i: n) {
+    f = || go(i)
+    f()
+  }
+}
+
+fn as_value(xs: List[Int]) -> Int {
+  loop go(i: 0) {
+    ys = List.map(xs, go)
+    i
+  }
+}
+
+fn twice() -> Int {
+  loop go(a: 1, a: 2) { a }
+}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("loop_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// W3002 (`[fn.decl]`, `[trait.decl]`, `[ext.decl]`): a type parameter of a top-level fn, of a
+/// trait function or of an `@external` fn that does not appear in the type of the fn. One that
+/// appears only in a bound or in type annotations inside the body is warned about too, and set
+/// type parameters are treated as ordinary ones. The warning points at the type parameter in the
+/// list, once for a trait function and not at its impls.
+test "unused_type_parameters" {
+    let analysis = typecheck([("home/main.emel", r#"fn f[A]() -> Int { 1 }
+
+fn g[A](x: Int) -> Int {
+  y: Option[A] = None
+  x
+}
+
+fn h[A: Show]() -> Int { 1 }
+
+fn e[E, R](x: Int) -> Int { x }
+
+fn kept[A, B](x: A) -> A { x }
+
+trait Describe {
+  fn describe[A](self) -> String
+}
+
+type User(name: String)
+
+impl User: Describe {
+  fn describe(self) { self.name }
+}
+
+@external(js, "./x.mjs", "f")
+fn ext[A](x: Int) -> Int uses {}
+
+fn main() {
+  dbg(f())
+  dbg(g(1))
+  dbg(h())
+  dbg(e(1))
+  dbg(kept(1))
+  dbg(User("a").describe())
+  ()
+}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("unused_type_parameters"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// No W3002 for a type parameter that appears in the type of the fn (`[fn.decl]`): in a
+/// parameter, the return type, fails or uses, inside a function type or a type argument, or in a
+/// return type, fails or uses inferred from the body. Nor for type parameters of types and enums
+/// (phantom types), of an impl head, the `Self` of a trait function, or a fn whose signature
+/// could not be read (the error is reported instead).
+test "used_type_parameters_without_warning" {
+    let analysis = typecheck([("home/main.emel", r##"error Oops
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+fn param[A](x: A) -> Int { 1 }
+
+fn ret[A]() -> Option[A] { None }
+
+fn fails_[E](f: fn() -> Int fails E) -> Int fails E { f() }
+
+fn uses_[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
+
+fn inside[A, B](f: fn(A) -> B) -> List[fn(A) -> B] { [f] }
+
+fn inferred[A](x: Int) {
+  none: Option[A] = None
+  none
+}
+
+fn bounded[A: Show](x: A) -> String { "#{x}" }
+
+type Tagged[A](id: Int)
+
+enum Phantom[A] {
+  Mark
+}
+
+trait Describe {
+  fn describe(self) -> String
+  fn tag[A](self, x: A) -> A { x }
+}
+
+type Box[A](value: A)
+
+impl Box[A]: Describe {
+  fn describe(self) { "box" }
+}
+
+@external(js, "./x.mjs", "f")
+fn ext[A](x: A) -> A uses {}
+
+fn main() {
+  dbg(param(1))
+  o: Option[String] = inferred(1)
+  dbg(o)
+  t: Tagged[Int] = Tagged(1)
+  dbg(t.id)
+  ()
+}
+"##)], "home/main.emel")?
+    let warnings = codes_of(analysis.diagnostics)
+    warnings.retain { c => c == .Some("W3002") }
+    let rendered = emela.driver.render(analysis.diagnostics, analysis.sources, false)
+    if !warnings.is_empty() || analysis.has_errors() {
+        dbg(rendered)
+    }
+    assert warnings.is_empty()
+    assert !analysis.has_errors()
+}
+
+/// No W3002 when a type in the signature could not be read: the error is reported instead.
+test "unused_type_parameter_not_reported_for_a_broken_signature" {
+    let analysis = typecheck(
+        [("home/main.emel", "fn f[A](x: Lst[A]) -> Int { 1 }\n")],
+        "home/main.emel"
+    )?
+    let codes = codes_of(analysis.diagnostics)
+    assert !codes.contains(.Some("W3002"))
+    assert codes.contains(.Some("E2101"))
+}
+
+/// `match` binds more loosely than `&&` and `||` (`[fn.operator]`), so `a && k match { ... }`
+/// matches on `a && k`. When the right operand is not Bool, one E3001 is reported at it, with a
+/// note naming the scrutinee and a help that encloses the intended `match` in parentheses. The arm
+/// patterns are checked against the right operand, so they report no further E3001 and no W3101
+/// (`[diag.list]`).
+test "match_on_logical_operator" {
+    let analysis = typecheck([("home/main.emel", r#"enum Kind { Aa, Bb }
+
+type Item(cap: Option[Int], res: Option[Int])
+
+fn g(a: Bool, k: Kind) -> Bool {
+  a && k match {
+    Aa -> True
+    Bb -> False
+  }
+}
+
+fn h(item: Item) -> Bool {
+  item.cap.is_some() || item.res match {
+    Some(n) -> n > 0
+    None -> False
+  }
+}
+
+fn both(a: Bool, b: Bool) -> Bool {
+  a && b match {
+    True -> False
+    False -> True
+  }
+}
+
+fn main() {}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("match_on_logical_operator"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// E3003 for a non-numeric operand and for unary minus on an unsigned integer type
+/// (`[fn.operator]`, `[diag.list]`). E3004 checks a literal against the unsigned type its context
+/// requires (`[lex.literal]`).
+test "numeric_operand_diagnostics" {
+    let analysis = typecheck(
+        [
+            ("home/Pome.toml", "[experimental]\nunsigned-int = true\n"),
+            (
+                "home/src/main.emel",
+                r#"fn number(s: String) -> String {
+  s + s
+}
+
+fn negate(a: UInt8, b: UInt, c: UInt64) -> UInt {
+  p = -a
+  r = -c
+  -b
+}
+
+fn ranges() -> UInt8 {
+  b: UInt = 4294967296
+  256
+}
+
+fn main() {}
+"#
+            ),
+        ],
+        "home"
+    )?
+    provide { std.sys.Host } {
+        snapshot.check(snap("numeric_operand_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// The parameters of the fns of impls and handlers are patterns (`[fn.decl]`): a refutable one is
+/// E3108 at the pattern, a name bound twice is E2109, a written type that is not the declared one
+/// is E3001 at the type, a type parameter of the trait fn itself cannot be written (E2101), and the
+/// number of parameters is still that of the declaration (E3101) (`[trait.impl]`,
+/// `[effect.handler]`).
+test "impl_and_handler_param_pattern_diagnostics" {
+    let analysis = typecheck([("home/main.emel", r#"trait Merge {
+  fn merge(self, pair: (Int, Bool), extra: Option[Int]) -> Int
+}
+
+type Box(n: Int)
+
+impl Box: Merge {
+  fn merge(self, (n, True), Some(x)) { n + x }
+}
+
+type Pair(n: Int)
+
+impl Pair: Merge {
+  fn merge(self, (n, _): (Int, Int), n) { 0 }
+}
+
+trait Conv {
+  fn conv[B](self, f: fn(Int) -> B) -> B
+}
+
+impl Box: Conv {
+  fn conv(self, f: fn(Int) -> B) { f(self.n) }
+}
+
+effect Kv {
+  fn put(entry: (String, Int)) -> Int
+  suspend fn get(key: String) -> Int
+}
+
+handler Store: Kv {
+  fn put((_, 0): (String, Int)) { 0 }
+  suspend fn get(key: Int, resume: fn(String) -> ()) { () }
+}
+
+handler Extra: Kv {
+  fn put(_, _) { 0 }
+  suspend fn get(_) { () }
+}
+
+fn main() {}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("impl_and_handler_param_pattern_diagnostics"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
+/// A type written on a parameter of an fn of an impl or a handler MUST be the type the declaration
+/// gives (`[trait.impl]`, `[effect.handler]`): it is not placed where the declared type is
+/// expected, so `Never` is no exception (E3001), and the E and R written in a function type are
+/// those of the declaration (E3201, E4301), reported once also when neither set contains the
+/// other. Sets left out of a written function type, and capability types, are the declared ones.
+test "impl_and_handler_written_param_types_are_exact" {
+    let analysis = typecheck([("home/main.emel", r#"error Boom
+
+error Bam
+
+effect Ping {
+  fn ping() -> ()
+}
+
+effect Pong {
+  fn pong() -> ()
+}
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+type Holder[A](value: A)
+
+type Logged(log: use Log)
+
+trait Run {
+  fn run(self, n: Int, f: fn(Int) -> Int fails Boom, log: Holder[use Log]) -> ()
+}
+
+type Narrow(n: Int)
+
+impl Narrow: Run {
+  fn run(self, n: Never, f: fn(Int) -> Int fails {}, log) { () }
+}
+
+type Apart(n: Int)
+
+impl Apart: Run {
+  fn run(self, n, f: fn(Int) -> Int fails Bam, log) { () }
+}
+
+type Same(n: Int)
+
+impl Same: Run {
+  fn run(self, n: Int, f: fn(Int) -> Int, log: Holder[use Log]) { () }
+}
+
+effect Jobs {
+  fn first(n: Int) -> ()
+  fn second(f: fn(Int) -> Int fails Boom) -> ()
+  fn third(f: fn(Int) -> Int uses { Ping }) -> ()
+  suspend fn fourth(log: Holder[use Log], logged: Logged) -> Int
+}
+
+handler Narrower: Jobs {
+  fn first(n: Never) { () }
+  fn second(f: fn(Int) -> Int fails {}) { () }
+  fn third(f: fn(Int) -> Int uses {}) { () }
+  suspend fn fourth(_, _, resume: Never) { () }
+}
+
+handler Disjoint: Jobs {
+  fn first(_) { () }
+  fn second(f: fn(Int) -> Int fails Bam) { () }
+  fn third(f: fn(Int) -> Int uses { Pong }) { () }
+  suspend fn fourth(_, _, _) { () }
+}
+
+handler Exact: Jobs {
+  fn first(n: Int) { () }
+  fn second(f: fn(Int) -> Int fails Boom) { () }
+  fn third(f: fn(Int) -> Int) { () }
+  suspend fn fourth(log: Holder[use Log], logged: Logged, resume: fn(Int) -> ()) { resume(1) }
+}
+
+fn main() {}
+"#)], "home/main.emel")?
+    provide { std.sys.Host } {
+        snapshot.check(snap("impl_and_handler_written_param_types_are_exact"), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+    }
+}
+
