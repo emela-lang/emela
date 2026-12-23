@@ -589,11 +589,11 @@ pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimiz
 /// copies) and lowering's map (input function → `CoreFn`). Without the rebuild, δ would treat a
 /// monomorphised `List.fold` or `List.reverse` as an ordinary function and copy it into every
 /// caller.
-priv fn post_mono_core_fns(origins: emela.resolve.ArenaMap<emela.core.FnId, emela.core.FnId>, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.CoreFns {
+priv fn post_mono_core_fns(origins: [Option<emela.core.FnId>], core_fns: emela.core.opt.CoreFns) -> emela.core.opt.CoreFns {
     let out = emela.core.opt.CoreFns.new()
-    for new in origins.ids() {
-        if origins.get_view(new) is .Some(old) && core_fns.get(old) is .Some(kind) {
-            out.insert(new, kind)
+    for i in 0..origins.len() {
+        if origins[i] is .Some(old) && core_fns.get(old) is .Some(kind) {
+            out.insert(emela.core.FnId.from_index(i), kind)
         }
     }
     out

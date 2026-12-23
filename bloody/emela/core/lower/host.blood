@@ -114,7 +114,11 @@ pub fn Lowerer.check_target(mut cx: Lowerer, mono: emela.core.Monomorphized, ent
     let missing = unannotated_reachable(mono.module, entries, target)
     let defs: Vec<emela.resolve.hir.DefId> = []
     for f in missing {
-        let origin = mono.origins[f.index()]
+        // Every output function copies an input function.
+        let .Some(origin) = mono.origin(f) else {
+            assert false
+            continue
+        }
         let def = cx.def_of_fn(origin)
         // IR functions are made from HIR definitions.
         assert def.is_some()
