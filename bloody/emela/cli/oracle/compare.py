@@ -217,7 +217,10 @@ def tree(d):
     for root, dirs, files in os.walk(d):
         for name in dirs + files:
             p = os.path.join(root, name)
-            if os.path.islink(p) or os.path.isfile(p):
+            if os.path.islink(p):
+                # A link is compared by where it points; it may point at a directory.
+                out[os.path.relpath(p, d) + " ->"] = os.readlink(p).encode()
+            elif os.path.isfile(p):
                 with open(p, "rb") as f:
                     out[os.path.relpath(p, d)] = f.read()
             elif name in dirs:

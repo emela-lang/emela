@@ -26,3 +26,25 @@ refactoring pass with Blood-only features done).
   aarch64 only.
 - A Blood checker issue was reported privately; restore its details in `friction/types.md` once it
   is fixed.
+
+## Cross-package refactorings proposed during the milestone 1 pass
+
+The refactoring pass kept every cross-package API unchanged; these were proposed and not done. Details
+and callers are in `refactor/<area>.md`.
+
+- `bunify.Snapshot` as a `linear struct` consumed by `commit`/`rollback_to` (callers in
+  `emela/types/infer.blood`; the ena replay test keeps snapshots in a `Vec` and needs rewriting).
+- `blsp`: a linear response token in `Event.Request`, so that an unanswered request does not compile.
+- `bwasm`: distinct index types (`FuncIdx`, `TypeIdx`, ...) and `MemArg.align < 64` in the public API.
+- `bpretty`: `Thunk.force` taking the thunk by view (removes a clone per fit check in `emela/fmt`), and
+  documents branded by their arena.
+- `bcst`: a linear `Builder` (makes `emela/syntax/parser/sink.blood` linear too); a shared offset type
+  for `TextRange`, `bline_index` and the driver.
+- `emela.types`: `Program.module(m) -> view ModuleItems` in `emela.resolve`; a non-empty
+  `FnItem.exports`; `Entry`/`Supplier` fields moved into their variants; a capability kind on
+  `TyParam` instead of matching `"C(self)"`; a dedicated index type for `ArgsSource`.
+- `emela.pome`: move the TOML document model (`edit/document`, `toml_write`) to a general `pkg/`
+  package; `Config.from_env(home) needs { std.sys.Env }` instead of a closure; use the `Fetching`
+  bundle in the driver.
+- The driver's `write_files` replaces files the way `std.sys.write_text` does; check whether it should
+  fail on a read-only output file as Rust's `fs::write` does (the CLI's `fmt` was fixed for this).
