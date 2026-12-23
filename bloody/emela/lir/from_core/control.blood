@@ -1,0 +1,144 @@
+/// Control: the sequences being built, `if` / loops / `protect`, failures and releases.
+///
+/// `open` and `close` make a sequence; statements go into the innermost one (`push`) and it ends
+/// with a terminator (`term`). A failure edge goes to the innermost enclosing `escape` or out of
+/// the function (`on_fail`, `fail_term`). `with_` turns a release into `protect` / `cleanup`;
+/// `assert` becomes an `if` whose failing branch ends in `defect`.
+namespace emela.lir.from_core.control
+
+pub fn op_text(op: emela.core.BinOp) -> str {
+    match op {
+        .Eq => "=="
+        .Ne => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        _ => "?"
+    }
+}
+
+/// Whether evaluating `e` may suspend: a suspending call or concurrency operation outside
+/// lambdas (the same test as the JS backend's for a release, spec 11.4).
+pub fn may_suspend(e: emela.core.Expr) -> bool {
+    match e {
+        .Lambda { .. } => false
+        .Call { suspends: true, .. } => true
+        .Fiber { op, .. } if op.suspends() => true
+        _ => {
+            let found = false
+            e.for_each_child { c => found = found || may_suspend_child(c) }
+            found
+        }
+    }
+}
+
+/// `may_suspend` for a child: a function calling itself from inside a closure is refused when
+/// linking (`bad_callback`), so the closure calls this one.
+priv fn may_suspend_child(e: emela.core.Expr) -> bool {
+    may_suspend(e)
+}
+
+namespace emela.lir.from_core
+
+/// `with`: the bindings in order; each binding with release puts the rest inside `protect`, whose
+/// cleanup evaluates the release and then marks the handler value released (also when the
+/// release ends in a defect).
+pub fn Lower.with_(mut l: Lower, binds: [emela.core.WithBind], body: emela.core.Expr) -> Val fails { Div } {
+    for i in 0..binds.len() {
+        let b = binds[i]
+        l.bind(b.var, b.value)?
+        if b.release is .Some(release) {
+            let handler: Option<emela.lir.Operand> = l.locals.lookup(b.var) ?? .None
+            l.open()
+            let ty: Option<emela.core.TypeId> = match (try l.with_(binds[i + 1..], body)) {
+                .Ok(v) => {
+                    let t = v.ty
+                    l.term(.Yield(v.op))
+                    .Some(t)
+                }
+                .Err(_) => .None
+            }
+            let protected = l.close()
+            // The release cannot fail (spec 8.4), so it has no failure target.
+            let saved_fail = std.mem.replace(mut l.fail, [])
+            // A release that may suspend is not interrupted until it ends (spec 11.4).
+            let hold = emela.lir.from_core.control.may_suspend(release.body)
+            l.open()
+            if hold {
+                l.runtime(.Hold)
+            }
+            l.open()
+            // The release gives no value; where it does not end, its sequence has a terminator.
+            let _ = l.expr(release.body) ?? Val { op: .None, ty: emela.core.TypeId.UNIT }
+            let released = l.close()
+            l.open()
+            if release.mark && handler is .Some(h) {
+                let _ = l.let_(TMP, emela.core.TypeId.UNIT, .Runtime { op: .Retire, args: [h.clone(), .Const(.String(release.handler.clone()))] })
+            }
+            if hold {
+                l.runtime(.Unhold)
+            }
+            let retire = l.close()
+            l.push(.Protect { dst: .None, body: released, cleanup: retire })
+            let cleanup = l.close()
+            l.fail = saved_fail
+            let dst: Option<emela.lir.VarId> = match ty {
+                .Some(t) => l.new_var(TMP, t)
+                .None => .None
+            }
+            l.push(.Protect { dst, body: protected, cleanup })
+            return l.joined(dst, ty)?
+        }
+    }
+    l.expr(body)?
+}
+
+/// `assert` (`Lower::assert` in Rust; `assert` is a keyword here).
+pub fn Lower.assert_(mut l: Lower, a: emela.core.Assert) -> Val fails { Div } {
+    match a.cond {
+        .Compare { op, op_ty, ty, lhs, rhs } => {
+            let lv = l.expr(lhs)?
+            let rv = l.expr(rhs)?
+            let (cond_op, _) = l.binop(op, op_ty, lv, rv)
+            l.assert_compare(a, op, ty, cond_op, lv, rv)
+        }
+        // The sides are variables bound before, so reading them after `cond` changes nothing.
+        .Shown { cond, op, ty, lhs, rhs } => {
+            let v = l.expr(cond)?
+            let cond_op = v.op ?? .Const(.Bool(false))
+            let lv = l.expr(lhs)?
+            let rv = l.expr(rhs)?
+            l.assert_compare(a, op, ty, cond_op, lv, rv)
+        }
+        .Bool(c) => {
+            let v = l.expr(c)?
+            let cond = v.op ?? .Const(.Bool(false))
+            let then = l.empty()
+            l.open()
+            let msg: str = if a.text.is_empty() { "assertion failed" } else { "assertion failed: ${a.text}" }
+            l.term(.Defect(.Const(.String(msg)), a.location.clone()))
+            let else_ = l.close()
+            l.push(.If { dst: .None, cond, then, else_ })
+        }
+    }
+    Val { op: .None, ty: emela.core.TypeId.UNIT }
+}
+
+/// Unless `cond_op`, a defect showing both sides `lv` and `rv` (spec 13.2).
+priv fn Lower.assert_compare(mut l: Lower, a: emela.core.Assert, op: emela.core.BinOp, ty: emela.core.TypeId, move cond_op: emela.lir.Operand, move lv: Val, move rv: Val) {
+    let then = l.empty()
+    l.open()
+    let left = l.show(ty, lv.op)
+    let right = l.show(ty, rv.op)
+    let head: str = if a.text.is_empty() { "left ${emela.lir.from_core.control.op_text(op)} right" } else { a.text.clone() }
+    let msg = l.concat([
+        .Text("assertion failed: $head\n  left: "),
+        .Op(left),
+        .Text("\n right: "),
+        .Op(right),
+    ])
+    l.term(.Defect(msg, a.location.clone()))
+    let else_ = l.close()
+    l.push(.If { dst: .None, cond: cond_op, then, else_ })
+}

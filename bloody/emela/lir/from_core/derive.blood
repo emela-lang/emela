@@ -1,0 +1,392 @@
+/// Showing and structural equality: inline for basic types, generated functions per type for
+/// lists, tuples and enums (`show$$List[Int]`, `eq$$Point`). The input is monomorphic, so every
+/// type is concrete and each function is for one type. The names append the type as the Core dump
+/// writes it after a `$$`, which never occurs in Emela names, so they cannot clash with the
+/// program's functions.
+///
+/// Show follows spec 10.6 and the JS runtime (`$$showInt`, `$$showString`, `$$showList`,
+/// `$$showTuple`, the generated `$$show$$E`): Bool as `True` / `False`, Float by
+/// `Float.to_string`, `()` as `()`, a String inside a value quoted and escaped
+/// (`RuntimeOp.ShowString`), constructors as written in source (`Circle(radius: 1.0)`,
+/// `Rect(1.0, 2.0)`, `Empty`). Equality follows `$$eq`: lists and tuples element by element, enums
+/// by constructor and then fields, Float by IEEE `==`.
+namespace emela.lir.from_core.derive
+
+/// Builds a generated function declared by `Shared.derived`.
+pub fn build(mut l: emela.lir.from_core.Lower, kind: emela.lir.from_core.Derive, ty: emela.core.TypeId, name: str) -> emela.lir.Function {
+    l.start(name)
+    l.derived_body(kind, ty)
+    l.finish()
+}
+
+pub fn string(s: str) -> emela.lir.Operand {
+    .Const(.String(s.clone()))
+}
+
+pub fn bool_(b: bool) -> emela.lir.Operand {
+    .Const(.Bool(b))
+}
+
+namespace emela.lir.from_core
+
+/// The parameters, the return type and the body of the generated function `kind` for `ty`.
+priv fn Lower.derived_body(mut l: Lower, kind: Derive, ty: emela.core.TypeId) {
+    match kind {
+        .Show => {
+            l.f.ret = emela.core.TypeId.STRING
+            let x = l.param("x", ty)
+            l.show_body(ty, x)
+        }
+        .Eq => {
+            l.f.ret = emela.core.TypeId.BOOL
+            let a = l.param("a", ty)
+            let b = l.param("b", ty)
+            l.eq_body(ty, a, b)
+        }
+        .ErrorName => {
+            l.f.ret = emela.core.TypeId.STRING
+            let _ = l.param("x", ty)
+            let t: emela.core.Type = l.ty(ty).to_owned()
+            // Name functions are made for error enums.
+            let .Enum(id, _) = t else {
+                assert false
+                return
+            }
+            // The constructor's name, unqualified like the one `show$$E` writes. An error has one
+            // constructor.
+            let name = l.sh.core.enums[id.index()].variants[0].name.clone()
+            l.term(.Return(.Some(emela.lir.from_core.derive.string(name))))
+        }
+        .ShowListJoin => {
+            l.f.ret = emela.core.TypeId.STRING
+            let rev = l.param("rev", ty)
+            l.show_list_join(ty, rev)
+        }
+    }
+}
+
+/// The string showing `op` (of type `ty`; `.None` without representation).
+pub fn Lower.show(mut l: Lower, ty: emela.core.TypeId, move op: Option<emela.lir.Operand>) -> emela.lir.Operand {
+    let .Some(x) = op else {
+        // `()`, and `Never`, which has no values (the code is never reached).
+        return emela.lir.from_core.derive.string(if ty == emela.core.TypeId.UNIT { "()" } else { "" })
+    }
+    let t: emela.core.Type = l.ty(ty).to_owned()
+    match t {
+        .Int => l.show_builtin(.IntToString, x)
+        .Int64 => l.show_builtin(.Int64ToString, x)
+        .UInt8 => l.show_builtin(.UInt8ToString, x)
+        .UInt => l.show_builtin(.UIntToString, x)
+        .UInt64 => l.show_builtin(.UInt64ToString, x)
+        .Float => l.show_builtin(.FloatToString, x)
+        .Bool => {
+            if x is .Const(.Bool(b)) {
+                return emela.lir.from_core.derive.string(if b { "True" } else { "False" })
+            }
+            let dst = l.var("s", emela.core.TypeId.STRING)
+            l.open()
+            l.term(.Yield(.Some(emela.lir.from_core.derive.string("True"))))
+            let then = l.close()
+            l.open()
+            l.term(.Yield(.Some(emela.lir.from_core.derive.string("False"))))
+            let else_ = l.close()
+            l.push(.If { dst: .Some(dst), cond: x, then, else_ })
+            .Var(dst)
+        }
+        .String => .Var(l.assign("s", emela.core.TypeId.STRING, .Runtime { op: .ShowString, args: [x] }))
+        .List(_) | .Tuple(_) | .Enum(_, _) => {
+            let f = l.sh.derived(.Show, ty)
+            .Var(l.assign("s", emela.core.TypeId.STRING, .Call { callee: .Direct(f), args: [x], suspends: false, on_fail: .None }))
+        }
+        // Debug display (`inspect`, spec 10.6). Interpolation of a function is rejected in
+        // lowering.
+        .Fn(_) => emela.lir.from_core.derive.string("<fn>")
+        // Only the capabilities of Deferred, Queue and Semaphore are shown (`[task.deferred]`).
+        .Handler(e) if l.sh.core.effects[e.index()].display.is_some() => {
+            emela.lir.from_core.derive.string(l.sh.core.effects[e.index()].display.clone() ?? "")
+        }
+        _ => {
+            let name = emela.lir.dump.core_ty(l.sh.core, ty)
+            l.error("a value of type $name cannot be shown")
+            emela.lir.from_core.derive.string("")
+        }
+    }
+}
+
+/// `s = op(x)` for a builtin that shows a basic value (a closure of `Lower::show` in Rust).
+priv fn Lower.show_builtin(mut l: Lower, op: emela.core.Builtin, move x: emela.lir.Operand) -> emela.lir.Operand {
+    .Var(l.assign("s", emela.core.TypeId.STRING, .Builtin { op, args: [x] }))
+}
+
+/// Whether `a` and `b` (of type `ty`) are structurally equal (`i32`).
+pub fn Lower.eq(mut l: Lower, ty: emela.core.TypeId, move a: Option<emela.lir.Operand>, move b: Option<emela.lir.Operand>) -> emela.lir.Operand {
+    // `()` (and `Never`): always equal.
+    let .Some(x) = a else {
+        return emela.lir.from_core.derive.bool_(true)
+    }
+    let .Some(y) = b else {
+        return emela.lir.from_core.derive.bool_(true)
+    }
+    let t: emela.core.Type = l.ty(ty).to_owned()
+    match t {
+        // Equality of an unsigned value is equality of its bits.
+        .Int | .UInt8 | .UInt | .Bool => l.eq_prim(.I32, x, y)
+        .Int64 | .UInt64 => l.eq_prim(.I64, x, y)
+        .Float => l.eq_prim(.F64, x, y)
+        .String => l.eq_prim(.String, x, y)
+        // An enum of constructors without fields is its tag.
+        .Enum(id, _) if emela.lir.enum_repr(l.sh.core, id) == .I32 => l.eq_prim(.I32, x, y)
+        .List(_) | .Tuple(_) | .Enum(_, _) => {
+            let f = l.sh.derived(.Eq, ty)
+            .Var(l.assign("eq", emela.core.TypeId.BOOL, .Call { callee: .Direct(f), args: [x, y], suspends: false, on_fail: .None }))
+        }
+        _ => {
+            let name = emela.lir.dump.core_ty(l.sh.core, ty)
+            l.error("values of type $name cannot be compared")
+            emela.lir.from_core.derive.bool_(false)
+        }
+    }
+}
+
+/// `eq = a == b` on primitives (a closure of `Lower::eq` in Rust).
+priv fn Lower.eq_prim(mut l: Lower, pty: emela.lir.PrimTy, move a: emela.lir.Operand, move b: emela.lir.Operand) -> emela.lir.Operand {
+    .Var(l.assign("eq", emela.core.TypeId.BOOL, .Prim { op: .Eq, ty: pty, args: [a, b] }))
+}
+
+/// Returns false unless `cond`.
+priv fn Lower.or_return_false(mut l: Lower, move cond: emela.lir.Operand) {
+    if cond == emela.lir.from_core.derive.bool_(true) {
+        return
+    }
+    let then = l.empty()
+    l.open()
+    l.term(.Return(.Some(emela.lir.from_core.derive.bool_(false))))
+    let else_ = l.close()
+    l.push(.If { dst: .None, cond, then, else_ })
+}
+
+priv fn Lower.show_body(mut l: Lower, ty: emela.core.TypeId, x: emela.lir.VarId) {
+    let t: emela.core.Type = l.ty(ty).to_owned()
+    match t {
+        .List(elem) => l.show_list(ty, elem, x)
+        .Tuple(ts) => {
+            let pieces: Vec<emela.lir.from_core.concat.Piece> = [.Text("(")]
+            for i in 0..ts.len() {
+                if i > 0 {
+                    pieces.push(.Text(", "))
+                }
+                let e = l.get("e", ts[i], .TupleGet { base: x, index: i })
+                let s = l.show(ts[i], op_of(e))
+                pieces.push(.Op(s))
+            }
+            pieces.push(.Text(")"))
+            let s = l.concat(pieces)
+            l.term(.Return(.Some(s)))
+        }
+        .Enum(id, args) => {
+            let count = l.sh.core.enums[id.index()].variants.len()
+            let external = l.sh.core.enums[id.index()].external
+            let name = l.sh.core.enums[id.index()].name.clone()
+            let display = l.sh.core.enums[id.index()].runtime_display()
+            if display is .Some(text) {
+                l.term(.Return(.Some(emela.lir.from_core.derive.string(text))))
+                return
+            }
+            match count {
+                0 => l.no_values(external, "cannot show a value of $name")
+                1 => l.show_variant(emela.core.CtorRef { enum_id: id, variant: 0 }, args, x)
+                _ => l.tag_switch(x, count) { m, k => m.show_variant(emela.core.CtorRef { enum_id: id, variant: k }, args, x) }
+            }
+        }
+        // Show functions are made for lists, tuples and enums.
+        _ => assert false
+    }
+}
+
+/// The body of a function over a value of an enum without constructors: an external type (host
+/// handle) has values, so `message` is a defect; otherwise it is never called.
+priv fn Lower.no_values(mut l: Lower, external: bool, message: str) {
+    if external {
+        l.term(.Defect(emela.lir.from_core.derive.string(message), .None))
+    } else {
+        l.term(.Unreachable)
+    }
+}
+
+/// `switch tag(x)` with a case per constructor, each built by `case` (which must end with a
+/// terminator).
+priv fn Lower.tag_switch(mut l: Lower, x: emela.lir.VarId, count: u64, case: (mut Lower, u64) -> ()) {
+    let cases: Vec<emela.lir.Case> = []
+    for k in 0..count {
+        l.open()
+        case(mut l, k)
+        cases.push(emela.lir.Case { keys: [.Variant(k)], body: l.close() })
+    }
+    l.push(.Switch { dst: .None, on: .Tag(x), cases, default: .None })
+    l.term(.Unreachable)
+}
+
+/// Returns the string showing `x`, a value of `ctor`.
+priv fn Lower.show_variant(mut l: Lower, ctor: emela.core.CtorRef, args: [emela.core.TypeId], x: emela.lir.VarId) {
+    let variant = l.sh.core.variant(ctor)
+    let pieces: Vec<emela.lir.from_core.concat.Piece> = [.Text(variant.name.clone())]
+    for i in 0..variant.tys.len() {
+        pieces.push(.Text(if i == 0 { "(" } else { ", " }))
+        if variant.fields is .Named(names) {
+            pieces.push(.Text("${names[i]}: "))
+        }
+        let t = l.subst(variant.tys[i], args)
+        let f = l.get("f", t, .Field { base: x, ctor, index: i })
+        let s = l.show(t, op_of(f))
+        pieces.push(.Op(s))
+    }
+    if !variant.tys.is_empty() {
+        pieces.push(.Text(")"))
+    }
+    let s = l.concat(pieces)
+    l.term(.Return(.Some(s)))
+}
+
+/// `[a, b]`: shows each element into a `List[String]` in reverse and finishes with the shared
+/// `show$$ListJoin` helper, so long lists take O(n) time and memory instead of copying an
+/// accumulator at every step, and empty lists return the static `"[]"` without allocating.
+priv fn Lower.show_list(mut l: Lower, ty: emela.core.TypeId, elem: emela.core.TypeId, x: emela.lir.VarId) {
+    if elem == emela.core.TypeId.NEVER {
+        // Only the empty list has this type.
+        l.term(.Return(.Some(emela.lir.from_core.derive.string("[]"))))
+        return
+    }
+    let is_empty = l.assign("empty", emela.core.TypeId.BOOL, .ListIsEmpty(x))
+    l.open()
+    l.term(.Return(.Some(emela.lir.from_core.derive.string("[]"))))
+    let then = l.close()
+    let else_ = l.empty()
+    l.push(.If { dst: .None, cond: .Var(is_empty), then, else_ })
+    let strings = l.intern(.List(emela.core.TypeId.STRING))
+    let nil = l.assign("nil", strings, .List { elems: [], tail: .None })
+    let p = l.var("p", ty)
+    let rev = l.var("rev", strings)
+    let reversed = l.var("reversed", strings)
+    l.open()
+    let empty = l.assign("empty", emela.core.TypeId.BOOL, .ListIsEmpty(p))
+    let then2 = l.empty()
+    l.open()
+    let h = l.get("h", elem, .ListHead(p))
+    let t = l.assign("t", ty, .ListTail(p))
+    let s = l.show(elem, op_of(h))
+    let next = l.assign("next", strings, .List { elems: [s], tail: .Some(.Var(rev)) })
+    l.term(.Recur([.Var(t), .Var(next)]))
+    let else2 = l.close()
+    l.push(.If { dst: .None, cond: .Var(empty), then: then2, else_: else2 })
+    l.term(.Yield(.Some(.Var(rev))))
+    let body = l.close()
+    l.push(.Loop { dst: .Some(reversed), vars: [p, rev], inits: [.Var(x), .Var(nil)], body })
+    let join = l.sh.derived(.ShowListJoin, strings)
+    let r = l.assign("s", emela.core.TypeId.STRING, .Call { callee: .Direct(join), args: [.Var(reversed)], suspends: false, on_fail: .None })
+    l.term(.Return(.Some(.Var(r))))
+}
+
+/// Reverses `rev` (a `List[String]` built in reverse by `show_list`), joins the pieces with `, `
+/// in one pass (`List.join`), and wraps the result in `[` and `]`.
+priv fn Lower.show_list_join(mut l: Lower, strings: emela.core.TypeId, rev: emela.lir.VarId) {
+    let nil = l.assign("nil", strings, .List { elems: [], tail: .None })
+    let q = l.var("q", strings)
+    let acc = l.var("acc", strings)
+    let parts = l.var("parts", strings)
+    l.open()
+    let empty = l.assign("empty", emela.core.TypeId.BOOL, .ListIsEmpty(q))
+    let then = l.empty()
+    l.open()
+    let h = l.assign("h", emela.core.TypeId.STRING, .ListHead(q))
+    let t = l.assign("t", strings, .ListTail(q))
+    let next = l.assign("next", strings, .List { elems: [.Var(h)], tail: .Some(.Var(acc)) })
+    l.term(.Recur([.Var(t), .Var(next)]))
+    let else_ = l.close()
+    l.push(.If { dst: .None, cond: .Var(empty), then, else_ })
+    l.term(.Yield(.Some(.Var(acc))))
+    let body = l.close()
+    l.push(.Loop { dst: .Some(parts), vars: [q, acc], inits: [.Var(rev), .Var(nil)], body })
+    let joined = l.assign("joined", emela.core.TypeId.STRING, .Builtin { op: .StringJoin, args: [.Var(parts), emela.lir.from_core.derive.string(", ")] })
+    let s = l.concat([.Text("["), .Op(.Var(joined)), .Text("]")])
+    l.term(.Return(.Some(s)))
+}
+
+priv fn Lower.eq_body(mut l: Lower, ty: emela.core.TypeId, a: emela.lir.VarId, b: emela.lir.VarId) {
+    let t: emela.core.Type = l.ty(ty).to_owned()
+    match t {
+        .List(elem) => l.eq_list(ty, elem, a, b)
+        .Tuple(ts) => {
+            for i in 0..ts.len() {
+                let x = l.get("x", ts[i], .TupleGet { base: a, index: i })
+                let y = l.get("y", ts[i], .TupleGet { base: b, index: i })
+                let c = l.eq(ts[i], op_of(x), op_of(y))
+                l.or_return_false(c)
+            }
+            l.term(.Return(.Some(emela.lir.from_core.derive.bool_(true))))
+        }
+        .Enum(id, args) => {
+            let count = l.sh.core.enums[id.index()].variants.len()
+            let external = l.sh.core.enums[id.index()].external
+            let name = l.sh.core.enums[id.index()].name.clone()
+            match count {
+                0 => l.no_values(external, "cannot compare values of $name")
+                1 => l.eq_fields(id, args, a, b, 0)
+                _ => {
+                    let ta = l.assign("ta", emela.core.TypeId.INT, .Tag(a))
+                    let tb = l.assign("tb", emela.core.TypeId.INT, .Tag(b))
+                    let same = l.assign("same", emela.core.TypeId.BOOL, .Prim { op: .Eq, ty: .I32, args: [.Var(ta), .Var(tb)] })
+                    l.or_return_false(.Var(same))
+                    l.tag_switch(a, count) { m, k => m.eq_fields(id, args, a, b, k) }
+                }
+            }
+        }
+        // Equality functions are made for lists, tuples and enums.
+        _ => assert false
+    }
+}
+
+/// The fields of constructor `k` of `a` and `b` one by one; returns true when all are equal (a
+/// closure of `Lower::eq_body` in Rust).
+priv fn Lower.eq_fields(mut l: Lower, id: emela.core.EnumId, args: [emela.core.TypeId], a: emela.lir.VarId, b: emela.lir.VarId, k: u64) {
+    let ctor = emela.core.CtorRef { enum_id: id, variant: k }
+    let tys = l.sh.core.variant(ctor).tys
+    for i in 0..tys.len() {
+        let t = l.subst(tys[i], args)
+        let x = l.get("x", t, .Field { base: a, ctor, index: i })
+        let y = l.get("y", t, .Field { base: b, ctor, index: i })
+        let c = l.eq(t, op_of(x), op_of(y))
+        l.or_return_false(c)
+    }
+    l.term(.Return(.Some(emela.lir.from_core.derive.bool_(true))))
+}
+
+/// Both lists element by element; equal when both end together.
+priv fn Lower.eq_list(mut l: Lower, ty: emela.core.TypeId, elem: emela.core.TypeId, a: emela.lir.VarId, b: emela.lir.VarId) {
+    let p = l.var("p", ty)
+    let q = l.var("q", ty)
+    let r = l.var("r", emela.core.TypeId.BOOL)
+    l.open()
+    let pe = l.assign("pe", emela.core.TypeId.BOOL, .ListIsEmpty(p))
+    let qe = l.assign("qe", emela.core.TypeId.BOOL, .ListIsEmpty(q))
+    let then = l.empty()
+    l.open()
+    l.open()
+    l.term(.Return(.Some(emela.lir.from_core.derive.bool_(false))))
+    let stop = l.close()
+    let go = l.empty()
+    l.push(.If { dst: .None, cond: .Var(qe), then: stop, else_: go })
+    let x = l.get("x", elem, .ListHead(p))
+    let y = l.get("y", elem, .ListHead(q))
+    let c = l.eq(elem, op_of(x), op_of(y))
+    l.or_return_false(c)
+    let pt = l.assign("pt", ty, .ListTail(p))
+    let qt = l.assign("qt", ty, .ListTail(q))
+    l.term(.Recur([.Var(pt), .Var(qt)]))
+    let else_ = l.close()
+    l.push(.If { dst: .None, cond: .Var(pe), then, else_ })
+    // The first list ended: equal if the second did too.
+    l.term(.Yield(.Some(.Var(qe))))
+    let body = l.close()
+    l.push(.Loop { dst: .Some(r), vars: [p, q], inits: [.Var(a), .Var(b)], body })
+    l.term(.Return(.Some(.Var(r))))
+}
