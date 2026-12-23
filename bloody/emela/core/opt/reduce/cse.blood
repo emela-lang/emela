@@ -343,7 +343,7 @@ priv fn visit_child(
                     // The first occurrence is not bound. Hoist it into a `let` before the
                     // statement; the expression is pure and finalizer-free, so only the timing of
                     // memory use changes. The value is evaluated once, at the first occurrence.
-                    let ty = expr_type(mut m, child)
+                    let ty = emela.core.opt.reduce.type_into(mut m, child)
                     let local = emela.core.opt.reduce.subst.fresh(mut m, "cse", ty)
                     let original = std.mem.replace(mut child, .Var(local))
                     inserted.push((local, original))
@@ -657,17 +657,6 @@ priv fn resolve_param(m: emela.core.Module, ty: emela.core.TypeId, frames: [Vec<
 
 /// Whether the type of `e` has no finalizer-bearing value.
 priv fn finalizer_free(mut m: emela.core.Module, e: emela.core.Expr) -> bool {
-    let ty = expr_type(mut m, e)
+    let ty = emela.core.opt.reduce.type_into(mut m, e)
     !type_has_finalizer(m, ty)
-}
-
-/// The type of `e`, keeping the types the typer had to intern.
-priv fn expr_type(mut m: emela.core.Module, e: emela.core.Expr) -> emela.core.TypeId {
-    let typer = emela.core.Typer.new(m)
-    let ty = typer.type_of(e)
-    let added = typer.into_types()
-    if added is .Some(types) {
-        m.types = types
-    }
-    ty
 }

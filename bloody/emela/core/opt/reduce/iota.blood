@@ -408,17 +408,6 @@ priv fn scrutinee_type(mut m: emela.core.Module, scrutinee: emela.core.Expr) -> 
         .Ctor { ctor, ty_args, .. } => m.enum_type(ctor.enum_id, ty_args.clone())
         // A tuple's type is not written on the expression: ask the typer, and keep the types it
         // interns so that a local can have one.
-        _ => value_type(mut m, scrutinee)
+        _ => emela.core.opt.reduce.type_into(mut m, scrutinee)
     }
-}
-
-/// The type of `e`, adding the types the typer had to intern to the module.
-priv fn value_type(mut m: emela.core.Module, e: emela.core.Expr) -> emela.core.TypeId {
-    let typer = emela.core.Typer.new(m)
-    let ty = typer.type_of(e)
-    let added = typer.into_types()
-    if added is .Some(types) {
-        m.types = types
-    }
-    ty
 }
