@@ -1,0 +1,89 @@
+namespace emela.driver.diagnostic.types_tests
+
+test "layer_parameters_and_member_diagnostics" {
+    let src = """
+        error Boom
+
+        effect ReadFile {
+          fn read() -> String
+        }
+
+        effect Files {
+          handler Open(path: String): ReadFile
+        }
+
+        handler FixedRead: ReadFile {
+          fn read() { "x" }
+        }
+
+        fn failing() -> String fails Boom {
+          fail Boom
+        }
+
+        layer Untyped(db_url) {
+          FixedRead
+        }
+
+        layer AppBase {
+          FixedRead
+        }
+
+        layer AppLive(db_url: String, kv: String) {
+          Files.Open(path: db_url)
+        }
+
+        layer DupWithMember {
+          FixedRead
+          Files.Open(path: "a")
+        }
+
+        layer DupMemberTwice {
+          Files.Open(path: "a")
+          Files.Open(path: "b")
+        }
+
+        layer MissingMemberArgs {
+          Files.Open
+        }
+
+        layer ImpureArg {
+          Files.Open(path: failing())
+        }
+
+        fn f() {
+          u = "a"
+          with AppLive { () }
+          with AppBase() { () }
+          with AppLive(db_url: u, kv: u, ..u) { () }
+        }
+        """
+    let fs = emela.driver.MemoryFiles.new([("main.emel", src)])
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("main.emel") catch {
+            d => {
+                std.r#test.fail_msg("input resolves: ${d.message}")
+                return
+            }
+        }
+        let f = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut f)
+        let rendered = emela.driver.render(out.analysis.diagnostics, out.analysis.sources, false)
+        check_contains(rendered, "error[E3006]: parameter `db_url` of layer `Untyped` needs a type", "missing E3006:\n$rendered")
+        check_contains(rendered, "error[E4104]: layer `AppLive` needs arguments", "missing E4104 MissingLayerArgs:\n$rendered")
+        check_contains(rendered, "= help: write `AppLive(db_url: ..., kv: ...)`", "missing E4104 help:\n$rendered")
+        check_contains(rendered, "error[E4104]: layer `AppBase` takes no arguments", "missing E4104 UnexpectedInitArgs:\n$rendered")
+        check_contains(rendered, "error[E4104]: handler member `Open` needs arguments", "missing E4104 MissingMemberArgs:\n$rendered")
+        check_contains(rendered, "error[E2111]: layer `AppLive` cannot be updated", "missing E2111:\n$rendered")
+        check_contains(rendered, "error[E4102]: effect `ReadFile` is provided by both `FixedRead` and `Files.Open` in layer `DupWithMember`", "missing E4102 DupWithMember:\n$rendered")
+        check_contains(rendered, "error[E4102]: handler member `Files.Open` appears more than once in layer `DupMemberTwice`", "missing E4102 DupMemberTwice:\n$rendered")
+        check_contains(rendered, "take the value as a parameter of `ImpureArg`, or list `Files.Open` after the layer: `with ImpureArg, Files.Open(...) { ... }`", "missing updated E3201 help:\n$rendered")
+    }
+}
+
+/// Fails with `why` when `rendered` lacks `needle` (the Rust `assert!(contains, ...)`).
+priv fn check_contains(rendered: str, needle: str, why: str) needs { std.test.Asserts } {
+    if !rendered.contains(needle) {
+        std.r#test.fail_msg(why)
+    }
+    assert rendered.contains(needle)
+}
