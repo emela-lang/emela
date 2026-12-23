@@ -322,3 +322,30 @@ match (v, t) {                      // t: an owned `Type`
 
 `args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
 (`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.
+
+## Group tests-a: `emela-lir` integration tests (`from_core`, `heap`, `analysis/{consistency,escape,ownership,reach_program}`)
+
+What got in the way while porting these LIR integration tests. Newest last.
+
+### No type aliases for the analysis results
+
+The Rust tests name `EscapeSets`, `ParameterSummary`, `LiveSets` and `UniqueRefs`
+(`type UniqueRefs = FxHashMap<FnId, FxHashMap<StmtId, FxHashMap<VarId, Fact<bool>>>>`). Blood has
+no plain alias (`type T = U where ..` makes a refined type). Workaround: every helper signature
+spells out the map, e.g. `Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId,
+emela.lir.opt.analysis.Fact<bool>>>>`, which makes the signatures of `consistency_tests.blood`
+hard to read.
+
+### No `&mut` into a statement's field
+
+`heap.rs` edits a suspension edge through `fn edge(f: &mut Function, s: StmtId) -> &mut
+Option<Suspend>` and closures such as `|f, s| *edge(f, s) = None`. Blood returns no mutable
+reference into a field. Workaround: `edit_edge(mut f, s) { e => .. }` takes the statement out
+(`Function.take_stmt`), matches it by `move`, runs the closure on a local copy of the edge and puts
+the rebuilt `let` back (`Function.set_stmt`); each Rust closure became a named helper
+(`remove_edge`, `reset_state`, ...) that calls it.
+
+### `emela.core.Builtin` has no `Show`
+
+`assert!(..., "{op:?} by {by}")` prints the variant. Workaround: the message prints the qualified
+source name from `Builtin.info()` (`Int.shift_left by -1`); only the message differs.
