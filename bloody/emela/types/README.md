@@ -109,12 +109,5 @@ The 373 Rust tests are ported under their Rust names (`lib_tests.blood` is `src/
 `*_tests.blood` files are tests of the port's own (`debug_tests.blood`, decl, body and check
 helpers).
 
-`oracle/compare.py` compares the type checker's diagnostics with the oracle `emela check` over
-every `.emel` file of the repository and every project, as multisets of (code, path:line:col,
-message, help), with the driver's wording ported in `oracle/render.blood` and its choice of entry,
-`main` and test functions in `oracle/options.blood` (copies of driver code, for the comparison
-only):
-
-```sh
-python3 emela/types/oracle/compare.py
-```
+The output of `emela check`, the type checker's diagnostics included, is compared with the oracle
+by `emela/driver/oracle/compare.py`.

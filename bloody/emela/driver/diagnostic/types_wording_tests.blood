@@ -1,23 +1,36 @@
-/// The wording of type diagnostics against the driver. The expected texts come from the driver's
-/// own snapshots (`crates/emela-driver/tests/check/diagnostics/snapshots/`), that is, from what the
-/// oracle prints; the few kinds no snapshot shows are worded from `diagnostic/types.rs`.
-namespace emela.types.oracle
+/// The wording of type diagnostics, kind by kind (tests of the port's own). The expected texts
+/// come from the driver's snapshots (`crates/emela-driver/tests/check/diagnostics/snapshots/`),
+/// that is, from what the oracle prints; the few kinds no snapshot shows are worded from
+/// `diagnostic/types.rs`. Whole outputs are compared with the oracle by `oracle/compare.py`.
+namespace emela.driver.diagnostic.types_wording_tests
 
 priv fn span_at(start: u32, end: u32) -> emela.resolve.hir.Span {
     emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange { start, end } }
+}
+
+/// The span of [[emela.driver.diagnostic.types_wording_tests.span_at]] in the file of module 0.
+priv fn file_span(start: u32, end: u32) -> emela.driver.Span {
+    emela.driver.Span.new(emela.driver.FileId.from_index(0), cst.TextRange { start, end })
+}
+
+/// Module 0 is in file 0.
+priv fn files() -> emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.driver.FileId> {
+    let out: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.driver.FileId> = emela.resolve.ArenaMap.new()
+    out.insert(emela.resolve.ModuleId.from_index(0), emela.driver.FileId.from_index(0))
+    out
 }
 
 priv fn diag(move kind: emela.types.DiagnosticKind) -> emela.types.Diagnostic {
     emela.types.Diagnostic { span: .Some(span_at(10, 12)), kind }
 }
 
-/// Renders `kind` with an empty table of type constructors.
-priv fn render_kind(move kind: emela.types.DiagnosticKind) -> Rendered {
-    from_type(diag(kind), emela.types.TyCons.new())
+/// Words `kind` with an empty table of type constructors.
+priv fn render_kind(move kind: emela.types.DiagnosticKind) -> emela.driver.Diagnostic {
+    emela.driver.Diagnostic.from_type(diag(kind), emela.types.TyCons.new(), files())
 }
 
-/// Checks the heading (`error[E3001]: ...`), the notes and the help.
-priv fn check_rendered(r: Rendered, heading: str, notes: Vec<str>, help: Option<str>) {
+/// Checks the heading (`error[E3001]: ...`), the notes that are not help, and the help.
+priv fn check_rendered(r: emela.driver.Diagnostic, heading: str, notes: Vec<str>, help: Option<str>) needs { std.test.Asserts } {
     let word = match r.severity {
         .Error => "error"
         .Warning => "warning"
@@ -26,9 +39,19 @@ priv fn check_rendered(r: Rendered, heading: str, notes: Vec<str>, help: Option<
         .Some(c) => "$word[$c]: ${r.message}"
         .None => "$word: ${r.message}"
     }
+    let plain: Vec<str> = []
+    let helps: Vec<str> = []
+    for n in r.notes {
+        if n.starts_with(emela.driver.HELP_PREFIX) {
+            helps.push(n[emela.driver.HELP_PREFIX.len()..].clone())
+        } else {
+            plain.push(n.clone())
+        }
+    }
     assert shown == heading
-    assert r.notes == notes
-    assert r.help == help
+    assert plain == notes
+    assert helps.get_cloned(0) == help
+    assert helps.len() <= 1
 }
 
 priv fn mismatch(expected: emela.types.Ty, actual: emela.types.Ty, inner_expected: emela.types.Ty, inner_actual: emela.types.Ty) -> emela.types.DiagnosticKind {
@@ -38,7 +61,7 @@ priv fn mismatch(expected: emela.types.Ty, actual: emela.types.Ty, inner_expecte
 test "mismatch_of_whole_types_has_no_note" {
     let r = render_kind(mismatch(emela.types.INT, emela.types.STRING, emela.types.INT, emela.types.STRING))
     check_rendered(r, "error[E3001]: type mismatch: expected `Int`, found `String`", [], .None)
-    assert r.span == .Some(span_at(10, 12))
+    assert r.location == .Some(.Span(file_span(10, 12)))
 }
 
 test "mismatch_of_function_types_names_the_differing_part" {
@@ -57,7 +80,7 @@ test "mismatch_inside_lists_tuples_and_named_types" {
     check_rendered(tuple, "error[E3001]: type mismatch: expected `(Int, Bool)`, found `(Int, Int)`", ["the mismatch is between `Bool` and `Int`"], .None)
     let cons = emela.types.TyCons.new()
     let option = cons.alloc(emela.types.TyConData { name: "Option", kind: .Enum, params: [] })
-    let r = from_type(diag(mismatch(emela.types.INT, emela.types.Ty.named(option, [emela.types.INT]), emela.types.INT, emela.types.Ty.named(option, [emela.types.INT]))), cons)
+    let r = emela.driver.Diagnostic.from_type(diag(mismatch(emela.types.INT, emela.types.Ty.named(option, [emela.types.INT]), emela.types.INT, emela.types.Ty.named(option, [emela.types.INT]))), cons, files())
     check_rendered(r, "error[E3001]: type mismatch: expected `Int`, found `Option[Int]`", [], .None)
 }
 
@@ -128,7 +151,7 @@ test "unhandled_effects_notes_for_hosts_bound_items_and_externals" {
     let bound = emela.types.BoundItem { span: span_at(3, 10), name: "replica", effect: "Db" }
     let r = render_kind(.UnhandledEffects { effects: ["Db"], context: .Main, in_task: false, hosts: [], process: false, bound: .Some(bound), external: .None })
     check_rendered(r, "error[E4301]: effect `Db` is not provided in `main`", ["`replica` is a bound item, so it does not provide `Db` by name"], .Some("remove `replica =` to provide it by name, or call through `replica`"))
-    assert r.labels == [Label { span: span_at(3, 10), message: "`replica` is bound here" }]
+    assert r.labels == [emela.driver.Label { span: file_span(3, 10), message: "`replica` is bound here" }]
     check_rendered(render_kind(.UnhandledEffects { effects: ["FileSystem"], context: .Main, in_task: false, hosts: [], process: true, bound: .None, external: .None }), "error[E4301]: effect `FileSystem` is not provided in `main`", [], .Some("`Platform` has only the handlers every host has; use `Process` for the ones that need a process"))
     check_rendered(render_kind(.UnhandledEffects { effects: ["Log.External"], context: .Declared, in_task: false, hosts: [], process: false, bound: .None, external: .Some("Log") }), "error[E4301]: effect `Log.External` is not declared in `uses`", [], .Some("`External` of `Log` is removed only in the handlers of `Log`; call it in a handler of `Log`, or declare in `Log` an effect and a handler that call it"))
     check_rendered(render_kind(.EffectSetMismatch { expected: "{}", found: "{ Main.External }", widened: false, external: .Some("Main") }), "error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.External }`", [], .Some("`External` of `Main` is removed only in the handlers of `Main`"))
@@ -136,13 +159,13 @@ test "unhandled_effects_notes_for_hosts_bound_items_and_externals" {
 
 test "capability_leak_labels_where_it_was_made" {
     let leak = emela.types.Diagnostic { span: .Some(span_at(40, 55)), kind: .CapabilityLeak { cap: "s", from: .With, made_at: .Some(span_at(20, 26)) } }
-    let r = from_type(leak, emela.types.TyCons.new())
+    let r = emela.driver.Diagnostic.from_type(leak, emela.types.TyCons.new(), files())
     check_rendered(r, "error[E4405]: capability `s` leaves the `with` that made it", [], .None)
-    assert r.span == .Some(span_at(40, 55))
-    assert r.labels == [Label { span: span_at(20, 26), message: "made here; it ends with this `with`" }]
-    let call = from_capability_leak(diag(.CapabilityLeak { cap: "g", from: .Call("Task.Group"), made_at: .Some(span_at(1, 2)) }))
+    assert r.location == .Some(.Span(file_span(40, 55)))
+    assert r.labels == [emela.driver.Label { span: file_span(20, 26), message: "made here; it ends with this `with`" }]
+    let call = emela.driver.Diagnostic.from_capability_leak(diag(.CapabilityLeak { cap: "g", from: .Call("Task.Group"), made_at: .Some(span_at(1, 2)) }), files())
     check_rendered(call, "error[E4405]: capability `g` leaves the `Task.Group` that made it", [], .None)
-    assert call.labels == [Label { span: span_at(1, 2), message: "made for this function by `Task.Group`" }]
+    assert call.labels == [emela.driver.Label { span: file_span(1, 2), message: "made for this function by `Task.Group`" }]
     let handler = render_kind(.CapabilityLeak { cap: "self", from: .Handler("Pool"), made_at: .Some(span_at(1, 2)) })
     check_rendered(handler, "error[E4405]: capability `self` leaves the handler `Pool`", [], .None)
     assert handler.labels.is_empty()
@@ -165,7 +188,7 @@ test "suspending_fn_op" {
 test "suspend_after_resume_labels_the_resume" {
     let r = render_kind(.SuspendAfterResume { call: .Op { effect: "Chan", op: "send" }, resume: span_at(5, 11), passed: true })
     check_rendered(r, "error[E4305]: call to `send` may suspend after `resume` has been passed on", [], .Some("start the rest with `Spawn` before calling `resume`"))
-    assert r.labels == [Label { span: span_at(5, 11), message: "the caller may resume from here" }]
+    assert r.labels == [emela.driver.Label { span: file_span(5, 11), message: "the caller may resume from here" }]
 }
 
 test "handlers_and_layers" {
@@ -189,7 +212,7 @@ test "handler_type_arguments" {
     check_rendered(render_kind(.HandlerArgsUnknown { handler: "Empty[A]", reason: .Several { first: "Cell[List[Int]]", second: "Cell[List[String]]" } }), "error[E4107]: cannot infer the type arguments of handler `Empty[A]`: both `Cell[List[Int]]` and `Cell[List[String]]` fit", [], .Some("write them, like `Empty[...]`"))
     let r = render_kind(.HandlerArgsUnknown { handler: "Pass[S]", reason: .Overrides { effect: "Cell[Int]", other: "Fixed", at: span_at(7, 12) } })
     check_rendered(r, "error[E4107]: cannot infer the type arguments of handler `Pass[S]`: it may override `Cell[Int]` of `Fixed`", [], .Some("write them, like `Pass[...]`"))
-    assert r.labels == [Label { span: span_at(7, 12), message: "`Fixed` provides `Cell[Int]` here" }]
+    assert r.labels == [emela.driver.Label { span: file_span(7, 12), message: "`Fixed` provides `Cell[Int]` here" }]
     check_rendered(render_kind(.HandlerArgsUnknown { handler: "Blank[A]", reason: .Layer }), "error[E4107]: cannot infer the type arguments of handler `Blank[A]`", ["a layer infers type arguments only from the arguments of init"], .Some("write them, like `Blank[...]`"))
     check_rendered(render_kind(.InnerHandlerTypeParams { handler: "Open" }), "error[E1213]: inner handler `Open` cannot have type parameters", [], .Some("an inner handler implements a handler member declared by the effect; use the type parameters of the outer handler"))
 }
@@ -205,7 +228,7 @@ test "capabilities_and_callbacks" {
 }
 
 test "errors_of_option_error_operators" {
-    let note = OPTION_ERROR_OPERATORS_NOTE.clone()
+    let note = emela.driver.OPTION_ERROR_OPERATORS_NOTE.clone()
     check_rendered(render_kind(.RejoinNothing { errors: ["ParseError"] }), "error[E3205]: no error in `fails ParseError` can be escaped with `?`", [note.clone()], .Some("to convert `ParseError` into `Result`, write `?ParseError?`"))
     check_rendered(render_kind(.RejoinNothing { errors: [] }), "error[E3205]: no error in `fails {}` can be escaped with `?`", [note.clone()], .None)
     check_rendered(render_kind(.DivertOperand { found: emela.types.BOOL }), "error[E3204]: cannot apply `!` to value of type `Bool`", [note.clone()], .None)
@@ -239,83 +262,4 @@ test "labels_of_effects" {
     check_rendered(render_kind(.LabelMismatch { label: "Source", base: "ReadFile", provider: "Files.Misc", provided: "Other" }), "error[E4203]: label `Source` stands for `ReadFile`, but `Files.Misc` provides `Other`", [], .None)
     check_rendered(render_kind(.HandlerOfLabel { handler: "Open", label: "Src", base: "ReadFile", owner: .Some("Files") }), "error[E4003]: handler member `Open` cannot implement label `Src`", [], .Some("write `ReadFile` instead, and plug it in with `with Src by Files.Open(...)`"))
     check_rendered(render_kind(.UnusedLabelProvider { label: "side" }), "warning[W4201]: label `side` is listed here but never used", [], .None)
-}
-
-test "lists" {
-    assert quoted_list("field", "fields", ["a"]) == "field `a`"
-    assert quoted_list("field", "fields", ["a", "b", "c", "d"]) == "fields `a`, `b`, `c` and 1 more"
-    assert and_list([]) == ""
-    assert and_list(["`a`"]) == "`a`"
-    assert and_list(["`a`", "`b`", "`c`"]) == "`a`, `b` and `c`"
-    assert or_list(["`a`", "`b`"]) == "`a` or `b`"
-}
-
-/// The range of the `n`-th (from 0) occurrence of `needle` in `text`.
-priv fn range_of(text: str, needle: str, n: u64) -> cst.TextRange {
-    let from: u64 = 0
-    let at: u64 = 0
-    for _ in 0..n + 1 {
-        at = text.find_from(needle, from) ?? 0
-        from = at + 1
-    }
-    cst.TextRange { start: at.to_u32(), end: (at + needle.len()).to_u32() }
-}
-
-priv fn module_span(range: cst.TextRange) -> emela.resolve.hir.Span {
-    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range }
-}
-
-test "or_at_line_start_gets_the_help_of_e1112" {
-    let src = "fn continued(a: Bool, b: Bool) -> Bool {\n  x = a\n  || b\n  x\n}\n\nfn last(a: Bool, b: Bool) -> Bool {\n  x = a\n  || b\n}\n"
-    let parse = emela.syntax.parse(src)
-    let first = range_of(src, "|| b", 0)
-    let last = range_of(src, "|| b", 1)
-    assert !last_lambda_after_or_line(parse, first)
-    assert last_lambda_after_or_line(parse, last)
-    let error = emela.types.TypeError { expected: emela.types.BOOL, actual: emela.types.Ty.func([], emela.types.BOOL), kind: .Mismatch { expected: emela.types.BOOL, actual: emela.types.Ty.func([], emela.types.BOOL) } }
-    let r = render(emela.types.Diagnostic { span: .Some(module_span(last)), kind: .Mismatch(error) }, emela.types.TyCons.new(), parse)
-    check_rendered(r, "error[E3001]: type mismatch: expected `Bool`, found `fn() -> Bool`", [], .Some("a line that starts with `||` starts an anonymous function; to continue the previous line with `||`, enclose the expression in parentheses"))
-}
-
-test "rejoin_in_a_comparison_gets_a_help" {
-    let src = "fn compared_rejoin(x: Int, o: Option[Int]) -> Bool {\n  x == { o! }?\n}\n\nfn compared_named(x: Int, s: String) -> Bool {\n  x == Int.parse(s)?ParseError?\n}\n"
-    let parse = emela.syntax.parse(src)
-    assert rejoin_comparison_help(parse, range_of(src, "{ o! }?", 0)) == .Some("`?` applies to the right operand only; to apply it to the comparison, write `(x == { o! })?`")
-    let named = range_of(src, "Int.parse(s)?ParseError?", 0)
-    assert rejoin_comparison_help(parse, named) == .Some("`?ParseError?` applies to the right operand only; to apply it to the comparison, write `(x == Int.parse(s))?ParseError?`")
-    assert rejoin_comparison_help(parse, range_of(src, "Int.parse(s)", 0)).is_none()
-    let error = emela.types.TypeError { expected: emela.types.INT, actual: emela.types.STRING, kind: .Mismatch { expected: emela.types.INT, actual: emela.types.STRING } }
-    let r = render(emela.types.Diagnostic { span: .Some(module_span(named)), kind: .Mismatch(error) }, emela.types.TyCons.new(), parse)
-    check_rendered(r, "error[E3001]: type mismatch: expected `Int`, found `String`", [OPTION_ERROR_OPERATORS_NOTE.clone()], .Some("`?ParseError?` applies to the right operand only; to apply it to the comparison, write `(x == Int.parse(s))?ParseError?`"))
-}
-
-test "match_on_logical_quotes_the_operands" {
-    let src = "fn g(a: Bool, k: Kind) -> Bool {\n  a && k match {\n    Aa -> True\n    Bb -> False\n  }\n}\n\nfn h(item: Item) -> Bool {\n  item.cap.is_some() || item.res match {\n    Some(n) -> n > 0\n    None -> False\n  }\n}\n"
-    let parse = emela.syntax.parse(src)
-    let error = emela.types.TypeError { expected: emela.types.BOOL, actual: emela.types.INT, kind: .Mismatch { expected: emela.types.BOOL, actual: emela.types.INT } }
-    let rhs = range_of(src, "k match", 0)
-    let k = module_span(cst.TextRange { start: rhs.start, end: rhs.start + 1 })
-    let whole = range_of(src, "a && k", 0)
-    let m = emela.types.MatchOnLogical { error, op: "&&", scrutinee: module_span(whole) }
-    let r = render(emela.types.Diagnostic { span: .Some(k), kind: .MatchOnLogical(m) }, emela.types.TyCons.new(), parse)
-    check_rendered(r, "error[E3001]: type mismatch: expected `Bool`, found `Int`", ["the scrutinee of this `match` is `a && k`, because `match` binds more loosely than `&&`"], .Some("to match on `k` only, write `a && (k match { ... })`"))
-    let res = module_span(range_of(src, "item.res", 0))
-    let both = module_span(range_of(src, "item.cap.is_some() || item.res", 0))
-    let out = with_match_on_logical(render_kind(mismatch(emela.types.BOOL, emela.types.INT, emela.types.BOOL, emela.types.INT)), parse, "||", both, res)
-    check_rendered(out, "error[E3001]: type mismatch: expected `Bool`, found `Int`", ["the scrutinee of this `match` is `item.cap.is_some() || item.res`, because `match` binds more loosely than `||`"], .Some("to match on `item.res` only, write `item.cap.is_some() || (item.res match { ... })`"))
-    let across = module_span(cst.TextRange { start: range_of(src, "a && k", 0).start, end: res.range.end })
-    let generic = with_match_on_logical(render_kind(mismatch(emela.types.BOOL, emela.types.INT, emela.types.BOOL, emela.types.INT)), parse, "||", across, res)
-    check_rendered(generic, "error[E3001]: type mismatch: expected `Bool`, found `Int`", ["the scrutinee of this `match` is the whole `||` expression, because `match` binds more loosely than `||`"], .Some("to match on the right operand of `||` only, enclose it and the `match` in parentheses"))
-}
-
-test "bound_item_helps_are_dropped_where_the_body_uses_the_effect_by_name" {
-    let use_help = rendered(.Warning, .Some(DEPRECATED_USE), "`use Log` as an expression is deprecated")
-    use_help.span = .Some(span_at(1, 4))
-    use_help.help = .Some("for a fixed value, use a named item `with x = H`")
-    let elsewhere = use_help.clone()
-    elsewhere.span = .Some(span_at(8, 9))
-    let diagnostics: Vec<Rendered> = [use_help, elsewhere]
-    drop_bound_item_helps(mut diagnostics, [span_at(1, 4)])
-    assert diagnostics[0].help.is_none()
-    assert diagnostics[1].help == .Some("for a fixed value, use a named item `with x = H`")
 }

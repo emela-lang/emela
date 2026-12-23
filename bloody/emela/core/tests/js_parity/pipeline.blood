@@ -1,10 +1,10 @@
 /// The JavaScript build of a program, as `emela build --target js` does it, for the comparison of
 /// the generated JS with the oracle (`js_parity_tests.blood`, `compare.py`).
 ///
-/// A temporary copy of driver code, like `emela/types/oracle`: module collection (a single file:
+/// A temporary copy of driver code, like `driver_options.blood`: module collection (a single file:
 /// the files of its directory; a project: `src`, `test` and its experimental features), the
 /// bundled core under `<core>/`, the import graph, `resolve`, the `@test` functions and the
-/// entry's `main` (`emela.types.oracle.collect_tests` / `check_options`), `add_entry_exports`,
+/// entry's `main` (`collect_tests` / `check_options`), `add_entry_exports`,
 /// `check_program_with`, `emela.core.lower_with` with the language `js` and the optimisations on,
 /// and `emela.codegen_js.emit_program` with the runtime imported from its own file (the driver's
 /// `CoreJs` backend). The port of `crates/emela-driver` will own this.
@@ -223,9 +223,9 @@ priv fn finish(b: Build, imports: emela.resolve.ArenaMap<emela.resolve.ModuleId,
     }
     let resolved = emela.resolve.resolve(b.modules, parses, emela.resolve.no_builtins())
     let program = resolved.program
-    let collected = emela.types.oracle.collect_tests(b.modules, b.entry, parses)
-    let tests = emela.types.oracle.resolve_tests(program, collected.tests)
-    let options = emela.types.oracle.check_options(program, b.entry, b.library_only, tests)
+    let collected = collect_tests(b.modules, b.entry, parses)
+    let tests = resolve_tests(program, collected.tests)
+    let options = check_options(program, b.entry, b.library_only, tests)
     let _ = emela.types.add_entry_exports(mut program, b.entry)
     let types = emela.types.check_program_with(program, emela.types.CheckOptions { entry: options.entry, main: options.main, tests: options.tests.clone() })
     let errors: Vec<str> = []
