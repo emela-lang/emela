@@ -92,7 +92,7 @@ priv fn unique_name(m: emela.lir.Module, base: str) -> str {
         return base.clone()
     }
     loop (i: u64 = 1) {
-        let n = "$base$$$i"
+        let n = "${base}$$${i}"
         if !taken(m, n) {
             return n
         }
