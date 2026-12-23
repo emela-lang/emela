@@ -109,9 +109,9 @@ priv fn fold_binary(op: emela.core.BinOp, ty: emela.core.OpTy, lhs: emela.core.E
     match (ty, lhs, rhs) {
         (.Int, .Lit(.Int(a)), .Lit(.Int(b))) => into_outcome(fold_int(op, a, b))
         (.Int64, .Lit(.Int64(a)), .Lit(.Int64(b))) => into_outcome(fold_int64(op, a, b))
-        (.UInt8, .Lit(.UInt8(a)), .Lit(.UInt8(b))) => into_outcome(fold_unsigned(op, a.to_u64(), b.to_u64(), 8))
-        (.UInt, .Lit(.UInt(a)), .Lit(.UInt(b))) => into_outcome(fold_unsigned(op, a.to_u64(), b.to_u64(), 32))
-        (.UInt64, .Lit(.UInt64(a)), .Lit(.UInt64(b))) => into_outcome(fold_unsigned(op, a, b, 64))
+        (.UInt8, .Lit(.UInt8(a)), .Lit(.UInt8(b))) => into_outcome(fold_unsigned(op, a.to_u64(), b.to_u64(), .U8))
+        (.UInt, .Lit(.UInt(a)), .Lit(.UInt(b))) => into_outcome(fold_unsigned(op, a.to_u64(), b.to_u64(), .U32))
+        (.UInt64, .Lit(.UInt64(a)), .Lit(.UInt64(b))) => into_outcome(fold_unsigned(op, a, b, .U64))
         (.Bool, .Lit(.Bool(a)), .Lit(.Bool(b))) => {
             match compare_bool(op, a, b) {
                 .Some(value) => .Folded(.Lit(.Bool(value)))
@@ -200,32 +200,47 @@ priv fn fold_int64(op: emela.core.BinOp, a: i64, b: i64) -> Value {
     }
 }
 
-/// The literal of the unsigned type of `bits` bits holding `n` (already masked to `bits`).
+/// The width of an unsigned literal type: `UInt8`, `UInt` or `UInt64`.
 ///
-/// The Rust function takes a constructor (`fn(u64) -> Lit`); Blood cannot store one, so the
-/// width picks it.
-priv fn unsigned_lit(n: u64, bits: u32) -> emela.core.Lit {
-    if bits == 8 {
-        .UInt8(n.to_u8())
-    } else if bits == 32 {
-        .UInt(n.to_u32())
-    } else {
-        .UInt64(n)
+/// The Rust function takes the width as a number and the literal's constructor (`fn(u64) -> Lit`);
+/// Blood cannot store a constructor, and a closed enum names the only three widths there are.
+@derive(Copy)
+priv enum Width {
+    U8
+    U32
+    U64
+}
+
+/// The mask that keeps the low bits of a value of width `w`.
+priv fn Width.mask(w: Width) -> u64 {
+    match w {
+        .U8 => 0xff
+        .U32 => 0xffff_ffff
+        .U64 => std.u64.MAX
     }
 }
 
-/// `a op b` on two literals of the unsigned type of `bits` bits, held as `u64`: `+`, `-` and `*`
+/// The literal of width `w` holding `n` (already masked to `w`).
+priv fn Width.lit(w: Width, n: u64) -> emela.core.Lit {
+    match w {
+        .U8 => .UInt8(n.to_u8())
+        .U32 => .UInt(n.to_u32())
+        .U64 => .UInt64(n)
+    }
+}
+
+/// `a op b` on two literals of the unsigned type of width `w`, held as `u64`: `+`, `-` and `*`
 /// wrap modulo 2^bits, and `/`, `%` and the comparisons are unsigned (`[fn.operator]`).
-priv fn fold_unsigned(op: emela.core.BinOp, a: u64, b: u64, bits: u32) -> Value {
-    let mask = std.u64.MAX >> (64 - bits)
+priv fn fold_unsigned(op: emela.core.BinOp, a: u64, b: u64, w: Width) -> Value {
+    let mask = w.mask()
     match op {
-        .Add => .Folded(unsigned_lit(a.wrapping_add(b) & mask, bits))
-        .Sub => .Folded(unsigned_lit(a.wrapping_sub(b) & mask, bits))
-        .Mul => .Folded(unsigned_lit(a.wrapping_mul(b) & mask, bits))
+        .Add => .Folded(w.lit(a.wrapping_add(b) & mask))
+        .Sub => .Folded(w.lit(a.wrapping_sub(b) & mask))
+        .Mul => .Folded(w.lit(a.wrapping_mul(b) & mask))
         .Div if b == 0 => .Deopt
         .Rem if b == 0 => .Deopt
-        .Div => .Folded(unsigned_lit(a / b, bits))
-        .Rem => .Folded(unsigned_lit(a % b, bits))
+        .Div => .Folded(w.lit(a / b))
+        .Rem => .Folded(w.lit(a % b))
         .Eq | .Ne | .Lt | .Le | .Gt | .Ge => {
             match compare_u64(op, a, b) {
                 .Some(value) => .Folded(.Bool(value))
