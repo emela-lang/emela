@@ -14,3 +14,12 @@ Workaround: develop general-purpose packages under `pkg/` and split `pkg/` out i
 `std.test.fail_msg` shows at most about 200 bytes of the label, which hides most of a multi-line
 snapshot difference. Workaround: `snapshot.check` writes the full actual output to
 `target/snapshots/<name>.actual` and puts the first differing line at the front of the message.
+
+## `blood build` leaves out `*_spec.blood` files
+
+Blood counts `*_spec.blood`, `*_test.blood`, `tests.blood` and files under `tests/` as test files
+(`blood guide packages`), and `blood build` does not load them. `emela/lir/opt/drop_spec.blood`
+(the Rust `opt/drop_spec.rs`) is an ordinary module, so `blood check` and `blood test` passed while
+`blood build emela.cli.main` failed with `unbound_name: emela.lir.opt.drop_spec.run is not bound`,
+which does not say that a whole file was skipped. Workaround: the file is
+`drop_specialization.blood`; its namespace stays `emela.lir.opt.drop_spec`.

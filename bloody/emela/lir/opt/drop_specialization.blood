@@ -46,6 +46,10 @@
 ///
 /// The Rust module re-exports `crate::ir::DropKind` (`pub use`); a type cannot be forwarded, so
 /// callers name [[emela.lir.DropKind]] directly.
+///
+/// The file is `drop_specialization.blood` rather than `drop_spec.blood` (the Rust
+/// `opt/drop_spec.rs`): Blood counts a file named `*_spec.blood` as a test file, which
+/// `blood build` leaves out, so every executable that loads the workspace lost this pass.
 namespace emela.lir.opt.drop_spec
 
 /// Classifies every `drop` of the module and records the block drops on its functions.
