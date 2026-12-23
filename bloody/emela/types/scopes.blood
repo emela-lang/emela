@@ -141,7 +141,7 @@ pub fn Scopes.lower_row_var(mut s: Scopes, v: RowVar, scope: u32) {
 }
 
 /// The nearest scope that encloses both.
-pub fn Scopes.common(s: Scopes, a: u32, b: u32) -> u32 {
+pub fn Scopes.common(s: Scopes, a: u32, b: u32) -> u32 requires a.to_u64() < s.parents.len() && b.to_u64() < s.parents.len() {
     let x = a
     loop {
         if s.encloses(x, b) {
@@ -155,7 +155,7 @@ pub fn Scopes.common(s: Scopes, a: u32, b: u32) -> u32 {
 }
 
 /// Whether `outer` is `inner` or encloses it.
-pub fn Scopes.encloses(s: Scopes, outer: u32, inner: u32) -> bool {
+pub fn Scopes.encloses(s: Scopes, outer: u32, inner: u32) -> bool requires inner.to_u64() < s.parents.len() {
     let x: Option<u32> = .Some(inner)
     while x is .Some(sc) {
         if sc == outer {
