@@ -64,18 +64,6 @@ priv fn snapshot(mut m: emela.lir.Module, id: emela.lir.FnId) -> str {
     text(m, id)
 }
 
-/// The number of non-overlapping occurrences of `pat` in `s` (Rust's `str::matches(..).count()`).
-priv fn count_matches(s: str, pat: str) -> u64 {
-    let n: u64 = 0
-    let from: u64 = 0
-    loop {
-        let at = s.find_from(pat, from) catch { NotFound => break }
-        n += 1
-        from = at + pat.len()
-    }
-    n
-}
-
 /// `[1, 2]` as a list value.
 priv fn list_of(move elems: Vec<emela.lir.Operand>) -> emela.lir.Value {
     .List { elems, tail: .None }
@@ -111,10 +99,10 @@ test "a_view_of_a_live_unique_local_is_elided_under_the_flag" {
     assert with.rc_borrow_pairs == 1
     assert with.rc_pairs == 1
     let after = text(fx.m, id)
-    assert count_matches(after, "dup") == 0
+    assert std.text.count(after, "dup") == 0
     assert !after.contains("drop t")
     assert after.contains("drop root")
-    assert count_matches(before, "dup") == 1
+    assert std.text.count(before, "dup") == 1
     assert before.contains("drop t")
 
     // With the flag explicitly off the reference stays.

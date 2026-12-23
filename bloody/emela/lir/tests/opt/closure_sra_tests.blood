@@ -152,18 +152,6 @@ priv fn direct_calls_to(f: emela.lir.Function, callee: emela.lir.FnId) -> u64 {
     n
 }
 
-/// The number of non-overlapping occurrences of `pat` in `s` (Rust's `str::matches(..).count()`).
-priv fn count_matches(s: str, pat: str) -> u64 {
-    let n: u64 = 0
-    let from: u64 = 0
-    loop {
-        let at = s.find_from(pat, from) catch { NotFound => break }
-        n += 1
-        from = at + pat.len()
-    }
-    n
-}
-
 priv const CAPTURE: str = """
     fn run(base: Int) -> Int {
       f = |x: Int| x + base
@@ -258,7 +246,7 @@ test "every_call_of_the_record_is_rewritten" {
     // not specialised
     assert clone.is_some()
     assert direct_calls_to(m.functions[owner.index()], clone ?? target) == 3
-    assert count_matches(text(m, owner), "base%0,") == 3
+    assert std.text.count(text(m, owner), "base%0,") == 3
 }
 
 /// A record made in a loop may capture the loop variable. The pass reads it at the call, which is

@@ -158,18 +158,6 @@ priv fn direct_calls_to(f: emela.lir.Function, callee: emela.lir.FnId) -> u64 {
     n
 }
 
-/// The number of non-overlapping occurrences of `pat` in `s` (Rust's `str::matches(..).count()`).
-priv fn count_matches(s: str, pat: str) -> u64 {
-    let n: u64 = 0
-    let from: u64 = 0
-    loop {
-        let at = s.find_from(pat, from) catch { NotFound => break }
-        n += 1
-        from = at + pat.len()
-    }
-    n
-}
-
 /// The offset of the first `pat` in `s`, or `.None` (Rust's `str::find`).
 priv fn find(s: str, pat: str) -> Option<u64> {
     (try s.find(pat)).ok()
@@ -330,7 +318,7 @@ test "a_call_inside_a_branch_keeps_its_order" {
     assert call.is_some()
     assert (make ?? 0) < (noisy ?? 0) && (noisy ?? 0) < (call ?? 0)
     // Both arms are still there.
-    assert count_matches(body, call_text) == 2
+    assert std.text.count(body, call_text) == 2
 }
 
 /// A call site inside a loop (a self tail call lowered to a loop) is rewritten, and the record is

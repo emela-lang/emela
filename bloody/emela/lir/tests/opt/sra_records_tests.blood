@@ -91,18 +91,6 @@ priv fn sra(records: bool) -> emela.lir.opt.Options {
     }
 }
 
-/// The number of non-overlapping occurrences of `pat` in `s` (Rust's `str::matches(..).count()`).
-priv fn count_matches(s: str, pat: str) -> u64 {
-    let n: u64 = 0
-    let from: u64 = 0
-    loop {
-        let at = s.find_from(pat, from) catch { NotFound => break }
-        n += 1
-        from = at + pat.len()
-    }
-    n
-}
-
 /// A program with a local record read field by field, returned from `add` as an Int.
 priv const POINT: str = """
     pub type Point(x: Int, y: Int)
@@ -241,7 +229,7 @@ test "a_nested_record_keeps_both_allocations" {
     // SRA left invalid LIR
     assert no_errors(m)
     let read = text(m, "read")
-    assert count_matches(read, "make") == 2
+    assert std.text.count(read, "make") == 2
 }
 
 test "the_record_pass_is_idempotent_on_a_lowered_program" {
