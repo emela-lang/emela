@@ -32,6 +32,10 @@ test "dedent removes shared indentation without dropping the first line" {
     assert dedent("  a\n    b\n") == "a\n  b"
 }
 
+test "a closing line indented less than the snapshot does not count" {
+    assert normalize_inline_literal("\n      a\n        b\n    ") == "a\n  b"
+}
+
 test "first_mismatch names the first differing line" {
     let .Some(m) = first_mismatch("a\nb\nc", "a\nx\nc") else {
         assert false
