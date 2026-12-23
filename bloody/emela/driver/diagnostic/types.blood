@@ -3,6 +3,13 @@ namespace emela.driver
 
 // pending: the port of `diagnostic/types.rs` moves here from `emela/types/oracle/render.blood`
 // (this converts that copy's result for now).
+// pending: `Diagnostic::from_type_error` comes with that port (stub: the message only, so that
+// the test `type_errors` of `tests/check/diagnostics/project.rs` builds).
+pub fn Diagnostic.from_type_error(error: emela.types.TypeError, cons: emela.types.TyCons, span: Span) -> Diagnostic {
+    let _ = error.expected.display(cons)
+    Diagnostic.error("type mismatch").with_span(span)
+}
+
 pub fn Diagnostic.from_type(d: emela.types.Diagnostic, cons: emela.types.TyCons, files: emela.resolve.ArenaMap<emela.resolve.ModuleId, FileId>) -> Diagnostic {
     let r = emela.types.oracle.from_type(d, cons)
     let severity: Severity = match r.severity {
