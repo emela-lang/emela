@@ -106,6 +106,10 @@ so in a binary with a parse error after a validation error the parse error is re
 - parser cases (30 broken binaries) and validator cases (81 modules, valid and invalid) must give `wasmparser`'s exact
   message and offset.
 
+`leb_tests.blood` adds properties over drawn values: every LEB128 number reads back as itself from
+the bytes the writer gives (and `var_u32` fails above 2^32), `size_u32` is the length `push_u32`
+writes, and a drawn sequence of instructions with LEB128 immediates decodes to itself.
+
 `gen/opcodes.py` holds the opcode table; it writes `instruction.blood`, `sink.blood`,
 `decode.blood`, `check_tables.blood` and the body of the every-instruction case for both
 languages. To regenerate everything:
