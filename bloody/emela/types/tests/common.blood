@@ -1,0 +1,301 @@
+/// Shared test setup: resolves a single source into a [[emela.resolve.hir.Program]] (the Rust
+/// `tests/common/mod.rs`).
+///
+/// The Rust harness takes the bundled core sources from `emela_core::core_sources()`; here they
+/// are read from `../crates/emela-core/lib/`, in the same order, so the functions that resolve
+/// need `std.sys.Fs`.
+namespace emela.types.tests.common
+
+/// The bundled core modules, Prelude first (`emela_core::core_sources()`).
+priv fn core_modules() -> Vec<str> {
+    [
+        "Prelude", "List", "Option", "Result", "String", "Int", "Int64", "UInt8", "UInt", "UInt64",
+        "Float", "Bool", "Std.Array", "Std.Bytes", "Std.Duration", "Std.Instant", "Std.Map",
+        "Std.Set", "Std.Dynamic.Number", "Std.Dynamic", "Std.Shape", "Std.Dynamic.Presence",
+        "Std.Json", "Std.State", "Std.Console", "Std.Process", "Std.Random", "Std.Env",
+        "Std.Clock", "Std.Http.Request", "Std.Http.Response", "Std.Http", "Std.Path",
+        "Std.FileSystem", "Std.Tcp", "Std.Platform", "Std.Cause", "Std.Deferred",
+        "Std.Semaphore", "Std.Queue", "Std.Exit", "Std.Task",
+    ]
+}
+
+/// One directory per segment and the file of the last one, in lowercase with `_` before an inner
+/// capital that follows a lowercase letter or a digit (`push_module_path` in the driver).
+priv fn module_path(module: str) -> str {
+    let segments = module.split(".")
+    let parts: Vec<str> = []
+    for i in 0..segments.len() {
+        let seg = segments[i]
+        let file = ""
+        let previous_lower = false
+        for k in 0..seg.len() {
+            let c = seg.byte(k)
+            let upper = c >= 'A' && c <= 'Z'
+            if upper && k > 0 && previous_lower {
+                file.push("_")
+            }
+            let b = std.bytes.Bytes.new()
+            b.push_byte(std.text.ascii_lower(c))
+            file.push(b.to_str() ?? "")
+            previous_lower = !upper
+        }
+        if i + 1 == segments.len() {
+            file.push(".emel")
+        }
+        parts.push(file)
+    }
+    std.text.join(parts, "/")
+}
+
+/// The source of the bundled core module `module` in `lib/` (`Std.Console` is
+/// `lib/std/console.emel`, `Option` is `lib/core/option.emel`).
+priv fn core_file(module: str) -> str {
+    let is_std = module.starts_with("Std.")
+    let rest: str = if is_std { module[4..].clone() } else { module.clone() }
+    let lib = if is_std { "std" } else { "core" }
+    "../crates/emela-core/lib/$lib/${module_path(rest)}"
+}
+
+/// The bundled core sources: module name and text, in `core_sources()` order.
+priv fn core_sources() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for module in core_modules() {
+        let text = std.sys.Fs.read_text(core_file(module)) ?? ""
+        assert !text.is_empty()
+        out.push((module.clone(), text))
+    }
+    out
+}
+
+/// What [[emela.types.tests.common.resolve_sources]] returns: the program, the module of
+/// `main.emel`, the resolve diagnostics and the syntax errors of `main.emel`.
+pub struct Sources {
+    pub program: emela.resolve.hir.Program
+    pub main: emela.resolve.ModuleId
+    pub diagnostics: Vec<emela.resolve.Diagnostic>
+    pub syntax: Vec<emela.syntax.Diagnostic>
+}
+
+/// Resolves `main.emel` together with the bundled Prelude and core sources. Syntax errors are not
+/// allowed. Returns the module of `main.emel`.
+pub fn resolve_main(src: str) -> (emela.resolve.hir.Program, emela.resolve.ModuleId, Vec<emela.resolve.Diagnostic>) needs { std.sys.Fs } {
+    resolve_main_with(src, [])
+}
+
+/// [[emela.types.tests.common.resolve_main]] with `extra` (module name and source) added as
+/// bundled core modules. Used to check core sources not bundled yet (`State`).
+pub fn resolve_main_with(src: str, extra: Vec<(str, str)>) -> (emela.resolve.hir.Program, emela.resolve.ModuleId, Vec<emela.resolve.Diagnostic>) needs { std.sys.Fs } {
+    let r = resolve_sources(src, extra)
+    assert r.syntax.is_empty()
+    (r.program, r.main, r.diagnostics)
+}
+
+/// Resolves `main.emel` and the bundled sources. The bundled sources must have no syntax error;
+/// the syntax errors of `main.emel` are returned.
+pub fn resolve_sources(src: str, extra: Vec<(str, str)>) -> Sources needs { std.sys.Fs } {
+    let collected = provide { emela.resolve.SourceFs.Memory(emela.resolve.MemoryFs.new(["src/main.emel"])) } {
+        emela.resolve.collect_modules("src")
+    }
+    assert collected.diagnostics.is_empty()
+    let modules = collected.map
+    let main = modules.ids()[0]
+    let texts: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    texts.insert(main, src.clone())
+    // `main.emel` enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`).
+    let features: Vec<str> = []
+    for line in src.lines() {
+        if line.starts_with("# experimental: ") {
+            features.push(rsfmt.trim(line[16..]).clone())
+        }
+    }
+    modules.set_features(main, features)
+    let sources = core_sources()
+    for e in extra {
+        sources.push(e.clone())
+    }
+    for (name, text) in sources {
+        let added = modules.add_core(emela.resolve.ModuleName.parse(name), emela.resolve.path.join("<core>", name))
+        assert added.shadowed.is_none()
+        texts.insert(added.id, text.clone())
+    }
+
+    let trees: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse> = emela.resolve.ArenaMap.new()
+    let import_lists: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>> = emela.resolve.ArenaMap.new()
+    let syntax: Vec<emela.syntax.Diagnostic> = []
+    for id in texts.ids() {
+        let text: str = match texts.get_view(id) {
+            .Some(t) => t.to_owned()
+            .None => ""
+        }
+        let parse = emela.syntax.parse(text)
+        if id == main {
+            syntax = parse.diagnostics()
+        } else {
+            assert parse.diagnostics().is_empty()
+        }
+        import_lists.insert(id, emela.resolve.imports(parse))
+        trees.insert(id, parse)
+    }
+    let graph = emela.resolve.build_import_graph(modules, import_lists)
+    assert graph.diagnostics.is_empty()
+    let resolved = emela.resolve.resolve(modules, trees, emela.resolve.no_builtins())
+    // W4401 (`use E` written as an expression is deprecated, `[effect.use]`) is checked by the
+    // tests of diagnostics; the programs here still use the deprecated forms.
+    let diagnostics: Vec<emela.resolve.Diagnostic> = []
+    for d in resolved.diagnostics {
+        if !(d.kind is .DeprecatedUse { .. }) {
+            diagnostics.push(d.clone())
+        }
+    }
+    Sources { program: resolved.program, main, diagnostics, syntax }
+}
+
+/// The source text a span covers, or `<no span>`.
+priv fn span_text(src: str, span: Option<emela.resolve.hir.Span>) -> str {
+    match span {
+        .Some(s) => src[s.range.start.to_u64()..s.range.end.to_u64()].clone()
+        .None => "<no span>"
+    }
+}
+
+/// Formats type diagnostics as `` `List[Int, Int]` WrongTypeArgCount { ... } ``, and mismatches
+/// as `` `"a"` mismatch: expected `Int`, found `String` ``.
+pub fn describe(src: str, cons: emela.types.TyCons, d: emela.types.Diagnostic) -> str {
+    let text = span_text(src, d.span)
+    match d.kind {
+        .Mismatch(e) => "`$text` mismatch: expected `${e.expected.display(cons)}`, found `${e.actual.display(cons)}`"
+        .NoField { ty, field } => "`$text` no field `$field` on type `${ty.display(cons)}`"
+        .NoFieldOrFunction { ty, name } => "`$text` no field or function `$name` for type `${ty.display(cons)}`"
+        .NoFields { ty, field } => "`$text` type `${ty.display(cons)}` has no fields (`$field`)"
+        .OpaqueField { ty, field } => "`$text` cannot access field `$field` of opaque type `${ty.display(cons)}`"
+        .NotNumeric { found, integer } => "`$text` not numeric (integer: $integer): `${found.display(cons)}`"
+        .NegateUnsigned { ty } => "`$text` unary minus on unsigned `${ty.display(cons)}`"
+        .IntLiteralOutOfRange { literal, ty } => "`$text` integer literal `$literal` out of range for `${ty.display(cons)}`"
+        .NonExhaustiveMatch { missing } => "`$text` non-exhaustive match: ${std.text.join(missing, ", ")} not covered"
+        .RefutableBinding { missing } => "`$text` refutable pattern in binding: ${std.text.join(missing, ", ")} not covered"
+        .UnreachableArm => "`$text` warning: unreachable match arm"
+        .MissingPatternFields { ctor, fields } => "`$text` pattern `$ctor` does not mention ${std.text.join(fields, ", ")}"
+        .PatternFieldCount { ctor, expected, found } => "`$text` pattern `$ctor` has $expected fields, found $found"
+        .Unsupported { what } => "`$text` not supported yet: $what"
+        .UnhandledErrors { errors, declared, layer_arg } => match layer_arg {
+            .None => "`$text` unhandled errors ${std.text.join(errors, " | ")} (fails written: $declared)"
+            .Some(arg) => "`$text` unhandled errors ${std.text.join(errors, " | ")} (in the arguments of `${arg.handler}` in layer `${arg.layer}`)"
+        }
+        .NotAnError { found } => "`$text` not an error type: `${found.display(cons)}`"
+        .EscapeArmNotError => "`$text` escape arm is not an error or `_`"
+        .EscapeWildcardGuard => "`$text` `_` escape arm has a guard"
+        .ErrorSetMismatch { expected, found } => "`$text` error set mismatch: expected `fails $expected`, found `fails $found`"
+        .UnraisedError { error } => "`$text` warning: `$error` is never raised here"
+        .NoErrorRaised => "`$text` warning: no error is raised here"
+        .UnhandledEffects { effects, context, in_task, hosts, process, bound, external } => {
+            let note = if in_task { " [provide outside the group]" } else { "" }
+            if !hosts.is_empty() {
+                note.push(" [host ${std.text.join(hosts, ", ")}]")
+            }
+            if process {
+                note.push(" [use Process]")
+            }
+            if bound is .Some(b) {
+                note.push(" [bound item `${b.name}`]")
+            }
+            if external is .Some(module) {
+                note.push(" [External of $module]")
+            }
+            "`$text` unhandled effects ${std.text.join(effects, ", ")} (${context.debug()})$note"
+        }
+        .EffectSetMismatch { expected, found, external, .. } => {
+            let note: str = match external {
+                .Some(module) => " [External of $module]"
+                .None => ""
+            }
+            "`$text` effect set mismatch: expected `uses $expected`, found `uses $found`$note"
+        }
+        .SuspendAfterResume { call, resume, passed } => {
+            let at = src[resume.range.start.to_u64()..resume.range.end.to_u64()].clone()
+            let how = if passed { "passed on at" } else { "called at" }
+            "`$text` ${call.debug()} after resume $how `$at`"
+        }
+        .InfiniteSet { set, .. } => "`$text` infinite type: the set occurs in `${set.display_uses(cons, [])}`"
+        _ => "`$text` ${d.kind.debug()}"
+    }
+}
+
+/// Writes the type diagnostics of `module` to `out` in source order, one per line as
+/// [[emela.types.tests.common.describe]] formats them. A diagnostic without a span is written
+/// too, as `<no span>` before the others, so that a diagnostic that lost its position shows in
+/// the snapshot instead of disappearing.
+pub fn write_diagnostics(mut out: str, src: str, cons: emela.types.TyCons, diags: [emela.types.Diagnostic], module: emela.resolve.ModuleId) {
+    // (has a span, its start, the position in `diags`): the Rust stable `sort_by_key` on
+    // `span.map(|s| s.range.start)`, with `None` first.
+    let keys: Vec<(u64, u64, u64)> = []
+    for i in 0..diags.len() {
+        match diags[i].span {
+            .Some(s) => {
+                if s.module == module {
+                    keys.push((1, s.range.start.to_u64(), i))
+                }
+            }
+            .None => keys.push((0, 0, i))
+        }
+    }
+    keys.sort_by { a, b =>
+        if a.0 != b.0 {
+            a.0.cmp(b.0)
+        } else if a.1 != b.1 {
+            a.1.cmp(b.1)
+        } else {
+            a.2.cmp(b.2)
+        }
+    }
+    for k in keys {
+        out.push(describe(src, cons, diags[k.2]))
+        out.push("\n")
+    }
+}
+
+/// Collects the declared types of `main.emel` and renders the types and diagnostics of the
+/// definitions `include` selects.
+///
+/// One `name: type` per line. With `show_labels`, labels follow as `(id:, name:)`; positional
+/// fields are labelled `_`.
+pub fn render_signatures(src: str, show_labels: bool, include: (emela.resolve.hir.Program, emela.resolve.hir.DefId) -> bool) -> str needs { std.sys.Fs } {
+    let (program, module, resolve_diagnostics) = resolve_main(src)
+    let table = emela.types.TyTable.new(program)
+    let diags: Vec<emela.types.Diagnostic> = []
+    let sigs = emela.types.Signatures.collect(program, table, mut diags)
+
+    let out = ""
+    for def in program.defs.ids() {
+        let data = program.def(def)
+        if data.module != emela.resolve.hir.DefModule.Source(module) || !include(program, def) {
+            continue
+        }
+        let .Some(sig) = sigs.get(def) else {
+            continue
+        }
+        out.push("${data.name}: ${sig.scheme.display(table.cons)}")
+        if show_labels && !sig.labels.is_empty() {
+            let labels: Vec<str> = []
+            for l in sig.labels {
+                labels.push(match l {
+                    .Some(name) => "$name:"
+                    .None => "_"
+                })
+            }
+            out.push("  (${std.text.join(labels, ", ")})")
+        }
+        out.push("\n")
+    }
+    for d in resolve_diagnostics {
+        out.push("resolve: $d\n")
+    }
+    for d in diags {
+        out.push(describe(src, table.cons, d))
+        out.push("\n")
+    }
+    out
+}
+
+// TODO(render_bodies): `render_bodies`, `render_bodies_recovering` and `render_resolved_bodies`
+// go here once `check_program` is ported.
