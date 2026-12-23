@@ -725,9 +725,9 @@ priv fn string(s: str) -> emela.core.Expr {
     emela.core.Expr.Lit(.String(s.clone()))
 }
 
-priv fn int(n: u64) -> emela.core.Expr {
-    // A field count fits in Int.
-    assert n <= std.i32.MAX.to_u64()
+/// A field count or index as an Int literal; it fits in Int (`std.i32.MAX`, written out because
+/// `requires` refuses `std.i32.MAX.to_u64()` as an unsupported construct).
+priv fn int(n: u64) -> emela.core.Expr requires n <= 2147483647 {
     emela.core.Expr.Lit(.Int(n.to_i32()))
 }
 

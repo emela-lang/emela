@@ -87,9 +87,7 @@ pub fn FiberFn.lookup(module: str, name: str) -> Option<FiberFn> {
 /// ([[emela.core.lower.TaskItem]]) with the table at the with. The task's TaskGroup is the
 /// capability value `c` that started it, so the task can start siblings (`[task.group]`). If `f`'s
 /// R needs no table, none is passed.
-pub fn StartCall.apply(move s: StartCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
-    // Start takes one argument.
-    assert args.len() == 1
+pub fn StartCall.apply(move s: StartCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr requires args.len() == 1 {
     let f: emela.core.Expr = (try args.pop()).ok() ?? emela.core.Expr.unit()
     let child_args: Vec<emela.core.Expr> = if s.f_takes_ev {
         [emela.core.Expr.Provide { base: .Some(.Var(s.ev)), bindings: [(s.effect, .Var(s.cap))] }]
@@ -115,9 +113,7 @@ pub fn StartCall.apply(move s: StartCall, move args: Vec<emela.core.Expr>) -> em
 /// Lowers `Exit.attempt(f)` with its one argument `f`. If `f`'s R needs a table, `f` is wrapped in
 /// a parameterless function that calls it with the current table (the runtime calls `f` with no
 /// arguments).
-pub fn AttemptCall.apply(move a: AttemptCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
-    // Exit.attempt takes one argument.
-    assert args.len() == 1
+pub fn AttemptCall.apply(move a: AttemptCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr requires args.len() == 1 {
     let f: emela.core.Expr = (try args.pop()).ok() ?? emela.core.Expr.unit()
     let op = emela.core.FiberOp.Attempt { exit: a.exit, suspends: a.f_call.suspends }
     let ev: Option<emela.core.Expr> = std.mem.replace(mut a.ev, .None)
@@ -216,8 +212,10 @@ priv fn Lowerer.start_op(cx: Lowerer, effect: emela.core.EffectId) -> Option<u64
 }
 
 /// `with` binds and body, with the rest of the with after each of `items` put inside its run-time
-/// scope (see the namespace documentation).
-pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithBind>, move body: emela.core.Expr, ret: emela.core.TypeId, move items: Vec<TaskItem>) -> emela.core.Expr {
+/// scope (see the namespace documentation). The items are in the order of their placeholders
+/// (`TaskItem.at`, increasing, each a bind): the binds after the first item's go inside its scope,
+/// with the other items' positions taken relative to it.
+pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithBind>, move body: emela.core.Expr, ret: emela.core.TypeId, move items: Vec<TaskItem>) -> emela.core.Expr requires task_items_in_order(items, binds.len()) {
     if items.is_empty() {
         return emela.core.Expr.With { binds, body }
     }
@@ -270,6 +268,17 @@ pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithB
         return run
     }
     emela.core.Expr.With { binds, body: run }
+}
+
+/// Whether the placeholders of `items` are increasing positions among `binds` binds (the
+/// precondition of [[emela.core.lower.Lowerer.wrap_task_items]]).
+priv fn task_items_in_order(items: [TaskItem], binds: u64) -> bool {
+    for i in 0..items.len() {
+        if items[i].at >= binds || (i > 0 && items[i].at <= items[i - 1].at) {
+            return false
+        }
+    }
+    true
 }
 
 /// The handler value of a group or a background on the run-time scope `scope`:
