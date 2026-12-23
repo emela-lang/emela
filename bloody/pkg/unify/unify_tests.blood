@@ -204,7 +204,7 @@ priv fn state_line(mut t: Table<K, Min>, step: u64) -> str {
 
 test "a random sequence of operations matches ena 0.14" {
     provide { std.sys.Host } {
-        let want = std.sys.Fs.read_text("pkg/unify/testdata/trace.txt")?
+        let want = std.sys.Fs.read_text(snapshot.locate("unify/testdata/trace.txt"))?
         let t: Table<K, Min> = Table.new()
         let r = Lcg { state: 42 }
         let snaps: Vec<Snapshot> = []

@@ -307,7 +307,7 @@ priv fn escape(s: str) -> str {
 
 test "random documents render as pretty 0.12.5 renders them" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("pkg/pretty/testdata/random_docs.txt")?
+        let text = std.sys.Fs.read_text(snapshot.locate("pretty/testdata/random_docs.txt"))?
         let a: Arena<Probe> = Arena.new()
         let doc = a.nil()
         let bad: u64 = 0

@@ -110,7 +110,7 @@ priv fn parse_cases(text: str) -> Vec<Case> {
 
 test "every recorded report renders as ariadne 0.6 renders it" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("pkg/diag/testdata/reports.txt")?
+        let text = std.sys.Fs.read_text(snapshot.locate("diag/testdata/reports.txt"))?
         let cases = parse_cases(text)
         let bad: u64 = 0
         let report = ""

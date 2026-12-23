@@ -177,3 +177,22 @@ pub fn check_inline(actual: str, literal: str) needs { std.r#test.Asserts } {
         "inline snapshot differs at line ${m.line}\n  want: ${m.want}\n  got:  ${m.got}\n--- actual ---\n${got}",
     )
 }
+
+/// Finds a test fixture given its path from the workspace that holds its package, such as
+/// `pretty/testdata/docs.txt`. `blood test` runs in the workspace root, and the same package can
+/// sit at the root of one workspace (`pretty/`) and one folder deeper in another (`pkg/pretty/`),
+/// so this tries `rel` and then `<dir>/rel` for each folder directly under the working directory.
+/// Answers `rel` unchanged when nothing matches, so the read that follows reports the missing file.
+pub fn locate(rel: str) -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists(rel) ?? false {
+        return rel.clone()
+    }
+    let entries = std.sys.Fs.list(".") ?? []
+    for e in entries {
+        let candidate = std.path.join(e.name, rel)
+        if std.sys.Fs.exists(candidate) ?? false {
+            return candidate
+        }
+    }
+    rel.clone()
+}

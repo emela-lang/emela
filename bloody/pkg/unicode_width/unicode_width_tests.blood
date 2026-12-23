@@ -41,7 +41,7 @@ priv fn hex(s: str) -> u32 {
 
 test "the width of every code point matches unicode-width 0.2.2" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("pkg/unicode_width/testdata/char_widths.txt")?
+        let text = std.sys.Fs.read_text(snapshot.locate("unicode_width/testdata/char_widths.txt"))?
         let lines = text.lines()
         let bad: u64 = 0
         for i in 0..lines.len() {
@@ -67,7 +67,7 @@ test "the width of every code point matches unicode-width 0.2.2" {
 
 test "the width of emoji sequences and random strings matches unicode-width 0.2.2" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("pkg/unicode_width/testdata/str_widths.txt")?
+        let text = std.sys.Fs.read_text(snapshot.locate("unicode_width/testdata/str_widths.txt"))?
         let bad: u64 = 0
         for line in text.lines() {
             let parts = line.split(" ")

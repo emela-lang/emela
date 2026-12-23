@@ -213,7 +213,7 @@ priv fn trace(ti: u64, text: str) -> str {
 
 test "every query on edge-case texts matches line-index 0.1" {
     provide { std.sys.Host } {
-        let want = std.sys.Fs.read_text("pkg/line_index/testdata/trace.txt")?
+        let want = std.sys.Fs.read_text(snapshot.locate("line_index/testdata/trace.txt"))?
         let texts = [
             "",
             "a",

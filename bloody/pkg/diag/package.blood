@@ -3,4 +3,5 @@
 Package {
     name: "diag"
     deps: [Dep { name: "unicode_width" }]
+    test_deps: [Dep { name: "snapshot", caps: [.Fs] }]
 }

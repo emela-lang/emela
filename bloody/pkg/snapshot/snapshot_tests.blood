@@ -66,3 +66,10 @@ test "check passes against a snapshot file" {
         check(path, "error src/main.emel@29..35 `secret`: `secret` is private to module `Lib`\nerror src/main.emel@52..59 `Missing`: `Lib` has no `Missing`\n")
     }
 }
+
+test "locate finds a fixture one folder below the working directory" {
+    provide { std.sys.Host } {
+        let p = locate("snapshot/README.md")
+        assert std.sys.Fs.exists(p) ?? false
+    }
+}
