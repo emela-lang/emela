@@ -26,7 +26,7 @@ pub struct CoreSource {
 /// All of `emela_core::core_sources()` (the Prelude and core modules).
 pub fn CoreSource.bundled() -> Vec<CoreSource> {
     let out: Vec<CoreSource> = []
-    for pair in pending_core_sources() {
+    for pair in emela.core.core_sources() {
         out.push(CoreSource { module: pair.0.clone(), text: pair.1.clone() })
     }
     out
@@ -44,9 +44,9 @@ pub fn CoreSource.path(s: CoreSource) -> str {
 /// `std/console.emel` for `Std.Console` and `std/dynamic/number.emel` for `Std.Dynamic.Number`.
 /// These are the paths of the sources under `lib/` in `emela-core`.
 pub fn bundled_path(module: str) -> str {
-    let is_std = module.starts_with("Std.")
-    let lib = if is_std { "std" } else { "core" }
-    let rest: str = if is_std { module[4..].clone() } else { module.clone() }
+    let lib = emela.core.lib_dir(module)
+    let prefix = "${emela.core.STD}."
+    let rest: str = if module.starts_with(prefix) { module[prefix.len()..].clone() } else { module.clone() }
     "$lib/${module_path(rest)}"
 }
 
