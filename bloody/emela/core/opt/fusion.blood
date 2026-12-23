@@ -57,7 +57,8 @@
 /// # The Blood port
 ///
 /// `Law` and `LawId` stay in [[emela.core.opt.fusion.law]] (Blood has no re-export). A law's body is
-/// a function pointer, as in Rust. `PassStats` is [[emela.core.opt.Stats]].
+/// a function pointer, as in Rust, held by [[emela.core.opt.fusion.law.LawStatus.Implemented]].
+/// `PassStats` is [[emela.core.opt.Stats]].
 namespace emela.core.opt.fusion
 
 /// What one law changed in one sweep: the sites it rewrote and the counters it filled.
@@ -225,7 +226,7 @@ pub fn run_with_budget(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFn
         stats.forward += forwarded
     }
     for entry in emela.core.opt.fusion.laws() {
-        let .Some(body) = entry.body() else {
+        let .Implemented { body } = entry.status else {
             // Reserved: no body, whatever the flag says.
             continue
         }
