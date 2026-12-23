@@ -220,7 +220,7 @@ priv fn run_test(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: 
             .Ok(input) => input
             .Err(outcome) => return RunOutcome { stderr: "$stderr${outcome.stderr}", ..outcome }
         }
-        let in_agent = emela.driver.runs_in_agent { name => std.sys.Env.var(name) }
+        let in_agent = emela.driver.runs_in_agent()
         let reporter = emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent, stdout_is_terminal: false })
         let options = emela.driver.TestOptions { out_dir: out.clone(), js_host: program, filter: .None, output: .Capture, reporter, color: false }
         let frontend = emela.driver.LowerTests.default().with_target(.Js).with_optimize(run_optimize())
