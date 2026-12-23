@@ -1,0 +1,595 @@
+/// Tests for monomorphization (`emela.core.monomorphize`), from `crates/emela-core/tests/mono.rs`.
+namespace emela.core.tests.mono
+
+/// The snapshot `name` of the Rust tests of this file.
+priv fn snap(name: str) -> str { "../crates/emela-core/tests/snapshots/tests__mono__$name.snap" }
+
+/// Monomorphizes from the exported functions and checks the result with the verifier.
+priv fn mono(m: emela.core.Module) -> emela.core.Module {
+    let out = emela.core.monomorphize(m)
+    assert_monomorphic(out)
+    out
+}
+
+priv fn assert_monomorphic(m: emela.core.Module) {
+    if emela.core.verify_monomorphic(m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+}
+
+/// The parts of the dump whose first line contains one of `keys` (functions and effects).
+priv fn parts(m: emela.core.Module, keys: [str]) -> str {
+    let out = emela.core.dump(m)
+    let mine: Vec<str> = []
+    for part in out.split("\n\n") {
+        let lines = part.lines()
+        let first: str = if lines.is_empty() { "" } else { lines[0].clone() }
+        let hit = loop (i: u64 = 0) {
+            if i == keys.len() {
+                break false
+            }
+            if first.contains(keys[i]) {
+                break true
+            }
+            continue(i + 1)
+        }
+        if hit {
+            mine.push(part.clone())
+        }
+    }
+    std.text.join(mine, "\n\n")
+}
+
+/// Pure and effectful lambdas passed to the same generic function get different copies: the pure
+/// one is called without the evidence table, and the copy for it takes none.
+test "list_map_with_pure_and_effectful_lambdas" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"effect Clock {
+  fn now() -> Int
+}
+
+handler Fixed: Clock {
+  fn now() { 42 }
+}
+
+fn main() {
+  dbg(List.map([1, 2], |x| x + 1))
+  dbg(List.map(["a"], String.length))
+  with Fixed {
+    dbg(List.map([1], |x| x + (use Clock).now()))
+  }
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("list_map_with_pure_and_effectful_lambdas"), parts(m, ["fn main(", "fn List.map[", "fn List.fold["]))
+    }
+}
+
+/// A trait function call becomes a call of the impl function for the type, with the impl's type
+/// parameters taken from the type (`Box[Point]` gives `A = Point`). A default implementation is
+/// copied per type, and calls inside it pick the impl too (spec 10.3).
+test "trait_calls_pick_the_impl" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"type Point(x: Int)
+type Box[A](value: A)
+
+trait Size {
+  fn size(self) -> Int
+
+  fn double(self) -> Int { Size.size(self) * 2 }
+}
+
+impl Point: Size {
+  fn size(self) { self.x }
+}
+
+impl Box[A: Size]: Size {
+  fn size(self) { Size.size(self.value) + 1 }
+}
+
+fn main() {
+  dbg(Size.size(Box(value: Point(x: 1))))
+  dbg(Size.double(Point(x: 2)))
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("trait_calls_pick_the_impl"), parts(m, ["fn main(", "Size."]))
+    }
+}
+
+/// A derived impl is generated per type (spec 10.5). Eq of a type that reaches no written impl
+/// compares the structure as a whole; Show of a type with a field that has a written impl goes
+/// field by field; Ord compares the constructors' indices, then the fields.
+test "derived_impls_are_generated_per_type" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"type Name(value: String)
+
+impl Name: Show {
+  fn show(self) { self.value }
+}
+
+type User(id: Int, name: Name, nick: String) derive Show
+
+type Point(x: Int, y: Int) derive Eq, Ord
+
+enum Shape {
+  Dot
+  Line(Point, Point)
+}
+  derive Eq, Ord
+
+fn main() {
+  dbg(Show.show(User(id: 1, name: Name(value: "a"), nick: "b")))
+  dbg(Eq.eq(Point(x: 1, y: 2), Point(x: 1, y: 2)))
+  dbg(Ord.compare(Dot, Line(Point(x: 1, y: 2), Point(x: 3, y: 4))))
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("derived_impls_are_generated_per_type"), parts(m, ["fn main(", ": Eq.", ": Ord.", ": Show."]))
+    }
+}
+
+/// A value whose type argument is a function is shown through a written Show impl that does not
+/// need the argument's Show (spec 10.6). Lowering used to reject it ("showing a function").
+test "written_show_of_a_type_holding_a_function" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"type Box[A](value: A)
+
+impl Box[A]: Show {
+  fn show(self) { "box" }
+}
+
+fn twice(n: Int) -> Int { n * 2 }
+
+fn main() -> String {
+  b = Box(value: twice)
+  "#{b}"
+}
+"##)]))
+    snapshot.check_inline(parts(m, ["fn main("]), r##"
+    export fn main() -> String {
+      let b%0: Box[fn(Int) -> Int ev] = Box.Box[fn(Int) -> Int ev](value: twice$ev)
+      concat(Box: Show.show[fn(Int) -> Int ev](b%0) as String)
+    }
+    "##)
+}
+
+/// Option, nested generic types and a generic function calling another with its own type
+/// parameters.
+test "option_and_nested_generics" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"type Pair[A, B](first: A, second: B)
+
+fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] {
+  Pair(first: p.second, second: p.first)
+}
+
+fn wrap[T](x: T) -> Option[Pair[T, List[T]]] {
+  Some(swap(Pair(first: [x], second: x)))
+}
+
+fn main() {
+  dbg(wrap(1))
+  dbg(wrap("s"))
+  dbg(swap(Pair(first: Some(1.5), second: [None, Some(True)])))
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("option_and_nested_generics"), parts(m, ["fn main(", "fn swap[", "fn wrap["]))
+    }
+}
+
+/// A generic function with State[S] in its R: the evidence table key `State[$modify.0]` becomes
+/// the caller's `State[Int]` and `State[String]`, and State.run's handler is built per state type.
+test "state_run_and_effects_with_type_arguments" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"import Std.State.{State}
+
+fn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
+  (use State[S]).update(f)
+  (use State[S]).get()
+}
+
+fn twice[T](f: fn(T) -> T fails {} uses {}) -> T uses { State[T] } {
+  modify(f)
+  modify(f)
+}
+
+fn both() -> String uses { State[Int], State[String] } {
+  n = modify(|n| n + 1)
+  (use State[String]).set("n=#{n}")
+  twice(|s| String.append(s, "!"))
+}
+
+fn main() {
+  dbg(State.run(10, || State.run("", || both())))
+  g = modify
+  dbg(State.run(1, || g(|x| x * 2)))
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("state_run_and_effects_with_type_arguments"), parts(m, ["fn main(", "fn modify[", "fn twice[", "fn both(", "effect "]))
+    }
+}
+
+/// The functions of an inner handler have the type parameters of its outer handler
+/// (`[effect.handler]`): each copy of the outer handler opens a handler member through the copies
+/// of the inner handler's init, handler function and release for its own type arguments, with and
+/// without state.
+test "handler_members_of_generic_handlers" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"effect Cell[T] {
+  fn get() -> T
+}
+
+effect Log[T] {
+  fn put(x: T) -> ()
+}
+
+effect Store[T] {
+  handler Open(v: T): Cell[T]
+  handler Logger(): Log[T]
+}
+
+handler Mem[T]: Store[T] {
+  handler Open(v: T): Cell[T] {
+    init(v: T) { Self(v:) }
+
+    release { _ = dbg(self.v) }
+
+    fn get() { self.v }
+  }
+
+  handler Logger(): Log[T] {
+    fn put(x) { _ = dbg(x) }
+  }
+}
+
+fn main() {
+  with Mem[Int] {
+    with c = Store.Open(1), l = Store.Logger() { l.put(c.get()) }
+  }
+  with Mem[String] {
+    with c = Store.Open("a"), l = Store.Logger() { l.put(c.get()) }
+  }
+}
+"##)]))
+    let names: Vec<str> = []
+    for f in m.functions {
+        if f.name.starts_with("Mem.") {
+            names.push(f.name.clone())
+        }
+    }
+    names.sort()
+    assert names == [
+        "Mem.Logger[Int]",
+        "Mem.Logger[String]",
+        "Mem.Open$$init[Int]",
+        "Mem.Open$$init[String]",
+        "Mem.Open$$release[Int]",
+        "Mem.Open$$release[String]",
+        "Mem.Open[Int]",
+        "Mem.Open[String]",
+    ]
+}
+
+/// The declarations of `capability_fields_of_generic_types`.
+priv const CAPABILITY_DECLARATIONS: str = r##"effect Cell[T] {
+  fn get() -> T
+}
+
+handler Seven: Cell[Int] {
+  fn get() { 7 }
+}
+
+handler Forward[T](inner: use Cell[T]): Cell[T] {
+  init(inner: use Cell[T]) { Self(inner:) }
+
+  fn get() { self.inner.get() }
+}
+
+type Outer[T](held: List[Held[(T, T)]])
+
+type Held[T](cell: use Cell[T], next: Option[Held[T]])
+
+enum Node[T] {
+  Leaf(T)
+  Inner(use Cell[Node[T]])
+}
+"##
+
+/// The names of the `Cell` instances in the monomorphized program of
+/// `capability_fields_of_generic_types` whose `main` is `body`, sorted (the Rust test's closure
+/// `effects`). Monomorphizing it again changes nothing.
+priv fn cell_effects(body: str) -> Vec<str> {
+    let src = "$CAPABILITY_DECLARATIONS\nfn main() {\n$body}\n"
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", src)]))
+    assert emela.core.dump(mono(m)) == emela.core.dump(m)
+    let args: Vec<str> = []
+    for e in m.effects {
+        if e.name.contains("Cell[") {
+            args.push(e.name.clone())
+        }
+    }
+    args.sort()
+    args
+}
+
+/// A capability type with a type parameter in a field (`[effect.use]`) becomes a type parameter of
+/// the enum, so the output has only concrete effect instances, whether or not the handler or type
+/// is used. Monomorphizing the output again changes nothing, also for an effect instance and a type
+/// that mention each other.
+test "capability_fields_of_generic_types" {
+    let none: Vec<str> = []
+    assert cell_effects("  _ = dbg(1)\n") == none
+    assert cell_effects(r##"  with c = Seven {
+    with f = Forward(inner: c) { _ = dbg(f.get()) }
+  }
+"##) == ["Cell[Int]"]
+    assert cell_effects(r##"  n = Leaf(1)
+  n match {
+    Leaf(x) -> { _ = dbg(x) }
+    Inner(_) -> ()
+  }
+"##) == ["Cell[Node[Int]]"]
+}
+
+/// An exported fn with a type parameter that its boundary types do not use is instantiated at
+/// `Any` under its own name.
+test "generic_exports_are_instantiated_at_any" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"@export(js, "count")
+pub fn count[A](n: Int) -> Int {
+  xs: List[A] = []
+  n + List.length(xs)
+}
+
+fn main() {
+  dbg(count(1))
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("generic_exports_are_instantiated_at_any"), parts(m, ["fn main(", "fn count"]))
+    }
+}
+
+/// Build, run and test hand monomorphized IR to the C and WASM pipelines, which monomorphize it
+/// again; that changes nothing.
+test "monomorphizing_twice_changes_nothing" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"import Std.State.{State}
+
+fn modify[S](f: fn(S) -> S fails {} uses {}) -> S uses { State[S] } {
+  (use State[S]).update(f)
+  (use State[S]).get()
+}
+
+pub fn keep[A](x: A) -> A {
+  x
+}
+
+fn main() {
+  dbg(State.run(10, || modify(|n| n + 1)))
+  dbg(List.map(["a"], |s| keep(s)))
+}
+"##)]))
+    assert emela.core.dump(mono(m)) == emela.core.dump(m)
+}
+
+/// Suspending copies (`List.map$suspend8`) are copied per instantiation too; the suspend bit of
+/// the summary agrees with the copy.
+test "suspending_copies" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+handler InstantClock: Clock {
+  suspend fn sleep(ms, resume) { resume(ms) }
+}
+
+fn naps(xs: List[Int]) -> List[Int] uses { Clock } {
+  clock = use Clock
+  List.map(xs, |ms| clock.sleep(ms))
+}
+
+fn main() {
+  with InstantClock { dbg(naps([1, 2])) }
+  dbg(List.map([1], |x| x))
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("suspending_copies"), parts(m, ["fn main(", "fn naps(", "fn List.map"]))
+    }
+}
+
+/// Tasks: TaskGroup's generic operation keeps its own type parameter, and start and attempt get
+/// concrete types.
+test "tasks" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"import Std.Task.{Task}
+import Std.Exit.{Exit}
+import Std.Deferred.{Deferred}
+
+fn main() -> Int uses { Async } {
+  with d = Deferred {
+    with s = Task.Group {
+      a = s.start(|| [1])
+      b = s.start(|| 2)
+      d.complete("x")
+      e = Exit.attempt(|| 3)
+      List.length(a.join()) + b.join()
+    }
+  }
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("tasks"), parts(m, ["fn main(", "effect "]))
+    }
+}
+
+/// A generic function returning a closure over its argument function: inside the copy for a pure
+/// argument, the closure takes no evidence table.
+test "closures_from_generic_functions" {
+    let m = mono(emela.core.tests.support.lower_files([("main.emel", r##"effect Log {
+  fn info(msg: String) -> ()
+}
+
+handler Quiet: Log {
+  fn info(msg) { () }
+}
+
+fn compose[A, B, C](f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
+  |x| g(f(x))
+}
+
+fn main() {
+  h = compose(|x| x + 1, |y| y * 2)
+  dbg(h(1))
+  with Quiet {
+    k = compose(|x| { (use Log).info("x")
+      x }, |y| y)
+    dbg(k(2))
+  }
+}
+"##)]))
+    provide { std.sys.Host } {
+        snapshot.check(snap("closures_from_generic_functions"), parts(m, ["fn main(", "fn compose["]))
+    }
+}
+
+/// The first function of `m` whose name ends with `name`, which is lowered (the Rust test's
+/// closure `find`).
+priv fn find_ending(m: emela.core.Module, name: str) -> emela.core.FnId {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name.ends_with(name) {
+            return emela.core.FnId.from_index(i)
+        }
+    }
+    // `name` is lowered.
+    assert false
+    emela.core.FnId.from_index(0)
+}
+
+/// Roots that take no arguments and whose inferred types have type parameters are instantiated,
+/// not skipped: `Never` for an ordinary type parameter (a test that joins a child that only
+/// panics). A generic root that takes arguments (`List.map`) has no instantiation.
+test "generic_roots_are_instantiated" {
+    let lowered = emela.core.tests.support.try_lower_off([("main.emel", r##"import Std.Task.{Task}
+fn child_defect() {
+with tasks = Task.Group {
+h = tasks.start(|| panic("child"))
+h.join()
+}
+}
+fn main() { 0 }
+"##)], .All)
+    let m = match lowered {
+        .Ok(m) => m
+        .Err(errors) => {
+            assert errors == []
+            return
+        }
+    }
+    let roots: Vec<emela.core.FnId> = [find_ending(m, "child_defect"), find_ending(m, "List.map")]
+    for r in roots {
+        let f = m.functions[r.index()]
+        // The root is generic.
+        std.test.assert_msg(f.type_params > f.set_params.len(), "${f.name} is generic")
+    }
+    let (out, copies) = emela.core.monomorphize_from(m, roots)
+    assert_monomorphic(out)
+    // List.map takes arguments.
+    assert copies.len() == 2
+    assert copies[1].is_none()
+    let .Some(copy) = copies[0] else {
+        assert false
+        return
+    }
+    let child_defect = out.functions[copy.index()]
+    assert child_defect.params.is_empty() && !child_defect.fails
+    assert out.ty(child_defect.ret) is .Never
+}
+
+/// Every function of the bundled core and std, as roots, monomorphizes to a module the verifier
+/// accepts.
+test "every_core_function_monomorphizes" {
+    let lowered = emela.core.tests.support.try_lower_off([("main.emel", "fn main() { 0 }\n")], .All)
+    let m = match lowered {
+        .Ok(m) => m
+        .Err(errors) => {
+            assert errors == []
+            return
+        }
+    }
+    let roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        roots.push(emela.core.FnId.from_index(i))
+    }
+    let (out, new_roots) = emela.core.monomorphize_from(m, roots)
+    assert_monomorphic(out)
+    // Generic roots that take arguments have no instantiation; the others (generic or not) get
+    // one each.
+    assert new_roots.len() == roots.len()
+    let distinct: Set<emela.core.FnId> = Set.new()
+    let instantiated: u64 = 0
+    for i in 0..roots.len() {
+        let old = roots[i]
+        let f = m.functions[old.index()]
+        let ev: u64 = if m.takes_ev(old) { 1 } else { 0 }
+        let inputs = f.params.len() - ev
+        std.test.assert_msg(new_roots[i].is_none() == (f.type_params > 0 && inputs > 0), f.name)
+        if new_roots[i] is .Some(new) {
+            let _ = distinct.insert(new)
+            instantiated += 1
+        }
+    }
+    assert distinct.len() == instantiated
+}
+
+/// Prints function counts and times for lowering and monomorphizing the program at
+/// `EMELA_MONO_BENCH` (a path to an `.emel` file). Not a timing test: run it by hand with
+/// `EMELA_MONO_BENCH=<file>` and the `@skip` removed, with
+/// `blood test emela.core.tests.mono.measure --release --show-output`.
+/// The Rust test is `#[ignore = "a measurement, run by hand"]`; the skip is that, not unfinished
+/// work. Without `EMELA_MONO_BENCH` the Rust body returns; here it fails, since only a run by
+/// hand reaches it and `blood lint` refuses a test that can pass without checking anything.
+@skip("a measurement, run by hand (ignored in Rust)")
+test "measure" {
+    provide { std.sys.Host } {
+        let .Some(path) = std.sys.Env.var("EMELA_MONO_BENCH") else {
+            std.test.assert_msg(false, "EMELA_MONO_BENCH names the program to measure")
+            return
+        }
+        // EMELA_MONO_BENCH names a readable file.
+        let src = std.sys.Fs.read_text(path)?
+        let all_roots: Vec<emela.core.Roots> = [.Exported, .All]
+        for roots in all_roots {
+            let roots_name: str = if roots is .All { "All" } else { "Exported" }
+            let start = std.time.Timer.start()
+            let lowered = emela.core.tests.support.try_lower_off([("main.emel", src.clone())], roots)
+            let m = match lowered {
+                .Ok(m) => m
+                .Err(e) => {
+                    assert e == []
+                    return
+                }
+            }
+            let lowered_ms = start.elapsed_ms()
+            let fn_roots: Vec<emela.core.FnId> = []
+            for i in 0..m.functions.len() {
+                if roots is .All || m.functions[i].exported {
+                    fn_roots.push(emela.core.FnId.from_index(i))
+                }
+            }
+            let start = std.time.Timer.start()
+            let (out, _) = emela.core.monomorphize_from(m, fn_roots)
+            let monomorphized_ms = start.elapsed_ms()
+            let start = std.time.Timer.start()
+            assert_monomorphic(out)
+            let verified_ms = start.elapsed_ms()
+            let generic: u64 = 0
+            for f in m.functions {
+                if f.type_params > 0 {
+                    generic += 1
+                }
+            }
+            std.sys.Stdio.eprintln("$roots_name: functions ${m.functions.len()} before ($generic generic), ${out.functions.len()} after; locals ${m.locals.len()} before, ${out.locals.len()} after; types ${m.types.len()} before, ${out.types.len()} after")
+            std.sys.Stdio.eprintln("$roots_name: check + lower + verify ${lowered_ms}ms, monomorphize ${monomorphized_ms}ms, verify_monomorphic ${verified_ms}ms")
+        }
+    }
+}
