@@ -1,0 +1,46 @@
+/// Escape analysis: which values of a function may leave it, or reach a place that the function
+/// does not control.
+///
+/// The scalar replacement of aggregates (SRA) may decompose a tuple, record or closure record
+/// only when the value stays inside the function: a value that escapes can be observed after the
+/// function's frame is gone (or at a point whose order against the frame is observable), so its
+/// allocation cannot be dropped.
+///
+/// A value escapes when one of these holds, directly or through an aggregate it is put into:
+///
+/// - it is a parameter (it comes from the caller), or its type has a finalizer or an untracked
+///   representation: `Any`, `FiberScope`, a handler value, an evidence table, a cell;
+/// - it is stored into a container (`List`, `Array` / `Map` through a builtin, a `Fiber`
+///   operation), a handler or an evidence table, or it is captured by a closure;
+/// - it is boxed or unboxed (`Value.Coerce`), which may cross `Any`;
+/// - it is returned (`Term.Return`), failed with (`Term.Fail`), or becomes a defect message;
+/// - it is passed to a call (direct, indirect or through a handler) or to a builtin, whose body
+///   the analysis does not see; a direct call is included because SRA does not yet inline;
+/// - it is live across a suspension point of a suspending function: the state machine moves it
+///   into the heap frame (`Suspend.saved`).
+///
+/// Everything else does not escape: a tuple or record built and consumed in the same function and
+/// read only through its fields, tags or a `switch`, and a closure record that is only called.
+///
+/// The analysis is deliberately conservative: it never says that a value does not escape when it
+/// might. SRA uses it as a deopt condition, so a wrong `true` loses an optimisation while a wrong
+/// `false` changes behaviour.
+///
+/// # Implementation
+///
+/// The implementation is `emela.lir.opt.analysis.escape`, behind the shared analysis API. This
+/// module forwards the intraprocedural entry point [[emela.lir.opt.escape.escaping]] that SRA and
+/// its tests call (a `pub(crate) use` re-export in Rust), so there is one implementation and the
+/// answer SRA sees is exactly the one `emela.lir.opt.analysis.escape.analyze` returns. The
+/// re-exported type alias `Set` (`FxHashSet<VarId>`) is written out as `Set<emela.lir.VarId>`.
+///
+/// The analysis also computes the interprocedural parameter summary
+/// (`emela.lir.opt.analysis.escape.parameter_summary`): which parameters a function may keep.
+/// This module does not feed it into SRA; C5/PR-043 (the records and closures of SRA) and
+/// C2/PR-026 (borrow inference) consume it.
+namespace emela.lir.opt.escape
+
+/// The variables of `f` that may escape it (`emela.lir.opt.analysis.escape.escaping`).
+pub fn escaping(m: emela.lir.Module, f: emela.lir.Function) -> Set<emela.lir.VarId> {
+    emela.lir.opt.analysis.escape.escaping(m, f)
+}
