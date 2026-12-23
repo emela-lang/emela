@@ -25,15 +25,15 @@ pub struct SourceFile {
     priv line_index: line_index.LineIndex
 }
 
-pub fn SourceFile.path(f: SourceFile) -> view str {
+pub fn SourceFile.path(f: SourceFile) -> view str from { f } {
     f.path
 }
 
-pub fn SourceFile.text(f: SourceFile) -> view str {
+pub fn SourceFile.text(f: SourceFile) -> view str from { f } {
     f.text
 }
 
-pub fn SourceFile.line_index(f: SourceFile) -> view line_index.LineIndex {
+pub fn SourceFile.line_index(f: SourceFile) -> view line_index.LineIndex from { f } {
     f.line_index
 }
 
@@ -103,7 +103,7 @@ pub fn SourceDb.is_empty(db: SourceDb) -> bool {
 }
 
 /// The file with this ID (the Rust `db[id]`).
-pub fn SourceDb.file(db: SourceDb, id: FileId) -> view SourceFile {
+pub fn SourceDb.file(db: SourceDb, id: FileId) -> view SourceFile from { db } {
     db.files[id.raw.to_u64()]
 }
 
