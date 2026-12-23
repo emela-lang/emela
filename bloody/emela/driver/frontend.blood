@@ -450,7 +450,12 @@ pub enum Roots {
 ///
 /// External functions are checked (spec 12.1) for `target`. Only build, run and test call
 /// lowering (check and the LSP do not).
-// pending: needs the port of `emela_core::lower_with` (emela.core lowering).
+///
+/// `optimize` reaches the Core IR optimisation passes ([[emela.core.lower_with]]); lowering itself
+/// is the same either way.
+///
+/// Lowering also gets each module's source path (`LowerInput.paths`), so that the file an
+/// `@external` names is resolved next to its source.
 pub fn lower_typed(analysis: Analysis, typed: TypedProgram, roots: Roots, target: Target, optimize: bool, mut diagnostics: Vec<Diagnostic>) -> Option<LoweredProgram> {
     if analysis.entry.is_none() && roots != .Tests {
         return .None
@@ -460,11 +465,38 @@ pub fn lower_typed(analysis: Analysis, typed: TypedProgram, roots: Roots, target
     if analysis.has_errors() || error_count(diagnostics) > 0 {
         return .None
     }
-    let _ = typed.tests.len()
-    let _ = target
-    let _ = optimize
-    diagnostics.push(Diagnostic.error("internal error: lowering to Core IR is not ported yet"))
-    .None
+    let sources: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let shown_paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    for module in analysis.files.ids() {
+        let .Some(file) = analysis.files.get(module) else {
+            continue
+        }
+        let text: str = analysis.sources.file(file).text().to_owned()
+        let path: str = analysis.sources.file(file).path().to_owned()
+        sources.insert(module, text)
+        shown_paths.insert(module, analysis.sources.display_path(path))
+        paths.insert(module, path)
+    }
+    let tests: Vec<emela.resolve.hir.DefId> = []
+    for t in typed.tests {
+        tests.push(t.def)
+    }
+    let bundled = emela.core.bundled_files()
+    let core_roots: emela.core.Roots = match roots {
+        .Exported => .Exported
+        .Tests => .Tests
+    }
+    let input = emela.core.LowerInput { hir: typed.hir, types: typed.types, modules: analysis.modules, sources, entry: analysis.entry, tests, paths, shown_paths, bundled_files: bundled, language: .Some(target.language()) }
+    match emela.core.lower_with(input, core_roots, optimize) {
+        .Ok(lowered) => .Some(LoweredProgram { module: lowered.module, tests: lowered.tests })
+        .Err(errors) => {
+            for e in errors {
+                diagnostics.push(Diagnostic.from_lower(e, analysis.files))
+            }
+            .None
+        }
+    }
 }
 
 /// The entry module's `main` (a top-level fn).

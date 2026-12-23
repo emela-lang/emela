@@ -29,3 +29,46 @@ pub fn Diagnostic.from_type(d: emela.types.Diagnostic, cons: emela.types.TyCons,
     }
     out
 }
+
+/// A lowering error. The location is a HIR position (module and range), whose file is looked up
+/// in `files`; positions without source get no location.
+pub fn Diagnostic.from_lower(error: emela.core.LowerError, files: emela.resolve.ArenaMap<emela.resolve.ModuleId, FileId>) -> Diagnostic {
+    let span: Option<emela.resolve.hir.Span> = .None
+    let d = match error {
+        .Unsupported { what, span: s } => {
+            span = s
+            Diagnostic.error("not supported yet: $what")
+        }
+        .MissingExternal { name, language, span: s } => {
+            span = s
+            let target: str = match Target.of_language(language) {
+                .Some(t) => t.name()
+                .None => language.clone()
+            }
+            Diagnostic.error("external function `$name` has no `@external($language, ...)` for target `$target`").with_code(emela.driver.code.MISSING_EXTERNAL_TARGET).with_help("add `@external($language, ...)`, or avoid calling it from the entry")
+        }
+        .SuspendingExport { name, span: s } => {
+            span = s
+            Diagnostic.error("exported function `$name` may suspend, which target `native` does not support").with_code(emela.driver.code.SUSPENDING_EXPORT)
+        }
+        .WasmExport { name, span: s } => {
+            span = s
+            Diagnostic.error("exported function `$name` has a `wasm` export, which the WASI 0.3 component target does not support yet")
+        }
+        .HttpServiceOnC { span: s } => {
+            span = s
+            Diagnostic.error("HTTP services are not supported on target `native` yet").with_code(emela.driver.code.HTTP_SERVICE_ON_C)
+        }
+        .MissingCoreFile { path, span: s } => {
+            span = s
+            Diagnostic.error("internal error: the bundled core has no file `$path`")
+        }
+    }
+    match span {
+        .Some(s) => match files.get(s.module) {
+            .Some(file) => d.with_span(Span.new(file, s.range))
+            .None => d
+        }
+        .None => d
+    }
+}
