@@ -1,0 +1,9 @@
+namespace emela.types
+
+test "members_starts_upper_tells_handler_members_from_operations" {
+    assert members_starts_upper("Open")
+    assert members_starts_upper("Z")
+    assert !members_starts_upper("open")
+    assert !members_starts_upper("_Open")
+    assert !members_starts_upper("")
+}
