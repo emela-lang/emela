@@ -1172,18 +1172,20 @@ test "option_from_builtin_matches_user_patterns" {
 /// Rust: `#[should_panic(expected = "is only valid inside an enum show function")]`; the Blood
 /// assertion in `Emitter.show_fn` carries no message.
 ///
-/// The emitter traps, which is what the test expects. `std.test.expect_trap_kind` would run it in
-/// a forked child through `std.test.TrapChild`, an `extern service` that only a package declaring
-/// FFI in its manifest may provide; `emela.codegen_js` declares none (the same as `emela.lir`, see
-/// `friction/lir.md`).
-@skip("pending: a trap test needs std.test.TrapChild, which needs FFI in the package manifest")
+/// The emitter traps, which is what the test expects: `std.test.expect_trap_kind` runs it in a
+/// forked child through `std.test.TrapChild`, whose libc calls the package manifest declares.
 test "showing_type_param_outside_enum_show_panics" {
+    provide { std.r#test.TrapChild } {
+        std.r#test.expect_trap_kind(.AssertionFailed) { => emit_type_param_outside_enum_show() }
+    }
+}
+
+/// Emits a module that shows a type parameter outside an enum show function; the emitter traps.
+priv fn emit_type_param_outside_enum_show() {
     let m = emela.core.Module.new()
     let a = m.type_param(0)
     main_fn(mut m, STRING, emela.core.Expr.Concat([value_part(int(1), a)]))
     let _ = emela.codegen_js.emit_module(m, emela.codegen_js.Options.new())
-    // Not reached: `emit_module` traps.
-    assert false
 }
 
 /// A const (spec 5.6) is evaluated on the first reference only, and its value is remembered. A
