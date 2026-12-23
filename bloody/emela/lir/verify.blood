@@ -1,0 +1,1411 @@
+/// The Flow IR verifier.
+///
+/// Checks what the data types do not enforce by themselves and reports every violation, not just
+/// the first:
+///
+/// - every variable is defined once, before its uses, in a sequence enclosing them; a closure body
+///   uses outer variables only through its capture list
+/// - representation types agree: variables with their Core types, operands with the operations,
+///   calls with the callees' parameters and results, `yield` / `break` / `return` with their
+///   targets, loop variables with their initial values and `recur`
+/// - `break` and failure edges target an enclosing block of the same body, `recur` an enclosing
+///   loop (not across `protect`), and nothing leaves a cleanup but its end
+/// - function and closure bodies end with a terminator other than `yield` on every path
+/// - failure edges are present exactly on fallible calls, and only fallible bodies fail
+/// - the constructs agree with the module's [[emela.lir.Stage]]: no nested closures or function
+///   references after closure conversion, and closure records only refer to lifted functions whose
+///   environment matches the captures; no `protect`, `defect` or failure edges without landing
+///   once defects are explicit, defect landings exactly on the values that may raise a defect,
+///   `unwind` only in functions that may raise one, and landings that do not yield; `dup` and
+///   `drop` only once reference counted, and then every owned reference consumed exactly once on
+///   every path (`heap.rc_check`)
+///
+/// ANF is enforced by the data types (arguments are [[emela.lir.Operand]]s), and so is the
+/// position of terminators (each sequence has one, at its end).
+///
+/// The Rust `Checker` borrows the module and the function and holds the mutable state of the walk
+/// in the same struct. Here the borrowed part is [[emela.lir.verify.Checker]] (views only, `Copy`,
+/// never written) and the state is [[emela.lir.verify.State]], passed as `mut c` to every step, so
+/// that a view into the function stays valid while the state changes.
+namespace emela.lir.verify
+
+/// A violation found by [[emela.lir.verify.verify]].
+@derive(Eq)
+pub struct VerifyError {
+    /// The function's name.
+    pub function: str
+    pub kind: ErrorKind
+    pub message: str
+}
+
+/// `fn <function>: <message>` (Rust's `Display`).
+impl std.Show for VerifyError {
+    fn show(e: Self, mut s: str) {
+        s.push("fn ${e.function}: ${e.message}")
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ErrorKind {
+    /// A variable used where it is not defined: before its definition, or outside the sequence
+    /// that defines it.
+    UseOutOfScope
+    /// A variable defined twice.
+    Redefined
+    /// A closure body uses a variable of an enclosing body that is not in its capture list.
+    Uncaptured
+    /// A variable whose representation is `void`.
+    VoidVariable
+    /// A variable whose representation is not that of its Core type.
+    VarRepr
+    /// A variable whose Core type has a type parameter (LIR comes after monomorphisation).
+    Polymorphic
+    /// An operand, result or destination of the wrong representation.
+    ReprMismatch
+    /// The wrong number of arguments, loop values or handler operations.
+    Arity
+    /// A destination for a value without representation.
+    VoidDestination
+    /// A closure without destination (its Core type is the destination's).
+    MissingDestination
+    /// A value of the wrong Core type for the operation (a field of a non-enum, a call of a
+    /// non-function).
+    WrongType
+    /// A constructor, field, element or operation index out of range.
+    BadIndex
+    /// A primitive operation not defined for its operand type.
+    BadPrim
+    /// A switch case of the wrong kind, or a switch on a value that cannot be switched on.
+    BadCase
+    DuplicateCase
+    /// A switch without default that does not cover every constructor, or a literal switch
+    /// without default.
+    NonExhaustiveSwitch
+    /// A `break` or failure edge to a label that is not an enclosing block of the same body.
+    UnknownLabel
+    /// A label used by two blocks.
+    LabelRedefined
+    /// A `recur` outside a loop of the same body, or across `protect`.
+    RecurOutsideLoop
+    /// A function or closure body that can reach its end (`yield`).
+    MissingTerminator
+    /// `fail`, or a failure edge to the body itself, in a body that cannot fail.
+    FailInInfallible
+    /// A fallible call without failure edge, or an infallible one with one.
+    FailEdge
+    /// `return`, `fail`, `break` or a failure edge leaving a cleanup.
+    EscapeFromCleanup
+    /// A call whose `suspends` disagrees with the callee.
+    SuspendMismatch
+    /// A function without body, or an external function with one.
+    MissingBody
+    /// A sequence or statement that appears in two places.
+    SharedNode
+    /// A construct not allowed at the module's stage (a nested closure after closure conversion,
+    /// a closure record before it).
+    StageViolation
+    /// A lifted function's environment that disagrees with its use: an `env_get` outside a lifted
+    /// function or not on its environment parameter, or a closure record of a function that is
+    /// not lifted or whose captures differ.
+    BadEnvironment
+    /// A value that may raise a defect without a defect landing, a defect landing on one that
+    /// cannot, or `unwind` in a function that does not raise defects (Heap IR).
+    DefectEdge
+    /// A suspension edge where it does not belong (Heap IR from `Stage.StateMachines`): a value
+    /// of a suspending function that may suspend without one, one on a value that cannot suspend
+    /// or in a function that does not suspend, two edges with the same state, a saved set that
+    /// misses a variable needed after the value, or a fairness yield outside a suspending
+    /// function.
+    SuspendEdge
+    /// References that do not balance (Heap IR at `Stage.RefCounted`): a reference consumed or
+    /// dropped that is not owned, a borrowed use without a reference, references left at the end
+    /// of a scope, or join points reached with different references.
+    RcImbalance
+}
+
+/// The variant's name (Rust's derived `Debug`), for test failures.
+pub fn ErrorKind.name(k: ErrorKind) -> str {
+    match k {
+        .UseOutOfScope => "UseOutOfScope"
+        .Redefined => "Redefined"
+        .Uncaptured => "Uncaptured"
+        .VoidVariable => "VoidVariable"
+        .VarRepr => "VarRepr"
+        .Polymorphic => "Polymorphic"
+        .ReprMismatch => "ReprMismatch"
+        .Arity => "Arity"
+        .VoidDestination => "VoidDestination"
+        .MissingDestination => "MissingDestination"
+        .WrongType => "WrongType"
+        .BadIndex => "BadIndex"
+        .BadPrim => "BadPrim"
+        .BadCase => "BadCase"
+        .DuplicateCase => "DuplicateCase"
+        .NonExhaustiveSwitch => "NonExhaustiveSwitch"
+        .UnknownLabel => "UnknownLabel"
+        .LabelRedefined => "LabelRedefined"
+        .RecurOutsideLoop => "RecurOutsideLoop"
+        .MissingTerminator => "MissingTerminator"
+        .FailInInfallible => "FailInInfallible"
+        .FailEdge => "FailEdge"
+        .EscapeFromCleanup => "EscapeFromCleanup"
+        .SuspendMismatch => "SuspendMismatch"
+        .MissingBody => "MissingBody"
+        .SharedNode => "SharedNode"
+        .StageViolation => "StageViolation"
+        .BadEnvironment => "BadEnvironment"
+        .DefectEdge => "DefectEdge"
+        .SuspendEdge => "SuspendEdge"
+        .RcImbalance => "RcImbalance"
+    }
+}
+
+impl std.Show for ErrorKind {
+    fn show(k: Self, mut s: str) { s.push(k.name()) }
+}
+
+/// Checks every function of the module.
+pub fn verify(m: emela.lir.Module) -> Result<(), Vec<VerifyError>> {
+    let errors: Vec<VerifyError> = []
+    for f in m.functions {
+        for e in move emela.lir.verify.verify_function(m, f) {
+            errors.push(e)
+        }
+    }
+    if errors.is_empty() {
+        .Ok(())
+    } else {
+        .Err(errors)
+    }
+}
+
+/// Checks one function. `f` need not be in the module yet; direct calls refer to the module's
+/// functions.
+pub fn verify_function(m: emela.lir.Module, f: emela.lir.Function) -> Vec<VerifyError> {
+    let stage = m.stage
+    let x = Checker { m, f, stage }
+    let c = State {
+        errors: []
+        defined: Vec.filled(f.vars.len(), false)
+        in_scope: Vec.filled(f.vars.len(), false)
+        frame_of: Vec.filled(f.vars.len(), 0)
+        scope: []
+        seq_used: Vec.filled(f.seqs.len(), false)
+        stmt_used: Vec.filled(f.stmts.len(), false)
+        label_used: Vec.filled(f.labels.len(), false)
+        frames: []
+        enclosing: []
+        states: Set.new()
+    }
+    x.function(mut c)
+    let errors = std.mem.replace(mut c.errors, [])
+    if stage >= .StateMachines && f.suspends && errors.is_empty() {
+        for e in move saved_errors(m, f) {
+            errors.push(e)
+        }
+    }
+    if stage == .RefCounted && errors.is_empty() {
+        for message in move emela.lir.heap.rc_check.check(m, f) {
+            errors.push(VerifyError { function: f.name.clone(), kind: .RcImbalance, message })
+        }
+    }
+    errors
+}
+
+/// A function or closure body being checked.
+priv struct Frame {
+    /// The outer variables the body may use. The Rust frame has `None` for the function; an
+    /// empty set means the same there, since no variable is defined outside the function.
+    captures: Set<emela.lir.VarId>
+    ret: emela.lir.Repr
+    fails: bool
+}
+
+/// What encloses the statement being checked, innermost last.
+priv enum Encl {
+    /// The start of a function or closure body.
+    Frame
+    /// A block, with its value's representation.
+    Label(emela.lir.LabelId, emela.lir.Repr)
+    /// A loop, with its variables' representations.
+    Loop(Vec<emela.lir.Repr>)
+    Protect
+    Cleanup
+}
+
+/// Where a sequence's `yield` goes.
+@derive(Copy)
+priv enum YieldTo {
+    /// To the enclosing statement, whose value has the representation (`void` without
+    /// destination).
+    Stmt(emela.lir.Repr)
+    /// Nowhere: the sequence is a function or closure body.
+    Body
+    /// Nowhere: the sequence is a failure or defect landing.
+    Landing
+}
+
+/// What a value's representation is expected to be.
+@derive(Copy)
+priv enum Expect {
+    Exactly(emela.lir.Repr)
+    /// Not known from LIR alone (an operation call, a builtin with a type parameter).
+    Unknown
+}
+
+/// What the walk reads: the module, the function and the stage it is checked against.
+@derive(Copy)
+priv struct Checker {
+    m: view emela.lir.Module
+    f: view emela.lir.Function
+    /// The stage the function is checked against.
+    stage: emela.lir.Stage
+}
+
+/// What the walk writes.
+priv struct State {
+    errors: Vec<VerifyError>
+    defined: Vec<bool>
+    in_scope: Vec<bool>
+    /// The index in `frames` of the body that defines the variable.
+    frame_of: Vec<u64>
+    /// Variables in scope, in definition order (taken out when their sequence ends).
+    scope: Vec<emela.lir.VarId>
+    seq_used: Vec<bool>
+    stmt_used: Vec<bool>
+    label_used: Vec<bool>
+    frames: Vec<Frame>
+    enclosing: Vec<Encl>
+    /// The states of the suspension edges seen.
+    states: Set<u32>
+}
+
+/// Suspension edges whose saved variables miss one that is needed after the value.
+priv fn saved_errors(m: emela.lir.Module, f: emela.lir.Function) -> Vec<VerifyError> {
+    let live = emela.lir.heap.live.live_on_lets(f)
+    let errors: Vec<VerifyError> = []
+    for i in 0..f.stmts.len() {
+        let .Let { value, on_suspend: .Some(edge), .. } = f.stmts[i] else {
+            continue
+        }
+        let .Some(live_on) = live.get_view(emela.lir.StmtId.from_index(i)) else {
+            continue
+        }
+        for v in emela.lir.heap.suspend.saved_vars(m, f, value, live_on) {
+            if !edge.saved.contains(v) {
+                errors.push(VerifyError {
+                    function: f.name.clone()
+                    kind: .SuspendEdge
+                    message: "the suspension edge of state ${edge.state} does not save ${f.vars[v.index()].hint}%${v.raw}, which is needed after it"
+                })
+            }
+        }
+    }
+    errors
+}
+
+/// The stage's name (Rust's derived `Debug`), in messages.
+priv fn stage_name(s: emela.lir.Stage) -> str {
+    match s {
+        .Flow => "Flow"
+        .ClosuresConverted => "ClosuresConverted"
+        .DefectsExplicit => "DefectsExplicit"
+        .StateMachines => "StateMachines"
+        .RefCounted => "RefCounted"
+    }
+}
+
+/// A constant as Rust's derived `Debug` writes it (`Int(0)`, `String("a")`), in messages.
+priv fn const_debug(c: emela.lir.Const) -> str {
+    match c {
+        .Int(n) => "Int($n)"
+        .Int64(n) => "Int64($n)"
+        .Float(_) => "Float(${emela.lir.dump.const_text(c)})"
+        .Bool(b) => if b { "Bool(true)" } else { "Bool(false)" }
+        .String(s) => "String(${rsfmt.debug_str(s)})"
+        .Unit => "Unit"
+    }
+}
+
+/// The representation of a builtin's parameter or result type (`.None` for a type parameter).
+priv fn sig_repr(s: emela.core.Sig) -> Option<emela.lir.Repr> {
+    match s {
+        .Int | .UInt8 | .UInt | .Bool => .Some(.I32)
+        .Int64 | .UInt64 => .Some(.I64)
+        .Float => .Some(.F64)
+        // Option has a constructor with a field.
+        .String | .Bytes | .Array(_) | .List(_) | .Option(_) => .Some(.Ref)
+        .Unit | .Never => .Some(.Void)
+        .Param(_) => .None
+    }
+}
+
+/// The representation, or `void` for none.
+priv fn or_void(r: Option<emela.lir.Repr>) -> emela.lir.Repr {
+    match r {
+        .Some(x) => x
+        .None => .Void
+    }
+}
+
+/// Takes the variables defined since `mark` out of scope.
+priv fn State.unscope(mut c: State, mark: u64) {
+    for i in mark..c.scope.len() {
+        let v = c.scope[i]
+        c.in_scope[v.index()] = false
+    }
+    c.scope.truncate(mark)
+}
+
+/// Leaves the innermost enclosing construct.
+priv fn State.leave(mut c: State) {
+    let _ = c.enclosing.try_pop()
+}
+
+/// The return representation of the innermost body.
+priv fn State.frame_ret(c: State) -> emela.lir.Repr {
+    c.frames[c.frames.len() - 1].ret
+}
+
+/// Whether the innermost body may fail.
+priv fn State.frame_fails(c: State) -> bool {
+    c.frames[c.frames.len() - 1].fails
+}
+
+priv fn Checker.error(x: Checker, mut c: State, kind: ErrorKind, move message: str) {
+    c.errors.push(VerifyError { function: x.f.name.clone(), kind, message })
+}
+
+priv fn Checker.name(x: Checker, v: emela.lir.VarId) -> str {
+    "${x.f.vars[v.index()].hint}%${v.raw}"
+}
+
+priv fn Checker.label_name(x: Checker, l: emela.lir.LabelId) -> str {
+    "'${x.f.labels[l.index()].hint}%${l.raw}"
+}
+
+/// The variable's representation.
+priv fn Checker.repr(x: Checker, v: emela.lir.VarId) -> emela.lir.Repr {
+    x.f.vars[v.index()].repr
+}
+
+/// The variable's Core type.
+priv fn Checker.ty(x: Checker, v: emela.lir.VarId) -> emela.core.TypeId {
+    x.f.vars[v.index()].ty
+}
+
+priv fn Checker.function(x: Checker, mut c: State) {
+    let f = x.f
+    for i in 0..f.vars.len() {
+        let v = emela.lir.VarId.from_index(i)
+        let data = f.vars[i]
+        let of_type = emela.lir.repr_of(x.m.core, data.ty)
+        if data.repr == .Void {
+            x.error(mut c, .VoidVariable, "variable ${x.name(v)} has no representation")
+        } else if data.repr != of_type {
+            x.error(mut c, .VarRepr, "variable ${x.name(v)} is ${data.repr.name()} but its Core type is ${of_type.name()}")
+        }
+        if x.m.core.types.has_param(data.ty) {
+            x.error(mut c, .Polymorphic, "variable ${x.name(v)} has a type parameter")
+        }
+    }
+    if f.env.is_some() && (f.params.is_empty() || x.repr(f.params[0]) != .Ref) {
+        x.error(mut c, .BadEnvironment, "a lifted function without an environment parameter")
+    }
+    if f.external.is_some() && f.body.is_some() {
+        x.error(mut c, .MissingBody, "an external function has a body")
+    } else if f.external.is_none() && f.body.is_none() {
+        x.error(mut c, .MissingBody, "no body")
+    }
+    c.frames.push(Frame { captures: Set.new(), ret: emela.lir.repr_of(x.m.core, f.ret), fails: f.fails })
+    c.enclosing.push(.Frame)
+    for p in f.params {
+        x.define(mut c, p)
+    }
+    if f.body is .Some(body) {
+        x.seq(mut c, body, .Body)
+    }
+}
+
+// Variables.
+
+priv fn Checker.define(x: Checker, mut c: State, v: emela.lir.VarId) {
+    let i = v.index()
+    if c.defined[i] {
+        x.error(mut c, .Redefined, "variable ${x.name(v)} is defined twice")
+        return
+    }
+    c.defined[i] = true
+    c.in_scope[i] = true
+    c.frame_of[i] = c.frames.len() - 1
+    c.scope.push(v)
+}
+
+/// Checks a use and returns the variable's representation.
+priv fn Checker.use_var(x: Checker, mut c: State, v: emela.lir.VarId) -> emela.lir.Repr {
+    let i = v.index()
+    if !c.in_scope[i] {
+        let message: str = if c.defined[i] {
+            "variable ${x.name(v)} is used outside its scope"
+        } else {
+            "variable ${x.name(v)} is used before its definition"
+        }
+        x.error(mut c, .UseOutOfScope, message)
+    } else {
+        let current = c.frames.len() - 1
+        if c.frame_of[i] < current && !c.frames[current].captures.contains(v) {
+            x.error(mut c, .Uncaptured, "variable ${x.name(v)} is used in a closure without capture")
+        }
+    }
+    x.repr(v)
+}
+
+priv fn Checker.operand(x: Checker, mut c: State, o: emela.lir.Operand) -> emela.lir.Repr {
+    match o {
+        .Var(v) => x.use_var(mut c, v)
+        .Const(k) => k.repr()
+    }
+}
+
+/// Checks every operand without expectations.
+priv fn Checker.operands(x: Checker, mut c: State, os: [emela.lir.Operand]) {
+    for o in os {
+        let _ = x.operand(mut c, o)
+    }
+}
+
+/// The representation of an optional value (`void` without value).
+priv fn Checker.opt_operand(x: Checker, mut c: State, o: Option<emela.lir.Operand>) -> emela.lir.Repr {
+    match o {
+        .Some(op) => x.operand(mut c, op)
+        .None => .Void
+    }
+}
+
+priv fn Checker.dst_repr(x: Checker, dst: Option<emela.lir.VarId>) -> emela.lir.Repr {
+    match dst {
+        .Some(d) => x.repr(d)
+        .None => .Void
+    }
+}
+
+priv fn Checker.expect(x: Checker, mut c: State, found: emela.lir.Repr, expected: emela.lir.Repr, what: str) {
+    if found != expected {
+        x.error(mut c, .ReprMismatch, "$what: expected ${expected.name()}, found ${found.name()}")
+    }
+}
+
+/// Checks operands against expected representations (`.None`: not checked).
+priv fn Checker.args(x: Checker, mut c: State, args: [emela.lir.Operand], expected: [Option<emela.lir.Repr>], what: str) {
+    let found: Vec<emela.lir.Repr> = []
+    for a in args {
+        found.push(x.operand(mut c, a))
+    }
+    if found.len() != expected.len() {
+        x.error(mut c, .Arity, "$what: expected ${expected.len()} arguments, found ${found.len()}")
+        return
+    }
+    for i in 0..found.len() {
+        if expected[i] is .Some(e) {
+            x.expect(mut c, found[i], e, "$what: argument $i")
+        }
+    }
+}
+
+// Sequences and statements.
+
+priv fn Checker.seq(x: Checker, mut c: State, id: emela.lir.SeqId, to: YieldTo) {
+    if c.seq_used[id.index()] {
+        x.error(mut c, .SharedNode, "sequence ${id.raw} appears twice")
+        return
+    }
+    c.seq_used[id.index()] = true
+    let seq = x.f.seqs[id.index()]
+    let mark = c.scope.len()
+    for s in seq.stmts {
+        if c.stmt_used[s.index()] {
+            x.error(mut c, .SharedNode, "statement ${s.raw} appears twice")
+            continue
+        }
+        c.stmt_used[s.index()] = true
+        let stmt = x.f.stmts[s.index()]
+        x.stmt(mut c, stmt)
+        if stmt.dst() is .Some(d) {
+            x.define(mut c, d)
+        }
+    }
+    x.term(mut c, seq.term, to)
+    c.unscope(mark)
+}
+
+priv fn Checker.stmt(x: Checker, mut c: State, s: emela.lir.Stmt) {
+    match s {
+        .Let { dst, value, on_defect, on_suspend } => {
+            let expect = x.value(mut c, value, dst)
+            x.on_defect(mut c, value, on_defect)
+            x.on_suspend(mut c, value, on_suspend)
+            if dst is .Some(d) {
+                if expect is .Exactly(r) {
+                    if r == .Void {
+                        x.error(mut c, .VoidDestination, "${x.name(d)} is defined by a value without representation")
+                    } else if x.repr(d) != r {
+                        x.error(mut c, .ReprMismatch, "destination ${x.name(d)} is ${x.repr(d).name()}, but the value is ${r.name()}")
+                    }
+                }
+            }
+        }
+        .If { dst, cond, then, else_ } => {
+            let r = x.operand(mut c, cond)
+            x.expect(mut c, r, .I32, "if condition")
+            let to = YieldTo.Stmt(x.dst_repr(dst))
+            x.seq(mut c, then, to)
+            x.seq(mut c, else_, to)
+        }
+        .Switch { dst, on, cases, default } => {
+            x.switch(mut c, on, cases, default.is_some())
+            let to = YieldTo.Stmt(x.dst_repr(dst))
+            for case in cases {
+                x.seq(mut c, case.body, to)
+            }
+            if default is .Some(d) {
+                x.seq(mut c, d, to)
+            }
+        }
+        .Loop { dst, vars, inits, body } => {
+            let expected: Vec<Option<emela.lir.Repr>> = []
+            for v in vars {
+                expected.push(.Some(x.repr(v)))
+            }
+            x.args(mut c, inits, expected, "loop initial values")
+            let to = YieldTo.Stmt(x.dst_repr(dst))
+            let mark = c.scope.len()
+            for v in vars {
+                x.define(mut c, v)
+            }
+            let reprs: Vec<emela.lir.Repr> = []
+            for v in vars {
+                reprs.push(x.repr(v))
+            }
+            c.enclosing.push(.Loop(reprs))
+            x.seq(mut c, body, to)
+            c.leave()
+            c.unscope(mark)
+        }
+        .Block { dst, label, body } => {
+            if c.label_used[label.index()] {
+                x.error(mut c, .LabelRedefined, "label ${x.label_name(label)} is used by two blocks")
+            }
+            c.label_used[label.index()] = true
+            let r = x.dst_repr(dst)
+            c.enclosing.push(.Label(label, r))
+            x.seq(mut c, body, .Stmt(r))
+            c.leave()
+        }
+        .Dup(v) | .Drop(v) => {
+            x.stage_at_least(mut c, .RefCounted, "dup and drop")
+            let r = x.use_var(mut c, v)
+            x.expect(mut c, r, .Ref, "dup or drop")
+        }
+        .Protect { dst, body, cleanup } => {
+            x.stage_at_most(mut c, .ClosuresConverted, "protect")
+            c.enclosing.push(.Protect)
+            x.seq(mut c, body, .Stmt(x.dst_repr(dst)))
+            c.leave()
+            c.enclosing.push(.Cleanup)
+            x.seq(mut c, cleanup, .Stmt(.Void))
+            c.leave()
+        }
+    }
+}
+
+priv fn Checker.switch(x: Checker, mut c: State, on: emela.lir.SwitchOn, cases: [emela.lir.Case], has_default: bool) {
+    match on {
+        .Tag(v) => {
+            let _ = x.use_var(mut c, v)
+            let .Enum(id, _) = x.m.core.ty(x.ty(v)) else {
+                x.error(mut c, .WrongType, "switch on the tag of ${x.name(v)}, which is not an enum")
+                return
+            }
+            let count = x.m.core.enums[id.index()].variants.len()
+            let seen = Vec.filled(count, false)
+            for case in cases {
+                if case.keys.is_empty() {
+                    x.error(mut c, .BadCase, "a case without keys")
+                }
+                for key in case.keys {
+                    match key {
+                        .Variant(i) if i < count => {
+                            if seen[i] {
+                                x.error(mut c, .DuplicateCase, "constructor $i has two cases")
+                            }
+                            seen[i] = true
+                        }
+                        .Variant(i) => x.error(mut c, .BadCase, "constructor $i out of range ($count constructors)")
+                        .Lit(_) => x.error(mut c, .BadCase, "a literal case in a tag switch")
+                    }
+                }
+            }
+            if !has_default && !seen.all({ s => s }) {
+                x.error(mut c, .NonExhaustiveSwitch, "a tag switch without default misses constructors")
+            }
+        }
+        .Lit(v) => {
+            let r = x.use_var(mut c, v)
+            if !(r is .I32 | .I64) {
+                x.error(mut c, .BadCase, "switch on ${x.name(v)} of representation ${r.name()}")
+            }
+            let seen: Vec<emela.lir.Const> = []
+            for case in cases {
+                if case.keys.is_empty() {
+                    x.error(mut c, .BadCase, "a case without keys")
+                }
+                for key in case.keys {
+                    match key {
+                        .Lit(k) if k.repr() == r => {
+                            if seen.contains(k) {
+                                x.error(mut c, .DuplicateCase, "literal ${const_debug(k)} has two cases")
+                            }
+                            seen.push(k.clone())
+                        }
+                        .Lit(k) => x.error(mut c, .BadCase, "a ${k.repr().name()} case in a switch on ${r.name()}")
+                        .Variant(_) => x.error(mut c, .BadCase, "a constructor case in a literal switch")
+                    }
+                }
+            }
+            if !has_default {
+                x.error(mut c, .NonExhaustiveSwitch, "a literal switch without default")
+            }
+        }
+    }
+}
+
+// Terminators.
+
+priv fn Checker.term(x: Checker, mut c: State, t: emela.lir.Term, to: YieldTo) {
+    match t {
+        .Yield(v) => {
+            let r = x.opt_operand(mut c, v)
+            match to {
+                .Body => x.error(mut c, .MissingTerminator, "a function or closure body reaches its end")
+                .Landing => x.error(mut c, .MissingTerminator, "a landing reaches its end")
+                .Stmt(expected) => x.expect(mut c, r, expected, "yield")
+            }
+        }
+        .Return(v) => {
+            let r = x.opt_operand(mut c, v)
+            if x.leaves_body(mut c, "return") {
+                x.expect(mut c, r, c.frame_ret(), "return")
+            }
+        }
+        .Fail(v) => {
+            let r = x.operand(mut c, v)
+            x.expect(mut c, r, .Ref, "fail")
+            if x.leaves_body(mut c, "fail") && !c.frame_fails() {
+                x.error(mut c, .FailInInfallible, "fail in a body that cannot fail")
+            }
+        }
+        .Break { label, value } => {
+            let r = x.opt_operand(mut c, value)
+            if x.label_target(mut c, label, "break") is .Some(expected) {
+                x.expect(mut c, r, expected, "break ${x.label_name(label)}")
+            }
+        }
+        .Recur(args) => {
+            // The innermost loop, unless a body start, `protect` or cleanup comes first.
+            let target: Option<Vec<emela.lir.Repr>> = .None
+            let i = c.enclosing.len()
+            while i > 0 {
+                i -= 1
+                if c.enclosing[i] is .Label(_, _) {
+                    continue
+                }
+                if c.enclosing[i] is .Loop(reprs) {
+                    target = .Some(reprs.clone())
+                }
+                break
+            }
+            match move target {
+                .Some(reprs) => {
+                    let expected: Vec<Option<emela.lir.Repr>> = []
+                    for r in reprs {
+                        expected.push(.Some(r))
+                    }
+                    x.args(mut c, args, expected, "recur")
+                }
+                .None => {
+                    x.operands(mut c, args)
+                    x.error(mut c, .RecurOutsideLoop, "recur outside a loop of the same body, or across protect")
+                }
+            }
+        }
+        .Defect(msg, _) => {
+            x.stage_at_most(mut c, .ClosuresConverted, "defect")
+            let r = x.operand(mut c, msg)
+            x.expect(mut c, r, .Ref, "defect message")
+        }
+        .Unwind => {
+            x.stage_at_least(mut c, .DefectsExplicit, "unwind")
+            if !x.f.defects {
+                x.error(mut c, .DefectEdge, "unwind in a function that does not raise defects")
+            }
+        }
+        .Unreachable => {}
+    }
+}
+
+/// Whether leaving the body from here is allowed (not from a cleanup).
+priv fn Checker.leaves_body(x: Checker, mut c: State, what: str) -> bool {
+    let i = c.enclosing.len()
+    while i > 0 {
+        i -= 1
+        if c.enclosing[i] is .Frame {
+            return true
+        }
+        if c.enclosing[i] is .Cleanup {
+            x.error(mut c, .EscapeFromCleanup, "$what leaves a cleanup")
+            return false
+        }
+    }
+    true
+}
+
+/// The representation of the value of the enclosing block with the label, if there is one.
+priv fn Checker.label_target(x: Checker, mut c: State, label: emela.lir.LabelId, what: str) -> Option<emela.lir.Repr> {
+    let i = c.enclosing.len()
+    while i > 0 {
+        i -= 1
+        if c.enclosing[i] is .Label(l, r) && l == label {
+            return .Some(r)
+        }
+        if c.enclosing[i] is .Frame {
+            break
+        }
+        if c.enclosing[i] is .Cleanup {
+            x.error(mut c, .EscapeFromCleanup, "$what ${x.label_name(label)} leaves a cleanup")
+            return .None
+        }
+    }
+    x.error(mut c, .UnknownLabel, "$what to ${x.label_name(label)}, which is not an enclosing block of the same body")
+    .None
+}
+
+/// Checks a failure edge against whether the callee may fail.
+priv fn Checker.on_fail(x: Checker, mut c: State, on_fail: Option<emela.lir.OnFail>, fails: bool, callee: str) {
+    if on_fail.is_none() && fails {
+        x.error(mut c, .FailEdge, "$callee may fail but has no failure edge")
+    } else if on_fail.is_some() && !fails {
+        x.error(mut c, .FailEdge, "$callee cannot fail but has a failure edge")
+    }
+    if on_fail is .Some(.Break(_)) | .Some(.Propagate) {
+        x.stage_at_most(mut c, .ClosuresConverted, "a failure edge without landing")
+    }
+    match on_fail {
+        .Some(.Handle { error, body }) => {
+            x.stage_at_least(mut c, .DefectsExplicit, "a failure landing")
+            if x.repr(error) != .Ref {
+                x.error(mut c, .ReprMismatch, "failure landing: ${x.name(error)} is not ref")
+            }
+            let mark = c.scope.len()
+            x.define(mut c, error)
+            x.seq(mut c, body, .Landing)
+            c.unscope(mark)
+        }
+        .Some(.Break(l)) => {
+            if x.label_target(mut c, l, "failure edge") is .Some(r) {
+                x.expect(mut c, r, .Ref, "failure edge to ${x.label_name(l)}")
+            }
+        }
+        .Some(.Propagate) => {
+            let allowed = x.leaves_body(mut c, "failure edge")
+            if allowed && !c.frame_fails() {
+                x.error(mut c, .FailInInfallible, "$callee fails a body that cannot fail")
+            }
+        }
+        .None => {}
+    }
+}
+
+// Values.
+
+priv fn Checker.wrong_type(x: Checker, mut c: State, move message: str) -> Expect {
+    x.error(mut c, .WrongType, message)
+    .Unknown
+}
+
+priv fn Checker.value(x: Checker, mut c: State, v: emela.lir.Value, dst: Option<emela.lir.VarId>) -> Expect {
+    let core = x.m.core
+    let dst_ty: Option<emela.core.TypeId> = match dst {
+        .Some(d) => .Some(x.ty(d))
+        .None => .None
+    }
+    match v {
+        .Const(k) => .Exactly(k.repr())
+        .Prim { op, ty, args } => {
+            let operand = ty.repr()
+            let expected: Vec<Option<emela.lir.Repr>> = Vec.filled(op.arity(), Option.Some(operand))
+            x.args(mut c, args, expected, "${op.symbol()}[${ty.name()}]")
+            let defined: bool = if op is .Not {
+                ty == .I32
+            } else if op.is_comparison() {
+                true
+            } else {
+                ty != .String
+            }
+            if !defined {
+                x.error(mut c, .BadPrim, "${op.symbol()} is not defined on ${ty.name()}")
+            }
+            if op.is_comparison() {
+                .Exactly(.I32)
+            } else {
+                .Exactly(operand)
+            }
+        }
+        .Call { callee, args, suspends, on_fail } => x.call(mut c, callee, args, suspends, on_fail)
+        .Builtin { op, args } => {
+            let info = op.info()
+            let params: Vec<Option<emela.lir.Repr>> = []
+            for s in info.params {
+                params.push(sig_repr(s))
+            }
+            let generic: u64 = 0
+            let concrete: Vec<Option<emela.lir.Repr>> = []
+            for p in params {
+                if p.is_none() {
+                    generic += 1
+                }
+                if !(p is .Some(.Void)) {
+                    concrete.push(p)
+                }
+            }
+            // A parameter of a type parameter has no argument if the type argument has no
+            // representation; only the full form is checked argument by argument.
+            let what = "builtin ${info.path()}"
+            if args.len() < concrete.len() && args.len() + generic >= concrete.len() {
+                x.operands(mut c, args)
+            } else {
+                x.args(mut c, args, concrete, what)
+            }
+            match sig_repr(info.ret) {
+                .Some(r) => .Exactly(r)
+                .None => .Unknown
+            }
+        }
+        .Make { ctor, args } => {
+            let def = core.enums[ctor.enum_id.index()]
+            let .Some(variant) = def.variants.get_view(ctor.variant) else {
+                x.operands(mut c, args)
+                x.error(mut c, .BadIndex, "constructor ${ctor.variant} of ${def.name} out of range")
+                return .Unknown
+            }
+            let ty_args: Option<Vec<emela.core.TypeId>> = .None
+            if dst_ty is .Some(t) {
+                match core.ty(t) {
+                    .Enum(id, ts) if id == ctor.enum_id => {
+                        ty_args = .Some(ts.clone())
+                    }
+                    _ => {
+                        x.operands(mut c, args)
+                        return x.wrong_type(mut c, "a value of ${def.name} defines a variable of another type")
+                    }
+                }
+            }
+            let generic = variant.tys.any({ t => core.ty(t) is .Param(_) })
+            match ty_args {
+                .Some(ts) => {
+                    let expected: Vec<Option<emela.lir.Repr>> = []
+                    for t in variant.tys {
+                        expected.push(.Some(emela.lir.repr_of_subst(core, t, ts)))
+                    }
+                    x.args(mut c, args, expected, "make ${variant.name}")
+                }
+                .None => {
+                    if generic {
+                        x.operands(mut c, args)
+                    } else {
+                        let expected: Vec<Option<emela.lir.Repr>> = []
+                        for t in variant.tys {
+                            expected.push(.Some(emela.lir.repr_of(core, t)))
+                        }
+                        x.args(mut c, args, expected, "make ${variant.name}")
+                    }
+                }
+            }
+            .Exactly(emela.lir.enum_repr(core, ctor.enum_id))
+        }
+        .Field { base, ctor, index } => {
+            let _ = x.use_var(mut c, base)
+            let .Enum(id, ts) = core.ty(x.ty(base)) else {
+                return x.wrong_type(mut c, "field of ${x.name(base)}, not an enum")
+            }
+            if id != ctor.enum_id {
+                return x.wrong_type(mut c, "field of ${x.name(base)} through a constructor of another enum")
+            }
+            let field: Option<emela.core.TypeId> = .None
+            if core.enums[id.index()].variants.get_view(ctor.variant) is .Some(var) {
+                if index < var.tys.len() {
+                    field = .Some(var.tys[index])
+                }
+            }
+            match field {
+                .Some(t) => .Exactly(emela.lir.repr_of_subst(core, t, ts))
+                .None => {
+                    x.error(mut c, .BadIndex, "field $index of constructor ${ctor.variant} out of range")
+                    .Unknown
+                }
+            }
+        }
+        .Tag(y) => {
+            let _ = x.use_var(mut c, y)
+            if !(core.ty(x.ty(y)) is .Enum(_, _)) {
+                return x.wrong_type(mut c, "tag of ${x.name(y)}, not an enum")
+            }
+            .Exactly(.I32)
+        }
+        .Tuple(es) => {
+            let tys: Option<Vec<emela.core.TypeId>> = .None
+            if dst_ty is .Some(t) {
+                if core.ty(t) is .Tuple(ts) {
+                    tys = .Some(ts.clone())
+                }
+            }
+            match tys {
+                .Some(ts) => {
+                    let expected: Vec<Option<emela.lir.Repr>> = []
+                    for t in ts {
+                        expected.push(.Some(emela.lir.repr_of(core, t)))
+                    }
+                    x.args(mut c, es, expected, "tuple")
+                }
+                .None => x.operands(mut c, es)
+            }
+            .Exactly(.Ref)
+        }
+        .TupleGet { base, index } => {
+            let _ = x.use_var(mut c, base)
+            let .Tuple(ts) = core.ty(x.ty(base)) else {
+                return x.wrong_type(mut c, "element of ${x.name(base)}, not a tuple")
+            }
+            if index < ts.len() {
+                .Exactly(emela.lir.repr_of(core, ts[index]))
+            } else {
+                x.error(mut c, .BadIndex, "element $index of a tuple of ${ts.len()}")
+                .Unknown
+            }
+        }
+        .List { elems, tail } => {
+            let elem: Option<emela.lir.Repr> = .None
+            if dst_ty is .Some(t) {
+                if core.ty(t) is .List(e) {
+                    elem = .Some(emela.lir.repr_of(core, e))
+                }
+            }
+            for e in elems {
+                let r = x.operand(mut c, e)
+                if elem is .Some(expected) {
+                    x.expect(mut c, r, expected, "list element")
+                }
+            }
+            if tail is .Some(t) {
+                let r = x.operand(mut c, t)
+                x.expect(mut c, r, .Ref, "list tail")
+            }
+            .Exactly(.Ref)
+        }
+        .ListIsEmpty(l) | .ListHead(l) | .ListTail(l) => {
+            let _ = x.use_var(mut c, l)
+            let .List(e) = core.ty(x.ty(l)) else {
+                return x.wrong_type(mut c, "list operation on ${x.name(l)}")
+            }
+            if v is .ListIsEmpty(_) {
+                .Exactly(.I32)
+            } else if v is .ListHead(_) {
+                .Exactly(emela.lir.repr_of(core, e))
+            } else {
+                .Exactly(.Ref)
+            }
+        }
+        .FnRef(_) => {
+            x.stage_at_most(mut c, .Flow, "a function reference")
+            .Exactly(.Ref)
+        }
+        .MakeClosure { function, captures } => {
+            x.stage_at_least(mut c, .ClosuresConverted, "a closure record")
+            x.make_closure(mut c, function, captures, dst)
+        }
+        .EnvGet { env, index } => {
+            x.stage_at_least(mut c, .ClosuresConverted, "env_get")
+            let _ = x.use_var(mut c, env)
+            let f = x.f
+            let on_env = !f.params.is_empty() && f.params[0] == env
+            let .Some(tys) = f.env else {
+                x.error(mut c, .BadEnvironment, "env_get on ${x.name(env)}, not the environment of a lifted function")
+                return .Unknown
+            }
+            if !on_env {
+                x.error(mut c, .BadEnvironment, "env_get on ${x.name(env)}, not the environment of a lifted function")
+                return .Unknown
+            }
+            if index >= tys.len() {
+                x.error(mut c, .BadIndex, "capture $index of an environment of ${tys.len()}")
+                return .Unknown
+            }
+            let ty = tys[index]
+            if dst_ty is .Some(d) && d != ty {
+                return x.wrong_type(mut c, "capture $index defines a variable of another type")
+            }
+            .Exactly(emela.lir.repr_of(core, ty))
+        }
+        .Closure(cl) => {
+            x.stage_at_most(mut c, .Flow, "a nested closure")
+            for cap in cl.captures {
+                let _ = x.use_var(mut c, cap)
+            }
+            let .Some(d) = dst else {
+                x.error(mut c, .MissingDestination, "a closure without destination")
+                return .Unknown
+            }
+            let .Fn(ft) = core.ty(x.ty(d)) else {
+                return x.wrong_type(mut c, "closure defines ${x.name(d)}, not of a function type")
+            }
+            let expected = x.fn_params(ft.params, ft.ev)
+            let found: Vec<Option<emela.lir.Repr>> = []
+            for p in cl.params {
+                found.push(.Some(x.repr(p)))
+            }
+            if found.len() != expected.len() {
+                x.error(mut c, .Arity, "closure: expected ${expected.len()} parameters, found ${found.len()}")
+            } else {
+                for i in 0..found.len() {
+                    x.expect(mut c, or_void(found[i]), or_void(expected[i]), "closure parameter $i")
+                }
+            }
+            if cl.suspends != ft.suspends {
+                x.error(mut c, .SuspendMismatch, "a closure's suspends disagrees with its type")
+            }
+            let captures: Set<emela.lir.VarId> = Set.new()
+            for cap in cl.captures {
+                let _ = captures.insert(cap)
+            }
+            c.frames.push(Frame { captures, ret: emela.lir.repr_of(core, ft.ret), fails: ft.fails })
+            c.enclosing.push(.Frame)
+            let mark = c.scope.len()
+            for p in cl.params {
+                x.define(mut c, p)
+            }
+            x.seq(mut c, cl.body, .Body)
+            c.unscope(mark)
+            c.leave()
+            let _ = c.frames.try_pop()
+            .Exactly(.Ref)
+        }
+        .EvLookup { ev, .. } => {
+            let _ = x.use_var(mut c, ev)
+            if x.ty(ev) != emela.core.TypeId.EVIDENCE {
+                return x.wrong_type(mut c, "evidence lookup in ${x.name(ev)}, not an evidence table")
+            }
+            .Exactly(.Ref)
+        }
+        .EvExtend { base, bindings } => {
+            if base is .Some(b) {
+                let _ = x.use_var(mut c, b)
+                if x.ty(b) != emela.core.TypeId.EVIDENCE {
+                    return x.wrong_type(mut c, "evidence extension of ${x.name(b)}, not an evidence table")
+                }
+            }
+            for (_, h) in bindings {
+                let r = x.use_var(mut c, h)
+                x.expect(mut c, r, .Ref, "evidence binding")
+            }
+            .Exactly(.Ref)
+        }
+        .Handler { effect, ops, .. } => {
+            for op in ops {
+                let r = x.use_var(mut c, op)
+                x.expect(mut c, r, .Ref, "handler operation")
+            }
+            let count = core.effects[effect.index()].ops.len()
+            if ops.len() != count {
+                x.error(mut c, .Arity, "handler: expected $count operations, found ${ops.len()}")
+            }
+            .Exactly(.Ref)
+        }
+        .Fiber { op, args, on_fail } => {
+            x.operands(mut c, args)
+            if args.len() != op.arity() {
+                x.error(mut c, .Arity, "fiber ${op.name()}: expected ${op.arity()} arguments, found ${args.len()}")
+            }
+            x.on_fail(mut c, on_fail, op.fails(), "fiber ${op.name()}")
+            match op {
+                .Fork | .Deferred | .Poll | .CauseToString | .Semaphore | .Queue | .Take | .QueuePoll => .Exactly(.Ref)
+                .Attempt { exit, .. } => .Exactly(emela.lir.enum_repr(core, exit))
+                .CauseKind { kind } => .Exactly(emela.lir.enum_repr(core, kind))
+                .Complete | .TryAcquire | .Offer | .TryOffer | .Available | .Size => .Exactly(.I32)
+                .CauseRaise { .. } | .Acquire | .Release | .Close => .Exactly(.Void)
+                .Scope { .. } | .Join | .DeferredAwait => .Unknown
+            }
+        }
+        .IsError { error, enum_id } | .AsError { error, enum_id } => {
+            let r = x.use_var(mut c, error)
+            x.expect(mut c, r, .Ref, "caught failure")
+            let def = core.enums[enum_id.index()]
+            if !def.error {
+                return x.wrong_type(mut c, "${def.name} is not an error")
+            }
+            if v is .IsError { .. } {
+                return .Exactly(.I32)
+            }
+            if dst_ty is .Some(t) {
+                let same = match core.ty(t) {
+                    .Enum(id, _) => id == enum_id
+                    _ => false
+                }
+                if !same {
+                    return x.wrong_type(mut c, "as_error ${def.name} defines a variable of another type")
+                }
+            }
+            .Exactly(.Ref)
+        }
+        .Coerce(y) => {
+            let r = x.use_var(mut c, y)
+            let from = x.ty(y)
+            if dst is .Some(d) && (from == emela.core.TypeId.ANY || x.ty(d) == emela.core.TypeId.ANY) {
+                .Unknown
+            } else {
+                .Exactly(r)
+            }
+        }
+        .Runtime { op, args } => {
+            match op.sig() {
+                .Some(sig) => {
+                    let expected: Vec<Option<emela.lir.Repr>> = []
+                    for r in sig.params {
+                        expected.push(.Some(r))
+                    }
+                    x.args(mut c, args, expected, "runtime ${op.name()}")
+                    .Exactly(sig.ret)
+                }
+                // `concat` takes any number of strings; the lowering never makes one of fewer
+                // than two parts (two would be a plain `String.append`).
+                .None => {
+                    if args.len() < 2 {
+                        x.error(mut c, .Arity, "runtime ${op.name()}: expected at least 2 arguments, found ${args.len()}")
+                    }
+                    for i in 0..args.len() {
+                        let r = x.operand(mut c, args[i])
+                        x.expect(mut c, r, .Ref, "runtime ${op.name()}: argument $i")
+                    }
+                    .Exactly(.Ref)
+                }
+            }
+        }
+    }
+}
+
+/// Checks the defect landing of a let against its value.
+priv fn Checker.on_defect(x: Checker, mut c: State, value: emela.lir.Value, on_defect: Option<emela.lir.SeqId>) {
+    if x.stage < .DefectsExplicit {
+        if on_defect.is_some() {
+            x.error(mut c, .StageViolation, "a defect landing at stage ${stage_name(x.stage)}")
+        }
+    } else {
+        let may = emela.lir.heap.may_defect(x.m, value)
+        if may && on_defect.is_none() {
+            x.error(mut c, .DefectEdge, "a value that may raise a defect has no defect landing")
+        } else if !may && on_defect.is_some() {
+            x.error(mut c, .DefectEdge, "a value that cannot raise a defect has a defect landing")
+        }
+    }
+    if on_defect is .Some(l) {
+        x.seq(mut c, l, .Landing)
+    }
+}
+
+/// Checks the suspension edge of a let against its value and the function.
+priv fn Checker.on_suspend(x: Checker, mut c: State, value: emela.lir.Value, edge: Option<emela.lir.Suspend>) {
+    let may = emela.lir.heap.suspend.may_suspend(value)
+    let fairness = match value {
+        .Runtime { op, .. } => op is .Yield | .YieldPerform
+        _ => false
+    }
+    if fairness && !x.f.suspends {
+        x.error(mut c, .SuspendEdge, "a fairness yield in a function that does not suspend")
+    }
+    if x.stage < .StateMachines {
+        if fairness {
+            x.stage_at_least(mut c, .StateMachines, "a fairness yield")
+        }
+        if edge.is_some() {
+            x.error(mut c, .StageViolation, "a suspension edge at stage ${stage_name(x.stage)}")
+        }
+        return
+    }
+    let suspends = x.f.suspends
+    if suspends && may && edge.is_none() {
+        x.error(mut c, .SuspendEdge, "a value that may suspend has no suspension edge")
+    } else if suspends && !may && edge.is_some() {
+        x.error(mut c, .SuspendEdge, "a value that cannot suspend has a suspension edge")
+    } else if !suspends && edge.is_some() {
+        x.error(mut c, .SuspendEdge, "a suspension edge in a function that does not suspend")
+    }
+    if edge is .Some(e) {
+        if !c.states.insert(e.state) {
+            x.error(mut c, .SuspendEdge, "two suspension edges have state ${e.state}")
+        }
+        for v in e.saved {
+            let _ = x.use_var(mut c, v)
+        }
+    }
+}
+
+priv fn Checker.stage_at_most(x: Checker, mut c: State, stage: emela.lir.Stage, what: str) {
+    if x.stage > stage {
+        x.error(mut c, .StageViolation, "$what at stage ${stage_name(x.stage)}")
+    }
+}
+
+priv fn Checker.stage_at_least(x: Checker, mut c: State, stage: emela.lir.Stage, what: str) {
+    if x.stage < stage {
+        x.error(mut c, .StageViolation, "$what at stage ${stage_name(x.stage)}")
+    }
+}
+
+/// `make_closure function[captures]` defining `dst`.
+priv fn Checker.make_closure(x: Checker, mut c: State, function: emela.lir.FnId, captures: [emela.lir.VarId], dst: Option<emela.lir.VarId>) -> Expect {
+    for cap in captures {
+        let _ = x.use_var(mut c, cap)
+    }
+    let core = x.m.core
+    let target = x.m.functions[function.index()]
+    let what = "make_closure ${target.name}"
+    let .Some(env) = target.env else {
+        x.error(mut c, .BadEnvironment, "$what: not a lifted function")
+        return .Exactly(.Ref)
+    }
+    let differs = env.len() != captures.len()
+    if !differs {
+        for i in 0..env.len() {
+            if x.ty(captures[i]) != env[i] {
+                differs = true
+            }
+        }
+    }
+    if differs {
+        x.error(mut c, .BadEnvironment, "$what: the captures differ from the environment")
+    }
+    let .Some(d) = dst else {
+        return .Exactly(.Ref)
+    }
+    let .Fn(ft) = core.ty(x.ty(d)) else {
+        return x.wrong_type(mut c, "$what defines ${x.name(d)}, not of a function type")
+    }
+    let expected: Vec<emela.lir.Repr> = []
+    for r in x.fn_params(ft.params, ft.ev) {
+        if r is .Some(e) {
+            expected.push(e)
+        }
+    }
+    let found: Vec<emela.lir.Repr> = []
+    for i in 1..target.params.len() {
+        found.push(target.vars[target.params[i].index()].repr)
+    }
+    if expected != found {
+        x.error(mut c, .ReprMismatch, "$what: the parameters disagree with the function type")
+    }
+    if emela.lir.repr_of(core, target.ret) != emela.lir.repr_of(core, ft.ret) {
+        x.error(mut c, .ReprMismatch, "$what: the result disagrees with the function type")
+    }
+    if target.suspends != ft.suspends {
+        x.error(mut c, .SuspendMismatch, "$what: suspends disagrees with the function type")
+    }
+    if target.fails && !ft.fails {
+        x.error(mut c, .FailEdge, "$what: may fail but its type cannot")
+    }
+    .Exactly(.Ref)
+}
+
+/// The representations of a function type's arguments: its parameters that have one, then the
+/// evidence table if it takes one.
+priv fn Checker.fn_params(x: Checker, params: [emela.core.TypeId], ev: bool) -> Vec<Option<emela.lir.Repr>> {
+    let reprs: Vec<Option<emela.lir.Repr>> = []
+    for t in params {
+        let r = emela.lir.repr_of(x.m.core, t)
+        if r != .Void {
+            reprs.push(.Some(r))
+        }
+    }
+    if ev {
+        reprs.push(.Some(.Ref))
+    }
+    reprs
+}
+
+priv fn Checker.call(x: Checker, mut c: State, callee: emela.lir.Callee, args: [emela.lir.Operand], suspends: bool, on_fail: Option<emela.lir.OnFail>) -> Expect {
+    let core = x.m.core
+    match callee {
+        .Direct(id) => {
+            let target = x.m.functions[id.index()]
+            let what = "call ${target.name}"
+            let expected: Vec<Option<emela.lir.Repr>> = []
+            for p in target.params {
+                expected.push(.Some(target.vars[p.index()].repr))
+            }
+            x.args(mut c, args, expected, what)
+            if suspends != target.suspends {
+                x.error(mut c, .SuspendMismatch, "$what: suspends disagrees with the callee")
+            }
+            x.on_fail(mut c, on_fail, target.fails, what)
+            .Exactly(emela.lir.repr_of(core, target.ret))
+        }
+        .Indirect(cv) => {
+            let r = x.use_var(mut c, cv)
+            x.expect(mut c, r, .Ref, "indirect callee")
+            let what = "call_indirect ${x.name(cv)}"
+            let .Fn(ft) = core.ty(x.ty(cv)) else {
+                x.operands(mut c, args)
+                return x.wrong_type(mut c, "$what: not a function")
+            }
+            let expected = x.fn_params(ft.params, ft.ev)
+            x.args(mut c, args, expected, what)
+            if suspends != ft.suspends {
+                x.error(mut c, .SuspendMismatch, "$what: suspends disagrees with the callee's type")
+            }
+            x.on_fail(mut c, on_fail, ft.fails, what)
+            .Exactly(emela.lir.repr_of(core, ft.ret))
+        }
+        .Op { handler, effect, op } => {
+            let r = x.use_var(mut c, handler)
+            x.expect(mut c, r, .Ref, "operation handler")
+            let def = core.effects[effect.index()]
+            let is_handler = match core.ty(x.ty(handler)) {
+                .Handler(e) => e == effect
+                _ => false
+            }
+            if !is_handler {
+                x.error(mut c, .WrongType, "${x.name(handler)} is not a handler of ${def.name}")
+            }
+            let .Some(o) = def.ops.get_view(op) else {
+                x.operands(mut c, args)
+                x.error(mut c, .BadIndex, "operation $op of ${def.name} out of range")
+                return .Unknown
+            }
+            // The operation's own type parameters (`fork[A]`) are `ref` (boxed): a handler
+            // implements a generic operation for every instantiation at once.
+            let what = "call_op ${def.name}#${o.name}"
+            let expected = x.fn_params(o.params, false)
+            x.args(mut c, args, expected, what)
+            if o.suspend && !suspends {
+                x.error(mut c, .SuspendMismatch, "operation ${o.name} suspends")
+            }
+            x.on_fail(mut c, on_fail, o.fails, what)
+            .Exactly(emela.lir.repr_of(core, o.ret))
+        }
+    }
+}
+
+namespace emela.lir
+
+/// Checks every function of the module ([[emela.lir.verify.verify]]).
+pub fn verify(m: Module) -> Result<(), Vec<emela.lir.verify.VerifyError>> { emela.lir.verify.verify(m) }
+
+/// Checks one function ([[emela.lir.verify.verify_function]]).
+pub fn verify_function(m: Module, f: Function) -> Vec<emela.lir.verify.VerifyError> { emela.lir.verify.verify_function(m, f) }
