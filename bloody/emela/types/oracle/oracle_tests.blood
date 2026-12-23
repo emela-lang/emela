@@ -18,8 +18,6 @@
 /// other diagnostics of name resolution are not written, nor those of the driver's own checks
 /// (E2204, E2205, E2206, E2303, E3301, E3309, E3310), whose codes are not the type checker's.
 ///
-/// Rename this file to `oracle_tests.blood` once `emela.types.check_program_with` and
-/// `emela.types.add_entry_exports` exist; with a stub for `type_check` it checks as it is.
 namespace emela.types.oracle
 
 test "types_oracle_comparison" {
