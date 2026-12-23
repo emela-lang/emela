@@ -1,0 +1,145 @@
+/// Tests for the scalar replacement of tuples on lowered programs: a non-escaping tuple of
+/// scalars loses its allocation, while a tuple that leaves the function stays.
+namespace emela.lir.tests.opt.sra
+
+/// Lowers, monomorphizes and converts to the Flow IR, then lifts the closures (the stage of the
+/// closure-level optimisations).
+///
+/// The Core IR optimisations are off: these tests are about what the LIR passes do to the shapes
+/// lowering produces, and Core inlining would move those shapes into the caller. The combination
+/// (inline, then SRA across the call) is covered by the backend tests and `opt_diff`.
+priv fn mid(files: [(str, str)], roots: emela.core.Roots) -> emela.lir.Module {
+    let m = match emela.core.tests.support.try_lower_with_opt(files, roots, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if roots == .All || m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // conversion errors
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+    emela.lir.convert_closures(mut lir)
+    lir
+}
+
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    // no function `name`
+    assert false
+    emela.lir.FnId.from_index(0)
+}
+
+priv fn text(m: emela.lir.Module, name: str) -> str {
+    emela.lir.dump_function(m, m.functions[function(m, name).index()])
+}
+
+priv fn no_errors(m: emela.lir.Module) -> bool {
+    emela.lir.verify(m).is_ok()
+}
+
+test "a_non_escaping_tuple_loses_its_allocation" {
+    let m = mid([("main.emel", """
+        fn add(a: Int, b: Int) -> Int {
+          t = (a * 2, b + 1)
+          (x, y) = t
+          x + y
+        }
+
+        fn main() { dbg(add(3, 4)) }
+
+        """)], .Exported)
+    let stats = emela.lir.opt.run_mid(mut m, true)
+    // SRA did not fire
+    assert stats.sra_tuples > 0
+    // SRA left invalid LIR
+    assert no_errors(m)
+    let add = text(m, "add")
+    assert !add.contains("tuple(")
+    assert !add.contains("tuple_get")
+}
+
+test "the_pass_is_idempotent_on_a_lowered_program" {
+    let m = mid([("main.emel", """
+        fn f(a: Int) -> Int {
+          t = (a, a + 1)
+          (x, y) = t
+          x + y
+        }
+
+        fn main() { dbg(f(1)) }
+
+        """)], .Exported)
+    let first = emela.lir.opt.run_mid(mut m, true)
+    assert first.sra_tuples > 0
+    let once = emela.lir.dump(m)
+    let second = emela.lir.opt.run_mid(mut m, true)
+    // SRA fired again
+    assert second.sra_tuples == 0
+    assert emela.lir.dump(m) == once
+}
+
+test "a_returned_tuple_keeps_its_allocation" {
+    let m = mid([("main.emel", """
+        fn pair() -> (Int, Int) {
+          (1, 2)
+        }
+
+        fn main() {
+          t = pair()
+          (x, y) = t
+          dbg(x)
+        }
+
+        """)], .Exported)
+    let _ = emela.lir.opt.run_mid(mut m, true)
+    // SRA left invalid LIR
+    assert no_errors(m)
+    let pair = text(m, "pair")
+    assert pair.contains("tuple(")
+}
+
+test "the_optimisation_switch_turns_sra_off" {
+    let off = mid([("main.emel", """
+        fn f(a: Int) -> Int {
+          t = (a, a + 1)
+          (x, y) = t
+          x + y
+        }
+
+        fn main() { dbg(f(1)) }
+
+        """)], .Exported)
+    let before = emela.lir.dump(off)
+    let stats = emela.lir.opt.run_mid(mut off, false)
+    assert stats.sra_tuples == 0
+    assert emela.lir.dump(off) == before
+}
