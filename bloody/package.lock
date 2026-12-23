@@ -1,0 +1,13 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "jsonrpc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:aee685879c59fb5dc6b6f66f3d184bf3b96fafec1856088dccdcf53c430c87f7"
+      path: "pkg/jsonrpc"
+    }
+  ]
+}
