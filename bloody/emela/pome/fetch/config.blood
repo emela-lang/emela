@@ -1,0 +1,166 @@
+/// Where Pomes come from (spec 4.7): `EMELA_POMEPROXY`, `EMELA_POMESUMDB`, `EMELA_POMEPRIVATE`
+/// and `EMELA_POME_CACHE`.
+namespace emela.pome.fetch
+
+pub const DEFAULT_PROXY: str = "https://pomes.emela.dev,direct"
+
+/// The verifier key of the default checksum database, built into the compiler, and its URL. The
+/// key keeps its old name: renaming it would fail every compiler that has the old key built in.
+pub const DEFAULT_SUMDB: str = "sum.emela.ab2m.link+ad5364f4+AUu8x/imsHpAJe8Ee9U5GwuaVqG9hijmecEfo53D/FnS https://sum.emela.dev"
+
+@derive(Eq)
+pub enum Source {
+    /// A proxy's base URL, without a trailing `/`.
+    Proxy(str)
+    /// The repository itself, with the machine's `git`.
+    Direct
+}
+
+pub struct SumdbConfig {
+    pub verifier: emela.pome.sumdb.note.Verifier
+    /// The base URL, without a trailing `/`. By default `https://<key name>`.
+    pub url: str
+}
+
+pub struct Config {
+    /// Tried in order; empty when `EMELA_POMEPROXY=off`.
+    pub sources: Vec<Source>
+    /// `None` when `EMELA_POMESUMDB=off`.
+    pub sumdb: Option<SumdbConfig>
+    /// Source path prefixes fetched directly and not checked against the checksum database.
+    pub private: Vec<str>
+    pub cache_dir: str
+}
+
+pub struct ConfigError {
+    pub message: str
+}
+
+impl std.Show for ConfigError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+/// Reads the environment through `var`. `home` is the user's home directory, for the default
+/// cache.
+pub fn Config.from_env(home: Option<str>, var: str -> Option<str>) -> Config fails { ConfigError } {
+    let proxy = var("EMELA_POMEPROXY") ?? DEFAULT_PROXY
+    let sources: Vec<Source> = []
+    if proxy.trim() != "off" {
+        for part in proxy.split(",") {
+            let s = part.trim()
+            if s.is_empty() {
+                continue
+            }
+            if s == "direct" {
+                sources.push(.Direct)
+            } else if s.starts_with("https://") || s.starts_with("http://") {
+                sources.push(.Proxy(trim_end_slashes(s)))
+            } else {
+                fail ConfigError { message: "EMELA_POMEPROXY: `$s` is neither a URL nor `direct`" }
+            }
+        }
+    }
+
+    let sumdb_var = var("EMELA_POMESUMDB") ?? DEFAULT_SUMDB
+    let value = sumdb_var.trim()
+    let sumdb: Option<SumdbConfig> = .None
+    if value != "off" {
+        let key: str = value.clone()
+        let url: Option<str> = .None
+        if first_whitespace(value) is .Some(ws) {
+            key = value[..ws.0].clone()
+            url = .Some(trim_end_slashes(value[ws.0 + ws.1..].clone().trim()))
+        }
+        let verifier = emela.pome.sumdb.note.Verifier.parse(key) catch {
+            e => fail ConfigError { message: "EMELA_POMESUMDB: $e" }
+        }
+        let u = url ?? "https://${verifier.name}"
+        sumdb = .Some(SumdbConfig { verifier, url: u })
+    }
+
+    let private: Vec<str> = []
+    if var("EMELA_POMEPRIVATE") is .Some(v) {
+        for part in v.split(",") {
+            let p = trim_end_slashes(part.trim())
+            if !p.is_empty() {
+                private.push(p)
+            }
+        }
+    }
+
+    let cache_dir = match var("EMELA_POME_CACHE") {
+        .Some(dir) => dir,
+        .None => match home {
+            .Some(h) => path_join(path_join(h, ".emela"), "pomes"),
+            .None => fail ConfigError { message: "cannot find the home directory; set EMELA_POME_CACHE" },
+        },
+    }
+    Config { sources, sumdb, private, cache_dir }
+}
+
+/// The byte offset and length of the first Unicode white space character of `s`.
+priv fn first_whitespace(s: str) -> Option<(u64, u64)> {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if emela.pome.is_unicode_whitespace(d.c) {
+            return .Some((i, d.len))
+        }
+        i += d.len
+    }
+    .None
+}
+
+priv fn trim_end_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '/' {
+        end -= 1
+    }
+    s[..end].clone()
+}
+
+/// Rust's `Path::join` on `/`-separated paths: an absolute `b` replaces `a`.
+pub fn path_join(a: str, b: str) -> str {
+    if b.starts_with("/") || a.is_empty() {
+        return b.clone()
+    }
+    if a.ends_with("/") {
+        return "$a$b"
+    }
+    "$a/$b"
+}
+
+/// Whether `path` is under a prefix of `EMELA_POMEPRIVATE`, compared by path elements.
+pub fn Config.is_private(c: Config, path: emela.pome.SourcePath) -> bool {
+    let p = path.as_str().to_owned()
+    for prefix in c.private {
+        if p == prefix || (p.starts_with(prefix) && p[prefix.len()..].clone().starts_with("/")) {
+            return true
+        }
+    }
+    false
+}
+
+/// The sources for `path`: only `direct` for a private Pome.
+pub fn Config.sources_for(c: Config, path: emela.pome.SourcePath) -> Vec<Source> {
+    if !c.is_private(path) {
+        return c.sources.clone()
+    }
+    let out: Vec<Source> = []
+    for s in c.sources {
+        if s is .Direct {
+            out.push(.Direct)
+        }
+    }
+    out
+}
+
+/// The checksum database to check `path` against, unless it is private or the database is off.
+pub fn Config.sumdb_for(c: Config, path: emela.pome.SourcePath) -> Option<SumdbConfig> {
+    if c.is_private(path) {
+        return .None
+    }
+    c.sumdb.clone()
+}

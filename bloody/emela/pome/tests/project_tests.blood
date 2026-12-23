@@ -1,0 +1,522 @@
+/// `emela pome` on a project directory, against the fake proxy and checksum database.
+namespace emela.pome.tests
+
+priv const APP: str = "github.com/me/app"
+
+priv fn app(dir: str, deps: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/src")?
+    std.sys.write_text("$dir/Pome.toml", "# My app.\n${pome(APP, "v0.1.0", deps)}")?
+}
+
+priv fn lock_of(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, emela.pome.LockError } {
+    let lock = emela.pome.Lock.parse(std.sys.Fs.read_text("$dir/Pome.lock")?)?
+    let out: Vec<str> = []
+    for p in lock.pomes {
+        out.push("${p.path}@${p.version}")
+    }
+    out
+}
+
+priv fn add_pome(reg: std.sync.Shared<std.sync.Mutex<RegistryState>>, name: str, version: str, deps: str) -> () fails { emela.pome.HashError, emela.pome.SourcePathError, emela.pome.VersionError, tar.Error } {
+    let m = pome(name, version, deps)
+    registry_add(reg, name, version, [("Pome.toml", m), ("src/lib.emel", "pub fn f() -> Int { 1 }\n")], true)?
+}
+
+priv const LATEST_COMMIT: str = "cccccccccccccccccccccccccccccccccccccccc"
+
+// router v0.1.0 and v0.2.0 (which needs d v1.2.0); d v1.1.0, v1.2.0, v1.3.0.
+priv fn registry(r: std.sync.Shared<std.sync.Mutex<RegistryState>>) -> () fails { emela.pome.HashError, emela.pome.SourcePathError, emela.pome.VersionError, tar.Error } {
+    add_pome(r, "github.com/acme/d", "v1.1.0", "")?
+    add_pome(r, "github.com/acme/d", "v1.2.0", "")?
+    add_pome(r, "github.com/acme/d", "v1.3.0", "")?
+    add_pome(r, "github.com/acme/router", "v0.1.0", "\"github.com/acme/d\" = \"v1.1.0\"\n")?
+    add_pome(r, "github.com/acme/router", "v0.2.0", "\"github.com/acme/d\" = \"v1.2.0\"\n")?
+    registry_put(r, "$PROXY/github.com/acme/router/@latest", "{\"version\":\"v0.2.0\",\"commit\":\"$LATEST_COMMIT\"}")
+    registry_put(r, "$PROXY/github.com/acme/d/@latest", "{\"version\":\"v1.3.0\",\"commit\":\"$LATEST_COMMIT\"}")
+}
+
+priv fn shown(changes: [emela.pome.project.Change]) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in changes {
+        out.push("$c")
+    }
+    out
+}
+
+test "add_writes_the_requirement_and_the_lock" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find("$dir/src")?
+            let outcome = project.add(f, "github:acme/router@v0.1.0", emela.pome.project.AddOptions {})?
+            assert shown(outcome.requirements) == ["+ github.com/acme/router v0.1.0"]
+            assert lock_of(dir)? == ["github.com/acme/d@v1.1.0", "github.com/acme/router@v0.1.0"]
+            let toml = std.sys.Fs.read_text("$dir/Pome.toml")?
+            std.test.assert_msg(toml.starts_with("# My app.\n") && toml.contains("\"github.com/acme/router\" = \"v0.1.0\""), toml)
+
+            // Without a version: the latest. The transitive d follows router's requirement.
+            let _ = project.add(f, "github.com/acme/router", emela.pome.project.AddOptions {})?
+            assert lock_of(dir)? == ["github.com/acme/d@v1.2.0", "github.com/acme/router@v0.2.0"]
+        }
+    }
+}
+
+/// The files are written through a private temporary file. A new `Pome.lock` is 0644, and a
+/// rewritten `Pome.toml` keeps its mode.
+test "a_new_lock_is_0644_and_a_rewritten_manifest_keeps_its_mode" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "")?
+        let fd = std.sys.Fs.open("$dir/Pome.toml", .Read)?
+        let chmod = try std.sys.set_file_mode(fd, 0o640)
+        std.sys.Fs.close_quiet(move fd)
+        chmod?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let _ = project.add(f, "github:acme/router@v0.1.0", emela.pome.project.AddOptions {})?
+        }
+        assert (std.sys.Fs.stat("$dir/Pome.lock")?.mode.to_u32() & 0o777) == 0o644
+        assert (std.sys.Fs.stat("$dir/Pome.toml")?.mode.to_u32() & 0o777) == 0o640
+    }
+}
+
+test "update_raises_and_remove_drops" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "\"github.com/acme/router\" = \"v0.1.0\"\n\"github.com/acme/d\" = \"v1.1.0\"\n")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let _ = project.install(f)?
+            assert lock_of(dir)? == ["github.com/acme/d@v1.1.0", "github.com/acme/router@v0.1.0"]
+
+            let outcome = project.update(f, .Some("github.com/acme/router"))?
+            assert shown(outcome.build_list) == ["  github.com/acme/d v1.1.0 -> v1.2.0", "  github.com/acme/router v0.1.0 -> v0.2.0"]
+            let _ = project.update(f, .None)?
+            assert lock_of(dir)? == ["github.com/acme/d@v1.3.0", "github.com/acme/router@v0.2.0"]
+
+            let _ = project.remove(f, "github.com/acme/router")?
+            assert lock_of(dir)? == ["github.com/acme/d@v1.3.0"]
+            let usage = try {
+                let _ = project.remove(f, "github.com/acme/router")?
+                false
+            } catch {
+                emela.pome.project.PomeError.Usage(_) => true,
+                e => fail e,
+            }
+            assert usage
+        }
+    }
+}
+
+test "a_failed_add_changes_nothing" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "")?
+        let before = std.sys.Fs.read_text("$dir/Pome.toml")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let failed: Option<emela.pome.project.Outcome> = try project.add(f, "github.com/acme/none@v1.0.0", emela.pome.project.AddOptions {})
+            assert failed.is_none()
+            let message = try {
+                let _ = project.add(f, "github.com/acme/router@v2.0.0", emela.pome.project.AddOptions {})?
+                ""
+            } catch {
+                emela.pome.project.PomeError.Usage(m) => m,
+                e => fail e,
+            }
+            std.test.assert_msg(message.contains("/v2"), message)
+        }
+        assert std.sys.Fs.read_text("$dir/Pome.toml")? == before
+        assert !emela.pome.fetch.exists("$dir/Pome.lock")
+    }
+}
+
+test "replace_uses_the_local_directory_and_leaves_it_out_of_the_lock" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        let local = "${repos_of(d)}/router"
+        std.sys.Fs.make_dir_all(local)?
+        std.sys.write_text("$local/Pome.toml", pome("github.com/acme/router", "v0.3.0", "\"github.com/acme/d\" = \"v1.3.0\"\n"))?
+        app(dir, "\"github.com/acme/router\" = \"v0.1.0\"\n\n[replace]\n\"github.com/acme/router\" = { path = \"../router\" }\n")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let _ = project.install(f)?
+            assert lock_of(dir)? == ["github.com/acme/d@v1.3.0"]
+            let tree = project.list(f)?
+            std.test.assert_msg(tree.contains("└── github.com/acme/router v0.1.0 => ../router"), tree)
+        }
+    }
+}
+
+test "list_shows_the_tree_and_verify_finds_changed_files" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "\"github.com/acme/router\" = \"v0.1.0\"\n\"github.com/acme/d\" = \"v1.2.0\"\n")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let _ = project.install(f)?
+            std.test.assert_eq_str("tree", project.list(f)?, "github.com/me/app\n├── github.com/acme/d v1.2.0\n└── github.com/acme/router v0.1.0\n    └── github.com/acme/d v1.1.0 -> v1.2.0\n")
+
+            assert project.verify(f)?.is_empty()
+            let file = "${f.cache().dir(p("github.com/acme/d")?, v("v1.2.0")?)}/src/lib.emel"
+            make_writable(f.cache().root())
+            std.sys.write_text(file, "tampered\n")?
+            let problems = project.verify(f)?
+            assert problems.len() == 1
+            std.test.assert_msg(problems[0].starts_with("github.com/acme/d v1.2.0"), problems[0])
+        }
+    }
+}
+
+test "install_reuses_the_lock_without_asking_the_checksum_database" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "\"github.com/acme/d\" = \"v1.1.0\"\n")?
+        // Another machine with the same lock and an empty cache.
+        let other = dirs()?
+        defer close_dirs(move other)
+        let f2 = fetcher(cache_of(other), repos_of(other))?
+        provide { RegistryTransport(r) } {
+            let first = emela.pome.project.Project.find(dir)?
+            let _ = first.install(f)?
+            let lookups = requested(r, "$SUMDB/lookup/")
+            let second = emela.pome.project.Project.find(dir)?
+            let outcome = second.install(f2)?
+            assert outcome.build_list.is_empty()
+            assert requested(r, "$SUMDB/lookup/") == lookups
+        }
+    }
+}
+
+test "needs_a_project" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        std.sys.Fs.make_dir_all(repos_of(d))?
+        let missing = try {
+            let _ = emela.pome.project.Project.find(repos_of(d))?
+            false
+        } catch {
+            emela.pome.project.PomeError.NoProject(_) => true,
+            e => fail e,
+        }
+        assert missing
+    }
+}
+
+priv const KV: str = "@external(js, \"./kv.mjs\", \"get\")\nfn get() -> Int\n"
+
+// cf uses `@external` (v0.2.0 in one more file); uses-cf depends on cf and has none itself.
+priv fn external_registry(r: std.sync.Shared<std.sync.Mutex<RegistryState>>) -> () fails { emela.pome.HashError, emela.pome.SourcePathError, emela.pome.VersionError, tar.Error } {
+    registry(r)?
+    let cf1 = pome("github.com/acme/cf", "v0.1.0", "")
+    registry_add(r, "github.com/acme/cf", "v0.1.0", [("Pome.toml", cf1), ("src/kv.emel", KV), ("src/kv.mjs", "export const get = () => 1;\n")], true)?
+    let cf2 = pome("github.com/acme/cf", "v0.2.0", "")
+    registry_add(r, "github.com/acme/cf", "v0.2.0", [("Pome.toml", cf2), ("src/kv.emel", KV), ("src/d1.emel", KV), ("src/kv.mjs", "")], true)?
+    registry_put(r, "$PROXY/github.com/acme/cf/@latest", "{\"version\":\"v0.2.0\",\"commit\":\"$LATEST_COMMIT\"}")
+    let uses = pome("github.com/acme/uses-cf", "v1.0.0", "\"github.com/acme/cf\" = \"v0.1.0\"\n")
+    registry_add(r, "github.com/acme/uses-cf", "v1.0.0", [("Pome.toml", uses), ("src/lib.emel", "pub fn f() -> Int { 1 }\n")], true)?
+}
+
+test "add_stops_at_external_until_allowed" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        external_registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "")?
+        let before = std.sys.Fs.read_text("$dir/Pome.toml")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let message = try {
+                let _ = project.add(f, "github.com/acme/cf@v0.1.0", emela.pome.project.AddOptions {})?
+                ""
+            } catch {
+                emela.pome.project.PomeError.External(m) => m,
+                e => fail e,
+            }
+            std.test.assert_msg(message.contains("github.com/acme/cf v0.1.0 uses @external:\n  src/kv.emel\n"), message)
+            assert std.sys.Fs.read_text("$dir/Pome.toml")? == before
+            assert !emela.pome.fetch.exists("$dir/Pome.lock")
+
+            let outcome = project.add(f, "github.com/acme/cf@v0.1.0", emela.pome.project.AddOptions { allow_external: true })?
+            assert outcome.allowed == [p("github.com/acme/cf")?]
+            let toml = std.sys.Fs.read_text("$dir/Pome.toml")?
+            std.test.assert_msg(toml.contains("[external]\nallow = [\"github.com/acme/cf\"]"), toml)
+            let lock = std.sys.Fs.read_text("$dir/Pome.lock")?
+            std.test.assert_msg(lock.contains("external = [\"src/kv.emel\"]"), lock)
+
+            // A new version reaching the host in one more file is reported, not refused.
+            let updated = project.update(f, .None)?
+            assert updated.external.len() == 1
+            assert updated.external[0].added == ["src/d1.emel"]
+            assert updated.external[0].removed.len() == 0
+        }
+    }
+}
+
+test "allow_external_covers_the_pomes_an_add_brings_in" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        external_registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let refused = try {
+                let _ = project.add(f, "github.com/acme/uses-cf@v1.0.0", emela.pome.project.AddOptions {})?
+                false
+            } catch {
+                emela.pome.project.PomeError.External(_) => true,
+                e => fail e,
+            }
+            assert refused
+            let outcome = project.add(f, "github.com/acme/uses-cf@v1.0.0", emela.pome.project.AddOptions { allow_external: true })?
+            // uses-cf has no `@external` of its own; cf, which it brings in, is allowed.
+            assert outcome.allowed == [p("github.com/acme/cf")?]
+        }
+    }
+}
+
+test "install_refuses_external_that_is_not_allowed" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        external_registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "\"github.com/acme/cf\" = \"v0.1.0\"\n")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let message = try {
+                let _ = project.install(f)?
+                ""
+            } catch {
+                emela.pome.project.PomeError.External(m) => m,
+                e => fail e,
+            }
+            std.test.assert_msg(message.contains("--allow-external github.com/acme/cf"), message)
+        }
+    }
+}
+
+// brix v0.2.0 (only for tests) needs d v1.3.0 and has its own dev-dependency, which is never got.
+priv fn registry_with_brix(r: std.sync.Shared<std.sync.Mutex<RegistryState>>) -> () fails { emela.pome.HashError, emela.pome.SourcePathError, emela.pome.VersionError, tar.Error } {
+    registry(r)?
+    let m = "${pome("github.com/emela-lang/brix", "v0.2.0", "\"github.com/acme/d\" = \"v1.3.0\"\n\"github.com/acme/only-tests\" = \"v1.0.0\"\n")}\n[dev-dependencies]\n\"github.com/acme/nowhere\" = \"v1.0.0\"\n"
+    registry_add(r, "github.com/emela-lang/brix", "v0.2.0", [("Pome.toml", m), ("src/lib.emel", "pub fn f() -> Int { 1 }\n")], true)?
+    add_pome(r, "github.com/acme/only-tests", "v1.0.0", "")?
+}
+
+priv fn dev_lock(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, emela.pome.LockError } {
+    let lock = emela.pome.Lock.parse(std.sys.Fs.read_text("$dir/Pome.lock")?)?
+    let out: Vec<str> = []
+    for p in lock.pomes {
+        out.push("${p.path}@${p.version}${if p.dev { " dev" } else { "" }}")
+    }
+    out
+}
+
+test "dev_dependencies_share_the_selection_and_are_marked" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry_with_brix(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "\"github.com/acme/router\" = \"v0.1.0\"\n")?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let outcome = project.add(f, "github.com/emela-lang/brix@v0.2.0", emela.pome.project.AddOptions { dev: true })?
+            assert shown(outcome.requirements) == ["+ github.com/emela-lang/brix v0.2.0 (dev)"]
+            // brix raises d for the build too; only brix and what only it needs are marked.
+            assert dev_lock(dir)? == [
+                "github.com/acme/d@v1.3.0",
+                "github.com/acme/only-tests@v1.0.0 dev",
+                "github.com/acme/router@v0.1.0",
+                "github.com/emela-lang/brix@v0.2.0 dev",
+            ]
+            let toml = std.sys.Fs.read_text("$dir/Pome.toml")?
+            std.test.assert_msg(toml.ends_with("[dev-dependencies]\n\"github.com/emela-lang/brix\" = \"v0.2.0\"\n"), toml)
+            assert project.list(f)?.contains("github.com/emela-lang/brix v0.2.0 (dev)")
+
+            let message = try {
+                let _ = project.add(f, "github.com/acme/router@v0.1.0", emela.pome.project.AddOptions { dev: true })?
+                ""
+            } catch {
+                emela.pome.project.PomeError.Usage(m) => m,
+                e => fail e,
+            }
+            std.test.assert_msg(message.contains("[dependencies]"), message)
+
+            // Without --dev, it moves to [dependencies].
+            let _ = project.add(f, "github.com/emela-lang/brix@v0.2.0", emela.pome.project.AddOptions {})?
+            let moved = std.sys.Fs.read_text("$dir/Pome.toml")?
+            std.test.assert_msg(moved.ends_with("\"github.com/emela-lang/brix\" = \"v0.2.0\"\n") && !moved.contains("dev-dependencies"), moved)
+            assert dev_lock(dir)? == [
+                "github.com/acme/d@v1.3.0",
+                "github.com/acme/only-tests@v1.0.0",
+                "github.com/acme/router@v0.1.0",
+                "github.com/emela-lang/brix@v0.2.0",
+            ]
+
+            let _ = project.remove(f, "github.com/emela-lang/brix")?
+            assert dev_lock(dir)? == ["github.com/acme/d@v1.1.0", "github.com/acme/router@v0.1.0"]
+        }
+    }
+}
+
+/// Records the progress of a command as lines, in the Rust test's `Debug` spellings.
+priv layer Recorder(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>): emela.pome.fetch.Progress {
+    fn start(phase: emela.pome.fetch.Phase, total: Option<u64>) {
+        let t = match total {
+            .Some(n) => "Some($n)",
+            .None => "None",
+        }
+        let line = "start ${phase_name(phase)} $t"
+        std.sync.Shared.with_mutex(log) { mut v => v.push(line.clone()) }
+    }
+    fn step(step: emela.pome.fetch.Step) {
+        let line = match step {
+            .Latest(path) => "latest $path",
+            .Manifest { path, version } => "manifest $path $version",
+            .Fetch { path, version } => "fetch $path $version",
+        }
+        std.sync.Shared.with_mutex(log) { mut v => v.push(line.clone()) }
+    }
+    fn fetched(path: emela.pome.SourcePath, version: emela.pome.Version) {
+        let line = "fetched $path $version"
+        std.sync.Shared.with_mutex(log) { mut v => v.push(line.clone()) }
+    }
+    fn finish(phase: emela.pome.fetch.Phase, count: u64) {
+        let line = "finish ${phase_name(phase)} $count"
+        std.sync.Shared.with_mutex(log) { mut v => v.push(line.clone()) }
+    }
+}
+
+priv fn phase_name(phase: emela.pome.fetch.Phase) -> str {
+    match phase {
+        .Latest => "Latest",
+        .Resolve => "Resolve",
+        .Fetch => "Fetch",
+    }
+}
+
+priv fn take(log: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(log) { mut v => std.mem.replace(mut v, []) }
+}
+
+test "update_reports_its_phases_and_what_it_fetched" {
+    provide { std.sys.Host } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let log = std.sync.Shared.new_mutex<Vec<str>>([])
+        defer release_log(move log)
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "\"github.com/acme/router\" = \"v0.1.0\"\n")?
+        provide { RegistryTransport(r), Recorder(log) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let _ = project.install(f)?
+            let _ = take(log)
+
+            let _ = project.update(f, .None)?
+            // How often the graph walk reads a `Pome.toml` is up to the walk; which ones it reads is not.
+            let manifests: Vec<str> = []
+            let events: Vec<str> = []
+            for e in take(log) {
+                if e.starts_with("manifest ") {
+                    if !manifests.contains(e) {
+                        manifests.push(e.clone())
+                    }
+                } else {
+                    events.push(e.clone())
+                }
+            }
+            manifests.sort()
+            assert manifests == ["manifest github.com/acme/d v1.2.0", "manifest github.com/acme/router v0.2.0"]
+            assert events == [
+                "start Latest Some(1)",
+                "latest github.com/acme/router",
+                "finish Latest 1",
+                "start Resolve None",
+                "finish Resolve 2",
+                "start Fetch Some(2)",
+                "fetch github.com/acme/d v1.2.0",
+                "fetched github.com/acme/d v1.2.0",
+                "fetch github.com/acme/router v0.2.0",
+                "fetched github.com/acme/router v0.2.0",
+                "finish Fetch 2",
+            ]
+
+            // Nothing new: the cache has every version, so nothing is fetched.
+            let _ = project.install(f)?
+            let after = take(log)
+            for e in after {
+                assert !e.starts_with("fetched")
+            }
+            assert after.get_cloned(after.len() - 1) == .Some("finish Fetch 2")
+        }
+    }
+}
+
+priv fn release_log(move log: std.sync.Shared<std.sync.Mutex<Vec<str>>>) {
+    std.sync.Shared.release_mutex(move log)
+}

@@ -1,0 +1,61 @@
+namespace emela.pome.fetch
+
+priv const KEY: str = "sum.example.test+4ac087d0+AepKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs"
+
+priv fn config(vars: [(str, str)]) -> Config fails { ConfigError } {
+    let m: Map<str, str> = Map.new()
+    for kv in vars {
+        m.insert(kv.0.clone(), kv.1.clone())
+    }
+    Config.from_env(.Some("/home/u")) { k => m.lookup(k) }?
+}
+
+priv fn sp(s: str) -> emela.pome.SourcePath fails { emela.pome.SourcePathError } {
+    emela.pome.SourcePath.parse(s)?
+}
+
+test "reads_the_environment" {
+    let c = config([
+        ("EMELA_POMEPROXY", "https://p.example/,direct"),
+        ("EMELA_POMESUMDB", KEY),
+        ("EMELA_POMEPRIVATE", "github.com/acme, git.corp.example"),
+    ])?
+    assert c.sources == [Source.Proxy("https://p.example"), Source.Direct]
+    let url = match c.sumdb {
+        .Some(s) => s.url.clone(),
+        .None => "",
+    }
+    assert url == "https://sum.example.test"
+    assert c.cache_dir == "/home/u/.emela/pomes"
+
+    assert c.is_private(sp("github.com/acme/x")?) && c.is_private(sp("git.corp.example/a/b")?)
+    assert !c.is_private(sp("github.com/acmex/y")?)
+    assert c.sources_for(sp("github.com/acme/x")?) == [Source.Direct]
+    assert c.sumdb_for(sp("github.com/acme/x")?).is_none() && c.sumdb_for(sp("github.com/other/x")?).is_some()
+}
+
+test "defaults_to_the_public_proxy_and_checksum_database" {
+    let c = config([])?
+    assert c.sources == [Source.Proxy("https://pomes.emela.dev"), Source.Direct]
+    assert c.sumdb.is_some()
+    if c.sumdb is .Some(sumdb) {
+        assert sumdb.verifier.name == "sum.emela.ab2m.link"
+        assert sumdb.url == "https://sum.emela.dev"
+    }
+}
+
+test "turns_things_off" {
+    let c = config([("EMELA_POMEPROXY", "off"), ("EMELA_POMESUMDB", "off"), ("EMELA_POME_CACHE", "/c")])?
+    assert c.sources.is_empty() && c.sumdb.is_none()
+    assert c.cache_dir == "/c"
+}
+
+test "takes_a_sumdb_url" {
+    let c = config([("EMELA_POMESUMDB", "$KEY http://127.0.0.1:8787/")])?
+    let url = match c.sumdb {
+        .Some(s) => s.url.clone(),
+        .None => "",
+    }
+    assert url == "http://127.0.0.1:8787"
+    assert (try config([("EMELA_POMEPROXY", "ftp://x")])).is_err()
+}

@@ -1,0 +1,35 @@
+/// HTTP GET over the network for the fetcher.
+namespace emela.pome.net
+
+/// What the transport sends as `User-Agent`: `emela/<version of the compiler>`.
+pub const USER_AGENT: str = "emela/0.29.2"
+
+/// The client configuration `ureq` has by default: plain `http://` (a local proxy or checksum
+/// database) and private addresses are allowed.
+pub fn client_config() -> http.ClientFetchConfig {
+    http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+}
+
+/// GET `url` with the Rust transport's settings: a 60 s overall timeout, bodies up to
+/// `MAX_BODY_BYTES`, redirects followed (up to 10, as `ureq` does), and any HTTP status answered
+/// as a response.
+pub fn get(url: str) -> emela.pome.fetch.Response needs { http.Client } fails { emela.pome.fetch.TransportError } {
+    let base = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { total_ms: 60_000 })
+        .with_max_response_bytes(emela.pome.fetch.MAX_BODY_BYTES)
+    let req = base.with_header("user-agent", USER_AGENT) catch {
+        e => fail emela.pome.fetch.TransportError { message: "GET $url: $e" }
+    }
+    let res = http.execute_with_redirects(req, http.RedirectConfig {}) catch {
+        e => fail emela.pome.fetch.TransportError { message: "GET $url: $e" }
+    }
+    emela.pome.fetch.Response { status: res.status.to_u64(), body: res.body }
+}
+
+/// The fetcher's transport over the network. Needs an `http.Client`, such as
+/// `http.ClientFetch(emela.pome.net.client_config())`.
+pub layer Http: emela.pome.fetch.Transport needs { http.Client } {
+    fn get(url: str) -> emela.pome.fetch.Response fails { emela.pome.fetch.TransportError } {
+        emela.pome.net.get(url)?
+    }
+}

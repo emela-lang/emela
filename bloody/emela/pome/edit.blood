@@ -1,0 +1,232 @@
+/// Rewriting `[dependencies]` and `[dev-dependencies]` of a `Pome.toml` in place, keeping
+/// comments, order and the form of each entry (a string or a table with `module`).
+///
+/// The Rust crate edits with `toml_edit`; `edit/document.blood` models what it writes back.
+namespace emela.pome.edit
+
+pub const DEPENDENCIES: str = "dependencies"
+pub const DEV_DEPENDENCIES: str = "dev-dependencies"
+
+/// Sets the requirement on `path` in the table `table` (`DEPENDENCIES` or `DEV_DEPENDENCIES`) to
+/// `version`, adding the entry if there is none.
+pub fn set_dependency(text: str, table: str, path: emela.pome.SourcePath, version: emela.pome.Version) -> str fails { emela.pome.ManifestError } {
+    let doc = parse(text)?
+    let ti = dependencies(mut doc, table)?
+    let key: str = path.as_str().to_owned()
+    let v = version.as_str().to_owned()
+    let deps = doc.root.items[ti].table
+    match deps.find(key) {
+        .Some(i) => {
+            match deps.items[i].kind {
+                .Table => table_insert(mut doc.root.items[ti].table.items[i].table, "version", new_string(v)),
+                .Value => {
+                    if doc.root.items[ti].table.items[i].kv.value.repr is .Inline { .. } {
+                        inline_insert(mut doc.root.items[ti].table.items[i].kv.value, "version", new_string(v))
+                    } else {
+                        // Keeps the text around the old value.
+                        doc.root.items[ti].table.items[i].kv.value.repr = .Text(emela.pome.toml_write.string_repr(v))
+                    }
+                }
+                .Aot => {
+                    doc.root.items[ti].table.items[i].kind = .Value
+                    doc.root.items[ti].table.items[i].kv = Kv { raw_path: .None, prefix: .None, key_suffix: .None, value: new_string(v) }
+                    doc.root.items[ti].table.items[i].tables = []
+                }
+            }
+        }
+        .None => table_insert(mut doc.root.items[ti].table, key, new_string(v)),
+    }
+    doc.render()
+}
+
+/// Removes the entry for `path` from the table `table`. `None` if there was none.
+pub fn remove_dependency(text: str, table: str, path: emela.pome.SourcePath) -> Option<str> fails { emela.pome.ManifestError } {
+    let doc = parse(text)?
+    let ti = dependencies(mut doc, table)?
+    let removed = match doc.root.items[ti].table.find(path.as_str().to_owned()) {
+        .Some(i) => {
+            let _ = doc.root.items[ti].table.remove_at(i)
+            true
+        }
+        .None => false,
+    }
+    drop_if_empty(mut doc, table)
+    if removed { .Some(doc.render()) } else { .None }
+}
+
+/// Moves the entry for `path`, as written, from the table `from` to the table `to`. `None` if
+/// `from` has no entry for it.
+pub fn move_dependency(text: str, path: emela.pome.SourcePath, from: str, to: str) -> Option<str> fails { emela.pome.ManifestError } {
+    let doc = parse(text)?
+    let fi = dependencies(mut doc, from)?
+    let .Some(i) = doc.root.items[fi].table.find(path.as_str().to_owned()) else { return .None }
+    let item = doc.root.items[fi].table.remove_at(i)
+    let ti = dependencies(mut doc, to)?
+    match doc.root.items[ti].table.find(item.key) {
+        .Some(j) => {
+            doc.root.items[ti].table.items[j] = item
+        }
+        .None => doc.root.items[ti].table.items.push(item),
+    }
+    drop_if_empty(mut doc, from)
+    .Some(doc.render())
+}
+
+/// `[dev-dependencies]` goes away with its last entry; `[dependencies]` stays as written.
+priv fn drop_if_empty(mut doc: Document, table: str) {
+    if table != DEV_DEPENDENCIES {
+        return
+    }
+    let .Some(i) = doc.root.find(table) else { return }
+    if doc.root.items[i].kind == .Table && doc.root.items[i].table.is_empty() {
+        let _ = doc.root.remove_at(i)
+    }
+}
+
+/// Adds source paths to `[external] allow`, creating the table and the array if needed.
+pub fn allow_external(text: str, paths: [emela.pome.SourcePath]) -> str fails { emela.pome.ManifestError } {
+    let doc = parse(text)?
+    let ei = match doc.root.find("external") {
+        .Some(i) => i,
+        .None => {
+            doc.root.items.push(Item.of_table("external", "external", Table.new()))
+            doc.root.items.len() - 1
+        }
+    }
+    let wanted: Vec<str> = []
+    for p in paths {
+        wanted.push(p.as_str().to_owned())
+    }
+    match doc.root.items[ei].kind {
+        .Table => {
+            let ai = match doc.root.items[ei].table.find("allow") {
+                .Some(i) => i,
+                .None => {
+                    table_insert(mut doc.root.items[ei].table, "allow", empty_array())
+                    doc.root.items[ei].table.items.len() - 1
+                }
+            }
+            if doc.root.items[ei].table.items[ai].kind != .Value {
+                fail not_an_array()
+            }
+            push_paths(mut doc.root.items[ei].table.items[ai].kv.value, wanted)?
+        }
+        .Value => {
+            if !(doc.root.items[ei].kv.value.repr is .Inline { .. }) {
+                fail emela.pome.ManifestError { message: "`external` must be a table" }
+            }
+            let entries = match doc.root.items[ei].kv.value.repr {
+                .Inline { entries, .. } => entries.clone(),
+                _ => [],
+            }
+            let found: Option<u64> = .None
+            for j in 0..entries.len() {
+                if entries[j].key == "allow" && found.is_none() {
+                    found = .Some(j)
+                }
+            }
+            if found.is_none() {
+                inline_insert(mut doc.root.items[ei].kv.value, "allow", empty_array())
+            }
+            inline_push_paths(mut doc.root.items[ei].kv.value, wanted)?
+        }
+        .Aot => fail emela.pome.ManifestError { message: "`external` must be a table" },
+    }
+    doc.render()
+}
+
+priv fn not_an_array() -> emela.pome.ManifestError {
+    emela.pome.ManifestError { message: "`external.allow` must be an array" }
+}
+
+priv fn empty_array() -> Val {
+    Val { prefix: .None, suffix: .None, repr: .Array { items: [], trailing_comma: false, trailing: "" } }
+}
+
+priv fn push_paths(mut v: Val, paths: [str]) -> () fails { emela.pome.ManifestError } {
+    let .Array { items, trailing_comma, trailing } = v.repr else { fail not_an_array() }
+    let all = items.clone()
+    for p in paths {
+        let present = false
+        for it in all {
+            if it.repr is .Text(t) && decode_string(t) == .Some(p.clone()) {
+                present = true
+            }
+        }
+        if !present {
+            all.push(Val { prefix: .None, suffix: .None, repr: .Text(emela.pome.toml_write.string_repr(p)) })
+        }
+    }
+    v.repr = .Array { items: all, trailing_comma, trailing: trailing.clone() }
+}
+
+priv fn inline_push_paths(mut v: Val, paths: [str]) -> () fails { emela.pome.ManifestError } {
+    let .Inline { entries, trailing_comma, trailing } = v.repr else { fail not_an_array() }
+    let all = entries.clone()
+    for j in 0..all.len() {
+        if all[j].key == "allow" {
+            push_paths(mut all[j].value, paths)?
+            break
+        }
+    }
+    v.repr = .Inline { entries: all, trailing_comma, trailing: trailing.clone() }
+}
+
+/// The string a TOML string literal spells; `None` for any other value.
+priv fn decode_string(repr: str) -> Option<str> {
+    let doc = toml.parse("x = $repr") catch { toml.Error { .. } => return .None }
+    doc.get_str("x")
+}
+
+/// `toml_edit`'s `Table::insert`: an existing key is reformatted (its spelling and the text
+/// around it are reset) and keeps its place; a new one goes last.
+priv fn table_insert(mut t: Table, key: str, value: Val) {
+    let kv = Kv { raw_path: .None, prefix: .None, key_suffix: .None, value: value.clone() }
+    match t.find(key) {
+        .Some(i) => {
+            t.items[i].repr = emela.pome.toml_write.key_repr(key)
+            t.items[i].kind = .Value
+            t.items[i].kv = kv
+        }
+        .None => t.items.push(Item.of_value(key, emela.pome.toml_write.key_repr(key), kv)),
+    }
+}
+
+/// `toml_edit`'s `InlineTable::insert`, with the same rules as [[table_insert]].
+priv fn inline_insert(mut v: Val, key: str, value: Val) {
+    let .Inline { entries, trailing_comma, trailing } = v.repr else { return }
+    let all = entries.clone()
+    let entry = InlineEntry { key: key.clone(), key_text: emela.pome.toml_write.key_repr(key), key_prefix: .None, key_suffix: .None, value: value.clone() }
+    let found = false
+    for j in 0..all.len() {
+        if !found && all[j].key == key {
+            all[j] = entry.clone()
+            found = true
+        }
+    }
+    if !found {
+        all.push(entry)
+    }
+    v.repr = .Inline { entries: all, trailing_comma, trailing: trailing.clone() }
+}
+
+priv fn parse(text: str) -> Document fails { emela.pome.ManifestError } {
+    Document.parse(text) catch {
+        e => fail emela.pome.ManifestError { message: emela.pome.de.syntax_error_message(text, e) }
+    }
+}
+
+/// The index of the table `table` at the root, added when there is none.
+priv fn dependencies(mut doc: Document, table: str) -> u64 fails { emela.pome.ManifestError } {
+    let i = match doc.root.find(table) {
+        .Some(i) => i,
+        .None => {
+            doc.root.items.push(Item.of_table(table, emela.pome.toml_write.key_repr(table), Table.new()))
+            doc.root.items.len() - 1
+        }
+    }
+    if doc.root.items[i].kind != .Table {
+        fail emela.pome.ManifestError { message: "`$table` must be a table" }
+    }
+    i
+}

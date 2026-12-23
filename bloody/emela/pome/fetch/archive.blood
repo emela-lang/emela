@@ -1,0 +1,140 @@
+/// The proxy's archive (`.tar.gz`): regular files with paths relative to the Pome's root.
+namespace emela.pome.fetch.archive
+
+/// The limits a version must fit in (spec 4.7).
+pub const MAX_FILES: u64 = 10_000
+pub const MAX_TREE_BYTES: u64 = 33_554_432
+
+/// Why an archive cannot be read: the message the Rust crate gives, after `archive: `.
+pub struct ArchiveError {
+    pub message: str
+}
+
+impl std.Show for ArchiveError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+/// How much compressed input the decoder takes at a time, and how much it hands on per step.
+priv const CHUNK: u64 = 65_536
+priv const STEP_OUT: u64 = 1_048_576
+
+/// The files of an archive. Anything but regular files, and anything over the limits, is an error.
+///
+/// The gzip stream is decoded in steps into a streaming tar reader, so the tar is never held
+/// whole: only the files are. Paths are kept as stored (`Options.raw()`), as the Rust `tar` crate
+/// gives them; the tree hash then refuses those that cannot be part of a tree.
+pub fn read_tar_gz(bytes: [u8]) -> Vec<(str, Vec<u8>)> fails { ArchiveError } {
+    let state = TarState { reader: tar.Reader.with_options(tar.Options.raw()), files: [], total: 0, path: "", content: std.bytes.Bytes.new(), ended: false }
+    let gz = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
+    let at: u64 = 0
+    while at < bytes.len() && !state.ended {
+        let end = std.num.min(at + CHUNK, bytes.len())
+        let out: Vec<u8> = []
+        let step = gz.push_bounded(bytes[at..end], STEP_OUT, mut out) catch {
+            e => fail archive_error("archive: ${gzip_message(e)}")
+        }
+        at += step.0
+        feed(mut state, out)?
+        // Drain what the decoder still stages before giving it more input.
+        loop {
+            let more: Vec<u8> = []
+            let empty: [u8; 0] = []
+            let drained = gz.push_bounded(empty, STEP_OUT, mut more) catch {
+                e => fail archive_error("archive: ${gzip_message(e)}")
+            }
+            if drained.1 == 0 { break }
+            feed(mut state, more)?
+        }
+    }
+    if !state.ended {
+        loop {
+            let tail: Vec<u8> = []
+            let n = gz.finish_bounded(STEP_OUT, mut tail) catch {
+                e => fail archive_error("archive: ${gzip_message(e)}")
+            }
+            if n == 0 { break }
+            feed(mut state, tail)?
+            if state.ended { break }
+        }
+    }
+    if !state.ended {
+        state.reader.finish()
+        drain(mut state)?
+    }
+    state.files
+}
+
+priv struct TarState {
+    reader: tar.Reader
+    files: Vec<(str, Vec<u8>)>
+    total: u64
+    path: str
+    content: std.bytes.Bytes
+    /// The end-of-archive marker was read. The Rust `tar` crate stops at it and ignores the rest.
+    ended: bool
+}
+
+priv fn feed(mut state: TarState, chunk: Vec<u8>) -> () fails { ArchiveError } {
+    if state.ended || chunk.is_empty() {
+        return
+    }
+    state.reader.push(chunk)
+    drain(mut state)?
+}
+
+priv fn drain(mut state: TarState) -> () fails { ArchiveError } {
+    loop {
+        let step = state.reader.next() catch {
+            e => fail archive_error("archive: ${tar_message(e)}")
+        }
+        match step {
+            .Entry { header } => {
+                if !(header.kind is .Regular) {
+                    fail archive_error("archive: unexpected entry type ${entry_type_name(header.kind)}")
+                }
+                state.total += header.size
+                if state.files.len() >= MAX_FILES || state.total > MAX_TREE_BYTES {
+                    fail archive_error("archive: more than $MAX_FILES files or $MAX_TREE_BYTES bytes")
+                }
+                state.path = header.path.clone()
+                state.content = std.bytes.Bytes.with_capacity(header.size)
+            }
+            .Data { at, len } => {
+                state.content.push_bytes(state.reader.buffer()[at..at + len])
+            }
+            .EntryEnd => {
+                let content = std.mem.replace(mut state.content, std.bytes.Bytes.new())
+                state.files.push((state.path.clone(), std.bytes.Bytes.into_vec(move content)))
+            }
+            .End => {
+                state.ended = true
+                return
+            }
+            .NeedMore => return,
+        }
+    }
+}
+
+priv fn archive_error(m: str) -> ArchiveError {
+    ArchiveError { message: m.clone() }
+}
+
+/// The `Debug` name of the Rust `tar::EntryType` for what the reader admits besides files.
+priv fn entry_type_name(kind: tar.Kind) -> str {
+    match kind {
+        .Regular => "Regular",
+        .Directory => "Directory",
+        .Symlink => "Symlink",
+        .Hardlink => "Link",
+    }
+}
+
+priv fn tar_message(e: tar.Error) -> str {
+    "$e"
+}
+
+priv fn gzip_message(e: std.compress.gzip.Error) -> str {
+    "$e"
+}

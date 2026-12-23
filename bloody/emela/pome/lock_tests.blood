@@ -1,0 +1,59 @@
+namespace emela.pome
+
+priv fn locked(path: str, version: str) -> Locked fails { HashError, SourcePathError, VersionError } {
+    let h = H1.parse("h1:+Thj6XlK+eABClH7yw779GrFFl/umwEs9PO0k3JjISY=")?
+    Locked {
+        path: SourcePath.parse(path)?
+        version: Version.parse(version)?
+        commit: "0123456789abcdef0123456789abcdef01234567"
+        hash: h.clone()
+        manifest: h
+        external: []
+        dev: false
+    }
+}
+
+test "round_trips_sorted_by_path" {
+    let lock = Lock.new([locked("github.com/b/y", "v1.0.0")?, locked("github.com/a/x", "v0.2.0")?])
+    let text = lock.to_toml()
+    assert (try text.find("github.com/a/x")).ok() < (try text.find("github.com/b/y")).ok()
+    assert Lock.parse(text)? == lock
+}
+
+test "rejects_duplicates_and_bad_commits" {
+    let twice = Lock { pomes: [locked("github.com/a/x", "v0.2.0")?, locked("github.com/a/x", "v0.3.0")?] }
+    assert (try Lock.parse(twice.to_toml())).is_err()
+    let bad = locked("github.com/a/x", "v0.2.0")?
+    bad.commit = "abc"
+    assert (try Lock.parse(Lock.new([bad]).to_toml())).is_err()
+    assert (try Lock.parse("version = 2\n")).is_err()
+}
+
+test "lists_files_with_external" {
+    let files: Vec<(str, Vec<u8>)> = [
+        ("src/kv.emel", std.bytes.of_str("pub effect Kv {}\n@external(js, \"./kv.mjs\", \"get\")\nfn get() -> Int\n")),
+        ("src/a.emel", std.bytes.of_str("# @external in a comment\nfn a() -> Int { 1 }\n")),
+        ("src/kv.mjs", std.bytes.of_str("@external\n")),
+        ("src/b.emel", std.bytes.of_str("  @external\n  type T\n")),
+        ("test/fake.emel", std.bytes.of_str("@external(js, \"./f.mjs\", \"f\")\nfn f() -> Int\n")),
+    ]
+    assert external_files(files) == ["src/b.emel", "src/kv.emel"]
+}
+
+test "writes_external_only_when_present" {
+    let l = locked("github.com/a/x", "v0.2.0")?
+    assert !Lock.new([l.clone()]).to_toml().contains("external")
+    l.external = ["src/kv.emel"]
+    let text = Lock.new([l.clone()]).to_toml()
+    std.test.assert_msg(text.contains("external = [\"src/kv.emel\"]"), text)
+    assert Lock.parse(text)?.pomes[0] == l
+}
+
+test "writes_dev_only_when_set" {
+    let l = locked("github.com/a/x", "v0.2.0")?
+    assert !Lock.new([l.clone()]).to_toml().contains("dev")
+    l.dev = true
+    let text = Lock.new([l.clone()]).to_toml()
+    std.test.assert_msg(text.contains("dev = true"), text)
+    assert Lock.parse(text)?.pomes[0] == l
+}

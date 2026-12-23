@@ -1,0 +1,112 @@
+/// The content hash `h1:` (spec 4.7).
+///
+/// For each file, the line `<hex sha256 of the content>  <path>\n`; the lines sorted by the UTF-8
+/// bytes of the path make the summary, and `h1:` + base64(sha256(summary)) is the hash. The files
+/// are those of the git tree the tag's commit points to, so the hash does not depend on the
+/// archive format or on a working tree.
+namespace emela.pome
+
+pub const MANIFEST_FILE: str = "Pome.toml"
+
+@derive(Eq, Hash)
+pub struct H1 {
+    priv text: str
+}
+
+pub enum HashError {
+    /// Not of the form `h1:` + 44 characters of base64.
+    Malformed(str)
+    /// A path that cannot be part of a tree.
+    BadPath { path: str, reason: str }
+}
+
+impl std.Show for HashError {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Malformed(m) => s.push("invalid hash `$m`: expected `h1:` and 44 characters of base64"),
+            .BadPath { path, reason } => s.push("invalid path `$path` in tree: $reason"),
+        }
+    }
+}
+
+impl std.Show for H1 {
+    fn show(x: Self, mut s: str) {
+        s.push(x.text)
+    }
+}
+
+pub fn H1.parse(s: str) -> H1 fails { HashError } {
+    let ok = s.starts_with("h1:") && {
+        let b: str = s[3..].clone()
+        b.len() == 44 && b.ends_with("=") && decoded_len(b) == 32
+    }
+    if !ok {
+        fail HashError.Malformed(s.clone())
+    }
+    H1 { text: s.clone() }
+}
+
+priv fn decoded_len(b: str) -> u64 {
+    let d: Vec<u8> = std.enc.base64_decode_vec(b, .Standard) catch { std.Malformed { .. } => return 0 }
+    d.len()
+}
+
+pub fn H1.as_str(h: H1) -> view str {
+    h.text
+}
+
+/// The hash of a tree given as (path, content) pairs. Paths are `/`-separated and relative.
+pub fn tree_hash(files: [(str, Vec<u8>)]) -> H1 fails { HashError } {
+    let entries: Vec<(str, [u8; 32])> = []
+    for f in files {
+        check_path(f.0)?
+        entries.push((f.0.clone(), std.crypto.sha256(f.1)))
+    }
+    entries.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 1..entries.len() {
+        if entries[i - 1].0 == entries[i].0 {
+            fail HashError.BadPath { path: entries[i].0.clone(), reason: "duplicate path" }
+        }
+    }
+    let summary = std.bytes.Bytes.new()
+    for e in entries {
+        summary.push_str(std.enc.hex_32(e.1))
+        summary.push_str("  ")
+        summary.push_str(e.0)
+        summary.push_byte('\n')
+    }
+    let digest = std.crypto.sha256(summary.view_of())
+    H1 { text: "h1:${std.enc.base64_str(digest, .Standard)}" }
+}
+
+/// The hash of `Pome.toml` alone: a tree with that one file. Recorded separately because walking
+/// the dependency graph reads only each version's `Pome.toml`.
+pub fn manifest_hash(content: [u8]) -> H1 {
+    let summary: str = "${std.enc.hex_32(std.crypto.sha256(content))}  $MANIFEST_FILE\n"
+    let digest = std.crypto.sha256(std.bytes.of_str(summary))
+    H1 { text: "h1:${std.enc.base64_str(digest, .Standard)}" }
+}
+
+priv fn check_path(path: str) -> () fails { HashError } {
+    if path.is_empty() {
+        fail bad_path(path, "empty")
+    }
+    if path.contains("\n") || path.contains("\r") {
+        fail bad_path(path, "contains a newline")
+    }
+    if path.contains("\\") {
+        fail bad_path(path, "contains a backslash")
+    }
+    for e in path.split("/") {
+        if e.is_empty() || e == "." || e == ".." {
+            fail bad_path(path, "must be a clean relative path")
+        }
+    }
+    if path == ".git" || path.starts_with(".git/") {
+        fail bad_path(path, "`.git` is not part of the tree")
+    }
+}
+
+priv fn bad_path(path: str, reason: str) -> HashError {
+    HashError.BadPath { path: path.clone(), reason: reason.clone() }
+}

@@ -1,0 +1,174 @@
+/// Versions (spec 4.7): git tags of a semver with a leading `v`, without build metadata.
+namespace emela.pome
+
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub prerelease: Vec<str>
+    priv raw: str
+}
+
+/// A tag that is not a version.
+pub struct VersionError {
+    pub input: str
+}
+
+impl std.Show for VersionError {
+    fn show(x: Self, mut s: str) {
+        s.push("invalid version `${x.input}`: expected a semver tag such as `v1.2.3`")
+    }
+}
+
+/// Equality is on the parsed parts and the tag as written, as the Rust derive compares every
+/// field.
+impl std.Eq for Version {
+    fn eq(a: Self, b: Self) -> bool {
+        a.raw == b.raw
+    }
+}
+
+/// Semver precedence.
+impl std.Ord for Version {
+    fn cmp(a: Self, b: Self) -> Ordering {
+        let c = a.major.cmp(b.major)
+        if c != .Equal { return c }
+        let c = a.minor.cmp(b.minor)
+        if c != .Equal { return c }
+        let c = a.patch.cmp(b.patch)
+        if c != .Equal { return c }
+        compare_prerelease(a.prerelease, b.prerelease)
+    }
+
+    fn unordered(_v: Self) -> bool { false }
+}
+
+impl std.Show for Version {
+    fn show(x: Self, mut s: str) {
+        s.push(x.raw)
+    }
+}
+
+pub fn Version.parse(input: str) -> Version fails { VersionError } {
+    if !input.starts_with("v") {
+        fail VersionError { input: input.clone() }
+    }
+    let core: str = input[1..].clone()
+    let pre: Option<str> = .None
+    if (try core.find("-")).ok() is .Some(i) {
+        pre = .Some(core[i + 1..].clone())
+        core = core[..i].clone()
+    }
+    let nums = core.split(".")
+    if nums.len() != 3 {
+        fail VersionError { input: input.clone() }
+    }
+    let prerelease: Vec<str> = []
+    if pre is .Some(p) {
+        for id in p.split(".") {
+            if !(is_numeric(id) || is_alphanumeric_id(id)) {
+                fail VersionError { input: input.clone() }
+            }
+            prerelease.push(id.clone())
+        }
+    }
+    Version {
+        major: version_number(nums[0], input)?
+        minor: version_number(nums[1], input)?
+        patch: version_number(nums[2], input)?
+        prerelease
+        raw: input.clone()
+    }
+}
+
+priv fn version_number(s: str, input: str) -> u64 fails { VersionError } {
+    if !is_numeric(s) {
+        fail VersionError { input: input.clone() }
+    }
+    std.num.parse_u64(s) catch {
+        _ => fail VersionError { input: input.clone() }
+    }
+}
+
+/// The `v`-prefixed tag.
+pub fn Version.as_str(v: Version) -> view str {
+    v.raw
+}
+
+/// The form of `[pome].version`: the tag without `v`.
+pub fn Version.without_v(v: Version) -> str {
+    v.raw[1..].clone()
+}
+
+pub fn Version.is_prerelease(v: Version) -> bool {
+    !v.prerelease.is_empty()
+}
+
+/// The order in which `@latest` tries versions (spec 4.7): releases from the largest, then
+/// prereleases from the largest.
+pub fn latest_candidates(versions: [Version]) -> Vec<Version> {
+    let desc: Vec<Version> = []
+    for v in versions {
+        desc.push(v.clone())
+    }
+    desc.sort_by { a, b => b.cmp(a) }
+    let out: Vec<Version> = []
+    for v in desc {
+        if !v.is_prerelease() {
+            out.push(v.clone())
+        }
+    }
+    for v in desc {
+        if v.is_prerelease() {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+priv fn compare_prerelease(a: [str], b: [str]) -> Ordering {
+    if a.is_empty() && b.is_empty() { return .Equal }
+    if a.is_empty() { return .Greater }
+    if b.is_empty() { return .Less }
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let x = a[i]
+        let y = b[i]
+        let ord: Ordering = if is_numeric(x) && is_numeric(y) {
+            let c = x.len().cmp(y.len())
+            if c != .Equal { c } else { x.cmp(y) }
+        } else if is_numeric(x) {
+            .Less
+        } else if is_numeric(y) {
+            .Greater
+        } else {
+            x.cmp(y)
+        }
+        if ord != .Equal { return ord }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Digits without a leading zero (`0` itself is fine).
+priv fn is_numeric(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    s == "0" || !s.starts_with("0")
+}
+
+/// A prerelease identifier with at least one non-digit.
+priv fn is_alphanumeric_id(s: str) -> bool {
+    if s.is_empty() { return false }
+    let any_non_digit = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let digit = b >= '0' && b <= '9'
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !(digit || alpha || b == '-') { return false }
+        if !digit { any_non_digit = true }
+    }
+    any_non_digit
+}

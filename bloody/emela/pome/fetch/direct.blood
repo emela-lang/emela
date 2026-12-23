@@ -1,0 +1,219 @@
+/// `direct`: the repository itself, with the machine's `git` (spec 4.7). Tags come from
+/// `git ls-remote --tags`; a version is a shallow fetch of its tag into a bare repository, and the
+/// files are read from the git tree, not a working tree. A Pome in a directory of its repository
+/// has tags prefixed with the directory, and its files are those under the directory.
+namespace emela.pome.fetch
+
+/// Uses the user's git configuration as is, so that private repositories (`EMELA_POMEPRIVATE`)
+/// work with the user's credentials and `url.<base>.insteadOf`.
+///
+/// The URL of a repository is `<base><repository><suffix>`: `https://<repository>.git` by
+/// default; tests use `file://` (the Rust crate takes a closure, which Blood cannot store).
+pub struct Direct {
+    pub base: str = "https://"
+    pub suffix: str = ".git"
+}
+
+pub fn Direct.default() -> Direct {
+    Direct {}
+}
+
+pub fn Direct.url(d: Direct, repository: str) -> str {
+    "${d.base}$repository${d.suffix}"
+}
+
+pub struct Fetched {
+    pub commit: str
+    pub files: Vec<(str, Vec<u8>)>
+}
+
+priv struct GitError {
+    message: str
+}
+
+/// The tags of the repository that are versions of `path`.
+pub fn Direct.versions(d: Direct, path: emela.pome.SourcePath) -> Vec<emela.pome.Version> needs { std.sys.Process, std.sys.Env } fails { FetchError } {
+    let url = d.url(path.repository())
+    let args: Vec<str> = ["ls-remote", "--tags", "--refs", url.clone()]
+    let out = git(.None, args) catch { e => fail not_found_or(e.message, path) }
+    let versions: Vec<emela.pome.Version> = []
+    for line in std.text.from_utf8_lossy(out).lines() {
+        let fields = line.split("\t")
+        let .Some(r) = fields.get_cloned(1) else { continue }
+        if !r.starts_with("refs/tags/") {
+            continue
+        }
+        if path.version_of_tag(r["refs/tags/".len()..].clone()) is .Some(v) {
+            versions.push(v)
+        }
+    }
+    versions.sort()
+    versions
+}
+
+pub fn Direct.fetch(d: Direct, path: emela.pome.SourcePath, version: emela.pome.Version) -> Fetched needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { FetchError } {
+    let dir = temp_dir()?
+    defer remove_read_only(dir)
+    fetch_into(d, dir, path, version)?
+}
+
+/// A new directory under the system's temporary directory.
+priv fn temp_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { FetchError } {
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let seed = std.sys.Fs.temp_seed("pome")
+    let n: u64 = 0
+    loop {
+        let dir = path_join(base, ".tmp${seed.0}-${seed.1 + n}")
+        let made = try std.sys.Fs.create_dir_mode(dir, 0o700)
+        match made {
+            .Ok(_) => return dir,
+            .Err(e) => {
+                if e.kind is .Exists && n < 100 {
+                    n += 1
+                    continue
+                }
+                fail FetchError.Cache(io_error_text(e))
+            }
+        }
+    }
+}
+
+priv fn fetch_into(d: Direct, dir: str, path: emela.pome.SourcePath, version: emela.pome.Version) -> Fetched needs { std.sys.Process, std.sys.Env } fails { FetchError } {
+    let cwd: Option<str> = .Some(dir.clone())
+    let tag = "refs/tags/${path.tag(version)}"
+    let init: Vec<str> = ["init", "--quiet", "--bare", "."]
+    let _ = git(cwd, init) catch { e => fail FetchError.Network(e.message) }
+    let url = d.url(path.repository())
+    let fetch: Vec<str> = ["fetch", "--quiet", "--depth=1", "--no-tags", url.clone(), "+$tag:$tag"]
+    let _ = git(cwd, fetch) catch { e => fail not_found_or(e.message, path) }
+    let rev: Vec<str> = ["rev-parse", "--verify", "$tag^{commit}"]
+    let commit_out = git(cwd, rev) catch { e => fail FetchError.Network(e.message) }
+    let commit = std.text.from_utf8_lossy(commit_out).trim()
+    // A Pome in a directory is the tree of that directory, with paths relative to it.
+    let treeish = match path.directory() {
+        .Some(sub) => "$commit:$sub",
+        .None => commit.clone(),
+    }
+    let ls: Vec<str> = ["ls-tree", "-r", "-l", "-z", treeish.clone()]
+    let tree = git(cwd, ls) catch {
+        e => fail match path.directory() {
+            .Some(sub) => FetchError.NotFound("$path@$version: no directory `$sub` at the tag (${e.message})"),
+            .None => FetchError.Network(e.message),
+        }
+    }
+
+    let entries: Vec<(str, str)> = []
+    let total: u64 = 0
+    let start: u64 = 0
+    for i in 0..tree.len() + 1 {
+        if i < tree.len() && tree[i] != 0 {
+            continue
+        }
+        let record: [u8] = tree[start..i]
+        start = i + 1
+        if record.len() == 0 {
+            continue
+        }
+        let tab: Option<u64> = .None
+        for j in 0..record.len() {
+            if record[j] == '\t' && tab.is_none() {
+                tab = .Some(j)
+            }
+        }
+        let .Some(t) = tab else { fail bad("ls-tree") }
+        let meta = std.text.from_utf8_lossy(record[..t])
+        let name = std.text.from_utf8_slice(record[t + 1..]) catch {
+            _ => fail FetchError.NotFound("$path@$version: a path is not UTF-8")
+        }
+        let fields: Vec<str> = []
+        for f in meta.split(" ") {
+            for g in f.split("\t") {
+                if !g.is_empty() {
+                    fields.push(g.clone())
+                }
+            }
+        }
+        if fields.len() != 4 {
+            fail bad("ls-tree")
+        }
+        let mode = fields[0].clone()
+        let kind = fields[1].clone()
+        if mode == "120000" {
+            fail FetchError.NotFound("$path@$version: $name is a symbolic link")
+        }
+        if kind == "commit" {
+            fail FetchError.NotFound("$path@$version: $name is a submodule")
+        }
+        if kind != "blob" {
+            fail FetchError.NotFound("$path@$version: $name is a $kind")
+        }
+        let size = std.num.parse_u64(fields[3]) catch { _ => fail bad("ls-tree size") }
+        total += size
+        entries.push((name, fields[2].clone()))
+    }
+    if entries.len() > emela.pome.fetch.archive.MAX_FILES || total > emela.pome.fetch.archive.MAX_TREE_BYTES {
+        fail FetchError.NotFound("$path@$version: more than ${emela.pome.fetch.archive.MAX_FILES} files or ${emela.pome.fetch.archive.MAX_TREE_BYTES} bytes")
+    }
+    // One `git cat-file blob` per object: the Rust crate streams them through `cat-file --batch`,
+    // which needs writing stdin while reading stdout; the contents are the same.
+    let files: Vec<(str, Vec<u8>)> = []
+    for e in entries {
+        let cat: Vec<str> = ["cat-file", "blob", e.1.clone()]
+        let content = git(cwd, cat) catch { err => fail FetchError.Network(err.message) }
+        files.push((e.0.clone(), content))
+    }
+    Fetched { commit, files }
+}
+
+priv fn git(cwd: Option<str>, args: [str]) -> Vec<u8> needs { std.sys.Process, std.sys.Env } fails { GitError } {
+    let cmd = std.sys.command("git")
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    if cwd is .Some(d) {
+        cmd.cwd = d.clone()
+    }
+    let env: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let key = (try entry.key.to_str()).ok()
+        let value = (try entry.value.to_str()).ok()
+        if key is .Some(k) && value is .Some(v) && k != "GIT_TERMINAL_PROMPT" {
+            env.push("$k=$v")
+        }
+    }
+    env.push("GIT_TERMINAL_PROMPT=0")
+    cmd.env = .Some(env)
+    let out = std.sys.run_bytes(cmd, 0) catch {
+        e => fail GitError { message: "cannot run git: ${io_error_text(e)}" }
+    }
+    if out.spawn is .Some(e) {
+        fail GitError { message: "cannot run git: ${io_error_text(e)}" }
+    }
+    if out.status is .Code { code: 0 } {
+        return out.stdout
+    }
+    fail GitError { message: "git ${args[0]}: ${std.text.from_utf8_lossy(out.stderr).trim()}" }
+}
+
+/// A missing repository or tag (or a private one: https asks for credentials) means "no such
+/// version"; other failures are network failures.
+priv fn not_found_or(e: str, path: emela.pome.SourcePath) -> FetchError {
+    let lower = e.lower()
+    let missing = [
+        "couldn't find remote ref",
+        "not found",
+        "does not appear to be a git repository",
+        "could not read username",
+        "authentication failed",
+    ]
+    for m in missing {
+        if lower.contains(m) {
+            return FetchError.NotFound("$path: $e")
+        }
+    }
+    FetchError.Network(e.clone())
+}
+
+priv fn bad(what: str) -> FetchError {
+    FetchError.Network("unexpected output of git $what")
+}

@@ -1,0 +1,83 @@
+/// Records of the checksum database: two lines per version.
+///
+/// ```text
+/// github.com/emela-lang/quince v0.3.2 h1:...
+/// github.com/emela-lang/quince v0.3.2/Pome.toml h1:...
+/// ```
+namespace emela.pome.sumdb.record
+
+@derive(Eq)
+pub struct Record {
+    pub path: emela.pome.SourcePath
+    pub version: emela.pome.Version
+    pub tree: emela.pome.H1
+    pub manifest: emela.pome.H1
+}
+
+pub fn Record.to_text(r: Record) -> str {
+    let p = r.path
+    let v = r.version
+    "$p $v ${r.tree}\n$p $v/${emela.pome.MANIFEST_FILE} ${r.manifest}\n"
+}
+
+/// A record in canonical form.
+pub fn Record.parse(text: str) -> Option<Record> {
+    if !text.ends_with("\n") {
+        return .None
+    }
+    let body: str = text[..text.len() - 1].clone()
+    let lines = body.split("\n")
+    if lines.len() != 2 {
+        return .None
+    }
+    let .Some(tree) = fields(lines[0]) else { return .None }
+    let .Some(manifest) = fields(lines[1]) else { return .None }
+    if tree[0] != manifest[0] || manifest[1] != "${tree[1]}/${emela.pome.MANIFEST_FILE}" {
+        return .None
+    }
+    let record: Option<Record> = try {
+        Record {
+            path: emela.pome.SourcePath.parse(tree[0])?
+            version: emela.pome.Version.parse(tree[1])?
+            tree: emela.pome.H1.parse(tree[2])?
+            manifest: emela.pome.H1.parse(manifest[2])?
+        }
+    }
+    let .Some(record) = record else { return .None }
+    if record.to_text() == text { .Some(record) } else { .None }
+}
+
+/// The body of `lookup/<path>@<version>`: the record's index, the record, and a signed checkpoint
+/// of a tree that includes it.
+pub struct Lookup {
+    pub index: u64
+    pub record: Record
+    /// The raw record, the leaf's data.
+    pub data: str
+    pub signed_checkpoint: str
+}
+
+pub fn Lookup.parse(body: str) -> Option<Lookup> {
+    let .Some(nl) = (try body.find("\n")).ok() else { return .None }
+    let index: str = body[..nl].clone()
+    let rest: str = body[nl + 1..].clone()
+    if index.is_empty() || (index.len() > 1 && index.starts_with("0")) {
+        return .None
+    }
+    let .Some(n) = (try std.num.parse_u64(index)).ok() else { return .None }
+    // The record is two lines; a blank line separates it from the note.
+    let .Some(first) = (try rest.find("\n")).ok() else { return .None }
+    let .Some(second) = (try rest.find_from("\n", first + 1)).ok() else { return .None }
+    let data: str = rest[..second + 1].clone()
+    let after: str = rest[second + 1..].clone()
+    if !after.starts_with("\n") {
+        return .None
+    }
+    let .Some(record) = Record.parse(data) else { return .None }
+    .Some(Lookup { index: n, record, data, signed_checkpoint: after[1..].clone() })
+}
+
+priv fn fields(line: str) -> Option<Vec<str>> {
+    let v = line.split(" ")
+    if v.len() == 3 { .Some(v) } else { .None }
+}

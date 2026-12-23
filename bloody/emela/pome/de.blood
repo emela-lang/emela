@@ -1,0 +1,579 @@
+/// Reading TOML into the Rust crate's types with the errors `toml` and `serde` give.
+///
+/// The Rust crate reads `Pome.toml` and `Pome.lock` with `serde` derives over the `toml` crate.
+/// Its errors reach the user (`emela pome`, the driver's diagnostics), so this module reproduces
+/// them: the value tree carries the spans `toml`'s deserializer has (the root at 0..0, a table
+/// from a header at its `[...]`, a table made by a dotted key or a longer header at that key, a
+/// value at its text), tables are visited in key order (`toml` keeps them in a `BTreeMap`), and an
+/// error gets the span of the innermost value whose deserializer raised it, or, for an error a
+/// type raises after reading its value (`SourcePath`, `Version`, `H1`, an untagged enum), of the
+/// table entry, key or array around it. The message is framed the way `toml::de::Error` displays.
+///
+/// A syntax error comes from Blood's `toml` parser, whose messages differ from `toml_parser`'s:
+/// the frame and position are the same, and the commonest ("duplicate key") is translated
+/// (`friction/pome.md`).
+namespace emela.pome.de
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Str
+    Int
+    Float
+    Bool
+    Datetime
+    Array
+    Table
+}
+
+/// A value of the document with its span. A flat struct, so that nested tables can be filled in
+/// place while the tree is built (`match` copies enum payloads).
+pub struct Value {
+    pub kind: Kind
+    pub span: toml.Span
+    /// The string, the date-time as written, or the float as written.
+    pub s: str = ""
+    pub i: i64 = 0
+    pub f: f64 = 0.0
+    pub b: bool = false
+    pub items: Vec<Value> = []
+    pub entries: Vec<Entry> = []
+    pub implicit: bool = false
+    pub dotted: bool = false
+}
+
+pub struct Entry {
+    pub key: str
+    pub key_span: toml.Span
+    pub value: Value
+}
+
+/// An error of reading: the message, and the span it is shown at (none yet while it travels up
+/// to the container that gives it one).
+pub struct Error {
+    pub message: str
+    pub span: Option<toml.Span>
+}
+
+pub fn Error.new(message: str) -> Error {
+    Error { message: message.clone(), span: .None }
+}
+
+pub fn Error.at(message: str, span: toml.Span) -> Error {
+    Error { message: message.clone(), span: .Some(span) }
+}
+
+/// Gives `e` the span `span` unless it has one.
+pub fn Error.within(e: Error, span: toml.Span) -> Error {
+    if e.span.is_some() {
+        return e.clone()
+    }
+    Error { message: e.message.clone(), span: .Some(span) }
+}
+
+priv fn span(start: u64, end: u64) -> toml.Span {
+    toml.Span { start, end }
+}
+
+// ---- Building the tree ----------------------------------------------------------------------
+
+/// Parses `text` into a tree with the spans `toml`'s deserializer has.
+pub fn parse(text: str) -> Value fails { Error } {
+    let cst = toml.parse_cst_bytes_with(std.bytes.of_str(text), .V1_1) catch {
+        e => fail Error { message: syntax_message(text, e), span: .Some(syntax_span(text, e)) }
+    }
+    let root = table_value(span(0, 0))
+    let current = table_value(span(0, 0))
+    let header: Option<(Vec<(str, toml.Span)>, bool, toml.Span)> = .None
+    for section in cst.sections {
+        if !(section.kind is .Root) {
+            finish(mut root, mut current, header)
+            let open = section.header_indent_span.end
+            let is_aot = section.kind is .ArrayTable
+            let last_key_end = if section.header_keys.len() > 0 { section.header_keys[section.header_keys.len() - 1].span.end } else { open + 1 }
+            let close = skip_ws(text, last_key_end) + if is_aot { 2 } else { 1 }
+            let path: Vec<(str, toml.Span)> = []
+            for k in section.header_keys {
+                path.push((k.name.clone(), k.span))
+            }
+            let header_span = span(open, close)
+            current = table_value(header_span)
+            if !is_aot {
+                // An implicit table the header now defines keeps what is already under it.
+                let n = path.len()
+                let key = path[n - 1].0.clone()
+                let taken: Option<Value> = .None
+                descend(mut root, path[..n - 1], false) { parent =>
+                    if find(parent, key) is .Some(i) {
+                        if parent.entries[i].value.kind == .Table && parent.entries[i].value.implicit && !parent.entries[i].value.dotted {
+                            taken = .Some(parent.entries[i].value.clone())
+                            let _ = parent.entries.remove(i) ?? Entry { key: "", key_span: span(0, 0), value: table_value(span(0, 0)) }
+                        }
+                    }
+                }
+                if taken is .Some(t) {
+                    current = t
+                    current.span = header_span
+                    current.implicit = false
+                }
+            }
+            header = .Some((path, is_aot, header_span))
+        }
+        for item in section.items {
+            if item is .Entry(e) {
+                let path: Vec<(str, toml.Span)> = []
+                for k in e.keys {
+                    path.push((k.name.clone(), k.span))
+                }
+                let value = read_value(text, e.value, e.value_span)?
+                let n = path.len()
+                let key = path[n - 1].0.clone()
+                let key_span = path[n - 1].1
+                descend(mut current, path[..n - 1], true) { t => t.entries.push(Entry { key: key.clone(), key_span, value: value.clone() }) }
+            }
+        }
+    }
+    finish(mut root, mut current, header)
+    root
+}
+
+priv fn table_value(sp: toml.Span) -> Value {
+    Value { kind: .Table, span: sp }
+}
+
+priv fn skip_ws(src: str, at: u64) -> u64 {
+    let i = at
+    while i < src.len() && (src.byte(i) == ' ' || src.byte(i) == '\t') {
+        i += 1
+    }
+    i
+}
+
+pub fn find(t: Value, key: str) -> Option<u64> {
+    for i in 0..t.entries.len() {
+        if t.entries[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn descend(mut t: Value, path: [(str, toml.Span)], dotted: bool, at: (mut Value) -> ()) {
+    if path.is_empty() {
+        at(mut t)
+        return
+    }
+    let key = path[0].0.clone()
+    let i = match find(t, key) {
+        .Some(i) => i,
+        .None => {
+            t.entries.push(Entry { key: key.clone(), key_span: path[0].1, value: Value { kind: .Table, span: path[0].1, implicit: true, dotted } })
+            t.entries.len() - 1
+        }
+    }
+    let rest: [(str, toml.Span)] = path[1..]
+    if t.entries[i].value.kind == .Array {
+        let last = t.entries[i].value.items.len() - 1
+        descend(mut t.entries[i].value.items[last], rest, dotted, at)
+    } else if t.entries[i].value.kind == .Table {
+        if dotted && t.entries[i].value.implicit {
+            t.entries[i].value.dotted = true
+        }
+        descend(mut t.entries[i].value, rest, dotted, at)
+    }
+}
+
+priv fn finish(mut root: Value, mut current: Value, header: Option<(Vec<(str, toml.Span)>, bool, toml.Span)>) {
+    let table = std.mem.replace(mut current, table_value(span(0, 0)))
+    let .Some(h) = header else {
+        for e in table.entries {
+            root.entries.push(e.clone())
+        }
+        return
+    }
+    let path = h.0
+    let is_aot = h.1
+    let header_span = h.2
+    let n = path.len()
+    let key = path[n - 1].0.clone()
+    let key_span = path[n - 1].1
+    descend(mut root, path[..n - 1], false) { parent =>
+        if is_aot {
+            match find(parent, key) {
+                .Some(i) => parent.entries[i].value.items.push(table.clone()),
+                .None => parent.entries.push(Entry { key: key.clone(), key_span, value: Value { kind: .Array, span: header_span, items: [table.clone()] } }),
+            }
+        } else {
+            parent.entries.push(Entry { key: key.clone(), key_span, value: table.clone() })
+        }
+    }
+}
+
+priv fn read_value(src: str, v: toml.CstValue, sp: toml.Span) -> Value fails { Error } {
+    match v {
+        .Scalar { span } => scalar(src[span.start..span.end].clone(), span)?,
+        .Array { arr } => {
+            let items: Vec<Value> = []
+            for it in arr.items {
+                items.push(read_value(src, it.value, it.value_span)?)
+            }
+            Value { kind: .Array, span: arr.span, items }
+        }
+        .InlineTable { table } => {
+            let t = table_value(table.span)
+            for e in table.entries {
+                let path: Vec<(str, toml.Span)> = []
+                for k in e.keys {
+                    path.push((k.name.clone(), k.span))
+                }
+                let value = read_value(src, e.value, e.value_span)?
+                let n = path.len()
+                let key = path[n - 1].0.clone()
+                let key_span = path[n - 1].1
+                descend(mut t, path[..n - 1], true) { inner => inner.entries.push(Entry { key: key.clone(), key_span, value: value.clone() }) }
+            }
+            t
+        }
+    }
+}
+
+/// A scalar, decoded by Blood's parser from its text.
+priv fn scalar(raw: str, sp: toml.Span) -> Value fails { Error } {
+    let doc = toml.parse("x = $raw") catch { e => fail Error.at(e.msg, sp) }
+    let .Some(v) = doc.get("x") else { fail Error.at("expected a value", sp) }
+    match v {
+        .Str { v } => Value { kind: .Str, span: sp, s: v.clone() },
+        .Int { v } => Value { kind: .Int, span: sp, i: v },
+        .Float { v } => Value { kind: .Float, span: sp, f: v, s: raw.clone() },
+        .Bool { v } => Value { kind: .Bool, span: sp, b: v },
+        .DateTime { raw: r, .. } => Value { kind: .Datetime, span: sp, s: r.clone() },
+        _ => Value { kind: .Str, span: sp },
+    }
+}
+
+// ---- Errors as `toml` shows them ------------------------------------------------------------
+
+/// How serde names a value of the wrong type (`Unexpected`).
+pub fn unexpected(v: Value) -> str {
+    match v.kind {
+        .Str => "string ${debug_str(v.s)}",
+        .Int => "integer `${v.i}`",
+        .Float => "floating point `${rust_float(v.f)}`",
+        .Bool => "boolean `${v.b}`",
+        .Datetime => "map",
+        .Array => "sequence",
+        .Table => "map",
+    }
+}
+
+/// `invalid type: <what it is>, expected <what>`, at the value.
+pub fn invalid_type(v: Value, expected: str) -> Error {
+    Error.at("invalid type: ${unexpected(v)}, expected $expected", v.span)
+}
+
+/// Rust's `{:?}` of a string: quoted, with `\\`, `"`, `\t`, `\r`, `\n`, `\0` and other control
+/// characters escaped. Non-ASCII characters are kept as they are; Rust also escapes the
+/// non-printable ones among them, which a Pome name or version never has.
+pub fn debug_str(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == 0 {
+            out.push_str("\\0")
+        } else if b < 0x20 || b == 0x7f {
+            out.push_str("\\u{")
+            if b >= 16 {
+                out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()))
+            }
+            out.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()))
+            out.push_str("}")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    out.to_str() ?? ""
+}
+
+/// serde's spelling of a float in an error: Rust's `Display` (all digits, no exponent), with
+/// `.0` added to a whole number.
+pub fn rust_float(f: f64) -> str {
+    if f.is_nan() {
+        return "NaN"
+    }
+    if f == std.f64.INFINITY {
+        return "inf"
+    }
+    if f == -std.f64.INFINITY {
+        return "-inf"
+    }
+    let shown = "$f"
+    let expanded = expand_exponent(shown)
+    if expanded.contains(".") { expanded } else { "$expanded.0" }
+}
+
+/// `1e100` → `1` and 100 zeros; `1.5e-7` → `0.00000015`.
+priv fn expand_exponent(s: str) -> str {
+    let e = (try s.find("e")).ok()
+    let .Some(ei) = e else { return s.clone() }
+    let mantissa: str = s[..ei].clone()
+    let exp_text: str = s[ei + 1..].clone()
+    let negative = mantissa.starts_with("-")
+    let digits_part: str = if negative { mantissa[1..].clone() } else { mantissa.clone() }
+    let exp: i64 = std.num.parse_i64(if exp_text.starts_with("+") { exp_text[1..].clone() } else { exp_text.clone() }) ?? 0
+    let dot = (try digits_part.find(".")).ok()
+    let int_part: str = match dot {
+        .Some(d) => digits_part[..d].clone(),
+        .None => digits_part.clone(),
+    }
+    let frac_part: str = match dot {
+        .Some(d) => digits_part[d + 1..].clone(),
+        .None => "",
+    }
+    let all = "$int_part$frac_part"
+    let point: i64 = int_part.len().to_i64() + exp
+    let out = if negative { "-" } else { "" }
+    if point <= 0 {
+        out.push("0.")
+        for _ in 0..(-point).to_u64() {
+            out.push("0")
+        }
+        out.push(all)
+    } else if point.to_u64() >= all.len() {
+        out.push(all)
+        for _ in 0..(point.to_u64() - all.len()) {
+            out.push("0")
+        }
+    } else {
+        out.push(all[..point.to_u64()].clone())
+        out.push(".")
+        out.push(all[point.to_u64()..].clone())
+    }
+    out
+}
+
+/// The error as `toml::de::Error` displays it: the position, the line with a caret under the
+/// span, and the message, each line ending in `\n`.
+pub fn render(input: str, e: Error) -> str {
+    let .Some(sp) = e.span else { return "${e.message}\n" }
+    let bytes = std.bytes.of_str(input)
+    let pos = translate_position(bytes, sp.start)
+    let line = pos.0
+    let column = pos.1
+    let line_num = line + 1
+    let gutter = "$line_num".len()
+    let lines = input.split("\n")
+    let content: str = lines.get_cloned(line) ?? ""
+    let highlight = sp.end - sp.start
+    let room = if content.len() > column { content.len() - column } else { 0 }
+    if highlight > room {
+        highlight = room
+    }
+    let out = "TOML parse error at line $line_num, column ${column + 1}\n"
+    for _ in 0..gutter + 1 {
+        out.push(" ")
+    }
+    out.push("|\n")
+    out.push("$line_num | $content\n")
+    for _ in 0..gutter + 1 {
+        out.push(" ")
+    }
+    out.push("|")
+    for _ in 0..column + 1 {
+        out.push(" ")
+    }
+    out.push("^")
+    for _ in 1..highlight {
+        out.push("^")
+    }
+    out.push("\n")
+    out.push(e.message)
+    out.push("\n")
+    out
+}
+
+/// `toml`'s `translate_position`: the zero-based line and column (in characters, or in bytes
+/// when the line up to the index is not UTF-8) of a byte index.
+priv fn translate_position(input: [u8], index: u64) -> (u64, u64) {
+    if input.len() == 0 {
+        return (0, index)
+    }
+    let safe = std.num.min(index, input.len() - 1)
+    let column_offset = index - safe
+    let line_start: u64 = 0
+    let i = safe
+    while i > 0 {
+        if input[i - 1] == '\n' {
+            line_start = i
+            break
+        }
+        i -= 1
+    }
+    let line: u64 = 0
+    for j in 0..line_start {
+        if input[j] == '\n' {
+            line += 1
+        }
+    }
+    let piece: [u8] = input[line_start..safe + 1]
+    let column = match (try std.text.from_utf8_slice(piece)).ok() {
+        .Some(s) => char_count(s) - 1,
+        .None => safe - line_start,
+    }
+    (line, column + column_offset)
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xc0) != 0x80 {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The message of a syntax error from Blood's parser, in `toml`'s words where they are known.
+priv fn syntax_message(_text: str, e: toml.Error) -> str {
+    if e.msg == "table is defined more than once" || e.msg == "duplicate key" {
+        return "duplicate key"
+    }
+    if e.msg == "invalid escape in a string" {
+        return "missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`"
+    }
+    e.msg.clone()
+}
+
+/// Where `toml` shows a syntax error: the key a duplicate names, else the one character.
+priv fn syntax_span(text: str, e: toml.Error) -> toml.Span {
+    let msg = syntax_message(text, e)
+    if msg == "duplicate key" {
+        return span(e.offset, key_end(text, e.offset))
+    }
+    span(e.offset, e.offset + 1)
+}
+
+/// The end of the key that starts at `at`: a quoted key with its quotes, or a bare key.
+priv fn key_end(text: str, at: u64) -> u64 {
+    if at >= text.len() {
+        return at
+    }
+    let q = text.byte(at)
+    if q == '"' || q == '\'' {
+        let i = at + 1
+        while i < text.len() {
+            let b = text.byte(i)
+            if b == '\\' && q == '"' {
+                i += 2
+                continue
+            }
+            if b == q {
+                return i + 1
+            }
+            i += 1
+        }
+        return text.len()
+    }
+    let i = at
+    while i < text.len() {
+        let b = text.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') {
+            break
+        }
+        i += 1
+    }
+    if i == at { at + 1 } else { i }
+}
+
+/// A syntax error of `text`, shown as `toml` shows one.
+pub fn syntax_error_message(text: str, e: toml.Error) -> str {
+    render(text, Error { message: syntax_message(text, e), span: .Some(syntax_span(text, e)) })
+}
+
+// ---- Decoding the types serde knows -------------------------------------------------------
+
+/// A `String`.
+pub fn de_str(v: Value) -> str fails { Error } {
+    if v.kind != .Str {
+        fail invalid_type(v, "a string")
+    }
+    v.s.clone()
+}
+
+/// A `bool`.
+pub fn de_bool(v: Value) -> bool fails { Error } {
+    if v.kind != .Bool {
+        fail invalid_type(v, "a boolean")
+    }
+    v.b
+}
+
+/// A `u32`.
+pub fn de_u32(v: Value) -> u64 fails { Error } {
+    if v.kind != .Int {
+        fail invalid_type(v, "u32")
+    }
+    if v.i < 0 || v.i > 4_294_967_295 {
+        fail Error.at("invalid value: integer `${v.i}`, expected u32", v.span)
+    }
+    v.i.to_u64()
+}
+
+/// A `PathBuf`.
+pub fn de_path(v: Value) -> str fails { Error } {
+    if v.kind != .Str {
+        fail invalid_type(v, "path string")
+    }
+    v.s.clone()
+}
+
+/// A `Vec<String>`.
+pub fn de_vec_str(v: Value) -> Vec<str> fails { Error } {
+    if v.kind != .Array {
+        fail invalid_type(v, "a sequence")
+    }
+    let out: Vec<str> = []
+    for it in v.items {
+        let s = de_str(it) catch { e => fail e.within(v.span) }
+        out.push(s)
+    }
+    out
+}
+
+/// The entries of a table in the order `toml` visits them (by key).
+pub fn sorted_entries(v: Value) -> Vec<Entry> {
+    let out = v.entries.clone()
+    out.sort_by { a, b => a.key.cmp(b.key) }
+    out
+}
+
+/// What a struct visitor gets: the fields it knows, in visiting order, as (field index, value,
+/// span of the value). A table yields its known keys in key order; an array (serde's `visit_seq`)
+/// its elements in field order; a date-time a map without known keys. `None` for other values.
+pub fn struct_fields(v: Value, fields: [str]) -> Option<Vec<(u64, Value)>> {
+    if v.kind == .Table {
+        let out: Vec<(u64, Value)> = []
+        for e in sorted_entries(v) {
+            for fi in 0..fields.len() {
+                if fields[fi] == e.key {
+                    out.push((fi, e.value.clone()))
+                }
+            }
+        }
+        return .Some(out)
+    }
+    if v.kind == .Datetime {
+        return .Some([])
+    }
+    .None
+}

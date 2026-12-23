@@ -1,0 +1,540 @@
+/// An editable `Pome.toml`: the part of `toml_edit::DocumentMut` that `edit.blood` needs, so that an
+/// edited manifest is byte-identical to the one the Rust crate writes.
+///
+/// `toml_edit` keeps the document as a tree of tables and key/value pairs, each with the text
+/// around it ("decor"), and writes it back from that tree: every key/value line and every header
+/// line ends in `\n`, all `\r` outside string values is dropped, key/value pairs under a dotted key
+/// (`a.b = 1`) are written together where the first of them was, and a table without a position
+/// (one an edit added) goes after the others. This model is built from the spans of Blood's
+/// lossless TOML CST and follows the same rules: the decor is cut out of the source the way the
+/// `toml_edit` parser assigns it, and `render` follows `toml_edit`'s `encode.rs`.
+///
+/// Not reproduced (no `Pome.toml` an `emela pome` command edits has them): a dotted key inside an
+/// inline table, whose pairs `toml_edit` also regroups, and the decor of the first segment of a
+/// dotted key that later pairs under the same prefix borrow from it.
+namespace emela.pome.edit
+
+/// A value with the text around it. `None` decor takes the default of where it is written.
+pub struct Val {
+    pub prefix: Option<str>
+    pub suffix: Option<str>
+    pub repr: Repr
+}
+
+pub enum Repr {
+    /// A scalar, as written (or as `toml_writer` spells a new one).
+    Text(str)
+    Array { items: Vec<Val>, trailing_comma: bool, trailing: str }
+    Inline { entries: Vec<InlineEntry>, trailing_comma: bool, trailing: str }
+}
+
+pub struct InlineEntry {
+    /// The key, decoded (the last segment of a dotted key).
+    pub key: str
+    /// The key as written, all its segments.
+    pub key_text: str
+    pub key_prefix: Option<str>
+    pub key_suffix: Option<str>
+    pub value: Val
+}
+
+/// A key/value pair of a table.
+pub struct Kv {
+    /// The whole key path as written (`a."b"`), for a pair read from the source. `None` for a key
+    /// written by an edit or reformatted by `Table::insert`: it is spelled from the path.
+    pub raw_path: Option<str>
+    pub prefix: Option<str>
+    pub key_suffix: Option<str>
+    pub value: Val
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Value
+    Table
+    Aot
+}
+
+/// An item of a table. A flat struct rather than an enum with payloads, so that a nested table
+/// can be edited in place (`match` copies payloads): `kind` says which of `kv`, `table` and
+/// `tables` holds it.
+pub struct Item {
+    pub key: str
+    /// The key's own segment as written, for headers and dotted paths spelled from the tree.
+    pub repr: str
+    pub kind: Kind
+    pub kv: Kv
+    pub table: Table
+    pub tables: Vec<Table>
+}
+
+pub fn Item.of_value(key: str, repr: str, kv: Kv) -> Item {
+    Item { key: key.clone(), repr: repr.clone(), kind: .Value, kv: kv.clone(), table: Table.new(), tables: [] }
+}
+
+pub fn Item.of_table(key: str, repr: str, t: Table) -> Item {
+    Item { key: key.clone(), repr: repr.clone(), kind: .Table, kv: Kv.empty(), table: t.clone(), tables: [] }
+}
+
+pub fn Item.of_tables(key: str, repr: str, tables: Vec<Table>) -> Item {
+    Item { key: key.clone(), repr: repr.clone(), kind: .Aot, kv: Kv.empty(), table: Table.new(), tables: tables.clone() }
+}
+
+pub fn Kv.empty() -> Kv {
+    Kv { raw_path: .None, prefix: .None, key_suffix: .None, value: Val { prefix: .None, suffix: .None, repr: .Text("") } }
+}
+
+pub struct Table {
+    /// Before `[`; `None` takes the default.
+    pub prefix: Option<str>
+    /// After `]`: whitespace and a comment.
+    pub suffix: str
+    /// The text between the brackets of a header read from the source.
+    pub header: Option<str>
+    pub implicit: bool
+    pub dotted: bool
+    pub position: Option<u64>
+    pub items: Vec<Item>
+}
+
+pub struct Document {
+    pub root: Table
+    pub trailing: str
+}
+
+pub fn Table.new() -> Table {
+    Table { prefix: .None, suffix: "", header: .None, implicit: false, dotted: false, position: .None, items: [] }
+}
+
+priv fn strip_cr(s: str) -> str {
+    if !s.contains("\r") {
+        return s.clone()
+    }
+    s.replace("\r", "")
+}
+
+priv fn text(src: str, a: u64, b: u64) -> str {
+    if b <= a { "" } else { src[a..b].clone() }
+}
+
+priv fn decor(src: str, a: u64, b: u64) -> str {
+    strip_cr(text(src, a, b))
+}
+
+/// The position of the first non-blank byte at or after `at`.
+priv fn skip_ws(src: str, at: u64) -> u64 {
+    let i = at
+    while i < src.len() && (src.byte(i) == ' ' || src.byte(i) == '\t') {
+        i += 1
+    }
+    i
+}
+
+/// Reads a document. Fails with the Blood parser's error when `text` is not TOML.
+pub fn Document.parse(src: str) -> Document fails { toml.Error } {
+    let cst = toml.parse_cst_bytes_with(std.bytes.of_str(src), .V1_1)?
+    let state = ParseState { root: Table.new(), current: Table.new(), header: .None, position: 0 }
+    let prev_end: u64 = 0
+    for si in 0..cst.sections.len() {
+        let section = cst.sections[si]
+        if !(section.kind is .Root) {
+            finish_table(mut state)
+            let open = section.header_indent_span.end
+            let is_aot = section.kind is .ArrayTable
+            let inner_start = open + if is_aot { 2 } else { 1 }
+            let last_key_end = if section.header_keys.len() > 0 { section.header_keys[section.header_keys.len() - 1].span.end } else { inner_start }
+            let close = skip_ws(src, last_key_end)
+            let after = close + if is_aot { 2 } else { 1 }
+            let prefix = decor(src, prev_end, open)
+            let suffix = decor(src, after, section.header_eol_span.start)
+            let path: Vec<(str, str)> = []
+            for k in section.header_keys {
+                path.push((k.name.clone(), text(src, k.span.start, k.span.end)))
+            }
+            start_table(mut state, path, is_aot, prefix, suffix, text(src, inner_start, close))
+            prev_end = section.header_eol_span.end
+        }
+        for item in section.items {
+            if item is .Entry(e) {
+                let eq = skip_ws(src, e.key_span.end)
+                let value = read_value(src, e.value)
+                value.prefix = .Some(decor(src, eq + 1, e.value_span.start))
+                value.suffix = .Some(decor(src, e.value_span.end, e.eol_span.start))
+                let kv = Kv {
+                    raw_path: .Some(text(src, e.key_span.start, e.key_span.end))
+                    prefix: .Some(decor(src, prev_end, e.key_span.start))
+                    key_suffix: .Some(decor(src, e.key_span.end, eq))
+                    value
+                }
+                let path: Vec<(str, str)> = []
+                for k in e.keys {
+                    path.push((k.name.clone(), text(src, k.span.start, k.span.end)))
+                }
+                capture_key_value(mut state.current, path, kv)
+                prev_end = e.eol_span.end
+            }
+        }
+    }
+    finish_table(mut state)
+    Document { root: state.root, trailing: decor(src, prev_end, src.len()) }
+}
+
+priv struct Header {
+    path: Vec<(str, str)>
+    is_aot: bool
+}
+
+priv struct ParseState {
+    root: Table
+    current: Table
+    header: Option<Header>
+    position: u64
+}
+
+priv fn read_value(src: str, v: toml.CstValue) -> Val {
+    match v {
+        .Scalar { span } => Val { prefix: .None, suffix: .None, repr: .Text(text(src, span.start, span.end)) },
+        .Array { arr } => {
+            let items: Vec<Val> = []
+            let delim = arr.span.start + 1
+            let close = arr.span.end - 1
+            let trailing_comma = false
+            let trailing = decor(src, delim, close)
+            for i in 0..arr.items.len() {
+                let it = arr.items[i]
+                let val = read_value(src, it.value)
+                val.prefix = .Some(decor(src, delim, it.value_span.start))
+                let end = match it.comma_span {
+                    .Some(c) => c.start,
+                    .None => close,
+                }
+                val.suffix = .Some(decor(src, it.value_span.end, end))
+                items.push(val)
+                if it.comma_span is .Some(c) {
+                    delim = c.end
+                    trailing_comma = true
+                    trailing = decor(src, c.end, close)
+                } else {
+                    trailing_comma = false
+                    trailing = ""
+                }
+            }
+            Val { prefix: .None, suffix: .None, repr: .Array { items, trailing_comma, trailing } }
+        }
+        .InlineTable { table } => {
+            let entries: Vec<InlineEntry> = []
+            let delim = table.span.start + 1
+            let close = table.span.end - 1
+            let trailing_comma = false
+            let trailing = decor(src, delim, close)
+            for i in 0..table.entries.len() {
+                let e = table.entries[i]
+                let eq = skip_ws(src, e.key_span.end)
+                let val = read_value(src, e.value)
+                val.prefix = .Some(decor(src, eq + 1, e.value_span.start))
+                let end = match e.comma_span {
+                    .Some(c) => c.start,
+                    .None => close,
+                }
+                val.suffix = .Some(decor(src, e.value_span.end, end))
+                let key = if e.keys.len() > 0 { e.keys[e.keys.len() - 1].name.clone() } else { "" }
+                entries.push(InlineEntry {
+                    key
+                    key_text: text(src, e.key_span.start, e.key_span.end)
+                    key_prefix: .Some(decor(src, delim, e.key_span.start))
+                    key_suffix: .Some(decor(src, e.key_span.end, eq))
+                    value: val
+                })
+                if e.comma_span is .Some(c) {
+                    delim = c.end
+                    trailing_comma = true
+                    trailing = decor(src, c.end, close)
+                } else {
+                    trailing_comma = false
+                    trailing = ""
+                }
+            }
+            Val { prefix: .None, suffix: .None, repr: .Inline { entries, trailing_comma, trailing } }
+        }
+    }
+}
+
+/// The index of `key` among the items of `t`.
+pub fn Table.find(t: Table, key: str) -> Option<u64> {
+    for i in 0..t.items.len() {
+        if t.items[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Takes out the item at `i`, which must be in the table.
+pub fn Table.remove_at(mut t: Table, i: u64) -> Item {
+    t.items.remove(i) ?? Item.of_table("", "", Table.new())
+}
+
+/// Whether the table has no pairs and no tables (`toml_edit`'s `Table::is_empty`).
+pub fn Table.is_empty(t: Table) -> bool {
+    t.items.is_empty()
+}
+
+/// Walks `path` down from `t`, adding implicit tables (dotted when `dotted`) where there are none,
+/// and calls `at` with the table at the end. An array of tables is entered at its last table.
+priv fn descend(mut t: Table, path: [(str, str)], dotted: bool, at: (mut Table) -> ()) {
+    if path.is_empty() {
+        at(mut t)
+        return
+    }
+    let key = path[0].0.clone()
+    let i = match t.find(key) {
+        .Some(i) => i,
+        .None => {
+            let fresh = Table.new()
+            fresh.implicit = true
+            fresh.dotted = dotted
+            t.items.push(Item.of_table(key, path[0].1, fresh))
+            t.items.len() - 1
+        }
+    }
+    let rest: [(str, str)] = path[1..]
+    match t.items[i].kind {
+        .Table => {
+            if dotted && t.items[i].table.implicit {
+                t.items[i].table.dotted = true
+            }
+            descend(mut t.items[i].table, rest, dotted, at)
+        }
+        .Aot => {
+            let last = t.items[i].tables.len() - 1
+            descend(mut t.items[i].tables[last], rest, dotted, at)
+        }
+        .Value => {}
+    }
+}
+
+priv fn capture_key_value(mut current: Table, path: [(str, str)], kv: Kv) {
+    let n = path.len()
+    let key = path[n - 1].0.clone()
+    let repr = path[n - 1].1.clone()
+    descend(mut current, path[..n - 1], n > 1) { t => t.items.push(Item.of_value(key, repr, kv)) }
+}
+
+priv fn start_table(mut state: ParseState, path: Vec<(str, str)>, is_aot: bool, prefix: str, suffix: str, header: str) {
+    let n = path.len()
+    if !is_aot {
+        let key = path[n - 1].0.clone()
+        let found: Option<Table> = .None
+        descend(mut state.root, path[..n - 1], false) { parent =>
+            if parent.find(key) is .Some(i) {
+                if parent.items[i].kind == .Table && parent.items[i].table.implicit && !parent.items[i].table.dotted {
+                    found = .Some(parent.items[i].table.clone())
+                    let _ = parent.remove_at(i)
+                }
+            }
+        }
+        if found is .Some(t) {
+            state.current = t
+        }
+    }
+    state.position += 1
+    state.current.prefix = .Some(prefix.clone())
+    state.current.suffix = suffix.clone()
+    state.current.header = .Some(header.clone())
+    state.current.implicit = false
+    state.current.dotted = false
+    state.current.position = .Some(state.position)
+    state.header = .Some(Header { path: path.clone(), is_aot })
+}
+
+priv fn finish_table(mut state: ParseState) {
+    let table = std.mem.replace(mut state.current, Table.new())
+    let .Some(header) = std.mem.replace(mut state.header, .None) else {
+        // The root's own pairs, before the first header.
+        let items = table.items
+        for it in items {
+            state.root.items.push(it.clone())
+        }
+        return
+    }
+    let n = header.path.len()
+    let key = header.path[n - 1].0.clone()
+    let repr = header.path[n - 1].1.clone()
+    let is_aot = header.is_aot
+    descend(mut state.root, header.path[..n - 1], false) { parent =>
+        if is_aot {
+            match parent.find(key) {
+                .Some(i) => {
+                    if parent.items[i].kind == .Aot {
+                        parent.items[i].tables.push(table.clone())
+                    }
+                }
+                .None => parent.items.push(Item.of_tables(key, repr, [table.clone()])),
+            }
+        } else {
+            parent.items.push(Item.of_table(key, repr, table))
+        }
+    }
+}
+
+// ---- Writing --------------------------------------------------------------------------------
+
+priv const DEFAULT_TABLE_PREFIX: str = "\n"
+
+/// The document as `toml_edit` writes it.
+pub fn Document.render(d: Document) -> str {
+    let tables: Vec<Visit> = []
+    let last: u64 = 0
+    collect_tables(d.root, [], false, mut tables, mut last)
+    // Stable: tables with the same position keep the order they were visited in.
+    tables.sort_by { a, b =>
+        let ka: u64 = if a.path.is_empty() { 0 } else { 1 }
+        let kb: u64 = if b.path.is_empty() { 0 } else { 1 }
+        if ka != kb { ka.cmp(kb) } else { a.position.cmp(b.position) }
+    }
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for v in tables {
+        write_table(mut out, v, mut first)
+    }
+    out.push_str(d.trailing)
+    out.to_str() ?? ""
+}
+
+priv struct Visit {
+    position: u64
+    table: Table
+    path: Vec<str>
+    is_aot: bool
+}
+
+priv fn collect_tables(t: Table, path: [str], is_aot: bool, mut out: Vec<Visit>, mut last: u64) {
+    if !t.dotted {
+        if t.position is .Some(p) {
+            last = p
+        }
+        out.push(Visit { position: last, table: t.clone(), path: path.to_vec(), is_aot })
+    }
+    for it in t.items {
+        let p: Vec<str> = path.to_vec()
+        p.push(it.repr.clone())
+        match it.kind {
+            .Table => collect_tables(it.table, p, false, mut out, mut last),
+            .Aot => {
+                for child in it.tables {
+                    collect_tables(child, p, true, mut out, mut last)
+                }
+            }
+            .Value => {}
+        }
+    }
+}
+
+/// The pairs written in the body of `t`: its own, and those of its dotted tables, with the path
+/// (as spelled) from `t`.
+priv fn values(t: Table, path: [str], mut out: Vec<(Vec<str>, Kv)>) {
+    for it in t.items {
+        let p: Vec<str> = path.to_vec()
+        p.push(it.repr.clone())
+        match it.kind {
+            .Table => {
+                if it.table.dotted {
+                    values(it.table, p, mut out)
+                }
+            }
+            .Value => out.push((p, it.kv.clone())),
+            .Aot => {}
+        }
+    }
+}
+
+priv fn write_table(mut out: std.bytes.Bytes, v: Visit, mut first: bool) {
+    let children: Vec<(Vec<str>, Kv)> = []
+    values(v.table, [], mut children)
+    let visible = !(v.table.implicit && children.is_empty())
+    if v.path.is_empty() {
+        if !children.is_empty() {
+            first = false
+        }
+    } else if v.is_aot || visible {
+        let default_prefix = if first { "" } else { DEFAULT_TABLE_PREFIX }
+        first = false
+        out.push_str(v.table.prefix ?? default_prefix)
+        out.push_str(if v.is_aot { "[[" } else { "[" })
+        match v.table.header {
+            .Some(h) => out.push_str(h),
+            .None => out.push_str(std.text.join(v.path, ".")),
+        }
+        out.push_str(if v.is_aot { "]]" } else { "]" })
+        out.push_str(v.table.suffix)
+        out.push_byte('\n')
+    }
+    for c in children {
+        write_kv(mut out, c.0, c.1)
+    }
+}
+
+priv fn write_kv(mut out: std.bytes.Bytes, path: [str], kv: Kv) {
+    out.push_str(kv.prefix ?? "")
+    match kv.raw_path {
+        .Some(raw) => out.push_str(raw),
+        .None => out.push_str(std.text.join(path.to_vec(), ".")),
+    }
+    out.push_str(kv.key_suffix ?? " ")
+    out.push_byte('=')
+    write_val(mut out, kv.value, " ", "")
+    out.push_byte('\n')
+}
+
+priv fn write_val(mut out: std.bytes.Bytes, v: Val, default_prefix: str, default_suffix: str) {
+    out.push_str(v.prefix ?? default_prefix)
+    match v.repr {
+        .Text(t) => out.push_str(t),
+        .Array { items, trailing_comma, trailing } => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i == 0 {
+                    write_val(mut out, items[i], "", "")
+                } else {
+                    out.push_byte(',')
+                    write_val(mut out, items[i], " ", "")
+                }
+            }
+            if trailing_comma && !items.is_empty() {
+                out.push_byte(',')
+            }
+            out.push_str(trailing)
+            out.push_byte(']')
+        }
+        .Inline { entries, trailing_comma, trailing } => {
+            out.push_byte('{')
+            let n = entries.len()
+            for i in 0..n {
+                if i != 0 {
+                    out.push_byte(',')
+                }
+                let e = entries[i]
+                out.push_str(e.key_prefix ?? " ")
+                out.push_str(e.key_text)
+                out.push_str(e.key_suffix ?? " ")
+                out.push_byte('=')
+                if i == n - 1 {
+                    write_val(mut out, e.value, " ", " ")
+                } else {
+                    write_val(mut out, e.value, " ", "")
+                }
+            }
+            if trailing_comma && n > 0 {
+                out.push_byte(',')
+            }
+            out.push_str(trailing)
+            out.push_byte('}')
+        }
+    }
+    out.push_str(v.suffix ?? default_suffix)
+}
+
+/// A new string value without decor, as `toml_edit::value(s)` makes it.
+pub fn new_string(s: str) -> Val {
+    Val { prefix: .None, suffix: .None, repr: .Text(emela.pome.toml_write.string_repr(s)) }
+}

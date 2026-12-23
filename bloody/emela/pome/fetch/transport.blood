@@ -1,0 +1,37 @@
+/// HTTP GET, as a service so that tests (and targets without sockets) can supply their own.
+///
+/// The Rust crate passes a `Transport` value to the fetcher; here the fetcher `needs` the
+/// service. `emela.pome.net` provides the one over the network (the Rust crate's `net` feature,
+/// `Http`), and `Transport.Offline` is the language server's, which only reads the cache.
+namespace emela.pome.fetch
+
+pub struct Response {
+    pub status: u64
+    pub body: Vec<u8>
+}
+
+/// The body as text, trimmed, with invalid UTF-8 replaced.
+pub fn Response.text(r: Response) -> str {
+    std.text.from_utf8_lossy(r.body).trim()
+}
+
+/// No answer at all (DNS, TLS, timeout): any HTTP status is a `Response`.
+pub struct TransportError {
+    pub message: str
+}
+
+pub service Transport {
+    /// GET `url`.
+    fn get(url: str) -> Response fails { TransportError };
+}
+
+/// The largest body read: an archive is at most 32 MiB of files, plus tar headers.
+pub const MAX_BODY_BYTES: u64 = 67_108_864
+
+/// The transport of the language server's fetcher, which reads dependencies only from the cache
+/// (spec 4.7): with the sources cleared, nothing is fetched, and a GET would be a bug.
+pub layer Transport.Offline: Transport {
+    fn get(url: str) -> Response fails { TransportError } {
+        fail TransportError { message: "the language server does not go to the network ($url)" }
+    }
+}
