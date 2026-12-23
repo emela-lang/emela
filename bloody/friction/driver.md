@@ -5,8 +5,6 @@ entry has a minimal example and the workaround used. The first section is the co
 others come from the parts of the port, one per area.
 
 ## Pipeline and foundation
-What got in the way while porting `crates/emela-driver` to `emela/driver` on Blood v0.0.19. Each
-entry has a minimal example and the workaround used. Newest last.
 
 ### Trait methods cannot declare `needs`
 
