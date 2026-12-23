@@ -1,0 +1,10 @@
+/// Calls of functions, constructors and capability operations.
+namespace emela.types
+
+/// Reorders the arguments by parameter position, then checks types (spec 6.2). `expr` is
+/// where the reordered arguments are recorded (the call or the pipe expression).
+pub fn BodyInfer.infer_call(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, callee: emela.resolve.hir.ExprId, args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Ty {
+    // TODO(port): body/calls.rs
+    assert false
+    Ty.Error
+}

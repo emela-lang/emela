@@ -1,0 +1,121 @@
+/// Field access and method calls (`[type.rules]`).
+///
+/// `x.f` is a field of the type of x, or an operation of a capability value. Called, `x.f(a)` can
+/// also be a method call: `M.f(x, a)` of the module M that defines the type of x, or
+/// `Trait.f(x, a)` of a trait visible by name in the calling module.
+///
+/// The callee `x.f` of a method call is typed as a reference to the function it finds: it gets
+/// that function's instantiated type, type arguments and sets (`exprs`, `type_args`,
+/// `type_rows`), and `methods` names the function. The `calls` of the call put x first, as for a
+/// pipe. E and R then flow as for `M.f(x, a)`: x is the callee's sub-expression and is evaluated
+/// first, and the callee's function type brings the function's E and R.
+namespace emela.types
+
+/// What `x.f` stands for.
+pub enum Dot {
+    /// A field, an operation of a capability value, or `Ty.Error` once a diagnostic is
+    /// reported: the type of the value.
+    Value(Ty)
+    /// The function a method call calls. Only for a callee.
+    Method(emela.resolve.hir.DefId)
+}
+
+/// The field of a type with a given name.
+pub enum Field {
+    /// The field index and type.
+    Found(u64, Ty)
+    /// An opaque type outside its module, whose fields cannot be accessed (E2105).
+    Opaque
+    /// The type has fields, but none with that name.
+    Missing
+    /// A type without fields.
+    NotARecord
+}
+
+/// Looks up `x.f` (`expr`), where x is `base` of type `base_ty`. `call` tells whether `x.f`
+/// is the callee of a call. In order (`[type.rules]`): (1) a field; (2) the fns of the module
+/// that defines the type whose first parameter has that type at its head; (3) the functions
+/// that take `self` of the traits that the type implements, among those visible by name. A
+/// field is taken when it is not called, without looking further. More than one candidate is
+/// E3110; a function found but not called is E3106.
+pub fn BodyInfer.infer_dot(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, base_ty: Ty, name: emela.resolve.hir.Label, call: bool) -> Dot {
+    // TODO(port): body/methods.rs
+    assert false
+    body_port_stub()
+}
+
+/// Types the call `x.f(args)` (`expr`) of the function `def` found for the callee `x.f`
+/// (`callee`) as `M.f(x, args)`. x (`base`) has already been inferred as `base_ty`, and is
+/// checked against the first parameter: only the head of its type was needed to find `def`.
+pub fn BodyInfer.infer_method_call(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, callee: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, base_ty: Ty, def: emela.resolve.hir.DefId, name: emela.resolve.hir.Label, args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Ty {
+    // TODO(port): body/methods.rs
+    assert false
+    Ty.Error
+}
+
+/// The field `name` of `ty`, if `ty` is a type with fields that can be accessed here.
+pub fn BodyInfer.lookup_field(mut s: BodyInfer, ty: Ty, name: str) -> Field {
+    // TODO(port): body/methods.rs
+    assert false
+    body_port_stub()
+}
+
+/// The fns `name` of the module that defines the head of `ty`, whose first parameter has
+/// that head (step 2 of `[type.rules]`). Outside that module, only pub fns. The scope of the
+/// calling module is not looked at.
+pub fn BodyInfer.module_methods(mut s: BodyInfer, ty: Ty, name: str) -> Vec<emela.resolve.hir.DefId> {
+    // TODO(port): body/methods.rs
+    assert false
+    []
+}
+
+/// The head of the type of the first parameter of the fn `def`. For a fn whose type is not
+/// known yet, the type written in its declaration. Only `x.f` written without a call can
+/// meet such a fn: a method call gives the fns without a declared type an edge in the order
+/// of inference (`check::groups`).
+pub fn BodyInfer.first_param_head(mut s: BodyInfer, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    // TODO(port): body/methods.rs
+    assert false
+    .None
+}
+
+/// The functions `name` that take `self` of the traits that `ty` implements (step 3 of
+/// `[type.rules]`): among the traits visible by name in the calling module and, for a type
+/// parameter, the traits of its bounds and their supertraits (a bound includes its
+/// supertraits, `[trait.call]`).
+pub fn BodyInfer.trait_methods(s: BodyInfer, ty: Ty, name: str) -> Vec<emela.resolve.hir.DefId> {
+    // TODO(port): body/methods.rs
+    assert false
+    []
+}
+
+/// Reports more than one candidate for a method call (E3110). `field` tells whether a field
+/// is among them, besides the functions `fns`.
+pub fn BodyInfer.ambiguous_method(mut s: BodyInfer, base: emela.resolve.hir.ExprId, ty: Ty, name: emela.resolve.hir.Label, field: bool, fns: [emela.resolve.hir.DefId]) -> Ty {
+    // TODO(port): body/methods.rs
+    assert false
+    Ty.Error
+}
+
+/// The definition a callee refers to: the definition of a `Path`, or the function that a
+/// method call calls.
+pub fn BodyInfer.callee_def(s: BodyInfer, callee: emela.resolve.hir.ExprId) -> Option<emela.resolve.hir.DefId> {
+    // TODO(port): body/methods.rs
+    assert false
+    .None
+}
+
+/// The name of x in `x.f`, when it is a variable, for the help of a diagnostic.
+pub fn BodyInfer.receiver_name(s: BodyInfer, base: emela.resolve.hir.ExprId) -> Option<str> {
+    // TODO(port): body/methods.rs
+    assert false
+    .None
+}
+
+/// The definition of the type written for the first parameter of the fn `def`, if it is a
+/// named type.
+pub fn written_first_param(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    // TODO(port): body/methods.rs
+    assert false
+    .None
+}

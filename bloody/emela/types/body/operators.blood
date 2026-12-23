@@ -1,0 +1,116 @@
+/// Postfix `!` and `?` (Experimental `option-error-operators`, `[error.escape]`,
+/// `[type.rules]`).
+///
+/// - `e!` diverts the absence held by an Option or a Result into `fails`. Its type comes from
+///   the type of `e`. When that is still a type variable where `e!` is inferred, the result is a
+///   fresh type variable, decided once the definition's types are inferred
+///   (`BodyInfer.finish_diverts`).
+/// - `e?T?` is `Result[A, T]`, and `e?` is `Option[A]`, both known from the type `A` of `e`.
+///   Whether `e?` catches anything is known only once E is solved after the types of the whole
+///   group are inferred (`body/errors.blood`), and is checked then (`BodyInfer.check_rejoins`).
+namespace emela.types
+
+/// A postfix `!` whose operand's type was a type variable where it was inferred.
+pub struct PendingDivert {
+    pub expr: emela.resolve.hir.ExprId
+    pub operand: emela.resolve.hir.ExprId
+    /// The type `e!` was given: a fresh type variable.
+    pub result: Ty
+}
+
+/// A postfix `?` (`e?`), checked once the error sets are solved.
+@derive(Copy)
+pub struct Rejoin {
+    pub expr: emela.resolve.hir.ExprId
+    pub operand: emela.resolve.hir.ExprId
+}
+
+/// `Option[A]`.
+pub fn BodyInfer.option_of(s: BodyInfer, move a: Ty) -> Ty {
+    // TODO(port): body/operators.rs
+    assert false
+    Ty.Error
+}
+
+/// `Result[A, E]`.
+pub fn BodyInfer.result_of(s: BodyInfer, move a: Ty, move e: Ty) -> Ty {
+    // TODO(port): body/operators.rs
+    assert false
+    Ty.Error
+}
+
+pub fn BodyInfer.result_con(s: BodyInfer) -> Option<TyConId> {
+    // TODO(port): body/operators.rs
+    assert false
+    .None
+}
+
+pub fn BodyInfer.option_con(s: BodyInfer) -> Option<TyConId> {
+    // TODO(port): body/operators.rs
+    assert false
+    .None
+}
+
+/// The type of `e!` for an operand of type `ty` (resolved at its head), or `None` when `!`
+/// does not apply to it (`[type.rules]`).
+pub fn BodyInfer.divert_result(s: BodyInfer, ty: Ty) -> Option<Ty> {
+    // TODO(port): body/operators.rs
+    assert false
+    .None
+}
+
+/// `e!` (`[type.rules]`).
+pub fn BodyInfer.infer_divert(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, operand: emela.resolve.hir.ExprId) -> Ty {
+    // TODO(port): body/operators.rs
+    assert false
+    Ty.Error
+}
+
+/// Decides the postfix `!` whose operand's type was not known where they were inferred. An
+/// operand whose type is still not determined is E3204 (`[type.rules]`).
+pub fn BodyInfer.finish_diverts(mut s: BodyInfer) {
+    // TODO(port): body/operators.rs
+    assert false
+}
+
+/// What `e!` adds to the E of `e`: `Option.Missing` or the error of a Result; nothing for
+/// `Never` (`[type.rules]`).
+pub fn BodyInfer.divert_row(mut s: BodyInfer, operand: emela.resolve.hir.ExprId) -> Row {
+    // TODO(port): body/operators.rs
+    assert false
+    Row.empty()
+}
+
+/// `e?T?` and `e?` (`[type.rules]`).
+pub fn BodyInfer.infer_rejoin(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, operand: emela.resolve.hir.ExprId, error: Option<(emela.resolve.hir.Res, emela.resolve.hir.Span)>) -> Ty {
+    // TODO(port): body/operators.rs
+    assert false
+    Ty.Error
+}
+
+/// Checks each `e?` against the solved E of `e` (`[type.rules]`): `Option.Missing` is a
+/// concrete tag of it (otherwise E3205). An `e?` with E3205 keeps the type `Option[A]` it was
+/// given where it was inferred, so where the context expects another type, E3001 is reported
+/// there too.
+pub fn BodyInfer.check_rejoins(mut s: BodyInfer) {
+    // TODO(port): body/operators.rs
+    assert false
+}
+
+/// E3202 at a call that instantiates a type parameter written as the second type argument
+/// of `Result` in the callee's signature with a type that is not an error (`[error.fail]`,
+/// `[api.result]`): `Err(5)`, or `mk(1)` for `fn mk[E](x: Int) -> Result[Int, E]`. A type
+/// written as `Result[Int, String]` is reported where it is written instead
+/// (`decl/lower.rs`).
+pub fn BodyInfer.check_result_errors(mut s: BodyInfer) {
+    // TODO(port): body/operators.rs
+    assert false
+}
+
+/// Whether `ty` can stand for one error type: an error type, a type parameter, a type
+/// variable, or a broken type.
+pub fn BodyInfer.may_be_error(s: BodyInfer, ty: Ty) -> bool {
+    // TODO(port): body/operators.rs
+    assert false
+    false
+}

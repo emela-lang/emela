@@ -1,0 +1,55 @@
+/// Arguments: matched to the parameters by position and label, and checked against their types,
+/// capability arguments included.
+///
+/// The callee's labels are passed as `Option<Vec<Option<str>>>` (the Rust `Option<&[Option<SmolStr>]>`),
+/// which callers hold as a copy of `Signature.labels`.
+namespace emela.types
+
+/// Assigns `args` to the parameters `params` (`BodyInfer.assign_args`), reports a wrong number
+/// of them at `span` (E3101), checks each argument against its parameter's type and infers
+/// the extra ones (spec 6.2). Returns the arguments in parameter order. Shared by calls and
+/// the arguments of init (`[effect.handler]`).
+pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, params: [Ty], args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Vec<Option<emela.resolve.hir.ExprId>> {
+    // TODO(port): body/args.rs
+    assert false
+    []
+}
+
+/// An argument passed to a parameter of type `use F1 + ... + Fm` (`[effect.use]`). A
+/// capability of `use E1 + ... + En` can be passed when every Fi is one of the Ej; when the
+/// parameter has fewer effects, the argument is recorded in `narrowings`, and only the
+/// operations of the Fi can be called through the parameter. A capability without some Fi is
+/// E4403. Anything else is checked against the parameter type as usual.
+pub fn BodyInfer.check_cap_arg(mut s: BodyInfer, arg: emela.resolve.hir.ExprId, wanted: [Tag], param_ty: Ty) {
+    // TODO(port): body/args.rs
+    assert false
+}
+
+/// `self` in an operation body or in release, passed to a parameter of type `use E`, is the
+/// capability of the handler (`[effect.handler]`): its type is recorded as such, and lowering
+/// makes the handler's value from the state.
+pub fn BodyInfer.self_as_capability(mut s: BodyInfer, arg: emela.resolve.hir.ExprId, move actual: Ty) -> Ty {
+    // TODO(port): body/args.rs
+    assert false
+    Ty.Error
+}
+
+/// Reorders arguments by parameter position: positional arguments from the front, named
+/// arguments by label. Used both for call arguments (`ExprId`) and constructor pattern
+/// arguments (`PatId`).
+///
+/// `labels` are the callee's parameter labels, or `None` for a value not referred to by name
+/// (a local variable, a lambda). Label errors are reported here; count errors are reported by
+/// the caller, since calls and patterns have different rules.
+pub fn BodyInfer.assign_args<T: Copy>(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, n_params: u64, move args: Vec<(Option<emela.resolve.hir.Label>, T)>) -> Assigned<T> {
+    // TODO(port): body/args.rs
+    assert false
+    body_port_stub()
+}
+
+/// The position for a named argument, or the diagnostic explaining why it cannot be placed.
+pub fn label_slot<T>(callee_name: Option<str>, labels: Option<Vec<Option<str>>>, slots: [Option<T>], label: str) -> Result<u64, DiagnosticKind> {
+    // TODO(port): body/args.rs
+    assert false
+    body_port_stub()
+}

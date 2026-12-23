@@ -1,0 +1,78 @@
+/// Where suggesting a bound item would change meaning (`[effect.with]`).
+///
+/// A bound item provides nothing by name. Some diagnostics suggest rewriting a `with` into one
+/// with a bound item (`with x = H`): W4401 and E4404 for `use E` and an effect alias, E5003 for a
+/// callback. That rewrite sends every other use of E by name in the body of the `with` to an outer
+/// handler, so the suggestion is left out when the body of the `with` that provides E by name also
+/// uses E by name.
+///
+/// "Uses E by name" is read from the R of the expressions of the body: an expression whose R has
+/// E and none of whose sub-expressions has it is where E is used, and so is a call whose callee's
+/// R has E. Effects are compared by declaration, not by type arguments.
+///
+/// The Rust predicates `found` and `excluded` (`&dyn Fn(ExprId) -> bool`) capture the program;
+/// here they take it as their first parameter, since a closure that captured `s.program` would
+/// borrow the `BodyInfer` that the callee holds as `mut`.
+namespace emela.types
+
+/// Records in `BodyInfer.bound_item_redirects` the `use E` expressions (W4401, `[effect.use]`)
+/// and the references to an effect alias written as a value (E4404), not as the receiver of
+/// an operation, for which a bound item would send other uses of E by name elsewhere. Call
+/// after sets are solved.
+pub fn BodyInfer.find_bound_item_redirects(mut s: BodyInfer) {
+    // TODO(port): body/bound.rs
+    assert false
+}
+
+/// Whether a bound item would send other uses by name elsewhere at the reference `at` to an
+/// external function whose callback uses one of `effects` (E5003, `[ext.boundary]`), in the
+/// body of `owner`. The callback is a lambda, whose body is not in the R of the `with`, or a
+/// function value, whose R is in its type.
+pub fn BodyInfer.callback_redirects(mut s: BodyInfer, owner: Option<emela.resolve.hir.DefId>, at: emela.resolve.hir.Span, effects: [emela.resolve.hir.DefId]) -> bool {
+    // TODO(port): body/bound.rs
+    assert false
+    false
+}
+
+/// The `with`s (outermost first) whose bodies enclose the first expression of `expr` for which
+/// `found` holds, following the sub-expressions whose R flows into `expr`. The arguments of
+/// the items of a `with` are outside it.
+pub fn BodyInfer.withs_around(s: BodyInfer, expr: emela.resolve.hir.ExprId, mut withs: Vec<emela.resolve.hir.ExprId>, found: (emela.resolve.hir.Program, emela.resolve.hir.ExprId) -> bool) -> Option<Vec<emela.resolve.hir.ExprId>> {
+    // TODO(port): body/bound.rs
+    assert false
+    .None
+}
+
+/// The `use E` expressions under `expr` that are not the receiver of an operation, with the
+/// `with`s around them.
+pub fn BodyInfer.collect_use_sites(s: BodyInfer, expr: emela.resolve.hir.ExprId, receiver: bool, mut withs: Vec<emela.resolve.hir.ExprId>, mut out: Vec<(emela.resolve.hir.ExprId, Vec<emela.resolve.hir.ExprId>)>) {
+    // TODO(port): body/bound.rs
+    assert false
+}
+
+/// Whether the innermost of `withs` that provides `effect` by name has a body that uses
+/// `effect` by name outside `excluded`.
+pub fn BodyInfer.redirects(mut s: BodyInfer, rows: SparseMap<emela.resolve.hir.ExprId, Row>, withs: [emela.resolve.hir.ExprId], effect: emela.resolve.hir.DefId, excluded: (emela.resolve.hir.Program, emela.resolve.hir.ExprId) -> bool) -> bool {
+    // TODO(port): body/bound.rs
+    assert false
+    false
+}
+
+/// Whether `effect` is used by name in `expr` outside `excluded`.
+pub fn BodyInfer.uses_by_name(mut s: BodyInfer, rows: SparseMap<emela.resolve.hir.ExprId, Row>, expr: emela.resolve.hir.ExprId, effect: emela.resolve.hir.DefId, excluded: (emela.resolve.hir.Program, emela.resolve.hir.ExprId) -> bool) -> bool {
+    // TODO(port): body/bound.rs
+    assert false
+    false
+}
+
+/// Whether `expr` is a call of a function whose declared R has `effect`, which is a use by
+/// name besides those in its arguments. The R of the callee's instantiated type is not used:
+/// a capability parameter given an argument that uses `effect` by name has `effect` there,
+/// and that use is the argument's. A call of a function value, or of a function whose type
+/// is still being inferred, counts only through its arguments (an approximation that keeps
+/// the help).
+pub fn BodyInfer.call_uses(s: BodyInfer, expr: emela.resolve.hir.ExprId, effect: emela.resolve.hir.DefId) -> bool {
+    // TODO(port): body/bound.rs
+    assert false
+    false
+}
