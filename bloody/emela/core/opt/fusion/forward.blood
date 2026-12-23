@@ -1,0 +1,194 @@
+/// Forwarding a `let`-bound producer to its only use, so the fusion laws see the pipeline.
+///
+/// The laws match a nested call (`List.fold(List.filter(xs, p), …)`), but a program often names
+/// each stage: `ys = List.map(xs, f)` and then `List.filter(ys, p)`. This step moves the value of
+/// such a binding into its use when nothing observable can tell the two apart.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: forward
+/// Equation: let x = v in E[x] → E[v]
+/// Preconditions: v is a direct call of a bundled collection function (any `CoreFn`); x occurs
+///                exactly once in the body; and that occurrence is the first evaluation of the
+///                body that is not inert: every expression the body evaluates before it is a
+///                literal, a variable, a function reference or a lambda (whose body does not run),
+///                and the path to it goes only through evaluation positions that run first (the
+///                value of a `let`, an argument after inert ones, the condition of an `if`, the
+///                scrutinee of a `match`, the left operand of an operator, …), never into a lambda,
+///                a branch, a loop or a handler.
+/// Postconditions: the binding is gone and v is evaluated where x was read.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points. Between the
+///            binding and the read, the original evaluates only inert expressions, which have no
+///            effect, cannot fail, defect or diverge, and drop nothing; so v runs at the same point
+///            of every observable sequence. v is moved, not copied, so no local is bound twice.
+/// Deopt: any other shape is left alone.
+/// Budget: non-increasing: the `let` node and the variable read disappear.
+/// ```
+namespace emela.core.opt.fusion.forward
+
+/// Forwards every eligible binding in `e` and returns how many it forwarded.
+pub fn forward(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> u32 {
+    let count: u32 = 0
+    walk(mut e, core_fns, mut count)
+    count
+}
+
+priv fn walk(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count: u32) {
+    while forwardable(e, core_fns) is .Some(var) {
+        let old = e.take()
+        let .Let { value, body, .. } = move old else {
+            assert false
+            return
+        }
+        let slot: Option<emela.core.Expr> = .Some(value)
+        fill(mut body, var, mut slot)
+        // The use was found by `first_hole`.
+        assert slot.is_none()
+        e = body
+        count += 1
+    }
+    e.for_each_child_mut { c => walk_child(mut c, core_fns, mut count) }
+}
+
+priv fn walk_child(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count: u32) {
+    walk(mut e, core_fns, mut count)
+}
+
+/// The bound local, when `e` is a `let` whose binding can be forwarded (the loop condition of
+/// `walk` in Rust).
+priv fn forwardable(e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> Option<emela.core.Local> {
+    let .Let { var, value, body } = e else {
+        return .None
+    }
+    if !is_core_call(value, core_fns) || emela.core.opt.reduce.subst.use_count(body, var) != 1 || !first_hole(body, var) {
+        return .None
+    }
+    .Some(var)
+}
+
+/// Whether `e` is a direct call of a bundled function the laws know.
+priv fn is_core_call(e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> bool {
+    match e {
+        .Call { callee: .Direct { f, .. }, .. } => core_fns.contains(f)
+        _ => false
+    }
+}
+
+/// Whether `e` is a literal `Int` or `Int64` other than zero.
+priv fn nonzero_int(e: emela.core.Expr) -> bool {
+    match e {
+        .Lit(.Int(n)) => n != 0
+        .Lit(.Int64(n)) => n != 0
+        _ => false
+    }
+}
+
+/// Whether evaluating `e` is unobservable and cannot stop: no effect, failure, defect, divergence,
+/// suspension or drop. A lambda only allocates; its body does not run.
+priv fn inert(e: emela.core.Expr) -> bool {
+    match e {
+        .Lit(_) | .Var(_) | .Fn { .. } | .Lambda { .. } => true
+        .Binary { op, ty, lhs, rhs } => {
+            // A string or structural operand may call an impl or allocate; only scalars are inert.
+            let scalar = ty is .Int | .Int64 | .Float | .Bool
+            let divides = (op is .Div | .Rem) && !nonzero_int(rhs) && !(rhs is .Lit(.Float(_)))
+            scalar && !divides && inert(lhs) && inert(rhs)
+        }
+        .Unary { operand, .. } => inert(operand)
+        _ => false
+    }
+}
+
+/// Whether the read of `var` in `e` is the first non-inert evaluation of `e` (see the contract).
+priv fn first_hole(e: emela.core.Expr, var: emela.core.Local) -> bool {
+    match e {
+        .Var(v) => v == var
+        .Let { value, .. } => first_hole(value, var)
+        .Call { callee, args, .. } => {
+            match callee {
+                .Direct { .. } => first_in(args, var)
+                .Indirect(c) => {
+                    match scan(c, var) {
+                        .Done(answer) => answer
+                        .Next => first_in(args, var)
+                    }
+                }
+                .Op { .. } => false
+            }
+        }
+        .Builtin { args, .. } | .Ctor { args, .. } | .Tuple(args) => first_in(args, var)
+        .Binary { lhs, rhs, .. } => {
+            match scan(lhs, var) {
+                .Done(answer) => answer
+                .Next => {
+                    match scan(rhs, var) {
+                        .Done(answer) => answer
+                        .Next => false
+                    }
+                }
+            }
+        }
+        .Unary { operand, .. } => first_hole(operand, var)
+        .If { cond, .. } => first_hole(cond, var)
+        .Match { scrutinee, .. } => first_hole(scrutinee, var)
+        .Field { base, .. } => first_hole(base, var)
+        _ => false
+    }
+}
+
+/// What one element of a left-to-right sequence decides for `first_in`.
+@derive(Copy)
+priv enum Scan {
+    /// The element decides: it reads `var` (the answer is whether it reads it first), or it is not
+    /// inert (the answer is false).
+    Done(bool)
+    /// The element is inert and does not read `var`: look at the next one.
+    Next
+}
+
+/// One step of `first_in` (the Rust function walks a `Vec<&Expr>`; Blood keeps no views in a
+/// `Vec`, so a sequence with a head is scanned element by element).
+priv fn scan(e: emela.core.Expr, var: emela.core.Local) -> Scan {
+    if emela.core.opt.reduce.subst.use_count(e, var) > 0 {
+        return .Done(first_hole(e, var))
+    }
+    if !inert(e) {
+        return .Done(false)
+    }
+    .Next
+}
+
+/// Whether, in the sequence `seq` evaluated left to right, every expression before the one that
+/// reads `var` is inert, and that one reads it first.
+priv fn first_in(seq: [emela.core.Expr], var: emela.core.Local) -> bool {
+    for e in seq {
+        if scan(e, var) is .Done(answer) {
+            return answer
+        }
+    }
+    false
+}
+
+/// Replaces the one read of `var` in `e` with `value`.
+priv fn fill(mut e: emela.core.Expr, var: emela.core.Local, mut value: Option<emela.core.Expr>) {
+    if value.is_none() {
+        return
+    }
+    let hit = match e {
+        .Var(v) => v == var
+        _ => false
+    }
+    if hit {
+        let taken = std.mem.replace(mut value, .None)
+        if move taken is .Some(v) {
+            e = v
+        }
+        return
+    }
+    e.for_each_child_mut { c => fill_child(mut c, var, mut value) }
+}
+
+priv fn fill_child(mut e: emela.core.Expr, var: emela.core.Local, mut value: Option<emela.core.Expr>) {
+    fill(mut e, var, mut value)
+}

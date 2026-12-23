@@ -1,0 +1,1297 @@
+/// Fusion laws over `List`: the range laws and the pipeline laws.
+///
+/// # Range fusion
+///
+/// `List.fold(List.range(lo, hi), init, f)` becomes a loop over an integer counter, and
+/// `List.map(List.range(lo, hi), f)` builds the result list directly (in reverse) and reverses it
+/// once at the end. The range's cons cells and its recursion are gone; the result, the order in
+/// which `f` is called and every failure, effect and drop point stay the same.
+///
+/// `Array.from_list(List.map(List.range(lo, hi), f))` builds neither the range nor the mapped
+/// list: it becomes the internal `ArrayMapRange(lo, hi, f)`, which makes the array in one pass
+/// ([`map_array`]). A defect from `f` is not in its type; the loop stops at the first one and
+/// releases the array with the elements already written.
+///
+/// When `f` is a lambda literal, its body is copied into the loop instead of being called through
+/// the closure ([`inlined_step`]). That is the common shape of a fused loop, and it is what lets
+/// the rest of the pipeline look inside the loop's step.
+///
+/// # Pipeline fusion
+///
+/// The three pipeline laws compose the function of one list traversal with the function of the
+/// traversal that consumes its list, so the intermediate list is never built:
+///
+/// - `List.map(List.map(xs, f), g)` becomes `List.map(xs, λx. g(f x))` ([`map_map`]);
+/// - `List.fold(List.map(xs, f), init, g)` becomes `List.fold(xs, init, λa, x. g(a, f x))`
+///   ([`fold_map`]);
+/// - `List.map(List.filter(xs, p), f)` becomes
+///   `List.reverse(List.fold(xs, [], λacc, x. if p(x) { [f(x), ..acc] } else { acc }))`
+///   ([`filter_map`]).
+///
+/// The composition is by call, not by copying a body: `g(f x)` is called in the same order as the
+/// two traversals would call the two functions for one element. The change from two traversals to
+/// one is unobservable when the functions are [`quiet`] (no effect, failure or suspension: their
+/// call order would otherwise be observable) and when at most one of the evaluations the fusion
+/// reorders is [`restless`] (may reach a defect or not terminate, which would let it overtake the
+/// other). They must also be a lambda literal or a reference to a top-level function ([`Step`]):
+/// the body of any other function value is unknown, so it deopts.
+///
+/// # Registry entries
+///
+/// These are the bodies of the registry entries `LawId.MapMap`, `LawId.FoldMap`,
+/// `LawId.FilterMap`, `LawId.RangeFold`, `LawId.RangeMapArray` and `LawId.RangeMap`, in
+/// that registry order; the registry's flags, order and budget are in [[emela.core.opt.fusion]], and the contract
+/// text of each law is beside its entry in [[emela.core.opt.fusion.law]].
+///
+/// # The Blood port
+///
+/// The per-site transform of a pipeline law (`FuseFn` in Rust, a function pointer the array laws
+/// fill with closures) is the enum [[emela.core.opt.fusion.list.Fuse]]: the array laws' closures
+/// only pick the `CoreFn` identities, which the enum carries. `CoreCall` owns copies of the call's
+/// parts instead of borrowing them.
+namespace emela.core.opt.fusion.list
+
+/// Rewrites `List.fold(List.range(lo, hi), init, f)` to a loop over an integer counter.
+///
+/// Preconditions: the callee is the bundled core `List.fold` (`CoreFn.ListFold`) with its four
+/// type arguments and four arguments (`xs`, `from`, `f`, `ev`); `xs` is a direct
+/// `List.range(lo, hi)`, and the element type is `Int`.
+/// Postconditions: `f` is called once for each `i` in `lo..hi` (`max(0, hi - lo)` times), in
+/// ascending order, with the accumulator and `i`; the result is the last accumulator, or `init`
+/// when the range is empty. `lo`, `hi`, `init` and `f` are evaluated once each, in that order,
+/// before the loop; `f` is evaluated even when the range is empty. A lambda literal as `f` is
+/// copied in rather than called (`inlined_step`), so it is not made at all.
+/// Preserves: evaluation order, the calls of `f` and their failures, effects and suspension
+/// points, and drop points. Only the range's cons cells are no longer made, and the closure of an
+/// inlined lambda is not made.
+/// Deopt: a call that is not this shape (a user's `fold` or `range`, another element type, a
+/// `let`-bound range, failing or suspending marks on the range) is left alone.
+/// Measures: `nqueens`, `matmul` and `spectral` (the cons cells of their ranges).
+pub fn fold(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let changed: u32 = 0
+    emela.core.opt.each_body(mut m) { m, e => rewrite_fold(mut m, mut e, core_fns, mut changed) }
+    emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { range_fold: changed } }
+}
+
+/// Removes the list from `Array.from_list(List.map(List.range(lo, hi), f))`.
+///
+/// Preconditions: the argument is a direct `List.map(List.range(lo, hi), f)` of the bundled core
+/// `CoreFn.ListMap` with its four type arguments and three arguments (`xs`, `f`, `ev`); the
+/// element type is `Int`, the map's result type is the array's element type, that type is neither
+/// `()` nor `Never`, and `f`'s type is a pure function of one `Int` (no failure, no suspension, no
+/// evidence table), so the map call neither fails nor suspends.
+/// Postconditions: the result is an array of `max(0, hi - lo)` elements whose element `i` is
+/// `f(lo + i)`, in ascending order. `lo`, `hi` and `f` are evaluated once each, in that order;
+/// `f` is evaluated even when the range is empty. Neither the range's cons cells nor the mapped
+/// list are made, and the array is made once.
+/// Preserves: evaluation order, the calls of `f` and their failures, effects and suspension
+/// points, and drop points. A defect is not part of `f`'s type: it stops the loop at the first
+/// one, and the array, which is made before the first call, is released with the elements already
+/// written. The array holds the values `f` returns, owned as the list's elements were.
+/// Deopt: a call that is not this shape is left alone, as in [`fold`]; so is an effectful,
+/// failing or suspending `f` (the internal builtin has no failure edge and takes no evidence
+/// table), and an element type without a representation.
+/// Measures: `matmul`, `spectral` and `k-nucleotide` (the mapped list's cons cells and the second
+/// traversal `Array.from_list` made).
+pub fn map_array(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let changed: u32 = 0
+    emela.core.opt.each_body(mut m) { m, e => rewrite_map_array(mut m, mut e, core_fns, mut changed) }
+    emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { map_range: changed } }
+}
+
+/// Removes the `List.range` from `List.map(List.range(lo, hi), f)`.
+///
+/// Preconditions: the callee is the bundled core `List.map` (`CoreFn.ListMap`) with its four
+/// type arguments and three arguments (`xs`, `f`, `ev`); `xs` is a direct `List.range(lo, hi)`,
+/// and the element type is `Int`.
+/// Postconditions: `f` is called once for each `i` in `lo..hi`, in ascending order, and the result
+/// is `List.map`'s list (each element replaced, in order). The list is built in reverse and
+/// `CoreFn.ListReverse` is called once at the end. `lo`, `hi` and `f` are evaluated once each,
+/// in that order, before the loop; `f` is evaluated even when the range is empty. A lambda literal
+/// as `f` is copied in rather than called (`inlined_step`), so it is not made at all.
+/// Preserves: evaluation order, the calls of `f` and their failures, effects and suspension
+/// points, and drop points. The range's cons cells, the recursion of the range and the closure of
+/// an inlined lambda are no longer made; the result list and the reverse still are.
+/// Deopt: a call that is not this shape is left alone, as in [`fold`].
+/// Measures: the list forms of the range fusion. An `Array.from_list(List.map(List.range(…), f))`
+/// is [`map_array`]'s case, which this pass sees only when that fusion gave up (an effectful `f`,
+/// or an element type without a representation).
+pub fn map(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let changed: u32 = 0
+    emela.core.opt.each_body(mut m) { m, e => rewrite_map(mut m, mut e, core_fns, mut changed) }
+    emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { range_map: changed } }
+}
+
+priv fn rewrite_fold(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    if fuse_fold(mut m, e, core_fns) is .Some(fused) {
+        e = fused
+        changed += 1
+    }
+    // Recurse into the replacement too, so a nested fold in `init` or `f` is fused on the same run
+    // and a second run changes nothing.
+    e.for_each_child_mut { c => rewrite_fold_child(mut m, mut c, core_fns, mut changed) }
+}
+
+priv fn rewrite_fold_child(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    rewrite_fold(mut m, mut e, core_fns, mut changed)
+}
+
+priv fn rewrite_map(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    if fuse_map(mut m, e, core_fns) is .Some(fused) {
+        e = fused
+        changed += 1
+    }
+    e.for_each_child_mut { c => rewrite_map_child(mut m, mut c, core_fns, mut changed) }
+}
+
+priv fn rewrite_map_child(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    rewrite_map(mut m, mut e, core_fns, mut changed)
+}
+
+priv fn rewrite_map_array(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    if fuse_map_array(mut m, e, core_fns) is .Some(fused) {
+        e = fused
+        changed += 1
+    }
+    e.for_each_child_mut { c => rewrite_map_array_child(mut m, mut c, core_fns, mut changed) }
+}
+
+priv fn rewrite_map_array_child(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    rewrite_map_array(mut m, mut e, core_fns, mut changed)
+}
+
+/// `Array.from_list(List.map(List.range(lo, hi), f))` as the internal `ArrayMapRange(lo, hi, f)`.
+priv fn fuse_map_array(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> Option<emela.core.Expr> {
+    let .Builtin { op: .ArrayFromList, ty_args: array_ty_args, args: array_args } = e else {
+        return .None
+    }
+    if array_ty_args.len() != 1 {
+        return .None
+    }
+    let b = array_ty_args[0]
+    if array_args.len() != 1 {
+        return .None
+    }
+    let .Call { callee: .Direct { f, ty_args }, args, fails: false, suspends: false } = array_args[0] else {
+        return .None
+    }
+    if !(core_fns.get(f) is .Some(.ListMap)) || ty_args.len() != 4 || ty_args[0] != emela.core.TypeId.INT || ty_args[1] != b || args.len() != 3 {
+        return .None
+    }
+    let (lo, hi) = range_args(args[0], core_fns)?
+    if m.ty(b) is .Unit | .Never {
+        return .None
+    }
+    let f_ty = param_type(mut m, f, 1, ty_args)
+    // `f` must be pure (no failure, suspension or handler): the builtin has no failure edge, so
+    // anything else is left to the list form, which keeps it. A defect is not part of a function
+    // type, so the builtin may raise one too; the loop stops at the first.
+    let (pure, ev) = match m.ty(f_ty) {
+        .Fn(ft) => (!ft.fails && !ft.suspends && !ft.uses && ft.params == [emela.core.TypeId.INT] && ft.ret == b, ft.ev)
+        _ => return .None
+    }
+    if !pure {
+        return .None
+    }
+    let fv = if ev {
+        step_without_ev(mut m, args[1], args[2], b)?
+    } else {
+        args[1].clone()
+    }
+    let step_ty = match fv {
+        .Lambda { ty, .. } => ty
+        _ => f_ty
+    }
+    .Some(.Builtin { op: .ArrayMapRange, ty_args: [b, step_ty], args: [lo, hi, fv] })
+}
+
+/// The function value `f`, which takes the evidence table, as a lambda `fn(Int) -> b` that does
+/// not, for the builtin to call: `ArrayMapRange` calls its function with the index only. `ev` is
+/// the table of the `List.map` call, which the lambda passes on.
+///
+/// A lambda literal gets the table in place of its last parameter, and a reference to a top-level
+/// function is called directly; any other expression would have to be evaluated before the bounds
+/// to be captured, so it is left to the list form. So is a table that is not a local or `()`.
+priv fn step_without_ev(mut m: emela.core.Module, f: emela.core.Expr, ev: emela.core.Expr, b: emela.core.TypeId) -> Option<emela.core.Expr> {
+    if !(ev is .Var(_) | .Lit(_)) {
+        return .None
+    }
+    let ty = m.func(emela.core.FnType.pure([emela.core.TypeId.INT], b))
+    match f {
+        .Lambda { params, body, suspends: false, .. } => {
+            if params.len() != 2 {
+                return .None
+            }
+            let i = params[0]
+            let table = params[1]
+            let body = body.clone()
+            replace_var(mut body, table, ev)
+            .Some(.Lambda { params: [i], ty, body, suspends: false })
+        }
+        .Fn { f: callee, ty_args } => {
+            let i = m.local("i", emela.core.TypeId.INT)
+            let args: Vec<emela.core.Expr> = [.Var(i)]
+            if m.takes_ev(callee) {
+                args.push(ev.clone())
+            }
+            .Some(.Lambda {
+                params: [i]
+                ty
+                body: .Call { callee: .Direct { f: callee, ty_args: ty_args.clone() }, args, fails: false, suspends: false }
+                suspends: false
+            })
+        }
+        _ => .None
+    }
+}
+
+priv fn fuse_fold(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> Option<emela.core.Expr> {
+    let .Call { callee: .Direct { f, ty_args }, args, fails, suspends } = e else {
+        return .None
+    }
+    if !(core_fns.get(f) is .Some(.ListFold)) || ty_args.len() != 4 || ty_args[0] != emela.core.TypeId.INT || args.len() != 4 {
+        return .None
+    }
+    let (lo, hi) = range_args(args[0], core_fns)?
+    let b = ty_args[1]
+    let f_ty = param_type(mut m, f, 2, ty_args)
+    let takes = takes_ev(m, f_ty)?
+    .Some(fold_loop(mut m, LoopParts {
+        lo
+        hi
+        init: args[1].clone()
+        f: args[2].clone()
+        ev: args[3].clone()
+        marks: emela.core.build.CallMarks { fails, suspends }
+        b
+        f_ty
+        takes_ev: takes
+    }))
+}
+
+priv fn fuse_map(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> Option<emela.core.Expr> {
+    let .Call { callee: .Direct { f, ty_args }, args, fails, suspends } = e else {
+        return .None
+    }
+    if !(core_fns.get(f) is .Some(.ListMap)) || ty_args.len() != 4 || ty_args[0] != emela.core.TypeId.INT || args.len() != 3 {
+        return .None
+    }
+    let (lo, hi) = range_args(args[0], core_fns)?
+    let b = ty_args[1]
+    let f_ty = param_type(mut m, f, 1, ty_args)
+    let takes = takes_ev(m, f_ty)?
+    let reverse = reverse_fn(core_fns)?
+    .Some(map_loop(mut m, LoopParts {
+        lo
+        hi
+        init: .Lit(.Unit)
+        f: args[1].clone()
+        ev: args[2].clone()
+        marks: emela.core.build.CallMarks { fails, suspends }
+        b
+        f_ty
+        takes_ev: takes
+    }, reverse))
+}
+
+/// The `lo` and `hi` of a direct `List.range(lo, hi)`, if `e` is one (copies: Blood returns no
+/// pair of views).
+priv fn range_args(e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> Option<(emela.core.Expr, emela.core.Expr)> {
+    let .Call { callee: .Direct { f, ty_args }, args, fails: false, suspends: false } = e else {
+        return .None
+    }
+    if !(core_fns.get(f) is .Some(.ListRange)) || !ty_args.is_empty() || args.len() != 2 {
+        return .None
+    }
+    .Some((args[0].clone(), args[1].clone()))
+}
+
+/// The type of parameter `index` of `callee`, with the call's type arguments substituted.
+priv fn param_type(mut m: emela.core.Module, callee: emela.core.FnId, index: u64, ty_args: [emela.core.TypeId]) -> emela.core.TypeId {
+    let param = m.functions[callee.index()].params[index]
+    let ty = m.locals[param.index()].ty
+    m.types.subst(ty, ty_args)
+}
+
+/// Whether the instantiated function type takes an evidence table as its last argument.
+priv fn takes_ev(m: emela.core.Module, ty: emela.core.TypeId) -> Option<bool> {
+    match m.ty(ty) {
+        .Fn(f) => .Some(f.ev)
+        _ => .None
+    }
+}
+
+/// `List.reverse`'s IR function. There is one copy (it is pure), but taking the smallest ID keeps
+/// the choice deterministic if that ever changes.
+priv fn reverse_fn(core_fns: emela.core.opt.CoreFns) -> Option<emela.core.FnId> {
+    let best: Option<emela.core.FnId> = .None
+    for id in core_fns.map.keys_view() {
+        if core_fns.get(id) is .Some(.ListReverse) {
+            best = smaller(best, id)
+        }
+    }
+    best
+}
+
+/// `id`, or `best` when that is smaller (the `min` of an iterator, which does not depend on the
+/// order of the map).
+priv fn smaller(best: Option<emela.core.FnId>, id: emela.core.FnId) -> Option<emela.core.FnId> {
+    match best {
+        .Some(b) if b < id => .Some(b)
+        _ => .Some(id)
+    }
+}
+
+/// The parts of a range fold or map loop (the arguments of Rust's `fold_loop` and `map_loop`;
+/// Blood's lint asks for one value instead of eleven parameters).
+priv struct LoopParts {
+    lo: emela.core.Expr
+    hi: emela.core.Expr
+    /// The initial accumulator of a fold; unused by a map.
+    init: emela.core.Expr
+    f: emela.core.Expr
+    ev: emela.core.Expr
+    marks: emela.core.build.CallMarks
+    b: emela.core.TypeId
+    f_ty: emela.core.TypeId
+    takes_ev: bool
+}
+
+priv fn fold_loop(mut m: emela.core.Module, move p: LoopParts) -> emela.core.Expr {
+    let lo_local = m.local("lo", emela.core.TypeId.INT)
+    let hi_local = m.local("hi", emela.core.TypeId.INT)
+    let init_local = m.local("init", p.b)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let acc = m.local("acc", p.b)
+    // The step is `f(acc, i)`, or the body of a lambda `f` with those two parameters: a lambda has
+    // this one call site (the loop is in the function that made it), so copying the body in
+    // removes an indirect call and a closure from every iteration.
+    let inlined = inlined_step(p.f, [acc, i], p.takes_ev, p.ev)
+    let (step, closure) = match move inlined {
+        .Some(body) => (body, Option<emela.core.Local>.None)
+        .None => {
+            let f_local = m.local("f", p.f_ty)
+            let call_args: Vec<emela.core.Expr> = [.Var(acc), .Var(i)]
+            if p.takes_ev {
+                call_args.push(p.ev.take())
+            }
+            let call: emela.core.Expr = .Call { callee: .Indirect(.Var(f_local)), args: call_args, fails: p.marks.fails, suspends: p.marks.suspends }
+            (call, Option<emela.core.Local>.Some(f_local))
+        }
+    }
+    let body: emela.core.Expr = .If { cond: less_than(i, hi_local), then: .Recur([increment(i), step]), else_: .Var(acc) }
+    let loop_: emela.core.Expr = .Loop { vars: [i, acc], inits: [.Var(lo_local), .Var(init_local)], body }
+    let inner: emela.core.Expr = match closure {
+        .Some(f_local) => .Let { var: f_local, value: p.f.take(), body: loop_ }
+        .None => loop_
+    }
+    .Let { var: lo_local, value: p.lo.take(), body: .Let { var: hi_local, value: p.hi.take(), body: .Let { var: init_local, value: p.init.take(), body: inner } } }
+}
+
+priv fn map_loop(mut m: emela.core.Module, move p: LoopParts, reverse: emela.core.FnId) -> emela.core.Expr {
+    let lo_local = m.local("lo", emela.core.TypeId.INT)
+    let hi_local = m.local("hi", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let list_b = m.list(p.b)
+    let acc = m.local("acc", list_b)
+    let xs = m.local("xs", list_b)
+    let inlined = inlined_step(p.f, [i], p.takes_ev, p.ev)
+    let (step, closure) = match move inlined {
+        .Some(body) => (body, Option<emela.core.Local>.None)
+        .None => {
+            let f_local = m.local("f", p.f_ty)
+            let call_args: Vec<emela.core.Expr> = [.Var(i)]
+            if p.takes_ev {
+                call_args.push(p.ev.take())
+            }
+            let call: emela.core.Expr = .Call { callee: .Indirect(.Var(f_local)), args: call_args, fails: p.marks.fails, suspends: p.marks.suspends }
+            (call, Option<emela.core.Local>.Some(f_local))
+        }
+    }
+    let cons: emela.core.Expr = .List { elem: p.b, elems: [step], tail: .Some(.Var(acc)) }
+    let body: emela.core.Expr = .If { cond: less_than(i, hi_local), then: .Recur([increment(i), cons]), else_: .Var(acc) }
+    let loop_: emela.core.Expr = .Loop { vars: [i, acc], inits: [.Var(lo_local), .List { elem: p.b, elems: [], tail: .None }], body }
+    let reverse_call: emela.core.Expr = .Call { callee: .Direct { f: reverse, ty_args: [p.b] }, args: [.Var(xs)], fails: false, suspends: false }
+    let reversed: emela.core.Expr = .Let { var: xs, value: loop_, body: reverse_call }
+    let inner: emela.core.Expr = match closure {
+        .Some(f_local) => .Let { var: f_local, value: p.f.take(), body: reversed }
+        .None => reversed
+    }
+    .Let { var: lo_local, value: p.lo.take(), body: .Let { var: hi_local, value: p.hi.take(), body: inner } }
+}
+
+/// The body of `f` with its parameters replaced by `args`, when `f` is a lambda that takes exactly
+/// those parameters, and the evidence table `ev` last when it takes one (`takes_ev`; Rust passes
+/// an `Option<&Expr>`).
+///
+/// `List.fold(List.range(..), .., |acc, i| ..)` and `List.map(List.range(..), |i| ..)` hand the
+/// loop a closure whose only call site is the loop's step, in the function that made it. Copying
+/// the body in removes an indirect call and a closure (an allocation, plus a reference for each
+/// capture) from every iteration, and leaves the step as straight-line code that the LIR and the C
+/// compiler can see through: after this, `Array.get(a, i)` in the step is an expression of the
+/// enclosing function, not a call into a closure.
+///
+/// Creating a lambda value has no effect (its free variables are captured as they are, and the
+/// capture set is computed later), so not creating it changes nothing observable: memory use and
+/// when a program runs out of memory are implementation-defined (`[effect.handler]`).
+///
+/// The table is the call's evidence argument, which lowering makes a local or `()`; reading it in
+/// the body has no evaluation to move or repeat.
+///
+/// Deopt: `f` is not a lambda, suspends, its parameters do not line up with the loop's variables
+/// and the table, or the table is another expression.
+priv fn inlined_step(f: emela.core.Expr, args: [emela.core.Local], takes_ev: bool, ev: emela.core.Expr) -> Option<emela.core.Expr> {
+    let .Lambda { params, body, suspends: false, .. } = f else {
+        return .None
+    }
+    let extra: u64 = if takes_ev { 1 } else { 0 }
+    if params.len() != args.len() + extra {
+        return .None
+    }
+    let body = body.clone()
+    if takes_ev {
+        if !(ev is .Var(_) | .Lit(_)) {
+            return .None
+        }
+        replace_var(mut body, params[args.len()], ev)
+    }
+    substitute(mut body, params[0..args.len()], args)
+    .Some(body)
+}
+
+/// Replaces every `Var(var)` in `e` by `value`, a variable or a literal.
+priv fn replace_var(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr) {
+    let hit = match e {
+        .Var(l) => l == var
+        _ => false
+    }
+    if hit {
+        e = value.clone()
+        return
+    }
+    e.for_each_child_mut { c => replace_var_child(mut c, var, value) }
+}
+
+priv fn replace_var_child(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr) {
+    replace_var(mut e, var, value)
+}
+
+/// Replaces every `Var(params[i])` in `e` by `Var(args[i])`. Locals are unique in a function, so
+/// no binding inside the body can capture a parameter, and the arguments are the loop's own
+/// variables, so the replacement cannot duplicate or reorder an evaluation.
+priv fn substitute(mut e: emela.core.Expr, params: [emela.core.Local], args: [emela.core.Local]) {
+    let var: Option<emela.core.Local> = match e {
+        .Var(l) => .Some(l)
+        _ => .None
+    }
+    if var is .Some(l) {
+        for i in 0..params.len() {
+            if params[i] == l {
+                e = .Var(args[i])
+                return
+            }
+        }
+        return
+    }
+    e.for_each_child_mut { c => substitute_child(mut c, params, args) }
+}
+
+priv fn substitute_child(mut e: emela.core.Expr, params: [emela.core.Local], args: [emela.core.Local]) {
+    substitute(mut e, params, args)
+}
+
+priv fn less_than(i: emela.core.Local, hi: emela.core.Local) -> emela.core.Expr {
+    .Binary { op: .Lt, ty: .Int, lhs: .Var(i), rhs: .Var(hi) }
+}
+
+priv fn increment(i: emela.core.Local) -> emela.core.Expr {
+    .Binary { op: .Add, ty: .Int, lhs: .Var(i), rhs: .Lit(.Int(1)) }
+}
+
+// ---- The pipeline laws: map∘map, fold∘map and filter∘map (D3/PR-030) ----
+//
+// The map∘map and fold∘map shapes are shared with the array laws (D4/PR-031): the two collection
+// types have the same call shape (four type arguments and three or four arguments, the collection
+// first and the evidence table last), so `compose_map_over` and `compose_fold_over` take the
+// `CoreFn` identities as arguments. The array module is the only other caller.
+
+/// The most nodes a composed lambda may add over the two function expressions it composes.
+///
+/// The composition is by call, so its size is constant: a parameter, the calls and their callees,
+/// plus (for `filter_map`) the test and the cons. The largest composition (`filter_map`) is well
+/// below this bound, so the per-site budget documents the shape instead of declining a real site;
+/// the budget that can fire is `MAX_COMPOSED_PER_BODY`.
+const COMPOSE_OVERHEAD: u64 = 20
+
+/// The most composed lambdas one function body may gain from one pipeline law in one sweep.
+///
+/// A composition adds a lambda and, when a function value is a literal, a `let`. The cap bounds how
+/// much one function body can grow in one sweep, so a chain of pipelines cannot multiply the code
+/// without limit. It is above what a hand-written function needs; only the budget test reaches it.
+const MAX_COMPOSED_PER_BODY: u32 = 16
+
+/// Rewrites `List.map(List.map(xs, f), g)` to `List.map(xs, λx. g(f x))`.
+///
+/// Preconditions: the callee is the bundled core `List.map` (`CoreFn.ListMap`) with its four type
+/// arguments and three arguments (`xs`, `f`, `ev`), and its `xs` argument is a direct call of the
+/// same function in the same shape; neither call fails or suspends. `f` and `g` are a lambda
+/// literal or a reference to a top-level function (`Step`), their instantiated types are pure, and
+/// their bodies are `quiet`; at most one of them may be `restless`.
+/// Postconditions: the result is `List.map`'s list with each element replaced by `g(f(x))`, in the
+/// order of `xs`. `f` and `g` are called once per element, `f` before `g`; no intermediate list is
+/// made. The fused call keeps the outer call's type arguments for the result and its evidence
+/// argument, and takes the element type from the inner call.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points. `f` and `g`
+/// are proved effect-free, so calling them per element instead of in two traversals is not
+/// observable; evaluating `xs` and the function values keeps its relative order.
+/// Deopt: any other shape (a user's `map`, an indirect call); a function value that is neither a
+/// lambda literal nor a reference to a top-level function; an effect, failure or suspension in `f`
+/// or `g`; a site over the code-size budget.
+/// Measures: the map pipelines of the benchmarks (the intermediate list's cons cells).
+pub fn map_map(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let run = compose_all(mut m, core_fns, .MapMap)
+    emela.core.opt.fusion.LawRun { applied: run.applied, stats: emela.core.opt.Stats { map_map: run.applied, deopt: run.deopt } }
+}
+
+/// Rewrites `List.fold(List.map(xs, f), init, g)` to `List.fold(xs, init, λa, x. g(a, f x))`.
+///
+/// Preconditions: the callee is the bundled core `List.fold` (`CoreFn.ListFold`) with its four
+/// type arguments and four arguments (`xs`, `from`, `f`, `ev`), and its `xs` argument is a direct
+/// call of the core `List.map` in the shape above; neither call fails or suspends. `f` and `g` are a
+/// lambda literal or a reference to a top-level function, their instantiated types are pure, and
+/// their bodies may neither use an effect nor fail nor suspend.
+/// Postconditions: the result is the last accumulator of folding `g(acc, f(x))` over `xs`, or
+/// `init` when `xs` is empty. `f` and `g` are called once per element, `f` before `g`, in the order
+/// of `xs`; no intermediate list is made. The fold keeps its accumulator type, its type arguments
+/// and its evidence argument.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points, for the
+/// reason in [`map_map`]. `xs`, `init` and the function values are evaluated once, before the fold.
+/// Deopt: the same refusals as [`map_map`], with `List.fold` as the outer call.
+/// Measures: the fold pipelines of the benchmarks (the intermediate list's cons cells).
+pub fn fold_map(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let run = compose_all(mut m, core_fns, .FoldMap)
+    emela.core.opt.fusion.LawRun { applied: run.applied, stats: emela.core.opt.Stats { fold_map: run.applied, deopt: run.deopt } }
+}
+
+/// Rewrites `List.map(List.filter(xs, p), f)` to one fold that tests and maps each element.
+///
+/// The equation is
+/// `List.map(List.filter(xs, p), f)` →
+/// `List.reverse(List.fold(xs, [], λacc, x. if p(x) { [f(x), ..acc] } else { acc }))`.
+/// It is the shape the library's own `filter` and `map` build (each is a fold into a reversed list
+/// and one `List.reverse`), so the fusion makes the two traversals one and drops the two lists the
+/// filter would build.
+///
+/// Preconditions: the callee is the bundled core `List.map` (`CoreFn.ListMap`) with its four type
+/// arguments and three arguments, and its `xs` argument is a direct call of the bundled core
+/// `List.filter` (`CoreFn.ListFilter`) with its three type arguments and three arguments; neither
+/// call fails or suspends. `p` and `f` are a lambda literal or a reference to a top-level function,
+/// their instantiated types are pure, and their bodies may neither use an effect nor fail nor
+/// suspend. The module has a non-suspending `List.fold` and a `List.reverse`.
+/// Postconditions: the result is the list of `f(x)` for each element `x` of `xs` for which `p(x)`
+/// holds, in the order of `xs`. For each element `p` is called first, and `f` only when `p` holds.
+/// The fold builds the result in reverse and the `List.reverse` puts it in order.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points, for the reason
+/// in [`map_map`]. `xs` and the function values are evaluated once, before the fold.
+/// Deopt: any other shape (a user's `filter` or `map`, an indirect call); a function value that is
+/// neither a lambda literal nor a reference to a top-level function; an effect, failure or
+/// suspension in `p` or `f`; a module with only a suspending `List.fold` or no `List.reverse`; a
+/// site over the code-size budget.
+/// Measures: the filter-then-map pipelines of the benchmarks (one of the two intermediate lists and
+/// one of the two reverse passes).
+pub fn filter_map(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let run = compose_all(mut m, core_fns, .FilterMap)
+    emela.core.opt.fusion.LawRun { applied: run.applied, stats: emela.core.opt.Stats { filter_map: run.applied, deopt: run.deopt } }
+}
+
+/// What a law did at one site.
+pub enum Outcome {
+    /// The fused expression that replaces the site.
+    Rewritten(emela.core.Expr)
+    /// The site is the law's shape, but a precondition or the budget refused it.
+    Declined
+}
+
+/// The sites one law rewrote and declined in one body or in the whole module.
+@derive(Copy, Eq)
+pub struct Tally {
+    pub applied: u32 = 0
+    pub deopt: u32 = 0
+}
+
+/// The body of a pipeline law: the per-site transform (`FuseFn` in Rust, a function pointer).
+///
+/// The Rust array laws pass closures that call `compose_map_over` or `compose_fold_over` with
+/// their `CoreFn` identities; here those identities are the payload of `MapOver` and `FoldOver`.
+@derive(Copy, Eq)
+pub enum Fuse {
+    /// `fuse_map_map`.
+    MapMap
+    /// `fuse_fold_map`.
+    FoldMap
+    /// `fuse_filter_map`.
+    FilterMap
+    /// `fuse_fold_filter`.
+    FoldFilter
+    /// `fuse_map_filter`.
+    MapFilter
+    /// `compose_map_over` for the bundled map function.
+    MapOver(emela.core.opt.CoreFn)
+    /// `compose_fold_over` for the bundled map and fold functions.
+    FoldOver { map: emela.core.opt.CoreFn, fold: emela.core.opt.CoreFn }
+}
+
+/// Calls the per-site transform `fuse` names.
+priv fn fuse_site(fuse: Fuse, mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries) -> Option<Outcome> {
+    match fuse {
+        .MapMap => fuse_map_map(mut m, e, core_fns, summaries)
+        .FoldMap => fuse_fold_map(mut m, e, core_fns, summaries)
+        .FilterMap => fuse_filter_map(mut m, e, core_fns, summaries)
+        .FoldFilter => fuse_fold_filter(mut m, e, core_fns, summaries)
+        .MapFilter => fuse_map_filter(mut m, e, core_fns, summaries)
+        .MapOver(kind) => compose_map_over(mut m, e, core_fns, summaries, kind)
+        .FoldOver { map, fold } => compose_fold_over(mut m, e, core_fns, summaries, map, fold)
+    }
+}
+
+/// Runs one pipeline law over every function body, with the effect summaries of the module.
+///
+/// The summaries are computed once, before any rewrite. A rewrite only ever adds calls of functions
+/// the law proved effect-free, so the summaries of the module's functions cannot become less
+/// conservative while the law runs: using the table of the start of the sweep is sound for every
+/// site, including a site in a function an earlier site rewrote.
+///
+/// The budget is `MAX_COMPOSED_PER_BODY` compositions per function body: `each_body` calls the
+/// closure once per body, so the count starts again at each.
+pub fn compose_all(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns, fuse: Fuse) -> Tally {
+    let summaries = emela.core.opt.analysis.effect.of_module(m)
+    let total = Tally {}
+    emela.core.opt.each_body(mut m) { m, e => compose_body(mut m, mut e, core_fns, summaries, fuse, mut total) }
+    total
+}
+
+/// One body of `compose_all`, with its own budget.
+priv fn compose_body(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries, fuse: Fuse, mut total: Tally) {
+    let body = Tally {}
+    compose(mut m, mut e, core_fns, summaries, fuse, mut body)
+    total.applied += body.applied
+    total.deopt += body.deopt
+}
+
+priv fn compose(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries, fuse: Fuse, mut tally: Tally) {
+    let outcome = fuse_site(fuse, mut m, e, core_fns, summaries)
+    match move outcome {
+        .None => {}
+        .Some(.Declined) => tally.deopt += 1
+        .Some(.Rewritten(fused)) => {
+            if tally.applied >= MAX_COMPOSED_PER_BODY {
+                // The budget of this body is spent. The locals and clones the composition made are
+                // unused; a deopt is not a rewrite, so the sweep does not repeat it.
+                tally.deopt += 1
+            } else {
+                e = fused
+                tally.applied += 1
+            }
+        }
+    }
+    // Recurse into the replacement too, so a chain `map(map(map(…)))` is composed in one run and a
+    // second run changes nothing.
+    e.for_each_child_mut { c => compose_child(mut m, mut c, core_fns, summaries, fuse, mut tally) }
+}
+
+priv fn compose_child(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries, fuse: Fuse, mut tally: Tally) {
+    compose(mut m, mut e, core_fns, summaries, fuse, mut tally)
+}
+
+/// A function value a pipeline law can call: a reference to a top-level function, or a lambda
+/// literal bound to a local.
+///
+/// A reference stays a direct call, which the later passes can see through. A lambda literal is
+/// bound to a local with a `let` before the fused call, so it is made once, as it was, and the
+/// composed lambda captures it. Any other expression (a parameter, a field, a call) is not this
+/// shape: its body and its effects are unknown, so the law deopts.
+priv enum Step {
+    /// A direct call of `f`, with the instantiation the value had, passing the composed lambda's
+    /// evidence table when `f` takes one.
+    Direct { f: emela.core.FnId, ty_args: Vec<emela.core.TypeId>, ev: bool }
+    /// An indirect call through the local holding the lambda, which takes the table when its type
+    /// says so.
+    Indirect { local: emela.core.Local, ev: bool }
+}
+
+/// The call `s(args)`, which neither fails nor suspends: both function types were checked to be
+/// pure. `ev` is the evidence table of the composed lambda, passed on to a step that takes one;
+/// every function value of the language does, whatever its R.
+priv fn Step.call(s: Step, move args: Vec<emela.core.Expr>, ev: Option<emela.core.Local>) -> emela.core.Expr {
+    let (callee, takes) = match s {
+        .Direct { f, ty_args, ev: takes } => (emela.core.Callee.Direct { f, ty_args: ty_args.clone() }, takes)
+        .Indirect { local, ev: takes } => (emela.core.Callee.Indirect(.Var(local)), takes)
+    }
+    if takes {
+        let table: emela.core.Expr = match ev {
+            .Some(l) => .Var(l)
+            .None => .Lit(.Unit)
+        }
+        args.push(table)
+    }
+    .Call { callee, args, fails: false, suspends: false }
+}
+
+/// The `Step` of the function value `e`, binding a lambda literal to a fresh local (in
+/// `bindings`, in evaluation order) and leaving a top-level function as a direct call.
+priv fn step(mut m: emela.core.Module, e: emela.core.Expr, mut bindings: Vec<(emela.core.Local, emela.core.Expr)>) -> Option<Step> {
+    match e {
+        .Fn { f, ty_args } => .Some(.Direct { f, ty_args: ty_args.clone(), ev: m.takes_ev(f) })
+        .Lambda { ty, .. } => {
+            let ev = match m.ty(ty) {
+                .Fn(t) => t.ev
+                _ => false
+            }
+            let local = m.local("f", ty)
+            bindings.push((local, e.clone()))
+            .Some(.Indirect { local, ev })
+        }
+        _ => .None
+    }
+}
+
+/// The summary of `f` in `summaries`, or the conservative default when it has none
+/// (`summaries.get(f).copied().unwrap_or_default()`).
+priv fn summary_of(summaries: emela.core.opt.analysis.effect.EffectSummaries, f: emela.core.FnId) -> emela.core.opt.analysis.effect.EffectSummary {
+    summaries.get(f) ?? emela.core.opt.analysis.effect.EffectSummary.unknown()
+}
+
+/// What calling the function value `e` may do, or `.None` when its body is not visible.
+///
+/// A lambda is summarised by its body; a top-level function by its summary in `summaries`. Any
+/// other expression (a parameter, a field, a call) is not known, and its caller deopts.
+priv fn function_summary(m: emela.core.Module, e: emela.core.Expr, summaries: emela.core.opt.analysis.effect.EffectSummaries) -> Option<emela.core.opt.analysis.effect.EffectSummary> {
+    match e {
+        .Lambda { body, .. } => .Some(emela.core.opt.analysis.effect.of_expr_in(m, body, summaries))
+        .Fn { f, .. } => .Some(summary_of(summaries, f))
+        _ => .None
+    }
+}
+
+/// Whether calling the function may use an effect, fail or suspend.
+///
+/// These are the facts whose *order* the fusion would change: `f` and `g` are called in two
+/// traversals before and interleaved after, and `dbg` counts as an effect here even though the
+/// builtin table calls it pure ([[emela.core.intrinsics]]), because it writes to stderr.
+priv fn quiet(summary: emela.core.opt.analysis.effect.EffectSummary) -> bool {
+    !summary.may_use_effect && !summary.may_fail && !summary.may_suspend
+}
+
+/// Whether evaluating the function may stop the program at a defect or by not terminating.
+///
+/// Such a stop makes the position of the other evaluations observable: if both `f` and `g` may
+/// stop, the fusion can change which one stops first (the original runs every `f` before the first
+/// `g`, the fused form runs them per element). When at most one of the reordered evaluations may
+/// stop, the calls of that one keep their order, so the first stop is the same.
+priv fn restless(summary: emela.core.opt.analysis.effect.EffectSummary) -> bool {
+    summary.may_defect || summary.may_diverge
+}
+
+/// Whether evaluating `e` has no effect, so that dropping its evaluation is unobservable.
+///
+/// The three laws drop the *inner* call and with it the evidence argument the call passed. Lowering
+/// makes that argument a local or `()` (the evidence argument of lowering); the check keeps the
+/// "nothing observable is removed" claim true even if a later pass ever builds another expression
+/// there.
+priv fn is_value(e: emela.core.Expr) -> bool {
+    e is .Lit(_) | .Var(_) | .Fn { .. } | .Lambda { .. }
+}
+
+/// Whether the instantiated function type `ty` is pure and exact: a call to it cannot fail,
+/// suspend or use a handler, and its E and R are not open set parameters. It may still take the
+/// evidence table, as every function value of the language does (`composed_params`).
+priv fn pure_step(m: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    match m.ty(ty) {
+        .Fn(f) => !f.fails && !f.suspends && !f.uses && f.sets.is_none()
+        _ => false
+    }
+}
+
+/// Whether `ty` is a function type with exactly the parameters `params` and the result `ret` (the
+/// `let Type::Fn(ft) = m.ty(step_ty)` check of each law).
+priv fn fn_shape(m: emela.core.Module, ty: emela.core.TypeId, params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> bool {
+    match m.ty(ty) {
+        .Fn(ft) => ft.params == params && ft.ret == ret
+        _ => false
+    }
+}
+
+/// The parameters of a composed lambda of type `ty`: `params`, and the evidence table last when
+/// the type takes it, which is also returned to pass on to the steps.
+priv fn composed_params(mut m: emela.core.Module, ty: emela.core.TypeId, move params: Vec<emela.core.Local>) -> (Vec<emela.core.Local>, Option<emela.core.Local>) {
+    let takes = match m.ty(ty) {
+        .Fn(f) => f.ev
+        _ => false
+    }
+    let ev: Option<emela.core.Local> = if takes { .Some(m.local("ev", emela.core.TypeId.EVIDENCE)) } else { .None }
+    if ev is .Some(l) {
+        params.push(l)
+    }
+    (params, ev)
+}
+
+/// `body` wrapped in the `let`s of `bindings`, in order.
+priv fn with_lets(bindings: Vec<(emela.core.Local, emela.core.Expr)>, move body: emela.core.Expr) -> emela.core.Expr {
+    let n = bindings.len()
+    for k in 0..n {
+        let j = n - 1 - k
+        let (var, value) = bindings[j].clone()
+        body = .Let { var, value, body }
+    }
+    body
+}
+
+/// The number of expression nodes in `e`, as the budget measures it.
+priv fn nodes(e: emela.core.Expr) -> u64 {
+    let count: u64 = 1
+    e.for_each_child { c => count += nodes_child(c) }
+    count
+}
+
+priv fn nodes_child(e: emela.core.Expr) -> u64 { nodes(e) }
+
+/// The IR function of a bundled core function `kind`: the smallest ID, which is the original copy
+/// rather than a `$suspend` one.
+///
+/// A `List.fold` that is only in the module as a suspending copy is not a `List.fold` this law can
+/// call with `suspends` false, so it is not returned.
+priv fn core_fn(m: emela.core.Module, core_fns: emela.core.opt.CoreFns, kind: emela.core.opt.CoreFn) -> Option<emela.core.FnId> {
+    let best: Option<emela.core.FnId> = .None
+    for id in core_fns.map.keys_view() {
+        if core_fns.get(id) == .Some(kind) && !m.functions[id.index()].suspends {
+            best = smaller(best, id)
+        }
+    }
+    best
+}
+
+/// A direct call of a bundled core function, as the call part of a pipeline law's shape (copies
+/// of the parts; the Rust struct borrows them).
+priv struct CoreCall {
+    f: emela.core.FnId
+    ty_args: Vec<emela.core.TypeId>
+    args: Vec<emela.core.Expr>
+    fails: bool
+    suspends: bool
+}
+
+/// The parts of `e` when it is a direct call of the core function `kind` with `type_args` type
+/// arguments and `args` arguments.
+priv fn core_call(e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, kind: emela.core.opt.CoreFn, type_args: u64, args: u64) -> Option<CoreCall> {
+    let .Call { callee: .Direct { f, ty_args }, args: call_args, fails, suspends } = e else {
+        return .None
+    }
+    if core_fns.get(f) != .Some(kind) || ty_args.len() != type_args || call_args.len() != args {
+        return .None
+    }
+    .Some(CoreCall { f, ty_args: ty_args.clone(), args: call_args.clone(), fails, suspends })
+}
+
+priv fn fuse_map_map(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries) -> Option<Outcome> {
+    compose_map_over(mut m, e, core_fns, summaries, .ListMap)
+}
+
+/// The map∘map shape of `fuse_map_map`, for the bundled map function `kind`.
+///
+/// `CoreFn.ListMap` and `CoreFn.ArrayMap` have the same shape: four type arguments (the element
+/// type, the result type and the two set parameters), and three arguments (the collection, the
+/// function and the evidence table). The composed call is a call of the same function, so the law
+/// does not need to know which collection it is.
+pub fn compose_map_over(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries, kind: emela.core.opt.CoreFn) -> Option<Outcome> {
+    let .Some(outer) = core_call(e, core_fns, kind, 4, 3) else {
+        return .None
+    }
+    let .Some(inner) = core_call(outer.args[0], core_fns, kind, 4, 3) else {
+        return .None
+    }
+    // From here on the site is this law's shape: a refusal is a deopt, not a miss.
+    if outer.fails || outer.suspends || inner.fails || inner.suspends || !is_value(inner.args[2]) {
+        return .Some(.Declined)
+    }
+    let a = inner.ty_args[0]
+    let b = outer.ty_args[1]
+    if inner.ty_args[1] != outer.ty_args[0] {
+        return .Some(.Declined)
+    }
+    let fused_ty: Vec<emela.core.TypeId> = [a, b, outer.ty_args[2], outer.ty_args[3]]
+    let step_ty = param_type(mut m, outer.f, 1, fused_ty)
+    if !pure_step(m, step_ty) {
+        return .Some(.Declined)
+    }
+    let f_summary = function_summary(m, inner.args[1], summaries)
+    let g_summary = function_summary(m, outer.args[1], summaries)
+    let .Some(f_summary) = f_summary else {
+        return .Some(.Declined)
+    }
+    let .Some(g_summary) = g_summary else {
+        return .Some(.Declined)
+    }
+    if !quiet(f_summary) || !quiet(g_summary) || (restless(f_summary) && restless(g_summary)) {
+        return .Some(.Declined)
+    }
+    let bindings: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let f_step = step(mut m, inner.args[1], mut bindings)
+    let g_step = step(mut m, outer.args[1], mut bindings)
+    let .Some(f_step) = f_step else {
+        return .Some(.Declined)
+    }
+    let .Some(g_step) = g_step else {
+        return .Some(.Declined)
+    }
+    if !fn_shape(m, step_ty, [a], b) {
+        return .Some(.Declined)
+    }
+    let x = m.local("x", a)
+    let (params, ev) = composed_params(mut m, step_ty, [x])
+    let body = g_step.call([f_step.call([.Var(x)], ev)], ev)
+    let lambda: emela.core.Expr = .Lambda { params, ty: step_ty, body, suspends: false }
+    if nodes(lambda) > nodes(inner.args[1]) + nodes(outer.args[1]) + COMPOSE_OVERHEAD {
+        return .Some(.Declined)
+    }
+    let call: emela.core.Expr = .Call {
+        callee: .Direct { f: outer.f, ty_args: fused_ty }
+        args: [inner.args[0].clone(), lambda, outer.args[2].clone()]
+        fails: false
+        suspends: false
+    }
+    .Some(.Rewritten(with_lets(bindings, call)))
+}
+
+priv fn fuse_fold_map(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries) -> Option<Outcome> {
+    compose_fold_over(mut m, e, core_fns, summaries, .ListMap, .ListFold)
+}
+
+/// The fold∘map shape of `fuse_fold_map`: a fold `fold` whose collection argument is a direct
+/// call of the bundled map function `map`.
+///
+/// `List` and `Array` have the same shape here too: both map functions take four type arguments
+/// and three arguments, and both folds take four type arguments and four arguments (the
+/// collection, the initial accumulator, the step and the evidence table), with the element type
+/// first and the accumulator type second.
+pub fn compose_fold_over(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries, map: emela.core.opt.CoreFn, fold: emela.core.opt.CoreFn) -> Option<Outcome> {
+    let .Some(outer) = core_call(e, core_fns, fold, 4, 4) else {
+        return .None
+    }
+    let .Some(inner) = core_call(outer.args[0], core_fns, map, 4, 3) else {
+        return .None
+    }
+    if outer.fails || outer.suspends || inner.fails || inner.suspends || !is_value(inner.args[2]) {
+        return .Some(.Declined)
+    }
+    let a = inner.ty_args[0]
+    let b = outer.ty_args[1]
+    if inner.ty_args[1] != outer.ty_args[0] {
+        return .Some(.Declined)
+    }
+    let fused_ty: Vec<emela.core.TypeId> = [a, b, outer.ty_args[2], outer.ty_args[3]]
+    let step_ty = param_type(mut m, outer.f, 2, fused_ty)
+    if !pure_step(m, step_ty) {
+        return .Some(.Declined)
+    }
+    let f_summary = function_summary(m, inner.args[1], summaries)
+    let g_summary = function_summary(m, outer.args[2], summaries)
+    let .Some(f_summary) = f_summary else {
+        return .Some(.Declined)
+    }
+    let .Some(g_summary) = g_summary else {
+        return .Some(.Declined)
+    }
+    // The map's calls and `init` swap places: the original evaluates `init` after the whole map.
+    // Letting one of the three stop the program is enough to keep the first stop the same; two
+    // would let a defect or a divergence of one overtake the other.
+    let moving = count(restless(f_summary)) + count(restless(g_summary)) + count(!emela.core.opt.analysis.effect.of_expr_in(m, outer.args[1], summaries).is_pure())
+    if !quiet(f_summary) || !quiet(g_summary) || moving > 1 {
+        return .Some(.Declined)
+    }
+    let bindings: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let f_step = step(mut m, inner.args[1], mut bindings)
+    let g_step = step(mut m, outer.args[2], mut bindings)
+    let .Some(f_step) = f_step else {
+        return .Some(.Declined)
+    }
+    let .Some(g_step) = g_step else {
+        return .Some(.Declined)
+    }
+    if !fn_shape(m, step_ty, [b, a], b) {
+        return .Some(.Declined)
+    }
+    let acc = m.local("acc", b)
+    let x = m.local("x", a)
+    let (params, ev) = composed_params(mut m, step_ty, [acc, x])
+    let body = g_step.call([.Var(acc), f_step.call([.Var(x)], ev)], ev)
+    let lambda: emela.core.Expr = .Lambda { params, ty: step_ty, body, suspends: false }
+    if nodes(lambda) > nodes(inner.args[1]) + nodes(outer.args[2]) + COMPOSE_OVERHEAD {
+        return .Some(.Declined)
+    }
+    let call: emela.core.Expr = .Call {
+        callee: .Direct { f: outer.f, ty_args: fused_ty }
+        args: [inner.args[0].clone(), outer.args[1].clone(), lambda, outer.args[3].clone()]
+        fails: false
+        suspends: false
+    }
+    .Some(.Rewritten(with_lets(bindings, call)))
+}
+
+/// `1` when `b` holds (`u32::from(b)`).
+priv fn count(b: bool) -> u32 {
+    if b { 1 } else { 0 }
+}
+
+priv fn fuse_filter_map(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries) -> Option<Outcome> {
+    let .Some(outer) = core_call(e, core_fns, .ListMap, 4, 3) else {
+        return .None
+    }
+    let .Some(filter) = core_call(outer.args[0], core_fns, .ListFilter, 3, 3) else {
+        return .None
+    }
+    if outer.fails || outer.suspends || filter.fails || filter.suspends || !is_value(filter.args[2]) {
+        return .Some(.Declined)
+    }
+    let a = filter.ty_args[0]
+    let r = outer.ty_args[1]
+    if outer.ty_args[0] != a {
+        return .Some(.Declined)
+    }
+    let .Some(fold) = core_fn(m, core_fns, .ListFold) else {
+        return .Some(.Declined)
+    }
+    let .Some(reverse) = core_fn(m, core_fns, .ListReverse) else {
+        return .Some(.Declined)
+    }
+    let list_r = m.list(r)
+    let fold_ty: Vec<emela.core.TypeId> = [a, list_r, outer.ty_args[2], outer.ty_args[3]]
+    let step_ty = param_type(mut m, fold, 2, fold_ty)
+    if !pure_step(m, step_ty) {
+        return .Some(.Declined)
+    }
+    let p_summary = function_summary(m, filter.args[1], summaries)
+    let f_summary = function_summary(m, outer.args[1], summaries)
+    let .Some(p_summary) = p_summary else {
+        return .Some(.Declined)
+    }
+    let .Some(f_summary) = f_summary else {
+        return .Some(.Declined)
+    }
+    if !quiet(p_summary) || !quiet(f_summary) || (restless(p_summary) && restless(f_summary)) {
+        return .Some(.Declined)
+    }
+    let bindings: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let p_step = step(mut m, filter.args[1], mut bindings)
+    let f_step = step(mut m, outer.args[1], mut bindings)
+    let .Some(p_step) = p_step else {
+        return .Some(.Declined)
+    }
+    let .Some(f_step) = f_step else {
+        return .Some(.Declined)
+    }
+    if !fn_shape(m, step_ty, [list_r, a], list_r) {
+        return .Some(.Declined)
+    }
+    let acc = m.local("acc", list_r)
+    let x = m.local("x", a)
+    let (params, ev) = composed_params(mut m, step_ty, [acc, x])
+    let keep: emela.core.Expr = .List { elem: r, elems: [f_step.call([.Var(x)], ev)], tail: .Some(.Var(acc)) }
+    let body: emela.core.Expr = .If { cond: p_step.call([.Var(x)], ev), then: keep, else_: .Var(acc) }
+    let lambda: emela.core.Expr = .Lambda { params, ty: step_ty, body, suspends: false }
+    if nodes(lambda) > nodes(filter.args[1]) + nodes(outer.args[1]) + COMPOSE_OVERHEAD {
+        return .Some(.Declined)
+    }
+    let fold_call: emela.core.Expr = .Call {
+        callee: .Direct { f: fold, ty_args: fold_ty }
+        args: [filter.args[0].clone(), .List { elem: r, elems: [], tail: .None }, lambda, outer.args[2].clone()]
+        fails: false
+        suspends: false
+    }
+    let reverse_call: emela.core.Expr = .Call { callee: .Direct { f: reverse, ty_args: [r] }, args: [fold_call], fails: false, suspends: false }
+    .Some(.Rewritten(with_lets(bindings, reverse_call)))
+}
+
+/// Rewrites `List.fold(List.filter(xs, p), init, g)` to
+/// `List.fold(xs, init, λa, x. if p(x) { g(a, x) } else { a })`.
+///
+/// Preconditions: the callee is the bundled core `List.fold` (`CoreFn.ListFold`) with its four
+/// type arguments and four arguments, and its `xs` argument is a direct call of the bundled core
+/// `List.filter` (`CoreFn.ListFilter`) with its three type arguments and three arguments;
+/// neither call fails or suspends. `p` and `g` are a lambda literal or a reference to a top-level
+/// function, the fold's instantiated step type is pure, and their bodies are `quiet`. Among `p`,
+/// `g` and `init`, at most one may stop the program.
+/// Postconditions: the result is the last accumulator of folding `g` over the elements of `xs` for
+/// which `p` holds, in order, or `init` when there is none. For each element `p` is called first,
+/// and `g` only when `p` holds; the filtered list is not made.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points, for the
+/// reason in [`fold_map`]: the original calls every `p` before `init` and the first `g`, and the
+/// fused form interleaves them, which is unobservable when they are quiet and at most one may stop.
+/// Deopt: the same refusals as [`fold_map`], with `List.filter` as the inner call.
+/// Measures: a filter followed by a fold (the filtered list's cons cells and its reverse pass).
+pub fn fold_filter(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let run = compose_all(mut m, core_fns, .FoldFilter)
+    emela.core.opt.fusion.LawRun { applied: run.applied, stats: emela.core.opt.Stats { fold_filter: run.applied, deopt: run.deopt } }
+}
+
+priv fn fuse_fold_filter(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries) -> Option<Outcome> {
+    let .Some(outer) = core_call(e, core_fns, .ListFold, 4, 4) else {
+        return .None
+    }
+    let .Some(filter) = core_call(outer.args[0], core_fns, .ListFilter, 3, 3) else {
+        return .None
+    }
+    if outer.fails || outer.suspends || filter.fails || filter.suspends || !is_value(filter.args[2]) {
+        return .Some(.Declined)
+    }
+    let a = filter.ty_args[0]
+    let b = outer.ty_args[1]
+    if outer.ty_args[0] != a {
+        return .Some(.Declined)
+    }
+    let step_ty = param_type(mut m, outer.f, 2, outer.ty_args)
+    if !pure_step(m, step_ty) {
+        return .Some(.Declined)
+    }
+    let p_summary = function_summary(m, filter.args[1], summaries)
+    let g_summary = function_summary(m, outer.args[2], summaries)
+    let .Some(p_summary) = p_summary else {
+        return .Some(.Declined)
+    }
+    let .Some(g_summary) = g_summary else {
+        return .Some(.Declined)
+    }
+    let moving = count(restless(p_summary)) + count(restless(g_summary)) + count(!emela.core.opt.analysis.effect.of_expr_in(m, outer.args[1], summaries).is_pure())
+    if !quiet(p_summary) || !quiet(g_summary) || moving > 1 {
+        return .Some(.Declined)
+    }
+    let bindings: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let p_step = step(mut m, filter.args[1], mut bindings)
+    let g_step = step(mut m, outer.args[2], mut bindings)
+    let .Some(p_step) = p_step else {
+        return .Some(.Declined)
+    }
+    let .Some(g_step) = g_step else {
+        return .Some(.Declined)
+    }
+    if !fn_shape(m, step_ty, [b, a], b) {
+        return .Some(.Declined)
+    }
+    let acc = m.local("acc", b)
+    let x = m.local("x", a)
+    let (params, ev) = composed_params(mut m, step_ty, [acc, x])
+    let body: emela.core.Expr = .If {
+        cond: p_step.call([.Var(x)], ev)
+        then: g_step.call([.Var(acc), .Var(x)], ev)
+        else_: .Var(acc)
+    }
+    let lambda: emela.core.Expr = .Lambda { params, ty: step_ty, body, suspends: false }
+    if nodes(lambda) > nodes(filter.args[1]) + nodes(outer.args[2]) + COMPOSE_OVERHEAD {
+        return .Some(.Declined)
+    }
+    let call: emela.core.Expr = .Call {
+        callee: .Direct { f: outer.f, ty_args: outer.ty_args.clone() }
+        args: [filter.args[0].clone(), outer.args[1].clone(), lambda, outer.args[3].clone()]
+        fails: false
+        suspends: false
+    }
+    .Some(.Rewritten(with_lets(bindings, call)))
+}
+
+/// Rewrites `List.filter(List.map(xs, f), p)` to one fold that maps each element and keeps it when
+/// `p` holds of the mapped value.
+///
+/// The equation is
+/// `List.filter(List.map(xs, f), p)` →
+/// `List.reverse(List.fold(xs, [], λacc, x. let y = f(x); if p(y) { [y, ..acc] } else { acc }))`.
+///
+/// Preconditions: the callee is the bundled core `List.filter` (`CoreFn.ListFilter`) with its
+/// three type arguments and three arguments, and its `xs` argument is a direct call of the bundled
+/// core `List.map` (`CoreFn.ListMap`) with its four type arguments and three arguments; neither
+/// call fails or suspends. `f` and `p` are a lambda literal or a reference to a top-level
+/// function, the fold's instantiated step type is pure, their bodies are `quiet`, and at most one
+/// of them is `restless`. The module has a non-suspending `List.fold` and a `List.reverse`.
+/// Postconditions: the result is the list of `f(x)` for each element `x` of `xs` for which
+/// `p(f(x))` holds, in the order of `xs`. For each element `f` is called first and then `p`; the
+/// mapped list is not made.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points, for the
+/// reason in [`map_map`].
+/// Deopt: the same refusals as [`filter_map`], with the two calls swapped.
+/// Measures: a map followed by a filter (the mapped list's cons cells and its reverse pass).
+pub fn map_filter(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let run = compose_all(mut m, core_fns, .MapFilter)
+    emela.core.opt.fusion.LawRun { applied: run.applied, stats: emela.core.opt.Stats { map_filter: run.applied, deopt: run.deopt } }
+}
+
+priv fn fuse_map_filter(mut m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries) -> Option<Outcome> {
+    let .Some(outer) = core_call(e, core_fns, .ListFilter, 3, 3) else {
+        return .None
+    }
+    let .Some(map) = core_call(outer.args[0], core_fns, .ListMap, 4, 3) else {
+        return .None
+    }
+    if outer.fails || outer.suspends || map.fails || map.suspends || !is_value(map.args[2]) {
+        return .Some(.Declined)
+    }
+    let a = map.ty_args[0]
+    let b = map.ty_args[1]
+    if outer.ty_args[0] != b {
+        return .Some(.Declined)
+    }
+    let .Some(fold) = core_fn(m, core_fns, .ListFold) else {
+        return .Some(.Declined)
+    }
+    let .Some(reverse) = core_fn(m, core_fns, .ListReverse) else {
+        return .Some(.Declined)
+    }
+    let list_b = m.list(b)
+    let fold_ty: Vec<emela.core.TypeId> = [a, list_b, outer.ty_args[1], outer.ty_args[2]]
+    let step_ty = param_type(mut m, fold, 2, fold_ty)
+    if !pure_step(m, step_ty) {
+        return .Some(.Declined)
+    }
+    let f_summary = function_summary(m, map.args[1], summaries)
+    let p_summary = function_summary(m, outer.args[1], summaries)
+    let .Some(f_summary) = f_summary else {
+        return .Some(.Declined)
+    }
+    let .Some(p_summary) = p_summary else {
+        return .Some(.Declined)
+    }
+    if !quiet(f_summary) || !quiet(p_summary) || (restless(f_summary) && restless(p_summary)) {
+        return .Some(.Declined)
+    }
+    let bindings: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let f_step = step(mut m, map.args[1], mut bindings)
+    let p_step = step(mut m, outer.args[1], mut bindings)
+    let .Some(f_step) = f_step else {
+        return .Some(.Declined)
+    }
+    let .Some(p_step) = p_step else {
+        return .Some(.Declined)
+    }
+    if !fn_shape(m, step_ty, [list_b, a], list_b) {
+        return .Some(.Declined)
+    }
+    let acc = m.local("acc", list_b)
+    let x = m.local("x", a)
+    let y = m.local("y", b)
+    let (params, ev) = composed_params(mut m, step_ty, [acc, x])
+    let keep: emela.core.Expr = .List { elem: b, elems: [.Var(y)], tail: .Some(.Var(acc)) }
+    let body: emela.core.Expr = .Let {
+        var: y
+        value: f_step.call([.Var(x)], ev)
+        body: .If { cond: p_step.call([.Var(y)], ev), then: keep, else_: .Var(acc) }
+    }
+    let lambda: emela.core.Expr = .Lambda { params, ty: step_ty, body, suspends: false }
+    if nodes(lambda) > nodes(map.args[1]) + nodes(outer.args[1]) + COMPOSE_OVERHEAD {
+        return .Some(.Declined)
+    }
+    let fold_call: emela.core.Expr = .Call {
+        callee: .Direct { f: fold, ty_args: fold_ty }
+        args: [map.args[0].clone(), .List { elem: b, elems: [], tail: .None }, lambda, outer.args[2].clone()]
+        fails: false
+        suspends: false
+    }
+    let reverse_call: emela.core.Expr = .Call { callee: .Direct { f: reverse, ty_args: [b] }, args: [fold_call], fails: false, suspends: false }
+    .Some(.Rewritten(with_lets(bindings, reverse_call)))
+}

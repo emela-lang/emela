@@ -1,0 +1,84 @@
+/// String builder fusion: a chain of `String.append` calls into one `concat`.
+///
+/// `String.append` copies both operands into a new String, so
+/// `String.append(String.append(a, b), c)` copies `a` and `b` once into an intermediate string
+/// and then copies that string and `c` again. The chain can be one `Expr.Concat` instead: the
+/// LIR lowering already builds a three-or-more-part interpolation as one `RuntimeOp::Concat`,
+/// whose runtime adds up the byte lengths, allocates one String and copies every part into it
+/// (the `from_core::concat` module of `emela-lir`).
+///
+/// The leaves of the append tree are collected left to right. An append evaluates its left
+/// operand before its right one, so the left-to-right order of the leaves is the evaluation order
+/// of the original expression, whatever the tree's association. The leaves are kept as
+/// `StrPart.Value` even when one is a string literal: the LIR's own normalization merges
+/// adjacent texts and drops empty ones for interpolation, and this law does not add or remove
+/// any other shortcut.
+///
+/// A chain of two leaves is left alone: one `String.append` already copies once and allocates
+/// once, and interpolation lowers two pieces to one append for the same reason.
+///
+/// This is the body of the registry entry `LawId.StringConcat`; the registry's flags, order and
+/// budget are in [[emela.core.opt.fusion]], and the contract text of the law is beside its entry
+/// in [[emela.core.opt.fusion.law]].
+namespace emela.core.opt.fusion.string
+
+/// Rewrites a chain of three or more `String.append` operands to one `Expr.Concat`.
+///
+/// Preconditions: every leaf of the append tree is a String and the tree has at least three
+/// leaves.
+/// Postconditions: the result is one `Expr.Concat` whose value parts are the leaves in
+/// left-to-right order; the intermediate appends and their strings are not made.
+/// Preserves: evaluation order, effects, failures, suspension points and drop points of the
+/// leaves, and the byte content of the result.
+/// Deopt: a single append and a two-leaf chain are left alone.
+/// Measures: `Stats.string_concat` and one String per site in the C allocation report.
+pub fn concat(mut m: emela.core.Module, _core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let changed: u32 = 0
+    emela.core.opt.each_body(mut m) { _, e => rewrite(mut e, mut changed) }
+    emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { string_concat: changed } }
+}
+
+/// Rewrites `e` if it is the root of a long enough append tree, then its children.
+///
+/// The rewrite is top-down: the outermost append tree is flattened in one step, so an inner
+/// append node is never counted separately. Recursing into the replacement reaches an append
+/// chain inside a leaf (for example inside a `let` body), which a second run would otherwise
+/// have to find, so the law is idempotent.
+priv fn rewrite(mut e: emela.core.Expr, mut changed: u32) {
+    if fuse(e) is .Some(fused) {
+        e = fused
+        changed += 1
+    }
+    e.for_each_child_mut { c => rewrite_child(mut c, mut changed) }
+}
+
+priv fn rewrite_child(mut e: emela.core.Expr, mut changed: u32) {
+    rewrite(mut e, mut changed)
+}
+
+/// The one concat for the append tree at `e`, or `.None` if `e` is not a long enough chain.
+priv fn fuse(e: emela.core.Expr) -> Option<emela.core.Expr> {
+    let leaves: Vec<emela.core.Expr> = []
+    flatten(e, mut leaves)
+    if leaves.len() < 3 {
+        return .None
+    }
+    let parts: Vec<emela.core.StrPart> = []
+    for leaf in move leaves {
+        parts.push(.Value(leaf, emela.core.TypeId.STRING))
+    }
+    .Some(.Concat(parts))
+}
+
+/// Collects the leaves of the `String.append` tree at `e`, in evaluation order.
+priv fn flatten(e: emela.core.Expr, mut leaves: Vec<emela.core.Expr>) {
+    if e is .Builtin { op: .StringAppend, ty_args, args } {
+        // The intrinsic takes no type arguments; a call of it always has exactly two arguments.
+        if ty_args.is_empty() && args.len() == 2 {
+            flatten(args[0], mut leaves)
+            flatten(args[1], mut leaves)
+            return
+        }
+    }
+    leaves.push(e.clone())
+}
