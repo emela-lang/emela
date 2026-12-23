@@ -1,0 +1,216 @@
+/// `WorkspaceEdit` and the document changes and resource operations it carries.
+namespace lsp
+
+/// A change across documents. `changes` maps a document URI to its edits and is written in the
+/// map's insertion order.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceEdit {
+    @std.Json(omit_empty: true) pub changes: Option<Map<str, Vec<TextEdit>>> = .None
+    @std.Json(omit_empty: true) pub document_changes: Option<DocumentChanges> = .None
+    @std.Json(omit_empty: true) pub change_annotations: Option<Map<str, ChangeAnnotation>> = .None
+}
+
+/// A workspace edit with only `changes`.
+pub fn WorkspaceEdit.from_changes(move changes: Map<str, Vec<TextEdit>>) -> WorkspaceEdit {
+    WorkspaceEdit { changes: .Some(changes) }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ChangeAnnotation {
+    pub label: str
+    @std.Json(omit_empty: true) pub needs_confirmation: Option<bool> = .None
+    @std.Json(omit_empty: true) pub description: Option<str> = .None
+}
+
+/// Edits to one document at a version. Each edit is a `TextEdit` or an `AnnotatedTextEdit`;
+/// reading prefers `TextEdit`, which drops an `annotationId`, as `lsp-types` does.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct TextDocumentEdit {
+    pub text_document: OptionalVersionedTextDocumentIdentifier
+    pub edits: Vec<OneOf<TextEdit, AnnotatedTextEdit>>
+}
+
+/// `documentChanges`: only text document edits, or edits mixed with resource operations.
+@derive(std.Eq, std.Show)
+pub enum DocumentChanges {
+    Edits(Vec<TextDocumentEdit>)
+    Operations(Vec<DocumentChangeOperation>)
+}
+
+impl std.Json for DocumentChanges {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Edits(v) => std.Json.to_json(v, mut out, mut at),
+            .Operations(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> DocumentChanges fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DocumentChanges fails { std.json.Bad } {
+        if try_from_json<Vec<TextDocumentEdit>>(bytes, mut at, depth) is .Some(v) {
+            return .Edits(v)
+        }
+        if try_from_json<Vec<DocumentChangeOperation>>(bytes, mut at, depth) is .Some(v) {
+            return .Operations(v)
+        }
+        fail no_variant(bytes, at, "lsp.DocumentChanges")
+    }
+    fn absent() -> DocumentChanges fails { std.json.Bad } {
+        fail missing("lsp.DocumentChanges")
+    }
+}
+
+/// One entry of `documentChanges` when resource operations are allowed.
+@derive(std.Eq, std.Show)
+pub enum DocumentChangeOperation {
+    Op(ResourceOp)
+    Edit(TextDocumentEdit)
+}
+
+impl std.Json for DocumentChangeOperation {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Op(op) => std.Json.to_json(op, mut out, mut at),
+            .Edit(e) => std.Json.to_json(e, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> DocumentChangeOperation fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DocumentChangeOperation fails { std.json.Bad } {
+        if try_from_json<ResourceOp>(bytes, mut at, depth) is .Some(op) {
+            return .Op(op)
+        }
+        if try_from_json<TextDocumentEdit>(bytes, mut at, depth) is .Some(e) {
+            return .Edit(e)
+        }
+        fail no_variant(bytes, at, "lsp.DocumentChangeOperation")
+    }
+    fn absent() -> DocumentChangeOperation fails { std.json.Bad } {
+        fail missing("lsp.DocumentChangeOperation")
+    }
+}
+
+/// A file operation, written as its fields with `"kind"` (`"create"`, `"rename"` or
+/// `"delete"`) first.
+@derive(std.Eq, std.Show)
+pub enum ResourceOp {
+    Create(CreateFile)
+    Rename(RenameFile)
+    Delete(DeleteFile)
+}
+
+impl std.Json for ResourceOp {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Create(c) => put_tagged(mut out, mut at, "kind", "create", std.json.encode<CreateFile>(c)),
+            .Rename(r) => put_tagged(mut out, mut at, "kind", "rename", std.json.encode<RenameFile>(r)),
+            .Delete(d) => put_tagged(mut out, mut at, "kind", "delete", std.json.encode<DeleteFile>(d)),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> ResourceOp fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ResourceOp fails { std.json.Bad } {
+        let start: u64 = std.json.skip_ws(bytes, at)
+        let kind: str = read_tag(bytes, start, "kind", "lsp.ResourceOp")?
+        let cur: u64 = start
+        if kind == "create" {
+            let c: CreateFile = std.Json.from_json_at(bytes, mut cur, depth)?
+            at = cur
+            return .Create(c)
+        }
+        if kind == "rename" {
+            let r: RenameFile = std.Json.from_json_at(bytes, mut cur, depth)?
+            at = cur
+            return .Rename(r)
+        }
+        if kind == "delete" {
+            let d: DeleteFile = std.Json.from_json_at(bytes, mut cur, depth)?
+            at = cur
+            return .Delete(d)
+        }
+        fail std.json.Bad { at: start, field: .Some("kind"), expected: "create, rename or delete", found: std.json.Token.Str }
+    }
+    fn absent() -> ResourceOp fails { std.json.Bad } {
+        fail missing("lsp.ResourceOp")
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct CreateFileOptions {
+    @std.Json(omit_empty: true) pub overwrite: Option<bool> = .None
+    @std.Json(omit_empty: true) pub ignore_if_exists: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CreateFile {
+    pub uri: str
+    @std.Json(omit_empty: true) pub options: Option<CreateFileOptions> = .None
+    @std.Json(omit_empty: true) pub annotation_id: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct RenameFileOptions {
+    @std.Json(omit_empty: true) pub overwrite: Option<bool> = .None
+    @std.Json(omit_empty: true) pub ignore_if_exists: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct RenameFile {
+    pub old_uri: str
+    pub new_uri: str
+    @std.Json(omit_empty: true) pub options: Option<RenameFileOptions> = .None
+    @std.Json(omit_empty: true) pub annotation_id: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DeleteFileOptions {
+    @std.Json(omit_empty: true) pub recursive: Option<bool> = .None
+    @std.Json(omit_empty: true) pub ignore_if_not_exists: Option<bool> = .None
+    @std.Json(omit_empty: true) pub annotation_id: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DeleteFile {
+    pub uri: str
+    @std.Json(omit_empty: true) pub options: Option<DeleteFileOptions> = .None
+}
+
+/// Writes the object `inner` (JSON text of an object) with `"key":"value"` as its first member.
+pub fn put_tagged(mut out: [u8], mut at: u64, key: str, value: str, inner: str) {
+    std.json.put(mut out, mut at, "{")
+    std.json.put_str(mut out, mut at, key)
+    std.json.put(mut out, mut at, ":")
+    std.json.put_str(mut out, mut at, value)
+    let body: view str = inner.trim_view()
+    if body.len() > 2 {
+        std.json.put(mut out, mut at, ",")
+        let rest: view str = body[1..]
+        std.json.put(mut out, mut at, rest)
+    } else {
+        std.json.put(mut out, mut at, "}")
+    }
+}
+
+/// Reads the string member `key` of the object at `start` without moving past the object.
+pub fn read_tag(bytes: [u8], start: u64, key: str, name: str) -> str fails { std.json.Bad } {
+    let end: u64 = start
+    std.json.skip_value(bytes, mut end)?
+    let c: std.json.Cursor = std.json.Cursor.new(bytes[start..end])
+    let tag: str = try {
+        c.field(key)?.as_str()?
+    } catch {
+        std.json.Bad { .. } => fail std.json.Bad { at: start, field: .Some(key.clone()), expected: name.clone(), found: std.json.Token.Missing },
+    }
+    tag
+}

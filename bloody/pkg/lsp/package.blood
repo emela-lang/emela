@@ -1,0 +1,8 @@
+/// Language Server Protocol 3.17: message types, base-protocol framing and a server loop.
+Package {
+    name: "lsp"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

@@ -1,0 +1,208 @@
+/// The base protocol: each body is preceded by headers and a blank line, and `Content-Length`
+/// gives its length in bytes.
+///
+/// Reading follows `lsp-server` 0.10. Every header line ends in `\r\n`; a line ending in a bare
+/// `\n` is malformed. A header is `Name: value` (split at the first `": "`), names are compared
+/// without regard to ASCII case, headers other than `Content-Length` (such as `Content-Type`) are
+/// ignored, a later `Content-Length` replaces an earlier one, and the body must be UTF-8. Input
+/// that ends between messages, or after complete header lines, is a clean end; input that ends
+/// inside a header line or a body is an error.
+namespace lsp
+
+/// Splits a byte stream into message bodies. Feed it bytes with `push` in chunks of any size and
+/// take bodies with `next`.
+pub struct Framer {
+    priv buf: std.bytes.Bytes
+}
+
+pub fn Framer.new() -> Framer {
+    Framer { buf: std.bytes.Bytes.new() }
+}
+
+/// Appends bytes read from the stream.
+pub fn Framer.push(mut f: Framer, bytes: [u8]) {
+    f.buf.push_bytes(bytes)
+}
+
+/// The number of bytes not yet taken as a body.
+pub fn Framer.buffered_len(f: Framer) -> u64 {
+    f.buf.len()
+}
+
+/// What the headers at the front of the buffer say.
+@derive(Copy)
+priv enum HeaderScan {
+    /// More bytes are needed before the headers end.
+    Incomplete
+    /// The headers end at `body_start` and announce a body of `length` bytes.
+    Complete { body_start: u64, length: u64 }
+}
+
+priv fn frame_error(move message: str) -> ProtocolError {
+    ProtocolError { message }
+}
+
+/// Parses the header lines at the front of `data`. Fails on the first malformed complete line.
+priv fn scan_headers(data: [u8]) -> HeaderScan fails { ProtocolError } {
+    let n: u64 = data.len()
+    let line_start: u64 = 0
+    let length: Option<u64> = .None
+    loop {
+        let nl: u64 = line_start
+        while nl < n && data[nl] != '\n' {
+            nl += 1
+        }
+        if nl >= n {
+            return .Incomplete
+        }
+        if nl == line_start || data[nl - 1] != '\r' {
+            let line: str = std.text.from_utf8_lossy(data[line_start..nl + 1])
+            fail frame_error("malformed header: ${std.json.encode<str>(line)}")
+        }
+        let end: u64 = nl - 1
+        if end == line_start {
+            let .Some(len) = length else {
+                fail frame_error("no Content-Length")
+            }
+            return .Complete { body_start: nl + 1, length: len }
+        }
+        let sep: u64 = find_colon_space(data, line_start, end)
+        if sep >= end {
+            let line: str = std.text.from_utf8_lossy(data[line_start..nl + 1])
+            fail frame_error("malformed header: ${std.json.encode<str>(line)}")
+        }
+        if std.bytes.eq_ignore_ascii_case(data, line_start, sep, "content-length") {
+            length = .Some(parse_length(data, sep + 2, end)?)
+        }
+        line_start = nl + 1
+    }
+}
+
+/// The offset of the first `": "` in `data[from..to]`, or `to`.
+priv fn find_colon_space(data: [u8], from: u64, to: u64) -> u64 {
+    let i: u64 = from
+    while i + 1 < to {
+        if data[i] == ':' && data[i + 1] == ' ' {
+            return i
+        }
+        i += 1
+    }
+    to
+}
+
+/// Parses a `Content-Length` value: decimal digits with an optional leading `+`, as Rust's
+/// `usize::from_str` accepts them.
+priv fn parse_length(data: [u8], from: u64, to: u64) -> u64 fails { ProtocolError } {
+    let i: u64 = from
+    if i < to && data[i] == '+' {
+        i += 1
+    }
+    if i >= to {
+        fail frame_error("invalid Content-Length")
+    }
+    let v: u64 = 0
+    while i < to {
+        let c: u8 = data[i]
+        if c < '0' || c > '9' {
+            fail frame_error("invalid Content-Length")
+        }
+        let digit: u64 = (c - '0').to_u64()
+        let next: u64 = try {
+            v.checked_mul(10)?.checked_add(digit)?
+        } catch {
+            std.Overflow { .. } => fail frame_error("invalid Content-Length"),
+        }
+        v = next
+        i += 1
+    }
+    v
+}
+
+/// Takes the next complete body, or `.None` when more bytes are needed. After a failure the
+/// buffer is dropped.
+pub fn Framer.next(mut f: Framer) -> Option<str> fails { ProtocolError } {
+    let scan: HeaderScan = try {
+        scan_headers(f.buf.view_of())?
+    } catch {
+        ProtocolError { message } => {
+            f.buf.clear()
+            fail ProtocolError { message }
+        },
+    }
+    match scan {
+        .Incomplete => .None,
+        .Complete { body_start, length } => {
+            if f.buf.len() - body_start < length {
+                return .None
+            }
+            let end: u64 = body_start + length
+            let body: str = try {
+                f.buf.to_str_range(body_start, end)?
+            } catch {
+                std.Malformed { .. } => {
+                    f.buf.clear()
+                    fail frame_error("the body is not UTF-8")
+                },
+            }
+            f.buf.consume(end)
+            .Some(body)
+        },
+    }
+}
+
+/// Whether a complete body is buffered, so `next` returns one without more input.
+pub fn Framer.has_frame(f: Framer) -> bool {
+    let scan: HeaderScan = try {
+        scan_headers(f.buf.view_of())?
+    } catch {
+        ProtocolError { .. } => return true,
+    }
+    match scan {
+        .Incomplete => false,
+        .Complete { body_start, length } => f.buf.len() - body_start >= length,
+    }
+}
+
+/// Checks the buffer when the stream ends: fails if it ends inside a header line or a body.
+pub fn Framer.finish(mut f: Framer) fails { ProtocolError } {
+    let data: [u8] = f.buf.view_of()
+    let n: u64 = data.len()
+    if n == 0 {
+        return
+    }
+    let ends_on_line: bool = n >= 2 && data[n - 2] == '\r' && data[n - 1] == '\n'
+    let scan: HeaderScan = try {
+        scan_headers(data)?
+    } catch {
+        ProtocolError { message } => {
+            f.buf.clear()
+            fail ProtocolError { message }
+        },
+    }
+    f.buf.clear()
+    match scan {
+        .Incomplete => {
+            if !ends_on_line {
+                fail frame_error("the input ends inside a header")
+            }
+        },
+        .Complete { .. } => fail frame_error("the input ends inside a body"),
+    }
+}
+
+/// Reads what standard input has into the buffer. Returns how many bytes came; 0 is the end of
+/// the input.
+pub fn Framer.read_stdin(mut f: Framer) -> u64 needs { std.sys.Stdio } fails { ProtocolError } {
+    try {
+        std.sys.Stdio.read_in(mut f.buf)?
+    } catch {
+        std.sys.IoError { .. } => fail frame_error("cannot read standard input"),
+    }
+}
+
+/// `body` with its header: `Content-Length: <bytes>\r\n\r\n<body>`.
+pub fn frame(body: str) -> str {
+    let out: str = "Content-Length: ${body.len()}\r\n\r\n"
+    out.push(body)
+    out
+}

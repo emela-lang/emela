@@ -1,0 +1,13 @@
+[package]
+name = "oracle"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+lsp-types = "=0.97.0"
+lsp-server = "=0.10.0"
+serde = "1"
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+
+[workspace]

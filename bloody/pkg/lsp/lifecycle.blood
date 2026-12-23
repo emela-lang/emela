@@ -1,0 +1,275 @@
+/// `initialize` and the client capabilities it carries.
+///
+/// The client capabilities that a server reads to decide what to send are typed. The rest of
+/// `textDocument` and `workspace` is kept as `Any`, which keeps the client's JSON as sent; decode
+/// it into your own type with `Any.decode` when you need it.
+namespace lsp
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct WorkspaceFolder {
+    pub uri: str
+    pub name: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ClientInfo {
+    pub name: str
+    @std.Json(omit_empty: true) pub version: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ServerInfo {
+    pub name: str
+    @std.Json(omit_empty: true) pub version: Option<str> = .None
+}
+
+/// The params of `initialize`. `process_id` and `root_uri` are written as `null` when absent.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct InitializeParams {
+    pub process_id: Option<u32> = .None
+    @std.Json(omit_empty: true) pub root_path: Option<str> = .None
+    pub root_uri: Option<str> = .None
+    @std.Json(omit_empty: true) pub initialization_options: Option<Any> = .None
+    pub capabilities: ClientCapabilities
+    @std.Json(omit_empty: true) pub trace: Option<TraceValue> = .None
+    @std.Json(omit_empty: true) pub workspace_folders: Option<Vec<WorkspaceFolder>> = .None
+    @std.Json(omit_empty: true) pub client_info: Option<ClientInfo> = .None
+    @std.Json(omit_empty: true) pub locale: Option<str> = .None
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+}
+
+/// The result of `initialize`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct InitializeResult {
+    pub capabilities: ServerCapabilities
+    @std.Json(omit_empty: true) pub server_info: Option<ServerInfo> = .None
+}
+
+/// The params of `initialized`, an empty object.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct InitializedParams {}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ClientCapabilities {
+    @std.Json(omit_empty: true) pub workspace: Option<WorkspaceClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub text_document: Option<TextDocumentClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub notebook_document: Option<Any> = .None
+    @std.Json(omit_empty: true) pub window: Option<WindowClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub general: Option<GeneralClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub experimental: Option<Any> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceClientCapabilities {
+    @std.Json(omit_empty: true) pub apply_edit: Option<bool> = .None
+    @std.Json(omit_empty: true) pub workspace_edit: Option<WorkspaceEditClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub did_change_configuration: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub did_change_watched_files: Option<DidChangeWatchedFilesClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub symbol: Option<Any> = .None
+    @std.Json(omit_empty: true) pub execute_command: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub workspace_folders: Option<bool> = .None
+    @std.Json(omit_empty: true) pub configuration: Option<bool> = .None
+    @std.Json(omit_empty: true) pub semantic_tokens: Option<SemanticTokensWorkspaceClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub code_lens: Option<RefreshSupportClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub file_operations: Option<Any> = .None
+    @std.Json(omit_empty: true) pub inline_value: Option<RefreshSupportClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub inlay_hint: Option<RefreshSupportClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub diagnostic: Option<RefreshSupportClientCapabilities> = .None
+}
+
+/// Whether the client lets the server ask it to refresh a feature (code lens, inline values,
+/// inlay hints, diagnostics).
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct RefreshSupportClientCapabilities {
+    @std.Json(omit_empty: true) pub refresh_support: Option<bool> = .None
+}
+
+/// `workspace.semanticTokens`, whose `refreshSupport` is written as `null` when absent.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct SemanticTokensWorkspaceClientCapabilities {
+    pub refresh_support: Option<bool> = .None
+}
+
+/// A resource operation a workspace edit may contain: written as `"create"`, `"rename"` or
+/// `"delete"`.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+pub enum ResourceOperationKind {
+    @std.Json(rename: "create") Create
+    @std.Json(rename: "rename") Rename
+    @std.Json(rename: "delete") Delete
+}
+
+/// What the client does when a workspace edit fails part way.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+pub enum FailureHandlingKind {
+    @std.Json(rename: "abort") Abort
+    @std.Json(rename: "transactional") Transactional
+    @std.Json(rename: "textOnlyTransactional") TextOnlyTransactional
+    @std.Json(rename: "undo") Undo
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceEditClientCapabilities {
+    @std.Json(omit_empty: true) pub document_changes: Option<bool> = .None
+    @std.Json(omit_empty: true) pub resource_operations: Option<Vec<ResourceOperationKind>> = .None
+    @std.Json(omit_empty: true) pub failure_handling: Option<FailureHandlingKind> = .None
+    @std.Json(omit_empty: true) pub normalizes_line_endings: Option<bool> = .None
+    @std.Json(omit_empty: true) pub change_annotation_support: Option<ChangeAnnotationWorkspaceEditClientCapabilities> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct ChangeAnnotationWorkspaceEditClientCapabilities {
+    @std.Json(omit_empty: true) pub groups_on_label: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct TextDocumentClientCapabilities {
+    @std.Json(omit_empty: true) pub synchronization: Option<TextDocumentSyncClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub completion: Option<Any> = .None
+    @std.Json(omit_empty: true) pub hover: Option<HoverClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub signature_help: Option<Any> = .None
+    @std.Json(omit_empty: true) pub references: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub document_highlight: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub document_symbol: Option<Any> = .None
+    @std.Json(omit_empty: true) pub formatting: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub range_formatting: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub on_type_formatting: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub declaration: Option<GotoCapability> = .None
+    @std.Json(omit_empty: true) pub definition: Option<GotoCapability> = .None
+    @std.Json(omit_empty: true) pub type_definition: Option<GotoCapability> = .None
+    @std.Json(omit_empty: true) pub implementation: Option<GotoCapability> = .None
+    @std.Json(omit_empty: true) pub code_action: Option<Any> = .None
+    @std.Json(omit_empty: true) pub code_lens: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub document_link: Option<DocumentLinkClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub color_provider: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub rename: Option<RenameClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub publish_diagnostics: Option<PublishDiagnosticsClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub folding_range: Option<Any> = .None
+    @std.Json(omit_empty: true) pub selection_range: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub linked_editing_range: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub call_hierarchy: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub semantic_tokens: Option<Any> = .None
+    @std.Json(omit_empty: true) pub moniker: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub type_hierarchy: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub inline_value: Option<DynamicRegistrationClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub inlay_hint: Option<Any> = .None
+    @std.Json(omit_empty: true) pub diagnostic: Option<Any> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct TextDocumentSyncClientCapabilities {
+    @std.Json(omit_empty: true) pub dynamic_registration: Option<bool> = .None
+    @std.Json(omit_empty: true) pub will_save: Option<bool> = .None
+    @std.Json(omit_empty: true) pub will_save_wait_until: Option<bool> = .None
+    @std.Json(omit_empty: true) pub did_save: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct HoverClientCapabilities {
+    @std.Json(omit_empty: true) pub dynamic_registration: Option<bool> = .None
+    @std.Json(omit_empty: true) pub content_format: Option<Vec<MarkupKind>> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct GotoCapability {
+    @std.Json(omit_empty: true) pub dynamic_registration: Option<bool> = .None
+    @std.Json(omit_empty: true) pub link_support: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentLinkClientCapabilities {
+    @std.Json(omit_empty: true) pub dynamic_registration: Option<bool> = .None
+    @std.Json(omit_empty: true) pub tooltip_support: Option<bool> = .None
+}
+
+/// How the client treats a `null` prepareRename result, written as its number.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+@std.Json(transparent)
+pub struct PrepareSupportDefaultBehavior {
+    pub value: i32
+}
+
+pub const PrepareSupportDefaultBehavior.IDENTIFIER: PrepareSupportDefaultBehavior = PrepareSupportDefaultBehavior { value: 1 }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct RenameClientCapabilities {
+    @std.Json(omit_empty: true) pub dynamic_registration: Option<bool> = .None
+    @std.Json(omit_empty: true) pub prepare_support: Option<bool> = .None
+    @std.Json(omit_empty: true) pub prepare_support_default_behavior: Option<PrepareSupportDefaultBehavior> = .None
+    @std.Json(omit_empty: true) pub honors_change_annotations: Option<bool> = .None
+}
+
+/// The tags a client supports. `lsp-types` also reads `true` and `false` here; this type reads
+/// only the object form.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DiagnosticTagSupport {
+    pub value_set: Vec<DiagnosticTag>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct PublishDiagnosticsClientCapabilities {
+    @std.Json(omit_empty: true) pub related_information: Option<bool> = .None
+    @std.Json(omit_empty: true) pub tag_support: Option<DiagnosticTagSupport> = .None
+    @std.Json(omit_empty: true) pub version_support: Option<bool> = .None
+    @std.Json(omit_empty: true) pub code_description_support: Option<bool> = .None
+    @std.Json(omit_empty: true) pub data_support: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WindowClientCapabilities {
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    @std.Json(omit_empty: true) pub show_message: Option<Any> = .None
+    @std.Json(omit_empty: true) pub show_document: Option<ShowDocumentClientCapabilities> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct ShowDocumentClientCapabilities {
+    pub support: bool
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct GeneralClientCapabilities {
+    @std.Json(omit_empty: true) pub regular_expressions: Option<RegularExpressionsClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub markdown: Option<MarkdownClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub stale_request_support: Option<StaleRequestSupportClientCapabilities> = .None
+    @std.Json(omit_empty: true) pub position_encodings: Option<Vec<PositionEncodingKind>> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct StaleRequestSupportClientCapabilities {
+    pub cancel: bool
+    pub retry_on_content_modified: Vec<str>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RegularExpressionsClientCapabilities {
+    pub engine: str
+    @std.Json(omit_empty: true) pub version: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct MarkdownClientCapabilities {
+    pub parser: str
+    @std.Json(omit_empty: true) pub version: Option<str> = .None
+    @std.Json(omit_empty: true) pub allowed_tags: Option<Vec<str>> = .None
+}

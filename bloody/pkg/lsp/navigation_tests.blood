@@ -1,0 +1,102 @@
+namespace lsp
+
+priv fn at(line: u32, character: u32) -> TextDocumentPositionParams {
+    TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, position: pos(line, character) }
+}
+
+priv fn doc() -> TextDocumentIdentifier {
+    TextDocumentIdentifier { uri: "file:///m.txt" }
+}
+
+test "hover params and results" {
+    assert_round_trip(HoverParams { text_document_position_params: at(2, 3) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":2,"character":3}}"#)?
+    assert_round_trip(HoverParams { text_document_position_params: at(2, 3), work_done_token: .Some(.Number(5)) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":2,"character":3},"workDoneToken":5}"#)?
+    let markup = Hover { contents: .Markup(MarkupContent { kind: .Markdown, value: "```demo\nInt\n```" }), range: .Some(rng(2, 1, 2, 4)) }
+    assert_round_trip(markup, r#"{"contents":{"kind":"markdown","value":"```demo\nInt\n```"},"range":{"start":{"line":2,"character":1},"end":{"line":2,"character":4}}}"#)?
+    assert_round_trip(Hover { contents: .Scalar(.String("s")) }, r#"{"contents":"s"}"#)?
+    let parts: Vec<MarkedString> = [.String("a"), .LanguageString(LanguageString { language: "demo", value: "b" })]
+    assert_round_trip(Hover { contents: .Array(parts) }, r#"{"contents":["a",{"language":"demo","value":"b"}]}"#)?
+}
+
+test "go to definition params and results" {
+    assert_round_trip(GotoDefinitionParams { text_document_position_params: at(0, 1), partial_result_token: .Some(.String("p")) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":0,"character":1},"partialResultToken":"p"}"#)?
+    let a = Location { uri: "file:///a.txt", range: rng(1, 0, 1, 3) }
+    assert_round_trip(GotoDefinitionResponse.Scalar(a.clone()), r#"{"uri":"file:///a.txt","range":{"start":{"line":1,"character":0},"end":{"line":1,"character":3}}}"#)?
+    let b = Location { uri: "file:///b.txt", range: rng(0, 0, 0, 1) }
+    assert_round_trip(GotoDefinitionResponse.Array([a, b]), r#"[{"uri":"file:///a.txt","range":{"start":{"line":1,"character":0},"end":{"line":1,"character":3}}},{"uri":"file:///b.txt","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#)?
+    assert_round_trip(GotoDefinitionResponse.Array([]), r#"[]"#)?
+    let link = LocationLink { target_uri: "file:///a.txt", target_range: rng(0, 0, 2, 0), target_selection_range: rng(0, 3, 0, 4) }
+    assert_round_trip(GotoDefinitionResponse.Link([link]), r#"[{"targetUri":"file:///a.txt","targetRange":{"start":{"line":0,"character":0},"end":{"line":2,"character":0}},"targetSelectionRange":{"start":{"line":0,"character":3},"end":{"line":0,"character":4}}}]"#)?
+}
+
+test "references and highlights" {
+    assert_round_trip(ReferenceParams { text_document_position: at(4, 2), context: ReferenceContext { include_declaration: true } }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":4,"character":2},"context":{"includeDeclaration":true}}"#)?
+    assert_round_trip(DocumentHighlightParams { text_document_position_params: at(1, 1) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":1,"character":1}}"#)?
+    let highlights: Vec<DocumentHighlight> = [
+        DocumentHighlight { range: rng(0, 4, 0, 5), kind: .Some(DocumentHighlightKind.TEXT) },
+        DocumentHighlight { range: rng(1, 0, 1, 1) },
+    ]
+    assert_round_trip(highlights, r#"[{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"kind":1},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}}}]"#)?
+}
+
+test "document symbols nest their children" {
+    assert_round_trip(DocumentSymbolParams { text_document: doc() }, r#"{"textDocument":{"uri":"file:///m.txt"}}"#)?
+    let circle = DocumentSymbol {
+        name: "Circle",
+        detail: .Some("d"),
+        kind: SymbolKind.ENUM_MEMBER,
+        tags: .Some([SymbolTag.DEPRECATED]),
+        deprecated: .Some(true),
+        range: rng(1, 2, 1, 8),
+        selection_range: rng(1, 2, 1, 8),
+    }
+    let shape = DocumentSymbol {
+        name: "Shape",
+        kind: SymbolKind.ENUM,
+        range: rng(0, 0, 3, 1),
+        selection_range: rng(0, 5, 0, 10),
+        children: .Some([circle]),
+    }
+    assert_round_trip(DocumentSymbolResponse.Nested([shape]), r#"[{"name":"Shape","kind":10,"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":1}},"selectionRange":{"start":{"line":0,"character":5},"end":{"line":0,"character":10}},"children":[{"name":"Circle","detail":"d","kind":22,"tags":[1],"deprecated":true,"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":8}},"selectionRange":{"start":{"line":1,"character":2},"end":{"line":1,"character":8}}}]}]"#)?
+    let main = SymbolInformation { name: "main", kind: SymbolKind.FUNCTION, location: Location { uri: "file:///m.txt", range: rng(0, 0, 0, 4) } }
+    assert_round_trip(DocumentSymbolResponse.Flat([main]), r#"[{"name":"main","kind":12,"location":{"uri":"file:///m.txt","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}}]"#)?
+}
+
+test "workspace symbols" {
+    assert_round_trip(WorkspaceSymbolParams { query: "ma" }, r#"{"query":"ma"}"#)?
+    let area = SymbolInformation {
+        name: "area",
+        kind: SymbolKind.METHOD,
+        location: Location { uri: "file:///m.txt", range: rng(5, 3, 5, 7) },
+        container_name: .Some("Shape"),
+    }
+    let found: Vec<SymbolInformation> = [area]
+    assert_round_trip(found, r#"[{"name":"area","kind":6,"location":{"uri":"file:///m.txt","range":{"start":{"line":5,"character":3},"end":{"line":5,"character":7}}},"containerName":"Shape"}]"#)?
+    let x = WorkspaceSymbol { name: "x", kind: SymbolKind.CONSTANT, location: .Right(WorkspaceLocation { uri: "file:///w" }), data: .Some(Any.from(3i32)) }
+    assert_round_trip(WorkspaceSymbolResponse.Nested([x]), r#"[{"name":"x","kind":14,"location":{"uri":"file:///w"},"data":3}]"#)?
+}
+
+test "document links" {
+    assert_round_trip(DocumentLinkParams { text_document: doc() }, r#"{"textDocument":{"uri":"file:///m.txt"}}"#)?
+    let links: Vec<DocumentLink> = [DocumentLink { range: rng(0, 11, 0, 20), target: .Some("file:///p/host.js") }]
+    assert_round_trip(links, r#"[{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":20}},"target":"file:///p/host.js"}]"#)?
+}
+
+test "folding ranges" {
+    assert_round_trip(FoldingRangeParams { text_document: doc() }, r#"{"textDocument":{"uri":"file:///m.txt"}}"#)?
+    let ranges: Vec<FoldingRange> = [
+        FoldingRange { start_line: 0, start_character: .Some(10), end_line: 3, end_character: .Some(1), kind: .Some(.Region) },
+        FoldingRange { start_line: 5, end_line: 6, kind: .Some(.Imports), collapsed_text: .Some("...") },
+        FoldingRange { start_line: 8, start_character: .Some(0), end_line: 9, end_character: .Some(2), kind: .Some(.Comment) },
+    ]
+    assert_round_trip(ranges, r#"[{"startLine":0,"startCharacter":10,"endLine":3,"endCharacter":1,"kind":"region"},{"startLine":5,"endLine":6,"kind":"imports","collapsedText":"..."},{"startLine":8,"startCharacter":0,"endLine":9,"endCharacter":2,"kind":"comment"}]"#)?
+}
+
+test "selection ranges nest their parents" {
+    assert_round_trip(SelectionRangeParams { text_document: doc(), positions: [pos(1, 2), pos(3, 4)] }, r#"{"textDocument":{"uri":"file:///m.txt"},"positions":[{"line":1,"character":2},{"line":3,"character":4}]}"#)?
+    let ranges: Vec<SelectionRange> = [
+        SelectionRange { range: rng(1, 2, 1, 3), parents: [rng(1, 0, 1, 9), rng(0, 0, 4, 0)] },
+        SelectionRange { range: rng(3, 4, 3, 5) },
+    ]
+    assert_round_trip(ranges, r#"[{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":3}},"parent":{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":9}},"parent":{"range":{"start":{"line":0,"character":0},"end":{"line":4,"character":0}}}}},{"range":{"start":{"line":3,"character":4},"end":{"line":3,"character":5}}}]"#)?
+}

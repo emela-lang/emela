@@ -1,0 +1,151 @@
+namespace lsp
+
+priv fn here(line: u32, character: u32) -> TextDocumentPositionParams {
+    TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, position: pos(line, character) }
+}
+
+test "completion params" {
+    let context = CompletionContext { trigger_kind: CompletionTriggerKind.TRIGGER_CHARACTER, trigger_character: .Some(".") }
+    assert_round_trip(CompletionParams { text_document_position: here(3, 7), context: .Some(context) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":3,"character":7},"context":{"triggerKind":2,"triggerCharacter":"."}}"#)?
+    assert_round_trip(CompletionParams { text_document_position: here(3, 7) }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":3,"character":7}}"#)?
+}
+
+test "completion items as a server builds them" {
+    let items: Vec<CompletionItem> = [
+        CompletionItem {
+            label: "twice",
+            kind: .Some(CompletionItemKind.FUNCTION),
+            detail: .Some("fn(Int) -> Int"),
+            documentation: .Some(.MarkupContent(MarkupContent { kind: .Markdown, value: "Doubles." })),
+            sort_text: .Some("00000"),
+        },
+        CompletionItem { label: "derive", kind: .Some(CompletionItemKind.KEYWORD), sort_text: .Some("00001"), insert_text: .Some("derive(") },
+    ]
+    assert_round_trip(CompletionResponse.Array(items), r#"[{"label":"twice","kind":3,"detail":"fn(Int) -> Int","documentation":{"kind":"markdown","value":"Doubles."},"sortText":"00000"},{"label":"derive","kind":14,"sortText":"00001","insertText":"derive("}]"#)?
+}
+
+test "completion item with every field" {
+    let item = CompletionItem {
+        label: "f",
+        label_details: .Some(CompletionItemLabelDetails { detail: .Some("(x)"), description: .Some("mod") }),
+        kind: .Some(CompletionItemKind.METHOD),
+        detail: .Some("d"),
+        documentation: .Some(.String("doc")),
+        deprecated: .Some(false),
+        preselect: .Some(true),
+        sort_text: .Some("a"),
+        filter_text: .Some("f"),
+        insert_text: .Some("f($1)"),
+        insert_text_format: .Some(InsertTextFormat.SNIPPET),
+        insert_text_mode: .Some(InsertTextMode.ADJUST_INDENTATION),
+        text_edit: .Some(.InsertAndReplace(InsertReplaceEdit { new_text: "f", insert: rng(0, 0, 0, 1), replace: rng(0, 0, 0, 2) })),
+        additional_text_edits: .Some([TextEdit { range: rng(0, 0, 0, 0), new_text: "use m\n" }]),
+        command: .Some(Command { title: "t", command: "c" }),
+        commit_characters: .Some(["("]),
+        data: .Some(Any.parse("{\"id\":1}")?),
+        tags: .Some([CompletionItemTag.DEPRECATED]),
+    }
+    assert_round_trip(item, r#"{"label":"f","labelDetails":{"detail":"(x)","description":"mod"},"kind":2,"detail":"d","documentation":"doc","deprecated":false,"preselect":true,"sortText":"a","filterText":"f","insertText":"f($1)","insertTextFormat":2,"insertTextMode":2,"textEdit":{"newText":"f","insert":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"replace":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}}},"additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use m\n"}],"command":{"title":"t","command":"c"},"commitCharacters":["("],"data":{"id":1},"tags":[1]}"#)?
+    let edit = CompletionItem { label: "g", text_edit: .Some(.Edit(TextEdit { range: rng(1, 1, 1, 2), new_text: "g" })) }
+    assert_round_trip(edit, r#"{"label":"g","textEdit":{"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":2}},"newText":"g"}}"#)?
+    let list = CompletionList { is_incomplete: true, items: [CompletionItem.new("x")] }
+    assert_round_trip(CompletionResponse.List(list), r#"{"isIncomplete":true,"items":[{"label":"x"}]}"#)?
+}
+
+test "signature help" {
+    let active = SignatureHelp { signatures: [SignatureInformation { label: "f()" }] }
+    let context = SignatureHelpContext { trigger_kind: SignatureHelpTriggerKind.INVOKED, is_retrigger: true, active_signature_help: .Some(active) }
+    assert_round_trip(SignatureHelpParams { context: .Some(context), text_document_position_params: here(0, 2) }, r#"{"context":{"triggerKind":1,"isRetrigger":true,"activeSignatureHelp":{"signatures":[{"label":"f()"}]}},"textDocument":{"uri":"file:///m.txt"},"position":{"line":0,"character":2}}"#)?
+    let params: Vec<ParameterInformation> = [
+        ParameterInformation { label: .LabelOffsets(9, 15) },
+        ParameterInformation { label: .LabelOffsets(17, 21) },
+    ]
+    let help = SignatureHelp {
+        signatures: [SignatureInformation {
+            label: "fn twice(n: Int, m: あ) -> Int",
+            documentation: .Some(.MarkupContent(MarkupContent { kind: .Markdown, value: "Doubles." })),
+            parameters: .Some(params),
+            active_parameter: .Some(1),
+        }],
+        active_signature: .Some(0),
+        active_parameter: .Some(1),
+    }
+    assert_round_trip(help, r#"{"signatures":[{"label":"fn twice(n: Int, m: あ) -> Int","documentation":{"kind":"markdown","value":"Doubles."},"parameters":[{"label":[9,15]},{"label":[17,21]}],"activeParameter":1}],"activeSignature":0,"activeParameter":1}"#)?
+    assert_round_trip(ParameterInformation { label: .Simple("n"), documentation: .Some(.String("count")) }, r#"{"label":"n","documentation":"count"}"#)?
+    assert_rejects<ParameterLabel>("[1,2,3]")
+}
+
+test "code action params" {
+    let context = CodeActionContext {
+        diagnostics: [Diagnostic.new(rng(0, 0, 0, 1), "d")],
+        only: .Some([CodeActionKind.QUICKFIX]),
+        trigger_kind: .Some(CodeActionTriggerKind.INVOKED),
+    }
+    let p = CodeActionParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, range: rng(0, 0, 0, 5), context }
+    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.txt"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"context":{"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"d"}],"only":["quickfix"],"triggerKind":1}}"#)?
+}
+
+test "code actions and commands" {
+    let diagnostic = Diagnostic {
+        range: rng(2, 2, 2, 7),
+        severity: .Some(DiagnosticSeverity.ERROR),
+        code: .Some(.String("E3001")),
+        source: .Some("demo"),
+        message: "m",
+    }
+    let changes: Map<str, Vec<TextEdit>> = Map.new()
+    changes.insert("file:///m.txt", [TextEdit { range: rng(3, 0, 3, 0), new_text: "  B => 0,\n" }])
+    let actions: Vec<CodeActionOrCommand> = [
+        .CodeAction(CodeAction {
+            title: "Add the missing arm",
+            kind: .Some(CodeActionKind.QUICKFIX),
+            diagnostics: .Some([diagnostic]),
+            edit: .Some(WorkspaceEdit.from_changes(changes)),
+        }),
+        .Command(Command { title: "Run", command: "demo.run", arguments: .Some([Any.from("x")]) }),
+        .CodeAction(CodeAction {
+            title: "t",
+            kind: .Some(CodeActionKind.REFACTOR_REWRITE),
+            command: .Some(Command { title: "c", command: "k" }),
+            is_preferred: .Some(true),
+            disabled: .Some(CodeActionDisabled { reason: "no" }),
+            data: .Some(Any.null()),
+        }),
+    ]
+    assert std.json.encode(actions) == r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"demo","message":"m"}],"edit":{"changes":{"file:///m.txt":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"demo.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"},"data":null}]"#
+    // A `null` data reads back as absent, as it does with lsp-types.
+    assert_reencodes<Vec<CodeActionOrCommand>>(r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"demo","message":"m"}],"edit":{"changes":{"file:///m.txt":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"demo.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"},"data":null}]"#, r#"[{"title":"Add the missing arm","kind":"quickfix","diagnostics":[{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":7}},"severity":1,"code":"E3001","source":"demo","message":"m"}],"edit":{"changes":{"file:///m.txt":[{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"newText":"  B => 0,\n"}]}}},{"title":"Run","command":"demo.run","arguments":["x"]},{"title":"t","kind":"refactor.rewrite","command":{"title":"c","command":"k"},"isPreferred":true,"disabled":{"reason":"no"}}]"#)?
+}
+
+test "formatting params keep unknown options in order" {
+    let options = FormattingOptions { tab_size: 4, insert_spaces: true }
+    let p = DocumentFormattingParams { text_document: TextDocumentIdentifier { uri: "file:///m.txt" }, options }
+    assert_round_trip(p, r#"{"textDocument":{"uri":"file:///m.txt"},"options":{"tabSize":4,"insertSpaces":true}}"#)?
+    let properties: Map<str, FormattingProperty> = Map.new()
+    properties.insert("demo.width", .Number(100))
+    let full = FormattingOptions {
+        tab_size: 2,
+        insert_spaces: false,
+        properties,
+        trim_trailing_whitespace: .Some(true),
+        insert_final_newline: .Some(false),
+        trim_final_newlines: .Some(true),
+    }
+    assert_round_trip(full, r#"{"tabSize":2,"insertSpaces":false,"demo.width":100,"trimTrailingWhitespace":true,"insertFinalNewline":false,"trimFinalNewlines":true}"#)?
+    assert_rejects<FormattingOptions>("{\"tabSize\":4,\"insertSpaces\":true,\"x\":[1]}")
+    assert_rejects<FormattingOptions>("{\"insertSpaces\":true}")
+    let range = DocumentRangeFormattingParams {
+        text_document: TextDocumentIdentifier { uri: "file:///m.txt" },
+        range: rng(1, 0, 2, 0),
+        options: FormattingOptions { tab_size: 4, insert_spaces: true },
+        work_done_token: .Some(.Number(1)),
+    }
+    assert_round_trip(range, r#"{"textDocument":{"uri":"file:///m.txt"},"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"options":{"tabSize":4,"insertSpaces":true},"workDoneToken":1}"#)?
+}
+
+test "rename and prepareRename" {
+    assert_round_trip(RenameParams { text_document_position: here(1, 4), new_name: "next" }, r#"{"textDocument":{"uri":"file:///m.txt"},"position":{"line":1,"character":4},"newName":"next"}"#)?
+    assert_round_trip(PrepareRenameResponse.Range(rng(1, 4, 1, 8)), r#"{"start":{"line":1,"character":4},"end":{"line":1,"character":8}}"#)?
+    assert_round_trip(PrepareRenameResponse.RangeWithPlaceholder { range: rng(1, 4, 1, 8), placeholder: "name" }, r#"{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":8}},"placeholder":"name"}"#)?
+    assert_round_trip(PrepareRenameResponse.DefaultBehavior { default_behavior: true }, r#"{"defaultBehavior":true}"#)?
+}

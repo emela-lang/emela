@@ -1,0 +1,155 @@
+/// Window messages, work done progress, cancellation and tracing.
+namespace lsp
+
+/// The kind of a shown or logged message, written as its number.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+@std.Json(transparent)
+pub struct MessageType {
+    pub value: i32
+}
+
+pub const MessageType.ERROR: MessageType = MessageType { value: 1 }
+pub const MessageType.WARNING: MessageType = MessageType { value: 2 }
+pub const MessageType.INFO: MessageType = MessageType { value: 3 }
+pub const MessageType.LOG: MessageType = MessageType { value: 4 }
+
+/// The params of `window/showMessage`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ShowMessageParams {
+    @std.Json(rename: "type") pub typ: MessageType
+    pub message: str
+}
+
+/// The params of `window/logMessage`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct LogMessageParams {
+    @std.Json(rename: "type") pub typ: MessageType
+    pub message: str
+}
+
+/// The params of `window/showDocument`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ShowDocumentParams {
+    pub uri: str
+    @std.Json(omit_empty: true) pub external: Option<bool> = .None
+    @std.Json(omit_empty: true) pub take_focus: Option<bool> = .None
+    @std.Json(omit_empty: true) pub selection: Option<Range> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct ShowDocumentResult {
+    pub success: bool
+}
+
+/// The params of `$/cancelRequest`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct CancelParams {
+    pub id: NumberOrString
+}
+
+/// How much the server traces: written as `"off"`, `"messages"` or `"verbose"`.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+pub enum TraceValue {
+    @std.Json(rename: "off") Off
+    @std.Json(rename: "messages") Messages
+    @std.Json(rename: "verbose") Verbose
+}
+
+/// The params of `$/setTrace`.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct SetTraceParams {
+    pub value: TraceValue
+}
+
+/// The params of `$/logTrace`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct LogTraceParams {
+    pub message: str
+    @std.Json(omit_empty: true) pub verbose: Option<str> = .None
+}
+
+/// The params of `window/workDoneProgress/create`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct WorkDoneProgressCreateParams {
+    pub token: NumberOrString
+}
+
+/// The params of `window/workDoneProgress/cancel`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct WorkDoneProgressCancelParams {
+    pub token: NumberOrString
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct WorkDoneProgressBegin {
+    pub title: str
+    @std.Json(omit_empty: true) pub cancellable: Option<bool> = .None
+    @std.Json(omit_empty: true) pub message: Option<str> = .None
+    @std.Json(omit_empty: true) pub percentage: Option<u32> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct WorkDoneProgressReport {
+    @std.Json(omit_empty: true) pub cancellable: Option<bool> = .None
+    @std.Json(omit_empty: true) pub message: Option<str> = .None
+    @std.Json(omit_empty: true) pub percentage: Option<u32> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct WorkDoneProgressEnd {
+    @std.Json(omit_empty: true) pub message: Option<str> = .None
+}
+
+/// A progress step, written as its fields with `"kind"` (`"begin"`, `"report"` or `"end"`)
+/// first.
+@derive(std.Eq, std.Show)
+pub enum WorkDoneProgress {
+    Begin(WorkDoneProgressBegin)
+    Report(WorkDoneProgressReport)
+    End(WorkDoneProgressEnd)
+}
+
+impl std.Json for WorkDoneProgress {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Begin(b) => put_tagged(mut out, mut at, "kind", "begin", std.json.encode<WorkDoneProgressBegin>(b)),
+            .Report(r) => put_tagged(mut out, mut at, "kind", "report", std.json.encode<WorkDoneProgressReport>(r)),
+            .End(e) => put_tagged(mut out, mut at, "kind", "end", std.json.encode<WorkDoneProgressEnd>(e)),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> WorkDoneProgress fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WorkDoneProgress fails { std.json.Bad } {
+        let start: u64 = std.json.skip_ws(bytes, at)
+        let kind: str = read_tag(bytes, start, "kind", "lsp.WorkDoneProgress")?
+        let cur: u64 = start
+        if kind == "begin" {
+            let b: WorkDoneProgressBegin = std.Json.from_json_at(bytes, mut cur, depth)?
+            at = cur
+            return .Begin(b)
+        }
+        if kind == "report" {
+            let r: WorkDoneProgressReport = std.Json.from_json_at(bytes, mut cur, depth)?
+            at = cur
+            return .Report(r)
+        }
+        if kind == "end" {
+            let e: WorkDoneProgressEnd = std.Json.from_json_at(bytes, mut cur, depth)?
+            at = cur
+            return .End(e)
+        }
+        fail std.json.Bad { at: start, field: .Some("kind"), expected: "begin, report or end", found: std.json.Token.Str }
+    }
+    fn absent() -> WorkDoneProgress fails { std.json.Bad } {
+        fail missing("lsp.WorkDoneProgress")
+    }
+}
+
+/// The params of `$/progress` for work done progress.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProgressParams {
+    pub token: NumberOrString
+    pub value: WorkDoneProgress
+}
