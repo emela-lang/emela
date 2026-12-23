@@ -27,6 +27,8 @@ pub struct LoopCtx {
 
 pub struct Emitter {
     pub out: str
+    /// The indentation of the next line, in levels of two spaces. Changed only by the
+    /// [[emela.codegen_js.emit.Block]] functions.
     pub indent: u64
     pub next_tmp: u32
     pub next_label: u32
@@ -132,13 +134,11 @@ pub fn emit_module(m: emela.core.Module, opts: emela.codegen_js.Options, extra_e
             params.push(local(m, p))
         }
         let init: str = if f.constant { "$$init" } else { "" }
-        e.line("${function_keyword(f.suspends)} $name$init(${std.text.join(params, ", ")}) {")
-        e.indent += 1
+        let body = e.open("${function_keyword(f.suspends)} $name$init(${std.text.join(params, ", ")}) {")
         e.generator = f.suspends
         e.stmt(m, f.body, .Return)
         e.generator = false
-        e.indent -= 1
-        e.line("}")
+        e.close(move body, "}")
         e.line("")
     }
 
@@ -291,6 +291,55 @@ pub fn Emitter.line(mut e: Emitter, s: str) {
     }
     e.out.push(s)
     e.out.push("\n")
+}
+
+/// A block whose lines are indented one level deeper than the lines around it.
+/// [[emela.codegen_js.emit.Emitter.open]] (or `indented`) returns one and
+/// [[emela.codegen_js.emit.Emitter.close]] (or `dedent`) consumes it. It is `linear`, so every block
+/// opened is closed exactly once on every path; the Rust emitter pairs `indent += 1` with
+/// `indent -= 1` by hand.
+pub linear struct Block {
+    /// The indentation of the lines around the block.
+    priv depth: u64
+}
+
+/// Indents the following lines one level deeper, until the block is given to `dedent`.
+pub fn Emitter.indented(mut e: Emitter) -> Block {
+    e.indent += 1
+    Block { depth: e.indent - 1 }
+}
+
+/// Ends the block: the following lines are indented as before it. Blocks end innermost first.
+pub fn Emitter.dedent(mut e: Emitter, move b: Block) {
+    let Block { depth } = b
+    assert e.indent == depth + 1
+    e.indent = depth
+}
+
+/// Writes `head` (`if (c) {`) and opens a block under it.
+pub fn Emitter.open(mut e: Emitter, head: str) -> Block {
+    e.line(head)
+    e.indented()
+}
+
+/// Writes `s` (`} else {`) at the indentation of the innermost block's head; the block stays open.
+pub fn Emitter.middle(mut e: Emitter, b: Block, s: str) requires e.indent == b.depth + 1 {
+    e.indent = b.depth
+    e.line(s)
+    e.indent = b.depth + 1
+}
+
+/// Ends the block and writes `tail` (`}`) at the indentation of its head.
+pub fn Emitter.close(mut e: Emitter, move b: Block, tail: str) {
+    e.dedent(move b)
+    e.line(tail)
+}
+
+/// `close` with `}`, when the block was opened.
+pub fn Emitter.close_if_open(mut e: Emitter, move opened: Option<Block>) {
+    if move opened is .Some(b) {
+        e.close(move b, "}")
+    }
 }
 
 /// The JS name of a top-level function.
@@ -729,19 +778,14 @@ pub fn Emitter.show_enum_fn(mut e: Emitter, m: emela.core.Module, id: emela.core
         params.push("$$a$i")
     }
     let name = e.show_enum(m, id)
-    e.line("function $name(${std.text.join(params, ", ")}) {")
+    let body = e.open("function $name(${std.text.join(params, ", ")}) {")
     if def.runtime_display() is .Some(text) {
-        e.line("  return ${js_string(text)};")
-        e.line("}")
+        e.line("return ${js_string(text)};")
+        e.close(move body, "}")
         return
     }
     e.show_params = .Some(def.params)
-    e.indent += 1
-    let switch = def.variants.len() > 1
-    if switch {
-        e.line("switch (v.$$tag) {")
-        e.indent += 1
-    }
+    let switch: Option<Block> = if def.variants.len() > 1 { .Some(e.open("switch (v.$$tag) {")) } else { .None }
     for k in 0..def.variants.len() {
         let variant = def.variants[k]
         let pieces = Pieces.new()
@@ -758,21 +802,19 @@ pub fn Emitter.show_enum_fn(mut e: Emitter, m: emela.core.Module, id: emela.core
             pieces.text(")")
         }
         let expr = pieces.concat()
-        if switch {
+        if switch.is_some() {
             e.line("case $k: return $expr;")
         } else {
             e.line("return $expr;")
         }
     }
-    if switch {
-        e.indent -= 1
-        e.line("}")
+    if move switch is .Some(cases) {
+        e.close(move cases, "}")
         let u = e.rt("$$unreachable")
         e.line("return $u();")
     }
     e.show_params = .None
-    e.indent -= 1
-    e.line("}")
+    e.close(move body, "}")
 }
 
 pub fn Emitter.binary(mut e: Emitter, m: emela.core.Module, op: emela.core.BinOp, ty: emela.core.OpTy, lhs: emela.core.Expr, rhs: emela.core.Expr) -> str {
@@ -790,11 +832,9 @@ pub fn Emitter.binary(mut e: Emitter, m: emela.core.Module, op: emela.core.BinOp
         let t = e.tmp()
         e.line("let $t = $a;")
         let cond: str = if op == .And { t.clone() } else { "!$t" }
-        e.line("if ($cond) {")
-        e.indent += 1
+        let rest = e.open("if ($cond) {")
         e.stmt(m, rhs, .Assign(t.clone()))
-        e.indent -= 1
-        e.line("}")
+        e.close(move rest, "}")
         return t
     }
     let last = last_complex([is_simple(lhs), is_simple(rhs)])
@@ -920,9 +960,9 @@ pub fn Emitter.lambda(mut e: Emitter, m: emela.core.Module, params: [emela.core.
 /// before the closing brace.
 pub fn Emitter.function_body(mut e: Emitter, m: emela.core.Module, body: emela.core.Expr) -> str {
     let outer = std.mem.replace(mut e.out, "")
-    e.indent += 1
+    let block = e.indented()
     e.stmt(m, body, .Return)
-    e.indent -= 1
+    e.dedent(move block)
     let inner = std.mem.replace(mut e.out, outer)
     for _ in 0..e.indent {
         inner.push("  ")
@@ -945,15 +985,11 @@ pub fn Emitter.stmt(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr, de
                 return
             }
             let c = e.value(m, cond)
-            e.line("if (${unparen(c)}) {")
-            e.indent += 1
+            let branches = e.open("if (${unparen(c)}) {")
             e.stmt(m, then, dest)
-            e.indent -= 1
-            e.line("} else {")
-            e.indent += 1
+            e.middle(branches, "} else {")
             e.stmt(m, else_, dest)
-            e.indent -= 1
-            e.line("}")
+            e.close(move branches, "}")
         }
         .Match { scrutinee, arms } => e.match_(m, scrutinee, arms, dest)
         .Call { callee, args, fails, suspends } => {
@@ -989,8 +1025,7 @@ pub fn Emitter.stmt(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr, de
                 e.line("let $flag = false;")
                 owned.push((vars[k], flag))
             }
-            e.line("$label: for (;;) {")
-            e.indent += 1
+            let iteration = e.open("$label: for (;;) {")
             for i in 0..vars.len() {
                 let name = local(m, vars[i])
                 e.line("const $name = ${cells[i]};")
@@ -1001,8 +1036,7 @@ pub fn Emitter.stmt(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr, de
             if dest is .Assign(_) {
                 e.line("break $label;")
             }
-            e.indent -= 1
-            e.line("}")
+            e.close(move iteration, "}")
         }
         .Recur(args) => {
             let vs = e.values_in_order(m, args)
@@ -1041,43 +1075,37 @@ pub fn Emitter.match_(mut e: Emitter, m: emela.core.Module, scrutinee: emela.cor
     // Unless the destination is return, wrap in a labeled block so the arms can break out.
     let label: Option<str> = match dest {
         .Return => .None
-        .Assign(_) => {
-            let l = e.label("m")
-            e.line("$l: {")
-            e.indent += 1
-            .Some(l)
-        }
+        .Assign(_) => .Some(e.label("m"))
+    }
+    let labeled: Option<Block> = match label {
+        .Some(l) => .Some(e.open("$l: {"))
+        .None => .None
     }
 
     let exhaustive = for arm in arms {
         let conds: Vec<str> = []
         let binds: Vec<(emela.core.Local, str)> = []
         pattern(m, arm.pat, s, mut conds, mut binds)
-        let opened: u64 = 0
-        if !conds.is_empty() {
-            e.line("if (${std.text.join(conds, " && ")}) {")
-            e.indent += 1
-            opened += 1
-        }
+        let matched: Option<Block> = if conds.is_empty() { .None } else { .Some(e.open("if (${std.text.join(conds, " && ")}) {")) }
         for b in binds {
             let name = local(m, b.0)
             e.line("const $name = ${b.1};")
         }
-        if arm.guard is .Some(g) {
-            let gv = e.value(m, g)
-            e.line("if (${unparen(gv)}) {")
-            e.indent += 1
-            opened += 1
+        let guarded: Option<Block> = match arm.guard {
+            .Some(g) => {
+                let gv = e.value(m, g)
+                .Some(e.open("if (${unparen(gv)}) {"))
+            }
+            .None => .None
         }
         e.stmt(m, arm.body, dest)
         if label is .Some(l) {
             e.line("break $l;")
         }
-        for _ in 0..opened {
-            e.indent -= 1
-            e.line("}")
-        }
-        if opened == 0 {
+        let irrefutable = matched.is_none() && guarded.is_none()
+        e.close_if_open(move guarded)
+        e.close_if_open(move matched)
+        if irrefutable {
             // Arms after an irrefutable arm are unreachable.
             break true
         }
@@ -1089,10 +1117,7 @@ pub fn Emitter.match_(mut e: Emitter, m: emela.core.Module, scrutinee: emela.cor
         e.line("$u();")
     }
 
-    if label.is_some() {
-        e.indent -= 1
-        e.line("}")
-    }
+    e.close_if_open(move labeled)
 }
 
 /// The conditions for `access` matching `p`, and the variables it binds. The conditions are

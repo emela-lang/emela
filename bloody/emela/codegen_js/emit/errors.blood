@@ -127,17 +127,14 @@ pub fn Emitter.escape(mut e: Emitter, m: emela.core.Module, body: emela.core.Exp
     e.line("let $cell;")
     let done = e.label("x")
     let caught = e.label("e")
-    e.line("$done: {")
-    e.indent += 1
+    let outer = e.open("$done: {")
 
-    e.line("$caught: {")
-    e.indent += 1
+    let target = e.open("$caught: {")
     e.fail_targets.push(.Escape { label: caught, cell: cell.clone() })
     e.stmt(m, body, .Assign(result.clone()))
     e.fail_targets.truncate(e.fail_targets.len() - 1)
     e.line("break $done;")
-    e.indent -= 1
-    e.line("}")
+    e.close(move target, "}")
 
     // The arms are outside the target expression, so failures in them go to the outer target.
     let error = e.tmp()
@@ -166,27 +163,22 @@ pub fn Emitter.escape(mut e: Emitter, m: emela.core.Module, body: emela.core.Exp
         if conds.len() == 1 && arm.guard.is_none() {
             total.push(ctor.enum_id)
         }
-        e.line("if (${std.text.join(conds, " && ")}) {")
-        e.indent += 1
+        let matched = e.open("if (${std.text.join(conds, " && ")}) {")
         for b in binds {
             let name = local(m, b.0)
             e.line("const $name = ${b.1};")
         }
-        let opened: u64 = 0
-        if arm.guard is .Some(g) {
-            let gv = e.value(m, g)
-            e.line("if (${unparen(gv)}) {")
-            e.indent += 1
-            opened += 1
+        let guarded: Option<Block> = match arm.guard {
+            .Some(g) => {
+                let gv = e.value(m, g)
+                .Some(e.open("if (${unparen(gv)}) {"))
+            }
+            .None => .None
         }
         e.stmt(m, arm.body, .Assign(result.clone()))
         e.line("break $done;")
-        for _ in 0..opened {
-            e.indent -= 1
-            e.line("}")
-        }
-        e.indent -= 1
-        e.line("}")
+        e.close_if_open(move guarded)
+        e.close(move matched, "}")
     } else {
         false
     }
@@ -197,8 +189,7 @@ pub fn Emitter.escape(mut e: Emitter, m: emela.core.Module, body: emela.core.Exp
         e.line(propagate)
     }
 
-    e.indent -= 1
-    e.line("}")
+    e.close(move outer, "}")
     if dest is .Return {
         e.line("return $result;")
     }
