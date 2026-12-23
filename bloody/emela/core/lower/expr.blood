@@ -1,0 +1,1000 @@
+/// Expressions, blocks and patterns, other than calls (`lower/call.blood`).
+///
+/// The HIR is read through the view `cx.hir`; a payload of an HIR node that is still needed after
+/// a call taking `mut cx` is copied out first (a view read through a field of `cx` counts as a
+/// borrow of all of `cx`).
+namespace emela.core.lower
+
+/// `use X` (spec 8.2, 8.3). The handler of the innermost `with` providing X in the same function,
+/// or else from the evidence table passed by the caller. For effects with type arguments, the type
+/// arguments must match too (spec 8.1).
+pub fn Lowerer.use_(mut cx: Lowerer, id: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let tags: Vec<emela.types.Tag> = match cx.types.exprs.get_view(id) {
+        .Some(.Cap(tags, _)) => tags.clone()
+        _ => return cx.unsupported("unresolved effect", span)
+    }
+    if tags.len() != 1 {
+        return cx.unsupported("`use` of several effects", span)
+    }
+    let key = cx.key_here(tags[0])
+    match cx.lookup_effect(key) {
+        .Some(e) => e
+        // Unreachable once type checking has checked R.
+        .None => cx.unsupported("`use` without a provided effect", span)
+    }
+}
+
+/// A lambda. If its type's R is not empty, it takes the evidence table as its last argument.
+///
+/// The handlers that the calls in the body need are passed by the side that calls the lambda; the
+/// enclosing `with`s do not provide them (`[effect.with]`, `[type.rules]`). The type checker keeps
+/// the R of a lambda's body in the lambda's type, so the table its caller passes holds them. A
+/// capability value the lambda captures is a local, and keeps referring to its handler.
+pub fn Lowerer.lambda(mut cx: Lowerer, id: emela.resolve.hir.ExprId, params: [emela.resolve.hir.Param], body: emela.resolve.hir.ExprId) -> emela.core.Expr {
+    let ps: Vec<emela.core.Local> = []
+    for p in params {
+        ps.push(cx.local(p.local))
+    }
+    let lambda_ty = cx.expr_ty(id)
+    let suspends = cx.ty_suspends(lambda_ty)
+    let ty = cx.ty(lambda_ty)
+    let bound = std.mem.take(mut cx.bound)
+    if !cx.ty_takes_ev(lambda_ty) {
+        let lowered = cx.expr(body)
+        cx.bound = bound
+        return .Lambda { params: ps, ty, body: lowered, suspends }
+    }
+    let p = cx.ev_local()
+    ps.push(p)
+    let lowered = cx.body_with_ev(p, body)
+    cx.bound = bound
+    .Lambda { params: ps, ty, body: lowered, suspends }
+}
+
+/// An operation on a capability value used as a value without calling it
+/// (`List.each(xs, log.info)`). Becomes a lambda that just calls it. The capability value is
+/// evaluated at the reference.
+///
+/// Through an effect alias or `(use E)` (`x.op`, `(use E).op`), the handler is looked up when the
+/// function value is called, in the table its caller passes (`[effect.use]`): the lambda is
+/// `|a| x.op(a)`.
+pub fn Lowerer.op_value(mut cx: Lowerer, id: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, op: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let tags: Vec<emela.types.Tag> = match cx.types.exprs.get_view(base) {
+        .Some(.Cap(tags, _)) => tags.clone()
+        _ => return cx.unsupported("effect operation", span)
+    }
+    let .Some(tag) = cx.op_tag(tags, op) else {
+        return cx.unsupported("effect operation", span)
+    }
+    let .Some(index) = cx.op_index(tag.def, op) else {
+        return cx.unsupported("effect operation", span)
+    }
+    let key = cx.key_here(tag)
+    let effect_id = cx.effect_id(key)
+    let effect_id = cx.module.handler_effect(effect_id)
+    let fails = cx.callee_fails(id)
+    let suspends = cx.module.effects[effect_id.index()].ops[index].suspend
+    let op_ty = cx.expr_ty(id)
+    let (param_tys, needs_ev): (Vec<emela.types.Ty>, bool) = match op_ty {
+        .Fn(f) => (f.view().params.clone(), cx.row_needs_ev(f.view().uses))
+        _ => {
+            // An operation reference has a function type.
+            assert false
+            ([], false)
+        }
+    }
+    let param_ids: Vec<emela.core.TypeId> = []
+    for t in param_tys {
+        param_ids.push(cx.ty(t))
+    }
+    let ty = cx.ty(op_ty)
+    let ev: Option<emela.core.Local> = if needs_ev { .Some(cx.ev_local()) } else { .None }
+    let at_call = ev.is_some() && cx.hir.alias_uses.contains(base)
+    let value = if at_call {
+        let outer = cx.ev
+        let bound = std.mem.take(mut cx.bound)
+        cx.ev = ev
+        let v = cx.expr(base)
+        cx.ev = outer
+        cx.bound = bound
+        v
+    } else {
+        cx.expr(base)
+    }
+    let .Some(table) = cx.cap_table(value, tags, op) else {
+        // The operation's effect is one of the capability's.
+        assert false
+        return emela.core.Expr.unit()
+    }
+    let (handler, _) = table
+    let h_ty = cx.module.handler(effect_id)
+    let h = cx.module.local("h", h_ty)
+    // start of TaskGroup and Spawn wraps the task function, as at a call (`fiber.blood`).
+    if cx.is_start_op(tag.def, op) {
+        let start_ty = cx.expr_ty(id)
+        let .Some(fork) = cx.start_call(.Var(h), tag, start_ty, id) else {
+            return cx.unsupported("start", span)
+        }
+        let x_ty = param_ids.get_cloned(0) ?? emela.core.TypeId.UNIT
+        let x = cx.module.local("x", x_ty)
+        // The evidence table, if the type takes one, is used only to look up the handler:
+        // operation calls take no table (`Callee.Op`).
+        let params: Vec<emela.core.Local> = [x]
+        if ev is .Some(e) {
+            params.push(e)
+        }
+        let lambda: emela.core.Expr = .Lambda { params, ty, body: fork.apply([.Var(x)]), suspends: false }
+        return bind_op_handler(lambda, handler, h, at_call)
+    }
+    let params: Vec<emela.core.Local> = []
+    for t in param_ids {
+        params.push(cx.module.local("x", t))
+    }
+    let args: Vec<emela.core.Expr> = []
+    for l in params {
+        args.push(.Var(l))
+    }
+    if ev is .Some(e) {
+        params.push(e)
+    }
+    let ty_args = cx.op_ty_args(effect_id, index, id)
+    let call: emela.core.Expr = .Call { callee: .Op { handler: .Var(h), effect: effect_id, op: index, ty_args }, args, fails, suspends }
+    let body = cx.builtin_direct(call)
+    let lambda: emela.core.Expr = .Lambda { params, ty, body, suspends }
+    bind_op_handler(lambda, handler, h, at_call)
+}
+
+/// Binds the handler `h` of [[emela.core.lower.Lowerer.op_value]] inside the lambda when it is
+/// looked up at the call, and outside it otherwise (the Rust closure `bind`).
+priv fn bind_op_handler(move lambda: emela.core.Expr, move handler: emela.core.Expr, h: emela.core.Local, at_call: bool) -> emela.core.Expr {
+    if !at_call {
+        return .Let { var: h, value: handler, body: lambda }
+    }
+    match move lambda {
+        .Lambda { params, ty, body, suspends } => .Lambda { params, ty, body: .Let { var: h, value: handler, body }, suspends }
+        other => .Let { var: h, value: handler, body: other }
+    }
+}
+
+/// The capability of the handler whose operation body or release is being lowered: the value that
+/// the function of the handler makes from the state.
+pub fn Lowerer.self_capability(mut cx: Lowerer) -> Option<emela.core.Expr> {
+    let .Some(cap) = cx.self_cap else {
+        return .None
+    }
+    let (def, state, ev) = cap
+    let args: Vec<emela.core.Expr> = []
+    if state is .Some(s) {
+        args.push(.Var(s))
+    }
+    if ev is .Some(e) {
+        args.push(.Var(e))
+    }
+    let f = cx.fn_id(def, 0)
+    .Some(.Call { callee: .Direct { f, ty_args: [] }, args, fails: false, suspends: false })
+}
+
+/// A capability passed as fewer effects (`[effect.use]`): the handlers of `wanted`, taken from the
+/// tuple `value` holds. The other handlers are dropped, so the operations of the other effects
+/// cannot be reached through the result.
+pub fn Lowerer.narrow(mut cx: Lowerer, id: emela.resolve.hir.ExprId, move value: emela.core.Expr, wanted: [emela.types.Tag]) -> emela.core.Expr {
+    let have: Vec<emela.types.Tag> = match cx.types.exprs.get_view(id) {
+        .Some(.Cap(have, _)) => have.clone()
+        _ => return value
+    }
+    let n = have.len()
+    let picks: Vec<(u64, emela.core.TypeId)> = []
+    for w in wanted {
+        let found: Option<u64> = .None
+        for k in 0..have.len() {
+            if found.is_none() && have[k].def == w.def {
+                found = .Some(k)
+            }
+        }
+        let .Some(k) = found else {
+            let at = cx.hir.expr(id).span
+            return cx.unsupported("narrowing a capability", at)
+        }
+        let key = cx.key_here(have[k])
+        let effect = cx.effect_id(key)
+        let effect = cx.module.handler_effect(effect)
+        let h_ty = cx.module.handler(effect)
+        picks.push((k, h_ty))
+    }
+    if picks.len() == 1 {
+        let (k, ty) = picks[0]
+        return tuple_project(value, k, n, ty, mut cx.module)
+    }
+    let all_ty = cx.ty(emela.types.Ty.Cap(have, emela.types.Row.empty()))
+    let all = cx.module.local("cap", all_ty)
+    let elems: Vec<emela.core.Expr> = []
+    for pick in picks {
+        elems.push(tuple_get(all, pick.0, n, pick.1, mut cx.module))
+    }
+    .Let { var: all, value, body: .Tuple(elems) }
+}
+
+pub fn Lowerer.expr_kind(mut cx: Lowerer, id: emela.resolve.hir.ExprId) -> emela.core.Expr {
+    let span = cx.hir.expr(id).span
+    match cx.hir.expr(id).kind {
+        .Lit(lit) => {
+            let lit = lit.clone()
+            cx.lit(id, lit)
+        }
+        .Path(res) => cx.path(id, res, span)
+        .Call { callee, args } => {
+            let written: Vec<emela.resolve.hir.ExprId> = []
+            // A method call `x.f(a)` is `M.f(x, a)` (`[type.rules]`).
+            if cx.hir.expr(callee).kind is .Field { base, .. } && cx.types.methods.contains(callee) {
+                written.push(base)
+            }
+            for a in args {
+                written.push(a.value)
+            }
+            cx.call(id, callee, written)
+        }
+        .Binary { op, lhs, rhs } if op == .Pipe => {
+            // `x |> f(a)` is `f(x, a)`, and `x |> f` is `f(x)` (spec 6.7).
+            let written: Vec<emela.resolve.hir.ExprId> = [lhs]
+            let callee = rhs
+            if cx.hir.expr(rhs).kind is .Call { callee: c, args } {
+                callee = c
+                for a in args {
+                    written.push(a.value)
+                }
+            }
+            cx.call(id, callee, written)
+        }
+        .Binary { op, lhs, rhs } => cx.binary(op, lhs, rhs, span)
+        .Unary { op, operand } => {
+            let (un, ty): (emela.core.UnOp, Option<emela.core.OpTy>) = match op {
+                .Neg => (.Neg, cx.op_ty(operand))
+                .Not => (.Not, .Some(.Bool))
+            }
+            let .Some(ty) = ty else {
+                return cx.unsupported("negation of this type", span)
+            }
+            let lowered = cx.expr(operand)
+            .Unary { op: un, ty, operand: lowered }
+        }
+        .Unit => .Lit(.Unit)
+        .Tuple(es) => {
+            let es = es.clone()
+            let out: Vec<emela.core.Expr> = []
+            for e in es {
+                out.push(cx.expr(e))
+            }
+            .Tuple(out)
+        }
+        .List { elems, rest } => {
+            let elems = elems.clone()
+            let rest = rest
+            let list_ty = cx.expr_ty(id)
+            let elem = match list_ty {
+                .List(t) => cx.ty(t.view())
+                _ => {
+                    // A list expression has a list type.
+                    assert false
+                    emela.core.TypeId.UNIT
+                }
+            }
+            let out: Vec<emela.core.Expr> = []
+            for e in elems {
+                out.push(cx.expr(e))
+            }
+            let tail: Option<emela.core.Expr> = match rest {
+                .Some(r) => .Some(cx.expr(r))
+                .None => .None
+            }
+            .List { elem, elems: out, tail }
+        }
+        .Block(block) => {
+            let block = block.clone()
+            cx.block(block)
+        }
+        .If { cond, then_branch, else_branch } => {
+            let c = cx.expr(cond)
+            let t = cx.expr(then_branch)
+            let e: emela.core.Expr = match else_branch {
+                .Some(b) => cx.expr(b)
+                .None => .Lit(.Unit)
+            }
+            .If { cond: c, then: t, else_: e }
+        }
+        .Missing => cx.unsupported("missing expression", span)
+        .Interpolated(parts) => {
+            let parts = parts.clone()
+            cx.interpolated(parts)
+        }
+        .Field { base, .. } => cx.field(id, base, span)
+        .Match { scrutinee, arms } => {
+            let arms = arms.clone()
+            let s = cx.expr(scrutinee)
+            let out: Vec<emela.core.Arm> = []
+            for arm in arms {
+                out.push(cx.arm(arm))
+            }
+            .Match { scrutinee: s, arms: out }
+        }
+        .Lambda { params, body } => {
+            let params = params.clone()
+            cx.lambda(id, params, body)
+        }
+        .Assert(cond) => {
+            let location = cx.location(span)
+            let assertion = cx.assert(cond)
+            emela.core.Assert.at(assertion, location)
+        }
+        .Update { ctor, fields, base } => {
+            let fields = fields.clone()
+            cx.update(id, ctor, fields, base, span)
+        }
+        .Escape { expr, arms } => {
+            let arms = arms.clone()
+            let body = cx.expr(expr)
+            let out: Vec<emela.core.Arm> = []
+            for arm in arms {
+                out.push(cx.arm(arm))
+            }
+            .Escape { body, arms: out }
+        }
+        .Fail(inner) => {
+            let inner_ty = cx.expr_ty(inner)
+            match inner_ty {
+                .Named(con, _) => {
+                    let def = cx.types.ty_table.def(con)
+                    cx.note_failure_shown(.Some(def))
+                }
+                _ => {
+                    let _ = cx.prelude_trait_fn_id("Show", "show")
+                }
+            }
+            .Fail(cx.expr(inner))
+        }
+        .Divert(operand) => cx.divert(operand, span)
+        .Rejoin { expr, error } => cx.rejoin(expr, error, span)
+        .Use { .. } => cx.use_(id, span)
+        .With { handlers, body } => {
+            let handlers = handlers.clone()
+            cx.with(id, handlers, body, span)
+        }
+    }
+}
+
+/// An error reaching the entry is shown by its Show, through the impls if any are written
+/// (monomorphization's `error_display`, spec 14.3), so failing with the error `def` needs
+/// `Show.show` when it has one.
+pub fn Lowerer.note_failure_shown(mut cx: Lowerer, def: Option<emela.resolve.hir.DefId>) {
+    let shown = match def {
+        .None => true
+        .Some(d) => match cx.hir.prelude_def("Show") {
+            .Some(show) => cx.types.traits.impl_of(show, d).is_some() || cx.types.traits.derived(show, d).is_some()
+            .None => false
+        }
+    }
+    if shown {
+        let _ = cx.prelude_trait_fn_id("Show", "show")
+    }
+}
+
+pub fn Lowerer.lit(mut cx: Lowerer, id: emela.resolve.hir.ExprId, lit: emela.resolve.hir.Literal) -> emela.core.Expr {
+    let ty = cx.expr_ty(id)
+    .Lit(cx.lit_value(ty, lit))
+}
+
+/// The integer type decides an integer's width. The range was checked by the type checker
+/// (E3004), so the low bits of the value are the value (the Rust `n as i64` and so on truncate
+/// the same way).
+pub fn Lowerer.lit_value(cx: Lowerer, ty: emela.types.Ty, lit: emela.resolve.hir.Literal) -> emela.core.Lit {
+    match lit {
+        .Int(text) => {
+            let .Some(n) = emela.resolve.hir.int_literal_value(text) else {
+                // An integer whose range the type checker checked.
+                assert false
+                return .Int(0)
+            }
+            match ty {
+                .Prim(.Int64) => .Int64(n.lo.to_i64())
+                .Prim(.UInt8) => .UInt8((n.lo & 255).to_u8())
+                .Prim(.UInt) => .UInt((n.lo & 4294967295).to_u32())
+                .Prim(.UInt64) => .UInt64(n.lo)
+                _ => .Int(low_i32(n.lo))
+            }
+        }
+        .Float(text) => {
+            let .Some(value) = (try std.num.parse_f64(text)).ok() else {
+                // A float checked by the lexer.
+                assert false
+                return .Float(0.0)
+            }
+            .Float(value)
+        }
+        .String(s) => .String(s.clone())
+    }
+}
+
+/// The low 32 bits of `bits` as a two's complement `i32` (the Rust `n as i32`).
+priv fn low_i32(bits: u64) -> i32 {
+    let low = bits & 4294967295
+    if low >= 2147483648 {
+        (low.to_i64() - 4294967296).to_i32()
+    } else {
+        low.to_i32()
+    }
+}
+
+/// A name reference outside a call (a reference as a value).
+pub fn Lowerer.path(mut cx: Lowerer, id: emela.resolve.hir.ExprId, res: emela.resolve.hir.Res, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    if cx.types.self_caps.contains(id) && cx.self_capability() is .Some(value) {
+        return value
+    }
+    let def = match res {
+        .Local(l) => {
+            // `self` of a stateless handler has no value (the function building the handler
+            // value does not take one).
+            if cx.hir.local(l).kind == .SelfParam && !cx.locals.contains(l) {
+                return .Lit(.Unit)
+            }
+            return match cx.lifted(res) {
+                .Some(lifted) => cx.lifted_value(id, lifted)
+                .None => .Var(cx.local(l))
+            }
+        }
+        .Def(def) => def
+        .Err => return cx.unsupported("unresolved name", span)
+    }
+    if Option<emela.resolve.hir.DefId>.Some(def) == cx.true_def {
+        return .Lit(.Bool(true))
+    }
+    if Option<emela.resolve.hir.DefId>.Some(def) == cx.false_def {
+        return .Lit(.Bool(false))
+    }
+    match cx.path_kind(def) {
+        // A generic fn with effects with type arguments in its R must add keys at every call, so
+        // it is wrapped.
+        .Wrapped => cx.wrap_in_lambda(id, span)
+        .FnValue => cx.fn_value(def, id)
+        .Ctor => {
+            let ctor_without_fields: Option<emela.core.CtorRef> = match cx.ctors.get(def) {
+                .Some(ctor) => if cx.module.variant(ctor).fields.is_empty() { .Some(ctor) } else { .None }
+                .None => .None
+            }
+            match ctor_without_fields {
+                .Some(ctor) => {
+                    let ty_args = cx.ty_args(def, id)
+                    .Ctor { ctor, ty_args, args: [] }
+                }
+                // Constructors with fields are not IR values, so they are wrapped in a lambda.
+                .None => cx.wrap_in_lambda(id, span)
+            }
+        }
+        // A const's value cannot fail (spec 5.6).
+        .Const => {
+            let f = cx.fn_id(def, 0)
+            let ty_args = cx.ty_args(def, id)
+            .Call { callee: .Direct { f, ty_args }, args: [], fails: false, suspends: false }
+        }
+        .Other => cx.unsupported("reference to this kind of definition", span)
+    }
+}
+
+/// How [[emela.core.lower.Lowerer.path]] lowers a reference to a definition (the arms of the
+/// Rust `match self.hir.item(def)`, decided before anything is lowered).
+@derive(Copy)
+priv enum PathKind {
+    /// Wrapped in a lambda that calls it.
+    Wrapped
+    /// `Expr.Fn`.
+    FnValue
+    /// A constructor or an error.
+    Ctor
+    Const
+    Other
+}
+
+priv fn Lowerer.path_kind(cx: Lowerer, def: emela.resolve.hir.DefId) -> PathKind {
+    let is_trait_fn = cx.hir.def(def).kind == .TraitFn
+    match cx.hir.item(def) {
+        .Some(.Fn(f)) if f.body.is_some() && cx.has_generic_tags(def) => .Wrapped
+        .Some(.Fn(f)) if f.body.is_some() => .FnValue
+        // Builtins are not IR values, so they are wrapped in a lambda.
+        .Some(.Fn(f)) if f.is_intrinsic => .Wrapped
+        .Some(.Fn(_)) => .FnValue
+        _ if is_trait_fn => if cx.has_generic_tags(def) { .Wrapped } else { .FnValue }
+        .Some(.Ctor(_)) | .Some(.Error(_)) => .Ctor
+        .Some(.Const(_)) => .Const
+        _ => .Other
+    }
+}
+
+/// The fn `def` referenced by `expr` as a value. Function values always take the evidence table
+/// (`ty_takes_ev`); monomorphization references a copy that does not through an entry that takes
+/// it (`Mono.ev_entry`).
+pub fn Lowerer.fn_value(mut cx: Lowerer, def: emela.resolve.hir.DefId, expr: emela.resolve.hir.ExprId) -> emela.core.Expr {
+    let f = cx.fn_ref(def, expr)
+    let ty_args = cx.ty_args(def, expr)
+    .Fn { f, ty_args }
+}
+
+pub fn Lowerer.binary(mut cx: Lowerer, op: emela.resolve.hir.BinaryOp, lhs: emela.resolve.hir.ExprId, rhs: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let operand = cx.op_ty(lhs)
+    let (bin, ty): (emela.core.BinOp, Option<emela.core.OpTy>) = match op {
+        .Add => (.Add, operand)
+        .Sub => (.Sub, operand)
+        .Mul => (.Mul, operand)
+        .Div => (.Div, operand)
+        .Rem => (.Rem, operand)
+        // Equality of other values goes through Eq: monomorphization compares by structure where
+        // Eq gives the same, and calls `Eq.eq` otherwise (spec 10.3, 10.6).
+        .Eq => (.Eq, .Some(cx.eq_op_ty(operand)))
+        .Ne => (.Ne, .Some(cx.eq_op_ty(operand)))
+        // Ordering of other values is `Ord.compare` (spec 10.3).
+        .Lt | .Le | .Gt | .Ge if operand.is_none() => {
+            let lhs_ty = cx.expr_ty(lhs)
+            let ty = cx.ty(lhs_ty)
+            let a = cx.expr(lhs)
+            let b = cx.expr(rhs)
+            return cx.compare(op, ty, a, b, span)
+        }
+        .Lt => (.Lt, operand)
+        .Le => (.Le, operand)
+        .Gt => (.Gt, operand)
+        .Ge => (.Ge, operand)
+        .And => (.And, .Some(.Bool))
+        .Or => (.Or, .Some(.Bool))
+        .Pipe => {
+            // A pipe is lowered as a call.
+            assert false
+            (.Add, .None)
+        }
+    }
+    let .Some(ty) = ty else {
+        return cx.unsupported("this operator on this type", span)
+    }
+    let l = cx.expr(lhs)
+    let r = cx.expr(rhs)
+    .Binary { op: bin, ty, lhs: l, rhs: r }
+}
+
+/// The operand type of `==` on values whose primitive operand type is `operand`:
+/// `OpTy.Structural` if not primitive, and then `Eq.eq` is lowered for monomorphization.
+pub fn Lowerer.eq_op_ty(mut cx: Lowerer, operand: Option<emela.core.OpTy>) -> emela.core.OpTy {
+    match operand {
+        .Some(t) => t
+        .None => {
+            let _ = cx.prelude_trait_fn_id("Eq", "eq")
+            .Structural
+        }
+    }
+}
+
+/// `lhs < rhs` (and `<=`, `>`, `>=`) on values that are not primitive:
+/// `Ord.compare(lhs, rhs) match { Less -> True, _ -> False }` and so on (spec 10.3).
+pub fn Lowerer.compare(mut cx: Lowerer, op: emela.resolve.hir.BinaryOp, ty: emela.core.TypeId, move lhs: emela.core.Expr, move rhs: emela.core.Expr, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let compare = cx.prelude_trait_fn_id("Ord", "compare")
+    let less: Option<emela.core.CtorRef> = match cx.hir.prelude_def("Less") {
+        .Some(d) => cx.ctors.get(d)
+        .None => .None
+    }
+    let greater: Option<emela.core.CtorRef> = match cx.hir.prelude_def("Greater") {
+        .Some(d) => cx.ctors.get(d)
+        .None => .None
+    }
+    let .Some(compare) = compare else {
+        return cx.unsupported("this operator on this type", span)
+    }
+    let .Some(less) = less else {
+        return cx.unsupported("this operator on this type", span)
+    }
+    let .Some(greater) = greater else {
+        return cx.unsupported("this operator on this type", span)
+    }
+    // The variant that decides, and the answer when it is the result.
+    let (ctor, when): (emela.core.CtorRef, bool) = match op {
+        .Lt => (less, true)
+        .Le => (greater, false)
+        .Gt => (greater, true)
+        _ => (less, false)
+    }
+    let call: emela.core.Expr = .Call { callee: .Direct { f: compare, ty_args: [ty] }, args: [lhs, rhs], fails: false, suspends: false }
+    .Match {
+        scrutinee: call,
+        arms: [
+            emela.core.Arm { pat: .Ctor { ctor, fields: [] }, guard: .None, body: .Lit(.Bool(when)) },
+            emela.core.Arm { pat: .Wild, guard: .None, body: .Lit(.Bool(!when)) },
+        ],
+    }
+}
+
+/// `.None` unless it is a primitive type.
+pub fn Lowerer.op_ty(cx: Lowerer, operand: emela.resolve.hir.ExprId) -> Option<emela.core.OpTy> {
+    prim_op_ty(cx.expr_ty(operand))
+}
+
+/// `assert expr` (spec 13.2). A comparison becomes the form that shows both sides with the debug
+/// display (`Assert.compare`, `inspect` in spec 10.6), which shows functions as `<fn>` and needs
+/// no Show. Only a side holding a capability value falls back to the form that shows no values
+/// (`Assert.bool`).
+pub fn Lowerer.assert(mut cx: Lowerer, cond: emela.resolve.hir.ExprId) -> emela.core.Expr {
+    let c_span = cx.hir.expr(cond).span
+    let text = cx.source_text(c_span)
+    if cx.hir.expr(cond).kind is .Binary { op, lhs, rhs } && comparison(op) is .Some(bin) {
+        let lhs_ty = cx.expr_ty(lhs)
+        let ty = cx.ty(lhs_ty)
+        let op_ty: Option<emela.core.OpTy> = match cx.op_ty(lhs) {
+            .Some(t) => .Some(t)
+            .None => if bin == .Eq || bin == .Ne { .Some(cx.eq_op_ty(.None)) } else { .None }
+        }
+        // Monomorphization shows the sides through a written Show impl (spec 10.6).
+        if prim_op_ty(lhs_ty).is_none() {
+            let _ = cx.prelude_trait_fn_id("Show", "show")
+        }
+        let l = cx.expr(lhs)
+        let r = cx.expr(rhs)
+        if op_ty is .Some(t) {
+            return emela.core.Assert.compare(bin, t, ty, l, r, text)
+        }
+        // An ordering through `Ord.compare`: the sides are bound first and shown if it fails
+        // (spec 13.2).
+        let a = cx.module.local("left", ty)
+        let b = cx.module.local("right", ty)
+        let decide = cx.compare(op, ty, .Var(a), .Var(b), c_span)
+        return emela.core.Assert.shown(decide, bin, ty, (a, l), (b, r), text)
+    }
+    let lowered = cx.expr(cond)
+    emela.core.Assert.bool(lowered, text)
+}
+
+/// `<path>:<line>:<column>` of the start of `span` (`[cmd.test.outcome]`). Lines and columns count
+/// from 1, and a column counts characters (Unicode scalar values) from the start of the line, as
+/// the code frames of diagnostics do. `.None` without a source or a shown path.
+pub fn Lowerer.location(cx: Lowerer, span: emela.resolve.hir.Span) -> Option<str> {
+    let .Some(path) = cx.shown_paths.get_view(span.module) else {
+        return .None
+    }
+    let .Some(source) = cx.sources.get_view(span.module) else {
+        return .None
+    }
+    let start = span.range.start.to_u64()
+    if start > source.len() || !source.is_char_boundary(start) {
+        return .None
+    }
+    let line: u64 = 1
+    let line_start: u64 = 0
+    for i in 0..start {
+        if source.byte(i) == 10 {
+            line += 1
+            line_start = i + 1
+        }
+    }
+    // A character starts at every byte that is not a UTF-8 continuation byte.
+    let column: u64 = 1
+    for i in line_start..start {
+        if (source.byte(i) & 192) != 128 {
+            column += 1
+        }
+    }
+    .Some("$path:$line:$column")
+}
+
+/// The source text; empty for positions without a source.
+///
+/// The Rust function returns a borrow of the source; this returns a copy.
+pub fn Lowerer.source_text(cx: Lowerer, span: emela.resolve.hir.Span) -> str {
+    let .Some(source) = cx.sources.get_view(span.module) else {
+        return ""
+    }
+    let start = span.range.start.to_u64()
+    let end = span.range.end.to_u64()
+    if start > end || end > source.len() || !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+        return ""
+    }
+    source[start..end].clone()
+}
+
+/// A field access. Only single-constructor types (type, error) have fields, so the constructor is
+/// that type's only one. The index was looked up by the type checker (`ProgramTypes.fields`).
+pub fn Lowerer.field(mut cx: Lowerer, id: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    // Missing from the table means a capability operation (`log.info`) used as a value.
+    let .Some(index) = cx.types.fields.get(id) else {
+        return match cx.types.ops.get(id) {
+            .Some(op) => cx.op_value(id, base, op, span)
+            .None => cx.unsupported("effect operation", span)
+        }
+    }
+    let base_ty = cx.expr_ty(base)
+    let .Named(con, _) = base_ty else {
+        // A value with a field has a named type.
+        assert false
+        return emela.core.Expr.unit()
+    }
+    let def = cx.types.ty_table.def(con)
+    let .Some(enum_id) = cx.enums.get(def) else {
+        assert false
+        return emela.core.Expr.unit()
+    }
+    let ctor = emela.core.CtorRef { enum_id, variant: 0 }
+    let lowered = cx.expr(base)
+    .Field { base: lowered, ctor, index }
+}
+
+/// A record update `C(f: e, ..base)` (spec 5.3). Written fields are evaluated in written order,
+/// and `..base` last (spec 14.1). Unwritten fields are taken from `base`.
+pub fn Lowerer.update(mut cx: Lowerer, id: emela.resolve.hir.ExprId, ctor: emela.resolve.hir.ExprId, fields: [emela.resolve.hir.Arg], base: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let .Path(.Def(def)) = cx.hir.expr(ctor).kind else {
+        // The constructor of a record update is a constructor reference.
+        assert false
+        return emela.core.Expr.unit()
+    }
+    // The constructor table has every constructor (including stateful handlers').
+    let .Some(target) = cx.ctors.get(def) else {
+        return cx.unsupported("record update of this constructor", span)
+    }
+    let .Some(slots) = cx.types.calls.get(id) else {
+        assert false
+        return emela.core.Expr.unit()
+    }
+    let args: Vec<Option<emela.core.Expr>> = []
+    for _ in 0..slots.len() {
+        args.push(.None)
+    }
+    let lets: Vec<(emela.core.Local, emela.core.Expr)> = []
+    for field in fields {
+        let found: Option<u64> = .None
+        for i in 0..slots.len() {
+            if found.is_none() && slots[i] == Option<emela.resolve.hir.ExprId>.Some(field.value) {
+                found = .Some(i)
+            }
+        }
+        let .Some(pos) = found else {
+            // The type checker placed each field at a position.
+            assert false
+            continue
+        }
+        let value = cx.expr(field.value)
+        let arg: emela.core.Expr = if is_atomic(value) {
+            value
+        } else {
+            let field_ty = cx.expr_ty(field.value)
+            let ty = cx.ty(field_ty)
+            let l = cx.module.local("arg", ty)
+            lets.push((l, value))
+            .Var(l)
+        }
+        args[pos] = .Some(arg)
+    }
+    let base_hir_ty = cx.expr_ty(base)
+    let base_ty = cx.ty(base_hir_ty)
+    let b = cx.module.local("base", base_ty)
+    let base_value = cx.expr(base)
+    lets.push((b, base_value))
+    let full: Vec<emela.core.Expr> = []
+    let index: u64 = 0
+    for arg in move args {
+        match move arg {
+            .Some(a) => full.push(a)
+            .None => full.push(.Field { base: .Var(b), ctor: target, index })
+        }
+        index += 1
+    }
+    // The update has the constructed type, whose arguments are the enum's.
+    let update_ty = cx.expr_ty(id)
+    let ty_args: Vec<emela.core.TypeId> = []
+    if update_ty is .Named(_, tys) {
+        for t in tys {
+            ty_args.push(cx.ty(t))
+        }
+    }
+    let value: emela.core.Expr = .Ctor { ctor: target, ty_args, args: full }
+    while (try lets.pop()).ok() is .Some(l) {
+        let (var, bound) = l
+        value = .Let { var, value: bound, body: value }
+    }
+    value
+}
+
+/// String interpolation. Embedded values carry their types (backends build show functions from
+/// them).
+pub fn Lowerer.interpolated(mut cx: Lowerer, parts: [emela.resolve.hir.StrPart]) -> emela.core.Expr {
+    let out: Vec<emela.core.StrPart> = []
+    for part in parts {
+        match part {
+            .Text(s) => out.push(.Lit(s.clone()))
+            .Interp(e) => {
+                // The type checker has checked Show (spec 10.6); no trait is implemented for a
+                // capability value (`[effect.use]`).
+                let e_ty = cx.expr_ty(e)
+                let ty = cx.ty(e_ty)
+                // Monomorphization shows by structure where Show gives the same, and calls
+                // `Show.show` otherwise (spec 10.3, 10.6).
+                if prim_op_ty(e_ty).is_none() {
+                    let _ = cx.prelude_trait_fn_id("Show", "show")
+                }
+                let value = cx.expr(e)
+                out.push(.Value(value, ty))
+            }
+        }
+    }
+    .Concat(out)
+}
+
+/// A block: statements become nested `let`s, and statements whose value is unused are bound to a
+/// discard variable. Bindings with patterns other than a variable or `_` (`(a, b) = pair`) become
+/// a one-arm match with the remaining statements in its body. The type checker has checked that
+/// binding patterns always succeed (E3108).
+pub fn Lowerer.block(mut cx: Lowerer, block: emela.resolve.hir.Block) -> emela.core.Expr {
+    let binds: Vec<Bind> = []
+    for stmt in block.stmts {
+        let (pat, value): (Option<emela.resolve.hir.PatId>, emela.resolve.hir.ExprId) = match stmt {
+            .Let { pat, value, .. } => (.Some(pat), value)
+            .LocalFn(f) => {
+                cx.local_fn(f)
+                continue
+            }
+            .Expr(e) => (.None, e)
+        }
+        let value_hir_ty = cx.expr_ty(value)
+        let value_ty = cx.ty(value_hir_ty)
+        let lowered = cx.expr(value)
+        let bind: Bind = match cx.binding_kind(pat) {
+            .Discard => .Var(cx.module.local("_", value_ty), lowered)
+            .Var(l) => .Var(cx.local(l), lowered)
+            .Pat(p) => {
+                let pattern = cx.pat(p)
+                // Bindings that always succeed (E3108) never have const patterns.
+                if !std.mem.take(mut cx.pat_guards).is_empty() {
+                    let at = cx.hir.pat(p).span
+                    cx.report("const pattern in binding", at)
+                }
+                .Pat(pattern, lowered)
+            }
+        }
+        binds.push(bind)
+    }
+    let body: emela.core.Expr = match block.tail {
+        .Some(e) => cx.expr(e)
+        .None => .Lit(.Unit)
+    }
+    while (try binds.pop()).ok() is .Some(bind) {
+        body = match move bind {
+            .Var(var, value) => .Let { var, value, body }
+            .Pat(pat, value) => .Match { scrutinee: value, arms: [emela.core.Arm { pat, guard: .None, body }] }
+        }
+    }
+    body
+}
+
+/// What the pattern of a block statement binds ([[emela.core.lower.Lowerer.block]]).
+@derive(Copy)
+priv enum BindingKind {
+    /// No pattern, or `_`: a discard variable.
+    Discard
+    /// A variable.
+    Var(emela.resolve.hir.LocalId)
+    /// Another pattern: a one-arm match.
+    Pat(emela.resolve.hir.PatId)
+}
+
+priv fn Lowerer.binding_kind(cx: Lowerer, pat: Option<emela.resolve.hir.PatId>) -> BindingKind {
+    let .Some(p) = pat else {
+        return .Discard
+    }
+    match cx.hir.pat(p).kind {
+        .Wild => .Discard
+        .Bind(l) => .Var(l)
+        _ => .Pat(p)
+    }
+}
+
+/// A match arm. Comparisons for const patterns become a guard evaluated before the written guard.
+pub fn Lowerer.arm(mut cx: Lowerer, arm: emela.resolve.hir.Arm) -> emela.core.Arm {
+    let pat = cx.pat(arm.pat)
+    let guards = std.mem.take(mut cx.pat_guards)
+    if arm.guard is .Some(g) {
+        guards.push(cx.expr(g))
+    }
+    let guard: Option<emela.core.Expr> = .None
+    for g in move guards {
+        let before = std.mem.replace(mut guard, .None)
+        guard = match move before {
+            .None => .Some(g)
+            .Some(a) => .Some(.Binary { op: .And, ty: .Bool, lhs: a, rhs: g })
+        }
+    }
+    let body = cx.expr(arm.body)
+    emela.core.Arm { pat, guard, body }
+}
+
+/// Const patterns push their comparisons onto `pat_guards` (the caller turns them into a guard).
+pub fn Lowerer.pat(mut cx: Lowerer, id: emela.resolve.hir.PatId) -> emela.core.Pat {
+    let span = cx.hir.pat(id).span
+    match cx.hir.pat(id).kind {
+        .Wild => .Wild
+        .Bind(l) => .Bind(cx.local(l))
+        .Lit(lit) => {
+            let lit = lit.clone()
+            let .Some(ty) = cx.types.pats.get(id) else {
+                assert false
+                return .Wild
+            }
+            .Lit(cx.lit_value(ty, lit))
+        }
+        .Unit => .Lit(.Unit)
+        .Tuple(ps) => {
+            let ps = ps.clone()
+            let out: Vec<emela.core.Pat> = []
+            for p in ps {
+                out.push(cx.pat(p))
+            }
+            .Tuple(out)
+        }
+        .List { elems, rest } => {
+            let elems = elems.clone()
+            let rest = rest
+            let out: Vec<emela.core.Pat> = []
+            for p in elems {
+                out.push(cx.pat(p))
+            }
+            let rest_pat: Option<emela.core.Pat> = match rest {
+                .Some(r) => match r.binding {
+                    .Some(l) => .Some(.Bind(cx.local(l)))
+                    .None => .Some(.Wild)
+                }
+                .None => .None
+            }
+            .List { elems: out, rest: rest_pat }
+        }
+        .Ctor { res: .Def(def), .. } => {
+            if Option<emela.resolve.hir.DefId>.Some(def) == cx.true_def {
+                return .Lit(.Bool(true))
+            }
+            if Option<emela.resolve.hir.DefId>.Some(def) == cx.false_def {
+                return .Lit(.Bool(false))
+            }
+            let .Some(ctor) = cx.ctors.get(def) else {
+                cx.report("this constructor pattern", span)
+                return .Wild
+            }
+            // The type checker reordered fields by position; omitted fields are `.None`.
+            // Constructor patterns without parentheses (`Empty`) are not in the table.
+            let n = cx.module.variant(ctor).fields.len()
+            let fields: Vec<emela.core.Pat> = []
+            match cx.types.pat_fields.get(id) {
+                .Some(fs) => {
+                    for f in fs {
+                        match f {
+                            .Some(f) => fields.push(cx.pat(f))
+                            .None => fields.push(.Wild)
+                        }
+                    }
+                }
+                .None => {
+                    for _ in 0..n {
+                        fields.push(.Wild)
+                    }
+                }
+            }
+            .Ctor { ctor, fields }
+        }
+        // A const pattern binds a fresh variable and compares it with the const's value in a
+        // guard.
+        .Const(.Def(def)) => {
+            let .Some(pat_ty) = cx.types.pats.get(id) else {
+                assert false
+                return .Wild
+            }
+            let x_ty = cx.ty(pat_ty)
+            let x = cx.module.local("c", x_ty)
+            let ty = cx.eq_op_ty(prim_op_ty(pat_ty))
+            let f = cx.fn_id(def, 0)
+            let ty_args = cx.const_ty_args(def, pat_ty)
+            let value: emela.core.Expr = .Call { callee: .Direct { f, ty_args }, args: [], fails: false, suspends: false }
+            cx.pat_guards.push(.Binary { op: .Eq, ty, lhs: .Var(x), rhs: value })
+            .Bind(x)
+        }
+        _ => {
+            cx.report("this pattern", span)
+            .Wild
+        }
+    }
+}

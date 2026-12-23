@@ -1,0 +1,159 @@
+/// Postfix `!` and `?` (Experimental `option-error-operators`, `[error.escape]`): each is lowered
+/// to the `match` and `fail`, or the `escape`, that it stands for. Nothing of them is left for the
+/// targets.
+namespace emela.core.lower
+
+/// The constructor of `def`, a constructor of the Prelude (`Ok`) or an error of the core.
+priv fn Lowerer.ctor_of(cx: Lowerer, def: Option<emela.resolve.hir.DefId>) -> Option<emela.core.CtorRef> {
+    let .Some(d) = def else {
+        return .None
+    }
+    cx.ctors.get(d)
+}
+
+/// `e!`: `Some(v) -> v`, `None -> fail Option.Missing`; `Ok(v) -> v`, `Err(e) -> fail e`. On
+/// `Never`, `e` itself.
+pub fn Lowerer.divert(mut cx: Lowerer, operand: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let ty = cx.expr_ty(operand)
+    let scrutinee = cx.expr(operand)
+    let args: Vec<emela.types.Ty> = match ty {
+        .Named(_, a) => a.clone()
+        _ => return scrutinee
+    }
+    let arms: Vec<emela.core.Arm> = if cx.is_prelude(ty, "Option") {
+        let some = cx.ctor_of(cx.hir.prelude_def("Some"))
+        let none = cx.ctor_of(cx.hir.prelude_def("None"))
+        let missing_def = cx.hir.option_missing()
+        let missing = cx.ctor_of(missing_def)
+        let .Some(some) = some else {
+            return cx.unsupported("postfix `!` without the core", span)
+        }
+        let .Some(none) = none else {
+            return cx.unsupported("postfix `!` without the core", span)
+        }
+        let .Some(missing) = missing else {
+            return cx.unsupported("postfix `!` without the core", span)
+        }
+        let a = cx.ty(args[0])
+        let v = cx.module.local("v", a)
+        cx.note_failure_shown(missing_def)
+        [
+            emela.core.lower.arm(.Ctor { ctor: some, fields: [.Bind(v)] }, .Var(v)),
+            emela.core.lower.arm(.Ctor { ctor: none, fields: [] }, fail_ctor(missing)),
+        ]
+    } else if cx.is_prelude(ty, "Result") {
+        let ok = cx.ctor_of(cx.hir.prelude_def("Ok"))
+        let err = cx.ctor_of(cx.hir.prelude_def("Err"))
+        let .Some(ok) = ok else {
+            return cx.unsupported("postfix `!` without the core", span)
+        }
+        let .Some(err) = err else {
+            return cx.unsupported("postfix `!` without the core", span)
+        }
+        let a = cx.ty(args[0])
+        let e_ty = cx.ty(args[1])
+        if args[1] is .Named(con, _) {
+            let def = cx.types.ty_table.def(con)
+            cx.note_failure_shown(.Some(def))
+        }
+        let v = cx.module.local("v", a)
+        let e = cx.module.local("e", e_ty)
+        [
+            emela.core.lower.arm(.Ctor { ctor: ok, fields: [.Bind(v)] }, .Var(v)),
+            emela.core.lower.arm(.Ctor { ctor: err, fields: [.Bind(e)] }, .Fail(.Var(e))),
+        ]
+    } else {
+        return scrutinee
+    }
+    .Match { scrutinee, arms }
+}
+
+/// `e?T?`: `Ok(e) escape { T(..) -> Err(T(..)) }`. `e?`: `Some(e) escape { Option.Missing ->
+/// None }`.
+///
+/// `error` is the Rust `Option<&(Res, Span)>`, passed by value (both parts are `Copy`).
+pub fn Lowerer.rejoin(mut cx: Lowerer, operand: emela.resolve.hir.ExprId, error: Option<(emela.resolve.hir.Res, emela.resolve.hir.Span)>, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let value_ty = cx.expr_ty(operand)
+    let a = cx.ty(value_ty)
+    let caught_def: Option<emela.resolve.hir.DefId> = match error {
+        .Some(e) => match e.0 {
+            .Def(t) => .Some(t)
+            _ => return cx.unsupported("postfix `?T?` on this name", span)
+        }
+        .None => .None
+    }
+    let (body, caught_arm): (emela.core.Expr, emela.core.Arm) = match caught_def {
+        .Some(t) => {
+            let ok = cx.ctor_of(cx.hir.prelude_def("Ok"))
+            let err = cx.ctor_of(cx.hir.prelude_def("Err"))
+            let caught = cx.ctor_of(.Some(t))
+            let .Some(ok) = ok else {
+                return cx.unsupported("postfix `?T?` without the core", span)
+            }
+            let .Some(err) = err else {
+                return cx.unsupported("postfix `?T?` without the core", span)
+            }
+            let .Some(caught) = caught else {
+                return cx.unsupported("postfix `?T?` without the core", span)
+            }
+            let t_ty = match cx.types.ty_table.self_ty(t) {
+                .Some(ty) => cx.ty(ty)
+                .None => return cx.unsupported("postfix `?T?` on this error", span)
+            }
+            let field_tys: Vec<emela.core.TypeId> = cx.module.variant(caught).tys
+            let fields: Vec<emela.core.Local> = []
+            for fty in field_tys {
+                fields.push(cx.module.local("f", fty))
+            }
+            let field_args: Vec<emela.core.Expr> = []
+            for f in fields {
+                field_args.push(.Var(f))
+            }
+            let value: emela.core.Expr = .Ctor { ctor: caught, ty_args: [], args: field_args }
+            let inner = cx.expr(operand)
+            let body: emela.core.Expr = .Ctor { ctor: ok, ty_args: [a, t_ty], args: [inner] }
+            let binds: Vec<emela.core.Pat> = []
+            for f in fields {
+                binds.push(.Bind(f))
+            }
+            let caught_arm = emela.core.lower.arm(.Ctor { ctor: caught, fields: binds }, .Ctor { ctor: err, ty_args: [a, t_ty], args: [value] })
+            (body, caught_arm)
+        }
+        .None => {
+            let some = cx.ctor_of(cx.hir.prelude_def("Some"))
+            let none = cx.ctor_of(cx.hir.prelude_def("None"))
+            let missing = cx.ctor_of(cx.hir.option_missing())
+            let .Some(some) = some else {
+                return cx.unsupported("postfix `?` without the core", span)
+            }
+            let .Some(none) = none else {
+                return cx.unsupported("postfix `?` without the core", span)
+            }
+            let .Some(missing) = missing else {
+                return cx.unsupported("postfix `?` without the core", span)
+            }
+            let inner = cx.expr(operand)
+            let body: emela.core.Expr = .Ctor { ctor: some, ty_args: [a], args: [inner] }
+            let caught_arm = emela.core.lower.arm(.Ctor { ctor: missing, fields: [] }, .Ctor { ctor: none, ty_args: [a], args: [] })
+            (body, caught_arm)
+        }
+    }
+    .Escape { body, arms: [caught_arm] }
+}
+
+/// Whether `ty` is the Prelude's type `name`.
+priv fn Lowerer.is_prelude(cx: Lowerer, ty: emela.types.Ty, name: str) -> bool {
+    match ty {
+        .Named(con, _) => cx.hir.prelude_def(name) == Option<emela.resolve.hir.DefId>.Some(cx.types.ty_table.def(con))
+        _ => false
+    }
+}
+
+priv fn arm(move pat: emela.core.Pat, move body: emela.core.Expr) -> emela.core.Arm {
+    emela.core.Arm { pat, guard: .None, body }
+}
+
+/// `fail C` for an error `C` without fields.
+priv fn fail_ctor(ctor: emela.core.CtorRef) -> emela.core.Expr {
+    .Fail(.Ctor { ctor, ty_args: [], args: [] })
+}
