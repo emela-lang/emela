@@ -1,0 +1,1202 @@
+/// B7 analysis properties of the LIR analyses: monotonicity, the soundness fixtures, the
+/// `Unknown` contract and the consistency between escape, borrow, ownership and liveness
+/// (`tests/analysis/consistency.rs`).
+///
+/// The per-analysis edge cases are in `escape_tests.blood`, `borrow_tests.blood`,
+/// `liveness_tests.blood` and `ownership_tests.blood` beside this file. This file tests the parts a
+/// consumer relies on when it combines them:
+///
+/// - adding a source only adds facts (an escape, a use, a live variable), and a "unique" or
+///   "borrowed" fact only shrinks when a new use appears;
+/// - the known-good and known-bad fixtures of each analysis;
+/// - an `Unknown` fact means "no change", checked through the pass that consumes it where one
+///   exists today;
+/// - a borrowable parameter is not in the escape summary, a borrowed argument is still unique at
+///   the call, and a saved variable is live before its suspension;
+/// - two runs and two arena orders give the same facts, and the module is visited in arena order.
+///
+/// The Rust type aliases of the analysis results have no Blood counterpart; they are spelled out:
+/// `EscapeSets` is `Map<FnId, Set<VarId>>`, `ParameterSummary` is `Map<FnId, Vec<bool>>`,
+/// `LiveSets` is `Map<FnId, Map<StmtId, Set<VarId>>>` and `UniqueRefs` is
+/// `Map<FnId, Map<StmtId, Map<VarId, Fact<bool>>>>`. The Rust `BTreeSet<String>` and
+/// `BTreeMap<String, _>` that compare two builds by name are sorted vectors here.
+namespace emela.lir.tests.analysis.consistency
+
+// ---------------------------------------------------------------------------------------------
+// Lowering helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Lowers, monomorphizes and converts to the Flow IR, with the Core optimisations off.
+priv fn flow(source: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_with_opt([("main.emel", source.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].exported {
+            roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // Not monomorphic.
+        assert lines == []
+    }
+    match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // Conversion errors.
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+/// The Flow IR after closure conversion: the stage of `run_mid` and of SRA.
+priv fn mid(source: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = flow(source)
+    emela.lir.convert_closures(mut m)
+    m
+}
+
+/// The Heap IR with explicit defects and suspension frames, before reference counting.
+priv fn heap(source: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = mid(source)
+    emela.lir.explicit_defects(mut m)
+    emela.lir.state_machines(mut m)
+    m
+}
+
+/// The Heap IR after reference counting, with every LIR optimisation off.
+priv fn refcounted(source: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = flow(source)
+    let _ = emela.lir.to_heap_with(mut m, false)
+    assert m.stage == .RefCounted
+    m
+}
+
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId needs { std.r#test.Asserts } {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "no function `$name` in\n${emela.lir.dump(m)}")
+    emela.lir.FnId.from_index(0)
+}
+
+priv fn variable(m: emela.lir.Module, name: str, hint: str) -> emela.lir.VarId needs { std.r#test.Asserts } {
+    let f = m.functions[function(m, name).index()]
+    for v in 0..f.vars.len() {
+        if f.vars[v].hint == hint {
+            return emela.lir.VarId.from_index(v)
+        }
+    }
+    std.r#test.assert_msg(false, "no variable `$hint` in `$name`")
+    emela.lir.VarId.from_index(0)
+}
+
+/// The `let` whose destination is `v`.
+priv fn let_stmt(f: emela.lir.Function, v: emela.lir.VarId) -> emela.lir.StmtId needs { std.r#test.Asserts } {
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { dst: .Some(d), .. } && d == v {
+            return emela.lir.StmtId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "no let defines `${f.vars[v.index()].hint}`")
+    emela.lir.StmtId.from_index(0)
+}
+
+priv fn defining_let(m: emela.lir.Module, name: str, hint: str) -> emela.lir.StmtId needs { std.r#test.Asserts } {
+    let f = m.functions[function(m, name).index()]
+    let_stmt(f, variable(m, name, hint))
+}
+
+priv fn escape_sets(m: emela.lir.Module) -> Map<emela.lir.FnId, Set<emela.lir.VarId>> needs { std.r#test.Asserts } {
+    let sets = emela.lir.opt.analysis.escape.analyze(m).known()
+    std.r#test.assert_msg(sets.is_some(), "a module built by lowering has escape sets")
+    sets ?? Map.new()
+}
+
+priv fn parameter_summary(m: emela.lir.Module) -> Map<emela.lir.FnId, Vec<bool>> needs { std.r#test.Asserts } {
+    let summary = emela.lir.opt.analysis.escape.parameter_summary(m).known()
+    std.r#test.assert_msg(summary.is_some(), "a module built by lowering has a parameter summary")
+    summary ?? Map.new()
+}
+
+priv fn borrow_facts(m: emela.lir.Module) -> emela.lir.opt.analysis.borrow.BorrowFacts needs { std.r#test.Asserts } {
+    let facts = emela.lir.opt.analysis.borrow.analyze(m).known()
+    std.r#test.assert_msg(facts.is_some(), "a module built by lowering has borrow facts")
+    facts ?? emela.lir.opt.analysis.borrow.BorrowFacts.default()
+}
+
+priv fn live_sets(m: emela.lir.Module) -> Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>> needs { std.r#test.Asserts } {
+    let sets = emela.lir.opt.analysis.liveness.analyze(m).known()
+    std.r#test.assert_msg(sets.is_some(), "the Heap IR has liveness")
+    sets ?? Map.new()
+}
+
+priv fn ownership_facts(m: emela.lir.Module) -> Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>> needs { std.r#test.Asserts } {
+    let refs = emela.lir.opt.analysis.ownership.analyze(m).known()
+    std.r#test.assert_msg(refs.is_some(), "the Heap IR has ownership facts")
+    refs ?? Map.new()
+}
+
+/// The hints of an escape or live set, sorted and without repeats, so two builds can be compared.
+priv fn hint_set(f: emela.lir.Function, set: Set<emela.lir.VarId>) -> Vec<str> {
+    let hints: Vec<str> = []
+    for v in set.items_view() {
+        let hint = f.vars[v.index()].hint.clone()
+        if !hints.contains(hint) {
+            hints.push(hint)
+        }
+    }
+    hints.sort()
+    hints
+}
+
+/// Whether every hint of `a` is in `b` (`BTreeSet::is_subset`).
+priv fn is_subset(a: Vec<str>, b: Vec<str>) -> bool {
+    for x in a {
+        if !b.contains(x) {
+            return false
+        }
+    }
+    true
+}
+
+/// The entry of `id` in `map`, which must have one.
+priv fn entry<V: std.Clone>(map: Map<emela.lir.FnId, V>, id: emela.lir.FnId, fallback: V) -> V needs { std.r#test.Asserts } {
+    let v = map.get_cloned(id)
+    // The map has an entry for the function.
+    assert v.is_some()
+    v ?? fallback
+}
+
+priv fn unique_after(m: emela.lir.Module, name: str, stmt: str, var: str) -> emela.lir.opt.analysis.Fact<bool> needs { std.r#test.Asserts } {
+    let refs = ownership_facts(m)
+    let f = function(m, name)
+    emela.lir.opt.analysis.ownership.unique_after(refs, f, defining_let(m, name, stmt), variable(m, name, var))
+}
+
+priv fn int(n: i32) -> emela.lir.Operand { .Const(.Int(n)) }
+
+/// `value + 0`, a value that reads `value`.
+priv fn read(value: emela.lir.VarId) -> emela.lir.Value {
+    .Prim { op: .Add, ty: .I32, args: [.Var(value), int(0)] }
+}
+
+priv fn let_(dst: Option<emela.lir.VarId>, move value: emela.lir.Value) -> emela.lir.Stmt {
+    .Let { dst, value, on_defect: .None, on_suspend: .None }
+}
+
+/// A Core module with the types the hand-built fixtures use, plus a builder that adds functions.
+priv struct Fixture {
+    m: emela.lir.Module
+    pair: emela.core.TypeId
+    array_pair: emela.core.TypeId
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let array_pair = core.intern(.Array(pair))
+    Fixture { m: emela.lir.Module.new(core), pair, array_pair }
+}
+
+priv fn Fixture.build<R>(mut fx: Fixture, name: str, f: (mut emela.lir.FnBuilder) -> R) -> (emela.lir.FnId, R) {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    let r = f(mut b)
+    let function = b.finish()
+    (fx.m.add(function), r)
+}
+
+priv fn Fixture.summary(fx: Fixture) -> Map<emela.lir.FnId, Vec<bool>> needs { std.r#test.Asserts } {
+    parameter_summary(fx.m)
+}
+
+priv fn Fixture.params(fx: Fixture, id: emela.lir.FnId) -> Vec<bool> needs { std.r#test.Asserts } {
+    entry(fx.summary(), id, [])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Monotonicity
+// ---------------------------------------------------------------------------------------------
+
+/// Builds `f` with a fresh tuple that is either only read (`stored = false`) or also put into a
+/// list (`stored = true`).
+priv fn escape_program(stored: bool) -> str {
+    let store = if stored { "  xs = [t]\n  dbg(xs)\n" } else { "" }
+    "fn f() -> Int {\n  t = (1, 2)\n$store  (a, _) = t\n  a\n}\n\nfn main() { dbg(f()) }\n"
+}
+
+/// Storing a value in a container adds it to the escape set; reading a field does not. The case
+/// is a pair of modules, so the fact is compared by the variable's hint.
+test "escape_adds_a_fact_when_a_value_is_stored" {
+    let local = mid(escape_program(false))
+    let escaped = mid(escape_program(true))
+    let local_f = function(local, "f")
+    let escaped_f = function(escaped, "f")
+    let t_local = variable(local, "f", "t")
+    let t_escaped = variable(escaped, "f", "t")
+
+    let local_set = entry(escape_sets(local), local_f, Set.new())
+    let escaped_set = entry(escape_sets(escaped), escaped_f, Set.new())
+    std.r#test.assert_msg(!local_set.contains(t_local), "a tuple that is only read does not escape")
+    std.r#test.assert_msg(escaped_set.contains(t_escaped), "a tuple stored in a list escapes")
+    let local_hints = hint_set(local.functions[local_f.index()], local_set)
+    let escaped_hints = hint_set(escaped.functions[escaped_f.index()], escaped_set)
+    std.r#test.assert_msg(is_subset(local_hints, escaped_hints), "adding a store removed an escape fact: $local_hints -> $escaped_hints")
+}
+
+/// A read-only parameter is borrowable. Adding a use that returns the value takes the reference,
+/// so the fact only shrinks: `true` becomes `false`, never the other way round.
+test "borrow_true_only_shrinks_when_a_use_is_added" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (read_only, _) = fx.build("read_only") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    let (with_return, _) = fx.build("with_return") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.term(.Return(.Some(.Var(x))))
+    }
+
+    let facts = borrow_facts(fx.m)
+    let old_facts = entry(facts.borrowed_params, read_only, [])
+    let new_facts = entry(facts.borrowed_params, with_return, [])
+    assert old_facts == [true]
+    assert new_facts == [false]
+    let n = std.num.min(old_facts.len(), new_facts.len())
+    for i in 0..n {
+        let old = old_facts[i]
+        let new = new_facts[i]
+        std.r#test.assert_msg(!new || old, "the extra use added a borrow fact: $old -> $new")
+    }
+}
+
+/// A fresh tuple is unique after its definition; storing it in a list takes the reference, and the
+/// fact never comes back to `true` later in a straight-line body.
+test "ownership_true_only_shrinks_when_a_new_use_appears" {
+    let m = heap("""
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn main() {
+          t = (1, 2)
+          n = first(t)
+          xs = [t]
+          dbg(xs)
+          dbg(n)
+        }
+
+        """)
+    let f = m.functions[function(m, "main").index()]
+    let t = variable(m, "main", "t")
+    let s_t = let_stmt(f, t)
+    let s_xs = defining_let(m, "main", "xs")
+    let refs = ownership_facts(m)
+    let fid = function(m, "main")
+
+    // The tuple is fresh.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, fid, s_t, t) == .Known(true)
+    // The list holds a second reference.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, fid, s_xs, t) == .Known(false)
+
+    // The body is straight-line, so statement order is execution order: once the fact is false it
+    // never turns true again for `t`.
+    std.r#test.assert_msg(f.body.is_some(), "main has a body")
+    let body = f.body ?? emela.lir.SeqId.from_index(0)
+    let saw_false = false
+    for s in f.seqs[body.index()].stmts {
+        if !(f.stmts[s.index()] is .Let { .. }) {
+            continue
+        }
+        match emela.lir.opt.analysis.ownership.unique_after(refs, fid, s, t) {
+            .Known(false) => saw_false = true
+            .Known(true) => std.r#test.assert_msg(!saw_false, "a unique fact came back after it was disproved")
+            .Unknown => {}
+        }
+    }
+    std.r#test.assert_msg(saw_false, "the test did not reach the storing use")
+}
+
+/// Builds a function whose `x` is returned (`extra_use = false`) or additionally read by the
+/// marker statement (`extra_use = true`), and not returned.
+priv fn liveness_module(extra_use: bool) -> (emela.lir.Module, emela.lir.FnId, Vec<emela.lir.StmtId>) {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let y = b.var("y", emela.core.TypeId.INT)
+    let s_x = b.stmt(let_(.Some(x), .Const(.Int(1))))
+    let s_marker = b.stmt(let_(.None, .Const(.Int(0))))
+    // The extra read comes after the marker, so `x` is live after the marker in the extended
+    // build and dead there in the base build. (`live_after` excludes a statement's own
+    // destination, so the read cannot be observed at `s_x`.)
+    let used: emela.lir.Value = if extra_use {
+        .Prim { op: .Add, ty: .I32, args: [.Var(x), int(0)] }
+    } else {
+        .Const(.Int(2))
+    }
+    let s_y = b.stmt(let_(.Some(y), used))
+    b.term(.Return(.Some(.Var(y))))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core)
+    let id = m.add(f)
+    m.stage = .RefCounted
+    (m, id, [s_x, s_marker, s_y])
+}
+
+/// The hints of the live set after `s`, or none when `s` has no answer.
+priv fn live_hints(sets: Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>, f: emela.lir.Function, id: emela.lir.FnId, s: emela.lir.StmtId) -> Vec<str> {
+    if emela.lir.opt.analysis.liveness.live_after(sets, id, s) is .Some(set) {
+        hint_set(f, set)
+    } else {
+        []
+    }
+}
+
+/// Whether the live set after `s` holds `v` (it must have an answer).
+priv fn live_after_contains(sets: Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>, id: emela.lir.FnId, s: emela.lir.StmtId, v: emela.lir.VarId) -> bool needs { std.r#test.Asserts } {
+    let set = emela.lir.opt.analysis.liveness.live_after(sets, id, s)
+    std.r#test.assert_msg(set.is_some(), "a keyed let")
+    if set is .Some(set) { set.contains(v) } else { false }
+}
+
+/// A new read of a variable only adds it to the live sets; it never makes a variable less live.
+/// The two builds have the same statements in the same order, so the sets are compared position by
+/// position.
+test "liveness_a_new_read_never_removes_a_live_variable" {
+    let (base, base_f, statements) = liveness_module(false)
+    let (extended, extended_f, _) = liveness_module(true)
+    let base_sets = live_sets(base)
+    let extended_sets = live_sets(extended)
+    let base_function = base.functions[base_f.index()]
+    let extended_function = extended.functions[extended_f.index()]
+
+    for s in statements {
+        let before = live_hints(base_sets, base_function, base_f, s)
+        let after = live_hints(extended_sets, extended_function, extended_f, s)
+        std.r#test.assert_msg(is_subset(before, after), "a new read removed a live variable: $before -> $after")
+    }
+    let marker = statements[1]
+    std.r#test.assert_msg(!live_after_contains(base_sets, base_f, marker, variable(base, "f", "x")), "the base does not read `x` after the marker")
+    std.r#test.assert_msg(live_after_contains(extended_sets, extended_f, marker, variable(extended, "f", "x")), "the later read keeps `x` live after the marker")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Soundness fixtures
+// ---------------------------------------------------------------------------------------------
+
+/// The known-good and known-bad escape fixtures in one lowered program: a parameter read field by
+/// field and returned as a scalar does not escape; a returned, stored or captured parameter does.
+test "escape_marks_the_escaping_uses_and_not_a_scalar_read" {
+    let m = mid("""
+        fn scalar(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn returned(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn store(xs: List[(Int, Int)], x: (Int, Int)) -> List[(Int, Int)] {
+          [x, ..xs]
+        }
+
+        fn capture(x: (Int, Int)) -> fn() -> Int {
+          || {
+            (a, _) = x
+            a
+          }
+        }
+
+        fn main() {
+          dbg(scalar((1, 2)))
+          u = returned((3, 4))
+          dbg(u)
+          xs = [(0, 0)]
+          dbg(store(xs, (5, 6)))
+          f = capture((7, 8))
+          dbg(f())
+        }
+
+        """)
+    let summary = parameter_summary(m)
+    assert entry(summary, function(m, "scalar"), []) == [false]
+    assert entry(summary, function(m, "returned"), []) == [true]
+    assert entry(summary, function(m, "store"), []) == [true, true]
+    assert entry(summary, function(m, "capture"), []) == [true]
+}
+
+/// A parameter that is live across a suspension point is saved into the heap frame, so it escapes
+/// even though every other use is a read.
+test "escape_marks_a_parameter_saved_by_a_suspension" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (suspend, _) = fx.build("suspend_once") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (id, (x, suspension)) = fx.build("live") { b =>
+        b.set_suspends()
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let _ = b.stmt(let_(.None, .Const(.Int(0))))
+        let suspension = b.stmt(.Let {
+            dst: .None
+            value: .Call { callee: .Direct(suspend), args: [], suspends: true, on_fail: .None }
+            on_defect: .None
+            on_suspend: .Some(emela.lir.Suspend { state: 0, saved: [x] })
+        })
+        // A read after the suspension, so `x` is live before it as well.
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+        (x, suspension)
+    }
+
+    assert fx.params(id) == [true]
+    std.r#test.assert_msg(entry(escape_sets(fx.m), id, Set.new()).contains(x), "the frame saves the parameter")
+    // The liveness half of the cross-analysis rule: the saved variable is live before the
+    // suspension point. Liveness is defined from `DefectsExplicit` on.
+    fx.m.stage = .StateMachines
+    let sets = live_sets(fx.m)
+    let live = emela.lir.opt.analysis.liveness.live_after(sets, id, suspension)
+    std.r#test.assert_msg(live.is_some(), "the suspension is a keyed let")
+    let saved = if live is .Some(set) { set.contains(x) } else { false }
+    std.r#test.assert_msg(saved, "the continuation reads `x` after the suspension")
+}
+
+/// A read-only parameter is borrowable; one that is returned is not. The array and the value of
+/// `Array.set` are not borrowable, while its index is.
+test "borrow_marks_only_the_reads_as_borrowable" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let array = fx.array_pair
+    let (read_only, _) = fx.build("read_only") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    let (returned, _) = fx.build("returned") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let (set, _) = fx.build("set") { b =>
+        b.set_ret(array)
+        let a = b.param("a", array)
+        let i = b.param("i", emela.core.TypeId.INT)
+        let v = b.param("v", pair)
+        let r = b.assign("r", array, .Builtin { op: .ArraySet, args: [.Var(a), .Var(i), .Var(v)] })
+        b.term(.Return(.Some(.Var(r))))
+    }
+
+    let facts = borrow_facts(fx.m)
+    assert entry(facts.borrowed_params, read_only, []) == [true]
+    assert entry(facts.borrowed_params, returned, []) == [false]
+    // The array is written in place and the value is stored; only the index is read.
+    assert entry(facts.borrowed_params, set, []) == [false, true, false]
+}
+
+/// A fresh tuple is unique until a consuming use; a call that borrows its argument leaves the
+/// caller's reference alone.
+test "ownership_a_fresh_value_is_unique_until_a_consuming_use" {
+    let m = heap("""
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn take(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn main() {
+          t = (1, 2)
+          n = first(t)
+          u = take(t)
+          dbg(n)
+          dbg(u)
+        }
+
+        """)
+    assert unique_after(m, "main", "t", "t") == .Known(true)
+    // `first` borrows its parameter.
+    assert unique_after(m, "main", "n", "t") == .Known(true)
+    // `take` consumes the value.
+    assert unique_after(m, "main", "u", "t") == .Known(false)
+}
+
+/// A variable read only by a failure landing is live before the statement that may fail.
+test "liveness_a_failure_landing_keeps_its_variables_live" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "failure")
+    b.set_ret(emela.core.TypeId.INT)
+    let callee = b.param("callee", emela.core.TypeId.INT)
+    let p = b.param("p", emela.core.TypeId.INT)
+    let error = b.param("error", emela.core.TypeId.INT)
+    let marker = b.stmt(let_(.None, .Const(.Int(0))))
+    let landing = b.seq { b =>
+        let _ = b.stmt(let_(.None, read(p)))
+        b.term(.Unwind)
+    }
+    let call = b.stmt(.Let {
+        dst: .None
+        value: .Call { callee: .Indirect(callee), args: [], suspends: false, on_fail: .Some(.Handle { error, body: landing }) }
+        on_defect: .None
+        on_suspend: .None
+    })
+    b.term(.Return(.Some(int(0))))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core)
+    let id = m.add(f)
+    m.stage = .RefCounted
+
+    let sets = live_sets(m)
+    let statements: Vec<emela.lir.StmtId> = [marker, call]
+    for statement in statements {
+        std.r#test.assert_msg(live_after_contains(sets, id, statement, p), "the failure landing reads `p`")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// `Unknown` and the deopt of a consumer
+// ---------------------------------------------------------------------------------------------
+
+/// A module at `Stage.Flow` for the `Unknown` tests.
+priv fn flow_module_with_dead_constant() -> emela.lir.Module {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let _ = b.stmt(let_(.Some(x), .Const(.Int(1))))
+    b.term(.Return(.Some(int(0))))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core)
+    let _ = m.add(f)
+    m.stage = .Flow
+    m
+}
+
+/// Liveness answers `Unknown` before defects are explicit. DCE then leaves every function alone
+/// and counts one deopt per function; it does not read `Unknown` as "not live".
+test "dce_deopts_and_changes_nothing_when_liveness_is_unknown" {
+    let m = flow_module_with_dead_constant()
+    std.r#test.assert_msg(emela.lir.opt.analysis.liveness.analyze(m).is_unknown(), "the test needs the Unknown stage")
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.dce.run(mut m)
+    // No dead statement may be removed.
+    assert stats.dce == 0
+    // The function the pass left alone is counted.
+    assert stats.dce_deopts == 1
+    // The module is unchanged.
+    assert emela.lir.dump(m) == before
+}
+
+/// `live_after` answers `None` for a statement that is not a keyed `let`; `None` is "no answer",
+/// not an empty set. DCE is the consumer that has to check it.
+test "liveness_none_is_no_answer_not_an_empty_set" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let let_x = b.stmt(let_(.Some(x), .Const(.Int(1))))
+    let dup = b.stmt(.Dup(x))
+    b.term(.Return(.Some(.Var(x))))
+    let f = b.finish()
+    let m = emela.lir.Module.new(core)
+    let id = m.add(f)
+    m.stage = .RefCounted
+
+    let sets = live_sets(m)
+    std.r#test.assert_msg(emela.lir.opt.analysis.liveness.live_after(sets, id, let_x).is_some(), "a let is keyed")
+    std.r#test.assert_msg(emela.lir.opt.analysis.liveness.live_after(sets, id, dup).is_none(), "a dup is not a keyed statement: None, not an empty set")
+}
+
+/// SRA runs at `Stage.ClosuresConverted`, where liveness and ownership are `Unknown`. It consumes
+/// only the escape sets, and those are always `Known`; there is no `Unknown` path for this pass to
+/// deopt on today. The test pins the current behaviour and the facts the pass does read, so a
+/// later consumer (C4 reuse, C5 records) has to add the deopt.
+test "sra_runs_with_unknown_liveness_and_ownership_because_it_only_reads_escape" {
+    let m = mid("""
+        fn f(a: Int) -> Int {
+          t = (a, a + 1)
+          (x, y) = t
+          x + y
+        }
+
+        fn main() { dbg(f(1)) }
+
+        """)
+    std.r#test.assert_msg(emela.lir.opt.analysis.liveness.analyze(m).is_unknown(), "liveness is not defined at ClosuresConverted")
+    std.r#test.assert_msg(emela.lir.opt.analysis.ownership.analyze(m).is_unknown(), "ownership is not defined at ClosuresConverted")
+    std.r#test.assert_msg(emela.lir.opt.analysis.escape.analyze(m).is_known(), "the escape sets SRA reads are always known")
+    std.r#test.assert_msg(emela.lir.opt.analysis.escape.parameter_summary(m).is_known(), "the parameter summary is known here")
+
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.run_mid(mut m, true)
+    std.r#test.assert_msg(stats.sra_tuples > 0, "SRA replaces the non-escaping tuple")
+    std.r#test.assert_msg(emela.lir.dump(m) != before, "SRA changed the tuple it replaced")
+    std.r#test.assert_msg(emela.lir.verify(m).is_ok(), "SRA left valid LIR")
+}
+
+/// The Heap IR passes run at `Stage.RefCounted`, where all four analyses answer: a pass that
+/// needs one of them does not start from `Unknown` in the real pipeline. This is the complement of
+/// the deopt test above.
+test "the_heap_stage_has_every_fact_the_heap_passes_could_read" {
+    let m = refcounted("""
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn main() {
+          t = (1, 2)
+          n = first(t)
+          dbg(n)
+        }
+
+        """)
+    assert emela.lir.opt.analysis.escape.analyze(m).is_known()
+    assert emela.lir.opt.analysis.escape.parameter_summary(m).is_known()
+    assert emela.lir.opt.analysis.liveness.analyze(m).is_known()
+    assert emela.lir.opt.analysis.borrow.analyze(m).is_known()
+    assert emela.lir.opt.analysis.ownership.analyze(m).is_known()
+}
+
+/// A query that is not keyed is `Unknown`, and the ownership consumers treat it as "no answer": no
+/// fact is "not unique", and no entry appears for a call result whose uniqueness was not proved.
+test "an_unkeyed_ownership_query_is_unknown_not_not_unique" {
+    let m = heap("""
+        fn make() -> (Int, Int) { (1, 2) }
+
+        fn main() {
+          t = make()
+          dbg(t)
+        }
+
+        """)
+    let refs = ownership_facts(m)
+    let fid = function(m, "main")
+    let t = variable(m, "main", "t")
+    let f = m.functions[fid.index()]
+    let s_t = let_stmt(f, t)
+    // A call result is owned but not proved unique.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, fid, s_t, t) == .Unknown
+    let marker: Option<emela.lir.StmtId> = .None
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Dup(_) | .Drop(_) {
+            marker = .Some(emela.lir.StmtId.from_index(i))
+            break
+        }
+    }
+    if marker is .Some(marker) {
+        // A statement that is not a keyed let has no fact.
+        assert emela.lir.opt.analysis.ownership.unique_after(refs, fid, marker, t) == .Unknown
+    }
+}
+
+/// A malformed module (a function that is declared but neither defined nor external) makes the
+/// analyses that resolve calls `Unknown`, while liveness and the escape sets stay `Known`. The
+/// existing consumers do not read `Unknown` as a fact: DCE still uses liveness and does not count
+/// a deopt, and neither SRA nor the `rc` cleanup consumes ownership or borrow.
+test "a_malformed_module_only_makes_the_call_resolving_analyses_unknown" {
+    let m = emela.lir.Module.new(emela.core.Module.new())
+    let _ = m.declare("declared_but_never_defined")
+    m.stage = .RefCounted
+
+    assert emela.lir.opt.analysis.liveness.analyze(m).is_known()
+    assert emela.lir.opt.analysis.escape.analyze(m).is_known()
+    assert emela.lir.opt.analysis.escape.parameter_summary(m).is_unknown()
+    assert emela.lir.opt.analysis.borrow.analyze(m).is_unknown()
+    assert emela.lir.opt.analysis.ownership.analyze(m).is_unknown()
+
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.dce.run(mut m)
+    assert stats.dce == 0
+    // DCE reads liveness, which is known, so it does not deopt here.
+    assert stats.dce_deopts == 0
+    assert emela.lir.dump(m) == before
+}
+
+// ---------------------------------------------------------------------------------------------
+// Consistency between the analyses
+// ---------------------------------------------------------------------------------------------
+
+/// Every parameter the borrow analysis proves borrowable is absent from the escape summary (the
+/// environment parameter is skipped: it is owned by the caller's closure record, not by this
+/// rule).
+test "a_borrowable_parameter_is_not_in_the_escape_summary" {
+    let m = mid("""
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn twice(x: (Int, Int)) -> Int {
+          a = first(x)
+          a
+        }
+
+        fn ignore(x: (Int, Int)) -> Int { 0 }
+
+        fn main() {
+          dbg(twice((1, 2)))
+          dbg(ignore((3, 4)))
+        }
+
+        """)
+    let summary = parameter_summary(m)
+    let borrows = borrow_facts(m)
+    let checked: u64 = 0
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        let f = m.functions[i]
+        let borrowed = entry(borrows.borrowed_params, id, [])
+        let escaping = entry(summary, id, [])
+        for index in 0..f.params.len() {
+            if index == 0 && f.env.is_some() {
+                continue
+            }
+            if borrowed[index] {
+                std.r#test.assert_msg(!escaping[index], "`${f.name}` parameter $index is borrowable but escapes")
+                checked += 1
+            }
+        }
+    }
+    std.r#test.assert_msg(checked > 0, "the fixture proved no parameter borrowable")
+}
+
+/// The documented contracts diverge on `Value.Coerce`: borrow lists it as a read, escape as a
+/// use that may box a value into `Any` and cross the frame. The current behaviour is that a
+/// coerced parameter is both borrowable and in the escape summary. This is a discrepancy against
+/// the cross-analysis rule ("a borrowable parameter is not in the escape set"), reported with the
+/// PR; the test pins it so a later change is visible.
+test "a_coerced_parameter_is_borrowable_and_escaping_today" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("coerce") { b =>
+        b.set_ret(emela.core.TypeId.UNIT)
+        let x = b.param("x", pair)
+        let _ = b.assign("y", emela.core.TypeId.ANY, .Coerce(x))
+        b.term(.Return(.None))
+    }
+    // The borrow contract lists `Coerce` as a read.
+    assert entry(borrow_facts(fx.m).borrowed_params, id, []) == [true]
+    // The escape summary treats `Coerce` as a use that may box the value.
+    assert fx.params(id) == [true]
+}
+
+/// A borrowed argument stays uniquely owned at the call. The callee's parameter is proved
+/// borrowable, and the caller's fresh tuple is `Known(true)` after the call; a consuming call
+/// disproves it.
+test "a_borrowed_argument_is_still_uniquely_owned_at_the_call" {
+    let m = heap("""
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn take(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn main() {
+          t = (1, 2)
+          n = first(t)
+          u = take(t)
+          dbg(n)
+          dbg(u)
+        }
+
+        """)
+    let facts = borrow_facts(m)
+    // `first` only reads its parameter.
+    assert facts.borrowed(first_fn(m), 0) == .Known(true)
+    // `take` returns its parameter.
+    assert facts.borrowed(take_fn(m), 0) == .Known(false)
+    // The borrowed argument is still the only owner.
+    assert unique_after(m, "main", "n", "t") == .Known(true)
+    // The consuming call takes the reference.
+    assert unique_after(m, "main", "u", "t") == .Known(false)
+}
+
+priv fn first_fn(m: emela.lir.Module) -> emela.lir.FnId needs { std.r#test.Asserts } {
+    function(m, "first")
+}
+
+priv fn take_fn(m: emela.lir.Module) -> emela.lir.FnId needs { std.r#test.Asserts } {
+    function(m, "take")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Determinism and module order
+// ---------------------------------------------------------------------------------------------
+
+/// Each LIR analysis gives the same result on two runs.
+test "each_lir_analysis_gives_the_same_result_twice" {
+    let m = refcounted("""
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn make() -> (Int, Int) { (1, 2) }
+
+        fn main() {
+          t = make()
+          n = first(t)
+          xs = [t]
+          dbg(xs)
+          dbg(n)
+        }
+
+        """)
+    assert emela.lir.opt.analysis.escape.analyze(m) == emela.lir.opt.analysis.escape.analyze(m)
+    assert emela.lir.opt.analysis.escape.parameter_summary(m) == emela.lir.opt.analysis.escape.parameter_summary(m)
+    assert emela.lir.opt.analysis.liveness.analyze(m) == emela.lir.opt.analysis.liveness.analyze(m)
+    assert emela.lir.opt.analysis.borrow.analyze(m) == emela.lir.opt.analysis.borrow.analyze(m)
+    assert emela.lir.opt.analysis.ownership.analyze(m) == emela.lir.opt.analysis.ownership.analyze(m)
+}
+
+/// Builds two functions in the order given by `reverse`, at `Stage.StateMachines` (liveness and
+/// ownership are defined, and no `dup`/`drop` complicates the facts). The functions are the same;
+/// only their arena order differs.
+priv fn ordered_module(reverse: bool) -> (emela.lir.Module, emela.lir.FnId, emela.lir.FnId) {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+
+    let b = emela.lir.FnBuilder.new(core, "read")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.param("x", pair)
+    let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+    b.term(.Return(.Some(.Var(a))))
+    let read = b.finish()
+
+    let b = emela.lir.FnBuilder.new(core, "make")
+    b.set_ret(pair)
+    let x = b.param("x", pair)
+    b.term(.Return(.Some(.Var(x))))
+    let make = b.finish()
+
+    let m = emela.lir.Module.new(core)
+    let (read, make) = if reverse {
+        let make = m.add(make)
+        let read = m.add(read)
+        (read, make)
+    } else {
+        let read = m.add(read)
+        let make = m.add(make)
+        (read, make)
+    }
+    m.stage = .StateMachines
+    (m, read, make)
+}
+
+/// The live sets of a body, keyed by the statement's position, so two builds of the same function
+/// can be compared without their `VarId`s.
+priv fn live_by_position(m: emela.lir.Module, f: emela.lir.FnId) -> Vec<(u64, Vec<str>)> needs { std.r#test.Asserts } {
+    let sets = live_sets(m)
+    let function = m.functions[f.index()]
+    std.r#test.assert_msg(function.body.is_some(), "a body")
+    let body = function.body ?? emela.lir.SeqId.from_index(0)
+    let out: Vec<(u64, Vec<str>)> = []
+    let statements = function.seqs[body.index()].stmts
+    for index in 0..statements.len() {
+        if emela.lir.opt.analysis.liveness.live_after(sets, f, statements[index]) is .Some(set) {
+            out.push((index, hint_set(function, set)))
+        }
+    }
+    out
+}
+
+/// The ownership facts of a body, keyed by statement position and variable hint.
+priv fn ownership_by_position(m: emela.lir.Module, f: emela.lir.FnId) -> Vec<(u64, Vec<(str, emela.lir.opt.analysis.Fact<bool>)>)> needs { std.r#test.Asserts } {
+    let refs = ownership_facts(m)
+    let function = m.functions[f.index()]
+    std.r#test.assert_msg(function.body.is_some(), "a body")
+    let body = function.body ?? emela.lir.SeqId.from_index(0)
+    let out: Vec<(u64, Vec<(str, emela.lir.opt.analysis.Fact<bool>)>)> = []
+    let statements = function.seqs[body.index()].stmts
+    for index in 0..statements.len() {
+        if emela.lir.opt.analysis.ownership.facts_after(refs, f, statements[index]) is .Some(facts) {
+            let by_hint: Vec<(str, emela.lir.opt.analysis.Fact<bool>)> = []
+            for v in facts.keys_view() {
+                let hint = function.vars[v.index()].hint.clone()
+                let fact = facts.get_cloned(v) ?? .Unknown
+                let known = false
+                for (h, _) in by_hint {
+                    if h == hint {
+                        known = true
+                    }
+                }
+                if !known {
+                    by_hint.push((hint, fact))
+                }
+            }
+            by_hint.sort_by { a, b => a.0.cmp(b.0) }
+            out.push((index, by_hint))
+        }
+    }
+    out
+}
+
+/// The names of the functions in arena order.
+priv fn names(m: emela.lir.Module) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in m.functions {
+        out.push(f.name.clone())
+    }
+    out
+}
+
+/// The escape sets by function name.
+priv fn escape_names(m: emela.lir.Module) -> Vec<(str, Vec<str>)> needs { std.r#test.Asserts } {
+    let sets = escape_sets(m)
+    let out: Vec<(str, Vec<str>)> = []
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        out.push((f.name.clone(), hint_set(f, entry(sets, emela.lir.FnId.from_index(i), Set.new()))))
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// The borrow facts by function name.
+priv fn borrow_names(m: emela.lir.Module) -> Vec<(str, Vec<bool>)> needs { std.r#test.Asserts } {
+    let facts = borrow_facts(m)
+    let out: Vec<(str, Vec<bool>)> = []
+    for i in 0..m.functions.len() {
+        out.push((m.functions[i].name.clone(), entry(facts.borrowed_params, emela.lir.FnId.from_index(i), [])))
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// The parameter summaries by function name.
+priv fn summary_names(m: emela.lir.Module) -> Vec<(str, Vec<bool>)> needs { std.r#test.Asserts } {
+    let summary = parameter_summary(m)
+    let out: Vec<(str, Vec<bool>)> = []
+    for i in 0..m.functions.len() {
+        out.push((m.functions[i].name.clone(), entry(summary, emela.lir.FnId.from_index(i), [])))
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// The live sets by function name (sorted: `make` before `read`) and statement position.
+priv fn live_names(m: emela.lir.Module, read: emela.lir.FnId, make: emela.lir.FnId) -> Vec<(str, Vec<(u64, Vec<str>)>)> needs { std.r#test.Asserts } {
+    [("make", live_by_position(m, make)), ("read", live_by_position(m, read))]
+}
+
+/// The ownership facts by function name (sorted: `make` before `read`) and statement position.
+priv fn ownership_names(m: emela.lir.Module, read: emela.lir.FnId, make: emela.lir.FnId) -> Vec<(str, Vec<(u64, Vec<(str, emela.lir.opt.analysis.Fact<bool>)>)>)> needs { std.r#test.Asserts } {
+    [("make", ownership_by_position(m, make)), ("read", ownership_by_position(m, read))]
+}
+
+/// Reading the outputs in arena order visits every function exactly once.
+priv fn check_arena_order(m: emela.lir.Module) needs { std.r#test.Asserts } {
+    let sets = escape_sets(m)
+    let summary = parameter_summary(m)
+    let liveness = live_sets(m)
+    let facts = borrow_facts(m)
+    let refs = ownership_facts(m)
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        assert sets.contains(id)
+        assert summary.contains(id)
+        assert liveness.contains(id)
+        assert facts.borrowed_params.contains(id)
+        // Ownership has facts exactly for the functions with a body.
+        assert refs.contains(id) == m.functions[i].body.is_some()
+    }
+}
+
+/// Two modules built with the functions in another arena order have the same per-name facts, and
+/// every analysis keys the module in `m.functions` order: the order is the arena's, not a hash
+/// map's.
+test "the_lir_analyses_follow_arena_order_not_hash_order" {
+    let (forward, forward_read, forward_make) = ordered_module(false)
+    let (backward, backward_read, backward_make) = ordered_module(true)
+    assert names(forward) == ["read", "make"]
+    assert names(backward) == ["make", "read"]
+    assert names(forward) != names(backward)
+
+    // Escape sets, by name, are the same.
+    assert escape_names(forward) == escape_names(backward)
+
+    // Borrow facts, by name.
+    assert borrow_names(forward) == borrow_names(backward)
+
+    // Parameter summaries, by name.
+    assert summary_names(forward) == summary_names(backward)
+
+    // Liveness and ownership, by name and statement position (the functions have the same shape).
+    assert live_names(forward, forward_read, forward_make) == live_names(backward, backward_read, backward_make)
+    assert ownership_names(forward, forward_read, forward_make) == ownership_names(backward, backward_read, backward_make)
+
+    // Reading the outputs in arena order visits every function exactly once.
+    check_arena_order(forward)
+    check_arena_order(backward)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Corpus smoke
+// ---------------------------------------------------------------------------------------------
+
+/// The programs of the C backend's tests that the smoke test lowers (Rust's `include_str!`).
+priv fn corpus() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = "../crates/emela-codegen-c/tests/programs"
+    [
+        ("array", std.sys.Fs.read_text("$dir/array.emel")?),
+        ("closures", std.sys.Fs.read_text("$dir/closures.emel")?),
+        ("data", std.sys.Fs.read_text("$dir/data.emel")?),
+    ]
+}
+
+priv fn check_escape(m: emela.lir.Module, sets: Map<emela.lir.FnId, Set<emela.lir.VarId>>, name: str) needs { std.r#test.Asserts } {
+    std.r#test.assert_msg(sets.len() == m.functions.len(), "$name: every function has an escape entry")
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        let set = entry(sets, emela.lir.FnId.from_index(i), Set.new())
+        for v in set.items_view() {
+            std.r#test.assert_msg(v.index() < f.vars.len(), "$name: the escape set names a variable outside its function")
+        }
+    }
+}
+
+priv fn check_parameter_summary(m: emela.lir.Module, summary: Map<emela.lir.FnId, Vec<bool>>, name: str) needs { std.r#test.Asserts } {
+    std.r#test.assert_msg(summary.len() == m.functions.len(), "$name: every function has a parameter summary")
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        std.r#test.assert_msg(entry(summary, emela.lir.FnId.from_index(i), []).len() == f.params.len(), "$name: one flag per parameter of `${f.name}`")
+    }
+}
+
+priv fn check_liveness(m: emela.lir.Module, sets: Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>, name: str) needs { std.r#test.Asserts } {
+    std.r#test.assert_msg(sets.len() == m.functions.len(), "$name: every function has a live-set entry")
+    for id in sets.keys_view() {
+        let f = m.functions[id.index()]
+        let .Some(live) = sets.get_view(id) else {
+            continue
+        }
+        for statement in live.keys_view() {
+            std.r#test.assert_msg(f.stmts[statement.index()] is .Let { .. }, "$name: liveness is keyed by a non-let statement")
+            let .Some(vars) = live.get_view(statement) else {
+                continue
+            }
+            for v in vars.items_view() {
+                std.r#test.assert_msg(v.index() < f.vars.len(), "$name: a live set names a variable outside its function")
+            }
+        }
+    }
+}
+
+priv fn check_borrow(m: emela.lir.Module, facts: emela.lir.opt.analysis.borrow.BorrowFacts, name: str) needs { std.r#test.Asserts } {
+    std.r#test.assert_msg(facts.borrowed_params.len() == m.functions.len(), "$name: every function has borrow facts")
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        std.r#test.assert_msg(entry(facts.borrowed_params, emela.lir.FnId.from_index(i), []).len() == f.params.len(), "$name: one flag per parameter of `${f.name}`")
+    }
+}
+
+priv fn check_ownership(m: emela.lir.Module, refs: Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>, name: str) needs { std.r#test.Asserts } {
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        let f = m.functions[i]
+        if f.body.is_none() {
+            std.r#test.assert_msg(!refs.contains(id), "$name: an external function has no ownership facts")
+            continue
+        }
+        let .Some(facts) = refs.get_view(id) else {
+            // The function with a body has ownership facts.
+            assert false
+            continue
+        }
+        for statement in facts.keys_view() {
+            std.r#test.assert_msg(f.stmts[statement.index()] is .Let { .. }, "$name: ownership is keyed by a non-let statement")
+            let .Some(by_var) = facts.get_view(statement) else {
+                continue
+            }
+            for v in by_var.keys_view() {
+                std.r#test.assert_msg(v.index() < f.vars.len(), "$name: an ownership fact names a variable outside its function")
+            }
+        }
+    }
+}
+
+/// Runs every LIR analysis on a handful of lowered codegen programs and checks that each map is
+/// well formed: every key names a function, a `let` or a variable of the module, and no analysis
+/// panics.
+test "the_lir_analyses_smoke_the_codegen_corpus" {
+    let programs = provide { std.sys.Host } { corpus()? }
+    for (name, source) in programs {
+        let m = refcounted(source)
+        let sets = emela.lir.opt.analysis.escape.analyze(m).known()
+        std.r#test.assert_msg(sets.is_some(), "$name: the escape sets are known")
+        check_escape(m, sets ?? Map.new(), name)
+        let summary = emela.lir.opt.analysis.escape.parameter_summary(m).known()
+        std.r#test.assert_msg(summary.is_some(), "$name: the parameter summary is known")
+        check_parameter_summary(m, summary ?? Map.new(), name)
+        let live = emela.lir.opt.analysis.liveness.analyze(m).known()
+        std.r#test.assert_msg(live.is_some(), "$name: liveness is known at RefCounted")
+        check_liveness(m, live ?? Map.new(), name)
+        let borrows = emela.lir.opt.analysis.borrow.analyze(m).known()
+        std.r#test.assert_msg(borrows.is_some(), "$name: borrow facts are known")
+        check_borrow(m, borrows ?? emela.lir.opt.analysis.borrow.BorrowFacts.default(), name)
+        let refs = emela.lir.opt.analysis.ownership.analyze(m).known()
+        std.r#test.assert_msg(refs.is_some(), "$name: ownership facts are known")
+        check_ownership(m, refs ?? Map.new(), name)
+    }
+}
+
+/// The flags of the passes a test turns on explicitly, so a change of the default is visible.
+test "the_lir_rule_flags_are_the_ones_the_tests_assume" {
+    let all = emela.lir.opt.LirRules.all()
+    assert all.sra && all.rc_cleanup && all.dce
+    let none = emela.lir.opt.LirRules.none()
+    assert !none.sra && !none.rc_cleanup && !none.dce
+    let default = emela.lir.opt.Options.default()
+    assert default.rules.sra && default.rules.rc_cleanup
+    assert default.rules.rc_borrow && default.rules.dce
+    assert default.rules.borrow && default.rules.switch
+    assert default.rules.devirt && default.rules.sra_closures
+    assert !default.rules.sra_records && !default.rules.drop_spec
+}
+
+/// The fixture module compiles a plain function at a chosen stage; this pins that the helper the
+/// hand-built tests use still produces a body (a regression here would make many tests vacuous).
+test "the_hand_built_fixture_has_a_body_and_a_keyed_let" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("f") { b =>
+        b.set_ret(pair)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        b.term(.Return(.Some(.Var(t))))
+    }
+    let f = fx.m.functions[id.index()]
+    assert f.body.is_some()
+    let keyed = false
+    for s in f.stmts {
+        if s is .Let { .. } {
+            keyed = true
+        }
+    }
+    std.r#test.assert_msg(keyed, "the fixture has a keyed let")
+}
