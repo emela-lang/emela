@@ -91,3 +91,10 @@ test "a struct key hashes through its own FxHash impl" {
     let _ = m.insert(Id { raw: 1 }, "one")
     assert m.get(Id { raw: 1 }) == .Some("one")
 }
+
+test "the README example" {
+    let m: FxMap<str, u64> = FxMap.new()
+    let _ = m.insert("f", 1)
+    let _ = m.insert("g", 2)
+    assert m.keys() == ["g", "f"]
+}

@@ -3,11 +3,11 @@
 namespace fxmap
 
 /// The multiplier of `FxHasher::add_to_hash` on 64-bit hosts.
-const K: u64 = 0xf1357aea2e62a9c5
+priv const K: u64 = 0xf1357aea2e62a9c5
 
-const SEED1: u64 = 0x243f6a8885a308d3
-const SEED2: u64 = 0x13198a2e03707344
-const PREVENT_TRIVIAL_ZERO_COLLAPSE: u64 = 0xa4093822299f31d0
+priv const SEED1: u64 = 0x243f6a8885a308d3
+priv const SEED2: u64 = 0x13198a2e03707344
+priv const PREVENT_TRIVIAL_ZERO_COLLAPSE: u64 = 0xa4093822299f31d0
 
 /// A running hash. Feed it with the `write_*` functions in the order Rust's `Hash` impls call
 /// them, then read it with [[fxmap.FxHasher.finish]].

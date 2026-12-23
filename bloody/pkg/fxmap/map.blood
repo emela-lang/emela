@@ -5,9 +5,9 @@
 namespace fxmap
 
 /// The width of a control-byte group on aarch64 (`Group::WIDTH`).
-const WIDTH: u64 = 8
-const EMPTY: u8 = 0xff
-const DELETED: u8 = 0x80
+priv const WIDTH: u64 = 8
+priv const EMPTY: u8 = 0xff
+priv const DELETED: u8 = 0x80
 
 /// `HashMap<K, V, FxBuildHasher>`. Iteration (`keys`, `values`, `entries`, `for_each`) visits the
 /// entries in the order Rust's map does: ascending bucket index.
