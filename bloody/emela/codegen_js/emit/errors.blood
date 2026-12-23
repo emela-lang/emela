@@ -1,0 +1,200 @@
+/// Emits errors (spec chapter 7).
+///
+/// Failures are returned as values (spec 16.5). `fail e` returns the error value wrapped in the
+/// runtime's `$Fail`, and when a fallible call (`Expr.Call`'s `fails`) yields a `$Fail`, it is
+/// passed to the failure target: the innermost `escape`, or the function's caller.
+///
+/// `escape` becomes two nested labeled blocks.
+///
+/// ```js
+/// let $t0, $t1;          // the escape's value, the caught failure
+/// $x0: {
+///   $e1: {
+///     ...                // the target expression; on failure `{ $t1 = failure; break $e1; }`
+///     break $x0;
+///   }
+///   const $t2 = $t1.error;
+///   if ($t2.$tag === $err$NotFound) { ...; $t0 = arm value; break $x0; }
+///   return $t1;          // a failure no arm matched propagates outward
+/// }
+/// ```
+///
+/// An error value carries a per-error descriptor (`$err$NotFound`) in `$tag`. The descriptor also
+/// has a show function, which the entry module and the test runner use to print unhandled errors.
+namespace emela.codegen_js.emit
+
+pub enum FailTarget {
+    /// Inside an escape's target expression. Stores the failure in `cell` and breaks out of the
+    /// `label` block.
+    Escape { label: str, cell: str }
+}
+
+/// The JS expression for an enum value's `$tag`: the descriptor for an error, otherwise the
+/// variant index.
+///
+/// An error gets a descriptor rather than an index because a generic function
+/// (`fn raise[E](err: E) { fail err }`) does not know at emit time which error it holds; the value
+/// has to say so itself. An error has one constructor, so its patterns and show function never
+/// look at `$tag`, and `$eq` compares descriptors with `===`.
+pub fn Emitter.tag(e: Emitter, m: emela.core.Module, id: emela.core.EnumId, variant: u64) -> str {
+    let def = m.enums[id.index()]
+    if def.error { descriptor_name(def.name) } else { "$variant" }
+}
+
+/// Emits the per-error descriptors at the top of the module. Each has a show function (`show`).
+///
+/// An error whose type satisfies Show is shown by its Show: the display of the structure, or its
+/// written impl. Any other error is shown by its name (spec 14.3, `Module.error_display`).
+pub fn Emitter.error_descriptors(mut e: Emitter, m: emela.core.Module) {
+    let any = false
+    for i in 0..m.enums.len() {
+        let def = m.enums[i]
+        if !def.error {
+            continue
+        }
+        let id = emela.core.EnumId.from_index(i)
+        let show: str = match m.error_display.lookup(id) {
+            .Some(.Structure) => e.show_enum(m, id)
+            .Some(.Impl(f)) => "(v) => ${e.fn_js(f)}(v)"
+            // The constructor's name, unqualified like the one the show function writes.
+            .None => "() => ${js_string(def.variants[0].name)}"
+        }
+        e.line("const ${descriptor_name(def.name)} = Object.freeze({ show: $show });")
+        any = true
+    }
+    if any {
+        e.line("")
+    }
+}
+
+/// A statement passing the failure `v` (a JS expression for a `$Fail`) to the target.
+pub fn Emitter.propagate_stmt(e: Emitter, v: str) -> str {
+    if e.fail_targets.is_empty() {
+        return "return $v;"
+    }
+    match e.fail_targets[e.fail_targets.len() - 1] {
+        .Escape { label, cell } => "{ $cell = $v; break $label; }"
+    }
+}
+
+/// Binds the result of a fallible call to a temporary and passes a failure to the target. Returns
+/// the temporary's name.
+pub fn Emitter.checked(mut e: Emitter, call: str) -> str {
+    let t = e.tmp()
+    e.line("const $t = $call;")
+    let fail = e.rt("$$Fail")
+    let propagate = e.propagate_stmt(t)
+    e.line("if ($t instanceof $fail) $propagate")
+    t
+}
+
+pub fn Emitter.fail(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr) {
+    let v = e.value(m, x)
+    let fail = e.rt("$$Fail")
+    let stmt = e.propagate_stmt("new $fail($v)")
+    e.line(stmt)
+}
+
+/// Statements that pass the value of `body escape { arms }` to `dest`.
+pub fn Emitter.escape(mut e: Emitter, m: emela.core.Module, body: emela.core.Expr, arms: [emela.core.Arm], dest: Dest) {
+    // Inside the target expression we cannot return to the caller directly, so the value always
+    // goes through a temporary.
+    let result: str = match dest {
+        .Assign(t) => t.clone()
+        .Return => {
+            let t = e.tmp()
+            e.line("let $t;")
+            t
+        }
+    }
+    let cell = e.tmp()
+    e.line("let $cell;")
+    let done = e.label("x")
+    let caught = e.label("e")
+    e.line("$done: {")
+    e.indent += 1
+
+    e.line("$caught: {")
+    e.indent += 1
+    e.fail_targets.push(.Escape { label: caught, cell: cell.clone() })
+    e.stmt(m, body, .Assign(result.clone()))
+    e.fail_targets.truncate(e.fail_targets.len() - 1)
+    e.line("break $done;")
+    e.indent -= 1
+    e.line("}")
+
+    // The arms are outside the target expression, so failures in them go to the outer target.
+    let error = e.tmp()
+    e.line("const $error = $cell.error;")
+    // Errors fully caught by earlier arms; later arms for the same error never see them.
+    let total: Vec<emela.core.EnumId> = []
+    let wildcard = for arm in arms {
+        let ctor: emela.core.CtorRef = match arm.pat {
+            .Ctor { ctor, .. } => ctor
+            // `_` takes every error that gets this far; the arms below it are never tried and
+            // nothing propagates (`[error.escape]`).
+            .Wild => {
+                // invalid IR: an escape arm's `_` has a guard
+                assert arm.guard.is_none()
+                e.stmt(m, arm.body, .Assign(result.clone()))
+                e.line("break $done;")
+                break true
+            }
+            _ => {
+                // invalid IR: an escape arm's pattern is not an error constructor or `_`
+                assert false
+                return
+            }
+        }
+        // invalid IR: an escape arm's pattern is not an error constructor
+        assert m.enums[ctor.enum_id.index()].error
+        if total.contains(ctor.enum_id) {
+            continue
+        }
+        let conds: Vec<str> = ["$error.$$tag === ${e.tag(m, ctor.enum_id, ctor.variant)}"]
+        let binds: Vec<(emela.core.Local, str)> = []
+        pattern(m, arm.pat, error, mut conds, mut binds)
+        if conds.len() == 1 && arm.guard.is_none() {
+            total.push(ctor.enum_id)
+        }
+        e.line("if (${std.text.join(conds, " && ")}) {")
+        e.indent += 1
+        for b in binds {
+            let name = local(m, b.0)
+            e.line("const $name = ${b.1};")
+        }
+        let opened: u64 = 0
+        if arm.guard is .Some(g) {
+            let gv = e.value(m, g)
+            e.line("if (${unparen(gv)}) {")
+            e.indent += 1
+            opened += 1
+        }
+        e.stmt(m, arm.body, .Assign(result.clone()))
+        e.line("break $done;")
+        for _ in 0..opened {
+            e.indent -= 1
+            e.line("}")
+        }
+        e.indent -= 1
+        e.line("}")
+    } else {
+        false
+    }
+    // A failure no arm matched (an error with no arm, or a value that partial arms did not match)
+    // propagates outward (spec 7.3).
+    if !wildcard {
+        let propagate = e.propagate_stmt(cell)
+        e.line(propagate)
+    }
+
+    e.indent -= 1
+    e.line("}")
+    if dest is .Return {
+        e.line("return $result;")
+    }
+}
+
+pub fn descriptor_name(error: str) -> str {
+    "$$err$$${sanitize(error)}"
+}

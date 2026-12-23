@@ -1,0 +1,117 @@
+/// Effects (spec chapter 8) and external functions (spec chapter 12). Builds IR by hand, emits JS
+/// and runs it on node. Handlers are passed in the evidence table and called directly (spec 16.5).
+/// The emitted JS is also checked against the Rust crate's snapshots (`tests/effects.rs`).
+namespace emela.codegen_js.tests.effects
+
+priv fn run(name: str, m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.codegen_js.tests.common.assert_well_typed(m)
+    let js = emela.codegen_js.emit_module(m, emela.codegen_js.Options { runtime: .Import(.None) })
+    let out = emela.codegen_js.tests.common.run_node("codegen-js-effects", name, js, emela.codegen_js.tests.common.HARNESS)?
+    if !out.stderr.is_empty() {
+        std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
+    }
+    snapshot.check(emela.codegen_js.tests.common.snap("effects", name), js)
+    out.stdout
+}
+
+/// An external function calling the host function `path` (a global reference).
+priv fn external(mut m: emela.core.Module, name: str, path: str, params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for t in params {
+        ps.push(m.local("x", t))
+    }
+    m.define_external(f, ps, ret, emela.core.External {
+        bindings: [emela.core.ExternalBinding { target: "js", host: .Global(path.clone()) }]
+    })
+    f
+}
+
+/// A call to operation `op` of the `Counter` handler value `h`.
+priv fn op(move h: emela.core.Expr, counter: emela.core.EffectId, op: u64, move args: Vec<emela.core.Expr>, fails: bool) -> emela.core.Expr {
+    emela.core.build.call_op(h, counter, op, args, emela.core.build.CallMarks { fails, suspends: false })
+}
+
+test "handlers_are_passed_as_evidence" {
+    let m = emela.core.Module.new()
+    let oops_id = m.add_enum(emela.core.EnumDef {
+        name: "Oops"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Oops")]
+        error: true
+        external: false
+    })
+    let oops = emela.codegen_js.tests.common.ctor_ref(oops_id, 0)
+    let counter = m.add_effect(emela.core.EffectDef.new("Counter", [
+        emela.core.OpDef.new("add", [emela.core.TypeId.INT], emela.core.TypeId.INT),
+        emela.core.OpDef.new("boom", [], emela.core.TypeId.INT).failing(),
+    ]))
+    let max = external(mut m, "js_max", "Math.max", [emela.core.TypeId.INT, emela.core.TypeId.INT], emela.core.TypeId.INT)
+
+    // handler Doubler { add(n) = n * 2, boom() = fail Oops }
+    let doubler = m.declare("Doubler", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let add_ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let boom_ty = m.func(emela.core.FnType { fails: true, ..emela.core.FnType.pure([], emela.core.TypeId.INT) })
+    let handler = emela.core.Expr.Handler {
+        name: "Doubler"
+        effect: counter
+        ops: [
+            emela.core.build.lambda([n], add_ty, emela.codegen_js.tests.common.int_op(.Mul, emela.core.build.var(n), emela.core.build.int(2))),
+            emela.core.build.lambda([], boom_ty, emela.core.build.fail(emela.core.build.ctor(oops, []))),
+        ]
+    }
+    m.define(doubler, [], emela.core.Type.Handler(counter), handler)
+
+    // fn use_it(ev) = (use Counter).add(21)
+    let use_it = m.declare("use_it", false)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    m.define(use_it, [ev], emela.core.TypeId.INT, op(.Use { ctx: emela.core.build.var(ev), effect: counter }, counter, 0, [emela.core.build.int(21)], false))
+
+    // with Doubler { use_it() + (h.boom() escape { Oops -> 1 }) + js_max(1, 2) }
+    let h = m.local("h", emela.core.Type.Handler(counter))
+    let ctx = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let body = emela.codegen_js.tests.common.int_op(
+        .Add,
+        emela.codegen_js.tests.common.int_op(
+            .Add,
+            emela.core.build.call(use_it, [emela.core.build.var(ctx)]),
+            emela.core.build.escape(
+                op(emela.core.build.var(h), counter, 1, [], true),
+                [emela.core.build.arm(emela.core.build.p_ctor(oops, []), emela.core.build.int(1))],
+            ),
+        ),
+        emela.core.build.call(max, [emela.core.build.int(1), emela.core.build.int(2)]),
+    )
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.INT, .With {
+        binds: [
+            emela.core.WithBind.new(h, emela.core.build.call(doubler, [])),
+            emela.core.WithBind.new(ctx, .Provide { base: .None, bindings: [(counter, emela.core.build.var(h))] }),
+        ]
+        body
+    })
+    provide { std.sys.Host } {
+        assert run("evidence", m)? == "45\n"
+    }
+}
+
+test "host_strings_are_well_formed" {
+    // `String.fromCharCode(0xD800)` returns a lone surrogate (spec 12.5).
+    let m = emela.core.Module.new()
+    let lone = external(mut m, "lone", "String.fromCharCode", [emela.core.TypeId.INT], emela.core.TypeId.STRING)
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.STRING, emela.core.build.call(lone, [emela.core.build.int(0xD800)]))
+    provide { std.sys.Host } {
+        assert run("well_formed", m)? == "\u{FFFD}\n"
+    }
+}
+
+test "host_exceptions_are_defects" {
+    // `JSON.parse("{")` throws a SyntaxError (spec 12.5).
+    let m = emela.core.Module.new()
+    let parse = external(mut m, "parse", "JSON.parse", [emela.core.TypeId.STRING], emela.core.TypeId.INT)
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.INT, emela.core.build.call(parse, [emela.core.build.string("{")]))
+    provide { std.sys.Host } {
+        let out = run("foreign_defect", m)?
+        assert out.starts_with("defect: SyntaxError: ")
+    }
+}

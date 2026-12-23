@@ -1,0 +1,84 @@
+/// What the test files of `crates/emela-codegen-js/tests` share: each Rust file has its own copy
+/// of `assert_well_typed` and of the code that writes the output next to the runtime and runs it
+/// on node; here they are one copy.
+namespace emela.codegen_js.tests.common
+
+/// What node printed.
+pub struct NodeRun {
+    pub stdout: str
+    pub stderr: str
+}
+
+/// Checks that the hand-built IR is well typed (`emela.core.verify`).
+pub fn assert_well_typed(m: emela.core.Module) needs { std.r#test.Asserts } {
+    if emela.core.verify(m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for err in errors {
+            lines.push(err.to_string())
+        }
+        std.r#test.fail_msg("ill-typed IR:\n${std.text.join(lines, "\n")}")
+    }
+}
+
+/// The directory a test writes its files into: `target/<group>/<name>` under the
+/// workspace (Rust: `CARGO_TARGET_TMPDIR`).
+pub fn test_dir(group: str, name: str) -> str {
+    "target/$group/$name"
+}
+
+/// Writes `files` (name, contents) into `dir` and runs `node <script>` there. A `timeout_ms` of
+/// 0 waits for as long as node runs; a run past a positive one fails `IoError` (`TimedOut`).
+pub fn run_node_in(dir: str, files: Vec<(str, str)>, script: str, timeout_ms: u64) -> NodeRun needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    for f in files {
+        std.sys.write_text("$dir/${f.0}", f.1)?
+    }
+    let cmd = std.sys.command("node")
+    std.sys.arg(mut cmd, script)
+    std.sys.in_dir(mut cmd, dir)
+    cmd.timeout_ns = timeout_ms * 1000000
+    let out = std.sys.Process.run_status(cmd)?
+    NodeRun { stdout: out.stdout, stderr: out.stderr }
+}
+
+/// Writes `main.mjs` (`js`), the runtime and `harness.mjs` into the test's directory and runs
+/// `node harness.mjs` there.
+pub fn run_node(group: str, name: str, js: str, harness: str) -> NodeRun needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let files: Vec<(str, str)> = [
+        ("main.mjs", js.clone()),
+        (emela.codegen_js.RUNTIME_FILE, emela.codegen_js.RUNTIME),
+        ("harness.mjs", harness.clone()),
+    ]
+    run_node_in(test_dir(group, name), files, "harness.mjs", 0)?
+}
+
+/// The path of the Rust crate's snapshot `tests__<module>__<name>.snap`.
+pub fn snap(module: str, name: str) -> str {
+    "../crates/emela-codegen-js/tests/snapshots/tests__${module}__$name.snap"
+}
+
+/// `bin(op, OpTy.Int, a, b)`.
+pub fn int_op(op: emela.core.BinOp, move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(op, .Int, a, b)
+}
+
+/// Defines the exported `main` without parameters.
+pub fn main_fn(mut m: emela.core.Module, ret: emela.core.TypeId, move body: emela.core.Expr) {
+    let main = m.declare("main", true)
+    m.define(main, [], ret, body)
+}
+
+/// `CtorRef { enum_id, variant }`.
+pub fn ctor_ref(enum_id: emela.core.EnumId, variant: u64) -> emela.core.CtorRef {
+    emela.core.CtorRef { enum_id, variant }
+}
+
+/// Calls `main` and prints its return value, or `defect: <message>` on a defect.
+pub const HARNESS: str = r#"import { main } from "./main.mjs";
+try {
+  process.stdout.write(String(main()) + "\n");
+} catch (e) {
+  if (e?.name !== "Defect") throw e;
+  process.stdout.write("defect: " + e.message + "\n");
+}
+"#

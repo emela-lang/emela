@@ -1,0 +1,82 @@
+/// Emits `assert` (spec 13.2).
+///
+/// For a comparison, each side is evaluated once into a temporary. Only when the comparison is
+/// false are both sides turned into strings with their show functions and a defect thrown with
+/// `$assertCmp`. Other forms only look at the value of the expression.
+namespace emela.codegen_js.emit
+
+/// The value (`()`) is emitted by the caller.
+pub fn Emitter.assert(mut e: Emitter, m: emela.core.Module, a: emela.core.Assert) {
+    match a.cond {
+        .Compare { op, op_ty, ty, lhs, rhs } => {
+            // Both sides are used twice (compare and show), so always bind them to temporaries.
+            let last = last_complex([is_simple(lhs), is_simple(rhs)])
+            let vs = [e.ordered(m, lhs, 0, last), e.ordered(m, rhs, 1, last)]
+            let operands: Vec<str> = []
+            for v in vs {
+                let t = e.tmp()
+                e.line("const $t = $v;")
+                operands.push(t)
+            }
+            let check = e.binary_js(op, op_ty, operands[0], operands[1])
+            e.assert_compare(m, a, op, ty, check, operands[0], operands[1])
+        }
+        // The sides are variables bound before the assert.
+        .Shown { cond, op, ty, lhs, rhs } => {
+            let c = e.value(m, cond)
+            let check = "(${unparen(c)})"
+            let l = e.value(m, lhs)
+            let r = e.value(m, rhs)
+            e.assert_compare(m, a, op, ty, check, l, r)
+        }
+        .Bool(cond) => {
+            let c = e.value(m, cond)
+            let fail = e.rt("$$assertFail")
+            e.line("if (!(${unparen(c)})) {")
+            e.indent += 1
+            e.line("$fail(${fail_args(a)});")
+            e.indent -= 1
+            e.line("}")
+        }
+    }
+}
+
+/// Unless `check`, a defect showing both sides `l` and `r` with `$assertCmp`.
+priv fn Emitter.assert_compare(mut e: Emitter, m: emela.core.Module, a: emela.core.Assert, op: emela.core.BinOp, ty: emela.core.TypeId, check: str, l: str, r: str) {
+    let op_text: str = match op {
+        .Eq => "=="
+        .Ne => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        _ => {
+            // invalid IR: the operator cannot be used in an assert comparison
+            assert false
+            ""
+        }
+    }
+    let left = e.show_call(m, ty, l)
+    let right = e.show_call(m, ty, r)
+    let fail = e.rt("$$assertCmp")
+    e.line("if (!$check) {")
+    e.indent += 1
+    let text = js_string(a.text)
+    let at: str = match a.location {
+        .Some(loc) => ", ${js_string(loc)}"
+        .None => ""
+    }
+    e.line("$fail($text, ${js_string(op_text)}, $left, $right$at);")
+    e.indent -= 1
+    e.line("}")
+}
+
+/// The arguments of `$assertFail`: the source text, and the location if the assert has one. The
+/// location goes to the defect outside its message (`[test.assert]`).
+priv fn fail_args(a: emela.core.Assert) -> str {
+    let text = js_string(a.text)
+    match a.location {
+        .Some(at) => "$text, ${js_string(at)}"
+        .None => text
+    }
+}

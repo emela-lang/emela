@@ -1,0 +1,106 @@
+/// Emits JS from the Core IR.
+///
+/// Functions that reach a suspend operation become generators (spec 16.5). The JS runtime is
+/// embedded ([[emela.codegen_js.RUNTIME]]) and written out alongside the output.
+///
+/// The output is an ES module. `main` and the test functions are exported under their Emela names
+/// for the launcher and the test runner; the fns with `@export(js, ...)` are exported under their
+/// host names, as named exports or properties of the default export (`[target.js.module]`).
+///
+/// # Value representation
+///
+/// ```text
+/// Emela                 JS
+/// Int                   number, wrapped to 32 bits after every operation
+/// Int64                 BigInt, wrapped with BigInt.asIntN(64, …)
+/// UInt8                 number from 0 to 255, wrapped with & 255
+/// UInt                  number from 0 to 2^32 - 1, wrapped with >>> 0
+/// UInt64                BigInt from 0 to 2^64 - 1, wrapped with BigInt.asUintN(64, …)
+/// Float                 number
+/// Bool                  boolean
+/// String                string
+/// ()                    undefined
+/// tuple                 array [a, b]
+/// List                  cons cells { h, t }, the empty list is null
+/// enum / type value     { $tag: variant index, $0, $1, … or named fields }
+/// error value           { $tag: $err$Name, … }  ($tag is a per-error descriptor)
+/// failure               the runtime's $Fail (`error` holds the error value)
+/// handler value         an object of functions keyed by operation name
+/// evidence table        an object of handler values keyed by effect, chained by __proto__
+/// ```
+///
+/// - List is cons cells rather than an array, so both the pattern `[x, ..rest]` and the
+///   construction `[x, ..rest]` are O(1).
+/// - Bool is a JS boolean rather than an enum value, which would slow down `if` and `&&`.
+/// - A variant without fields is one frozen value shared by the module (`Enum$Variant`). Values
+///   with fields are not frozen, for speed.
+/// - A field or operation named `__proto__` is written as the computed key `["__proto__"]`, since
+///   in an object literal the plain key would set the prototype instead.
+/// - A value has the same representation whatever its type. This is what lets lowering export a
+///   generic `pub fn` as a single copy with `Any` type arguments (`[target.js.module]`).
+namespace emela.codegen_js
+
+/// The file name of [[emela.codegen_js.SERVE]], next to `main.mjs`.
+pub const SERVE_FILE: str = "serve.mjs"
+
+/// Default file name when the runtime is written next to the output.
+pub const RUNTIME_FILE: str = "emela_runtime.mjs"
+
+/// The directory, next to the output, where the caller writes the bundled host files
+/// (`Module.bundled_files`) under their paths. The output imports a `HostModule.Bundled` file as
+/// `./emela_core/<path>`.
+pub const BUNDLED_DIR: str = "emela_core"
+
+pub enum RuntimeMode {
+    /// Embeds the runtime at the top of the output, so it is self-contained in one file.
+    Inline
+    /// Imports the runtime from the same directory; `None` means `RUNTIME_FILE`. The caller writes
+    /// it out from `RUNTIME`.
+    Import(Option<str>)
+}
+
+pub struct Options {
+    pub runtime: RuntimeMode
+}
+
+/// The runtime imported from `RUNTIME_FILE` (`Options::default()`).
+pub fn Options.new() -> Options {
+    Options { runtime: .Import(.None) }
+}
+
+/// Self tail call loopification (`emela.core.tail.loopify`) must already be done;
+/// `emela.core.lower` does it. Traps on invalid IR (operator and type mismatches, wrong argument
+/// counts, ...).
+pub fn emit_module(module: emela.core.Module, options: Options) -> str {
+    emela.codegen_js.emit.emit_module(module, options, [], false)
+}
+
+/// [[emela.codegen_js.emit_module]] for `main.mjs`, which launches `main` when the JS host is
+/// started with it.
+pub fn emit_program(module: emela.core.Module, options: Options) -> str {
+    emela.codegen_js.emit.emit_module(module, options, [], true)
+}
+
+/// Like [[emela.codegen_js.emit_module]], but also exports `extra` as if they were `exported`
+/// (the selected test functions of `emela test`), without copying the module to flip the flag.
+pub fn emit_module_exporting(module: emela.core.Module, options: Options, extra: [emela.core.FnId]) -> str {
+    emela.codegen_js.emit.emit_module(module, options, extra, false)
+}
+
+/// The runtime with `export`s removed, so it can be embedded in other code.
+pub fn inline_runtime() -> str {
+    strip_exports(RUNTIME)
+}
+
+/// Every line of `source` with a leading `export ` removed, each ended with a newline.
+pub fn strip_exports(source: str) -> str {
+    let out = ""
+    for line in source.lines() {
+        match (try line.strip_prefix("export ")) {
+            .Ok(rest) => out.push(rest)
+            .Err(_) => out.push(line)
+        }
+        out.push("\n")
+    }
+    out
+}
