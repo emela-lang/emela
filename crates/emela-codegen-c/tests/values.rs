@@ -271,3 +271,43 @@ fn main() {
     assert_eq!(before.matches("em_array_at_agg").count(), 1, "{sum}");
     assert_eq!(after.matches("em_array_at_agg").count(), 0, "{sum}");
 }
+
+/// A small helper of a loop is marked `inline`; a function no loop calls, and one with a loop of
+/// its own, are not.
+#[test]
+fn a_small_helper_of_a_loop_is_marked_inline() {
+    let src = r##"
+fn cell(x: Float, y: Float, w: Int) -> Int {
+  ix = Float.floor(x)
+  iy = Float.floor(y)
+  if ix < 0 || ix >= w || iy < 0 || iy >= w { 0 - 1 } else { ix * w + iy }
+}
+
+fn sum(n: Int, w: Int) -> Int {
+  List.fold(List.range(0, n), 0, |acc, i| acc + cell(Float.from_int(i), 0.5, w) + cell(0.5, Float.from_int(i), w))
+}
+
+fn once(x: Float, w: Int) -> Int {
+  a = Float.floor(x * 2.0) + Float.floor(x * 3.0) + Float.floor(x * 5.0) + Float.floor(x * 7.0)
+  if a < w && w > 3 || a > 100 { a } else { w }
+}
+
+fn main() {
+  print("#{sum(4, 3)} #{once(1.5, 9)}")
+}
+"##;
+    let src = format!("{PRELUDE}{src}");
+    let main = to_c("values-inline", &src, true, true).main;
+    let head = |name: &str| {
+        main.split(&format!("/* {name} */\n"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{name} is in the output"))
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(head("cell").starts_with("static inline "), "{main}");
+    assert!(!head("sum").contains("inline"), "{main}");
+    assert!(!head("once").contains("inline"), "{main}");
+}

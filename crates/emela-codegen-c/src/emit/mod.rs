@@ -108,6 +108,7 @@ pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec
         lits: FxHashMap::default(),
         nullary: FxHashMap::default(),
         closures: FxHashMap::default(),
+        inline: inline_functions(m),
         statics: Writer::new(),
         types: Writer::new(),
         host_protos: Writer::new(),
@@ -213,6 +214,8 @@ struct Emitter<'m> {
     nullary: FxHashMap<usize, usize>,
     /// Static closure records without captures, by function.
     closures: FxHashMap<FnId, usize>,
+    /// The functions to mark `inline` ([`inline_functions`]).
+    inline: FxHashSet<FnId>,
     /// Descriptors, literals and other static data, in order of first use.
     statics: Writer,
     /// The declarations of the struct types, before every use.
@@ -282,6 +285,43 @@ struct ResumePoint {
     /// Each saved variable, and whether its type is held by value: then the frame's slot is a box.
     saved: Vec<(VarId, bool)>,
     dst: Option<VarId>,
+}
+
+/// The most statements a function may have to be marked `inline`.
+const MAX_INLINE_STMTS: usize = 64;
+
+/// The functions to mark `inline`: small, without a loop, and called by a function that has one.
+///
+/// A step of a loop is often a helper of a few comparisons, each of which may stop the program. A
+/// C compiler counts those exits and leaves the helper as a call per element. The mark is a hint:
+/// the C compiler still decides, and the program means the same either way. Marking only what a
+/// loop may repeat keeps the code from growing where a call costs nothing noticeable.
+fn inline_functions(m: &Module) -> FxHashSet<FnId> {
+    let loops = |f: &Function| f.stmts.iter().any(|(_, s)| matches!(s, Stmt::Loop { .. }));
+    let small = |f: &Function| {
+        f.external.is_none()
+            && !f.constant
+            && !is_machine(f)
+            && f.stmts.len() <= MAX_INLINE_STMTS
+            && !loops(f)
+    };
+    m.functions
+        .iter()
+        .filter(|(_, f)| loops(f))
+        .flat_map(|(_, f)| f.stmts.iter())
+        .filter_map(|(_, s)| match s {
+            Stmt::Let {
+                value:
+                    Value::Call {
+                        callee: Callee::Direct(callee),
+                        ..
+                    },
+                ..
+            } => Some(*callee),
+            _ => None,
+        })
+        .filter(|&callee| small(&m.functions[callee]))
+        .collect()
 }
 
 /// Whether the function is emitted as a state machine: a suspending function with suspension
@@ -696,7 +736,7 @@ impl<'m> Emitter<'m> {
             })
             .collect();
         out.comment(&f.name);
-        out.static_func(&sig, |w| {
+        let write = |w: &mut Writer| {
             for (ct, v, init) in &locals {
                 w.decl(ct, v, Some(init));
             }
@@ -704,7 +744,12 @@ impl<'m> Emitter<'m> {
                 resume_dispatch(w, f, &cx.resumes);
             }
             w.append(cx.w);
-        });
+        };
+        if self.inline.contains(&id) {
+            out.inline_func(&sig, write);
+        } else {
+            out.static_func(&sig, write);
+        }
         if let Some(name) = &machine {
             self.machine_wrappers(out, id, f, name, ret);
         }

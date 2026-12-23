@@ -416,8 +416,16 @@ em_ref em_float_parse(em_ref s);
 /* The defect of a Float that has no Int, out of line. */
 int32_t em_float_to_int_defect(double x);
 static inline int32_t em_float_floor(double x) {
-  double r = floor(x);
-  if (r >= -2147483648.0 && r <= 2147483647.0) return (int32_t)r;
+  /* `floor(x)` is in the range of an Int exactly when `x` is in this one. NaN is not. */
+  if (x >= -2147483648.0 && x < 2147483648.0) {
+#if defined(__aarch64__) || defined(__SSE4_1__)
+    return (int32_t)floor(x);
+#else
+    /* `floor` is a library call without an instruction for it. The conversion truncates. */
+    int32_t r = (int32_t)x;
+    return r - (x < (double)r);
+#endif
+  }
   return em_float_to_int_defect(x);
 }
 int32_t em_float_ceil(double x);
