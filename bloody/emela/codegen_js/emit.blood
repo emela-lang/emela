@@ -347,8 +347,10 @@ pub fn Emitter.fn_js(e: Emitter, f: emela.core.FnId) -> str {
     e.fn_names[f.index()].clone()
 }
 
-/// Records that the output uses the runtime's `name` and returns it.
-pub fn Emitter.rt(mut e: Emitter, name: str) -> str {
+/// Records that the output uses the runtime's `name` and returns it. Every name the runtime
+/// exports starts with `$`, so that it cannot clash with an Emela name when the runtime is inlined
+/// (`runtime_top_level_names_start_with_dollar` checks the runtime's side).
+pub fn Emitter.rt(mut e: Emitter, name: str) -> str requires name.starts_with("$$") {
     let _ = e.used.insert(name.clone())
     name.clone()
 }
