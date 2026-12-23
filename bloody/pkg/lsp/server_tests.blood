@@ -66,6 +66,36 @@ test "the whole lifecycle over the in-memory connection" {
     assert c.take_sent_bytes() == expected
 }
 
+test "the whole lifecycle over standard input and output" {
+    provide { std.sys.Stdio.Capture } {
+        let input: str = ""
+        for m in [init_request(1), note(lsp.method.INITIALIZED), hover_request(2), Message.Request(Request { id: .Int(4), method: lsp.method.SHUTDOWN }), note(lsp.method.EXIT), note(lsp.method.INITIALIZED)] {
+            input.push(frame(Message.encode(m)))
+        }
+        std.sys.Stdio.Capture.feed_text(input)
+        let s = Server.new(test_result())
+        let log: Vec<str> = []
+        let code: u8 = serve_stdio(mut s) { srv, move e => answer(mut srv, e, mut log) }?
+        assert code == 0u8
+        assert log == ["initialize", "initialized", "request textDocument/hover", "shutdown", "exit 0"]
+        let expected: str = frame(r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"hoverProvider":true},"serverInfo":{"name":"test"}}}"#)
+        expected.push(frame(r#"{"jsonrpc":"2.0","id":2,"result":{"contents":"at 4"}}"#))
+        expected.push(frame(r#"{"jsonrpc":"2.0","id":4,"result":null}"#))
+        assert std.sys.Stdio.Capture.stdout_text()? == expected
+    }
+}
+
+test "standard input that ends without exit" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(frame(Message.encode(init_request(1))))
+        let s = Server.new(test_result())
+        let log: Vec<str> = []
+        let code: u8 = serve_stdio(mut s) { srv, move e => answer(mut srv, e, mut log) }?
+        assert code == 1u8
+        assert log == ["initialize"]
+    }
+}
+
 test "a session driven one message at a time" {
     let c = MemoryConnection.new()
     let s = Server.new(test_result())
