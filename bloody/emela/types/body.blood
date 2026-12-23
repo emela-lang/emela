@@ -136,6 +136,7 @@ pub struct LocalFnInfo {
 }
 
 /// Handler facts computed in earlier groups.
+@derive(Copy)
 pub struct HandlerFacts {
     /// Dependencies (the union of the R of init, release and the operation bodies).
     pub uses: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Row>

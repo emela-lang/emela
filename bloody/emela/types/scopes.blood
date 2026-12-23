@@ -71,8 +71,12 @@ pub fn Scopes.new_skolem(mut s: Scopes) -> u32 {
 
 pub fn Scopes.new_ty_var(mut s: Scopes, v: TyVar) {
     let i = v.index().to_u64()
-    while s.ty_vars.len() <= i {
-        s.ty_vars.push(0)
+    if s.ty_vars.len() <= i {
+        let extra = i + 1 - s.ty_vars.len()
+        s.ty_vars.reserve(extra)
+        for _ in 0..extra {
+            s.ty_vars.push(0)
+        }
     }
     s.ty_vars[i] = s.current
 }

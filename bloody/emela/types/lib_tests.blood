@@ -18,6 +18,10 @@ priv fn show(mut cx: emela.types.InferCtx, cons: emela.types.TyCons, ty: emela.t
     cx.resolve(ty).display(cons)
 }
 
+priv fn unit_ty() -> emela.types.Ty {
+    emela.types.UNIT
+}
+
 priv fn int() -> emela.types.Ty {
     emela.types.INT
 }
@@ -42,16 +46,16 @@ priv fn list(t: emela.types.Ty) -> emela.types.Ty {
     emela.types.Ty.list(t.clone())
 }
 
-priv fn func(params: Vec<emela.types.Ty>, ret: emela.types.Ty) -> emela.types.Ty {
-    emela.types.Ty.func(params, ret)
+priv fn func(move params: Vec<emela.types.Ty>, move ret: emela.types.Ty) -> emela.types.Ty {
+    emela.types.Ty.func_of(params, ret, emela.types.Row.empty(), emela.types.Row.empty())
 }
 
-priv fn tuple(elems: Vec<emela.types.Ty>) -> emela.types.Ty {
-    emela.types.Ty.tuple(elems.clone())
+priv fn tuple(move elems: Vec<emela.types.Ty>) -> emela.types.Ty {
+    emela.types.Ty.tuple(elems)
 }
 
-priv fn named(id: emela.types.TyConId, args: Vec<emela.types.Ty>) -> emela.types.Ty {
-    emela.types.Ty.named(id, args.clone())
+priv fn named(id: emela.types.TyConId, move args: Vec<emela.types.Ty>) -> emela.types.Ty {
+    emela.types.Ty.named(id, args)
 }
 
 priv fn var_of(t: emela.types.Ty) -> emela.types.TyVar {
@@ -312,7 +316,7 @@ test "generalize_instantiate_round_trip" {
     let cx = emela.types.InferCtx.new()
     let a = cx.new_var()
     let b = cx.new_var()
-    let ty = func([func([a.clone()], b.clone()), named(c.option, [a.clone()])], named(c.option, [b.clone()]))
+    let ty = func([func([a.clone()], b.clone()), named(c.option, [a])], named(c.option, [b]))
     let scheme = cx.generalize(ty, [])
     let inst = cx.instantiate(scheme)
     let again = cx.generalize(inst, [])
@@ -339,7 +343,7 @@ test "display_types" {
     assert never().display(c.cons) == "Never"
     assert list(int()).display(c.cons) == "List[Int]"
     assert func([int()], boolean()).display(c.cons) == "fn(Int) -> Bool"
-    assert func([], emela.types.UNIT).display(c.cons) == "fn() -> ()"
+    assert func([], unit_ty()).display(c.cons) == "fn() -> ()"
     assert tuple([int(), string()]).display(c.cons) == "(Int, String)"
     assert named(c.pair, [int(), boolean()]).display(c.cons) == "Pair[Int, Bool]"
     assert named(c.option, [list(named(c.option, [int()]))]).display(c.cons) == "Option[List[Option[Int]]]"

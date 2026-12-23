@@ -445,12 +445,12 @@ pub fn InferCtx.new_int_var(mut c: InferCtx) -> Ty {
 /// Whether `v` is an integer-literal type variable (or unified with one).
 pub fn InferCtx.is_int_var(mut c: InferCtx, v: TyVar) -> bool {
     let int_vars = std.mem.take(mut c.int_vars)
-    let found = false
-    for w in int_vars {
+    let found = for w in int_vars {
         if c.table.unioned(v, w) {
-            found = true
-            break
+            break true
         }
+    } else {
+        false
     }
     c.int_vars = int_vars
     found
@@ -604,15 +604,15 @@ pub fn InferCtx.same_tag(mut c: InferCtx, a: Tag, b: Tag) -> bool {
     }
     let snapshot = c.table.snapshot()
     c.row_buffer.clear()
-    let ok = true
-    for i in 0..a.args.len() {
+    let ok = for i in 0..a.args.len() {
         let x = a.args[i]
         let y = b.args[i]
         let variance: Variance = if x is .Set(_, _) && y is .Set(_, _) { .Co } else { .Inv }
         if (try c.unify_inner(x, y, variance)).is_err() {
-            ok = false
-            break
+            break false
         }
+    } else {
+        true
     }
     if ok {
         c.table.commit(snapshot)
@@ -638,12 +638,12 @@ pub fn InferCtx.could_be_same_tag(mut c: InferCtx, a: Tag, b: Tag) -> bool {
         return false
     }
     let snapshot = c.table.snapshot()
-    let ok = true
-    for i in 0..a.args.len() {
+    let ok = for i in 0..a.args.len() {
         if (try c.unify_inner(a.args[i], b.args[i], .Inv)).is_err() {
-            ok = false
-            break
+            break false
         }
+    } else {
+        true
     }
     c.row_buffer.clear()
     c.table.rollback_to(snapshot)
@@ -1239,12 +1239,12 @@ pub fn free_row_vars(ty: Ty) -> Vec<(RowVar, SetKind)> {
 
 priv fn collect_row_vars_of(row: Row, kind: SetKind, mut out: Vec<(RowVar, SetKind)>) {
     for v in row.vars() {
-        let seen = false
-        for o in out {
+        let seen = for o in out {
             if o.0 == v {
-                seen = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !seen {
             out.push((v, kind))
