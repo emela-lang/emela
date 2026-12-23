@@ -1,0 +1,80 @@
+/// A map keyed by arena indices that only holds the entries it was given.
+///
+/// `la_arena::ArenaMap` is a `Vec<Option<V>>` as long as the largest index inserted. Inference
+/// runs per group of definitions, and a group's expressions, patterns and locals have indices
+/// spread across the whole program's arenas, so a group-local `ArenaMap` grows to the size of
+/// the program and every group pays for it (allocating, zeroing, scanning, dropping). That made
+/// checking quadratic in the number of definitions. [[emela.types.SparseMap]] costs only the
+/// group's entries and iterates in index order like `ArenaMap`, so passes that walk it keep
+/// their order.
+namespace emela.types
+
+/// The Rust `BTreeMap<u32, V>` is an ordered index from the raw id to a slot of `values`, so
+/// that a value can be changed in place (`get_mut`).
+pub struct SparseMap<Id, V> {
+    priv index: std.BTreeMap<u64, u64>
+    priv values: Vec<V>
+}
+
+pub fn SparseMap.new<Id, V>() -> SparseMap<Id, V> {
+    SparseMap<Id, V> { index: std.BTreeMap.new(), values: [] }
+}
+
+/// Sets the value at `id`, returning the one it replaces.
+pub fn SparseMap.insert<Id: std.arena.Ordinal, V: std.Storable>(mut m: SparseMap<Id, V>, id: Id, move value: V) -> Option<V> {
+    let k = std.arena.Ordinal.index(id)
+    match m.index.get_cloned(k) {
+        .Some(i) => .Some(std.mem.replace(mut m.values[i], value))
+        .None => {
+            m.index.insert(k, m.values.len())
+            m.values.push(value)
+            .None
+        }
+    }
+}
+
+pub fn SparseMap.get_view<Id: std.arena.Ordinal, V>(m: SparseMap<Id, V>, id: Id) -> Option<view V> {
+    match m.index.get_cloned(std.arena.Ordinal.index(id)) {
+        .Some(i) => .Some(m.values[i])
+        .None => .None
+    }
+}
+
+/// A copy of the value at `id`.
+pub fn SparseMap.get<Id: std.arena.Ordinal, V: std.Clone>(m: SparseMap<Id, V>, id: Id) -> Option<V> {
+    match m.index.get_cloned(std.arena.Ordinal.index(id)) {
+        .Some(i) => .Some(m.values[i].clone())
+        .None => .None
+    }
+}
+
+pub fn SparseMap.contains<Id: std.arena.Ordinal, V>(m: SparseMap<Id, V>, id: Id) -> bool {
+    m.index.contains(std.arena.Ordinal.index(id))
+}
+
+/// Changes the value at `id` in place (the Rust `get_mut`); does nothing when there is none.
+/// Returns whether there was one.
+pub fn SparseMap.update<Id: std.arena.Ordinal, V>(mut m: SparseMap<Id, V>, id: Id, f: (mut V) -> ()) -> bool {
+    match m.index.get_cloned(std.arena.Ordinal.index(id)) {
+        .Some(i) => {
+            f(mut m.values[i])
+            true
+        }
+        .None => false
+    }
+}
+
+/// The ids with a value, in index order.
+pub fn SparseMap.ids<Id: std.arena.Ordinal, V>(m: SparseMap<Id, V>) -> Vec<Id> {
+    let out: Vec<Id> = []
+    m.index.for_each { k, _ => out.push(std.arena.Ordinal.of(k)) }
+    out
+}
+
+pub fn SparseMap.len<Id, V>(m: SparseMap<Id, V>) -> u64 {
+    m.values.len()
+}
+
+pub fn SparseMap.is_empty<Id, V>(m: SparseMap<Id, V>) -> bool {
+    m.values.is_empty()
+}

@@ -1,0 +1,184 @@
+/// Where type and set variables are made, for telling when a capability leaves what made it
+/// (`[effect.escape]`).
+///
+/// A capability lives inside the `with` that made it (or the closure that received a quantified
+/// set, or the function a provider by name passes it to). Each of these opens a scope; scopes
+/// nest as the source does. Every type variable and set variable records the scope it was made
+/// in. A variable made outside a scope stands for a type fixed outside it (the type argument of
+/// an outer `State`, the parameter types of an operation of an outer handler), so it cannot
+/// contain a capability of that scope: when it does, the capability leaves (E4405).
+///
+/// - Binding a type variable to a type lowers the scope of the variables in that type to the
+///   nearest scope enclosing both: they are now reachable from the outer variable.
+/// - A capability written in a type bound to a variable made outside its scope leaves at once.
+/// - A set variable whose solution has a capability of a scope that does not enclose the
+///   variable's scope leaves; this is checked once the sets are solved.
+namespace emela.types
+
+/// The index of a scope (the Rust `ScopeId`, a `u32`). `0` is the body of the definition,
+/// outside every `with`.
+pub struct Scopes {
+    /// The parent of each scope; the root has none.
+    priv parents: Vec<Option<u32>>
+    /// The expression that opens each scope: a `with`, a closure, or the body of a local fn.
+    priv by_owner: Map<emela.resolve.hir.ExprId, u32>
+    priv current: u32
+    priv ty_vars: Vec<u32>
+    priv row_vars: Vec<u32>
+    /// The span of the expression being inferred when each set variable was made, used when no
+    /// better place is known.
+    priv row_spans: Vec<Option<emela.resolve.hir.Span>>
+    /// Capabilities that a binding put into a variable made outside their scope, with where.
+    priv escapes: Vec<(CapElem, Option<emela.resolve.hir.Span>)>
+    /// The scope each skolem (`CapId.Skolem`) was made in.
+    priv skolems: Vec<u32>
+}
+
+pub fn Scopes.new() -> Scopes {
+    Scopes { parents: [.None], by_owner: Map.new(), current: 0, ty_vars: [], row_vars: [], row_spans: [], escapes: [], skolems: [] }
+}
+
+/// Enters the scope that `owner` opens, inside the current one. Entering the same owner again
+/// (the effect sets are computed after the types) reuses its scope.
+pub fn Scopes.enter(mut s: Scopes, owner: emela.resolve.hir.ExprId) {
+    let id = match s.by_owner.get_cloned(owner) {
+        .Some(id) => id
+        .None => {
+            let id = s.parents.len().to_u32()
+            s.parents.push(.Some(s.current))
+            s.by_owner.insert(owner, id)
+            id
+        }
+    }
+    s.current = id
+}
+
+/// Leaves the current scope.
+pub fn Scopes.exit(mut s: Scopes) {
+    s.current = s.parents[s.current.to_u64()] ?? 0
+}
+
+/// Back to the body of a definition, for the next one.
+pub fn Scopes.reset(mut s: Scopes) {
+    s.current = 0
+}
+
+/// A new skolem in the current scope.
+pub fn Scopes.new_skolem(mut s: Scopes) -> u32 {
+    s.skolems.push(s.current)
+    (s.skolems.len() - 1).to_u32()
+}
+
+pub fn Scopes.new_ty_var(mut s: Scopes, v: TyVar) {
+    let i = v.index().to_u64()
+    while s.ty_vars.len() <= i {
+        s.ty_vars.push(0)
+    }
+    s.ty_vars[i] = s.current
+}
+
+pub fn Scopes.new_row_var(mut s: Scopes, v: RowVar, span: Option<emela.resolve.hir.Span>) {
+    let i = v.index().to_u64()
+    while s.row_vars.len() <= i {
+        s.row_vars.push(0)
+        s.row_spans.push(.None)
+    }
+    s.row_vars[i] = s.current
+    s.row_spans[i] = span
+}
+
+/// Where a capability that leaves through the set variable `v` is reported, when nothing better
+/// is known.
+pub fn Scopes.set_row_span(mut s: Scopes, v: RowVar, span: emela.resolve.hir.Span) {
+    let i = v.index().to_u64()
+    if i < s.row_spans.len() {
+        s.row_spans[i] = .Some(span)
+    }
+}
+
+/// Records that `cap` left its scope through a binding, at `span`.
+pub fn Scopes.escape(mut s: Scopes, move cap: CapElem, span: Option<emela.resolve.hir.Span>) {
+    s.escapes.push((cap, span))
+}
+
+/// The capabilities recorded by [[emela.types.Scopes.escape]]. Empties the list.
+pub fn Scopes.take_escapes(mut s: Scopes) -> Vec<(CapElem, Option<emela.resolve.hir.Span>)> {
+    std.mem.take(mut s.escapes)
+}
+
+pub fn Scopes.ty_var(s: Scopes, v: TyVar) -> u32 {
+    s.ty_vars.get_cloned(v.index().to_u64()) ?? 0
+}
+
+pub fn Scopes.row_var(s: Scopes, v: RowVar) -> u32 {
+    s.row_vars.get_cloned(v.index().to_u64()) ?? 0
+}
+
+pub fn Scopes.row_span(s: Scopes, v: RowVar) -> Option<emela.resolve.hir.Span> {
+    s.row_spans.get_cloned(v.index().to_u64()) ?? .None
+}
+
+/// Moves the type variable `v` out to `scope` if that is further out.
+pub fn Scopes.lower_ty_var(mut s: Scopes, v: TyVar, scope: u32) {
+    let lca = s.common(s.ty_var(v), scope)
+    let i = v.index().to_u64()
+    if i < s.ty_vars.len() {
+        s.ty_vars[i] = lca
+    }
+}
+
+/// Moves the set variable `v` out to `scope` if that is further out.
+pub fn Scopes.lower_row_var(mut s: Scopes, v: RowVar, scope: u32) {
+    let lca = s.common(s.row_var(v), scope)
+    let i = v.index().to_u64()
+    if i < s.row_vars.len() {
+        s.row_vars[i] = lca
+    }
+}
+
+/// The nearest scope that encloses both.
+pub fn Scopes.common(s: Scopes, a: u32, b: u32) -> u32 {
+    let x = a
+    loop {
+        if s.encloses(x, b) {
+            return x
+        }
+        match s.parents[x.to_u64()] {
+            .Some(p) => x = p
+            .None => return 0
+        }
+    }
+}
+
+/// Whether `outer` is `inner` or encloses it.
+pub fn Scopes.encloses(s: Scopes, outer: u32, inner: u32) -> bool {
+    let x: Option<u32> = .Some(inner)
+    while x is .Some(sc) {
+        if sc == outer {
+            return true
+        }
+        x = s.parents[sc.to_u64()]
+    }
+    false
+}
+
+/// The scope a capability lives in, if it has one in this group of definitions.
+pub fn Scopes.home(s: Scopes, cap: CapElem) -> Option<u32> {
+    let owner = match cap.id {
+        .Item { with, .. } => with
+        .Named { provider, .. } => provider
+        .Rigid { binder, .. } => binder
+        .Skolem(i) => return s.skolems.get_cloned(i.to_u64())
+        .SelfOf(_) => return .None
+        .Quant(_) => return .None
+    }
+    s.by_owner.get_cloned(owner)
+}
+
+/// Whether `cap` can be in something made in `scope`.
+pub fn Scopes.fits(s: Scopes, cap: CapElem, scope: u32) -> bool {
+    match s.home(cap) {
+        .Some(home) => s.encloses(home, scope)
+        .None => true
+    }
+}

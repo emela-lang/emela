@@ -1,0 +1,1343 @@
+/// Unification, joining with `Never`, generalization and instantiation.
+///
+/// Error sets and effect sets of function types are not equated by unification; they are
+/// collected as inclusion constraints ([[emela.types.Subset]]). A function placed where a type
+/// is expected only needs its E and R to be contained in the expected E and R (spec 7.4, 9.2).
+/// The constraints are solved after the body is inferred (`body/errors.blood`).
+///
+/// # Type errors
+///
+/// Type mismatch reports ([[emela.types.TypeError]]) carry no span yet; the caller attaches one
+/// when connecting to the syntax tree.
+namespace emela.types
+
+/// An inclusion constraint `sub ⊆ sup`.
+@derive(Eq)
+pub struct Subset {
+    pub sub: Row
+    pub sup: Row
+    pub origin: Origin
+    pub kind: SetKind
+}
+
+/// Where an inclusion constraint came from; decides the diagnostic when it cannot be solved.
+@derive(Copy, Eq)
+pub enum Origin {
+    /// A function value placed where a function type is expected, or a written type compared
+    /// with the declared one (unification). The span is that expression's or type's; `def` is
+    /// the definition being inferred. `swapped` marks a constraint whose subset is the set of
+    /// the expected side, which only comparing both ways ([[emela.types.InferCtx.unify_exact]])
+    /// marks: a report names the subset as the expected set.
+    Coerce { span: Option<emela.resolve.hir.Span>, def: Option<emela.resolve.hir.DefId>, swapped: bool }
+    /// The E (R) of a definition's body is contained in the declared E (R).
+    Body(emela.resolve.hir.DefId)
+    /// The E of the body of a handler's `index`-th operation is contained in the E of the
+    /// effect's operation declaration (spec 8.1).
+    HandlerOp { handler: emela.resolve.hir.DefId, index: u64 }
+    /// The R of a handler's init and release bodies is contained in its dependencies, and the E
+    /// of init in init's E set variable (spec 8.4, 9.4). Both are set variables, so this always
+    /// holds.
+    HandlerPart
+    /// The E of a handler's release body is empty (spec 8.4).
+    Release(emela.resolve.hir.DefId)
+    /// The E of the init of an inner handler is contained in the `fails` of its handler member
+    /// (`[effect.decl]`).
+    MemberInit(emela.resolve.hir.DefId)
+    /// The R of the body of `main` or a test function is empty (spec 8.3, 13.3).
+    Closed(emela.resolve.hir.DefId)
+    /// The E (R) of a lambda's body is contained in the lambda type's E (R). Always holds.
+    Lambda
+    /// The inferred E (R) of a definition of the group, with the arguments of a reference from
+    /// another definition placed, is contained in the E (R) of that reference's type. Always
+    /// holds.
+    Instance
+    /// The E (R) of the body of a local fn is contained in the E (R) of its type
+    /// (`[fn.local]`). Always holds when that E (R) is inferred; when it is declared, a missing
+    /// error is E3201 and a missing effect E4301, as for a top-level fn.
+    LocalFn(emela.resolve.hir.LocalId)
+    /// The E (R) of an argument `arg` of the `member`-th item of a layer is empty
+    /// (`[effect.layer]`).
+    LayerArg { layer: emela.resolve.hir.DefId, member: u64, arg: emela.resolve.hir.ExprId }
+}
+
+/// Decides the direction of inclusion for the E of function types.
+@derive(Copy, Eq)
+pub enum Variance {
+    /// The actual side is contained in the expected side.
+    Co
+    /// The expected side is contained in the actual side (inside function parameters).
+    Contra
+    /// Both directions (inside type arguments of named types).
+    Inv
+}
+
+pub fn Variance.flip(v: Variance) -> Variance {
+    match v {
+        .Co => .Contra
+        .Contra => .Co
+        .Inv => .Inv
+    }
+}
+
+/// A quantified function opening cached while solving inclusion constraints, so repeated
+/// `same_tag` calls across rounds reuse the same skolems and set variables.
+pub struct SolvingQuant {
+    pub expected: Ty
+    pub actual: Ty
+    pub variance: Variance
+    pub opened: (Ty, Ty)
+}
+
+/// A constraint collected during unification: `(sub, sup, kind, expected_sub)`, where the flag
+/// is set when the subset is the set of the expected side.
+pub struct BufferedRow {
+    pub sub: Row
+    pub sup: Row
+    pub kind: SetKind
+    pub expected_sub: bool
+}
+
+/// Holds the type variable table and the collected type errors.
+pub struct InferCtx {
+    priv table: unify.Table<TyVar, TyVarValue>
+    priv errors: Vec<TypeError>
+    /// Type variables of integer literals. They can only be bound to an integer type
+    /// (`Prim.is_integer`, `[lex.literal]`).
+    priv int_vars: Vec<TyVar>
+    priv next_row_var: u32
+    priv subsets: Vec<Subset>
+    /// Constraints created during unification, moved to `subsets` once unification succeeds.
+    priv row_buffer: Vec<BufferedRow>
+    /// The span and definition for constraints collected from now on.
+    priv origin: (Option<emela.resolve.hir.Span>, Option<emela.resolve.hir.DefId>)
+    /// Named error type → tag. Used to turn `RowElem.Of` into tags.
+    priv error_tags: Map<TyConId, emela.resolve.hir.DefId>
+    /// The set variables that receive effect sets (R). The name of an effect in R is the effect,
+    /// so a capability of a name there does not leave anything (`[effect.escape]`).
+    priv effect_vars: Set<RowVar>
+    /// Solutions of set variables. Present only after solving
+    /// ([[emela.types.InferCtx.set_row_solution]]).
+    priv row_solution: Option<fxmap.FxMap<RowVar, Row>>
+    /// Whether the inclusion constraints are being solved
+    /// ([[emela.types.InferCtx.start_solving]]).
+    priv solving: bool
+    /// Quantified function types already opened while solving, so repeated `same_tag` calls
+    /// across rounds reuse the same skolems and set variables instead of adding new constraints
+    /// forever.
+    priv solving_quant: Vec<SolvingQuant>
+    /// Quantified openings from a unification not yet committed while solving.
+    priv pending_quant: Vec<SolvingQuant>
+    /// Where each variable was made (`[effect.escape]`).
+    priv scopes: Scopes
+    /// Bindings and unions of type variables made by a unification not yet committed; their
+    /// scopes are adjusted once it succeeds.
+    priv pending_binds: Vec<(TyVar, Ty)>
+    priv pending_unions: Vec<(TyVar, TyVar)>
+    /// The spans of the expressions being inferred, innermost last. The innermost is recorded
+    /// on new set variables ([[emela.types.InferCtx.push_hint]]).
+    priv hints: Vec<emela.resolve.hir.Span>
+    /// The set variables that [[emela.types.InferCtx.resolve_row]] is replacing with their
+    /// solutions, innermost last.
+    priv resolving_rows: Vec<RowVar>
+    /// The set variables whose solutions contain themselves through the type arguments of their
+    /// elements (`Sink[fn() -> Bool uses { ?r }]` in the solution of `?r`). Such a set has no
+    /// finite type, so [[emela.types.InferCtx.resolve_row]] leaves the inner occurrence as the
+    /// variable and records it here.
+    priv cyclic_rows: Vec<RowVar>
+}
+
+pub fn InferCtx.new() -> InferCtx {
+    InferCtx {
+        table: unify.Table.new()
+        errors: []
+        int_vars: []
+        next_row_var: 0
+        subsets: []
+        row_buffer: []
+        origin: (.None, .None)
+        error_tags: Map.new()
+        effect_vars: Set.new()
+        row_solution: .None
+        solving: false
+        solving_quant: []
+        pending_quant: []
+        scopes: Scopes.new()
+        pending_binds: []
+        pending_unions: []
+        hints: []
+        resolving_rows: []
+        cyclic_rows: []
+    }
+}
+
+pub fn InferCtx.fresh_var(mut c: InferCtx) -> TyVar {
+    let v = c.table.new_key(TyVarValue { bound: .None })
+    c.scopes.new_ty_var(v)
+    v
+}
+
+/// With the error type → tag table that turns `RowElem.Of` into tags.
+pub fn InferCtx.with_error_tags(move error_tags: Map<TyConId, emela.resolve.hir.DefId>) -> InferCtx {
+    let c = InferCtx.new()
+    c.error_tags = error_tags
+    c
+}
+
+/// Starts inferring the expression at `span`: set variables made until
+/// [[emela.types.InferCtx.pop_hint]] record it.
+pub fn InferCtx.push_hint(mut c: InferCtx, span: emela.resolve.hir.Span) {
+    c.hints.push(span)
+}
+
+/// Ends the expression of the last [[emela.types.InferCtx.push_hint]].
+pub fn InferCtx.pop_hint(mut c: InferCtx) {
+    let _ = c.hints.try_pop()
+}
+
+/// The span of the innermost expression being inferred.
+priv fn InferCtx.hint(c: InferCtx) -> Option<emela.resolve.hir.Span> {
+    if c.hints.is_empty() {
+        return .None
+    }
+    .Some(c.hints[c.hints.len() - 1])
+}
+
+/// `origin.0`, else the innermost hint.
+priv fn InferCtx.origin_or_hint(c: InferCtx) -> Option<emela.resolve.hir.Span> {
+    match c.origin.0 {
+        .Some(s) => .Some(s)
+        .None => c.hint()
+    }
+}
+
+/// Opens the scope of `owner` (a `with`, a lambda or an operation body) for the variables made
+/// until [[emela.types.InferCtx.exit_scope]] (`[effect.escape]`).
+pub fn InferCtx.enter_scope(mut c: InferCtx, owner: emela.resolve.hir.ExprId) {
+    c.scopes.enter(owner)
+}
+
+pub fn InferCtx.exit_scope(mut c: InferCtx) {
+    c.scopes.exit()
+}
+
+/// Back to the outermost scope, for the next definition.
+pub fn InferCtx.reset_scopes(mut c: InferCtx) {
+    c.scopes.reset()
+}
+
+/// The capabilities that a binding put into a type variable made outside their scope, each with
+/// where it happened. Empties the list.
+pub fn InferCtx.take_escapes(mut c: InferCtx) -> Vec<(CapElem, Option<emela.resolve.hir.Span>)> {
+    c.scopes.take_escapes()
+}
+
+/// Whether the set variable `v` may hold the capability `cap`: it was made inside the scope of
+/// `cap` (`[effect.escape]`).
+pub fn InferCtx.may_hold(c: InferCtx, v: RowVar, cap: CapElem) -> bool {
+    c.scopes.fits(cap, c.scopes.row_var(v))
+}
+
+/// Where the set variable `v` was made.
+pub fn InferCtx.row_var_span(c: InferCtx, v: RowVar) -> Option<emela.resolve.hir.Span> {
+    c.scopes.row_span(v)
+}
+
+/// The scope table, for checks that need it directly.
+pub fn InferCtx.scopes(c: InferCtx) -> view Scopes from { c } {
+    c.scopes
+}
+
+/// Applies the scopes of the bindings and unions of a unification that succeeded
+/// (`scopes.blood`).
+priv fn InferCtx.commit_scopes(mut c: InferCtx) {
+    for pair in std.mem.take(mut c.pending_unions) {
+        let (x, y) = pair
+        let s = c.scopes.common(c.scopes.ty_var(x), c.scopes.ty_var(y))
+        c.scopes.lower_ty_var(x, s)
+        c.scopes.lower_ty_var(y, s)
+        let root = c.table.find(x)
+        c.scopes.lower_ty_var(root, s)
+    }
+    for pair in std.mem.take(mut c.pending_binds) {
+        let (v, ty) = pair
+        let root = c.table.find(v)
+        let scope = c.scopes.common(c.scopes.ty_var(v), c.scopes.ty_var(root))
+        c.lower_into(ty, scope)
+    }
+}
+
+priv fn InferCtx.lower_row_into(mut c: InferCtx, row: Row, scope: u32) {
+    for e in row.elems() {
+        match e {
+            .Var(v) => c.scopes.lower_row_var(v, scope)
+            .Cap(cap) => {
+                if !c.scopes.fits(cap, scope) {
+                    let span = c.origin_or_hint()
+                    c.scopes.escape(cap.clone(), span)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Moves the variables of `ty` out to `scope`, and records the capabilities in it that cannot
+/// be there.
+priv fn InferCtx.lower_into(mut c: InferCtx, ty: Ty, scope: u32) {
+    let t = c.shallow_resolve(ty)
+    match t {
+        .Var(w) => c.scopes.lower_ty_var(w, scope)
+        .Fn(f) => {
+            c.lower_row_into(f.view().fails, scope)
+            c.lower_row_into(f.view().uses, scope)
+            for p in f.view().params {
+                c.lower_into(p, scope)
+            }
+            c.lower_into(f.view().ret, scope)
+        }
+        .Set(_, row) => c.lower_row_into(row, scope)
+        .Cap(tags, caps) => {
+            c.lower_row_into(caps, scope)
+            for tag in tags {
+                for a in tag.args {
+                    c.lower_into(a, scope)
+                }
+            }
+        }
+        _ => t.for_each_child { child => c.lower_into(child, scope) }
+    }
+}
+
+pub fn InferCtx.new_var(mut c: InferCtx) -> Ty {
+    .Var(c.fresh_var())
+}
+
+pub fn InferCtx.new_row_var(mut c: InferCtx) -> RowVar {
+    let v = RowVar.from_index(c.next_row_var)
+    c.next_row_var += 1
+    let span = c.origin_or_hint()
+    c.scopes.new_row_var(v, span)
+    v
+}
+
+/// A new set variable that records `span`, where a capability it cannot have is reported.
+pub fn InferCtx.new_row_var_at(mut c: InferCtx, span: emela.resolve.hir.Span) -> RowVar {
+    let v = c.new_row_var()
+    c.scopes.set_row_span(v, span)
+    v
+}
+
+/// A new set variable that receives an effect set (R). The name of an effect in R is the
+/// effect, so a capability of a name there does not leave anything (`[effect.escape]`).
+pub fn InferCtx.new_effect_row_var(mut c: InferCtx) -> RowVar {
+    let v = c.new_row_var()
+    let _ = c.effect_vars.insert(v)
+    v
+}
+
+/// Whether the set variable `v` receives an effect set
+/// ([[emela.types.InferCtx.new_effect_row_var]]).
+pub fn InferCtx.is_effect_var(c: InferCtx, v: RowVar) -> bool {
+    c.effect_vars.contains(v)
+}
+
+pub fn InferCtx.error_tag(c: InferCtx, con: TyConId) -> Option<emela.resolve.hir.DefId> {
+    c.error_tags.get_cloned(con)
+}
+
+/// The span and definition that [[emela.types.InferCtx.set_origin]] set last.
+pub fn InferCtx.origin(c: InferCtx) -> (Option<emela.resolve.hir.Span>, Option<emela.resolve.hir.DefId>) {
+    c.origin
+}
+
+/// The span for inclusion constraints that unification collects from now on.
+pub fn InferCtx.set_origin(mut c: InferCtx, span: Option<emela.resolve.hir.Span>, def: Option<emela.resolve.hir.DefId>) {
+    c.origin = (span, def)
+}
+
+/// Adds an inclusion constraint on error sets.
+pub fn InferCtx.add_subset(mut c: InferCtx, move sub: Row, move sup: Row, origin: Origin) {
+    c.add_subset_of(.Errors, sub, sup, origin)
+}
+
+pub fn InferCtx.add_subset_of(mut c: InferCtx, kind: SetKind, move sub: Row, move sup: Row, origin: Origin) {
+    if sub.is_empty() || sub == sup {
+        return
+    }
+    if kind == .Effects {
+        for v in sup.vars() {
+            let _ = c.effect_vars.insert(v)
+        }
+    }
+    // While solving, comparing tags with set type arguments adds the same constraints again on
+    // every round (`body/errors.blood`); keep one of each so the rounds end.
+    if c.solving {
+        for s in c.subsets {
+            if s.kind == kind && s.sub == sub && s.sup == sup {
+                return
+            }
+        }
+    }
+    c.subsets.push(Subset { sub, sup, origin, kind })
+}
+
+/// The set variables with a solution, and their solutions.
+pub fn InferCtx.solution_entries(c: InferCtx) -> Vec<(RowVar, Row)> {
+    match c.row_solution {
+        .Some(s) => s.entries()
+        .None => []
+    }
+}
+
+/// Starts solving the inclusion constraints: until [[emela.types.InferCtx.finish_solving]],
+/// constraints that are already recorded are not added again.
+pub fn InferCtx.start_solving(mut c: InferCtx) {
+    c.solving = true
+    c.solving_quant.clear()
+    c.pending_quant.clear()
+}
+
+/// Ends solving, and returns the constraints to check against the solution.
+pub fn InferCtx.finish_solving(mut c: InferCtx) -> Vec<Subset> {
+    c.solving = false
+    c.solving_quant.clear()
+    c.pending_quant.clear()
+    c.subsets.clone()
+}
+
+/// Starts a round of solving: forgets the solution of the previous round, and returns the
+/// constraints collected so far.
+pub fn InferCtx.start_round(mut c: InferCtx) -> Vec<Subset> {
+    c.row_solution = .None
+    c.subsets.clone()
+}
+
+/// How many inclusion constraints there are. Solving repeats until a round adds none.
+pub fn InferCtx.subset_count(c: InferCtx) -> u64 {
+    c.subsets.len()
+}
+
+/// The inclusion constraints collected so far (the Rust test-only `subsets`).
+pub fn InferCtx.subsets(c: InferCtx) -> [Subset] from { c } {
+    c.subsets.view_of()
+}
+
+/// After this, [[emela.types.InferCtx.resolve]] replaces set variables with their solutions.
+/// Set variables without a solution become empty.
+pub fn InferCtx.set_row_solution(mut c: InferCtx, move solution: fxmap.FxMap<RowVar, Row>) {
+    c.row_solution = .Some(solution)
+}
+
+/// Takes the set variables found so far whose solutions contain themselves
+/// ([[emela.types.InferCtx.resolve_row]]).
+pub fn InferCtx.take_cyclic_rows(mut c: InferCtx) -> Vec<RowVar> {
+    std.mem.take(mut c.cyclic_rows)
+}
+
+/// A type variable for an integer literal, bindable only to an integer type
+/// (`Prim.is_integer`). Type variables unified with it inherit the same constraint.
+pub fn InferCtx.new_int_var(mut c: InferCtx) -> Ty {
+    let v = c.fresh_var()
+    c.int_vars.push(v)
+    .Var(v)
+}
+
+/// Whether `v` is an integer-literal type variable (or unified with one).
+pub fn InferCtx.is_int_var(mut c: InferCtx, v: TyVar) -> bool {
+    let int_vars = std.mem.take(mut c.int_vars)
+    let found = false
+    for w in int_vars {
+        if c.table.unioned(v, w) {
+            found = true
+            break
+        }
+    }
+    c.int_vars = int_vars
+    found
+}
+
+/// Follows bound type variables until the head is not a bound type variable. Unbound type
+/// variables are normalized to their representative.
+pub fn InferCtx.shallow_resolve(mut c: InferCtx, ty: Ty) -> Ty {
+    let t = ty.clone()
+    while t is .Var(v) {
+        match c.table.probe_value(v).bound {
+            .Some(bound) => t = bound
+            .None => return .Var(c.table.find(v))
+        }
+    }
+    t
+}
+
+/// Follows every bound type variable in the type.
+///
+/// Error types inside error sets (`RowElem.Of`) become tags if they are named error types;
+/// anything other than type parameters and type variables is dropped (reported separately).
+/// After set variables are solved, they are replaced by their solutions.
+pub fn InferCtx.resolve(mut c: InferCtx, ty: Ty) -> Ty {
+    let t = c.shallow_resolve(ty)
+    match t {
+        .Fn(f) => {
+            let params: Vec<Ty> = []
+            for p in f.view().params {
+                params.push(c.resolve(p))
+            }
+            let ret = c.resolve(f.view().ret)
+            let fails = c.resolve_row(f.view().fails)
+            let uses = c.resolve_row(f.view().uses)
+            Ty.func_of(params, ret, fails, uses)
+        }
+        .Set(kind, row) => .Set(kind, c.resolve_row(row))
+        .Cap(tags, caps) => {
+            let out: Vec<Tag> = []
+            for tag in tags {
+                out.push(tag.map_args { a => c.resolve(a) })
+            }
+            .Cap(out, c.resolve_row(caps))
+        }
+        _ => t.map_children { child => c.resolve(child) }
+    }
+}
+
+/// The type arguments of a capability's effect followed, except set arguments.
+priv fn InferCtx.resolve_cap_tag(mut c: InferCtx, tag: Tag) -> Tag {
+    let args: Vec<Ty> = []
+    for a in tag.args {
+        if a is .Set(_, _) {
+            args.push(a.clone())
+        } else {
+            args.push(c.resolve(a))
+        }
+    }
+    Tag { def: tag.def, args }
+}
+
+/// Normalizes the types inside a set like [[emela.types.InferCtx.resolve]].
+pub fn InferCtx.resolve_row(mut c: InferCtx, row: Row) -> Row {
+    let out = Row.empty()
+    for e in row.elems() {
+        match e {
+            .Of(ty) => {
+                let r = c.resolve(ty)
+                match r {
+                    // An error whose fields record capabilities keeps their sets in its tag
+                    // (`[type.rules]`), so that it cannot leave the with that made them.
+                    .Named(con, args) => match c.error_tag(con) {
+                        .Some(def) => {
+                            if args.is_empty() {
+                                out.insert(.Tag(Tag.new(def)))
+                            } else {
+                                out.insert(.Tag(Tag.with_args(def, args.clone())))
+                            }
+                        }
+                        .None => {}
+                    }
+                    .Bound(_) => out.insert(.Of(r.clone()))
+                    .Var(_) => out.insert(.Of(r.clone()))
+                    _ => {}
+                }
+            }
+            // Type arguments of tags in a solution may have been fixed by unification after
+            // solving, so follow them (spec 8.1).
+            .Var(v) => {
+                if c.row_solution.is_none() {
+                    out.insert(.Var(v))
+                } else if c.resolving_rows.contains(v) {
+                    if !c.cyclic_rows.contains(v) {
+                        c.cyclic_rows.push(v)
+                    }
+                    out.insert(.Var(v))
+                } else {
+                    let sol: Row = match c.row_solution {
+                        .Some(s) => s.get(v) ?? Row.empty()
+                        .None => Row.empty()
+                    }
+                    c.resolving_rows.push(v)
+                    // As below, the set arguments of the effect of a capability are not
+                    // followed.
+                    let resolved = Row.empty()
+                    for se in sol.elems() {
+                        match se {
+                            .Cap(cap) => resolved.insert(.Cap(CapElem { id: cap.id, name: cap.name.clone(), tag: c.resolve_cap_tag(cap.tag) }))
+                            .Of(t2) => resolved.insert(.Of(c.resolve(t2)))
+                            .Tag(t2) => resolved.insert(.Tag(t2.map_args { a => c.resolve(a) }))
+                            _ => resolved.insert(se.clone())
+                        }
+                    }
+                    let _ = c.resolving_rows.try_pop()
+                    out.append(resolved)
+                }
+            }
+            .Tag(t) => out.insert(.Tag(t.map_args { a => c.resolve(a) }))
+            // The set arguments of the effect of a capability are not followed: the R of a
+            // task that starts siblings holds the capability of its group, whose effect has
+            // that R as an argument (`[task.group]`).
+            .Cap(cap) => out.insert(.Cap(CapElem { id: cap.id, name: cap.name.clone(), tag: c.resolve_cap_tag(cap.tag) }))
+            _ => out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// Whether two tags are the same effect (or error) (spec 8.1). Effects with different type
+/// arguments are different tags, so the definitions and type arguments are compared. If the
+/// type arguments are not determined yet, tries unification and treats them as the same if it
+/// succeeds, binding the type variables (deciding the `S` of `State[S]` in
+/// `State.run(initial, body)` from the body's R). Otherwise changes nothing and returns false.
+///
+/// `a` is on the containing side (the declared or provided set) and `b` on the contained side
+/// (the required one). Set type arguments (the `E` and `R` of `TaskGroup[E, R]`, spec 11.2)
+/// only need `b`'s sets to be contained in `a`'s: a scope whose children may fail with more
+/// errors or use more effects serves code that forks fewer. The constraints are recorded and
+/// solved with the others.
+pub fn InferCtx.same_tag(mut c: InferCtx, a: Tag, b: Tag) -> bool {
+    if a.def != b.def {
+        return false
+    }
+    // The name of an effect recorded by a capability-bound type has no type arguments
+    // (`Task[A]` records the name TaskGroup, `[type.rules]`): it is that effect with any.
+    if a.args.is_empty() || b.args.is_empty() {
+        return true
+    }
+    if a.args.len() != b.args.len() {
+        return false
+    }
+    let snapshot = c.table.snapshot()
+    c.row_buffer.clear()
+    let ok = true
+    for i in 0..a.args.len() {
+        let x = a.args[i]
+        let y = b.args[i]
+        let variance: Variance = if x is .Set(_, _) && y is .Set(_, _) { .Co } else { .Inv }
+        if (try c.unify_inner(x, y, variance)).is_err() {
+            ok = false
+            break
+        }
+    }
+    if ok {
+        c.table.commit(snapshot)
+        c.commit_scopes()
+        c.solving_quant.append_move(std.mem.take(mut c.pending_quant))
+        let origin = Origin.Coerce { span: c.origin.0, def: c.origin.1, swapped: false }
+        for b2 in std.mem.take(mut c.row_buffer) {
+            c.add_subset_of(b2.kind, b2.sub.clone(), b2.sup.clone(), origin)
+        }
+    } else {
+        c.row_buffer.clear()
+        c.pending_binds.clear()
+        c.pending_unions.clear()
+        c.pending_quant.clear()
+        c.table.rollback_to(snapshot)
+    }
+    ok
+}
+
+/// Whether [[emela.types.InferCtx.same_tag]] would hold, without unifying anything.
+pub fn InferCtx.could_be_same_tag(mut c: InferCtx, a: Tag, b: Tag) -> bool {
+    if a.def != b.def || a.args.len() != b.args.len() {
+        return false
+    }
+    let snapshot = c.table.snapshot()
+    let ok = true
+    for i in 0..a.args.len() {
+        if (try c.unify_inner(a.args[i], b.args[i], .Inv)).is_err() {
+            ok = false
+            break
+        }
+    }
+    c.row_buffer.clear()
+    c.table.rollback_to(snapshot)
+    ok
+}
+
+/// Whether `row` has a tag that is the same as `tag` ([[emela.types.InferCtx.same_tag]]). If
+/// `row` has several tags of the same effect, the first one that unifies is taken (an
+/// approximation).
+pub fn InferCtx.row_has_tag(mut c: InferCtx, row: Row, tag: Tag) -> bool {
+    let tags = row.tags()
+    for t in tags {
+        if t == tag {
+            return true
+        }
+    }
+    for t in tags {
+        if c.same_tag(t, tag) {
+            return true
+        }
+    }
+    false
+}
+
+/// On failure, the table is restored to its state before the call.
+///
+/// Error sets of function types become constraints that the actual side is contained in the
+/// expected side (reversed inside parameters, both directions inside type arguments of named
+/// types). Constraints are kept only if unification succeeds.
+pub fn InferCtx.unify(mut c: InferCtx, expected: Ty, actual: Ty) -> Result<(), TypeError> {
+    c.unify_at(expected, actual, .Co)
+}
+
+/// [[emela.types.InferCtx.unify]] with the sets of function types related both ways at every
+/// depth: the two types are the same type, not one placed where the other is expected.
+pub fn InferCtx.unify_exact(mut c: InferCtx, expected: Ty, actual: Ty) -> Result<(), TypeError> {
+    c.unify_at(expected, actual, .Inv)
+}
+
+/// [[emela.types.InferCtx.unify]] with the direction of set inclusion reversed (for a parameter
+/// of a function type, `[type.rules]`): the expected side's sets are contained in the actual
+/// side's.
+pub fn InferCtx.unify_contra(mut c: InferCtx, expected: Ty, actual: Ty) -> Result<(), TypeError> {
+    c.unify_at(expected, actual, .Contra)
+}
+
+priv fn InferCtx.unify_at(mut c: InferCtx, expected: Ty, actual: Ty, variance: Variance) -> Result<(), TypeError> {
+    let snapshot = c.table.snapshot()
+    c.row_buffer.clear()
+    match (try c.unify_inner(expected, actual, variance)) {
+        .Ok(_) => {
+            c.table.commit(snapshot)
+            c.commit_scopes()
+            c.solving_quant.append_move(std.mem.take(mut c.pending_quant))
+            for b in std.mem.take(mut c.row_buffer) {
+                let origin = Origin.Coerce { span: c.origin.0, def: c.origin.1, swapped: variance == .Inv && b.expected_sub }
+                c.add_subset_of(b.kind, b.sub.clone(), b.sup.clone(), origin)
+            }
+            .Ok(())
+        }
+        .Err(kind) => {
+            c.row_buffer.clear()
+            c.pending_binds.clear()
+            c.pending_unions.clear()
+            c.pending_quant.clear()
+            // Roll back before resolving so partially bound type variables do not garble the
+            // display.
+            c.table.rollback_to(snapshot)
+            let reported: TypeErrorKind = match kind {
+                .Mismatch { expected: e, actual: a } => .Mismatch { expected: c.resolve_for_report(e), actual: c.resolve_for_report(a) }
+                .InfiniteType { var, ty } => .InfiniteType { var, ty: c.resolve_for_report(ty) }
+            }
+            .Err(TypeError { expected: c.resolve_for_report(expected), actual: c.resolve_for_report(actual), kind: reported })
+        }
+    }
+}
+
+/// The set without its set variables.
+priv fn known_elems(row: Row) -> Row {
+    let out = Row.empty()
+    for e in row.elems() {
+        if !(e is .Var(_)) {
+            out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// The form for error reports. Undetermined integer-literal type variables are shown as `Int`,
+/// since that is what they default to. Unsolved set variables are omitted, since they play no
+/// part in explaining a type mismatch.
+pub fn InferCtx.resolve_for_report(mut c: InferCtx, ty: Ty) -> Ty {
+    let t = c.shallow_resolve(ty)
+    match t {
+        .Var(v) => if c.is_int_var(v) { INT } else { t.clone() }
+        .Fn(f) => {
+            let fails = known_elems(f.view().fails)
+            let uses = known_elems(f.view().uses).map_tys { x => c.resolve_for_report(x) }
+            let params: Vec<Ty> = []
+            for p in f.view().params {
+                params.push(c.resolve_for_report(p))
+            }
+            let ret = c.resolve_for_report(f.view().ret)
+            let fails2 = fails.map_tys { x => c.resolve_for_report(x) }
+            Ty.func_of(params, ret, fails2, uses)
+        }
+        .Set(kind, row) => .Set(kind, known_elems(row))
+        // The capability set is not shown in the type.
+        .Cap(tags, _) => {
+            let out: Vec<Tag> = []
+            for tag in tags {
+                out.push(tag.map_args { a => c.resolve_for_report(a) })
+            }
+            .Cap(out, Row.empty())
+        }
+        _ => t.map_children { child => c.resolve_for_report(child) }
+    }
+}
+
+/// Records a `unify` failure as an error and continues. Returns `true` if unification
+/// succeeded.
+pub fn InferCtx.expect(mut c: InferCtx, expected: Ty, actual: Ty) -> bool {
+    match c.unify(expected, actual) {
+        .Ok(_) => true
+        .Err(e) => {
+            c.errors.push(e)
+            false
+        }
+    }
+}
+
+/// Places `actual` where `expected` is expected. A `Never` fits any type.
+pub fn InferCtx.coerce(mut c: InferCtx, expected: Ty, actual: Ty) -> Result<(), TypeError> {
+    if c.shallow_resolve(actual) == .Never {
+        return .Ok(())
+    }
+    c.unify(expected, actual)
+}
+
+/// The common type of two branches. If one side is `Never`, the other's type. An unbound type
+/// variable joined with `Never` stays unbound rather than being bound to `Never`: `Never`
+/// unifies only with `Never`, so binding it would reject the type a later branch gives it.
+///
+/// On failure, reports `a` as the expected type and `b` as the actual type.
+///
+/// If both are function types, the error and effect sets become fresh set variables that
+/// contain both E and both R.
+pub fn InferCtx.join(mut c: InferCtx, a: Ty, b: Ty) -> Result<Ty, TypeError> {
+    let a2 = c.shallow_resolve(a)
+    let b2 = c.shallow_resolve(b)
+    if a2 is .Never {
+        return .Ok(b2)
+    }
+    if b2 is .Never {
+        return .Ok(a2)
+    }
+    if a2 is .Fn(f) && b2 is .Fn(g) && f.view().params.len() == g.view().params.len() {
+        let e = c.new_row_var()
+        let r = c.new_row_var()
+        let joined = Ty.func_sets(f.view().params, f.view().ret, Row.var(e), Row.var(r))
+        match c.unify(joined, a2) {
+            .Ok(_) => {}
+            .Err(err) => return .Err(err)
+        }
+        return match c.unify(joined, b2) {
+            .Ok(_) => .Ok(joined)
+            .Err(err) => {
+                let e2 = err
+                e2.expected = c.resolve_for_report(a2)
+                .Err(e2)
+            }
+        }
+    }
+    match c.unify(a2, b2) {
+        .Ok(_) => .Ok(a2)
+        .Err(err) => .Err(err)
+    }
+}
+
+/// Records a `join` failure as an error, taking `a` as the overall type.
+pub fn InferCtx.join_or_report(mut c: InferCtx, a: Ty, b: Ty) -> Ty {
+    match c.join(a, b) {
+        .Ok(ty) => ty
+        .Err(e) => {
+            c.errors.push(e)
+            a.clone()
+        }
+    }
+}
+
+pub fn InferCtx.report(mut c: InferCtx, move error: TypeError) {
+    c.errors.push(error)
+}
+
+pub fn InferCtx.errors(c: InferCtx) -> [TypeError] from { c } {
+    c.errors.view_of()
+}
+
+pub fn InferCtx.take_errors(mut c: InferCtx) -> Vec<TypeError> {
+    std.mem.take(mut c.errors)
+}
+
+/// The opening of a quantified function type: its quantified sets replaced by new skolems, or
+/// by new set variables.
+priv fn InferCtx.open_quant_ty(mut c: InferCtx, ty: Ty, skolem: bool) -> Ty {
+    if skolem {
+        ty.open_quant { _, cap => Row.one(.Cap(CapElem { id: .Skolem(c.scopes.new_skolem()), name: cap.name.clone(), tag: cap.tag.clone() })) }
+    } else {
+        ty.open_quant { _, _ => Row.var(c.new_row_var()) }
+    }
+}
+
+priv fn mismatch(e: Ty, a: Ty) -> TypeErrorKind {
+    .Mismatch { expected: e.clone(), actual: a.clone() }
+}
+
+priv fn InferCtx.unify_inner(mut c: InferCtx, expected: Ty, actual: Ty, variance: Variance) fails { TypeErrorKind } {
+    let e = c.shallow_resolve(expected)
+    let a = c.shallow_resolve(actual)
+    if e is .Var(x) && a is .Var(y) {
+        let int = c.is_int_var(x) || c.is_int_var(y)
+        c.table.union(x, y)
+        c.pending_unions.push((x, y))
+        if int {
+            let root = c.table.find(x)
+            c.int_vars.push(root)
+        }
+        return
+    }
+    if e is .Var(v) {
+        if c.is_int_var(v) && !(a is .Prim(p) && p.is_integer()) && !(a is .Error) {
+            fail mismatch(e, a)
+        }
+        return c.bind(v, a)?
+    }
+    if a is .Var(v) {
+        if c.is_int_var(v) && !(e is .Prim(p) && p.is_integer()) && !(e is .Error) {
+            fail mismatch(e, a)
+        }
+        return c.bind(v, e)?
+    }
+    if e is .Error || a is .Error {
+        return
+    }
+    match e {
+        .Prim(p) => {
+            if a is .Prim(q) && p == q {
+                return
+            }
+        }
+        .Never => {
+            if a is .Never {
+                return
+            }
+        }
+        .Bound(i) => {
+            if a is .Bound(j) && i == j {
+                return
+            }
+        }
+        // Capability values match only with the same effects and type arguments (spec 8.1).
+        // Passing one as fewer effects (`[effect.use]`) is decided before unifying, where an
+        // argument is checked (`BodyInfer.narrow_capability`).
+        // The capability sets are included as for R (`[type.rules]`).
+        .Cap(x, xc) => {
+            if a is .Cap(y, yc) && same_cap_shape(x, y) {
+                for i in 0..x.len() {
+                    c.unify_all(x[i].args, y[i].args, .Inv)?
+                }
+                c.buffer_rows(.Caps, xc, yc, variance)
+                return
+            }
+        }
+        // Set type arguments of a named type. Being inside type arguments, inclusion is
+        // usually both ways.
+        .Set(k, x) => {
+            if a is .Set(l, y) && k == l {
+                c.buffer_rows(k, x, y, variance)
+                return
+            }
+        }
+        .Fn(f) => {
+            if a is .Fn(g) && f.view().params.len() == g.view().params.len() {
+                // A function placed at a quantified function type must work for any set: its
+                // sets meet unknown ones (skolems). A function of a quantified type placed
+                // where one is not quantified is instantiated (`[type.rules]`). In a
+                // contravariant position the roles swap, and in an invariant position the
+                // quantified side is always skolemized.
+                let fq = f.view().quantifies()
+                if fq != g.view().quantifies() {
+                    let opened: (Ty, Ty) = match c.cached_solving_quant(e, a, variance) {
+                        .Some(o) => o
+                        .None => {
+                            let o: (Ty, Ty) = if fq {
+                                let skolem = variance is .Co | .Inv
+                                (c.open_quant_ty(e, skolem), a.clone())
+                            } else {
+                                let skolem = variance is .Contra | .Inv
+                                (e.clone(), c.open_quant_ty(a, skolem))
+                            }
+                            if c.solving {
+                                c.pending_quant.push(SolvingQuant { expected: e.clone(), actual: a.clone(), variance, opened: o.clone() })
+                            }
+                            o
+                        }
+                    }
+                    return c.unify_inner(opened.0, opened.1, variance)?
+                }
+                let fv = f.view()
+                let gv = g.view()
+                for i in 0..fv.params.len() {
+                    c.unify_inner(fv.params[i], gv.params[i], variance.flip())?
+                }
+                c.unify_inner(fv.ret, gv.ret, variance)?
+                c.buffer_rows(.Errors, fv.fails, gv.fails, variance)
+                c.buffer_rows(.Effects, fv.uses, gv.uses, variance)
+                return
+            }
+        }
+        .Tuple(xs) => {
+            if a is .Tuple(ys) && xs.len() == ys.len() {
+                return c.unify_all(xs, ys, variance)?
+            }
+        }
+        // Where a type argument is used is not tracked, so both directions.
+        .Named(cn, xs) => {
+            if a is .Named(dn, ys) && cn == dn && xs.len() == ys.len() {
+                return c.unify_all(xs, ys, .Inv)?
+            }
+        }
+        // Values are immutable, so list and tuple elements keep the outer direction.
+        .List(x) => {
+            if a is .List(y) {
+                return c.unify_inner(x.view(), y.view(), variance)?
+            }
+        }
+        _ => {}
+    }
+    fail mismatch(e, a)
+}
+
+/// The same effects in the same order, with the same number of type arguments each.
+priv fn same_cap_shape(x: Vec<Tag>, y: Vec<Tag>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if x[i].def != y[i].def || x[i].args.len() != y[i].args.len() {
+            return false
+        }
+    }
+    true
+}
+
+/// Reuses an opening made earlier while solving for the same pair of function types and
+/// variance, comparing after following bound type variables.
+priv fn InferCtx.cached_solving_quant(mut c: InferCtx, e: Ty, a: Ty, variance: Variance) -> Option<(Ty, Ty)> {
+    if !c.solving {
+        return .None
+    }
+    let e_res = c.resolve(e)
+    let a_res = c.resolve(a)
+    match c.find_solving_quant(e_res, a_res, variance, false) {
+        .Some(o) => .Some(o)
+        .None => c.find_solving_quant(e_res, a_res, variance, true)
+    }
+}
+
+priv fn InferCtx.find_solving_quant(mut c: InferCtx, e_res: Ty, a_res: Ty, variance: Variance, pending: bool) -> Option<(Ty, Ty)> {
+    let len = if pending { c.pending_quant.len() } else { c.solving_quant.len() }
+    for i in 0..len {
+        let entry_variance = if pending { c.pending_quant[i].variance } else { c.solving_quant[i].variance }
+        if entry_variance != variance {
+            continue
+        }
+        let se: Ty = if pending { c.pending_quant[i].expected.clone() } else { c.solving_quant[i].expected.clone() }
+        let sa: Ty = if pending { c.pending_quant[i].actual.clone() } else { c.solving_quant[i].actual.clone() }
+        if c.resolve(se) == e_res && c.resolve(sa) == a_res {
+            let opened: (Ty, Ty) = if pending { c.pending_quant[i].opened.clone() } else { c.solving_quant[i].opened.clone() }
+            return .Some(opened)
+        }
+    }
+    .None
+}
+
+/// Collects inclusion constraints on a function type's sets. `expected` is the expected side.
+priv fn InferCtx.buffer_rows(mut c: InferCtx, kind: SetKind, expected: Row, actual: Row, variance: Variance) {
+    if expected == actual {
+        return
+    }
+    match variance {
+        .Co => c.row_buffer.push(BufferedRow { sub: actual.clone(), sup: expected.clone(), kind, expected_sub: false })
+        .Contra => c.row_buffer.push(BufferedRow { sub: expected.clone(), sup: actual.clone(), kind, expected_sub: true })
+        .Inv => {
+            c.row_buffer.push(BufferedRow { sub: actual.clone(), sup: expected.clone(), kind, expected_sub: false })
+            c.row_buffer.push(BufferedRow { sub: expected.clone(), sup: actual.clone(), kind, expected_sub: true })
+        }
+    }
+}
+
+priv fn InferCtx.unify_all(mut c: InferCtx, xs: Vec<Ty>, ys: Vec<Ty>, variance: Variance) fails { TypeErrorKind } {
+    let n = std.num.min(xs.len(), ys.len())
+    for i in 0..n {
+        c.unify_inner(xs[i], ys[i], variance)?
+    }
+}
+
+/// Binds the unbound type variable `v` to `ty`, rejecting an infinite type if `v` occurs in
+/// `ty`.
+priv fn InferCtx.bind(mut c: InferCtx, v: TyVar, ty: Ty) fails { TypeErrorKind } {
+    if c.occurs(v, ty) {
+        fail .InfiniteType { var: v, ty: ty.clone() }
+    }
+    c.table.union_value(v, TyVarValue { bound: .Some(ty.clone()) })
+    c.pending_binds.push((v, ty.clone()))
+}
+
+priv fn InferCtx.occurs(mut c: InferCtx, v: TyVar, ty: Ty) -> bool {
+    let t = c.shallow_resolve(ty)
+    match t {
+        .Var(w) => c.table.unioned(v, w)
+        _ => {
+            let found = false
+            t.for_each_child { child => found = found || c.occurs(v, child) }
+            found
+        }
+    }
+}
+
+/// The unbound type variables (representatives) in the type, in order of first occurrence,
+/// without duplicates.
+pub fn InferCtx.free_vars(mut c: InferCtx, ty: Ty) -> Vec<TyVar> {
+    let out: Vec<TyVar> = []
+    c.collect_free_vars(ty, mut out)
+    out
+}
+
+priv fn InferCtx.collect_free_vars(mut c: InferCtx, ty: Ty, mut out: Vec<TyVar>) {
+    let t = c.shallow_resolve(ty)
+    match t {
+        .Var(v) => {
+            if !out.contains(v) {
+                out.push(v)
+            }
+        }
+        _ => t.for_each_child { child => c.collect_free_vars(child, mut out) }
+    }
+}
+
+/// Quantifies the type variables of `ty` not in `env_vars` (those occurring in the
+/// environment).
+///
+/// The caller passes the environment's variables instead of the context tracking levels: only
+/// top-level definitions are generalized, so level-based generalization would buy nothing.
+///
+/// Type parameters are named `A`, `B`, ... in order of occurrence, without constraints.
+pub fn InferCtx.generalize(mut c: InferCtx, ty: Ty, env_vars: [TyVar]) -> Scheme {
+    c.generalize_with(ty, [], env_vars)
+}
+
+/// Quantifies like [[emela.types.InferCtx.generalize]], appending the quantified variables
+/// after `existing` (the type parameters written in the declaration, `Ty.Bound(i)` inside
+/// `ty`). Names are chosen not to clash with the written ones.
+///
+/// Set variables left in the type (after [[emela.types.InferCtx.resolve]]) are also
+/// quantified, as set type parameters named `E`, `E1`, `E2`, ... for error sets and `R`, `R1`,
+/// ... for effect sets, placed after the type variables.
+pub fn InferCtx.generalize_with(mut c: InferCtx, ty: Ty, move existing: Vec<TyParam>, env_vars: [TyVar]) -> Scheme {
+    let none: Set<RowVar> = Set.new()
+    c.generalize_bounded(ty, existing, env_vars, none).0
+}
+
+/// Quantifies like [[emela.types.InferCtx.generalize_with]], adding an `Immediate` bound to the
+/// parameters that replace set variables in `immediate` (spec 9.5). Also returns the
+/// quantified set variables and the indices of the parameters replacing them, and the same for
+/// the type variables (the Rust `Indices`).
+pub fn InferCtx.generalize_bounded(mut c: InferCtx, ty: Ty, move existing: Vec<TyParam>, env_vars: [TyVar], immediate: Set<RowVar>) -> (Scheme, Vec<(RowVar, u32)>, Vec<(TyVar, u32)>) {
+    // If an environment type variable is bound, the type variables it reaches also belong to
+    // the environment.
+    let env: Vec<TyVar> = []
+    for v in env_vars {
+        c.collect_free_vars(.Var(v), mut env)
+    }
+    let map: Map<TyVar, u32> = Map.new()
+    let tys: Vec<(TyVar, u32)> = []
+    let params = existing
+    let next_name: u64 = 0
+    // Resolved first, so that a type variable reached only through a solved set variable
+    // (`State[?1]` in the R of `fn nothing() { with Pass { () } }`) is quantified too
+    // (`[effect.decl]`: type variables left in R are generalized).
+    let rty = c.resolve(ty)
+    for v in c.free_vars(rty) {
+        if !env.contains(v) {
+            let index = params.len().to_u32()
+            map.insert(v, index)
+            tys.push((v, index))
+            let name = loop {
+                let candidate = param_name(next_name)
+                next_name += 1
+                if !params_have_name(params, candidate) {
+                    break candidate
+                }
+            }
+            params.push(TyParam.new(name))
+        }
+    }
+    let row_map: Map<RowVar, u32> = Map.new()
+    let generalized: Vec<(RowVar, u32)> = []
+    let next_e: u64 = 0
+    let next_r: u64 = 0
+    let next_c: u64 = 0
+    for pair in free_row_vars(rty) {
+        let (v, kind) = pair
+        let index = params.len().to_u32()
+        row_map.insert(v, index)
+        generalized.push((v, index))
+        let prefix = match kind {
+            .Errors => "E"
+            .Effects => "R"
+            .Caps => "C"
+        }
+        let name = loop {
+            let n: u64 = match kind {
+                .Errors => next_e
+                .Effects => next_r
+                .Caps => next_c
+            }
+            let candidate = set_param_name(prefix, n)
+            match kind {
+                .Errors => next_e += 1
+                .Effects => next_r += 1
+                .Caps => next_c += 1
+            }
+            if !params_have_name(params, candidate) {
+                break candidate
+            }
+        }
+        let param = TyParam.set(name)
+        if immediate.contains(v) {
+            param.bounds.push(IMMEDIATE.clone())
+        }
+        params.push(param)
+    }
+    let replaced = replace_vars(rty, map, row_map)
+    (Scheme.new(params, replaced), generalized, tys)
+}
+
+priv fn params_have_name(params: Vec<TyParam>, name: str) -> bool {
+    for p in params {
+        if p.name == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Replaces each type parameter of the scheme with a fresh type variable (a fresh set variable
+/// for set type parameters).
+pub fn InferCtx.instantiate(mut c: InferCtx, scheme: Scheme) -> Ty {
+    c.instantiate_with_args(scheme).0
+}
+
+/// Instantiates like [[emela.types.InferCtx.instantiate]], also returning the type variables
+/// used as type arguments. Set type parameter positions get an unused type variable, so the
+/// list lines up with the declaration's type parameters.
+pub fn InferCtx.instantiate_with_args(mut c: InferCtx, scheme: Scheme) -> (Ty, Vec<Ty>) {
+    let args = c.fresh_args(scheme.params)
+    (substitute(scheme.ty, args.0, args.1), args.0)
+}
+
+/// A fresh type variable and set variable per type parameter. Type parameters get an empty set;
+/// set type parameters get an unused type variable.
+pub fn InferCtx.fresh_args(mut c: InferCtx, params: [TyParam]) -> (Vec<Ty>, Vec<Row>) {
+    let tys: Vec<Ty> = []
+    let rows: Vec<Row> = []
+    for p in params {
+        tys.push(c.new_var())
+        match p.kind {
+            .Type => rows.push(Row.empty())
+            .Set => rows.push(Row.var(c.new_row_var()))
+        }
+    }
+    (tys, rows)
+}
+
+/// The set variables in the type and their kinds, in order of first occurrence, without
+/// duplicates.
+pub fn free_row_vars(ty: Ty) -> Vec<(RowVar, SetKind)> {
+    let out: Vec<(RowVar, SetKind)> = []
+    collect_row_vars(ty, mut out)
+    out
+}
+
+priv fn collect_row_vars_of(row: Row, kind: SetKind, mut out: Vec<(RowVar, SetKind)>) {
+    for v in row.vars() {
+        let seen = false
+        for o in out {
+            if o.0 == v {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            out.push((v, kind))
+        }
+    }
+}
+
+priv fn collect_row_vars(ty: Ty, mut out: Vec<(RowVar, SetKind)>) {
+    match ty {
+        .Fn(f) => {
+            collect_row_vars_of(f.view().fails, .Errors, mut out)
+            collect_row_vars_of(f.view().uses, .Effects, mut out)
+        }
+        .Set(kind, row) => collect_row_vars_of(row, kind, mut out)
+        .Cap(_, caps) => collect_row_vars_of(caps, .Caps, mut out)
+        _ => {}
+    }
+    for child in ty.children() {
+        collect_row_vars(child, mut out)
+    }
+}
+
+priv fn replace_row_vars(row: Row, map: Map<TyVar, u32>, rows: Map<RowVar, u32>) -> Row {
+    let out = Row.empty()
+    for e in row.elems() {
+        match e {
+            .Var(v) => match rows.get_cloned(v) {
+                .Some(i) => out.insert(.Bound(i))
+                .None => out.insert(.Var(v))
+            }
+            .Of(t) => out.insert(.Of(replace_vars(t, map, rows)))
+            .Tag(t) => out.insert(.Tag(replace_tag_vars(t, map, rows)))
+            .Cap(cap) => out.insert(.Cap(CapElem { id: cap.id, name: cap.name.clone(), tag: replace_tag_vars(cap.tag, map, rows) }))
+            _ => out.insert(e.clone())
+        }
+    }
+    out
+}
+
+priv fn replace_vars(ty: Ty, map: Map<TyVar, u32>, rows: Map<RowVar, u32>) -> Ty {
+    match ty {
+        .Var(v) => match map.get_cloned(v) {
+            .Some(i) => .Bound(i)
+            .None => ty.clone()
+        }
+        .Set(kind, row) => .Set(kind, replace_row_vars(row, map, rows))
+        .Cap(tags, caps) => {
+            let out: Vec<Tag> = []
+            for t in tags {
+                out.push(replace_tag_vars(t, map, rows))
+            }
+            .Cap(out, replace_row_vars(caps, map, rows))
+        }
+        .Fn(f) => {
+            let params: Vec<Ty> = []
+            for p in f.view().params {
+                params.push(replace_vars(p, map, rows))
+            }
+            let ret = replace_vars(f.view().ret, map, rows)
+            Ty.func_of(params, ret, replace_row_vars(f.view().fails, map, rows), replace_row_vars(f.view().uses, map, rows))
+        }
+        _ => {
+            let kids: Vec<Ty> = []
+            for child in ty.children() {
+                kids.push(replace_vars(child, map, rows))
+            }
+            ty.with_children(kids)
+        }
+    }
+}
+
+priv fn replace_tag_vars(t: Tag, map: Map<TyVar, u32>, rows: Map<RowVar, u32>) -> Tag {
+    let args: Vec<Ty> = []
+    for a in t.args {
+        args.push(replace_vars(a, map, rows))
+    }
+    Tag { def: t.def, args }
+}
+
+/// A unification failure. `expected` and `actual` are the types passed to unification, with
+/// bindings followed. (`kind` is boxed in Rust to keep the `Err` of a `Result` small.)
+@derive(Eq)
+pub struct TypeError {
+    pub expected: Ty
+    pub actual: Ty
+    pub kind: TypeErrorKind
+}
+
+@derive(Eq)
+pub enum TypeErrorKind {
+    /// The part that differs. Same as the `TypeError`'s `expected` and `actual` when the whole
+    /// type differs.
+    Mismatch { expected: Ty, actual: Ty }
+    /// Binding `var` to `ty` would create an infinite type (occurs check).
+    InfiniteType { var: TyVar, ty: Ty }
+}

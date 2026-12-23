@@ -1,0 +1,15 @@
+namespace emela.types
+
+test "iterates_in_index_order_like_arena_map" {
+    let map: SparseMap<emela.resolve.hir.ExprId, u32> = SparseMap.new()
+    for raw in [1000000u32, 3, 70000, 0] {
+        let _ = map.insert(emela.resolve.hir.ExprId.from_index(raw.to_u64()), raw)
+    }
+    let order: Vec<u32> = []
+    for id in map.ids() {
+        order.push(map.get(id) ?? 0)
+    }
+    assert order == [0, 3, 70000, 1000000]
+    assert map.get(emela.resolve.hir.ExprId.from_index(70000)) == .Some(70000)
+    assert map.get(emela.resolve.hir.ExprId.from_index(4)) == .None
+}

@@ -1,0 +1,438 @@
+/// The unit tests of the crate root (`src/tests.rs`): unification, generalization and display.
+namespace emela.types.lib_tests
+
+priv struct Cons {
+    cons: emela.types.TyCons
+    pair: emela.types.TyConId
+    option: emela.types.TyConId
+}
+
+priv fn cons() -> Cons {
+    let cons = emela.types.TyCons.new()
+    let pair = cons.alloc(emela.types.TyConData { name: "Pair", kind: .Type, params: [emela.types.TyParam.new("A"), emela.types.TyParam.new("B")] })
+    let option = cons.alloc(emela.types.TyConData { name: "Option", kind: .Enum, params: [emela.types.TyParam.new("A")] })
+    Cons { cons, pair, option }
+}
+
+priv fn show(mut cx: emela.types.InferCtx, cons: emela.types.TyCons, ty: emela.types.Ty) -> str {
+    cx.resolve(ty).display(cons)
+}
+
+priv fn int() -> emela.types.Ty {
+    emela.types.INT
+}
+
+priv fn boolean() -> emela.types.Ty {
+    emela.types.BOOL
+}
+
+priv fn string() -> emela.types.Ty {
+    emela.types.STRING
+}
+
+priv fn float() -> emela.types.Ty {
+    emela.types.FLOAT
+}
+
+priv fn never() -> emela.types.Ty {
+    emela.types.Ty.Never
+}
+
+priv fn list(t: emela.types.Ty) -> emela.types.Ty {
+    emela.types.Ty.list(t.clone())
+}
+
+priv fn func(params: Vec<emela.types.Ty>, ret: emela.types.Ty) -> emela.types.Ty {
+    emela.types.Ty.func(params, ret)
+}
+
+priv fn tuple(elems: Vec<emela.types.Ty>) -> emela.types.Ty {
+    emela.types.Ty.tuple(elems.clone())
+}
+
+priv fn named(id: emela.types.TyConId, args: Vec<emela.types.Ty>) -> emela.types.Ty {
+    emela.types.Ty.named(id, args.clone())
+}
+
+priv fn var_of(t: emela.types.Ty) -> emela.types.TyVar {
+    match t {
+        .Var(v) => v
+        _ => emela.types.TyVar.from_index(4294967295)
+    }
+}
+
+priv fn unwrap_err(r: Result<(), emela.types.TypeError>) -> emela.types.TypeError {
+    match r {
+        .Err(e) => e.clone()
+        .Ok(_) => emela.types.TypeError { expected: .Error, actual: .Error, kind: .Mismatch { expected: .Error, actual: .Error } }
+    }
+}
+
+/// Makes a set tag (an error definition), registering its name for display.
+priv fn tag(mut cons: emela.types.TyCons, i: u64, name: str) -> emela.resolve.hir.DefId {
+    let def = emela.resolve.hir.DefId.from_index(i)
+    cons.set_tag_name(def, name)
+    def
+}
+
+test "unify_var_with_concrete" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    assert cx.unify(a, list(int())).is_ok()
+    assert show(mut cx, c.cons, a) == "List[Int]"
+}
+
+test "unify_structural_binds_inner_vars" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let b = cx.new_var()
+    let r = cx.new_var()
+    // fn(?a, Pair[?b, String]) -> ?c  ~  fn(Int, Pair[Bool, String]) -> (Int, ?a)
+    let lhs = func([a.clone(), named(c.pair, [b.clone(), string()])], r.clone())
+    let rhs = func([int(), named(c.pair, [boolean(), string()])], tuple([int(), a.clone()]))
+    assert cx.unify(lhs, rhs).is_ok()
+    assert show(mut cx, c.cons, a) == "Int"
+    assert show(mut cx, c.cons, b) == "Bool"
+    assert show(mut cx, c.cons, r) == "(Int, Int)"
+}
+
+test "unify_var_chain" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let b = cx.new_var()
+    let d = cx.new_var()
+    assert cx.unify(a, b).is_ok()
+    assert cx.unify(b, d).is_ok()
+    assert cx.unify(d, float()).is_ok()
+    assert show(mut cx, c.cons, a) == "Float"
+}
+
+test "mismatch_reports_expected_and_actual" {
+    let cx = emela.types.InferCtx.new()
+    let err = unwrap_err(cx.unify(int(), string()))
+    assert err.expected == int()
+    assert err.actual == string()
+    assert err.kind == emela.types.TypeErrorKind.Mismatch { expected: int(), actual: string() }
+}
+
+test "mismatch_reports_inner_part" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let err = unwrap_err(cx.unify(list(int()), list(boolean())))
+    assert err.expected.display(c.cons) == "List[Int]"
+    assert err.actual.display(c.cons) == "List[Bool]"
+    let ok = match err.kind {
+        .Mismatch { expected, actual } => expected == int() && actual == boolean()
+        _ => false
+    }
+    assert ok
+}
+
+test "nominal_types_differ_by_name" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let p = named(c.pair, [int(), int()])
+    let o = named(c.option, [int()])
+    assert cx.unify(p, o).is_err()
+    // A named type differs from a tuple of the same shape.
+    assert cx.unify(p, tuple([int(), int()])).is_err()
+}
+
+test "arity_mismatch_is_error" {
+    let cx = emela.types.InferCtx.new()
+    let f1 = func([int()], int())
+    let f2 = func([int(), int()], int())
+    assert cx.unify(f1, f2).is_err()
+    let t2 = tuple([int(), int()])
+    let t3 = tuple([int(), int(), int()])
+    assert cx.unify(t2, t3).is_err()
+}
+
+test "failed_unify_rolls_back_bindings" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    // Gets as far as ?a = Int on the first element, then fails on the second.
+    let lhs = tuple([a.clone(), int()])
+    let rhs = tuple([int(), boolean()])
+    let err = unwrap_err(cx.unify(lhs, rhs))
+    assert show(mut cx, c.cons, a) == "?0"
+    assert err.expected.display(c.cons) == "(?0, Int)"
+}
+
+test "errors_are_collected" {
+    let cx = emela.types.InferCtx.new()
+    assert !cx.expect(int(), boolean())
+    assert cx.expect(int(), int())
+    assert !cx.expect(string(), float())
+    assert cx.errors().len() == 2
+    let errors = cx.take_errors()
+    assert errors[1].expected == string()
+    assert errors[1].actual == float()
+    assert cx.errors().is_empty()
+}
+
+test "occurs_check_rejects_infinite_type" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let err = unwrap_err(cx.unify(a, list(a)))
+    let ok = match err.kind {
+        .InfiniteType { var, ty } => emela.types.Ty.Var(var) == a && ty.display(c.cons) == "List[?0]"
+        _ => false
+    }
+    assert ok
+    // ?0 stays unbound after the failure.
+    assert show(mut cx, c.cons, a) == "?0"
+}
+
+test "occurs_check_through_bound_var" {
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let b = cx.new_var()
+    assert cx.unify(b, func([a.clone()], int())).is_ok()
+    // For ?a ~ (?b, Int), following ?b = fn(?a) -> Int reaches ?a.
+    let err = unwrap_err(cx.unify(a, tuple([b.clone(), int()])))
+    assert err.kind is .InfiniteType { .. }
+}
+
+test "unify_var_with_itself_is_ok" {
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    assert cx.unify(a, a).is_ok()
+}
+
+// Never
+
+test "join_with_never_takes_other_side" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    assert cx.join(never(), int()) == .Ok(int())
+    assert cx.join(string(), never()) == .Ok(string())
+    assert cx.join(never(), never()) == .Ok(never())
+    // Type variables are not bound to Never, so a type found later is kept.
+    let a = cx.new_var()
+    let j = cx.join(a, never()).ok() ?? .Error
+    assert show(mut cx, c.cons, j) == "?0"
+    assert show(mut cx, c.cons, a) == "?0"
+}
+
+test "join_unifies_both_branches" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let j = cx.join(a, list(boolean())).ok() ?? .Error
+    assert show(mut cx, c.cons, j) == "List[Bool]"
+    assert show(mut cx, c.cons, a) == "List[Bool]"
+
+    let ok = match cx.join(int(), string()) {
+        .Err(err) => err.expected == int() && err.actual == string()
+        .Ok(_) => false
+    }
+    assert ok
+    assert cx.join_or_report(int(), boolean()) == int()
+    assert cx.errors().len() == 1
+}
+
+test "never_is_not_equal_to_other_types" {
+    let cx = emela.types.InferCtx.new()
+    // There is no subtyping, so unification treats Never and Int as different types.
+    assert cx.unify(int(), never()).is_err()
+    // Only when placed where a type is expected can Never become any type.
+    assert cx.coerce(int(), never()).is_ok()
+    assert cx.coerce(never(), int()).is_err()
+}
+
+test "generalize_identity" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let id = func([a.clone()], a)
+    let scheme = cx.generalize(id, [])
+    assert scheme.params.len() == 1
+    assert scheme.display(c.cons) == "∀ A. fn(A) -> A"
+}
+
+test "generalize_skips_env_vars" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let b = cx.new_var()
+    let av = var_of(a)
+    let ty = func([a.clone(), b.clone()], b)
+    let scheme = cx.generalize(ty, [av])
+    assert scheme.display(c.cons) == "∀ A. fn(?0, A) -> A"
+}
+
+test "generalize_skips_vars_reached_from_bound_env_vars" {
+    // If the environment's ?0 is bound to List[?1], ?1 is an environment variable too and is
+    // not quantified.
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let b = cx.new_var()
+    let av = var_of(a)
+    assert cx.unify(a, list(b)).is_ok()
+    let ty = func([b.clone()], b)
+    let scheme = cx.generalize(ty, [av])
+    assert scheme.display(c.cons) == "fn(?1) -> ?1"
+}
+
+test "generalize_follows_bindings" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let b = cx.new_var()
+    let d = cx.new_var()
+    assert cx.unify(a, named(c.pair, [b.clone(), d.clone()])).is_ok()
+    assert cx.unify(b, d).is_ok()
+    let scheme = cx.generalize(func([a.clone()], int()), [])
+    assert scheme.display(c.cons) == "∀ A. fn(Pair[A, A]) -> Int"
+}
+
+test "instantiate_gives_fresh_vars" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let scheme = emela.types.Scheme.new([emela.types.TyParam.new("A"), emela.types.TyParam.new("B")], func([.Bound(0), .Bound(1)], tuple([.Bound(1), .Bound(0)])))
+    let t1 = cx.instantiate(scheme)
+    let t2 = cx.instantiate(scheme)
+    assert show(mut cx, c.cons, t1) == "fn(?0, ?1) -> (?1, ?0)"
+    assert show(mut cx, c.cons, t2) == "fn(?2, ?3) -> (?3, ?2)"
+    // Instantiated types unify independently of each other.
+    assert cx.unify(t1, func([int(), boolean()], tuple([boolean(), int()]))).is_ok()
+    assert cx.unify(t2, func([string(), float()], tuple([float(), string()]))).is_ok()
+    assert show(mut cx, c.cons, t1) == "fn(Int, Bool) -> (Bool, Int)"
+}
+
+test "generalize_instantiate_round_trip" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let a = cx.new_var()
+    let b = cx.new_var()
+    let ty = func([func([a.clone()], b.clone()), named(c.option, [a.clone()])], named(c.option, [b.clone()]))
+    let scheme = cx.generalize(ty, [])
+    let inst = cx.instantiate(scheme)
+    let again = cx.generalize(inst, [])
+    assert scheme == again
+}
+
+test "mono_scheme_instantiates_to_itself" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let scheme = emela.types.Scheme.mono(list(int()))
+    assert scheme.is_mono()
+    assert cx.instantiate(scheme) == list(int())
+    assert scheme.display(c.cons) == "List[Int]"
+}
+
+test "display_types" {
+    let c = cons()
+    assert int().display(c.cons) == "Int"
+    assert emela.types.INT64.display(c.cons) == "Int64"
+    assert float().display(c.cons) == "Float"
+    assert boolean().display(c.cons) == "Bool"
+    assert string().display(c.cons) == "String"
+    assert emela.types.UNIT.display(c.cons) == "()"
+    assert never().display(c.cons) == "Never"
+    assert list(int()).display(c.cons) == "List[Int]"
+    assert func([int()], boolean()).display(c.cons) == "fn(Int) -> Bool"
+    assert func([], emela.types.UNIT).display(c.cons) == "fn() -> ()"
+    assert tuple([int(), string()]).display(c.cons) == "(Int, String)"
+    assert named(c.pair, [int(), boolean()]).display(c.cons) == "Pair[Int, Bool]"
+    assert named(c.option, [list(named(c.option, [int()]))]).display(c.cons) == "Option[List[Option[Int]]]"
+    assert func([func([int()], int())], func([int()], int())).display(c.cons) == "fn(fn(Int) -> Int fails {} uses {}) -> fn(Int) -> Int"
+    assert emela.types.Ty.Bound(0).display(c.cons) == "'0"
+}
+
+test "display_fails" {
+    let c = cons()
+    let not_found = tag(mut c.cons, 0, "NotFound")
+    let db = tag(mut c.cons, 1, "DbError")
+    let row = emela.types.Row.from_elems([.Tag(emela.types.Tag.new(db)), .Tag(emela.types.Tag.new(not_found))])
+    assert emela.types.Ty.func_fails([int()], boolean(), row).display(c.cons) == "fn(Int) -> Bool fails NotFound | DbError"
+    // A function return type is parenthesized if the outer type has a fails clause.
+    let inner = emela.types.Ty.func_fails([], int(), emela.types.Row.tag(db))
+    assert emela.types.Ty.func_fails([], inner, emela.types.Row.tag(not_found)).display(c.cons) == "fn() -> (fn() -> Int fails DbError) fails NotFound"
+    assert func([], inner).display(c.cons) == "fn() -> fn() -> Int fails DbError"
+    // Set type parameters and error types.
+    let param = emela.types.Ty.func_fails([], .Bound(0), emela.types.Row.from_elems([.Tag(emela.types.Tag.new(db)), .Bound(1)]))
+    let scheme = emela.types.Scheme.new([emela.types.TyParam.new("A"), emela.types.TyParam.set("E")], emela.types.Ty.func_fails([param], .Bound(0), emela.types.Row.from_elems([.Bound(1), .Of(.Bound(0))])))
+    assert scheme.display(c.cons) == "∀ A, E. fn(fn() -> A fails DbError | E uses {}) -> A fails E | A"
+    assert emela.types.Row.empty().display(c.cons) == "{}"
+}
+
+test "display_uses" {
+    let c = cons()
+    let logger = tag(mut c.cons, 0, "Logger")
+    let clock = tag(mut c.cons, 1, "Clock")
+    let boom = tag(mut c.cons, 2, "Boom")
+    let unit = emela.types.UNIT
+    // A uses clause always has braces (`[type.inference]`), and comes after fails.
+    assert emela.types.Ty.func_sets([], unit, emela.types.Row.empty(), emela.types.Row.tag(logger)).display(c.cons) == "fn() -> () uses { Logger }"
+    let both = emela.types.Row.from_elems([.Tag(emela.types.Tag.new(logger)), .Tag(emela.types.Tag.new(clock))])
+    assert emela.types.Ty.func_sets([], unit, emela.types.Row.tag(boom), both).display(c.cons) == "fn() -> () fails Boom uses { Logger, Clock }"
+    // A function return type is parenthesized if the outer type has a uses clause.
+    assert emela.types.Ty.func_sets([], func([], int()), emela.types.Row.empty(), emela.types.Row.tag(logger)).display(c.cons) == "fn() -> (fn() -> Int) uses { Logger }"
+    // Set type parameters.
+    let param = emela.types.Ty.func_sets([], int(), emela.types.Row.empty(), emela.types.Row.from_elems([.Bound(0)]))
+    let scheme = emela.types.Scheme.new([emela.types.TyParam.set("R")], emela.types.Ty.func_sets([param], int(), emela.types.Row.empty(), emela.types.Row.from_elems([.Tag(emela.types.Tag.new(clock)), .Bound(0)])))
+    assert scheme.display(c.cons) == "∀ R. fn(fn() -> Int fails {} uses { R }) -> Int uses { Clock, R }"
+    // A capability value's type is shown as the expression that creates it.
+    assert emela.types.Ty.cap([emela.types.Tag.new(logger)], emela.types.Row.empty()).display(c.cons) == "use Logger"
+    // A capability of several effects lists them joined by `+` (`[effect.use]`).
+    let expected = if clock < logger { "use Clock + Logger" } else { "use Logger + Clock" }
+    assert emela.types.Ty.cap([emela.types.Tag.new(logger), emela.types.Tag.new(clock)], emela.types.Row.empty()).display(c.cons) == expected
+    // A set type argument of a named type keeps one element bare (`Handler[E, Db]`).
+    assert emela.types.Ty.Set(.Effects, emela.types.Row.tag(logger)).display(c.cons) == "Logger"
+    // The set of a uses clause always has braces; one effect named alone does not.
+    assert emela.types.Row.tag(logger).display_uses(c.cons, []) == "{ Logger }"
+    assert emela.types.Row.empty().display_uses(c.cons, []) == "{}"
+    assert emela.types.Row.tag(logger).display_effects(c.cons, []) == "Logger"
+}
+
+/// Function types' E is not equated by unification but turned into inclusion constraints,
+/// reversed inside parameters.
+test "unify_relates_fails_by_variance" {
+    let c = cons()
+    let x = tag(mut c.cons, 0, "X")
+    let cx = emela.types.InferCtx.new()
+    let v = cx.new_row_var()
+    let w = cx.new_row_var()
+    let expected = emela.types.Ty.func_fails([emela.types.Ty.func_fails([], int(), emela.types.Row.var(w))], int(), emela.types.Row.var(v))
+    let actual = emela.types.Ty.func_fails([func([], int())], int(), emela.types.Row.tag(x))
+    assert cx.unify(expected, actual).is_ok()
+    let shown: Vec<str> = []
+    for s in cx.subsets() {
+        shown.push("${s.sub.display(c.cons)} <= ${s.sup.display(c.cons)}")
+    }
+    assert shown == ["?e1 <= {}", "X <= ?e0"]
+}
+
+/// When unification fails, the constraints created along the way are dropped.
+test "failed_unify_drops_row_constraints" {
+    let c = cons()
+    let x = tag(mut c.cons, 0, "X")
+    let cx = emela.types.InferCtx.new()
+    let v = cx.new_row_var()
+    let expected = tuple([emela.types.Ty.func_fails([], int(), emela.types.Row.var(v)), int()])
+    let actual = tuple([emela.types.Ty.func_fails([], int(), emela.types.Row.tag(x)), string()])
+    assert cx.unify(expected, actual).is_err()
+    assert cx.subsets().is_empty()
+}
+
+test "display_vars" {
+    let c = cons()
+    let cx = emela.types.InferCtx.new()
+    let _ = cx.new_var()
+    let b = cx.new_var()
+    assert b.display(c.cons) == "?1"
+}
+
+test "display_scheme_with_bounds" {
+    let c = cons()
+    let scheme = emela.types.Scheme.new([emela.types.TyParam.with_bounds("A", ["Ord", "Show"]), emela.types.TyParam.new("B")], func([list(.Bound(0))], .Bound(1)))
+    assert scheme.display(c.cons) == "∀ A: Ord + Show, B. fn(List[A]) -> B"
+}
