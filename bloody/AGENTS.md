@@ -31,9 +31,10 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
 ## Layout
 
 - `pkg/<name>/`: general-purpose packages that are not about Emela (snapshot testing, CST, union-find,
-  LSP, Wasm, ...). Each will be split into its own repository `Allianaab2m/blood-<name>` with its history,
-  so a package here must not depend on anything under `emela/` and must make sense on its own (README,
-  docs, its own tests).
+  LSP, Wasm, ...). `pkg/` will be split out with its history into `Allianaab2m/kekkijyutsu`, a repository
+  of Blood packages with one folder per package (used as `blood pkg add github:Allianaab2m/kekkijyutsu@TAG
+  --path <name>`). So a package here may depend on other `pkg/` packages but never on anything under
+  `emela/`, and must make sense on its own (README, docs, its own tests).
 - `emela/<crate>/`: one package per Rust crate. `crates/emela-types` becomes `emela/types` with
   `name: "emela.types"` and namespaces under `emela.types`. Keep the Rust module tree: `src/lower/expr.rs`
   becomes `emela/core/lower/expr.blood` (drop `src/`). Name things after their Rust counterparts in

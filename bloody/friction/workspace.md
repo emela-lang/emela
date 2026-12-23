@@ -7,7 +7,7 @@ forced a workaround. Each entry has a minimal example and the workaround used. N
 
 `workspace.blood` refuses `members: ["../other-repo"]` ("member is not inside the checkout"), so a
 package in a sibling repository cannot be developed alongside the workspace with a path dependency.
-Workaround: develop general-purpose packages under `pkg/` and split them out with `git subtree split`.
+Workaround: develop general-purpose packages under `pkg/` and split `pkg/` out into `Allianaab2m/kekkijyutsu` with `git subtree split`.
 
 ## Failure messages are cut at 200 bytes
 
