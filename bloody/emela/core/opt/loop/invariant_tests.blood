@@ -1,0 +1,352 @@
+/// The tests of `src/opt/loop/invariant.rs`.
+namespace emela.core.opt.loop.invariant
+
+priv fn recur_(move args: Vec<emela.core.Expr>) -> emela.core.Expr { .Recur(args) }
+
+priv fn loop_(move vars: Vec<emela.core.Local>, move inits: Vec<emela.core.Expr>, move body: emela.core.Expr) -> emela.core.Expr {
+    .Loop { vars, inits, body }
+}
+
+priv fn add(move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(.Add, .Int, move a, move b)
+}
+
+priv fn lt(move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(.Lt, .Int, move a, move b)
+}
+
+priv fn var(l: emela.core.Local) -> emela.core.Expr { emela.core.build.var(l) }
+
+priv fn int(n: i32) -> emela.core.Expr { emela.core.build.int(n) }
+
+/// The variables, inits and body of the function body's loop.
+priv fn outer_loop(m: emela.core.Module, f: emela.core.FnId) -> (Vec<emela.core.Local>, Vec<emela.core.Expr>, emela.core.Expr) {
+    match m.functions[f.index()].body {
+        .Loop { vars, inits, body } => (vars.clone(), inits.clone(), body.clone())
+        _ => {
+            // Not a loop.
+            assert false
+            ([], [], emela.core.Expr.unit())
+        }
+    }
+}
+
+priv fn assert_verifies(m: emela.core.Module) {
+    if emela.core.verify(m) is .Err(errors) {
+        for e in errors {
+            dbg(e.to_string())
+        }
+        // Ill-typed IR.
+        assert false
+    }
+}
+
+/// `fn search(xs, lo, hi) = if lo < hi { let mid = lo + 1; if mid < 10 { search(xs, mid, hi) }
+/// else { search(xs, lo, mid) } } else { lo }`, loopified: both tail calls pass `xs` back
+/// unchanged, and `lo` and `hi` are each passed back unchanged by one of them only.
+priv fn search_module() -> (emela.core.Module, emela.core.FnId, Vec<emela.core.Local>) {
+    let m = emela.core.Module.new()
+    let list = m.list(emela.core.TypeId.INT)
+    let search = m.declare("search", false)
+    let xs = m.local("xs", list)
+    let lo = m.local("lo", emela.core.TypeId.INT)
+    let hi = m.local("hi", emela.core.TypeId.INT)
+    let mid = m.local("mid", emela.core.TypeId.INT)
+    let body = emela.core.build.if_(
+        lt(var(lo), var(hi)),
+        emela.core.build.let_(
+            mid,
+            add(var(lo), int(1)),
+            emela.core.build.if_(
+                lt(var(mid), int(10)),
+                emela.core.build.call(search, [var(xs), var(mid), var(hi)]),
+                emela.core.build.call(search, [var(xs), var(lo), var(mid)]),
+            ),
+        ),
+        var(lo),
+    )
+    m.define(search, [xs, lo, hi], emela.core.TypeId.INT, move body)
+    assert emela.core.tail.loopify_function(mut m, search)
+    (m, search, [xs, lo, hi])
+}
+
+test "a_parameter_every_tail_call_passes_back_stays_a_parameter" {
+    let (m, search, params) = search_module()
+    let xs = params[0]
+    let lo = params[1]
+    let hi = params[2]
+    // Loopify makes every parameter a loop variable.
+    assert outer_loop(m, search).0.len() == 3
+
+    let stats = invariant_vars(mut m)
+    assert stats.invariant_vars == 1
+    assert_verifies(m)
+
+    // `lo` and `hi` are changed by one of the two calls each, so they stay loop variables
+    // (passed back unchanged in some calls but not in others); the body reads `xs` itself.
+    let (vars, inits, body) = outer_loop(m, search)
+    let want_inits: Vec<emela.core.Expr> = [var(lo), var(hi)]
+    assert inits == want_inits
+    assert vars.len() == 2
+    assert !vars.contains(xs)
+    let .If { then, .. } = body else {
+        assert false
+        return
+    }
+    let .Let { body: branch, .. } = then else {
+        assert false
+        return
+    }
+    let .If { then: t, else_, .. } = branch else {
+        assert false
+        return
+    }
+    assert t is .Recur(args) && args.len() == 2
+    assert else_ is .Recur(args) && args.len() == 2
+}
+
+test "a_varying_variable_stays_and_an_invariant_one_is_replaced_by_its_init" {
+    // loop (i = 0, n = len, acc = 0) { if i < n { recur_(i + 1, n, acc + i) } else { acc } }
+    let m = emela.core.Module.new()
+    let f = m.declare("sum_to", false)
+    let len = m.local("len", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    let body = loop_(
+        [i, n, acc],
+        [int(0), var(len), int(0)],
+        emela.core.build.if_(
+            lt(var(i), var(n)),
+            recur_([add(var(i), int(1)), var(n), add(var(acc), var(i))]),
+            var(acc),
+        ),
+    )
+    m.define(f, [len], emela.core.TypeId.INT, move body)
+
+    assert invariant_vars(mut m).invariant_vars == 1
+    assert_verifies(m)
+    let expected = loop_(
+        [i, acc],
+        [int(0), int(0)],
+        emela.core.build.if_(
+            lt(var(i), var(len)),
+            recur_([add(var(i), int(1)), add(var(acc), var(i))]),
+            var(acc),
+        ),
+    )
+    assert m.functions[f.index()].body == expected
+
+    // A second run changes nothing.
+    assert invariant_vars(mut m).invariant_vars == 0
+    assert m.functions[f.index()].body == expected
+}
+
+test "a_scalar_literal_init_is_substituted" {
+    // loop (i = 0, step = 2) { if i < 10 { recur_(i + step, step) } else { i } }
+    let m = emela.core.Module.new()
+    let f = m.declare("steps", false)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let step = m.local("step", emela.core.TypeId.INT)
+    let body = loop_(
+        [i, step],
+        [int(0), int(2)],
+        emela.core.build.if_(
+            lt(var(i), int(10)),
+            recur_([add(var(i), var(step)), var(step)]),
+            var(i),
+        ),
+    )
+    m.define(f, [], emela.core.TypeId.INT, move body)
+
+    assert invariant_vars(mut m).invariant_vars == 1
+    assert_verifies(m)
+    let want = loop_(
+        [i],
+        [int(0)],
+        emela.core.build.if_(
+            lt(var(i), int(10)),
+            recur_([add(var(i), int(2))]),
+            var(i),
+        ),
+    )
+    assert m.functions[f.index()].body == want
+}
+
+test "the_recurs_of_a_nested_loop_belong_to_that_loop" {
+    // loop (p = a, q = b) {
+    //   let t = loop (r = p, s = 5) { if r < s { recur_(r + 1, s) } else { r } };
+    //   if q < t { recur_(p, q + 1) } else { q }
+    // }
+    // The inner recur passes `r + 1` at position 0, which is not `p`: it continues the inner
+    // loop, so `p` is still invariant in the outer one. `s` is invariant in the inner loop,
+    // and `r` varies in it.
+    let m = emela.core.Module.new()
+    let f = m.declare("nested", false)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    let p = m.local("p", emela.core.TypeId.INT)
+    let q = m.local("q", emela.core.TypeId.INT)
+    let r = m.local("r", emela.core.TypeId.INT)
+    let s = m.local("s", emela.core.TypeId.INT)
+    let t = m.local("t", emela.core.TypeId.INT)
+    let inner = loop_(
+        [r, s],
+        [var(p), int(5)],
+        emela.core.build.if_(
+            lt(var(r), var(s)),
+            recur_([add(var(r), int(1)), var(s)]),
+            var(r),
+        ),
+    )
+    let body = loop_(
+        [p, q],
+        [var(a), var(b)],
+        emela.core.build.let_(
+            t,
+            move inner,
+            emela.core.build.if_(
+                lt(var(q), var(t)),
+                recur_([var(p), add(var(q), int(1))]),
+                var(q),
+            ),
+        ),
+    )
+    m.define(f, [a, b], emela.core.TypeId.INT, move body)
+
+    assert invariant_vars(mut m).invariant_vars == 2
+    assert_verifies(m)
+    let want_inner = loop_(
+        [r],
+        [var(a)],
+        emela.core.build.if_(lt(var(r), int(5)), recur_([add(var(r), int(1))]), var(r)),
+    )
+    let want = loop_(
+        [q],
+        [var(b)],
+        emela.core.build.let_(
+            t,
+            move want_inner,
+            emela.core.build.if_(lt(var(q), var(t)), recur_([add(var(q), int(1))]), var(q)),
+        ),
+    )
+    assert m.functions[f.index()].body == want
+}
+
+test "an_outer_variable_a_nested_loop_changes_stays" {
+    // loop (p = a) { let t = loop (r = 0) { if r < p { recur_(r + 1) } else { r } };
+    //                if t < 10 { recur_(p + t) } else { p } }
+    // The outer loop changes `p`, so it stays, even though the inner loop only reads it.
+    let m = emela.core.Module.new()
+    let f = m.declare("outer_varies", false)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let p = m.local("p", emela.core.TypeId.INT)
+    let r = m.local("r", emela.core.TypeId.INT)
+    let t = m.local("t", emela.core.TypeId.INT)
+    let inner = loop_(
+        [r],
+        [int(0)],
+        emela.core.build.if_(lt(var(r), var(p)), recur_([add(var(r), int(1))]), var(r)),
+    )
+    let body = loop_(
+        [p],
+        [var(a)],
+        emela.core.build.let_(
+            t,
+            move inner,
+            emela.core.build.if_(
+                lt(var(t), int(10)),
+                recur_([add(var(p), var(t))]),
+                var(p),
+            ),
+        ),
+    )
+    m.define(f, [a], emela.core.TypeId.INT, body.clone())
+
+    assert invariant_vars(mut m).invariant_vars == 0
+    assert m.functions[f.index()].body == body
+}
+
+test "an_init_bound_outside_the_loops_lambda_is_not_copied" {
+    // fn f(n) = |x| loop (i = x, m = n) { if i < m { recur_(i + 1, m) } else { i } }
+    // `n` is a free variable of the lambda, so `m` stays a loop variable.
+    let m = emela.core.Module.new()
+    let f = m.declare("closure", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let bound = m.local("m", emela.core.TypeId.INT)
+    let fn_ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let body = emela.core.build.lambda(
+        [x],
+        fn_ty,
+        loop_(
+            [i, bound],
+            [var(x), var(n)],
+            emela.core.build.if_(
+                lt(var(i), var(bound)),
+                recur_([add(var(i), int(1)), var(bound)]),
+                var(i),
+            ),
+        ),
+    )
+    m.define(f, [n], fn_ty, body.clone())
+
+    let stats = invariant_vars(mut m)
+    assert stats.invariant_vars == 0
+    // A refusal is not counted.
+    assert stats.deopt == 0
+    assert m.functions[f.index()].body == body
+}
+
+test "a_variable_with_a_finalizer_is_not_removed" {
+    // An `Any` value is not tracked by a type, so the reference the loop variable holds stays.
+    let m = emela.core.Module.new()
+    let f = m.declare("any", false)
+    let a = m.local("a", emela.core.TypeId.ANY)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let v = m.local("v", emela.core.TypeId.ANY)
+    let body = loop_(
+        [i, v],
+        [var(n), var(a)],
+        emela.core.build.if_(
+            lt(var(i), int(10)),
+            recur_([add(var(i), int(1)), var(v)]),
+            var(i),
+        ),
+    )
+    m.define(f, [a, n], emela.core.TypeId.INT, body.clone())
+
+    let stats = invariant_vars(mut m)
+    assert stats.invariant_vars == 0
+    // A refusal is not counted.
+    assert stats.deopt == 0
+    assert m.functions[f.index()].body == body
+}
+
+test "a_non_trivial_init_stays_a_loop_variable" {
+    // loop (i = 0, k = n + 1) { if i < k { recur_(i + 1, k) } else { i } }: the init is
+    // evaluated once, before the loop, so it is not copied into the body.
+    let m = emela.core.Module.new()
+    let f = m.declare("computed", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let k = m.local("k", emela.core.TypeId.INT)
+    let body = loop_(
+        [i, k],
+        [int(0), add(var(n), int(1))],
+        emela.core.build.if_(
+            lt(var(i), var(k)),
+            recur_([add(var(i), int(1)), var(k)]),
+            var(i),
+        ),
+    )
+    m.define(f, [n], emela.core.TypeId.INT, body.clone())
+
+    let stats = invariant_vars(mut m)
+    assert stats.invariant_vars == 0
+    // A refusal is not counted.
+    assert stats.deopt == 0
+    assert m.functions[f.index()].body == body
+}

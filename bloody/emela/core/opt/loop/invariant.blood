@@ -1,0 +1,219 @@
+/// Loop-invariant loop variables: a loop variable that every iteration passes back unchanged is
+/// not a loop variable.
+///
+/// Self tail call loopification (`emela.core.tail`) makes every parameter of the function a loop
+/// variable, and a fusion law that builds a loop chooses its variables itself. A variable that
+/// every `Recur` of its loop passes back as itself keeps the value of its init through the whole
+/// loop: the array of a binary search `search(a, lo, hi)` that recurses as `search(a, mid, hi)`
+/// is one. A loop variable is owned by the loop in the Heap IR, so passing a borrowed value
+/// through one costs a `dup` on entry and a `drop` on exit, and borrow inference cannot see that
+/// the value is only read. The rewrite reads the init in place of the variable instead.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: loop.invariant_var
+/// Theory: a loop variable rebound to itself on every iteration is a binding of its init
+/// Equation: loop (x₁ = e₁, …, xₙ = eₙ) { B }
+///             → loop (x₁ = e₁, …, xᵢ₋₁ = eᵢ₋₁, xᵢ₊₁ = eᵢ₊₁, …) { B' [xᵢ := eᵢ] }
+///           when every `Recur(a₁, …, aₙ)` of the loop has aᵢ = xᵢ, and B' is B with aᵢ removed
+///           from each of them
+/// Preconditions: the `Recur`s of the loop are the ones in its body outside every nested loop and
+///                lambda (a `Recur` continues the innermost enclosing loop, and a lambda body is
+///                not a tail position of the loop). eᵢ is an `Expr.Var` or a scalar literal
+///                (`Lit.Int`, `Lit.Int64`, `Lit.Bool`, `Lit.Unit`, `Lit.Float`). A variable
+///                eᵢ is bound in the same lambda as the loop, or both are outside every lambda.
+///                The top-level type of xᵢ carries no finalizer (`reduce.zeta.has_finalizer`).
+/// Postconditions: xᵢ is no longer bound and no read of it is left; every read of it is eᵢ. Each
+///                 `Recur` of the loop has one argument per remaining variable, in the same order.
+///                 A loop whose variables are all invariant keeps an empty variable list. The
+///                 module stays well typed, and a second run changes nothing.
+/// Preserves: evaluation order, effects, failures, suspension points, and the order and count of
+///            the releases of `with`. The removed init is a variable read or a scalar literal, so
+///            not evaluating it before the loop removes no effect, failure or defect, and the
+///            removed `Recur` argument is a read of xᵢ, which has none either. Locals are unique
+///            in a module, so no binder in B captures eᵢ. The value xᵢ held is the value of eᵢ on
+///            every iteration, so every read sees the same value. The reference the loop variable
+///            held is gone: the value's last ordinary drop may move to the end of eᵢ's scope,
+///            which changes memory use only (`[dyn.memory]`); a variable whose type has a
+///            finalizer is not rewritten, so no finalizer moves.
+/// Deopt: an init that is not a variable or a scalar literal (evaluating it once before the loop
+///        is where its work happens, so it stays a loop variable); a string literal, which a copy
+///        would repeat at every read; a variable bound in an outer lambda, whose reads in the loop
+///        would become reads of a free variable (the cost described in `reduce.zeta`, "Captures
+///        and closures"); a loop variable whose type has a finalizer. As with the unswitch, a
+///        loop transformation without a flag, a refusal is not counted in `Stats.deopt`: the pass
+///        always runs, and the evidence a bundled function passes through its loop unchanged
+///        would add a refusal to almost every program and hide the deopts of the rules that the
+///        tests isolate.
+/// Budget: non-increasing. Each rewrite removes one init and one argument of every `Recur` of the
+///         loop, and replaces a read with one variable or literal.
+/// Measures: `Stats.invariant_vars`; the reference-count traffic of a loop that
+///           passes a borrowed array through unchanged (a binary search over a table).
+/// ```
+///
+/// [[emela.core.opt.loop.invariant.invariant_vars]] runs after the fusion laws in each sweep: the
+/// loops lowering built (loopification runs in lowering) and the loops the fusion laws have just
+/// built are both there, and δ, which runs next, copies the slimmer loop. See `opt.blood`.
+namespace emela.core.opt.loop.invariant
+
+/// Removes the loop-invariant variables of every loop in every function body.
+///
+/// See the module docs for the contract.
+pub fn invariant_vars(mut m: emela.core.Module) -> emela.core.opt.Stats {
+    let stats = emela.core.opt.Stats.new()
+    emela.core.opt.each_body(mut m) { m, body =>
+        let owners = emela.core.opt.reduce.zeta.Owners.of(body)
+        rewrite(m, mut body, owners, 0, mut stats)
+    }
+    stats
+}
+
+/// Rewrites the loops in `e`, the inner ones first; `depth` is the lambda depth of `e` (see
+/// `reduce.zeta.Owners`).
+priv fn rewrite(m: emela.core.Module, mut e: emela.core.Expr, owners: emela.core.opt.reduce.zeta.Owners, depth: u32, mut stats: emela.core.opt.Stats) {
+    let inner = if e is .Lambda { .. } { depth + 1 } else { depth }
+    e.for_each_child_mut { c => rewrite_child(m, mut c, owners, inner, mut stats) }
+    if !(e is .Loop { .. }) {
+        return
+    }
+    let old = e.take()
+    e = match move old {
+        .Loop { vars, inits, body } => {
+            remove_invariant(m, mut vars, mut inits, mut body, owners, depth, mut stats)
+            emela.core.Expr.Loop { vars, inits, body }
+        }
+        other => other
+    }
+}
+
+priv fn rewrite_child(m: emela.core.Module, mut e: emela.core.Expr, owners: emela.core.opt.reduce.zeta.Owners, depth: u32, mut stats: emela.core.opt.Stats) {
+    rewrite(m, mut e, owners, depth, mut stats)
+}
+
+priv fn remove_invariant(m: emela.core.Module, mut vars: Vec<emela.core.Local>, mut inits: Vec<emela.core.Expr>, mut body: emela.core.Expr, owners: emela.core.opt.reduce.zeta.Owners, depth: u32, mut stats: emela.core.opt.Stats) {
+    // The Rust code collects the argument slices of the loop's own `Recur`s; only whether the
+    // argument at each position is a read of a given variable is asked, so this keeps that much.
+    let recurs: Vec<Vec<Option<emela.core.Local>>> = []
+    own_recurs(body, mut recurs)
+    let invariant: Vec<bool> = []
+    for i in 0..std.num.min(vars.len(), inits.len()) {
+        invariant.push(is_invariant(m, i, vars[i], inits[i], recurs, owners, depth))
+    }
+    if !invariant.contains(true) {
+        return
+    }
+    remove_recur_args(mut body, invariant)
+
+    let renames: Map<emela.core.Local, emela.core.Local> = Map.new()
+    let kept_vars: Vec<emela.core.Local> = []
+    let kept_inits: Vec<emela.core.Expr> = []
+    let old_vars = std.mem.take(mut vars)
+    let old_inits = std.mem.take(mut inits)
+    let i: u64 = 0
+    for init in move old_inits {
+        if i >= old_vars.len() || i >= invariant.len() {
+            break
+        }
+        let v = old_vars[i]
+        let inv = invariant[i]
+        i += 1
+        if !inv {
+            kept_vars.push(v)
+            kept_inits.push(init)
+            continue
+        }
+        stats.invariant_vars += 1
+        match move init {
+            .Var(x) => renames.insert(v, x)
+            lit => replace_var(mut body, v, lit)
+        }
+    }
+    emela.core.opt.reduce.subst.rename(mut body, renames)
+    vars = kept_vars
+    inits = kept_inits
+}
+
+/// Whether the variable at position `i` with init `init` is invariant: every `Recur` passes it
+/// back as itself, its init may be copied into the body, and its type has no finalizer.
+priv fn is_invariant(m: emela.core.Module, i: u64, v: emela.core.Local, init: emela.core.Expr, recurs: Vec<Vec<Option<emela.core.Local>>>, owners: emela.core.opt.reduce.zeta.Owners, depth: u32) -> bool {
+    for args in recurs {
+        let unchanged = match args.get_cloned(i) {
+            .Some(.Some(a)) => a == v
+            _ => false
+        }
+        if !unchanged {
+            return false
+        }
+    }
+    let copyable = match init {
+        .Var(x) => owners.of_local(x) == depth
+        .Lit(.Int(_) | .Int64(_) | .Bool(_) | .Unit | .Float(_)) => true
+        _ => false
+    }
+    copyable && !emela.core.opt.reduce.zeta.has_finalizer(m, m.locals[v.index()].ty)
+}
+
+/// The argument lists of the `Recur`s that continue the loop whose body is `e`: the ones outside
+/// every nested loop and lambda. Each argument is kept as the local it reads, if it is a variable.
+priv fn own_recurs(e: emela.core.Expr, mut out: Vec<Vec<Option<emela.core.Local>>>) {
+    match e {
+        .Recur(args) => {
+            let reads: Vec<Option<emela.core.Local>> = []
+            for a in args {
+                reads.push(if a is .Var(x) { .Some(x) } else { .None })
+            }
+            out.push(reads)
+        }
+        .Loop { .. } | .Lambda { .. } => {}
+        _ => e.for_each_child { c => own_recurs_child(c, mut out) }
+    }
+}
+
+priv fn own_recurs_child(e: emela.core.Expr, mut out: Vec<Vec<Option<emela.core.Local>>>) {
+    own_recurs(e, mut out)
+}
+
+/// Removes the arguments at the `invariant` positions from the `Recur`s `own_recurs` finds.
+priv fn remove_recur_args(mut e: emela.core.Expr, invariant: Vec<bool>) {
+    if e is .Loop { .. } | .Lambda { .. } {
+        return
+    }
+    if e is .Recur(_) {
+        let old = e.take()
+        e = match move old {
+            .Recur(args) => {
+                let kept: Vec<emela.core.Expr> = []
+                let j: u64 = 0
+                for a in move args {
+                    // A position past the end of `invariant` is kept (`unwrap_or(true)`).
+                    if !(invariant.get_cloned(j) ?? false) {
+                        kept.push(a)
+                    }
+                    j += 1
+                }
+                emela.core.Expr.Recur(kept)
+            }
+            other => other
+        }
+        return
+    }
+    e.for_each_child_mut { c => remove_recur_args_child(mut c, invariant) }
+}
+
+priv fn remove_recur_args_child(mut e: emela.core.Expr, invariant: Vec<bool>) {
+    remove_recur_args(mut e, invariant)
+}
+
+/// Replaces every read of `var` in `e` by the literal `value`.
+priv fn replace_var(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr) {
+    if e is .Var(v) && v == var {
+        e = value.clone()
+        return
+    }
+    e.for_each_child_mut { c => replace_var_child(mut c, var, value) }
+}
+
+priv fn replace_var_child(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr) {
+    replace_var(mut e, var, value)
+}
