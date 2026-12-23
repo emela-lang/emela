@@ -1,0 +1,64 @@
+namespace emela.syntax.parser
+
+/// The dump of a tree built by driving the parser by hand with `f`, and the diagnostics.
+priv struct Run {
+    tree: str
+    diagnostics: Vec<emela.syntax.Diagnostic>
+}
+
+/// Lexes `src` and builds a tree by driving the parser by hand with `f`.
+priv fn run(src: str, f: (mut Parser) -> ()) -> Run {
+    let lexed = emela.syntax.lex(src)
+    let p = Parser.new(src, lexed.tokens)
+    f(mut p)
+    let built = build(src, lexed.tokens, move p.events)
+    let root = emela.syntax.SyntaxNode { raw: built.tree.root() }
+    Run { tree: emela.syntax.debug_tree(built.tree, root), diagnostics: built.diagnostics.clone() }
+}
+
+test "後から包んだ親が外側に開く" {
+    let r = run("a + b") { mut p =>
+        let root = p.start()
+        let lhs = p.start()
+        p.bump()
+        let lhs_done = lhs.complete(mut p, .Error)
+        let bin = lhs_done.precede(mut p)
+        p.bump()
+        let rhs = p.start()
+        p.bump()
+        rhs.close(mut p, .Error)
+        bin.close(mut p, .Error)
+        root.close(mut p, .Root)
+    }
+    let expected = "ROOT@0..5\n  ERROR@0..5\n    ERROR@0..1\n      LOWER_NAME@0..1 \"a\"\n    WHITESPACE@1..2 \" \"\n    PLUS@2..3 \"+\"\n    WHITESPACE@3..4 \" \"\n    ERROR@4..5\n      LOWER_NAME@4..5 \"b\"\n"
+    assert r.tree == expected
+}
+
+test "ノードの直前と末尾のトリビアはノードの外" {
+    let r = run("  a # c") { mut p =>
+        let root = p.start()
+        let e = p.start()
+        p.bump()
+        e.close(mut p, .Error)
+        root.close(mut p, .Root)
+    }
+    let expected = "ROOT@0..7\n  WHITESPACE@0..2 \"  \"\n  ERROR@2..3\n    LOWER_NAME@2..3 \"a\"\n  WHITESPACE@3..4 \" \"\n  COMMENT@4..7 \"# c\"\n"
+    assert r.tree == expected
+}
+
+test "エラーの位置は次のトークンか末尾" {
+    let r = run("a  b ") { mut p =>
+        let root = p.start()
+        p.bump()
+        p.error(.ExpectedToken, "middle")
+        p.bump()
+        p.error(.ExpectedToken, "end")
+        root.close(mut p, .Root)
+    }
+    let got: Vec<(cst.TextRange, str)> = []
+    for d in r.diagnostics {
+        got.push((d.range, d.message.clone()))
+    }
+    let want: Vec<(cst.TextRange, str)> = [(cst.TextRange.new(3, 4), "middle"), (cst.TextRange.new(5, 5), "end")]
+    assert got == want
+}

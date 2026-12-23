@@ -1,0 +1,32 @@
+namespace rsfmt
+
+test "split_whitespace splits on Unicode whitespace and drops empty pieces" {
+    assert split_whitespace(" \u{3000}a b\u{a0}\tc\u{2028} ") == ["a", "b", "c"]
+    assert split_whitespace("a\u{a0}b\u{3000}c") == ["a", "b", "c"]
+    assert split_whitespace("\u{1680}x\u{85}y") == ["x", "y"]
+    assert split_whitespace("日本 語") == ["日本", "語"]
+    assert split_whitespace("") == []
+    assert split_whitespace(" \t\n") == []
+}
+
+test "split_whitespace keeps zero-width and control chars inside words" {
+    assert split_whitespace("\u{200b}\u{feff}") == ["\u{200b}\u{feff}"]
+    assert split_whitespace("\0\t\r\n\\\"'") == ["\0", "\\\"'"]
+}
+
+test "trim removes Unicode whitespace from both ends" {
+    let s = " \u{3000}a b\u{a0}\tc\u{2028} "
+    assert trim(s) == "a b\u{a0}\tc"
+    assert trim_start(s) == "a b\u{a0}\tc\u{2028} "
+    assert trim_end(s) == " \u{3000}a b\u{a0}\tc"
+}
+
+test "trim leaves non-whitespace ends alone" {
+    assert trim("\u{1680}x\u{85}y") == "x\u{85}y"
+    assert trim_end("\u{1680}x\u{85}y") == "\u{1680}x\u{85}y"
+    assert trim("\u{200b}a\u{200b}") == "\u{200b}a\u{200b}"
+    assert trim("") == ""
+    assert trim(" \u{3000} ") == ""
+    assert trim_start(" \u{3000} ") == ""
+    assert trim_end(" \u{3000} ") == ""
+}

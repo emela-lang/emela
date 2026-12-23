@@ -1,0 +1,145 @@
+/// Line continuation (spec 2.5). Retags as NEWLINE_CONT each NEWLINE that continues the previous
+/// line.
+namespace emela.syntax.lexer.continuation
+
+pub fn mark_continuations(src: str, mut tokens: Vec<emela.syntax.Token>) {
+    let stack: Vec<emela.syntax.SyntaxKind> = []
+    // Rule 5: where the current line stands in the error set of a fails clause.
+    let error_set = ErrorSet.Outside
+    for i in 0..tokens.len() {
+        let kind = tokens[i].kind
+        if !kind.is_trivia() && kind != .Newline {
+            error_set = error_set.next(src, tokens[i])
+        }
+        match kind {
+            .LParen | .LBrack | .LBrace | .InterpStart => stack.push(kind)
+            .RParen | .RBrack | .RBrace | .InterpEnd => {
+                if stack.len() > 0 {
+                    stack.truncate(stack.len() - 1)
+                }
+            }
+            .Newline => {
+                let in_parens = stack.len() > 0 && (stack[stack.len() - 1] is .LParen | .LBrack | .InterpStart)
+                if in_parens {
+                    tokens[i].kind = .NewlineCont
+                } else {
+                    let next = next_significant(tokens, i)
+                    let continues = (next is .Some(t) && starts_continuation(t.kind))
+                        || postfix_match_follows(tokens, i)
+                        || starts_clause(src, tokens, i)
+                        || (error_set == .AfterItem && next is .Some(t) && t.kind == .Pipe)
+                    if continues {
+                        tokens[i].kind = .NewlineCont
+                    } else {
+                        error_set = .Outside
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Rule 5 of spec 2.5 follows the tokens of the error set of a fails clause: `fails` followed by
+/// an error item (a type name, possibly qualified, or an uppercase name), then `|` and error
+/// items. A line that ends right after an item continues when the next line starts with `|`.
+///
+/// `fails` followed by a name is always a clause (as an identifier, `fails` is never followed by
+/// a name), so the tokens decide it without knowing whether they are in a signature.
+@derive(Copy, Eq)
+priv enum ErrorSet {
+    Outside
+    /// Right after `fails`, or after `|` inside the set.
+    BeforeItem
+    /// Right after an error item (`NotFound`, `Http.Error`, `E`).
+    AfterItem
+    /// After the `.` of a qualified item.
+    AfterDot
+}
+
+priv fn ErrorSet.next(state: ErrorSet, src: str, token: emela.syntax.Token) -> ErrorSet {
+    if token.kind == .LowerName && text_of(src, token) == "fails" {
+        return .BeforeItem
+    }
+    match token.kind {
+        .TypeName if state is .BeforeItem | .AfterDot => .AfterItem
+        .UpperName if state == .BeforeItem => .AfterItem
+        .Dot if state == .AfterItem => .AfterDot
+        .Pipe if state == .AfterItem => .BeforeItem
+        _ => .Outside
+    }
+}
+
+priv fn text_of(src: str, token: emela.syntax.Token) -> view str {
+    src[token.range.start.to_u64()..token.range.end.to_u64()]
+}
+
+/// The first token after `tokens[i]` that is not trivia or a newline.
+priv fn next_significant(tokens: Vec<emela.syntax.Token>, i: u64) -> Option<emela.syntax.Token> {
+    for j in i + 1..tokens.len() {
+        let t = tokens[j]
+        if !t.kind.is_trivia() && t.kind != .Newline {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+/// Rule 1 of spec 2.5 for `match`: a line starting with `match {` continues the previous one.
+/// When something other than `{` follows, the line is a prefix match (E1401); it starts a new
+/// statement so that the parser can report it as such.
+priv fn postfix_match_follows(tokens: Vec<emela.syntax.Token>, i: u64) -> bool {
+    let .Some(first) = next_significant(tokens, i) else {
+        return false
+    }
+    if first.kind != .MatchKw {
+        return false
+    }
+    let at = index_of(tokens, i, first)
+    let .Some(second) = next_significant(tokens, at) else {
+        return false
+    }
+    second.kind == .LBrace
+}
+
+/// The index of `token`, which comes after `tokens[i]`.
+priv fn index_of(tokens: Vec<emela.syntax.Token>, i: u64, token: emela.syntax.Token) -> u64 {
+    let j = i + 1
+    while tokens[j].range != token.range {
+        j += 1
+    }
+    j
+}
+
+/// Rule 4 of spec 2.5: a line starting with `fails` or `uses` followed, on that line, by a type
+/// name, an uppercase name or `{` continues the previous one. Both are contextual words, lexed as
+/// lower names. As identifiers they are never followed by a name or `{`, so this holds anywhere.
+priv fn starts_clause(src: str, tokens: Vec<emela.syntax.Token>, i: u64) -> bool {
+    let .Some(first) = next_significant(tokens, i) else {
+        return false
+    }
+    if first.kind != .LowerName {
+        return false
+    }
+    let word = text_of(src, first)
+    if word != "fails" && word != "uses" {
+        return false
+    }
+    // The next token on the same line: a NEWLINE in between ends it.
+    let at = index_of(tokens, i, first)
+    for j in at + 1..tokens.len() {
+        let t = tokens[j]
+        if !t.kind.is_trivia() {
+            return t.kind is .TypeName | .UpperName | .LBrace
+        }
+    }
+    false
+}
+
+/// Rules 1 and 3 of `[lex.continuation]`. `-` and `||` are binary operators that can also start
+/// an operand (a unary minus, an anonymous function without parameters), so a line starting with
+/// them starts a new statement.
+priv fn starts_continuation(kind: emela.syntax.SyntaxKind) -> bool {
+    kind is .Star | .Slash | .Percent | .Plus | .Eq2 | .Neq | .Lt | .Lteq | .Gt | .Gteq | .Amp2
+        | .PipeGt | .Dot | .EscapeKw | .ElseKw | .ThinArrow
+}

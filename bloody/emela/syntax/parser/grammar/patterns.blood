@@ -1,0 +1,162 @@
+/// Patterns (spec 17.6).
+namespace emela.syntax.parser
+
+/// When a pattern fails to parse, stop without consuming the next token if it belongs to what
+/// follows.
+priv const PATTERN_RECOVERY: [emela.syntax.SyntaxKind; 11] = [
+    .RParen, .RBrack, .LBrace, .RBrace, .Comma, .Eq, .Colon, .ThinArrow, .WhereKw, .IfKw, .Newline,
+]
+
+/// Whether [[emela.syntax.parser.pattern]] can read something here.
+pub fn at_pattern_start(mut p: Parser) -> bool {
+    match p.current() {
+        .Underscore | .LowerName | .UpperName | .Int | .Float | .StringQuote | .TripleQuote | .TypeName | .LParen | .LBrack => true
+        .Minus => p.nth(1) is .Int | .Float
+        _ => false
+    }
+}
+
+pub fn pattern(mut p: Parser) {
+    match p.current() {
+        .Underscore => token_node(mut p, .WildcardPat)
+        .LowerName => token_node(mut p, .IdentPat)
+        .UpperName => token_node(mut p, .ConstPat)
+        .Int | .Float | .StringQuote | .TripleQuote => {
+            let m = p.start()
+            literal(mut p, .Pattern)
+            m.close(mut p, .LiteralPat)
+        }
+        // A negative number is a pattern-only form (spec 6.5): the `-` belongs to the literal.
+        .Minus if p.peek(1) is .Int | .Float => {
+            p.nth(1)
+            let m = p.start()
+            p.bump()
+            literal(mut p, .Pattern)
+            m.close(mut p, .LiteralPat)
+        }
+        .TypeName => variant_pat(mut p)
+        .LParen => paren_pat(mut p)
+        .LBrack => list_pat(mut p)
+        _ => p.err_recover(.ExpectedNode, "expected pattern", PATTERN_RECOVERY)
+    }
+}
+
+priv fn token_node(mut p: Parser, kind: emela.syntax.SyntaxKind) {
+    let m = p.start()
+    p.bump()
+    m.close(mut p, kind)
+}
+
+/// Interpolation in a pattern string has no meaning, so report it and skip to `}`.
+pub fn interp_in_pattern(mut p: Parser) {
+    p.error(.InterpolationInPattern, "string interpolation is not allowed in a pattern")
+    let m = p.start()
+    let depth: u64 = 0
+    while !(p.at_eof() || depth == 0 && p.at(.InterpEnd)) {
+        match p.current() {
+            .InterpStart => depth += 1
+            .InterpEnd => depth -= 1
+            _ => {}
+        }
+        p.bump()
+    }
+    m.close(mut p, .Error)
+}
+
+/// `type_ref [ "(" pat_args ")" ]`
+priv fn variant_pat(mut p: Parser) {
+    let m = p.start()
+    path(mut p)
+    if p.at(.LParen) {
+        pat_args(mut p)
+    }
+    m.close(mut p, .VariantPat)
+}
+
+/// `".." | pat_arg { "," pat_arg } [ "," ".." ]`．`pat_arg = pattern | lower_name ":" [ pattern ]`
+priv fn pat_args(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.LParen)
+    let seen_rest = false
+    while !p.at(.RParen) && !p.at_eof() {
+        if seen_rest {
+            p.error(.MisplacedListRest, "`..` must come last")
+        }
+        if p.at(.Dot2) {
+            rest_pat(mut p, false)
+            seen_rest = true
+        } else if p.at(.LowerName) && p.nth(1) == .Colon {
+            let f = p.start()
+            p.bump()
+            p.bump()
+            if !p.at(.Comma) && !p.at(.RParen) {
+                pattern(mut p)
+            }
+            f.close(mut p, .FieldPat)
+        } else {
+            pattern(mut p)
+        }
+        if !p.eat(.Comma) {
+            break
+        }
+    }
+    p.expect(.RParen)
+    m.close(mut p, .PatArgList)
+}
+
+/// `()` or a tuple of two or more.
+priv fn paren_pat(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.LParen)
+    let count: u64 = 0
+    while !p.at(.RParen) && !p.at_eof() {
+        count += 1
+        pattern(mut p)
+        if !p.eat(.Comma) {
+            break
+        }
+    }
+    if count == 1 {
+        p.error(.SingleElementTuple, "a tuple pattern needs at least two elements")
+    }
+    p.expect(.RParen)
+    m.close(mut p, if count == 0 { .UnitPat } else { .TuplePat })
+}
+
+/// `"[" "]" | "[" pattern { "," pattern } [ "," ".." [ lower_name ] ] "]"`
+priv fn list_pat(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.LBrack)
+    let has_element = false
+    let seen_rest = false
+    while !p.at(.RBrack) && !p.at_eof() {
+        if seen_rest {
+            p.error(.MisplacedListRest, "`..` must come last")
+        }
+        if p.at(.Dot2) {
+            if !has_element {
+                p.error(.MisplacedListRest, "`..` needs at least one element before it")
+            }
+            rest_pat(mut p, true)
+            seen_rest = true
+        } else {
+            has_element = true
+            pattern(mut p)
+        }
+        if !p.eat(.Comma) {
+            break
+        }
+    }
+    p.expect(.RBrack)
+    m.close(mut p, .ListPat)
+}
+
+/// In a list, a name may follow.
+priv fn rest_pat(mut p: Parser, named: bool) {
+    let m = p.start()
+    p.bump_kind(.Dot2)
+    if named && p.at(.LowerName) {
+        p.bump()
+    }
+    m.close(mut p, .RestPat)
+}

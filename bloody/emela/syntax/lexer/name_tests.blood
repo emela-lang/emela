@@ -1,0 +1,74 @@
+namespace emela.syntax.lexer.name
+
+priv fn check(cases: Vec<(str, Option<emela.syntax.SyntaxKind>)>) needs { std.r#test.Asserts } {
+    for c in cases {
+        let (word, expected) = c
+        std.r#test.assert_eq(word, classify_name(word), expected)
+    }
+}
+
+test "小文字名" {
+    check([
+        ("user_id", .Some(.LowerName)),
+        ("find", .Some(.LowerName)),
+        ("_tmp", .Some(.LowerName)),
+        ("__", .Some(.LowerName)),
+        ("x1", .Some(.LowerName)),
+        // Accepted by the lexer per the spec 17.2 EBNF; snake_case is left to lint
+        ("userId", .Some(.LowerName)),
+    ])
+}
+
+test "束縛しないパターン" {
+    check([("_", .Some(.Underscore))])
+}
+
+test "型名" {
+    check([
+        ("User", .Some(.TypeName)),
+        ("Http", .Some(.TypeName)),
+        ("Db", .Some(.TypeName)),
+        ("A1b", .Some(.TypeName)),
+        ("HTTPServer", .Some(.TypeName)),
+        ("True", .Some(.TypeName)),
+        ("None", .Some(.TypeName)),
+    ])
+}
+
+test "大文字名" {
+    check([
+        ("MAX_SIZE", .Some(.UpperName)),
+        ("A", .Some(.UpperName)),
+        ("HTTP", .Some(.UpperName)),
+        ("A1", .Some(.UpperName)),
+        ("A_", .Some(.UpperName)),
+    ])
+}
+
+test "どのクラスにも合わない名前" {
+    check([("Http_client", .None), ("Ab_", .None), ("Max_SIZE", .None)])
+}
+
+test "予約語" {
+    check([
+        ("fn", .Some(.FnKw)),
+        ("as", .Some(.AsKw)),
+        ("self", .Some(.SelfKw)),
+        ("Self", .Some(.SelfTypeKw)),
+        ("where", .Some(.WhereKw)),
+        ("return", .Some(.ReservedKw)),
+        ("mod", .Some(.ReservedKw)),
+        ("loop", .Some(.LoopKw)),
+    ])
+}
+
+test "文脈依存の語と_3_4_の語は名前のまま" {
+    check([
+        ("derive", .Some(.LowerName)),
+        ("fails", .Some(.LowerName)),
+        ("uses", .Some(.LowerName)),
+        ("release", .Some(.LowerName)),
+        ("panic", .Some(.LowerName)),
+        ("resume", .Some(.LowerName)),
+    ])
+}

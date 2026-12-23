@@ -1,0 +1,150 @@
+/// Building a tree.
+namespace cst
+
+/// A completed element waiting for its parent, kept until [[cst.Builder.finish]] lays the tree
+/// out in preorder.
+@derive(Copy, Eq)
+priv struct Pending {
+    kind: u16
+    is_token: bool
+    /// A token's range in the builder's text.
+    start: u32
+    end: u32
+    /// A node's children: `count` entries of `child_ids` from `first`.
+    first: u32
+    count: u32
+}
+
+/// An open node: its kind and where its children start in `children`.
+@derive(Copy, Eq)
+priv struct Open {
+    kind: u16
+    first: u64
+}
+
+/// A position in the builder from which a node can be opened later with
+/// [[cst.Builder.start_node_at]], so that it wraps what was added since.
+@derive(Copy, Eq)
+pub struct Checkpoint {
+    priv pos: u64
+}
+
+/// Builds a [[cst.Tree]] top-down: open a node, add its tokens and child nodes, close it. The
+/// tokens are added in text order, and their text, joined, is the text of the tree.
+///
+/// ```blood
+/// let b = cst.Builder.new()
+/// b.start_node(ROOT)
+/// b.token(NAME, "x")
+/// b.finish_node()
+/// let tree = b.finish()
+/// ```
+pub struct Builder {
+    priv text: str
+    priv pending: Vec<Pending>
+    priv child_ids: Vec<u32>
+    /// Completed elements whose parent is not closed yet.
+    priv children: Vec<u32>
+    priv open: Vec<Open>
+}
+
+/// An empty builder.
+pub fn Builder.new() -> Builder {
+    Builder { text: "", pending: [], child_ids: [], children: [], open: [] }
+}
+
+/// Opens a node of `kind`. Everything added until the matching [[cst.Builder.finish_node]] goes
+/// inside it.
+pub fn Builder.start_node(mut b: Builder, kind: u16) {
+    b.open.push(Open { kind, first: b.children.len() })
+}
+
+/// Adds a token of `kind` with `text` to the innermost open node.
+pub fn Builder.token(mut b: Builder, kind: u16, text: str) {
+    let start = b.text.len().to_u32()
+    b.text.push(text)
+    let end = b.text.len().to_u32()
+    let id = b.pending.len().to_u32()
+    b.pending.push(Pending { kind, is_token: true, start, end, first: 0, count: 0 })
+    b.children.push(id)
+}
+
+/// Closes the innermost open node.
+pub fn Builder.finish_node(mut b: Builder) {
+    let n = b.open.len()
+    assert n > 0
+    let top = b.open[n - 1]
+    b.open.truncate(n - 1)
+    let first = b.child_ids.len().to_u32()
+    let count = b.children.len() - top.first
+    for i in top.first..b.children.len() {
+        b.child_ids.push(b.children[i])
+    }
+    b.children.truncate(top.first)
+    let id = b.pending.len().to_u32()
+    b.pending.push(Pending { kind: top.kind, is_token: false, start: 0, end: 0, first, count: count.to_u32() })
+    b.children.push(id)
+}
+
+/// The current position, to open a node there later.
+pub fn Builder.checkpoint(b: Builder) -> Checkpoint {
+    Checkpoint { pos: b.children.len() }
+}
+
+/// Opens a node of `kind` at `checkpoint`, so that it holds everything added to the innermost
+/// open node since then. The checkpoint must have been taken inside the innermost open node.
+pub fn Builder.start_node_at(mut b: Builder, checkpoint: Checkpoint, kind: u16) {
+    assert checkpoint.pos <= b.children.len()
+    if b.open.len() > 0 {
+        assert checkpoint.pos >= b.open[b.open.len() - 1].first
+    }
+    b.open.push(Open { kind, first: checkpoint.pos })
+}
+
+/// The tree. Every opened node must be closed, and exactly one node must be left at the top.
+pub fn Builder.finish(move b: Builder) -> Tree {
+    assert b.open.is_empty()
+    assert b.children.len() == 1
+    let root = b.children[0]
+    assert !b.pending[root.to_u64()].is_token
+    let slots: Vec<Slot> = Vec.with_capacity(b.pending.len())
+    // The open frames of the layout: a node's arena index, its pending id, the next child to
+    // lay out, and the arena index of the last child laid out.
+    let frames: Vec<Frame> = []
+    let offset: u32 = 0
+    slots.push(Slot { kind: b.pending[root.to_u64()].kind, is_token: false, start: 0, end: 0, parent: NONE, next: 0, prev: NONE })
+    frames.push(Frame { slot: 0, pending: root, next_child: 0, last: NONE })
+    while frames.len() > 0 {
+        let top = frames.len() - 1
+        let f = frames[top]
+        let p = b.pending[f.pending.to_u64()]
+        if f.next_child == p.count {
+            slots[f.slot.to_u64()].end = offset
+            slots[f.slot.to_u64()].next = slots.len().to_u32()
+            frames.truncate(top)
+            continue
+        }
+        let child = b.child_ids[(p.first + f.next_child).to_u64()]
+        let c = b.pending[child.to_u64()]
+        let index = slots.len().to_u32()
+        frames[top].next_child = f.next_child + 1
+        frames[top].last = index
+        if c.is_token {
+            assert c.start == offset
+            offset = c.end
+            slots.push(Slot { kind: c.kind, is_token: true, start: c.start, end: c.end, parent: f.slot, next: index + 1, prev: f.last })
+        } else {
+            slots.push(Slot { kind: c.kind, is_token: false, start: offset, end: offset, parent: f.slot, next: 0, prev: f.last })
+            frames.push(Frame { slot: index, pending: child, next_child: 0, last: NONE })
+        }
+    }
+    tree_from_parts(move b.text, move slots)
+}
+
+@derive(Copy, Eq)
+priv struct Frame {
+    slot: u32
+    pending: u32
+    next_child: u32
+    last: u32
+}

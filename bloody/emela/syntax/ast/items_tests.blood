@@ -1,0 +1,453 @@
+namespace emela.syntax.ast
+
+/// The parse of `src`, which must have no diagnostics, and its items.
+priv struct Items {
+    parse: emela.syntax.Parse
+    items: Vec<Item>
+}
+
+priv fn items_of(src: str) -> Items needs { std.r#test.Asserts } {
+    let parse = emela.syntax.parse(src)
+    std.r#test.assert_eq(parse.debug_dump(), parse.diagnostics().len(), 0)
+    let items = parse.source_file().items(parse.tree)
+    Items { parse, items }
+}
+
+priv fn text(k: Option<emela.syntax.SyntaxToken>, t: cst.Tree) -> str {
+    match k {
+        .Some(x) => x.text(t).to_owned()
+        .None => ""
+    }
+}
+
+priv fn node_text(n: Option<emela.syntax.SyntaxNode>, t: cst.Tree) -> str {
+    match n {
+        .Some(x) => x.text(t).to_owned()
+        .None => ""
+    }
+}
+
+priv fn path_text(p: Option<Path>, t: cst.Tree) -> str {
+    match p {
+        .Some(x) => x.syntax.text(t).to_owned()
+        .None => ""
+    }
+}
+
+priv fn token_texts(ks: Vec<emela.syntax.SyntaxToken>, t: cst.Tree) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in ks {
+        out.push(k.text(t).to_owned())
+    }
+    out
+}
+
+test "import_と注釈とドキュメントコメント" {
+    let r = items_of("import Data.Json.{Json, decode}\n## 足す\n## 2行目\n@external(js, \"add\")\npub fn add(x: Int) -> Int")
+    let t = r.parse.tree
+    let .Import(import) = r.items[0] else {
+        assert false
+        return
+    }
+    let .Some(path) = import.path(t) else {
+        assert false
+        return
+    }
+    let segments: Vec<str> = ["Data", "Json"]
+    assert token_texts(path.segments(t), t) == segments
+    let names: Vec<str> = ["Json", "decode"]
+    assert token_texts(import.names(t), t) == names
+
+    let .Fn(add) = r.items[1] else {
+        assert false
+        return
+    }
+    assert add.is_pub(t) && add.has_annotation(t, "external")
+    assert add.annotations(t)[0].args(t).len() == 2
+    let docs: Vec<str> = ["## 足す", "## 2行目"]
+    assert token_texts(add.doc_comments(t), t) == docs
+}
+
+test "データの宣言" {
+    let r = items_of("pub opaque type User(id: Int, name: String)\n  derive Eq, Show\nenum Shape {\n  Circle(radius: Float)\n  Rect(Float, Float)\n  Empty\n}\nerror NotFound(id: Int) derive Eq, Show\nconst MAX: Int = 3")
+    let t = r.parse.tree
+    let .Type(user) = r.items[0] else {
+        assert false
+        return
+    }
+    assert user.is_pub(t) && user.is_opaque(t)
+    assert text(user.name(t), t) == "User"
+    let .Some(fl) = user.field_list(t) else {
+        assert false
+        return
+    }
+    let fields = fl.fields(t)
+    assert text(fields[1].name(t), t) == "name"
+    assert node_text(fields[1].ty(t), t) == "String"
+    let .Some(derive) = user.derive(t) else {
+        assert false
+        return
+    }
+    assert derive.traits(t).len() == 2
+
+    let .Enum(shape) = r.items[1] else {
+        assert false
+        return
+    }
+    let variants = shape.variants(t)
+    assert variants.len() == 3
+    let .Some(vf) = variants[0].field_list(t) else {
+        assert false
+        return
+    }
+    assert vf.fields(t).len() == 1
+    assert variants[1].tuple_fields(t).len() == 2
+    assert variants[2].field_list(t).is_none()
+
+    let .Error(not_found) = r.items[2] else {
+        assert false
+        return
+    }
+    assert text(not_found.name(t), t) == "NotFound"
+    let .Some(nd) = not_found.derive(t) else {
+        assert false
+        return
+    }
+    assert nd.traits(t).len() == 2
+
+    let .Const(max) = r.items[3] else {
+        assert false
+        return
+    }
+    assert text(max.name(t), t) == "MAX"
+    assert node_text(max.ty(t), t) == "Int"
+    assert max.value(t) is .Some(.Literal(_))
+}
+
+test "derive_の前のドキュメントコメントは型に付かない" {
+    let r = items_of("## 利用者\ntype User(id: Int)\n  # 比較\n\n  ## 導出\n  derive Eq, Show\nenum Color {\n  Red\n}\n  # 表示\n  derive Show\nerror Down(message: String)\n  derive Show")
+    let t = r.parse.tree
+    let .Type(user) = r.items[0] else {
+        assert false
+        return
+    }
+    let docs: Vec<str> = ["## 利用者"]
+    assert token_texts(user.doc_comments(t), t) == docs
+    let .Some(ud) = user.derive(t) else {
+        assert false
+        return
+    }
+    assert ud.traits(t).len() == 2
+
+    let .Enum(e) = r.items[1] else {
+        assert false
+        return
+    }
+    let .Some(ed) = e.derive(t) else {
+        assert false
+        return
+    }
+    assert ed.traits(t).len() == 1
+
+    let .Error(down) = r.items[2] else {
+        assert false
+        return
+    }
+    let .Some(dd) = down.derive(t) else {
+        assert false
+        return
+    }
+    assert dd.traits(t).len() == 1
+}
+
+test "効果とハンドラ" {
+    let r = items_of("effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Instant\n}\nhandler Pg(conn: Conn): Users {\n  init { Pg(conn: open()) }\n  release { close(self.conn) }\n  fn find(id) { 1 }\n}\nlayer App { Env, Pg }")
+    let t = r.parse.tree
+    let .Effect(clock) = r.items[0] else {
+        assert false
+        return
+    }
+    let ops = clock.ops(t)
+    assert ops[0].is_suspend(t) && !ops[1].is_suspend(t)
+    assert node_text(ops[1].ret_type(t), t) == "Instant"
+
+    let .Handler(pg) = r.items[1] else {
+        assert false
+        return
+    }
+    let effects = pg.effects(t)
+    assert effects.len() == 1
+    assert path_text(effects[0].path(t), t) == "Users"
+    assert pg.init(t).is_some() && pg.release(t).is_some()
+    assert text(pg.fns(t)[0].name(t), t) == "find"
+
+    let .Layer(app) = r.items[2] else {
+        assert false
+        return
+    }
+    assert app.members(t).len() == 2
+}
+
+test "トレイトと実装" {
+    let r = items_of("trait Ord: Eq + Show {\n  fn compare(self, other: Self) -> Ordering\n  fn max(self, other: Self) -> Self { self }\n}\nimpl List[A]: Show {\n  fn show(self) { \"\" }\n}")
+    let t = r.parse.tree
+    let .Trait(ord) = r.items[0] else {
+        assert false
+        return
+    }
+    assert ord.supertraits(t).len() == 2
+    let fns = ord.fns(t)
+    assert fns[0].body(t).is_none() && fns[1].body(t).is_some()
+
+    let .Impl(show) = r.items[1] else {
+        assert false
+        return
+    }
+    assert path_text(show.trait_ref(t), t) == "Show"
+    assert node_text(show.self_ty(t), t) == "List[A]"
+    assert show.fns(t).len() == 1
+}
+
+test "宣言の名前" {
+    let r = items_of("error Down(message: String)\nenum Shape {\n  Circle\n}\neffect Clock {\n  fn now() -> Int\n}\nhandler Fixed: Clock {\n  fn now() { 0 }\n}\nlayer App { Fixed }\ntrait Ord {\n  fn compare(self) -> Int\n}")
+    let t = r.parse.tree
+    let names: Vec<str> = []
+    for item in r.items {
+        let name = match item {
+            .Error(d) => text(d.name(t), t)
+            .Enum(d) => text(d.name(t), t)
+            .Effect(d) => text(d.name(t), t)
+            .Handler(d) => text(d.name(t), t)
+            .Layer(d) => text(d.name(t), t)
+            .Trait(d) => text(d.name(t), t)
+            _ => "unexpected item"
+        }
+        names.push(name)
+    }
+    let want: Vec<str> = ["Down", "Shape", "Clock", "Fixed", "App", "Ord"]
+    assert names == want
+
+    let .Error(down) = r.items[0] else {
+        assert false
+        return
+    }
+    let .Some(dfl) = down.field_list(t) else {
+        assert false
+        return
+    }
+    assert text(dfl.fields(t)[0].name(t), t) == "message"
+    let .Enum(shape) = r.items[1] else {
+        assert false
+        return
+    }
+    assert text(shape.variants(t)[0].name(t), t) == "Circle"
+    let .Effect(clock) = r.items[2] else {
+        assert false
+        return
+    }
+    let now = clock.ops(t)[0]
+    assert text(now.name(t), t) == "now"
+    let .Some(npl) = now.param_list(t) else {
+        assert false
+        return
+    }
+    assert npl.params(t).len() == 0
+    assert now.type_params(t).is_none()
+    assert clock.type_params(t).is_none() && clock.label(t).is_none()
+    let .Handler(fixed) = r.items[3] else {
+        assert false
+        return
+    }
+    assert fixed.field_list(t).is_none()
+    for e in fixed.effects(t) {
+        assert e.type_args(t).is_none()
+    }
+}
+
+test "複数の効果を実装するハンドラ" {
+    let r = items_of("handler Tx(conn: Int): Query + State[Int] {\n  fn query(sql) { sql }\n}\neffect Files {\n  handler Lock(path: String): ReadFile + WriteFile\n}")
+    let t = r.parse.tree
+    let .Handler(tx) = r.items[0] else {
+        assert false
+        return
+    }
+    let effects = tx.effects(t)
+    assert effects.len() == 2
+    assert path_text(effects[0].path(t), t) == "Query"
+    assert effects[0].type_args(t).is_none()
+    assert path_text(effects[1].path(t), t) == "State"
+    assert node_text(effects[1].type_args(t), t) == "[Int]"
+    let .Effect(files) = r.items[1] else {
+        assert false
+        return
+    }
+    let lock = files.members(t)[0]
+    let names: Vec<str> = []
+    for e in lock.effects(t) {
+        names.push(path_text(e.path(t), t))
+    }
+    let want: Vec<str> = ["ReadFile", "WriteFile"]
+    assert names == want
+}
+
+test "注釈と_opaque_を書かない宣言" {
+    let r = items_of("type User(id: Int)")
+    let t = r.parse.tree
+    let .Type(user) = r.items[0] else {
+        assert false
+        return
+    }
+    assert !user.is_opaque(t) && !user.is_pub(t)
+    assert !user.has_annotation(t, "external")
+}
+
+test "型引数のある効果とハンドラ" {
+    let r = items_of("effect State[S] {\n  fn get() -> S\n  fn fork[A](f: A) -> A\n}\nhandler Counter(start: Int): State[Int] {\n  init(start: Int) { Counter(start:) }\n  release { () }\n  fn get() { self.start }\n  fn fork(f) { f }\n}")
+    let t = r.parse.tree
+    let .Effect(state) = r.items[0] else {
+        assert false
+        return
+    }
+    assert node_text(state.type_params(t), t) == "[S]"
+    let ops = state.ops(t)
+    assert ops[0].type_params(t).is_none()
+    assert node_text(ops[1].type_params(t), t) == "[A]"
+
+    let .Handler(counter) = r.items[1] else {
+        assert false
+        return
+    }
+    let .Some(cfl) = counter.field_list(t) else {
+        assert false
+        return
+    }
+    assert text(cfl.fields(t)[0].name(t), t) == "start"
+    assert node_text(counter.effects(t)[0].type_args(t), t) == "[Int]"
+    let .Some(ip) = counter.init_params(t) else {
+        assert false
+        return
+    }
+    assert text(ip.params(t)[0].name(t), t) == "start"
+    let .Some(init) = counter.init(t) else {
+        assert false
+        return
+    }
+    assert init.syntax.text(t) == "{ Counter(start:) }"
+    let .Some(release) = counter.release(t) else {
+        assert false
+        return
+    }
+    assert release.syntax.text(t) == "{ () }"
+}
+
+test "init_に括弧がなければ引数はない" {
+    let r = items_of("handler Hd: Ev {\n  init { Hd }\n}")
+    let t = r.parse.tree
+    let .Handler(h) = r.items[0] else {
+        assert false
+        return
+    }
+    assert h.init(t).is_some() && h.init_params(t).is_none()
+}
+
+test "効果のラベル" {
+    let r = items_of("effect Audit of State[Int]\neffect Debug of Console default")
+    let t = r.parse.tree
+    let .Effect(audit) = r.items[0] else {
+        assert false
+        return
+    }
+    let .Some(label) = audit.label(t) else {
+        assert false
+        return
+    }
+    assert path_text(label.base(t), t) == "State"
+    assert node_text(label.base_type_args(t), t) == "[Int]"
+    assert !label.is_default(t)
+
+    let .Effect(debug) = r.items[1] else {
+        assert false
+        return
+    }
+    let .Some(dl) = debug.label(t) else {
+        assert false
+        return
+    }
+    assert dl.base_type_args(t).is_none()
+    assert dl.is_default(t)
+}
+
+test "layer_の要素と_init_の引数" {
+    let r = items_of("layer App { Env, Kv(binding: \"KV\") }")
+    let t = r.parse.tree
+    let .Layer(app) = r.items[0] else {
+        assert false
+        return
+    }
+    let members = app.members(t)
+    let paths: Vec<str> = []
+    for m in members {
+        paths.push(path_text(m.path(t), t))
+    }
+    let want: Vec<str> = ["Env", "Kv"]
+    assert paths == want
+    assert members[0].arg_list(t).is_none()
+    assert node_text(members[1].arg_list(t), t) == "(binding: \"KV\")"
+    assert app.param_list(t).is_none()
+    let cast: Option<Supply> = Supply.cast(app.syntax, t)
+    assert cast.is_none()
+}
+
+test "layer_parameters_and_member_items" {
+    let r = items_of("layer AppBase() { Env }\nlayer AppFiles(conf: String, fs: use Files) {\n  MemFiles\n  Files.Open(path: conf)\n  fs.Scratch()\n}")
+    let t = r.parse.tree
+    let .Layer(base) = r.items[0] else {
+        assert false
+        return
+    }
+    let .Some(bpl) = base.param_list(t) else {
+        assert false
+        return
+    }
+    assert bpl.params(t).len() == 0
+    let .Layer(files) = r.items[1] else {
+        assert false
+        return
+    }
+    let .Some(fpl) = files.param_list(t) else {
+        assert false
+        return
+    }
+    let params: Vec<str> = []
+    for p in fpl.params(t) {
+        params.push(text(p.name(t), t))
+    }
+    let want: Vec<str> = ["conf", "fs"]
+    assert params == want
+    let members = files.members(t)
+    assert members.len() == 3
+    assert path_text(members[1].path(t), t) == "Files.Open"
+    let .Some(cm) = members[2].cap_member(t) else {
+        assert false
+        return
+    }
+    assert cm.cap.text(t) == "fs"
+    assert text(cm.member, t) == "Scratch"
+    assert node_text(members[2].arg_list(t), t) == "()"
+}
+
+test "実装の型名と型引数" {
+    let r = items_of("impl Map[K: Eq, V]: Show {\n  fn show(self) { \"\" }\n}\nimpl User: Show {\n  fn show(self) { \"\" }\n}")
+    let t = r.parse.tree
+    let .Impl(map) = r.items[0] else {
+        assert false
+        return
+    }
+    assert path_text(map.self_path(t), t) == "Map"
+    assert node_text(map.type_params(t), t) == "[K: Eq, V]"
+    let .Impl(user) = r.items[1] else {
+        assert false
+        return
+    }
+    assert user.type_params(t).is_none()
+}

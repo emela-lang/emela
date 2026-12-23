@@ -1,0 +1,718 @@
+/// Expressions (spec 17.5).
+namespace emela.syntax.parser
+
+/// When an expression fails to parse, stop without consuming the next token if it belongs to
+/// what follows.
+priv const EXPR_RECOVERY: [emela.syntax.SyntaxKind; 10] = [
+    .RParen, .RBrack, .LBrace, .RBrace, .Comma, .Eq, .Colon, .ThinArrow, .Newline, .InterpEnd,
+]
+
+/// `"fail" expr | "assert" expr | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
+pub fn expr(mut p: Parser) -> Option<CompletedMarker> {
+    let kind: emela.syntax.SyntaxKind = match p.current() {
+        .FailKw => .FailExpr
+        .AssertKw => .AssertExpr
+        _ => {
+            let .Some(first) = expr_bp(mut p, 0) else {
+                return .None
+            }
+            let lhs = first
+            loop {
+                let k: emela.syntax.SyntaxKind = match p.current() {
+                    .EscapeKw => .EscapeExpr
+                    .MatchKw => .MatchExpr
+                    _ => break
+                }
+                let m = lhs.precede(mut p)
+                p.bump()
+                arm_list(mut p)
+                lhs = m.complete(mut p, k)
+            }
+            return .Some(lhs)
+        }
+    }
+    let m = p.start()
+    p.bump()
+    expr(mut p)
+    .Some(m.complete(mut p, kind))
+}
+
+/// `binding | effect_alias | expr`．`binding = pattern [ ":" type ] "=" expr`
+///
+/// The left side is parsed as an expression first, and rewrapped in BINDING if `:` or `=`
+/// follows. A lower_name immediately followed by `<-` starts an effect alias (`[grammar.expr]`).
+pub fn stmt(mut p: Parser) {
+    if p.at(.LowerName) && p.nth(1) == .LeftArrow {
+        effect_alias(mut p)
+        return
+    }
+    let .Some(lhs) = expr(mut p) else {
+        return
+    }
+    if !p.at(.Colon) && !p.at(.Eq) {
+        return
+    }
+    let m = lhs.precede(mut p)
+    if p.eat(.Colon) {
+        type_(mut p)
+    }
+    p.expect(.Eq)
+    expr(mut p)
+    m.close(mut p, .Binding)
+}
+
+/// `effect_alias = lower_name "<-" type_ref [ "[" type { "," type } "]" ]`.
+///
+/// The right side is read up to the end of the statement even when it is not an effect name, so
+/// that `x <- 1` or `x <- Int.abs(3)`, likely meant as a comparison `x < -1`, gets one diagnostic
+/// with a help (E1113, `validation`). What follows the effect is kept in an ERROR node.
+priv fn effect_alias(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.LowerName)
+    p.bump_kind(.LeftArrow)
+    if p.at(.TypeName) {
+        path(mut p)
+        effect_type_args(mut p)
+        if !at_stmt_end(mut p) {
+            let rest = p.start()
+            while !at_stmt_end(mut p) {
+                p.bump()
+            }
+            rest.close(mut p, .Error)
+        }
+    } else if !at_stmt_end(mut p) {
+        expr(mut p)
+    } else {
+        p.expect(.TypeName)
+    }
+    m.close(mut p, .EffectAlias)
+}
+
+/// `"{" { stmt NL } "}"`. `stmt = binding | local_fn | expr`.
+///
+/// A local fn (`[fn.local]`) and a top-level declaration both start with `fn` at the start of a
+/// line. When the braces of the input balance, it is a local fn, as the grammar says. When they
+/// do not, a `}` is missing or extra somewhere, and the parser cannot tell which block it belongs
+/// to. Then a `fn` is a local fn only if its line is indented deeper than the line of this
+/// block's `{`; otherwise it ends the block, so that recovery from a missing `}` keeps the
+/// declarations after it at the top level or in their impl or handler. A program whose braces
+/// do not balance already has an error, so layout never changes the meaning of a valid program.
+pub fn block(mut p: Parser) -> CompletedMarker {
+    let m = p.start()
+    let indent = p.line_indent()
+    p.bump_kind(.LBrace)
+    loop {
+        let doc = newlines_with_doc(mut p)
+        let local = at_local_fn_start(mut p) && (p.braces_balance || p.line_indent() > indent)
+        if !local && (p.at(.RBrace) || p.at_eof() || p.at_decl_start()) {
+            if doc is .Some(d) {
+                d.abandon(mut p)
+            }
+            break
+        }
+        let before = p.position()
+        if local {
+            let lm = doc_or_start(doc, mut p)
+            local_fn(mut p, lm)
+        } else {
+            if doc is .Some(d) {
+                d.abandon(mut p)
+            }
+            stmt(mut p)
+        }
+        if p.position() == before {
+            // A diagnostic was reported but no token was consumed (e.g. `=` at line start).
+            bump_error(mut p)
+            continue
+        }
+        if !at_stmt_end(mut p) {
+            p.error(.ExpectedStatementEnd, "expected newline or `}` after statement")
+            skip_to_line_end(mut p)
+        }
+    }
+    p.expect(.RBrace)
+    m.complete(mut p, .BlockExpr)
+}
+
+priv fn bump_error(mut p: Parser) {
+    let m = p.start()
+    p.bump()
+    m.close(mut p, .Error)
+}
+
+/// Inside an unclosed `(` newlines are continuations, so a line start also ends a statement.
+priv fn at_stmt_end(mut p: Parser) -> bool {
+    p.at(.Newline) || p.at(.RBrace) || p.at_eof() || p.at_line_start()
+}
+
+/// Wraps everything up to a newline, the matching outer `}` or a declaration at the start of a
+/// line in ERROR and skips it.
+priv fn skip_to_line_end(mut p: Parser) {
+    let m = p.start()
+    let depth: u64 = 0
+    while !(p.at_eof() || p.at_decl_start() || depth == 0 && (p.at(.Newline) || p.at(.RBrace))) {
+        match p.current() {
+            .LBrace => depth += 1
+            .RBrace => depth -= 1
+            _ => {}
+        }
+        p.bump()
+    }
+    m.close(mut p, .Error)
+}
+
+/// `"if" expr block [ "else" ( block | if_expr ) ]`
+priv fn if_expr(mut p: Parser) {
+    p.bump_kind(.IfKw)
+    expr(mut p)
+    block_or_error(mut p)
+    if p.eat(.ElseKw) {
+        if p.at(.IfKw) {
+            let m = p.start()
+            if_expr(mut p)
+            m.close(mut p, .IfExpr)
+        } else {
+            block_or_error(mut p)
+        }
+    }
+}
+
+/// Without `{`, an expression on the same line is read as the body after one diagnostic.
+priv fn block_or_error(mut p: Parser) {
+    if p.at(.LBrace) {
+        block(mut p)
+        return
+    }
+    p.expect(.LBrace)
+    if !(p.current() is .Newline | .RBrace | .Eof) {
+        let _ = expr(mut p)
+    }
+}
+
+/// `"{" { arm NL } "}"`．`arm = pattern [ "where" expr ] "->" expr`
+priv fn arm_list(mut p: Parser) {
+    let m = p.start()
+    if !p.expect(.LBrace) {
+        m.close(mut p, .MatchArmList)
+        return
+    }
+    loop {
+        while p.eat(.Newline) {}
+        if p.at(.RBrace) || p.at_eof() || p.at_decl_start() {
+            break
+        }
+        let before = p.position()
+        arm(mut p)
+        if p.position() == before {
+            // A diagnostic was reported but no token was consumed (e.g. `=` at line start).
+            bump_error(mut p)
+            continue
+        }
+        if !at_stmt_end(mut p) {
+            p.error(.ExpectedStatementEnd, "expected newline or `}` after match arm")
+            skip_to_line_end(mut p)
+        }
+    }
+    p.expect(.RBrace)
+    m.close(mut p, .MatchArmList)
+}
+
+/// A guard written after `if` is read as one written after `where`, with the same meaning; it is
+/// reported by validation (W1401, `[grammar.expr]`).
+priv fn arm(mut p: Parser) {
+    let m = p.start()
+    pattern(mut p)
+    if p.at(.WhereKw) || p.at(.IfKw) {
+        let g = p.start()
+        p.bump()
+        expr(mut p)
+        g.close(mut p, .MatchGuard)
+    }
+    // Even without the arrow, an expression on the same line is read as the body.
+    if p.expect(.ThinArrow) || !(p.current() is .Newline | .RBrace | .Eof) {
+        expr(mut p)
+    }
+    m.close(mut p, .MatchArm)
+}
+
+/// `"with" ( with_items | "(" with_items ")" ) block`, `with_items = with_item { "," with_item }`,
+/// `with_item = [ lower_name "=" ] supply [ "by" by_right ]`, `by_right = supply`
+///
+/// The parentheses around the item list, when written, are tokens of the WITH_EXPR itself, so
+/// the items are its child nodes in both forms. A trailing comma is accepted in both forms
+/// (`[grammar.notation]`). Inside the parentheses the lexer has already made line breaks
+/// continuations (`[lex.continuation]`).
+///
+/// An item bound to a name (`src = Files.Open("in.txt")`, `[effect.with]`) is wrapped in a
+/// WITH_BIND that holds the name, `=` and the item. A handler member of a capability
+/// (`fs.Open(path)`) is a SUPPLY whose first child is a CAP_MEMBER instead of a PATH, on either
+/// side of `by` (`Source by fs.Open(path)`, `[effect.label]`).
+priv fn with_expr(mut p: Parser) {
+    p.bump_kind(.WithKw)
+    if p.eat(.LParen) {
+        with_items(mut p, .RParen)
+        p.expect(.RParen)
+    } else {
+        with_items(mut p, .LBrace)
+    }
+    block_or_error(mut p)
+}
+
+/// `with_item { "," with_item } [ "," ]`, up to `end` (`)` or the `{` of the body), which is left
+/// for the caller. At least one item is read: an empty list reports the missing item (E1101).
+priv fn with_items(mut p: Parser, end: emela.syntax.SyntaxKind) {
+    loop {
+        let bind: Option<Marker> = .None
+        if p.at(.LowerName) && p.nth(1) == .Eq {
+            let m = p.start()
+            p.bump()
+            p.bump()
+            bind = .Some(m)
+        }
+        if p.at(.LowerName) && p.nth(1) == .Dot {
+            cap_member_supply(mut p)
+        } else if p.at(.TypeName) {
+            let target = supply(mut p)
+            // `AuditLog by HandlerA` plugs a provider into a label.
+            if p.at_contextual_kw("by") {
+                let m = target.precede(mut p)
+                p.bump()
+                if p.at(.LowerName) && p.nth(1) == .Dot {
+                    cap_member_supply(mut p)
+                } else if p.at(.TypeName) {
+                    supply(mut p)
+                } else {
+                    p.expect(.TypeName)
+                }
+                m.close(mut p, .WithBy)
+            }
+        } else {
+            p.expect(.TypeName)
+        }
+        if bind is .Some(m) {
+            m.close(mut p, .WithBind)
+        }
+        if !p.eat(.Comma) || p.at(end) {
+            break
+        }
+    }
+}
+
+/// `"loop" lower_name "(" [ loop_param { "," loop_param } ] ")" [ signature ] block`
+/// (`[fn.loop]`). The signature is read as the one of a top-level fn.
+priv fn loop_expr(mut p: Parser) {
+    p.bump_kind(.LoopKw)
+    p.expect(.LowerName)
+    if p.at(.LParen) {
+        loop_param_list(mut p)
+    } else {
+        p.expect(.LParen)
+    }
+    if p.at(.ThinArrow) {
+        ret_type(mut p)
+    } else if p.at_contextual_kw("fails") {
+        p.error(.ExpectedToken, "expected `->` before `fails`")
+    }
+    effects_and_errors(mut p)
+    block_or_error(mut p)
+}
+
+/// `loop_param = lower_name ":" [ expr ]`, in parentheses.
+///
+/// An element that does not start with a name and `:` is read as an expression into a
+/// LOOP_PARAM without a name, so that validation reports it once with a help (E1101,
+/// `[grammar.expr]`). A type name followed by `[` as the initial value (`xs: List[Int]`, a type
+/// written where the value goes) keeps the brackets in an ERROR node, which validation reports
+/// too.
+priv fn loop_param_list(mut p: Parser) {
+    let m = p.start()
+    delimited(mut p, .LParen, .RParen) { mut q =>
+        let param = q.start()
+        if q.at(.LowerName) && q.nth(1) == .Colon {
+            q.bump()
+            q.bump()
+            if !(q.current() is .Comma | .RParen | .Newline) {
+                let type_name = q.at(.TypeName)
+                expr(mut q)
+                if type_name && q.at(.LBrack) {
+                    let e = q.start()
+                    effect_type_args(mut q)
+                    e.close(mut q, .Error)
+                }
+            }
+        } else if !(q.current() is .Comma | .RParen) {
+            expr(mut q)
+        }
+        param.close(mut q, .LoopParam)
+    }
+    m.close(mut p, .LoopParamList)
+}
+
+/// `lower_name "." type_name "(" [ args ] ")"`: a handler member of a capability as an item of
+/// `with`, as an item of `layer`, or on the right of `by` (`[grammar.decl]`, `[grammar.expr]`).
+/// The arguments are required; without them, the error is reported and the item is still a
+/// SUPPLY.
+pub fn cap_member_supply(mut p: Parser) {
+    let m = p.start()
+    let c = p.start()
+    p.bump_kind(.LowerName)
+    p.bump_kind(.Dot)
+    p.expect(.TypeName)
+    c.close(mut p, .CapMember)
+    if p.at(.LParen) {
+        arg_list(mut p)
+    } else {
+        p.expect(.LParen)
+    }
+    m.close(mut p, .Supply)
+}
+
+/// `supply = type_ref [ "[" type { "," type } "]" ] [ "(" [ args ] ")" ]`: a handler, a layer or
+/// a label, with the type arguments of a handler with type parameters (`Memory[Int]`) or of an
+/// effect right of `by` (`State[Int]`), and the arguments of a handler's init
+/// (`WorkerKv(binding: "KV")`). With either, the PATH, the TYPE_ARG_LIST and the ARG_LIST are
+/// wrapped in a SUPPLY; without, the item is the PATH itself.
+pub fn supply(mut p: Parser) -> CompletedMarker {
+    let target = path(mut p)
+    if !p.at(.LParen) && !p.at(.LBrack) {
+        return target
+    }
+    let m = target.precede(mut p)
+    effect_type_args(mut p)
+    if p.at(.LParen) {
+        arg_list(mut p)
+    }
+    m.complete(mut p, .Supply)
+}
+
+/// Higher binds tighter. Comparisons do not associate.
+priv fn infix_power(kind: emela.syntax.SyntaxKind) -> Option<u8> {
+    match kind {
+        .PipeGt => .Some(1)
+        .Pipe2 => .Some(2)
+        .Amp2 => .Some(3)
+        .Eq2 | .Neq | .Lt | .Lteq | .Gt | .Gteq => .Some(4)
+        .Plus | .Minus => .Some(5)
+        .Star | .Slash | .Percent => .Some(6)
+        _ => .None
+    }
+}
+
+/// Pratt parsing of binary operators of strength `min` or more. Left-associative.
+priv fn expr_bp(mut p: Parser, min: u8) -> Option<CompletedMarker> {
+    let .Some(first) = unary(mut p) else {
+        return .None
+    }
+    let lhs = first
+    let after_comparison = false
+    loop {
+        // `<-` is one token (`[grammar.lex]`), so `a<-1` is not `a < -1`. It is reported once,
+        // and the rest is read as the right operand of a comparison.
+        if p.at(.LeftArrow) && min <= 4 {
+            p.error(.LeftArrow, "`<-` can only bind an effect at the start of a statement (`x <- E`); to compare with a negative value, write `a < -b`")
+            let m = lhs.precede(mut p)
+            p.bump()
+            expr_bp(mut p, 5)
+            lhs = m.complete(mut p, .Error)
+            after_comparison = true
+            continue
+        }
+        let .Some(power) = infix_power(p.current()) else {
+            break
+        }
+        if power < min {
+            break
+        }
+        let is_comparison = power == 4
+        if is_comparison && after_comparison {
+            p.error(.ChainedComparison, "comparison operators cannot be chained")
+        }
+        let m = lhs.precede(mut p)
+        p.bump()
+        expr_bp(mut p, power + 1)
+        lhs = m.complete(mut p, .BinExpr)
+        after_comparison = is_comparison
+    }
+    .Some(lhs)
+}
+
+/// `( "!" | "-" ) unary | "use" type_ref [ "[" type { "," type } "]" ] | lambda | postfix`
+priv fn unary(mut p: Parser) -> Option<CompletedMarker> {
+    match p.current() {
+        // `lambda = ( "||" | "|" [ lambda_param { "," lambda_param } ] "|" ) expr`. `|` and `||`
+        // never start any other operand, so in operand position they start an anonymous
+        // function. The body is an `expr`, so it takes everything to its right
+        // (`[grammar.expr]`), and nothing follows the lambda in the same expression.
+        .Pipe | .Pipe2 => {
+            let m = p.start()
+            closure_param_list(mut p)
+            // A newline right after the list ends the statement; `expr` reports the missing body.
+            expr(mut p)
+            .Some(m.complete(mut p, .LambdaExpr))
+        }
+        .Bang | .Minus => {
+            let m = p.start()
+            p.bump()
+            unary(mut p)
+            .Some(m.complete(mut p, .PrefixExpr))
+        }
+        .UseKw => {
+            let m = p.start()
+            p.bump()
+            if p.at(.TypeName) {
+                path(mut p)
+                effect_type_args(mut p)
+            } else {
+                p.expect(.TypeName)
+            }
+            let use_expr = m.complete(mut p, .UseExpr)
+            if !p.at(.Dot) && !p.at(.LParen) {
+                return .Some(use_expr)
+            }
+            // Treat it as forgotten parentheses: one diagnostic, then read the rest as a call.
+            p.error(.UnparenthesizedUse, "wrap `use` in parentheses to call its operations: `(use X).op()`")
+            .Some(postfix_ops(mut p, use_expr))
+        }
+        _ => {
+            let .Some(lhs) = primary(mut p) else {
+                return .None
+            }
+            .Some(postfix_ops(mut p, lhs))
+        }
+    }
+}
+
+/// `{ "(" [ args ] ")" | "." lower_name }` after `primary`
+priv fn postfix_ops(mut p: Parser, first: CompletedMarker) -> CompletedMarker {
+    let lhs = first
+    loop {
+        let k = p.current()
+        if k == .LParen {
+            let m = lhs.precede(mut p)
+            arg_list(mut p)
+            lhs = m.complete(mut p, .CallExpr)
+        } else if k == .Dot {
+            let m = lhs.precede(mut p)
+            p.bump()
+            // `fs.Open(path)` opens a handler member of a capability inside an init
+            // (`[grammar.expr]`). Where it can be written is checked by type inference.
+            if p.at(.TypeName) {
+                p.bump()
+            } else {
+                p.expect(.LowerName)
+            }
+            lhs = m.complete(mut p, .FieldExpr)
+        } else if k == .Bang && !p.at_line_start() {
+            // Postfix `!` and `?` (`[grammar.expr]`). A line break never precedes them
+            // (`[fn.operator]`): a `!` at the start of a line starts a new statement with prefix
+            // `!`, and a `?` there is not an expression.
+            let m = lhs.precede(mut p)
+            p.bump()
+            lhs = m.complete(mut p, .DivertExpr)
+        } else if k == .Question && !p.at_line_start() {
+            let m = lhs.precede(mut p)
+            p.bump()
+            // A name after `?` always starts `?T?`. An upper name is read too, so that a type
+            // parameter there is reported by name resolution (E2106).
+            if (p.current() is .TypeName | .UpperName) && !p.at_line_start() {
+                if p.at(.TypeName) {
+                    path(mut p)
+                } else {
+                    let v = p.start()
+                    p.bump()
+                    v.close(mut p, .TypeVar)
+                }
+                if p.at(.Question) && !p.at_line_start() {
+                    p.bump()
+                } else {
+                    p.error(.ExpectedToken, "expected `?`")
+                }
+            }
+            lhs = m.complete(mut p, .RejoinExpr)
+        } else {
+            return lhs
+        }
+    }
+}
+
+priv fn primary(mut p: Parser) -> Option<CompletedMarker> {
+    let m = p.start()
+    let kind: emela.syntax.SyntaxKind = match p.current() {
+        .Int | .Float | .StringQuote | .TripleQuote => {
+            m.abandon(mut p)
+            return .Some(literal(mut p, .Expr))
+        }
+        // `Self` as an expression constructs a handler in its init (`[grammar.expr]`). Where it
+        // can be written is checked by name resolution.
+        .LowerName | .UpperName | .SelfKw | .SelfTypeKw => {
+            p.bump()
+            .NameRef
+        }
+        .Underscore => {
+            p.bump()
+            .UnderscoreExpr
+        }
+        .TypeName => {
+            path(mut p)
+            .PathExpr
+        }
+        .LParen => paren_expr(mut p)
+        .LBrack => {
+            list_expr(mut p)
+            .ListExpr
+        }
+        .LBrace => {
+            m.abandon(mut p)
+            return .Some(block(mut p))
+        }
+        .IfKw => {
+            if_expr(mut p)
+            .IfExpr
+        }
+        // Prefix `match x { ... }` is not in the grammar (spec 6.5). It is read in that shape to
+        // recover, keeping the arms for the later passes.
+        .MatchKw => {
+            p.error(.PrefixMatch, "`match` comes after the value: write `value match { ... }`")
+            p.bump()
+            expr(mut p)
+            arm_list(mut p)
+            .MatchExpr
+        }
+        .WithKw => {
+            with_expr(mut p)
+            .WithExpr
+        }
+        .LoopKw => {
+            loop_expr(mut p)
+            .LoopExpr
+        }
+        // The old form `fn(params) { ... }` (E1405, reported by validation). It is read into the
+        // node of an anonymous function, so the later passes need not tell the forms apart, and
+        // the formatter rewrites it (`[fmt.closure]`).
+        .FnKw => {
+            p.bump()
+            if p.at(.LParen) {
+                old_lambda_param_list(mut p)
+            } else {
+                p.expect(.LParen)
+            }
+            block_or_error(mut p)
+            .LambdaExpr
+        }
+        _ => {
+            m.abandon(mut p)
+            p.err_recover(.ExpectedNode, "expected expression", EXPR_RECOVERY)
+            return .None
+        }
+    }
+    .Some(m.complete(mut p, kind))
+}
+
+/// `()`, `(expr)`, or a tuple of two or more. `(a,)` gets a diagnostic and becomes a tuple.
+priv fn paren_expr(mut p: Parser) -> emela.syntax.SyntaxKind {
+    p.bump_kind(.LParen)
+    let count: u64 = 0
+    let trailing_comma = false
+    while !p.at(.RParen) && !p.at_eof() {
+        count += 1
+        expr(mut p)
+        trailing_comma = p.eat(.Comma)
+        if !trailing_comma {
+            break
+        }
+    }
+    if count == 1 && trailing_comma {
+        p.error(.SingleElementTuple, "a tuple needs at least two elements")
+    }
+    p.expect(.RParen)
+    if count == 0 {
+        return .UnitExpr
+    }
+    if count == 1 && !trailing_comma {
+        return .ParenExpr
+    }
+    .TupleExpr
+}
+
+/// `"[" [ expr { "," expr } [ "," ".." expr ] ] "]"`
+priv fn list_expr(mut p: Parser) {
+    p.bump_kind(.LBrack)
+    let has_element = false
+    let seen_rest = false
+    while !p.at(.RBrack) && !p.at_eof() {
+        if seen_rest {
+            p.error(.MisplacedListRest, "`..` must come last")
+        }
+        if p.at(.Dot2) {
+            if !has_element {
+                p.error(.MisplacedListRest, "`..` needs at least one element before it")
+            }
+            rest_expr(mut p)
+            seen_rest = true
+        } else {
+            has_element = true
+            expr(mut p)
+        }
+        if !p.eat(.Comma) {
+            break
+        }
+    }
+    let _ = p.expect(.RBrack)
+}
+
+/// `..` and the expression after it, if any.
+priv fn rest_expr(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.Dot2)
+    if !(p.current() is .Comma | .RBrack | .RParen) {
+        expr(mut p)
+    }
+    m.close(mut p, .RestExpr)
+}
+
+/// `"(" [ args ] ")"`．
+///
+/// `args = arg { "," arg } [ "," ".." expr ] | ".." expr`，`arg = expr | lower_name ":" [ expr ]`
+///
+/// A trailing `..expr` is a partial update of a constructor (spec 5.3); whether the callee is a
+/// constructor is not checked here. A bare `..` is also accepted so that `User(name:, ..)` can be
+/// read as the left side of a binding.
+priv fn arg_list(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.LParen)
+    let seen_named = false
+    let seen_spread = false
+    while !p.at(.RParen) && !p.at_eof() {
+        if seen_spread {
+            p.error(.MisplacedListRest, "`..` must come last")
+        }
+        if p.at(.LowerName) && p.nth(1) == .Colon {
+            let a = p.start()
+            p.bump()
+            p.bump()
+            if !p.at(.Comma) && !p.at(.RParen) {
+                expr(mut p)
+            }
+            a.close(mut p, .NamedArg)
+            seen_named = true
+        } else if p.at(.Dot2) {
+            let a = p.start()
+            p.bump()
+            if !p.at(.Comma) && !p.at(.RParen) {
+                expr(mut p)
+            }
+            a.close(mut p, .SpreadArg)
+            seen_spread = true
+        } else {
+            if seen_named {
+                p.error(.PositionalAfterNamed, "positional arguments cannot follow named arguments")
+            }
+            expr(mut p)
+        }
+        if !p.eat(.Comma) {
+            break
+        }
+    }
+    p.expect(.RParen)
+    m.close(mut p, .ArgList)
+}

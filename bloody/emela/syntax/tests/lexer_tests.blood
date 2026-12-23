@@ -1,0 +1,29 @@
+/// Lexes `test_data/lexer/*.emel` and snapshots the tokens and diagnostics.
+namespace emela.syntax.tests
+
+test "lexer_snapshots" {
+    provide { std.sys.Host } {
+        let files = emel_files("$CRATE/test_data/lexer")
+        assert files.len() > 0
+        for name in files {
+            let src = read("$CRATE/test_data/lexer/$name")
+            snapshot.check("$CRATE/tests/snapshots/tests__lexer__lexer_snapshots@$name.snap", lexer_dump(src))
+        }
+    }
+}
+
+/// One token per line as `KIND@start..end "text"`, followed by the diagnostics as
+/// `error[E1001]@start..end: message`.
+priv fn lexer_dump(src: str) -> str {
+    let lexed = emela.syntax.lex(src)
+    let out = ""
+    for token in lexed.tokens {
+        let r = token.range
+        let text = src[r.start.to_u64()..r.end.to_u64()]
+        out.push("${token.kind}@$r ${rsfmt.debug_str(text)}\n")
+    }
+    for d in lexed.diagnostics {
+        out.push("error[${d.code}]@${d.range}: ${d.message}\n")
+    }
+    out
+}

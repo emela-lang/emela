@@ -1,0 +1,130 @@
+/// Parser tests. Snapshots the tree and diagnostics for `test_data/parser/{ok,err}/*.emel`, and
+/// checks that the ok inputs have no diagnostics.
+namespace emela.syntax.tests
+
+test "ok_snapshots" {
+    provide { std.sys.Host } {
+        let dir = "$CRATE/test_data/parser/ok"
+        let files = emel_files(dir)
+        assert files.len() > 0
+        for name in files {
+            let parse = emela.syntax.parse(read("$dir/$name"))
+            std.r#test.assert_eq("$name has no diagnostics", parse.diagnostics().len(), 0)
+            snapshot.check("$CRATE/tests/snapshots/tests__parser__ok_snapshots@$name.snap", parse.debug_dump())
+        }
+    }
+}
+
+test "err_snapshots" {
+    provide { std.sys.Host } {
+        let dir = "$CRATE/test_data/parser/err"
+        let files = emel_files(dir)
+        assert files.len() > 0
+        for name in files {
+            let parse = emela.syntax.parse(read("$dir/$name"))
+            snapshot.check("$CRATE/tests/snapshots/tests__parser__err_snapshots@$name.snap", parse.debug_dump())
+        }
+    }
+}
+
+priv fn lossless(src: str) -> bool {
+    let parse = emela.syntax.parse(src)
+    parse.syntax().text(parse.tree) == src
+}
+
+/// A string of up to `max` pieces drawn from `pieces` and the characters of `chars`.
+priv fn drawn(mut random: std.Tape, max: u64, pieces: [str], chars: str) -> str {
+    let out = ""
+    let n = random.uint_span(0, max)
+    for _ in 0..n {
+        let k = random.pick(chars.len() + pieces.len())
+        if k < chars.len() {
+            out.push(chars[k..k + 1])
+        } else {
+            out.push(pieces[k - chars.len()])
+        }
+    }
+    out
+}
+
+priv const NO_PIECES: [str; 0] = []
+
+test "任意の文字列で無損失" (seed: u64, mut random: std.Tape) {
+    let src = random.utf8(64)
+    assert lossless(src)
+}
+
+/// Input biased toward characters that tend to form tokens.
+test "コードらしい文字列で無損失" (seed: u64, mut random: std.Tape) {
+    let src = drawn(mut random, 64, NO_PIECES, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789 \t\n(){}[],.:=|>+-*/%!<&\"#\\")
+    assert lossless(src)
+}
+
+/// The pieces of the Rust strategy for declaration-like input.
+priv const DECL_PIECES: [str; 25] = [
+    "fn ", "pub ", "opaque ", "suspend ", "type ", "enum ", "error ", "const ", "effect ", "handler ",
+    "layer ", "trait ", "impl ", "import ", "derive ", "init ", "release ", "@external", "@test",
+    "## d\n", "Foo", "Bar", "foo", "bar", "X",
+]
+
+/// Input rich in declaration keywords and separators, to exercise declarations and recovery.
+test "宣言らしい文字列で無損失" (seed: u64, mut random: std.Tape) {
+    let src = drawn(mut random, 40, DECL_PIECES, "(){}[],.:=|+-> \n")
+    assert lossless(src)
+}
+
+priv const STRING_PIECES: [str; 9] = ["\"\"\"", "\"", "#{", "}", "\\", "u{", "0x", "0b", "fn "]
+
+/// Input biased toward pieces of multiline strings, interpolations and escapes.
+test "文字列らしい文字列で無損失" (seed: u64, mut random: std.Tape) {
+    let src = drawn(mut random, 40, STRING_PIECES, "\n=()abcdefghijklmnopqrstuvwxyz0123456789")
+    assert lossless(src)
+}
+
+/// The lexer's diagnostics come before the parser's, even when the parser's is earlier in the
+/// source.
+test "字句の診断を構文の診断より先に並べる" {
+    let parse = emela.syntax.parse("fn (\nü")
+    let diagnostics = parse.diagnostics()
+    assert diagnostics[0].code == .UnrecognizedCharacter
+    assert diagnostics.len() > 1
+    let earlier = false
+    for i in 1..diagnostics.len() {
+        if diagnostics[i].range.start < diagnostics[0].range.start {
+            earlier = true
+        }
+    }
+    assert earlier
+}
+
+/// Telling an annotated variant from the next declaration looks over the whole argument list of
+/// the attribute, which may be longer than the parser's fuel.
+test "長い属性の引数を先読みしても止まらない" {
+    let parts: Vec<str> = []
+    for _ in 0..300 {
+        parts.push("1")
+    }
+    let args = std.text.join(parts, ", ")
+    for src in ["enum Status {\n  @deprecated($args)\n  Open\n}\n", "enum Status {\n  @deprecated($args"] {
+        let parse = emela.syntax.parse(src)
+        assert parse.debug_dump().contains("VARIANT")
+    }
+}
+
+/// `for` in the old impl head `impl Show for User` is E1402 and not W1001; a `for` written as a
+/// name in the body of the same impl is W1001 (`[kw.future]`, `[trait.impl]`, `[diag.list]`).
+test "古い_impl_の頭の_for_には_w1001_を出さない" {
+    let parse = emela.syntax.parse("impl Show for User {\n  fn show(for) {\n    \"\"\n  }\n}\n")
+    let errors: Vec<emela.syntax.DiagnosticCode> = []
+    for d in parse.diagnostics() {
+        errors.push(d.code)
+    }
+    let want_errors: Vec<emela.syntax.DiagnosticCode> = [.OldImplHead]
+    assert errors == want_errors
+    let warnings: Vec<(emela.syntax.DiagnosticCode, u32)> = []
+    for d in parse.warnings() {
+        warnings.push((d.code, d.range.start))
+    }
+    let want_warnings: Vec<(emela.syntax.DiagnosticCode, u32)> = [(.FutureReservedName, 31)]
+    assert warnings == want_warnings
+}

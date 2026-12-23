@@ -1,0 +1,569 @@
+/// The lexer. Splits the input into `SyntaxKind`s with ranges, keeping whitespace, newlines and
+/// comments.
+namespace emela.syntax
+
+/// A token: its kind and its range in the source.
+@derive(Copy, Eq)
+pub struct Token {
+    pub kind: SyntaxKind
+    pub range: cst.TextRange
+}
+
+/// The tokens of a source, trivia included, and the lexer's diagnostics.
+@derive(Eq)
+pub struct Lexed {
+    pub tokens: Vec<Token>
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// Lexes `src`. The tokens cover the input without gaps, and the diagnostics are sorted by
+/// position, keeping emission order for ties.
+pub fn lex(src: str) -> Lexed {
+    let lexer = emela.syntax.lexer.Lexer {
+        src: src.clone(),
+        tokens: [],
+        diagnostics: [],
+        modes: [.Code],
+        multi_lines: [],
+    }
+    let pos: u64 = 0
+    while pos < src.len() {
+        let mode = lexer.modes.get_cloned(lexer.modes.len() - 1) ?? .Code
+        pos = match mode {
+            .Str(open) => emela.syntax.lexer.string_step(mut lexer, pos, open)
+            .MultiStr(_) => emela.syntax.lexer.multi_string_step(mut lexer, pos)
+            .Code => emela.syntax.lexer.code_step(mut lexer, pos)
+            .Interp { .. } => emela.syntax.lexer.code_step(mut lexer, pos)
+        }
+    }
+    // Report what is still open at the end of the input, innermost first.
+    while lexer.modes.len() > 0 {
+        let mode = lexer.modes[lexer.modes.len() - 1]
+        lexer.modes.truncate(lexer.modes.len() - 1)
+        match mode {
+            .Str(open) => emela.syntax.lexer.error(mut lexer, open, src.len(), .UnterminatedString, "unterminated string literal")
+            .MultiStr(open) => emela.syntax.lexer.error(mut lexer, open, src.len(), .UnterminatedString, "unterminated string literal")
+            .Interp { open, .. } => emela.syntax.lexer.error(mut lexer, open, src.len(), .UnterminatedInterpolation, "unterminated interpolation")
+            .Code => {}
+        }
+    }
+    emela.syntax.lexer.continuation.mark_continuations(src, mut lexer.tokens)
+    // Sort by position, not by emission order. Equal positions keep emission order.
+    sort_diagnostics(mut lexer.diagnostics)
+    Lexed { tokens: move lexer.tokens, diagnostics: move lexer.diagnostics }
+}
+
+/// Sorts diagnostics by `(start, end)`, keeping the order of ties.
+pub fn sort_diagnostics(mut ds: Vec<Diagnostic>) {
+    ds.sort_by { a, b =>
+        if a.range.start != b.range.start {
+            a.range.start.cmp(b.range.start)
+        } else {
+            a.range.end.cmp(b.range.end)
+        }
+    }
+}
+
+namespace emela.syntax.lexer
+
+/// The bottom is always `Code`; a mode is pushed on entering each string and interpolation.
+@derive(Copy, Eq)
+pub enum Mode {
+    Code
+    /// The position of the opening `"`.
+    Str(u64)
+    /// A multiline string `"""`, with the position of the opening `"""`.
+    MultiStr(u64)
+    /// `open` is the position of `#{`. `depth` counts the `{` open inside the interpolation.
+    Interp { open: u64, depth: u32 }
+}
+
+pub struct Lexer {
+    pub src: str
+    pub tokens: Vec<emela.syntax.Token>
+    pub diagnostics: Vec<emela.syntax.Diagnostic>
+    pub modes: Vec<Mode>
+    /// For each open multiline string, the start of each body line, used to check indentation on
+    /// close.
+    pub multi_lines: Vec<Vec<u64>>
+}
+
+/// Reads one token in code (outside strings or inside an interpolation) and returns the next
+/// position.
+pub fn code_step(mut lx: Lexer, pos: u64) -> u64 {
+    let (raw, end) = next_raw(lx.src, pos)
+    let text: str = lx.src[pos..end]
+    let (kind, err) = classify(raw, text)
+    let top = lx.modes.len() - 1
+    match raw {
+        .Quote => lx.modes.push(.Str(pos))
+        .TripleQuote => {
+            lx.modes.push(.MultiStr(pos))
+            lx.multi_lines.push([])
+        }
+        .LBrace => {
+            if lx.modes[top] is .Interp { open, depth } {
+                lx.modes[top] = .Interp { open, depth: depth + 1 }
+            }
+        }
+        .RBrace => {
+            if lx.modes[top] is .Interp { open, depth } {
+                if depth == 0 {
+                    kind = .InterpEnd
+                    lx.modes.truncate(top)
+                } else {
+                    lx.modes[top] = .Interp { open, depth: depth - 1 }
+                }
+            }
+        }
+        _ => {}
+    }
+    token(mut lx, kind, pos, end)
+    if err is .Some(e) {
+        error(mut lx, pos, end, e.code, e.message)
+    }
+    if raw == .TripleQuote {
+        let next_is_newline = end < lx.src.len() && (lx.src.byte(end) == '\n' || lx.src.byte(end) == '\r')
+        if !next_is_newline {
+            error(mut lx, pos, end, .MalformedMultilineString, "expected a newline after the opening `\"\"\"`")
+        }
+    }
+    end
+}
+
+pub fn multi_string_step(mut lx: Lexer, pos: u64) -> u64 {
+    // A `"""` at the start of a line closes the string. The leading whitespace is part of the
+    // token, and its width is the indentation.
+    if pos > 0 && lx.src.byte(pos - 1) == '\n' {
+        if emela.syntax.lexer.string.closing_indent(lx.src, pos) is .Some(indent) {
+            let end = pos + indent + 3
+            token(mut lx, .TripleQuote, pos, end)
+            let text: str = lx.src[pos..pos + indent].clone()
+            close_multi_string(mut lx, pos, .Some(text))
+            return end
+        }
+    }
+    if starts_at(lx.src, pos, "\"\"\"") {
+        error(mut lx, pos, pos + 3, .MalformedMultilineString, "the closing `\"\"\"` must be on its own line")
+        token(mut lx, .TripleQuote, pos, pos + 3)
+        close_multi_string(mut lx, pos, .None)
+        return pos + 3
+    }
+    if starts_at(lx.src, pos, "#{") {
+        token(mut lx, .InterpStart, pos, pos + 2)
+        lx.modes.push(.Interp { open: pos, depth: 0 })
+        return pos + 2
+    }
+    let scan = emela.syntax.lexer.string.scan_multiline_text(lx.src, pos)
+    token(mut lx, .StringText, pos, scan.end)
+    for d in scan.diagnostics {
+        lx.diagnostics.push(d.clone())
+    }
+    let n = lx.multi_lines.len()
+    if n > 0 {
+        for s in scan.lines {
+            lx.multi_lines[n - 1].push(s)
+        }
+    }
+    scan.end
+}
+
+/// Reports lines indented less than `indent`, the closing line's indentation, if known.
+/// Whitespace-only lines are not counted.
+pub fn close_multi_string(mut lx: Lexer, close: u64, indent: Option<str>) {
+    lx.modes.truncate(lx.modes.len() - 1)
+    let lines: Vec<u64> = []
+    let n = lx.multi_lines.len()
+    if n > 0 {
+        lines = lx.multi_lines[n - 1].clone()
+        lx.multi_lines.truncate(n - 1)
+    }
+    let .Some(prefix) = indent else {
+        return
+    }
+    for start in lines {
+        if start == close {
+            continue
+        }
+        let line_end = (lx.src.find_from("\n", start)) ?? lx.src.len()
+        let line: str = lx.src[start..line_end]
+        if rsfmt.trim(line).is_empty() || line.starts_with(prefix) {
+            continue
+        }
+        let ws: u64 = 0
+        while ws < line.len() && (line.byte(ws) == ' ' || line.byte(ws) == '\t') {
+            ws += 1
+        }
+        let first = if ws < line.len() { std.text.decode_char(line, ws).len } else { 0 }
+        error(mut lx, start, start + ws + first, .MalformedMultilineString, "this line is indented less than the closing `\"\"\"`")
+    }
+}
+
+pub fn string_step(mut lx: Lexer, pos: u64, open: u64) -> u64 {
+    let c = lx.src.byte(pos)
+    if c == '"' {
+        token(mut lx, .StringQuote, pos, pos + 1)
+        lx.modes.truncate(lx.modes.len() - 1)
+        return pos + 1
+    }
+    if starts_at(lx.src, pos, "#{") {
+        token(mut lx, .InterpStart, pos, pos + 2)
+        lx.modes.push(.Interp { open: pos, depth: 0 })
+        return pos + 2
+    }
+    if c == '\n' || c == '\r' {
+        // Re-read the newline as code.
+        error(mut lx, open, pos, .UnterminatedString, "unterminated string literal")
+        lx.modes.truncate(lx.modes.len() - 1)
+        return pos
+    }
+    let scan = emela.syntax.lexer.string.scan_string_text(lx.src, pos)
+    token(mut lx, .StringText, pos, scan.end)
+    for d in scan.diagnostics {
+        lx.diagnostics.push(d.clone())
+    }
+    scan.end
+}
+
+pub fn token(mut lx: Lexer, kind: emela.syntax.SyntaxKind, start: u64, end: u64) {
+    lx.tokens.push(emela.syntax.Token { kind, range: range(start, end) })
+}
+
+pub fn error(mut lx: Lexer, start: u64, end: u64, code: emela.syntax.DiagnosticCode, message: str) {
+    lx.diagnostics.push(emela.syntax.Diagnostic.new(range(start, end), code, message))
+}
+
+pub fn range(start: u64, end: u64) -> cst.TextRange {
+    cst.TextRange.new(start.to_u32(), end.to_u32())
+}
+
+/// Whether `src` has `prefix` at byte `pos`.
+pub fn starts_at(src: str, pos: u64, prefix: str) -> bool {
+    if pos + prefix.len() > src.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if src.byte(pos + i) != prefix.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// A lexer diagnostic's code and message.
+pub struct LexError {
+    pub code: emela.syntax.DiagnosticCode
+    pub message: str
+}
+
+/// The kind of a raw token, and the code and message for an error.
+pub fn classify(raw: RawToken, text: str) -> (emela.syntax.SyntaxKind, Option<LexError>) {
+    let shown = rsfmt.escape_debug(text)
+    match raw {
+        .Word => {
+            if emela.syntax.lexer.name.classify_name(text) is .Some(kind) {
+                return (kind, .None)
+            }
+            (.ErrorToken, .Some(LexError { code: .InvalidName, message: "invalid name `$shown`: not a lower, type, or upper name" }))
+        }
+        .BadNumber => (.ErrorToken, .Some(LexError { code: .InvalidNumber, message: "invalid number literal `$shown`" }))
+        .Unrecognized => (.ErrorToken, .Some(LexError { code: .UnrecognizedCharacter, message: "unrecognized character `$shown`" }))
+        _ => (raw.kind(), .None)
+    }
+}
+
+/// The tokens the first pass cuts directly, as the Rust crate's `logos` lexer cuts them. Kept
+/// apart from `SyntaxKind`, which also holds node kinds. `Unrecognized` is the lexer error: one
+/// character that starts no token.
+@derive(Copy, Eq)
+pub enum RawToken {
+    Whitespace
+    Newline
+    Comment
+    DocComment
+    /// Names and reserved words, classified by `classify_name`.
+    Word
+    Quote
+    TripleQuote
+    Int
+    /// Hex and binary integers (`0xFF` `0b1010`); the prefix is lowercase only.
+    RadixInt
+    Float
+    /// A number followed directly by letters (`1e9` `1.0e` `3px` `0o17` `0XFF`), and hex or
+    /// binary fractions (`0x1.5`). The whole chunk becomes an error.
+    BadNumber
+    LParen
+    RParen
+    LBrack
+    RBrack
+    LBrace
+    RBrace
+    Comma
+    Dot
+    Dot2
+    Colon
+    Eq
+    ThinArrow
+    Pipe
+    PipeGt
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Bang
+    Question
+    Eq2
+    Neq
+    Lt
+    LtEq
+    /// `<-` is one token (`[grammar.lex]`): `a<-1` is not `a < -1`.
+    LeftArrow
+    Gt
+    GtEq
+    Amp2
+    Pipe2
+    At
+    Unrecognized
+}
+
+/// The syntax kind of a raw token. `lex` handles `Word`, `BadNumber` and `Unrecognized` first,
+/// with a diagnostic, so they never get here.
+pub fn RawToken.kind(raw: RawToken) -> emela.syntax.SyntaxKind {
+    match raw {
+        .Whitespace => .Whitespace
+        .Newline => .Newline
+        .Comment => .Comment
+        .DocComment => .DocComment
+        .Word => .ErrorToken
+        .BadNumber => .ErrorToken
+        .Unrecognized => .ErrorToken
+        .Quote => .StringQuote
+        .TripleQuote => .TripleQuote
+        .Int => .Int
+        .RadixInt => .Int
+        .Float => .Float
+        .LParen => .LParen
+        .RParen => .RParen
+        .LBrack => .LBrack
+        .RBrack => .RBrack
+        .LBrace => .LBrace
+        .RBrace => .RBrace
+        .Comma => .Comma
+        .Dot => .Dot
+        .Dot2 => .Dot2
+        .Colon => .Colon
+        .Eq => .Eq
+        .ThinArrow => .ThinArrow
+        .Pipe => .Pipe
+        .PipeGt => .PipeGt
+        .Plus => .Plus
+        .Minus => .Minus
+        .Star => .Star
+        .Slash => .Slash
+        .Percent => .Percent
+        .Bang => .Bang
+        .Question => .Question
+        .Eq2 => .Eq2
+        .Neq => .Neq
+        .Lt => .Lt
+        .LtEq => .Lteq
+        .LeftArrow => .LeftArrow
+        .Gt => .Gt
+        .GtEq => .Gteq
+        .Amp2 => .Amp2
+        .Pipe2 => .Pipe2
+        .At => .At
+    }
+}
+
+priv fn byte_at(src: str, i: u64) -> u8 {
+    if i < src.len() {
+        return src.byte(i)
+    }
+    0
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_alpha(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn is_word(c: u8) -> bool {
+    is_alpha(c) || is_digit(c) || c == '_'
+}
+
+priv fn is_hex(c: u8) -> bool {
+    is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+/// The end of a run from `i` of bytes for which `class` holds.
+priv fn run(src: str, i: u64, class: u8 -> bool) -> u64 {
+    let j = i
+    while j < src.len() && class(src.byte(j)) {
+        j += 1
+    }
+    j
+}
+
+/// Cuts the raw token at `pos` (which is inside `src`) and returns it with its end.
+///
+/// This reproduces the `logos` lexer of the Rust crate: the longest match among the token rules
+/// wins, and a tie goes to the rule with the higher priority (`RadixInt` and `Float` over
+/// `BadNumber`). Where no rule matches, the error covers one character.
+pub fn next_raw(src: str, pos: u64) -> (RawToken, u64) {
+    let c = src.byte(pos)
+    let c1 = byte_at(src, pos + 1)
+    if c == ' ' || c == '\t' {
+        return (.Whitespace, run(src, pos, { b => b == ' ' || b == '\t' }))
+    }
+    if c == '\n' {
+        return (.Newline, pos + 1)
+    }
+    if c == '\r' {
+        if c1 == '\n' {
+            return (.Newline, pos + 2)
+        }
+        return (.Unrecognized, pos + 1)
+    }
+    if c == '#' {
+        let end = run(src, pos, { b => b != '\n' && b != '\r' })
+        if c1 == '#' {
+            return (.DocComment, end)
+        }
+        return (.Comment, end)
+    }
+    if is_alpha(c) || c == '_' {
+        return (.Word, run(src, pos, { b => is_word(b) }))
+    }
+    if c == '"' {
+        if c1 == '"' && byte_at(src, pos + 2) == '"' {
+            return (.TripleQuote, pos + 3)
+        }
+        return (.Quote, pos + 1)
+    }
+    if is_digit(c) {
+        return number(src, pos)
+    }
+    let single: Option<RawToken> = match c {
+        '(' => .Some(.LParen)
+        ')' => .Some(.RParen)
+        '[' => .Some(.LBrack)
+        ']' => .Some(.RBrack)
+        '{' => .Some(.LBrace)
+        '}' => .Some(.RBrace)
+        ',' => .Some(.Comma)
+        ':' => .Some(.Colon)
+        '+' => .Some(.Plus)
+        '*' => .Some(.Star)
+        '/' => .Some(.Slash)
+        '%' => .Some(.Percent)
+        '?' => .Some(.Question)
+        '@' => .Some(.At)
+        _ => .None
+    }
+    if single is .Some(k) {
+        return (k, pos + 1)
+    }
+    let pair: Option<RawToken> = match c {
+        '.' => if c1 == '.' { .Some(.Dot2) } else { .Some(.Dot) }
+        '=' => if c1 == '=' { .Some(.Eq2) } else { .Some(.Eq) }
+        '-' => if c1 == '>' { .Some(.ThinArrow) } else { .Some(.Minus) }
+        '!' => if c1 == '=' { .Some(.Neq) } else { .Some(.Bang) }
+        '>' => if c1 == '=' { .Some(.GtEq) } else { .Some(.Gt) }
+        '<' => if c1 == '=' { .Some(.LtEq) } else if c1 == '-' { .Some(.LeftArrow) } else { .Some(.Lt) }
+        '|' => if c1 == '>' { .Some(.PipeGt) } else if c1 == '|' { .Some(.Pipe2) } else { .Some(.Pipe) }
+        '&' => if c1 == '&' { .Some(.Amp2) } else { .None }
+        _ => .None
+    }
+    if pair is .Some(k) {
+        let len: u64 = match k {
+            .Dot | .Eq | .Minus | .Bang | .Gt | .Lt | .Pipe => 1
+            _ => 2
+        }
+        return (k, pos + len)
+    }
+    (.Unrecognized, pos + utf8_len(c))
+}
+
+/// The length of the UTF-8 sequence that starts with `lead`.
+pub fn utf8_len(lead: u8) -> u64 {
+    if lead < 0x80 {
+        return 1
+    }
+    if lead < 0xE0 {
+        return 2
+    }
+    if lead < 0xF0 {
+        return 3
+    }
+    4
+}
+
+/// The longest number token at `pos` (a digit): `Int`, `RadixInt`, `Float` or `BadNumber`.
+priv fn number(src: str, pos: u64) -> (RawToken, u64) {
+    // `[0-9][0-9_]*`
+    let int_end = run(src, pos + 1, { b => is_digit(b) || b == '_' })
+    let best = RawToken.Int
+    let best_end = int_end
+    // `0x[0-9a-fA-F][0-9a-fA-F_]*|0b[01][01_]*`, priority 10.
+    let radix_end: u64 = 0
+    if src.byte(pos) == '0' {
+        let p = byte_at(src, pos + 1)
+        if p == 'x' && is_hex(byte_at(src, pos + 2)) {
+            radix_end = run(src, pos + 3, { b => is_hex(b) || b == '_' })
+        } else if p == 'b' && (byte_at(src, pos + 2) == '0' || byte_at(src, pos + 2) == '1') {
+            radix_end = run(src, pos + 3, { b => b == '0' || b == '1' || b == '_' })
+        }
+    }
+    // `[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?`, priority 10.
+    let float_end: u64 = 0
+    let frac_end: u64 = 0
+    if byte_at(src, int_end) == '.' && is_digit(byte_at(src, int_end + 1)) {
+        frac_end = run(src, int_end + 2, { b => is_digit(b) || b == '_' })
+        float_end = frac_end
+        let e = byte_at(src, frac_end)
+        if e == 'e' || e == 'E' {
+            let d = frac_end + 1
+            let s = byte_at(src, d)
+            if s == '+' || s == '-' {
+                d += 1
+            }
+            if is_digit(byte_at(src, d)) {
+                float_end = run(src, d + 1, { b => is_digit(b) || b == '_' })
+            }
+        }
+    }
+    // `[0-9][0-9_]*(\.[0-9][0-9_]*)?[A-Za-z][A-Za-z0-9_]*`
+    let bad_end: u64 = 0
+    if is_alpha(byte_at(src, int_end)) {
+        bad_end = run(src, int_end + 1, { b => is_word(b) })
+    }
+    if frac_end > 0 && is_alpha(byte_at(src, frac_end)) {
+        bad_end = std.num.max(bad_end, run(src, frac_end + 1, { b => is_word(b) }))
+    }
+    // `0[xb][0-9A-Za-z_]*\.[0-9][0-9A-Za-z_]*`
+    if src.byte(pos) == '0' && (byte_at(src, pos + 1) == 'x' || byte_at(src, pos + 1) == 'b') {
+        let dot = run(src, pos + 2, { b => is_word(b) })
+        if byte_at(src, dot) == '.' && is_digit(byte_at(src, dot + 1)) {
+            bad_end = std.num.max(bad_end, run(src, dot + 2, { b => is_word(b) }))
+        }
+    }
+    if bad_end > best_end {
+        best = .BadNumber
+        best_end = bad_end
+    }
+    // The priority-10 rules win ties against `BadNumber`.
+    if radix_end >= best_end && radix_end > 0 {
+        best = .RadixInt
+        best_end = radix_end
+    }
+    if float_end >= best_end && float_end > 0 {
+        best = .Float
+        best_end = float_end
+    }
+    (best, best_end)
+}

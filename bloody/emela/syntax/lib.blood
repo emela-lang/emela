@@ -1,0 +1,114 @@
+/// Lexer, parser and lossless syntax tree, including error recovery.
+///
+/// The tree is a [[cst.Tree]]. Whitespace, newlines and comments stay in it as tokens.
+///
+/// The Rust crate's `SyntaxNode`, `SyntaxToken` and `SyntaxElement` (rowan's, over
+/// `SyntaxKind`) are [[emela.syntax.SyntaxNode]], [[emela.syntax.SyntaxToken]] and
+/// [[emela.syntax.SyntaxElement]]: `Copy` handles into a [[cst.Tree]] that every query takes as
+/// an argument (`node.kind(t)`), since a Blood handle cannot keep the tree alive. The tree of a
+/// parse is [[emela.syntax.Parse]]'s `tree`.
+namespace emela.syntax
+
+/// A tree can be built for any input, and its text always equals the input.
+pub struct Parse {
+    /// The syntax tree.
+    pub tree: cst.Tree
+    priv diagnostics: Vec<Diagnostic>
+    priv warnings: Vec<Diagnostic>
+}
+
+/// The root node.
+pub fn Parse.syntax(p: Parse) -> SyntaxNode {
+    SyntaxNode { raw: p.tree.root() }
+}
+
+/// The root as a typed node (the Rust `Parse::tree`).
+pub fn Parse.source_file(p: Parse) -> emela.syntax.ast.SourceFile {
+    emela.syntax.ast.SourceFile { syntax: p.syntax() }
+}
+
+/// The syntax errors. Lexer diagnostics come first, then parser diagnostics.
+pub fn Parse.diagnostics(p: Parse) -> Vec<Diagnostic> {
+    p.diagnostics.clone()
+}
+
+/// The warnings ([[emela.syntax.DiagnosticCode.is_warning]]), sorted by position. They are kept
+/// apart from [[emela.syntax.Parse.diagnostics]], so that a file with only warnings has no
+/// syntax error.
+pub fn Parse.warnings(p: Parse) -> Vec<Diagnostic> {
+    p.warnings.clone()
+}
+
+/// Dumps the tree one element per line, followed by the diagnostics as
+/// `error[E1001]@start..end: message` and the warnings as `warning[W1401]@start..end: message`.
+pub fn Parse.debug_dump(p: Parse) -> str {
+    let out = debug_tree(p.tree, p.syntax())
+    for d in p.diagnostics {
+        push_diagnostic(mut out, "error", d)
+    }
+    for d in p.warnings {
+        push_diagnostic(mut out, "warning", d)
+    }
+    out
+}
+
+priv fn push_diagnostic(mut out: str, severity: str, d: Diagnostic) {
+    out.push("$severity[${d.code}]@${d.range}: ${d.message}\n")
+    if d.help is .Some(help) {
+        out.push("  = help: $help\n")
+    }
+}
+
+/// Lexes, parses and validates `src`.
+pub fn parse(src: str) -> Parse {
+    let lexed = lex(src)
+    let p = emela.syntax.parser.Parser.new(src, lexed.tokens)
+    emela.syntax.parser.root(mut p)
+    let built = emela.syntax.parser.build(src, lexed.tokens, move p.events)
+    let parse_diagnostics = built.diagnostics.clone()
+    let root = SyntaxNode { raw: built.tree.root() }
+    for d in emela.syntax.validation.validate(built.tree, root) {
+        parse_diagnostics.push(d.clone())
+    }
+    // Parser and validation diagnostics are sorted by position, keeping emission order for ties.
+    sort_diagnostics(mut parse_diagnostics)
+    let warnings: Vec<Diagnostic> = []
+    let diagnostics = lexed.diagnostics.clone()
+    for d in parse_diagnostics {
+        if d.code.is_warning() {
+            warnings.push(d.clone())
+        } else {
+            diagnostics.push(d.clone())
+        }
+    }
+    Parse { tree: move built.tree, diagnostics, warnings }
+}
+
+/// Nodes as `KIND@start..end`, tokens as `KIND@start..end "text"`, indented two spaces per level.
+pub fn debug_tree(t: cst.Tree, node: SyntaxNode) -> str {
+    let out = ""
+    let depth: u64 = 0
+    for event in node.raw.preorder_with_tokens(t) {
+        match event {
+            .Enter(e) => {
+                for _ in 0..depth {
+                    out.push("  ")
+                }
+                let kind = SyntaxKind.from_raw(e.kind(t))
+                out.push("$kind@${e.text_range(t)}")
+                if e is .Token(k) {
+                    out.push(" ${rsfmt.debug_str(k.text(t))}")
+                } else {
+                    depth += 1
+                }
+                out.push("\n")
+            }
+            .Leave(e) => {
+                if e is .Node(_) {
+                    depth -= 1
+                }
+            }
+        }
+    }
+    out
+}

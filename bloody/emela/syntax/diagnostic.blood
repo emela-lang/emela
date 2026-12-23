@@ -1,0 +1,185 @@
+/// Diagnostics. Messages are in English; codes follow spec appendix A.
+namespace emela.syntax
+
+/// A diagnostic of the lexer, the parser or validation.
+@derive(Eq)
+pub struct Diagnostic {
+    pub range: cst.TextRange
+    pub code: DiagnosticCode
+    pub message: str
+    /// Printed as `= help: …` by the driver.
+    pub help: Option<str>
+}
+
+/// Codes match the list in spec appendix A. A code once assigned is never reused.
+///
+/// Bands (spec `[diag.bands]`): E10xx lexical, E11xx syntax of expressions, patterns and types,
+/// E12xx syntax of declarations, E13xx syntax of attributes, E14xx forms that are no longer
+/// written. W1xxx are warnings in the same subjects (W10xx a name that will be a reserved word,
+/// W14xx a form that is deprecated): they are not syntax errors, and [[emela.syntax.Parse]] keeps
+/// them apart from the errors. A code names one kind of mistake; the message tells its forms
+/// apart.
+@derive(Copy, Eq, Hash)
+pub enum DiagnosticCode {
+    UnterminatedString
+    /// An interpolation `#{` is not closed.
+    UnterminatedInterpolation
+    /// Matches none of the name classes (spec 2.3).
+    InvalidName
+    InvalidNumber
+    UnrecognizedCharacter
+    /// Nothing follows `\`.
+    MissingEscapedCharacter
+    UnknownEscape
+    /// `\u{...}` is malformed, or its value is a surrogate or above 10FFFF.
+    InvalidUnicodeEscape
+    /// The opening `"""` is not followed by a newline, the closing `"""` is not alone on its
+    /// line, or a line is indented less than the closing line. These are one kind of mistake.
+    MalformedMultilineString
+    ExpectedToken
+    /// No type, pattern, expression or declaration where one is expected. The message names
+    /// which.
+    ExpectedNode
+    /// `(Int)` `(a,)`
+    SingleElementTuple
+    /// `..` in a list is not last, or has no element before it (`[..rest]`).
+    MisplacedListRest
+    InterpolationInPattern
+    /// `a < b < c`
+    ChainedComparison
+    PositionalAfterNamed
+    /// Calling an operation of `use X` without parentheses. `use Clock.sleep(1)`
+    UnparenthesizedUse
+    /// `<-` after an operand (`a<-1`), or the right side of `x <- R` that is not an effect name
+    /// (`x <- 1`, `[grammar.lex]`).
+    LeftArrow
+    /// A statement not followed by a newline or `}`. `a b`
+    ExpectedStatementEnd
+    /// `_`, or a bare `..` (without an expression), outside a pattern.
+    PatternFormOutsidePattern
+    /// The left side of a binding cannot be read as a pattern. `a + b = 1`
+    InvalidBindingTarget
+    /// An import after a declaration (spec 4.2).
+    ImportAfterDeclaration
+    /// Named and unnamed fields mixed in one variant (spec 5.4).
+    MixedVariantFields
+    /// Trait derive rules; the syntax is undecided (spec 18.1 #3).
+    DeriveRuleUnsupported
+    /// A declaration that needs `@external` lacks it: a fn without a body, a top-level
+    /// suspend fn, or a type without fields.
+    MissingExternal
+    /// `opaque` on something other than type and enum, or without `pub`.
+    MisplacedOpaque
+    /// An enum with no variants.
+    EmptyEnum
+    /// `pub` or an annotation on an impl.
+    ModifierOnImpl
+    /// An impl or handler fn without a body.
+    MissingBody
+    /// A return type, fails or uses on an impl fn. The types come from the trait declaration.
+    SignatureInImpl
+    /// A `uses` clause on an effect operation (spec 8.1).
+    UseOnEffectOp
+    /// Malformed arguments of an attribute: a fn's `@external` arguments are not
+    /// `(target, "a")` or `(target, "a", "b")` (spec 12.1), `@external type` has arguments
+    /// (spec 12.3), or `@export` has malformed arguments or is on something other than a
+    /// top-level fn with a body (spec 12.7, 16.6.2).
+    MalformedAttributeArgs
+    /// Two or more `@external` for the same target on one fn (spec 12.1).
+    DuplicateExternalTarget
+    /// An `@external` target that is not a known name (spec 12.1).
+    UnknownExternalTarget
+    /// `match` written before the value. `match x { ... }` (spec 6.5)
+    PrefixMatch
+    /// The old head of an impl. `impl Show for User`, `impl[A: Eq] Box[A]: Eq` (spec 10.2)
+    OldImplHead
+    /// `implements` in a handler head. `handler H implements E` (spec 8.4)
+    OldHandlerHead
+    /// `fn(...)` written as an expression, the old form of an anonymous function (`[fn.decl]`).
+    OldLambda
+    /// An anonymous function as a statement that is not the last of its block (`[fn.block]`).
+    UnusedLambda
+    /// `use` written in the place of the uses clause. `fn f() use Db` (`[grammar.decl]`)
+    OldUseClause
+    /// An attribute, `pub` or `suspend` on a local fn (`[fn.local]`).
+    LocalFnModifier
+    /// Type parameters where they cannot be written: on a local fn (`[fn.local]`). The type
+    /// checker uses the same code for an operation of a user-defined effect and an inner
+    /// handler.
+    MisplacedTypeParams
+    /// A local fn as the last statement of its block, which nothing can call (`[fn.local]`).
+    UnusedLocalFn
+    /// The guard of a match or escape arm written after `if` instead of `where`
+    /// (`[grammar.expr]`). A warning until 0.30; from 0.30 the same form is the error E1406.
+    GuardAfterIf
+    /// A word that is reserved from 0.30 (`[kw.future]`) written as an identifier. A warning
+    /// until 0.30; from 0.30 the word is a reserved word and the use is a syntax error.
+    FutureReservedName
+}
+
+/// A code of the form `E1001`.
+pub fn DiagnosticCode.as_str(c: DiagnosticCode) -> str {
+    match c {
+        .UnterminatedString => "E1001"
+        .UnterminatedInterpolation => "E1002"
+        .InvalidName => "E1003"
+        .InvalidNumber => "E1004"
+        .UnrecognizedCharacter => "E1005"
+        .MissingEscapedCharacter => "E1006"
+        .UnknownEscape => "E1007"
+        .InvalidUnicodeEscape => "E1008"
+        .MalformedMultilineString => "E1009"
+        .ExpectedToken => "E1101"
+        .ExpectedNode => "E1102"
+        .SingleElementTuple => "E1103"
+        .MisplacedListRest => "E1104"
+        .InterpolationInPattern => "E1105"
+        .ChainedComparison => "E1106"
+        .PositionalAfterNamed => "E1107"
+        .UnparenthesizedUse => "E1108"
+        .LeftArrow => "E1113"
+        .ExpectedStatementEnd => "E1109"
+        .PatternFormOutsidePattern => "E1110"
+        .InvalidBindingTarget => "E1111"
+        .ImportAfterDeclaration => "E1201"
+        .MixedVariantFields => "E1202"
+        .DeriveRuleUnsupported => "E1203"
+        .MissingExternal => "E1204"
+        .MisplacedOpaque => "E1205"
+        .EmptyEnum => "E1206"
+        .ModifierOnImpl => "E1207"
+        .MissingBody => "E1209"
+        .SignatureInImpl => "E1210"
+        .UseOnEffectOp => "E1211"
+        .MalformedAttributeArgs => "E1301"
+        .DuplicateExternalTarget => "E1302"
+        .UnknownExternalTarget => "E1303"
+        .PrefixMatch => "E1401"
+        .OldImplHead => "E1402"
+        .OldHandlerHead => "E1403"
+        .OldLambda => "E1405"
+        .UnusedLambda => "E1112"
+        .OldUseClause => "E1404"
+        .LocalFnModifier => "E1212"
+        .MisplacedTypeParams => "E1213"
+        .UnusedLocalFn => "E1214"
+        .GuardAfterIf => "W1401"
+        .FutureReservedName => "W1001"
+    }
+}
+
+/// Whether the code is a warning (`W` codes). A warning does not stop formatting or checking.
+pub fn DiagnosticCode.is_warning(c: DiagnosticCode) -> bool {
+    c is .GuardAfterIf | .FutureReservedName
+}
+
+impl std.Show for DiagnosticCode {
+    fn show(x: Self, mut s: str) {
+        s.push(x.as_str())
+    }
+}
+
+/// A diagnostic with no help.
+pub fn Diagnostic.new(range: cst.TextRange, code: DiagnosticCode, message: str) -> Diagnostic {
+    Diagnostic { range, code, message: message.clone(), help: .None }
+}

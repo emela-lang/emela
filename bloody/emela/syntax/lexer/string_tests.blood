@@ -1,0 +1,83 @@
+namespace emela.syntax.lexer.string
+
+/// Only the end of the body and the diagnostic ranges.
+priv fn scan(src: str, start: u64) -> (u64, Vec<(u32, u32)>) {
+    let s = scan_string_text(src, start)
+    let ranges: Vec<(u32, u32)> = []
+    for d in s.diagnostics {
+        ranges.push((d.range.start, d.range.end))
+    }
+    (s.end, ranges)
+}
+
+priv fn none() -> Vec<(u32, u32)> {
+    []
+}
+
+test "止まる位置" {
+    assert scan("abc\"", 0) == (3, none())
+    assert scan("ab#{x}", 0) == (2, none())
+    assert scan("ab\ncd", 0) == (2, none())
+    assert scan("ab\r\n", 0) == (2, none())
+    assert scan("abc", 0) == (3, none())
+    assert scan("\"abc\"", 1) == (4, none())
+    assert scan("日本\"", 0) == (6, none())
+}
+
+test "止まらない文字" {
+    assert scan("a#b\"", 0) == (3, none())
+    assert scan("a#\"", 0) == (2, none())
+}
+
+test "通すエスケープ" {
+    assert scan("a\\\"b\"", 0) == (4, none())
+    assert scan("a\\\\\"", 0) == (3, none())
+    assert scan("a\\nb", 0) == (4, none())
+    assert scan("\\#{x}", 0) == (5, none())
+    assert scan("a\\tb\\rc", 0) == (7, none())
+}
+
+test "ユニコードのエスケープ" {
+    assert scan("\\u{1F600}x", 0) == (10, none())
+    assert scan("\\u{a}\\u{10FFFF}\\u{D7FF}\\u{E000}", 0) == (31, none())
+    // Malformed: no `{`, no `}`, no digits, 7 digits
+    let r02: Vec<(u32, u32)> = [(0, 2)]
+    assert scan("\\u41", 0) == (4, r02)
+    let r05: Vec<(u32, u32)> = [(0, 5)]
+    assert scan("\\u{41\"", 0) == (5, r05)
+    let r04: Vec<(u32, u32)> = [(0, 4)]
+    assert scan("\\u{}x", 0) == (5, r04)
+    let r011: Vec<(u32, u32)> = [(0, 11)]
+    assert scan("\\u{1234567}", 0) == (11, r011)
+    // Values: surrogates and above 10FFFF
+    let two: Vec<(u32, u32)> = [(0, 8), (8, 16)]
+    assert scan("\\u{D800}\\u{dfff}", 0) == (16, two)
+    let r010: Vec<(u32, u32)> = [(0, 10)]
+    assert scan("\\u{110000}", 0) == (10, r010)
+}
+
+test "ユニコードのエスケープの診断はe0108" {
+    let s = scan_string_text("\\u{D800}\\q", 0)
+    let codes: Vec<emela.syntax.DiagnosticCode> = []
+    for d in s.diagnostics {
+        codes.push(d.code)
+    }
+    let want: Vec<emela.syntax.DiagnosticCode> = [.InvalidUnicodeEscape, .UnknownEscape]
+    assert codes == want
+}
+
+test "通さないエスケープ" {
+    let a: Vec<(u32, u32)> = [(1, 3)]
+    assert scan("a\\vb\"", 0) == (4, a)
+    let b: Vec<(u32, u32)> = [(0, 2), (2, 4)]
+    assert scan("\\q\\w", 0) == (4, b)
+    // A multibyte next character still yields a one-character range
+    let c: Vec<(u32, u32)> = [(0, 3)]
+    assert scan("\\é\"", 0) == (3, c)
+}
+
+test "行末と入力の終わりの逆スラッシュ" {
+    let a: Vec<(u32, u32)> = [(1, 2)]
+    assert scan("a\\", 0) == (2, a.clone())
+    assert scan("a\\\nb", 0) == (2, a)
+}
