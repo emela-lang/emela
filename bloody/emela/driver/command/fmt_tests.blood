@@ -1,0 +1,133 @@
+namespace emela.driver.command.fmt_tests
+
+const MESSY: str = "fn main( ) {1}\n"
+const CLEAN: str = "fn main() { 1 }\n"
+
+/// The display paths of the targets, and `code: message` for each diagnostic of the failures.
+priv fn targets(files: Vec<(str, str)>, paths: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let fs = emela.driver.MemoryFiles.new(files)
+    let decided = provide { emela.driver.FileSystem.Memory(move fs) } {
+        emela.driver.fmt_targets(paths)
+    }
+    let shown: Vec<str> = []
+    for t in decided.targets {
+        shown.push(t.display.clone())
+    }
+    let errors: Vec<str> = []
+    for f in decided.failures {
+        for d in f.diagnostics {
+            errors.push("${d.code ?? "-"}: ${d.message}")
+        }
+    }
+    (shown, errors)
+}
+
+test "project_directory_formats_source_root" {
+    let files: Vec<(str, str)> = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", ""),
+        ("/app/src/http/client.emel", ""),
+        ("/app/src/Bad.emel", ""),
+        ("/app/src/.hidden.emel", ""),
+        ("/app/src/.git/x.emel", ""),
+        ("/app/src/notes.txt", ""),
+        ("/app/scripts/x.emel", ""),
+    ]
+    let all: Vec<str> = ["src/Bad.emel", "src/http/client.emel", "src/main.emel"]
+    let none: Vec<str> = []
+    assert targets(files, ["/app"]) == (all.clone(), none.clone())
+    let with_tests = files.clone()
+    with_tests.push(("/app/test/sort_test.emel", ""))
+    let both = all.clone()
+    both.push("test/sort_test.emel")
+    assert targets(with_tests, ["/app"]) == (both, none.clone())
+    let only_tests: Vec<str> = ["test/sort_test.emel"]
+    assert targets(with_tests, ["/app/test"]) == (only_tests, none.clone())
+    assert targets(files, ["/app/src"]) == (all, none.clone())
+    let client: Vec<str> = ["src/http/client.emel"]
+    assert targets(files, ["/app/src/http"]) == (client.clone(), none.clone())
+    // Overlapping paths count once.
+    assert targets(files, ["/app/src/http", "/app/src/http/client.emel"]).0 == client
+}
+
+test "outside_source_root" {
+    let files: Vec<(str, str)> = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", ""),
+        ("/app/scripts/x.emel", ""),
+    ]
+    let found = targets(files, ["/app/scripts", "/app/scripts/x.emel"])
+    assert found.0.is_empty()
+    assert found.1.len() == 2
+    for e in found.1 {
+        assert e.starts_with("E2006: ")
+    }
+}
+
+test "single_file_and_missing_paths" {
+    let files: Vec<(str, str)> = [("/tmp/a/main.emel", ""), ("/tmp/a/util.emel", "")]
+    // A single file formats only itself; display paths are relative to its directory.
+    let main: Vec<str> = ["main.emel"]
+    let none: Vec<str> = []
+    assert targets(files, ["/tmp/a/main.emel"]) == (main, none)
+    let found = targets(files, ["/tmp/a", "/nowhere"])
+    assert found.0.is_empty()
+    assert found.1.len() == 2
+    assert found.1[0].starts_with("E2301: ")
+    assert found.1[1].starts_with("E9001: ")
+}
+
+test "writes_only_changed_files_and_keeps_going_after_syntax_errors" {
+    let files: Vec<(str, str)> = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/a.emel", MESSY),
+        ("/app/src/b.emel", "fn broken( {\n"),
+        ("/app/src/c.emel", CLEAN),
+        ("/app/src/d.emel", MESSY),
+    ]
+    let written: Vec<(str, str)> = []
+    let fs = emela.driver.MemoryFiles.new(files)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let report = emela.driver.fmt_write(["/app"]) { path, text =>
+            written.push((path.clone(), text.clone()))
+            .Ok(())
+        }
+        let want_written: Vec<(str, str)> = [("/app/src/a.emel", CLEAN), ("/app/src/d.emel", CLEAN)]
+        assert written == want_written
+        let want_changed: Vec<str> = ["src/a.emel", "src/d.emel"]
+        assert report.changed == want_changed
+        assert report.has_errors()
+        let rendered = report.render(false)
+        assert rendered.starts_with("error[E1")
+        assert rendered.contains("src/b.emel")
+        assert rendered.ends_with(" error\n") || rendered.ends_with(" errors\n")
+
+        // --check writes nothing and returns the same list.
+        let report = emela.driver.fmt_check(["/app"])
+        assert report.changed.len() == 2
+    }
+}
+
+test "write_errors_are_reported" {
+    let fs = emela.driver.MemoryFiles.new([("/app/Pome.toml", ""), ("/app/src/a.emel", MESSY)])
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let report = emela.driver.fmt_write(["/app"]) { _, _ => .Err(emela.driver.IoError { message: "read-only" }) }
+        assert report.changed.is_empty()
+        assert report.render(false) == "error[E9003]: cannot write file: read-only\n   ─[ src/a.emel ]\n\n1 error\n"
+    }
+}
+
+test "format_source_reports_unchanged" {
+    assert emela.driver.format_source("x", CLEAN)? == .None
+    assert emela.driver.format_source("x", MESSY)? == .Some(CLEAN)
+    let result = try emela.driver.format_source(emela.driver.STDIN_DISPLAY, "const X = $$\n")
+    assert result.is_err()
+    let .Err(failure) = result else {
+        return
+    }
+    let codes: Vec<Option<str>> = []
+    for d in failure.diagnostics {
+        codes.push(d.code.clone())
+    }
+    assert codes.get_cloned(0) == .Some(.Some("E1005"))
+}
