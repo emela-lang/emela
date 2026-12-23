@@ -634,12 +634,7 @@ priv fn post_mono_core_fns(origins: [Option<emela.core.FnId>], core_fns: emela.c
 }
 
 /// Builds the `State.run` expression from positional arguments (initial value, body).
-pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
-    // `State.run` takes two arguments.
-    if args.len() != 2 {
-        assert false
-        return emela.core.Expr.unit()
-    }
+pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> emela.core.Expr requires args.len() == 2 && state_ops_permute(run.ops) {
     let body = std.mem.replace(mut args[1], emela.core.Expr.unit())
     let initial = std.mem.replace(mut args[0], emela.core.Expr.unit())
     let cell = run.cell
@@ -661,7 +656,7 @@ pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> em
     for slot in move slots {
         match move slot {
             .Some(op) => ops.push(op)
-            // Three operations.
+            // `state_ops_permute` fills every slot.
             .None => assert false
         }
     }
@@ -680,6 +675,13 @@ pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> em
         value: .Builtin { op: .CellNew, ty_args: [state], args: [initial] }
         body: middle
     }
+}
+
+/// Whether the indices of get, set and update (`StateRun.ops`) are a permutation of `0..3`, one
+/// per operation of `State`.
+priv fn state_ops_permute(ops: (u64, u64, u64)) -> bool {
+    let (get, set, update) = ops
+    get < 3 && set < 3 && update < 3 && get != set && get != update && set != update
 }
 
 /// `$cellGet` of the `State.run` cell (the Rust closure `get` in `StateRun::apply`).
