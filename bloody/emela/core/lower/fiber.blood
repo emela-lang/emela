@@ -230,13 +230,12 @@ pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithB
     }
     // `binds.split_off(item.at + 1)`, then `binds.pop()`.
     let after: Vec<emela.core.WithBind> = []
-    binds.reverse()
     while binds.len() > item.at + 1 {
         if (try binds.pop()).ok() is .Some(b) {
             after.push(b)
         }
     }
-    binds.reverse()
+    after.reverse()
     binds.truncate(item.at)
     for other in mut items {
         other.at -= item.at

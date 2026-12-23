@@ -180,6 +180,8 @@ test "an_expression_with_output_stays" {
 }
 
 /// A loop that does not end within the fuel stays a loop.
+/// Slow in Blood (the interpreter runs its whole fuel): 20–30 s alone, more under load.
+@timeout(ms: 180000)
 test "a_loop_over_the_fuel_stays" {
     let files = [("main.emel", """
             fn spin(i: Int) -> Int {

@@ -52,6 +52,8 @@ priv fn main_mjs(project: bool, path: str) -> str needs { std.sys.Fs } {
     }
 }
 
+/// Builds 17 programs through the whole pipeline: about 70 s.
+@timeout(ms: 300000)
 test "js_parity_fixed_set" {
     provide { std.sys.Host } {
         let differ: Vec<str> = []
@@ -67,6 +69,7 @@ test "js_parity_fixed_set" {
     }
 }
 
+@timeout(ms: 7200000)
 test "js_parity_corpus" {
     provide { std.sys.Host } {
         let inputs = std.sys.Env.var("EMELA_JS_PARITY_INPUTS") ?? ""
