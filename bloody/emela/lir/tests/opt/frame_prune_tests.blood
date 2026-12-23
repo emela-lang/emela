@@ -108,6 +108,9 @@ priv fn Totals.show(t: Totals, label: str) needs { std.sys.Stdio } {
 
 /// Every C codegen test program goes through the default Heap IR; the scan finds no stale frame
 /// slot in any of them.
+/// Slow in Blood (127 programs through lowering, monomorphization and the Heap IR): about 95 s
+/// alone, more under load.
+@timeout(ms: 600000)
 test "stale_frame_slots_on_the_c_corpus" {
     provide { std.sys.Host } {
         let dir = "../crates/emela-codegen-c/tests/programs"
