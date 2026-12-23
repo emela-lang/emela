@@ -543,18 +543,15 @@ test "every_core_function_monomorphizes" {
 
 /// Prints function counts and times for lowering and monomorphizing the program at
 /// `EMELA_MONO_BENCH` (a path to an `.emel` file). Not a timing test: run it by hand with
-/// `EMELA_MONO_BENCH=<file>` and the `@skip` removed, with
-/// `blood test emela.core.tests.mono.measure --release --show-output`.
-/// The Rust test is `#[ignore = "a measurement, run by hand"]`; the skip is that, not unfinished
-/// work. Without `EMELA_MONO_BENCH` the Rust body returns; here it fails, since only a run by
-/// hand reaches it and `blood lint` refuses a test that can pass without checking anything.
-@skip("a measurement, run by hand (ignored in Rust)")
+/// `EMELA_MONO_BENCH=<file> blood test emela.core.tests.mono.measure --release --show-output`.
+/// The Rust test is `#[ignore = "a measurement, run by hand"]` and returns without the variable;
+/// Blood has no ignored tests, and `blood lint` refuses a test that can pass without checking
+/// anything, so without the variable this measures `examples/hello` (and still checks that the
+/// output is monomorphic). Lowering every function of core and std takes a while.
+@timeout(ms: 180000)
 test "measure" {
     provide { std.sys.Host } {
-        let .Some(path) = std.sys.Env.var("EMELA_MONO_BENCH") else {
-            std.test.assert_msg(false, "EMELA_MONO_BENCH names the program to measure")
-            return
-        }
+        let path = std.sys.Env.var("EMELA_MONO_BENCH") ?? "../examples/hello/src/main.emel"
         // EMELA_MONO_BENCH names a readable file.
         let src = std.sys.Fs.read_text(path)?
         let all_roots: Vec<emela.core.Roots> = [.Exported, .All]
