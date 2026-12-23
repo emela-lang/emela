@@ -1,0 +1,535 @@
+/// Match exhaustiveness and redundant-arm checks.
+///
+/// Based on Maranget's usefulness ("Warnings for pattern matching", 2007): whether a vector q is
+/// useful with respect to a pattern matrix P, that is, whether some value matches q but no row of
+/// P, along with an example of such a value (a witness).
+///
+/// - Exhaustiveness: values are missing if `_` is useful against the matrix of unguarded arms.
+/// - Redundancy: arm i is redundant if its pattern is not useful against the matrix of the
+///   unguarded arms above it.
+///
+/// Independent of the syntax tree and of type inference. The input is this module's own
+/// [[emela.types.Pat]] and a [[emela.types.CtorTable]] that looks up constructor shapes from
+/// types; type inference converts to them. Field types are looked up one level at a time on each
+/// specialization, so recursive types terminate.
+namespace emela.types
+
+/// Assumes name resolution and type checking are done.
+@derive(Eq)
+pub enum Pat {
+    /// `_` and a variable `x`.
+    Wild
+    /// Literals `0` `1.5` `"a"` and constants `MAX_SIZE` (constants are passed as their values).
+    Lit(Lit)
+    /// Enum constructors and `type`. `variant` is the constructor's index in `TyShape.Enum`.
+    /// `fields` pairs a field's position in declaration order with a pattern; fields not written
+    /// are wildcards (`User(name:, ..)`). Omitting a named field without `..` is an error
+    /// (`[fn.match]`), but the type checker reports it; here it is only a wildcard.
+    Variant { variant: u64, fields: Vec<(u64, Pat)> }
+    /// Tuples `(a, b)` and `()`.
+    Tuple(Vec<Pat>)
+    /// `[x, y]` has `rest: false`; `[x, ..rest]` has `rest: true`.
+    List { prefix: Vec<Pat>, rest: bool }
+}
+
+/// A constructor pattern with all fields by position, `Rect(w, h)`.
+pub fn Pat.variant(variant: u64, move args: Vec<Pat>) -> Pat {
+    let fields: Vec<(u64, Pat)> = []
+    let i: u64 = 0
+    for p in move args {
+        fields.push((i, p))
+        i += 1
+    }
+    Pat.Variant { variant, fields }
+}
+
+/// A fixed-length list `[x, y]`.
+pub fn Pat.list(move elems: Vec<Pat>) -> Pat {
+    Pat.List { prefix: elems, rest: false }
+}
+
+/// A list of length n or more, `[x, ..rest]`.
+pub fn Pat.list_rest(move prefix: Vec<Pat>) -> Pat {
+    Pat.List { prefix, rest: true }
+}
+
+/// Literal values are infinitely many, so literals alone can never be exhaustive.
+pub enum Lit {
+    /// Wide enough for every integer type (UInt64 included) and for a negative pattern. Blood has
+    /// no `i128`; [[emela.resolve.hir.I128]] is the one that integer literals are read into.
+    Int(emela.resolve.hir.I128)
+    /// Compared by value (`0.0` and `-0.0` are equal). NaNs are equal to each other.
+    Float(f64)
+    Str(str)
+}
+
+impl Eq for Lit {
+    fn eq(a: Self, b: Self) -> bool {
+        match a {
+            .Int(x) => b is .Int(y) && x == y,
+            // Otherwise an arm with a NaN constant would never match itself and always be
+            // redundant.
+            .Float(x) => b is .Float(y) && (x == y || (x.is_nan() && y.is_nan())),
+            .Str(x) => b is .Str(y) && x == y,
+        }
+    }
+}
+
+/// The Rust `Display`: an integer in decimal, a float and a string as Rust's `{:?}` writes them.
+/// Blood's `Show` of `f64` is the shortest text that reads back as the same value, with `.0` on a
+/// whole number and an exponent below `1e-4` and from `1e16` on, which is Rust's `Debug` of `f64`.
+impl std.Show for Lit {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Int(n) => std.Show.show(n, mut s),
+            .Float(f) => s.push("$f"),
+            .Str(t) => s.push(rsfmt.debug_str(t)),
+        }
+    }
+}
+
+/// Returned by [[emela.types.CtorTable.shape]].
+pub enum TyShape<T> {
+    /// A type whose constructors cannot be enumerated (`Int`, `Float`, `String`, functions,
+    /// ...). Literals can match it, but only a wildcard makes it exhaustive.
+    Opaque
+    /// Also represents `Bool` (`True` / `False`), `Option`, and a single-constructor `type`.
+    Enum(Vec<VariantShape<T>>)
+    /// `()` has no elements.
+    Tuple(Vec<T>)
+    List(T)
+}
+
+/// `fields` holds the field types in declaration order, with type arguments instantiated.
+pub struct VariantShape<T> {
+    pub name: str
+    pub fields: Vec<T>
+    /// The module being checked does not see this variant: it belongs to an experimental feature
+    /// the module does not enable (`[intro.experimental]`). The check does not count it, so it is
+    /// never a missing value; a value of it that reaches the match is a defect (`[dyn.order]`).
+    pub hidden: bool
+}
+
+/// Implemented by type inference. `T` is its type of types (the Rust associated type `Ty`).
+pub trait CtorTable<T> {
+    fn shape(table: Self, ty: T) -> TyShape<T>;
+}
+
+pub struct Arm {
+    pub pat: Pat
+    /// Whether it has a guard.
+    pub guarded: bool
+}
+
+/// Not a `TypeError`: the checker knows no spans, so type inference turns this into diagnostics
+/// where it connects the check (`coverage.rs`).
+@derive(Eq)
+pub struct MatchCheck {
+    /// Examples of missing values; empty if exhaustive. Truncated at
+    /// [[emela.types.WITNESS_LIMIT]].
+    pub missing: Vec<Witness>
+    /// Indices of redundant arms (arms fully covered by the arms above them).
+    pub redundant: Vec<u64>
+}
+
+pub fn MatchCheck.is_exhaustive(c: MatchCheck) -> bool {
+    c.missing.is_empty()
+}
+
+pub const WITNESS_LIMIT: u64 = 64
+
+/// Displayed in the spec's pattern syntax.
+@derive(Eq)
+pub enum Witness {
+    Wild
+    Lit(Lit)
+    Variant { name: str, args: Vec<Witness> }
+    Tuple(Vec<Witness>)
+    /// With `rest`, `[_, ..]` (length `elems.len()` or more).
+    List { elems: Vec<Witness>, rest: bool }
+}
+
+/// The Rust `Display`.
+impl std.Show for Witness {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Wild => s.push("_"),
+            .Lit(lit) => std.Show.show(lit, mut s),
+            .Variant { name, args } => {
+                s.push(name)
+                if !args.is_empty() {
+                    s.push("(")
+                    comma_sep(mut s, args)
+                    s.push(")")
+                }
+            }
+            .Tuple(ws) => {
+                s.push("(")
+                comma_sep(mut s, ws)
+                // A tuple of one element is not the parenthesized element.
+                s.push(if ws.len() == 1 { ",)" } else { ")" })
+            }
+            .List { elems, rest } => {
+                s.push("[")
+                comma_sep(mut s, elems)
+                if rest {
+                    if !elems.is_empty() {
+                        s.push(", ")
+                    }
+                    s.push("..")
+                }
+                s.push("]")
+            }
+        }
+    }
+}
+
+priv fn comma_sep(mut s: str, ws: Vec<Witness>) {
+    for i in 0..ws.len() {
+        if i > 0 {
+            s.push(", ")
+        }
+        std.Show.show(ws[i], mut s)
+    }
+}
+
+/// `ty` is the type of the matched value.
+pub fn check_match<T: std.Clone, C: CtorTable<T>>(table: C, ty: T, arms: [Arm]) -> MatchCheck {
+    let pats = Pats.new()
+    let tys: Vec<T> = [ty.clone()]
+    let rows: Vec<Vec<u32>> = []
+    let redundant: Vec<u64> = []
+    for i in 0..arms.len() {
+        let pat = pats.add(arms[i].pat)
+        if useful(table, pats, rows, [pat], tys, 1).is_empty() {
+            redundant.push(i)
+        }
+        // A guarded arm does not cover the arms below it.
+        if !arms[i].guarded {
+            rows.push([pat])
+        }
+    }
+    let missing: Vec<Witness> = []
+    for ws in move useful(table, pats, rows, [WILD], tys, WITNESS_LIMIT) {
+        // A one-column witness.
+        for w in move ws {
+            missing.push(w)
+        }
+    }
+    MatchCheck { missing, redundant }
+}
+
+/// The patterns of one check, flattened so that a row names its patterns by index (the Rust
+/// rows borrow `&Pat`). Index [[emela.types.WILD]] is the wildcard that fills specialized rows.
+priv struct Pats {
+    nodes: Vec<PatNode>
+}
+
+/// A [[emela.types.Pat]] whose sub-patterns are indices into [[emela.types.Pats]].
+priv enum PatNode {
+    Wild
+    Lit(Lit)
+    Variant { variant: u64, fields: Vec<(u64, u32)> }
+    Tuple(Vec<u32>)
+    List { prefix: Vec<u32>, rest: bool }
+}
+
+/// The index of the shared wildcard in every [[emela.types.Pats]].
+priv const WILD: u32 = 0
+
+priv fn Pats.new() -> Pats {
+    Pats { nodes: [PatNode.Wild] }
+}
+
+/// Adds `p` and its sub-patterns, and returns the index of `p`.
+priv fn Pats.add(mut pats: Pats, p: Pat) -> u32 {
+    let node: PatNode = match p {
+        .Wild => .Wild,
+        .Lit(lit) => .Lit(lit.clone()),
+        .Variant { variant, fields } => {
+            let ids: Vec<(u64, u32)> = []
+            for f in fields {
+                ids.push((f.0, pats.add(f.1)))
+            }
+            .Variant { variant, fields: ids }
+        }
+        .Tuple(ps) => .Tuple(pats.add_all(ps)),
+        .List { prefix, rest } => .List { prefix: pats.add_all(prefix), rest },
+    }
+    pats.nodes.push(node)
+    (pats.nodes.len() - 1).to_u32()
+}
+
+priv fn Pats.add_all(mut pats: Pats, ps: Vec<Pat>) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for p in ps {
+        ids.push(pats.add(p))
+    }
+    ids
+}
+
+priv fn Pats.is_wild(pats: Pats, p: u32) -> bool {
+    pats.nodes[p.to_u64()] is .Wild
+}
+
+/// Constructors for splitting a column. Lists split by length; literals split into the values
+/// that appear and "everything else".
+@derive(Copy, Eq)
+priv enum Ctor {
+    Variant(u64)
+    Tuple
+    /// A list of length exactly n.
+    ListFixed(u64)
+    /// A list of length n or more. n is longer than every fixed length in the column and no
+    /// shorter than any `[.., ..]` prefix.
+    ListAtLeast(u64)
+    /// The literal of the pattern at this index.
+    Lit(u32)
+    /// All literals not in the column. Only a wildcard covers it.
+    Other
+}
+
+/// If `q` is useful against `rows`, returns examples of values that match `q` but no row of
+/// `rows`; otherwise empty. At most `limit` examples.
+priv fn useful<T: std.Clone, C: CtorTable<T>>(table: C, pats: Pats, rows: Vec<Vec<u32>>, q: [u32], tys: [T], limit: u64) -> Vec<Vec<Witness>> {
+    if q.is_empty() {
+        let found: Vec<Vec<Witness>> = []
+        if rows.is_empty() {
+            found.push([])
+        }
+        return found
+    }
+    let head = q[0]
+    let shape = CtorTable.shape(table, tys[0])
+    let column_has_ctor = false
+    let heads: Vec<u32> = []
+    for r in rows {
+        if !pats.is_wild(r[0]) {
+            column_has_ctor = true
+        }
+        heads.push(r[0])
+    }
+    heads.push(head)
+    let ctors = split_ctors(shape, pats, heads)
+
+    let out: Vec<Vec<Witness>> = []
+    let missing: Vec<Ctor> = []
+    for ctor in ctors {
+        if out.len() >= limit {
+            break
+        }
+        if !covers(pats, head, ctor) {
+            continue
+        }
+        // If q starts with `_` and no constructor pattern in the column covers this
+        // constructor, the specialized matrix equals the default matrix (rows starting with
+        // `_`), so check them together. Specializing on wildcard rows forever would not
+        // terminate on recursive types.
+        if pats.is_wild(head) && !column_covers(pats, rows, ctor) {
+            missing.push(ctor)
+            continue
+        }
+        let n = arity(shape, ctor)
+        let spec_rows: Vec<Vec<u32>> = []
+        for r in rows {
+            if covers(pats, r[0], ctor) {
+                spec_rows.push(specialize(pats, r, ctor, n))
+            }
+        }
+        let spec_q = specialize(pats, q, ctor, n)
+        let spec_tys = exhaustiveness_field_tys(shape, ctor)
+        for t in tys[1..] {
+            spec_tys.push(t.clone())
+        }
+        for ws in move useful(table, pats, spec_rows, spec_q, spec_tys, limit - out.len()) {
+            out.push(wrap(shape, pats, ctor, move ws))
+        }
+    }
+
+    if !missing.is_empty() && out.len() < limit {
+        let default_rows: Vec<Vec<u32>> = []
+        for r in rows {
+            if pats.is_wild(r[0]) {
+                default_rows.push(r[1..].to_vec())
+            }
+        }
+        for ws in move useful(table, pats, default_rows, q[1..], tys[1..], limit - out.len()) {
+            if !column_has_ctor {
+                // No constructor in the column: show just `_` rather than listing them.
+                out.push(prepend(Witness.Wild, move ws))
+            } else {
+                for ctor in missing {
+                    out.push(prepend(wild_witness(shape, pats, ctor), ws.clone()))
+                }
+            }
+        }
+    }
+    out.truncate(limit)
+    out
+}
+
+/// Whether a constructor pattern (not `_`) at the head of some row covers `ctor`.
+priv fn column_covers(pats: Pats, rows: Vec<Vec<u32>>, ctor: Ctor) -> bool {
+    for r in rows {
+        if !pats.is_wild(r[0]) && covers(pats, r[0], ctor) {
+            return true
+        }
+    }
+    false
+}
+
+/// Builds constructors that partition all values of the type, from the column's head patterns.
+priv fn split_ctors<T>(shape: TyShape<T>, pats: Pats, heads: Vec<u32>) -> Vec<Ctor> {
+    let ctors: Vec<Ctor> = []
+    match shape {
+        .Enum(variants) => {
+            for v in 0..variants.len() {
+                if !variants[v].hidden {
+                    ctors.push(.Variant(v))
+                }
+            }
+        }
+        .Tuple(_) => ctors.push(.Tuple),
+        .List(_) => {
+            // Take n longer than the longest fixed length and at least the longest `[.., ..]`
+            // prefix. Every length of n or more matches the same rows, so 0..n plus "n or more"
+            // covers everything.
+            let n: u64 = 0
+            for p in heads {
+                if pats.nodes[p.to_u64()] is .List { prefix, rest } {
+                    n = std.num.max(n, if rest { prefix.len() } else { prefix.len() + 1 })
+                }
+            }
+            for k in 0..n {
+                ctors.push(.ListFixed(k))
+            }
+            ctors.push(.ListAtLeast(n))
+        }
+        .Opaque => {
+            for p in heads {
+                if pats.nodes[p.to_u64()] is .Lit(lit) && !has_lit(pats, ctors, lit) {
+                    ctors.push(.Lit(p))
+                }
+            }
+            ctors.push(.Other)
+        }
+    }
+    ctors
+}
+
+/// Whether `ctors` (all `Ctor.Lit`) already holds a literal equal to `lit`.
+priv fn has_lit(pats: Pats, ctors: Vec<Ctor>, lit: Lit) -> bool {
+    for c in ctors {
+        if c is .Lit(p) && pats.nodes[p.to_u64()] is .Lit(other) && other == lit {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `p` covers every value of `ctor`, regardless of its contents. A type-checked pattern
+/// always matches its type, so a pattern and a constructor of different kinds do not meet here;
+/// they answer `false`.
+priv fn covers(pats: Pats, p: u32, ctor: Ctor) -> bool {
+    match pats.nodes[p.to_u64()] {
+        .Wild => true,
+        .Variant { variant, .. } => ctor is .Variant(v) && variant == v,
+        .Tuple(_) => ctor is .Tuple,
+        .List { prefix, rest } => match ctor {
+            .ListFixed(n) => if rest { prefix.len() <= n } else { prefix.len() == n },
+            .ListAtLeast(n) => rest && prefix.len() <= n,
+            _ => false,
+        },
+        .Lit(a) => ctor is .Lit(b) && pats.nodes[b.to_u64()] is .Lit(lit) && a == lit,
+    }
+}
+
+priv fn arity<T>(shape: TyShape<T>, ctor: Ctor) -> u64 {
+    match ctor {
+        .Variant(v) => if shape is .Enum(variants) { variants[v].fields.len() } else { 0 },
+        .Tuple => if shape is .Tuple(tys) { tys.len() } else { 0 },
+        .ListFixed(n) | .ListAtLeast(n) => n,
+        _ => 0,
+    }
+}
+
+/// The types of `ctor`'s fields. The Rust name is `field_tys`, which `decl/traits.rs` also uses.
+priv fn exhaustiveness_field_tys<T: std.Clone>(shape: TyShape<T>, ctor: Ctor) -> Vec<T> {
+    match ctor {
+        .Variant(v) => if shape is .Enum(variants) { variants[v].fields.clone() } else { [] },
+        .Tuple => if shape is .Tuple(tys) { tys.clone() } else { [] },
+        .ListFixed(n) | .ListAtLeast(n) => if shape is .List(elem) { Vec.filled(n, elem.clone()) } else { [] },
+        _ => [],
+    }
+}
+
+/// The row with its first column specialized by `ctor`: the head is replaced by `n` fields of
+/// `ctor`. Check `covers(row[0], ctor)` before calling.
+priv fn specialize(pats: Pats, row: [u32], ctor: Ctor, n: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(n, WILD)
+    match pats.nodes[row[0].to_u64()] {
+        .Wild | .Lit(_) => {}
+        .Variant { fields, .. } => {
+            for f in fields {
+                out[f.0] = f.1
+            }
+        }
+        .Tuple(ps) => {
+            for i in 0..std.num.min(n, ps.len()) {
+                out[i] = ps[i]
+            }
+        }
+        .List { prefix, .. } => {
+            // The remainder of `[x, ..rest]` is wildcards.
+            for i in 0..std.num.min(n, prefix.len()) {
+                out[i] = prefix[i]
+            }
+        }
+    }
+    for p in row[1..] {
+        out.push(p)
+    }
+    out
+}
+
+/// Regroups the first `arity` items of a specialized column's witness into `ctor`.
+priv fn wrap<T>(shape: TyShape<T>, pats: Pats, ctor: Ctor, move ws: Vec<Witness>) -> Vec<Witness> {
+    let n = arity(shape, ctor)
+    let args: Vec<Witness> = []
+    let rest: Vec<Witness> = []
+    for w in move ws {
+        if args.len() < n {
+            args.push(w)
+        } else {
+            rest.push(w)
+        }
+    }
+    prepend(ctor_witness(shape, pats, ctor, move args), move rest)
+}
+
+/// The witness of `ctor` with fields `args`.
+priv fn ctor_witness<T>(shape: TyShape<T>, pats: Pats, ctor: Ctor, move args: Vec<Witness>) -> Witness {
+    match ctor {
+        .Variant(v) => if shape is .Enum(variants) {
+            Witness.Variant { name: variants[v].name.clone(), args }
+        } else {
+            Witness.Wild
+        },
+        .Tuple => Witness.Tuple(args),
+        .ListFixed(_) => Witness.List { elems: args, rest: false },
+        .ListAtLeast(_) => Witness.List { elems: args, rest: true },
+        .Lit(p) => if pats.nodes[p.to_u64()] is .Lit(lit) { Witness.Lit(lit.clone()) } else { Witness.Wild },
+        .Other => Witness.Wild,
+    }
+}
+
+/// A witness of `ctor` with all fields `_` (`Rect(_, _)`, `[_, ..]`).
+priv fn wild_witness<T>(shape: TyShape<T>, pats: Pats, ctor: Ctor) -> Witness {
+    ctor_witness(shape, pats, ctor, Vec.filled(arity(shape, ctor), Witness.Wild))
+}
+
+priv fn prepend(move head: Witness, move rest: Vec<Witness>) -> Vec<Witness> {
+    let out: Vec<Witness> = [head]
+    out.append_move(move rest)
+    out
+}
