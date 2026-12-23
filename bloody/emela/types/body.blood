@@ -267,7 +267,7 @@ pub struct BodyInfer {
     /// (`BodyInfer.check_rejoins`).
     pub rejoins: Vec<Rejoin>
     /// `?T?`: the operand, where `T` is written and `T`, for the W3201 check.
-    pub named_rejoins: Vec<(emela.resolve.hir.ExprId, emela.resolve.hir.Span, emela.resolve.hir.DefId)>
+    pub named_rejoins: Vec<NamedRejoin>
     /// The call on the right side of a pipe `x |> f(a)` → the pipe expression, where its
     /// arguments are recorded (`body/effects.blood`).
     pub piped_calls: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.ExprId>
