@@ -102,8 +102,9 @@ pub fn SourceDb.is_empty(db: SourceDb) -> bool {
     db.files.is_empty()
 }
 
-/// The file with this ID (the Rust `db[id]`).
-pub fn SourceDb.file(db: SourceDb, id: FileId) -> view SourceFile from { db } {
+/// The file with this ID (the Rust `db[id]`). The ID must come from this table, which the Rust
+/// `Index` impl leaves to a panic and the contract states.
+pub fn SourceDb.file(db: SourceDb, id: FileId) -> view SourceFile from { db } requires id.raw.to_u64() < db.files.len() {
     db.files[id.raw.to_u64()]
 }
 
