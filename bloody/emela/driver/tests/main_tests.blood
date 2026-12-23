@@ -35,27 +35,9 @@ priv fn main_not_ported() -> Vec<str> {
         "parity.rs",
         "wasm_corpus.rs",
         "wasm_parity.rs",
-        "targets/backends.rs",
         "targets/c.rs",
-        "targets/suspend_parity.rs",
         "targets/wasm.rs",
         "targets/wasm_examples.rs",
-        // Not written yet (other branches).
-        "check/diagnostics/effects.rs",
-        "check/diagnostics/types.rs",
-        "check/incomplete_impl.rs",
-        "project/dependencies.rs",
-        "project/doc.rs",
-        "project/library_project.rs",
-        "runtime/run.rs",
-        "runtime/run/effects.rs",
-        "runtime/run/stdlib.rs",
-        "runtime/task.rs",
-        "runtime/test_runner.rs",
-        "runtime/trait_calls.rs",
-        "stdlib/file_system.rs",
-        "stdlib/tcp.rs",
-        "targets/http_service.rs",
     ]
 }
 
@@ -85,7 +67,13 @@ test "every_file_is_a_module" {
                 if !(entry.kind is .File) || !entry.name.ends_with(".rs") {
                     continue
                 }
-                if rel == "main.rs" || entry.name == "mod.rs" || not_ported.contains(rel) {
+                if rel == "main.rs" || entry.name == "mod.rs" {
+                    continue
+                }
+                if not_ported.contains(rel) {
+                    // A file of milestone 2 that has been ported leaves the list.
+                    let counterpart = "emela/driver/tests/${rel[..rel.len() - 3]}_tests.blood"
+                    std.test.assert_msg(!std.sys.Fs.exists(counterpart)?, "tests/$rel is ported: take it off the list")
                     continue
                 }
                 let helper: Option<str> = .None
