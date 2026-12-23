@@ -5,12 +5,15 @@
 /// `emela/cli/oracle/args_lines.txt` (words separated by spaces, `'..'` quoting a word with
 /// spaces or an empty one, `#` starting a comment line) it runs the oracle with those arguments
 /// in an empty directory, and compares its stdout, stderr and exit status with the
-/// [[emela.cli.clap.Exit]] that [[emela.cli.parse]] returns without styling. The oracle runs
+/// [[emela.cli.clap.Exit]] that [[emela.cli.parse]] returns. The oracle runs
 /// through a link named `emela`, and that path is argv[0] on both sides.
 ///
 /// Every line must end in help, a version or a usage error: a line that parses to a command is a
 /// failure (the oracle would run it), except `fmt` with `-` and another path, whose error the Rust
 /// `fmt` raises after parsing; that line is compared with [[emela.cli.fmt_stdin_conflict]].
+///
+/// Each line is compared twice: plain, and styled, with the oracle run with `CLICOLOR_FORCE=1` (which
+/// makes clap style both streams, as at a terminal) and the port with styling on both streams.
 ///
 /// With `EMELA_ORACLE_REPORT` naming a file, every difference is written there in full.
 namespace emela.cli.oracle.args_compare_tests
@@ -41,44 +44,51 @@ test "args_oracle_comparison" {
         let program = "$root/bin/emela"
         std.sys.Fs.symlink(oracle, program)?
         let cwd = "$root/work"
-        let cmds: Vec<std.sys.Command> = []
-        for words in lines {
-            let cmd = std.sys.command(program)
-            for w in words {
-                std.sys.arg(mut cmd, w)
-            }
-            std.sys.in_dir(mut cmd, cwd)
-            cmd.env = .Some(["PATH=/usr/bin:/bin", "HOME=$cwd"])
-            cmd.timeout_ns = 20_000_000_000
-            cmds.push(move cmd)
-        }
-        let outputs = std.sys.run_batch(cmds, 8)?
         let report = ""
         let differences: u64 = 0
-        for i in 0..lines.len() {
-            let args: Vec<str> = [program.clone()]
-            for w in lines[i] {
-                args.push(w.clone())
+        for styled in [false, true] {
+            let cmds: Vec<std.sys.Command> = []
+            for words in lines {
+                let cmd = std.sys.command(program)
+                for w in words {
+                    std.sys.arg(mut cmd, w)
+                }
+                std.sys.in_dir(mut cmd, cwd)
+                cmd.env = if styled {
+                    .Some(["PATH=/usr/bin:/bin", "HOME=$cwd", "CLICOLOR_FORCE=1"])
+                } else {
+                    .Some(["PATH=/usr/bin:/bin", "HOME=$cwd"])
+                }
+                cmd.timeout_ns = 20_000_000_000
+                cmds.push(move cmd)
             }
-            let expected = outputs[i].clone()
-            let expected_code: u8 = match expected.status {
-                std.sys.Exit.Code { code } => code
-                _ => 255
-            }
-            let shown = std.text.join(lines[i], " ")
-            let Option.Some(actual) = blood_exit(args) else {
-                differences += 1
-                report.push("### $shown\nparses to a command\n")
-                continue
-            }
-            if actual.stdout != expected.stdout || actual.stderr != expected.stderr || actual.code != expected_code {
-                differences += 1
-                report.push("### $shown\n--- oracle (status $expected_code)\n${expected.stdout}${expected.stderr}--- blood (status ${actual.code})\n${actual.stdout}${actual.stderr}")
+            let outputs = std.sys.run_batch(cmds, 8)?
+            let colors = emela.cli.clap.Colors { stdout: styled, stderr: styled }
+            for i in 0..lines.len() {
+                let args: Vec<str> = [program.clone()]
+                for w in lines[i] {
+                    args.push(w.clone())
+                }
+                let expected = outputs[i].clone()
+                let expected_code: u8 = match expected.status {
+                    std.sys.Exit.Code { code } => code
+                    _ => 255
+                }
+                let shown = "${std.text.join(lines[i], " ")}${if styled { "  (styled)" } else { "" }}"
+                let Option.Some(actual) = blood_exit(args, colors) else {
+                    differences += 1
+                    report.push("### $shown\nparses to a command\n")
+                    continue
+                }
+                if actual.stdout != expected.stdout || actual.stderr != expected.stderr || actual.code != expected_code {
+                    differences += 1
+                    report.push("### $shown\n--- oracle (status $expected_code)\n${expected.stdout}${expected.stderr}--- blood (status ${actual.code})\n${actual.stdout}${actual.stderr}")
+                }
             }
         }
         let report_path = std.sys.Env.var("EMELA_ORACLE_REPORT") ?? ""
         if !report_path.is_empty() {
-            std.sys.write_text(report_path, "${lines.len()} argument lines, $differences differences\n$report")?
+            std.sys.write_text(report_path, "${lines.len()} argument lines (each plain and styled), $differences differences\n$report")?
         }
         assert differences == 0
     }
@@ -86,13 +96,13 @@ test "args_oracle_comparison" {
 
 /// What the port prints and exits with for `args`, or nothing when they parse to a command (but
 /// for `fmt` with `-` among several paths, which is the conflict error).
-priv fn blood_exit(args: Vec<str>) -> Option<emela.cli.clap.Exit> {
-    match emela.cli.parse(args, emela.cli.clap.Colors.none()) {
+priv fn blood_exit(args: Vec<str>, colors: emela.cli.clap.Colors) -> Option<emela.cli.clap.Exit> {
+    match emela.cli.parse(args, colors) {
         .Exit(e) => .Some(e)
         .Run { cli, .. } => match cli.command {
             .Fmt { paths, .. } => {
                 if paths.len() > 1 && paths.contains("-") {
-                    .Some(emela.cli.fmt_stdin_conflict(emela.cli.clap.Colors.none()))
+                    .Some(emela.cli.fmt_stdin_conflict(colors))
                 } else {
                     .None
                 }
