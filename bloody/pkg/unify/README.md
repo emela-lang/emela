@@ -29,7 +29,8 @@ if !ok { t.rollback_to(s) } else { t.commit(s) }
   `t.unify_var_value(k, move v) { move x, move y => ... }` merge with a closure that may `fail`;
   on failure nothing changes and the failure propagates.
 - `t.snapshot() -> Snapshot`, `t.rollback_to(s)`, `t.commit(s)`, `t.keys_since_snapshot(s)`.
-  Snapshots nest and close innermost first; committing the outermost one drops the undo log.
+  Snapshots nest and close innermost first (`rollback_to` and `commit` state this as a
+  `requires` contract); committing the outermost one drops the undo log.
 
 ## Which root wins
 
@@ -37,4 +38,5 @@ The root a union picks is observable through `find`, so it is fixed: of two root
 rank the higher rank wins; of equal rank the second argument wins and its rank grows by one. The
 values are merged as `merge(value of a, value of b)`. This is the rule of the Rust crate `ena`
 0.14; the tests replay a random sequence of 400 operations recorded from `ena` and compare every
-root and value.
+root and value. A property test checks random operations against a naive model of the classes,
+and that a rollback restores every root and value.
