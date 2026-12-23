@@ -1,0 +1,42 @@
+/// The Rust integration tests of `emela-types` are one binary whose `main.rs` declares every file
+/// as a module (and every file of a directory of modules in its `mod.rs`), and
+/// `every_file_is_a_module` fails when one is missing, since Cargo would not build it. Blood finds
+/// `*_tests.blood` files by itself, so the same guard here keeps the port complete: every Rust
+/// test file `tests/<path>.rs` has its Blood counterpart `tests/<path>_tests.blood`
+/// (`tests/effects/sets.rs` is ported to `tests/effects/sets_tests.blood`). `main.rs`, the
+/// `mod.rs` files and `common/` hold helpers rather than tests; their Blood counterparts are
+/// `common.blood` and the `mod.blood` files, which this test does not require.
+namespace emela.types.tests.main
+
+test "every_file_is_a_module" {
+    provide { std.sys.Host } {
+        let rust = "../crates/emela-types/tests"
+        // Directories still to walk, relative to `rust` ("" is `rust` itself).
+        let dirs: Vec<str> = [""]
+        let checked: u64 = 0
+        while !dirs.is_empty() {
+            let dir = dirs.pop()?
+            for entry in std.sys.Fs.list("$rust/$dir")? {
+                let rel = if dir.is_empty() { entry.name.clone() } else { "$dir/${entry.name}" }
+                if entry.kind is .Dir {
+                    if entry.name != "snapshots" && rel != "common" {
+                        dirs.push(rel)
+                    }
+                    continue
+                }
+                if !(entry.kind is .File) || !entry.name.ends_with(".rs") {
+                    continue
+                }
+                if rel == "main.rs" || entry.name == "mod.rs" {
+                    continue
+                }
+                let module: str = rel[..rel.len() - 3].clone()
+                let ported = "emela/types/tests/${module}_tests.blood"
+                std.test.assert_msg(std.sys.Fs.exists(ported)?, "tests/$rel has no counterpart $ported")
+                checked += 1
+            }
+        }
+        // The walk found the Rust test files at all.
+        assert checked > 0
+    }
+}
