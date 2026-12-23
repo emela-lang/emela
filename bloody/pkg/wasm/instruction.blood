@@ -1,0 +1,634 @@
+namespace wasm
+
+/// One instruction of the code section, with its immediates.
+///
+/// The variants and their order follow the opcode table of the core specification for the
+/// features this package covers: the MVP, sign extension, non-trapping float-to-int conversion,
+/// multi-value, bulk memory, reference types, multi-memory and tail calls. `F32Const` and
+/// `F64Const` hold the IEEE 754 bit pattern so that every NaN payload survives a round trip.
+/// `TypedSelect` is `select` with an explicit result type list (opcode `0x1c`).
+@derive(Eq)
+pub enum Instruction {
+    Unreachable
+    Nop
+    Block(BlockType)
+    Loop(BlockType)
+    If(BlockType)
+    Else
+    End
+    Br(u32)
+    BrIf(u32)
+    BrTable(Vec<u32>, u32)
+    Return
+    Call(u32)
+    CallIndirect { type_index: u32, table_index: u32 }
+    ReturnCall(u32)
+    ReturnCallIndirect { type_index: u32, table_index: u32 }
+    Drop
+    Select
+    TypedSelect(Vec<ValType>)
+    LocalGet(u32)
+    LocalSet(u32)
+    LocalTee(u32)
+    GlobalGet(u32)
+    GlobalSet(u32)
+    TableGet(u32)
+    TableSet(u32)
+    I32Load(MemArg)
+    I64Load(MemArg)
+    F32Load(MemArg)
+    F64Load(MemArg)
+    I32Load8S(MemArg)
+    I32Load8U(MemArg)
+    I32Load16S(MemArg)
+    I32Load16U(MemArg)
+    I64Load8S(MemArg)
+    I64Load8U(MemArg)
+    I64Load16S(MemArg)
+    I64Load16U(MemArg)
+    I64Load32S(MemArg)
+    I64Load32U(MemArg)
+    I32Store(MemArg)
+    I64Store(MemArg)
+    F32Store(MemArg)
+    F64Store(MemArg)
+    I32Store8(MemArg)
+    I32Store16(MemArg)
+    I64Store8(MemArg)
+    I64Store16(MemArg)
+    I64Store32(MemArg)
+    MemorySize(u32)
+    MemoryGrow(u32)
+    I32Const(i32)
+    I64Const(i64)
+    F32Const(u32)
+    F64Const(u64)
+    I32Eqz
+    I32Eq
+    I32Ne
+    I32LtS
+    I32LtU
+    I32GtS
+    I32GtU
+    I32LeS
+    I32LeU
+    I32GeS
+    I32GeU
+    I64Eqz
+    I64Eq
+    I64Ne
+    I64LtS
+    I64LtU
+    I64GtS
+    I64GtU
+    I64LeS
+    I64LeU
+    I64GeS
+    I64GeU
+    F32Eq
+    F32Ne
+    F32Lt
+    F32Gt
+    F32Le
+    F32Ge
+    F64Eq
+    F64Ne
+    F64Lt
+    F64Gt
+    F64Le
+    F64Ge
+    I32Clz
+    I32Ctz
+    I32Popcnt
+    I32Add
+    I32Sub
+    I32Mul
+    I32DivS
+    I32DivU
+    I32RemS
+    I32RemU
+    I32And
+    I32Or
+    I32Xor
+    I32Shl
+    I32ShrS
+    I32ShrU
+    I32Rotl
+    I32Rotr
+    I64Clz
+    I64Ctz
+    I64Popcnt
+    I64Add
+    I64Sub
+    I64Mul
+    I64DivS
+    I64DivU
+    I64RemS
+    I64RemU
+    I64And
+    I64Or
+    I64Xor
+    I64Shl
+    I64ShrS
+    I64ShrU
+    I64Rotl
+    I64Rotr
+    F32Abs
+    F32Neg
+    F32Ceil
+    F32Floor
+    F32Trunc
+    F32Nearest
+    F32Sqrt
+    F32Add
+    F32Sub
+    F32Mul
+    F32Div
+    F32Min
+    F32Max
+    F32Copysign
+    F64Abs
+    F64Neg
+    F64Ceil
+    F64Floor
+    F64Trunc
+    F64Nearest
+    F64Sqrt
+    F64Add
+    F64Sub
+    F64Mul
+    F64Div
+    F64Min
+    F64Max
+    F64Copysign
+    I32WrapI64
+    I32TruncF32S
+    I32TruncF32U
+    I32TruncF64S
+    I32TruncF64U
+    I64ExtendI32S
+    I64ExtendI32U
+    I64TruncF32S
+    I64TruncF32U
+    I64TruncF64S
+    I64TruncF64U
+    F32ConvertI32S
+    F32ConvertI32U
+    F32ConvertI64S
+    F32ConvertI64U
+    F32DemoteF64
+    F64ConvertI32S
+    F64ConvertI32U
+    F64ConvertI64S
+    F64ConvertI64U
+    F64PromoteF32
+    I32ReinterpretF32
+    I64ReinterpretF64
+    F32ReinterpretI32
+    F64ReinterpretI64
+    I32Extend8S
+    I32Extend16S
+    I64Extend8S
+    I64Extend16S
+    I64Extend32S
+    RefNull(HeapType)
+    RefIsNull
+    RefFunc(u32)
+    I32TruncSatF32S
+    I32TruncSatF32U
+    I32TruncSatF64S
+    I32TruncSatF64U
+    I64TruncSatF32S
+    I64TruncSatF32U
+    I64TruncSatF64S
+    I64TruncSatF64U
+    MemoryInit { mem: u32, data_index: u32 }
+    DataDrop(u32)
+    MemoryCopy { src_mem: u32, dst_mem: u32 }
+    MemoryFill(u32)
+    TableInit { elem_index: u32, table: u32 }
+    ElemDrop(u32)
+    TableCopy { src_table: u32, dst_table: u32 }
+    TableGrow(u32)
+    TableSize(u32)
+    TableFill(u32)
+}
+
+/// Appends the encoding of `ins` to `s`, byte for byte what the matching [[wasm.Sink]] method
+/// writes.
+pub fn Sink.instruction(mut s: Sink, ins: Instruction) {
+    match ins {
+        .Unreachable => s.unreachable(),
+        .Nop => s.nop(),
+        .Block(x) => s.block(x),
+        .Loop(x) => s.loop_(x),
+        .If(x) => s.if_(x),
+        .Else => s.else_(),
+        .End => s.end(),
+        .Br(x) => s.br(x),
+        .BrIf(x) => s.br_if(x),
+        .BrTable(ls, l) => s.br_table(ls, l),
+        .Return => s.return_(),
+        .Call(x) => s.call(x),
+        .CallIndirect { type_index, table_index } => s.call_indirect(table_index, type_index),
+        .ReturnCall(x) => s.return_call(x),
+        .ReturnCallIndirect { type_index, table_index } => s.return_call_indirect(table_index, type_index),
+        .Drop => s.drop(),
+        .Select => s.select(),
+        .TypedSelect(x) => s.typed_select_multi(x),
+        .LocalGet(x) => s.local_get(x),
+        .LocalSet(x) => s.local_set(x),
+        .LocalTee(x) => s.local_tee(x),
+        .GlobalGet(x) => s.global_get(x),
+        .GlobalSet(x) => s.global_set(x),
+        .TableGet(x) => s.table_get(x),
+        .TableSet(x) => s.table_set(x),
+        .I32Load(x) => s.i32_load(x),
+        .I64Load(x) => s.i64_load(x),
+        .F32Load(x) => s.f32_load(x),
+        .F64Load(x) => s.f64_load(x),
+        .I32Load8S(x) => s.i32_load8_s(x),
+        .I32Load8U(x) => s.i32_load8_u(x),
+        .I32Load16S(x) => s.i32_load16_s(x),
+        .I32Load16U(x) => s.i32_load16_u(x),
+        .I64Load8S(x) => s.i64_load8_s(x),
+        .I64Load8U(x) => s.i64_load8_u(x),
+        .I64Load16S(x) => s.i64_load16_s(x),
+        .I64Load16U(x) => s.i64_load16_u(x),
+        .I64Load32S(x) => s.i64_load32_s(x),
+        .I64Load32U(x) => s.i64_load32_u(x),
+        .I32Store(x) => s.i32_store(x),
+        .I64Store(x) => s.i64_store(x),
+        .F32Store(x) => s.f32_store(x),
+        .F64Store(x) => s.f64_store(x),
+        .I32Store8(x) => s.i32_store8(x),
+        .I32Store16(x) => s.i32_store16(x),
+        .I64Store8(x) => s.i64_store8(x),
+        .I64Store16(x) => s.i64_store16(x),
+        .I64Store32(x) => s.i64_store32(x),
+        .MemorySize(x) => s.memory_size(x),
+        .MemoryGrow(x) => s.memory_grow(x),
+        .I32Const(x) => s.i32_const(x),
+        .I64Const(x) => s.i64_const(x),
+        .F32Const(x) => s.f32_const_bits(x),
+        .F64Const(x) => s.f64_const_bits(x),
+        .I32Eqz => s.i32_eqz(),
+        .I32Eq => s.i32_eq(),
+        .I32Ne => s.i32_ne(),
+        .I32LtS => s.i32_lt_s(),
+        .I32LtU => s.i32_lt_u(),
+        .I32GtS => s.i32_gt_s(),
+        .I32GtU => s.i32_gt_u(),
+        .I32LeS => s.i32_le_s(),
+        .I32LeU => s.i32_le_u(),
+        .I32GeS => s.i32_ge_s(),
+        .I32GeU => s.i32_ge_u(),
+        .I64Eqz => s.i64_eqz(),
+        .I64Eq => s.i64_eq(),
+        .I64Ne => s.i64_ne(),
+        .I64LtS => s.i64_lt_s(),
+        .I64LtU => s.i64_lt_u(),
+        .I64GtS => s.i64_gt_s(),
+        .I64GtU => s.i64_gt_u(),
+        .I64LeS => s.i64_le_s(),
+        .I64LeU => s.i64_le_u(),
+        .I64GeS => s.i64_ge_s(),
+        .I64GeU => s.i64_ge_u(),
+        .F32Eq => s.f32_eq(),
+        .F32Ne => s.f32_ne(),
+        .F32Lt => s.f32_lt(),
+        .F32Gt => s.f32_gt(),
+        .F32Le => s.f32_le(),
+        .F32Ge => s.f32_ge(),
+        .F64Eq => s.f64_eq(),
+        .F64Ne => s.f64_ne(),
+        .F64Lt => s.f64_lt(),
+        .F64Gt => s.f64_gt(),
+        .F64Le => s.f64_le(),
+        .F64Ge => s.f64_ge(),
+        .I32Clz => s.i32_clz(),
+        .I32Ctz => s.i32_ctz(),
+        .I32Popcnt => s.i32_popcnt(),
+        .I32Add => s.i32_add(),
+        .I32Sub => s.i32_sub(),
+        .I32Mul => s.i32_mul(),
+        .I32DivS => s.i32_div_s(),
+        .I32DivU => s.i32_div_u(),
+        .I32RemS => s.i32_rem_s(),
+        .I32RemU => s.i32_rem_u(),
+        .I32And => s.i32_and(),
+        .I32Or => s.i32_or(),
+        .I32Xor => s.i32_xor(),
+        .I32Shl => s.i32_shl(),
+        .I32ShrS => s.i32_shr_s(),
+        .I32ShrU => s.i32_shr_u(),
+        .I32Rotl => s.i32_rotl(),
+        .I32Rotr => s.i32_rotr(),
+        .I64Clz => s.i64_clz(),
+        .I64Ctz => s.i64_ctz(),
+        .I64Popcnt => s.i64_popcnt(),
+        .I64Add => s.i64_add(),
+        .I64Sub => s.i64_sub(),
+        .I64Mul => s.i64_mul(),
+        .I64DivS => s.i64_div_s(),
+        .I64DivU => s.i64_div_u(),
+        .I64RemS => s.i64_rem_s(),
+        .I64RemU => s.i64_rem_u(),
+        .I64And => s.i64_and(),
+        .I64Or => s.i64_or(),
+        .I64Xor => s.i64_xor(),
+        .I64Shl => s.i64_shl(),
+        .I64ShrS => s.i64_shr_s(),
+        .I64ShrU => s.i64_shr_u(),
+        .I64Rotl => s.i64_rotl(),
+        .I64Rotr => s.i64_rotr(),
+        .F32Abs => s.f32_abs(),
+        .F32Neg => s.f32_neg(),
+        .F32Ceil => s.f32_ceil(),
+        .F32Floor => s.f32_floor(),
+        .F32Trunc => s.f32_trunc(),
+        .F32Nearest => s.f32_nearest(),
+        .F32Sqrt => s.f32_sqrt(),
+        .F32Add => s.f32_add(),
+        .F32Sub => s.f32_sub(),
+        .F32Mul => s.f32_mul(),
+        .F32Div => s.f32_div(),
+        .F32Min => s.f32_min(),
+        .F32Max => s.f32_max(),
+        .F32Copysign => s.f32_copysign(),
+        .F64Abs => s.f64_abs(),
+        .F64Neg => s.f64_neg(),
+        .F64Ceil => s.f64_ceil(),
+        .F64Floor => s.f64_floor(),
+        .F64Trunc => s.f64_trunc(),
+        .F64Nearest => s.f64_nearest(),
+        .F64Sqrt => s.f64_sqrt(),
+        .F64Add => s.f64_add(),
+        .F64Sub => s.f64_sub(),
+        .F64Mul => s.f64_mul(),
+        .F64Div => s.f64_div(),
+        .F64Min => s.f64_min(),
+        .F64Max => s.f64_max(),
+        .F64Copysign => s.f64_copysign(),
+        .I32WrapI64 => s.i32_wrap_i64(),
+        .I32TruncF32S => s.i32_trunc_f32_s(),
+        .I32TruncF32U => s.i32_trunc_f32_u(),
+        .I32TruncF64S => s.i32_trunc_f64_s(),
+        .I32TruncF64U => s.i32_trunc_f64_u(),
+        .I64ExtendI32S => s.i64_extend_i32_s(),
+        .I64ExtendI32U => s.i64_extend_i32_u(),
+        .I64TruncF32S => s.i64_trunc_f32_s(),
+        .I64TruncF32U => s.i64_trunc_f32_u(),
+        .I64TruncF64S => s.i64_trunc_f64_s(),
+        .I64TruncF64U => s.i64_trunc_f64_u(),
+        .F32ConvertI32S => s.f32_convert_i32_s(),
+        .F32ConvertI32U => s.f32_convert_i32_u(),
+        .F32ConvertI64S => s.f32_convert_i64_s(),
+        .F32ConvertI64U => s.f32_convert_i64_u(),
+        .F32DemoteF64 => s.f32_demote_f64(),
+        .F64ConvertI32S => s.f64_convert_i32_s(),
+        .F64ConvertI32U => s.f64_convert_i32_u(),
+        .F64ConvertI64S => s.f64_convert_i64_s(),
+        .F64ConvertI64U => s.f64_convert_i64_u(),
+        .F64PromoteF32 => s.f64_promote_f32(),
+        .I32ReinterpretF32 => s.i32_reinterpret_f32(),
+        .I64ReinterpretF64 => s.i64_reinterpret_f64(),
+        .F32ReinterpretI32 => s.f32_reinterpret_i32(),
+        .F64ReinterpretI64 => s.f64_reinterpret_i64(),
+        .I32Extend8S => s.i32_extend8_s(),
+        .I32Extend16S => s.i32_extend16_s(),
+        .I64Extend8S => s.i64_extend8_s(),
+        .I64Extend16S => s.i64_extend16_s(),
+        .I64Extend32S => s.i64_extend32_s(),
+        .RefNull(x) => s.ref_null(x),
+        .RefIsNull => s.ref_is_null(),
+        .RefFunc(x) => s.ref_func(x),
+        .I32TruncSatF32S => s.i32_trunc_sat_f32_s(),
+        .I32TruncSatF32U => s.i32_trunc_sat_f32_u(),
+        .I32TruncSatF64S => s.i32_trunc_sat_f64_s(),
+        .I32TruncSatF64U => s.i32_trunc_sat_f64_u(),
+        .I64TruncSatF32S => s.i64_trunc_sat_f32_s(),
+        .I64TruncSatF32U => s.i64_trunc_sat_f32_u(),
+        .I64TruncSatF64S => s.i64_trunc_sat_f64_s(),
+        .I64TruncSatF64U => s.i64_trunc_sat_f64_u(),
+        .MemoryInit { mem, data_index } => s.memory_init(mem, data_index),
+        .DataDrop(x) => s.data_drop(x),
+        .MemoryCopy { src_mem, dst_mem } => s.memory_copy(dst_mem, src_mem),
+        .MemoryFill(x) => s.memory_fill(x),
+        .TableInit { elem_index, table } => s.table_init(table, elem_index),
+        .ElemDrop(x) => s.elem_drop(x),
+        .TableCopy { src_table, dst_table } => s.table_copy(dst_table, src_table),
+        .TableGrow(x) => s.table_grow(x),
+        .TableSize(x) => s.table_size(x),
+        .TableFill(x) => s.table_fill(x),
+    }
+}
+
+/// The instruction's mnemonic in the text format (`i32.add`, `br_table`, `select`).
+pub fn Instruction.name(ins: Instruction) -> str {
+    match ins {
+        .Unreachable => "unreachable",
+        .Nop => "nop",
+        .Block(_) => "block",
+        .Loop(_) => "loop",
+        .If(_) => "if",
+        .Else => "else",
+        .End => "end",
+        .Br(_) => "br",
+        .BrIf(_) => "br_if",
+        .BrTable(_, _) => "br_table",
+        .Return => "return",
+        .Call(_) => "call",
+        .CallIndirect { .. } => "call_indirect",
+        .ReturnCall(_) => "return_call",
+        .ReturnCallIndirect { .. } => "return_call_indirect",
+        .Drop => "drop",
+        .Select => "select",
+        .TypedSelect(_) => "select",
+        .LocalGet(_) => "local.get",
+        .LocalSet(_) => "local.set",
+        .LocalTee(_) => "local.tee",
+        .GlobalGet(_) => "global.get",
+        .GlobalSet(_) => "global.set",
+        .TableGet(_) => "table.get",
+        .TableSet(_) => "table.set",
+        .I32Load(_) => "i32.load",
+        .I64Load(_) => "i64.load",
+        .F32Load(_) => "f32.load",
+        .F64Load(_) => "f64.load",
+        .I32Load8S(_) => "i32.load8_s",
+        .I32Load8U(_) => "i32.load8_u",
+        .I32Load16S(_) => "i32.load16_s",
+        .I32Load16U(_) => "i32.load16_u",
+        .I64Load8S(_) => "i64.load8_s",
+        .I64Load8U(_) => "i64.load8_u",
+        .I64Load16S(_) => "i64.load16_s",
+        .I64Load16U(_) => "i64.load16_u",
+        .I64Load32S(_) => "i64.load32_s",
+        .I64Load32U(_) => "i64.load32_u",
+        .I32Store(_) => "i32.store",
+        .I64Store(_) => "i64.store",
+        .F32Store(_) => "f32.store",
+        .F64Store(_) => "f64.store",
+        .I32Store8(_) => "i32.store8",
+        .I32Store16(_) => "i32.store16",
+        .I64Store8(_) => "i64.store8",
+        .I64Store16(_) => "i64.store16",
+        .I64Store32(_) => "i64.store32",
+        .MemorySize(_) => "memory.size",
+        .MemoryGrow(_) => "memory.grow",
+        .I32Const(_) => "i32.const",
+        .I64Const(_) => "i64.const",
+        .F32Const(_) => "f32.const",
+        .F64Const(_) => "f64.const",
+        .I32Eqz => "i32.eqz",
+        .I32Eq => "i32.eq",
+        .I32Ne => "i32.ne",
+        .I32LtS => "i32.lt_s",
+        .I32LtU => "i32.lt_u",
+        .I32GtS => "i32.gt_s",
+        .I32GtU => "i32.gt_u",
+        .I32LeS => "i32.le_s",
+        .I32LeU => "i32.le_u",
+        .I32GeS => "i32.ge_s",
+        .I32GeU => "i32.ge_u",
+        .I64Eqz => "i64.eqz",
+        .I64Eq => "i64.eq",
+        .I64Ne => "i64.ne",
+        .I64LtS => "i64.lt_s",
+        .I64LtU => "i64.lt_u",
+        .I64GtS => "i64.gt_s",
+        .I64GtU => "i64.gt_u",
+        .I64LeS => "i64.le_s",
+        .I64LeU => "i64.le_u",
+        .I64GeS => "i64.ge_s",
+        .I64GeU => "i64.ge_u",
+        .F32Eq => "f32.eq",
+        .F32Ne => "f32.ne",
+        .F32Lt => "f32.lt",
+        .F32Gt => "f32.gt",
+        .F32Le => "f32.le",
+        .F32Ge => "f32.ge",
+        .F64Eq => "f64.eq",
+        .F64Ne => "f64.ne",
+        .F64Lt => "f64.lt",
+        .F64Gt => "f64.gt",
+        .F64Le => "f64.le",
+        .F64Ge => "f64.ge",
+        .I32Clz => "i32.clz",
+        .I32Ctz => "i32.ctz",
+        .I32Popcnt => "i32.popcnt",
+        .I32Add => "i32.add",
+        .I32Sub => "i32.sub",
+        .I32Mul => "i32.mul",
+        .I32DivS => "i32.div_s",
+        .I32DivU => "i32.div_u",
+        .I32RemS => "i32.rem_s",
+        .I32RemU => "i32.rem_u",
+        .I32And => "i32.and",
+        .I32Or => "i32.or",
+        .I32Xor => "i32.xor",
+        .I32Shl => "i32.shl",
+        .I32ShrS => "i32.shr_s",
+        .I32ShrU => "i32.shr_u",
+        .I32Rotl => "i32.rotl",
+        .I32Rotr => "i32.rotr",
+        .I64Clz => "i64.clz",
+        .I64Ctz => "i64.ctz",
+        .I64Popcnt => "i64.popcnt",
+        .I64Add => "i64.add",
+        .I64Sub => "i64.sub",
+        .I64Mul => "i64.mul",
+        .I64DivS => "i64.div_s",
+        .I64DivU => "i64.div_u",
+        .I64RemS => "i64.rem_s",
+        .I64RemU => "i64.rem_u",
+        .I64And => "i64.and",
+        .I64Or => "i64.or",
+        .I64Xor => "i64.xor",
+        .I64Shl => "i64.shl",
+        .I64ShrS => "i64.shr_s",
+        .I64ShrU => "i64.shr_u",
+        .I64Rotl => "i64.rotl",
+        .I64Rotr => "i64.rotr",
+        .F32Abs => "f32.abs",
+        .F32Neg => "f32.neg",
+        .F32Ceil => "f32.ceil",
+        .F32Floor => "f32.floor",
+        .F32Trunc => "f32.trunc",
+        .F32Nearest => "f32.nearest",
+        .F32Sqrt => "f32.sqrt",
+        .F32Add => "f32.add",
+        .F32Sub => "f32.sub",
+        .F32Mul => "f32.mul",
+        .F32Div => "f32.div",
+        .F32Min => "f32.min",
+        .F32Max => "f32.max",
+        .F32Copysign => "f32.copysign",
+        .F64Abs => "f64.abs",
+        .F64Neg => "f64.neg",
+        .F64Ceil => "f64.ceil",
+        .F64Floor => "f64.floor",
+        .F64Trunc => "f64.trunc",
+        .F64Nearest => "f64.nearest",
+        .F64Sqrt => "f64.sqrt",
+        .F64Add => "f64.add",
+        .F64Sub => "f64.sub",
+        .F64Mul => "f64.mul",
+        .F64Div => "f64.div",
+        .F64Min => "f64.min",
+        .F64Max => "f64.max",
+        .F64Copysign => "f64.copysign",
+        .I32WrapI64 => "i32.wrap_i64",
+        .I32TruncF32S => "i32.trunc_f32_s",
+        .I32TruncF32U => "i32.trunc_f32_u",
+        .I32TruncF64S => "i32.trunc_f64_s",
+        .I32TruncF64U => "i32.trunc_f64_u",
+        .I64ExtendI32S => "i64.extend_i32_s",
+        .I64ExtendI32U => "i64.extend_i32_u",
+        .I64TruncF32S => "i64.trunc_f32_s",
+        .I64TruncF32U => "i64.trunc_f32_u",
+        .I64TruncF64S => "i64.trunc_f64_s",
+        .I64TruncF64U => "i64.trunc_f64_u",
+        .F32ConvertI32S => "f32.convert_i32_s",
+        .F32ConvertI32U => "f32.convert_i32_u",
+        .F32ConvertI64S => "f32.convert_i64_s",
+        .F32ConvertI64U => "f32.convert_i64_u",
+        .F32DemoteF64 => "f32.demote_f64",
+        .F64ConvertI32S => "f64.convert_i32_s",
+        .F64ConvertI32U => "f64.convert_i32_u",
+        .F64ConvertI64S => "f64.convert_i64_s",
+        .F64ConvertI64U => "f64.convert_i64_u",
+        .F64PromoteF32 => "f64.promote_f32",
+        .I32ReinterpretF32 => "i32.reinterpret_f32",
+        .I64ReinterpretF64 => "i64.reinterpret_f64",
+        .F32ReinterpretI32 => "f32.reinterpret_i32",
+        .F64ReinterpretI64 => "f64.reinterpret_i64",
+        .I32Extend8S => "i32.extend8_s",
+        .I32Extend16S => "i32.extend16_s",
+        .I64Extend8S => "i64.extend8_s",
+        .I64Extend16S => "i64.extend16_s",
+        .I64Extend32S => "i64.extend32_s",
+        .RefNull(_) => "ref.null",
+        .RefIsNull => "ref.is_null",
+        .RefFunc(_) => "ref.func",
+        .I32TruncSatF32S => "i32.trunc_sat_f32_s",
+        .I32TruncSatF32U => "i32.trunc_sat_f32_u",
+        .I32TruncSatF64S => "i32.trunc_sat_f64_s",
+        .I32TruncSatF64U => "i32.trunc_sat_f64_u",
+        .I64TruncSatF32S => "i64.trunc_sat_f32_s",
+        .I64TruncSatF32U => "i64.trunc_sat_f32_u",
+        .I64TruncSatF64S => "i64.trunc_sat_f64_s",
+        .I64TruncSatF64U => "i64.trunc_sat_f64_u",
+        .MemoryInit { .. } => "memory.init",
+        .DataDrop(_) => "data.drop",
+        .MemoryCopy { .. } => "memory.copy",
+        .MemoryFill(_) => "memory.fill",
+        .TableInit { .. } => "table.init",
+        .ElemDrop(_) => "elem.drop",
+        .TableCopy { .. } => "table.copy",
+        .TableGrow(_) => "table.grow",
+        .TableSize(_) => "table.size",
+        .TableFill(_) => "table.fill",
+    }
+}

@@ -1,0 +1,1162 @@
+namespace wasm
+
+/// A byte buffer that instructions are appended to, in their binary encoding.
+///
+/// Every method appends one instruction exactly as `wasm-encoder`'s `InstructionSink` does:
+/// the opcode, then each immediate as an LEB128 number of minimal length. A [[wasm.Function]]
+/// keeps its body in a sink, and a sink of its own is useful to assemble a piece of code
+/// before splicing it into a body with [[wasm.Function.raw]].
+pub struct Sink {
+    pub bytes: std.bytes.Bytes
+}
+
+/// An empty sink.
+pub fn Sink.new() -> Sink {
+    Sink { bytes: std.bytes.Bytes.new() }
+}
+
+/// The number of bytes written so far.
+pub fn Sink.len(s: Sink) -> u64 {
+    s.bytes.len()
+}
+
+/// The bytes written so far.
+pub fn Sink.view_of(s: Sink) -> [u8] {
+    s.bytes.view_of()
+}
+
+/// Appends already-encoded bytes verbatim.
+pub fn Sink.raw(mut s: Sink, bytes: [u8]) {
+    s.bytes.push_bytes(bytes)
+}
+
+/// Consumes the sink and returns its bytes.
+pub fn Sink.finish(move s: Sink) -> Vec<u8> {
+    match s {
+        Sink { bytes } => bytes.into_vec(),
+    }
+}
+
+/// Appends `select` with one explicit result type (opcode `0x1c`).
+pub fn Sink.typed_select(mut s: Sink, ty: ValType) {
+    s.bytes.push_byte(0x1c)
+    leb.push_u32(mut s.bytes, 1)
+    ty.encode(mut s.bytes)
+}
+
+/// Appends `f32.const` with the bit pattern of `x`.
+pub fn Sink.f32_const(mut s: Sink, x: f32) {
+    s.f32_const_bits(std.f32.to_bits(x))
+}
+
+/// Appends `f64.const` with the bit pattern of `x`.
+pub fn Sink.f64_const(mut s: Sink, x: f64) {
+    s.f64_const_bits(std.f64.to_bits(x))
+}
+
+/// Appends `unreachable`.
+pub fn Sink.unreachable(mut s: Sink) {
+    s.bytes.push_byte(0x00)
+}
+
+/// Appends `nop`.
+pub fn Sink.nop(mut s: Sink) {
+    s.bytes.push_byte(0x01)
+}
+
+/// Appends `block` with block type `ty`.
+pub fn Sink.block(mut s: Sink, ty: BlockType) {
+    s.bytes.push_byte(0x02)
+    ty.encode(mut s.bytes)
+}
+
+/// Appends `loop` with block type `ty`.
+pub fn Sink.loop_(mut s: Sink, ty: BlockType) {
+    s.bytes.push_byte(0x03)
+    ty.encode(mut s.bytes)
+}
+
+/// Appends `if` with block type `ty`.
+pub fn Sink.if_(mut s: Sink, ty: BlockType) {
+    s.bytes.push_byte(0x04)
+    ty.encode(mut s.bytes)
+}
+
+/// Appends `else`.
+pub fn Sink.else_(mut s: Sink) {
+    s.bytes.push_byte(0x05)
+}
+
+/// Appends `end`.
+pub fn Sink.end(mut s: Sink) {
+    s.bytes.push_byte(0x0b)
+}
+
+/// Appends `br` with a label depth.
+pub fn Sink.br(mut s: Sink, depth: u32) {
+    s.bytes.push_byte(0x0c)
+    leb.push_u32(mut s.bytes, depth)
+}
+
+/// Appends `br_if` with a label depth.
+pub fn Sink.br_if(mut s: Sink, depth: u32) {
+    s.bytes.push_byte(0x0d)
+    leb.push_u32(mut s.bytes, depth)
+}
+
+/// Appends `br_table` with the label depths `targets` and the depth `default`.
+pub fn Sink.br_table(mut s: Sink, targets: [u32], default: u32) {
+    s.bytes.push_byte(0x0e)
+    leb.push_u32(mut s.bytes, targets.len().to_u32())
+    for t in targets {
+        leb.push_u32(mut s.bytes, t)
+    }
+    leb.push_u32(mut s.bytes, default)
+}
+
+/// Appends `return`.
+pub fn Sink.return_(mut s: Sink) {
+    s.bytes.push_byte(0x0f)
+}
+
+/// Appends `call` with a function index.
+pub fn Sink.call(mut s: Sink, function: u32) {
+    s.bytes.push_byte(0x10)
+    leb.push_u32(mut s.bytes, function)
+}
+
+/// Appends `call_indirect` through table `table_index` with the signature `type_index`. The
+/// parameters are in `wasm-encoder`'s order; the encoding puts the type index first.
+pub fn Sink.call_indirect(mut s: Sink, table_index: u32, type_index: u32) {
+    s.bytes.push_byte(0x11)
+    leb.push_u32(mut s.bytes, type_index)
+    leb.push_u32(mut s.bytes, table_index)
+}
+
+/// Appends `return_call` with a function index.
+pub fn Sink.return_call(mut s: Sink, function: u32) {
+    s.bytes.push_byte(0x12)
+    leb.push_u32(mut s.bytes, function)
+}
+
+/// Appends `return_call_indirect` through table `table_index` with the signature `type_index`. The
+/// parameters are in `wasm-encoder`'s order; the encoding puts the type index first.
+pub fn Sink.return_call_indirect(mut s: Sink, table_index: u32, type_index: u32) {
+    s.bytes.push_byte(0x13)
+    leb.push_u32(mut s.bytes, type_index)
+    leb.push_u32(mut s.bytes, table_index)
+}
+
+/// Appends `drop`.
+pub fn Sink.drop(mut s: Sink) {
+    s.bytes.push_byte(0x1a)
+}
+
+/// Appends `select`.
+pub fn Sink.select(mut s: Sink) {
+    s.bytes.push_byte(0x1b)
+}
+
+/// Appends `select` with the explicit result types `tys` (opcode `0x1c`).
+pub fn Sink.typed_select_multi(mut s: Sink, tys: [ValType]) {
+    s.bytes.push_byte(0x1c)
+    leb.push_u32(mut s.bytes, tys.len().to_u32())
+    for ty in tys {
+        ty.encode(mut s.bytes)
+    }
+}
+
+/// Appends `local.get` with a local index.
+pub fn Sink.local_get(mut s: Sink, local: u32) {
+    s.bytes.push_byte(0x20)
+    leb.push_u32(mut s.bytes, local)
+}
+
+/// Appends `local.set` with a local index.
+pub fn Sink.local_set(mut s: Sink, local: u32) {
+    s.bytes.push_byte(0x21)
+    leb.push_u32(mut s.bytes, local)
+}
+
+/// Appends `local.tee` with a local index.
+pub fn Sink.local_tee(mut s: Sink, local: u32) {
+    s.bytes.push_byte(0x22)
+    leb.push_u32(mut s.bytes, local)
+}
+
+/// Appends `global.get` with a global index.
+pub fn Sink.global_get(mut s: Sink, global: u32) {
+    s.bytes.push_byte(0x23)
+    leb.push_u32(mut s.bytes, global)
+}
+
+/// Appends `global.set` with a global index.
+pub fn Sink.global_set(mut s: Sink, global: u32) {
+    s.bytes.push_byte(0x24)
+    leb.push_u32(mut s.bytes, global)
+}
+
+/// Appends `table.get` with a table index.
+pub fn Sink.table_get(mut s: Sink, table: u32) {
+    s.bytes.push_byte(0x25)
+    leb.push_u32(mut s.bytes, table)
+}
+
+/// Appends `table.set` with a table index.
+pub fn Sink.table_set(mut s: Sink, table: u32) {
+    s.bytes.push_byte(0x26)
+    leb.push_u32(mut s.bytes, table)
+}
+
+/// Appends `i32.load`.
+pub fn Sink.i32_load(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x28)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.load`.
+pub fn Sink.i64_load(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x29)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `f32.load`.
+pub fn Sink.f32_load(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x2a)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `f64.load`.
+pub fn Sink.f64_load(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x2b)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i32.load8_s`.
+pub fn Sink.i32_load8_s(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x2c)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i32.load8_u`.
+pub fn Sink.i32_load8_u(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x2d)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i32.load16_s`.
+pub fn Sink.i32_load16_s(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x2e)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i32.load16_u`.
+pub fn Sink.i32_load16_u(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x2f)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.load8_s`.
+pub fn Sink.i64_load8_s(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x30)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.load8_u`.
+pub fn Sink.i64_load8_u(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x31)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.load16_s`.
+pub fn Sink.i64_load16_s(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x32)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.load16_u`.
+pub fn Sink.i64_load16_u(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x33)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.load32_s`.
+pub fn Sink.i64_load32_s(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x34)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.load32_u`.
+pub fn Sink.i64_load32_u(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x35)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i32.store`.
+pub fn Sink.i32_store(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x36)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.store`.
+pub fn Sink.i64_store(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x37)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `f32.store`.
+pub fn Sink.f32_store(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x38)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `f64.store`.
+pub fn Sink.f64_store(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x39)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i32.store8`.
+pub fn Sink.i32_store8(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x3a)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i32.store16`.
+pub fn Sink.i32_store16(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x3b)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.store8`.
+pub fn Sink.i64_store8(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x3c)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.store16`.
+pub fn Sink.i64_store16(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x3d)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `i64.store32`.
+pub fn Sink.i64_store32(mut s: Sink, memarg: MemArg) {
+    s.bytes.push_byte(0x3e)
+    memarg.encode(mut s.bytes)
+}
+
+/// Appends `memory.size` with a memory index.
+pub fn Sink.memory_size(mut s: Sink, memory: u32) {
+    s.bytes.push_byte(0x3f)
+    leb.push_u32(mut s.bytes, memory)
+}
+
+/// Appends `memory.grow` with a memory index.
+pub fn Sink.memory_grow(mut s: Sink, memory: u32) {
+    s.bytes.push_byte(0x40)
+    leb.push_u32(mut s.bytes, memory)
+}
+
+/// Appends `i32.const`.
+pub fn Sink.i32_const(mut s: Sink, x: i32) {
+    s.bytes.push_byte(0x41)
+    leb.push_i32(mut s.bytes, x)
+}
+
+/// Appends `i64.const`.
+pub fn Sink.i64_const(mut s: Sink, x: i64) {
+    s.bytes.push_byte(0x42)
+    leb.push_i64(mut s.bytes, x)
+}
+
+/// Appends `f32.const` with the IEEE 754 bit pattern `bits`.
+pub fn Sink.f32_const_bits(mut s: Sink, bits: u32) {
+    s.bytes.push_byte(0x43)
+    s.bytes.push_u32_le(bits)
+}
+
+/// Appends `f64.const` with the IEEE 754 bit pattern `bits`.
+pub fn Sink.f64_const_bits(mut s: Sink, bits: u64) {
+    s.bytes.push_byte(0x44)
+    s.bytes.push_u64_le(bits)
+}
+
+/// Appends `i32.eqz`.
+pub fn Sink.i32_eqz(mut s: Sink) {
+    s.bytes.push_byte(0x45)
+}
+
+/// Appends `i32.eq`.
+pub fn Sink.i32_eq(mut s: Sink) {
+    s.bytes.push_byte(0x46)
+}
+
+/// Appends `i32.ne`.
+pub fn Sink.i32_ne(mut s: Sink) {
+    s.bytes.push_byte(0x47)
+}
+
+/// Appends `i32.lt_s`.
+pub fn Sink.i32_lt_s(mut s: Sink) {
+    s.bytes.push_byte(0x48)
+}
+
+/// Appends `i32.lt_u`.
+pub fn Sink.i32_lt_u(mut s: Sink) {
+    s.bytes.push_byte(0x49)
+}
+
+/// Appends `i32.gt_s`.
+pub fn Sink.i32_gt_s(mut s: Sink) {
+    s.bytes.push_byte(0x4a)
+}
+
+/// Appends `i32.gt_u`.
+pub fn Sink.i32_gt_u(mut s: Sink) {
+    s.bytes.push_byte(0x4b)
+}
+
+/// Appends `i32.le_s`.
+pub fn Sink.i32_le_s(mut s: Sink) {
+    s.bytes.push_byte(0x4c)
+}
+
+/// Appends `i32.le_u`.
+pub fn Sink.i32_le_u(mut s: Sink) {
+    s.bytes.push_byte(0x4d)
+}
+
+/// Appends `i32.ge_s`.
+pub fn Sink.i32_ge_s(mut s: Sink) {
+    s.bytes.push_byte(0x4e)
+}
+
+/// Appends `i32.ge_u`.
+pub fn Sink.i32_ge_u(mut s: Sink) {
+    s.bytes.push_byte(0x4f)
+}
+
+/// Appends `i64.eqz`.
+pub fn Sink.i64_eqz(mut s: Sink) {
+    s.bytes.push_byte(0x50)
+}
+
+/// Appends `i64.eq`.
+pub fn Sink.i64_eq(mut s: Sink) {
+    s.bytes.push_byte(0x51)
+}
+
+/// Appends `i64.ne`.
+pub fn Sink.i64_ne(mut s: Sink) {
+    s.bytes.push_byte(0x52)
+}
+
+/// Appends `i64.lt_s`.
+pub fn Sink.i64_lt_s(mut s: Sink) {
+    s.bytes.push_byte(0x53)
+}
+
+/// Appends `i64.lt_u`.
+pub fn Sink.i64_lt_u(mut s: Sink) {
+    s.bytes.push_byte(0x54)
+}
+
+/// Appends `i64.gt_s`.
+pub fn Sink.i64_gt_s(mut s: Sink) {
+    s.bytes.push_byte(0x55)
+}
+
+/// Appends `i64.gt_u`.
+pub fn Sink.i64_gt_u(mut s: Sink) {
+    s.bytes.push_byte(0x56)
+}
+
+/// Appends `i64.le_s`.
+pub fn Sink.i64_le_s(mut s: Sink) {
+    s.bytes.push_byte(0x57)
+}
+
+/// Appends `i64.le_u`.
+pub fn Sink.i64_le_u(mut s: Sink) {
+    s.bytes.push_byte(0x58)
+}
+
+/// Appends `i64.ge_s`.
+pub fn Sink.i64_ge_s(mut s: Sink) {
+    s.bytes.push_byte(0x59)
+}
+
+/// Appends `i64.ge_u`.
+pub fn Sink.i64_ge_u(mut s: Sink) {
+    s.bytes.push_byte(0x5a)
+}
+
+/// Appends `f32.eq`.
+pub fn Sink.f32_eq(mut s: Sink) {
+    s.bytes.push_byte(0x5b)
+}
+
+/// Appends `f32.ne`.
+pub fn Sink.f32_ne(mut s: Sink) {
+    s.bytes.push_byte(0x5c)
+}
+
+/// Appends `f32.lt`.
+pub fn Sink.f32_lt(mut s: Sink) {
+    s.bytes.push_byte(0x5d)
+}
+
+/// Appends `f32.gt`.
+pub fn Sink.f32_gt(mut s: Sink) {
+    s.bytes.push_byte(0x5e)
+}
+
+/// Appends `f32.le`.
+pub fn Sink.f32_le(mut s: Sink) {
+    s.bytes.push_byte(0x5f)
+}
+
+/// Appends `f32.ge`.
+pub fn Sink.f32_ge(mut s: Sink) {
+    s.bytes.push_byte(0x60)
+}
+
+/// Appends `f64.eq`.
+pub fn Sink.f64_eq(mut s: Sink) {
+    s.bytes.push_byte(0x61)
+}
+
+/// Appends `f64.ne`.
+pub fn Sink.f64_ne(mut s: Sink) {
+    s.bytes.push_byte(0x62)
+}
+
+/// Appends `f64.lt`.
+pub fn Sink.f64_lt(mut s: Sink) {
+    s.bytes.push_byte(0x63)
+}
+
+/// Appends `f64.gt`.
+pub fn Sink.f64_gt(mut s: Sink) {
+    s.bytes.push_byte(0x64)
+}
+
+/// Appends `f64.le`.
+pub fn Sink.f64_le(mut s: Sink) {
+    s.bytes.push_byte(0x65)
+}
+
+/// Appends `f64.ge`.
+pub fn Sink.f64_ge(mut s: Sink) {
+    s.bytes.push_byte(0x66)
+}
+
+/// Appends `i32.clz`.
+pub fn Sink.i32_clz(mut s: Sink) {
+    s.bytes.push_byte(0x67)
+}
+
+/// Appends `i32.ctz`.
+pub fn Sink.i32_ctz(mut s: Sink) {
+    s.bytes.push_byte(0x68)
+}
+
+/// Appends `i32.popcnt`.
+pub fn Sink.i32_popcnt(mut s: Sink) {
+    s.bytes.push_byte(0x69)
+}
+
+/// Appends `i32.add`.
+pub fn Sink.i32_add(mut s: Sink) {
+    s.bytes.push_byte(0x6a)
+}
+
+/// Appends `i32.sub`.
+pub fn Sink.i32_sub(mut s: Sink) {
+    s.bytes.push_byte(0x6b)
+}
+
+/// Appends `i32.mul`.
+pub fn Sink.i32_mul(mut s: Sink) {
+    s.bytes.push_byte(0x6c)
+}
+
+/// Appends `i32.div_s`.
+pub fn Sink.i32_div_s(mut s: Sink) {
+    s.bytes.push_byte(0x6d)
+}
+
+/// Appends `i32.div_u`.
+pub fn Sink.i32_div_u(mut s: Sink) {
+    s.bytes.push_byte(0x6e)
+}
+
+/// Appends `i32.rem_s`.
+pub fn Sink.i32_rem_s(mut s: Sink) {
+    s.bytes.push_byte(0x6f)
+}
+
+/// Appends `i32.rem_u`.
+pub fn Sink.i32_rem_u(mut s: Sink) {
+    s.bytes.push_byte(0x70)
+}
+
+/// Appends `i32.and`.
+pub fn Sink.i32_and(mut s: Sink) {
+    s.bytes.push_byte(0x71)
+}
+
+/// Appends `i32.or`.
+pub fn Sink.i32_or(mut s: Sink) {
+    s.bytes.push_byte(0x72)
+}
+
+/// Appends `i32.xor`.
+pub fn Sink.i32_xor(mut s: Sink) {
+    s.bytes.push_byte(0x73)
+}
+
+/// Appends `i32.shl`.
+pub fn Sink.i32_shl(mut s: Sink) {
+    s.bytes.push_byte(0x74)
+}
+
+/// Appends `i32.shr_s`.
+pub fn Sink.i32_shr_s(mut s: Sink) {
+    s.bytes.push_byte(0x75)
+}
+
+/// Appends `i32.shr_u`.
+pub fn Sink.i32_shr_u(mut s: Sink) {
+    s.bytes.push_byte(0x76)
+}
+
+/// Appends `i32.rotl`.
+pub fn Sink.i32_rotl(mut s: Sink) {
+    s.bytes.push_byte(0x77)
+}
+
+/// Appends `i32.rotr`.
+pub fn Sink.i32_rotr(mut s: Sink) {
+    s.bytes.push_byte(0x78)
+}
+
+/// Appends `i64.clz`.
+pub fn Sink.i64_clz(mut s: Sink) {
+    s.bytes.push_byte(0x79)
+}
+
+/// Appends `i64.ctz`.
+pub fn Sink.i64_ctz(mut s: Sink) {
+    s.bytes.push_byte(0x7a)
+}
+
+/// Appends `i64.popcnt`.
+pub fn Sink.i64_popcnt(mut s: Sink) {
+    s.bytes.push_byte(0x7b)
+}
+
+/// Appends `i64.add`.
+pub fn Sink.i64_add(mut s: Sink) {
+    s.bytes.push_byte(0x7c)
+}
+
+/// Appends `i64.sub`.
+pub fn Sink.i64_sub(mut s: Sink) {
+    s.bytes.push_byte(0x7d)
+}
+
+/// Appends `i64.mul`.
+pub fn Sink.i64_mul(mut s: Sink) {
+    s.bytes.push_byte(0x7e)
+}
+
+/// Appends `i64.div_s`.
+pub fn Sink.i64_div_s(mut s: Sink) {
+    s.bytes.push_byte(0x7f)
+}
+
+/// Appends `i64.div_u`.
+pub fn Sink.i64_div_u(mut s: Sink) {
+    s.bytes.push_byte(0x80)
+}
+
+/// Appends `i64.rem_s`.
+pub fn Sink.i64_rem_s(mut s: Sink) {
+    s.bytes.push_byte(0x81)
+}
+
+/// Appends `i64.rem_u`.
+pub fn Sink.i64_rem_u(mut s: Sink) {
+    s.bytes.push_byte(0x82)
+}
+
+/// Appends `i64.and`.
+pub fn Sink.i64_and(mut s: Sink) {
+    s.bytes.push_byte(0x83)
+}
+
+/// Appends `i64.or`.
+pub fn Sink.i64_or(mut s: Sink) {
+    s.bytes.push_byte(0x84)
+}
+
+/// Appends `i64.xor`.
+pub fn Sink.i64_xor(mut s: Sink) {
+    s.bytes.push_byte(0x85)
+}
+
+/// Appends `i64.shl`.
+pub fn Sink.i64_shl(mut s: Sink) {
+    s.bytes.push_byte(0x86)
+}
+
+/// Appends `i64.shr_s`.
+pub fn Sink.i64_shr_s(mut s: Sink) {
+    s.bytes.push_byte(0x87)
+}
+
+/// Appends `i64.shr_u`.
+pub fn Sink.i64_shr_u(mut s: Sink) {
+    s.bytes.push_byte(0x88)
+}
+
+/// Appends `i64.rotl`.
+pub fn Sink.i64_rotl(mut s: Sink) {
+    s.bytes.push_byte(0x89)
+}
+
+/// Appends `i64.rotr`.
+pub fn Sink.i64_rotr(mut s: Sink) {
+    s.bytes.push_byte(0x8a)
+}
+
+/// Appends `f32.abs`.
+pub fn Sink.f32_abs(mut s: Sink) {
+    s.bytes.push_byte(0x8b)
+}
+
+/// Appends `f32.neg`.
+pub fn Sink.f32_neg(mut s: Sink) {
+    s.bytes.push_byte(0x8c)
+}
+
+/// Appends `f32.ceil`.
+pub fn Sink.f32_ceil(mut s: Sink) {
+    s.bytes.push_byte(0x8d)
+}
+
+/// Appends `f32.floor`.
+pub fn Sink.f32_floor(mut s: Sink) {
+    s.bytes.push_byte(0x8e)
+}
+
+/// Appends `f32.trunc`.
+pub fn Sink.f32_trunc(mut s: Sink) {
+    s.bytes.push_byte(0x8f)
+}
+
+/// Appends `f32.nearest`.
+pub fn Sink.f32_nearest(mut s: Sink) {
+    s.bytes.push_byte(0x90)
+}
+
+/// Appends `f32.sqrt`.
+pub fn Sink.f32_sqrt(mut s: Sink) {
+    s.bytes.push_byte(0x91)
+}
+
+/// Appends `f32.add`.
+pub fn Sink.f32_add(mut s: Sink) {
+    s.bytes.push_byte(0x92)
+}
+
+/// Appends `f32.sub`.
+pub fn Sink.f32_sub(mut s: Sink) {
+    s.bytes.push_byte(0x93)
+}
+
+/// Appends `f32.mul`.
+pub fn Sink.f32_mul(mut s: Sink) {
+    s.bytes.push_byte(0x94)
+}
+
+/// Appends `f32.div`.
+pub fn Sink.f32_div(mut s: Sink) {
+    s.bytes.push_byte(0x95)
+}
+
+/// Appends `f32.min`.
+pub fn Sink.f32_min(mut s: Sink) {
+    s.bytes.push_byte(0x96)
+}
+
+/// Appends `f32.max`.
+pub fn Sink.f32_max(mut s: Sink) {
+    s.bytes.push_byte(0x97)
+}
+
+/// Appends `f32.copysign`.
+pub fn Sink.f32_copysign(mut s: Sink) {
+    s.bytes.push_byte(0x98)
+}
+
+/// Appends `f64.abs`.
+pub fn Sink.f64_abs(mut s: Sink) {
+    s.bytes.push_byte(0x99)
+}
+
+/// Appends `f64.neg`.
+pub fn Sink.f64_neg(mut s: Sink) {
+    s.bytes.push_byte(0x9a)
+}
+
+/// Appends `f64.ceil`.
+pub fn Sink.f64_ceil(mut s: Sink) {
+    s.bytes.push_byte(0x9b)
+}
+
+/// Appends `f64.floor`.
+pub fn Sink.f64_floor(mut s: Sink) {
+    s.bytes.push_byte(0x9c)
+}
+
+/// Appends `f64.trunc`.
+pub fn Sink.f64_trunc(mut s: Sink) {
+    s.bytes.push_byte(0x9d)
+}
+
+/// Appends `f64.nearest`.
+pub fn Sink.f64_nearest(mut s: Sink) {
+    s.bytes.push_byte(0x9e)
+}
+
+/// Appends `f64.sqrt`.
+pub fn Sink.f64_sqrt(mut s: Sink) {
+    s.bytes.push_byte(0x9f)
+}
+
+/// Appends `f64.add`.
+pub fn Sink.f64_add(mut s: Sink) {
+    s.bytes.push_byte(0xa0)
+}
+
+/// Appends `f64.sub`.
+pub fn Sink.f64_sub(mut s: Sink) {
+    s.bytes.push_byte(0xa1)
+}
+
+/// Appends `f64.mul`.
+pub fn Sink.f64_mul(mut s: Sink) {
+    s.bytes.push_byte(0xa2)
+}
+
+/// Appends `f64.div`.
+pub fn Sink.f64_div(mut s: Sink) {
+    s.bytes.push_byte(0xa3)
+}
+
+/// Appends `f64.min`.
+pub fn Sink.f64_min(mut s: Sink) {
+    s.bytes.push_byte(0xa4)
+}
+
+/// Appends `f64.max`.
+pub fn Sink.f64_max(mut s: Sink) {
+    s.bytes.push_byte(0xa5)
+}
+
+/// Appends `f64.copysign`.
+pub fn Sink.f64_copysign(mut s: Sink) {
+    s.bytes.push_byte(0xa6)
+}
+
+/// Appends `i32.wrap_i64`.
+pub fn Sink.i32_wrap_i64(mut s: Sink) {
+    s.bytes.push_byte(0xa7)
+}
+
+/// Appends `i32.trunc_f32_s`.
+pub fn Sink.i32_trunc_f32_s(mut s: Sink) {
+    s.bytes.push_byte(0xa8)
+}
+
+/// Appends `i32.trunc_f32_u`.
+pub fn Sink.i32_trunc_f32_u(mut s: Sink) {
+    s.bytes.push_byte(0xa9)
+}
+
+/// Appends `i32.trunc_f64_s`.
+pub fn Sink.i32_trunc_f64_s(mut s: Sink) {
+    s.bytes.push_byte(0xaa)
+}
+
+/// Appends `i32.trunc_f64_u`.
+pub fn Sink.i32_trunc_f64_u(mut s: Sink) {
+    s.bytes.push_byte(0xab)
+}
+
+/// Appends `i64.extend_i32_s`.
+pub fn Sink.i64_extend_i32_s(mut s: Sink) {
+    s.bytes.push_byte(0xac)
+}
+
+/// Appends `i64.extend_i32_u`.
+pub fn Sink.i64_extend_i32_u(mut s: Sink) {
+    s.bytes.push_byte(0xad)
+}
+
+/// Appends `i64.trunc_f32_s`.
+pub fn Sink.i64_trunc_f32_s(mut s: Sink) {
+    s.bytes.push_byte(0xae)
+}
+
+/// Appends `i64.trunc_f32_u`.
+pub fn Sink.i64_trunc_f32_u(mut s: Sink) {
+    s.bytes.push_byte(0xaf)
+}
+
+/// Appends `i64.trunc_f64_s`.
+pub fn Sink.i64_trunc_f64_s(mut s: Sink) {
+    s.bytes.push_byte(0xb0)
+}
+
+/// Appends `i64.trunc_f64_u`.
+pub fn Sink.i64_trunc_f64_u(mut s: Sink) {
+    s.bytes.push_byte(0xb1)
+}
+
+/// Appends `f32.convert_i32_s`.
+pub fn Sink.f32_convert_i32_s(mut s: Sink) {
+    s.bytes.push_byte(0xb2)
+}
+
+/// Appends `f32.convert_i32_u`.
+pub fn Sink.f32_convert_i32_u(mut s: Sink) {
+    s.bytes.push_byte(0xb3)
+}
+
+/// Appends `f32.convert_i64_s`.
+pub fn Sink.f32_convert_i64_s(mut s: Sink) {
+    s.bytes.push_byte(0xb4)
+}
+
+/// Appends `f32.convert_i64_u`.
+pub fn Sink.f32_convert_i64_u(mut s: Sink) {
+    s.bytes.push_byte(0xb5)
+}
+
+/// Appends `f32.demote_f64`.
+pub fn Sink.f32_demote_f64(mut s: Sink) {
+    s.bytes.push_byte(0xb6)
+}
+
+/// Appends `f64.convert_i32_s`.
+pub fn Sink.f64_convert_i32_s(mut s: Sink) {
+    s.bytes.push_byte(0xb7)
+}
+
+/// Appends `f64.convert_i32_u`.
+pub fn Sink.f64_convert_i32_u(mut s: Sink) {
+    s.bytes.push_byte(0xb8)
+}
+
+/// Appends `f64.convert_i64_s`.
+pub fn Sink.f64_convert_i64_s(mut s: Sink) {
+    s.bytes.push_byte(0xb9)
+}
+
+/// Appends `f64.convert_i64_u`.
+pub fn Sink.f64_convert_i64_u(mut s: Sink) {
+    s.bytes.push_byte(0xba)
+}
+
+/// Appends `f64.promote_f32`.
+pub fn Sink.f64_promote_f32(mut s: Sink) {
+    s.bytes.push_byte(0xbb)
+}
+
+/// Appends `i32.reinterpret_f32`.
+pub fn Sink.i32_reinterpret_f32(mut s: Sink) {
+    s.bytes.push_byte(0xbc)
+}
+
+/// Appends `i64.reinterpret_f64`.
+pub fn Sink.i64_reinterpret_f64(mut s: Sink) {
+    s.bytes.push_byte(0xbd)
+}
+
+/// Appends `f32.reinterpret_i32`.
+pub fn Sink.f32_reinterpret_i32(mut s: Sink) {
+    s.bytes.push_byte(0xbe)
+}
+
+/// Appends `f64.reinterpret_i64`.
+pub fn Sink.f64_reinterpret_i64(mut s: Sink) {
+    s.bytes.push_byte(0xbf)
+}
+
+/// Appends `i32.extend8_s`.
+pub fn Sink.i32_extend8_s(mut s: Sink) {
+    s.bytes.push_byte(0xc0)
+}
+
+/// Appends `i32.extend16_s`.
+pub fn Sink.i32_extend16_s(mut s: Sink) {
+    s.bytes.push_byte(0xc1)
+}
+
+/// Appends `i64.extend8_s`.
+pub fn Sink.i64_extend8_s(mut s: Sink) {
+    s.bytes.push_byte(0xc2)
+}
+
+/// Appends `i64.extend16_s`.
+pub fn Sink.i64_extend16_s(mut s: Sink) {
+    s.bytes.push_byte(0xc3)
+}
+
+/// Appends `i64.extend32_s`.
+pub fn Sink.i64_extend32_s(mut s: Sink) {
+    s.bytes.push_byte(0xc4)
+}
+
+/// Appends `ref.null` of heap type `ty`.
+pub fn Sink.ref_null(mut s: Sink, ty: HeapType) {
+    s.bytes.push_byte(0xd0)
+    ty.encode(mut s.bytes)
+}
+
+/// Appends `ref.is_null`.
+pub fn Sink.ref_is_null(mut s: Sink) {
+    s.bytes.push_byte(0xd1)
+}
+
+/// Appends `ref.func` with a function index.
+pub fn Sink.ref_func(mut s: Sink, function: u32) {
+    s.bytes.push_byte(0xd2)
+    leb.push_u32(mut s.bytes, function)
+}
+
+/// Appends `i32.trunc_sat_f32_s`.
+pub fn Sink.i32_trunc_sat_f32_s(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 0)
+}
+
+/// Appends `i32.trunc_sat_f32_u`.
+pub fn Sink.i32_trunc_sat_f32_u(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 1)
+}
+
+/// Appends `i32.trunc_sat_f64_s`.
+pub fn Sink.i32_trunc_sat_f64_s(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 2)
+}
+
+/// Appends `i32.trunc_sat_f64_u`.
+pub fn Sink.i32_trunc_sat_f64_u(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 3)
+}
+
+/// Appends `i64.trunc_sat_f32_s`.
+pub fn Sink.i64_trunc_sat_f32_s(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 4)
+}
+
+/// Appends `i64.trunc_sat_f32_u`.
+pub fn Sink.i64_trunc_sat_f32_u(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 5)
+}
+
+/// Appends `i64.trunc_sat_f64_s`.
+pub fn Sink.i64_trunc_sat_f64_s(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 6)
+}
+
+/// Appends `i64.trunc_sat_f64_u`.
+pub fn Sink.i64_trunc_sat_f64_u(mut s: Sink) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 7)
+}
+
+/// Appends `memory.init` of memory `mem` from data segment `data_index`.
+pub fn Sink.memory_init(mut s: Sink, mem: u32, data_index: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 8)
+    leb.push_u32(mut s.bytes, data_index)
+    leb.push_u32(mut s.bytes, mem)
+}
+
+/// Appends `data.drop` with a data segment index.
+pub fn Sink.data_drop(mut s: Sink, segment: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 9)
+    leb.push_u32(mut s.bytes, segment)
+}
+
+/// Appends `memory.copy` from memory `src_mem` to memory `dst_mem`.
+pub fn Sink.memory_copy(mut s: Sink, dst_mem: u32, src_mem: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 10)
+    leb.push_u32(mut s.bytes, dst_mem)
+    leb.push_u32(mut s.bytes, src_mem)
+}
+
+/// Appends `memory.fill` with a memory index.
+pub fn Sink.memory_fill(mut s: Sink, memory: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 11)
+    leb.push_u32(mut s.bytes, memory)
+}
+
+/// Appends `table.init` of table `table` from element segment `elem_index`.
+pub fn Sink.table_init(mut s: Sink, table: u32, elem_index: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 12)
+    leb.push_u32(mut s.bytes, elem_index)
+    leb.push_u32(mut s.bytes, table)
+}
+
+/// Appends `elem.drop` with an element segment index.
+pub fn Sink.elem_drop(mut s: Sink, segment: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 13)
+    leb.push_u32(mut s.bytes, segment)
+}
+
+/// Appends `table.copy` from table `src_table` to table `dst_table`.
+pub fn Sink.table_copy(mut s: Sink, dst_table: u32, src_table: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 14)
+    leb.push_u32(mut s.bytes, dst_table)
+    leb.push_u32(mut s.bytes, src_table)
+}
+
+/// Appends `table.grow` with a table index.
+pub fn Sink.table_grow(mut s: Sink, table: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 15)
+    leb.push_u32(mut s.bytes, table)
+}
+
+/// Appends `table.size` with a table index.
+pub fn Sink.table_size(mut s: Sink, table: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 16)
+    leb.push_u32(mut s.bytes, table)
+}
+
+/// Appends `table.fill` with a table index.
+pub fn Sink.table_fill(mut s: Sink, table: u32) {
+    s.bytes.push_byte(0xfc)
+    leb.push_u32(mut s.bytes, 17)
+    leb.push_u32(mut s.bytes, table)
+}

@@ -1,0 +1,5 @@
+/// WebAssembly binary encoder, reader and validator.
+Package {
+    name: "wasm"
+    caps: []
+}
