@@ -59,11 +59,7 @@ pub fn format_with_width(src: str, width: u64) -> str fails { FormatError } {
     let root = parse.syntax()
     let printer = emela.fmt.printer.Printer.new(t, root, width)
     let doc = printer.root(t, root)
-    let remaining = printer.remaining_comments()
-    if remaining != 0 {
-        fail FormatError.Internal("$remaining comment(s) were not printed")
-    }
-    let rendered = printer.render(doc, width)
+    let rendered = printer.finish(doc, width)?
     let out = finish(rendered)
     verify(t, root, out)?
     out

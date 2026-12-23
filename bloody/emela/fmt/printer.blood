@@ -84,7 +84,9 @@ pub enum Edge {
     AfterTrailing
 }
 
-pub struct Printer {
+/// It is `linear`, because it holds the [[emela.fmt.comments.Comments]]: a printing job ends with
+/// [[emela.fmt.printer.Printer.finish]].
+pub linear struct Printer {
     pub arena: pretty.Arena<Lay>
     pub comments: emela.fmt.comments.Comments
     pub width: u64
@@ -113,8 +115,12 @@ pub fn Printer.reach(mut p: Printer, edge: Edge) {
     }
 }
 
-pub fn Printer.remaining_comments(p: Printer) -> u64 {
-    p.comments.remaining()
+/// Ends the printing job: fails when a comment was not printed, and otherwise renders `doc` at
+/// `width`.
+pub fn Printer.finish(move p: Printer, doc: pretty.Doc, width: u64) -> str fails { emela.fmt.FormatError } {
+    let Printer { arena, comments, width: _, edge: _ } = p
+    comments.finish()?
+    pretty.render(mut arena, doc, width)
 }
 
 // Building documents
@@ -382,10 +388,6 @@ pub fn has_comment(items: [emela.fmt.comments.Leading]) -> bool {
 }
 
 // Measuring
-
-pub fn Printer.render(mut p: Printer, doc: pretty.Doc, width: u64) -> str {
-    pretty.render(mut p.arena, doc, width)
-}
 
 /// `.None` if the document contains a forced newline.
 pub fn Printer.flat_width(mut p: Printer, doc: pretty.Doc) -> Option<u64> {

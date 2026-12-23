@@ -20,7 +20,10 @@ pub enum Leading {
 }
 
 /// The comments of a tree, keyed by the start offset of the token they attach to.
-pub struct Comments {
+///
+/// It is `linear`: printing ends with [[emela.fmt.comments.Comments.finish]], which fails when a
+/// comment was never printed, so a printing job cannot skip that check.
+pub linear struct Comments {
     priv leading: Map<u32, Vec<Leading>>
     priv trailing: Map<u32, Vec<str>>
     /// Items after the last token attach to this position.
@@ -106,20 +109,23 @@ pub fn Comments.take_trailing(mut c: Comments, t: cst.Tree, token: emela.syntax.
     c.trailing.remove(token.text_range(t).start) ?? []
 }
 
-/// Checked to be zero after printing, so no comment is silently dropped.
-pub fn Comments.remaining(c: Comments) -> u64 {
+/// Ends printing. Fails when a comment was not printed, so no comment is silently dropped.
+pub fn Comments.finish(move c: Comments) fails { emela.fmt.FormatError } {
+    let Comments { leading, trailing, eof: _ } = c
     let n: u64 = 0
-    for items in c.leading.values_view() {
+    for items in leading.values_view() {
         for l in items {
             if l is .Comment(_) {
                 n += 1
             }
         }
     }
-    for list in c.trailing.values_view() {
+    for list in trailing.values_view() {
         n += list.len()
     }
-    n
+    if n != 0 {
+        fail emela.fmt.FormatError.Internal("$n comment(s) were not printed")
+    }
 }
 
 /// Whether a comment sits outside every block and arm list. Blocks print the newline after
