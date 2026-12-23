@@ -110,6 +110,7 @@ pub enum Cached {
     U64(u64)
     Effect(Fact<emela.core.opt.analysis.effect.EffectSummaries>)
     CallGraph(Fact<emela.core.opt.analysis.callgraph.CallGraph>)
+    Ranges(Fact<emela.core.opt.analysis.ranges.ModuleRanges>)
     /// The output of `uses`: the reads of each local.
     Uses(Fact<Map<emela.core.Local, u32>>)
 }
@@ -157,6 +158,16 @@ impl CacheValue for Fact<emela.core.opt.analysis.callgraph.CallGraph> {
     fn from_cached(c: Cached) -> Option<Self> {
         match c {
             .CallGraph(v) => .Some(v.clone())
+            _ => .None
+        }
+    }
+}
+
+impl CacheValue for Fact<emela.core.opt.analysis.ranges.ModuleRanges> {
+    fn into_cached(move v: Self) -> Cached { .Ranges(v) }
+    fn from_cached(c: Cached) -> Option<Self> {
+        match c {
+            .Ranges(v) => .Some(v.clone())
             _ => .None
         }
     }
@@ -226,4 +237,37 @@ pub fn Cache.invalidate(mut c: Cache, id: AnalysisId) {
 pub fn Cache.invalidate_all(mut c: Cache) {
     c.generation += 1
     c.entries.clear()
+}
+
+/// The `Analysis` side of `uses` (the Rust `Uses` and `analyze` of `src/opt/analysis/uses.rs`).
+/// It lives here, beside [[emela.core.opt.analysis.Fact]], while the counts themselves are in
+/// `analysis/uses.blood`.
+namespace emela.core.opt.analysis.uses
+
+/// The use-count analysis.
+@derive(Copy)
+pub struct Uses {}
+
+/// The identity of the analysis in a cache and in deopt reports.
+pub const Uses.ID: emela.core.opt.analysis.AnalysisId = emela.core.opt.analysis.AnalysisId.Uses
+
+impl emela.core.opt.analysis.Analysis<emela.core.opt.analysis.Fact<Map<emela.core.Local, u32>>> for Uses {
+    /// The reads of every local of the module.
+    ///
+    /// A `Local` is bound at most once in the whole module, so the per-function maps of
+    /// `of_module` cannot collide: merging them into one map is the same as walking every body
+    /// into one map. There is no expression this analysis cannot count, so the result is always
+    /// `Known`.
+    fn analyze(a: Self, m: emela.core.Module) -> emela.core.opt.analysis.Fact<Map<emela.core.Local, u32>> {
+        analyze(m)
+    }
+}
+
+/// The use counts of `m`.
+pub fn analyze(m: emela.core.Module) -> emela.core.opt.analysis.Fact<Map<emela.core.Local, u32>> {
+    let counts: Map<emela.core.Local, u32> = Map.new()
+    for function in m.functions {
+        count_reads(function.body, mut counts)
+    }
+    .Known(counts)
 }
