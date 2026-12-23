@@ -1,0 +1,118 @@
+/// The design note's two-operation probe on a real program, at both LIR stages
+/// (`tests/analysis/reach_program.rs`).
+///
+/// A handler with `ping` and `pong` where only `ping` is performed, and `SystemConsole` where
+/// only `print_line` is used. The unused operations must be `referenced` but not `called`, and
+/// the hosts they alone call must not be reachable. This is the discrepancy the WASM backend had
+/// between the Flow-IR walk used for imports and the Heap-IR walk used for body pruning.
+namespace emela.lir.tests.analysis.reach_program
+
+priv const PROGRAM: str = """
+    import Std.Console.{Console, SystemConsole}
+
+    effect Ping {
+      fn ping() -> Int
+      fn pong() -> Int
+    }
+
+    handler Pinging: Ping {
+      fn ping() { 1 }
+      fn pong() { 2 }
+    }
+
+    fn main() {
+      with SystemConsole {
+        console = use Console
+        console.print_line("start")
+        with Pinging {
+          n = (use Ping).ping()
+          console.print_line("#{n}")
+        }
+      }
+    }
+
+    """
+
+priv fn lowered() -> emela.lir.Module needs { std.r#test.Asserts } {
+    let core = match emela.core.tests.support.try_lower([("main.emel", PROGRAM)], .Exported) {
+        .Ok(core) => core
+        .Err(e) => {
+            // Lowering failed.
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    match emela.lir.from_core(core) {
+        .Ok(m) => m
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // from_core failed.
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+priv fn named(m: emela.lir.Module, name: str) -> emela.lir.FnId needs { std.r#test.Asserts } {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "no function `$name`")
+    emela.lir.FnId.from_index(0)
+}
+
+/// The Core effect named `name`.
+priv fn effect(m: emela.lir.Module, name: str) -> emela.core.EffectId needs { std.r#test.Asserts } {
+    for i in 0..m.core.effects.len() {
+        if m.core.effects[i].name == name {
+            return emela.core.EffectId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "the $name effect")
+    emela.core.EffectId.from_index(0)
+}
+
+test "only_the_performed_operation_runs_on_the_flow_ir" {
+    let m = lowered()
+    let main = named(m, "main")
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+    let console = effect(m, "Std.Console.Console")
+    let ping = effect(m, "Ping")
+    assert reach.performed().contains((console, 0))
+    assert !reach.performed().contains((console, 1))
+    assert reach.performed().contains((ping, 0))
+    assert !reach.performed().contains((ping, 1))
+}
+
+test "the_unused_operations_are_referenced_but_not_called_on_the_heap_ir" {
+    let m = lowered()
+    emela.lir.to_heap(mut m)
+    let main = named(m, "main")
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, [main])
+
+    // Only `print_line` is used, so only the first closure of each handler runs. The other is
+    // built (the handler record names it) but never performed.
+    let pairs: Vec<(str, str)> = [
+        ("Pinging$$closure0", "Pinging$$closure1"),
+        ("Std.Console.SystemConsole$$closure0", "Std.Console.SystemConsole$$closure1"),
+    ]
+    for (called, referenced) in pairs {
+        let called = named(m, called)
+        let referenced = named(m, referenced)
+        std.r#test.assert_msg(reach.is_called(called), "`${m.functions[called.index()].name}` runs")
+        assert reach.is_referenced(referenced)
+        std.r#test.assert_msg(!reach.is_called(referenced), "`${m.functions[referenced.index()].name}` is built but never performed")
+    }
+
+    // The host called by the unused operation is not reachable, while the one its sibling calls
+    // is. Imports and bodies therefore read the same set.
+    let log = named(m, "Std.Console.console_log")
+    let error = named(m, "Std.Console.console_error")
+    assert reach.externals().contains(log)
+    assert !reach.externals().contains(error)
+}
