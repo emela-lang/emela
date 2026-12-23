@@ -46,45 +46,45 @@ pub fn DefId.index(id: DefId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn DefId.from_index(i: u64) -> DefId {
-    DefId { raw: i.to_u32() }
+    DefId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn LocalId.index(id: LocalId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn LocalId.from_index(i: u64) -> LocalId {
-    LocalId { raw: i.to_u32() }
+    LocalId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn ExprId.index(id: ExprId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn ExprId.from_index(i: u64) -> ExprId {
-    ExprId { raw: i.to_u32() }
+    ExprId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn PatId.index(id: PatId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn PatId.from_index(i: u64) -> PatId {
-    PatId { raw: i.to_u32() }
+    PatId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn TypeId.index(id: TypeId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn TypeId.from_index(i: u64) -> TypeId {
-    TypeId { raw: i.to_u32() }
+    TypeId { raw: std.arena.narrow_u32(i) }
 }
 
 /// Hashes as the Rust `Idx` does: its raw `u32`.
