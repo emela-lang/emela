@@ -1,0 +1,685 @@
+/// Formatter tests (the port of `tests/format.rs`). Snapshots the output for `test_data/*.emel`
+/// and checks, for every input:
+///
+/// - idempotence: `format(format(x)) == format(x)`
+/// - meaning is preserved: the tokens match, ignoring trivia, trailing commas and newlines at
+///   block edges
+/// - no comment is dropped: the comment texts match
+///
+/// Line breaking depends on the width, so the properties are checked at several widths.
+namespace emela.fmt.tests
+
+priv const CRATE: str = "../crates/emela-fmt"
+
+priv const WIDTHS: [u64; 8] = [100, 80, 60, 40, 30, 20, 10, 1]
+
+/// A test input: its file name and its text.
+pub struct Input {
+    pub name: str
+    pub src: str
+}
+
+/// The `.emel` files of `test_data`, sorted by name.
+pub fn inputs() -> Vec<Input> needs { std.sys.Fs, std.r#test.Asserts } {
+    let dir = "$CRATE/test_data"
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => []
+    }
+    for e in entries {
+        if e.name.ends_with(".emel") {
+            names.push(e.name.clone())
+        }
+    }
+    names.sort()
+    assert names.len() > 0
+    let out: Vec<Input> = []
+    for name in names {
+        out.push(Input { name: name.clone(), src: read_file("$dir/$name") })
+    }
+    out
+}
+
+pub fn read_file(path: str) -> str needs { std.sys.Fs, std.r#test.Asserts } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => {
+            std.r#test.fail_msg("cannot read $path")
+            ""
+        }
+        std.Malformed { .. } => {
+            std.r#test.fail_msg("$path is not UTF-8")
+            ""
+        }
+    }
+}
+
+/// Formats `src` at `width`, failing the test if it is refused.
+pub fn format_ok(label: str, src: str, width: u64) -> str needs { std.r#test.Asserts } {
+    match (try emela.fmt.format_with_width(src, width)) {
+        .Ok(out) => out,
+        .Err(e) => {
+            std.r#test.fail_msg("cannot format $label (width $width): $e")
+            ""
+        }
+    }
+}
+
+priv fn check(name: str, src: str, width: u64) -> str needs { std.r#test.Asserts } {
+    let out = format_ok(name, src, width)
+    let again = format_ok("$name formatted", out, width)
+    std.r#test.assert_eq_str("$name (width $width) is not idempotent", again, out)
+    let before = emela.syntax.parse(src)
+    let after = emela.syntax.parse(out)
+    std.r#test.assert_msg(
+        emela.fmt.normalized_tokens(before.tree, before.syntax()) == emela.fmt.normalized_tokens(after.tree, after.syntax()),
+        "$name (width $width) changed the tokens",
+    )
+    std.r#test.assert_msg(
+        emela.fmt.comment_texts(before.tree, before.syntax()) == emela.fmt.comment_texts(after.tree, after.syntax()),
+        "$name (width $width) changed the comments",
+    )
+    out
+}
+
+test "snapshots" {
+    provide { std.sys.Host } {
+        for input in inputs() {
+            let out = check(input.name, input.src, 100)
+            snapshot.check("$CRATE/tests/snapshots/format__snapshots@${input.name}.snap", out)
+        }
+    }
+}
+
+test "narrow_snapshots" {
+    provide { std.sys.Host } {
+        let all = inputs()
+        for name in ["long.emel", "comments.emel", "decls.emel", "postfix_match.emel", "handler_init_args.emel"] {
+            for input in all {
+                if input.name == name {
+                    let out = check(name, input.src, 40)
+                    snapshot.check("$CRATE/tests/snapshots/format__${name}_40.snap", out)
+                }
+            }
+        }
+    }
+}
+
+test "すべての幅で冪等で意味を変えない" {
+    provide { std.sys.Host } {
+        for input in inputs() {
+            for width in WIDTHS {
+                check(input.name, input.src, width)
+            }
+        }
+    }
+}
+
+/// A guard written after `if` (W1401) is rewritten as `where`, the `->` of the arms are aligned
+/// after the rewrite, and the output has no W1401 (`[fmt.block]`, `[fmt.io]`).
+test "guard_after_if_is_rewritten_as_where" {
+    let src = "fn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) if x > 0 -> x\n    _                -> 0\n  }\n}\n"
+    let out = format_ok("src", src, 100)
+    std.r#test.assert_eq_str("out", out, "fn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) where x > 0 -> x\n    _                   -> 0\n  }\n}\n")
+    assert emela.syntax.parse(src).diagnostics().is_empty()
+    assert emela.syntax.parse(src).warnings().len() == 1
+    assert emela.syntax.parse(out).warnings().is_empty()
+}
+
+test "構文エラーがあれば整形しない" {
+    let refused = match (try emela.fmt.format("fn f( {\n")) {
+        .Err(.Syntax(d)) => !d.is_empty(),
+        _ => false,
+    }
+    assert refused
+    let refused_too = match (try emela.fmt.format("fn f(x: Int) -> Int\n")) {
+        .Err(.Syntax(_)) => true,
+        _ => false,
+    }
+    assert refused_too
+}
+
+test "空のファイルとコメントだけのファイル" {
+    std.r#test.assert_eq_str("empty", format_ok("empty", "", 100), "")
+    std.r#test.assert_eq_str("blank", format_ok("blank", "\n\n  \n", 100), "")
+    std.r#test.assert_eq_str("comments", format_ok("comments", "\n# a\n\n\n# b\n", 100), "# a\n\n# b\n")
+}
+
+test "layer_params_and_member_items" {
+    let src = "layer AppBase() { EnvConfig }\n\nlayer AppLive(db_url: String, kv: String) {\n  AppBase\n  PostgresUsers(url: db_url)\n  WorkerKv(binding: kv)\n}\n\nlayer AppFiles(conf: String, fs: use Files) {\n  MemFiles\n  Files.Open(path: conf)\n  fs.Scratch()\n}\n"
+    let out = check("layer_params", src, 100)
+    std.r#test.assert_eq_str("out", out, src)
+    // Narrow width breaks the parameter list with the same header rules as `fn`.
+    let narrow = check("layer_params_narrow", src, 30)
+    std.r#test.assert_msg(narrow.contains("layer AppLive(\n  db_url: String,\n  kv: String,\n) {"), "unexpected narrow output:\n$narrow")
+}
+
+test "改行は_lf_にそろえる" {
+    std.r#test.assert_eq_str("crlf", format_ok("crlf", "fn f() {\r\n  a\r\n}\r\n", 100), "fn f() {\n  a\n}\n")
+    // `\r\n` and `\n` count as the same newline even where statement separators are compared.
+    std.r#test.assert_eq_str(
+        "separators",
+        format_ok("separators", "fn a() {\r\n  x = 1\r\n  y = 2\r\n}\r\n\r\nfn b() {}\r\n", 100),
+        "fn a() {\n  x = 1\n  y = 2\n}\n\nfn b() {}\n",
+    )
+}
+
+test "複数行の文字列の中身は変えない" {
+    // Indentation and trailing whitespace are part of the value; they stay put even when the
+    // enclosing block's indentation changes.
+    let src = "fn a() {\r\n      s = \"\"\"\r\n  x  \r\n\r\n    y\r\n  \"\"\"\r\n}\r\n"
+    let expected = "fn a() {\n  s = \"\"\"\n  x  \n\n    y\n  \"\"\"\n}\n"
+    for width in [100u64, 10] {
+        std.r#test.assert_eq_str("width $width", format_ok("src", src, width), expected)
+    }
+}
+
+test "中身のないブロックの行末のコメントの後に空行を入れない" {
+    for src in [
+        "fn a() { # c\n}\n",
+        "fn a() {\n  f(|y| { # d\n  })\n}\n",
+        "fn a() {\n  x match { # e\n  }\n}\n",
+        "fn a() {\n  x escape { # e\n  }\n}\n",
+    ] {
+        std.r#test.assert_eq_str(src, format_ok(src, src, 100), src)
+    }
+}
+
+/// An escape arm `_` (`[error.escape]`) is formatted as any other arm, on one line or in a block.
+test "escape_の_wildcard_arm" {
+    let src = "fn or_else[A](f: fn() -> A, default: A) -> A {\n  f() escape { _ -> default }\n}\n\nfn a() {\n  config = load_config(path) escape {\n    NotFound(_) -> default_config()\n    _           -> panic(\"the bundled config must load\")\n  }\n}\n"
+    std.r#test.assert_eq_str("out", format_ok("src", src, 100), src)
+}
+
+/// A signature that does not fit moves its `fails` and `uses` clauses to their own lines first
+/// (rule 4 of spec 2.5); the parameter list breaks only if the first line is still too long.
+test "長い宣言は_fails_と_uses_から折る" {
+    let src = "fn longsig(aaaa: Int, bbbb: String) -> Result[Int, String] fails NotFound | DbError uses { Io, Clock, Random, Http } {\n  x\n}\n"
+    let expected = "fn longsig(aaaa: Int, bbbb: String) -> Result[Int, String]\n  fails NotFound | DbError\n  uses { Io, Clock, Random, Http } {\n  x\n}\n"
+    std.r#test.assert_eq_str("wide", format_ok("src", src, 100), expected)
+    // Narrower than the first line: the parameter list breaks too.
+    std.r#test.assert_eq_str(
+        "narrow",
+        format_ok("src", src, 40),
+        "fn longsig(\n  aaaa: Int,\n  bbbb: String,\n) -> Result[Int, String]\n  fails NotFound | DbError\n  uses { Io, Clock, Random, Http } {\n  x\n}\n",
+    )
+    // A parameter list that breaks keeps the clauses on its last line while they fit.
+    let params = "fn f(aaaaaaaa: Int, bbbbbbbb: Int, cccccccc: Int) -> Int fails Boom {\n  a\n}\n"
+    std.r#test.assert_eq_str(
+        "params",
+        format_ok("params", params, 40),
+        "fn f(\n  aaaaaaaa: Int,\n  bbbbbbbb: Int,\n  cccccccc: Int,\n) -> Int fails Boom {\n  a\n}\n",
+    )
+    // One that fits stays on one line; a clause the source put on its own line stays there.
+    std.r#test.assert_eq_str(
+        "fits",
+        format_ok("fits", "fn f() -> Int fails Boom uses { Log } { 1 }\n", 100),
+        "fn f() -> Int fails Boom uses { Log } { 1 }\n",
+    )
+    std.r#test.assert_eq_str(
+        "kept",
+        format_ok("kept", "fn f() -> Int\n  uses { Log } { 1 }\n", 100),
+        "fn f() -> Int\n  uses { Log } { 1 }\n",
+    )
+}
+
+/// `[fmt.signature]`: a uses clause always has braces, and the old clause (E1404) becomes one.
+test "uses_節は波括弧で書き前の形の_use_は書き換える" {
+    let cases: [(str, str); 12] = [
+        // Braces around a bare name: an effect and a set type parameter alike.
+        ("fn f() -> Int uses Db { 1 }\n", "fn f() -> Int uses { Db } { 1 }\n"),
+        ("fn f[R](g: fn() -> () uses R) uses R { g() }\n", "fn f[R](g: fn() -> () uses { R }) uses { R } { g() }\n"),
+        ("fn f() -> Int uses State[Int] { 1 }\n", "fn f() -> Int uses { State[Int] } { 1 }\n"),
+        // The old clause, with and without braces, in a signature and in a function type.
+        ("fn f() -> Int use Db { 1 }\n", "fn f() -> Int uses { Db } { 1 }\n"),
+        ("fn f() -> Int fails E use { Db, Log } { 1 }\n", "fn f() -> Int fails E uses { Db, Log } { 1 }\n"),
+        ("fn f(g: fn() -> () fails {} use {}) { g() }\n", "fn f(g: fn() -> () fails {} uses {}) { g() }\n"),
+        ("trait Go {\n  fn go(self) -> () use Db\n}\n", "trait Go {\n  fn go(self) -> () uses { Db }\n}\n"),
+        // The old clause on its own line, which rule 4 no longer continues, stays there.
+        ("fn f() -> Int\n  use Db {\n  1\n}\n", "fn f() -> Int\n  uses { Db } {\n  1\n}\n"),
+        (
+            "@external(js, \"./x.mjs\", \"now\")\nfn now() -> Int\n  use {}\nfn g() { 1 }\n",
+            "@external(js, \"./x.mjs\", \"now\")\nfn now() -> Int\n  uses {}\nfn g() { 1 }\n",
+        ),
+        // Already canonical.
+        ("fn f() -> Int\n  fails Boom\n  uses { Db } {\n  1\n}\n", "fn f() -> Int\n  fails Boom\n  uses { Db } {\n  1\n}\n"),
+        // `use` as an expression and set type arguments of named types are not touched.
+        (
+            "fn f(h: Handler[E, Db]) {\n  log = use Log\n  (use Db).get()\n}\n",
+            "fn f(h: Handler[E, Db]) {\n  log = use Log\n  (use Db).get()\n}\n",
+        ),
+        // `uses` as a name.
+        ("fn f(uses: Int) -> Int {\n  uses + 1\n}\n", "fn f(uses: Int) -> Int {\n  uses + 1\n}\n"),
+    ]
+    for case in cases {
+        let (src, expected) = case
+        std.r#test.assert_eq_str(src, format_ok(src, src, 100), expected)
+        check("uses", src, 100)
+    }
+}
+
+/// E1211 (a uses clause on an effect operation) is a syntax error for the formatter, also when
+/// the clause is written in the old form.
+test "effect_operation_の_uses_節は整形しない" {
+    for src in ["effect Store {\n  fn get() -> Int uses { Db }\n}\n", "effect Store {\n  fn get() -> Int use Db\n}\n"] {
+        match (try emela.fmt.format(src)) {
+            .Err(.Syntax(diagnostics)) => {
+                let codes: Vec<str> = []
+                for d in diagnostics {
+                    codes.push(d.code.as_str())
+                }
+                std.r#test.assert_eq_str(src, std.text.join(codes, ","), "E1211")
+            }
+            _ => std.r#test.fail_msg("$src was formatted"),
+        }
+    }
+}
+
+/// Wraps `stmts` (lines indented by two) in a function, as the formatter prints it.
+priv fn in_fn(stmts: str) -> str {
+    "fn a() {\n$stmts}\n"
+}
+
+/// The item list of a with whose header up to `{` fits is put on one line without parentheses
+/// and without a trailing comma, however it was written (`[fmt.wrap]`).
+test "with_の項目は収まれば括弧と末尾のカンマなしで_1_行に置く" {
+    for src in [
+        "  with (Db, Kv) { run() }\n",
+        "  with (\n    Db,\n    Kv,\n  ) { run() }\n",
+        "  with (\n    Db,\n    Kv\n  ) { run() }\n",
+        "  with Db, Kv, { run() }\n",
+        "  with (Db, Kv,) { run() }\n",
+    ] {
+        std.r#test.assert_eq_str(src, format_ok(src, in_fn(src), 100), in_fn("  with Db, Kv { run() }\n"))
+    }
+    for src in [
+        "  with (Db) { run() }\n",
+        "  with Db, { run() }\n",
+        "  with (Db,) { run() }\n",
+        "  with (\n    Db,\n  ) { run() }\n",
+    ] {
+        std.r#test.assert_eq_str(src, format_ok(src, in_fn(src), 100), in_fn("  with Db { run() }\n"))
+    }
+}
+
+/// A with of two or more items whose header up to `{` does not fit is put in parentheses, one
+/// item per line with a trailing comma, closed with `) {` (`[fmt.wrap]`). The width counts the
+/// `{`.
+test "with_の項目は収まらなければ括弧に入れて_1_行に_1_つ置く" {
+    let wrapped = "  with (\n    Users(url: db_url),\n    log = Console,\n    Audit by Console,\n  ) {\n    run()\n  }\n"
+    for src in [
+        "  with Users(url: db_url), log = Console, Audit by Console {\n    run()\n  }\n",
+        "  with (Users(url: db_url), log = Console, Audit by Console) {\n    run()\n  }\n",
+        wrapped.clone(),
+    ] {
+        std.r#test.assert_eq_str(src, format_ok(src, in_fn(src), 40), in_fn(wrapped))
+    }
+    // `  with Db, Kv {` is 15 columns.
+    let src = in_fn("  with Db, Kv {\n    run()\n  }\n")
+    std.r#test.assert_eq_str("15", format_ok("src", src, 15), src)
+    // When the header fits but the line with the body does not, only the body breaks.
+    let one_line = in_fn("  with Db, Kv { run() }\n")
+    for width in [15u64, 20] {
+        std.r#test.assert_eq_str("width $width", format_ok("one_line", one_line, width), src)
+    }
+    std.r#test.assert_eq_str("14", format_ok("src", src, 14), in_fn("  with (\n    Db,\n    Kv,\n  ) {\n    run()\n  }\n"))
+}
+
+/// A with of a single item whose arguments do not fit breaks the argument list of the item,
+/// without parentheses around the item list (`[fmt.wrap]`).
+test "項目が_1_つの_with_は引数を折り括弧を足さない" {
+    let expected = in_fn("  with Users(\n    url: db_url,\n    pool_size: 16,\n  ) {\n    run()\n  }\n")
+    for src in [
+        "  with Users(url: db_url, pool_size: 16) {\n    run()\n  }\n",
+        "  with (Users(url: db_url, pool_size: 16)) {\n    run()\n  }\n",
+        "  with (\n    Users(url: db_url, pool_size: 16),\n  ) {\n    run()\n  }\n",
+    ] {
+        std.r#test.assert_eq_str(src, format_ok(src, in_fn(src), 30), expected)
+    }
+}
+
+/// A comment inside `with (...)` breaks the list in parentheses, also for a single item. No
+/// comma is added after a trailing comment when the source has none (`[fmt.wrap]`). A comment
+/// inside the arguments of a single item breaks only those arguments.
+test "with_の括弧の中のコメントは括弧を残して折る" {
+    for src in [
+        "  with (\n    # the store\n    Db,\n  ) {\n    run()\n  }\n",
+        "  with (\n    Db, # the store\n  ) {\n    run()\n  }\n",
+        "  with (\n    Db # the store\n  ) {\n    run()\n  }\n",
+        "  with (\n    Db,\n    Kv # the last\n  ) {\n    run()\n  }\n",
+        "  with (\n    Db,\n    Kv,\n    # after the items\n  ) {\n    run()\n  }\n",
+    ] {
+        std.r#test.assert_eq_str(src, format_ok(src, in_fn(src), 100), in_fn(src))
+    }
+    std.r#test.assert_eq_str(
+        "stores",
+        format_ok("stores", in_fn("  with ( # the stores\n    Db, Kv) { run() }\n"), 100),
+        in_fn("  with ( # the stores\n    Db,\n    Kv,\n  ) { run() }\n"),
+    )
+    std.r#test.assert_eq_str(
+        "primary",
+        format_ok("primary", in_fn("  with (Users(\n    url: db_url, # primary\n  )) { run() }\n"), 100),
+        in_fn("  with Users(\n    url: db_url, # primary\n  ) { run() }\n"),
+    )
+    // A comment between the parts of an item, outside its own brackets, keeps the parentheses:
+    // without them the line break after it would end the statement (`[lex.continuation]`).
+    let src = in_fn("  with (\n    log = # the console\n      Console,\n  ) {\n    run()\n  }\n")
+    let out = format_ok("console", src, 100)
+    std.r#test.assert_msg(out.contains("with (\n"), out)
+}
+
+test "補間の中は幅で折らない" {
+    let src = "fn a() {\n  s = \"#{ f(|x| {\n    x\n  }) }\"\n}\n"
+    let expected = "fn a() {\n  s = \"#{f(|x| {\n    x\n  })}\"\n}\n"
+    for width in [100u64, 10] {
+        std.r#test.assert_eq_str("width $width", format_ok("src", src, width), expected)
+    }
+}
+
+/// An empty sequence has no element to put on its own line (`[fmt.wrap]`), so `()` is never
+/// broken, even when the line it is on does not fit. The sequence that does not fit breaks instead.
+test "空の引数列は割らない" {
+    let expected = "fn main() {\n  chars = [\n    List.range(0x20, 0x7F),\n    [0xE9, 0x3042, 0x1F600],\n    List.range(0x00, 0x20),\n    [0x7F],\n  ].flatten().map(|c| c + 1)\n  dbg(chars)\n}\n"
+    let one_line = "fn main() {\n  chars = [List.range(0x20, 0x7F), [0xE9, 0x3042, 0x1F600], List.range(0x00, 0x20), [0x7F]].flatten().map(|c| c + 1)\n  dbg(chars)\n}\n"
+    std.r#test.assert_eq_str("one_line", format_ok("one_line", one_line, 100), expected)
+    // A line starting with `.` continues the previous one (`[lex.continuation]`).
+    let before_dot = "fn main() {\n  chars = [List.range(0x20, 0x7F), [0xE9, 0x3042, 0x1F600], List.range(0x00, 0x20), [0x7F]]\n    .flatten()\n    .map(|c| c + 1)\n  dbg(chars)\n}\n"
+    std.r#test.assert_eq_str("before_dot", format_ok("before_dot", before_dot, 100), expected)
+    // With nothing else to break, the line is left over the width.
+    let long = "fn main() {\n  x = ${"a".repeat(100)}.f()\n}\n"
+    std.r#test.assert_eq_str("long", format_ok("long", long, 100), long)
+    for width in WIDTHS {
+        let out = format_ok("aaaa", "fn main() {\n  aaaa.f().g()\n}\n", width)
+        std.r#test.assert_msg(!out.contains("(\n"), "width $width:\n$out")
+    }
+}
+
+/// The seeds the Rust properties draw from: cycled through, one per use.
+pub struct Seeds {
+    priv seeds: Vec<u8>
+    priv next: u64
+}
+
+pub fn Seeds.new(seeds: Vec<u8>) -> Seeds {
+    Seeds { seeds: seeds.clone(), next: 0 }
+}
+
+pub fn Seeds.take(mut s: Seeds) -> u64 {
+    if s.seeds.is_empty() {
+        return 0
+    }
+    let v = s.seeds[s.next % s.seeds.len()]
+    s.next += 1
+    v.to_u64()
+}
+
+/// `count` seeds drawn from the tape (proptest's `vec(any::<u8>(), lo..hi)`).
+pub fn draw_seeds(mut random: std.Tape, lo: u64, hi: u64) -> Vec<u8> {
+    let n = random.uint_span(lo, hi - 1)
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        out.push(random.pick(256).to_u8())
+    }
+    out
+}
+
+priv fn token_text(src: str, t: emela.syntax.Token) -> str {
+    src[t.range.start.to_u64()..t.range.end.to_u64()].clone()
+}
+
+/// Changes indentation and the amount of whitespace between tokens, but not where newlines are.
+pub fn reshuffle(src: str, seeds: Vec<u8>) -> str {
+    let tokens = emela.syntax.lex(src).tokens
+    let out = ""
+    let seed = Seeds.new(seeds)
+    let line_start = true
+    for t in tokens {
+        if t.kind is .Whitespace {
+            let n = seed.take() % 4
+            // Indentation may be empty, but tokens need at least one space between them.
+            let count = if line_start { n } else { n + 1 }
+            out.push(" ".repeat(count))
+        } else {
+            out.push(token_text(src, t))
+        }
+        line_start = t.kind is .Newline | .NewlineCont
+    }
+    out
+}
+
+/// Adds or removes newlines between tokens right inside parentheses and brackets. Newlines
+/// there are continuations (spec 2.5), so the reading does not change.
+///
+/// Newlines before a pipe (the hint for keeping the source's breaks), right after a comment,
+/// and before a line comment are left alone.
+pub fn rebreak(src: str, seeds: Vec<u8>) -> str {
+    let tokens = emela.syntax.lex(src).tokens
+    let out = ""
+    let seed = Seeds.new(seeds)
+    let stack: Vec<emela.syntax.SyntaxKind> = []
+    let prev: Option<emela.syntax.SyntaxKind> = .None
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        let k = t.kind
+        let text = token_text(src, t)
+        let top: Option<emela.syntax.SyntaxKind> = if stack.len() > 0 { .Some(stack[stack.len() - 1]) } else { .None }
+        let in_parens = if top is .Some(s) { s is .LParen | .LBrack } else { false }
+        let next: Option<emela.syntax.SyntaxKind> = .None
+        for j in i + 1..tokens.len() {
+            if !(tokens[j].kind is .Whitespace | .Newline | .NewlineCont) {
+                next = .Some(tokens[j].kind)
+                break
+            }
+        }
+        let choice = seed.take() % 4
+        let prev_comment = if prev is .Some(pk) { pk is .Comment | .DocComment } else { false }
+        let next_blocks = if next is .Some(nk) { nk is .PipeGt | .Comment | .DocComment } else { true }
+        let prev_closes = if prev is .Some(pk) {
+            pk is .RParen | .RBrack | .RBrace | .LowerName | .UpperName | .TypeName | .Int | .Float | .StringQuote | .Bang | .Question
+        } else {
+            false
+        }
+        let prev_question = if prev is .Some(pk) { pk is .Question } else { false }
+        // A line break never precedes postfix `?` and `!`, nor the name or the closing
+        // `?` of `?T?` (`[fn.operator]`): one there changes the reading.
+        let postfix = k is .Question || (k is .Bang && prev_closes) || (prev_question && k is .TypeName | .UpperName)
+        if k is .NewlineCont && in_parens && choice == 0 && !prev_comment && !next_blocks {
+            out.push(" ")
+        } else if in_parens && choice == 1 && !k.is_trivia() && !(k is .Newline)
+            && !(k is .PipeGt | .StringQuote | .TripleQuote | .StringText | .InterpStart) && !postfix {
+            out.push("\n")
+            out.push(text)
+        } else {
+            out.push(text)
+        }
+        if k is .LParen | .LBrack | .LBrace | .InterpStart {
+            stack.push(k)
+        } else if k is .RParen | .RBrack | .RBrace | .InterpEnd {
+            if stack.len() > 0 {
+                stack.truncate(stack.len() - 1)
+            }
+        } else if k is .StringQuote && (if top is .Some(s) { s is .StringQuote } else { false }) {
+            stack.truncate(stack.len() - 1)
+        } else if k is .StringQuote {
+            stack.push(k)
+        }
+        if !(k is .Whitespace) {
+            prev = .Some(k)
+        }
+    }
+    out
+}
+
+/// Inserts a trailing comment before a newline and a line comment right after one. Comments are
+/// skipped when deciding continuation, so the reading does not change.
+pub fn add_comments(src: str, seeds: Vec<u8>) -> str {
+    let tokens = emela.syntax.lex(src).tokens
+    let out = ""
+    let seed = Seeds.new(seeds)
+    let prev: Option<emela.syntax.SyntaxKind> = .None
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        let text = token_text(src, t)
+        if t.kind is .Newline | .NewlineCont {
+            let choice = seed.take() % 4
+            let prev_comment = if prev is .Some(pk) { pk is .Comment | .DocComment } else { false }
+            if choice == 0 && !prev_comment {
+                out.push(" # t$i")
+            }
+            out.push(text)
+            // A comment-only line before a `derive` on the next line makes the parser fail
+            // (an emela-syntax issue; per spec 2.5 comment-only lines should be skipped).
+            let next_is_derive = for j in i + 1..tokens.len() {
+                let nk = tokens[j].kind
+                if !nk.is_trivia() && !(nk is .Newline) {
+                    break token_text(src, tokens[j]) == "derive"
+                }
+            } else {
+                false
+            }
+            if choice == 1 && !next_is_derive {
+                out.push("# o$i\n")
+            }
+        } else {
+            out.push(text)
+        }
+        if !(t.kind is .Whitespace) {
+            prev = .Some(t.kind)
+        }
+    }
+    out
+}
+
+/// The body of `空白の量によらず同じ結果` for one input and one list of seeds.
+priv fn same_for_any_whitespace(input: Input, seeds: Vec<u8>) needs { std.r#test.Asserts } {
+    let shuffled = reshuffle(input.src, seeds)
+    let expected = format_ok(input.name, input.src, 100)
+    let got = format_ok("${input.name}\n$shuffled", shuffled, 100)
+    std.r#test.assert_eq_str(input.name, got, expected)
+}
+
+/// The body of `コメントを足しても壊れない` for one input and one list of seeds.
+priv fn comments_do_not_break(input: Input, seeds: Vec<u8>) needs { std.r#test.Asserts } {
+    let commented = add_comments(input.src, seeds)
+    for width in [100u64, 30] {
+        check("${input.name}\n$commented", commented, width)
+    }
+}
+
+/// The body of `括弧の中の改行によらず同じ結果` for one input and one list of seeds.
+priv fn same_for_any_breaks_in_brackets(input: Input, seeds: Vec<u8>) needs { std.r#test.Asserts } {
+    let rebroken = rebreak(input.src, seeds)
+    let expected = format_ok(input.name, input.src, 100)
+    let got = format_ok("${input.name}\n$rebroken", rebroken, 100)
+    std.r#test.assert_eq_str("${input.name}\n$rebroken", got, expected)
+}
+
+/// Property tests run without host services, so they read the inputs from the copy in
+/// `test_data.blood`, which this test keeps equal to the files.
+test "test_data_の写しはファイルと同じ" {
+    provide { std.sys.Host } {
+        let files = inputs()
+        let copy = embedded_inputs()
+        std.r#test.assert_eq("number of inputs", copy.len(), files.len())
+        for i in 0..files.len() {
+            if i < copy.len() {
+                std.r#test.assert_eq_str("name", copy[i].name, files[i].name)
+                std.r#test.assert_eq_str(files[i].name, copy[i].src, files[i].src)
+            }
+        }
+    }
+}
+
+// The Rust properties check every input in each case. A tape test runs in the VM, whose byte
+// cap (64 MiB, spent by allocation and never given back within a case) lets one case parse a
+// larger input only about five times, so each case draws the input along with the seeds; the
+// `_全入力` tests below run every input, at every width, for seeds derived from the case's seed.
+
+/// A test input drawn from the tape.
+priv fn draw_input(mut random: std.Tape) -> Input {
+    let all = embedded_inputs()
+    let i = random.pick(all.len())
+    Input { name: all[i].name.clone(), src: all[i].src.clone() }
+}
+
+test "空白の量によらず同じ結果" (seed: u64, mut random: std.Tape) {
+    let input = draw_input(mut random)
+    let seeds = draw_seeds(mut random, 1, 32)
+    same_for_any_whitespace(input, seeds)
+}
+
+/// The output is not compared with the original input, so `decls.emel` is included too
+/// (comments are also added on the line before `derive`).
+///
+/// `check` parses six times, more than the byte cap allows for the larger inputs, so a case also
+/// draws one of the two widths and checks idempotence only: `format_with_width` itself refuses
+/// an output whose tokens or comments differ from the input's (`verify`), which is what `check`
+/// compares besides.
+test "コメントを足しても壊れない" (seed: u64, mut random: std.Tape) {
+    let input = draw_input(mut random)
+    let seeds = draw_seeds(mut random, 1, 64)
+    let commented = add_comments(input.src, seeds)
+    let width: u64 = if random.bool() { 100 } else { 30 }
+    let label = "${input.name}\n$commented"
+    let out = format_ok(label, commented, width)
+    let again = format_ok("$label formatted", out, width)
+    std.r#test.assert_eq_str("$label (width $width) is not idempotent", again, out)
+}
+
+test "括弧の中の改行によらず同じ結果" (seed: u64, mut random: std.Tape) {
+    let input = draw_input(mut random)
+    let seeds = draw_seeds(mut random, 1, 64)
+    same_for_any_breaks_in_brackets(input, seeds)
+}
+
+/// splitmix64: the `n`th value of the sequence that starts at `seed`.
+@overflow(wrap)
+priv fn mix(seed: u64, n: u64) -> u64 {
+    let z = seed + (n + 1) * 0x9E3779B97F4A7C15
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+/// Between `lo` and `hi - 1` seeds derived from `seed`, as `draw_seeds` draws them.
+priv fn seeds_from(seed: u64, lo: u64, hi: u64) -> Vec<u8> {
+    let n = lo + mix(seed, 0) % (hi - lo)
+    let out: Vec<u8> = []
+    for i in 0..n {
+        out.push((mix(seed, i + 1) % 256).to_u8())
+    }
+    out
+}
+
+test "空白の量によらず同じ結果_全入力" (seed: u64) {
+    let seeds = seeds_from(seed, 1, 32)
+    for input in embedded_inputs() {
+        same_for_any_whitespace(input, seeds)
+    }
+}
+
+test "コメントを足しても壊れない_全入力" (seed: u64) {
+    let seeds = seeds_from(seed, 1, 64)
+    for input in embedded_inputs() {
+        comments_do_not_break(input, seeds)
+    }
+}
+
+test "括弧の中の改行によらず同じ結果_全入力" (seed: u64) {
+    let seeds = seeds_from(seed, 1, 64)
+    for input in embedded_inputs() {
+        same_for_any_breaks_in_brackets(input, seeds)
+    }
+}
+
+/// The seeds of `format.proptest-regressions`, which proptest re-runs before new cases. The file
+/// does not say which property each came from, so each runs through all three, for every input.
+test "proptest_regressions" {
+    let regressions: Vec<Vec<u8>> = [[0], [89], [0, 0, 0, 0, 0, 145], [44], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 245]]
+    for seeds in regressions {
+        for input in embedded_inputs() {
+            same_for_any_whitespace(input, seeds)
+            comments_do_not_break(input, seeds)
+            same_for_any_breaks_in_brackets(input, seeds)
+        }
+    }
+}
