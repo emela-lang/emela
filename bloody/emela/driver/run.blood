@@ -305,7 +305,7 @@ priv fn shell_plain(word: str) -> bool {
 /// A service rather than a field of the options: the Rust harnesses set both around a call
 /// without passing them through it, and a service is Blood's scope for that. Where Rust writes
 /// `with_program_cwd(dir, || with_program_timeout(limit, || run(..)))`, Blood writes
-/// `provide { ProgramSettings.Unset, ProgramSettings.Cwd(dir), ProgramSettings.Timeout(limit_ns) } { run(..) }`
+/// `provide { ProgramSettings.Unset, ProgramSettings.Cwd(dir), ProgramSettings.Timeout(limit) } { run(..) }`
 /// (the wrapping layers sit over the base [[emela.driver.ProgramSettings.Unset]]). A `main` gets
 /// [[emela.driver.ProgramSettings.Unset]] without a `provide`.
 ///
@@ -340,10 +340,14 @@ pub layer ProgramSettings.Cwd(move dir: str): ProgramSettings needs { ProgramSet
     ..
 }
 
-/// `limit_ns` as the longest the child may run (the Rust `with_program_timeout`).
-pub layer ProgramSettings.Timeout(limit_ns: u64): ProgramSettings needs { ProgramSettings } {
+/// A time limit in nanoseconds, never zero: `std.sys.Command` reads a zero budget as "no limit",
+/// and a Rust `Duration::ZERO` limit would stop every child at once, so neither can be meant.
+pub type Nanos = u64 where self > 0
+
+/// `limit` as the longest the child may run (the Rust `with_program_timeout`).
+pub layer ProgramSettings.Timeout(limit: Nanos): ProgramSettings needs { ProgramSettings } {
     fn timeout_ns() -> Option<u64> {
-        .Some(limit_ns)
+        .Some(limit)
     }
 
     ..
