@@ -1,0 +1,476 @@
+/// Handlers with init and release (spec 8.4, 8.6, 14.2, 14.4, 14.5). Builds IR by hand, emits JS
+/// and runs it on node. Checks that release runs however the `with` body ends, by the order of
+/// lines printed with the host's `console.log`. The emitted JS is also checked against the Rust
+/// crate's snapshots (`tests/release.rs`).
+///
+/// The Rust tests build IR in nested calls, which Rust evaluates left to right; the locals they
+/// allocate on the way number the JS names. Here each step that allocates a local is a `let` of
+/// its own, in the Rust evaluation order.
+namespace emela.codegen_js.tests.release
+
+/// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
+/// entry module (emela-driver), when the event loop empties without a resume, it unwinds with the
+/// function `$start` returned.
+///
+/// - a value: `42` (a suspending main prints `sync 42` / `async 42`); an error: `error: Oops`;
+///   a defect: `defect: …`
+/// - unwound while suspended: `interrupted`
+priv const HARNESS: str = r#"import * as m from "./main.mjs";
+let over = false;
+let sync = true;
+let cancel;
+const out = (s) => process.stdout.write(s + "\n");
+const describe = (e) =>
+  e?.name === "Interrupted"
+    ? "interrupted"
+    : e?.name === "Defect"
+      ? "defect: " + e.message
+      : "throw: " + String(e);
+const show = (v) => {
+  const f = v?.[Symbol.for("emela.fail")];
+  return typeof f === "function" ? "error: " + f.call(v) : String(v);
+};
+const crash = (e) => {
+  if (over) return;
+  over = true;
+  out(describe(e));
+};
+process.on("uncaughtException", crash);
+process.on("beforeExit", () => {
+  if (over) return;
+  if (cancel !== undefined) {
+    cancel();
+    return;
+  }
+  over = true;
+  out("interrupted");
+});
+try {
+  const v = m.main();
+  if (Object.prototype.toString.call(v) === "[object Generator]") {
+    cancel = m.$start(v, (ok, r) => {
+      if (over) return;
+      over = true;
+      out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
+    });
+  } else {
+    over = true;
+    out(show(v));
+  }
+} catch (e) {
+  crash(e);
+}
+sync = false;
+"#
+
+priv fn run(name: str, mut m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.core.tail.loopify(mut m)
+    emela.codegen_js.tests.common.assert_well_typed(m)
+    let js = emela.codegen_js.emit_module(m, emela.codegen_js.Options { runtime: .Import(.None) })
+    let out = emela.codegen_js.tests.common.run_node("codegen-js-release", name, js, HARNESS)?
+    if !out.stderr.is_empty() {
+        std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
+    }
+    snapshot.check(emela.codegen_js.tests.common.snap("release", name), js)
+    out.stdout
+}
+
+/// Parts for building IR by hand.
+@derive(Copy)
+priv struct Kit {
+    /// An external function calling `console.log(x)`.
+    log: emela.core.FnId
+    /// `effect Res { fn name() -> String }`．
+    res: emela.core.EffectId
+    /// `error Oops`．
+    oops: emela.core.CtorRef
+    /// `fn() -> String`, the type of `name`'s implementation.
+    name_ty: emela.core.TypeId
+}
+
+priv fn Kit.new(mut m: emela.core.Module) -> Kit {
+    let log = external(mut m, "log", "console.log", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT, false)
+    let res = m.add_effect(emela.core.EffectDef.new("Res", [emela.core.OpDef.new("name", [], emela.core.TypeId.STRING)]))
+    let oops = m.add_enum(emela.core.EnumDef {
+        name: "Oops"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Oops")]
+        error: true
+        external: false
+    })
+    let name_ty = m.fn_type([], emela.core.TypeId.STRING)
+    Kit { log, res, name_ty, oops: emela.codegen_js.tests.common.ctor_ref(oops, 0) }
+}
+
+/// `log(text)`．
+priv fn Kit.log_call(k: Kit, text: str) -> emela.core.Expr {
+    emela.core.build.call(k.log, [emela.core.build.string(text)])
+}
+
+/// `log(text); then`．
+priv fn Kit.log_then(k: Kit, mut m: emela.core.Module, text: str, move then: emela.core.Expr) -> emela.core.Expr {
+    let x = m.local("_", emela.core.TypeId.UNIT)
+    emela.core.build.let_(x, k.log_call(text), then)
+}
+
+/// The value of `handler Name: Res { fn name() { "name" } }`.
+priv fn Kit.handler(k: Kit, name: str) -> emela.core.Expr {
+    .Handler {
+        name: name.clone()
+        effect: k.res
+        ops: [emela.core.build.lambda([], k.name_ty, emela.core.build.string(name))]
+    }
+}
+
+/// A handler binding that prints `init <name>` on init and `release <name>` on release.
+priv fn Kit.managed(k: Kit, mut m: emela.core.Module, h: emela.core.Local, name: str) -> emela.core.WithBind {
+    let init = k.log_then(mut m, "init $name", k.handler(name))
+    emela.core.WithBind.managed(h, init, name, k.log_call("release $name"))
+}
+
+/// A handler binding that prints `release <name>` on release and then calls `panic(message)`.
+priv fn Kit.breaking(k: Kit, mut m: emela.core.Module, h: emela.core.Local, name: str, message: str) -> emela.core.WithBind {
+    let release = k.log_then(mut m, "release $name", emela.core.build.builtin(.Panic, [emela.core.build.string(message)]))
+    emela.core.WithBind.managed(h, k.handler(name), name, release)
+}
+
+priv fn Kit.oops_fail(k: Kit) -> emela.core.Expr {
+    emela.core.build.fail(emela.core.build.ctor(k.oops, []))
+}
+
+/// A local holding a `Res` handler.
+priv fn Kit.res_local(k: Kit, mut m: emela.core.Module, hint: str) -> emela.core.Local {
+    m.local(hint, emela.core.Type.Handler(k.res))
+}
+
+/// An external function calling the host function `path` (a global reference). With `suspends`,
+/// it is an `@external suspend fn`.
+priv fn external(mut m: emela.core.Module, name: str, path: str, params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, suspends: bool) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for t in params {
+        ps.push(m.local("x", t))
+    }
+    m.define_external(f, ps, ret, emela.core.External {
+        bindings: [emela.core.ExternalBinding { target: "js", host: .Global(path.clone()) }]
+    })
+    m.functions[f.index()].suspends = suspends
+    f
+}
+
+priv fn with(move binds: Vec<emela.core.WithBind>, move body: emela.core.Expr) -> emela.core.Expr {
+    .With { binds, body }
+}
+
+priv fn main_fn(mut m: emela.core.Module, suspends: bool, ret: emela.core.TypeId, move body: emela.core.Expr) {
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = suspends
+    m.define(main, [], ret, body)
+}
+
+/// A function type that neither fails nor takes an evidence table.
+priv fn fn_ty(move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> emela.core.Type {
+    .Fn(emela.core.FnType.pure(params, ret))
+}
+
+/// The `ms` and `resume` parameters of Clock's `sleep`.
+priv fn sleep_params(mut m: emela.core.Module) -> (emela.core.Local, emela.core.Local) {
+    let resume = fn_ty([emela.core.TypeId.UNIT], emela.core.TypeId.UNIT)
+    let ms = m.local("ms", emela.core.TypeId.INT)
+    (ms, m.local("resume", resume))
+}
+
+/// The type of `sleep`'s implementation, which takes resume: `fn(Int, fn(()) -> ()) -> ()`.
+priv fn sleep_ty(mut m: emela.core.Module) -> emela.core.TypeId {
+    let resume = m.intern(fn_ty([emela.core.TypeId.UNIT], emela.core.TypeId.UNIT))
+    m.fn_type([emela.core.TypeId.INT, resume], emela.core.TypeId.UNIT)
+}
+
+/// `effect Clock { suspend fn sleep(ms: Int) -> () }`．
+priv fn clock(mut m: emela.core.Module) -> emela.core.EffectId {
+    m.add_effect(emela.core.EffectDef.new("Clock", [emela.core.OpDef.suspend_op("sleep", [emela.core.TypeId.INT], emela.core.TypeId.UNIT)]))
+}
+
+/// A `JsClock` that resumes after `setTimeout`.
+priv fn js_clock(mut m: emela.core.Module, clock: emela.core.EffectId) -> emela.core.FnId {
+    let callback = m.intern(fn_ty([], emela.core.TypeId.UNIT))
+    let set_timeout = external(mut m, "set_timeout", "setTimeout", [callback, emela.core.TypeId.INT], emela.core.TypeId.UNIT, false)
+    let f = m.declare("JsClock", false)
+    let (ms, resume) = sleep_params(mut m)
+    let op_ty = sleep_ty(mut m)
+    let body = emela.core.build.call(set_timeout, [
+        emela.core.build.lambda([], callback, emela.core.build.call_value(emela.core.build.var(resume), [emela.core.build.unit()])),
+        emela.core.build.var(ms),
+    ])
+    m.define(f, [], emela.core.Type.Handler(clock), emela.core.Expr.Handler {
+        name: "JsClock"
+        effect: clock
+        ops: [emela.core.build.lambda([ms, resume], op_ty, body)]
+    })
+    f
+}
+
+/// A `NeverClock` that drops resume without calling it.
+priv fn never_clock(mut m: emela.core.Module, clock: emela.core.EffectId) -> emela.core.FnId {
+    let f = m.declare("NeverClock", false)
+    let (ms, resume) = sleep_params(mut m)
+    let op_ty = sleep_ty(mut m)
+    m.define(f, [], emela.core.Type.Handler(clock), emela.core.Expr.Handler {
+        name: "NeverClock"
+        effect: clock
+        ops: [emela.core.build.lambda([ms, resume], op_ty, emela.core.build.unit())]
+    })
+    f
+}
+
+/// `h.sleep(ms)` (named `call_sleep`: the lint `sleep_in_test` takes any call of a `sleep` for a
+/// real sleep).
+priv fn call_sleep(h: emela.core.Local, clock: emela.core.EffectId, ms: i32) -> emela.core.Expr {
+    emela.core.build.call_op(emela.core.build.var(h), clock, 0, [emela.core.build.int(ms)], emela.core.build.CallMarks { fails: false, suspends: true })
+}
+
+test "releases_run_in_reverse_order_after_a_value" {
+    // init runs in binding order and release in reverse (spec 14.2). The `with` evaluates to the
+    // body's value.
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let a = k.res_local(mut m, "a")
+    let b = k.res_local(mut m, "b")
+    let bind_a = k.managed(mut m, a, "A")
+    let bind_b = k.managed(mut m, b, "B")
+    let body = k.log_then(mut m, "body", emela.core.build.int(42))
+    main_fn(mut m, false, emela.core.TypeId.INT, with([bind_a, bind_b], body))
+    provide { std.sys.Host } {
+        assert run("value", mut m)? == "init A\ninit B\nbody\nrelease B\nrelease A\n42\n"
+    }
+}
+
+test "releases_run_when_the_body_fails" {
+    // A body failure propagates outward after release runs. A `with` inside an escape leaves by
+    // `break`.
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let a = k.res_local(mut m, "a")
+    let b = k.res_local(mut m, "b")
+    let bind_a = k.managed(mut m, a, "A")
+    let inner_body = k.log_then(mut m, "body", k.oops_fail())
+    let inner = with([bind_a], inner_body)
+    let caught = emela.core.build.escape(inner, [emela.core.build.arm(emela.core.build.p_ctor(k.oops, []), emela.core.build.int(7))])
+    let x = m.local("x", emela.core.TypeId.INT)
+    let bind_b = k.managed(mut m, b, "B")
+    let after = k.log_then(mut m, "caught", k.oops_fail())
+    let outer = with([bind_b], emela.core.build.let_(x, caught, after))
+    main_fn(mut m, false, emela.core.TypeId.NEVER, outer)
+    provide { std.sys.Host } {
+        assert run("fail", mut m)? == "init B\ninit A\nbody\nrelease A\ncaught\nrelease B\nerror: Oops\n"
+    }
+}
+
+test "releases_run_when_the_body_defects" {
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let a = k.res_local(mut m, "a")
+    let b = k.res_local(mut m, "b")
+    let bind_a = k.managed(mut m, a, "A")
+    let bind_b = k.managed(mut m, b, "B")
+    main_fn(mut m, false, emela.core.TypeId.NEVER, with([bind_a, bind_b], emela.core.build.builtin(.Panic, [emela.core.build.string("boom")])))
+    provide { std.sys.Host } {
+        assert run("defect", mut m)? == "init A\ninit B\nrelease B\nrelease A\ndefect: boom\n"
+    }
+}
+
+test "failing_init_releases_only_the_initialized_handlers" {
+    // If B's init fails, the body and C are not evaluated, and only the initialized A is released.
+    // B's own release does not run (spec 14.2).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let init_b = m.declare("init_b", false)
+    let failing = k.log_then(mut m, "init B", k.oops_fail())
+    m.define(init_b, [], emela.core.Type.Handler(k.res), failing)
+    let a = k.res_local(mut m, "a")
+    let b = k.res_local(mut m, "b")
+    let c = k.res_local(mut m, "c")
+    let bind_a = k.managed(mut m, a, "A")
+    let bind_b = emela.core.WithBind.managed(b, emela.core.build.call_fails(init_b, []), "B", k.log_call("release B"))
+    let bind_c = k.managed(mut m, c, "C")
+    let body = k.log_then(mut m, "body", emela.core.build.int(1))
+    main_fn(mut m, false, emela.core.TypeId.INT, with([bind_a, bind_b, bind_c], body))
+    provide { std.sys.Host } {
+        assert run("init_fails", mut m)? == "init A\ninit B\nrelease A\nerror: Oops\n"
+    }
+}
+
+test "a_release_defect_replaces_a_value_or_an_error" {
+    // If the body ended with a value, the release defect is the `with`'s result. The remaining
+    // releases still run (spec 14.4).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let a = k.res_local(mut m, "a")
+    let b = k.res_local(mut m, "b")
+    let bind_a = k.managed(mut m, a, "A")
+    let bind_b = k.breaking(mut m, b, "B", "B broke")
+    main_fn(mut m, false, emela.core.TypeId.INT, with([bind_a, bind_b], emela.core.build.int(1)))
+    provide { std.sys.Host } {
+        assert run("release_defect_value", mut m)? == "init A\nrelease B\nrelease A\ndefect: B broke\n"
+    }
+
+    // Same when it ended with an error.
+    let m2 = emela.core.Module.new()
+    let k2 = Kit.new(mut m2)
+    let a2 = k2.res_local(mut m2, "a")
+    let bind_a2 = k2.breaking(mut m2, a2, "A", "A broke")
+    main_fn(mut m2, false, emela.core.TypeId.NEVER, with([bind_a2], k2.oops_fail()))
+    provide { std.sys.Host } {
+        assert run("release_defect_error", mut m2)? == "release A\ndefect: A broke\n"
+    }
+}
+
+test "the_first_defect_wins_and_later_ones_are_noted" {
+    // If the body is a defect, it stays the result; the release defect becomes a note in its
+    // message (spec 14.4).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let a = k.res_local(mut m, "a")
+    let b = k.res_local(mut m, "b")
+    let bind_a = k.breaking(mut m, a, "A", "A broke")
+    let bind_b = k.breaking(mut m, b, "B", "B broke")
+    main_fn(mut m, false, emela.core.TypeId.NEVER, with([bind_a, bind_b], emela.core.build.builtin(.Panic, [emela.core.build.string("boom")])))
+    provide { std.sys.Host } {
+        assert run("first_defect", mut m)? == "release B\nrelease A\ndefect: boom\nnote: the release of handler B also failed: B broke\nnote: the release of handler A also failed: A broke\n"
+    }
+
+    // If the body is a value, the first release defect is the result and later ones are notes.
+    let m2 = emela.core.Module.new()
+    let k2 = Kit.new(mut m2)
+    let a2 = k2.res_local(mut m2, "a")
+    let b2 = k2.res_local(mut m2, "b")
+    let bind_a2 = k2.breaking(mut m2, a2, "A", "A broke")
+    let bind_b2 = k2.breaking(mut m2, b2, "B", "B broke")
+    main_fn(mut m2, false, emela.core.TypeId.INT, with([bind_a2, bind_b2], emela.core.build.int(1)))
+    provide { std.sys.Host } {
+        assert run("first_release_defect", mut m2)? == "release B\nrelease A\ndefect: B broke\nnote: the release of handler A also failed: A broke\n"
+    }
+}
+
+test "releases_run_after_a_later_resume" {
+    // Even if the body suspends and is resumed later, release runs after the body ends.
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let clock = clock(mut m)
+    let js_clock = js_clock(mut m, clock)
+    let c = m.local("c", emela.core.Type.Handler(clock))
+    let a = k.res_local(mut m, "a")
+    let bind_c = emela.core.WithBind.new(c, emela.core.build.call(js_clock, []))
+    let bind_a = k.managed(mut m, a, "A")
+    let after = k.log_then(mut m, "resumed", emela.core.build.int(42))
+    let x = m.local("_", emela.core.TypeId.UNIT)
+    let body = emela.core.build.let_(x, call_sleep(c, clock, 1), after)
+    main_fn(mut m, true, emela.core.TypeId.INT, with([bind_c, bind_a], body))
+    provide { std.sys.Host } {
+        assert run("later_resume", mut m)? == "init A\nresumed\nrelease A\nasync 42\n"
+    }
+}
+
+/// `suspend fn inner() { with c = NeverClock, b = B { c.sleep(1) } }`, then the `with` of `A`
+/// around a call of it: what `dropped_continuations_release_from_the_inside` and
+/// `immediate_contexts_release_when_dropped` share.
+priv fn dropped_module(suspending_main: bool) -> emela.core.Module {
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let clock = clock(mut m)
+    let never = never_clock(mut m, clock)
+    let inner = m.declare("inner", false)
+    m.functions[inner.index()].suspends = true
+    let c = m.local("c", emela.core.Type.Handler(clock))
+    let b = k.res_local(mut m, "b")
+    let bind_c = emela.core.WithBind.new(c, emela.core.build.call(never, []))
+    let bind_b = k.managed(mut m, b, "B")
+    let inner_body = with([bind_c, bind_b], call_sleep(c, clock, 1))
+    m.define(inner, [], emela.core.TypeId.UNIT, inner_body)
+    let a = k.res_local(mut m, "a")
+    let bind_a = k.managed(mut m, a, "A")
+    let body = with([bind_a], emela.core.build.call_suspends(inner, []))
+    main_fn(mut m, suspending_main, emela.core.TypeId.UNIT, body)
+    m
+}
+
+test "dropped_continuations_release_from_the_inside" {
+    // A main dropped without a resume runs the releases of open `with`s from the inside out, then
+    // ends as interrupted (spec 14.5). The inner `with` is inside the generator behind `yield*`.
+    let m = dropped_module(true)
+    provide { std.sys.Host } {
+        assert run("dropped", mut m)? == "init A\ninit B\nrelease B\nrelease A\nasync interrupted\n"
+    }
+}
+
+test "immediate_contexts_release_when_dropped" {
+    // A continuation not resumed inside a non-suspending main (R is Immediate) is also unwound on
+    // the spot, running releases. The `with` (B) inside the generator driven by `$sync` leaves via
+    // `gen.return()`, and the `with` (A) in main leaves via the `$Interrupted` exception
+    // (spec 14.5).
+    let m = dropped_module(false)
+    provide { std.sys.Host } {
+        assert run("sync_dropped", mut m)? == "init A\ninit B\nrelease B\nrelease A\ninterrupted\n"
+    }
+}
+
+/// One case of `releases_may_suspend`: whether the body is dropped while suspended.
+priv fn release_suspends_module(dropped: bool) -> emela.core.Module {
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let clock = clock(mut m)
+    let js_clock = js_clock(mut m, clock)
+    let never = never_clock(mut m, clock)
+    let c = m.local("c", emela.core.Type.Handler(clock))
+    let n = m.local("n", emela.core.Type.Handler(clock))
+    let a = k.res_local(mut m, "a")
+    let x = m.local("_", emela.core.TypeId.UNIT)
+    let release = k.log_then(mut m, "release A", emela.core.build.let_(x, call_sleep(c, clock, 1), k.log_call("slept")))
+    let init = k.log_then(mut m, "init A", k.handler("A"))
+    let (body, body_ty) = if dropped {
+        (call_sleep(n, clock, 1), emela.core.TypeId.UNIT)
+    } else {
+        (emela.core.build.int(1), emela.core.TypeId.INT)
+    }
+    let binds: Vec<emela.core.WithBind> = [
+        emela.core.WithBind.new(c, emela.core.build.call(js_clock, [])),
+        emela.core.WithBind.new(n, emela.core.build.call(never, [])),
+        emela.core.WithBind.managed(a, init, "A", release),
+    ]
+    main_fn(mut m, true, body_ty, with(binds, body))
+    m
+}
+
+test "releases_may_suspend" {
+    // A release may call suspend operations (spec 8.4). Resumed later, it continues. The same
+    // holds when unwinding while suspended (interrupted comes after release finishes).
+    let cases: Vec<(str, bool, str)> = [
+        ("release_suspends", false, "init A\nrelease A\nslept\nasync 1\n"),
+        ("release_suspends_dropped", true, "init A\nrelease A\nslept\nasync interrupted\n"),
+    ]
+    for case in cases {
+        let m = release_suspends_module(case.1)
+        provide { std.sys.Host } {
+            assert run(case.0, mut m)? == case.2
+        }
+    }
+}
+
+test "a_release_defect_while_interrupted_is_the_result" {
+    // A release defect while unwinding a suspension becomes that run's defect. The remaining
+    // releases still run.
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let clock = clock(mut m)
+    let never = never_clock(mut m, clock)
+    let c = m.local("c", emela.core.Type.Handler(clock))
+    let a = k.res_local(mut m, "a")
+    let b = k.res_local(mut m, "b")
+    let bind_c = emela.core.WithBind.new(c, emela.core.build.call(never, []))
+    let bind_a = k.managed(mut m, a, "A")
+    let bind_b = k.breaking(mut m, b, "B", "B broke")
+    main_fn(mut m, true, emela.core.TypeId.UNIT, with([bind_c, bind_a, bind_b], call_sleep(c, clock, 1)))
+    provide { std.sys.Host } {
+        assert run("interrupted_release_defect", mut m)? == "init A\nrelease B\nrelease A\nasync defect: B broke\n"
+    }
+}
