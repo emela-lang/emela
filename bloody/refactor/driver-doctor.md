@@ -1,6 +1,8 @@
 # Refactoring ideas: driver (doctor)
 
-- The environment is threaded as `env: str -> Option<str>` through every function (Rust's
+- Done (`needs { std.sys.Env }`; the tests provide `std.sys.Env.Fixed`, and `js_host_in`,
+  `wasmtime_program_in` and `cc_command_in` became `js_host()`, `wasmtime_program()` and
+  `cc_command()`): the environment was threaded as `env: str -> Option<str>` through every function (Rust's
   `&dyn Fn(&str) -> Option<OsString>`). A layer of `std.sys.Env` built from a `Map` would let the
   functions say `needs { std.sys.Env }` and the tests `provide` the variables, without the extra
   parameter on 15 functions. `js_host_in` and `wasmtime_program_in` (run) take the same parameter,

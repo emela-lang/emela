@@ -8,7 +8,7 @@ exactly when the diagnostics have errors or node did not start, and every test u
 or a `fails { Stopped }` row on `r#test` would state it in the type; the same holds for `Ran`
 and `RunOutput`.
 
-## `runs_in_agent` through the `std.sys.Env` service
+## `runs_in_agent` through the `std.sys.Env` service (done)
 
 `runs_in_agent(var: str -> Option<str>)` takes the environment as a closure, which the tests
 build by hand for each case (`env_of([("AI_AGENT", "1")], name)`). Reading `std.sys.Env` and
