@@ -94,3 +94,195 @@ test "unsigned_arithmetic_wraps_and_compares_as_unsigned" {
         assert fold_expr(e) == Outcome.Deopt
     }
 }
+
+/// The step of a splitmix64 generator: advances `state` and returns the next value.
+priv fn next_random(mut state: u64) -> u64 {
+    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15)
+    let z = state
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
+    z ^ (z >> 31)
+}
+
+/// The 64-bit patterns at the edges of the signed and unsigned ranges of every width: zero, one,
+/// all ones, and the minimum and maximum of each type with a neighbour.
+priv fn edges() -> Vec<u64> {
+    [
+        0,
+        1,
+        2,
+        std.u64.MAX,
+        std.u64.MAX - 1,
+        0x7f,
+        0x80,
+        0xff,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_ffff,
+        std.i64.MAX.to_u64(),
+        std.i64.MIN.to_u64(),
+        std.i64.MIN.to_u64() + 1,
+    ]
+}
+
+/// The number of operand pairs each seed checks: every pair of edges, then random ones.
+priv const PAIRS: u64 = 14 * 14 + 100
+
+/// The `i`-th operand pair: every pair of [[emela.core.opt.reduce.fold.edges]] first, so that each
+/// seed checks the wrapping cases, then random bit patterns drawn from `state`.
+priv fn operands(i: u64, mut state: u64) -> (u64, u64) {
+    let e = edges()
+    let n = e.len()
+    if i < n * n {
+        return (e[i / n], e[i % n])
+    }
+    let a = next_random(mut state)
+    (a, next_random(mut state))
+}
+
+/// The operators the folder evaluates on integers.
+priv fn integer_ops() -> Vec<emela.core.BinOp> {
+    [.Add, .Sub, .Mul, .Div, .Rem, .Eq, .Ne, .Lt, .Le, .Gt, .Ge]
+}
+
+/// `a op b` for a comparison operator.
+priv fn compares(op: emela.core.BinOp, a: i64, b: i64) -> bool {
+    match op {
+        .Eq => a == b
+        .Ne => a != b
+        .Lt => a < b
+        .Le => a <= b
+        .Gt => a > b
+        .Ge => a >= b
+        _ => false
+    }
+}
+
+/// For every pair of Int literals, the folded literal is the exact result in `i64` with its low 32
+/// bits kept (two's complement wrapping, so `i32.MIN / -1` is `i32.MIN` and `i32.MIN % -1` is `0`),
+/// a comparison is its Bool, and a zero divisor is a deopt.
+test "int_folding_is_wrapped_arithmetic" (seed: u64) {
+    let state = seed
+    for i in 0..PAIRS {
+        let (bits_a, bits_b) = operands(i, mut state)
+        let (a, b) = (bits_a.to_i32(), bits_b.to_i32())
+        let (x, y) = (a.to_i64(), b.to_i64())
+        for op in integer_ops() {
+            let got = fold_expr(binary(op, .Int, emela.core.build.int(a), emela.core.build.int(b)))
+            let expected: Outcome = match op {
+                .Add => Outcome.Folded(.Lit(.Int((x + y).to_i32())))
+                .Sub => Outcome.Folded(.Lit(.Int((x - y).to_i32())))
+                .Mul => Outcome.Folded(.Lit(.Int((x * y).to_i32())))
+                .Div | .Rem if b == 0 => Outcome.Deopt
+                .Div => Outcome.Folded(.Lit(.Int((x / y).to_i32())))
+                .Rem => Outcome.Folded(.Lit(.Int((x % y).to_i32())))
+                _ => Outcome.Folded(.Lit(.Bool(compares(op, x, y))))
+            }
+            assert got == expected
+        }
+    }
+}
+
+/// For every pair of Int64 literals, `+`, `-` and `*` are the results modulo 2^64; a quotient `q`
+/// and remainder `r` satisfy `q * b + r == a` with `|r| < |b|` and `r` of the sign of `a` (or
+/// zero), except that a divisor of `-1` gives `-a` wrapped and `0`; a comparison is its Bool, and
+/// a zero divisor is a deopt.
+test "int64_folding_is_wrapped_arithmetic" (seed: u64) {
+    let state = seed
+    for i in 0..PAIRS {
+        let (bits_a, bits_b) = operands(i, mut state)
+        let (a, b) = (bits_a.to_i64(), bits_b.to_i64())
+        let (ua, ub) = (a.to_u64(), b.to_u64())
+        for op in integer_ops() {
+            let got = fold_expr(binary(op, .Int64, emela.core.build.int64(a), emela.core.build.int64(b)))
+            match op {
+                .Add => assert got == Outcome.Folded(.Lit(.Int64(ua.wrapping_add(ub).to_i64())))
+                .Sub => assert got == Outcome.Folded(.Lit(.Int64(ua.wrapping_sub(ub).to_i64())))
+                .Mul => assert got == Outcome.Folded(.Lit(.Int64(ua.wrapping_mul(ub).to_i64())))
+                .Div | .Rem if b == 0 => assert got == Outcome.Deopt
+                .Div | .Rem => {
+                    let q = fold_expr(binary(.Div, .Int64, emela.core.build.int64(a), emela.core.build.int64(b)))
+                    let r = fold_expr(binary(.Rem, .Int64, emela.core.build.int64(a), emela.core.build.int64(b)))
+                    let .Folded(.Lit(.Int64(q))) = q else {
+                        assert false
+                        return
+                    }
+                    let .Folded(.Lit(.Int64(r))) = r else {
+                        assert false
+                        return
+                    }
+                    if b == -1 {
+                        assert q == std.i64.wrapping_sub(0, a)
+                        assert r == 0
+                    } else {
+                        assert q.wrapping_mul(b).wrapping_add(r) == a
+                        assert magnitude(r) < magnitude(b)
+                        assert r == 0 || (r < 0) == (a < 0)
+                    }
+                }
+                _ => assert got == Outcome.Folded(.Lit(.Bool(compares(op, a, b))))
+            }
+        }
+    }
+}
+
+/// `|n|` as an unsigned number, which holds `|i64.MIN|`.
+priv fn magnitude(n: i64) -> u64 {
+    if n < 0 { std.u64.wrapping_sub(0, n.to_u64()) } else { n.to_u64() }
+}
+
+/// For every pair of unsigned literals of each width, `+`, `-` and `*` are the results modulo
+/// 2^bits, `/` and `%` are unsigned, every result stays within the width, a comparison is its
+/// Bool, and a zero divisor is a deopt.
+test "unsigned_folding_is_arithmetic_modulo_the_width" (seed: u64) {
+    let state = seed
+    for i in 0..PAIRS {
+        let (a, b) = operands(i, mut state)
+        for op in integer_ops() {
+            let (a8, b8) = (a.to_u8(), b.to_u8())
+            let (x, y) = (a8.to_u64(), b8.to_u64())
+            let got = fold_expr(binary(op, .UInt8, emela.core.build.uint8(a8), emela.core.build.uint8(b8)))
+            let expected: Outcome = match op {
+                .Add => Outcome.Folded(.Lit(.UInt8((x + y).to_u8())))
+                .Sub => Outcome.Folded(.Lit(.UInt8(x.wrapping_sub(y).to_u8())))
+                .Mul => Outcome.Folded(.Lit(.UInt8((x * y).to_u8())))
+                .Div | .Rem if y == 0 => Outcome.Deopt
+                .Div => Outcome.Folded(.Lit(.UInt8((x / y).to_u8())))
+                .Rem => Outcome.Folded(.Lit(.UInt8((x % y).to_u8())))
+                _ => Outcome.Folded(.Lit(.Bool(compares(op, x.to_i64(), y.to_i64()))))
+            }
+            assert got == expected
+
+            let (a32, b32) = (a.to_u32(), b.to_u32())
+            let (x, y) = (a32.to_u64(), b32.to_u64())
+            let got = fold_expr(binary(op, .UInt, emela.core.build.uint(a32), emela.core.build.uint(b32)))
+            let expected: Outcome = match op {
+                .Add => Outcome.Folded(.Lit(.UInt((x + y).to_u32())))
+                .Sub => Outcome.Folded(.Lit(.UInt(x.wrapping_sub(y).to_u32())))
+                .Mul => Outcome.Folded(.Lit(.UInt((x * y).to_u32())))
+                .Div | .Rem if y == 0 => Outcome.Deopt
+                .Div => Outcome.Folded(.Lit(.UInt((x / y).to_u32())))
+                .Rem => Outcome.Folded(.Lit(.UInt((x % y).to_u32())))
+                _ => Outcome.Folded(.Lit(.Bool(compares(op, x.to_i64(), y.to_i64()))))
+            }
+            assert got == expected
+
+            let got = fold_expr(binary(op, .UInt64, emela.core.build.uint64(a), emela.core.build.uint64(b)))
+            let expected: Outcome = match op {
+                .Add => Outcome.Folded(.Lit(.UInt64(a.wrapping_add(b))))
+                .Sub => Outcome.Folded(.Lit(.UInt64(a.wrapping_sub(b))))
+                .Mul => Outcome.Folded(.Lit(.UInt64(a.wrapping_mul(b))))
+                .Div | .Rem if b == 0 => Outcome.Deopt
+                .Div => Outcome.Folded(.Lit(.UInt64(a / b)))
+                .Rem => Outcome.Folded(.Lit(.UInt64(a % b)))
+                .Eq => Outcome.Folded(.Lit(.Bool(a == b)))
+                .Ne => Outcome.Folded(.Lit(.Bool(a != b)))
+                .Lt => Outcome.Folded(.Lit(.Bool(a < b)))
+                .Le => Outcome.Folded(.Lit(.Bool(a <= b)))
+                .Gt => Outcome.Folded(.Lit(.Bool(a > b)))
+                _ => Outcome.Folded(.Lit(.Bool(a >= b)))
+            }
+            assert got == expected
+        }
+    }
+}
