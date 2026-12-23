@@ -135,9 +135,9 @@ pub fn emit_module(m: emela.core.Module, opts: emela.codegen_js.Options, extra_e
         }
         let init: str = if f.constant { "$$init" } else { "" }
         let body = e.open("${function_keyword(f.suspends)} $name$init(${std.text.join(params, ", ")}) {")
-        e.generator = f.suspends
+        let outer = e.enter_function(f.suspends)
         e.stmt(m, f.body, .Return)
-        e.generator = false
+        e.leave_function(move outer)
         e.close(move body, "}")
         e.line("")
     }
@@ -934,11 +934,7 @@ pub fn Emitter.lambda(mut e: Emitter, m: emela.core.Module, params: [emela.core.
         names.push(local(m, p))
     }
     let ps = std.text.join(names, ", ")
-    // A lambda body is a separate function, so it does not continue enclosing loops, and its
-    // failures return to the lambda's caller.
-    let loops = std.mem.replace(mut e.loops, [])
-    let fail_targets = std.mem.replace(mut e.fail_targets, [])
-    let generator = std.mem.replace(mut e.generator, suspends)
+    let outer = e.enter_function(suspends)
     let s: str = if suspends {
         // Arrow functions cannot `yield`, so use a generator function expression.
         let inner = e.function_body(m, body)
@@ -950,10 +946,35 @@ pub fn Emitter.lambda(mut e: Emitter, m: emela.core.Module, params: [emela.core.
         let inner = e.function_body(m, body)
         "(($ps) => {\n$inner})"
     }
+    e.leave_function(move outer)
+    s
+}
+
+/// What the body of a JS function must not see of the function it is emitted in: a lambda body
+/// is a separate function, so it does not continue the enclosing loops, its failures return to
+/// the lambda's caller, and it is a generator only if it suspends itself. `enter_function`
+/// returns it and `leave_function` puts it back; it is `linear`, so it is put back on every path.
+pub linear struct Enclosing {
+    priv loops: Vec<LoopCtx>
+    priv fail_targets: Vec<FailTarget>
+    priv generator: bool
+}
+
+/// Starts emitting the body of a JS function, a generator when it `suspends`.
+pub fn Emitter.enter_function(mut e: Emitter, suspends: bool) -> Enclosing {
+    Enclosing {
+        loops: std.mem.replace(mut e.loops, [])
+        fail_targets: std.mem.replace(mut e.fail_targets, [])
+        generator: std.mem.replace(mut e.generator, suspends)
+    }
+}
+
+/// Ends the body of a JS function: the enclosing function's state is back.
+pub fn Emitter.leave_function(mut e: Emitter, move outer: Enclosing) {
+    let Enclosing { loops, fail_targets, generator } = outer
     e.loops = loops
     e.fail_targets = fail_targets
     e.generator = generator
-    s
 }
 
 /// Returns the lambda body's statements indented one level deeper, including the indentation
