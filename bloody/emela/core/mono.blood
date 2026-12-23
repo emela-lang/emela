@@ -1,0 +1,1917 @@
+/// Monomorphization: a Core IR → Core IR pass that makes every function monomorphic. Lowering runs
+/// it for build, run and test (`LowerInput.target`), so every backend gets monomorphic IR there.
+///
+/// Starting from the roots, each function is copied once per instantiation it is used with
+/// (worklist-driven, deduplicated by an interned key): the key is the function and its type
+/// arguments with the type parameters of the caller already substituted, so it is fully concrete.
+/// Type arguments of set type parameters (`R(f)` of `List.map`) are `SetSummary`s, so the key
+/// includes whether the instantiating sets fail, suspend and need the evidence table. Inside a
+/// copy those are known, so function types become exact ([[emela.core.subst_type]]): a function
+/// value is called with the evidence table exactly when it takes one. Polymorphic recursion does
+/// not exist (spec 9.3), so the worklist ends.
+///
+/// The pass works in two steps per expression, kept apart so that more can be added to each:
+///
+/// 1. Types are instantiated (`Mono.subst`): `Type.Param` in locals, return types, `ty_args`,
+///    lambda and list types, and the effects of capability types and evidence table keys that
+///    mention type parameters (`State[$modify.0]` becomes `State[Int]`).
+/// 2. Call targets are rewritten (`Mono.target`): a direct call or a function value with type
+///    arguments becomes the copy for them. A trait function (`Module.dispatch`) becomes the copy
+///    of the impl function for the type its `Self` is instantiated with, or of its own default
+///    implementation, which is thus copied per type (spec 10.3). The function of a derived impl
+///    is generated for the type (`mono/derive.blood`, spec 10.5).
+///
+/// What changes besides types, because flags became exact:
+///
+/// - A copy whose own R no longer needs the evidence table drops its evidence parameter, and calls
+///   to it drop the argument. Likewise lambdas and calls of function values.
+/// - `fails` of a copy, and the marks of calls to it, come from the instantiated E.
+/// - Evidence table keys added for a call to a generic function (`generic_ev` in lowering) belong
+///   to the callee, so they are instantiated with the call's type arguments.
+///
+/// Enums are not copied: their definitions stay generic, and their uses carry concrete type
+/// arguments (`Type.Enum(id, args)`), from which backends compute field representations. A
+/// capability type in a field that depends on the type parameters becomes a type parameter of its
+/// own (`mono/capability.blood`), since the output has only concrete effect instances. Effects
+/// are rebuilt: the output has each effect instance that is used once, keyed like lowering's
+/// evidence table keys (the declaration and the type arguments without E and R).
+///
+/// The keys, the worklist and the substitution do not depend on the shape of the Core tree, so
+/// that the pass can later run on another IR (a flow IR) as well.
+///
+/// # Why JS is monomorphized too
+///
+/// Traits are then resolved in one place, here, and JS needs no dictionary passing of its own.
+/// The C and WASM backends monomorphize the IR they receive again; on monomorphic IR that changes
+/// neither names nor shapes (it starts from roots without type parameters and follows only calls
+/// without type arguments).
+///
+/// Suspending copies from lowering (`name$suspend<bits>`) overlap with what set summaries say, but
+/// stay: the bits that pick a copy and the `suspends` flag of a summary come from the same set, so
+/// they cannot disagree, and since the key includes the summaries each copy is its own
+/// instantiation.
+///
+/// # The port
+///
+/// The Rust crate re-exports `monomorphize`, `monomorphize_from`, `monomorphize_traced` and
+/// `Monomorphized` at its root; here they live in `emela.core`, and the pass itself in
+/// `emela.core.mono`. Every `FxHashMap` / `FxHashSet` of the Rust pass is only looked up (none is
+/// iterated where the order could reach the output), so they are `std.Map` / `std.Set` here.
+namespace emela.core
+
+/// Monomorphizes the module from its exported functions, a generic one instantiated at `Any`
+/// ([[emela.core.monomorphize_traced]]).
+pub fn monomorphize(m: Module) -> Module {
+    let roots = emela.core.mono.exported(m)
+    let traced = monomorphize_traced(m, roots)
+    traced.module
+}
+
+/// Monomorphizes the module from `roots` (the entry, test functions, every function for tests).
+/// Returns the new module and, per root, its function in it.
+///
+/// A generic root that takes no arguments (a test or `main` whose inferred type has type
+/// parameters, such as a test that joins a child fiber that only panics) is instantiated with
+/// `Never` for its ordinary type parameters and the empty set for its set type parameters (see
+/// `Mono.root_type_args`); the copy is not exported. A generic root that takes arguments has no
+/// sound default instantiation (a caller could pass any type) and gives `None`: the caller reports
+/// it.
+pub fn monomorphize_from(m: Module, roots: [FnId]) -> (Module, Vec<Option<FnId>>) {
+    match move emela.core.mono.cap_params(m) {
+        .Some(c) => emela.core.mono.run_from(c.module, .Some(c.enums), roots)
+        .None => emela.core.mono.run_from(m, .None, roots)
+    }
+}
+
+/// What [[emela.core.monomorphize_traced]] returns.
+pub struct Monomorphized {
+    pub module: Module
+    /// Per root, its function in `module`.
+    pub roots: Vec<FnId>
+    /// Per function of `module` (by index), the function of the input it copies. The Rust field
+    /// is an `ArenaMap<FnId, FnId>`; read it with [[emela.core.Monomorphized.origin]].
+    pub origins: Vec<Option<FnId>>
+    /// Trait functions called for a type without an impl, as `Show.show` and the type's name.
+    /// The type checker accepts only types with an impl, so this guards against the two
+    /// disagreeing: such a call reaches the trait function's body, which panics. A generic root
+    /// instantiated at `Any` is an exported fn, whose parameters and return value are boundary
+    /// types (E5101), so it gets no value of a type parameter to call a trait function on.
+    pub missing_impls: Vec<(str, str)>
+}
+
+/// The function of the input that the output function `f` copies (`origins.get(f)` in Rust).
+pub fn Monomorphized.origin(r: Monomorphized, f: FnId) -> Option<FnId> {
+    r.origins.get_cloned(f.index()) ?? .None
+}
+
+/// Monomorphizes the module from `roots` (the exported functions or the test functions; lowering
+/// runs it for build, run and test). Also tells which input function each output function copies,
+/// so that what is found in the output can be reported at the source (E5001 in lowering).
+///
+/// Unlike [[emela.core.monomorphize_from]], a generic root is instantiated whether or not it takes
+/// arguments. It has no single instantiation, so it is instantiated for callers that see every
+/// value the same way (the host, for an exported fn with a type parameter its boundary types do
+/// not use): `Type.Any` for each type parameter, and for each set type parameter a set that fails
+/// and needs the evidence table but does not suspend, the flags polymorphic lowering gives such a
+/// function. The copy keeps the original name, whether it is exported and its host names.
+pub fn monomorphize_traced(m: Module, roots: [FnId]) -> Monomorphized {
+    match move emela.core.mono.cap_params(m) {
+        .Some(c) => emela.core.mono.run_traced(c.module, .Some(c.enums), roots)
+        .None => emela.core.mono.run_traced(m, .None, roots)
+    }
+}
+
+namespace emela.core.mono
+
+/// The exported functions of `m`, the roots of a normal build (`pub(crate)` in Rust).
+pub fn exported(m: emela.core.Module) -> Vec<emela.core.FnId> {
+    let out: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].exported {
+            out.push(emela.core.FnId.from_index(i))
+        }
+    }
+    out
+}
+
+/// [[emela.core.monomorphize_from]] on `m`, which is the input or the input extended by
+/// [[emela.core.mono.cap_params]] (then `caps` is its `enums`).
+pub fn run_from(m: emela.core.Module, move caps: Option<Map<emela.core.EnumId, CapEnum>>, roots: [emela.core.FnId]) -> (emela.core.Module, Vec<Option<emela.core.FnId>>) {
+    let mono = Mono.new(m, move caps)
+    let out_roots: Vec<Option<emela.core.FnId>> = []
+    for f in roots {
+        let root: Option<emela.core.FnId> = match mono.root_type_args(f) {
+            .Some(args) => .Some(mono.target(f, args).f)
+            .None => .None
+        }
+        out_roots.push(root)
+    }
+    mono.run(m)
+    let out = std.mem.replace(mut mono.out, emela.core.Module.new())
+    (out, out_roots)
+}
+
+/// [[emela.core.monomorphize_traced]] on `m` (see [[emela.core.mono.run_from]]).
+pub fn run_traced(m: emela.core.Module, move caps: Option<Map<emela.core.EnumId, CapEnum>>, roots: [emela.core.FnId]) -> emela.core.Monomorphized {
+    let mono = Mono.new(m, move caps)
+    let out_roots: Vec<emela.core.FnId> = []
+    for f in roots {
+        out_roots.push(mono.root(f))
+    }
+    mono.run(m)
+    let module = std.mem.replace(mut mono.out, emela.core.Module.new())
+    let origins = std.mem.replace(mut mono.origins, [])
+    let missing_impls = std.mem.replace(mut mono.missing_impls, [])
+    emela.core.Monomorphized { module, roots: out_roots, origins, missing_impls }
+}
+
+/// A copy of a function for one instantiation.
+priv struct Spec {
+    old: emela.core.FnId
+    args: Vec<emela.core.TypeId>
+    new: emela.core.FnId
+}
+
+/// How to call a copy (`Mono.target`).
+@derive(Copy)
+pub struct Target {
+    pub f: emela.core.FnId
+    /// The original took the evidence table but the copy does not.
+    pub drops_ev: bool
+    pub fails: bool
+    pub suspends: bool
+}
+
+/// What an old local became in the copy being defined.
+@derive(Copy)
+priv enum NewLocal {
+    Local(emela.core.Local)
+    /// A dropped evidence parameter: its uses become `()`.
+    Unit
+}
+
+/// The state of the pass.
+///
+/// The Rust pass substitutes through two short-lived stores that borrow the pass mutably
+/// (`Subst` and `KeySubst`, which differ only in `enum_args`). Blood keeps no `mut` borrow in a
+/// struct, so `Mono` is the [[emela.core.TypeStore]] itself, and `subst_args` / `subst_key` say
+/// which of the two it stands for during one [[emela.core.subst_type]] (`Mono.subst`,
+/// `Mono.key_subst`, which save and restore them around nested substitutions).
+pub struct Mono {
+    m: view emela.core.Module
+    out: emela.core.Module
+    /// The enums with type parameters for capabilities (`mono/capability.blood`), if any.
+    caps: Option<Map<emela.core.EnumId, CapEnum>>
+    /// Types of old expressions (the callees of indirect calls).
+    typer: emela.core.Typer
+    /// Copies by function and type arguments (the key).
+    specs: Map<(emela.core.FnId, Vec<emela.core.TypeId>), Target>
+    /// A `VecDeque` in Rust: the copies not defined yet are `worklist[head..]`.
+    worklist: Vec<Spec>
+    head: u64
+    /// Output functions (by index) → the input functions they copy.
+    origins: Vec<Option<emela.core.FnId>>
+    names: Set<str>
+    /// Effect instances in the output, by declaration and erased type arguments.
+    effects: Map<(str, Vec<emela.core.TypeId>), emela.core.EffectId>
+    /// Old effects without type parameters → their instance in the output.
+    plain_effects: Map<emela.core.EffectId, emela.core.EffectId>
+    /// Whether a type of the output table mentions a capability type or an enum that gets type
+    /// parameters for capabilities (`mono/capability.blood`), by ID (`None`: not known yet).
+    has_handler_: Vec<Option<bool>>
+    /// Types imported from `typer`'s extension of the old table.
+    imported: Map<emela.core.TypeId, emela.core.TypeId>
+    /// Per copy being defined: its type arguments, old locals → new, and substituted types.
+    args: Vec<emela.core.TypeId>
+    locals: Map<emela.core.Local, NewLocal>
+    memo: Map<emela.core.TypeId, emela.core.TypeId>
+    /// The variable types of the enclosing loops in the copy being defined, innermost last.
+    loops: Vec<Vec<emela.core.TypeId>>
+    /// See [[emela.core.Monomorphized]]'s `missing_impls`.
+    missing_impls: Vec<(str, str)>
+    /// Derived impl functions whose bodies are not generated yet (`Mono.derived_target`).
+    derived_work: Vec<DerivedSpec>
+    /// Error enums whose display (`Mono.error_display`) is decided.
+    error_seen: Set<emela.core.EnumId>
+    /// The functions showing values of a type that does not satisfy Show for `dbg`
+    /// (`Mono.debug_val`), by type.
+    debug_fns: Map<emela.core.TypeId, emela.core.FnId>
+    /// The entries of output functions that do not take the evidence table, for their use as
+    /// values (`Mono.ev_entry`).
+    ev_entries: Map<emela.core.FnId, emela.core.FnId>
+    /// The type arguments of the substitution in progress (`Subst.args` in Rust).
+    subst_args: Vec<emela.core.TypeId>
+    /// Whether the substitution in progress is for the type arguments of an effect instance
+    /// (`KeySubst` in Rust): enums then get no type arguments for capabilities.
+    subst_key: bool
+}
+
+/// `m` is the input, or the input extended by [[emela.core.mono.cap_params]], whose `enums` are
+/// `caps`.
+pub fn Mono.new(m: view emela.core.Module, move caps: Option<Map<emela.core.EnumId, CapEnum>>) -> Mono {
+    // The same module with more effects and types.
+    let out = emela.core.Module.new()
+    out.enums = m.enums.clone()
+    out.option = m.option
+    out.bundled_files = m.bundled_files.clone()
+    out.types = m.types.clone()
+    // For a later pass on the output (the C and WASM backends monomorphize again).
+    out.trait_impls = m.trait_impls.clone()
+    out.show_trait = m.show_trait
+    out.http_service = m.http_service
+    Mono {
+        m
+        out
+        caps
+        typer: emela.core.Typer.new(m)
+        specs: Map.new()
+        worklist: []
+        head: 0
+        origins: []
+        names: Set.new()
+        effects: Map.new()
+        plain_effects: Map.new()
+        has_handler_: []
+        imported: Map.new()
+        args: []
+        locals: Map.new()
+        memo: Map.new()
+        loops: []
+        missing_impls: []
+        derived_work: []
+        error_seen: Set.new()
+        debug_fns: Map.new()
+        ev_entries: Map.new()
+        subst_args: []
+        subst_key: false
+    }
+}
+
+/// Defines copies and derived impl functions until none is left. `m` is the module `mono` was
+/// made from (`Mono.define`).
+pub fn Mono.run(mut mono: Mono, m: emela.core.Module) {
+    mono.map_enum_fields()
+    loop {
+        if mono.head < mono.worklist.len() {
+            let spec = mono.worklist[mono.head].clone()
+            mono.head += 1
+            mono.define(m, move spec)
+        } else if (try mono.derived_work.pop()).ok() is .Some(d) {
+            mono.define_derived(d)
+        } else {
+            break
+        }
+    }
+}
+
+/// Records that the output function `new` copies the input function `old`.
+pub fn Mono.set_origin(mut mono: Mono, new: emela.core.FnId, old: emela.core.FnId) {
+    while mono.origins.len() <= new.index() {
+        mono.origins.push(.None)
+    }
+    mono.origins[new.index()] = .Some(old)
+}
+
+/// The input function that the output function `f` copies, if recorded.
+pub fn Mono.origin(mono: Mono, f: emela.core.FnId) -> Option<emela.core.FnId> {
+    mono.origins.get_cloned(f.index()) ?? .None
+}
+
+/// Adds a function to the output.
+pub fn Mono.add_function(mut mono: Mono, move f: emela.core.Function) -> emela.core.FnId {
+    let id = emela.core.FnId.from_index(mono.out.functions.len())
+    mono.out.functions.push(f)
+    id
+}
+
+/// The type arguments the root `f` is instantiated with, in the output's table: `Never` for an
+/// ordinary type parameter and the empty set for a set type parameter. `None` for a generic
+/// function that takes arguments (other than the evidence table).
+///
+/// Sound for a root that takes no arguments and that nothing calls (the entry, a test), by
+/// parametricity. The body cannot make a value of an ordinary type parameter, and no argument
+/// brings one in, so no value of it exists at run time: it is the type of a result that never
+/// arrives (joining a child that only panics), which is what `Never` says, and `Never` may also
+/// stand for an error type (`fail` of a value that never arrives). A set type parameter stands
+/// for elements that only callers would add: what the body itself fails with or uses is already
+/// among the set's other elements, so the empty set (neither fails, suspends nor needs the
+/// evidence table) leaves the exact flags.
+priv fn Mono.root_type_args(mut mono: Mono, f: emela.core.FnId) -> Option<Vec<emela.core.TypeId>> {
+    let type_params = mono.m.functions[f.index()].type_params
+    if type_params == 0 {
+        return .Some([])
+    }
+    let ev: u64 = if mono.m.takes_ev(f) { 1 } else { 0 }
+    if mono.m.functions[f.index()].params.len() - ev > 0 {
+        return .None
+    }
+    let set_params = mono.m.functions[f.index()].set_params.clone()
+    let empty = mono.out.intern(emela.core.Type.Set(emela.core.SetSummary.empty()))
+    let args: Vec<emela.core.TypeId> = []
+    for i in 0..type_params {
+        args.push(if set_params.contains(i) { empty } else { emela.core.TypeId.NEVER })
+    }
+    .Some(args)
+}
+
+// ---- Step 1: types ----
+
+/// The enums are copied as they are, but the effects are numbered anew in the output
+/// (`Mono.effect`), so a capability field (`handler ReadFile`, `[effect.handler]`) is mapped to
+/// the output's effect. Type parameters of the enum stay, and those for its capabilities
+/// (`mono/capability.blood`) are added.
+priv fn Mono.map_enum_fields(mut mono: Mono) {
+    let caps = std.mem.replace(mut mono.caps, .None)
+    if caps is .Some(c) {
+        for id in c.keys_view() {
+            let .Some(e) = c.get_view(id) else { continue }
+            mono.out.enums[id.index()].params += e.caps.len()
+            let n = std.num.min(mono.out.enums[id.index()].variants.len(), e.fields.len())
+            for v in 0..n {
+                mono.out.enums[id.index()].variants[v].tys = e.fields[v].clone()
+            }
+        }
+    }
+    mono.caps = caps
+    for i in 0..mono.out.enums.len() {
+        for v in 0..mono.out.enums[i].variants.len() {
+            let tys = mono.out.enums[i].variants[v].tys.clone()
+            if !mono.any_has_handler(tys) {
+                continue
+            }
+            let new_tys = mono.tys(tys)
+            mono.out.enums[i].variants[v].tys = new_tys
+        }
+    }
+    mono.memo.clear()
+}
+
+/// `ty` of the old module with the current copy's type arguments substituted.
+pub fn Mono.ty(mut mono: Mono, ty: emela.core.TypeId) -> emela.core.TypeId {
+    if mono.memo.lookup(ty) is .Some(t) {
+        return t
+    }
+    let args = std.mem.replace(mut mono.args, [])
+    let t = mono.subst(ty, args)
+    mono.args = args
+    mono.memo.insert(ty, t)
+    t
+}
+
+pub fn Mono.tys(mut mono: Mono, tys: [emela.core.TypeId]) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = []
+    for t in tys {
+        out.push(mono.ty(t))
+    }
+    out
+}
+
+/// `ty` (of the output table) with `args` substituted for its type parameters, capability types
+/// of effects that mention type parameters becoming their instances, and enums completed with the
+/// type arguments for their capabilities (`Subst` in Rust).
+pub fn Mono.subst(mut mono: Mono, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
+    mono.subst_as(false, ty, args)
+}
+
+/// `Mono.subst` for the type arguments of an effect instance (`KeySubst` in Rust): enums do not
+/// get type arguments for capabilities.
+pub fn Mono.key_subst(mut mono: Mono, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
+    mono.subst_as(true, ty, args)
+}
+
+priv fn Mono.subst_as(mut mono: Mono, key: bool, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
+    let saved_args = std.mem.replace(mut mono.subst_args, args.to_vec())
+    let saved_key = mono.subst_key
+    mono.subst_key = key
+    let t = emela.core.subst_type(mut mono, ty, args)
+    mono.subst_args = saved_args
+    mono.subst_key = saved_key
+    t
+}
+
+impl emela.core.TypeStore for Mono {
+    fn type_at(s: Self, ty: emela.core.TypeId) -> emela.core.Type { s.out.types.ty(ty).to_owned() }
+
+    fn type_has_param(s: Self, ty: emela.core.TypeId) -> bool { s.out.types.has_param(ty) }
+
+    fn intern_type(mut s: Self, move ty: emela.core.Type) -> emela.core.TypeId { s.out.intern(move ty) }
+
+    fn may_change(mut s: Self, ty: emela.core.TypeId) -> bool {
+        s.out.types.has_param(ty) || s.has_handler(ty)
+    }
+
+    fn map_effect(mut s: Self, effect: emela.core.EffectId) -> emela.core.EffectId {
+        let args = s.subst_args.clone()
+        s.effect(effect, args)
+    }
+
+    fn enum_args(mut s: Self, id: emela.core.EnumId, move args: Vec<emela.core.TypeId>) -> Vec<emela.core.TypeId> {
+        if s.subst_key {
+            return args
+        }
+        s.with_caps(id, move args)
+    }
+}
+
+/// The effect `e` of the old module seen with type arguments `args` (those of the function the
+/// effect's type parameters belong to).
+///
+/// The type arguments of the instance name it and are not types of values, so the enums in
+/// them have only their own type arguments, without those for capabilities
+/// (`mono/capability.blood`). With them, `Node[Int]` and the instance `Cell[Node[Int]]` would
+/// need each other for `type Node[T](parent: use Cell[Node[T]])`.
+pub fn Mono.effect(mut mono: Mono, e: emela.core.EffectId, args: [emela.core.TypeId]) -> emela.core.EffectId {
+    if mono.plain_effects.lookup(e) is .Some(id) {
+        return id
+    }
+    // Copies, not views: `Mono` is changed while they are read (see `Mono`).
+    let def_args = mono.m.effects[e.index()].args.clone()
+    let new_args: Vec<emela.core.TypeId> = []
+    for t in def_args {
+        let substituted = mono.key_subst(t, args)
+        new_args.push(mono.without_caps(substituted))
+    }
+    let key_args: Vec<emela.core.TypeId> = []
+    for t in new_args {
+        key_args.push(mono.out.types.erase_sets(t))
+    }
+    let key = (mono.m.effects[e.index()].decl.clone(), key_args)
+    let generic = false
+    for t in def_args {
+        if mono.m.types.has_param(t) {
+            generic = true
+        }
+    }
+    if mono.effects.lookup(key) is .Some(id) {
+        if !generic {
+            mono.plain_effects.insert(e, id)
+        }
+        return id
+    }
+    let def = mono.m.effects[e.index()].clone()
+    let name: str = if generic {
+        let names: Vec<str> = []
+        for t in new_args {
+            names.push(emela.core.type_name(mono.out, mono.out.types, t))
+        }
+        "${def.decl}[${std.text.join(names, ", ")}]"
+    } else {
+        def.name.clone()
+    }
+    while mono.effect_name_taken(name) {
+        name.push("'")
+    }
+    // Added before its operations, whose types might mention the effect itself.
+    let id = mono.out.add_effect(emela.core.EffectDef {
+        name
+        decl: def.decl.clone()
+        args: new_args
+        ops: []
+        label_of: .None
+        display: def.display.clone()
+    })
+    mono.effects.insert(key, id)
+    if !generic {
+        mono.plain_effects.insert(e, id)
+    }
+    let ops: Vec<emela.core.OpDef> = []
+    for op in def.ops {
+        // An operation's own type parameters (only in built-in effects) stay.
+        let a: Vec<emela.core.TypeId> = if op.type_params == 0 { args.to_vec() } else { [] }
+        let params: Vec<emela.core.TypeId> = []
+        for p in op.params {
+            params.push(mono.subst(p, a))
+        }
+        let ret = mono.subst(op.ret, a)
+        ops.push(emela.core.OpDef { params, ret, ..op.clone() })
+    }
+    mono.out.effects[id.index()].ops = ops
+    // The base of a label has no type parameters (E4201 and its restriction).
+    let label: Option<emela.core.EffectId> = match def.label_of {
+        .Some(b) => .Some(mono.effect(b, []))
+        .None => .None
+    }
+    mono.out.effects[id.index()].label_of = label
+    id
+}
+
+priv fn Mono.effect_name_taken(mono: Mono, name: str) -> bool {
+    for d in mono.out.effects {
+        if d.name == name {
+            return true
+        }
+    }
+    false
+}
+
+/// The effect `e` inside the copy being defined.
+pub fn Mono.effect_here(mut mono: Mono, e: emela.core.EffectId) -> emela.core.EffectId {
+    let args = std.mem.replace(mut mono.args, [])
+    let id = mono.effect(e, args)
+    mono.args = args
+    id
+}
+
+/// The capability types of the enum `id` (`mono/capability.blood`), if it has any.
+priv fn Mono.cap_types(mono: Mono, id: emela.core.EnumId) -> Option<Vec<emela.core.TypeId>> {
+    let .Some(c) = mono.caps else { return .None }
+    let .Some(e) = c.get_view(id) else { return .None }
+    .Some(e.caps.clone())
+}
+
+priv fn Mono.is_cap_enum(mono: Mono, id: emela.core.EnumId) -> bool {
+    match mono.caps {
+        .Some(c) => c.contains(id)
+        .None => false
+    }
+}
+
+/// The type arguments of the enum `id` in the output for its own type arguments `args`:
+/// followed by the capability types for them (`mono/capability.blood`). Unchanged if `args` has
+/// them.
+pub fn Mono.with_caps(mut mono: Mono, id: emela.core.EnumId, move args: Vec<emela.core.TypeId>) -> Vec<emela.core.TypeId> {
+    let .Some(caps) = mono.cap_types(id) else { return args }
+    if args.len() != mono.m.enums[id.index()].params {
+        return args
+    }
+    let own = args.clone()
+    for cap in caps {
+        args.push(mono.subst(cap, own))
+    }
+    args
+}
+
+/// The output type `ty` with only their own type arguments on the enums in it (the reverse of
+/// `Mono.with_caps`).
+pub fn Mono.without_caps(mut mono: Mono, ty: emela.core.TypeId) -> emela.core.TypeId {
+    if mono.caps.is_none() {
+        return ty
+    }
+    if !mono.has_handler(ty) {
+        return ty
+    }
+    let cur = mono.out.ty(ty).to_owned()
+    let new: emela.core.Type = match move cur {
+        .Enum(id, ts) => {
+            let own = ts
+            if mono.is_cap_enum(id) {
+                own.truncate(mono.m.enums[id.index()].params)
+            }
+            emela.core.Type.Enum(id, mono.all_without_caps(own))
+        }
+        .Tuple(ts) => emela.core.Type.Tuple(mono.all_without_caps(ts))
+        .List(t) => emela.core.Type.List(mono.without_caps(t))
+        .Array(t) => emela.core.Type.Array(mono.without_caps(t))
+        .Cell(t) => emela.core.Type.Cell(mono.without_caps(t))
+        .Fn(f) => {
+            let params = mono.all_without_caps(f.params)
+            let ret = mono.without_caps(f.ret)
+            emela.core.Type.Fn(emela.core.FnType { params, ret, ..f })
+        }
+        _ => return ty
+    }
+    mono.out.intern(move new)
+}
+
+priv fn Mono.all_without_caps(mut mono: Mono, tys: [emela.core.TypeId]) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = []
+    for t in tys {
+        out.push(mono.without_caps(t))
+    }
+    out
+}
+
+/// Whether the output type `ty` mentions a capability type, or an enum whose type arguments
+/// `Mono.with_caps` completes with capability types.
+pub fn Mono.has_handler(mut mono: Mono, ty: emela.core.TypeId) -> bool {
+    let i = ty.index()
+    if mono.has_handler_.len() <= i {
+        let n = std.num.max(mono.out.types.len(), i + 1)
+        mono.has_handler_.reserve(n - mono.has_handler_.len())
+        while mono.has_handler_.len() < n {
+            mono.has_handler_.push(.None)
+        }
+    }
+    if mono.has_handler_[i] is .Some(b) {
+        return b
+    }
+    let b = match mono.out.types.ty(ty).to_owned() {
+        .Handler(_) => true
+        .Enum(id, ts) => mono.is_cap_enum(id) || mono.any_has_handler(ts)
+        .Tuple(ts) => mono.any_has_handler(ts)
+        .List(t) | .Array(t) | .Cell(t) => mono.has_handler(t)
+        .Fn(f) => mono.any_has_handler(f.params) || mono.has_handler(f.ret)
+        _ => false
+    }
+    mono.has_handler_[i] = .Some(b)
+    b
+}
+
+priv fn Mono.any_has_handler(mut mono: Mono, tys: [emela.core.TypeId]) -> bool {
+    for t in tys {
+        if mono.has_handler(t) {
+            return true
+        }
+    }
+    false
+}
+
+/// A type of the old typer's table (which extends the old module's) in the output table.
+priv fn Mono.import(mut mono: Mono, ty: emela.core.TypeId) -> emela.core.TypeId {
+    if ty.index() < mono.m.types.len() {
+        return ty
+    }
+    if mono.imported.lookup(ty) is .Some(t) {
+        return t
+    }
+    let new: emela.core.Type = match move mono.typer.ty(ty) {
+        .Tuple(ts) => emela.core.Type.Tuple(mono.import_all(ts))
+        .List(t) => emela.core.Type.List(mono.import(t))
+        .Array(t) => emela.core.Type.Array(mono.import(t))
+        .Enum(id, ts) => emela.core.Type.Enum(id, mono.import_all(ts))
+        .Cell(t) => emela.core.Type.Cell(mono.import(t))
+        .Set(s) => emela.core.Type.Set(emela.core.SetSummary { params: mono.import_all(s.params), ..s })
+        .Fn(f) => {
+            let params = mono.import_all(f.params)
+            let ret = mono.import(f.ret)
+            let sets: Option<emela.core.FnSets> = match f.sets {
+                .Some(s) => {
+                    let errors = mono.import(s.errors)
+                    let effects = mono.import(s.effects)
+                    .Some(emela.core.FnSets { errors, effects })
+                }
+                .None => .None
+            }
+            emela.core.Type.Fn(emela.core.FnType { params, ret, sets, ..f })
+        }
+        t => t
+    }
+    let t = mono.out.intern(move new)
+    mono.imported.insert(ty, t)
+    t
+}
+
+priv fn Mono.import_all(mut mono: Mono, tys: [emela.core.TypeId]) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = []
+    for t in tys {
+        out.push(mono.import(t))
+    }
+    out
+}
+
+// ---- Step 2: call targets ----
+
+/// The copy of the root `f`: its only instantiation, or for a generic `f` the one at
+/// `Mono.uniform_args`, named and exported like `f`.
+priv fn Mono.root(mut mono: Mono, f: emela.core.FnId) -> emela.core.FnId {
+    if mono.m.functions[f.index()].type_params == 0 {
+        return mono.target(f, []).f
+    }
+    let args = mono.uniform_args(f)
+    let new = mono.target(f, args).f
+    let name = mono.m.functions[f.index()].name.clone()
+    let exported = mono.m.functions[f.index()].exported
+    let host_exports = mono.m.functions[f.index()].host_exports.clone()
+    // Other copies of `f` have type arguments in their names, so the plain name is free.
+    let _ = mono.names.insert(name.clone())
+    mono.out.functions[new.index()].name = name
+    mono.out.functions[new.index()].exported = exported
+    mono.out.functions[new.index()].host_exports = host_exports
+    new
+}
+
+/// Type arguments for a generic root ([[emela.core.monomorphize_traced]]): `Any`, or for a set
+/// type parameter a set that fails and needs the evidence table but does not suspend. That
+/// matches how lowering's original copy calls the functions it is given; a suspending copy
+/// (`List.map$suspend8`) is never a root.
+priv fn Mono.uniform_args(mut mono: Mono, f: emela.core.FnId) -> Vec<emela.core.TypeId> {
+    let sets = set_params_of(mono.m, f)
+    let type_params = mono.m.functions[f.index()].type_params
+    let set = mono.out.intern(emela.core.Type.Set(emela.core.SetSummary { fails: true, suspends: false, ev: true, params: [] }))
+    let out: Vec<emela.core.TypeId> = []
+    for i in 0..type_params {
+        out.push(if sets.contains(i) { set } else { emela.core.TypeId.ANY })
+    }
+    out
+}
+
+/// The set type parameters that the signature of `f` mentions.
+priv fn set_params_of(m: emela.core.Module, f: emela.core.FnId) -> Set<u64> {
+    let old = m.functions[f.index()]
+    let sets: Set<u64> = Set.new()
+    for p in old.params {
+        set_params(m.types, m.locals[p.index()].ty, mut sets)
+    }
+    set_params(m.types, old.ret, mut sets)
+    if old.sets is .Some(s) {
+        set_params(m.types, s.errors, mut sets)
+        set_params(m.types, s.effects, mut sets)
+    }
+    sets
+}
+
+/// The copy of `f` for the (already substituted) type arguments `args`, created on first use.
+/// For a trait function, the copy of the impl function for `Self` (`args[0]`), or of the
+/// default implementation when the impl does not define the function.
+pub fn Mono.target(mut mono: Mono, f: emela.core.FnId, args: [emela.core.TypeId]) -> Target {
+    let key = (f, args.to_vec())
+    if mono.specs.lookup(key) is .Some(t) {
+        return t
+    }
+    let dispatch_default: Option<bool> = match mono.m.dispatch.get_view(f) {
+        .Some(dispatch) => .Some(dispatch.default)
+        .None => .None
+    }
+    if dispatch_default is .Some(default) {
+        let picked: Option<(emela.core.FnId, Vec<emela.core.TypeId>)> = match mono.m.dispatch.get_view(f) {
+            .Some(dispatch) => mono.pick_impl(f, dispatch, args)
+            .None => .None
+        }
+        if move picked is .Some(found) {
+            let (impl_fn, impl_args) = found
+            for k in 1..args.len() {
+                impl_args.push(args[k])
+            }
+            let t = mono.target(impl_fn, impl_args)
+            mono.specs.insert(key, t)
+            return t
+        }
+        if mono.derived_target(f, args) is .Some(t) {
+            mono.specs.insert(key, t)
+            return t
+        }
+        if !default {
+            let ty = emela.core.type_name(mono.out, mono.out.types, args[0])
+            let missing = (mono.m.functions[f.index()].name.clone(), ty)
+            if !mono.missing_impls.contains(missing) {
+                mono.missing_impls.push(missing)
+            }
+        }
+    }
+    // Copies, not views: `Mono` is changed while they are read (see `Mono`). The body is not
+    // needed here.
+    let old_name = mono.m.functions[f.index()].name.clone()
+    let old_params = mono.m.functions[f.index()].params.clone()
+    let old_ret = mono.m.functions[f.index()].ret
+    let old_fails = mono.m.functions[f.index()].fails
+    let old_sets = mono.m.functions[f.index()].sets
+    let old_exported = mono.m.functions[f.index()].exported
+    let old_host_exports = mono.m.functions[f.index()].host_exports.clone()
+    let old_external = mono.m.functions[f.index()].external.clone()
+    let old_suspends = mono.m.functions[f.index()].suspends
+    let old_constant = mono.m.functions[f.index()].constant
+    let old_ev = mono.m.takes_ev(f)
+    // The function's own E and R decide `fails` and the evidence table exactly once the set
+    // type parameters are known.
+    let fails = old_fails
+    let ev = old_ev
+    if old_sets is .Some(sets) {
+        let errors = mono.subst(sets.errors, args)
+        let effects = mono.subst(sets.effects, args)
+        let e = set_summary(mono.out, errors)
+        let r = set_summary(mono.out, effects)
+        fails = old_fails && e.fails
+        ev = old_ev && r.ev
+    }
+    let name = old_name
+    if !args.is_empty() {
+        let names: Vec<str> = []
+        for t in args {
+            names.push(emela.core.type_name(mono.out, mono.out.types, t))
+        }
+        name = "$name[${std.text.join(names, ", ")}]"
+    }
+    if !mono.names.insert(name.clone()) {
+        let i: u64 = 2
+        while !mono.names.insert("$name#$i") {
+            i += 1
+        }
+        name = "$name#$i"
+    }
+    // The signature is made here, so that calls and references can be adapted to it before
+    // the body is defined.
+    let drops_ev = old_ev && !ev
+    let kept = if drops_ev { old_params.len() - 1 } else { old_params.len() }
+    let params: Vec<emela.core.Local> = []
+    for j in 0..kept {
+        let p = old_params[j]
+        let p_ty = mono.m.locals[p.index()].ty
+        let hint = mono.m.locals[p.index()].hint.clone()
+        let ty = mono.subst(p_ty, args)
+        params.push(mono.out.local(hint, ty))
+    }
+    let ret = mono.subst(old_ret, args)
+    let host_exports: Vec<emela.core.HostExport> = if args.is_empty() { old_host_exports } else { [] }
+    let new = mono.add_function(emela.core.Function {
+        name
+        exported: old_exported && args.is_empty()
+        host_exports
+        params
+        ret
+        type_params: 0
+        set_params: []
+        fails
+        body: emela.core.Expr.unit()
+        external: old_external
+        suspends: old_suspends
+        constant: old_constant
+        sets: .None
+    })
+    mono.set_origin(new, f)
+    let t = Target { f: new, drops_ev, fails, suspends: old_suspends }
+    mono.specs.insert(key, t)
+    mono.worklist.push(Spec { old: f, args: args.to_vec(), new })
+    t
+}
+
+/// The summary of the set type `ty`. A function's E and R are sets (`unreachable!` in Rust,
+/// which traps here).
+priv fn set_summary(m: emela.core.Module, ty: emela.core.TypeId) -> emela.core.SetSummary {
+    match m.ty(ty) {
+        .Set(s) => s.clone()
+        _ => {
+            assert false
+            emela.core.SetSummary.unknown()
+        }
+    }
+}
+
+/// The impl function of trait function `f` for `Self` = `args[0]`, and the impl's type
+/// arguments: what its type parameters stand for in `Self` (`Int` and `String` in
+/// `Pair[$0, $1]` for `Pair[Int, String]`).
+pub fn Mono.pick_impl(mono: Mono, f: emela.core.FnId, dispatch: emela.core.Dispatch, args: [emela.core.TypeId]) -> Option<(emela.core.FnId, Vec<emela.core.TypeId>)> {
+    if args.is_empty() {
+        return .None
+    }
+    let self_ty = args[0]
+    // The trait function's type parameters are `Self` and its own; the impl function's are
+    // the impl's and the same own ones.
+    let own = saturating_sub(mono.m.functions[f.index()].type_params, 1)
+    for entry in dispatch.impls {
+        let pattern = entry.0
+        let impl_fn = entry.1
+        let n = saturating_sub(mono.m.functions[impl_fn.index()].type_params, own)
+        let bound: Vec<Option<emela.core.TypeId>> = []
+        for _ in 0..n {
+            bound.push(.None)
+        }
+        if mono.bind_head(pattern, self_ty, mut bound) {
+            let out: Vec<emela.core.TypeId> = []
+            for b in bound {
+                out.push(b ?? emela.core.TypeId.UNIT)
+            }
+            return .Some((impl_fn, out))
+        }
+    }
+    .None
+}
+
+priv fn saturating_sub(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+/// Matches the impl's type `pattern` (of the input, with the impl's type parameters) against
+/// the type `actual` (of the output), binding the type parameters in `bound`.
+pub fn Mono.bind_head(mono: Mono, pattern: emela.core.TypeId, actual: emela.core.TypeId, mut bound: Vec<Option<emela.core.TypeId>>) -> bool {
+    let x = mono.out.ty(actual)
+    match mono.m.ty(pattern) {
+        .Param(i) => {
+            if i < bound.len() {
+                bound[i] = .Some(actual)
+            }
+            true
+        }
+        // `actual` may have more type arguments, for capabilities (`mono/capability.blood`).
+        // They follow from the others.
+        .Enum(a, ps) => {
+            if x is .Enum(b, xs) {
+                if a != b || ps.len() > xs.len() {
+                    return false
+                }
+                for k in 0..ps.len() {
+                    if !mono.bind_head(ps[k], xs[k], mut bound) {
+                        return false
+                    }
+                }
+                return true
+            }
+            pattern == actual
+        }
+        .List(p) => {
+            if x is .List(y) {
+                return mono.bind_head(p, y, mut bound)
+            }
+            pattern == actual
+        }
+        .Array(p) => {
+            if x is .Array(y) {
+                return mono.bind_head(p, y, mut bound)
+            }
+            pattern == actual
+        }
+        .Tuple(ps) => {
+            if x is .Tuple(xs) {
+                if ps.len() != xs.len() {
+                    return false
+                }
+                for k in 0..ps.len() {
+                    if !mono.bind_head(ps[k], xs[k], mut bound) {
+                        return false
+                    }
+                }
+                return true
+            }
+            pattern == actual
+        }
+        // The output table extends the input's, so a type without parameters has one ID.
+        _ => pattern == actual
+    }
+}
+
+/// Defines the body of a copy.
+///
+/// `m` is the input that `mono.m` views. Taking it as a parameter lets the old body be walked
+/// without copying it: a view read through `mono.m` would borrow `mono` itself, which
+/// `Mono.expr` changes.
+priv fn Mono.define(mut mono: Mono, m: emela.core.Module, move spec: Spec) {
+    mono.args = spec.args
+    mono.locals.clear()
+    mono.memo.clear()
+    let old_params = mono.m.functions[spec.old.index()].params.clone()
+    let new_params = mono.out.functions[spec.new.index()].params.clone()
+    for i in 0..old_params.len() {
+        let n: NewLocal = match new_params.get_cloned(i) {
+            .Some(l) => .Local(l)
+            // The dropped evidence parameter.
+            .None => .Unit
+        }
+        mono.locals.insert(old_params[i], n)
+    }
+    if mono.m.functions[spec.old.index()].external.is_some() {
+        return
+    }
+    let ret = mono.out.functions[spec.new.index()].ret
+    let body = mono.expr(m.functions[spec.old.index()].body)
+    mono.out.functions[spec.new.index()].body = coerce(move body, ret)
+}
+
+// ---- Adapting values to their slots ----
+
+/// `new` adapted to flow into a slot of type `slot`: `()` passed where there is no evidence
+/// table becomes the empty table, which the backends represent without allocating.
+///
+/// Function values need no adapting: every function value takes the evidence table whatever
+/// its R (`Lowerer::ty_takes_ev`), so a value with a smaller R is already called as one with
+/// a larger R, also inside a list, a tuple or an enum (#717).
+///
+/// A method of `Mono` in Rust that reads nothing of it.
+priv fn coerce(move new: emela.core.Expr, slot: emela.core.TypeId) -> emela.core.Expr {
+    if slot == emela.core.TypeId.EVIDENCE && new is .Lit(.Unit) {
+        return .Provide { base: .None, bindings: [] }
+    }
+    new
+}
+
+/// `f` itself if it takes the evidence table, otherwise its entry `f$ev`, created on first
+/// use: the same parameters plus the table, which it drops, calling `f` directly. A function
+/// value always takes the table (`Lowerer::ty_takes_ev`), so a function referenced as a value
+/// is referenced through its entry. The entry has no captures, so the value needs no
+/// allocation.
+priv fn Mono.ev_entry(mut mono: Mono, f: emela.core.FnId) -> emela.core.FnId {
+    if mono.out.takes_ev(f) {
+        return f
+    }
+    if mono.ev_entries.lookup(f) is .Some(e) {
+        return e
+    }
+    let fname = mono.out.functions[f.index()].name.clone()
+    let fparams = mono.out.functions[f.index()].params.clone()
+    let ret = mono.out.functions[f.index()].ret
+    let fails = mono.out.functions[f.index()].fails
+    let suspends = mono.out.functions[f.index()].suspends
+    let params: Vec<emela.core.Local> = []
+    for p in fparams {
+        let hint = mono.out.locals[p.index()].hint.clone()
+        let ty = mono.out.locals[p.index()].ty
+        params.push(mono.out.local(hint, ty))
+    }
+    let args: Vec<emela.core.Expr> = []
+    for p in params {
+        args.push(.Var(p))
+    }
+    params.push(mono.out.local("ev", emela.core.TypeId.EVIDENCE))
+    let name = mono.fresh_name("$fname$$ev")
+    let entry = mono.add_function(emela.core.Function {
+        name
+        exported: false
+        host_exports: []
+        params
+        ret
+        type_params: 0
+        set_params: []
+        fails
+        body: .Call { callee: .Direct { f, ty_args: [] }, args, fails, suspends }
+        external: .None
+        suspends
+        constant: false
+        sets: .None
+    })
+    if mono.origin(f) is .Some(old) {
+        mono.set_origin(entry, old)
+    }
+    mono.ev_entries.insert(f, entry)
+    entry
+}
+
+// ---- The Core tree ----
+
+/// A new local for an old one being bound.
+priv fn Mono.bind(mut mono: Mono, l: emela.core.Local) -> emela.core.Local {
+    let old_ty = mono.m.locals[l.index()].ty
+    let hint = mono.m.locals[l.index()].hint.clone()
+    let ty = mono.ty(old_ty)
+    let new = mono.out.local(hint, ty)
+    mono.locals.insert(l, .Local(new))
+    new
+}
+
+/// The new local of an old one (bound earlier, or bound here if not).
+priv fn Mono.local(mut mono: Mono, l: emela.core.Local) -> NewLocal {
+    match mono.locals.lookup(l) {
+        .Some(n) => n
+        .None => .Local(mono.bind(l))
+    }
+}
+
+priv fn Mono.exprs(mut mono: Mono, es: [emela.core.Expr]) -> Vec<emela.core.Expr> {
+    let out: Vec<emela.core.Expr> = []
+    for e in es {
+        out.push(mono.expr(e))
+    }
+    out
+}
+
+/// Rewrites values flowing into slots of types `slots` (`coerce`); values past the end of
+/// `slots` are only rewritten.
+priv fn Mono.values(mut mono: Mono, es: [emela.core.Expr], slots: [emela.core.TypeId]) -> Vec<emela.core.Expr> {
+    let out: Vec<emela.core.Expr> = []
+    for i in 0..es.len() {
+        let new = mono.expr(es[i])
+        if i < slots.len() {
+            out.push(coerce(move new, slots[i]))
+        } else {
+            out.push(new)
+        }
+    }
+    out
+}
+
+/// Rewrites a value flowing into a slot of type `slot`.
+priv fn Mono.value(mut mono: Mono, e: emela.core.Expr, slot: emela.core.TypeId) -> emela.core.Expr {
+    let new = mono.expr(e)
+    coerce(move new, slot)
+}
+
+priv fn Mono.local_tys(mono: Mono, ls: [emela.core.Local]) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = []
+    for l in ls {
+        out.push(mono.out.locals[l.index()].ty)
+    }
+    out
+}
+
+priv fn Mono.expr(mut mono: Mono, e: emela.core.Expr) -> emela.core.Expr {
+    match e {
+        .Lit(lit) => .Lit(lit.clone())
+        .Var(l) => {
+            match mono.local(l) {
+                .Local(n) => .Var(n)
+                .Unit => .Lit(.Unit)
+            }
+        }
+        .Fn { f, ty_args } => {
+            let args = mono.tys(ty_args)
+            let copy = mono.target(f, args).f
+            let entry = mono.ev_entry(copy)
+            .Fn { f: entry, ty_args: [] }
+        }
+        .Let { .. } => mono.let_chain(e)
+        .Call { callee, args, fails, suspends } => mono.call(callee, args, fails, suspends)
+        .Builtin { op, ty_args, args } => {
+            if op is .ShowNested {
+                mono.show_nested(ty_args, args)
+            } else if op is .Dbg | .Inspect {
+                mono.inspect(op, ty_args, args)
+            } else {
+                let new_ty_args = mono.tys(ty_args)
+                let new_args = mono.exprs(args)
+                .Builtin { op, ty_args: new_ty_args, args: new_args }
+            }
+        }
+        .Ctor { ctor, ty_args, args } => {
+            let substituted = mono.tys(ty_args)
+            let new_ty_args = mono.with_caps(ctor.enum_id, move substituted)
+            let fields = mono.out.variant(ctor).tys
+            let slots: Vec<emela.core.TypeId> = []
+            for t in fields {
+                slots.push(mono.out.types.subst(t, new_ty_args))
+            }
+            let new_args = mono.values(args, slots)
+            .Ctor { ctor, args: new_args, ty_args: new_ty_args }
+        }
+        .Field { base, ctor, index } => {
+            let new_base = mono.expr(base)
+            .Field { base: new_base, ctor, index }
+        }
+        .Tuple(es) => .Tuple(mono.exprs(es))
+        .List { elem, elems, tail } => {
+            let new_elem = mono.ty(elem)
+            let slots: Vec<emela.core.TypeId> = []
+            for _ in 0..elems.len() {
+                slots.push(new_elem)
+            }
+            let new_elems = mono.values(elems, slots)
+            let new_tail: Option<emela.core.Expr> = match tail {
+                .Some(t) => .Some(mono.expr(t))
+                .None => .None
+            }
+            .List { elem: new_elem, elems: new_elems, tail: new_tail }
+        }
+        .If { cond, then, else_ } => {
+            let new_cond = mono.expr(cond)
+            let new_then = mono.expr(then)
+            let new_else = mono.expr(else_)
+            .If { cond: new_cond, then: new_then, else_: new_else }
+        }
+        .Match { scrutinee, arms } => {
+            let new_scrutinee = mono.expr(scrutinee)
+            let new_arms = mono.arms(arms)
+            .Match { scrutinee: new_scrutinee, arms: new_arms }
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            if (op is .Eq | .Ne) && ty is .Structural {
+                let typed = mono.typer.type_of(lhs)
+                let imported = mono.import(typed)
+                let t = mono.ty(imported)
+                let a = mono.expr(lhs)
+                let b = mono.expr(rhs)
+                mono.structural_eq(op, t, move a, move b)
+            } else {
+                let new_lhs = mono.expr(lhs)
+                let new_rhs = mono.expr(rhs)
+                .Binary { op, ty, lhs: new_lhs, rhs: new_rhs }
+            }
+        }
+        .Unary { op, ty, operand } => {
+            let new_operand = mono.expr(operand)
+            .Unary { op, ty, operand: new_operand }
+        }
+        .Lambda { params, ty, body, suspends } => {
+            let new_ty = mono.ty(ty)
+            let ps: Vec<emela.core.Local> = []
+            for p in params {
+                ps.push(mono.bind(p))
+            }
+            let ret = match mono.out.ty(new_ty) {
+                .Fn(f) => f.ret
+                _ => emela.core.TypeId.ANY
+            }
+            let loops = std.mem.replace(mut mono.loops, [])
+            let new_body = mono.value(body, ret)
+            mono.loops = loops
+            .Lambda { params: ps, ty: new_ty, body: new_body, suspends }
+        }
+        .Concat(parts) => {
+            let out: Vec<emela.core.StrPart> = []
+            for p in parts {
+                match p {
+                    .Lit(s) => out.push(.Lit(s.clone()))
+                    .Value(v, ty) => {
+                        let t = mono.ty(ty)
+                        let new_v = mono.expr(v)
+                        out.push(mono.show_part(move new_v, t))
+                    }
+                }
+            }
+            .Concat(out)
+        }
+        .Loop { vars, inits, body } => {
+            let new_vars: Vec<emela.core.Local> = []
+            for v in vars {
+                new_vars.push(mono.bind(v))
+            }
+            let tys = mono.local_tys(new_vars)
+            let new_inits = mono.values(inits, tys)
+            mono.loops.push(tys)
+            let new_body = mono.expr(body)
+            mono.loops.truncate(mono.loops.len() - 1)
+            .Loop { vars: new_vars, inits: new_inits, body: new_body }
+        }
+        .Recur(args) => {
+            let n = mono.loops.len()
+            let tys: Vec<emela.core.TypeId> = if n == 0 { [] } else { mono.loops[n - 1].clone() }
+            .Recur(mono.values(args, tys))
+        }
+        .Assert(a) => mono.assert_expr(a)
+        .Fail(v) => {
+            let typed = mono.typer.type_of(v)
+            let imported = mono.import(typed)
+            let ty = mono.ty(imported)
+            mono.error_display(ty)
+            .Fail(mono.expr(v))
+        }
+        .Escape { body, arms } => {
+            let new_body = mono.expr(body)
+            let new_arms = mono.arms(arms)
+            .Escape { body: new_body, arms: new_arms }
+        }
+        .Use { ctx, effect } => {
+            let new_ctx = mono.expr(ctx)
+            let new_effect = mono.effect_here(effect)
+            .Use { ctx: new_ctx, effect: new_effect }
+        }
+        .Provide { base, bindings } => mono.provide(base, bindings, .None)
+        .Handler { name, effect, ops } => {
+            let new_effect = mono.effect_here(effect)
+            let new_ops = mono.exprs(ops)
+            .Handler { name: name.clone(), effect: new_effect, ops: new_ops }
+        }
+        .With { binds, body } => {
+            let new_binds: Vec<emela.core.WithBind> = []
+            for b in binds {
+                let var = mono.bind(b.var)
+                let slot = mono.out.locals[var.index()].ty
+                let value = mono.value(b.value, slot)
+                let release: Option<emela.core.Release> = match b.release {
+                    .Some(r) => {
+                        let release_body = mono.expr(r.body)
+                        .Some(emela.core.Release { handler: r.handler.clone(), body: release_body, mark: r.mark })
+                    }
+                    .None => .None
+                }
+                new_binds.push(emela.core.WithBind { var, value, release })
+            }
+            let new_body = mono.expr(body)
+            .With { binds: new_binds, body: new_body }
+        }
+        .Fiber { op, args } => .Fiber { op, args: mono.exprs(args) }
+    }
+}
+
+/// A `let` chain, walked in a loop, so long chains do not deepen the stack.
+priv fn Mono.let_chain(mut mono: Mono, e: emela.core.Expr) -> emela.core.Expr {
+    let binds: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let last = loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { var, value, body } => {
+                let new_var = mono.bind(var)
+                let slot = mono.out.locals[new_var.index()].ty
+                binds.push((new_var, mono.value(value, slot)))
+                continue(body)
+            }
+            _ => break mono.expr(cur)
+        }
+    }
+    let out = last
+    while (try binds.pop()).ok() is .Some(bind) {
+        let (var, value) = bind
+        out = .Let { var, value, body: out }
+    }
+    out
+}
+
+/// An evidence table extension. Keys mentioning type parameters belong to the function being
+/// defined, except in the table passed to a generic function (`callee` is then its type
+/// arguments), whose keys are the callee's (`generic_ev` in lowering).
+priv fn Mono.provide(mut mono: Mono, base: Option<emela.core.Expr>, bindings: [(emela.core.EffectId, emela.core.Expr)], callee: Option<Vec<emela.core.TypeId>>) -> emela.core.Expr {
+    // A base that was a dropped evidence parameter is no table at all.
+    let new_base: Option<emela.core.Expr> = match base {
+        .Some(b) => {
+            let nb = mono.expr(b)
+            if nb is .Lit(.Unit) { .None } else { .Some(nb) }
+        }
+        .None => .None
+    }
+    let out: Vec<(emela.core.EffectId, emela.core.Expr)> = []
+    for binding in bindings {
+        let key = match callee {
+            .Some(args) => mono.effect(binding.0, args)
+            .None => mono.effect_here(binding.0)
+        }
+        let h = mono.expr(binding.1)
+        // Once instantiated, the callee's key is often the caller's (`State[$modify.0]` and
+        // `State[Int]`), and binding the handler looked up from the base under its own key
+        // changes nothing.
+        let same = if h is .Use { ctx, effect } && effect == key {
+            match new_base {
+                .Some(b) => ctx == b
+                .None => false
+            }
+        } else {
+            false
+        }
+        if !same {
+            out.push((key, h))
+        }
+    }
+    if out.is_empty() && new_base.is_some() {
+        return new_base ?? emela.core.Expr.unit()
+    }
+    .Provide { base: new_base, bindings: out }
+}
+
+/// `a == b` (or `!=`) on values of type `ty`, compared by structure (`OpTy.Structural`) when
+/// that gives what Eq gives, otherwise through `Eq.eq` (spec 10.3, 10.6). A non-structural
+/// `op_ty` is kept as is.
+pub fn Mono.structural_eq(mut mono: Mono, op: emela.core.BinOp, ty: emela.core.TypeId, move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    let .Some(eq) = mono.m.traits.eq else {
+        return .Binary { op, ty: .Structural, lhs: a, rhs: b }
+    }
+    let seen: Vec<emela.core.TypeId> = []
+    if !(op is .Eq | .Ne) || mono.structural(eq, ty, mut seen) {
+        return .Binary { op, ty: .Structural, lhs: a, rhs: b }
+    }
+    let call = mono.trait_call(eq, ty, [a, b])
+    if op is .Ne {
+        .Unary { op: .Not, ty: .Bool, operand: call }
+    } else {
+        call
+    }
+}
+
+/// An interpolated value of type `ty`: shown by structure when that gives what Show gives,
+/// otherwise through `Show.show` (spec 10.3, 10.6).
+priv fn Mono.show_part(mut mono: Mono, move v: emela.core.Expr, ty: emela.core.TypeId) -> emela.core.StrPart {
+    let seen: Vec<emela.core.TypeId> = []
+    if mono.m.traits.show is .Some(show) && !mono.structural(show, ty, mut seen) {
+        return .Value(mono.trait_call(show, ty, [v]), emela.core.TypeId.STRING)
+    }
+    .Value(v, ty)
+}
+
+/// A call of the Prelude's trait function `f` (pure, without the evidence table) for `Self` =
+/// `ty`.
+pub fn Mono.trait_call(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    let t = mono.target(f, [ty])
+    .Call { callee: .Direct { f: t.f, ty_args: [] }, args, fails: t.fails, suspends: t.suspends }
+}
+
+/// Whether the trait function `f` (Eq.eq or Show.show) on `ty` gives what the structural
+/// operation gives (spec 10.6: types whose impls are all derived may be compared and shown by
+/// their structure). True for the impls the compiler and core provide (`Dispatch.structural`)
+/// and for derived impls (`mono/derive.blood`), when every part is so too. A type with an impl
+/// written in source is not. `seen` breaks cycles of recursive types.
+pub fn Mono.structural(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, mut seen: Vec<emela.core.TypeId>) -> bool {
+    if seen.contains(ty) {
+        return true
+    }
+    let parts: Vec<emela.core.TypeId> = match mono.out.ty(ty).to_owned() {
+        .Int | .Int64 | .UInt8 | .UInt | .UInt64 | .Float | .Bool | .String | .Unit | .Never | .Any => return true
+        // Their Eq, Ord and Show are written in `std/bytes.emel` and `std/array.emel`.
+        .Bytes | .Array(_) => return false
+        .List(t) => [t]
+        .Tuple(ts) => ts
+        .Enum(id, args) => {
+            if mono.out.enums[id.index()].external {
+                return false
+            }
+            mono.enum_parts(id, args)
+        }
+        _ => return false
+    }
+    if mono.m.dispatch.get_view(f) is .Some(dispatch) {
+        if mono.pick_impl(f, dispatch, [ty]) is .Some(picked) && !dispatch.structural.contains(picked.0) {
+            return false
+        }
+    }
+    seen.push(ty)
+    let ok = for t in parts {
+        if !mono.structural(f, t, mut seen) {
+            break false
+        }
+    } else {
+        true
+    }
+    seen.truncate(seen.len() - 1)
+    ok
+}
+
+/// The field types of every constructor of the enum `id` for the type arguments `args`, in
+/// order.
+priv fn Mono.enum_parts(mut mono: Mono, id: emela.core.EnumId, args: [emela.core.TypeId]) -> Vec<emela.core.TypeId> {
+    let parts: Vec<emela.core.TypeId> = []
+    for v in 0..mono.out.enums[id.index()].variants.len() {
+        let tys = mono.out.enums[id.index()].variants[v].tys.clone()
+        for t in tys {
+            parts.push(mono.out.types.subst(t, args))
+        }
+    }
+    parts
+}
+
+/// `dbg(x)` and `inspect(x)` (spec 10.6). A type whose display reaches no written Show impl
+/// (`Mono.written_show`) keeps the builtin, which shows the structure: what its Show gives,
+/// and for `dbg` of a type without Show, its constructed form. Otherwise `inspect` (which the
+/// type checker gives only types with Show) calls `Show.show`, and `dbg` prints with
+/// `Builtin.DebugPrint` the text of `Show.show`, or for a type that does not satisfy Show its
+/// constructed form with the parts that do shown through Show (`Mono.debug_val`).
+priv fn Mono.inspect(mut mono: Mono, op: emela.core.Builtin, ty_args: [emela.core.TypeId], args: [emela.core.Expr]) -> emela.core.Expr {
+    let new_ty_args = mono.tys(ty_args)
+    let new_args = mono.exprs(args)
+    let ty = new_ty_args[0]
+    let .Some(show) = mono.written_show_fn(ty) else {
+        return .Builtin { op, ty_args: new_ty_args, args: new_args }
+    }
+    let value = std.mem.replace(mut new_args[0], emela.core.Expr.unit())
+    if op is .Inspect {
+        return mono.trait_call(show, ty, [value])
+    }
+    let v = mono.out.local("value", ty)
+    let text: emela.core.Expr = if mono.shows(ty) {
+        mono.trait_call(show, ty, [.Var(v)])
+    } else {
+        let part = mono.debug_val(ty, v)
+        .Concat([part])
+    }
+    let shown = mono.out.local("shown", emela.core.TypeId.UNIT)
+    let print = emela.core.Expr.Builtin { op: .DebugPrint, ty_args: [], args: [text] }
+    .Let { var: v, value, body: .Let { var: shown, value: print, body: .Var(v) } }
+}
+
+/// Whether `ty` satisfies Show (spec 10.6), what the debug display of `dbg`, assert and errors
+/// reaching the entry asks without the type checker.
+pub fn Mono.shows(mono: Mono, ty: emela.core.TypeId) -> bool {
+    let .Some(show) = mono.m.show_trait else { return false }
+    let seen: Vec<(u64, emela.core.TypeId)> = []
+    mono.satisfies(show, ty, mut seen)
+}
+
+/// Whether `ty` satisfies the trait `tr`: a written or derived impl for its head whose type
+/// parameters' constraints its type arguments satisfy (`impl Wrap[A: Eq]: Show` needs the
+/// argument's Eq), or the compiler's impls of Eq, Ord and Show for the basic types and tuples
+/// (spec 10.2, 10.5, 10.6). Function and capability types satisfy none. `seen` takes a
+/// recursive type to satisfy the trait inside itself.
+priv fn Mono.satisfies(mono: Mono, tr: u64, ty: emela.core.TypeId, mut seen: Vec<(u64, emela.core.TypeId)>) -> bool {
+    if seen.contains((tr, ty)) {
+        return true
+    }
+    let traits = mono.m.trait_impls[tr]
+    let t = mono.out.ty(ty)
+    match t {
+        .Never | .Any | .Set(_) => return true
+        .Fn(_) | .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Param(_) => return false
+        _ => {}
+    }
+    for entry in traits.impls {
+        let bounds = entry.1
+        let bound: Vec<Option<emela.core.TypeId>> = []
+        for _ in 0..bounds.len() {
+            bound.push(.None)
+        }
+        if !mono.bind_head(entry.0, ty, mut bound) {
+            continue
+        }
+        seen.push((tr, ty))
+        let ok = true
+        for k in 0..bound.len() {
+            if bound[k] is .Some(arg) {
+                for b in bounds[k] {
+                    if !mono.satisfies(b, arg, mut seen) {
+                        ok = false
+                        break
+                    }
+                }
+            }
+            if !ok {
+                break
+            }
+        }
+        seen.truncate(seen.len() - 1)
+        return ok
+    }
+    let .Some(op) = traits.builtin else { return false }
+    match t {
+        .Float => !(op is .Compare)
+        .Int | .Int64 | .UInt8 | .UInt | .UInt64 | .Bool | .String | .Unit => true
+        .Tuple(ts) => {
+            seen.push((tr, ty))
+            let ok = for x in ts {
+                if !mono.satisfies(tr, x, mut seen) {
+                    break false
+                }
+            } else {
+                true
+            }
+            seen.truncate(seen.len() - 1)
+            ok
+        }
+        _ => false
+    }
+}
+
+/// Whether the debug display of `ty` reaches a written Show impl (one not in
+/// `Dispatch.structural`): the type or a part of it (a field, an element) has one. Without
+/// one, the backends' display of the structure is the debug display (spec 10.6).
+pub fn Mono.written_show(mut mono: Mono, ty: emela.core.TypeId) -> bool {
+    let .Some(show) = mono.m.traits.show else { return false }
+    let seen: Vec<emela.core.TypeId> = []
+    mono.written_show_in(show, ty, mut seen)
+}
+
+/// The Prelude's `Show.show` if the debug display of `ty` reaches a written Show impl
+/// (`self.m.traits.show.filter(|_| self.written_show(ty))` in Rust).
+pub fn Mono.written_show_fn(mut mono: Mono, ty: emela.core.TypeId) -> Option<emela.core.FnId> {
+    let .Some(show) = mono.m.traits.show else { return .None }
+    if mono.written_show(ty) { .Some(show) } else { .None }
+}
+
+priv fn Mono.written_show_in(mut mono: Mono, show: emela.core.FnId, ty: emela.core.TypeId, mut seen: Vec<emela.core.TypeId>) -> bool {
+    if seen.contains(ty) {
+        return false
+    }
+    let parts: Vec<emela.core.TypeId> = match mono.out.ty(ty).to_owned() {
+        // Their only Show is the one written in `std/bytes.emel` and `std/array.emel`.
+        .Bytes | .Array(_) => return true
+        .List(t) => [t]
+        .Tuple(ts) => ts
+        .Enum(id, args) => {
+            if mono.m.dispatch.get_view(show) is .Some(dispatch) {
+                if mono.pick_impl(show, dispatch, [ty]) is .Some(picked) && !dispatch.structural.contains(picked.0) {
+                    return true
+                }
+            }
+            mono.enum_parts(id, args)
+        }
+        _ => return false
+    }
+    seen.push(ty)
+    let found = for t in parts {
+        if mono.written_show_in(show, t, mut seen) {
+            break true
+        }
+    } else {
+        false
+    }
+    seen.truncate(seen.len() - 1)
+    found
+}
+
+/// Records how a failure with an error of type `ty` is shown if it reaches the entry or a
+/// test (spec 14.3): by its Show, through the impl if written, or else by its name (not
+/// recorded).
+priv fn Mono.error_display(mut mono: Mono, ty: emela.core.TypeId) {
+    let id = match mono.out.ty(ty) {
+        .Enum(id, _) => id
+        _ => return
+    }
+    if !mono.out.enums[id.index()].error || !mono.error_seen.insert(id) {
+        return
+    }
+    // Already decided by an earlier pass, whose module this is.
+    if mono.m.error_display.lookup(id) is .Some(display) {
+        let decided: emela.core.ErrorDisplay = match display {
+            .Impl(f) => .Impl(mono.target(f, []).f)
+            .Structure => .Structure
+        }
+        mono.out.error_display.insert(id, decided)
+        return
+    }
+    if !mono.shows(ty) {
+        return
+    }
+    let display: emela.core.ErrorDisplay = match mono.written_show_fn(ty) {
+        .Some(show) => .Impl(mono.target(show, [ty]).f)
+        .None => .Structure
+    }
+    mono.out.error_display.insert(id, display)
+}
+
+/// The assert `a`: a comparison whose sides are shown through Show when it fails (spec 13.2),
+/// by the backend or through the Show impl.
+priv fn Mono.assert_expr(mut mono: Mono, a: emela.core.Assert) -> emela.core.Expr {
+    let cond: emela.core.AssertCond = match a.cond {
+        .Compare { op, op_ty, ty, lhs, rhs } => {
+            let t = mono.ty(ty)
+            let new_lhs = mono.expr(lhs)
+            let new_rhs = mono.expr(rhs)
+            let seen: Vec<emela.core.TypeId> = []
+            // The sides are shown only if their type satisfies Show (spec 13.2).
+            if !mono.shows(t) {
+                .Bool(mono.compare(op, op_ty, t, move new_lhs, move new_rhs))
+            } else if mono.written_show_fn(t) is .Some(show) {
+                // Through the impl: the sides are bound first and shown if it fails.
+                let l = mono.out.local("left", t)
+                let r = mono.out.local("right", t)
+                let tested = mono.compare(op, op_ty, t, .Var(l), .Var(r))
+                let failed = mono.assert_failed(show, a, op, t, l, r)
+                return assert_bound(move tested, move failed, (l, new_lhs), (r, new_rhs))
+            } else if mono.m.traits.eq is .Some(eq) && op_ty is .Structural && !mono.structural(eq, t, mut seen) {
+                // Compared through Eq's impl and shown by the backend.
+                let l = mono.out.local("left", t)
+                let r = mono.out.local("right", t)
+                let decide = mono.structural_eq(op, t, .Var(l), .Var(r))
+                let shown = emela.core.Assert.shown(move decide, op, t, (l, new_lhs), (r, new_rhs), a.text)
+                return emela.core.Assert.at(move shown, a.location.clone())
+            } else {
+                .Compare { op, op_ty, ty: t, lhs: new_lhs, rhs: new_rhs }
+            }
+        }
+        .Shown { cond, op, ty, lhs, rhs } => {
+            let t = mono.ty(ty)
+            let new_cond = mono.expr(cond)
+            let new_lhs = mono.expr(lhs)
+            let new_rhs = mono.expr(rhs)
+            if !mono.shows(t) {
+                .Bool(new_cond)
+            } else if mono.written_show_fn(t) is .Some(show) && new_lhs is .Var(l) && new_rhs is .Var(r) {
+                // The sides are variables bound before the assert (`Assert.shown`).
+                let failed = mono.assert_failed(show, a, op, t, l, r)
+                return .If { cond: new_cond, then: .Lit(.Unit), else_: failed }
+            } else {
+                .Shown { cond: new_cond, op, ty: t, lhs: new_lhs, rhs: new_rhs }
+            }
+        }
+        .Bool(c) => .Bool(mono.expr(c))
+    }
+    .Assert(emela.core.Assert { cond, text: a.text.clone(), location: a.location.clone() })
+}
+
+/// `l op r` for an assert: through `Mono.structural_eq` for a structural comparison (the
+/// `compare` closure in Rust).
+priv fn Mono.compare(mut mono: Mono, op: emela.core.BinOp, op_ty: emela.core.OpTy, ty: emela.core.TypeId, move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr {
+    if op_ty is .Structural {
+        mono.structural_eq(op, ty, move l, move r)
+    } else {
+        .Binary { op, ty: op_ty, lhs: l, rhs: r }
+    }
+}
+
+/// The defect of a failed comparison assert, showing the sides `l` and `r` through Show
+/// (spec 13.2), in the backends' message.
+priv fn Mono.assert_failed(mut mono: Mono, show: emela.core.FnId, a: emela.core.Assert, op: emela.core.BinOp, ty: emela.core.TypeId, l: emela.core.Local, r: emela.core.Local) -> emela.core.Expr {
+    let head: str = if a.text.is_empty() { "left ${comparison_text(op)} right" } else { a.text.clone() }
+    let left = mono.trait_call(show, ty, [.Var(l)])
+    let right = mono.trait_call(show, ty, [.Var(r)])
+    let message = emela.core.Expr.Concat([
+        .Lit("assertion failed: $head\n  left: "),
+        .Value(left, emela.core.TypeId.STRING),
+        .Lit("\n right: "),
+        .Value(right, emela.core.TypeId.STRING),
+    ])
+    // The location stays outside the message (`[test.assert]`).
+    match a.location {
+        .Some(location) => .Builtin { op: .AssertFail, ty_args: [], args: [message, .Lit(.String(location.clone()))] }
+        .None => .Builtin { op: .Panic, ty_args: [], args: [message] }
+    }
+}
+
+/// `String.show_nested(x)` (spec 10.6): `x` quoted for a String, otherwise `Show.show(x)`.
+priv fn Mono.show_nested(mut mono: Mono, ty_args: [emela.core.TypeId], args: [emela.core.Expr]) -> emela.core.Expr {
+    let ty = mono.tys(ty_args)[0]
+    let new_args = mono.exprs(args)
+    // Lowering lowers Show.show for show_nested (`expect` in Rust).
+    let .Some(show) = mono.m.traits.show else {
+        assert false
+        return .Builtin { op: .ShowNested, ty_args: [ty], args: new_args }
+    }
+    if ty == emela.core.TypeId.STRING {
+        return .Builtin { op: .ShowString, ty_args: [], args: new_args }
+    }
+    let t = mono.target(show, [ty])
+    .Call { callee: .Direct { f: t.f, ty_args: [] }, args: new_args, fails: t.fails, suspends: t.suspends }
+}
+
+priv fn Mono.call(mut mono: Mono, callee: emela.core.Callee, args: [emela.core.Expr], fails: bool, suspends: bool) -> emela.core.Expr {
+    match callee {
+        .Direct { f, ty_args } => {
+            let new_ty_args = mono.tys(ty_args)
+            let t = mono.target(f, new_ty_args)
+            let old_ev = mono.m.takes_ev(f)
+            let slots = mono.local_tys(mono.out.functions[t.f.index()].params)
+            let new_args: Vec<emela.core.Expr> = []
+            for i in 0..args.len() {
+                let is_ev = old_ev && i + 1 == args.len()
+                if is_ev && t.drops_ev {
+                    continue
+                }
+                let a = args[i]
+                let new: emela.core.Expr = if is_ev && !new_ty_args.is_empty() && a is .Provide { .. } {
+                    match a {
+                        .Provide { base, bindings } => mono.provide(base, bindings, .Some(new_ty_args.clone()))
+                        _ => mono.expr(a)
+                    }
+                } else {
+                    mono.expr(a)
+                }
+                if i < slots.len() {
+                    new_args.push(coerce(move new, slots[i]))
+                } else {
+                    new_args.push(new)
+                }
+            }
+            .Call { callee: .Direct { f: t.f, ty_args: [] }, args: new_args, fails: t.fails, suspends: t.suspends }
+        }
+        .Indirect(c) => {
+            let typed = mono.typer.type_of(c)
+            let imported = mono.import(typed)
+            let calling = mono.calling_type(imported)
+            let new_ty = mono.ty(calling)
+            let new: Option<emela.core.FnType> = match mono.out.ty(new_ty) {
+                .Fn(b) => .Some(b.clone())
+                _ => .None
+            }
+            let new_callee = emela.core.Callee.Indirect(mono.expr(c))
+            match move new {
+                .Some(b) => {
+                    let slots = b.params.clone()
+                    if b.ev {
+                        slots.push(emela.core.TypeId.EVIDENCE)
+                    }
+                    let new_args = mono.values(args, slots)
+                    .Call { callee: new_callee, args: new_args, fails: fails && b.fails, suspends: suspends && b.suspends }
+                }
+                .None => .Call { callee: new_callee, args: mono.exprs(args), fails, suspends }
+            }
+        }
+        .Op { handler, effect, op, ty_args } => {
+            let new_handler = mono.expr(handler)
+            let new_effect = mono.effect_here(effect)
+            let new_ty_args = mono.tys(ty_args)
+            let params: Vec<emela.core.TypeId> = match mono.out.effects[new_effect.index()].ops.get_view(op) {
+                .Some(o) => o.params.clone()
+                .None => []
+            }
+            let slots: Vec<emela.core.TypeId> = []
+            for t in params {
+                slots.push(mono.out.types.subst(t, new_ty_args))
+            }
+            let new_args = mono.values(args, slots)
+            .Call { args: new_args, callee: .Op { handler: new_handler, effect: new_effect, op, ty_args: new_ty_args }, fails, suspends }
+        }
+    }
+}
+
+/// The function type `ty`, imported from the typer, with `Any` for its parameter and return
+/// types that mention a capability type: what decides how a value of the type is called.
+///
+/// The typer substitutes the type arguments of a generic definition without mapping effect
+/// instances, so the type of the field `run` of `type Box[T](run: fn(use Cell[T]) -> T)` names
+/// `Cell[A]` at every use. That instance is not one of the function being copied.
+priv fn Mono.calling_type(mut mono: Mono, ty: emela.core.TypeId) -> emela.core.TypeId {
+    let cur = mono.out.ty(ty).to_owned()
+    let f: emela.core.FnType = match move cur {
+        .Fn(f) => f
+        _ => return ty
+    }
+    for i in 0..f.params.len() {
+        if mono.has_handler(f.params[i]) {
+            f.params[i] = emela.core.TypeId.ANY
+        }
+    }
+    if mono.has_handler(f.ret) {
+        f.ret = emela.core.TypeId.ANY
+    }
+    mono.out.intern(emela.core.Type.Fn(f))
+}
+
+priv fn Mono.arms(mut mono: Mono, arms: [emela.core.Arm]) -> Vec<emela.core.Arm> {
+    let out: Vec<emela.core.Arm> = []
+    for arm in arms {
+        let pat = mono.pat(arm.pat)
+        let guard: Option<emela.core.Expr> = match arm.guard {
+            .Some(g) => .Some(mono.expr(g))
+            .None => .None
+        }
+        let body = mono.expr(arm.body)
+        out.push(emela.core.Arm { pat, guard, body })
+    }
+    out
+}
+
+priv fn Mono.pat(mut mono: Mono, p: emela.core.Pat) -> emela.core.Pat {
+    match p {
+        .Wild => .Wild
+        .Bind(l) => .Bind(mono.bind(l))
+        .Lit(lit) => .Lit(lit.clone())
+        .Ctor { ctor, fields } => .Ctor { ctor, fields: mono.pats(fields) }
+        .Tuple(ps) => .Tuple(mono.pats(ps))
+        .List { elems, rest } => {
+            let new_elems = mono.pats(elems)
+            let new_rest: Option<emela.core.Pat> = match rest {
+                .Some(r) => .Some(mono.pat(r))
+                .None => .None
+            }
+            .List { elems: new_elems, rest: new_rest }
+        }
+    }
+}
+
+priv fn Mono.pats(mut mono: Mono, ps: [emela.core.Pat]) -> Vec<emela.core.Pat> {
+    let out: Vec<emela.core.Pat> = []
+    for p in ps {
+        out.push(mono.pat(p))
+    }
+    out
+}
+
+/// Adds the indices of the set type parameters mentioned in `ty` to `out`.
+priv fn set_params(types: emela.core.TypeTable, ty: emela.core.TypeId, mut out: Set<u64>) {
+    if !types.has_param(ty) {
+        return
+    }
+    match types.ty(ty) {
+        .Set(s) => {
+            for p in s.params {
+                if types.ty(p) is .Param(i) {
+                    let _ = out.insert(i)
+                }
+            }
+        }
+        .Tuple(ts) | .Enum(_, ts) => {
+            for t in ts {
+                set_params(types, t, mut out)
+            }
+        }
+        .List(t) | .Array(t) | .Cell(t) => set_params(types, t, mut out)
+        .Fn(f) => {
+            for t in f.params {
+                set_params(types, t, mut out)
+            }
+            set_params(types, f.ret, mut out)
+            if f.sets is .Some(s) {
+                set_params(types, s.errors, mut out)
+                set_params(types, s.effects, mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `let l = lhs; let r = rhs; if test { () } else { failed }`: a comparison assert whose sides
+/// are shown through Show if it fails (spec 13.2). Each side is evaluated once, left first.
+priv fn assert_bound(move tested: emela.core.Expr, move failed: emela.core.Expr, move left: (emela.core.Local, emela.core.Expr), move right: (emela.core.Local, emela.core.Expr)) -> emela.core.Expr {
+    let (l, lhs) = left
+    let (r, rhs) = right
+    .Let {
+        var: l
+        value: lhs
+        body: .Let { var: r, value: rhs, body: .If { cond: tested, then: .Lit(.Unit), else_: failed } }
+    }
+}
+
+/// The comparison as written in an assert's message (`left == right`).
+priv fn comparison_text(op: emela.core.BinOp) -> str {
+    match op {
+        .Eq => "=="
+        .Ne => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        _ => {
+            // Not an assert comparison (`unreachable!` in Rust).
+            assert false
+            ""
+        }
+    }
+}

@@ -227,3 +227,33 @@ candidates are the sections at the end.
   `(spec >> 1) << params` of `dispatch`) would keep the bit tricks in one place.
 - `resize_type_ids(mut out, n)` could state `ensures` `out.len() == n`, and `match_bound` could
   require `out` to have one slot per scheme parameter.
+
+## Group mono: `mono/`
+
+- `Mono.subst` / `Mono.key_subst` / `Finder.subst` save `subst_args` (and `subst_key`), set them,
+  substitute and restore them by hand, because substitutions nest. A `defer` restoring them, or a
+  substitution service provided per call (`provide { Subst.With(args) } { .. }` with
+  `needs { Subst }` on the store methods), would make the protocol impossible to get wrong.
+- `structural`, `satisfies` and `written_show_in` push onto `seen` before recursing and truncate
+  after each exit by hand (three copies of the pattern); a `defer seen.truncate(..)` after the
+  push would keep the pop next to the push.
+- `set_summary` (a function's E and R are `Type.Set`), `comparison_text` (an assert's operator is
+  a comparison), `Mono.variants` (derived impls are for enums) and `define_derived`'s Ordering trap
+  with `assert false` where Rust has `unreachable!`. `requires` on their callers' inputs, or
+  refined ids (`type SetTypeId = TypeId where ..` is not expressible against the table, but
+  `requires m.ty(ty) is .Set(_)` is), would state each precondition where it is assumed.
+- `Mono.root_type_args` returns `None` for "a generic root that takes arguments", which
+  `monomorphize_from` passes on as a `None` root for its caller to report. A `fails
+  { GenericRootWithArguments }` row inside the pass would name the reason.
+- `missing_impls` is a `Vec<(str, str)>` filled with a linear `contains` check, beside
+  `Monomorphized` fields the caller reads once. A diagnostics service (`needs { MissingImpls }`)
+  provided by lowering would let the pass report where it finds them.
+- `ORD_LESS` / `ORD_EQUAL` / `ORD_GREATER` are `u64` indices into Prelude's `Ordering`; a refined
+  `type OrderingVariant = u64 where self < 3` (or an enum mapped to the index) would keep other
+  numbers out of `Cmp.ordering`.
+- `Mono.has_handler_` is a `Vec<Option<bool>>` memo indexed by `TypeId`, grown on demand. A small
+  memo type with `get`/`set` (`requires` the index is in the output table) would hold the
+  resizing rule in one place; the same holds for `origins` (`set_origin`).
+- `Monomorphized.origins` is a `Vec<Option<FnId>>` indexed by output `FnId` (Rust's
+  `ArenaMap<FnId, FnId>`); an `IdMap<FnId, FnId>` in `emela.core` shared with lowering would
+  name the pattern once.
