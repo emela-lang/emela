@@ -1,0 +1,109 @@
+namespace emela.pome
+
+priv fn manifest_base(emela: str) -> str {
+    "[pome]\nname = \"github.com/acme/x\"\nversion = \"0.1.0\"\nemela = \"$emela\"\n"
+}
+
+priv fn manifest_error(text: str) -> str {
+    let _ = Manifest.parse(text) catch { e => return "$e" }
+    ""
+}
+
+test "reads_the_example_of_the_spec" {
+    let m = Manifest.parse("""
+        [pome]
+        name = "github.com/emela-lang/quince"
+        version = "0.3.2"
+        emela = "0.20.1"
+        module = "Quince"
+        license = "MIT OR Apache-2.0"
+
+        [dependencies]
+        "github.com/emela-lang/x" = "v0.2.0"
+        "github.com/acme/http"    = { version = "v1.4.0", module = "AcmeHttp" }
+
+        [replace]
+        "github.com/emela-lang/x" = { path = "../x" }
+
+        [build]
+        target = "native"
+        """)?
+    assert m.name.as_str() == "github.com/emela-lang/quince"
+    assert m.version.as_str() == "v0.3.2"
+    assert m.module == .Some("Quince")
+    assert m.license == .Some("MIT OR Apache-2.0")
+    let http = requirement_of(m.dependencies, SourcePath.parse("github.com/acme/http")?)
+    assert http.is_some()
+    if http is .Some(r) {
+        assert r.version.as_str() == "v1.4.0"
+        assert r.module == .Some("AcmeHttp")
+    }
+    assert m.replaced(SourcePath.parse("github.com/emela-lang/x")?) == .Some("../x")
+}
+
+test "rejects_a_major_that_does_not_match_the_path" {
+    let base = manifest_base("0.20.1")
+    assert (try Manifest.parse("$base[dependencies]\n\"github.com/acme/http\" = \"v2.0.0\"\n")).is_err()
+    assert (try Manifest.parse("$base[dependencies]\n\"github.com/acme/http/v2\" = \"v2.0.0\"\n")).is_ok()
+    assert (try Manifest.parse(base.replace("0.1.0", "2.0.0"))).is_err()
+}
+
+test "requires_name_version_and_emela" {
+    assert (try Manifest.parse("[pome]\nname = \"github.com/acme/x\"\nversion = \"0.1.0\"\n")).is_err()
+    assert (try Manifest.parse("[pome]\nname = \"github.com/acme/x\"\nversion = \"v0.1.0\"\nemela = \"0.20.1\"\n")).is_err()
+}
+
+test "reads_external_and_targets" {
+    let base = manifest_base("0.21.0")
+    let m = Manifest.parse("${base}targets = [\"js\"]\n\n[external]\nallow = [\"github.com/emela-lang/x/platform-cloudflare\"]\n")?
+    assert m.targets == .Some(["js"])
+    assert m.external == [SourcePath.parse("github.com/emela-lang/x/platform-cloudflare")?]
+    let m2 = Manifest.parse(base)?
+    assert m2.targets.is_none() && m2.external.len() == 0
+    assert (try Manifest.parse("${base}targets = [\"node\"]\n")).is_err()
+    let error = manifest_error("${base}targets = [\"c-embedded\"]\n")
+    std.test.assert_msg(error.contains("unknown target `c-embedded`"), error)
+    std.test.assert_msg(error.contains("(expected one of js, wasm, native)"), error)
+    // `[target.native]`: `c`, the name of `native` before 0.28, is an unknown target since 0.29.
+    let error2 = manifest_error("${base}targets = [\"native\", \"c\"]\n")
+    std.test.assert_msg(error2.contains("unknown target `c`"), error2)
+}
+
+/// `[pome.manifest]`: a `license` that is not a string or not an SPDX license expression does
+/// not fail the parse; the Pome is treated as declaring no license.
+test "reads_license" {
+    let base = manifest_base("0.27.0")
+    assert Manifest.parse("$base\n")?.license == .None
+    assert Manifest.parse("${base}license = \"MIT OR Apache-2.0\"\n")?.license == .Some("MIT OR Apache-2.0")
+    assert Manifest.parse("${base}license = \"MIT/Apache\"\n")?.license == .None
+    assert Manifest.parse("${base}license = 1\n")?.license == .None
+    assert Manifest.parse("${base}license = [\"MIT\"]\n")?.license == .None
+    assert Manifest.parse("${base}license = { id = \"MIT\" }\n")?.license == .None
+}
+
+test "reads_dev_dependencies" {
+    let base = manifest_base("0.22.0")
+    let m = Manifest.parse("$base[dev-dependencies]\n\"github.com/emela-lang/brix\" = \"v0.2.0\"\n")?
+    let brix = SourcePath.parse("github.com/emela-lang/brix")?
+    let r = requirement_of(m.dev_dependencies, brix)
+    assert r.is_some()
+    if r is .Some(x) {
+        assert x.version.as_str() == "v0.2.0"
+    }
+    assert m.dependencies.is_empty()
+    let both = manifest_error("$base[dependencies]\n\"github.com/emela-lang/brix\" = \"v0.2.0\"\n\n[dev-dependencies]\n\"github.com/emela-lang/brix\" = \"v0.2.0\"\n")
+    std.test.assert_msg(both.contains("in both"), both)
+}
+
+/// `[pome.manifest]`: the values of `[experimental]` are booleans; a value that is not a
+/// boolean has no effect, and does not fail the parse. Unknown names are kept (emela-driver
+/// reports them).
+test "reads_experimental" {
+    let base = manifest_base("0.29.0")
+    assert Manifest.parse(base)?.experimental.is_empty()
+    let x = Manifest.parse("$base\n[experimental]\nsome-feature = true\nother = false\nbad = \"yes\"\n")?.experimental
+    assert x == [("other", false), ("some-feature", true)]
+    // A top-level `experimental` that is not a table.
+    let m = Manifest.parse("experimental = 1\n$base")?
+    assert m.experimental.is_empty()
+}

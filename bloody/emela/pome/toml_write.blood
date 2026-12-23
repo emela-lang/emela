@@ -1,0 +1,179 @@
+/// How the Rust crate's TOML libraries spell a string or a key they write (`toml_writer`'s
+/// `TomlStringBuilder::as_default` and `TomlKeyBuilder::as_default`, used by both `toml` and
+/// `toml_edit`): a basic string when nothing needs escaping, else a literal string, else the
+/// multi-line forms, else an escaped basic string. Blood's `toml` formats strings its own way, so
+/// `Pome.lock` and edited manifests use these to stay byte-identical.
+namespace emela.pome.toml_write
+
+priv struct Metrics {
+    subset: bool
+    max_single: u64
+    max_double: u64
+    escape_codes: bool
+    escape: bool
+    newline: bool
+}
+
+priv fn is_bare_key_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+priv fn metrics(s: str) -> Metrics {
+    let m = Metrics { subset: false, max_single: 0, max_double: 0, escape_codes: false, escape: false, newline: false }
+    let all_subset = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(is_bare_key_byte(b) || b == '.' || b == '/' || b == ' ' || b == ':') {
+            all_subset = false
+        }
+    }
+    if all_subset {
+        m.subset = true
+        return m
+    }
+    let single: u64 = 0
+    let double: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\'' {
+            single += 1
+            m.max_single = std.num.max(m.max_single, single)
+        } else {
+            single = 0
+        }
+        if b == '"' {
+            double += 1
+            m.max_double = std.num.max(m.max_double, double)
+        } else {
+            double = 0
+        }
+        if b == '\\' {
+            m.escape = true
+        } else if b == '\t' {
+        } else if b == '\n' {
+            m.newline = true
+        } else if b <= 0x1f || b == 0x7f {
+            m.escape_codes = true
+        }
+    }
+    m
+}
+
+/// The TOML spelling of a string value.
+pub fn string_repr(s: str) -> str {
+    let m = metrics(s)
+    if m.subset {
+        return "\"$s\""
+    }
+    // as_basic_pretty
+    if !m.escape_codes && !m.escape && m.max_double == 0 && !m.newline {
+        return "\"$s\""
+    }
+    // as_literal
+    if !m.escape_codes && m.max_single == 0 && !m.newline {
+        return "'$s'"
+    }
+    // as_ml_basic_pretty
+    if !m.escape_codes && !m.escape && m.max_double <= 2 {
+        return ml_wrap("\"\"\"", s, m.newline)
+    }
+    // as_ml_literal
+    if !m.escape_codes && m.max_single <= 2 {
+        return ml_wrap("'''", s, m.newline)
+    }
+    if m.newline {
+        let out = "\"\"\"\n"
+        out.push(escaped(s, true))
+        out.push("\"\"\"")
+        out
+    } else {
+        "\"${escaped(s, false)}\""
+    }
+}
+
+priv fn ml_wrap(delimiter: str, s: str, newline: bool) -> str {
+    let out = delimiter.clone()
+    if newline {
+        out.push("\n")
+    }
+    out.push(s)
+    out.push(delimiter)
+    out
+}
+
+/// The body of a basic string, escaped as `toml_writer` escapes it.
+priv fn escaped(s: str, ml: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let max_double: u64 = if ml { 2 } else { 0 }
+    let run: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            run += 1
+            if run > max_double {
+                out.push_str("\\\"")
+                run = 0
+                continue
+            }
+            out.push_byte(b)
+            continue
+        }
+        run = 0
+        if b == 0x08 {
+            out.push_str("\\b")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == '\n' {
+            if ml { out.push_byte(b) } else { out.push_str("\\n") }
+        } else if b == 0x0c {
+            out.push_str("\\f")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b <= 0x1f || b == 0x7f {
+            out.push_str("\\u00")
+            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// The TOML spelling of a key: bare when it can be, else a basic string, else a literal string,
+/// else an escaped basic string.
+pub fn key_repr(s: str) -> str {
+    let bare = !s.is_empty()
+    let single = false
+    let double = false
+    let escape = false
+    let escape_codes = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_bare_key_byte(b) {
+            bare = false
+        }
+        if b == '\'' {
+            single = true
+        } else if b == '"' {
+            double = true
+        } else if b == '\\' {
+            escape = true
+        } else if b == '\t' {
+        } else if b <= 0x1f || b == 0x7f {
+            escape_codes = true
+        }
+    }
+    if bare {
+        return s.clone()
+    }
+    if !escape_codes && !escape && !double {
+        return "\"$s\""
+    }
+    if !escape_codes && !single {
+        return "'$s'"
+    }
+    "\"${escaped(s, false)}\""
+}

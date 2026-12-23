@@ -1,0 +1,411 @@
+/// `Pome.toml` (spec 4.7).
+///
+/// `[build]` is not read here: emela-driver reads `[build].target` on its own (spec
+/// `[module.pome]`, E2302), since only the build of the project itself uses it.
+///
+/// The Rust `BTreeMap`s are vectors sorted by key here, with lookups by key.
+namespace emela.pome
+
+pub struct Manifest {
+    pub name: SourcePath
+    /// `[pome].version`, held as the tag (`v` + the written version).
+    pub version: Version
+    /// The minimum compiler version the Pome needs, as written (`0.20.1`). Not compared here:
+    /// emela-driver compares it with the compiler's version when it reads the dependencies (spec
+    /// `[module.pome]`, E2304 and W2301).
+    pub emela: str
+    /// `[pome].module`: the root name the author chose.
+    pub module: Option<str>
+    /// `[pome].targets`: the targets the Pome runs on; `None` for all of them.
+    pub targets: Option<Vec<str>>
+    /// `[pome].license`: the SPDX license expression the author declares (spec `[pome.manifest]`).
+    /// `None` when it is omitted, and also when it is not a string or not an SPDX license
+    /// expression: such a Pome declares no license. The warning for the Pome being built is
+    /// emela-driver's, which needs the position of the value.
+    pub license: Option<str>
+    /// Sorted by source path.
+    pub dependencies: Vec<(SourcePath, Requirement)>
+    /// `[dev-dependencies]`: used only by the tests under `test/`; ignored when depended on.
+    pub dev_dependencies: Vec<(SourcePath, Requirement)>
+    /// `[replace]`: the directory of each replaced Pome, as written. Sorted by source path.
+    pub replace: Vec<(SourcePath, str)>
+    /// `[external].allow`: the Pomes whose `@external` the Pome allows when it is built.
+    pub external: Vec<SourcePath>
+    /// `[experimental]`: the experimental features the Pome enables or disables, by name (spec
+    /// `[module.pome]`, `[intro.experimental]`). Only boolean values are kept: a value that is not
+    /// a boolean has no effect (`[pome.manifest]`), and an `[experimental]` that is not a table
+    /// does not fail the parse. The names are not checked here; emela-driver knows the features
+    /// and reports W2304 and W2305 for the Pome being built, at the key or the value. Sorted.
+    pub experimental: Vec<(str, bool)>
+}
+
+/// The targets `[pome].targets` may name (spec chapter 16).
+pub const TARGETS: [str; 3] = ["js", "wasm", "native"]
+
+/// An entry of `[dependencies]` or `[dev-dependencies]`: "this version or above".
+@derive(Eq)
+pub struct Requirement {
+    pub version: Version
+    /// The root name the depending side gives the dependency.
+    pub module: Option<str>
+}
+
+pub struct ManifestError {
+    pub message: str
+}
+
+impl std.Show for ManifestError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+/// The requirement on `path` in `list`.
+pub fn requirement_of(list: [(SourcePath, Requirement)], path: SourcePath) -> Option<Requirement> {
+    for e in list {
+        if e.0 == path {
+            return .Some(e.1.clone())
+        }
+    }
+    .None
+}
+
+/// The `[replace]` directory of `path`.
+pub fn Manifest.replaced(m: Manifest, path: SourcePath) -> Option<str> {
+    for e in m.replace {
+        if e.0 == path {
+            return .Some(e.1.clone())
+        }
+    }
+    .None
+}
+
+pub fn Manifest.parse(text: str) -> Manifest fails { ManifestError } {
+    let file = decode_file(text) catch {
+        e => fail ManifestError { message: emela.pome.de.render(text, e) }
+    }
+    let version = Version.parse("v${file.version}") catch {
+        _ => fail ManifestError { message: "`[pome].version` `${file.version}` is not a semver such as `0.3.2`" }
+    }
+    if !file.name.is_version_of(version) {
+        fail ManifestError { message: "`[pome].version` ${file.version} does not match the major of `${file.name}` (v2 and above end in `/vN`)" }
+    }
+    let dependencies = requirements(file.dependencies)?
+    let dev_dependencies = requirements(file.dev_dependencies)?
+    for d in dev_dependencies {
+        if requirement_of(dependencies, d.0).is_some() {
+            fail ManifestError { message: "`${d.0}` is in both [dependencies] and [dev-dependencies]" }
+        }
+    }
+    if file.targets is .Some(targets) {
+        for t in targets {
+            if !(t == TARGETS[0] || t == TARGETS[1] || t == TARGETS[2]) {
+                fail ManifestError { message: "`[pome].targets`: unknown target `$t` (expected one of js, wasm, native)" }
+            }
+        }
+    }
+    let license: Option<str> = match file.license {
+        .Some(v) => if v.kind == .Str && is_license_expression(v.s) { .Some(v.s.clone()) } else { .None },
+        .None => .None,
+    }
+    let experimental: Vec<(str, bool)> = []
+    if file.experimental is .Some(x) {
+        if x.kind == .Table {
+            for e in emela.pome.de.sorted_entries(x) {
+                if e.value.kind == .Bool {
+                    experimental.push((e.key.clone(), e.value.b))
+                }
+            }
+        }
+    }
+    Manifest {
+        name: file.name
+        version
+        emela: file.emela
+        module: file.module
+        targets: file.targets
+        license
+        dependencies
+        dev_dependencies
+        replace: file.replace
+        external: file.external
+        experimental
+    }
+}
+
+priv fn requirements(entries: Vec<(SourcePath, Requirement)>) -> Vec<(SourcePath, Requirement)> fails { ManifestError } {
+    for e in entries {
+        if !e.0.is_version_of(e.1.version) {
+            fail ManifestError { message: "`${e.0}` = \"${e.1.version}\": the major does not match the path (v2 and above end in `/vN`)" }
+        }
+    }
+    entries.clone()
+}
+
+// ---- The file as written ----------------------------------------------------------------------
+
+/// `File` and `PomeSection` of the Rust crate, flattened.
+priv struct File {
+    name: SourcePath
+    version: str
+    emela: str
+    module: Option<str>
+    targets: Option<Vec<str>>
+    /// Any value, so that a `license` that is not a string does not fail the parse.
+    license: Option<emela.pome.de.Value>
+    dependencies: Vec<(SourcePath, Requirement)>
+    dev_dependencies: Vec<(SourcePath, Requirement)>
+    replace: Vec<(SourcePath, str)>
+    external: Vec<SourcePath>
+    /// Any value, so that a malformed `[experimental]` does not fail the parse.
+    experimental: Option<emela.pome.de.Value>
+}
+
+priv const FILE_FIELDS: [str; 6] = ["pome", "dependencies", "dev-dependencies", "replace", "external", "experimental"]
+priv const POME_FIELDS: [str; 6] = ["name", "version", "emela", "module", "targets", "license"]
+
+priv struct PomeSection {
+    name: SourcePath
+    version: str
+    emela: str
+    module: Option<str>
+    targets: Option<Vec<str>>
+    license: Option<emela.pome.de.Value>
+}
+
+priv fn decode_file(text: str) -> File fails { emela.pome.de.Error } {
+    let root = emela.pome.de.parse(text)?
+    let file = decode_file_table(root) catch { e => fail e.within(root.span) }
+    file
+}
+
+priv fn decode_file_table(root: emela.pome.de.Value) -> File fails { emela.pome.de.Error } {
+    let pome: Option<PomeSection> = .None
+    let dependencies: Vec<(SourcePath, Requirement)> = []
+    let dev_dependencies: Vec<(SourcePath, Requirement)> = []
+    let replace: Vec<(SourcePath, str)> = []
+    let external: Vec<SourcePath> = []
+    let experimental: Option<emela.pome.de.Value> = .None
+    let fields = emela.pome.de.struct_fields(root, FILE_FIELDS) ?? []
+    for f in fields {
+        let v = f.1
+        match f.0 {
+            0 => pome = .Some(decode_pome_section(v) catch { e => fail e.within(v.span) }),
+            1 => dependencies = decode_requirements(v) catch { e => fail e.within(v.span) },
+            2 => dev_dependencies = decode_requirements(v) catch { e => fail e.within(v.span) },
+            3 => replace = decode_replace(v) catch { e => fail e.within(v.span) },
+            4 => external = decode_external(v) catch { e => fail e.within(v.span) },
+            _ => experimental = .Some(v.clone()),
+        }
+    }
+    let .Some(p) = pome else { fail emela.pome.de.Error.new("missing field `pome`") }
+    File {
+        name: p.name
+        version: p.version
+        emela: p.emela
+        module: p.module
+        targets: p.targets
+        license: p.license
+        dependencies
+        dev_dependencies
+        replace
+        external
+        experimental
+    }
+}
+
+/// A `SourcePath`: a string, then its rules (an error without a span: the container gives it one).
+pub fn de_source_path(v: emela.pome.de.Value) -> SourcePath fails { emela.pome.de.Error } {
+    let s = emela.pome.de.de_str(v)?
+    SourcePath.parse(s) catch { e => fail emela.pome.de.Error.new("$e") }
+}
+
+/// A `Version`, likewise.
+pub fn de_version(v: emela.pome.de.Value) -> Version fails { emela.pome.de.Error } {
+    let s = emela.pome.de.de_str(v)?
+    Version.parse(s) catch { e => fail emela.pome.de.Error.new("$e") }
+}
+
+/// The element `i` of an array read as a struct of `n` fields (serde's `visit_seq`).
+pub fn seq_element(v: emela.pome.de.Value, i: u64, name: str, n: u64) -> emela.pome.de.Value fails { emela.pome.de.Error } {
+    match v.items.get_view(i) {
+        .Some(x) => x.to_owned(),
+        .None => fail emela.pome.de.Error.new("invalid length $i, expected struct $name with $n elements"),
+    }
+}
+
+priv fn decode_pome_section(v: emela.pome.de.Value) -> PomeSection fails { emela.pome.de.Error } {
+    if v.kind == .Array {
+        let n: u64 = 6
+        return PomeSection {
+            name: de_source_path(seq_element(v, 0, "PomeSection", n)?)?
+            version: emela.pome.de.de_str(seq_element(v, 1, "PomeSection", n)?)?
+            emela: emela.pome.de.de_str(seq_element(v, 2, "PomeSection", n)?)?
+            module: .Some(emela.pome.de.de_str(seq_element(v, 3, "PomeSection", n)?)?)
+            targets: .Some(emela.pome.de.de_vec_str(seq_element(v, 4, "PomeSection", n)?)?)
+            license: .Some(seq_element(v, 5, "PomeSection", n)?)
+        }
+    }
+    let .Some(fields) = emela.pome.de.struct_fields(v, POME_FIELDS) else {
+        fail emela.pome.de.invalid_type(v, "struct PomeSection")
+    }
+    let name: Option<SourcePath> = .None
+    let version: Option<str> = .None
+    let emela_version: Option<str> = .None
+    let module: Option<str> = .None
+    let targets: Option<Vec<str>> = .None
+    let license: Option<emela.pome.de.Value> = .None
+    for f in fields {
+        let x = f.1
+        match f.0 {
+            0 => name = .Some(de_source_path(x) catch { e => fail e.within(x.span) }),
+            1 => version = .Some(emela.pome.de.de_str(x) catch { e => fail e.within(x.span) }),
+            2 => emela_version = .Some(emela.pome.de.de_str(x) catch { e => fail e.within(x.span) }),
+            3 => module = .Some(emela.pome.de.de_str(x) catch { e => fail e.within(x.span) }),
+            4 => targets = .Some(emela.pome.de.de_vec_str(x) catch { e => fail e.within(x.span) }),
+            _ => license = .Some(x.clone()),
+        }
+    }
+    let .Some(n) = name else { fail emela.pome.de.Error.new("missing field `name`") }
+    let .Some(ver) = version else { fail emela.pome.de.Error.new("missing field `version`") }
+    let .Some(em) = emela_version else { fail emela.pome.de.Error.new("missing field `emela`") }
+    PomeSection { name: n, version: ver, emela: em, module, targets, license }
+}
+
+/// A `BTreeMap<SourcePath, RequirementEntry>`, sorted by source path.
+priv fn decode_requirements(v: emela.pome.de.Value) -> Vec<(SourcePath, Requirement)> fails { emela.pome.de.Error } {
+    let entries = map_entries(v)?
+    let out: Vec<(SourcePath, Requirement)> = []
+    for e in entries {
+        let path = SourcePath.parse(e.key) catch { err => fail emela.pome.de.Error.at("$err", e.key_span) }
+        let .Some(r) = requirement_entry(e.value) else {
+            fail emela.pome.de.Error.at("data did not match any variant of untagged enum RequirementEntry", e.value.span)
+        }
+        insert_sorted(mut out, path, r)
+    }
+    out
+}
+
+/// The entries of a value read as a map: a table's, sorted by key. A date-time is a map whose one
+/// key is `toml`'s private marker.
+pub fn map_entries(v: emela.pome.de.Value) -> Vec<emela.pome.de.Entry> fails { emela.pome.de.Error } {
+    if v.kind == .Datetime {
+        return [emela.pome.de.Entry { key: "$$__toml_private_datetime", key_span: v.span, value: emela.pome.de.Value { kind: .Str, span: v.span, s: v.s.clone() } }]
+    }
+    if v.kind != .Table {
+        fail emela.pome.de.invalid_type(v, "a map")
+    }
+    emela.pome.de.sorted_entries(v)
+}
+
+priv fn insert_sorted(mut out: Vec<(SourcePath, Requirement)>, path: SourcePath, r: Requirement) {
+    for i in 0..out.len() {
+        if out[i].0 == path {
+            out[i] = (path.clone(), r.clone())
+            return
+        }
+    }
+    out.push((path.clone(), r.clone()))
+    out.sort_by { a, b => a.0.cmp(b.0) }
+}
+
+/// `RequirementEntry`, an untagged enum: a version string, or a table (or array) with `version`
+/// and `module`. `None` when neither matches.
+priv fn requirement_entry(v: emela.pome.de.Value) -> Option<Requirement> {
+    if v.kind == .Str {
+        let version = (try Version.parse(v.s)).ok()
+        if version is .Some(x) {
+            return .Some(Requirement { version: x, module: .None })
+        }
+        return .None
+    }
+    if v.kind == .Array {
+        if v.items.len() != 2 || v.items[0].kind != .Str || v.items[1].kind != .Str {
+            return .None
+        }
+        let .Some(version) = (try Version.parse(v.items[0].s)).ok() else { return .None }
+        return .Some(Requirement { version, module: .Some(v.items[1].s.clone()) })
+    }
+    if v.kind != .Table {
+        return .None
+    }
+    let version: Option<Version> = .None
+    let module: Option<str> = .None
+    for e in emela.pome.de.sorted_entries(v) {
+        if e.key == "version" {
+            if e.value.kind != .Str {
+                return .None
+            }
+            let .Some(x) = (try Version.parse(e.value.s)).ok() else { return .None }
+            version = .Some(x)
+        } else if e.key == "module" {
+            if e.value.kind != .Str {
+                return .None
+            }
+            module = .Some(e.value.s.clone())
+        }
+    }
+    let .Some(x) = version else { return .None }
+    .Some(Requirement { version: x, module })
+}
+
+/// `BTreeMap<SourcePath, ReplaceEntry>`.
+priv fn decode_replace(v: emela.pome.de.Value) -> Vec<(SourcePath, str)> fails { emela.pome.de.Error } {
+    let entries = map_entries(v)?
+    let out: Vec<(SourcePath, str)> = []
+    for e in entries {
+        let path = SourcePath.parse(e.key) catch { err => fail emela.pome.de.Error.at("$err", e.key_span) }
+        let dir = replace_entry(e.value) catch { err => fail err.within(e.value.span) }
+        out.push((path, dir))
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+priv fn replace_entry(v: emela.pome.de.Value) -> str fails { emela.pome.de.Error } {
+    if v.kind == .Array {
+        let x = seq_element(v, 0, "ReplaceEntry", 1)?
+        return emela.pome.de.de_path(x) catch { e => fail e.within(v.span) }
+    }
+    let path_fields: [str; 1] = ["path"]
+    let .Some(fields) = emela.pome.de.struct_fields(v, path_fields) else {
+        fail emela.pome.de.invalid_type(v, "struct ReplaceEntry")
+    }
+    let path: Option<str> = .None
+    for f in fields {
+        let x = f.1
+        path = .Some(emela.pome.de.de_path(x) catch { e => fail e.within(x.span) })
+    }
+    let .Some(p) = path else { fail emela.pome.de.Error.new("missing field `path`") }
+    p
+}
+
+/// `ExternalSection`: `allow`, a list of source paths.
+priv fn decode_external(v: emela.pome.de.Value) -> Vec<SourcePath> fails { emela.pome.de.Error } {
+    if v.kind == .Array {
+        let .Some(x) = v.items.get_cloned(0) else { return [] }
+        return de_source_paths(x)?
+    }
+    let allow_fields: [str; 1] = ["allow"]
+    let .Some(fields) = emela.pome.de.struct_fields(v, allow_fields) else {
+        fail emela.pome.de.invalid_type(v, "struct ExternalSection")
+    }
+    let allow: Vec<SourcePath> = []
+    for f in fields {
+        let x = f.1
+        allow = de_source_paths(x) catch { e => fail e.within(x.span) }
+    }
+    allow
+}
+
+/// A `Vec<SourcePath>`.
+pub fn de_source_paths(v: emela.pome.de.Value) -> Vec<SourcePath> fails { emela.pome.de.Error } {
+    if v.kind != .Array {
+        fail emela.pome.de.invalid_type(v, "a sequence")
+    }
+    let out: Vec<SourcePath> = []
+    for it in v.items {
+        out.push(de_source_path(it) catch { e => fail e.within(v.span) })
+    }
+    out
+}
