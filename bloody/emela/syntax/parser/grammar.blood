@@ -1,0 +1,236 @@
+/// The grammar, one function per rule of spec chapter 17.
+///
+/// The Rust modules `grammar`, `grammar::expressions`, `grammar::items`, `grammar::patterns`
+/// and `grammar::types` keep their files here, in the one namespace `emela.syntax.parser`.
+namespace emela.syntax.parser
+
+/// The root rule: a whole source file.
+pub fn root(mut p: Parser) {
+    source_file(mut p)
+}
+
+/// Reads separating newlines. If a doc comment is attached, returns a marker opened at its
+/// position. The declaration opens with this marker, so `sink` puts the comment inside the
+/// declaration node.
+pub fn newlines_with_doc(mut p: Parser) -> Option<Marker> {
+    let doc: Option<Marker> = .None
+    while p.at(.Newline) {
+        if doc.is_none() && p.at_doc_comment() {
+            doc = .Some(p.start())
+        }
+        p.bump()
+    }
+    doc
+}
+
+/// The marker from [[emela.syntax.parser.newlines_with_doc]], or a new one.
+pub fn doc_or_start(doc: Option<Marker>, mut p: Parser) -> Marker {
+    if doc is .Some(m) {
+        return m
+    }
+    p.start()
+}
+
+/// `local_fn = "fn" lower_name "(" [ params ] ")" [ signature ] block` (`[fn.local]`), a statement
+/// of a block. `m` is opened before its doc comment, if any. It is a declaration read from inside
+/// an expression, so it lives here rather than in `items` or `expressions`.
+///
+/// The parser also reads the attributes, `pub`, `suspend` and type parameters of a top-level fn
+/// into the node, and validation reports them (E1212, E1213). A missing body is reported here.
+pub fn local_fn(mut p: Parser, m: Marker) {
+    while p.at(.At) {
+        annotation(mut p)
+        while p.eat(.Newline) {}
+    }
+    p.eat(.PubKw)
+    let has_body = fn_head_and_body(mut p, false)
+    if !has_body {
+        p.error(.ExpectedToken, "expected `{` and the body of the local function")
+    }
+    m.close(mut p, .LocalFn)
+}
+
+/// Whether the parser is at the start of a local fn: `fn` and a name, or the attributes, `pub`
+/// and `suspend` that a top-level fn can have before `fn`. A statement cannot start with any of
+/// them otherwise.
+pub fn at_local_fn_start(mut p: Parser) -> bool {
+    match p.current() {
+        .FnKw => p.nth(1) == .LowerName
+        .SuspendKw => p.nth(1) == .FnKw
+        .PubKw => p.nth(1) is .FnKw | .SuspendKw
+        .At => true
+        _ => false
+    }
+}
+
+/// A comma-separated list from `open` to `close`, with an optional trailing comma. Newlines
+/// inside braces remain as separators in the token stream, so they are skipped around elements.
+///
+/// `element` must only report a diagnostic when it cannot read an element, without consuming a
+/// separator or the closing bracket. A missing closing bracket is reported and parsing stops
+/// before it.
+pub fn delimited(mut p: Parser, open: emela.syntax.SyntaxKind, close: emela.syntax.SyntaxKind, element: (mut Parser) -> ()) {
+    p.bump_kind(open)
+    while p.eat(.Newline) {}
+    while !p.at(close) && !p.at_eof() {
+        // A `|` inside brackets is not the end of a closure's parameter list.
+        let saved = p.set_closure_params(false)
+        element(mut p)
+        p.set_closure_params(saved)
+        while p.eat(.Newline) {}
+        if !p.eat(.Comma) {
+            break
+        }
+        while p.eat(.Newline) {}
+    }
+    let _ = p.expect(close)
+}
+
+/// `"(" [ param { "," param } ] ")"`．`param = "self" | { annotation } lower_name [ ":" type ]`
+pub fn param_list(mut p: Parser) {
+    let m = p.start()
+    delimited(mut p, .LParen, .RParen) { mut q =>
+        let param = q.start()
+        // `@borrowed f: fn() -> ()` (`[ext.boundary]`).
+        while q.at(.At) {
+            annotation(mut q)
+        }
+        if q.eat(.LowerName) {
+            if q.eat(.Colon) {
+                type_(mut q)
+            }
+        } else if !q.eat(.SelfKw) {
+            q.err_recover(.ExpectedToken, "expected parameter name", [.Comma, .RParen, .LBrace, .Newline])
+        }
+        param.close(mut q, .Param)
+    }
+    m.close(mut p, .ParamList)
+}
+
+/// `"(" [ impl_param { "," impl_param } ] ")"`: the parameters of an fn in an impl or a handler
+/// (`impl_param = "self" | pat_param`, `pat_param = pattern [ ":" type ]`; `[grammar.decl]`).
+///
+/// `self` is read in every position, as [[emela.syntax.parser.param_list]] reads it, and has no
+/// type after it; name resolution reports it outside an impl.
+pub fn pattern_param_list(mut p: Parser) {
+    let m = p.start()
+    delimited(mut p, .LParen, .RParen) { mut q => pattern_param(mut q, false) }
+    m.close(mut p, .ParamList)
+}
+
+/// The parameters of the old form of an anonymous function, `fn(x) { ... }` (E1405, reported by
+/// validation): `"(" [ lambda_param { "," lambda_param } ] ")"`. It is still read so that the
+/// formatter and the quick fix can rewrite it (`[fmt.closure]`).
+pub fn old_lambda_param_list(mut p: Parser) {
+    let m = p.start()
+    delimited(mut p, .LParen, .RParen) { mut q => lambda_param(mut q) }
+    m.close(mut p, .ParamList)
+}
+
+/// `"||" | "|" [ lambda_param { "," lambda_param } ] "|"` (`[grammar.expr]`). The list is a
+/// PARAM_LIST whose PARAMs have the shape of the old form's.
+///
+/// The list does not span lines: outside brackets a newline inside it is a statement separator,
+/// and is reported as a missing parameter.
+pub fn closure_param_list(mut p: Parser) {
+    let m = p.start()
+    if p.eat(.Pipe2) {
+        m.close(mut p, .ParamList)
+        return
+    }
+    p.bump_kind(.Pipe)
+    let saved = p.set_closure_params(true)
+    while !p.at(.Pipe) && !p.at_eof() {
+        lambda_param(mut p)
+        if !p.eat(.Comma) {
+            break
+        }
+    }
+    p.set_closure_params(saved)
+    p.expect(.Pipe)
+    m.close(mut p, .ParamList)
+}
+
+/// `lambda_param = pattern [ ":" type ]` (`[fn.decl]`).
+pub fn lambda_param(mut p: Parser) {
+    pattern_param(mut p, true)
+}
+
+/// A pattern with an optional type. A plain name keeps the shape of
+/// [[emela.syntax.parser.param_list]] (a `LOWER_NAME` token directly under `PARAM`); any other
+/// pattern becomes a pattern node under `PARAM`. `self` is read in place of a pattern, and a type
+/// after it only if `typed_self`.
+pub fn pattern_param(mut p: Parser, typed_self: bool) {
+    let param = p.start()
+    if p.eat(.SelfKw) {
+        if typed_self && p.eat(.Colon) {
+            type_(mut p)
+        }
+        param.close(mut p, .Param)
+        return
+    }
+    if p.eat(.LowerName) {
+        // The shape of `param_list`.
+    } else if at_pattern_start(mut p) {
+        pattern(mut p)
+    } else {
+        p.err_recover(.ExpectedToken, "expected parameter name or pattern", [.Comma, .RParen, .Pipe, .LBrace, .Newline])
+    }
+    if p.eat(.Colon) {
+        type_(mut p)
+    }
+    param.close(mut p, .Param)
+}
+
+/// How the contents of an interpolation are read (the Rust function pointer `interp`).
+@derive(Copy, Eq)
+pub enum Interp {
+    /// As an expression.
+    Expr
+    /// As in a pattern, where interpolation has no meaning
+    /// ([[emela.syntax.parser.interp_in_pattern]]).
+    Pattern
+}
+
+priv fn read_interp(mut p: Parser, interp: Interp) {
+    match interp {
+        .Expr => {
+            let _ = expr(mut p)
+        }
+        .Pattern => interp_in_pattern(mut p)
+    }
+}
+
+/// Interpolation contents are read as `interp` says.
+pub fn literal(mut p: Parser, interp: Interp) -> CompletedMarker {
+    if p.at(.StringQuote) || p.at(.TripleQuote) {
+        return string(mut p, interp)
+    }
+    let m = p.start()
+    p.bump()
+    m.complete(mut p, .Literal)
+}
+
+/// Assembles a string the lexer split into pieces. The lexer has already reported unclosed
+/// strings and interpolations, so a missing closing `"` or `}` ends the string silently here.
+priv fn string(mut p: Parser, interp: Interp) -> CompletedMarker {
+    let m = p.start()
+    // Close with the same kind of quote that opened it.
+    let quote = p.current()
+    p.bump()
+    loop {
+        match p.current() {
+            .StringText => p.bump()
+            .InterpStart => {
+                let i = p.start()
+                p.bump()
+                read_interp(mut p, interp)
+                p.eat(.InterpEnd)
+                i.close(mut p, .Interp)
+            }
+            _ => break
+        }
+    }
+    p.eat(quote)
+    m.complete(mut p, .String)
+}

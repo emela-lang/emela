@@ -1,0 +1,300 @@
+/// The handles of an Emela syntax tree: [[cst]]'s handles with [[emela.syntax.SyntaxKind]] for
+/// kinds. They stand for rowan's `SyntaxNode<EmelaLanguage>` and friends in the Rust crate (in
+/// its `lib.rs`); each query takes the tree.
+namespace emela.syntax
+
+/// A node of an Emela syntax tree.
+@derive(Copy, Eq, Hash)
+pub struct SyntaxNode {
+    pub raw: cst.Node
+}
+
+/// A token of an Emela syntax tree.
+@derive(Copy, Eq, Hash)
+pub struct SyntaxToken {
+    pub raw: cst.Token
+}
+
+/// A node or a token.
+@derive(Copy, Eq, Hash)
+pub enum SyntaxElement {
+    Node(SyntaxNode)
+    Token(SyntaxToken)
+}
+
+priv fn wrap_node(n: cst.Node) -> SyntaxNode {
+    SyntaxNode { raw: n }
+}
+
+priv fn wrap_opt_node(n: Option<cst.Node>) -> Option<SyntaxNode> {
+    match n {
+        .Some(x) => .Some(SyntaxNode { raw: x })
+        .None => .None
+    }
+}
+
+priv fn wrap_opt_token(k: Option<cst.Token>) -> Option<SyntaxToken> {
+    match k {
+        .Some(x) => .Some(SyntaxToken { raw: x })
+        .None => .None
+    }
+}
+
+/// The handle for a [[cst.Element]].
+pub fn SyntaxElement.from_raw(e: cst.Element) -> SyntaxElement {
+    match e {
+        .Node(n) => .Node(SyntaxNode { raw: n })
+        .Token(k) => .Token(SyntaxToken { raw: k })
+    }
+}
+
+priv fn wrap_opt_element(e: Option<cst.Element>) -> Option<SyntaxElement> {
+    match e {
+        .Some(x) => .Some(SyntaxElement.from_raw(x))
+        .None => .None
+    }
+}
+
+priv fn wrap_nodes(ns: Vec<cst.Node>) -> Vec<SyntaxNode> {
+    let out: Vec<SyntaxNode> = Vec.with_capacity(ns.len())
+    for n in ns {
+        out.push(SyntaxNode { raw: n })
+    }
+    out
+}
+
+priv fn wrap_elements(es: Vec<cst.Element>) -> Vec<SyntaxElement> {
+    let out: Vec<SyntaxElement> = Vec.with_capacity(es.len())
+    for e in es {
+        out.push(SyntaxElement.from_raw(e))
+    }
+    out
+}
+
+// Nodes
+
+pub fn SyntaxNode.kind(n: SyntaxNode, t: cst.Tree) -> SyntaxKind {
+    SyntaxKind.from_raw(n.raw.kind(t))
+}
+
+pub fn SyntaxNode.text_range(n: SyntaxNode, t: cst.Tree) -> cst.TextRange {
+    n.raw.text_range(t)
+}
+
+/// The text of the node's tokens.
+pub fn SyntaxNode.text(n: SyntaxNode, t: cst.Tree) -> view str {
+    n.raw.text(t)
+}
+
+pub fn SyntaxNode.element(n: SyntaxNode) -> SyntaxElement {
+    .Node(n)
+}
+
+pub fn SyntaxNode.parent(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxNode> {
+    wrap_opt_node(n.raw.parent(t))
+}
+
+pub fn SyntaxNode.children(n: SyntaxNode, t: cst.Tree) -> Vec<SyntaxNode> {
+    wrap_nodes(n.raw.children(t))
+}
+
+pub fn SyntaxNode.children_with_tokens(n: SyntaxNode, t: cst.Tree) -> Vec<SyntaxElement> {
+    wrap_elements(n.raw.children_with_tokens(t))
+}
+
+/// The child tokens, in order (the Rust `children_with_tokens().filter_map(into_token)`).
+pub fn SyntaxNode.child_tokens(n: SyntaxNode, t: cst.Tree) -> Vec<SyntaxToken> {
+    let out: Vec<SyntaxToken> = []
+    for e in n.raw.children_with_tokens(t) {
+        if e is .Token(k) {
+            out.push(SyntaxToken { raw: k })
+        }
+    }
+    out
+}
+
+pub fn SyntaxNode.first_child(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxNode> {
+    wrap_opt_node(n.raw.first_child(t))
+}
+
+pub fn SyntaxNode.last_child(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxNode> {
+    wrap_opt_node(n.raw.last_child(t))
+}
+
+pub fn SyntaxNode.first_child_or_token(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxElement> {
+    wrap_opt_element(n.raw.first_child_or_token(t))
+}
+
+pub fn SyntaxNode.last_child_or_token(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxElement> {
+    wrap_opt_element(n.raw.last_child_or_token(t))
+}
+
+pub fn SyntaxNode.next_sibling(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxNode> {
+    wrap_opt_node(n.raw.next_sibling(t))
+}
+
+pub fn SyntaxNode.prev_sibling(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxNode> {
+    wrap_opt_node(n.raw.prev_sibling(t))
+}
+
+pub fn SyntaxNode.next_sibling_or_token(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxElement> {
+    wrap_opt_element(n.raw.next_sibling_or_token(t))
+}
+
+pub fn SyntaxNode.prev_sibling_or_token(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxElement> {
+    wrap_opt_element(n.raw.prev_sibling_or_token(t))
+}
+
+/// The node and its ancestors, innermost first.
+pub fn SyntaxNode.ancestors(n: SyntaxNode, t: cst.Tree) -> Vec<SyntaxNode> {
+    wrap_nodes(n.raw.ancestors(t))
+}
+
+/// The node and the nodes of its subtree, in preorder.
+pub fn SyntaxNode.descendants(n: SyntaxNode, t: cst.Tree) -> Vec<SyntaxNode> {
+    wrap_nodes(n.raw.descendants(t))
+}
+
+/// The node and the nodes and tokens of its subtree, in preorder.
+pub fn SyntaxNode.descendants_with_tokens(n: SyntaxNode, t: cst.Tree) -> Vec<SyntaxElement> {
+    wrap_elements(n.raw.descendants_with_tokens(t))
+}
+
+/// The tokens of the subtree, in order (the Rust
+/// `descendants_with_tokens().filter_map(into_token)`).
+pub fn SyntaxNode.descendant_tokens(n: SyntaxNode, t: cst.Tree) -> Vec<SyntaxToken> {
+    let out: Vec<SyntaxToken> = []
+    for k in n.raw.tokens(t) {
+        out.push(SyntaxToken { raw: k })
+    }
+    out
+}
+
+pub fn SyntaxNode.first_token(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxToken> {
+    wrap_opt_token(n.raw.first_token(t))
+}
+
+pub fn SyntaxNode.last_token(n: SyntaxNode, t: cst.Tree) -> Option<SyntaxToken> {
+    wrap_opt_token(n.raw.last_token(t))
+}
+
+pub fn SyntaxNode.covering_element(n: SyntaxNode, t: cst.Tree, range: cst.TextRange) -> SyntaxElement {
+    SyntaxElement.from_raw(n.raw.covering_element(t, range))
+}
+
+pub fn SyntaxNode.index(n: SyntaxNode, t: cst.Tree) -> u64 {
+    n.raw.index(t)
+}
+
+// Tokens
+
+pub fn SyntaxToken.kind(k: SyntaxToken, t: cst.Tree) -> SyntaxKind {
+    SyntaxKind.from_raw(k.raw.kind(t))
+}
+
+pub fn SyntaxToken.text_range(k: SyntaxToken, t: cst.Tree) -> cst.TextRange {
+    k.raw.text_range(t)
+}
+
+pub fn SyntaxToken.text(k: SyntaxToken, t: cst.Tree) -> view str {
+    k.raw.text(t)
+}
+
+pub fn SyntaxToken.element(k: SyntaxToken) -> SyntaxElement {
+    .Token(k)
+}
+
+/// The node that holds the token (every token has one; the Rust `parent()` is never `None`).
+pub fn SyntaxToken.parent(k: SyntaxToken, t: cst.Tree) -> SyntaxNode {
+    wrap_node(k.raw.parent(t))
+}
+
+pub fn SyntaxToken.next_sibling_or_token(k: SyntaxToken, t: cst.Tree) -> Option<SyntaxElement> {
+    wrap_opt_element(k.raw.next_sibling_or_token(t))
+}
+
+pub fn SyntaxToken.prev_sibling_or_token(k: SyntaxToken, t: cst.Tree) -> Option<SyntaxElement> {
+    wrap_opt_element(k.raw.prev_sibling_or_token(t))
+}
+
+pub fn SyntaxToken.next_token(k: SyntaxToken, t: cst.Tree) -> Option<SyntaxToken> {
+    wrap_opt_token(k.raw.next_token(t))
+}
+
+pub fn SyntaxToken.prev_token(k: SyntaxToken, t: cst.Tree) -> Option<SyntaxToken> {
+    wrap_opt_token(k.raw.prev_token(t))
+}
+
+pub fn SyntaxToken.parent_ancestors(k: SyntaxToken, t: cst.Tree) -> Vec<SyntaxNode> {
+    wrap_nodes(k.raw.parent_ancestors(t))
+}
+
+// Elements
+
+pub fn SyntaxElement.kind(e: SyntaxElement, t: cst.Tree) -> SyntaxKind {
+    match e {
+        .Node(n) => n.kind(t)
+        .Token(k) => k.kind(t)
+    }
+}
+
+pub fn SyntaxElement.text_range(e: SyntaxElement, t: cst.Tree) -> cst.TextRange {
+    match e {
+        .Node(n) => n.text_range(t)
+        .Token(k) => k.text_range(t)
+    }
+}
+
+pub fn SyntaxElement.text(e: SyntaxElement, t: cst.Tree) -> view str {
+    let r = e.text_range(t)
+    t.text()[r.start.to_u64()..r.end.to_u64()]
+}
+
+pub fn SyntaxElement.into_node(e: SyntaxElement) -> Option<SyntaxNode> {
+    match e {
+        .Node(n) => .Some(n)
+        .Token(_) => .None
+    }
+}
+
+pub fn SyntaxElement.into_token(e: SyntaxElement) -> Option<SyntaxToken> {
+    match e {
+        .Node(_) => .None
+        .Token(k) => .Some(k)
+    }
+}
+
+pub fn SyntaxElement.parent(e: SyntaxElement, t: cst.Tree) -> Option<SyntaxNode> {
+    match e {
+        .Node(n) => n.parent(t)
+        .Token(k) => .Some(k.parent(t))
+    }
+}
+
+pub fn SyntaxElement.next_sibling_or_token(e: SyntaxElement, t: cst.Tree) -> Option<SyntaxElement> {
+    match e {
+        .Node(n) => n.next_sibling_or_token(t)
+        .Token(k) => k.next_sibling_or_token(t)
+    }
+}
+
+pub fn SyntaxElement.prev_sibling_or_token(e: SyntaxElement, t: cst.Tree) -> Option<SyntaxElement> {
+    match e {
+        .Node(n) => n.prev_sibling_or_token(t)
+        .Token(k) => k.prev_sibling_or_token(t)
+    }
+}
+
+pub fn SyntaxElement.first_token(e: SyntaxElement, t: cst.Tree) -> Option<SyntaxToken> {
+    match e {
+        .Node(n) => n.first_token(t)
+        .Token(k) => .Some(k)
+    }
+}
+
+pub fn SyntaxElement.last_token(e: SyntaxElement, t: cst.Tree) -> Option<SyntaxToken> {
+    match e {
+        .Node(n) => n.last_token(t)
+        .Token(k) => .Some(k)
+    }
+}

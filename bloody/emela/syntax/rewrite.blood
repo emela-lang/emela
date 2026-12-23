@@ -1,0 +1,406 @@
+/// Rewrites of the old forms the parser still reads (E1402, E1403, E1404, E1405, W1401).
+/// Validation shows them in the message, and the driver's quick fixes apply them, so both come
+/// from here.
+namespace emela.syntax.rewrite
+
+/// The old head of an impl, with the range from `impl` to the end of the head and the head to
+/// write instead.
+pub struct OldImplHead {
+    pub range: cst.TextRange
+    pub head: str
+}
+
+/// The old head of an impl (`impl Show for User`, `impl[A: Eq] Box[A]: Eq`, spec 10.2) and the
+/// head to write instead (`impl User: Show`, `impl Box[A: Eq]: Eq`).
+///
+/// The range runs from `impl` to the end of the head, before the body. `.None` for an impl
+/// already in the new form, or one whose head is too broken to rewrite.
+pub fn old_impl_head(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<OldImplHead> {
+    if node.kind(t) != .ImplDecl {
+        return .None
+    }
+    let leading = emela.syntax.validation.child_kind(t, node, .TypeParamList)
+    let has_for = false
+    for k in node.child_tokens(t) {
+        if k.kind(t) == .LowerName && k.text(t) == "for" {
+            has_for = true
+        }
+    }
+    if leading.is_none() && !has_for {
+        return .None
+    }
+    let .Some(keyword) = emela.syntax.validation.first_token_of_kind(t, node, .ImplKw) else {
+        return .None
+    }
+    let .Some(ty) = emela.syntax.validation.child_kind(t, node, .ImplType) else {
+        return .None
+    }
+    let .Some(trait_ref) = emela.syntax.validation.child_kind(t, node, .Path) else {
+        return .None
+    }
+    let end = std.num.max(ty.text_range(t).end, trait_ref.text_range(t).end)
+    let ty_text = match leading {
+        .Some(l) => with_bounds(t, ty, l)
+        .None => compact(ty.text(t))
+    }
+    let head = "impl $ty_text: ${compact(trait_ref.text(t))}"
+    .Some(OldImplHead { range: cst.TextRange.new(keyword.text_range(t).start, end), head })
+}
+
+/// Moves the bounds of the leading type parameters (`impl[A: Eq] Box[A]`) onto the type's own
+/// parameters (`Box[A: Eq]`). Without a parameter list on the type, the leading list goes there.
+priv fn with_bounds(t: cst.Tree, ty: emela.syntax.SyntaxNode, leading: emela.syntax.SyntaxNode) -> str {
+    let bounds: Vec<(str, str)> = []
+    for param in leading.children(t) {
+        if param.kind(t) != .TypeParam {
+            continue
+        }
+        if param_name(t, param) is .Some(name) {
+            bounds.push((name, compact(param.text(t))))
+        }
+    }
+    let .Some(path_node) = emela.syntax.validation.child_kind(t, ty, .Path) else {
+        return compact(ty.text(t))
+    }
+    let path = compact(path_node.text(t))
+    let .Some(list) = emela.syntax.validation.child_kind(t, ty, .TypeParamList) else {
+        return "$path${compact(leading.text(t))}"
+    }
+    let params: Vec<str> = []
+    for param in list.children(t) {
+        if param.kind(t) != .TypeParam {
+            continue
+        }
+        let own = compact(param.text(t))
+        let bounded = emela.syntax.validation.child_kind(t, param, .Path).is_some()
+        let text = own.clone()
+        if !bounded {
+            if param_name(t, param) is .Some(name) {
+                for b in bounds {
+                    if b.0 == name {
+                        text = b.1.clone()
+                        break
+                    }
+                }
+            }
+        }
+        params.push(text)
+    }
+    "$path[${std.text.join(params, ", ")}]"
+}
+
+priv fn param_name(t: cst.Tree, param: emela.syntax.SyntaxNode) -> Option<str> {
+    for k in param.child_tokens(t) {
+        if k.kind(t) is .UpperName | .TypeName {
+            return .Some(k.text(t).to_owned())
+        }
+    }
+    .None
+}
+
+/// The old `implements` of a handler and its rewrite.
+pub struct OldHandlerHead {
+    /// The `implements` token.
+    pub implements: emela.syntax.SyntaxToken
+    /// The range to replace with `:`: from the end of the name or fields to the end of
+    /// `implements`.
+    pub range: cst.TextRange
+    /// The head to write instead (`handler H: E`).
+    pub head: str
+}
+
+/// The old `implements` of a handler (`handler H implements E`, spec 8.4): the `implements`
+/// token, the range to replace with `:` (from the end of the name or fields to the end of
+/// `implements`), and the head to write instead (`handler H: E`).
+pub fn old_handler_head(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<OldHandlerHead> {
+    if node.kind(t) != .HandlerDecl {
+        return .None
+    }
+    let implements: Option<emela.syntax.SyntaxToken> = .None
+    for k in node.child_tokens(t) {
+        if k.kind(t) == .LowerName && k.text(t) == "implements" {
+            implements = .Some(k)
+            break
+        }
+    }
+    let .Some(imp) = implements else {
+        return .None
+    }
+    let imp_start = imp.text_range(t).start
+    // The name, or the field list after it.
+    let before: Option<emela.syntax.SyntaxElement> = .None
+    for e in node.children_with_tokens(t) {
+        if e.text_range(t).end > imp_start {
+            break
+        }
+        if e.kind(t) is .TypeName | .FieldList {
+            before = .Some(e)
+        }
+    }
+    let .Some(before_e) = before else {
+        return .None
+    }
+    let .Some(name) = emela.syntax.validation.first_token_of_kind(t, node, .TypeName) else {
+        return .None
+    }
+    let fields = match emela.syntax.validation.child_kind(t, node, .FieldList) {
+        .Some(f) => compact(f.text(t))
+        .None => ""
+    }
+    // Every effect after `implements`, joined by `+` (`[grammar.decl]`).
+    let effects: Vec<str> = []
+    for e in node.children(t) {
+        if e.kind(t) == .HandlerEffect {
+            effects.push(compact(e.text(t)))
+        }
+    }
+    if effects.is_empty() {
+        return .None
+    }
+    let head = "handler ${name.text(t)}$fields: ${std.text.join(effects, " + ")}"
+    let range = cst.TextRange.new(before_e.text_range(t).end, imp.text_range(t).end)
+    .Some(OldHandlerHead { implements: imp, range, head })
+}
+
+/// The old form of an anonymous function and its rewrite.
+pub struct OldLambda {
+    /// The whole function.
+    pub range: cst.TextRange
+    /// The text to write instead.
+    pub text: str
+    /// The parameter list written in the new form (`|x|`).
+    pub head: str
+}
+
+/// The old form of an anonymous function (`fn(x) { x + 1 }`, E1405, `[fn.decl]`), and the text to
+/// write instead (`|x| x + 1`).
+///
+/// The range covers the whole function. The braces are dropped when the block is on one line and
+/// holds one expression, as the formatter does (`[fmt.closure]`); otherwise the block is kept as
+/// written. A parameter type with `|` outside brackets is parenthesized, since there `|` would
+/// close the parameter list. The result is parenthesized where the extent of the body requires
+/// it, or where the formatter would write parentheses: as the callee, the receiver of a field, an
+/// operand of a binary or unary operator, or the value of a postfix match or escape.
+///
+/// Also returns the parameter list written in the new form (`|x|`), which the help shows when the
+/// rewrite spans lines.
+///
+/// `.None` for an anonymous function in the new form, or one too broken to rewrite.
+pub fn old_lambda(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<OldLambda> {
+    if node.kind(t) != .LambdaExpr {
+        return .None
+    }
+    let has_fn = false
+    for e in node.children_with_tokens(t) {
+        if e.kind(t) == .FnKw {
+            has_fn = true
+        }
+    }
+    if !has_fn {
+        return .None
+    }
+    let .Some(list) = emela.syntax.validation.child_kind(t, node, .ParamList) else {
+        return .None
+    }
+    let .Some(block) = emela.syntax.validation.child_kind(t, node, .BlockExpr) else {
+        return .None
+    }
+    let params: Vec<str> = []
+    for param in list.children(t) {
+        if param.kind(t) == .Param {
+            params.push(closure_param(t, param))
+        }
+    }
+    let head = if params.is_empty() { "||" } else { "|${std.text.join(params, ", ")}|" }
+    let body: str = match single_line_expression(t, block) {
+        .Some(e) => e.text(t).to_owned()
+        .None => block.text(t).to_owned()
+    }
+    let text = "$head $body"
+    if needs_parens(t, node) {
+        text = "($text)"
+    }
+    .Some(OldLambda { range: node.text_range(t), text, head })
+}
+
+/// A parameter written for a closure's parameter list.
+priv fn closure_param(t: cst.Tree, param: emela.syntax.SyntaxNode) -> str {
+    let whole = compact(param.text(t))
+    let ty: Option<emela.syntax.SyntaxNode> = .None
+    for n in param.children(t) {
+        if is_type(n.kind(t)) {
+            ty = .Some(n)
+        }
+    }
+    let .Some(ty_node) = ty else {
+        return whole
+    }
+    if !pipe_outside_brackets(t, ty_node) {
+        return whole
+    }
+    let start = param.text_range(t).start
+    let before = t.text()[start.to_u64()..ty_node.text_range(t).start.to_u64()]
+    "${compact(before)} (${compact(ty_node.text(t))})"
+}
+
+priv fn is_type(kind: emela.syntax.SyntaxKind) -> bool {
+    kind is .PathType | .TypeVar | .SelfType | .ParenType | .UnitType | .TupleType | .FnType | .CapType
+}
+
+/// Whether a `|` of the type is outside any bracket inside it.
+priv fn pipe_outside_brackets(t: cst.Tree, ty: emela.syntax.SyntaxNode) -> bool {
+    let depth: i64 = 0
+    for k in ty.descendant_tokens(t) {
+        match k.kind(t) {
+            .LParen | .LBrack | .LBrace => depth += 1
+            .RParen | .RBrack | .RBrace => depth -= 1
+            .Pipe if depth == 0 => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The expression of a block written on one line with one expression (`[fmt.closure]`). As for
+/// the body of an if, "on one line" is about the block's own line breaks: a line break inside
+/// brackets within the expression does not count.
+pub fn single_line_expression(t: cst.Tree, block: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxNode> {
+    let stmts = block.children(t)
+    if stmts.len() != 1 {
+        return .None
+    }
+    let only = stmts[0]
+    if only.kind(t) is .Binding | .Error {
+        return .None
+    }
+    for e in block.children_with_tokens(t) {
+        if e.kind(t) is .Newline | .NewlineCont | .Comment | .DocComment {
+            return .None
+        }
+    }
+    .Some(only)
+}
+
+/// Whether an anonymous function at `node` is written in parentheses: where its body would take
+/// what follows, and as an operand of an operator (`[fmt.closure]`).
+pub fn needs_parens(t: cst.Tree, node: emela.syntax.SyntaxNode) -> bool {
+    let .Some(parent) = node.parent(t) else {
+        return false
+    }
+    let first = parent.first_child(t) == .Some(node)
+    match parent.kind(t) {
+        .BinExpr | .PrefixExpr => true
+        .CallExpr | .FieldExpr | .DivertExpr | .RejoinExpr | .MatchExpr | .EscapeExpr => first
+        _ => false
+    }
+}
+
+/// The help for a line that starts with `||` (E1112, and E3001 in the driver).
+pub const OR_AT_LINE_START_HELP: str = "a line that starts with `||` starts an anonymous function; to continue the previous line with `||`, enclose the expression in parentheses"
+
+/// Whether the anonymous function starts with `||` at the start of a line.
+pub fn starts_line_with_or(t: cst.Tree, lambda: emela.syntax.SyntaxNode) -> bool {
+    let first: Option<emela.syntax.SyntaxToken> = .None
+    for k in lambda.descendant_tokens(t) {
+        if !k.kind(t).is_trivia() {
+            first = .Some(k)
+            break
+        }
+    }
+    let .Some(f) = first else {
+        return false
+    }
+    if f.kind(t) != .Pipe2 {
+        return false
+    }
+    let cur = f.prev_token(t)
+    while cur is .Some(k) {
+        let kind = k.kind(t)
+        if kind is .Newline | .NewlineCont {
+            return true
+        }
+        if !kind.is_trivia() {
+            return false
+        }
+        cur = k.prev_token(t)
+    }
+    true
+}
+
+/// The `use` of an old effect clause and the clause to write instead.
+pub struct OldUsesClause {
+    pub keyword: emela.syntax.SyntaxToken
+    pub uses: str
+}
+
+/// The old effect clause (`use Db`, `[grammar.decl]`): the `use` token and the uses clause to
+/// write instead, in its canonical form (`uses { Db }`). `.None` for a clause written with
+/// `uses`.
+pub fn old_uses_clause(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<OldUsesClause> {
+    if node.kind(t) != .UsesClause {
+        return .None
+    }
+    let .Some(keyword) = emela.syntax.validation.first_token_of_kind(t, node, .UseKw) else {
+        return .None
+    }
+    let .Some(uses) = canonical_uses_clause(t, node) else {
+        return .None
+    }
+    .Some(OldUsesClause { keyword, uses })
+}
+
+/// The canonical form of a uses clause (`[fmt.signature]`): `uses` and its set, always in braces
+/// (`uses { Db }`, `uses { Db, Log }`, `uses {}`). `.None` if the clause has no set.
+pub fn canonical_uses_clause(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<str> {
+    let .Some(set) = emela.syntax.validation.child_kind(t, node, .EffectSet) else {
+        return .None
+    }
+    let items: Vec<str> = []
+    for item in set.children(t) {
+        items.push(compact(without_comments(t, item)))
+    }
+    if items.is_empty() {
+        return .Some("uses {}")
+    }
+    .Some("uses { ${std.text.join(items, ", ")} }")
+}
+
+/// The old clause as written, for the message of E1404: its text without comments, compacted.
+pub fn old_uses_text(t: cst.Tree, node: emela.syntax.SyntaxNode) -> str {
+    compact(without_comments(t, node))
+}
+
+priv fn without_comments(t: cst.Tree, node: emela.syntax.SyntaxNode) -> str {
+    let out = ""
+    for k in node.descendant_tokens(t) {
+        if !(k.kind(t) is .Comment | .DocComment) {
+            out.push(k.text(t))
+        }
+    }
+    out
+}
+
+/// The text with each run of whitespace (newlines included) made one space, and none just
+/// inside brackets.
+pub fn compact(text: str) -> str {
+    let joined = std.text.join(rsfmt.split_whitespace(text), " ")
+    joined.replace("[ ", "[").replace(" ]", "]").replace("( ", "(").replace(" )", ")")
+}
+
+/// The `if` of a guard written after `if` (W1401, `[grammar.expr]`), which is written `where`
+/// instead. `.None` for a guard written after `where`, or a node that is not a guard.
+pub fn guard_after_if(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxToken> {
+    if node.kind(t) != .MatchGuard {
+        return .None
+    }
+    for k in node.child_tokens(t) {
+        let kind = k.kind(t)
+        if !kind.is_trivia() && kind != .Newline {
+            if kind == .IfKw {
+                return .Some(k)
+            }
+            return .None
+        }
+    }
+    .None
+}

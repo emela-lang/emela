@@ -1,0 +1,333 @@
+/// An event-based parser.
+///
+/// The parser does not build the tree directly; it only pushes `Event`s. Trivia is invisible to
+/// the parser and is inserted by `sink` when the tree is built.
+///
+/// The grammar functions of `parser/grammar*.blood` share this namespace, so that they call one
+/// another by short name as the Rust modules do through `use`.
+namespace emela.syntax.parser
+
+@derive(Eq)
+pub enum Event {
+    /// `forward_parent` is the offset to a parent attached later by `precede`.
+    Start { kind: emela.syntax.SyntaxKind, forward_parent: Option<u32> }
+    Token
+    Finish
+    Error { code: emela.syntax.DiagnosticCode, message: str }
+    /// The start of a node whose kind is not decided yet, or that was abandoned.
+    Tombstone
+}
+
+/// How many times the parser may look at the same position without advancing. Exceeding it is a
+/// parser bug, so it traps.
+priv const FUEL: u32 = 256
+
+pub struct Parser {
+    /// Tokens without trivia.
+    priv tokens: Vec<ParserToken>
+    /// The source, to recognize contextual words by their text.
+    priv src: str
+    priv pos: u64
+    pub events: Vec<Event>
+    priv fuel: u32
+    /// Reading the parameter list of an anonymous function outside any bracket opened inside it.
+    /// There a `|` closes the list instead of joining an error set (`[grammar.expr]`).
+    priv in_closure_params: bool
+    /// Every `{` of the input has a matching `}` and every `}` a matching `{`. Then the grammar
+    /// alone decides where a block ends ([[emela.syntax.parser.block]]).
+    pub braces_balance: bool
+}
+
+@derive(Copy, Eq)
+priv struct ParserToken {
+    kind: emela.syntax.SyntaxKind
+    start: u32
+    end: u32
+    /// There is a newline since the previous token, continuation newlines (trivia) included.
+    line_start: bool
+    /// There is a doc comment `##` since the previous token.
+    doc_before: bool
+    /// The indentation of the token's line, in bytes of leading spaces and tabs.
+    line_indent: u64
+}
+
+/// Tokens that start a declaration. Error recovery stops at one at the start of a line instead of
+/// skipping it.
+pub fn is_decl_start(kind: emela.syntax.SyntaxKind) -> bool {
+    kind is .FnKw | .PubKw | .SuspendKw | .OpaqueKw | .TypeKw | .EnumKw | .ErrorKw | .ConstKw
+        | .EffectKw | .HandlerKw | .LayerKw | .TraitKw | .ImplKw | .ImportKw | .At
+}
+
+pub fn Parser.new(src: str, tokens: Vec<emela.syntax.Token>) -> Parser {
+    let line_start = true
+    let doc_before = false
+    let parser_tokens: Vec<ParserToken> = []
+    // The indentation of the line after the last newline seen, which holds the next token.
+    let indent = leading_blanks(src, 0)
+    for t in tokens {
+        let start = t.range.start.to_u64()
+        let end = t.range.end.to_u64()
+        if t.kind == .NewlineCont {
+            line_start = true
+        }
+        if t.kind == .DocComment {
+            doc_before = true
+        }
+        let token_indent = indent
+        // Newline tokens and multiline string bodies hold newlines.
+        if t.kind is .Newline | .NewlineCont | .StringText {
+            if last_newline(src[start..end]) is .Some(k) {
+                indent = leading_blanks(src, start + k + 1)
+            }
+        }
+        if t.kind.is_trivia() {
+            continue
+        }
+        parser_tokens.push(ParserToken {
+            kind: t.kind,
+            start: t.range.start,
+            end: t.range.end,
+            line_start,
+            doc_before,
+            line_indent: token_indent,
+        })
+        line_start = t.kind == .Newline
+        doc_before = false
+    }
+    let depth: i64 = 0
+    let braces_balance = true
+    for t in parser_tokens {
+        if t.kind == .LBrace {
+            depth += 1
+        } else if t.kind == .RBrace {
+            depth -= 1
+        }
+        if depth < 0 {
+            braces_balance = false
+        }
+    }
+    if depth != 0 {
+        braces_balance = false
+    }
+    Parser {
+        tokens: parser_tokens,
+        src: src.clone(),
+        pos: 0,
+        events: [],
+        fuel: FUEL,
+        in_closure_params: false,
+        braces_balance,
+    }
+}
+
+priv fn last_newline(text: str) -> Option<u64> {
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn leading_blanks(src: str, from: u64) -> u64 {
+    let i = from
+    while i < src.len() && (src.byte(i) == ' ' || src.byte(i) == '\t') {
+        i += 1
+    }
+    i - from
+}
+
+/// Whether a `|` here closes the parameter list of an anonymous function rather than joins an
+/// error set.
+pub fn Parser.pipe_closes_closure_params(p: Parser) -> bool {
+    p.in_closure_params
+}
+
+/// Sets whether a `|` closes the parameter list of an anonymous function and returns the old
+/// value, which the caller restores.
+pub fn Parser.set_closure_params(mut p: Parser, value: bool) -> bool {
+    let saved = p.in_closure_params
+    p.in_closure_params = value
+    saved
+}
+
+/// The number of tokens read, used to check that a grammar function advanced.
+pub fn Parser.position(p: Parser) -> u64 {
+    p.pos
+}
+
+pub fn Parser.nth(mut p: Parser, n: u64) -> emela.syntax.SyntaxKind {
+    assert p.fuel > 0
+    p.fuel -= 1
+    p.peek(n)
+}
+
+/// The kind `n` tokens ahead, without using fuel: for a lookahead that walks forward over the
+/// tokens by itself and so ends, however many it reads.
+pub fn Parser.peek(p: Parser, n: u64) -> emela.syntax.SyntaxKind {
+    if p.pos + n < p.tokens.len() {
+        return p.tokens[p.pos + n].kind
+    }
+    .Eof
+}
+
+pub fn Parser.current(mut p: Parser) -> emela.syntax.SyntaxKind {
+    p.nth(0)
+}
+
+pub fn Parser.at(mut p: Parser, kind: emela.syntax.SyntaxKind) -> bool {
+    p.current() == kind
+}
+
+priv fn token_text(p: Parser, i: u64) -> view str {
+    let t = p.tokens[i]
+    p.src[t.start.to_u64()..t.end.to_u64()]
+}
+
+/// Contextual words (`fails` and so on) lex as LOWER_NAME, so they are told apart by text.
+pub fn Parser.at_contextual_kw(mut p: Parser, kw: str) -> bool {
+    p.at(.LowerName) && token_text(p, p.pos) == kw
+}
+
+/// At the start of a declaration at the start of a line. `fn(` is excluded as a lambda.
+///
+/// Inside an unclosed `(` newlines are continuations and no NEWLINE arrives, so this is how
+/// recovery from a broken declaration finds the next one.
+pub fn Parser.at_decl_start(mut p: Parser) -> bool {
+    let kind = p.current()
+    let line_start = p.pos < p.tokens.len() && p.tokens[p.pos].line_start
+    line_start && is_decl_start(kind) && !(kind == .FnKw && p.nth(1) == .LParen)
+}
+
+/// The indentation of the current token's line.
+pub fn Parser.line_indent(p: Parser) -> u64 {
+    if p.pos < p.tokens.len() {
+        return p.tokens[p.pos].line_indent
+    }
+    0
+}
+
+pub fn Parser.at_doc_comment(p: Parser) -> bool {
+    p.pos < p.tokens.len() && p.tokens[p.pos].doc_before
+}
+
+pub fn Parser.nth_at_contextual_kw(mut p: Parser, n: u64, kw: str) -> bool {
+    p.nth(n) == .LowerName && token_text(p, p.pos + n) == kw
+}
+
+/// At the start of a declaration other than `fn` and `suspend`, at the start of a line. Items in
+/// a declaration body start with `fn` at the start of a line, so inside a body this is the
+/// recovery sync point.
+pub fn Parser.at_top_decl_start(mut p: Parser) -> bool {
+    p.at_decl_start() && !(p.current() is .FnKw | .SuspendKw)
+}
+
+pub fn Parser.at_line_start(p: Parser) -> bool {
+    p.pos < p.tokens.len() && p.tokens[p.pos].line_start
+}
+
+pub fn Parser.at_eof(mut p: Parser) -> bool {
+    p.at(.Eof)
+}
+
+pub fn Parser.bump(mut p: Parser) {
+    assert !p.at_eof()
+    p.pos += 1
+    p.fuel = FUEL
+    p.events.push(.Token)
+}
+
+/// Being elsewhere is a grammar bug, so it traps.
+pub fn Parser.bump_kind(mut p: Parser, kind: emela.syntax.SyntaxKind) {
+    assert p.at(kind)
+    p.bump()
+}
+
+pub fn Parser.eat(mut p: Parser, kind: emela.syntax.SyntaxKind) -> bool {
+    if !p.at(kind) {
+        return false
+    }
+    p.bump()
+    true
+}
+
+pub fn Parser.expect(mut p: Parser, kind: emela.syntax.SyntaxKind) -> bool {
+    if p.eat(kind) {
+        return true
+    }
+    p.error(.ExpectedToken, "expected ${kind.describe()}")
+    false
+}
+
+pub fn Parser.error(mut p: Parser, code: emela.syntax.DiagnosticCode, message: str) {
+    p.events.push(.Error { code, message: message.clone() })
+}
+
+/// Reports a diagnostic, and unless the next token is in `recovery`, wraps one token in ERROR
+/// and skips it.
+pub fn Parser.err_recover(mut p: Parser, code: emela.syntax.DiagnosticCode, message: str, recovery: [emela.syntax.SyntaxKind]) {
+    p.error(code, message)
+    if p.at_eof() || kind_in(p.current(), recovery) || p.at_decl_start() {
+        return
+    }
+    let m = p.start()
+    p.bump()
+    m.close(mut p, .Error)
+}
+
+/// Whether `kind` is one of `kinds`.
+pub fn kind_in(kind: emela.syntax.SyntaxKind, kinds: [emela.syntax.SyntaxKind]) -> bool {
+    for k in kinds {
+        if k == kind {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Parser.start(mut p: Parser) -> Marker {
+    let pos = p.events.len().to_u32()
+    p.events.push(.Tombstone)
+    Marker { pos }
+}
+
+/// An open node. Leaving it without `complete` leaves a Tombstone, which never reaches the tree.
+@derive(Copy, Eq)
+pub struct Marker {
+    priv pos: u32
+}
+
+/// The start stays a Tombstone and never reaches the tree.
+pub fn Marker.abandon(m: Marker, mut p: Parser) {}
+
+pub fn Marker.complete(m: Marker, mut p: Parser, kind: emela.syntax.SyntaxKind) -> CompletedMarker {
+    p.events[m.pos.to_u64()] = .Start { kind, forward_parent: .None }
+    p.events.push(.Finish)
+    CompletedMarker { pos: m.pos }
+}
+
+/// Completes the node and drops the completed marker, for a node nothing wraps later.
+pub fn Marker.close(m: Marker, mut p: Parser, kind: emela.syntax.SyntaxKind) {
+    let _ = m.complete(mut p, kind)
+}
+
+@derive(Copy, Eq)
+pub struct CompletedMarker {
+    priv pos: u32
+}
+
+/// Wraps a completed node in a new parent. Used for bindings `pattern = expr` and binary
+/// operators.
+pub fn CompletedMarker.precede(c: CompletedMarker, mut p: Parser) -> Marker {
+    let parent = p.start()
+    let i = c.pos.to_u64()
+    if p.events[i] is .Start { kind, .. } {
+        p.events[i] = .Start { kind, forward_parent: .Some(parent.pos - c.pos) }
+    } else {
+        // A closed node must begin with Start.
+        assert false
+    }
+    parent
+}

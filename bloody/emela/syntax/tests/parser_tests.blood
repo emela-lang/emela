@@ -1,0 +1,28 @@
+/// Parser tests. Snapshots the tree and diagnostics for `test_data/parser/{ok,err}/*.emel`, and
+/// checks that the ok inputs have no diagnostics.
+namespace emela.syntax.tests
+
+test "ok_snapshots" {
+    provide { std.sys.Host } {
+        let dir = "$CRATE/test_data/parser/ok"
+        let files = emel_files(dir)
+        assert files.len() > 0
+        for name in files {
+            let parse = emela.syntax.parse(read("$dir/$name"))
+            std.r#test.assert_eq("$name has no diagnostics", parse.diagnostics().len(), 0)
+            snapshot.check("$CRATE/tests/snapshots/tests__parser__ok_snapshots@$name.snap", parse.debug_dump())
+        }
+    }
+}
+
+test "err_snapshots" {
+    provide { std.sys.Host } {
+        let dir = "$CRATE/test_data/parser/err"
+        let files = emel_files(dir)
+        assert files.len() > 0
+        for name in files {
+            let parse = emela.syntax.parse(read("$dir/$name"))
+            snapshot.check("$CRATE/tests/snapshots/tests__parser__err_snapshots@$name.snap", parse.debug_dump())
+        }
+    }
+}

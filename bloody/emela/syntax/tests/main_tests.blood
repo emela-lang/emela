@@ -20,11 +20,17 @@ priv fn emel_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
     names
 }
 
-/// The text of the file at `path`, or `""` when it cannot be read.
-priv fn read(path: str) -> str needs { std.sys.Fs } {
+/// The text of the file at `path`. A file that cannot be read fails the test.
+priv fn read(path: str) -> str needs { std.sys.Fs, std.r#test.Asserts } {
     std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => ""
-        std.Malformed { .. } => ""
+        std.sys.IoError { .. } => {
+            std.r#test.fail_msg("cannot read $path")
+            "\u{0}"
+        }
+        std.Malformed { .. } => {
+            std.r#test.fail_msg("$path is not UTF-8")
+            "\u{0}"
+        }
     }
 }
 

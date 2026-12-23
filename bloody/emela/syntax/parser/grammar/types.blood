@@ -1,0 +1,282 @@
+/// Types (spec 17.4).
+namespace emela.syntax.parser
+
+/// When a type fails to parse, stop without consuming the next token if it belongs to what
+/// follows.
+priv const TYPE_RECOVERY: [emela.syntax.SyntaxKind; 9] = [
+    .RParen, .RBrack, .LBrace, .RBrace, .Comma, .Eq, .ThinArrow, .Pipe, .Newline,
+]
+
+pub fn type_(mut p: Parser) {
+    match p.current() {
+        .TypeName => path_type(mut p)
+        .UpperName => {
+            let _ = type_var(mut p)
+        }
+        .SelfTypeKw => {
+            let m = p.start()
+            p.bump()
+            m.close(mut p, .SelfType)
+        }
+        .LParen => paren_type(mut p)
+        .FnKw => fn_type(mut p)
+        .UseKw => cap_type(mut p)
+        _ => p.err_recover(.ExpectedNode, "expected type", TYPE_RECOVERY)
+    }
+}
+
+/// `type_ref [ "[" type_arg { "," type_arg } "]" ]`
+priv fn path_type(mut p: Parser) {
+    let m = p.start()
+    path(mut p)
+    if p.at(.LBrack) {
+        let args = p.start()
+        delimited(mut p, .LBrack, .RBrack) { mut q => type_arg(mut q) }
+        args.close(mut p, .TypeArgList)
+    }
+    m.close(mut p, .PathType)
+}
+
+/// `type_arg = type | "{" [ effect_item { "," effect_item } ] "}" | error_item "|" error_item { "|" error_item }`
+///
+/// A set passed as a type argument to a set type parameter of a named type
+/// (`Handler[NotFound | Timeout, { Db, Log }]`, spec 9.2). Braces are the effect set notation
+/// (`{}` is the empty set and may also stand where an error set goes); `|` joins an error set.
+/// A single element is read as a type (`Handler[NotFound, Db]`). Which type arguments take a set
+/// is not checked here; type inference does (E3007, E3008).
+priv fn type_arg(mut p: Parser) {
+    if p.at(.LBrace) {
+        effect_set(mut p)
+        return
+    }
+    // `A | B` or `Mod.A | B`.
+    let n: u64 = 0
+    match p.current() {
+        .TypeName => {
+            n = 1
+            while p.nth(n) == .Dot && p.nth(n + 1) == .TypeName {
+                n += 2
+            }
+        }
+        .UpperName => n = 1
+        _ => {}
+    }
+    if n > 0 && p.nth(n) == .Pipe {
+        error_set(mut p)
+    } else {
+        type_(mut p)
+    }
+}
+
+/// Effect type arguments `[Int]` (`handler H: State[Int]` in spec 8.1, `use State[Int]` in 17.5).
+/// Becomes a TYPE_ARG_LIST sibling of the preceding type_ref. Does nothing without `[`.
+pub fn effect_type_args(mut p: Parser) {
+    if p.at(.LBrack) {
+        let args = p.start()
+        delimited(mut p, .LBrack, .RBrack) { mut q => type_arg(mut q) }
+        args.close(mut p, .TypeArgList)
+    }
+}
+
+/// `type_ref = [ module_path "." ] type_name`. The caller checks that it is at TYPE_NAME.
+pub fn path(mut p: Parser) -> CompletedMarker {
+    let m = p.start()
+    p.bump_kind(.TypeName)
+    while p.at(.Dot) && p.nth(1) == .TypeName {
+        p.bump()
+        p.bump()
+    }
+    m.complete(mut p, .Path)
+}
+
+priv fn type_var(mut p: Parser) -> CompletedMarker {
+    let m = p.start()
+    p.bump_kind(.UpperName)
+    m.complete(mut p, .TypeVar)
+}
+
+/// `()`, a parenthesized type `(T)`, or a tuple of two or more.
+///
+/// Parentheses tell where fails and uses attach in a function type that returns a function
+/// (spec 5.5). `(T,)` would be a one-element tuple, so the closing parenthesis gets a diagnostic
+/// and it is read as a tuple.
+priv fn paren_type(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.LParen)
+    let count: u64 = 0
+    let trailing_comma = false
+    while !p.at(.RParen) && !p.at_eof() {
+        count += 1
+        // `|f: (fn() -> A fails B | C)| ...`: inside parentheses `|` joins an error set again.
+        let saved = p.set_closure_params(false)
+        type_(mut p)
+        p.set_closure_params(saved)
+        trailing_comma = p.eat(.Comma)
+        if !trailing_comma {
+            break
+        }
+    }
+    if count == 1 && trailing_comma {
+        p.error(.SingleElementTuple, "a tuple type needs at least two elements")
+    }
+    p.expect(.RParen)
+    let kind: emela.syntax.SyntaxKind = if count == 0 {
+        .UnitType
+    } else if count == 1 && !trailing_comma {
+        .ParenType
+    } else {
+        .TupleType
+    }
+    m.close(mut p, kind)
+}
+
+/// `"fn" "(" [ type { "," type } ] ")" "->" type [ "fails" error_set ] [ "uses" effect_set ]`
+priv fn fn_type(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.FnKw)
+    let has_params = p.at(.LParen)
+    if has_params {
+        let params = p.start()
+        delimited(mut p, .LParen, .RParen) { mut q => type_(mut q) }
+        params.close(mut p, .ParamTypeList)
+    } else {
+        p.expect(.LParen)
+    }
+    // Without a parameter list, do not pile a `->` diagnostic on top.
+    if p.at(.ThinArrow) {
+        ret_type(mut p)
+    } else if has_params {
+        p.expect(.ThinArrow)
+    }
+    effects_and_errors(mut p)
+    m.close(mut p, .FnType)
+}
+
+/// `"use" effect_item { "+" effect_item }`, the type of a capability (`[effect.use]`,
+/// `[grammar.type]`). Each effect item is read as in an effect set; name resolution reports a
+/// name that is not an effect.
+priv fn cap_type(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.UseKw)
+    set_element(mut p)
+    while p.eat(.Plus) {
+        set_element(mut p)
+    }
+    m.close(mut p, .CapType)
+}
+
+/// `"->" type`
+pub fn ret_type(mut p: Parser) {
+    let m = p.start()
+    p.bump_kind(.ThinArrow)
+    type_(mut p)
+    m.close(mut p, .RetType)
+}
+
+/// `[ "fails" error_set ] [ "uses" effect_set ]`
+///
+/// The old clause `use effect_set` is read as a USES_CLAUSE too, and validation reports it with
+/// the rewrite (E1404, `[grammar.decl]`), so that checking goes on with the set it names.
+/// Returns whether a uses clause was read.
+pub fn effects_and_errors(mut p: Parser) -> bool {
+    if p.at_contextual_kw("fails") {
+        let m = p.start()
+        p.bump()
+        error_set(mut p)
+        m.close(mut p, .FailsClause)
+    }
+    let uses = p.at_contextual_kw("uses") || p.at(.UseKw)
+    if uses {
+        uses_clause(mut p)
+    }
+    uses
+}
+
+/// The old clause on a line of its own after a signature (`fn f() -> Int⏎  use Db {`). Rule 4 of
+/// spec 2.5 no longer continues a line starting with `use`, so the parser looks past the
+/// newlines for `use` followed by a set. No statement or declaration can stand there: the line
+/// after a signature starts a body item, a declaration or `}`, never `use`. Called where a
+/// signature can end, when it has no uses clause yet.
+pub fn old_uses_clause_on_next_line(mut p: Parser) {
+    let n: u64 = 0
+    while p.nth(n) == .Newline {
+        n += 1
+    }
+    if n == 0 || p.nth(n) != .UseKw || !(p.nth(n + 1) is .TypeName | .UpperName | .LBrace) {
+        return
+    }
+    for _ in 0..n {
+        p.bump()
+    }
+    uses_clause(mut p)
+}
+
+pub fn uses_clause(mut p: Parser) {
+    let m = p.start()
+    p.bump()
+    effect_set(mut p)
+    m.close(mut p, .UsesClause)
+}
+
+/// `"{" "}" | error_item { "|" error_item }`．`error_item = type_ref | upper_name`
+///
+/// Error tags (`NotFound`) and set type parameters (`E`) may be mixed (`Timeout | E`, spec 7.4).
+/// In the parameter list of an anonymous function, a `|` outside brackets closes the list, so the
+/// set has one item there (`[grammar.expr]`).
+priv fn error_set(mut p: Parser) {
+    let m = p.start()
+    if p.at(.LBrace) {
+        p.bump()
+        p.expect(.RBrace)
+    } else {
+        set_element(mut p)
+        while !p.pipe_closes_closure_params() && p.eat(.Pipe) {
+            set_element(mut p)
+        }
+    }
+    m.close(mut p, .ErrorSet)
+}
+
+/// `"{" [ effect_item { "," effect_item } ] "}" | effect_item`．
+/// `effect_item = type_ref [ "[" type { "," type } "]" ] | upper_name`
+///
+/// Effects (`Quiet`) and set type parameters (`R`) may be mixed (`{ Quiet, R }`, spec 8.3).
+/// Newlines inside braces remain as separators in the token stream, so they are skipped here.
+priv fn effect_set(mut p: Parser) {
+    let m = p.start()
+    if p.at(.LBrace) {
+        p.bump()
+        while p.eat(.Newline) {}
+        while !p.at(.RBrace) && !p.at_eof() {
+            set_element(mut p)
+            while p.eat(.Newline) {}
+            if !p.eat(.Comma) {
+                break
+            }
+            while p.eat(.Newline) {}
+        }
+        p.expect(.RBrace)
+    } else {
+        set_element(mut p)
+    }
+    m.close(mut p, .EffectSet)
+}
+
+/// A type_ref or an uppercase name. An effect with type arguments (`State[Int]`, spec 8.1) wraps
+/// the type_ref and the TYPE_ARG_LIST in a PATH_TYPE.
+priv fn set_element(mut p: Parser) {
+    match p.current() {
+        .TypeName => {
+            let c = path(mut p)
+            if p.at(.LBrack) {
+                let m = c.precede(mut p)
+                effect_type_args(mut p)
+                m.close(mut p, .PathType)
+            }
+        }
+        .UpperName => {
+            let _ = type_var(mut p)
+        }
+        _ => p.err_recover(.ExpectedNode, "expected type", TYPE_RECOVERY)
+    }
+}

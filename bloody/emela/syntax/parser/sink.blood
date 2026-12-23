@@ -1,0 +1,136 @@
+/// Builds the tree from the event list, inserting trivia here.
+namespace emela.syntax.parser
+
+priv struct Sink {
+    tokens: Vec<emela.syntax.Token>
+    src_len: u32
+    pos: u64
+    depth: u64
+    builder: cst.Builder
+    diagnostics: Vec<emela.syntax.Diagnostic>
+}
+
+priv fn sink_start_node(mut s: Sink, kind: emela.syntax.SyntaxKind) {
+    s.builder.start_node(kind.to_raw())
+    s.depth += 1
+}
+
+priv fn sink_eat_trivia(mut s: Sink, src: str) {
+    while s.pos < s.tokens.len() && s.tokens[s.pos].kind.is_trivia() {
+        sink_push_token(mut s, src)
+    }
+}
+
+/// Pushes trivia up to, but not including, the first doc comment.
+priv fn sink_eat_trivia_before_doc(mut s: Sink, src: str) {
+    while s.pos < s.tokens.len() {
+        let k = s.tokens[s.pos].kind
+        if !k.is_trivia() || k == .DocComment {
+            break
+        }
+        sink_push_token(mut s, src)
+    }
+}
+
+priv fn sink_push_token(mut s: Sink, src: str) {
+    let token = s.tokens[s.pos]
+    let text: str = src[token.range.start.to_u64()..token.range.end.to_u64()].clone()
+    s.builder.token(token.kind.to_raw(), text)
+    s.pos += 1
+}
+
+/// The range of the first non-trivia token from `pos`, or an empty range at the end.
+priv fn sink_error_range(s: Sink) -> cst.TextRange {
+    for i in s.pos..s.tokens.len() {
+        if !s.tokens[i].kind.is_trivia() {
+            return s.tokens[i].range
+        }
+    }
+    cst.TextRange.empty(s.src_len)
+}
+
+/// The tree and the parser's diagnostics.
+pub struct Built {
+    pub tree: cst.Tree
+    pub diagnostics: Vec<emela.syntax.Diagnostic>
+}
+
+/// `tokens` are all tokens, trivia included. `events` refer to the list without trivia.
+///
+/// Returns only the diagnostics from the parser's `Error` events. Each is placed on the next
+/// significant token, or on an empty range at the end of the input. `parse` adds the lexer
+/// diagnostics.
+///
+/// Where trivia goes:
+/// - trivia right before a node goes outside it (on the parent's side)
+/// - leading and trailing trivia goes inside ROOT
+pub fn build(src: str, tokens: Vec<emela.syntax.Token>, move events: Vec<Event>) -> Built {
+    let s = Sink {
+        tokens: tokens.clone(),
+        src_len: src.len().to_u32(),
+        pos: 0,
+        depth: 0,
+        builder: cst.Builder.new(),
+        diagnostics: [],
+    }
+    let kinds: Vec<emela.syntax.SyntaxKind> = []
+    for i in 0..events.len() {
+        let event = std.mem.replace(mut events[i], .Tombstone)
+        match event {
+            .Start { kind, forward_parent } => {
+                kinds.push(kind)
+                let at = i
+                let fp = forward_parent
+                while fp is .Some(d) {
+                    at += d.to_u64()
+                    let parent = std.mem.replace(mut events[at], .Tombstone)
+                    fp = .None
+                    if parent is .Start { kind: pk, forward_parent: pf } {
+                        kinds.push(pk)
+                        fp = pf
+                    }
+                }
+                if s.depth > 0 {
+                    // A doc comment goes inside the node that takes it.
+                    let takes_doc = false
+                    for k in kinds {
+                        if k.takes_doc() {
+                            takes_doc = true
+                        }
+                    }
+                    if takes_doc {
+                        sink_eat_trivia_before_doc(mut s, src)
+                    } else {
+                        sink_eat_trivia(mut s, src)
+                    }
+                }
+                let n = kinds.len()
+                for j in 0..n {
+                    sink_start_node(mut s, kinds[n - 1 - j])
+                }
+                kinds.clear()
+            }
+            .Token => {
+                sink_eat_trivia(mut s, src)
+                sink_push_token(mut s, src)
+            }
+            .Finish => {
+                if s.depth == 1 {
+                    while s.pos < s.tokens.len() {
+                        sink_push_token(mut s, src)
+                    }
+                }
+                s.builder.finish_node()
+                s.depth -= 1
+            }
+            .Error { code, message } => {
+                let range = sink_error_range(s)
+                s.diagnostics.push(emela.syntax.Diagnostic.new(range, code, message))
+            }
+            .Tombstone => {}
+        }
+    }
+    assert s.pos == s.tokens.len()
+    assert s.depth == 0
+    Built { tree: s.builder.finish(), diagnostics: move s.diagnostics }
+}

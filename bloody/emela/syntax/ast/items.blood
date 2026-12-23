@@ -1,0 +1,1240 @@
+/// Typed AST for declarations (spec 17.3).
+namespace emela.syntax.ast
+
+@derive(Copy, Eq, Hash)
+pub enum Item {
+    Import(Import)
+    Fn(FnDecl)
+    Type(TypeDecl)
+    Enum(EnumDecl)
+    Error(ErrorDecl)
+    Const(ConstDecl)
+    Effect(EffectDecl)
+    Handler(HandlerDecl)
+    Layer(LayerDecl)
+    Trait(TraitDecl)
+    Impl(ImplDecl)
+}
+
+pub fn Item.cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Item> {
+    match node.kind(t) {
+        .Import => .Some(.Import(Import { syntax: node }))
+        .FnDecl => .Some(.Fn(FnDecl { syntax: node }))
+        .TypeDecl => .Some(.Type(TypeDecl { syntax: node }))
+        .EnumDecl => .Some(.Enum(EnumDecl { syntax: node }))
+        .ErrorDecl => .Some(.Error(ErrorDecl { syntax: node }))
+        .ConstDecl => .Some(.Const(ConstDecl { syntax: node }))
+        .EffectDecl => .Some(.Effect(EffectDecl { syntax: node }))
+        .HandlerDecl => .Some(.Handler(HandlerDecl { syntax: node }))
+        .LayerDecl => .Some(.Layer(LayerDecl { syntax: node }))
+        .TraitDecl => .Some(.Trait(TraitDecl { syntax: node }))
+        .ImplDecl => .Some(.Impl(ImplDecl { syntax: node }))
+        _ => .None
+    }
+}
+
+pub fn Item.syntax(i: Item) -> emela.syntax.SyntaxNode {
+    match i {
+        .Import(x) => x.syntax
+        .Fn(x) => x.syntax
+        .Type(x) => x.syntax
+        .Enum(x) => x.syntax
+        .Error(x) => x.syntax
+        .Const(x) => x.syntax
+        .Effect(x) => x.syntax
+        .Handler(x) => x.syntax
+        .Layer(x) => x.syntax
+        .Trait(x) => x.syntax
+        .Impl(x) => x.syntax
+    }
+}
+
+// A declaration with annotations, doc comments and `pub` (the Rust trait `HasAttrs`). The
+// functions below take the node; each declaration type has the methods `annotations`,
+// `doc_comments`, `is_pub`, `is_opaque` and `has_annotation` built on them.
+
+/// The annotations of a declaration.
+pub fn attrs_annotations(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Vec<Annotation> {
+    children(node, t)
+}
+
+/// One token per line, with the `##` still included.
+pub fn attrs_doc_comments(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    let out: Vec<emela.syntax.SyntaxToken> = []
+    for k in node.child_tokens(t) {
+        if k.kind(t) == .DocComment {
+            out.push(k)
+        }
+    }
+    out
+}
+
+pub fn attrs_is_pub(node: emela.syntax.SyntaxNode, t: cst.Tree) -> bool {
+    token(node, t, .PubKw).is_some()
+}
+
+pub fn attrs_is_opaque(node: emela.syntax.SyntaxNode, t: cst.Tree) -> bool {
+    token(node, t, .OpaqueKw).is_some()
+}
+
+pub fn attrs_has_annotation(node: emela.syntax.SyntaxNode, t: cst.Tree, name: str) -> bool {
+    for a in attrs_annotations(node, t) {
+        if a.name(t) is .Some(n) {
+            if n.text(t) == name {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn FnDecl.annotations(x: FnDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn FnDecl.doc_comments(x: FnDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn FnDecl.is_pub(x: FnDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn FnDecl.is_opaque(x: FnDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn FnDecl.has_annotation(x: FnDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn TypeDecl.annotations(x: TypeDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn TypeDecl.doc_comments(x: TypeDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn TypeDecl.is_pub(x: TypeDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn TypeDecl.is_opaque(x: TypeDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn TypeDecl.has_annotation(x: TypeDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn EnumDecl.annotations(x: EnumDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn EnumDecl.doc_comments(x: EnumDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn EnumDecl.is_pub(x: EnumDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn EnumDecl.is_opaque(x: EnumDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn EnumDecl.has_annotation(x: EnumDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn ErrorDecl.annotations(x: ErrorDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn ErrorDecl.doc_comments(x: ErrorDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn ErrorDecl.is_pub(x: ErrorDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn ErrorDecl.is_opaque(x: ErrorDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn ErrorDecl.has_annotation(x: ErrorDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn ConstDecl.annotations(x: ConstDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn ConstDecl.doc_comments(x: ConstDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn ConstDecl.is_pub(x: ConstDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn ConstDecl.is_opaque(x: ConstDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn ConstDecl.has_annotation(x: ConstDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn EffectDecl.annotations(x: EffectDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn EffectDecl.doc_comments(x: EffectDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn EffectDecl.is_pub(x: EffectDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn EffectDecl.is_opaque(x: EffectDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn EffectDecl.has_annotation(x: EffectDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn HandlerDecl.annotations(x: HandlerDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn HandlerDecl.doc_comments(x: HandlerDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn HandlerDecl.is_pub(x: HandlerDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn HandlerDecl.is_opaque(x: HandlerDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn HandlerDecl.has_annotation(x: HandlerDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn LayerDecl.annotations(x: LayerDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn LayerDecl.doc_comments(x: LayerDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn LayerDecl.is_pub(x: LayerDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn LayerDecl.is_opaque(x: LayerDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn LayerDecl.has_annotation(x: LayerDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn TraitDecl.annotations(x: TraitDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn TraitDecl.doc_comments(x: TraitDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn TraitDecl.is_pub(x: TraitDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn TraitDecl.is_opaque(x: TraitDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn TraitDecl.has_annotation(x: TraitDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn ImplDecl.annotations(x: ImplDecl, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn ImplDecl.doc_comments(x: ImplDecl, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn ImplDecl.is_pub(x: ImplDecl, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn ImplDecl.is_opaque(x: ImplDecl, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn ImplDecl.has_annotation(x: ImplDecl, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn OpSig.annotations(x: OpSig, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn OpSig.doc_comments(x: OpSig, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn OpSig.is_pub(x: OpSig, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn OpSig.is_opaque(x: OpSig, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn OpSig.has_annotation(x: OpSig, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn MemberSig.annotations(x: MemberSig, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn MemberSig.doc_comments(x: MemberSig, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn MemberSig.is_pub(x: MemberSig, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn MemberSig.is_opaque(x: MemberSig, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn MemberSig.has_annotation(x: MemberSig, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn Field.annotations(x: Field, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn Field.doc_comments(x: Field, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn Field.is_pub(x: Field, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn Field.is_opaque(x: Field, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn Field.has_annotation(x: Field, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+pub fn Variant.annotations(x: Variant, t: cst.Tree) -> Vec<Annotation> {
+    attrs_annotations(x.syntax, t)
+}
+
+pub fn Variant.doc_comments(x: Variant, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    attrs_doc_comments(x.syntax, t)
+}
+
+pub fn Variant.is_pub(x: Variant, t: cst.Tree) -> bool {
+    attrs_is_pub(x.syntax, t)
+}
+
+pub fn Variant.is_opaque(x: Variant, t: cst.Tree) -> bool {
+    attrs_is_opaque(x.syntax, t)
+}
+
+pub fn Variant.has_annotation(x: Variant, t: cst.Tree, name: str) -> bool {
+    attrs_has_annotation(x.syntax, t, name)
+}
+
+/// The first name token after the keyword.
+priv fn first_name(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    for k in node.child_tokens(t) {
+        if k.kind(t) is .LowerName | .TypeName | .UpperName {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+/// Items inside a declaration body (ITEM_LIST).
+priv fn items<N: AstNode>(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Vec<N> {
+    let .Some(list) = child_of_kind(node, t, .ItemList) else {
+        return []
+    }
+    children(list, t)
+}
+
+/// The `init` or `release` block of a handler.
+priv fn item_block(node: emela.syntax.SyntaxNode, t: cst.Tree, kind: emela.syntax.SyntaxKind) -> Option<BlockExpr> {
+    let .Some(list) = child_of_kind(node, t, .ItemList) else {
+        return .None
+    }
+    let .Some(item) = child_of_kind(list, t, kind) else {
+        return .None
+    }
+    child(item, t)
+}
+
+/// `import Data.Json.{Json, decode}`
+@derive(Copy, Eq, Hash)
+pub struct Import {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for Import {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .Import
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .Import {
+            return .Some(Import { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn Import.path(x: Import, t: cst.Tree) -> Option<Path> {
+    child(x.syntax, t)
+}
+
+/// The names imported with `.{...}`; empty without `.{...}`.
+pub fn Import.names(x: Import, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    let out: Vec<emela.syntax.SyntaxToken> = []
+    let .Some(list) = child_of_kind(x.syntax, t, .ImportList) else {
+        return out
+    }
+    for k in list.child_tokens(t) {
+        if k.kind(t) is .LowerName | .TypeName | .UpperName {
+            out.push(k)
+        }
+    }
+    out
+}
+
+/// `Http.Client`
+@derive(Copy, Eq, Hash)
+pub struct Path {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for Path {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .Path
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .Path {
+            return .Some(Path { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn Path.segments(x: Path, t: cst.Tree) -> Vec<emela.syntax.SyntaxToken> {
+    let out: Vec<emela.syntax.SyntaxToken> = []
+    for k in x.syntax.child_tokens(t) {
+        if k.kind(t) == .TypeName {
+            out.push(k)
+        }
+    }
+    out
+}
+
+/// `@external(js, "Math.sin")`
+@derive(Copy, Eq, Hash)
+pub struct Annotation {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for Annotation {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .Annotation
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .Annotation {
+            return .Some(Annotation { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn Annotation.name(x: Annotation, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    token(x.syntax, t, .LowerName)
+}
+
+/// The argument nodes (ANNOT_ARG).
+pub fn Annotation.args(x: Annotation, t: cst.Tree) -> Vec<emela.syntax.SyntaxNode> {
+    let .Some(list) = child_of_kind(x.syntax, t, .AnnotArgList) else {
+        return []
+    }
+    list.children(t)
+}
+
+/// `type User(id: Int) derive Eq`
+@derive(Copy, Eq, Hash)
+pub struct TypeDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for TypeDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .TypeDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .TypeDecl {
+            return .Some(TypeDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn TypeDecl.name(x: TypeDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+/// `.None` for an `@external` type.
+pub fn TypeDecl.field_list(x: TypeDecl, t: cst.Tree) -> Option<FieldList> {
+    child(x.syntax, t)
+}
+
+pub fn TypeDecl.derive(x: TypeDecl, t: cst.Tree) -> Option<DeriveClause> {
+    child(x.syntax, t)
+}
+
+/// `error NotFound(id: Int)`
+@derive(Copy, Eq, Hash)
+pub struct ErrorDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for ErrorDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .ErrorDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .ErrorDecl {
+            return .Some(ErrorDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn ErrorDecl.name(x: ErrorDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+pub fn ErrorDecl.field_list(x: ErrorDecl, t: cst.Tree) -> Option<FieldList> {
+    child(x.syntax, t)
+}
+
+pub fn ErrorDecl.derive(x: ErrorDecl, t: cst.Tree) -> Option<DeriveClause> {
+    child(x.syntax, t)
+}
+
+/// `enum Shape { ... }`
+@derive(Copy, Eq, Hash)
+pub struct EnumDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for EnumDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .EnumDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .EnumDecl {
+            return .Some(EnumDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn EnumDecl.name(x: EnumDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+pub fn EnumDecl.variants(x: EnumDecl, t: cst.Tree) -> Vec<Variant> {
+    let .Some(list) = child_of_kind(x.syntax, t, .VariantList) else {
+        return []
+    }
+    children(list, t)
+}
+
+pub fn EnumDecl.derive(x: EnumDecl, t: cst.Tree) -> Option<DeriveClause> {
+    child(x.syntax, t)
+}
+
+/// `Circle(radius: Float)` `Rect(Float, Float)` `Empty`
+@derive(Copy, Eq, Hash)
+pub struct Variant {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for Variant {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .Variant
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .Variant {
+            return .Some(Variant { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn Variant.name(x: Variant, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+pub fn Variant.field_list(x: Variant, t: cst.Tree) -> Option<FieldList> {
+    child(x.syntax, t)
+}
+
+/// The type nodes of unnamed fields.
+pub fn Variant.tuple_fields(x: Variant, t: cst.Tree) -> Vec<emela.syntax.SyntaxNode> {
+    let .Some(list) = child_of_kind(x.syntax, t, .TupleFieldList) else {
+        return []
+    }
+    list.children(t)
+}
+
+/// `(id: Int, name: String)`
+@derive(Copy, Eq, Hash)
+pub struct FieldList {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for FieldList {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .FieldList
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .FieldList {
+            return .Some(FieldList { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn FieldList.fields(x: FieldList, t: cst.Tree) -> Vec<Field> {
+    children(x.syntax, t)
+}
+
+/// `@json("n") name: String`
+@derive(Copy, Eq, Hash)
+pub struct Field {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for Field {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .Field
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .Field {
+            return .Some(Field { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn Field.name(x: Field, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    token(x.syntax, t, .LowerName)
+}
+
+pub fn Field.ty(x: Field, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    for c in x.syntax.children(t) {
+        if c.kind(t) != .Annotation {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+/// `derive Eq, Show`
+@derive(Copy, Eq, Hash)
+pub struct DeriveClause {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for DeriveClause {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .DeriveClause
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .DeriveClause {
+            return .Some(DeriveClause { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn DeriveClause.traits(x: DeriveClause, t: cst.Tree) -> Vec<Path> {
+    children(x.syntax, t)
+}
+
+/// `const MAX_RETRY: Int = 3`
+@derive(Copy, Eq, Hash)
+pub struct ConstDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for ConstDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .ConstDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .ConstDecl {
+            return .Some(ConstDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn ConstDecl.name(x: ConstDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    token(x.syntax, t, .UpperName)
+}
+
+pub fn ConstDecl.ty(x: ConstDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    if token(x.syntax, t, .Colon).is_none() {
+        return .None
+    }
+    for c in x.syntax.children(t) {
+        if c.kind(t) != .Annotation {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+pub fn ConstDecl.value(x: ConstDecl, t: cst.Tree) -> Option<Expr> {
+    let last: Option<Expr> = .None
+    for c in x.syntax.children(t) {
+        if Expr.cast(c, t) is .Some(e) {
+            last = .Some(e)
+        }
+    }
+    last
+}
+
+/// `effect Clock { ... }`
+@derive(Copy, Eq, Hash)
+pub struct EffectDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for EffectDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .EffectDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .EffectDecl {
+            return .Some(EffectDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn EffectDecl.name(x: EffectDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+/// The type parameter list (`[S]` in `effect State[S]`, spec 8.1).
+pub fn EffectDecl.type_params(x: EffectDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .TypeParamList)
+}
+
+pub fn EffectDecl.ops(x: EffectDecl, t: cst.Tree) -> Vec<OpSig> {
+    items(x.syntax, t)
+}
+
+/// The handler members (`handler Open(path: String): ReadFile`, `[effect.decl]`).
+pub fn EffectDecl.members(x: EffectDecl, t: cst.Tree) -> Vec<MemberSig> {
+    items(x.syntax, t)
+}
+
+/// `of Console default` of a label (an effect declared `of` another).
+pub fn EffectDecl.label(x: EffectDecl, t: cst.Tree) -> Option<EffectLabel> {
+    child(x.syntax, t)
+}
+
+/// `of Console default`: the effect a label stands for, and whether it falls back to it.
+@derive(Copy, Eq, Hash)
+pub struct EffectLabel {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for EffectLabel {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .EffectLabel
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .EffectLabel {
+            return .Some(EffectLabel { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+/// The effect after `of`.
+pub fn EffectLabel.base(x: EffectLabel, t: cst.Tree) -> Option<Path> {
+    child(x.syntax, t)
+}
+
+/// The type argument list of the base (`[Int]` in `of State[Int]`).
+pub fn EffectLabel.base_type_args(x: EffectLabel, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .TypeArgList)
+}
+
+/// Whether `default` is written.
+pub fn EffectLabel.is_default(x: EffectLabel, t: cst.Tree) -> bool {
+    for k in x.syntax.child_tokens(t) {
+        if k.kind(t) == .LowerName && k.text(t) == "default" {
+            return true
+        }
+    }
+    false
+}
+
+/// An effect operation. `suspend fn sleep(ms: Int) -> ()`
+@derive(Copy, Eq, Hash)
+pub struct OpSig {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for OpSig {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .OpSig
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .OpSig {
+            return .Some(OpSig { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn OpSig.is_suspend(x: OpSig, t: cst.Tree) -> bool {
+    token(x.syntax, t, .SuspendKw).is_some()
+}
+
+pub fn OpSig.name(x: OpSig, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    token(x.syntax, t, .LowerName)
+}
+
+/// The type parameter list (`[A]` in `fn fork[A](...)`, spec 8.1, 17.3).
+pub fn OpSig.type_params(x: OpSig, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .TypeParamList)
+}
+
+pub fn OpSig.param_list(x: OpSig, t: cst.Tree) -> Option<ParamList> {
+    child(x.syntax, t)
+}
+
+pub fn OpSig.ret_type(x: OpSig, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    let .Some(r) = child_of_kind(x.syntax, t, .RetType) else {
+        return .None
+    }
+    r.first_child(t)
+}
+
+/// A handler member of an effect. `suspend handler Open(path: String): ReadFile fails E`
+@derive(Copy, Eq, Hash)
+pub struct MemberSig {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for MemberSig {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .MemberSig
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .MemberSig {
+            return .Some(MemberSig { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn MemberSig.is_suspend(x: MemberSig, t: cst.Tree) -> bool {
+    token(x.syntax, t, .SuspendKw).is_some()
+}
+
+pub fn MemberSig.name(x: MemberSig, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    token(x.syntax, t, .TypeName)
+}
+
+pub fn MemberSig.param_list(x: MemberSig, t: cst.Tree) -> Option<ParamList> {
+    child(x.syntax, t)
+}
+
+/// The effects after `:`, which the handler implements, joined by `+`
+/// (`ReadFile + WriteFile`, `[grammar.decl]`).
+pub fn MemberSig.effects(x: MemberSig, t: cst.Tree) -> Vec<HandlerEffect> {
+    children(x.syntax, t)
+}
+
+/// One effect after the `:` of a handler or a handler member. `State[Int]`
+@derive(Copy, Eq, Hash)
+pub struct HandlerEffect {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for HandlerEffect {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .HandlerEffect
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .HandlerEffect {
+            return .Some(HandlerEffect { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn HandlerEffect.path(x: HandlerEffect, t: cst.Tree) -> Option<Path> {
+    child(x.syntax, t)
+}
+
+/// The type argument list (`[Int]` in `State[Int]`, spec 8.1).
+pub fn HandlerEffect.type_args(x: HandlerEffect, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .TypeArgList)
+}
+
+/// `handler PostgresUsers(conn: Connection): Users { ... }`
+@derive(Copy, Eq, Hash)
+pub struct HandlerDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for HandlerDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .HandlerDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .HandlerDecl {
+            return .Some(HandlerDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn HandlerDecl.name(x: HandlerDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+/// The type parameters (`[K: Eq, V]` of `handler InMemoryRepo[K: Eq, V]`, `[effect.handler]`).
+pub fn HandlerDecl.type_param_list(x: HandlerDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .TypeParamList)
+}
+
+pub fn HandlerDecl.field_list(x: HandlerDecl, t: cst.Tree) -> Option<FieldList> {
+    child(x.syntax, t)
+}
+
+/// The effects after `:`, joined by `+` (`Query + Execute`, `[effect.handler]`).
+pub fn HandlerDecl.effects(x: HandlerDecl, t: cst.Tree) -> Vec<HandlerEffect> {
+    children(x.syntax, t)
+}
+
+/// Whether it has a body. Only a built-in handler (`@intrinsic`) has none (`[kw.annotation]`).
+pub fn HandlerDecl.has_body(x: HandlerDecl, t: cst.Tree) -> bool {
+    child_of_kind(x.syntax, t, .ItemList).is_some()
+}
+
+/// Whether it implements nothing: it has no body, or its body is only an init without a block,
+/// which declares the parameters of the init. Only a built-in handler is written so
+/// (`Task.Background`, `[kw.annotation]`).
+pub fn HandlerDecl.declares_only(x: HandlerDecl, t: cst.Tree) -> bool {
+    let .Some(list) = child_of_kind(x.syntax, t, .ItemList) else {
+        return true
+    }
+    for n in list.children(t) {
+        if !(n.kind(t) == .HandlerInit && item_block(x.syntax, t, .HandlerInit).is_none()) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn HandlerDecl.init(x: HandlerDecl, t: cst.Tree) -> Option<BlockExpr> {
+    item_block(x.syntax, t, .HandlerInit)
+}
+
+/// The parameters of init (`init(binding: String) { ... }`). `.None` without parentheses.
+pub fn HandlerDecl.init_params(x: HandlerDecl, t: cst.Tree) -> Option<ParamList> {
+    let .Some(list) = child_of_kind(x.syntax, t, .ItemList) else {
+        return .None
+    }
+    let .Some(init) = child_of_kind(list, t, .HandlerInit) else {
+        return .None
+    }
+    child(init, t)
+}
+
+pub fn HandlerDecl.release(x: HandlerDecl, t: cst.Tree) -> Option<BlockExpr> {
+    item_block(x.syntax, t, .HandlerRelease)
+}
+
+/// The operation implementations.
+pub fn HandlerDecl.fns(x: HandlerDecl, t: cst.Tree) -> Vec<FnDecl> {
+    items(x.syntax, t)
+}
+
+/// The inner handlers, which implement handler members (`[effect.handler]`).
+pub fn HandlerDecl.inner_handlers(x: HandlerDecl, t: cst.Tree) -> Vec<HandlerDecl> {
+    items(x.syntax, t)
+}
+
+/// `layer AppLive { EnvConfig⏎ ConsoleLogger }`
+@derive(Copy, Eq, Hash)
+pub struct LayerDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for LayerDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .LayerDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .LayerDecl {
+            return .Some(LayerDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn LayerDecl.name(x: LayerDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+/// The parameters of the layer (`(db_url: String, kv: String)`, `[effect.layer]`).
+pub fn LayerDecl.param_list(x: LayerDecl, t: cst.Tree) -> Option<ParamList> {
+    child(x.syntax, t)
+}
+
+/// The handlers, handler members, and layers listed, with their arguments.
+pub fn LayerDecl.members(x: LayerDecl, t: cst.Tree) -> Vec<Supply> {
+    items(x.syntax, t)
+}
+
+/// A handler, a layer, a label or a handler member named as an item of `with` or `layer`, or on
+/// the right of `by`: a PATH, or a SUPPLY when the arguments of init are written
+/// (`WorkerKv(binding: "KV")`) or it opens a handler member of a capability (`fs.Open(path)`).
+@derive(Copy, Eq, Hash)
+pub struct Supply {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for Supply {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind is .Path | .Supply
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) is .Path | .Supply {
+            return .Some(Supply { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn Supply.path(x: Supply, t: cst.Tree) -> Option<Path> {
+    if x.syntax.kind(t) == .Path {
+        return .Some(Path { syntax: x.syntax })
+    }
+    child(x.syntax, t)
+}
+
+/// A handler member of a capability: the capability variable and the member.
+@derive(Copy, Eq)
+pub struct CapMember {
+    pub cap: emela.syntax.SyntaxToken
+    pub member: Option<emela.syntax.SyntaxToken>
+}
+
+/// For a handler member of a capability (`fs.Open(path)`, `[effect.with]`), the name of the
+/// capability variable and of the member.
+pub fn Supply.cap_member(x: Supply, t: cst.Tree) -> Option<CapMember> {
+    let .Some(node) = child_of_kind(x.syntax, t, .CapMember) else {
+        return .None
+    }
+    let .Some(cap) = token(node, t, .LowerName) else {
+        return .None
+    }
+    .Some(CapMember { cap, member: token(node, t, .TypeName) })
+}
+
+/// The ARG_LIST of the arguments of init. `.None` without parentheses.
+pub fn Supply.arg_list(x: Supply, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .ArgList)
+}
+
+/// The TYPE_ARG_LIST of the type arguments (`Memory[Int]`, `State[Int]` right of `by`). `.None`
+/// without brackets.
+pub fn Supply.type_args(x: Supply, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .TypeArgList)
+}
+
+/// `trait Ord: Eq { ... }`
+@derive(Copy, Eq, Hash)
+pub struct TraitDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for TraitDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .TraitDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .TraitDecl {
+            return .Some(TraitDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+pub fn TraitDecl.name(x: TraitDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    first_name(x.syntax, t)
+}
+
+/// The `Eq` in `trait Ord: Eq`.
+pub fn TraitDecl.supertraits(x: TraitDecl, t: cst.Tree) -> Vec<Path> {
+    children(x.syntax, t)
+}
+
+pub fn TraitDecl.fns(x: TraitDecl, t: cst.Tree) -> Vec<FnDecl> {
+    items(x.syntax, t)
+}
+
+/// `impl User: Show { ... }`
+@derive(Copy, Eq, Hash)
+pub struct ImplDecl {
+    pub syntax: emela.syntax.SyntaxNode
+}
+
+impl AstNode for ImplDecl {
+    fn can_cast(kind: emela.syntax.SyntaxKind) -> bool {
+        kind == .ImplDecl
+    }
+    fn cast(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<Self> {
+        if node.kind(t) == .ImplDecl {
+            return .Some(ImplDecl { syntax: node })
+        }
+        .None
+    }
+    fn syntax(x: Self) -> emela.syntax.SyntaxNode {
+        x.syntax
+    }
+}
+
+/// The trait after `:`.
+pub fn ImplDecl.trait_ref(x: ImplDecl, t: cst.Tree) -> Option<Path> {
+    child(x.syntax, t)
+}
+
+/// The IMPL_TYPE before `:`, with its type parameters (`Map[K: Eq, V: Eq]`).
+pub fn ImplDecl.self_ty(x: ImplDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    child_of_kind(x.syntax, t, .ImplType)
+}
+
+/// The type name of [[emela.syntax.ast.ImplDecl.self_ty]] (`Map`).
+pub fn ImplDecl.self_path(x: ImplDecl, t: cst.Tree) -> Option<Path> {
+    let .Some(ty) = x.self_ty(t) else {
+        return .None
+    }
+    child(ty, t)
+}
+
+/// The type parameters of [[emela.syntax.ast.ImplDecl.self_ty]] (`[K: Eq, V: Eq]`).
+pub fn ImplDecl.type_params(x: ImplDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
+    let .Some(ty) = x.self_ty(t) else {
+        return .None
+    }
+    child_of_kind(ty, t, .TypeParamList)
+}
+
+pub fn ImplDecl.fns(x: ImplDecl, t: cst.Tree) -> Vec<FnDecl> {
+    items(x.syntax, t)
+}
+
