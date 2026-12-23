@@ -1,0 +1,4 @@
+/// Code actions (LSP). Only the part `emela check` needs is ported so far: the diagnostics of
+/// incomplete impls (E3301, [[emela.driver.incomplete_impl_diagnostics]] in `actions/impls.blood`),
+/// which the Rust `Typecheck::check` takes from here.
+namespace emela.driver

@@ -1,0 +1,77 @@
+/// The Blood side of the comparison of `emela doc` with the oracle (`oracle/doc_compare.py`).
+///
+/// It runs only when `EMELA_DOC_ORACLE_INPUTS` names a list of inputs and `EMELA_DOC_ORACLE_OUT`
+/// a directory to write into. Each input is a line `<case> <format> std` or
+/// `<case> <format> <project dir>` (`html` or `md`, absolute paths), and is documented as
+/// `emela doc --std --format <format>` or `emela doc <dir> --format <format>` does (the CLI's
+/// `doc`): the files go under `<out>/<case>/`, or, when the program has errors, its rendered
+/// diagnostics go to `<out>/<case>.errors`.
+namespace emela.driver.oracle.doc_tests
+
+test "doc_oracle_comparison" {
+    provide { std.sys.Host } {
+        let inputs = std.sys.Env.var("EMELA_DOC_ORACLE_INPUTS") ?? ""
+        let out_dir = std.sys.Env.var("EMELA_DOC_ORACLE_OUT") ?? ""
+        if inputs.is_empty() || out_dir.is_empty() {
+            assert inputs.is_empty() || out_dir.is_empty()
+            return
+        }
+        for line in std.sys.Fs.read_text(inputs)?.lines() {
+            let parts = line.split(" ")
+            if parts.len() < 3 {
+                continue
+            }
+            let target: str = line[parts[0].len() + parts[1].len() + 2..].clone()
+            let documented = if target == "std" { document_std() } else { document_project(target) }
+            match documented {
+                .Ok(d) => {
+                    let files = if parts[1] == "md" { emela.driver.render_markdown(d.title, d.modules) } else { emela.driver.render_html(d.title, d.modules) }
+                    emela.driver.write_files(std.path.join(out_dir, parts[0]), files) catch {
+                        error => std.sys.write_text(std.path.join(out_dir, "${parts[0]}.errors"), error.message)?
+                    }
+                }
+                .Err(rendered) => std.sys.write_text(std.path.join(out_dir, "${parts[0]}.errors"), rendered)?
+            }
+        }
+        assert true
+    }
+}
+
+priv struct Documented {
+    title: str
+    modules: Vec<emela.driver.DocModule>
+}
+
+/// The bundled core and std: an empty single file reads them all.
+priv fn document_std() -> Result<Documented, str> {
+    let fs = emela.driver.MemoryFiles.new([("std/doc.emel", "")])
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("std/doc.emel") catch {
+            d => return .Err(emela.driver.render([d], emela.driver.SourceDb.new(), false))
+        }
+        document(input, "Emela core and std", true)
+    }
+}
+
+/// A project on disk, named after its directory.
+priv fn document_project(dir: str) -> Result<Documented, str> needs { std.sys.Fs } {
+    provide { emela.driver.FileSystem.Os } {
+        let input = emela.driver.Input.resolve(dir) catch {
+            d => return .Err(emela.driver.render([d], emela.driver.SourceDb.new(), false))
+        }
+        let title = emela.resolve.path.file_name(input.base) ?? "docs"
+        document(input, title, false)
+    }
+}
+
+priv fn document(input: emela.driver.Input, title: str, core: bool) -> Result<Documented, str> needs { emela.driver.FileSystem } {
+    let frontend = emela.driver.Typecheck.default()
+    let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut frontend)
+    if out.analysis.has_errors() {
+        return .Err(emela.driver.render(out.analysis.diagnostics, out.analysis.sources, false))
+    }
+    let .Some(program) = out.program else {
+        return .Err("no program")
+    }
+    .Ok(Documented { title: title.clone(), modules: emela.driver.collect_docs(program, out.analysis, core) })
+}

@@ -1,0 +1,30 @@
+namespace emela.driver.frontend_tests
+
+/// (module name, range text) for each import.
+priv fn imports_of(src: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in emela.driver.frontend_imports(emela.syntax.parse(src)) {
+        let text: str = src[i.range.start.to_u64()..i.range.end.to_u64()].clone()
+        out.push(("${i.path}", text))
+    }
+    out
+}
+
+test "path_with_and_without_names" {
+    let expected: Vec<(str, str)> = [("Http.Client", "Http.Client"), ("Data.Json", "Data.Json"), ("Util", "Util")]
+    assert imports_of("import Http.Client\nimport Data.Json.{Json, decode}\nimport Util\n") == expected
+}
+
+test "broken_imports_are_skipped" {
+    let src = "import http\nimport Http.\nimport\nimport Json.{x\nimport Ok\n"
+    assert !emela.syntax.parse(src).diagnostics().is_empty()
+    let expected: Vec<(str, str)> = [("Ok", "Ok")]
+    assert imports_of(src) == expected
+}
+
+test "import_after_declaration_still_counts" {
+    // E1201 is a placement error; the import itself is readable.
+    let src = "let x = 1\nimport Json\n"
+    let expected: Vec<(str, str)> = [("Json", "Json")]
+    assert imports_of(src) == expected
+}

@@ -1,0 +1,806 @@
+/// HTTP services on the JS target (`[lib.http-service]`, `[target.js.module]`, `[cmd.build]`): the
+/// `fetch` of the default export of `main.mjs`, called by a harness the way Bun and Workers call
+/// it, and `serve.mjs`, which `emela run` starts.
+///
+/// Needs node. The Rust tests that also run the WASM target on wasmtime keep only their JS side
+/// here (the WASM backend is not ported): `wasm_serves_the_same_as_js` checks the JS responses
+/// and lines against its snapshot, and `an_interrupted_launch_is_a_host_error` stops before its
+/// wasmtime part. `wasm_answers_before_spawned_tasks` is about WASM only and is left out.
+namespace emela.driver.tests.targets.http_service
+
+/// The program that runs the harnesses and servers.
+priv const HTTP_NODE: str = "node"
+
+/// Fails the test for every diagnostic other than W4401: the programs still write `use E` as an
+/// expression (deprecated).
+priv fn http_only_deprecated_use(analysis: emela.driver.Analysis) needs { std.r#test.Asserts } {
+    for d in analysis.diagnostics {
+        if d.code != .Some(emela.driver.code.DEPRECATED_USE) {
+            std.r#test.fail_msg("${d.code ?? "-"} ${d.message}")
+        }
+    }
+}
+
+/// Builds `main` as `app/src/main.emel` into `dir` (the Rust `build_service`).
+priv fn http_build_service(dir: str, main: str) needs { std.sys.Fs, std.r#test.Asserts } fails { emela.driver.Diagnostic } {
+    http_build_service_with(dir, main, [])?
+}
+
+/// [[emela.driver.tests.targets.http_service.http_build_service]] with more files of the project:
+/// (path under `app/src`, source).
+priv fn http_build_service_with(dir: str, main: str, more: Vec<(str, str)>) needs { std.sys.Fs, std.r#test.Asserts } fails { emela.driver.Diagnostic } {
+    let sources: Vec<(str, str)> = [("app/Pome.toml", ""), ("app/src/main.emel", main.clone())]
+    for m in more {
+        sources.push(("app/src/${m.0}", m.1.clone()))
+    }
+    let fs = emela.driver.MemoryFiles.new(sources)
+    provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
+        let input = emela.driver.Input.resolve("app")?
+        let frontend = emela.driver.Lower.default()
+        let built = emela.driver.build(input, mut frontend, dir)
+        http_only_deprecated_use(built.analysis)
+        assert built.entry.is_some()
+    }
+}
+
+/// What a program that ran to its end wrote: (stdout, stderr), or with its exit code.
+priv struct HttpOut {
+    code: i32
+    stdout: str
+    stderr: str
+}
+
+/// Runs `argv` in `dir` to its end, capturing its output.
+priv fn http_run_in(dir: str, argv: Vec<str>) -> HttpOut needs { std.sys.Process } fails { emela.driver.ChildError, std.Malformed } {
+    let cmd = std.sys.argv_command(argv)
+    if !dir.is_empty() {
+        std.sys.in_dir(mut cmd, dir)
+    }
+    let out = provide { emela.driver.ProgramSettings.Unset } {
+        emela.driver.run_child(cmd, .Capture)?
+    }
+    HttpOut { code: out.code, stdout: std.text.from_utf8(out.stdout)?, stderr: std.text.from_utf8(out.stderr)? }
+}
+
+/// Runs the node module `harness` next to the output in `dir`: (stdout, stderr).
+priv fn http_harness(dir: str, harness: str) -> HttpOut needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, emela.driver.ChildError, std.Malformed } {
+    std.sys.write_text(std.path.join(dir, "harness.mjs"), harness)?
+    http_run_in(dir, [HTTP_NODE, "harness.mjs"])?
+}
+
+/// The prelude of a harness: `show(request)` calls `fetch` and prints the status, the headers and
+/// the body of the response on one line.
+priv const HTTP_SHOW: str = r#"import service from "./main.mjs";
+const show = async (request) => {
+  const res = await service.fetch(request);
+  console.log(res.status, JSON.stringify([...res.headers]), JSON.stringify(await res.text()));
+};
+"#
+
+priv const HTTP_APP: str = r##"import Std.Http
+import Std.Http.Request.{Request, Get, Post}
+import Std.Http.Response.{Response}
+import Std.Console.{Console, SystemConsole}
+import Std.Clock.{Clock, SystemClock}
+
+error Teapot(reason: String) derive Show
+
+effect Note {
+  fn note(text: String) -> ()
+}
+
+handler Noted: Note {
+  init {
+    (use Console).print_line("init")
+    Self
+  }
+  fn note(text) { (use Console).print_line(text) }
+  release { (use Console).print_line("release") }
+}
+
+@entry(Http.serve)
+pub fn app(request: Request) -> Response fails Teapot {
+  with SystemConsole, SystemClock, Noted {
+    (use Note).note("#{request.method} #{request.url}")
+    (request.method, Request.segments(request)) match {
+      (Get, ["echo", ..rest]) -> Response.new(
+        200,
+        "#{rest} #{Request.query(request)} #{request.headers} #{request.body}",
+      )
+      (Post, ["echo"]) -> Response.new(200, request.body)
+      (_, ["slow", ms]) -> {
+        (use Clock).sleep(Int.parse(ms) escape { ParseError(input: _) -> 0 })
+        (use Note).note("woke #{ms}")
+        Response.new(200, ms)
+      }
+      (_, ["typed"]) -> Response.new(201, "{}") |> Response.add_header("Content-Type", "application/json")
+      (_, ["empty"]) -> Response.new(204, "")
+      (_, ["headers"]) -> Response.new(200, "")
+        |> Response.add_header("x-b", "1")
+        |> Response.add_header("x-a", "2")
+        |> Response.add_header("x-a", "3")
+        |> Response.add_header("set-cookie", "a=1")
+        |> Response.add_header("set-cookie", "b=2")
+      (_, ["fail"]) -> fail Teapot(reason: "short and stout")
+      (_, ["defect"]) -> panic("boom")
+      (_, ["status"]) -> Response.new(99, "")
+      (_, ["no-content"]) -> Response.new(204, "x")
+      (_, ["name"]) -> Response.new(200, "") |> Response.add_header("bad name", "x")
+      (_, ["value"]) -> Response.new(200, "") |> Response.add_header("x-v", "a\nb")
+      (_, ["latin"]) -> Response.new(200, "") |> Response.add_header("x-v", "é")
+      _ -> Response.new(404, "")
+    }
+  }
+}
+"##
+
+/// The output directory of a test: `out` under `tmp`, which the build creates.
+priv fn http_out(tmp: std.r#test.TempDir, name: str) -> str {
+    std.path.join(tmp.path(), name)
+}
+
+/// The conversions of a request and a response (`[lib.http-service]`).
+test "fetch_converts_requests_and_responses" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "convert")
+        http_build_service(dir, HTTP_APP)?
+        let body = r#"
+await show(new Request("http://example.com/echo/a%20b/%E6%9D%B1?q=%E6%9D%B1+x&flag", {
+  headers: [["X-B", "2"], ["x-a", "1"], ["X-A", "0"], ["Set-Cookie", "s=1"], ["set-cookie", "t=2"]],
+}));
+await show(new Request("http://example.com/echo", { method: "POST", body: "﻿東京" }));
+await show(new Request("http://example.com/typed"));
+await show(new Request("http://example.com/empty"));
+await show(new Request("http://example.com/headers"));
+await show(new Request("http://example.com/echo", { method: "PROPFIND" }));
+await show(new Request("http://example.com/echo", { method: "POST", body: new Uint8Array([0x41, 0xff]) }));
+await show(new Request("http://example.com/echo/%zz"));
+await show(new Request("http://example.com/echo/%C0%80"));
+await show(new Request("http://example.com/echo?a=%E6"));
+"#
+        let out = http_harness(dir, "$HTTP_SHOW$body")?
+        let text_plain = r#"["content-type","text/plain;charset=UTF-8"]"#
+        let expected = "init\nGet http://example.com/echo/a%20b/%E6%9D%B1?q=%E6%9D%B1+x&flag\nrelease\n200 [$text_plain] \"[\\\"a b\\\", \\\"東\\\"] [(\\\"q\\\", \\\"東 x\\\"), (\\\"flag\\\", \\\"\\\")] [(\\\"set-cookie\\\", \\\"s=1\\\"), (\\\"set-cookie\\\", \\\"t=2\\\"), (\\\"x-a\\\", \\\"1, 0\\\"), (\\\"x-b\\\", \\\"2\\\")] \"\ninit\nPost http://example.com/echo\nrelease\n200 [$text_plain] \"東京\"\ninit\nGet http://example.com/typed\nrelease\n201 [[\"content-type\",\"application/json\"]] \"{}\"\ninit\nGet http://example.com/empty\nrelease\n204 [] \"\"\ninit\nGet http://example.com/headers\nrelease\n200 [[\"set-cookie\",\"a=1\"],[\"set-cookie\",\"b=2\"],[\"x-a\",\"2, 3\"],[\"x-b\",\"1\"]] \"\"\n405 [[\"allow\",\"GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS\"],$text_plain] \"Method Not Allowed\"\n400 [$text_plain] \"Bad Request\"\n400 [$text_plain] \"Bad Request\"\n400 [$text_plain] \"Bad Request\"\n400 [$text_plain] \"Bad Request\"\n"
+        std.r#test.assert_eq_str("stdout", out.stdout, expected)
+        std.r#test.assert_eq_str("stderr", out.stderr, "")
+    }
+}
+
+/// An error, a defect, or a response the host cannot send: one line on standard error and 500,
+/// without the cause in the response. The `with` inside the app releases first.
+test "fetch_answers_failures_with_500" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "failures")
+        http_build_service(dir, HTTP_APP)?
+        let body = r#"
+for (const path of ["fail", "defect", "status", "no-content", "name", "value", "latin"]) {
+  await show(new Request(`http://example.com/${path}`));
+}
+"#
+        let out = http_harness(dir, "$HTTP_SHOW$body")?
+        let internal = "500 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"Internal Server Error\"\n"
+        let launches = std.bytes.Bytes.new()
+        for path in ["fail", "defect", "status", "no-content", "name", "value", "latin"] {
+            launches.push_str("init\nGet http://example.com/$path\nrelease\n$internal")
+        }
+        std.r#test.assert_eq_str("stdout", out.stdout, launches.to_str()?)
+        std.r#test.assert_eq_str("stderr", out.stderr, "error: Teapot(reason: \"short and stout\")\ndefect: boom\ninvalid response: status 99\ninvalid response: status 204 cannot have a body\ninvalid response: header name `bad name`\ninvalid response: header value of `x-v`\ninvalid response: header value of `x-v`\n")
+    }
+}
+
+/// The host may call again before an earlier call returns; each call is its own launch, and they
+/// switch at suspension points (`[lib.http-service]`).
+test "fetch_runs_launches_concurrently" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "concurrent")
+        http_build_service(dir, HTTP_APP)?
+        let body = r#"
+await Promise.all([
+  show(new Request("http://example.com/slow/40")),
+  show(new Request("http://example.com/slow/1")),
+]);
+"#
+        let out = http_harness(dir, "$HTTP_SHOW$body")?
+        let ok1 = http_ok("1")
+        let ok40 = http_ok("40")
+        std.r#test.assert_eq_str("stdout", out.stdout, "init\nGet http://example.com/slow/40\ninit\nGet http://example.com/slow/1\nwoke 1\nrelease\n${ok1}woke 40\nrelease\n$ok40")
+        std.r#test.assert_eq_str("stderr", out.stderr, "")
+    }
+}
+
+priv fn http_ok(body: str) -> str {
+    "200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"$body\"\n"
+}
+
+/// `argv` started through `env`, without HOST and PORT and with `env` added (the Rust
+/// `env_remove("HOST").env_remove("PORT")` and `env(name, value)`): `std.sys.Command` can only
+/// replace the whole environment.
+priv fn http_without_host_and_port(argv: [str], env: [(str, str)]) -> Vec<str> {
+    let all: Vec<str> = ["env", "-u", "HOST", "-u", "PORT"]
+    for e in env {
+        all.push("${e.0}=${e.1}")
+    }
+    for a in argv {
+        all.push(a.clone())
+    }
+    all
+}
+
+/// The server `emela run` starts (`[target.js.module]`, `[cmd.build]`).
+priv struct HttpServer {
+    child: std.sys.IoChild
+    port: u16
+}
+
+/// Starts `serve.mjs` in `dir` with `args` and `env`, and waits for its `listening on` line.
+priv fn HttpServer.start(dir: str, args: [str], env: [(str, str)]) -> HttpServer needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let argv: Vec<str> = [HTTP_NODE, "serve.mjs"]
+    for a in args {
+        argv.push(a.clone())
+    }
+    let cmd = std.sys.argv_command(http_without_host_and_port(argv, env))
+    std.sys.in_dir(mut cmd, dir)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options)?
+    let read: Result<str, std.sys.IoError> = try http_first_stderr_line(mut child)
+    let first = match read {
+        .Ok(line) => line
+        .Err(e) => {
+            child.abort()
+            fail e
+        }
+    }
+    let prefix = "listening on http://127.0.0.1:"
+    if !first.starts_with(prefix) {
+        child.abort()
+        std.r#test.fail_msg("unexpected first line \"$first\"")
+        fail std.Malformed { at: 0 }
+    }
+    let port_text: str = first[prefix.len()..].clone()
+    let port = std.num.parse_u64(port_text) catch {
+        _ => {
+            child.abort()
+            fail std.Malformed { at: 0 }
+        }
+    }
+    HttpServer { child, port: port.to_u16() }
+}
+
+/// The first line the child writes to its standard error, without the newline (all of it if it
+/// ends before one).
+priv fn http_first_stderr_line(mut child: std.sys.IoChild) -> str fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let text = line.to_str() ?? ""
+        if text.contains("\n") || child.read_stderr_some(mut line)? == 0 {
+            break
+        }
+    }
+    let text = line.to_str() ?? ""
+    match (try text.find("\n")).ok() {
+        .Some(at) => text[0..at].clone()
+        .None => text
+    }
+}
+
+/// Stops the server (the Rust `Drop`).
+priv fn HttpServer.stop(move s: HttpServer) needs { std.sys.Process } {
+    let HttpServer { child, .. } = s
+    child.abort()
+}
+
+/// Sends `request` (an HTTP/1.1 request without `host` and `connection`) and returns the status
+/// line, the headers other than date, connection, keep-alive and content-length, and the body.
+priv fn HttpServer.send(s: HttpServer, request: str) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let addr = std.sys.SocketAddr.parse_bytes(std.bytes.of_str("127.0.0.1:${s.port}"))?
+    let fd = std.sys.Net.connect(addr, .None)?
+    let split: Option<u64> = (try request.find("\r\n\r\n")).ok()
+    let head: str = match split {
+        .Some(at) => request[0..at].clone()
+        .None => request.clone()
+    }
+    let body: str = match split {
+        .Some(at) => request[at + 4..].clone()
+        .None => ""
+    }
+    let sent: Result<(), std.sys.IoError> = try {
+        std.sys.Net.send(fd, std.bytes.of_str("$head\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-length: ${body.len()}\r\n\r\n$body"))?
+    }
+    let response = std.bytes.Bytes.new()
+    let received: Result<(), std.sys.IoError> = try {
+        while std.sys.Net.recv(fd, mut response)? > 0 {}
+    }
+    std.sys.Net.close_quiet(move fd)
+    sent?
+    received?
+    let text = response.to_str()?
+    let at = text.find("\r\n\r\n") catch {
+        _ => fail std.Malformed { at: 0 }
+    }
+    let response_head: str = text[0..at].clone()
+    let response_body: str = text[at + 4..].clone()
+    let kept: Vec<str> = []
+    for line in response_head.lines() {
+        let name = std.text.ascii_lower_str(line.split(":")[0])
+        let framing = name == "date" || name == "connection" || name == "keep-alive" || name == "content-length" || name == "transfer-encoding"
+        if !framing {
+            kept.push(line.clone())
+        }
+    }
+    "${std.text.join(kept, "\n")}\n$response_body"
+}
+
+test "serve_mjs_passes_requests_to_fetch" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "serve-mjs")
+        http_build_service(dir, HTTP_APP)?
+        assert std.sys.Fs.exists(std.path.join(dir, "serve.mjs"))?
+        let server = HttpServer.start(dir, ["--addr", "127.0.0.1:0"], [])?
+        defer HttpServer.stop(move server)
+        let responses: Vec<str> = [
+            server.send("GET /echo/x?y=1 HTTP/1.1\r\nX-One: 1")?,
+            server.send("POST /echo HTTP/1.1\r\n\r\nbody")?,
+            server.send("GET /headers HTTP/1.1")?,
+            server.send("TRACE / HTTP/1.1")?,
+            server.send("GET /defect HTTP/1.1")?,
+        ]
+        std.r#test.assert_eq_str("echo", responses[0], "HTTP/1.1 200 OK\ncontent-type: text/plain;charset=UTF-8\n[\"x\"] [(\"y\", \"1\")] [(\"content-length\", \"0\"), (\"x-one\", \"1\")] ")
+        std.r#test.assert_eq_str("post", responses[1], "HTTP/1.1 200 OK\ncontent-type: text/plain;charset=UTF-8\nbody")
+        std.r#test.assert_eq_str("headers", responses[2], "HTTP/1.1 200 OK\nx-a: 2, 3\nx-b: 1\nset-cookie: a=1\nset-cookie: b=2\n")
+        std.r#test.assert_eq_str("trace", responses[3], "HTTP/1.1 405 Method Not Allowed\nallow: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS\ncontent-type: text/plain;charset=UTF-8\nMethod Not Allowed")
+        std.r#test.assert_eq_str("defect", responses[4], "HTTP/1.1 500 Internal Server Error\ncontent-type: text/plain;charset=UTF-8\nInternal Server Error")
+    }
+}
+
+/// The address: `--addr`, otherwise HOST and PORT (either alone), otherwise 127.0.0.1:8080. A
+/// malformed one stops the server with a message.
+test "serve_mjs_address" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "serve-address")
+        http_build_service(dir, HTTP_APP)?
+        let server = HttpServer.start(dir, [], [("PORT", "0")])?
+        let port = server.port
+        server.stop()
+        assert port != 8080
+        let server = HttpServer.start(dir, [], [("HOST", "127.0.0.1"), ("PORT", "0")])?
+        server.stop()
+        let server = HttpServer.start(dir, ["--addr", "127.0.0.1:0"], [("PORT", "1")])?
+        server.stop()
+        let addr = http_run_in(dir, http_without_host_and_port([HTTP_NODE, "serve.mjs", "--addr", "8080"], []))?
+        let port_out = http_run_in(dir, http_without_host_and_port([HTTP_NODE, "serve.mjs"], [("PORT", "http")]))?
+        std.r#test.assert_eq("addr code", addr.code, 2)
+        std.r#test.assert_eq_str("addr", addr.stderr, "error: --addr takes <host>:<port>, got `8080`\n")
+        std.r#test.assert_eq("port code", port_out.code, 2)
+        std.r#test.assert_eq_str("port", port_out.stderr, "error: PORT must be a port number, got `http`\n")
+    }
+}
+
+/// A script standing in for node: `--version` prints a version new enough for `[target]`, and
+/// anything else prints its arguments, so the command that started it shows.
+priv fn http_echo_node(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, "node")
+    // `std.sys.Fs` has no `set_permissions`: the file is created with mode 0o755.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 493)?
+    let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\nif [ \"$$1\" = --version ]; then echo v22.0.0; exit 0; fi\necho \"$$@\"\n"))
+    std.sys.Fs.close(move fd)?
+    written?
+    path
+}
+
+/// `emela run` of an HTTP service needs no `main` (no E2009) and runs `node serve.mjs` with the
+/// arguments after `--` (`[cmd.build]`).
+/// [[emela.driver.tests.targets.http_service.http_echo_node]] stands in for node, so the command
+/// shows.
+test "run_starts_serve_mjs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", HTTP_APP)])
+        let node = http_echo_node(http_out(tmp, "run-node"))?
+        let out_dir = http_out(tmp, "run")
+        provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
+            let input = emela.driver.Input.resolve("app")?
+            let options = emela.driver.RunOptions { out_dir: out_dir.clone(), js_host: node, args: ["--addr", "127.0.0.1:0"], output: .Capture }
+            let frontend = emela.driver.Lower.default()
+            let ran = emela.driver.run(input, mut frontend, options) { _, _ => () }
+            let serve = std.path.join(out_dir, "serve.mjs")
+            http_only_deprecated_use(ran.analysis)
+            assert std.sys.Fs.exists(serve)?
+            let .Some(output) = ran.output else {
+                std.r#test.fail_msg("the server did not start")
+                return
+            }
+            std.r#test.assert_eq_str("stdout", std.text.from_utf8(output.stdout)?, "$serve --addr 127.0.0.1:0\n")
+        }
+    }
+}
+
+/// Without `@entry(Http.serve)`, no `serve.mjs` is written.
+test "no_serve_mjs_without_a_service" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "no-service")
+        http_build_service(dir, "fn main() {}\n")?
+        assert !std.sys.Fs.exists(std.path.join(dir, "serve.mjs"))?
+    }
+}
+
+/// The code of `[lib.http-service]` and of `[api.std.http]`, with the imports and the fn they
+/// leave out, type-checks (these examples use std, which the type checker's own spec examples do
+/// not load).
+test "spec_examples_check" {
+    let service = r##"import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Platform.{Platform}
+
+fn route(request: Request) -> Response { Response.new(200, request.url) } # 補
+
+@entry(Http.serve)
+pub fn app(request: Request) -> Response {
+  with Platform { route(request) }
+}
+"##
+    let client = r##"import Std.Http.{Http, TestServer, TestHttp}
+import Std.Http.Response
+import Std.State.{State}
+
+@test
+fn fetches() {
+  server = TestServer(respond: |req, n| Some(Response.new(200, "ok")), sent: [])
+  (res, after) = State.run(server, || with TestHttp { Http.get("https://example.com") })
+  assert res.body == "ok"
+  assert List.length(after.sent) == 1
+}
+
+fn main() {}
+"##
+    let spawns = r##"import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Task.{Spawn}
+import Routes
+
+fn audit(request: Request) -> () uses { Async } { () } # 補
+
+@entry(Http.serve)
+pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
+  spawn <- Spawn
+  spawn.start(|| audit(request))
+  Routes.route(request)
+}
+"##
+    let routes = r##"import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+
+pub fn route(request: Request) -> Response { Response.new(200, request.url) }
+"##
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        http_build_service(http_out(tmp, "spec-service"), service)?
+        http_build_service(http_out(tmp, "spec-client"), client)?
+        http_build_service_with(http_out(tmp, "spec-spawns"), spawns, [("routes.emel", routes)])?
+    }
+}
+
+/// A server of the service, for the test that compares the targets: `serve.mjs` on node. Standard
+/// output and standard error are collected in a file.
+priv struct HttpServed {
+    child: std.sys.IoChild
+    base: str
+    log: str
+}
+
+/// Starts `argv` in `dir` with its output in `log`, and waits for the line that names the address
+/// (`listening on <base>`; the Rust test also reads wasmtime's `Serving HTTP on <base>/`).
+priv fn HttpServed.start(dir: str, argv: [str], log: str) -> HttpServed needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.argv_command(http_without_host_and_port(argv, []))
+    std.sys.in_dir(mut cmd, dir)
+    let file: std.sys.Stream = .File { path: log.clone(), append: false }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: file.clone(), stderr: file, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options)?
+    let started = std.sys.Clock.now()
+    loop {
+        let text: str = (try std.sys.Fs.read_text(log)).ok() ?? ""
+        // Only lines the server has finished writing: a line read halfway would give a broken
+        // address.
+        let complete: str = match (try text.rfind("\n")).ok() {
+            .Some(at) => text[0..at + 1].clone()
+            .None => ""
+        }
+        for line in complete.lines() {
+            for prefix in ["listening on ", "Serving HTTP on "] {
+                if line.starts_with(prefix) {
+                    let base: str = line[prefix.len()..].clone()
+                    let trimmed: str = if base.ends_with("/") { base[0..base.len() - 1].clone() } else { base }
+                    return HttpServed { child, base: trimmed, log: log.clone() }
+                }
+            }
+        }
+        if std.sys.Clock.now() - started >= 30_000_000_000 {
+            child.abort()
+            std.r#test.fail_msg("the server did not start:\n$text")
+            fail std.Malformed { at: 0 }
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// The lines the program wrote, without the address and without the lines of the server itself,
+/// with the port written as `PORT`. (The Rust test also drops the `stdout [n] :: ` prefix that
+/// `wasmtime serve` puts before each line.)
+priv fn HttpServed.program_lines(s: HttpServed) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(s.log)?
+    let parts = s.base.split(":")
+    let port = parts[parts.len() - 1]
+    let out = std.bytes.Bytes.new()
+    for line in text.lines() {
+        if line.starts_with("listening on ") || line.starts_with("Serving HTTP on ") {
+            continue
+        }
+        let shown: str = match (try line.find(" :: ")).ok() {
+            .Some(at) if line.starts_with("std") => line[at + 4..].clone()
+            _ => line.clone()
+        }
+        out.push_str(shown.replace(port, "PORT"))
+        out.push_str("\n")
+    }
+    out.to_str()?
+}
+
+/// Stops the server (the Rust `Drop`).
+priv fn HttpServed.stop(move s: HttpServed) needs { std.sys.Process } {
+    let HttpServed { child, .. } = s
+    child.abort()
+}
+
+/// The requests of `fetch_all` and how it prints each response, after `base`.
+priv const HTTP_FETCH_ALL: str = r#"const port = new URL(base).port;
+const requests = [
+  ["GET", "/echo/a%20b/%E6%9D%B1?q=%E6%9D%B1+x&flag", { "X-B": "2", "x-a": "1", "X-L": "\u00e9" }],
+  ["POST", "/echo", {}, "\uFEFF東京"],
+  ["POST", "/echo", {}, new Uint8Array([0x41, 0xff])],
+  ["GET", "/typed"],
+  ["GET", "/empty"],
+  ["GET", "/headers"],
+  ["PROPFIND", "/echo"],
+  ["GET", "/echo/%zz"],
+  ["GET", "/echo?a=%E6"],
+  ["GET", "/fail"],
+  ["GET", "/defect"],
+  ["GET", "/status"],
+  ["GET", "/no-content"],
+  ["GET", "/name"],
+  ["GET", "/value"],
+  ["GET", "/slow/5"],
+];
+const skip = new Set(["date", "connection", "keep-alive", "content-length", "transfer-encoding"]);
+for (const [method, path, headers = {}, body] of requests) {
+  const res = await fetch(base + path, { method, headers, body });
+  const kept = [...res.headers].filter(([name]) => !skip.has(name)).sort();
+  const text = (await res.text()).replaceAll(port, "PORT");
+  console.log(method, path, res.status, JSON.stringify(kept), JSON.stringify(text));
+}
+"#
+
+/// Sends the requests of [[emela.driver.tests.targets.http_service.HTTP_FETCH_ALL]] to `base` one
+/// after another with the Fetch API of node, and prints each response: the status, the headers
+/// other than date and the framing ones, sorted, and the body. The port is written as `PORT`.
+priv fn http_fetch_all(dir: str, base: str) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.ChildError, std.Malformed } {
+    std.sys.write_text(std.path.join(dir, "fetch_all.mjs"), "const base = \"$base\";\n$HTTP_FETCH_ALL")?
+    let out = http_run_in(dir, [HTTP_NODE, "fetch_all.mjs"])?
+    std.r#test.assert_eq_str("fetch_all stderr", out.stderr, "")
+    out.stdout
+}
+
+/// The responses and the output of the service on JS (`serve.mjs`). The Rust test compares them
+/// with those of WASM (`wasmtime serve`, `[target.wasm.output]`, `[target.wasm.run]`); the WASM
+/// backend is not ported, so only the JS side and its snapshot are checked here.
+test "wasm_serves_the_same_as_js" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let js = http_out(tmp, "same-js")
+        http_build_service(js, HTTP_APP)?
+        let served = HttpServed.start(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"], std.path.join(js, "served.log"))?
+        defer HttpServed.stop(move served)
+        let js_responses = http_fetch_all(js, served.base)?
+        std.sys.Clock.sleep(std.time.millis(100))
+        let js_lines = served.program_lines()?
+        snapshot.check("../crates/emela-driver/tests/targets/snapshots/tests__targets__http_service__wasm_serves_the_same_as_js.snap", "$js_responses---\n$js_lines")
+    }
+}
+
+priv const HTTP_STALLS: str = r##"import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+
+effect Wait {
+  suspend fn wait() -> ()
+}
+
+## Never resumes: the launch stalls and ends interrupted.
+handler Forgets: Wait {
+  suspend fn wait(resume) { () }
+}
+
+@entry(Http.serve)
+pub fn app(request: Request) -> Response {
+  if Request.path(request) == "/stall" {
+    with Forgets { (use Wait).wait() }
+  }
+  Response.new(200, "ok")
+}
+"##
+
+/// The statuses of `/stall` and then `/ok` at `base`.
+priv fn http_statuses(base: str) -> str needs { std.sys.Process } fails { emela.driver.ChildError, std.Malformed } {
+    let script = "const codes = [];\nfor (const path of [\"/stall\", \"/ok\"]) codes.push((await fetch(\"$base\" + path)).status);\nconsole.log(codes.join(\" \"));\n"
+    let out = http_run_in("", [HTTP_NODE, "--input-type=module", "-e", script])?
+    out.stdout.trim_end()
+}
+
+/// A launch that ends interrupted makes no response: the host gets an error. On JS the Promise of
+/// `fetch` rejects, and `serve.mjs` writes `interrupted` and answers with 500
+/// (`[lib.http-service]`). The next request is served as usual. The Rust test then checks that
+/// WASM answers 500 and 200 too; the WASM backend is not ported.
+test "an_interrupted_launch_is_a_host_error" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let js = http_out(tmp, "stall-js")
+        http_build_service(js, HTTP_STALLS)?
+        let body = r#"
+await service.fetch(new Request("http://example.com/stall")).catch((e) => console.log("rejected", e.name));
+await show(new Request("http://example.com/ok"));
+"#
+        let out = http_harness(js, "$HTTP_SHOW$body")?
+        let served = HttpServed.start(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"], std.path.join(js, "served.log"))?
+        defer HttpServed.stop(move served)
+        let statuses = http_statuses(served.base)?
+        std.sys.Clock.sleep(std.time.millis(100))
+        let lines = served.program_lines()?
+        std.r#test.assert_eq_str("stdout", out.stdout, "rejected Interrupted\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n")
+        std.r#test.assert_eq_str("stderr", out.stderr, "")
+        std.r#test.assert_eq_str("statuses", statuses, "500 200")
+        std.r#test.assert_eq_str("lines", lines, "interrupted\n")
+    }
+}
+
+priv const HTTP_SPAWNS: str = r##"import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Task.{Spawn}
+import Std.Clock.{Clock, SystemClock}
+import Std.Console.{Console, SystemConsole}
+
+error Broken derive Show
+
+effect Wait {
+  suspend fn wait() -> ()
+}
+
+## Never resumes: the task stalls.
+handler Forgets: Wait {
+  suspend fn wait(resume) { () }
+}
+
+fn later(line: String) uses { Async } {
+  with SystemClock, SystemConsole {
+    clock <- Clock
+    clock.sleep(500)
+    console <- Console
+    console.print_line(line)
+  }
+}
+
+fn broken() -> () fails Broken { fail Broken }
+
+fn stalls() uses { Async } {
+  with Forgets {
+    wait <- Wait
+    wait.wait()
+  }
+}
+
+@entry(Http.serve)
+pub fn app(request: Request) -> Response uses { Spawn[Broken, { Async }] } {
+  spawn <- Spawn
+  path = Request.path(request)
+  if path == "/stall" {
+    spawn.start(|| stalls())
+  } else {
+    spawn.start(|| later("after #{path}"))
+    spawn.start(|| broken())
+  }
+  Response.new(200, "ok #{path}")
+}
+"##
+
+/// The app runs inside a `Task.Background` that provides Spawn. The response goes to the host when
+/// the app returns, before the tasks end; the end of the launch goes to `waitUntil` of the context
+/// where the host passes one; a task that fails writes its cause to standard error
+/// (`[lib.http-service]`). A task that stalls is interrupted when the host's event loop runs dry,
+/// and the launch then ends (`[dyn.suspend]`).
+test "spawned_tasks_run_after_the_response" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "spawns-js")
+        http_build_service(dir, HTTP_SPAWNS)?
+        let out = http_harness(dir, r#"import service from "./main.mjs";
+const waits = [];
+const ctx = { waitUntil: (p) => waits.push(p) };
+const show = async (res) => console.log(res.status, await res.text());
+await show(await service.fetch(new Request("http://example.com/a"), {}, ctx));
+console.log("waiting", waits.length);
+await Promise.all(waits);
+console.log("ended");
+await show(await service.fetch(new Request("http://example.com/b")));
+await new Promise((resolve) => setTimeout(resolve, 600));
+await show(await service.fetch(new Request("http://example.com/stall"), {}, ctx));
+await Promise.all(waits);
+console.log("ended");
+"#)?
+        std.r#test.assert_eq_str("stdout", out.stdout, "200 ok /a\nwaiting 1\nafter /a\nended\n200 ok /b\nafter /b\n200 ok /stall\nended\n")
+        std.r#test.assert_eq_str("stderr", out.stderr, "error: Broken\nerror: Broken\n")
+    }
+}
+
+priv const HTTP_FOLLOW_UP: str = r##"import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Task.{Spawn}
+import Std.Console.{Console, SystemConsole}
+
+fn say(line: String) -> () {
+  with SystemConsole {
+    console <- Console
+    console.print_line(line)
+  }
+}
+
+@entry(Http.serve)
+pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
+  spawn <- Spawn
+  spawn.start(|| {
+    say("audit runs after the response")
+    spawn.start(|| say("follow-up started by audit"))
+  })
+  Response.new(200, "ok")
+}
+"##
+
+/// A task started with Spawn starts a further task after the fn has returned, and the release of
+/// the background of the launch waits for it too: a background does not close
+/// (`[lib.http-service]`, `[task.background]`).
+test "a_spawned_task_starts_a_follow_up_after_the_response" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = http_out(tmp, "follow-up-js")
+        http_build_service(dir, HTTP_FOLLOW_UP)?
+        let out = http_harness(dir, r#"import service from "./main.mjs";
+const waits = [];
+const ctx = { waitUntil: (p) => waits.push(p) };
+const res = await service.fetch(new Request("http://example.com/"), {}, ctx);
+await Promise.all(waits);
+console.log("ended", res.status, await res.text());
+"#)?
+        std.r#test.assert_eq_str("stdout", out.stdout, "audit runs after the response\nfollow-up started by audit\nended 200 ok\n")
+        std.r#test.assert_eq_str("stderr", out.stderr, "")
+    }
+}

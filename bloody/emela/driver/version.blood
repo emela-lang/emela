@@ -1,0 +1,47 @@
+/// The version of a program that a command starts (the JS host, wasmtime, cc), as it reports it.
+namespace emela.driver
+
+pub struct Version {
+    pub text: str
+    pub major: Option<u32>
+    pub minor: Option<u32>
+    pub patch: Option<u32>
+}
+
+/// `<major>[.<minor>[.<patch>[...]]]`; the minor and the patch are `.None` when they are absent
+/// or not a number.
+pub fn version_number(word: str) -> Option<Version> {
+    let parts = word.split(".")
+    let .Some(major) = version_part(parts, 0) else {
+        return .None
+    }
+    .Some(Version { text: word.clone(), major: .Some(major), minor: version_part(parts, 1), patch: version_part(parts, 2) })
+}
+
+/// The `i`th part as Rust's `str::parse::<u32>` reads it.
+priv fn version_part(parts: Vec<str>, i: u64) -> Option<u32> {
+    let .Some(p) = parts.get_view(i) else {
+        return .None
+    }
+    parse_u32(p)
+}
+
+/// Rust's `str::parse::<u32>`: an optional `+`, then one or more ASCII digits, within range.
+pub fn parse_u32(s: str) -> Option<u32> {
+    let digits: str = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    if digits.is_empty() {
+        return .None
+    }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        if c < '0' || c > '9' {
+            return .None
+        }
+        n = n * 10 + (c - '0').to_u64()
+        if n > 4294967295 {
+            return .None
+        }
+    }
+    .Some(n.to_u32())
+}

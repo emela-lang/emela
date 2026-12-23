@@ -1,0 +1,251 @@
+/// The Blood side of the comparison of `emela build --target js`, `emela run` and `emela test`
+/// with the oracle (`oracle/run_compare.py`).
+///
+/// It runs only when `EMELA_DRIVER_ORACLE_RUN_INPUTS` names a list of inputs and
+/// `EMELA_DRIVER_ORACLE_RUN_OUT` a directory to write to. Each line of the list is
+/// `<id>\t<steps>\t<features>\t<path>`: `steps` holds `b` (build), `r` (run) and `t` (test),
+/// `features` the experimental features (`--experimental-<name>`) separated by `,`, and `path` the
+/// input as given to the CLI. Step `s` of input `id` works under `<out>/<id>/`:
+///
+/// - build writes its output to `build-out/`;
+/// - run writes its output to `run-out/` and runs the program in `run-cwd/`;
+/// - test writes its output to `test-out/` and runs the tests in `test-cwd/`;
+///
+/// and each writes `<step>.status` (`exit <status>`, or `not-comparable <reason>` when the step
+/// needs something this harness cannot do), `<step>.stdout` and `<step>.stderr`: what the CLI
+/// prints. Running programs have the timeout `EMELA_DRIVER_ORACLE_RUN_TIMEOUT` (seconds, 60 by
+/// default); a program stopped by it is not comparable. With `EMELA_DRIVER_ORACLE_RUN_NO_OPT` set,
+/// every step runs as with `--no-opt`.
+///
+/// What each step does is the CLI's (`crates/emela-cli/src/main.rs`): `resolve_input` (with
+/// `with_tests` for `test`; the project's dependencies through `project_dependencies`, the
+/// fetcher reading only the cache), the target `js` (`--target js`) with E2307 of
+/// `check_dependency_targets`, W9101 of `js_host` for run and test, then `build` with
+/// `Lower.default()` and `Backend.Js`, `run` with `Output.Inherit` written as stdout and stderr
+/// (the diagnostics and the `running` line before the program's stderr), or `r#test` with
+/// `LowerTests.default()`, `TestBackend.Js` and the reporter `Reporter.detect` picks for a stdout
+/// that is not a terminal; diagnostics are rendered without colour.
+namespace emela.driver.oracle.run_tests
+
+@timeout(ms: 14400000)
+test "oracle_run_comparison" {
+    provide { std.sys.Host } {
+        let inputs = std.sys.Env.var("EMELA_DRIVER_ORACLE_RUN_INPUTS") ?? ""
+        let out_dir = std.sys.Env.var("EMELA_DRIVER_ORACLE_RUN_OUT") ?? ""
+        if inputs.is_empty() || out_dir.is_empty() {
+            assert inputs.is_empty() || out_dir.is_empty()
+            return
+        }
+        let seconds = std.num.parse_u64(std.sys.Env.var("EMELA_DRIVER_ORACLE_RUN_TIMEOUT") ?? "60") ?? 60
+        for line in std.sys.Fs.read_text(inputs)?.lines() {
+            let fields = line.split("\t")
+            if fields.len() != 4 {
+                continue
+            }
+            let dir = "$out_dir/${fields[0]}"
+            std.sys.Fs.make_dir_all(dir)?
+            let features: Vec<str> = []
+            for f in fields[2].split(",") {
+                if !f.is_empty() {
+                    features.push(f.clone())
+                }
+            }
+            let path = fields[3]
+            let steps = fields[1]
+            if steps.contains("b") {
+                run_write(dir, "build", run_build(path, features, "$dir/build-out"))?
+            }
+            if steps.contains("r") {
+                std.sys.Fs.make_dir_all("$dir/run-cwd")?
+                run_write(dir, "run", run_run(path, features, "$dir/run-out", "$dir/run-cwd", emela.driver.Nanos(seconds * 1_000_000_000)))?
+            }
+            if steps.contains("t") {
+                std.sys.Fs.make_dir_all("$dir/test-cwd")?
+                run_write(dir, "test", run_test(path, features, "$dir/test-out", "$dir/test-cwd", emela.driver.Nanos(seconds * 1_000_000_000)))?
+            }
+        }
+        assert true
+    }
+}
+
+/// Whether the IR optimisation passes run: not when `EMELA_DRIVER_ORACLE_RUN_NO_OPT` is set and not
+/// empty (the CLI's hidden `--no-opt`).
+priv fn run_optimize() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("EMELA_DRIVER_ORACLE_RUN_NO_OPT") ?? "").is_empty()
+}
+
+/// What one step of the CLI did.
+priv struct RunOutcome {
+    /// `exit <status>` or `not-comparable <reason>`.
+    status: str
+    stdout: Vec<u8> = []
+    stderr: str = ""
+    /// The program's stderr, after `stderr`.
+    program_stderr: Vec<u8> = []
+}
+
+priv fn run_write(dir: str, step: str, outcome: RunOutcome) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/$step.status", outcome.status)?
+    std.sys.Fs.write("$dir/$step.stdout", outcome.stdout)?
+    let stderr = std.bytes.of_str(outcome.stderr)
+    for b in outcome.program_stderr {
+        stderr.push(b)
+    }
+    std.sys.Fs.write("$dir/$step.stderr", stderr)?
+}
+
+/// An outcome that is only an exit status and what went to stderr.
+priv fn run_exit(status: u64, stderr: str) -> RunOutcome {
+    RunOutcome { status: "exit $status", stderr: stderr.clone() }
+}
+
+/// The rendered diagnostics, or nothing when there are none (the CLI's `print_diagnostics`).
+priv fn run_rendered(diagnostics: Vec<emela.driver.Diagnostic>, sources: emela.driver.SourceDb) -> str {
+    if diagnostics.is_empty() { "" } else { emela.driver.render(diagnostics, sources, false) }
+}
+
+/// The CLI's `resolve_input` and `resolve_target` with `--target js`: the input, or the outcome
+/// when they stop the command.
+priv fn run_input(path: str, tests: bool, features: Vec<str>) -> Result<emela.driver.Input, RunOutcome> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let input = emela.driver.Input.resolve(path) catch {
+        d => return .Err(run_exit(1, run_rendered([d], emela.driver.SourceDb.new())))
+    }
+    if tests {
+        input = input.with_tests()
+    }
+    input.experimental = features.clone()
+    if !input.single_file {
+        let config = emela.pome.fetch.Config.from_env(std.sys.Env.var("HOME")) { name => std.sys.Env.var(name) } catch {
+            e => return .Err(run_exit(1, "error: ${e.message}\n"))
+        }
+        let fetcher = emela.pome.fetch.Fetcher.new(config)
+        let got: Result<emela.driver.Dependencies, emela.pome.project.PomeError> = provide { emela.pome.fetch.Transport.Offline, emela.pome.fetch.Progress.Silent } {
+            try emela.driver.project_dependencies(input.base, fetcher, tests)
+        }
+        match got {
+            .Ok(deps) => {
+                input.dependencies = deps
+            }
+            .Err(.Fetch(e)) => return .Err(RunOutcome { status: "not-comparable a dependency is not in the Pome cache (${e.message()})" })
+            .Err(e) => return .Err(run_exit(1, "error: $e\n"))
+        }
+    }
+    let unsupported = emela.driver.check_dependency_targets(input.dependencies, .Js)
+    if !unsupported.is_empty() {
+        let sources = emela.driver.SourceDb.new()
+        sources.set_base(input.base)
+        return .Err(run_exit(1, run_rendered(unsupported, sources)))
+    }
+    .Ok(input)
+}
+
+/// `emela build <path> --target js --out-dir <out>`.
+priv fn run_build(path: str, features: Vec<str>, out: str) -> RunOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    provide { emela.driver.FileSystem.Os, emela.driver.Backend.Js } {
+        let input = match run_input(path, false, features) {
+            .Ok(input) => input
+            .Err(outcome) => return outcome
+        }
+        let frontend = emela.driver.Lower.default().with_target(.Js).with_optimize(run_optimize())
+        let built = emela.driver.build(input, mut frontend, out)
+        let status: u64 = if built.analysis.has_errors() { 1 } else { 0 }
+        run_exit(status, run_rendered(built.analysis.diagnostics, built.analysis.sources))
+    }
+}
+
+/// W9101 when `EMELA_NODE` was read, printed before anything else (the CLI's `js_host`).
+priv fn run_js_host() -> (str, str) needs { std.sys.Env } {
+    let host = emela.driver.js_host()
+    let warning: str = match host.warning {
+        .Some(d) => run_rendered([d], emela.driver.SourceDb.new())
+        .None => ""
+    }
+    (host.program, warning)
+}
+
+/// Whether a diagnostic appended after the start says the program ran past the timeout.
+priv fn run_timed_out(diagnostics: [emela.driver.Diagnostic]) -> bool {
+    for d in diagnostics {
+        if d.message.ends_with("and was stopped") {
+            return true
+        }
+    }
+    false
+}
+
+/// `emela run <path> --target js --out-dir <out>`, run in `cwd`, with stdin closed.
+priv fn run_run(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: emela.driver.Nanos) -> RunOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (program, stderr) = run_js_host()
+    provide { emela.driver.FileSystem.Os, emela.driver.Backend.Js, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Cwd(cwd.clone()), emela.driver.ProgramSettings.Timeout(timeout_ns) } {
+        let input = match run_input(path, false, features) {
+            .Ok(input) => input
+            .Err(outcome) => return RunOutcome { stderr: "$stderr${outcome.stderr}", ..outcome }
+        }
+        let options = emela.driver.RunOptions { out_dir: out.clone(), js_host: program, args: [], output: .Capture }
+        let frontend = emela.driver.Lower.default().with_target(.Js).with_optimize(run_optimize())
+        let code: u64 = 0
+        let reported: u64 = 0
+        let ran = emela.driver.run(input, mut frontend, options) { analysis, command =>
+            stderr.push(run_rendered(analysis.diagnostics, analysis.sources))
+            code = if analysis.has_errors() { 1 } else { 0 }
+            reported = analysis.diagnostics.len()
+            if command is .Some(c) {
+                stderr.push("running `${c.command_line()}`\n")
+            }
+        }
+        match ran.output {
+            // The CLI passes the program's exit code through, truncated to 8 bits.
+            .Some(output) => RunOutcome { status: "exit ${((output.code % 256) + 256) % 256}", stdout: output.stdout.clone(), stderr, program_stderr: output.stderr.clone() }
+            .None => {
+                let rest: Vec<emela.driver.Diagnostic> = ran.analysis.diagnostics.slice(reported, ran.analysis.diagnostics.len())
+                if run_timed_out(rest) {
+                    return RunOutcome { status: "not-comparable the program did not end within the timeout" }
+                }
+                if rest.is_empty() {
+                    run_exit(code, stderr)
+                } else {
+                    stderr.push(run_rendered(rest, ran.analysis.sources))
+                    run_exit(1, stderr)
+                }
+            }
+        }
+    }
+}
+
+/// `emela test <path> --target js --out-dir <out>`, run in `cwd`.
+priv fn run_test(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: emela.driver.Nanos) -> RunOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let (program, stderr) = run_js_host()
+    provide { emela.driver.FileSystem.Os, emela.driver.TestBackend.Js, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Cwd(cwd.clone()), emela.driver.ProgramSettings.Timeout(timeout_ns), std.sys.Stdio.Capture } {
+        let input = match run_input(path, true, features) {
+            .Ok(input) => input
+            .Err(outcome) => return RunOutcome { stderr: "$stderr${outcome.stderr}", ..outcome }
+        }
+        let in_agent = emela.driver.runs_in_agent()
+        let reporter = emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent, stdout_is_terminal: false })
+        let options = emela.driver.TestOptions { out_dir: out.clone(), js_host: program, filter: .None, output: .Capture, reporter, color: false }
+        let frontend = emela.driver.LowerTests.default().with_target(.Js).with_optimize(run_optimize())
+        let code: u64 = 0
+        let reported: u64 = 0
+        let tested = emela.driver.r#test(input, mut frontend, options) { analysis =>
+            stderr.push(run_rendered(analysis.diagnostics, analysis.sources))
+            code = if analysis.has_errors() { 1 } else { 0 }
+            reported = analysis.diagnostics.len()
+        }
+        let stdout = std.sys.Stdio.Capture.stdout_bytes()
+        match tested.report {
+            .Some(report) => RunOutcome { status: "exit ${report.exit_code()}", stdout, stderr, program_stderr: report.stderr.clone() }
+            .None => {
+                let rest: Vec<emela.driver.Diagnostic> = tested.analysis.diagnostics.slice(reported, tested.analysis.diagnostics.len())
+                if run_timed_out(rest) {
+                    return RunOutcome { status: "not-comparable the tests did not end within the timeout" }
+                }
+                if rest.is_empty() {
+                    RunOutcome { status: "exit $code", stdout, stderr }
+                } else {
+                    stderr.push(run_rendered(rest, tested.analysis.sources))
+                    RunOutcome { status: "exit 1", stdout, stderr }
+                }
+            }
+        }
+    }
+}

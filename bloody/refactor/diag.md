@@ -11,3 +11,7 @@
 - `LabelInfo.multiline` and `LineLabel.multi`/`draw_msg` encode three cases (inline, start of a
   multi-line label, end of one) in booleans; an enum would make the arrow-drawing branches read
   as the cases they are.
+- Colour (write.blood): every drawn cell is a character and its colour kept in two parallel
+  variables (`a`/`a_color`, `c`/`c_color`, `tail`/`tail_color`). A `Cell { c: u32, color:
+  Option<Color> }` with a `paint_cell` would halve the branches' assignments and make "plain
+  blank" a constant.

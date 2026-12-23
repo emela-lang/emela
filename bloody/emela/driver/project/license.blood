@@ -1,0 +1,39 @@
+/// The warning for `[pome].license` of the Pome being built (spec `[pome.manifest]`, W2303).
+///
+/// emela.pome reads `license` for every Pome and treats a value that is not an SPDX license
+/// expression as no license. Only the Pome being built reports it, at the value, so the check is
+/// here, where `Pome.toml` can be added to the sources for its position.
+namespace emela.driver
+
+priv const LICENSE_HELP: str = "write an SPDX license expression, combining license identifiers with `AND`, `OR` and `WITH`, as in `MIT OR Apache-2.0`"
+
+/// W2303 for `[pome].license` in `text`, the `Pome.toml` at `path`, when it is not a string or not
+/// an SPDX license expression (the Rust `license::check`). `Pome.toml` is added to `sources` only
+/// then. A file that is not TOML, or whose `[pome]` is not a table, is left to the stages that read
+/// the rest of it.
+pub fn check_license(text: str, path: str, mut sources: SourceDb) -> Option<Diagnostic> {
+    let root = emela.pome.de.parse(text) catch {
+        emela.pome.de.Error { .. } => return .None
+    }
+    let .Some(p) = emela.pome.de.find(root, "pome") else {
+        return .None
+    }
+    let pome = root.entries[p].value
+    if pome.kind != .Table {
+        return .None
+    }
+    let .Some(l) = emela.pome.de.find(pome, "license") else {
+        return .None
+    }
+    let license = pome.entries[l].value
+    let message = if license.kind != .Str {
+        "`[pome].license` is not a string"
+    } else if emela.pome.is_license_expression(license.s) {
+        return .None
+    } else {
+        "`${license.s}` is not an SPDX license expression"
+    }
+    let file = sources.add(path, text)
+    let range = cst.TextRange.new(license.span.start.to_u32(), license.span.end.to_u32())
+    .Some(Diagnostic.warning(message).with_code(emela.driver.code.LICENSE_NOT_AN_EXPRESSION).with_help(LICENSE_HELP).at(.Span(Span.new(file, range))))
+}

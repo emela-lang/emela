@@ -1,0 +1,85 @@
+/// The bundled `Std.FileSystem` and `Std.Path` (spec 15.2) through the `emela test` path. The test
+/// sources are the `.emel` files in `crates/emela-driver/tests/stdlib/file_system/`, read in place
+/// (the Rust `include_str!`), and every test function must pass on JS.
+///
+/// The Rust tests also run them on C when cc starts (the C runtime with its leak check). The C
+/// backend is not ported, so only the JS side runs here.
+namespace emela.driver.tests.stdlib.file_system
+
+/// The directory of the test sources, relative to `bloody/` (where tests run).
+priv const FS_DATA: str = "../crates/emela-driver/tests/stdlib/file_system"
+
+/// A failing test: its name and outcome (the Rust `(target, name, outcome)`, always on JS here).
+@derive(Eq, Show)
+priv struct FsFailure {
+    name: str
+    outcome: emela.driver.TestOutcome
+}
+
+/// Runs the tests of a project with a single `main.emel` on JS, returning the failing tests (the
+/// Rust `failures_on` with `Target::Js`).
+priv fn fs_failures_on(main: str) -> Vec<FsFailure> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-fs")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
+    provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.TestBackend.Js } {
+        let input = emela.driver.Input.resolve("app")?
+        let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+        let frontend = emela.driver.LowerTests.default().with_target(.Js)
+        let tested = emela.driver.r#test(input, mut frontend, options) { _ => () }
+        // The programs still write `use E` as an expression (W4401, deprecated).
+        for d in tested.analysis.diagnostics {
+            if d.code != .Some(emela.driver.code.DEPRECATED_USE) {
+                std.r#test.fail_msg("${d.code ?? "-"} ${d.message}")
+            }
+        }
+        let .Some(report) = tested.report else {
+            std.r#test.fail_msg("the tests did not run")
+            return []
+        }
+        assert !report.results.is_empty()
+        let found: Vec<FsFailure> = []
+        for r in report.results {
+            if !(r.outcome is .Passed) {
+                found.push(FsFailure { name: r.name.clone(), outcome: r.outcome.clone() })
+            }
+        }
+        found
+    }
+}
+
+test "test_file_system_follows_the_rules" {
+    provide { std.sys.Host } {
+        let main = std.sys.Fs.read_text("$FS_DATA/test_file_system.emel")?
+        let found = fs_failures_on(main)?
+        let none: Vec<FsFailure> = []
+        std.r#test.assert_eq("failures", found, none)
+    }
+}
+
+test "system_file_system_on_a_temporary_directory" {
+    provide { std.sys.Host } {
+        // A fresh directory: the tests write into it.
+        let root_dir = std.r#test.TempDir.with_prefix("emela-driver-fs-system")?
+        defer std.r#test.TempDir.close_quiet(move root_dir)
+        let root = root_dir.path()
+        let invalid: Vec<u8> = [0x66, 0xff, 0x6f]
+        std.sys.Fs.write(std.path.join(root, "invalid.bin"), invalid)?
+        std.sys.write_text(std.path.join(root, "bom.txt"), "\u{feff}x")?
+        // Use `/` separators (Std.Path only handles `/`).
+        let root_str = root.replace("\\", "/")
+        let main = std.sys.Fs.read_text("$FS_DATA/system_file_system.emel")?.replace("__ROOT__", root_str)
+        let found = fs_failures_on(main)?
+        let none: Vec<FsFailure> = []
+        std.r#test.assert_eq("failures", found, none)
+    }
+}
+
+test "path_functions" {
+    provide { std.sys.Host } {
+        let main = std.sys.Fs.read_text("$FS_DATA/path.emel")?
+        let found = fs_failures_on(main)?
+        let none: Vec<FsFailure> = []
+        std.r#test.assert_eq("failures", found, none)
+    }
+}

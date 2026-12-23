@@ -13,8 +13,8 @@ files; monomorphization's are `emela.core.mono`; the passes keep their Rust path
 
 ## The public API that `emela-driver`, the backends and the LSP use
 
-- Lowering (what `crates/emela-driver/src/frontend.rs`'s `lower_typed` calls; a copy of the
-  driver's build path is `tests/js_parity/pipeline.blood`):
+- Lowering (what `crates/emela-driver/src/frontend.rs`'s `lower_typed` calls, ported in
+  `emela/driver/frontend.blood`):
   `emela.core.lower(input, roots) -> Result<Lowered, Vec<LowerError>>` and
   `lower_with(input, roots, optimize: bool)`, with
   - `LowerInput { hir, types, modules, sources, entry, tests, paths, shown_paths, bundled_files,
@@ -71,13 +71,6 @@ The Rust unit tests are ported beside their modules (`lib_tests.blood` is `src/t
 parse, resolve, type check and lower from source). Snapshots are read from the Rust crate's
 `.snap` files in place.
 
-`tests/js_parity/` compares the JavaScript of the whole pipeline with the oracle `emela build
---target js`: `js_parity_tests.blood` over a fixed set of 18 programs (the oracle's `main.mjs` in
-`expected/`), and `compare.py` over every program the oracle compiles to JS (the 187 programs of
-`crates/emela-codegen-c/tests/programs/`, `crates/emela-driver/tests/programs/` and `examples/`,
-every output file byte for byte; all identical):
-
-```sh
-python3 emela/core/tests/js_parity/compare.py            # the whole corpus
-python3 emela/core/tests/js_parity/compare.py --update   # rewrite expected/ from the oracle
-```
+The JavaScript of the whole pipeline is compared with the oracle `emela build --target js` by
+the driver, which owns the build path: `emela/driver/oracle/js_parity_tests.blood` (a fixed set)
+and `emela/driver/oracle/run_compare.py` (every program of the repository).

@@ -1,0 +1,253 @@
+/// Diagnostics of emela.resolve: the module tree (file and module names, imports) and name
+/// resolution (`diagnostic/resolve.rs`).
+namespace emela.driver
+
+/// Points to a file by ID if its path is in the source table, otherwise keeps the path.
+pub fn Diagnostic.from_resolve(d: emela.resolve.Diagnostic, sources: SourceDb) -> Diagnostic {
+    let location: Location = match (sources.file_id(d.file), d.range) {
+        (.Some(file), .Some(range)) => .Span(Span.new(file, range))
+        (.Some(file), .None) => .File(file)
+        (.None, _) => .Path(d.file.clone())
+    }
+    let (code, message): (str, str) = match d.kind {
+        .InvalidFileName { name, error } => (emela.driver.code.NOT_A_MODULE_NAME, "file name `$name` cannot be a module name: $error")
+        .InvalidDirName { name, error } => (emela.driver.code.NOT_A_MODULE_NAME, "directory name `$name` cannot be a module name: $error")
+        .ReservedModuleName { name } => (emela.driver.code.RESERVED_MODULE_NAME, "module name `$name` is reserved")
+        // Paths in the message are relative to the base, like the diagnostic's location.
+        .DuplicateModule { name, first } => (emela.driver.code.DUPLICATE_MODULE, "duplicate module `$name` (already defined by `${sources.display_path(first)}`)")
+        .UndefinedModule { name } => {
+            // `Std.Fiber` was removed when tasks replaced fibers (`[task]`).
+            if "$name" == "Std.Fiber" {
+                return Diagnostic.error("undefined module `$name`").with_code(emela.driver.code.UNDEFINED_MODULE).with_help("`Std.Fiber` was replaced by `Std.Task` (`[task]`)").at(location)
+            }
+            (emela.driver.code.UNDEFINED_MODULE, "undefined module `$name`")
+        }
+        .TestOnlyModule { name } => {
+            return Diagnostic.error("`$name` can only be imported under `test/`").with_code(emela.driver.code.TEST_ONLY_MODULE).with_note("the test root and [dev-dependencies] are only for the tests; move the tests that use it under test/ (13.1)").at(location)
+        }
+        .ImportCycle { modules } => {
+            let message = if modules.len() == 1 {
+                "module `${modules[0]}` imports itself"
+            } else {
+                let cycle: Vec<str> = []
+                for m in modules {
+                    cycle.push("$m")
+                }
+                cycle.push("${modules[0]}")
+                "import cycle: ${std.text.join(cycle, " → ")}"
+            }
+            (emela.driver.code.IMPORT_CYCLE, message)
+        }
+        .Io { message } => (emela.driver.code.CANNOT_READ, "cannot read directory: $message")
+        _ => {
+            return resolve_name_resolution(d, location)
+        }
+    }
+    Diagnostic.error(message).with_code(code).at(location)
+}
+
+/// The span of `first` in the file of `location`, when both are known.
+priv fn resolve_first_here(location: Location, first: Option<cst.TextRange>) -> Option<Span> {
+    match (location, first) {
+        (.Span(span), .Some(range)) => .Some(Span.new(span.file, range))
+        _ => .None
+    }
+}
+
+/// `did you mean `s`?` for a suggestion.
+priv fn resolve_did_you_mean(suggestion: Option<str>) -> Option<str> {
+    match suggestion {
+        .Some(s) => .Some("did you mean `$s`?")
+        .None => .None
+    }
+}
+
+/// Name resolution diagnostics (declarations, imports, names in expressions): E2101 to E2109,
+/// W2101 to W2102 (the Rust `from_name_resolution`).
+priv fn resolve_name_resolution(d: emela.resolve.Diagnostic, location: Location) -> Diagnostic {
+    let label: Option<(Span, str)> = .None
+    let help: Option<str> = .None
+    let note: Option<str> = .None
+    let (severity, code, message): (Severity, str, str) = match d.kind {
+        .UndefinedName { name, expected, suggestion } => {
+            help = resolve_did_you_mean(suggestion)
+            (.Error, emela.driver.code.UNDEFINED_NAME, "cannot find ${expected.describe()} `$name` in this scope")
+        }
+        .UndefinedMember { name, owner, owner_kind, suggestion } => {
+            help = resolve_did_you_mean(suggestion)
+            (.Error, emela.driver.code.UNDEFINED_MEMBER, "$owner_kind `$owner` has no `$name`")
+        }
+        .VariantOfHiddenEnum { name, module, enum_name, write, prelude } => {
+            help = .Some(if prelude { "write `$write`" } else { "the enum `$enum_name` has a variant `$name`; write `$write`" })
+            (.Error, emela.driver.code.UNDEFINED_MEMBER, "module `$module` has no `$name`")
+        }
+        .AmbiguousVariant { name, enums, qualifier } => {
+            let prefix: str = match qualifier {
+                .Some(q) => "$q."
+                .None => ""
+            }
+            let forms: Vec<str> = []
+            let quoted: Vec<str> = []
+            for e in enums {
+                forms.push("`$prefix$e.$name`")
+                quoted.push("`$e`")
+            }
+            help = .Some("write ${or_list(forms)}")
+            (.Error, emela.driver.code.AMBIGUOUS_VARIANT, "ambiguous variant `$name`: a variant of ${and_list(quoted)}")
+        }
+        .Duplicate { name, first } => {
+            if resolve_first_here(location, first) is .Some(span) {
+                label = .Some((span, "`$name` is first defined here"))
+            }
+            (.Error, emela.driver.code.DUPLICATE_DEFINITION, "`$name` is defined more than once")
+        }
+        .Private { name, module } => (.Error, emela.driver.code.PRIVATE_ITEM, "`$name` is private to module `$module`")
+        .OpaqueConstruction { name, module } => {
+            help = .Some("`$name` is opaque: use the functions of module `$module` to make one")
+            (.Error, emela.driver.code.OPAQUE_OUTSIDE_MODULE, "cannot construct opaque `$name` outside module `$module`")
+        }
+        .OpaquePattern { name, module } => (.Error, emela.driver.code.OPAQUE_OUTSIDE_MODULE, "cannot match on opaque `$name` outside module `$module`")
+        .WrongKind { name, expected, found } => {
+            if found == "effect" && expected == .ModuleOrTrait {
+                help = .Some("declare an effect alias `x <- $name` and call `x.op(...)`")
+            } else if found == "module" {
+                help = .Some("`$name` is a module: qualify the name (`$name.Name`) or list it in the import (`import ….$name.{Name}`)")
+            }
+            (.Error, emela.driver.code.WRONG_KIND_OF_NAME, "expected ${expected.describe()}, found $found `$name`")
+        }
+        .Ambiguous { name } => (.Error, emela.driver.code.AMBIGUOUS_NAME, "`$name` refers to both a module and a trait")
+        .SelfOutside { self_type } => {
+            let message = if self_type { "`Self` can only be used in traits and impls" } else { "`self` can only be used in handlers, impls, and traits" }
+            (.Error, emela.driver.code.SELF_OUTSIDE, message)
+        }
+        .SelfValueOutside => {
+            help = .Some("inside a handler's `init`, `Self(...)` constructs that handler")
+            (.Error, emela.driver.code.SELF_OUTSIDE, "`Self` can only be used as a value in the `init` of a handler")
+        }
+        .DeprecatedUse { effect, rewrite } => {
+            help = .Some(match rewrite {
+                .Some(.InPlace { alias, op }) => "write `$alias <- $effect` before the statement, and call `$alias.$op` here"
+                .Some(.Binding { alias }) => "write `$alias <- $effect`"
+                .None => "write `x <- $effect`, or $NAMED_ITEM_SUGGESTION"
+            })
+            (.Warning, emela.driver.code.DEPRECATED_USE, "`use $effect` as an expression is deprecated")
+        }
+        .EffectAliasAsValue { name } => {
+            help = .Some("for a fixed value, use $NAMED_ITEM_SUGGESTION")
+            (.Error, emela.driver.code.EFFECT_ALIAS_MISUSE, "`$name` is an effect alias, not a value: only `$name.op(...)` and `$name.op` can be written")
+        }
+        .MemberThroughEffectAlias { alias, effect, member } => {
+            help = .Some("open it through the effect: `x = $effect.$member(...)`")
+            (.Error, emela.driver.code.EFFECT_ALIAS_MISUSE, "handler member `$member` cannot be opened through effect alias `$alias`")
+        }
+        .HandlerNameAsValue { handler, deprecated, update } => {
+            help = .Some(match update {
+                .Some(u) => "write `Self` with every field, as in `$u`"
+                .None => "write `Self` in place of `$handler`"
+            })
+            if deprecated {
+                (.Warning, emela.driver.code.DEPRECATED_HANDLER_NAME_AS_VALUE, "constructing `$handler` by its name is deprecated")
+            } else {
+                (.Error, emela.driver.code.HANDLER_NAME_AS_VALUE, "the value of `$handler` is made with `Self`")
+            }
+        }
+        .HandlerNamePattern { handler, deprecated, field } => {
+            help = .Some("read the fields with `.`, as in `self.$field`")
+            if deprecated {
+                (.Warning, emela.driver.code.DEPRECATED_HANDLER_NAME_PATTERN, "matching `$handler` by its name is deprecated")
+            } else {
+                (.Error, emela.driver.code.HANDLER_NAME_PATTERN, "handler `$handler` cannot be matched by its name")
+            }
+        }
+        .SelfUpdate => {
+            help = .Some("`Self` constructs a handler from its fields only")
+            (.Error, emela.driver.code.INVALID_UPDATE_TARGET, "cannot update `Self` with `..`")
+        }
+        .EffectAsType { name } => {
+            help = .Some("write `use $name` for the type of a capability of `$name`")
+            (.Error, emela.driver.code.EFFECT_AS_TYPE, "effect `$name` cannot be used as a type")
+        }
+        .InvalidUpdateTarget { name, found } => {
+            let updatable = found == "handler" || found == "layer"
+            if !updatable {
+                help = .Some("only a type, an error, or a handler with fields (one constructor) can be updated")
+            }
+            let message = match name {
+                .Some(n) => if updatable { "$found `$n` cannot be updated" } else { "cannot update $found `$n` with `..`" }
+                .None => "cannot update an $found with `..`"
+            }
+            (.Error, emela.driver.code.INVALID_UPDATE_TARGET, message)
+        }
+        .PositionalInUpdate => (.Error, emela.driver.code.POSITIONAL_IN_UPDATE, "fields to update must be named: `field: value`")
+        .IntrinsicOutsideCore => {
+            help = .Some("use `@external` to bind a host function")
+            (.Error, emela.driver.code.INTRINSIC_OUTSIDE_CORE, "`@intrinsic` can only be used in the bundled core library")
+        }
+        .MisplacedIntrinsic => (.Error, emela.driver.code.MISPLACED_INTRINSIC, "`@intrinsic` can only be used on a function without a body")
+        .DuplicateBinding { name, first } => {
+            if resolve_first_here(location, first) is .Some(span) {
+                label = .Some((span, "`$name` is first bound here"))
+            }
+            (.Error, emela.driver.code.DUPLICATE_BINDING, "`$name` is bound more than once in the same pattern")
+        }
+        .ShadowedByTypeParam { name } => (.Warning, emela.driver.code.SHADOWED_BY_TYPE_PARAM, "type parameter `$name` shadows an outer definition")
+        .ShadowsPrelude { name } => (.Warning, emela.driver.code.SHADOWS_PRELUDE, "`$name` shadows the prelude's `$name`")
+        // Without the feature the grammar has no postfix `!` or `?`: the statement was expected to
+        // end before it (E1109, `[intro.experimental]`).
+        .RejoinNotError { name, found } => {
+            note = .Some(OPTION_ERROR_OPERATORS_NOTE)
+            (.Error, emela.driver.code.WRONG_KIND_OF_NAME, "expected an error, found $found `$name`")
+        }
+        .DisabledOperator { op } => {
+            let feature = emela.resolve.OPTION_ERROR_OPERATORS
+            help = .Some("enable it with `$feature = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-$feature`")
+            note = .Some(OPTION_ERROR_OPERATORS_NOTE)
+            (.Error, emela.syntax.DiagnosticCode.ExpectedStatementEnd.as_str(), "postfix `$op` is an experimental operator")
+        }
+        .ImplHead { head } => (.Error, emela.driver.code.IMPL_HEAD, "impl head must be a type with distinct type parameters: `$head`")
+        .TypeAsLoopInit { name, found, param } => {
+            help = .Some(emela.syntax.validation.loop_init_type_help(param))
+            (.Error, emela.driver.code.WRONG_KIND_OF_NAME, "expected constructor, found $found `$name`")
+        }
+        .LoopCallNotTail { name, reason, at } => {
+            let why = match reason {
+                .Operator(op) => "`$op` is applied to its result"
+                .Argument => "its result is an argument of this call"
+                .LoopInit => "its result is an initial value of this loop"
+                .Binding => "its result is bound here"
+                .LaterStatement => "this statement runs after it"
+                .EscapeTarget => "the arms of this `escape` can run after it"
+                .EscapeArm => "it is in an arm of this `escape`"
+                .Divert => "postfix `!` matches on its result"
+                .Rejoin { named } => if named { "it is inside the target of the escape that this `?T?` stands for" } else { "it is inside the target of the escape that this `?` stands for" }
+                .WithBody => "the release of this `with` runs after it"
+                .Lambda => "it is inside this anonymous function"
+                .LocalFn => "it is inside this local function"
+                .Loop(inner) => "it is inside loop `$inner`"
+                .Used => "its result is used here"
+            }
+            if resolve_first_here(location, .Some(at)) is .Some(span) {
+                label = .Some((span, why))
+            }
+            if reason is .Divert | .Rejoin { .. } {
+                note = .Some(OPTION_ERROR_OPERATORS_NOTE)
+            }
+            (.Error, emela.driver.code.LOOP_CALL_NOT_TAIL, "call to `$name` is not in tail position")
+        }
+        .LoopAsValue { name } => (.Error, emela.driver.code.LOOP_AS_VALUE, "loop `$name` can only be called")
+        .FnNamedLikeField { name, ty } => (.Error, emela.driver.code.FN_NAMED_LIKE_FIELD, "function `$name` has the same name as a field of `$ty`")
+        // Module and import graph diagnostics are handled by `from_resolve`.
+        _ => (.Error, "", d.kind.message())
+    }
+    let out = Diagnostic.new(severity, message).with_code(code).at(location)
+    if label is .Some(l) {
+        out = out.with_label(l.0, l.1)
+    }
+    if note is .Some(n) {
+        out = out.with_note(n)
+    }
+    if help is .Some(h) {
+        out = out.with_help(h)
+    }
+    out
+}

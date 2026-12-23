@@ -1,0 +1,151 @@
+/// The dependencies of a project for check, build, run and test, from `Pome.lock` (spec 4.7).
+namespace emela.driver
+
+/// The dependencies of the project at `base` for the build: every Pome of the lock (and of
+/// `[replace]`) with its directory, fetched into the cache if missing and checked against the
+/// lock. The lock is not rewritten; a dependency of `Pome.toml` missing from it is an error. A
+/// fetcher without sources (the language server, with `Transport.Offline`) only finds what is in
+/// the cache.
+///
+/// With `tests` (check, test and the language server), `[dev-dependencies]` and what they bring
+/// in are read too; otherwise the Pomes the lock marks `dev` are not got (spec 4.7).
+///
+/// `Pome.toml`, `Pome.lock` and the manifests of the Pomes are read through
+/// [[emela.driver.FileSystem]]; the cache is the fetcher's, on `std.sys.Fs`.
+pub fn project_dependencies(base: str, fetcher: emela.pome.fetch.Fetcher, tests: bool) -> Dependencies needs { FileSystem, emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { emela.pome.project.PomeError } ensures { d => d.refs_in_range() } {
+    let manifest_file = emela.resolve.path.join(base, PROJECT_FILE)
+    let text = FileSystem.read_to_string(manifest_file) catch {
+        IoError { message } => fail emela.pome.project.PomeError.Io("$manifest_file: $message")
+    }
+    // A project without dependencies needs neither a lock nor a full `[pome]` (it may be empty).
+    let table = emela.pome.de.parse(text) catch {
+        e => fail emela.pome.project.PomeError.Manifest("$manifest_file: ${emela.pome.de.render(text, e)}")
+    }
+    // `[external] allow` is read even without dependencies, to warn about unused entries.
+    let allow_external: Vec<str> = []
+    if pome_entry(table, "external") is .Some(external) && external.kind == .Table && pome_entry(external, "allow") is .Some(allow) && allow.kind == .Array {
+        for v in allow.items {
+            if v.kind == .Str {
+                allow_external.push(v.s.clone())
+            }
+        }
+    }
+    if !(pome_declares(table, "dependencies") || tests && pome_declares(table, "dev-dependencies")) {
+        return Dependencies { manifest: manifest_file, allow_external }
+    }
+    let manifest = emela.pome.Manifest.parse(text) catch {
+        emela.pome.ManifestError { message } => fail emela.pome.project.PomeError.Manifest("$manifest_file: $message")
+    }
+    let lock_file = emela.resolve.path.join(base, emela.pome.LOCK_FILE)
+    let lock_text = FileSystem.read_to_string(lock_file) catch {
+        IoError { .. } => fail emela.pome.project.PomeError.Lock("no ${emela.pome.LOCK_FILE}; run `emela pome install`")
+    }
+    let lock = emela.pome.Lock.parse(lock_text) catch {
+        e => fail emela.pome.project.PomeError.Lock("$e")
+    }
+
+    let builder = PomeBuilder { index: Map.new(), pomes: [] }
+    let project: Vec<DependencyRef> = []
+    let dev: Vec<DependencyRef> = []
+    let entries: Vec<(emela.pome.SourcePath, emela.pome.Requirement, bool)> = []
+    for (path, requirement) in manifest.dependencies {
+        entries.push((path.clone(), requirement.clone(), false))
+    }
+    if tests {
+        for (path, requirement) in manifest.dev_dependencies {
+            entries.push((path.clone(), requirement.clone(), true))
+        }
+    }
+    for (path, requirement, is_dev) in entries {
+        if manifest.replaced(path).is_none() {
+            let locked_ok = match lock.get(path) {
+                .Some(locked) => locked.version >= requirement.version
+                .None => false
+            }
+            if !locked_ok {
+                fail emela.pome.project.PomeError.Lock("`$path` ${requirement.version} is in Pome.toml but not in ${emela.pome.LOCK_FILE}; run `emela pome install`")
+            }
+        }
+        let reference = DependencyRef { pome: pome_index(mut builder, base, manifest, lock, fetcher, path)?, module: requirement.module.clone() }
+        if is_dev {
+            dev.push(reference)
+        } else {
+            project.push(reference)
+        }
+    }
+    Dependencies { pomes: move builder.pomes, project, dev, manifest: manifest_file, allow_external }
+}
+
+/// The value under `key` in the table `t`.
+priv fn pome_entry(t: emela.pome.de.Value, key: str) -> Option<emela.pome.de.Value> {
+    match emela.pome.de.find(t, key) {
+        .Some(i) => .Some(t.entries[i].value.clone())
+        .None => .None
+    }
+}
+
+/// Whether the table `key` of the document is a table with entries.
+priv fn pome_declares(table: emela.pome.de.Value, key: str) -> bool {
+    pome_entry(table, key) is .Some(t) && t.kind == .Table && !t.entries.is_empty()
+}
+
+/// The Pomes found so far, each once (the Rust `Builder`).
+priv struct PomeBuilder {
+    /// By source path.
+    index: Map<str, u64>
+    pomes: Vec<DependencyPome>
+}
+
+/// The index of a Pome, adding it and its dependencies on first sight.
+priv fn pome_index(mut builder: PomeBuilder, base: str, manifest: emela.pome.Manifest, lock: emela.pome.Lock, fetcher: emela.pome.fetch.Fetcher, path: emela.pome.SourcePath) -> u64 needs { FileSystem, emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { emela.pome.project.PomeError } {
+    let key = "$path"
+    if builder.index.lookup(key) is .Some(i) {
+        return i
+    }
+    let dir: str = ""
+    let version: str = ""
+    match manifest.replaced(path) {
+        .Some(replaced) => {
+            dir = emela.resolve.path.join(base, replaced)
+            version = "replace"
+        }
+        .None => {
+            let .Some(locked) = lock.get(path) else {
+                fail emela.pome.project.PomeError.Lock("`$path` is not in ${emela.pome.LOCK_FILE}; run `emela pome install`")
+            }
+            dir = fetcher.ensure(locked) catch {
+                e => fail emela.pome.project.PomeError.Fetch(e)
+            }
+            version = "${locked.version}"
+        }
+    }
+    let file = emela.resolve.path.join(dir, PROJECT_FILE)
+    let text = FileSystem.read_to_string(file) catch {
+        IoError { message } => fail emela.pome.project.PomeError.Io("$file: $message")
+    }
+    let own = emela.pome.Manifest.parse(text) catch {
+        emela.pome.ManifestError { message } => fail emela.pome.project.PomeError.Manifest("$file: $message")
+    }
+    if own.name != path {
+        fail emela.pome.project.PomeError.Manifest("$file: names `${own.name}`, not `$path`")
+    }
+    let i = builder.pomes.len()
+    builder.index.insert(key, i)
+    builder.pomes.push(DependencyPome {
+        name: "$path"
+        dir: dir.clone()
+        last_element: path.last_element()
+        module: own.module.clone()
+        emela: .Some(own.emela.clone())
+        targets: own.targets.clone()
+        version
+        dependencies: []
+        experimental: dependency_features(own.experimental)
+    })
+    let refs: Vec<DependencyRef> = []
+    for (dep, requirement) in own.dependencies {
+        refs.push(DependencyRef { pome: pome_index(mut builder, base, manifest, lock, fetcher, dep)?, module: requirement.module.clone() })
+    }
+    builder.pomes[i].dependencies = refs
+    i
+}

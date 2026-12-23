@@ -1,0 +1,554 @@
+/// The `emela test` stage (spec chapter 13).
+///
+/// Consists of collecting `@test` functions from source ([[emela.driver.collect_tests]]; called
+/// inside the [[emela.driver.Typecheck]] type checker), a frontend lowering to Core IR with the
+/// test functions as roots ([[emela.driver.LowerTests]]), and turning the Core IR test functions
+/// into JS and calling them one by one on the JS host ([[emela.driver.TestBackend]],
+/// [[emela.driver.r#test]]).
+///
+/// The Rust `TestBackend<P>` trait is a service here, as [[emela.driver.Backend]] is: emitting
+/// reads the host files of `@external`. Its program is always [[emela.driver.TestModule]].
+namespace emela.driver
+
+/// The default JS output directory for tests, relative to the project (or to the file's
+/// directory for a single file). Kept apart from the normal build (`target/emela/js`) because the
+/// output differs: it exports the test functions.
+pub const JS_TEST_OUT_DIR: str = "target/emela/test"
+/// The default output directory of the native target for tests (`--target native`,
+/// `[cmd.test.out-dir]`), relative like [[emela.driver.JS_TEST_OUT_DIR]].
+pub const NATIVE_TEST_OUT_DIR: str = "target/emela/test-native"
+/// The default WASM output directory for tests (`--target wasm`), relative like
+/// [[emela.driver.JS_TEST_OUT_DIR]].
+pub const WASM_TEST_OUT_DIR: str = "target/emela/test-wasm"
+
+/// The file name of the test entry module, which node runs.
+pub const JS_TEST_ENTRY_FILE: str = "emela_test.mjs"
+
+pub fn default_test_out_dir(input: Input) -> str {
+    emela.resolve.path.join(input.base, JS_TEST_OUT_DIR)
+}
+
+/// The default output directory of `emela test` for the target.
+pub fn default_test_out_dir_for(input: Input, target: Target) -> str {
+    match target {
+        .Js => emela.resolve.path.join(input.base, JS_TEST_OUT_DIR)
+        .Native => emela.resolve.path.join(input.base, NATIVE_TEST_OUT_DIR)
+        .Wasm => emela.resolve.path.join(input.base, WASM_TEST_OUT_DIR)
+    }
+}
+
+/// A frontend that lowers to Core IR with the test functions as roots, after type checking
+/// ([[emela.driver.Typecheck]]). The default for `emela test`. Lowering is skipped if name
+/// resolution or type checking reported any error.
+pub struct LowerTests {
+    priv typecheck: Typecheck
+    priv target: Target
+    priv optimize: bool
+}
+
+pub fn LowerTests.default() -> LowerTests {
+    LowerTests.new(Typecheck.default())
+}
+
+pub fn LowerTests.new(typecheck: Typecheck) -> LowerTests {
+    LowerTests { typecheck: typecheck.clone(), target: .Js, optimize: true }
+}
+
+/// Checks external functions against `target` (spec 12.1) instead of JS.
+pub fn LowerTests.with_target(move f: LowerTests, target: Target) -> LowerTests {
+    f.target = target
+    f
+}
+
+/// Turns the Core IR optimisation passes on or off (`emela test --no-opt`).
+pub fn LowerTests.with_optimize(move f: LowerTests, optimize: bool) -> LowerTests {
+    f.optimize = optimize
+    f
+}
+
+priv fn lower_tests_check(mut f: LowerTests, analysis: Analysis) -> Checked<TestModule> {
+    let checked = typecheck_check(mut f.typecheck, analysis)
+    let diagnostics = checked.diagnostics
+    let .Some(typed) = checked.program else {
+        return Checked { program: .None, diagnostics }
+    }
+    let .Some(lowered) = lower_typed(analysis, typed, .Tests, f.target, f.optimize, mut diagnostics) else {
+        return Checked { program: .None, diagnostics }
+    }
+    let tests: Vec<TestCase> = []
+    for i in 0..std.num.min(typed.tests.len(), lowered.tests.len()) {
+        tests.push(TestCase { name: typed.tests[i].r#test.display_name.clone(), function: lowered.tests[i] })
+    }
+    Checked { program: .Some(TestModule { module: lowered.module, tests }), diagnostics }
+}
+
+impl Frontend<TestModule> for LowerTests {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed {
+        parse_module(mut s.typecheck.resolve.parse, module, file, source)
+    }
+
+    fn check(mut s: Self, analysis: Analysis, order: [emela.resolve.ModuleId]) -> Checked<TestModule> {
+        lower_tests_check(mut s, analysis)
+    }
+
+    fn core_sources(s: Self) -> Vec<CoreSource> {
+        s.typecheck.resolve.core.clone()
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        .None
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        false
+    }
+}
+
+/// Core IR including test functions. Lowering builds it for tests (the normal build excludes test
+/// functions).
+pub struct TestModule {
+    pub module: emela.core.Module
+    /// In declaration order.
+    pub tests: Vec<TestCase>
+}
+
+/// The Rust `Default`: an empty module without tests.
+pub fn TestModule.default() -> TestModule {
+    TestModule { module: emela.core.Module.new(), tests: [] }
+}
+
+/// `function` must take no arguments.
+@derive(Eq)
+pub struct TestCase {
+    /// The name used for display and filtering ([[emela.driver.TestFn]]'s `display_name`).
+    pub name: str
+    pub function: emela.core.FnId
+}
+
+/// The plug-in point for test emission (JS, or C and WASM once their backends are ported). Called
+/// only when there are no errors.
+pub service TestBackend {
+    /// In declaration order.
+    fn test_names(program: TestModule) -> Vec<str>;
+
+    /// Emits an entry module that calls the `selected` tests (indices into `test_names`,
+    /// ascending) in order, plus the files it reads. `entry` is the entry module (`finish` turns
+    /// it into what runs).
+    fn emit_tests(program: TestModule, selected: Vec<u64>, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>>;
+
+    /// Called after the output is written; returns what runs (see [[emela.driver.Backend]]'s
+    /// `finish`).
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>>;
+
+    /// How what `finish` returned runs.
+    fn runner() -> Runner;
+}
+
+/// Reports, as a diagnostic, that JS emission is unavailable (the Rust `NoJsBackend`).
+pub layer TestBackend.NoJs: TestBackend {
+    fn test_names(program: TestModule) -> Vec<str> {
+        []
+    }
+
+    fn emit_tests(program: TestModule, selected: Vec<u64>, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        .Err([Diagnostic.error("JS output is not implemented yet")])
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        .Ok(entry.clone())
+    }
+
+    fn runner() -> Runner {
+        .Node
+    }
+}
+
+/// The test functions as JS (the Rust `impl TestBackend<TestModule> for CoreJs`).
+pub layer TestBackend.Js: TestBackend needs { std.sys.Fs } {
+    fn test_names(program: TestModule) -> Vec<str> {
+        let names: Vec<str> = []
+        for t in program.tests {
+            names.push(t.name.clone())
+        }
+        names
+    }
+
+    fn emit_tests(program: TestModule, selected: Vec<u64>, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        // Files `@external` points to are copied into the output and imported relatively.
+        let placed = match place(program.module, analysis.host_roots, "js") {
+            .Ok(p) => p
+            .Err(ds) => return .Err(ds)
+        }
+        // Export the selected test functions under their Emela names so the entry module can call
+        // them.
+        let exports: Vec<emela.core.FnId> = []
+        let entries: Vec<emela.codegen_js.TestEntry> = []
+        for i in selected {
+            let t = program.tests[i]
+            exports.push(t.function)
+            entries.push(emela.codegen_js.TestEntry { name: t.name.clone(), export: placed.module.functions[t.function.raw.to_u64()].name.clone() })
+        }
+        let options = emela.codegen_js.Options { runtime: .Import(.None) }
+        let main = emela.codegen_js.emit_test_main("./$JS_ENTRY_FILE", entries)
+        let files: Vec<OutputFile> = [
+            OutputFile.of_text(JS_ENTRY_FILE, emela.codegen_js.emit_module_exporting(placed.module, options, exports)),
+            OutputFile.of_text(emela.codegen_js.RUNTIME_FILE, emela.codegen_js.RUNTIME),
+            OutputFile.of_text(JS_TEST_ENTRY_FILE, main),
+        ]
+        files.append_move(bundled_outputs(placed.module))
+        files.append_move(move placed.files)
+        .Ok(BuildOutput { files, entry: JS_TEST_ENTRY_FILE })
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        .Ok(entry.clone())
+    }
+
+    fn runner() -> Runner {
+        .Node
+    }
+}
+
+/// How `emela test` runs.
+pub struct TestOptions {
+    pub out_dir: str
+    /// The command of the JS host ([[emela.driver.js_host]]).
+    pub js_host: str
+    /// A substring of test names; `.None` runs all.
+    pub filter: Option<str> = .None
+    /// How node's stderr is handled. Stdout is always captured to read results.
+    pub output: Output
+    /// How results are displayed (`[cmd.test.reporter]`).
+    pub reporter: Reporter = .Plain
+    /// Whether [[emela.driver.Reporter.Pretty]] uses color. The caller decides it
+    /// (`[cmd.test.output]`: only when stdout is a terminal and `NO_COLOR` is empty or unset);
+    /// other reporters never do.
+    pub color: bool = false
+}
+
+/// What [[emela.driver.r#test]] leaves: the analysis and the report (the Rust pair).
+pub struct Tested {
+    pub analysis: Analysis
+    /// `.None` if diagnostics had errors or node could not start.
+    pub report: Option<TestReport>
+}
+
+/// The `emela test` stage: checks, writes the tests out as JS, and runs them one by one on the JS
+/// host. Named `test` as in Rust; `test` is a keyword, so it is written `r#test`.
+///
+/// Results are written to [[std.sys.Stdio]]'s standard output as they arrive, in the form of the
+/// options' `reporter` (the Rust `out`). `before_node` is called once after emission and before
+/// node starts (even if checking or emission failed); the CLI prints diagnostics there. The
+/// result's report is `.None` if diagnostics had errors or node could not start. A diagnostic
+/// about failing to start node is appended to the analysis after `before_node`.
+///
+/// Where and for how long node runs comes from [[emela.driver.ProgramSettings]].
+pub fn r#test<F: Frontend<TestModule>>(input: Input, mut frontend: F, options: TestOptions, before_node: Analysis -> ()) -> Tested needs { FileSystem, TestBackend, ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let checked: Analyzed<TestModule> = check(input, mut frontend)
+    let analysis = checked.analysis
+    if TestBackend.runner() == .BuildOnly {
+        analysis.diagnostics.push(build_only_diagnostic("test"))
+        before_node(analysis)
+        return Tested { analysis, report: .None }
+    }
+    let prepared = testing_prepare(mut analysis, checked.program, options)
+    before_node(analysis)
+    let .Some(p) = prepared else {
+        return Tested { analysis, report: .None }
+    }
+    let started: Result<ProgramCommand, Diagnostic> = try testing_command(p.entry, options.js_host)
+    let command = match started {
+        .Ok(c) => c
+        .Err(d) => {
+            analysis.diagnostics.push(d.clone())
+            return Tested { analysis, report: .None }
+        }
+    }
+    let display = TestDisplay.new(options.reporter, options.color)
+    let ran: Result<TestRun, Diagnostic> = try testing_run(command, p.selected, options.output, mut display)
+    match ran {
+        .Ok(run) => {
+            let report = TestReport { results: run.results.clone(), filtered_out: p.filtered_out, stderr: run.stderr.clone() }
+            TestDisplay.finish(move display, report)
+            Tested { analysis, report: .Some(report) }
+        }
+        .Err(d) => {
+            TestDisplay.abandon(move display)
+            analysis.diagnostics.push(d.clone())
+            Tested { analysis, report: .None }
+        }
+    }
+}
+
+/// What [[emela.driver.testing_prepare]] returns (the Rust triple).
+priv struct Prepared {
+    /// The path of what runs.
+    entry: str
+    /// The names of the selected tests.
+    selected: Vec<str>
+    /// The number filtered out.
+    filtered_out: u64
+}
+
+/// Writes the selected tests out. `.None` after adding the reason to `analysis`.
+priv fn testing_prepare(mut analysis: Analysis, checked: Option<TestModule>, options: TestOptions) -> Option<Prepared> needs { TestBackend, std.sys.Fs } {
+    if analysis.has_errors() {
+        return .None
+    }
+    let .Some(program) = checked else {
+        analysis.diagnostics.push(Diagnostic.error("internal error: the type checker returned no program"))
+        return .None
+    }
+    let names = TestBackend.test_names(program)
+    let selected: Vec<u64> = []
+    for i in 0..names.len() {
+        let keep = match options.filter {
+            .Some(filter) => names[i].contains(filter)
+            .None => true
+        }
+        if keep {
+            selected.push(i)
+        }
+    }
+    let output = match TestBackend.emit_tests(program, selected, analysis) {
+        .Ok(output) => output
+        .Err(ds) => {
+            analysis.diagnostics.append_move(move ds)
+            return .None
+        }
+    }
+    let written = write_output(options.out_dir, output) catch {
+        d => {
+            analysis.diagnostics.push(d)
+            return .None
+        }
+    }
+    let entry = match TestBackend.finish(options.out_dir, written) {
+        .Ok(entry) => entry
+        .Err(ds) => {
+            analysis.diagnostics.append_move(move ds)
+            return .None
+        }
+    }
+    let filtered_out = names.len() - selected.len()
+    let selected_names: Vec<str> = []
+    for i in selected {
+        selected_names.push(names[i].clone())
+    }
+    .Some(Prepared { entry, selected: selected_names, filtered_out })
+}
+
+/// The command that runs the tests written out at `entry`: the JS host on the entry module, the
+/// test executable, or wasmtime on the component. E9101 if the JS host or wasmtime is too old.
+/// Failing to start any of them is reported as failing to start the JS host, as in Rust.
+priv fn testing_command(entry: str, js_host: str) -> ProgramCommand needs { TestBackend, ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    match TestBackend.runner() {
+        .BuildOnly => fail build_only_diagnostic("test")
+        .Node => {
+            js_host_check_version(js_host)?
+            ProgramCommand { program: js_host.clone(), args: [entry_for_child(entry)], cwd: ProgramSettings.cwd(), kind: .JsHost }
+        }
+        .Native => ProgramCommand { program: entry_for_child(entry), args: [], cwd: ProgramSettings.cwd(), kind: .JsHost }
+        .Wasmtime => {
+            let wasmtime = wasmtime_program()
+            check_wasmtime_version(wasmtime)?
+            let command = wasmtime_run_command(wasmtime, entry)
+            ProgramCommand { kind: .JsHost, ..command }
+        }
+    }
+}
+
+/// What [[emela.driver.testing_run]] collected: the results and what the program wrote to stderr
+/// (the Rust pair).
+priv struct TestRun {
+    results: Vec<TestResult>
+    stderr: Vec<u8>
+}
+
+/// A result line written by the test runner (`test_runner.mjs`). The C and WASM test programs
+/// write the same lines to stdout, so reading and showing results is shared by every target.
+///
+/// Read as the Rust `serde` derive of `Event` reads it (`tag = "event"`, `rename_all =
+/// "lowercase"`): the tag `event` (`result` or `done`), a required `name` and `outcome` for a
+/// result, `message` empty when absent, `location` `.None` when absent or `null`, other members
+/// ignored, and a member given twice refused.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "event", rename_all: "lowercase")
+pub enum TestEvent {
+    Result {
+        name: str
+        outcome: TestEventOutcome
+        message: str = ""
+        /// The location of a failed assert's defect (`[test.assert]`).
+        location: Option<str>
+    }
+    Done
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum TestEventOutcome {
+    Ok
+    Defect
+    Error
+    Interrupted
+}
+
+/// The event of a result line (the JSON after the prefix), or `.None` when the line is not one.
+pub fn test_event(json: [u8]) -> Option<TestEvent> {
+    let decoded: Result<TestEvent, std.json.Bad> = try std.json.decode_bytes<TestEvent>(json)
+    decoded.ok()
+}
+
+/// What reading the runner's stdout has found so far.
+priv struct TestLines {
+    results: Vec<TestResult>
+    finished: bool
+}
+
+/// One stdout line (with its `\n`, if it has one). What the program wrote without a line ending
+/// (`print` of Stdout) comes before the marker of a result on the same line: it is output, and
+/// the rest is the result.
+priv fn testing_line(line: [u8], mut found: TestLines, mut display: TestDisplay) needs { std.sys.Clock, std.sys.Stdio } {
+    let prefix = std.bytes.of_str(emela.codegen_js.TEST_EVENT_PREFIX)
+    let at: u64 = line.len()
+    if line.len() >= prefix.len() {
+        for i in 0..line.len() - prefix.len() + 1 {
+            if line[i..i + prefix.len()] == prefix.view_of() {
+                at = i
+                break
+            }
+        }
+    }
+    if at > 0 {
+        display.output(line[0..at])
+    }
+    if at == line.len() {
+        return
+    }
+    match test_event(line[at + prefix.len()..]) {
+        .Some(.Result { name, outcome, message, location }) => {
+            let result_outcome: TestOutcome = match outcome {
+                .Ok => .Passed
+                .Defect => .Defect(message.clone())
+                .Error => .Error(message.clone())
+                .Interrupted => .Interrupted
+            }
+            // Only a defect has a location (`[cmd.test.outcome]`).
+            let kept: Option<str> = if outcome == .Defect { location.clone() } else { .None }
+            let result = TestResult { name: name.clone(), outcome: result_outcome, location: kept }
+            display.result(result)
+            found.results.push(result)
+        }
+        .Some(.Done) => found.finished = true
+        .None => display.output(line[at..])
+    }
+}
+
+/// Runs the tests with `command` (node on the entry module, or the test executable; its program
+/// names it in diagnostics), passing results to `display` as they are collected, with the stdout
+/// lines that are not result lines.
+priv fn testing_run(command: ProgramCommand, selected: Vec<str>, output: Output, mut display: TestDisplay) -> TestRun needs { ProgramSettings, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Diagnostic } {
+    let argv: Vec<str> = [command.program.clone()]
+    for a in command.args {
+        argv.push(a.clone())
+    }
+    let cmd = std.sys.argv_command(argv)
+    if command.cwd is .Some(dir) {
+        std.sys.in_dir(mut cmd, dir)
+    }
+    let limit = ProgramSettings.timeout_ns()
+    if limit is .Some(ns) {
+        std.sys.timeout(mut cmd, ns)
+    }
+    let stderr_stream: std.sys.Stream = match output {
+        .Inherit => .Inherit
+        .Capture => .Capture
+    }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: stderr_stream, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch {
+        e => fail js_host_spawn_error(command.program, ChildError.of_io(e))
+    }
+
+    display.start(selected)
+    let found = TestLines { results: [], finished: false }
+    // Stdout is read as it comes, so results show as they arrive; a deadline can stop a child that
+    // writes nothing. A read error other than the deadline ends the reading, as the end does.
+    let pending = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let read: Result<u64, std.sys.IoError> = match limit {
+            .Some(ns) => try child.read_stdout_within(mut chunk, ns)
+            .None => try child.read_stdout_some(mut chunk)
+        }
+        let n: u64 = match read {
+            .Ok(n) => n
+            .Err(e) => {
+                if limit is .Some(ns) && e.kind == .TimedOut {
+                    child.abort()
+                    fail js_host_spawn_error(command.program, ChildError.timed_out(ns))
+                }
+                0
+            }
+        }
+        if n == 0 {
+            break
+        }
+        pending.push_bytes(chunk.view_of())
+        let start: u64 = 0
+        for i in 0..pending.len() {
+            if pending.view_of()[i] == '\n' {
+                testing_line(pending.view_of()[start..i + 1], mut found, mut display)
+                start = i + 1
+            }
+        }
+        if start > 0 {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(pending.view_of()[start..])
+            pending = rest
+        }
+    }
+    if !pending.is_empty() {
+        testing_line(pending.view_of(), mut found, mut display)
+    }
+    let stderr = std.bytes.Bytes.new()
+    if output == .Capture {
+        let read: Result<(), std.sys.IoError> = try read_all_stderr(mut child, mut stderr, limit)
+        if read is .Err(e) {
+            child.abort()
+            fail js_host_spawn_error(command.program, child_failure(e, limit))
+        }
+    }
+    let status: std.sys.Exit = match limit {
+        .None => child.wait() catch {
+            e => fail js_host_spawn_error(command.program, ChildError.of_io(e))
+        }
+        .Some(ns) => {
+            let waited: Result<std.sys.Exit, std.sys.IoError> = try wait_until_exit(mut child, ns)
+            match waited {
+                .Ok(exit) => {
+                    child.close_exit() catch {
+                        e => fail js_host_spawn_error(command.program, ChildError.of_io(e))
+                    }
+                    exit
+                }
+                .Err(e) => {
+                    child.abort()
+                    fail js_host_spawn_error(command.program, child_failure(e, limit))
+                }
+            }
+        }
+    }
+    if !found.finished || found.results.len() < selected.len() {
+        // node exited midway (`process.exit` from an external function, or an output error). The
+        // test that was running fails, and the rest are reported as not run.
+        let code = exit_code(status)
+        if selected.get_view(found.results.len()) is .Some(name) {
+            let result = TestResult { name: name.to_owned(), outcome: .Aborted { code, not_run: selected.len() - found.results.len() - 1 }, location: .None }
+            display.result(result)
+            found.results.push(result)
+        }
+    }
+    TestRun { results: found.results, stderr: stderr.into_vec() }
+}

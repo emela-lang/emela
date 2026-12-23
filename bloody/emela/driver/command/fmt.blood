@@ -1,0 +1,242 @@
+/// `emela fmt`: decides what to format, formats it with `emela.fmt`, and collects syntax
+/// diagnostics.
+///
+/// Targets are decided as in spec 4.1 ([[emela.driver.Input.resolve]]). Writing files is passed in
+/// by the caller.
+///
+/// The Rust `WriteFile` (`&mut dyn FnMut(&Path, &str) -> io::Result<()>`) is the closure parameter
+/// `write: (str, str) -> Result<(), IoError>` of [[emela.driver.fmt_write]]: a closure type
+/// cannot be named or stored, and its `fails` row can only forward a type parameter, so it
+/// returns a `Result` as the Rust closure does. The Rust `fmt(fs, paths, None)` (`--check`) is
+/// [[emela.driver.fmt_check]].
+namespace emela.driver
+
+/// The path passed to read from stdin.
+pub const STDIN_PATH: str = "-"
+/// The path shown in diagnostics for stdin source.
+pub const STDIN_DISPLAY: str = "<stdin>"
+
+@derive(Eq, Show)
+pub struct FmtTarget {
+    pub path: str
+    /// The path shown in diagnostics and listings, relative to the project (or to the file's
+    /// directory for a single file), with `/` between its components on every OS.
+    pub display: str
+}
+
+/// The Rust derived `Ord`: by path (component by component, as `PathBuf` compares), then by
+/// display path.
+priv fn fmt_target_cmp(a: FmtTarget, b: FmtTarget) -> Ordering {
+    match emela.resolve.path.compare(a.path, b.path) {
+        .Equal => a.display.cmp(b.display)
+        other => other
+    }
+}
+
+/// Diagnostics of a file that could not be formatted. Paths are relative to a per-file base, so
+/// each is paired with its own source table.
+pub struct FmtFailure {
+    pub sources: SourceDb
+    pub diagnostics: Vec<Diagnostic>
+}
+
+priv fn fmt_failure(diagnostic: Diagnostic) -> FmtFailure {
+    FmtFailure { sources: SourceDb.new(), diagnostics: [diagnostic.clone()] }
+}
+
+pub struct FmtReport {
+    /// Files whose contents change (display paths). Files that failed to write are excluded.
+    pub changed: Vec<str>
+    pub failures: Vec<FmtFailure>
+}
+
+pub fn FmtReport.has_errors(r: FmtReport) -> bool {
+    for failure in r.failures {
+        for d in failure.diagnostics {
+            if d.is_error() {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Lists all diagnostics and summarizes the counts, like [[emela.driver.render]].
+pub fn FmtReport.render(r: FmtReport, color: bool) -> str {
+    let out = ""
+    let all: Vec<Diagnostic> = []
+    for failure in r.failures {
+        for d in failure.diagnostics {
+            if !all.is_empty() {
+                out.push("\n")
+            }
+            out.push(render_one(d, failure.sources, color))
+            all.push(d.clone())
+        }
+    }
+    if summary(all) is .Some(s) {
+        out.push("\n")
+        out.push(s)
+        out.push("\n")
+    }
+    out
+}
+
+/// The targets [[emela.driver.fmt_targets]] decides and the failures of the paths it could not
+/// resolve (the Rust pair).
+pub struct FmtTargets {
+    pub targets: Vec<FmtTarget>
+    pub failures: Vec<FmtFailure>
+}
+
+/// Decides the `.emel` files to format from the given paths. The failures are for paths that
+/// could not be resolved.
+///
+/// - Files follow the same rules as [[emela.driver.Input.resolve]] (E2006 outside the project's
+///   source root; a single file without `Pome.toml`). A single file formats only itself and does
+///   not follow imports.
+/// - Directories need `Pome.toml` (E2301). The project directory means everything under the
+///   source root, and a directory inside the source root means everything under it. Elsewhere is
+///   E2006.
+pub fn fmt_targets(paths: [str]) -> FmtTargets needs { FileSystem } {
+    let targets: Vec<FmtTarget> = []
+    let failures: Vec<FmtFailure> = []
+    for path in paths {
+        let input = Input.resolve(path) catch {
+            d => {
+                failures.push(fmt_failure(d))
+                continue
+            }
+        }
+        // `Input.resolve` made the path absolute, so this cannot fail.
+        let absolute = FileSystem.absolute(path) ?? path.clone()
+        if FileSystem.is_file(absolute) {
+            targets.push(FmtTarget { display: fmt_display_path(input.base, absolute), path: absolute })
+            continue
+        }
+        let dir = absolute
+        // `Input.resolve` has rejected directories outside the source and test roots, so `dir`
+        // is under one of them or the project directory, which means both (the test root only
+        // if it exists).
+        let tests = emela.resolve.path.join(input.base, TEST_DIR)
+        let walk_from: Vec<str> = if path_starts_with(dir, input.root) || path_starts_with(dir, tests) {
+            [dir.clone()]
+        } else if FileSystem.is_dir(tests) {
+            [input.root.clone(), tests.clone()]
+        } else {
+            [input.root.clone()]
+        }
+        for from in walk_from {
+            let files: Vec<str> = []
+            if fmt_walk(from, mut files) is .Some(error) {
+                failures.push(fmt_failure(Diagnostic.error("cannot read directory: ${error.1}").with_code(emela.driver.code.CANNOT_READ).at(.Path(fmt_display_path(input.base, error.0)))))
+            }
+            for file in files {
+                targets.push(FmtTarget { display: fmt_display_path(input.base, file), path: file.clone() })
+            }
+        }
+    }
+    // The Rust `BTreeSet`: sorted, and overlapping paths count once.
+    targets.sort_by { a, b => fmt_target_cmp(a, b) }
+    let unique: Vec<FmtTarget> = []
+    for t in targets {
+        if unique.is_empty() || unique[unique.len() - 1] != t {
+            unique.push(t.clone())
+        }
+    }
+    FmtTargets { targets: unique, failures }
+}
+
+/// Collects every `.emel` under `dir`, skipping files and directories starting with `.`
+/// (spec 4.1). Files whose names are not valid module names are formatted too, since formatting
+/// ignores names. On a directory that cannot be read, stops and returns it with the error's
+/// text, keeping what was collected before.
+priv fn fmt_walk(dir: str, mut out: Vec<str>) -> Option<(str, str)> needs { FileSystem } {
+    let entries = FileSystem.read_dir(dir) catch {
+        emela.resolve.SourceFsError { message } => return .Some((dir.clone(), message))
+    }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        if entry.name.starts_with(".") {
+            continue
+        }
+        let path = emela.resolve.path.join(dir, entry.name)
+        if entry.is_dir {
+            if fmt_walk(path, mut out) is .Some(error) {
+                return .Some(error)
+            }
+        } else if emela.resolve.path.extension(path) == .Some(emela.resolve.EXTENSION) {
+            out.push(path)
+        }
+    }
+    .None
+}
+
+priv fn fmt_display_path(base: str, path: str) -> str {
+    match emela.resolve.path.strip_prefix(path, base) {
+        .Some(relative) if !relative.is_empty() => emela.resolve.shown_path(relative)
+        _ => emela.resolve.shown_path(path)
+    }
+}
+
+/// `.None` if the contents do not change. `display` is the path shown in diagnostics.
+pub fn format_source(display: str, text: str) -> Option<str> fails { FmtFailure } {
+    let error = match (try emela.fmt.format(text)) {
+        .Ok(formatted) => return if formatted == text { .None } else { .Some(formatted) }
+        .Err(error) => error
+    }
+    let sources = SourceDb.new()
+    let file = sources.add(display, text)
+    let diagnostics: Vec<Diagnostic> = []
+    match error {
+        .Syntax(errors) => {
+            for d in errors {
+                diagnostics.push(Diagnostic.from_syntax(file, d))
+            }
+        }
+        // A formatter bug; leave the input untouched.
+        .Internal(message) => {
+            diagnostics.push(Diagnostic.error("internal error: cannot format this file: $message").at(.File(file)).with_note("the file was left unchanged"))
+        }
+    }
+    fail FmtFailure { sources, diagnostics }
+}
+
+/// Formats the `.emel` files of the given paths, writing each file whose contents change with
+/// `write` (its absolute path and contents). Files with syntax errors are skipped after
+/// collecting their diagnostics. The Rust `fmt` with `Some(write)`.
+pub fn fmt_write(paths: [str], write: (str, str) -> Result<(), IoError>) -> FmtReport needs { FileSystem } {
+    let decided = fmt_targets(paths)
+    let failures = decided.failures
+    let changed: Vec<str> = []
+    for target in decided.targets {
+        let text = FileSystem.read_to_string(target.path) catch {
+            IoError { message } => {
+                failures.push(fmt_failure(Diagnostic.error("cannot read file: $message").with_code(emela.driver.code.CANNOT_READ).at(.Path(target.display.clone()))))
+                continue
+            }
+        }
+        let formatted = format_source(target.display, text) catch {
+            failure => {
+                failures.push(failure)
+                continue
+            }
+        }
+        let .Some(formatted) = formatted else {
+            continue
+        }
+        if write(target.path, formatted) is .Err(error) {
+            failures.push(fmt_failure(Diagnostic.error("cannot write file: ${error.message}").with_code(emela.driver.code.CANNOT_WRITE_OUTPUT).at(.Path(target.display.clone()))))
+            continue
+        }
+        changed.push(target.display.clone())
+    }
+    FmtReport { changed, failures }
+}
+
+/// Formats the `.emel` files of the given paths without writing anything (`--check`): the files
+/// whose contents would change are listed. The Rust `fmt` with `None`, which takes the same
+/// steps as a write that always succeeds.
+pub fn fmt_check(paths: [str]) -> FmtReport needs { FileSystem } {
+    fmt_write(paths) { _, _ => .Ok(()) }
+}

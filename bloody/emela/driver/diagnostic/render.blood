@@ -1,0 +1,190 @@
+/// Renders diagnostics as terminal text, through `diag` (the Rust crate uses ariadne; `diag` writes
+/// what ariadne 0.6 writes, with colour or without).
+namespace emela.driver
+
+/// Lists all diagnostics separated by blank lines, followed by a count summary.
+pub fn render(diagnostics: [Diagnostic], sources: SourceDb, color: bool) -> str {
+    let out = ""
+    let cache = render_sources(sources)
+    for i in 0..diagnostics.len() {
+        if i > 0 {
+            out.push("\n")
+        }
+        out.push(render_with(diagnostics[i], sources, cache, color))
+    }
+    if summary(diagnostics) is .Some(s) {
+        if !diagnostics.is_empty() {
+            out.push("\n")
+        }
+        out.push(s)
+        out.push("\n")
+    }
+    out
+}
+
+/// `2 errors, 1 warning`, singular for one. `.None` if there are neither.
+pub fn summary(diagnostics: [Diagnostic]) -> Option<str> {
+    let errors = error_count(diagnostics)
+    let warnings = diagnostics.len() - errors
+    if errors == 0 && warnings == 0 {
+        return .None
+    }
+    if warnings == 0 {
+        return .Some(summary_count(errors, "error"))
+    }
+    if errors == 0 {
+        return .Some(summary_count(warnings, "warning"))
+    }
+    .Some("${summary_count(errors, "error")}, ${summary_count(warnings, "warning")}")
+}
+
+priv fn summary_count(n: u64, word: str) -> str {
+    if n == 1 { "1 $word" } else { "$n ${word}s" }
+}
+
+/// One diagnostic, with ANSI colour if `color`.
+pub fn render_one(diagnostic: Diagnostic, sources: SourceDb, color: bool) -> str {
+    render_with(diagnostic, sources, render_sources(sources), color)
+}
+
+/// Every file of the table, under its displayed path (ariadne's source cache).
+priv fn render_sources(sources: SourceDb) -> diag.Sources {
+    let cache = diag.Sources.new()
+    for id in sources.ids() {
+        let path: str = sources.file(id).path().to_owned()
+        let text: str = sources.file(id).text().to_owned()
+        cache.add(sources.display_path(path), text)
+    }
+    cache
+}
+
+priv fn render_span(sources: SourceDb, span: Span) -> diag.Span {
+    let file_path: str = sources.file(span.file).path().to_owned()
+    let path = sources.display_path(file_path)
+    diag.Span.new(path, span.range.start.to_u64(), span.range.end.to_u64())
+}
+
+priv fn render_with(diagnostic: Diagnostic, sources: SourceDb, cache: diag.Sources, color: bool) -> str {
+    // The heading follows rustc: `error[E2003]`, or just `error` without a code.
+    let (word, kind_color) = match diagnostic.severity {
+        .Error => ("error", diag.Color.Red)
+        .Warning => ("warning", diag.Color.Yellow)
+    }
+    let heading = match diagnostic.code {
+        .Some(code) => "$word[$code]"
+        .None => word
+    }
+    // A diagnostic without a source range gets just its path after ariadne's heading.
+    let report_span: diag.Span = diag.Span.new("", 0, 0)
+    let path_only: Option<str> = .None
+    match diagnostic.location {
+        .Some(.Span(s)) => {
+            report_span = render_span(sources, s)
+        }
+        .Some(.File(file)) => {
+            report_span = render_span(sources, Span.new(file, cst.TextRange { start: 0, end: 0 }))
+            let file_path: str = sources.file(file).path().to_owned()
+            path_only = .Some(sources.display_path(file_path))
+        }
+        .Some(.Path(path)) => {
+            path_only = .Some(sources.display_path(path))
+        }
+        .None => {}
+    }
+    let report = diag.Report.build(diag.Kind.Custom(heading, kind_color), move report_span).with_config(diag.Config { color, index_type: diag.IndexType.Byte }).with_message(diagnostic.message)
+    // ariadne lays labels out in the given order and splits frames when the position goes back,
+    // so pass them sorted by file and position.
+    let labels: Vec<(Span, Option<str>)> = []
+    // A label with a message at the primary location stands for it.
+    if diagnostic.location is .Some(.Span(primary)) {
+        let covered = for l in diagnostic.labels {
+            if l.span == primary {
+                break true
+            }
+        } else {
+            false
+        }
+        if !covered {
+            labels.push((primary, .None))
+        }
+    }
+    for l in diagnostic.labels {
+        labels.push((l.span, .Some(l.message.clone())))
+    }
+    render_sort_labels(mut labels)
+    for l in labels {
+        let label = diag.Label.new(render_span(sources, l.0))
+        report.add_label(match l.1 {
+            .Some(message) => label.with_message(message).with_color(diag.Color.Blue),
+            // A label without a message is invisible without colour, so it gets an empty message
+            // to get the underline.
+            .None => label.with_message("").with_color(kind_color),
+        })
+    }
+    let out = report.write(cache)
+    if !color {
+        // ariadne 0.6 (and so `diag`) colours a custom heading even with colour off, so strip it.
+        out = render_strip_ansi(out)
+    }
+    if path_only is .Some(path) {
+        out = render_insert_after_first_line(out, "   ─[ $path ]\n")
+    }
+    // ariadne only prints notes inside the source frame, so list them after the frame ourselves.
+    for note in diagnostic.notes {
+        if note.starts_with(HELP_PREFIX) {
+            out.push("   = help: ${note[HELP_PREFIX.len()..]}\n")
+        } else {
+            out.push("   = note: $note\n")
+        }
+    }
+    out
+}
+
+/// A stable sort by (file, start, end), as the Rust `sort_by_key` (an insertion sort: a
+/// diagnostic has few labels).
+priv fn render_sort_labels(mut labels: Vec<(Span, Option<str>)>) {
+    for i in 1..labels.len() {
+        let j = i
+        while j > 0 && render_label_key(labels[j - 1].0) > render_label_key(labels[j].0) {
+            let before = labels[j - 1].clone()
+            labels[j - 1] = labels[j].clone()
+            labels[j] = before
+            j -= 1
+        }
+    }
+}
+
+priv fn render_label_key(s: Span) -> (u32, u32, u32) {
+    (s.file.index(), s.range.start, s.range.end)
+}
+
+/// `text` without the colour codes of the form `ESC [ ... m`.
+priv fn render_strip_ansi(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 0x1b {
+            out.push(text[start..i])
+            // Skip to the `m` that ends the sequence, or to the end.
+            while i < text.len() && text.byte(i) != 'm' {
+                i += 1
+            }
+            i += 1
+            start = std.num.min(i, text.len())
+        } else {
+            i += 1
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..])
+    }
+    out
+}
+
+priv fn render_insert_after_first_line(text: str, insert: str) -> str {
+    match (try text.find("\n")).ok() {
+        .Some(i) => "${text[..i + 1]}$insert${text[i + 1..]}"
+        .None => "$text\n$insert"
+    }
+}

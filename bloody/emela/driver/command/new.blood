@@ -1,0 +1,122 @@
+/// `emela new`: the files of a new Pome (spec 4.7). Writing them is left to the caller.
+namespace emela.driver
+
+/// The Pome `emela new` creates.
+pub struct NewPome {
+    pub dir: str
+    pub files: Vec<NewFile>
+}
+
+pub struct NewFile {
+    /// Relative to [[emela.driver.NewPome]]'s `dir`, with `/` between its components.
+    pub path: str
+    pub contents: str
+}
+
+/// The version of the compiler, written as `emela` in the new `Pome.toml` (the Rust
+/// `env!("CARGO_PKG_VERSION")` of the reference commit).
+priv const NEW_EMELA_VERSION: str = "0.29.2"
+
+priv const NEW_MAIN_EMEL: str = """
+    import Std.Console.{Console, SystemConsole}
+
+    fn main() {
+      with SystemConsole {
+        console <- Console
+        console.print_line("Hello, world!")
+      }
+    }
+
+    """
+
+priv const NEW_LIB_EMEL: str = """
+    ## Adds two numbers.
+    pub fn add(a: Int, b: Int) -> Int {
+      a + b
+    }
+
+    @test
+    fn add_works() {
+      assert add(1, 2) == 3
+    }
+
+    """
+
+/// The files of a new Pome named after `name`: `Pome.toml`, `.gitignore` and `src/main.emel`, or
+/// `src/lib.emel` with `lib`. The Rust free function `new`; a free `new` would take a name every
+/// module of the crate shares here, so it is the constructor of [[emela.driver.NewPome]].
+pub fn NewPome.new(name: str, lib: bool) -> NewPome fails { Diagnostic } {
+    let source = new_source_path(name)
+    let last: str = match source {
+        .Some(path) => {
+            for segment in path.split("/") {
+                if segment.is_empty() {
+                    fail Diagnostic.error("`$path` has an empty segment")
+                }
+            }
+            let segments = path.split("/")
+            segments[segments.len() - 1].clone()
+        }
+        .None => name.clone()
+    }
+    new_check_name(last)?
+    let files: Vec<NewFile> = [
+        NewFile { path: "Pome.toml", contents: new_pome_toml(source, last) },
+        NewFile { path: ".gitignore", contents: "target/\n" },
+    ]
+    if lib {
+        files.push(NewFile { path: "src/lib.emel", contents: NEW_LIB_EMEL })
+    } else {
+        files.push(NewFile { path: "src/main.emel", contents: NEW_MAIN_EMEL })
+    }
+    NewPome { dir: last, files }
+}
+
+/// `Pome.toml` with `name`, `version` and `emela` (spec 4.7). A bare name gets a placeholder
+/// source path and a comment asking to replace it.
+priv fn new_pome_toml(source: Option<str>, last: str) -> str {
+    let name: str = match source {
+        .Some(path) => "name = \"$path\"\n"
+        .None => "# Replace with the source path of your repository (e.g. github.com/alice/$last).\nname = \"github.com/your-name/$last\"\n"
+    }
+    "[pome]\n${name}version = \"0.1.0\"\nemela = \"$NEW_EMELA_VERSION\"\n"
+}
+
+/// The checks only `emela new` makes on the last segment; a hand-written `Pome.toml` may still
+/// use any name.
+priv fn new_check_name(last: str) fails { Diagnostic } {
+    let snake = last.replace("-", "_")
+    let root = emela.resolve.to_type_name(snake) catch {
+        error => fail Diagnostic.error("`$last` cannot be a Pome name: $error").with_help("use lowercase letters, digits, `_` and `-`, starting with a letter")
+    }
+    let core = for module in emela.core.core_sources() {
+        if !module.0.contains(".") && module.0 == root {
+            break true
+        }
+    } else {
+        false
+    }
+    if root == emela.core.STD || core {
+        fail Diagnostic.error("`$last` cannot be a Pome name: its root `$root` is a core or std module")
+    }
+    if snake.starts_with("emela_") {
+        fail Diagnostic.error("`$last` cannot be a Pome name: names starting with `emela-` or `emela_` are reserved")
+    }
+}
+
+/// The source path the input names (spec 4.7), or `.None` for a bare name.
+///
+/// - `hello` (neither `/` nor `:`) is a bare name. The source path is not guessed.
+/// - `github:alice/json-codec` becomes `github.com/alice/json-codec`.
+/// - `https://` in front and `.git` at the end are removed.
+priv fn new_source_path(name: str) -> Option<str> {
+    if !name.contains("/") && !name.contains(":") {
+        return .None
+    }
+    let path = std.text.strip_prefix(name, "https://") ?? name.clone()
+    path = std.text.strip_suffix(path, ".git") ?? path
+    match (try std.text.strip_prefix(path, "github:")).ok() {
+        .Some(rest) => .Some("github.com/$rest")
+        .None => .Some(path)
+    }
+}

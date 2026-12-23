@@ -1,14 +1,45 @@
 /// Reports, labels and how they are drawn.
 namespace diag
 
+/// A terminal colour, as the Rust crate `yansi` 1.0 (which `ariadne` uses) names and writes them.
+@derive(Copy, Eq, Show)
+pub enum Color {
+    /// The terminal's default foreground colour (`ESC[39m`).
+    Primary
+    /// One of the 256 colours of the 8-bit palette (`ESC[38;5;Nm`).
+    Fixed(u8)
+    /// A 24-bit colour (`ESC[38;2;R;G;Bm`).
+    Rgb(u8, u8, u8)
+    Black
+    Red
+    Green
+    Yellow
+    Blue
+    Magenta
+    Cyan
+    White
+    BrightBlack
+    BrightRed
+    BrightGreen
+    BrightYellow
+    BrightBlue
+    BrightMagenta
+    BrightCyan
+    BrightWhite
+}
+
 /// What kind of report this is; it is the first word of the heading.
 @derive(Eq, Show)
 pub enum Kind {
+    /// `Error`, red when colour is on.
     Error
+    /// `Warning`, yellow when colour is on.
     Warning
+    /// `Advice`, colour 147 of the 8-bit palette when colour is on.
     Advice
-    /// A heading of the caller's choosing, such as `error[E0001]`.
-    Custom(str)
+    /// A heading of the caller's choosing, such as `error[E0001]`, in its colour. As in
+    /// `ariadne`, the heading is coloured even when the report's colour is off.
+    Custom(str, Color)
 }
 
 /// The heading word of `k`.
@@ -17,7 +48,7 @@ pub fn Kind.heading(k: Kind) -> str {
         .Error => "Error",
         .Warning => "Warning",
         .Advice => "Advice",
-        .Custom(s) => s.clone(),
+        .Custom(s, _) => s.clone(),
     }
 }
 
@@ -59,6 +90,8 @@ pub struct Config {
     pub underlines: bool = true
     /// Draw an arrowhead where a multi-line label's line meets its span.
     pub multiline_arrows: bool = true
+    /// Colour the frame, the source text, the labels and the heading with ANSI escape sequences.
+    pub color: bool = true
     pub tab_width: u64 = 4
     pub char_set: CharSet = CharSet.Unicode
     pub index_type: IndexType = IndexType.Char
@@ -85,6 +118,9 @@ pub struct Label {
     pub order: i32 = 0
     /// Where spans overlap, the underline of the label with the higher priority wins.
     pub priority: i32 = 0
+    /// The colour of the label's span, underline and arrows. It is dropped when the label is
+    /// added to a report whose colour is off at that moment, as `ariadne` drops it.
+    pub color: Option<Color> = .None
 }
 
 /// A label on `span`, without a message. Traps when the span starts after it ends.
@@ -101,6 +137,11 @@ pub fn Label.with_message(move l: Label, message: str) -> Label {
 /// `l` with the order `order`.
 pub fn Label.with_order(move l: Label, order: i32) -> Label {
     Label { order, ..l }
+}
+
+/// `l` with the colour `color`.
+pub fn Label.with_color(move l: Label, color: Color) -> Label {
+    Label { color: .Some(color), ..l }
 }
 
 /// `l` with the priority `priority`.
@@ -148,10 +189,16 @@ pub fn Report.with_config(move r: Report, config: Config) -> Report {
     Report { config, ..r }
 }
 
-/// `r` with one more label.
+/// `label` as a report with colour `color` keeps it: without its colour when colour is off.
+priv fn label_for(color: bool, move label: Label) -> Label {
+    if color { label } else { Label { color: .None, ..label } }
+}
+
+/// `r` with one more label. Its colour is dropped if `r`'s colour is off now, whatever
+/// configuration `r` gets later.
 pub fn Report.with_label(move r: Report, move label: Label) -> Report {
     let labels = r.labels
-    labels.push(label)
+    labels.push(label_for(r.config.color, move label))
     Report { labels, ..r }
 }
 
@@ -169,9 +216,9 @@ pub fn Report.with_help(move r: Report, help: str) -> Report {
     Report { help: helps, ..r }
 }
 
-/// Adds a label to `r`.
+/// Adds a label to `r`, without its colour if `r`'s colour is off now.
 pub fn Report.add_label(mut r: Report, move label: Label) {
-    r.labels.push(label)
+    r.labels.push(label_for(r.config.color, move label))
 }
 
 /// Adds a note to `r`.

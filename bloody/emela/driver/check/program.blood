@@ -1,0 +1,12 @@
+/// The program a frontend checked: the HIR with the type checking results, which lowering and the
+/// IDE queries read.
+namespace emela.driver
+
+/// Name resolution and type checking results, which lowering reads (see
+/// [[emela.types.ProgramTypes]]).
+pub struct TypedProgram {
+    pub hir: emela.resolve.hir.Program
+    pub types: emela.types.ProgramTypes
+    /// `@test` functions in source, in module order and then declaration order.
+    pub tests: Vec<TestDef>
+}

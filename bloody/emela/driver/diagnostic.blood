@@ -1,0 +1,144 @@
+/// Diagnostics shared by all stages. Lexer, resolver and type checker diagnostics are converted
+/// into these before rendering.
+///
+/// The original diagnostic types stay in their packages; only the conversions live here
+/// (`diagnostic/resolve.blood`, `diagnostic/types.blood`), with the rendering
+/// (`diagnostic/render.blood`) and the codes (`diagnostic/code.blood`, the namespace
+/// `emela.driver.code`).
+namespace emela.driver
+
+/// The prefix of notes that are help.
+pub const HELP_PREFIX: str = "help: "
+
+/// The part of the helps of W4401 and E4404 that suggests a bound item. The help is left out where
+/// a bound item would change meaning ([[emela.types.ProgramTypes]]'s `bound_item_redirects`).
+pub const NAMED_ITEM_SUGGESTION: str = "a named item `with x = H`"
+
+/// The note of the diagnostics of the experimental feature `option-error-operators`
+/// (`[intro.experimental]`).
+pub const OPTION_ERROR_OPERATORS_NOTE: str = "experimental feature `option-error-operators`"
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Severity {
+    Error
+    Warning
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Span {
+    pub file: FileId
+    pub range: cst.TextRange
+}
+
+pub fn Span.new(file: FileId, range: cst.TextRange) -> Span {
+    Span { file, range }
+}
+
+@derive(Eq, Show)
+pub enum Location {
+    Span(Span)
+    /// The whole file (a bad file name, ...).
+    File(FileId)
+    /// A path not in the source table (a directory, a file that could not be read).
+    Path(str)
+}
+
+/// An explanation attached somewhere other than the primary location.
+@derive(Eq, Show)
+pub struct Label {
+    pub span: Span
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub severity: Severity
+    /// The error code ([[emela.driver.code]]); `.None` for stages that do not assign one yet
+    /// (lexing).
+    pub code: Option<str>
+    pub message: str
+    /// `.None` for diagnostics without a location (node not found, ...).
+    pub location: Option<Location>
+    pub labels: Vec<Label>
+    /// Notes starting with [[emela.driver.HELP_PREFIX]] are printed as help (`= help: …`).
+    pub notes: Vec<str>
+}
+
+pub fn Diagnostic.error(message: str) -> Diagnostic {
+    Diagnostic.new(.Error, message)
+}
+
+pub fn Diagnostic.warning(message: str) -> Diagnostic {
+    Diagnostic.new(.Warning, message)
+}
+
+pub fn Diagnostic.new(severity: Severity, message: str) -> Diagnostic {
+    Diagnostic { severity, code: .None, message: message.clone(), location: .None, labels: [], notes: [] }
+}
+
+pub fn Diagnostic.with_code(move d: Diagnostic, code: str) -> Diagnostic {
+    d.code = .Some(code.clone())
+    d
+}
+
+pub fn Diagnostic.at(move d: Diagnostic, location: Location) -> Diagnostic {
+    d.location = .Some(location.clone())
+    d
+}
+
+pub fn Diagnostic.with_span(move d: Diagnostic, span: Span) -> Diagnostic {
+    d.location = .Some(.Span(span))
+    d
+}
+
+pub fn Diagnostic.with_label(move d: Diagnostic, span: Span, message: str) -> Diagnostic {
+    d.labels.push(Label { span, message: message.clone() })
+    d
+}
+
+pub fn Diagnostic.with_note(move d: Diagnostic, note: str) -> Diagnostic {
+    d.notes.push(note.clone())
+    d
+}
+
+/// Marks a diagnostic produced by the experimental feature `name` with the note
+/// ``experimental feature `name` `` (spec `[intro.experimental]`).
+pub fn Diagnostic.from_experimental_feature(move d: Diagnostic, name: str) -> Diagnostic {
+    d.notes.push("experimental feature `$name`")
+    d
+}
+
+/// Printed as `= help: …`. Stored as a note rather than a field of its own, as in Rust.
+pub fn Diagnostic.with_help(move d: Diagnostic, help: str) -> Diagnostic {
+    d.notes.push("$HELP_PREFIX$help")
+    d
+}
+
+pub fn Diagnostic.is_error(d: Diagnostic) -> bool {
+    d.severity == .Error
+}
+
+/// Whether the diagnostic has this code.
+pub fn Diagnostic.has_code(d: Diagnostic, code: str) -> bool {
+    d.code is .Some(c) && c == code
+}
+
+/// The code (E1xxx, or W1xxx for a warning) and English message come from emela.syntax.
+pub fn Diagnostic.from_syntax(file: FileId, diagnostic: emela.syntax.Diagnostic) -> Diagnostic {
+    let severity: Severity = if diagnostic.code.is_warning() { .Warning } else { .Error }
+    let out = Diagnostic.new(severity, diagnostic.message).with_code(diagnostic.code.as_str()).with_span(Span.new(file, diagnostic.range))
+    match diagnostic.help {
+        .Some(help) => out.with_help(help)
+        .None => out
+    }
+}
+
+pub fn error_count(diagnostics: [Diagnostic]) -> u64 {
+    let n: u64 = 0
+    for d in diagnostics {
+        if d.is_error() {
+            n += 1
+        }
+    }
+    n
+}

@@ -1,0 +1,48 @@
+/// Not Rust tests (`src/backend/testing.rs` has none): how a result line of the test runner is
+/// read, the cases the Rust `serde` derive of `Event` decides, so that the derived
+/// [[emela.driver.TestEvent]] keeps reading what the runtimes write.
+namespace emela.driver.backend.testing_tests
+
+priv fn event(json: str) -> Option<emela.driver.TestEvent> {
+    emela.driver.test_event(std.bytes.of_str(json))
+}
+
+priv fn result(name: str, outcome: emela.driver.TestEventOutcome, message: str, location: Option<str>) -> Option<emela.driver.TestEvent> {
+    .Some(.Result { name: name.clone(), outcome, message: message.clone(), location: location.clone() })
+}
+
+test "a_result_line_is_read_by_its_tag" {
+    assert event("{\"event\":\"done\"}\n") == .Some(.Done)
+    assert event("{\"event\":\"result\",\"name\":\"a\",\"outcome\":\"ok\"}\n") == result("a", .Ok, "", .None)
+    // The tag may come anywhere, and members the event does not have are ignored.
+    assert event("{\"name\":\"a\",\"outcome\":\"defect\",\"event\":\"result\",\"message\":\"m\",\"location\":\"f:1\"}") == result("a", .Defect, "m", .Some("f:1"))
+    assert event("{\"event\":\"result\",\"name\":\"a\",\"outcome\":\"interrupted\",\"extra\":[1,{}]}") == result("a", .Interrupted, "", .None)
+    assert event("{\"x\":1,\"event\":\"done\"}") == .Some(.Done)
+    // `location` may be `null`.
+    assert event("{\"event\":\"result\",\"name\":\"a\",\"outcome\":\"error\",\"location\":null}") == result("a", .Error, "", .None)
+    assert event("{\"event\":\"result\",\"name\":\"\\u00e9\\n\",\"outcome\":\"ok\"}") == result("é\n", .Ok, "", .None)
+}
+
+test "a_line_that_is_not_an_event_is_output" {
+    let lines: Vec<str> = [
+        "{\"event\":\"result\",\"name\":\"a\",\"outcome\":\"Ok\"}",
+        "{\"event\":\"result\",\"name\":\"a\",\"outcome\":\"bad\"}",
+        "{\"event\":\"result\",\"outcome\":\"ok\"}",
+        "{\"event\":\"result\",\"name\":\"a\"}",
+        "{\"event\":\"result\",\"name\":\"a\",\"outcome\":\"ok\",\"message\":null}",
+        "{\"event\":\"result\",\"name\":1,\"outcome\":\"ok\"}",
+        "{\"event\":\"result\",\"name\":\"a\",\"outcome\":\"ok\",\"location\":3}",
+        "{\"event\":\"result\",\"name\":\"a\",\"name\":\"b\",\"outcome\":\"ok\"}",
+        "{\"event\":\"done\",\"event\":\"done\"}",
+        "{\"event\":\"Done\"}",
+        "{\"event\":\"other\"}",
+        "{}",
+        "[]",
+        "\"done\"",
+        "not json",
+        "{\"event\":\"done\"} x",
+    ]
+    for line in lines {
+        assert event(line).is_none()
+    }
+}

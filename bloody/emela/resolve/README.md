@@ -121,7 +121,5 @@ blood test emela/resolve
 ```
 
 The 108 Rust tests are ported under their Rust names, the snapshot tests read the crate's
-`.snap` files in place. `oracle/compare.py` compares the diagnostics of the stages up to name
-resolution with the oracle `emela check` over every `.emel` file of the repository and every
-project (see the script's docstring); `oracle/oracle_tests.blood` is its Blood side and does
-nothing unless the script sets its environment.
+`.snap` files in place. The output of `emela check`, name resolution's diagnostics included, is
+compared with the oracle by `emela/driver/oracle/compare.py`.

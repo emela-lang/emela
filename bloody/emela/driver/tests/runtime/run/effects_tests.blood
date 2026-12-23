@@ -1,0 +1,589 @@
+/// Errors, handlers, stateful handlers and suspension through the `emela run` path.
+namespace emela.driver.tests.runtime.run.effects
+
+test "unhandled_error_exits_with_1" {
+    // An error that reaches main prints `error: <the error shown>` and exits with 1 (spec 14.3),
+    // distinct from 101 for a defect.
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("lower-fail", r#"error NotFound(id: Int) derive Show
+error Unauthorized
+
+fn find(id: Int) -> Int fails NotFound | Unauthorized {
+  if id < 0 { fail Unauthorized } else if id == 0 { fail NotFound(id:) } else { id }
+}
+
+fn main() {
+  dbg(find(1))
+  find(0)
+  ()
+}
+"#)?
+        emela.driver.tests.runtime.run.assert_output(output, 1, "", "1\nerror: NotFound(id: 0)\n")
+        let output = emela.driver.tests.runtime.run.run_source("lower-fail-unit", "error Unauthorized\n\nfn main() {\n  fail Unauthorized\n}\n")?
+        emela.driver.tests.runtime.run.assert_output(output, 1, "", "error: Unauthorized\n")
+        let output = emela.driver.tests.runtime.run.run_source("lower-defect", "fn main() {\n  panic(\"boom\")\n}\n")?
+        emela.driver.tests.runtime.run.assert_output(output, emela.driver.DEFECT_EXIT_CODE, "", "defect: boom\n")
+    }
+}
+
+test "errors_are_values_and_escape_recovers" {
+    // Error values are ordinary values, shown by interpolation through Show and by dbg (spec 7.1,
+    // 10.6). An error caught by escape becomes a normal value, and an uncaught one propagates.
+    // Errors inside arms propagate too (spec 7.3, 14.3).
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("lower-escape", r##"error NotFound(id: Int)
+error DbError(message: String)
+error Unavailable(reason: String)
+
+impl NotFound: Show {
+  fn show(self) { "NotFound(id: #{self.id})" }
+}
+
+impl NotFound: Eq {
+  fn eq(self, other) { self.id == other.id }
+}
+
+impl DbError: Show {
+  fn show(self) { "DbError(message: \"#{self.message}\")" }
+}
+
+fn load(id: Int) -> String fails NotFound | DbError {
+  if id < 0 { fail DbError(message: "down") } else if id == 0 { fail NotFound(id:) } else { "user #{id}" }
+}
+
+fn partial(id: Int) {
+  load(id) escape { NotFound(_) -> "guest" }
+}
+
+fn convert(id: Int) -> String fails NotFound | Unavailable {
+  load(id) escape { DbError(message:) -> fail Unavailable(reason: message) }
+}
+
+fn main() {
+  e = NotFound(id: 7)
+  dbg(e)
+  dbg("got #{e} and #{[DbError(message: "x")]}")
+  dbg(e == NotFound(id: 7))
+  dbg(load(1))
+  dbg(load(0) escape { NotFound(id:) -> "none #{id}" })
+  dbg(Some(load(0)) escape { NotFound(_) -> None })
+  dbg(partial(0))
+  dbg(partial(-1) escape { DbError(message:) -> "partial: #{message}" })
+  dbg(convert(-1) escape { Unavailable(reason:) -> "unavailable: #{reason}" })
+  dbg([1, 2] |> List.get(5) |> Option.or_fail(NotFound(id: 5)) escape { NotFound(id:) -> id * 10 })
+  dbg(convert(0))
+  ()
+}
+"##)?
+        emela.driver.tests.runtime.run.assert_output(output, 1, "", r#"NotFound(id: 7)
+"got NotFound(id: 7) and [DbError(message: \"x\")]"
+True
+"user 1"
+"none 0"
+None
+"guest"
+"partial: down"
+"unavailable: down"
+50
+error: NotFound(id: 0)
+"#)
+    }
+}
+
+/// The program of `partial_escape_arms_propagate_unmatched_errors`, ending its `main` with `last`.
+priv fn partial_escape_source(last: str) -> str {
+    "error NotFound(id: Int)
+
+fn find(id: Int) -> Int fails NotFound {
+  fail NotFound(id:)
+}
+
+fn by_value(id: Int) {
+  find(id) escape { NotFound(id: 1) -> 10 }
+}
+
+fn by_guard(id: Int) {
+  find(id) escape { NotFound(id:) where id > 5 -> id * 10 }
+}
+
+fn main() {
+  dbg(by_value(1))
+  dbg(by_guard(6))
+  dbg(by_value(2) escape { NotFound(id:) -> id + 100 })
+  $last
+  ()
+}
+"
+}
+
+test "partial_escape_arms_propagate_unmatched_errors" {
+    // An error missing arms that catch only some values (field values, guards) propagates as an
+    // error, not a defect (spec 7.3). Reaching main gives `error: ...` and exit code 1, with only
+    // the name of an error without Show (spec 14.3).
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("lower-partial-escape-value", partial_escape_source("by_value(2)"))?
+        emela.driver.tests.runtime.run.assert_output(output, 1, "", "10\n60\n102\nerror: NotFound\n")
+        let output = emela.driver.tests.runtime.run.run_source("lower-partial-escape-guard", partial_escape_source("by_guard(3)"))?
+        emela.driver.tests.runtime.run.assert_output(output, 1, "", "10\n60\n102\nerror: NotFound\n")
+    }
+}
+
+test "failing_tail_calls_do_not_grow_stack" {
+    // Fallible self tail calls also become loops (spec 16.3). Calls inside an escape's target are
+    // not in tail position.
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("lower-fail-loop", r#"error Found(at: Int)
+
+fn search(n: Int, target: Int) -> Int fails Found {
+  if n == target { fail Found(at: n) } else if n == 0 { -1 } else { search(n - 1, target) }
+}
+
+fn main() {
+  dbg(search(1000000, 3) escape { Found(at:) -> at })
+  dbg(search(1000000, -5))
+  ()
+}
+"#)?
+        emela.driver.tests.runtime.run.assert_output(output, 0, "", "3\n-1\n")
+    }
+}
+
+test "console_runs_through_handlers" {
+    // The bundled Console is provided by SystemConsole (spec 8.3, 15.2). An `Option.or_fail`
+    // failure goes through as well.
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("console", r##"import Std.Console.{Console, SystemConsole}
+
+error NotFound(id: Int)
+
+fn name(id: Int) -> String fails NotFound {
+  List.get(["alice"], id) |> Option.or_fail(NotFound(id:))
+}
+
+fn main() {
+  with SystemConsole {
+    console = use Console
+    console.print_line(name(0))
+    console.print_line(name(1) escape { NotFound(id:) -> "no #{id}" })
+    (use Console).print_error_line("done")
+  }
+}
+"##)?
+        emela.driver.tests.runtime.run.assert_output(output, 0, "alice\nno 1\n", "done\n")
+    }
+}
+
+test "label_provider_uses_a_handler_of_the_same_with" {
+    // In `with SystemConsole, AuditLog by PrefixConsole`, the Console that PrefixConsole uses is
+    // SystemConsole in the same `with` (`[effect.label]`, issue #679).
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("label-provider-same-with", r##"import Std.Console.{Console, SystemConsole}
+
+effect AuditLog of Console
+
+handler PrefixConsole: Console {
+  fn print_line(text) { (use Console).print_line("[audit] #{text}") }
+  fn print_error_line(text) { (use Console).print_error_line("[audit] #{text}") }
+}
+
+fn main() {
+  with SystemConsole, AuditLog by PrefixConsole {
+    (use AuditLog).print_line("x")
+    (use AuditLog).print_error_line("y")
+  }
+}
+"##)?
+        emela.driver.tests.runtime.run.assert_output(output, 0, "[audit] x\n", "[audit] y\n")
+    }
+}
+
+/// Declarations for end-to-end checks of stateful handlers and layers (spec 8.4, 8.5). `Pool`
+/// prints to `Console` on init and release. `Fragile` panics on release.
+priv const STATEFUL: str = r##"import Std.Console.{Console, SystemConsole}
+import Std.Clock.{Clock, SystemClock}
+
+error DbDown
+
+effect Users {
+  fn find(id: Int) -> String
+}
+
+effect Config {
+  fn db_url() -> String
+}
+
+effect Wait {
+  suspend fn forever() -> ()
+}
+
+handler EnvConfig: Config {
+  fn db_url() { "db://app" }
+}
+
+handler EmptyConfig: Config {
+  fn db_url() { "" }
+}
+
+handler Pool(url: String, opened: Int): Users {
+  init {
+    url = (use Config).db_url()
+    if url == "" { fail DbDown }
+    (use Console).print_line("open #{url}")
+    Self(url:, opened: 1)
+  }
+
+  release {
+    (use Console).print_line("close #{self.url}")
+  }
+
+  fn find(id) { "user #{id} via #{self.url}" }
+}
+
+handler Spare: Users {
+  init {
+    (use Console).print_line("open spare")
+    Self
+  }
+
+  release { (use Console).print_line("close spare") }
+
+  fn find(id) { "spare #{id}" }
+}
+
+handler Fragile: Wait {
+  release { panic("close failed") }
+  suspend fn forever(resume) { resume(()) }
+}
+
+handler Stuck: Wait {
+  suspend fn forever(resume) { () }
+}
+
+layer AppLive {
+  Pool
+  EnvConfig
+}
+"##
+
+priv fn run_stateful(name: str, main: str) -> emela.driver.RunOutput needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    emela.driver.tests.runtime.run.run_source(name, "$STATEFUL\n$main")?
+}
+
+test "stateful_handlers_and_layers_run" {
+    // The layer is expanded; init runs in dependency order (EnvConfig, Pool) and release in
+    // reverse (spec 8.5, 14.2). A handler overridden by a later one (AppLive's Pool) is not
+    // initialized (spec 8.3).
+    provide { std.sys.Host } {
+        let output = run_stateful("stateful", r#"fn main() {
+  with SystemConsole, AppLive {
+    (use Console).print_line((use Users).find(1))
+  }
+  with SystemConsole, AppLive, Spare {
+    (use Console).print_line((use Users).find(2))
+  }
+}
+"#)?
+        emela.driver.tests.runtime.run.assert_output(output, 0, "open db://app\nuser 1 via db://app\nclose db://app\nopen spare\nspare 2\nclose spare\n", "")
+    }
+}
+
+test "failing_init_releases_what_was_initialized" {
+    // If Pool's init fails, the body does not run and only the already initialized Spare is
+    // released (spec 14.2). The `with` ends with that init error.
+    provide { std.sys.Host } {
+        let output = run_stateful("stateful-init-fails", r#"handler SpareFirst: Config {
+  init {
+    (use Console).print_line("open config")
+    Self
+  }
+  release { (use Console).print_line("close config") }
+  fn db_url() { "" }
+}
+
+fn main() {
+  with SystemConsole, SpareFirst, Pool {
+    (use Console).print_line("body")
+  }
+}
+"#)?
+        emela.driver.tests.runtime.run.assert_output(output, 1, "open config\nclose config\n", "error: DbDown\n")
+    }
+}
+
+test "release_defects_follow_the_body" {
+    // If the body is a value, the release defect is the result. The remaining releases still run
+    // (spec 14.4).
+    provide { std.sys.Host } {
+        let output = run_stateful("stateful-release-defect", "fn main() {\n  with SystemConsole, EnvConfig, Pool, Fragile {\n    (use Wait).forever()\n  }\n}\n")?
+        emela.driver.tests.runtime.run.assert_output(output, emela.driver.DEFECT_EXIT_CODE, "open db://app\nclose db://app\n", "defect: close failed\n")
+
+        // If the body is a defect, the first defect is the result and the release defect becomes a
+        // note.
+        let output = run_stateful("stateful-release-note", "fn main() {\n  with SystemConsole, Fragile { panic(\"boom\") }\n}\n")?
+        assert output.code == emela.driver.DEFECT_EXIT_CODE
+        assert emela.driver.tests.runtime.run.text(output.stderr) == "defect: boom\nnote: the release of handler Fragile also failed: close failed\n"
+    }
+}
+
+test "interrupted_main_releases_first" {
+    // A main unwound while suspended also runs the releases of open `with`s from the inside out,
+    // then ends as `interrupted` (spec 14.5). The same holds for a non-suspending main ($sync) and
+    // a main that could be resumed later.
+    provide { std.sys.Host } {
+        let cases: Vec<(str, str)> = [
+            ("stateful-interrupted", "fn main() {\n  with SystemConsole, AppLive, Stuck { (use Wait).forever() }\n}\n"),
+            ("stateful-interrupted-async", "fn main() {\n  with SystemConsole, SystemClock, AppLive, Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n"),
+        ]
+        for case in cases {
+            let output = run_stateful(case.0, case.1)?
+            emela.driver.tests.runtime.run.assert_output(output, emela.driver.INTERRUPTED_EXIT_CODE, "open db://app\nclose db://app\n", "interrupted\n")
+        }
+    }
+}
+
+test "lists_strings_and_int64_run_through_core" {
+    // take, drop, sort_by (stable) and sort; ASCII case changes only A to Z and a to z; Int64's
+    // compare, min, max and abs.
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("core_additions", r##"fn main() {
+  xs = [3, 1, 2]
+  dbg((List.take(xs, 2), List.drop(xs, 2), List.take(xs, -1), List.drop(xs, 5)))
+  none: List[Int] = []
+  dbg((List.last(xs), List.last(none), List.find_index(xs, |x| x == 2)))
+  dbg(List.flat_map(xs, |x| [x, x]))
+  dbg(List.filter_map(xs, |x| if x > 1 { Some(x * 10) } else { None }))
+  dbg(List.enumerate(["a", "b"]))
+  dbg(List.unzip([(1, "a"), (2, "b")]))
+  pairs = [(2, "a"), (1, "b"), (2, "c"), (1, "d")]
+  dbg(List.sort_by(pairs, |a, b| {
+    (x, _) = a
+    (y, _) = b
+    Ord.compare(x, y)
+  }))
+  dbg(List.sort([3, 1, 2, 1]))
+  dbg(List.sort([Some(2), None, Some(1)]))
+  dbg(String.to_ascii_lowercase("Hello, ÄB 東 @[`{"))
+  dbg(String.to_ascii_uppercase("Hello, äb 東 @[`{"))
+  big = Int64.from_int(2147483647) * Int64.from_int(4)
+  one = Int64.from_int(1)
+  dbg((big.compare(one), Int64.min(big, one), Int64.max(big, one), Int64.abs(-big)))
+  ()
+}
+"##)?
+        assert output.code == 0
+        assert emela.driver.tests.runtime.run.text(output.stderr) == r#"([3, 1], [2], [], [])
+(Some(2), None, Some(2))
+[3, 3, 1, 1, 2, 2]
+[30, 20]
+[(0, "a"), (1, "b")]
+([1, 2], ["a", "b"])
+[(1, "b"), (1, "d"), (2, "a"), (2, "c")]
+[1, 1, 2, 3]
+[None, Some(1), Some(2)]
+"hello, Äb 東 @[`{"
+"HELLO, äB 東 @[`{"
+(Greater, 1, 8589934588, 8589934588)
+"#
+    }
+}
+
+test "time_values_run_through_core" {
+    // An Instant can be made from milliseconds since the Unix epoch (spec 15.2).
+    provide { std.sys.Host } {
+        let output = emela.driver.tests.runtime.run.run_source("time", r#"import Std.Console.{Console, SystemConsole}
+import Std.Instant.{Instant}
+import Std.Duration.{Duration}
+
+fn show(o: Ordering) -> String {
+  o match {
+    Less -> "Less"
+    Equal -> "Equal"
+    Greater -> "Greater"
+  }
+}
+
+fn main() {
+  with SystemConsole {
+    c = use Console
+    d = Duration.add(Duration.minutes(2), Duration.seconds(3))
+    c.print_line(Duration.to_string(d))
+    c.print_line(Int64.to_string(Duration.to_seconds(Duration.milliseconds(-1500))))
+    c.print_line(Duration.to_string(Duration.subtract(Duration.hours(1), Duration.minutes(61))))
+    c.print_line(show(Duration.seconds(1).compare(Duration.milliseconds(1000))))
+    c.print_line(if Duration.seconds(1) == Duration.milliseconds(1000) { "eq" } else { "ne" })
+    start = Instant.from_unix_milliseconds(1760238245678)
+    later = start |> Instant.add(Duration.hours(25))
+    c.print_line(Instant.to_string(start))
+    c.print_line(Instant.to_string(later))
+    c.print_line(Duration.to_string(later |> Instant.since(start)))
+    c.print_line(show(start.compare(later)))
+    c.print_line(Int64.to_string(Instant.to_unix_milliseconds(Instant.subtract(start, Duration.milliseconds(678)))))
+    c.print_line(Instant.to_string(Instant.from_unix_milliseconds(0)))
+    c.print_line(Instant.to_string(Instant.from_unix_milliseconds(-1)))
+    c.print_line(Instant.to_string(Instant.from_unix_milliseconds(951782400000)))
+    c.print_line(Instant.to_string(Instant.from_unix_milliseconds(-62198755200000)))
+    c.print_line(Instant.to_string(Instant.from_unix_milliseconds(253402300800000)))
+  }
+}
+"#)?
+        assert emela.driver.tests.runtime.run.text(output.stderr) == ""
+        assert output.code == 0
+        snapshot.check("../crates/emela-driver/tests/runtime/run/snapshots/tests__runtime__run__effects__time_values_run_through_core.snap", emela.driver.tests.runtime.run.text(output.stdout))
+    }
+}
+
+test "suspended_main_waits_for_promises" {
+    // A suspended main waits on the event loop, resumes and finishes.
+    provide { std.sys.Host } {
+        let m = emela.core.Module.new()
+        let resolve = emela.driver.tests.runtime.suspend.resolve(mut m)
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.INT, emela.core.build.builtin_ty(.Dbg, [emela.core.TypeId.INT], [
+            emela.core.build.bin(.Add, .Int, emela.core.build.call_suspends(resolve, [emela.core.build.int(41)]), emela.core.build.int(1)),
+        ]))
+        let output = emela.driver.tests.runtime.run.run_ir("suspend-promise", m)?
+        emela.driver.tests.runtime.run.assert_output(output, 0, "", "42\n")
+    }
+}
+
+test "dropped_resume_interrupts_main" {
+    // A main that ends without a resume gives `interrupted` and exit code 130 (spec 14.5).
+    provide { std.sys.Host } {
+        let m = emela.core.Module.new()
+        let (never, wait) = emela.driver.tests.runtime.suspend.never(mut m)
+        let h = m.local("h", emela.core.Type.Handler(wait))
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.UNIT, .With {
+            binds: [emela.core.WithBind.new(h, emela.core.build.call(never, []))]
+            body: emela.driver.tests.runtime.suspend.forever(wait, h)
+        })
+        let output = emela.driver.tests.runtime.run.run_ir("suspend-interrupted", m)?
+        emela.driver.tests.runtime.run.assert_output(output, emela.driver.INTERRUPTED_EXIT_CODE, "", "interrupted\n")
+    }
+}
+
+test "dropped_main_releases_before_interrupted" {
+    // A main unwound while suspended also runs the releases of open `with`s, then ends as
+    // `interrupted` (spec 14.5).
+    provide { std.sys.Host } {
+        let m = emela.core.Module.new()
+        let (never, wait) = emela.driver.tests.runtime.suspend.never(mut m)
+        let log = emela.driver.tests.runtime.suspend.log(mut m)
+        let h = m.local("h", emela.core.Type.Handler(wait))
+        let r = m.local("r", emela.core.Type.Handler(wait))
+        let pool = emela.driver.tests.runtime.suspend.released(mut m, log, r, "Pool", "released")
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.UNIT, .With {
+            binds: [pool, emela.core.WithBind.new(h, emela.core.build.call(never, []))]
+            body: emela.driver.tests.runtime.suspend.forever(wait, h)
+        })
+        let output = emela.driver.tests.runtime.run.run_ir("release-interrupted", m)?
+        emela.driver.tests.runtime.run.assert_output(output, emela.driver.INTERRUPTED_EXIT_CODE, "released\n", "interrupted\n")
+    }
+}
+
+test "defects_after_resuming_and_in_callbacks" {
+    // A defect after resuming and a defect inside a host callback both end as defects
+    // (spec 7.5).
+    provide { std.sys.Host } {
+        let m = emela.core.Module.new()
+        let resolve = emela.driver.tests.runtime.suspend.resolve(mut m)
+        let x = m.local("_", emela.core.TypeId.INT)
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.NEVER, emela.core.build.let_(
+            x,
+            emela.core.build.call_suspends(resolve, [emela.core.build.int(1)]),
+            emela.core.build.builtin(.Panic, [emela.core.build.string("after")]),
+        ))
+        let output = emela.driver.tests.runtime.run.run_ir("suspend-defect", m)?
+        assert output.code == emela.driver.DEFECT_EXIT_CODE
+        assert emela.driver.tests.runtime.run.text(output.stderr) == "defect: after\n"
+
+        // main stays suspended while a setTimeout callback panics. This is not `interrupted`.
+        let m = emela.core.Module.new()
+        let set_timeout = emela.driver.tests.runtime.suspend.set_timeout(mut m)
+        let (never, wait) = emela.driver.tests.runtime.suspend.never(mut m)
+        let callback = m.fn_type([], emela.core.TypeId.UNIT)
+        let h = m.local("h", emela.core.Type.Handler(wait))
+        let x = m.local("_", emela.core.TypeId.UNIT)
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.UNIT, .With {
+            binds: [emela.core.WithBind.new(h, emela.core.build.call(never, []))]
+            body: emela.core.build.let_(
+                x,
+                emela.core.build.call(set_timeout, [
+                    emela.core.build.lambda([], callback, emela.core.build.builtin(.Panic, [emela.core.build.string("late")])),
+                    emela.core.build.int(0),
+                ]),
+                emela.driver.tests.runtime.suspend.forever(wait, h),
+            )
+        })
+        let output = emela.driver.tests.runtime.run.run_ir("suspend-callback-defect", m)?
+        assert output.code == emela.driver.DEFECT_EXIT_CODE
+        assert emela.driver.tests.runtime.run.text(output.stderr) == "defect: late\n"
+    }
+}
+
+/// Files whose handler member `Open` is a `suspend handler`, and whose init does suspend: it
+/// waits on the clock, which does not resume on the spot.
+priv const SLOW_FILES: str = r##"import Std.Clock.{Clock, SystemClock}
+import Std.Console.{Console, SystemConsole}
+
+effect ReadFile {
+  fn read(max: Int) -> Int
+}
+
+effect Files {
+  suspend handler Open(path: String): ReadFile
+}
+
+handler SlowFiles: Files {
+  handler Open(path: String): ReadFile {
+    init(path: String) {
+      (use Clock).sleep(1)
+      Self(path:)
+    }
+
+    fn read(max) { max * 2 }
+  }
+}
+"##
+
+test "effects_with_a_suspend_handler_member_may_suspend" {
+    // An effect with a `suspend handler` member is not Immediate (`[type.effect-bound]`), so code
+    // whose R has only that effect may suspend: a function with `uses { Files }`, and an init
+    // whose R is `{ Files }` (issue #699).
+    provide { std.sys.Host } {
+        let cases: Vec<(str, str)> = [
+            ("suspend-member-function", r##"fn count() -> Int uses { Files } {
+  with f = Files.Open("a") {
+    f.read(1)
+  }
+}
+
+fn main() {
+  with SystemConsole, SystemClock, SlowFiles {
+    (use Console).print_line("#{count()}")
+  }
+}
+"##),
+            ("suspend-member-init", r##"effect Holder {
+  fn total() -> Int
+}
+
+handler Keeps(inner: use ReadFile): Holder {
+  init {
+    Self(inner: Files.Open("a"))
+  }
+
+  fn total() { self.inner.read(1) }
+}
+
+fn main() {
+  with SystemConsole, SystemClock, SlowFiles, Keeps {
+    (use Console).print_line("#{(use Holder).total()}")
+  }
+}
+"##),
+        ]
+        for case in cases {
+            let output = emela.driver.tests.runtime.run.run_source(case.0, "$SLOW_FILES\n${case.1}")?
+            emela.driver.tests.runtime.run.assert_output(output, 0, "2\n", "")
+        }
+    }
+}

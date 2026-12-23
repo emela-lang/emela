@@ -1,0 +1,80 @@
+/// The Blood side of the comparison of `emela check` with the oracle (`oracle/compare.py`).
+///
+/// It runs only when `EMELA_DRIVER_ORACLE_INPUTS` names a list of inputs (one path per line, as
+/// given to `emela check`) and `EMELA_DRIVER_ORACLE_OUT` a directory to write to. For the input on
+/// line `i` (from 0) it writes `<out>/<i>.txt`: a first line `exit <status>` with the exit status
+/// the CLI would give, followed by what the CLI prints (all of it to stderr), or a first line
+/// `not-comparable <reason>` when the check needs something this harness cannot do yet.
+///
+/// What it does is the CLI's `check` (`crates/emela-cli/src/main.rs`): `Input.resolve` (a failure
+/// is printed alone, exit 1), `with_tests`, no experimental flags, the project's dependencies
+/// (`project_dependencies`, from the Pome cache only; a failure is `error: <e>`, exit 1),
+/// `check` with `Typecheck.default()`, E2302 of `project_target` inserted first, and `render`
+/// without colour; the status is 1 when there is an error.
+namespace emela.driver.oracle.check_tests
+
+test "oracle_check_comparison" {
+    provide { std.sys.Host } {
+        let inputs = std.sys.Env.var("EMELA_DRIVER_ORACLE_INPUTS") ?? ""
+        let out_dir = std.sys.Env.var("EMELA_DRIVER_ORACLE_OUT") ?? ""
+        if inputs.is_empty() || out_dir.is_empty() {
+            assert inputs.is_empty() || out_dir.is_empty()
+            return
+        }
+        let i: u64 = 0
+        for line in std.sys.Fs.read_text(inputs)?.lines() {
+            if line.is_empty() {
+                continue
+            }
+            std.sys.write_text("$out_dir/$i.txt", oracle_check(line))?
+            i += 1
+        }
+        assert true
+    }
+}
+
+/// `emela check <path>`: the exit status line and what is printed.
+priv fn oracle_check(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    provide { emela.driver.FileSystem.Os } {
+        let input = emela.driver.Input.resolve(path) catch {
+            d => return "exit 1\n${emela.driver.render([d], emela.driver.SourceDb.new(), false)}"
+        }
+        input = input.with_tests()
+        if !input.single_file {
+            match oracle_dependencies(input.base) {
+                .Ok(deps) => {
+                    input.dependencies = deps
+                }
+                .Err(.Fetch(e)) => return "not-comparable a dependency is not in the Pome cache (${e.message()})\n"
+                .Err(e) => return "exit 1\nerror: $e\n"
+            }
+        }
+        let frontend = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut frontend)
+        let analysis = out.analysis
+        // `[build].target` is the default target of `check` too (spec 4.7), so an unknown one is
+        // E2302, reported first.
+        let _ = emela.driver.project_target(input) catch {
+            d => {
+                let _ = try analysis.diagnostics.insert(0, d)
+                .None
+            }
+        }
+        let status: u64 = if analysis.has_errors() { 1 } else { 0 }
+        let text = if analysis.diagnostics.is_empty() { "" } else { emela.driver.render(analysis.diagnostics, analysis.sources, false) }
+        "exit $status\n$text"
+    }
+}
+
+/// The project's dependencies as the CLI gets them (`project_dependencies` with `tests`), with
+/// a fetcher that reads only the Pome cache (`run_compare.py` and `compare.py` set
+/// `EMELA_POMEPROXY=off` for the oracle too).
+priv fn oracle_dependencies(base: str) -> Result<emela.driver.Dependencies, emela.pome.project.PomeError> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let config = emela.pome.fetch.Config.from_env(std.sys.Env.var("HOME")) { name => std.sys.Env.var(name) } catch {
+        e => return .Err(.Usage(e.message))
+    }
+    let fetcher = emela.pome.fetch.Fetcher.new(config)
+    provide { emela.pome.fetch.Transport.Offline, emela.pome.fetch.Progress.Silent } {
+        try emela.driver.project_dependencies(base, fetcher, true)
+    }
+}

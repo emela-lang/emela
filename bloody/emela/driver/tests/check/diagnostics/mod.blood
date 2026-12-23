@@ -1,0 +1,22 @@
+/// Collecting and rendering diagnostics (the helpers of `tests/check/diagnostics.rs`). Uncolored
+/// output is snapshotted.
+namespace emela.driver.tests.check.diagnostics
+
+/// The diagnostics of checking `path`, but W4401: most programs here still write `use E` as an
+/// expression (deprecated, `[effect.use]`). [[emela.driver.tests.check.diagnostics.check_files_with_deprecated]]
+/// keeps them. The Rust `unwrap` of the input is a failure of the test here. `P` is the frontend's program; name it at the call
+/// (`check_files<emela.driver.Typecheck, emela.driver.TypedProgram>(..)`) when it is not inferred.
+pub fn check_files<F: emela.driver.Frontend<P>, P>(files: Vec<(str, str)>, path: str, mut frontend: F) -> emela.driver.Analysis fails { emela.driver.Diagnostic } {
+    let analysis = check_files_with_deprecated(files, path, mut frontend)?
+    analysis.diagnostics.retain { d => !d.has_code(emela.driver.code.DEPRECATED_USE) }
+    analysis
+}
+
+pub fn check_files_with_deprecated<F: emela.driver.Frontend<P>, P>(files: Vec<(str, str)>, path: str, mut frontend: F) -> emela.driver.Analysis fails { emela.driver.Diagnostic } {
+    let fs = emela.driver.MemoryFiles.new(files)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve(path)?
+        let out: emela.driver.Analyzed<P> = emela.driver.check(input, mut frontend)
+        out.analysis
+    }
+}

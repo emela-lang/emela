@@ -1,0 +1,134 @@
+/// The state of a command's analysis: the sources, the module table and import graph, and the
+/// diagnostics of every stage so far.
+namespace emela.driver
+
+/// Analysis in progress. Diagnostics from every stage accumulate in stage order.
+pub struct Analysis {
+    pub sources: SourceDb
+    pub modules: emela.resolve.ModuleMap
+    /// Files of read modules. Files that could not be read and, for a single file, modules
+    /// unreachable from the entry are absent.
+    pub files: emela.resolve.ArenaMap<emela.resolve.ModuleId, FileId>
+    pub graph: emela.resolve.ImportGraph
+    /// `.None` if there is no entry or it is not a module.
+    pub entry: Option<emela.resolve.ModuleId>
+    /// Whether the directory input selected a library-only project. Normal build lowering is
+    /// skipped; test lowering still uses `entry` to collect and run the library's tests.
+    pub library_only: bool
+    pub diagnostics: Vec<Diagnostic>
+    /// Where the files `@external` points to are written in the JS output (spec 12.1).
+    pub host_roots: Vec<HostRoot>
+    /// The experimental features of the project: its `[experimental]` and the flags.
+    priv experimental: Features
+    /// The experimental features of each dependency, by its source path.
+    priv dependency_experimental: Map<str, Features>
+}
+
+/// The Rust `Analysis::default()`.
+pub fn Analysis.default() -> Analysis {
+    Analysis {
+        sources: SourceDb.new()
+        modules: emela.resolve.ModuleMap.new()
+        files: emela.resolve.ArenaMap.new()
+        graph: emela.resolve.ImportGraph.new()
+        entry: .None
+        library_only: false
+        diagnostics: []
+        host_roots: []
+        experimental: Features.default()
+        dependency_experimental: Map.new()
+    }
+}
+
+pub fn Analysis.error_count(a: Analysis) -> u64 {
+    emela.driver.error_count(a.diagnostics)
+}
+
+pub fn Analysis.has_errors(a: Analysis) -> bool {
+    a.error_count() > 0
+}
+
+pub fn Analysis.module(a: Analysis, id: emela.resolve.ModuleId) -> emela.resolve.ModuleData {
+    a.modules.data(id)
+}
+
+/// Calls `body` with each module that was read, in the order of the module table, with its file
+/// and its tree from `parses` (the Rust `parse_of`). A module without a file (it could not be
+/// read) or without a tree is skipped. The checks over the syntax of the sources
+/// ([[emela.driver.collect_tests]], [[emela.driver.check_internal]],
+/// [[emela.driver.check_key_tag]], [[emela.driver.check_external_in_dependencies]]) all walk the
+/// modules by this rule; `return` in `body` goes on with the next module.
+pub fn Analysis.for_each_read_module(a: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>, body: (emela.resolve.ModuleId, FileId, emela.syntax.Parse) -> ()) {
+    for module in a.modules.ids() {
+        let .Some(file) = a.files.get(module) else {
+            continue
+        }
+        let .Some(parse) = parses.get_view(module) else {
+            continue
+        }
+        body(module, file, parse)
+    }
+}
+
+/// The bundled modules that were read, as (path of the copy, source), in the order of the module
+/// table. The path is [[emela.driver.bundled_path]] (`[lsp.bundled-source]`).
+pub fn Analysis.bundled_sources(a: Analysis) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for module in a.files.ids() {
+        if !a.modules.is_core(module) {
+            continue
+        }
+        let .Some(file) = a.files.get(module) else {
+            continue
+        }
+        out.push((emela.driver.bundled_path("${a.modules.name(module)}"), a.sources.file(file).text().to_owned()))
+    }
+    out
+}
+
+/// The path of the copy of the file's source, if the file is a bundled module.
+pub fn Analysis.bundled_path(a: Analysis, file: FileId) -> Option<str> {
+    for module in a.files.ids() {
+        if a.files.get(module) == .Some(file) {
+            if a.modules.is_core(module) {
+                return .Some(emela.driver.bundled_path("${a.modules.name(module)}"))
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// The file of the bundled module whose copy is at `path` (relative to the directory of copies),
+/// if there is one.
+pub fn Analysis.bundled_file(a: Analysis, path: str) -> Option<FileId> {
+    for module in a.files.ids() {
+        if a.modules.is_core(module) && emela.driver.bundled_path("${a.modules.name(module)}") == path {
+            return a.files.get(module)
+        }
+    }
+    .None
+}
+
+/// Sets the experimental features of the project: its `[experimental]` and the flags.
+pub fn Analysis.set_experimental(mut a: Analysis, features: Features) {
+    a.experimental = features.clone()
+}
+
+/// Sets the experimental features of each dependency, by its source path.
+pub fn Analysis.set_dependency_experimental(mut a: Analysis, features: Map<str, Features>) {
+    a.dependency_experimental = features.clone()
+}
+
+/// The experimental features enabled for a module: those of the Pome it belongs to
+/// (`[module.pome]`). The flags of the command count only for the project's modules. The bundled
+/// core modules belong to no Pome, and have none.
+pub fn Analysis.experimental(a: Analysis, id: emela.resolve.ModuleId) -> Features {
+    if a.modules.is_core(id) {
+        return Features.default()
+    }
+    match a.modules.package_of(id) {
+        .Some(package) => a.dependency_experimental.lookup(package.name) ?? Features.default()
+        .None => a.experimental.clone()
+    }
+}

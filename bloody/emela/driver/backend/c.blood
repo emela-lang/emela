@@ -1,0 +1,97 @@
+/// The native target (`[target.native]`): the output stage that turns the Core IR into C,
+/// compiles it with the C compiler of the machine and runs the executable.
+///
+/// Only the C compiler's command line is ported so far, which `emela doctor` uses; the backend
+/// itself (`CoreC`, `build_executable`, `run_native`) is not ported yet.
+namespace emela.driver
+
+/// The executable the C compiler makes in the output directory (`[target.native.output]`).
+pub const C_EXECUTABLE: str = "main"
+
+/// The environment variable that names the C compiler; `cc` on PATH otherwise. The whole value
+/// names one program and is not split at whitespace (`[target.native.cc]`).
+pub const CC_ENV: str = "EMELA_CC"
+
+/// The environment variable that holds flags for the C compiler, split at whitespace and passed
+/// after every source file (`[target.native.cc]`).
+pub const CC_ARGS_ENV: str = "EMELA_CC_ARGS"
+
+/// The flags every native build gets, before the sources. `-std=c11`: the C sources of the
+/// project are guaranteed C11 or later (`[target.native.cc]`); a later `-std=` in
+/// `EMELA_CC_ARGS` overrides it. `-fno-strict-aliasing`: the runtime reads static objects through
+/// the type of a heap object. `-pthread`: completions may come from other threads (spec 12.6).
+/// `-I.`: host C files include `"emela.h"` from the output directory.
+pub fn cc_flags() -> Vec<str> {
+    ["-std=c11", "-O2", "-fno-strict-aliasing", "-pthread", "-I."]
+}
+
+/// The C compiler and the flags of `EMELA_CC_ARGS` (`[target.native.cc]`): `EMELA_CC` if it is
+/// not only whitespace, as one program, otherwise `cc`.
+///
+/// Rust has two functions, `cc_command_in(env)` taking the lookup as a closure for the tests and
+/// `cc_command()` reading the process; here the environment is the service [[std.sys.Env]], which
+/// a test provides as `std.sys.Env.Fixed(..)`, so one function does both.
+pub fn cc_command() -> (str, Vec<str>) needs { std.sys.Env } {
+    let program: str = "cc"
+    if std.sys.Env.var(CC_ENV) is .Some(v) && !rsfmt.trim(v).is_empty() {
+        program = v
+    }
+    let args: Vec<str> = match std.sys.Env.var(CC_ARGS_ENV) {
+        .Some(v) => rsfmt.split_whitespace(v)
+        .None => []
+    }
+    (program, args)
+}
+
+/// The command that compiles and links `sources` (relative to `dir`, or absolute) into the
+/// executable `dir/main`, as every native build does (`[target.native.cc]`): the fixed flags,
+/// the sources, the math library, and then `args` (`EMELA_CC_ARGS`), so that they take precedence
+/// and a library given there is linked after the sources that use it. `emela doctor` compiles its
+/// test program with the same command. The child's standard input is `/dev/null` (the runners of
+/// `std.sys` always give it that).
+pub fn cc_invocation(cc: str, args: [str], dir: str, sources: [str]) -> std.sys.Command {
+    let command = std.sys.command(cc)
+    for flag in cc_flags() {
+        command.args.push(flag.clone())
+    }
+    command.args.push("-o")
+    command.args.push(C_EXECUTABLE.clone())
+    for s in sources {
+        command.args.push(s.clone())
+    }
+    command.args.push("-lm")
+    for a in args {
+        command.args.push(a.clone())
+    }
+    command.cwd = dir.clone()
+    command
+}
+
+/// Whether the name of a program contains whitespace (Rust's `char::is_whitespace`).
+priv fn cc_has_whitespace(program: str) -> bool {
+    let at: u64 = 0
+    while at < program.len() {
+        let d = std.text.decode_char(program, at)
+        if rsfmt.is_whitespace(d.c) {
+            return true
+        }
+        at += d.len
+    }
+    false
+}
+
+/// The help of E9101 when the C compiler is not found.
+pub fn cc_missing_help() -> str {
+    "install a C11 compiler and add it to PATH as `cc`, or set $CC_ENV to the compiler"
+}
+
+/// The help of E9101 when the value of `EMELA_CC` contains whitespace (`[target.native.cc]`).
+pub fn cc_args_help() -> str {
+    "$CC_ENV names only the compiler; pass flags in $CC_ARGS_ENV"
+}
+
+/// The help of E9101 for the program `cc`: [[emela.driver.cc_args_help]] when its name contains
+/// whitespace, otherwise [[emela.driver.cc_missing_help]].
+pub fn cc_unavailable_help(cc: str) -> str {
+    if cc_has_whitespace(cc) { cc_args_help() } else { cc_missing_help() }
+}

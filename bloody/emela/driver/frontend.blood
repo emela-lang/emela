@@ -1,0 +1,664 @@
+/// Frontends plugging in emela.syntax's parser, name resolution and type checking.
+namespace emela.driver
+
+/// A frontend up to parsing. Keeps a syntax tree per module and returns the import list. Its
+/// `check` returns `()` without diagnostics.
+pub struct ParseOnly {
+    priv parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>
+}
+
+pub fn ParseOnly.new() -> ParseOnly {
+    ParseOnly { parses: emela.resolve.ArenaMap.new() }
+}
+
+/// `.None` for modules that were not read.
+pub fn ParseOnly.parse_of(f: ParseOnly, module: emela.resolve.ModuleId) -> Option<view emela.syntax.Parse> {
+    f.parses.get_view(module)
+}
+
+/// The trees of the modules that were read (the Rust `parse_of` for every module).
+pub fn ParseOnly.parses(f: ParseOnly) -> view emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse> {
+    f.parses
+}
+
+/// Parses one module, keeping the tree.
+///
+/// The Rust code keeps the trees of the bundled core in a process-wide cache keyed by the text,
+/// since every check reads the whole core; Blood has no mutable globals, so each check parses
+/// the core again.
+priv fn parse_module(mut f: ParseOnly, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed {
+    let text: str = source.text().to_owned()
+    let parse = emela.syntax.parse(text)
+    let diagnostics: Vec<Diagnostic> = []
+    for d in parse.diagnostics() {
+        diagnostics.push(Diagnostic.from_syntax(file, d))
+    }
+    for d in parse.warnings() {
+        diagnostics.push(Diagnostic.from_syntax(file, d))
+    }
+    let found = frontend_imports(parse)
+    f.parses.insert(module, move parse)
+    Parsed { imports: found, diagnostics }
+}
+
+impl Frontend<()> for ParseOnly {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed {
+        parse_module(mut s, module, file, source)
+    }
+
+    fn check(mut s: Self, analysis: Analysis, order: [emela.resolve.ModuleId]) -> Checked<()> {
+        Checked { program: .Some(()), diagnostics: [] }
+    }
+
+    fn core_sources(s: Self) -> Vec<CoreSource> {
+        []
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        .None
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        false
+    }
+}
+
+/// A frontend that resolves names after parsing ([[emela.driver.ParseOnly]]) and returns the
+/// resolver's output (HIR) as the program.
+///
+/// Builtin modules (`String`, `List`, ...) come from `builtins` (the Rust type parameter `B`).
+pub struct Resolve {
+    priv parse: ParseOnly
+    priv builtins: emela.resolve.BuiltinTable
+    priv core: Vec<CoreSource>
+}
+
+/// Reads the bundled core sources (`emela_core::core_sources()`). The compiler's default.
+pub fn Resolve.default() -> Resolve {
+    Resolve.new(emela.resolve.no_builtins()).with_core(CoreSource.bundled())
+}
+
+pub fn Resolve.new(builtins: emela.resolve.BuiltinTable) -> Resolve {
+    Resolve { parse: ParseOnly.new(), builtins: builtins.clone(), core: [] }
+}
+
+/// `.None` for modules that were not read.
+pub fn Resolve.parse_of(f: Resolve, module: emela.resolve.ModuleId) -> Option<view emela.syntax.Parse> {
+    f.parse.parses.get_view(module)
+}
+
+/// Passes the bundled core sources (the frontend's `core_sources`).
+pub fn Resolve.with_core(move f: Resolve, core: Vec<CoreSource>) -> Resolve {
+    f.core = core.clone()
+    f
+}
+
+/// Name resolution over the trees read so far (the Rust `Resolve::check`).
+priv fn resolve_check(f: Resolve, analysis: Analysis) -> Checked<emela.resolve.hir.Program> {
+    // Modules not read (unreachable from the entry of a single file) count as empty.
+    let resolved = emela.resolve.resolve(analysis.modules, f.parse.parses, f.builtins)
+    let diagnostics: Vec<Diagnostic> = []
+    for d in resolved.diagnostics {
+        diagnostics.push(Diagnostic.from_resolve(d, analysis.sources))
+    }
+    Checked { program: .Some(resolved.program), diagnostics }
+}
+
+impl Frontend<emela.resolve.hir.Program> for Resolve {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed {
+        parse_module(mut s.parse, module, file, source)
+    }
+
+    fn check(mut s: Self, analysis: Analysis, order: [emela.resolve.ModuleId]) -> Checked<emela.resolve.hir.Program> {
+        resolve_check(s, analysis)
+    }
+
+    fn core_sources(s: Self) -> Vec<CoreSource> {
+        s.core.clone()
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        .None
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        false
+    }
+}
+
+/// Turns the tree's imports into pairs of module name and path range.
+///
+/// Both `import A.B` and `import A.B.{x, Y}` name the module `A.B`. Unreadable imports are skipped
+/// (a syntax diagnostic has been reported): one that contains an ERROR, whose `.{` is unclosed, or
+/// with something left right after the statement (the `.` of `import A.` becomes an ERROR outside
+/// the statement).
+pub fn frontend_imports(parse: emela.syntax.Parse) -> Vec<emela.resolve.Import> {
+    let t = parse.tree
+    let out: Vec<emela.resolve.Import> = []
+    for import in parse.source_file().imports(t) {
+        let node = import.syntax
+        let broken = false
+        for n in node.descendants(t) {
+            if n.kind(t) == .Error {
+                broken = true
+            }
+        }
+        if emela.syntax.ast.child_of_kind(node, t, .ImportList) is .Some(list) {
+            let closed = false
+            for e in list.children_with_tokens(t) {
+                if e.kind(t) == .RBrace {
+                    closed = true
+                }
+            }
+            if !closed {
+                broken = true
+            }
+        }
+        let next = node.next_sibling_or_token(t)
+        while next is .Some(e) && e.kind(t).is_trivia() {
+            next = e.next_sibling_or_token(t)
+        }
+        if next is .Some(e) && e.kind(t) == .Error {
+            broken = true
+        }
+        if broken {
+            continue
+        }
+        let .Some(path) = import.path(t) else {
+            continue
+        }
+        let segments: Vec<str> = []
+        for s in path.segments(t) {
+            segments.push(s.text(t).to_owned())
+        }
+        out.push(emela.resolve.Import { path: emela.resolve.ModuleName.new(segments), range: path.syntax.text_range(t) })
+    }
+    out
+}
+
+/// A frontend that type-checks after name resolution ([[emela.driver.Resolve]]). The default for
+/// `emela check` and others.
+///
+/// Type checking runs even with resolution errors (inference treats unresolved names as
+/// `Ty.Error` and does not pile up errors). The program pairs the HIR with the type checking
+/// results.
+pub struct Typecheck {
+    priv resolve: Resolve
+    /// Whether the entry module had a `main` fn in the last `check`. `.None` without an entry or
+    /// HIR.
+    priv entry_main: Option<bool>
+    /// Whether the last `check` found `@entry(Http.serve)` in the entry module
+    /// (`[lib.http-service]`).
+    priv http_service: bool
+}
+
+pub fn Typecheck.default() -> Typecheck {
+    Typecheck.new(Resolve.default())
+}
+
+pub fn Typecheck.new(resolve: Resolve) -> Typecheck {
+    Typecheck { resolve: resolve.clone(), entry_main: .None, http_service: false }
+}
+
+/// `.None` for modules that were not read.
+pub fn Typecheck.parse_of(f: Typecheck, module: emela.resolve.ModuleId) -> Option<view emela.syntax.Parse> {
+    f.resolve.parse.parses.get_view(module)
+}
+
+/// The trees of the modules that were read.
+pub fn Typecheck.parses(f: Typecheck) -> view emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse> {
+    f.resolve.parse.parses
+}
+
+/// Name resolution, the checks of the driver's own and type checking (the Rust
+/// `Typecheck::check`).
+priv fn typecheck_check(mut f: Typecheck, analysis: Analysis) -> Checked<TypedProgram> {
+    f.entry_main = .None
+    f.http_service = false
+    let resolved = resolve_check(f.resolve, analysis)
+    let .Some(hir) = resolved.program else {
+        return Checked { program: .None, diagnostics: resolved.diagnostics }
+    }
+    let parses = f.resolve.parse.parses
+    let diagnostics = resolved.diagnostics
+    // `@test` errors (E2203) and test function reference errors (E2204) are checked here too, so
+    // `check` and the LSP report them.
+    let collected = collect_tests(analysis, parses)
+    let test_diagnostics = collected.diagnostics
+    let tested = resolve_tests(analysis, hir, collected.tests)
+    let tests = tested.tests
+    test_diagnostics.append_move(move tested.diagnostics)
+    // Placement of `@internal` (E2206) and references from outside core (E2205).
+    test_diagnostics.append_move(check_internal(analysis, hir, parses))
+    // Placement and arguments of `@key` and `@tag` (E3310), and repeated keys and tags (E3309).
+    test_diagnostics.append_move(check_key_tag(analysis, parses))
+    test_diagnostics.append_move(check_external_in_dependencies(analysis, parses))
+    // The R of main and test functions must be empty (spec 8.3, 13.3). A library's fn named
+    // `main` is an ordinary function, not an executable boundary.
+    let main: Option<emela.resolve.hir.DefId> = .None
+    if analysis.entry is .Some(entry) && !analysis.library_only {
+        if frontend_entry_main(hir, entry) is .Some(def) {
+            // A `@test fn main` is a test, not the entry's main.
+            let is_test = for t in tests {
+                if t.def == def {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !is_test {
+                main = .Some(def)
+            }
+        }
+    }
+    if analysis.entry.is_some() {
+        f.entry_main = .Some(main.is_some())
+    }
+    let test_defs: Vec<emela.resolve.hir.DefId> = []
+    for t in tests {
+        test_defs.push(t.def)
+    }
+    // A library-only build produces no `main.mjs`, so its launcher names cannot collide with an
+    // export.
+    let options_entry: Option<emela.resolve.ModuleId> = if analysis.library_only { .None } else { analysis.entry }
+    let options = emela.types.CheckOptions { entry: options_entry, main, tests: test_defs }
+    // The exports `@entry` makes are fns that type checking infers (`[ext.entry]`).
+    let export_diagnostics = emela.types.add_entry_exports(mut hir, analysis.entry)
+    f.http_service = emela.types.is_http_service(hir)
+    let types = emela.types.check_program_with(hir, options)
+    types.diags.append_move(move export_diagnostics)
+    drop_bound_item_helps(mut diagnostics, types, analysis)
+    // Inference proceeds in call order, so sort by file and position like name resolution.
+    let type_diagnostics: Vec<Diagnostic> = []
+    for d in types.diags {
+        type_diagnostics.push(typecheck_diagnostic(d, types, analysis, parses))
+    }
+    type_diagnostics.append_move(move test_diagnostics)
+    type_diagnostics.append_move(incomplete_impl_diagnostics(hir, analysis, parses))
+    sort_by_location(mut type_diagnostics)
+    diagnostics.append_move(move type_diagnostics)
+    Checked { program: .Some(TypedProgram { hir, types, tests }), diagnostics }
+}
+
+/// A type diagnostic in the driver's words, with what the syntax tree adds: the help of E1112 at
+/// an anonymous function that starts a line with `||`, the help of a postfix `?` that binds more
+/// tightly than a comparison, and the note and help of a `match` on the right operand of `&&` or
+/// `||`.
+priv fn typecheck_diagnostic(d: emela.types.Diagnostic, types: emela.types.ProgramTypes, analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Diagnostic {
+    let out = Diagnostic.from_type(d, types.ty_table.cons, analysis.files)
+    let .Some(s) = d.span else {
+        return out
+    }
+    let .Some(parse) = parses.get_view(s.module) else {
+        return out
+    }
+    let mismatch = out.has_code(emela.driver.code.TYPE_MISMATCH)
+    if mismatch && last_lambda_after_or_line(parse, s.range) {
+        return out.with_help(emela.syntax.rewrite.OR_AT_LINE_START_HELP)
+    }
+    if mismatch && rejoin_comparison_help(parse, s.range) is .Some(help) {
+        return out.with_note(OPTION_ERROR_OPERATORS_NOTE).with_help(help)
+    }
+    if d.kind is .MatchOnLogical(m) {
+        return with_match_on_logical(move out, parse, m.op, m.scrutinee, s)
+    }
+    out
+}
+
+/// Sorts by file and position (`.None` first), keeping the order of equal keys (the Rust
+/// `sort_by_key`, which is stable).
+priv fn sort_by_location(mut diagnostics: Vec<Diagnostic>) {
+    // An insertion sort keeps equal keys in order whatever `sort_by` guarantees.
+    let sorted: Vec<Diagnostic> = []
+    let all = std.mem.take(mut diagnostics)
+    for d in move all {
+        let key = location_key(d)
+        let at = sorted.len()
+        while at > 0 && location_key(sorted[at - 1]) > key {
+            at -= 1
+        }
+        // `at <= sorted.len()`, so the insert cannot fail.
+        sorted.insert(at, move d) ?? ()
+    }
+    diagnostics = sorted
+}
+
+/// `(file + 1, start)`, with `(0, 0)` for a diagnostic without a source range (the Rust
+/// `(Option<FileId>, TextSize)`, where `None` sorts first).
+priv fn location_key(d: Diagnostic) -> (u64, u64) {
+    match d.location {
+        .Some(.Span(span)) => (span.file.index().to_u64() + 1, span.range.start.to_u64())
+        _ => (0, 0)
+    }
+}
+
+impl Frontend<TypedProgram> for Typecheck {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed {
+        parse_module(mut s.resolve.parse, module, file, source)
+    }
+
+    fn check(mut s: Self, analysis: Analysis, order: [emela.resolve.ModuleId]) -> Checked<TypedProgram> {
+        typecheck_check(mut s, analysis)
+    }
+
+    fn core_sources(s: Self) -> Vec<CoreSource> {
+        s.resolve.core.clone()
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        s.entry_main
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        s.http_service
+    }
+}
+
+/// A frontend that lowers to Core IR after type checking ([[emela.driver.Typecheck]]). The default
+/// for `emela build` and `run`.
+///
+/// Lowering is skipped if any stage (lexing, parsing, imports, name resolution, type checking)
+/// reported an error (lowering assumes an error-free program), or for library-only directory
+/// inputs (build is only a check). Only fns reachable from the fns the entry module exports are
+/// lowered. Every target receives monomorphized Core.
+pub struct Lower {
+    priv typecheck: Typecheck
+    priv target: Target
+    priv optimize: bool
+}
+
+pub fn Lower.default() -> Lower {
+    Lower.new(Typecheck.default())
+}
+
+pub fn Lower.new(typecheck: Typecheck) -> Lower {
+    Lower { typecheck: typecheck.clone(), target: .Js, optimize: true }
+}
+
+/// Selects the build target whose external functions are checked during lowering (spec 12.1).
+pub fn Lower.with_target(move f: Lower, target: Target) -> Lower {
+    f.target = target
+    f
+}
+
+/// Turns the Core IR optimisation passes on or off (`emela build --no-opt`).
+pub fn Lower.with_optimize(move f: Lower, optimize: bool) -> Lower {
+    f.optimize = optimize
+    f
+}
+
+priv fn lower_check(mut f: Lower, analysis: Analysis) -> Checked<emela.core.Module> {
+    let checked = typecheck_check(mut f.typecheck, analysis)
+    let diagnostics = checked.diagnostics
+    let .Some(typed) = checked.program else {
+        return Checked { program: .None, diagnostics }
+    }
+    // Library-only builds are checks, so do not lower exports or validate backend-specific
+    // external functions. `LowerTests` still lowers the selected test roots.
+    if analysis.library_only {
+        return Checked { program: .None, diagnostics }
+    }
+    let lowered = lower_typed(analysis, typed, .Exported, f.target, f.optimize, mut diagnostics)
+    match lowered {
+        .Some(l) => Checked { program: .Some(l.module), diagnostics }
+        .None => Checked { program: .None, diagnostics }
+    }
+}
+
+impl Frontend<emela.core.Module> for Lower {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed {
+        parse_module(mut s.typecheck.resolve.parse, module, file, source)
+    }
+
+    fn check(mut s: Self, analysis: Analysis, order: [emela.resolve.ModuleId]) -> Checked<emela.core.Module> {
+        lower_check(mut s, analysis)
+    }
+
+    fn core_sources(s: Self) -> Vec<CoreSource> {
+        s.typecheck.resolve.core.clone()
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        s.typecheck.entry_main
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        s.typecheck.http_service
+    }
+}
+
+/// What lowering returns (the Rust `emela_core::Lowered`, without the optimiser's statistics).
+pub struct LoweredProgram {
+    pub module: emela.core.Module
+    /// The IR function for each test function of the typed program, in the same order. Filled
+    /// only with [[emela.driver.Roots.Tests]].
+    pub tests: Vec<emela.core.FnId>
+}
+
+/// Which functions lowering starts from (the Rust `emela_core::Roots`).
+@derive(Copy, Eq)
+pub enum Roots {
+    /// The fns the entry module exports.
+    Exported
+    /// The `@test` functions.
+    Tests
+}
+
+/// Lowers type checking results to Core IR. Returns `.None` without calling lowering if
+/// `diagnostics` or the earlier stages in `analysis` (lexing, parsing, imports) have any error, or
+/// if there is no entry outside the tests (a project without `main.emel` and `lib.emel` still runs
+/// its tests). Lowering errors are added to `diagnostics`, returning `.None`.
+///
+/// External functions are checked (spec 12.1) for `target`. Only build, run and test call
+/// lowering (check and the LSP do not).
+///
+/// `optimize` reaches the Core IR optimisation passes ([[emela.core.lower_with]]); lowering itself
+/// is the same either way.
+///
+/// Lowering also gets each module's source path (`LowerInput.paths`), so that the file an
+/// `@external` names is resolved next to its source.
+pub fn lower_typed(analysis: Analysis, typed: TypedProgram, roots: Roots, target: Target, optimize: bool, mut diagnostics: Vec<Diagnostic>) -> Option<LoweredProgram> {
+    if analysis.entry.is_none() && roots != .Tests {
+        return .None
+    }
+    // A syntax error leaves a recovered tree that type checking may accept, but lowering would not
+    // (#682).
+    if analysis.has_errors() || error_count(diagnostics) > 0 {
+        return .None
+    }
+    let sources: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let shown_paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    for module in analysis.files.ids() {
+        let .Some(file) = analysis.files.get(module) else {
+            continue
+        }
+        let text: str = analysis.sources.file(file).text().to_owned()
+        let path: str = analysis.sources.file(file).path().to_owned()
+        sources.insert(module, text)
+        shown_paths.insert(module, analysis.sources.display_path(path))
+        paths.insert(module, path)
+    }
+    let tests: Vec<emela.resolve.hir.DefId> = []
+    for t in typed.tests {
+        tests.push(t.def)
+    }
+    let bundled = emela.core.bundled_files()
+    let core_roots: emela.core.Roots = match roots {
+        .Exported => .Exported
+        .Tests => .Tests
+    }
+    let input = emela.core.LowerInput { hir: typed.hir, types: typed.types, modules: analysis.modules, sources, entry: analysis.entry, tests, paths, shown_paths, bundled_files: bundled, language: .Some(target.language()) }
+    match emela.core.lower_with(input, core_roots, optimize) {
+        .Ok(lowered) => .Some(LoweredProgram { module: lowered.module, tests: lowered.tests })
+        .Err(errors) => {
+            for e in errors {
+                diagnostics.push(Diagnostic.from_lower(e, analysis.files))
+            }
+            .None
+        }
+    }
+}
+
+/// The entry module's `main` (a top-level fn).
+pub fn frontend_entry_main(hir: emela.resolve.hir.Program, entry: emela.resolve.ModuleId) -> Option<emela.resolve.hir.DefId> {
+    let .Some(items) = hir.modules.get_view(entry) else {
+        return .None
+    }
+    for def in items.items {
+        let data = hir.def(def)
+        if data.name == "main" && data.kind == .Fn {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// Whether `range` is an anonymous function that starts a line with `||` and is the last
+/// statement of its block. A type mismatch there gets the help of E1112 (`[diag.list]`): the line
+/// was probably meant to continue the previous one with the logical or.
+priv fn last_lambda_after_or_line(parse: emela.syntax.Parse, range: cst.TextRange) -> bool {
+    let t = parse.tree
+    let lambda: Option<emela.syntax.SyntaxNode> = .None
+    for n in parse.syntax().descendants(t) {
+        if n.kind(t) == .LambdaExpr && n.text_range(t) == range {
+            lambda = .Some(n)
+            break
+        }
+    }
+    let .Some(l) = lambda else {
+        return false
+    }
+    let .Some(block) = l.parent(t) else {
+        return false
+    }
+    if block.kind(t) != .BlockExpr {
+        return false
+    }
+    let last: Option<emela.syntax.SyntaxNode> = .None
+    for c in block.children(t) {
+        if c.kind(t) != .Error {
+            last = .Some(c)
+        }
+    }
+    last == .Some(l) && emela.syntax.rewrite.starts_line_with_or(t, l)
+}
+
+/// The text of `range`, or `.None` when it spans more than one line.
+priv fn one_line(text: str, range: cst.TextRange) -> Option<str> {
+    let s: str = text[range.start.to_u64()..range.end.to_u64()].clone()
+    if s.contains("\n") { .None } else { .Some(s) }
+}
+
+/// The help of E3001 at a postfix `?` or `?T?` that is the right operand of a comparison and binds
+/// more tightly than what the program meant (`x == e?T?`): apply the operator to the
+/// parenthesized comparison, `(x == e)?T?` (Experimental `option-error-operators`,
+/// `[fn.operator]`, `[diag.list]`). Postfix `!` gets no such help: `(x == opt)!` would apply it to
+/// a Bool.
+///
+/// `.None` elsewhere, or when the source is not on one line.
+priv fn rejoin_comparison_help(parse: emela.syntax.Parse, range: cst.TextRange) -> Option<str> {
+    let t = parse.tree
+    let element = parse.syntax().covering_element(t, range)
+    let start = match element {
+        .Node(n) => n
+        .Token(k) => k.parent(t)
+    }
+    let found: Option<emela.syntax.SyntaxNode> = .None
+    for a in start.ancestors(t) {
+        if a.text_range(t) == range && a.kind(t) == .RejoinExpr {
+            found = .Some(a)
+            break
+        }
+    }
+    let .Some(node) = found else {
+        return .None
+    }
+    let .Some(operand) = node.first_child(t) else {
+        return .None
+    }
+    let text: str = t.text().to_owned()
+    // The operator as written: `?` or `?T?`.
+    let op: str = text[operand.text_range(t).end.to_u64()..node.text_range(t).end.to_u64()].clone()
+    let .Some(parent) = node.parent(t) else {
+        return .None
+    }
+    if parent.kind(t) != .BinExpr {
+        return .None
+    }
+    let is_comparison = false
+    for e in parent.children_with_tokens(t) {
+        if e.kind(t) is .Eq2 | .Neq | .Lt | .Lteq | .Gt | .Gteq {
+            is_comparison = true
+        }
+    }
+    let rhs = parent.children(t).get_cloned(1)
+    if !is_comparison || rhs != .Some(node) {
+        return .None
+    }
+    let .Some(compared) = one_line(text, cst.TextRange { start: parent.text_range(t).start, end: operand.text_range(t).end }) else {
+        return .None
+    }
+    .Some("`$op` applies to the right operand only; to apply it to the comparison, write `($compared)$op`")
+}
+
+/// The note and help of E3001 at the right operand of `&&` or `||` that is the scrutinee of a
+/// `match` ([[emela.types.DiagnosticKind.MatchOnLogical]]). `match` binds more loosely than the
+/// operator (`[fn.operator]`), so the note names the whole scrutinee and the help encloses the
+/// right operand and the `match` in parentheses. The source text is quoted only when the operator
+/// expression is on one line; otherwise the operator stands for it.
+priv fn with_match_on_logical(move out: Diagnostic, parse: emela.syntax.Parse, op: str, scrutinee: emela.resolve.hir.Span, rhs: emela.resolve.hir.Span) -> Diagnostic {
+    let text: str = parse.tree.text().to_owned()
+    let whole = one_line(text, scrutinee.range)
+    let lhs: Option<str> = match one_line(text, cst.TextRange { start: scrutinee.range.start, end: rhs.range.start }) {
+        .Some(s) => .Some(trim_end_matches(std.text.trim_end(s), op).trim_end())
+        .None => .None
+    }
+    let right = one_line(text, rhs.range)
+    if whole is .Some(w) && lhs is .Some(l) && right is .Some(r) {
+        out.with_note("the scrutinee of this `match` is `$w`, because `match` binds more loosely than `$op`").with_help("to match on `$r` only, write `$l $op ($r match { ... })`")
+    } else {
+        out.with_note("the scrutinee of this `match` is the whole `$op` expression, because `match` binds more loosely than `$op`").with_help("to match on the right operand of `$op` only, enclose it and the `match` in parentheses")
+    }
+}
+
+/// `s` without every trailing repetition of `suffix` (the Rust `trim_end_matches`).
+priv fn trim_end_matches(s: str, suffix: str) -> str {
+    let out = s.clone()
+    while !suffix.is_empty() && out.ends_with(suffix) {
+        out = out[0..out.len() - suffix.len()].clone()
+    }
+    out
+}
+
+/// Leaves out the help of W4401 and E4404 that suggests a bound item where the body of the `with`
+/// that provides the effect also uses it by name: a bound item provides nothing by name, so the
+/// rewrite would send those uses to an outer handler (`[effect.with]`).
+priv fn drop_bound_item_helps(mut diagnostics: Vec<Diagnostic>, types: emela.types.ProgramTypes, analysis: Analysis) {
+    if types.bound_item_redirects.is_empty() {
+        return
+    }
+    let redirects: Vec<Span> = []
+    for s in types.bound_item_redirects {
+        if analysis.files.get(s.module) is .Some(file) {
+            redirects.push(Span.new(file, s.range))
+        }
+    }
+    for i in 0..diagnostics.len() {
+        let d = diagnostics[i]
+        let suggests = d.has_code(emela.driver.code.DEPRECATED_USE) || d.has_code(emela.driver.code.EFFECT_ALIAS_MISUSE)
+        let redirected = match d.location {
+            .Some(.Span(s)) => redirects.contains(s)
+            _ => false
+        }
+        if suggests && redirected {
+            let kept: Vec<str> = []
+            for n in d.notes {
+                if !(n.starts_with(HELP_PREFIX) && n.contains(NAMED_ITEM_SUGGESTION)) {
+                    kept.push(n.clone())
+                }
+            }
+            diagnostics[i].notes = kept
+        }
+    }
+}

@@ -1,0 +1,86 @@
+/// Writing the collected docs as Markdown: `index.md` and one page per module.
+namespace emela.driver
+
+/// `index.md` listing the modules under `title`, and one `<Module>.md` per module.
+pub fn render_markdown(title: str, modules: [DocModule]) -> Vec<OutputFile> {
+    let index = "# $title\n\n"
+    for module in modules {
+        index.push("- [${module.name}](${module.name}.md)\n")
+    }
+    let files: Vec<OutputFile> = [OutputFile.of_text("index.md", index)]
+    for module in modules {
+        files.push(OutputFile.of_text("${module.name}.md", markdown_module_page(module)))
+    }
+    files
+}
+
+/// Types first, then values (as in Gleam's docs), each in source order. An empty section is
+/// left out.
+priv fn markdown_module_page(module: DocModule) -> str {
+    let page = "# ${module.name}\n"
+    for section in [("Types", true), ("Values", false)] {
+        let any = for item in module.items {
+            if item.kind.is_type() == section.1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !any {
+            continue
+        }
+        page.push("\n## ${section.0}\n")
+        for item in module.items {
+            if item.kind.is_type() == section.1 {
+                markdown_write_item(mut page, item)
+            }
+        }
+    }
+    page
+}
+
+/// The name as a heading, the signature as a code block, the doc, and the children as a list.
+priv fn markdown_write_item(mut page: str, item: DocItem) {
+    page.push("\n### ${item.name}\n\n```emela\n${item.signature}\n```\n")
+    if !item.doc.is_empty() {
+        page.push("\n${item.doc}\n")
+    }
+    if item.children.is_empty() {
+        return
+    }
+    page.push("\n")
+    for child in item.children {
+        page.push("- `${child.signature}`\n")
+        if child.doc.is_empty() {
+            continue
+        }
+        // A blank line makes the doc its own paragraph instead of continuing the signature's
+        // line, and the indent keeps a doc of several paragraphs inside the list item.
+        page.push("\n")
+        for line in markdown_lines(child.doc) {
+            if line.is_empty() {
+                page.push("\n")
+            } else {
+                page.push("  $line\n")
+            }
+        }
+    }
+}
+
+/// The Rust `str::lines`: the text split at each `\n`, without a `\r` before it, and without
+/// the empty line after a final `\n`. A last line without `\n` keeps a final `\r`.
+pub fn markdown_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            let end = if i > start && text.byte(i - 1) == '\r' { i - 1 } else { i }
+            out.push(text[start..end].clone())
+            start = i + 1
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..].clone())
+    }
+    out
+}

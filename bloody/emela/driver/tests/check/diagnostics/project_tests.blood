@@ -1,0 +1,555 @@
+/// Diagnostics of reading a project or a file: the module tree, imports, the bundled core,
+/// syntax errors, the license and the experimental settings.
+namespace emela.driver.tests.check.diagnostics.project
+
+/// The Rust snapshot `name` of this file.
+priv fn project_snap(name: str) -> str {
+    "../crates/emela-driver/tests/check/diagnostics/snapshots/tests__check__diagnostics__project__$name.snap"
+}
+
+priv fn project_render(analysis: emela.driver.Analysis) -> str {
+    emela.driver.render(analysis.diagnostics, analysis.sources, false)
+}
+
+/// The names of every module of the table, in its order (the Rust `modules.iter()`).
+priv fn project_module_names(analysis: emela.driver.Analysis) -> Vec<str> {
+    let names: Vec<str> = []
+    for id in analysis.modules.ids() {
+        names.push("${analysis.modules.name(id)}")
+    }
+    names
+}
+
+/// The codes of the diagnostics that have one, in order.
+priv fn project_codes(analysis: emela.driver.Analysis) -> Vec<str> {
+    let codes: Vec<str> = []
+    for d in analysis.diagnostics {
+        if d.code is .Some(c) {
+            codes.push(c.clone())
+        }
+    }
+    codes
+}
+
+test "collects_every_broken_file" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.LexOnly, ()>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", "let x = \"abc\nlet y = $$\n"),
+        ("app/src/http/client.emel", "let n = 3px\n"),
+        ("app/src/http/Server.emel", "let ok = 1\n"),
+        ("app/src/My-Lib/util.emel", "let ok = 1\n"),
+        ("app/src/json.emel", "let fine = 1\n"),
+    ], "app", mut emela.driver.LexOnly {})?
+    assert analysis.error_count() == 5
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("collects_every_broken_file"), project_render(analysis))
+    }
+}
+
+test "clean_project_has_no_output" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.LexOnly, ()>([("app/Pome.toml", ""), ("app/src/main.emel", "let x = 1\n")], "app", mut emela.driver.LexOnly {})?
+    assert analysis.diagnostics.is_empty()
+    assert project_render(analysis) == ""
+    assert analysis.entry.is_some()
+}
+
+test "invalid_entry_name" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.LexOnly, ()>([("app/Pome.toml", ""), ("app/src/Main.emel", "")], "app/src/Main.emel", mut emela.driver.LexOnly {})?
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("invalid_entry_name"), project_render(analysis))
+    }
+}
+
+/// A stand-in parser that lexes and reads only `import A.B` lines, to check import checks
+/// through the plug-in point.
+@derive(Copy)
+struct ImportLines {
+    checked: bool
+}
+
+impl emela.driver.Frontend<Vec<emela.resolve.ModuleId>> for ImportLines {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: emela.driver.FileId, source: emela.driver.SourceFile) -> emela.driver.Parsed {
+        // Lexer diagnostics are the frontend's job.
+        let lex = emela.driver.LexOnly {}
+        let parsed = lex.parse(module, file, source)
+        let text: str = source.text().to_owned()
+        // Each line with its `\n` (the Rust `split_inclusive('\n')`).
+        let offset: u64 = 0
+        while offset < text.len() {
+            let end = match (try text.find_from("\n", offset)) {
+                .Ok(at) => at + 1
+                .Err(_) => text.len()
+            }
+            let line: str = text[offset..end].clone()
+            let trimmed = import_lines_trim_end(line)
+            if trimmed.starts_with("import ") {
+                let path: str = trimmed[7..].clone()
+                parsed.imports.push(emela.resolve.Import { path: emela.resolve.ModuleName.parse(path), range: cst.TextRange.at(offset.to_u32(), trimmed.len().to_u32()) })
+            }
+            offset = end
+        }
+        parsed
+    }
+
+    fn check(mut s: Self, analysis: emela.driver.Analysis, order: [emela.resolve.ModuleId]) -> emela.driver.Checked<Vec<emela.resolve.ModuleId>> {
+        s.checked = true
+        let program: Vec<emela.resolve.ModuleId> = []
+        for id in order {
+            program.push(id)
+        }
+        emela.driver.Checked { program: .Some(program), diagnostics: [] }
+    }
+
+    fn core_sources(s: Self) -> Vec<emela.driver.CoreSource> {
+        []
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        .None
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        false
+    }
+}
+
+/// `line` without trailing whitespace (the Rust `trim_end`).
+priv fn import_lines_trim_end(line: str) -> str {
+    let end = line.len()
+    while end > 0 && (line.byte(end - 1) == ' ' || line.byte(end - 1) == '\n' || line.byte(end - 1) == '\r' || line.byte(end - 1) == '\t') {
+        end -= 1
+    }
+    line[..end].clone()
+}
+
+test "single_file_sees_only_its_directory" {
+    let frontend = ImportLines { checked: false }
+    let analysis = emela.driver.tests.check.diagnostics.check_files<ImportLines, Vec<emela.resolve.ModuleId>>([
+        ("home/src/tools/main.emel", "import Util\nimport Deep.Thing\n"),
+        ("home/src/tools/util.emel", "let x = $$\n"),
+        ("home/src/tools/Bad.emel", ""),
+        // Subdirectories and ancestors are not looked at.
+        ("home/src/tools/deep/thing.emel", "let y = $$\n"),
+        ("home/src/other.emel", "let z = $$\n"),
+    ], "home/src/tools/main.emel", mut frontend)?
+    let names: Vec<str> = ["Main", "Util"]
+    assert project_module_names(analysis) == names
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("single_file_sees_only_its_directory"), project_render(analysis))
+    }
+}
+
+test "import_graph_through_frontend" {
+    let frontend = ImportLines { checked: false }
+    let analysis = emela.driver.tests.check.diagnostics.check_files<ImportLines, Vec<emela.resolve.ModuleId>>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", "import Http.Client\nimport Missing\n"),
+        ("app/src/http/client.emel", "import Json\n"),
+        ("app/src/json.emel", "import Http.Client\n"),
+    ], "app", mut frontend)?
+    // With a cycle there is no dependency order, so the type checker is not called.
+    assert !frontend.checked
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("import_graph_through_frontend"), project_render(analysis))
+    }
+}
+
+test "check_runs_in_dependency_order" {
+    let frontend = ImportLines { checked: false }
+    let fs = emela.driver.MemoryFiles.new([("Pome.toml", ""), ("src/main.emel", "import Json\n"), ("src/json.emel", "")])
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve(".")?
+        let out: emela.driver.Analyzed<Vec<emela.resolve.ModuleId>> = emela.driver.check(input, mut frontend)
+        assert out.analysis.diagnostics.is_empty()
+        let .Some(program) = out.program else {
+            assert false
+            return
+        }
+        let names: Vec<str> = []
+        for id in program {
+            names.push("${out.analysis.module(id).name}")
+        }
+        let want: Vec<str> = ["Json", "Main"]
+        assert names == want
+    }
+}
+
+test "type_errors" {
+    let sources = emela.driver.SourceDb.new()
+    let file = sources.add("src/main.emel", "let a: Int = \"s\"\nlet b = [1] == [\"s\"]\nlet f = |x| x(x)\n")
+    let cons = emela.types.TyCons.new()
+    let ctx = emela.types.InferCtx.new()
+    let int = emela.types.INT
+    let string = emela.types.STRING
+
+    let .Err(top) = ctx.unify(int, string) else {
+        assert false
+        return
+    }
+    let .Err(nested) = ctx.unify(emela.types.Ty.list(int.clone()), emela.types.Ty.list(string.clone())) else {
+        assert false
+        return
+    }
+    let var = ctx.new_var()
+    let .Err(infinite) = ctx.unify(var, emela.types.Ty.func([var.clone()], int)) else {
+        assert false
+        return
+    }
+
+    let diagnostics: Vec<emela.driver.Diagnostic> = [
+        emela.driver.Diagnostic.from_type_error(top, cons, emela.driver.Span.new(file, cst.TextRange.new(13, 16))),
+        emela.driver.Diagnostic.from_type_error(nested, cons, emela.driver.Span.new(file, cst.TextRange.new(25, 36))),
+        emela.driver.Diagnostic.from_type_error(infinite, cons, emela.driver.Span.new(file, cst.TextRange.new(50, 54))),
+    ]
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("type_errors"), emela.driver.render(diagnostics, sources, false))
+    }
+}
+
+test "labels_warnings_and_locations" {
+    let sources = emela.driver.SourceDb.new()
+    let file = sources.add("src/main.emel", "let x = 1\nlet x = 2\n")
+    let diagnostics: Vec<emela.driver.Diagnostic> = [
+        emela.driver.Diagnostic.warning("`x` shadows an earlier binding").with_span(emela.driver.Span.new(file, cst.TextRange.new(14, 15))).with_label(emela.driver.Span.new(file, cst.TextRange.new(4, 5)), "the earlier `x` is here").with_note("rename it, or use the earlier `x`"),
+        emela.driver.Diagnostic.error("a problem with the whole file").at(.File(file)),
+        emela.driver.Diagnostic.error("cannot read directory").at(.Path("src/secret")),
+        emela.driver.Diagnostic.error("`node` not found").with_note("install Node.js"),
+    ]
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("labels_warnings_and_locations"), emela.driver.render(diagnostics, sources, false))
+    }
+}
+
+test "color_output_has_escapes" {
+    let sources = emela.driver.SourceDb.new()
+    let file = sources.add("a.emel", "$$")
+    let diagnostics: Vec<emela.driver.Diagnostic> = [emela.driver.Diagnostic.error("認識できない文字").with_span(emela.driver.Span.new(file, cst.TextRange.new(0, 1)))]
+    assert emela.driver.render(diagnostics, sources, true).contains("\u{1b}")
+    assert !emela.driver.render(diagnostics, sources, false).contains("\u{1b}")
+}
+
+test "syntax_errors_in_every_file" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.ParseOnly, ()>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", "import Json\nfn main() {\n  let x = (1,)\n}\n"),
+        ("app/src/json.emel", "pub fn parse(s: String -> Int { 1 }\n"),
+        ("app/src/http/client.emel", "enum Method {}\nlet n = 3px\n"),
+    ], "app", mut emela.driver.ParseOnly.new())?
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("syntax_errors_in_every_file"), project_render(analysis))
+    }
+}
+
+/// Only lexer diagnostics (E1001 to E1009).
+priv fn project_lexer_codes(analysis: emela.driver.Analysis) -> Vec<str> {
+    let codes: Vec<str> = []
+    for c in project_codes(analysis) {
+        if c < "E1101" {
+            codes.push(c.clone())
+        }
+    }
+    codes
+}
+
+test "lexical_errors_are_reported_once" {
+    let files: Vec<(str, str)> = [("app/Pome.toml", ""), ("app/src/main.emel", "fn main() {\n  \"abc\n}\nconst y = $$\n")]
+    let want: Vec<str> = ["E1001", "E1005"]
+    let parsed = emela.driver.tests.check.diagnostics.check_files<emela.driver.ParseOnly, ()>(files, "app", mut emela.driver.ParseOnly.new())?
+    assert project_lexer_codes(parsed) == want
+    let lexed = emela.driver.tests.check.diagnostics.check_files<emela.driver.LexOnly, ()>(files, "app", mut emela.driver.LexOnly {})?
+    assert project_lexer_codes(lexed) == want
+}
+
+test "real_imports_are_checked" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.ParseOnly, ()>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", "import Http.Client.{get, Response}\nimport Missing.Thing\n"),
+        ("app/src/http/client.emel", "## 送る\nimport Json\n"),
+        ("app/src/json.emel", "import Http.Client.{get}\n"),
+        ("app/src/selfish.emel", "import Selfish\n"),
+    ], "app", mut emela.driver.ParseOnly.new())?
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("real_imports_are_checked"), project_render(analysis))
+    }
+}
+
+test "broken_import_is_not_resolved" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.ParseOnly, ()>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", "import http\nimport Nope.\nimport Json\n"),
+        ("app/src/json.emel", ""),
+    ], "app", mut emela.driver.ParseOnly.new())?
+    let want: Vec<str> = ["E1101", "E1109"]
+    assert project_codes(analysis) == want
+}
+
+test "single_file_reads_only_what_the_entry_imports" {
+    let frontend = emela.driver.ParseOnly.new()
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.ParseOnly, ()>([
+        ("tools/main.emel", "import Util\nfn main() { 1 }\n"),
+        ("tools/util.emel", "import Strings\nfn f( { 1 }\n"),
+        ("tools/strings.emel", "const s = \"x\n"),
+        // Not imported from anywhere: never read, no diagnostics.
+        ("tools/scratch.emel", "fn broken( {\nconst z = $$\n"),
+        ("tools/Bad.emel", ""),
+        ("tools/http_2.emel", ""),
+        ("tools/http2.emel", ""),
+    ], "tools/main.emel", mut frontend)?
+    // The module table is always complete.
+    let names: Vec<str> = ["Http2", "Main", "Scratch", "Strings", "Util"]
+    assert project_module_names(analysis) == names
+    // Only the three reached modules were read and parsed.
+    let read: Vec<str> = []
+    for id in analysis.modules.ids() {
+        if frontend.parse_of(id).is_some() {
+            read.push("${analysis.modules.name(id)}")
+        }
+    }
+    let want: Vec<str> = ["Main", "Strings", "Util"]
+    assert read == want
+    assert analysis.files.len() == 3
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("single_file_reads_only_what_the_entry_imports"), project_render(analysis))
+    }
+}
+
+test "single_file_reports_duplicates_it_reaches" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.ParseOnly, ()>([
+        ("tools/main.emel", "import Http2\n"),
+        ("tools/http_2.emel", ""),
+        ("tools/http2.emel", ""),
+    ], "tools/main.emel", mut emela.driver.ParseOnly.new())?
+    let want: Vec<str> = ["E2003"]
+    assert project_codes(analysis) == want
+}
+
+test "project_reads_everything" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.ParseOnly, ()>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", ""),
+        ("app/src/unused.emel", "fn f( {\n"),
+    ], "app/src/main.emel", mut emela.driver.ParseOnly.new())?
+    assert analysis.files.len() == 2
+    // In a project, diagnostics are reported even for modules the entry does not import.
+    let unused = analysis.sources.file_id("/app/src/unused.emel")
+    assert analysis.has_errors()
+    for d in analysis.diagnostics {
+        assert d.location is .Some(.Span(span)) && unused == .Some(span.file)
+    }
+}
+
+/// A small core used in place of the bundled core sources.
+priv fn project_test_core() -> Vec<emela.driver.CoreSource> {
+    [
+        emela.driver.CoreSource { module: "String", text: "@intrinsic\npub fn length(s: String) -> Int\n" },
+        emela.driver.CoreSource { module: "Prelude", text: "pub fn identity[A](x: A) -> A { x }\n" },
+    ]
+}
+
+test "core_sources_resolve_as_modules" {
+    let frontend = emela.driver.Resolve.default().with_core(project_test_core())
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Resolve, emela.resolve.hir.Program>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", "fn main() -> Int {\n  identity(String.length(\"abc\"))\n}\n\n@intrinsic\nfn mine() -> Int\n"),
+        // A source module named like a core module is hidden and gets a reserved name error.
+        ("app/src/string.emel", "pub fn length(s: String) -> Int { 0 }\n"),
+    ], "app", mut frontend)?
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("core_sources_resolve_as_modules"), project_render(analysis))
+    }
+}
+
+test "single_file_reads_core_sources" {
+    let frontend = emela.driver.Resolve.default().with_core(project_test_core())
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Resolve, emela.resolve.hir.Program>([("home/main.emel", "fn main() -> Int { String.length(\"a\") }\n")], "home/main.emel", mut frontend)?
+    assert project_render(analysis) == ""
+    let names: Vec<str> = []
+    for id in analysis.files.ids() {
+        names.push("${analysis.module(id).name}")
+    }
+    std.test.assert_msg(names.contains("String"), "${std.text.join(names, ", ")}")
+}
+
+test "bundled_core_resolves_cleanly" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Resolve, emela.resolve.hir.Program>([("home/main.emel", "fn main() -> Int {\n  xs = List.map([1, 2], |x| x + 1)\n  n = Option.or(List.head(xs), 0)\n  String.length(\"#{n}\")\n}\n")], "home/main.emel", mut emela.driver.Resolve.default())?
+    assert project_render(analysis) == ""
+}
+
+test "bundled_core_typechecks_cleanly" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Typecheck, emela.driver.TypedProgram>([("home/main.emel", "fn main() {\n  xs = List.map([1, 2], |x| x + 1)\n  n = Option.or(List.head(xs), 0)\n  String.length(\"#{n}\")\n  ()\n}\n")], "home/main.emel", mut emela.driver.Typecheck.default())?
+    assert project_render(analysis) == ""
+}
+
+test "internal_fns_are_core_only" {
+    // `@internal` fns can be called from core modules but not from source modules (E2205), and
+    // `@internal` cannot be written in source modules (E2206). The bundled core has no `@internal`
+    // fn, so a test core module is added.
+    let core = emela.driver.CoreSource.bundled()
+    core.push(emela.driver.CoreSource { module: "Secret", text: "@internal\npub fn key() -> Int { 42 }\n\npub fn hint() -> Int { key() - 1 }\n" })
+    core.push(emela.driver.CoreSource { module: "Friend", text: "pub fn peek() -> Int { Secret.key() }\n" })
+    let frontend = emela.driver.Typecheck.new(emela.driver.Resolve.default().with_core(core))
+    let src = """
+        fn main() {
+          k = Secret.key()
+          f = Secret.key
+          dbg(Secret.hint() + Friend.peek())
+          ()
+        }
+
+        @internal
+        fn mine() -> Int { 1 }
+
+        """
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Typecheck, emela.driver.TypedProgram>([("home/main.emel", src)], "home/main.emel", mut frontend)?
+    let codes: Vec<Option<str>> = []
+    for d in analysis.diagnostics {
+        codes.push(d.code.clone())
+    }
+    let want: Vec<Option<str>> = [.Some("E2205"), .Some("E2205"), .Some("E2206")]
+    assert codes == want
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("internal_fns_are_core_only"), project_render(analysis))
+    }
+}
+
+test "std_and_core_module_files_are_reserved" {
+    // Files named like core modules, and `std.emel` and `std/`, cannot sit directly under the
+    // source root (spec 4.1, E2002). Std modules live under `Std`, so `instant.emel` is allowed
+    // (spec 15.2).
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.Typecheck, emela.driver.TypedProgram>([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", "import Instant\n\nfn main() { Instant.f() }\n"),
+        ("app/src/instant.emel", "pub fn f() -> Int { 1 }\n"),
+        ("app/src/list.emel", "pub fn f() -> Int { 1 }\n"),
+        ("app/src/std.emel", "pub fn f() -> Int { 1 }\n"),
+        ("app/src/std/console.emel", "pub fn f() -> Int { 1 }\n"),
+    ], "app", mut emela.driver.Typecheck.default())?
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("std_and_core_module_files_are_reserved"), project_render(analysis))
+    }
+}
+
+/// A `Pome.toml` whose `[pome].license` is `license` (a TOML value).
+priv fn project_license_manifest(license: str) -> str {
+    "[pome]\nname = \"github.com/acme/app\"\nversion = \"0.1.0\"\nemela = \"0.27.0\"\nlicense = $license\n"
+}
+
+/// The analysis of a project whose `Pome.toml` is `manifest`, lexed only.
+priv fn project_check_manifest(manifest: str) -> emela.driver.Analysis fails { emela.driver.Diagnostic } {
+    emela.driver.tests.check.diagnostics.check_files<emela.driver.LexOnly, ()>([("app/Pome.toml", manifest.clone()), ("app/src/main.emel", "let x = 1\n")], "app", mut emela.driver.LexOnly {})?
+}
+
+/// The diagnostics in Rust's `{:?}` spirit, for the messages of failed assertions.
+priv fn project_listing(analysis: emela.driver.Analysis) -> str {
+    let out: Vec<str> = []
+    for d in analysis.diagnostics {
+        out.push(d.message.clone())
+    }
+    std.text.join(out, "; ")
+}
+
+/// `[pome.manifest]`: a `[pome].license` that is not an SPDX license expression is W2303 at the
+/// value, and the check goes on.
+test "license_that_is_not_an_spdx_expression" {
+    let analysis = project_check_manifest(project_license_manifest("\"MIT/Apache-2.0\""))?
+    assert analysis.error_count() == 0
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("license_not_an_expression"), project_render(analysis))
+    }
+
+    let analysis = project_check_manifest(project_license_manifest("[\"MIT\", \"Apache-2.0\"]"))?
+    assert analysis.error_count() == 0
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("license_not_a_string"), project_render(analysis))
+    }
+
+    let clean: Vec<str> = [
+        project_license_manifest("\"MIT OR Apache-2.0\""),
+        project_license_manifest("\"LicenseRef-Acme-Internal\""),
+        // Omitted: the Pome declares no license, which is not reported when building.
+        "[pome]\nname = \"github.com/acme/app\"\nversion = \"0.1.0\"\nemela = \"0.27.0\"\n",
+        // `license` is read only in `[pome]`.
+        "[build]\nlicense = 1\n",
+        "",
+    ]
+    for manifest in clean {
+        let analysis = project_check_manifest(manifest)?
+        std.test.assert_msg(analysis.diagnostics.is_empty(), "$manifest: ${project_listing(analysis)}")
+    }
+}
+
+/// A `Pome.toml` whose `[experimental]` table holds `table`.
+priv fn project_experimental_manifest(table: str) -> str {
+    "[pome]\nname = \"github.com/acme/app\"\nversion = \"0.1.0\"\nemela = \"0.29.0\"\n\n[experimental]\n$table"
+}
+
+/// `[pome.manifest]`: an unknown name in `[experimental]` is W2304 at the key, whatever its value,
+/// and a value that is not a boolean is W2305 at the value. The check goes on.
+test "experimental_settings_of_the_project" {
+    let analysis = project_check_manifest(project_experimental_manifest("from-the-future = true\nalso-unknown = false\n"))?
+    assert analysis.error_count() == 0
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("experimental_unknown_feature"), project_render(analysis))
+    }
+
+    let analysis = project_check_manifest(project_experimental_manifest("from-the-future = \"yes\"\n"))?
+    assert analysis.error_count() == 0
+    provide { std.sys.Host } {
+        snapshot.check(project_snap("experimental_not_a_boolean"), project_render(analysis))
+    }
+
+    let clean: Vec<str> = [
+        project_experimental_manifest(""),
+        // `[experimental]` is a table of its own; a key of that name elsewhere is not read.
+        "[build]\nexperimental = 1\n",
+        // Without a `[pome]` (a project without dependencies may have an empty `Pome.toml`).
+        "",
+    ]
+    for manifest in clean {
+        let analysis = project_check_manifest(manifest)?
+        std.test.assert_msg(analysis.diagnostics.is_empty(), "$manifest: ${project_listing(analysis)}")
+    }
+}
+
+/// `[cmd.build]`: a flag `--experimental-<name>` that names no known experimental feature is not
+/// an error but W2304, without a location. The same name twice is reported once. In single-file
+/// mode the flags are read too.
+test "experimental_flags" {
+    let paths: Vec<str> = ["app", "single/main.emel"]
+    for path in paths {
+        // The same files for each path (Rust shares one `MemoryFiles`; the layer here owns it).
+        let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", "let x = 1\n"), ("single/main.emel", "let x = 1\n")])
+        let rendered = provide { emela.driver.FileSystem.Memory(move fs) } {
+            let input = emela.driver.Input.resolve(path)?
+            input.experimental = ["from-the-future", "from-the-future"]
+            let out: emela.driver.Analyzed<()> = emela.driver.check(input, mut emela.driver.LexOnly {})
+            std.test.assert_msg(out.analysis.error_count() == 0, path)
+            project_render(out.analysis)
+        }
+        provide { std.sys.Host } {
+            snapshot.check(project_snap("experimental_unknown_flag"), rendered)
+        }
+    }
+}
+
+/// A diagnostic produced by an experimental feature carries the note
+/// ``= note: experimental feature `name` `` (`[intro.experimental]`).
+test "experimental_feature_note" {
+    let diagnostic = emela.driver.Diagnostic.warning("something the feature checks").with_code("W0000").from_experimental_feature("some-feature")
+    let diagnostics: Vec<emela.driver.Diagnostic> = [diagnostic]
+    snapshot.check_inline(emela.driver.render(diagnostics, emela.driver.SourceDb.new(), false), "
+    warning[W0000]: something the feature checks
+       = note: experimental feature `some-feature`
+
+    1 warning
+    ")
+}
+
+/// A single file has no `Pome.toml` of its own, so there is no license to check.
+test "single_file_does_not_read_a_license" {
+    let analysis = emela.driver.tests.check.diagnostics.check_files<emela.driver.LexOnly, ()>([
+        ("dir/Pome.toml", "[pome]\nlicense = \"MIT/Apache-2.0\"\n"),
+        ("other/main.emel", "let x = 1\n"),
+    ], "other/main.emel", mut emela.driver.LexOnly {})?
+    std.test.assert_msg(analysis.diagnostics.is_empty(), project_listing(analysis))
+}

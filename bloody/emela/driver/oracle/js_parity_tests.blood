@@ -1,0 +1,84 @@
+/// The JavaScript that `emela build --target js` writes, through the driver's public API
+/// (`Input.resolve`, `Lower.default()`, `build` with `Backend.Js`), equals the oracle's byte for
+/// byte on a fixed, representative set of programs: their `main.mjs` is compared with the
+/// oracle's, stored in `js_parity/expected/` (written by `run_compare.py --update-fixed`). Not a
+/// Rust test: the Rust crate is the oracle. Every program of the repository, with every output
+/// file, is compared by `run_compare.py` (`run_tests.blood`).
+namespace emela.driver.oracle.js_parity_tests
+
+/// The fixed set: (name of the file in `js_parity/expected/`, path from `bloody/`).
+priv fn js_parity_programs() -> Vec<(str, str)> {
+    let c = "../crates/emela-codegen-c/tests/programs"
+    let o = "../crates/emela-driver/tests/programs/opt"
+    [
+        ("hello", "../examples/hello"),
+        ("tour", "../examples/tour"),
+        ("traits", "../examples/traits"),
+        ("errors", "../examples/errors"),
+        ("tasks", "../examples/tasks"),
+        ("array", "$c/array.emel"),
+        ("local_fn", "$c/local_fn.emel"),
+        ("loop_expr", "$c/loop_expr.emel"),
+        ("handler_self", "$c/handler_self.emel"),
+        ("handler_init_args", "$c/handler_init_args.emel"),
+        ("suspend_abandoned", "$c/suspend_abandoned.emel"),
+        ("generic_main", "$c/generic_main.emel"),
+        ("exit_code", "$c/exit_code.emel"),
+        ("unsigned", "$c/unsigned.emel"),
+        ("option_error_operators", "$c/option_error_operators.emel"),
+        ("suspend_external", "$c/suspend_external.emel"),
+        ("beta_fused", "$o/beta_fused.emel"),
+        ("array_map_map_fused", "$o/array_map_map_fused.emel"),
+    ]
+}
+
+/// The experimental features a single file enables, one per line `# experimental: <name>`: the
+/// flags `--experimental-<name>` that `run_compare.py` passes to the oracle.
+priv fn js_parity_experimental(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if !path.ends_with(".emel") {
+        return out
+    }
+    for line in (std.sys.Fs.read_text(path) ?? "").lines() {
+        if line.starts_with("# experimental: ") {
+            out.push(line[16..].trim())
+        }
+    }
+    out
+}
+
+/// The `main.mjs` that `emela build <path> --target js --out-dir <out>` writes, or the rendered
+/// diagnostics when the build fails.
+priv fn js_parity_main(path: str, out: str) -> str needs { std.sys.Fs } {
+    provide { emela.driver.FileSystem.Os, emela.driver.Backend.Js } {
+        let input = emela.driver.Input.resolve(path) catch {
+            d => return emela.driver.render([d], emela.driver.SourceDb.new(), false)
+        }
+        input.experimental = js_parity_experimental(path)
+        let frontend = emela.driver.Lower.default()
+        let built = emela.driver.build(input, mut frontend, out)
+        if built.entry.is_none() {
+            return emela.driver.render(built.analysis.diagnostics, built.analysis.sources, false)
+        }
+        std.sys.Fs.read_text("$out/${emela.driver.JS_ENTRY_FILE}") ?? "no main.mjs"
+    }
+}
+
+/// Builds 18 programs through the whole pipeline: about 70 s.
+@timeout(ms: 300000)
+test "js_parity_fixed_set" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-js-parity")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let differ: Vec<str> = []
+        for (name, path) in js_parity_programs() {
+            let want = std.sys.Fs.read_text("emela/driver/oracle/js_parity/expected/$name.mjs")?
+            let got = js_parity_main(path, "${dir.path()}/$name")
+            if got != want {
+                differ.push(name.clone())
+            }
+        }
+        // `run_compare.py --only NAME` shows the difference
+        assert differ == []
+    }
+}

@@ -1,0 +1,23 @@
+namespace emela.driver.pipeline_tests
+
+test "same_path_ignores_cur_dir" {
+    assert emela.driver.same_path("./src/main.emel", "src/main.emel")
+    assert !emela.driver.same_path("src/a.emel", "src/b.emel")
+}
+
+/// The copy of a bundled module is at the path of its source under `lib/`
+/// (`[lsp.bundled-source]`), also for a name with consecutive capitals.
+test "bundled_paths_are_the_paths_of_the_sources" {
+    let cases: Vec<(str, str)> = [
+        ("List", "core/list.emel"),
+        ("Int64", "core/int64.emel"),
+        ("UInt8", "core/uint8.emel"),
+        ("UInt", "core/uint.emel"),
+        ("UInt64", "core/uint64.emel"),
+        ("Std.FileSystem", "std/file_system.emel"),
+        ("Std.Dynamic.Number", "std/dynamic/number.emel"),
+    ]
+    for c in cases {
+        assert emela.driver.bundled_path(c.0) == c.1
+    }
+}
