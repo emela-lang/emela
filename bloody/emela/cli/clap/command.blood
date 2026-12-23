@@ -66,10 +66,6 @@ pub fn Command.disable_version_flag(move c: Command, yes: bool) -> Command {
     Command { disable_version_flag: yes, ..c }
 }
 
-pub fn Command.disable_help_subcommand(move c: Command, yes: bool) -> Command {
-    Command { disable_help_subcommand: yes, ..c }
-}
-
 /// clap's `Command::arg`: a flag or option gets the next display order.
 pub fn Command.arg(move c: Command, move a: Arg) -> Command {
     if !a.is_positional() {
@@ -317,10 +313,6 @@ pub fn Command.required_graph(c: Command) -> Vec<str> {
     out
 }
 
-pub fn Command.long_help_exists(c: Command) -> bool {
-    c.long_help_exists
-}
-
 /// clap's `long_help_exists_`: a long about, or an argument with long help or possible values
 /// with help.
 priv fn Command.compute_long_help_exists(c: Command) -> bool {
@@ -471,12 +463,6 @@ pub fn Command.write_help_err(c: Command, use_long: bool) -> str {
 pub fn Command.render_help(mut c: Command) -> str {
     c.build_self()
     write_help(c, false)
-}
-
-/// clap's `render_long_help`.
-pub fn Command.render_long_help(mut c: Command) -> str {
-    c.build_self()
-    write_help(c, c.long_help_exists)
 }
 
 /// clap's `_render_version`: `<name> <version>`.

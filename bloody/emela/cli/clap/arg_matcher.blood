@@ -138,11 +138,6 @@ pub fn ArgMatcher.remove(mut m: ArgMatcher, id: str) -> bool {
     removed_id && removed_arg
 }
 
-/// clap's `arg_ids`: the ids of the arguments and groups, in the order they were first seen.
-pub fn ArgMatcher.arg_ids(m: ArgMatcher) -> Vec<str> {
-    m.matches.ids.clone()
-}
-
 /// The ids given explicitly (clap's `args().filter(check_explicit(IsPresent))`).
 pub fn ArgMatcher.explicit_ids(m: ArgMatcher) -> Vec<str> {
     let out: Vec<str> = []
