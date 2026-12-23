@@ -4,7 +4,99 @@ namespace emela.types
 /// Reorders the arguments by parameter position, then checks types (spec 6.2). `expr` is
 /// where the reordered arguments are recorded (the call or the pipe expression).
 pub fn BodyInfer.infer_call(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, callee: emela.resolve.hir.ExprId, args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Ty {
-    // TODO(port): body/calls.rs
-    assert false
-    Ty.Error
+    // A local fn called by its name takes named arguments (`[fn.args]`). Its labels are
+    // recorded at its declaration, which comes before every call to it.
+    let callee_name: Option<str> = .None
+    let labels: Option<Vec<Option<str>>> = .None
+    match s.program.expr(callee).kind {
+        .Path(.Def(def)) => {
+            callee_name = .Some(s.program.def(def).name.clone())
+            labels = match s.sigs.get(def) {
+                .Some(sig) => .Some(sig.labels.clone())
+                .None => .None
+            }
+        }
+        .Path(.Local(local)) => if s.local_fns.get_view(local) is .Some(info) {
+            callee_name = .Some(s.program.local(local).name.clone())
+            labels = .Some(info.labels.clone())
+        }
+        _ => {}
+    }
+    // A handler member is opened by calling it (`Files.Open(p)`, `fs.Open(p)`).
+    s.member_callees.insert(callee)
+    // `x.f(a)` may be a method call (`[type.rules]`).
+    let dot: Option<(emela.resolve.hir.ExprId, emela.resolve.hir.Label)> = match s.program.expr(callee).kind {
+        .Field { base, name } => .Some((base, name.clone()))
+        _ => .None
+    }
+    let callee_ty = match move dot {
+        .Some((base, name)) => {
+            let base_ty = s.infer_expr(base)
+            match move s.infer_dot(callee, base, base_ty, name, true) {
+                .Method(def) => return s.infer_method_call(expr, callee, base, base_ty, def, name, args, span)
+                .Value(ty) => {
+                    let _ = s.exprs.insert(callee, ty.clone())
+                    ty
+                }
+            }
+        }
+        .None => s.infer_expr(callee)
+    }
+    // Capability operations (`log.info(...)`) and handler members opened through a capability
+    // (`fs.Open(...)`) use the parameter names of the declared operation or member as labels.
+    let through_cap: Option<emela.resolve.hir.DefId> = match s.ops.get(callee) {
+        .Some(def) => .Some(def)
+        .None => s.member_opens.get(callee)
+    }
+    if callee_name.is_none() && through_cap is .Some(def) {
+        callee_name = .Some(s.program.def(def).name.clone())
+        labels = match s.sigs.get(def) {
+            .Some(sig) => .Some(sig.labels.clone())
+            .None => .None
+        }
+    }
+
+    let resolved = s.ctx.shallow_resolve(callee_ty)
+    let f: FnTy = match resolved {
+        .Fn(fun) => {
+            if fun.view().quantifies() {
+                // A function of a quantified type takes the sets of its arguments, as a
+                // capability parameter does (`[type.rules]`): each call puts a fresh set variable
+                // in their place. The callee's type is recorded opened, so that its R names them.
+                let opened = resolved.open_quant { _, _ => Row.var(s.ctx.new_row_var()) }
+                let _ = s.exprs.insert(callee, opened.clone())
+                // A function type stays one.
+                let .Fn(g) = opened else {
+                    return Ty.Error
+                }
+                g.get()
+            } else {
+                fun.get()
+            }
+        }
+        .Error => {
+            for arg in args {
+                let _ = s.infer_expr(arg.value)
+            }
+            return Ty.Error
+        }
+        _ => {
+            let params: Vec<Ty> = []
+            for _ in 0..args.len() {
+                params.push(s.ctx.new_var())
+            }
+            let ret = s.ctx.new_var()
+            let fails = Row.var(s.ctx.new_row_var())
+            let uses = Row.var(s.ctx.new_row_var())
+            let expected = Ty.func_sets(params, ret, fails, uses)
+            let callee_span = s.program.expr(callee).span
+            s.coerce_at(callee_span, expected, callee_ty)
+            FnTy { params, ret, fails, uses }
+        }
+    }
+
+    s.callee_uses = .Some(f.uses.clone())
+    let slots = s.check_args(callee_name, labels, f.params, args, span)
+    let _ = s.calls.insert(expr, slots)
+    f.ret
 }
