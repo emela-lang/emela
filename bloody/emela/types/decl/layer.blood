@@ -425,18 +425,17 @@ pub fn flatten_defs(program: emela.resolve.hir.Program, layer: emela.resolve.hir
 }
 
 /// Composes `outer_subst` with the capability-set arguments `args` passed to a handler or nested
-/// layer.
-priv fn compose_cap_subst(outer_subst: Option<Vec<Row>>, args: [Row]) -> Option<Vec<Row>> {
-    match outer_subst {
-        .None => .Some(args.to_vec())
-        .Some(subst) => {
-            let out: Vec<Row> = []
-            for r in args {
-                out.push(substitute_row(r, [], subst))
-            }
-            .Some(out)
-        }
+/// layer: `args` in the scope of the outermost layer. The Rust function returns an `Option` that
+/// is always `Some`.
+priv fn compose_cap_subst(outer_subst: Option<Vec<Row>>, args: [Row]) -> Vec<Row> {
+    let .Some(subst) = outer_subst else {
+        return args.to_vec()
     }
+    let out: Vec<Row> = []
+    for r in args {
+        out.push(substitute_row(r, [], subst))
+    }
+    out
 }
 
 /// Applies an optional capability-set substitution to `row`. Any `Bound(i)` beyond `subst`
@@ -510,7 +509,7 @@ pub fn flatten_items(program: emela.resolve.hir.Program, layer: emela.resolve.hi
             .Some(.Handler(_)) => out.push(Flat { kind: .Handler(d), origin, args: .Layer { layer: at, member }, path, cap_subst: stack[top].subst.clone() })
             .Some(.Layer(_)) => {
                 if !flat_visiting(stack, d) {
-                    let next_subst = compose_cap_subst(stack[top].subst, layer_cap_args(at, member))
+                    let next_subst = Option.Some(compose_cap_subst(stack[top].subst, layer_cap_args(at, member)))
                     stack.push(FlatVisit { layer: d, next: 0, subst: next_subst })
                 }
             }
@@ -623,7 +622,7 @@ pub fn with_entries(program: emela.resolve.hir.Program, sigs: Signatures, ty_tab
                         .Handler(handler) => {
                             let ty_args = insts.of(f.args)
                             let cap_rows: Vec<Row> = match f.args {
-                                .Layer { layer, member } => compose_cap_subst(f.cap_subst, insts.layer_caps(layer, member)) ?? []
+                                .Layer { layer, member } => compose_cap_subst(f.cap_subst, insts.layer_caps(layer, member))
                                 .Item(_) => []
                             }
                             let own = handler_tags(sigs, ty_table, handler, ty_args)
@@ -1190,7 +1189,7 @@ pub fn check_layers(program: emela.resolve.hir.Program, sigs: Signatures, ty_tab
                         .Item(_) => []
                     }
                     let cap_rows: Vec<Row> = match f.args {
-                        .Layer { layer: l, member: m } => compose_cap_subst(f.cap_subst, check_layers_caps(layer_cap_args, l, m)) ?? []
+                        .Layer { layer: l, member: m } => compose_cap_subst(f.cap_subst, check_layers_caps(layer_cap_args, l, m))
                         .Item(_) => []
                     }
                     let own = handler_tags(sigs, ty_table, handler, ty_args)
