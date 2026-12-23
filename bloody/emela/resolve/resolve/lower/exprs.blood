@@ -1,6 +1,6 @@
 /// Expressions and patterns. They contain each other: a pattern may be written as an expression
 /// (`x = Some(y)`), and expressions hold patterns in bindings, arms and parameters.
-namespace emela.resolve.resolve
+namespace emela.resolve.resolver
 
 pub fn Lower.opt_expr(mut lw: Lower, t: cst.Tree, expr: Option<emela.syntax.ast.Expr>, range: cst.TextRange) -> emela.resolve.hir.ExprId {
     match expr {

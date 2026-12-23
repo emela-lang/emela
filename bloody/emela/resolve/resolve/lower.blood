@@ -4,11 +4,11 @@
 /// The declarations are lowered here; their types in `lower/types.blood`, their bodies in
 /// `lower/exprs.blood`, loop expressions in `lower/loops.blood`.
 ///
-/// The Rust `Lower` borrows the resolver mutably for one item. Here [[emela.resolve.resolve.Lower]]
-/// owns the resolver for the whole lowering phase ([[emela.resolve.resolve.Lower.new]],
-/// [[emela.resolve.resolve.Lower.finish]]) and resets its per-item state before each item, so
+/// The Rust `Lower` borrows the resolver mutably for one item. Here [[emela.resolve.resolver.Lower]]
+/// owns the resolver for the whole lowering phase ([[emela.resolve.resolver.Lower.new]],
+/// [[emela.resolve.resolver.Lower.finish]]) and resets its per-item state before each item, so
 /// `lw.r` reads as the Rust `self.r`. The syntax tree of the item's module is the parameter `t`.
-namespace emela.resolve.resolve
+namespace emela.resolve.resolver
 
 /// A `use E` written as an expression (W4401, `[effect.use]`), reported when the item is done.
 priv struct DeprecatedUse {
@@ -37,7 +37,7 @@ priv struct UseBind {
     receiver_only: bool
 }
 
-/// The handler whose init is being lowered ([[emela.resolve.resolve.Lower]]'s `init_of`).
+/// The handler whose init is being lowered ([[emela.resolve.resolver.Lower]]'s `init_of`).
 priv struct InitOf {
     handler: emela.resolve.hir.DefId
     ctor: emela.resolve.hir.DefId
@@ -48,7 +48,7 @@ priv struct InitOf {
     fields: Vec<str>
 }
 
-/// A record update `H(n: 2, ..a)` as written ([[emela.resolve.resolve.Lower]]'s `call_update`).
+/// A record update `H(n: 2, ..a)` as written ([[emela.resolve.resolver.Lower]]'s `call_update`).
 priv struct CallUpdate {
     /// The arguments before `..`: the label, if any, and the text.
     written: Vec<(Option<str>, str)>
@@ -571,7 +571,7 @@ pub fn Lower.params(mut lw: Lower, t: cst.Tree, list: Option<emela.syntax.ast.Pa
     params
 }
 
-/// The parameters and the bindings of [[emela.resolve.resolve.Lower.pattern_params]].
+/// The parameters and the bindings of [[emela.resolve.resolver.Lower.pattern_params]].
 pub struct PatternParams {
     pub params: Vec<emela.resolve.hir.Param>
     pub lets: Vec<emela.resolve.hir.Stmt>

@@ -72,3 +72,24 @@ pub fn experimental_feature(owner: Option<Vec<str>>, name: str) -> Option<str> {
     }
     .None
 }
+
+/// The program and diagnostics of [[emela.resolve.resolve]].
+pub struct Resolved {
+    pub program: emela.resolve.hir.Program
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// Resolves the parsed `files` of `modules`: collects declarations, resolves imports, and lowers
+/// declaration contents to HIR ([[emela.resolve.resolver]]). Modules missing from `files` (files
+/// that could not be read) are treated as empty.
+///
+/// Diagnostics are ordered by module, and by position within a module.
+pub fn resolve(modules: ModuleMap, files: ArenaMap<ModuleId, emela.syntax.Parse>, builtins: BuiltinTable) -> Resolved {
+    emela.resolve.resolver.resolve(modules, files, builtins)
+}
+
+/// The import paths of a file, for the import graph.
+pub fn imports(file: emela.syntax.Parse) -> Vec<Import> {
+    emela.resolve.resolver.imports(file)
+}
+

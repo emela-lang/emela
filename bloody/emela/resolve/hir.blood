@@ -46,20 +46,45 @@ pub fn DefId.index(id: DefId) -> u64 {
     id.raw.to_u64()
 }
 
+/// The id with index `i`.
+pub fn DefId.from_index(i: u64) -> DefId {
+    DefId { raw: i.to_u32() }
+}
+
 pub fn LocalId.index(id: LocalId) -> u64 {
     id.raw.to_u64()
+}
+
+/// The id with index `i`.
+pub fn LocalId.from_index(i: u64) -> LocalId {
+    LocalId { raw: i.to_u32() }
 }
 
 pub fn ExprId.index(id: ExprId) -> u64 {
     id.raw.to_u64()
 }
 
+/// The id with index `i`.
+pub fn ExprId.from_index(i: u64) -> ExprId {
+    ExprId { raw: i.to_u32() }
+}
+
 pub fn PatId.index(id: PatId) -> u64 {
     id.raw.to_u64()
 }
 
+/// The id with index `i`.
+pub fn PatId.from_index(i: u64) -> PatId {
+    PatId { raw: i.to_u32() }
+}
+
 pub fn TypeId.index(id: TypeId) -> u64 {
     id.raw.to_u64()
+}
+
+/// The id with index `i`.
+pub fn TypeId.from_index(i: u64) -> TypeId {
+    TypeId { raw: i.to_u32() }
 }
 
 /// Hashes as the Rust `Idx` does: its raw `u32`.

@@ -1,5 +1,5 @@
 /// Types, effect and error sets, and the paths of type positions and of the left of `.`.
-namespace emela.resolve.resolve
+namespace emela.resolve.resolver
 
 pub fn Lower.lower_type(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.TypeId {
     let range = node.text_range(t)

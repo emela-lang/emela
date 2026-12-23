@@ -1,0 +1,59 @@
+namespace emela.resolve
+
+/// The values of the STRING_TEXT tokens of `src`, in order.
+priv fn texts(src: str) -> Vec<str> {
+    let parse = emela.syntax.parse(src)
+    let t = parse.tree
+    let out: Vec<str> = []
+    for k in parse.syntax().descendant_tokens(t) {
+        if k.kind(t) == .StringText {
+            out.push(string_text(t, k))
+        }
+    }
+    out
+}
+
+test "複数行文字列は閉じる行のインデントと前後の改行を除く" {
+    // The example of `[lex.literal]`, with the interpolation as the separate part it is.
+    let src = "fn f() {\n  query = \"\"\"\n    SELECT *\n    FROM users\n    WHERE id = #{id}\n    \"\"\"\n}"
+    assert texts(src) == ["SELECT *\nFROM users\nWHERE id = ", ""]
+}
+
+test "補間の後の部品は行の途中から始まる" {
+    let src = "fn f() {\n  s = \"\"\"\n    a #{x}  b\n      c\n    \"\"\"\n}"
+    assert texts(src) == ["a ", "  b\n  c"]
+}
+
+test "空白だけの行は閉じる行より浅くてよい" {
+    let src = "fn f() {\n  s = \"\"\"\n    a\n  \n\t\n    b\n    \"\"\"\n}"
+    assert texts(src) == ["a\n\n\nb"]
+}
+
+test "複数行文字列の改行は_crlf_でもよい" {
+    let src = "fn f() {\r\n  s = \"\"\"\r\n    a\r\n    \"\"\"\r\n}"
+    assert texts(src) == ["a"]
+}
+
+test "複数行文字列のエスケープは字下げを除いた後に解く" {
+    // `\n` does not start a line, so the indentation after it is kept.
+    let src = "fn f() {\n  s = \"\"\"\n    a\\n    b\n    \"\"\"\n}"
+    assert texts(src) == ["a\n    b"]
+}
+
+test "七つのエスケープ" {
+    assert unescape(r#"\" \\ \n \t \r \# \u{41}"#) == "\" \\ \n \t \r # A"
+    assert unescape(r"\u{1F600}!") == "😀!"
+    assert unescape(r"a\u{62}c\u{64}") == "abcd"
+}
+
+/// Invalid escapes are reported by the lexer and kept as written.
+test "不正なエスケープは書いたまま残す" {
+    assert unescape(r"\q") == r"\q"
+    assert unescape(r"\u{D800}x") == r"\u{D800}x"
+    assert unescape(r"\u41") == r"\u41"
+    assert unescape("a\\") == "a\\"
+}
+
+test "ふつうの文字列はエスケープだけを解く" {
+    assert texts("fn f() { \"  a\\tb  \" }") == ["  a\tb  "]
+}

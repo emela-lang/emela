@@ -1,6 +1,6 @@
 /// Loop expressions (`[fn.loop]`): their lowering to a local fn called in place, and the check
 /// that the name is only called in tail position of the body (E3111, E3112).
-namespace emela.resolve.resolve
+namespace emela.resolve.resolver
 
 /// `loop go(p: e, ...) sig { body }` is lowered to `{ fn go(p, ...) sig { body }⏎ go(p: e,
 /// ...) }` (`LocalKind.Loop`). The initial values are resolved first, in the scope outside

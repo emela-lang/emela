@@ -8,7 +8,7 @@
 /// 2. Imports: once every module's declarations are in, bring the listed names and modules into
 ///    scope
 /// 3. Lower: turn declaration contents (types, expressions, patterns) into HIR
-///    ([[emela.resolve.resolve.Lower]])
+///    ([[emela.resolve.resolver.Lower]])
 ///
 /// Namespaces are chosen by position: left of `.` only modules and traits are looked up, in type
 /// positions only types, and for type names in expressions and patterns only constructors. So a
@@ -16,7 +16,7 @@
 ///
 /// The Rust `Resolver` borrows the module map and the built-in table; this one owns copies, since
 /// a Blood struct cannot hold a borrow. The syntax trees are passed to each phase instead.
-namespace emela.resolve.resolve
+namespace emela.resolve.resolver
 
 /// Module names live separately, in `ModuleScope.modules`.
 @derive(Copy, Eq, Hash)
@@ -63,7 +63,7 @@ pub struct Entry<T> {
 }
 
 pub struct ModuleScope {
-    /// One table per namespace ([[emela.resolve.resolve.Ns.index]]).
+    /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
     names: Vec<fxmap.FxMap<str, Entry<emela.resolve.hir.DefId>>>
     pub modules: fxmap.FxMap<str, Entry<ModRef>>
     /// The variants the module defines, by name, of every enum. The constructor namespace keeps
@@ -140,11 +140,6 @@ pub struct Resolver {
     pub diagnostics: Vec<emela.resolve.Diagnostic>
 }
 
-/// The program and diagnostics of [[emela.resolve.resolve]].
-pub struct Resolved {
-    pub program: emela.resolve.hir.Program
-    pub diagnostics: Vec<emela.resolve.Diagnostic>
-}
 
 priv fn is_label_effect(t: cst.Tree, item: emela.syntax.ast.Item) -> bool {
     match item {
@@ -157,7 +152,7 @@ priv fn is_label_effect(t: cst.Tree, item: emela.syntax.ast.Item) -> bool {
 /// be read) are treated as empty.
 ///
 /// Diagnostics are ordered by module, and by position within a module.
-pub fn resolve(modules: emela.resolve.ModuleMap, files: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>, builtins: emela.resolve.BuiltinTable) -> Resolved {
+pub fn resolve(modules: emela.resolve.ModuleMap, files: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>, builtins: emela.resolve.BuiltinTable) -> emela.resolve.Resolved {
     let r = Resolver.new(modules, builtins)
     let pending: Vec<Pending> = []
     for module in modules.ids() {
@@ -218,7 +213,7 @@ pub fn resolve(modules: emela.resolve.ModuleMap, files: emela.resolve.ArenaMap<e
     }
     let diagnostics = move r.diagnostics
     diagnostics.sort_by { a, b => compare_keys(diagnostic_key(order, a), diagnostic_key(order, b)) }
-    Resolved { program: move r.program, diagnostics }
+    emela.resolve.Resolved { program: move r.program, diagnostics }
 }
 
 /// The module's place, then the range (no range first, as Rust orders `Option`).
@@ -340,7 +335,7 @@ priv fn Resolver.new(modules: emela.resolve.ModuleMap, builtins: emela.resolve.B
     }
 }
 
-/// The number of diagnostics reported so far, for [[emela.resolve.resolve.Resolver.diagnostics_since]].
+/// The number of diagnostics reported so far, for [[emela.resolve.resolver.Resolver.diagnostics_since]].
 pub fn Resolver.diagnostic_count(r: Resolver) -> u64 {
     r.diagnostics.len()
 }
