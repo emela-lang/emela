@@ -20,6 +20,7 @@ priv fn module_with_a_closure() -> emela.lir.Module {
 }
 
 /// What the observer of the closure-level stage saw.
+@derive(Copy)
 priv struct Seen {
     called: bool
     closures_converted: bool
@@ -86,6 +87,8 @@ test "mid_keeps_the_stage" {
 test "mid_rejects_a_flow_module" {
     let m = module_with_a_closure()
     let _ = run_mid(mut m, true)
+    // Not reached: `run_mid` traps.
+    assert false
 }
 
 test "mid_leaves_a_function_without_tuples_alone" {

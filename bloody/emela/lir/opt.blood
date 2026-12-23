@@ -97,7 +97,7 @@ namespace emela.lir.opt
 ///
 /// The fields are added with the passes. An empty `Stats` says that no pass changed anything,
 /// which is what a test of a pass must not see on the corpus it runs on.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Stats {
     /// Non-escaping tuples replaced by their fields (SRA).
     pub sra_tuples: u32
