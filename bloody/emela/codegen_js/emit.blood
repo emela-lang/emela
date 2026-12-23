@@ -598,12 +598,16 @@ pub fn Emitter.value(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr) -
     }
 }
 
+/// Whether a call of the builtin `op` has as many type arguments and arguments as it takes (an IR
+/// where it does not is invalid).
+pub fn builtin_arity(op: emela.core.Builtin, ty_args: [emela.core.TypeId], args: [emela.core.Expr]) -> bool {
+    let info = op.info()
+    args.len() == info.params.len() && ty_args.len() == info.ty_params.to_u64()
+}
+
 /// A builtin call. `Array.set` of an array the innermost loop owns: the first one copies it (and
 /// the loop owns the copy), every later one writes into it.
-priv fn Emitter.builtin(mut e: Emitter, m: emela.core.Module, op: emela.core.Builtin, ty_args: [emela.core.TypeId], args: [emela.core.Expr]) -> str {
-    let info = op.info()
-    assert args.len() == info.params.len()
-    assert ty_args.len() == info.ty_params.to_u64()
+priv fn Emitter.builtin(mut e: Emitter, m: emela.core.Module, op: emela.core.Builtin, ty_args: [emela.core.TypeId], args: [emela.core.Expr]) -> str requires builtin_arity(op, ty_args, args) {
     let vs = e.values_in_order(m, args)
     if op == .Dbg || op == .Inspect {
         vs.push(e.show_fn(m, ty_args[0]))

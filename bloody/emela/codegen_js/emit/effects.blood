@@ -176,11 +176,10 @@ pub fn Emitter.provide(mut e: Emitter, m: emela.core.Module, base: Option<emela.
 }
 
 /// `{ print_line: (text) => …, … }`. Suspend fn operations are tagged with the handler and
-/// operation names via `$suspendOp`, for the defect message of a second resume (spec 14.5).
-pub fn Emitter.handler(mut e: Emitter, m: emela.core.Module, handler: str, effect: emela.core.EffectId, ops: [emela.core.Expr]) -> str {
+/// operation names via `$suspendOp`, for the defect message of a second resume (spec 14.5). An
+/// IR whose handler has another number of operations than its effect is invalid.
+pub fn Emitter.handler(mut e: Emitter, m: emela.core.Module, handler: str, effect: emela.core.EffectId, ops: [emela.core.Expr]) -> str requires ops.len() == m.effects[effect.index()].ops.len() {
     let names = m.effects[effect.index()].ops
-    // invalid IR: wrong number of handler operations
-    assert names.len() == ops.len()
     let vs = e.values_in_order(m, ops)
     let fields: Vec<str> = []
     for i in 0..names.len() {
