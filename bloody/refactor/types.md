@@ -1,7 +1,7 @@
 # Refactoring notes: emela/types
 
 Places where a Blood feature that Rust lacks would make the port clearer without changing its
-output (the foundation; other parts have `types-*.md`).
+output (the foundation first, then each part under `## Part: ...`).
 
 Left for the refactoring pass:
 

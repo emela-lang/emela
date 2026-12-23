@@ -1,8 +1,8 @@
 # Blood friction: emela/types
 
-What got in the way while porting `crates/emela-types` to Blood v0.0.19 (the foundation: `ty`,
-`infer`, `scopes`, `sparse`, `diagnostic`). The parts ported by other agents have their own files
-(`types-exhaustiveness.md`, `types-decl.md`, ...). Newest last.
+What got in the way while porting `crates/emela-types` to Blood v0.0.19 The first sections are
+the foundation (`ty`, `infer`, `scopes`, `sparse`, `diagnostic`, and joining the parts); the parts
+ported in parallel follow, each under `## Part: ...`. Newest last within each part.
 
 ## A closure that calls its enclosing free function is refused at link time
 
