@@ -24,7 +24,7 @@ priv fn parse_tool(args: Vec<str>) -> Result<ArgMatches, Error> {
 priv fn exit_of(args: Vec<str>) -> Exit {
     match parse_tool(args) {
         .Ok(_) => Exit { stdout: "", stderr: "parsed", code: 255 }
-        .Err(e) => e.exit(Colors.none())
+        .Err(e) => e.exit(emela.cli.clap.Colors { stdout: false, stderr: false })
     }
 }
 

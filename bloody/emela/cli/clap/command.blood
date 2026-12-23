@@ -459,12 +459,6 @@ pub fn Command.write_help_err(c: Command, use_long: bool) -> str {
     write_help(c, use_long && c.long_help_exists)
 }
 
-/// clap's `render_help`: the short help.
-pub fn Command.render_help(mut c: Command) -> str {
-    c.build_self()
-    write_help(c, false)
-}
-
 /// clap's `_render_version`: `<name> <version>`.
 pub fn Command.render_version(c: Command) -> str {
     "${c.get_display_name_fallback()} ${c.version ?? ""}\n"

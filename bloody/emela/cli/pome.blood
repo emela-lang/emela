@@ -196,6 +196,7 @@ priv fn pomes(n: u64) -> str {
 }
 
 /// The progress of the current phase.
+@derive(Copy)
 priv struct PhaseState {
     /// [[std.sys.Clock.now]] when the phase started.
     started: u64

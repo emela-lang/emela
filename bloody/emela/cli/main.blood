@@ -18,6 +18,7 @@ pub const DIAGNOSTIC_FAILURE: u8 = 1
 /// [[emela.cli.DIAGNOSTIC_FAILURE]]. The Rust functions return `Option<Input>` or `None` after
 /// printing, and each caller turns `None` into `ExitCode::from(DIAGNOSTIC_FAILURE)`; a failure
 /// row says the same once, in [[emela.cli.run_command]].
+@derive(Copy)
 pub struct Reported {}
 
 /// Everything a command can reach: the host's file system, processes, environment, stdio and
@@ -63,7 +64,7 @@ priv fn dispatch(command: Command, experimental: Vec<str>) -> u8 needs { std.sys
         .Test { path, filter, out_dir, target, reporter, no_opt } => r#test(path_or_current(path), filter, out_dir, target, reporter, experimental, !no_opt)?
         .Fmt { paths, check } => fmt(paths, check)
         .Doc { path, std, format, out_dir } => doc(path, std, format, out_dir)?
-        .Pome(command) => emela.cli.pome(command)
+        .Pome(pome_command) => emela.cli.pome(pome_command)
         .Lsp => lsp()
         .Doctor { path, target, format } => doctor(path_or_current(path), target, format)
     }
@@ -138,7 +139,7 @@ pub fn check(path: str, experimental: Vec<str>) -> u8 needs { std.sys.Host, std.
 /// support the target (spec 4.7).
 priv fn resolve_target(input: emela.driver.Input, flag: Option<TargetArg>, default: emela.driver.Target) -> emela.driver.Target needs { emela.driver.FileSystem, std.sys.Stdio, std.sys.Env } fails { Reported } {
     let target: emela.driver.Target = match flag {
-        .Some(flag) => flag.select()
+        .Some(t) => t.select()
         .None => {
             let found: Result<Option<emela.driver.Target>, emela.driver.Diagnostic> = try emela.driver.project_target(input)
             match found {
@@ -422,7 +423,7 @@ priv fn js_host(target: emela.driver.Target) -> str needs { std.sys.Env, std.sys
 /// `emela doctor` (`[cmd.doctor]`). The required target is `--target`, else the build target of
 /// the project that contains `path`; `Pome.toml` is not read when `--target` is given, so a broken
 /// manifest does not stop the report.
-pub fn doctor(path: str, flag: Option<TargetArg>, format: DoctorFormatArg) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+pub fn doctor(path: str, flag: Option<TargetArg>, format: DoctorFormatArg) -> u8 needs { std.sys.Host } {
     let required: Option<emela.driver.Target> = match flag {
         .Some(t) => .Some(t.select())
         .None => {

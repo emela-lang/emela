@@ -27,14 +27,14 @@ priv fn detect_with(vars: [(str, str)], stdout_tty: bool) -> Colors needs { std.
 test "a terminal with TERM gets styling" {
     provide { std.sys.Stdio.Null } {
         assert detect_with([("TERM", "xterm-256color")], true)? == Colors { stdout: true, stderr: false }
-        assert detect_with([("TERM", "xterm-256color")], false)? == Colors.none()
+        assert detect_with([("TERM", "xterm-256color")], false)? == emela.cli.clap.Colors { stdout: false, stderr: false }
     }
 }
 
 test "TERM unset or dumb turns styling off unless CLICOLOR or CI says otherwise" {
     provide { std.sys.Stdio.Null } {
-        assert detect_with([], true)? == Colors.none()
-        assert detect_with([("TERM", "dumb")], true)? == Colors.none()
+        assert detect_with([], true)? == emela.cli.clap.Colors { stdout: false, stderr: false }
+        assert detect_with([("TERM", "dumb")], true)? == emela.cli.clap.Colors { stdout: false, stderr: false }
         assert detect_with([("CLICOLOR", "1")], true)? == Colors { stdout: true, stderr: false }
         assert detect_with([("CI", "")], true)? == Colors { stdout: true, stderr: false }
     }
@@ -42,11 +42,11 @@ test "TERM unset or dumb turns styling off unless CLICOLOR or CI says otherwise"
 
 test "NO_COLOR, CLICOLOR_FORCE and CLICOLOR=0" {
     provide { std.sys.Stdio.Null } {
-        assert detect_with([("TERM", "xterm"), ("NO_COLOR", "1")], true)? == Colors.none()
+        assert detect_with([("TERM", "xterm"), ("NO_COLOR", "1")], true)? == emela.cli.clap.Colors { stdout: false, stderr: false }
         assert detect_with([("CLICOLOR_FORCE", "1")], false)? == Colors { stdout: true, stderr: true }
-        assert detect_with([("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")], false)? == Colors.none()
+        assert detect_with([("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")], false)? == emela.cli.clap.Colors { stdout: false, stderr: false }
         assert detect_with([("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")], false)? == Colors { stdout: true, stderr: true }
-        assert detect_with([("TERM", "xterm"), ("CLICOLOR", "0")], true)? == Colors.none()
+        assert detect_with([("TERM", "xterm"), ("CLICOLOR", "0")], true)? == emela.cli.clap.Colors { stdout: false, stderr: false }
         assert detect_with([("CLICOLOR_FORCE", ""), ("TERM", "xterm")], true)? == Colors { stdout: true, stderr: false }
     }
 }

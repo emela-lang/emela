@@ -3,6 +3,13 @@
 /// command lines that run a command (the oracle comparison covers only those that do not).
 namespace emela.cli
 
+/// clap's `Command::render_help` (the short help), which only the tests call.
+priv fn render_help(command: emela.cli.clap.Command) -> str {
+    let c = command.clone()
+    c.build_self()
+    emela.cli.clap.write_help(c, false)
+}
+
 priv fn take(args: Vec<str>) -> (Vec<str>, Vec<str>) {
     take_experimental_flags(args)
 }
@@ -30,16 +37,16 @@ test "help_lists_the_flags_of_the_features" {
     let command = with_experimental_flags(cli_command(), features)
     for name in EXPERIMENTAL_COMMANDS {
         let i = command.subcommand_position(name) ?? 0
-        let help = command.subcommands[i].render_help()
+        let help = render_help(command.subcommands[i])
         assert help.contains("--experimental-some-feature") && help.contains("Enable the experimental feature `some-feature` (since 0.29.0): what it changes")
     }
     let i = command.subcommand_position("fmt") ?? 0
-    let help = command.subcommands[i].render_help()
+    let help = render_help(command.subcommands[i])
     assert !help.contains("--experimental-")
 }
 
 priv fn parsed_command(args: Vec<str>) -> Option<(Command, Vec<str>)> {
-    match parse(args, emela.cli.clap.Colors.none()) {
+    match parse(args, emela.cli.clap.Colors { stdout: false, stderr: false }) {
         .Run { cli, experimental } => .Some((cli.command, experimental))
         .Exit(_) => .None
     }
@@ -141,7 +148,7 @@ test "fmt, new and the pome commands" {
 }
 
 test "help and errors are exits" {
-    let .Exit(help) = parse(["/usr/local/bin/emela", "--help"], emela.cli.clap.Colors.none()) else {
+    let .Exit(help) = parse(["/usr/local/bin/emela", "--help"], emela.cli.clap.Colors { stdout: false, stderr: false }) else {
         assert false
         return
     }
@@ -152,7 +159,7 @@ test "help and errors are exits" {
     }
     assert error.code == 2 && error.stdout.is_empty()
     assert error.stderr.starts_with("\u{1b}[1m\u{1b}[31merror:\u{1b}[0m invalid value '\u{1b}[33mc\u{1b}[0m' for '\u{1b}[1m--target <TARGET>\u{1b}[0m'")
-    let conflict = fmt_stdin_conflict(emela.cli.clap.Colors.none())
+    let conflict = fmt_stdin_conflict(emela.cli.clap.Colors { stdout: false, stderr: false })
     assert conflict == emela.cli.clap.Exit {
         stdout: ""
         stderr: "error: `-` (standard input) cannot be combined with other paths\n\nUsage: emela fmt [OPTIONS] [PATHS]...\n\nFor more information, try '--help'.\n"

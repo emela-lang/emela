@@ -115,7 +115,7 @@ test "dependency_targets_are_checked_for_library_only_builds" {
                 defer std.r#test.TempDir.close_quiet(move temp)
                 let root = temp.path()
                 let app = emela.resolve.path.join(root, "app")
-                let declared: str = if supported { target.clone() } else if target == "js" { "native" } else { "js" }
+                let declared: str = if supported { target } else if target == "js" { "native" } else { "js" }
                 emela.cli.tests.write_files(root, [
                     ("app/Pome.toml", "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.27.0\"\n\n[dependencies]\n\"github.com/acme/value\" = \"v0.1.0\"\n\n[replace]\n\"github.com/acme/value\" = { path = \"../value\" }\n"),
                     ("app/Pome.lock", "version = 1\n"),

@@ -70,11 +70,6 @@ pub struct Colors {
     pub stderr: bool
 }
 
-/// No styling on either stream.
-pub fn Colors.none() -> Colors {
-    Colors { stdout: false, stderr: false }
-}
-
 /// What clap's `ColorChoice::Auto` decides for each stream, by `anstream`'s rules (`auto.rs`
 /// `choice` and `anstyle-query`): a non-empty `NO_COLOR` turns styling off; otherwise a non-empty
 /// `CLICOLOR_FORCE` turns it on; otherwise `CLICOLOR=0` turns it off; otherwise the stream must be
