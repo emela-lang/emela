@@ -1,0 +1,408 @@
+/// Tests of compile-time evaluation on hand-built IR. `src/opt/ceval.rs` has no unit tests (the
+/// Rust crate tests it through `tests/reduce/ceval.rs`, on lowered programs); these describe the
+/// interpreter's semantics one construct at a time.
+namespace emela.core.opt.ceval
+
+priv fn int(n: i32) -> emela.core.Expr { emela.core.build.int(n) }
+
+priv fn var(l: emela.core.Local) -> emela.core.Expr { emela.core.build.var(l) }
+
+priv fn binop(op: emela.core.BinOp, move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(op, .Int, move a, move b)
+}
+
+priv fn assert_well_typed(m: emela.core.Module) {
+    if emela.core.verify(m) is .Err(errors) {
+        for e in errors {
+            dbg(e.to_string())
+        }
+        // Ill-typed IR.
+        assert false
+    }
+}
+
+/// A module with `fn op(a, b) = a <op> b` on Int, for `ty` of the operands and result.
+priv fn with_binary(mut m: emela.core.Module, name: str, op: emela.core.BinOp, ty: emela.core.OpTy, operand: emela.core.TypeId, result: emela.core.TypeId) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let a = m.local("a", operand)
+    let b = m.local("b", operand)
+    m.define(f, [a, b], result, emela.core.build.bin(op, ty, .Var(a), .Var(b)))
+    f
+}
+
+/// `fn main() = body`, of type `ty`.
+priv fn with_main(mut m: emela.core.Module, ty: emela.core.TypeId, move body: emela.core.Expr) -> emela.core.FnId {
+    let main = m.declare("main", true)
+    m.define(main, [], ty, move body)
+    main
+}
+
+/// `fn fib(n) = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }`.
+priv fn with_fib(mut m: emela.core.Module) -> emela.core.FnId {
+    let fib = m.declare("fib", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let body = emela.core.build.if_(
+        binop(.Lt, var(n), int(2)),
+        var(n),
+        binop(
+            .Add,
+            emela.core.build.call(fib, [binop(.Sub, var(n), int(1))]),
+            emela.core.build.call(fib, [binop(.Sub, var(n), int(2))]),
+        ),
+    )
+    m.define(fib, [n], emela.core.TypeId.INT, move body)
+    fib
+}
+
+test "a_call_of_a_recursive_function_becomes_its_value" {
+    // The interpreter remembers the calls of a recursive function, so the naive Fibonacci costs
+    // the number of distinct calls.
+    let m = emela.core.Module.new()
+    let fib = with_fib(mut m)
+    let main = with_main(mut m, emela.core.TypeId.INT, emela.core.build.call(fib, [int(40)]))
+    assert ceval(mut m) == 1
+    assert m.functions[main.index()].body == int(102_334_155)
+    assert_well_typed(m)
+}
+
+test "integer_arithmetic_wraps_as_the_targets_do" {
+    let m = emela.core.Module.new()
+    let add = with_binary(mut m, "add", .Add, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let div = with_binary(mut m, "div", .Div, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let rem = with_binary(mut m, "rem", .Rem, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let mul64 = with_binary(mut m, "mul64", .Mul, .Int64, emela.core.TypeId.INT64, emela.core.TypeId.INT64)
+    let ty = m.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT, emela.core.TypeId.INT, emela.core.TypeId.INT, emela.core.TypeId.INT64])
+    let body: emela.core.Expr = .Tuple([
+        emela.core.build.call(add, [int(std.i32.MAX), int(1)]),
+        emela.core.build.call(div, [int(std.i32.MIN), int(-1)]),
+        emela.core.build.call(rem, [int(std.i32.MIN), int(-1)]),
+        emela.core.build.call(div, [int(-7), int(2)]),
+        emela.core.build.call(mul64, [emela.core.build.int64(std.i64.MAX), emela.core.build.int64(2)]),
+    ])
+    let main = with_main(mut m, ty, move body)
+    assert ceval(mut m) == 1
+    let want: emela.core.Expr = .Tuple([int(std.i32.MIN), int(std.i32.MIN), int(0), int(-3), emela.core.build.int64(-2)])
+    assert m.functions[main.index()].body == want
+    assert_well_typed(m)
+}
+
+test "a_division_by_zero_stays" {
+    let m = emela.core.Module.new()
+    let div = with_binary(mut m, "div", .Div, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let body = emela.core.build.call(div, [int(10), int(0)])
+    let main = with_main(mut m, emela.core.TypeId.INT, body.clone())
+    assert ceval(mut m) == 0
+    assert m.functions[main.index()].body == body
+}
+
+test "a_known_binding_without_reads_is_removed" {
+    // let x = add(1, 2); add(x, 1): the value of `x` is written as 3, the body as 4, and then the
+    // binding is no longer read.
+    let m = emela.core.Module.new()
+    let add = with_binary(mut m, "add", .Add, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let body = emela.core.build.let_(
+        x,
+        emela.core.build.call(add, [int(1), int(2)]),
+        emela.core.build.call(add, [var(x), int(1)]),
+    )
+    let main = with_main(mut m, emela.core.TypeId.INT, move body)
+    assert ceval(mut m) == 3
+    assert m.functions[main.index()].body == int(4)
+}
+
+test "a_binding_of_an_unknown_value_stays" {
+    // fn f(p) = let x = add(p, 1); x: `p` is not known, so nothing is evaluated.
+    let m = emela.core.Module.new()
+    let add = with_binary(mut m, "add", .Add, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let f = m.declare("f", false)
+    let p = m.local("p", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let body = emela.core.build.let_(x, emela.core.build.call(add, [var(p), int(1)]), var(x))
+    m.define(f, [p], emela.core.TypeId.INT, body.clone())
+    assert ceval(mut m) == 0
+    assert m.functions[f.index()].body == body
+}
+
+test "strings_and_interpolation_are_evaluated" {
+    // "#{add(2, 3)} #{s} #{b}" with Int, String and Bool parts, and the builtins on text.
+    let m = emela.core.Module.new()
+    let add = with_binary(mut m, "add", .Add, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let ty = m.tuple([emela.core.TypeId.STRING, emela.core.TypeId.STRING, emela.core.TypeId.INT, emela.core.TypeId.INT, emela.core.TypeId.BOOL, emela.core.TypeId.BOOL, emela.core.TypeId.BOOL])
+    let interpolated: emela.core.Expr = .Concat([
+        emela.core.build.value_part(emela.core.build.call(add, [int(2), int(3)]), emela.core.TypeId.INT),
+        emela.core.build.lit_part(" "),
+        emela.core.build.value_part(emela.core.build.string("s"), emela.core.TypeId.STRING),
+        emela.core.build.lit_part(" "),
+        emela.core.build.value_part(emela.core.build.bool(true), emela.core.TypeId.BOOL),
+    ])
+    let body: emela.core.Expr = .Tuple([
+        interpolated,
+        emela.core.build.builtin(.IntToString, [int(std.i32.MIN)]),
+        emela.core.build.builtin(.StringLength, [emela.core.build.string("a\r\nb")]),
+        emela.core.build.builtin(.StringByteSize, [emela.core.build.string("a\r\nb")]),
+        emela.core.build.builtin(.StringContains, [emela.core.build.string("abc"), emela.core.build.string("")]),
+        emela.core.build.builtin(.StringStartsWith, [emela.core.build.string("abc"), emela.core.build.string("")]),
+        emela.core.build.bin(.Lt, .String, emela.core.build.string("ab"), emela.core.build.string("b")),
+    ])
+    let main = with_main(mut m, ty, move body)
+    assert ceval(mut m) == 1
+    let want: emela.core.Expr = .Tuple([
+        emela.core.build.string("5 s True"),
+        emela.core.build.string("-2147483648"),
+        int(3),
+        int(4),
+        emela.core.build.bool(true),
+        emela.core.build.bool(true),
+        emela.core.build.bool(true),
+    ])
+    assert m.functions[main.index()].body == want
+}
+
+test "the_length_of_text_outside_ascii_is_left_to_the_runtime" {
+    let m = emela.core.Module.new()
+    let body = emela.core.build.builtin(.StringLength, [emela.core.build.string("e\u{301}")])
+    let main = with_main(mut m, emela.core.TypeId.INT, body.clone())
+    assert ceval(mut m) == 0
+    assert m.functions[main.index()].body == body
+}
+
+test "float_arithmetic_follows_ieee" {
+    let m = emela.core.Module.new()
+    let div = with_binary(mut m, "fdiv", .Div, .Float, emela.core.TypeId.FLOAT, emela.core.TypeId.FLOAT)
+    let rem = with_binary(mut m, "frem", .Rem, .Float, emela.core.TypeId.FLOAT, emela.core.TypeId.FLOAT)
+    let neg = m.declare("fneg", false)
+    let x = m.local("x", emela.core.TypeId.FLOAT)
+    m.define(neg, [x], emela.core.TypeId.FLOAT, emela.core.build.unary(.Neg, .Float, .Var(x)))
+    let ty = m.tuple([emela.core.TypeId.FLOAT, emela.core.TypeId.FLOAT, emela.core.TypeId.FLOAT, emela.core.TypeId.FLOAT])
+    let body: emela.core.Expr = .Tuple([
+        emela.core.build.call(div, [emela.core.build.float(1.0), emela.core.build.float(0.0)]),
+        emela.core.build.call(rem, [emela.core.build.float(-5.5), emela.core.build.float(2.0)]),
+        emela.core.build.call(neg, [emela.core.build.float(0.0)]),
+        emela.core.build.builtin(.FloatFromInt, [int(-3)]),
+    ])
+    let main = with_main(mut m, ty, move body)
+    assert ceval(mut m) == 1
+    let .Tuple(es) = m.functions[main.index()].body else {
+        assert false
+        return
+    }
+    assert es[0] == emela.core.build.float(std.f64.INFINITY)
+    assert es[1] == emela.core.build.float(-1.5)
+    // Negating zero gives negative zero, which `==` does not tell from zero: compare the bits.
+    let .Lit(.Float(z)) = es[2] else {
+        assert false
+        return
+    }
+    assert z.to_bits() == 0x8000_0000_0000_0000
+    assert es[3] == emela.core.build.float(-3.0)
+}
+
+test "a_loop_runs_to_its_value" {
+    // loop (i = 0, acc = 0) { if i < 100 { recur(i + 1, acc + i) } else { acc } }, inside a call
+    // so that it is evaluated.
+    let m = emela.core.Module.new()
+    let sum = m.declare("sum", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    let body: emela.core.Expr = .Loop {
+        vars: [i, acc]
+        inits: [int(0), int(0)]
+        body: emela.core.build.if_(
+            binop(.Lt, var(i), var(n)),
+            .Recur([binop(.Add, var(i), int(1)), binop(.Add, var(acc), var(i))]),
+            var(acc),
+        )
+    }
+    m.define(sum, [n], emela.core.TypeId.INT, move body)
+    let main = with_main(mut m, emela.core.TypeId.INT, emela.core.build.call(sum, [int(100)]))
+    assert ceval(mut m) == 1
+    assert m.functions[main.index()].body == int(4950)
+}
+
+/// `fn map(xs, f) = match xs { [] -> []; [x, ..rest] -> [f(x), ..map(rest, f)] }` on Int lists.
+priv fn with_map(mut m: emela.core.Module, fn_ty: emela.core.TypeId) -> emela.core.FnId {
+    let list = m.list(emela.core.TypeId.INT)
+    let map = m.declare("map", false)
+    let xs = m.local("xs", list)
+    let f = m.local("f", fn_ty)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let rest = m.local("rest", list)
+    let body = emela.core.build.match_(var(xs), [
+        emela.core.build.arm(emela.core.build.p_list([], .None), emela.core.build.list(emela.core.TypeId.INT, [])),
+        emela.core.build.arm(
+            emela.core.build.p_list([.Bind(x)], .Some(.Bind(rest))),
+            emela.core.build.list_with_tail(
+                emela.core.TypeId.INT,
+                [emela.core.build.call_value(var(f), [var(x)])],
+                emela.core.build.call(map, [var(rest), var(f)]),
+            ),
+        ),
+    ])
+    m.define(map, [xs, f], list, move body)
+    map
+}
+
+test "a_closure_captures_the_known_values" {
+    // let k = 10; map([1, 2, 3], |x| x * k)
+    let m = emela.core.Module.new()
+    let fn_ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let map = with_map(mut m, fn_ty)
+    let list = m.list(emela.core.TypeId.INT)
+    let k = m.local("k", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let body = emela.core.build.let_(
+        k,
+        int(10),
+        emela.core.build.call(map, [
+            emela.core.build.list(emela.core.TypeId.INT, [int(1), int(2), int(3)]),
+            emela.core.build.lambda([y], fn_ty, binop(.Mul, var(y), var(k))),
+        ]),
+    )
+    let main = with_main(mut m, list, move body)
+    // The call is written as its value, and `k` is no longer read.
+    assert ceval(mut m) == 2
+    assert m.functions[main.index()].body == emela.core.build.list(emela.core.TypeId.INT, [int(10), int(20), int(30)])
+    assert_well_typed(m)
+}
+
+test "a_value_holding_a_closure_is_kept_and_applied_later" {
+    // let g = make(5); g(1), where make(n) = |x| x + n: `g` has no constant form, but its value
+    // is known, so the call of it is evaluated.
+    let m = emela.core.Module.new()
+    let fn_ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let make = m.declare("make", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    m.define(make, [n], fn_ty, emela.core.build.lambda([x], fn_ty, binop(.Add, var(x), var(n))))
+    let g = m.local("g", fn_ty)
+    let body = emela.core.build.let_(
+        g,
+        emela.core.build.call(make, [int(5)]),
+        emela.core.build.call_value(var(g), [int(1)]),
+    )
+    let main = with_main(mut m, emela.core.TypeId.INT, move body)
+    assert ceval(mut m) == 2
+    assert m.functions[main.index()].body == int(6)
+}
+
+test "a_value_holding_a_cell_is_not_kept" {
+    // let c = CellNew(1); CellGet(c): state made at compile time must not outlive its evaluation.
+    let m = emela.core.Module.new()
+    let cell = m.cell(emela.core.TypeId.INT)
+    let c = m.local("c", cell)
+    let body = emela.core.build.let_(
+        c,
+        emela.core.build.builtin_ty(.CellNew, [emela.core.TypeId.INT], [int(1)]),
+        emela.core.build.builtin_ty(.CellGet, [emela.core.TypeId.INT], [var(c)]),
+    )
+    let main = with_main(mut m, emela.core.TypeId.INT, body.clone())
+    assert ceval(mut m) == 0
+    assert m.functions[main.index()].body == body
+}
+
+test "records_and_matches_are_evaluated" {
+    // type Pt(x: Int, y: Int); fn swap(p) = match p { Pt(a, b) -> Pt(b, a) }; swap(Pt(1, 2)).y
+    let m = emela.core.Module.new()
+    let pt = m.add_enum(emela.core.EnumDef {
+        name: "Pt"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Pt", [emela.core.TypeId.INT, emela.core.TypeId.INT])]
+        error: false
+        external: false
+    })
+    let pt_ty = m.enum_type(pt, [])
+    let ctor = emela.core.CtorRef { enum_id: pt, variant: 0 }
+    let swap = m.declare("swap", false)
+    let p = m.local("p", pt_ty)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    m.define(swap, [p], pt_ty, emela.core.build.match_(var(p), [
+        emela.core.build.arm(emela.core.build.p_ctor(ctor, [.Bind(a), .Bind(b)]), emela.core.build.ctor(ctor, [var(b), var(a)])),
+    ]))
+    let ty = m.tuple([pt_ty, emela.core.TypeId.INT])
+    let body: emela.core.Expr = .Tuple([
+        emela.core.build.call(swap, [emela.core.build.ctor(ctor, [int(1), int(2)])]),
+        emela.core.build.field(emela.core.build.call(swap, [emela.core.build.ctor(ctor, [int(1), int(2)])]), ctor, 1),
+    ])
+    let main = with_main(mut m, ty, move body)
+    assert ceval(mut m) == 1
+    let want: emela.core.Expr = .Tuple([emela.core.build.ctor(ctor, [int(2), int(1)]), int(1)])
+    assert m.functions[main.index()].body == want
+    assert_well_typed(m)
+}
+
+test "arrays_are_evaluated_but_not_written" {
+    // Array.get(Array.from_list([7, 8]), 1) is Some(8); an array itself has no constant form.
+    let m = emela.core.Module.new()
+    let option = m.option_enum()
+    let opt_int = m.enum_type(option, [emela.core.TypeId.INT])
+    let array = m.intern(emela.core.Type.Array(emela.core.TypeId.INT))
+    let from_list = emela.core.build.builtin_ty(.ArrayFromList, [emela.core.TypeId.INT], [emela.core.build.list(emela.core.TypeId.INT, [int(7), int(8)])])
+    let get = emela.core.build.builtin_ty(.ArrayGet, [emela.core.TypeId.INT], [from_list.clone(), int(1)])
+    let missing = emela.core.build.builtin_ty(.ArrayGet, [emela.core.TypeId.INT], [from_list.clone(), int(-1)])
+    let ty = m.tuple([opt_int, opt_int])
+    let main = with_main(mut m, ty, .Tuple([get, missing]))
+    let only_array = with_main_named(mut m, "array", array, from_list.clone())
+    assert ceval(mut m) == 1
+    let some = emela.core.CtorRef { enum_id: option, variant: emela.core.OPTION_SOME }
+    let none = emela.core.CtorRef { enum_id: option, variant: emela.core.OPTION_NONE }
+    let want: emela.core.Expr = .Tuple([
+        emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [int(8)]),
+        emela.core.build.ctor_ty(none, [emela.core.TypeId.INT], []),
+    ])
+    assert m.functions[main.index()].body == want
+    assert m.functions[only_array.index()].body == from_list
+}
+
+priv fn with_main_named(mut m: emela.core.Module, name: str, ty: emela.core.TypeId, move body: emela.core.Expr) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    m.define(f, [], ty, move body)
+    f
+}
+
+test "a_call_that_may_fail_or_an_effect_stays" {
+    // A call marked as failing, and an assertion inside the callee, stop the interpreter.
+    let m = emela.core.Module.new()
+    let add = with_binary(mut m, "add", .Add, .Int, emela.core.TypeId.INT, emela.core.TypeId.INT)
+    let checked = m.declare("checked", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let u = m.local("u", emela.core.TypeId.UNIT)
+    m.define(checked, [n], emela.core.TypeId.INT, emela.core.build.let_(
+        u,
+        emela.core.Assert.bool(emela.core.build.bool(true), "true"),
+        var(n),
+    ))
+    let ty = m.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let body: emela.core.Expr = .Tuple([
+        emela.core.build.call_fails(add, [int(1), int(2)]),
+        emela.core.build.call(checked, [int(1)]),
+    ])
+    let main = with_main(mut m, ty, body.clone())
+    assert ceval(mut m) == 0
+    assert m.functions[main.index()].body == body
+}
+
+test "a_recursion_deeper_than_the_interpreter_allows_stays" {
+    // fn down(n) = if n == 0 { 0 } else { 1 + down(n - 1) }: each call nests evaluations, so a
+    // deep enough one stops at MAX_DEPTH and stays; a shallow one is evaluated.
+    let m = emela.core.Module.new()
+    let down = m.declare("down", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    m.define(down, [n], emela.core.TypeId.INT, emela.core.build.if_(
+        binop(.Eq, var(n), int(0)),
+        int(0),
+        binop(.Add, int(1), emela.core.build.call(down, [binop(.Sub, var(n), int(1))])),
+    ))
+    let ty = m.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let deep = emela.core.build.call(down, [int(100_000)])
+    let main = with_main(mut m, ty, .Tuple([emela.core.build.call(down, [int(100)]), deep.clone()]))
+    assert ceval(mut m) == 1
+    let .Tuple(es) = m.functions[main.index()].body else {
+        assert false
+        return
+    }
+    assert es[0] == int(100)
+    assert es[1] == deep
+}
