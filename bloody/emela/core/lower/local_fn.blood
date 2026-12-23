@@ -76,27 +76,31 @@ pub fn Lowerer.local_fn(mut cx: Lowerer, f: emela.resolve.hir.LocalFn) {
         outer_locals.push((l, outer))
         cx.locals.insert(l, p)
     }
-    let outer_bound = std.mem.take(mut cx.bound)
-    for p in f.sig.params {
-        params.push(cx.local(p.local))
-    }
-    let outer_ev = cx.ev
-    let outer_name = std.mem.replace(mut cx.fn_name, name)
-    let body = if takes_ev {
-        let p = cx.ev_local()
-        params.push(p)
-        cx.body_with_ev(p, f.body)
-    } else {
-        // An empty R needs no table: nothing in the body looks one up, and a `with` in it starts
-        // from an empty one.
-        cx.ev = .None
-        cx.expr(f.body)
-    }
-    cx.fn_name = outer_name
-    cx.ev = outer_ev
-    cx.bound = outer_bound
-    for entry in outer_locals {
-        cx.locals.insert(entry.0, entry.1)
+    let body = {
+        let outer_bound = std.mem.take(mut cx.bound)
+        let outer_ev = cx.ev
+        let outer_name = std.mem.replace(mut cx.fn_name, name)
+        defer {
+            cx.fn_name = outer_name
+            cx.ev = outer_ev
+            cx.bound = outer_bound
+            for entry in outer_locals {
+                cx.locals.insert(entry.0, entry.1)
+            }
+        }
+        for p in f.sig.params {
+            params.push(cx.local(p.local))
+        }
+        if takes_ev {
+            let p = cx.ev_local()
+            params.push(p)
+            cx.body_with_ev(p, f.body)
+        } else {
+            // An empty R needs no table: nothing in the body looks one up, and a `with` in it
+            // starts from an empty one.
+            cx.ev = .None
+            cx.expr(f.body)
+        }
     }
 
     let ret = cx.ty(fn_ty.ret)
@@ -182,10 +186,9 @@ priv fn Lowerer.capture_args(cx: Lowerer, lifted: Lifted) -> Vec<emela.core.Expr
 /// is the body's table (`[effect.with]`). `Lowerer.bound` is empty here.
 pub fn Lowerer.body_with_ev(mut cx: Lowerer, p: emela.core.Local, body: emela.resolve.hir.ExprId) -> emela.core.Expr {
     let outer = cx.ev
+    defer cx.ev = outer
     cx.ev = .Some(p)
-    let lowered = cx.expr(body)
-    cx.ev = outer
-    lowered
+    cx.expr(body)
 }
 
 /// Adds to `out` the HIR locals of the enclosing scopes that `expr` refers to: those already

@@ -100,14 +100,18 @@ priv fn apply_taken(mut slot: Option<Target>, move args: Vec<emela.core.Expr>) -
 pub fn Lowerer.wrap_in_lambda(mut cx: Lowerer, id: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
     let ref_ty = cx.expr_ty(id)
     let ev: Option<emela.core.Local> = if cx.ty_takes_ev(ref_ty) { .Some(cx.ev_local()) } else { .None }
-    let outer = cx.ev
-    let bound = std.mem.take(mut cx.bound)
-    if ev.is_some() {
-        cx.ev = ev
+    let target = {
+        let outer = cx.ev
+        let bound = std.mem.take(mut cx.bound)
+        defer {
+            cx.ev = outer
+            cx.bound = bound
+        }
+        if ev.is_some() {
+            cx.ev = ev
+        }
+        cx.callee(id, span)
     }
-    let target = cx.callee(id, span)
-    cx.ev = outer
-    cx.bound = bound
     let target = match move target {
         .Ok(t) => t
         .Err(e) => return e

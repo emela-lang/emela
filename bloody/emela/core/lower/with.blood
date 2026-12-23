@@ -504,26 +504,32 @@ pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela
         binds.push(emela.core.WithBind.cleanup(c, value, "opened", release))
         with_cell = .Some((c, s))
     }
-    if with_cell is .Some(cell) {
-        cx.with_cells.push((id, cell))
-    }
     let ctx = cx.ev_local()
-    let depth = cx.bound.len()
-    for j in 0..std.num.min(hs.len(), locals.len()) {
-        if named[j] {
-            cx.bound.push((hs[j].1.clone(), locals[j]))
+    // The body sees this with's cell, its named providers and the table `ctx`; all three are
+    // restored when it is lowered.
+    let lowered = {
+        let depth = cx.bound.len()
+        if with_cell is .Some(cell) {
+            cx.with_cells.push((id, cell))
         }
-    }
-    for d in defaults {
-        cx.bound.push((d.0.clone(), locals[d.1]))
-    }
-    cx.ev = .Some(ctx)
-    let lowered = cx.expr(body)
-    cx.ev = outer
-    cx.bound.truncate(depth)
-    if with_cell.is_some() {
-        let n = cx.with_cells.len()
-        cx.with_cells.truncate(n - 1)
+        defer {
+            cx.ev = outer
+            cx.bound.truncate(depth)
+            if with_cell.is_some() {
+                let n = cx.with_cells.len()
+                cx.with_cells.truncate(n - 1)
+            }
+        }
+        for j in 0..std.num.min(hs.len(), locals.len()) {
+            if named[j] {
+                cx.bound.push((hs[j].1.clone(), locals[j]))
+            }
+        }
+        for d in defaults {
+            cx.bound.push((d.0.clone(), locals[d.1]))
+        }
+        cx.ev = .Some(ctx)
+        cx.expr(body)
     }
     // Not built if the body does not use the table (when `use` only refers to this `with`'s
     // handlers directly).
