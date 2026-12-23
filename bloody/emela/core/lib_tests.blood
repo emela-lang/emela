@@ -1,8 +1,5 @@
 /// The crate-level tests of `src/tests.rs`: loopification, named arguments, the builtin table,
 /// types, the typer and the verifier, on IR built by hand.
-///
-/// `builtin_schemes` is not here: it builds the type checker's schemes (`BuiltinInfo::scheme`),
-/// which belong with the port of `emela-types`.
 namespace emela.core
 
 /// `fn fact(n, acc) = if n == 0 then acc else fact(n - 1, acc * n)`
@@ -218,6 +215,40 @@ test "builtin_names_are_unique_and_found_by_lookup" {
     // Prelude functions are not qualified.
     assert Builtin.lookup(.Some("Prelude"), "panic") == .None
     assert Builtin.lookup(.Some("List"), "map") == .None
+}
+
+/// The type constructors of `Option`, `Bytes` and `Array`, as the type checker's tables would
+/// assign them.
+priv fn prelude_cons() -> (emela.types.TyCons, SigCons) {
+    let cons = emela.types.TyCons.new()
+    let option = cons.alloc(emela.types.TyConData { name: "Option", kind: .Enum, params: [emela.types.TyParam.new("A")] })
+    let bytes = cons.alloc(emela.types.TyConData { name: "Bytes", kind: .Type, params: [] })
+    let array = cons.alloc(emela.types.TyConData { name: "Array", kind: .Type, params: [emela.types.TyParam.new("A")] })
+    (cons, SigCons { option, bytes, array })
+}
+
+priv fn show_scheme(cons: emela.types.TyCons, sig_cons: SigCons, op: Builtin) -> str {
+    op.info().scheme(sig_cons).display(cons)
+}
+
+test "builtin_schemes" {
+    let (cons, sc) = prelude_cons()
+    assert show_scheme(cons, sc, .StringLength) == "fn(String) -> Int"
+    assert show_scheme(cons, sc, .StringSplit) == "fn(String, String) -> List[String]"
+    assert show_scheme(cons, sc, .StringJoin) == "fn(List[String], String) -> String"
+    assert show_scheme(cons, sc, .IntCheckedAdd) == "fn(Int, Int) -> Option[Int]"
+    assert show_scheme(cons, sc, .FloatRound) == "fn(Float) -> Int"
+    assert show_scheme(cons, sc, .Panic) == "fn(String) -> Never"
+    assert show_scheme(cons, sc, .Todo) == "fn() -> Never"
+    assert show_scheme(cons, sc, .Dbg) == "∀ A. fn(A) -> A"
+    assert Builtin.Dbg.info().path() == "dbg"
+    assert show_scheme(cons, sc, .Inspect) == "∀ A. fn(A) -> String"
+    assert Builtin.Int64FromInt.info().path() == "Int64.from_int"
+    assert show_scheme(cons, sc, .BytesSize) == "fn(Bytes) -> Int"
+    assert show_scheme(cons, sc, .ArrayFromList) == "∀ A. fn(List[A]) -> Array[A]"
+    assert show_scheme(cons, sc, .ArraySet) == "∀ A. fn(Array[A], Int, A) -> Array[A]"
+    assert show_scheme(cons, sc, .ArrayConcat) == "∀ A. fn(List[Array[A]]) -> Array[A]"
+    assert Builtin.ArrayGet.info().path() == "Std.Array.get"
 }
 
 test "option_enum_is_shared" {
