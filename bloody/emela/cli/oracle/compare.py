@@ -32,8 +32,8 @@ Run from `bloody/` after `blood build emela.cli.main -o target/emela`:
     python3 emela/cli/oracle/compare.py [--blood PATH] [--oracle PATH] [--work DIR]
         [--only SUBSTRING] [--command NAME] [--jobs N] [--timeout SECONDS] [--lines N]
 
-Prints each differing case with a diff, the cases that are not comparable, then the numbers per
-command, and exits with 1 if any differs.
+Prints each differing case with a diff, the cases that are not comparable (with the differences
+that are expected, `EXPECTED`), then the numbers per command, and exits with 1 if any differs.
 """
 
 import concurrent.futures
@@ -75,6 +75,11 @@ NOT_RUN = {
     "crates/emela-cli/tests/process/closed_stdout.emel": "it writes until its stdout is closed",
     "crates/emela-cli/tests/process/closed_stdout_immediate.emel": "it writes until its stdout is closed",
     "crates/emela-cli/tests/process/closed_stdout_suspend.emel": "it writes until its stdout is closed",
+}
+
+# Cases that differ on purpose, by command and label, with the reason.
+EXPECTED = {
+    ("lsp", "lsp"): "`emela lsp` is milestone 2: the Blood binary says that it is not ported yet",
 }
 
 AGENT_ENV_VARS = ["AI_AGENT", "CLAUDECODE", "CLAUDE_CODE", "GEMINI_CLI", "CODEX_SANDBOX",
@@ -408,8 +413,12 @@ def main():
     not_comparable = []
     for case, (kind, details) in zip(cases, results):
         c = counts.setdefault(case.command, {"agree": 0, "differ": 0, "nc": 0})
-        c[kind] += 1
         line = "%s [%s] %s" % (case.command, case.label, " ".join(case.argv))
+        reason = EXPECTED.get((case.command, case.label))
+        if kind == "differ" and reason:
+            kind = "nc"
+            details = "expected difference: " + reason
+        c[kind] += 1
         if kind == "differ":
             print("== " + line)
             for l in details:
