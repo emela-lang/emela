@@ -1,0 +1,6 @@
+/// The Blood port of the Emela compiler and tools. `pkg/*` holds general-purpose packages that
+/// will move to their own repositories; `emela/*` holds one package per Rust crate in `crates/`.
+Workspace {
+    members: ["pkg/*", "emela/*"]
+    toolchain: "0.0.19"
+}

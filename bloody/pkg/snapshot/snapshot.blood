@@ -1,0 +1,178 @@
+/// Snapshot assertions over insta's `.snap` files.
+///
+/// The Rust crates keep their expected outputs as insta snapshots. The Blood port reads the same
+/// files and compares with insta's rules, so a passing Blood test means the output equals what
+/// the Rust implementation produced. This package never writes a `.snap` file: a mismatch writes
+/// the actual output next to the workspace's `target/snapshots/` and fails the test.
+namespace snapshot
+
+/// The value stored in an insta snapshot file: the lines after the metadata block, joined with
+/// `\n`. A file without a `---` metadata block is the legacy format, whose metadata ends at the
+/// first blank line.
+pub fn parse_file(text: str) -> str {
+    let lines = text.lines()
+    let start: u64 = 0
+    if lines.len() > 0 && lines[0].trim_end() == "---" {
+        start = 1
+        while start < lines.len() && lines[start].trim_end() != "---" {
+            start += 1
+        }
+        start += 1
+    } else {
+        while start < lines.len() && !lines[start].trim_end().is_empty() {
+            start += 1
+        }
+        start += 1
+    }
+    let out = ""
+    let i = start
+    while i < lines.len() {
+        if i > start {
+            out.push("\n")
+        }
+        out.push(lines[i])
+        i += 1
+    }
+    out
+}
+
+/// insta's comparison form of a file snapshot: trailing whitespace removed and `\r\n` turned
+/// into `\n`.
+pub fn normalize(s: str) -> str {
+    s.trim_end().replace("\r\n", "\n")
+}
+
+/// insta's comparison form of an inline literal (`@"..."` in Rust). A multi-line literal drops
+/// its first line, the formatting newline after the opening quote, before [[snapshot.dedent]].
+pub fn normalize_inline_literal(literal: str) -> str {
+    if literal.trim_end().lines().len() <= 1 {
+        return normalize(literal)
+    }
+    let all = literal.lines()
+    let rest = ""
+    for i in 1..all.len() {
+        if i > 1 {
+            rest.push("\n")
+        }
+        rest.push(all[i])
+    }
+    dedent(rest)
+}
+
+/// insta's comparison form of an inline snapshot value: a one-line text is trimmed at the end,
+/// and a multi-line text loses the indentation its non-empty lines share.
+pub fn dedent(text: str) -> str {
+    let lines = text.lines()
+    if text.trim_end().lines().len() <= 1 {
+        return normalize(text)
+    }
+    let indent: u64 = std.u64.MAX
+    for line in lines {
+        if !line.is_empty() {
+            indent = std.num.min(indent, leading_blanks(line))
+        }
+    }
+    if indent == std.u64.MAX {
+        indent = 0
+    }
+    let out = ""
+    for j in 0..lines.len() {
+        if j > 0 {
+            out.push("\n")
+        }
+        let line = lines[j].clone()
+        if line.len() >= indent {
+            out.push(line[indent..line.len()])
+        }
+    }
+    normalize(out)
+}
+
+/// The number of leading spaces and tabs in `line`.
+priv fn leading_blanks(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && (line.byte(n) == ' ' || line.byte(n) == '\t') {
+        n += 1
+    }
+    n
+}
+
+/// Where two normalized texts first differ: the 1-based line number, the expected line and the
+/// actual line (empty past the end of either text).
+pub struct Mismatch {
+    pub line: u64
+    pub want: str
+    pub got: str
+}
+
+/// The first line where `want` and `got` differ, or `.None` when they are equal.
+pub fn first_mismatch(want: str, got: str) -> Option<Mismatch> {
+    if want == got {
+        return .None
+    }
+    let w = want.lines()
+    let g = got.lines()
+    let n = std.num.max(w.len(), g.len())
+    for i in 0..n {
+        let wl = if i < w.len() { w[i].clone() } else { "" }
+        let gl = if i < g.len() { g[i].clone() } else { "" }
+        if wl != gl || i >= w.len() || i >= g.len() {
+            return .Some(Mismatch { line: i + 1, want: wl, got: gl })
+        }
+    }
+    .Some(Mismatch { line: n, want: "", got: "" })
+}
+
+/// The file name part of `path`.
+priv fn base_name(path: str) -> str {
+    let i: u64 = path.len()
+    while i > 0 && path.byte(i - 1) != '/' {
+        i -= 1
+    }
+    path[i..path.len()]
+}
+
+/// Checks `actual` against the insta snapshot at `path` (relative to the directory `blood test`
+/// runs in, which is the workspace root). On a mismatch it writes the actual output to
+/// `target/snapshots/<file name>.actual` and fails with the first differing line.
+pub fn check(path: str, actual: str) needs { std.sys.Fs, std.r#test.Asserts } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => {
+            std.r#test.fail_msg("snapshot ${path}: cannot read the file")
+            return
+        }
+        std.Malformed { .. } => {
+            std.r#test.fail_msg("snapshot ${path}: not UTF-8")
+            return
+        }
+    }
+    let want = normalize(parse_file(text))
+    let got = normalize(actual)
+    let .Some(m) = first_mismatch(want, got) else {
+        assert true
+        return
+    }
+    let out = "target/snapshots/${base_name(path)}.actual"
+    try {
+        std.sys.Fs.make_dir_all("target/snapshots")?
+        std.sys.write_text(out, got)?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    std.r#test.fail_msg(
+        "${base_name(path)}:${m.line} (full output in ${out})\n  want: ${m.want}\n  got:  ${m.got}",
+    )
+}
+
+/// Checks `actual` against an inline snapshot literal, normalized as insta normalizes `@"..."`.
+pub fn check_inline(actual: str, literal: str) needs { std.r#test.Asserts } {
+    let want = normalize_inline_literal(literal)
+    let got = dedent(actual)
+    let .Some(m) = first_mismatch(want, got) else {
+        assert true
+        return
+    }
+    std.r#test.fail_msg(
+        "inline snapshot differs at line ${m.line}\n  want: ${m.want}\n  got:  ${m.got}\n--- actual ---\n${got}",
+    )
+}

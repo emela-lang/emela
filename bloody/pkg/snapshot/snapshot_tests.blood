@@ -1,0 +1,66 @@
+namespace snapshot
+
+test "parse_file reads the value after the metadata block" {
+    let file = "---\nsource: a.rs\nexpression: \"x\"\n---\nline 1\nline 2\n"
+    assert parse_file(file) == "line 1\nline 2"
+}
+
+test "parse_file keeps a value that contains a --- line" {
+    let file = "---\nsource: a.rs\n---\na\n---\nb\n"
+    assert parse_file(file) == "a\n---\nb"
+}
+
+test "parse_file reads the legacy format" {
+    let file = "Created: 2020\nsource: a.rs\n\nvalue\n"
+    assert parse_file(file) == "value"
+}
+
+test "normalize trims the end and turns CRLF into LF" {
+    assert normalize("a\r\nb  \n\n") == "a\nb"
+}
+
+test "normalize_inline_literal drops the formatting line and shared indentation" {
+    let lit = "\n    error a\n      note b\n    "
+    assert normalize_inline_literal(lit) == "error a\n  note b"
+}
+
+test "normalize_inline_literal keeps a one-line literal" {
+    assert normalize_inline_literal("x = 1  ") == "x = 1"
+}
+
+test "dedent removes shared indentation without dropping the first line" {
+    assert dedent("  a\n    b\n") == "a\n  b"
+}
+
+test "first_mismatch names the first differing line" {
+    let .Some(m) = first_mismatch("a\nb\nc", "a\nx\nc") else {
+        assert false
+        return
+    }
+    assert m.line == 2
+    assert m.want == "b"
+    assert m.got == "x"
+}
+
+test "first_mismatch reports a missing trailing line" {
+    let .Some(m) = first_mismatch("a\nb", "a") else {
+        assert false
+        return
+    }
+    assert m.line == 2
+    assert m.want == "b"
+    assert m.got == ""
+}
+
+test "first_mismatch is none for equal texts" {
+    assert first_mismatch("a\nb", "a\nb").is_none()
+}
+
+test "check passes against a real Rust snapshot" {
+    provide { std.sys.Host } {
+        let path = "../crates/emela-resolve/tests/snapshots/resolve__private_items.snap"
+        let text = std.sys.Fs.read_text(path)?
+        let body = parse_file(text)
+        check(path, body)
+    }
+}

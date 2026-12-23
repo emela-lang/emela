@@ -1,0 +1,16 @@
+# Blood friction log
+
+What got in the way while porting Emela to Blood v0.0.19: missing pieces, compiler bugs and rules that
+forced a workaround. Each entry has a minimal example and the workaround used. Newest last.
+
+## Workspace members must be inside the checkout
+
+`workspace.blood` refuses `members: ["../other-repo"]` ("member is not inside the checkout"), so a
+package in a sibling repository cannot be developed alongside the workspace with a path dependency.
+Workaround: develop general-purpose packages under `pkg/` and split them out with `git subtree split`.
+
+## Failure messages are cut at 200 bytes
+
+`std.test.fail_msg` shows at most about 200 bytes of the label, which hides most of a multi-line
+snapshot difference. Workaround: `snapshot.check` writes the full actual output to
+`target/snapshots/<name>.actual` and puts the first differing line at the front of the message.
