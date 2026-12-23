@@ -27,10 +27,16 @@ pub fn may_suspend(e: emela.core.Expr) -> bool {
         .Fiber { op, .. } if op.suspends() => true
         _ => {
             let found = false
-            e.for_each_child { c => found = found || may_suspend(c) }
+            e.for_each_child { c => found = found || may_suspend_child(c) }
             found
         }
     }
+}
+
+/// `may_suspend` for a child: a function calling itself from inside a closure is refused when
+/// linking (`bad_callback`), so the closure calls this one.
+priv fn may_suspend_child(e: emela.core.Expr) -> bool {
+    may_suspend(e)
 }
 
 namespace emela.lir.from_core

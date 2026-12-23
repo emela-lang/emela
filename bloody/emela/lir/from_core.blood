@@ -149,7 +149,13 @@ priv fn constructed(e: emela.core.Expr, mut out: Set<emela.core.EnumId>) {
     if e is .Ctor { ctor, .. } {
         let _ = out.insert(ctor.enum_id)
     }
-    e.for_each_child { c => constructed(c, mut out) }
+    e.for_each_child { c => constructed_child(c, mut out) }
+}
+
+/// `constructed` for a child: a function calling itself from inside a closure is refused when
+/// linking (`bad_callback`), so the closure calls this one.
+priv fn constructed_child(e: emela.core.Expr, mut out: Set<emela.core.EnumId>) {
+    constructed(e, mut out)
 }
 
 /// The hint of temporaries. A `let` renames the temporary its value ends in to the local's name.
