@@ -1807,6 +1807,41 @@ priv fn Code.truncate(mut code: Code, nodes: u64, lams: u64) {
     code.lams.truncate(lams)
 }
 
+/// The lengths of the code arena and the heap before one evaluation of
+/// [[emela.core.opt.ceval.try_eval]] adds its nodes, lambdas and objects.
+///
+/// It is linear: every exit of `try_eval` after it compiled the expression hands the marks to
+/// [[emela.core.opt.ceval.Cx.discard]] or [[emela.core.opt.ceval.Cx.keep]], so an exit that
+/// leaves the evaluation's nodes or objects behind does not compile.
+priv linear struct Marks {
+    nodes: u64
+    lams: u64
+    heap: u64
+}
+
+/// The marks of the code arena and the heap as they are now.
+priv fn Cx.begin(cx: Cx) -> Marks {
+    Marks { nodes: cx.code.nodes.len(), lams: cx.code.lams.len(), heap: cx.heap.len() }
+}
+
+/// Drops everything the evaluation added after `marks`: its nodes, its lambdas and its objects.
+priv fn Cx.discard(mut cx: Cx, move marks: Marks) {
+    let Marks { nodes, lams, heap } = marks
+    cx.heap.truncate(heap)
+    cx.code.truncate(nodes, lams)
+}
+
+/// Keeps the evaluation's value `v`: the objects added after `marks` are compacted to the ones `v`
+/// reaches, and the nodes and lambdas stay only while `v` may hold a closure made from them
+/// (`Cx::sites` in Rust).
+priv fn Cx.keep(mut cx: Cx, move marks: Marks, v: V) -> V {
+    let Marks { nodes, lams, heap } = marks
+    if !holds_closure(cx.heap, v) {
+        cx.code.truncate(nodes, lams)
+    }
+    compact(mut cx.heap, heap, v)
+}
+
 /// Compiles `e` into `code` (its lambdas too) and returns its node.
 priv fn compile(e: emela.core.Expr, mut code: Code) -> u64 {
     let n: N = match e {
@@ -1938,12 +1973,10 @@ priv fn try_eval(mut cx: Cx, e: emela.core.Expr, known: Map<emela.core.Local, V>
             return .None
         }
     }
-    // The nodes and lambdas of `e` are added for this evaluation; they stay only while a value
-    // may hold a closure made from them (`Cx::sites` in Rust).
-    let node_mark = cx.code.nodes.len()
-    let lam_mark = cx.code.lams.len()
+    // The nodes and lambdas of `e` are added for this evaluation, and so are the objects it makes;
+    // each exit below discards them or keeps what the value needs.
+    let marks = cx.begin()
     let site = compile(e, mut cx.code)
-    let heap_mark = cx.heap.len()
     let env = Env { vars: Vec.with_capacity(free.len()) }
     for x in free {
         if known.lookup(x) is .Some(v) {
@@ -1969,18 +2002,13 @@ priv fn try_eval(mut cx: Cx, e: emela.core.Expr, known: Map<emela.core.Local, V>
             // State made during this evaluation must not outlive it: a later evaluation could
             // change it at compile time while the program changes its own copy at run time.
             if holds_cell(cx.heap, v) {
-                cx.heap.truncate(heap_mark)
-                cx.code.truncate(node_mark, lam_mark)
+                cx.discard(move marks)
                 return .None
             }
-            if !holds_closure(cx.heap, v) {
-                cx.code.truncate(node_mark, lam_mark)
-            }
-            .Some(compact(mut cx.heap, heap_mark, v))
+            .Some(cx.keep(move marks, v))
         }
         .Err(_) => {
-            cx.heap.truncate(heap_mark)
-            cx.code.truncate(node_mark, lam_mark)
+            cx.discard(move marks)
             .None
         }
     }
