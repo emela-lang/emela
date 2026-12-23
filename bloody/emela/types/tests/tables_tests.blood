@@ -1,0 +1,109 @@
+/// Snapshot tests for the tables handed to lowering (field indices, reordered arguments,
+/// instantiated type arguments, constructor pattern fields).
+///
+/// Prints only the expressions and patterns of `main.emel`, in source order.
+namespace emela.types.tests.tables
+
+priv fn text(src: str, span: emela.resolve.hir.Span) -> str {
+    src[span.range.start.to_u64()..span.range.end.to_u64()].clone()
+}
+
+priv fn run(src: str) -> str needs { std.sys.Fs } {
+    let (program, module, _) = emela.types.tests.common.resolve_main(src)
+    let types = emela.types.check_program(program)
+    let cons = types.ty_table.cons
+
+    let lines: Vec<(u64, str)> = []
+    for expr in types.fields.ids() {
+        let span = program.expr(expr).span
+        if span.module == module {
+            let index = types.fields.get(expr) ?? 0
+            lines.push((span.range.start.to_u64(), "field `${text(src, span)}` -> $index"))
+        }
+    }
+    for expr in types.calls.ids() {
+        let span = program.expr(expr).span
+        if span.module == module {
+            let args: Vec<str> = []
+            if types.calls.get(expr) is .Some(slots) {
+                for s in slots {
+                    args.push(match s {
+                        .Some(e) => text(src, program.expr(e).span)
+                        .None => "_"
+                    })
+                }
+            }
+            lines.push((span.range.start.to_u64(), "call `${text(src, span)}` -> [${std.text.join(args, ", ")}]"))
+        }
+    }
+    for expr in types.type_args.ids() {
+        let span = program.expr(expr).span
+        if span.module == module {
+            let args: Vec<str> = []
+            if types.type_args.get(expr) is .Some(tys) {
+                for t in tys {
+                    args.push(t.display(cons))
+                }
+            }
+            lines.push((span.range.start.to_u64(), "type args `${text(src, span)}` -> [${std.text.join(args, ", ")}]"))
+        }
+    }
+    for pat in types.pat_fields.ids() {
+        let span = program.pat(pat).span
+        if span.module == module {
+            let fields: Vec<str> = []
+            if types.pat_fields.get(pat) is .Some(slots) {
+                for s in slots {
+                    fields.push(match s {
+                        .Some(p) => text(src, program.pat(p).span)
+                        .None => "_"
+                    })
+                }
+            }
+            lines.push((span.range.start.to_u64(), "pattern `${text(src, span)}` -> [${std.text.join(fields, ", ")}]"))
+        }
+    }
+    // The Rust sort of `(u32, String)` tuples: by start, then by the line.
+    lines.sort_by { a, b =>
+        if a.0 != b.0 {
+            a.0.cmp(b.0)
+        } else {
+            a.1.cmp(b.1)
+        }
+    }
+    let out = ""
+    for (_, line) in lines {
+        out.push("$line\n")
+    }
+    out
+}
+
+/// The Rust snapshot of the test `name`.
+priv fn snap(name: str) -> str {
+    "../crates/emela-types/tests/snapshots/tests__tables__$name.snap"
+}
+
+test "tables" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("tables"), run(r#"
+type User(id: Int, name: String)
+fn connect(host: String, port: Int) -> Bool { todo() }
+fn add(x: Int, y: Int) -> Int { x }
+
+fn f(u: User, o: Option[Int]) -> Int {
+  a = u.name
+  b = connect(port: 1, host: "h")
+  c = 1 |> add(2)
+  d = User(name: "b", ..u)
+  e = Some("s")
+  g = dbg(u)
+  User(name: n, ..) = u
+  h = o match {
+    Some(x) -> x
+    None -> 0
+  }
+  u.id
+}
+"#))
+    }
+}
