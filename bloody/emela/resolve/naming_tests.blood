@@ -43,3 +43,37 @@ test "type_name_class" {
     assert !is_type_name("http")
     assert !is_type_name("")
 }
+
+/// A short name over two letters, a digit, `_`, and an uppercase letter and a `-` that a file
+/// name in snake case never has.
+priv fn drawn_name(mut random: std.Tape) -> str {
+    let out = ""
+    let chars = "ab2_X-"
+    for _ in 0..random.uint_span(0, 7) {
+        let k = random.pick(6)
+        out.push(chars[k..k + 1])
+    }
+    out
+}
+
+/// Not a Rust test: a name in snake case converts to its words with their first letters raised
+/// and the `_` dropped; that is the type name, or else what `NotTypeName` reports, which is not
+/// one. Any other name is `NotSnakeCase`.
+test "型名への変換は単語の頭を大文字にして下線を除く" (seed: u64, mut random: std.Tape) {
+    let name = drawn_name(mut random)
+    match name_error(name) {
+        .None => {
+            let converted = ok(name)
+            assert is_type_name(converted)
+            assert std.text.lower(converted) == name.replace("_", "")
+        }
+        .Some(.NotTypeName { converted }) => {
+            assert is_snake_case(name)
+            assert !is_type_name(converted)
+            assert std.text.lower(converted) == name.replace("_", "")
+        }
+        .Some(.NotSnakeCase) => {
+            assert !is_snake_case(name)
+        }
+    }
+}
