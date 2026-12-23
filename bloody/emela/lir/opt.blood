@@ -1,0 +1,360 @@
+/// Optimisation of the low IR (LIR), after the Core IR and before code generation.
+///
+/// Three stages take part, because they see different things:
+///
+/// - `run_flow` works on the Flow IR, after `from_core` and before closure conversion, where
+///   closures are still nested and values are still variables.
+/// - `run_mid` works right after closure conversion, where a closure is a lifted function and a
+///   `Value::MakeClosure`(crate::ir::Value::MakeClosure) record, and before the state machines
+///   make suspension points explicit. SRA and closure devirtualisation run here, because after
+///   `state_machines` a rewrite would have to change the saved variables of a frame
+///   (`Suspend::saved`(crate::ir::Suspend::saved)) as well.
+/// - `run_heap` works on the Heap IR, after reference counting has inserted `dup` and `drop`,
+///   where every allocation and every reference is explicit. `rc_cleanup` runs here.
+///
+/// All are called by `crate::to_heap_with`, so a build switches all of them off together with
+/// `--no-opt`. There is no generic pass framework: each stage runs a fixed sequence. The stage
+/// wrappers with options (`run_mid_with`, `run_heap_with`) run the same sequence with
+/// individual LIR passes turned off.
+///
+/// Every pass preserves the observable behaviour of the program: evaluation order, effects,
+/// failures, the order and count of the releases of `with`, and drop points. It may change memory
+/// use and when a program runs out of memory. A pass that cannot keep its contract gives up on
+/// that function instead of changing it.
+///
+/// The analyses a pass needs are shared and separately tested: `analysis` is the API for the
+/// escape, liveness, borrow and ownership facts. `analysis::escape` implements the intraprocedural
+/// escape sets and the interprocedural parameter summary; `escape` is the crate-internal façade
+/// SRA calls, and `crate::heap::live` is the current implementation of liveness. Each analysis
+/// documents its domain, transfer, soundness and the deopt a consumer must take when it answers
+/// `Unknown`. Each pass documents its preconditions, postconditions, what it preserves, when it
+/// deopts, and what it measures (parent plan §3.4).
+///
+/// | Pass | Counter | Stage | Status |
+/// |---|---|---|---|
+/// | `analysis` (`escape`, `liveness`, `borrow`, `ownership`) | — | every stage | `escape` and its parameter summary implemented (B3/PR-022); the others answer `Unknown` until B4/PR-023 and B6/PR-024 |
+/// | borrow inference | `Stats::borrow_functions`, `Stats::borrow_params`, `Stats::borrow_args` | between `state_machines` and `insert_rc` | `LirRules::borrow`, on by default (C2/PR-026). Not a rewrite: it writes the calling convention reference counting follows |
+/// | `sra` | `Stats::sra_tuples`, `Stats::sra_records` | `run_mid` | scalar tuples; scalar records behind `LirRules::sra_records`, off by default (C5/PR-043) |
+/// | `devirt` | `Stats::devirt` | `run_mid` | closure records only called in their function (E5/PR-037), on by default |
+/// | `closure_sra` | `Stats::sra_closures` | `run_mid` | scalar captures of a closure record that E5 made direct, behind `LirRules::sra_closures`, on by default (C5/PR-043) |
+/// | `rc` cleanup | `Stats::rc_pairs`, `Stats::rc_borrow_pairs` | `run_heap` | `dup`/`drop` pairs, with the local-base borrow elision on by default (`LirRules::rc_borrow`, C1/PR-025) |
+/// | drop specialisation | `Stats::drop_specialized`, `Stats::drop_deopts` | `run_heap` | a type-directed block drop for reference-free values behind `LirRules::drop_spec`, opt-in (C3/PR-027) until its measured size cost pays for a runtime gain |
+/// | reuse / FBIP | `Stats::reuse`, `Stats::reuse_deopts` | `run_heap` | a uniquely owned constructor rewritten in place, its old reference fields released first, behind `LirRules::reuse`, off by default (C4/PR-042) |
+/// | `dce` | `Stats::dce` | `run_heap` | dead pure `let`s with scalar destinations, on by default (C7/PR-028) |
+/// | `switch` | `Stats::switch_cases_merged`, `Stats::switch_direct` | `run_heap` | canonical switch cases, shared bodies and direct bodies behind `LirRules::switch`, on by default (E4) |
+/// | `frame_prune` | — | — | read-only analysis (C7/PR-028): the corpus has no stale saved slot, so no pass prunes a frame |
+/// | reachability pruning | — | after `run_heap`, in the backends | remove functions that `crate::analysis::reach` neither calls nor references, behind `LirRules::prune`; off by default (E3) |
+///
+/// A row marked "not implemented" has no code and no flag yet; its pull request adds both. The
+/// analyses are not passes and never change the module.
+///
+/// Frame pruning is deliberately not part of `dce`: removing an entry of
+/// `Suspend::saved`(crate::ir::Suspend::saved) changes what a frame owns and whether a lifted
+/// function's environment is borrowed, so it needs an ownership proof of its own. `frame_prune`
+/// asks whether such an entry exists at all, and the answer on the local corpus is no: the saved
+/// set is fixed before reference counting, `rc` never removes a pair whose variable a frame
+/// saves, and `dce` removes no statement on the corpus, so no saved entry loses its last use
+/// after the value. No flag turns a frame-pruning pass on because there is none; the analysis
+/// documents the obstacle and `tests/opt/frame_prune.rs` asserts the zero.
+///
+/// # Feature flags
+///
+/// `LirRules` has one flag per LIR pass that exists today (`sra` with its record half, its
+/// `devirt` extension and its closure half (`LirRules::sra_closures`, `closure_sra`), the
+/// `rc` cleanup with its local-base borrow elision (`LirRules::rc_borrow`), `dce`, drop
+/// specialisation (`LirRules::drop_spec`, `drop_spec`), borrow inference
+/// (`LirRules::borrow`, run by
+/// `to_heap_with_options`(crate::to_heap_with_options) between `state_machines` and `insert_rc`),
+/// reuse (`LirRules::reuse`, `reuse`), and switch normalisation (`LirRules::switch`,
+/// `switch`), and `Options` holds them. `run_mid_with` and `run_heap_with` take the
+/// options; `run_mid` and `run_heap` use `Options::default`, which runs the M3 memory passes
+/// that pay for themselves — SRA, the `rc` cleanup with the local-base borrow elision, DCE and
+/// borrow inference — and the switch normalisation, which only joins identical bodies or removes
+/// a dispatch whose arms are all one body.
+/// Drop specialisation stays opt-in: with it on, the default build's native binary grew by up to
+/// 7.5% and its C source by up to 3.7% in the M3 measurement, with no measured runtime gain, and
+/// the plan requires a reason and approval for a size increase over 2%. Reuse is off by default
+/// too: it is the first, conservative slice of C4, and its output must stay what it was until a
+/// later change turns it on. The flags are a programmatic API only: no command-line flag is added.
+/// Record SRA, closure devirtualisation and closure SRA were off by default until M5/M6. That is
+/// now a default change, not a rule change: closure devirtualisation and closure SRA run by default
+/// because the `effects` benchmark measured 0.892–0.906x on WASM and 0.849–0.852x on C with both
+/// on, the WASM output of the other 16 benchmark cases was byte-identical, and the passes are
+/// covered end to end by `tests/opt/closure_sra.rs`. Frame pruning has no pass and no flag:
+/// `frame_prune` reports no stale saved slot on the corpus.
+///
+/// `LirRules::sra_records` is off by default so that a default build's output, the WASM byte pins
+/// and the differential tests stay what they were. It only takes part when `LirRules::sra` is on
+/// too. `LirRules::sra_closures` only takes part when `LirRules::devirt` made the calls direct:
+/// it removes the record E5 left as the environment of its own calls.
+///
+/// The Rust module's test-only `observe_mid` hook (a thread-local closure called where `run_mid`
+/// runs) has no counterpart: Blood has no thread-local state and keeps no closure. The test that
+/// used it observes the module through [[emela.lir.opt.run_mid_observed]] instead.
+namespace emela.lir.opt
+
+/// What each LIR pass changed in one run, for tests and the differential harness.
+///
+/// The fields are added with the passes. An empty `Stats` says that no pass changed anything,
+/// which is what a test of a pass must not see on the corpus it runs on.
+@derive(Copy, Eq)
+pub struct Stats {
+    /// Non-escaping tuples replaced by their fields (SRA).
+    pub sra_tuples: u32
+    /// Non-escaping records replaced by their fields (SRA, C5/PR-043).
+    pub sra_records: u32
+    /// Record candidates SRA left alone (a deopt), one per `make` bound by a `let`.
+    pub sra_deopts: u32
+    /// Closure records replaced by their captures (closure SRA, C5/PR-043), one per record.
+    pub sra_closures: u32
+    /// Closure records left alone (a deopt), one per `make_closure` bound by a `let`.
+    pub sra_closure_deopts: u32
+    /// `dup`/`drop` pairs removed by `rc`, one per duplicated reference.
+    pub rc_pairs: u32
+    /// Indirect calls made direct by `devirt`, one per call.
+    pub devirt: u32
+    /// Values `devirt` left alone: a `make_closure` candidate whose uses, escape fact or call
+    /// sites did not fit, and a function whose escape set was `Unknown`.
+    pub devirt_deopts: u32
+    /// The pairs of `rc_pairs` that needed `LirRules.rc_borrow`: a view of a uniquely owned
+    /// local base that stays alive for the region.
+    pub rc_borrow_pairs: u32
+    /// Pairs `rc` left alone because liveness or ownership answered `Unknown`, one per pair.
+    pub rc_borrow_deopts: u32
+    /// Dead pure `let`s removed by `dce`, one per statement.
+    pub dce: u32
+    /// Functions `dce` left alone because liveness answered `Unknown`, one per function.
+    pub dce_deopts: u32
+    /// Case bodies `switch` joined into one case with several keys (E4), one per case removed.
+    pub switch_cases_merged: u32
+    /// Switches `switch` replaced by a direct block because every arm ran the same body or the
+    /// single case covered every constructor (E4), one per switch.
+    pub switch_direct: u32
+    /// Functions borrow inference gave a non-empty borrowed-parameter signature
+    /// (`LirRules.borrow`, C2/PR-026).
+    ///
+    /// This and the two counters below are facts about the calling convention, not a rewrite: the
+    /// signature itself changes no statement. The observable effect is the `dup`s the caller no
+    /// longer emits, counted by `borrow_args`.
+    pub borrow_functions: u32
+    /// Borrowed parameter slots written into the signatures of those functions.
+    pub borrow_params: u32
+    /// Direct-call argument positions that reference counting treats as borrowed because of a
+    /// signature: a counted argument at a marked parameter position (the environment argument of a
+    /// lifted call is not one). This is the number of call-site `dup`s the flag can remove when the
+    /// argument stays live; the pass counts positions, not the `dup`s `insert_rc` actually omits.
+    pub borrow_args: u32
+    /// `drop`s `drop_spec` gave the type-directed block release, one per statement
+    /// (C3/PR-027).
+    pub drop_specialized: u32
+    /// `drop`s `drop_spec` left generic, one per statement: a value whose payload may hold a
+    /// reference or whose type has a finalizer.
+    pub drop_deopts: u32
+    /// Constructors `reuse` forced a uniquely owned block to be written again instead of
+    /// allocating a new one (C4/PR-042), one per `Make` statement.
+    pub reuse: u32
+    /// Candidate pairs `reuse` left as a drop and an allocation, one per adjacent `drop` and
+    /// `Make` of the same constructor whose conditions did not hold.
+    pub reuse_deopts: u32
+}
+
+/// Every counter zero (`Stats::default()`).
+pub fn Stats.default() -> Stats {
+    Stats {
+        sra_tuples: 0
+        sra_records: 0
+        sra_deopts: 0
+        sra_closures: 0
+        sra_closure_deopts: 0
+        rc_pairs: 0
+        devirt: 0
+        devirt_deopts: 0
+        rc_borrow_pairs: 0
+        rc_borrow_deopts: 0
+        dce: 0
+        dce_deopts: 0
+        switch_cases_merged: 0
+        switch_direct: 0
+        borrow_functions: 0
+        borrow_params: 0
+        borrow_args: 0
+        drop_specialized: 0
+        drop_deopts: 0
+        reuse: 0
+        reuse_deopts: 0
+    }
+}
+
+/// Adds what `other` changed to these.
+pub fn Stats.merge(mut s: Stats, other: Stats) {
+    s.sra_tuples += other.sra_tuples
+    s.sra_records += other.sra_records
+    s.sra_deopts += other.sra_deopts
+    s.sra_closures += other.sra_closures
+    s.sra_closure_deopts += other.sra_closure_deopts
+    s.rc_pairs += other.rc_pairs
+    s.devirt += other.devirt
+    s.devirt_deopts += other.devirt_deopts
+    s.rc_borrow_pairs += other.rc_borrow_pairs
+    s.rc_borrow_deopts += other.rc_borrow_deopts
+    s.dce += other.dce
+    s.dce_deopts += other.dce_deopts
+    s.switch_cases_merged += other.switch_cases_merged
+    s.switch_direct += other.switch_direct
+    s.borrow_functions += other.borrow_functions
+    s.borrow_params += other.borrow_params
+    s.borrow_args += other.borrow_args
+    s.drop_specialized += other.drop_specialized
+    s.drop_deopts += other.drop_deopts
+    s.reuse += other.reuse
+    s.reuse_deopts += other.reuse_deopts
+}
+
+/// The LIR passes [[emela.lir.opt.run_mid_with]] and [[emela.lir.opt.run_heap_with]] may run, one
+/// flag per pass.
+///
+/// The stages themselves stay in place: a pass flag only decides whether its pass runs, not where
+/// in the stage order it sits. The analyses are not passes and have no flag.
+@derive(Copy, Eq)
+pub struct LirRules {
+    /// SRA at `run_mid`: non-escaping scalar tuples replaced by their fields.
+    pub sra: bool
+    /// SRA of records at `run_mid`: a non-escaping record whose fields are scalars is replaced
+    /// by its fields (C5/PR-043). Off by default, so a default build's output is unchanged. It has
+    /// no effect when `sra` is off. Closure records are the other half of C5:
+    /// `sra_closures` replaces them after the closure devirtualisation of
+    /// E5/PR-037.
+    pub sra_records: bool
+    /// Closure devirtualisation at `run_mid`: a call through a closure record that is created and
+    /// only called in its function becomes a direct call. On by default (E5/PR-037): it makes the
+    /// `effects` benchmark 0.89x on WASM and 0.85x on C, and leaves the WASM output of every other
+    /// benchmark case byte-identical.
+    pub devirt: bool
+    /// Closure scalar replacement at `run_mid` (C5/PR-043, closure half): a closure record that
+    /// only feeds its own direct calls is removed and its scalar captures are passed directly to a
+    /// specialisation of the lifted function (`closure_sra`). On by default with
+    /// `devirt`, whose direct calls it needs to find candidates. A reference
+    /// capture or a suspending function is not covered (see the pass contract).
+    pub sra_closures: bool
+    /// `rc` cleanup at `run_heap`: `dup`/`drop` pairs removed.
+    pub rc_cleanup: bool
+    /// The `rc` cleanup's local-base borrow elision at `run_heap`: also remove the pair of a view
+    /// of a uniquely owned local base that stays alive for the whole region. On by default (C1);
+    /// it needs the liveness (B4) and ownership (B6) facts and deopts when either is `Unknown`.
+    pub rc_borrow: bool
+    /// Dead code elimination at `run_heap`: pure `let`s with a dead scalar destination removed.
+    /// On by default (C7/PR-028). Frame pruning is not part of this flag: `frame_prune` is the
+    /// read-only analysis of the saved slots, and the corpus has no candidate for a pruning pass.
+    pub dce: bool
+    /// Drop specialisation at `run_heap` (C3/PR-027): a `drop` of a value whose payload holds no
+    /// reference and whose type has no finalizer is released as a block, without walking fields
+    /// (`drop_spec`). It is not a rewrite of the statements: it writes
+    /// `Function.drop_kinds`(crate.ir.Function.drop_kinds), which the backends read.
+    /// Off by default: turning it on grew the default build's native binary by up to 7.5% and its
+    /// C source by up to 3.7% in the M3 measurement, with no measured runtime gain, so the flag
+    /// stays opt-in until its size cost is understood or a gain is measured. A drop that may hold
+    /// a reference or has a finalizer stays generic.
+    pub drop_spec: bool
+    /// Borrow inference between `state_machines` and `insert_rc` (C2/PR-026): write each
+    /// function's borrowed-parameter signature from the borrow facts, so reference counting does
+    /// not `dup` an argument the callee only reads and does not `drop` that parameter. On by
+    /// default. This is not a rewrite of the Heap IR: it changes the calling convention the
+    /// counting pass follows.
+    pub borrow: bool
+    /// Perceus reuse at `run_heap` (C4/PR-042): a `drop` of a uniquely owned object of the same
+    /// constructor as the `Make` right after it is removed, and the `Make` writes its fields into
+    /// the old block instead of allocating, releasing the references the old fields held (`reuse`).
+    /// Off by default: the default build's output stays what it was.
+    pub reuse: bool
+    /// Switch normalisation at `run_heap` (E4): cases with the same body are joined into one
+    /// case with several sorted keys, duplicate keys are dropped, the cases are ordered by key,
+    /// and a switch every arm of which runs the same body becomes that body, without dispatch
+    /// (`switch`). On by default: it only joins structurally identical bodies or removes a
+    /// dispatch whose arms are all that one body, so it preserves behaviour and makes the emitted
+    /// C and WASM smaller. This is the canonical form both backends read.
+    pub switch: bool
+    /// Function pruning in the backends (E3/PR-039): after the Heap IR, remove every function
+    /// that reachability neither calls nor references, and remap the `FnId`(crate.ir.FnId)s of
+    /// the module and the entry roots (`crate.analysis.reach.prune_functions`). Off by default:
+    /// it changes what the C source contains and, because a function index disappears, the WASM
+    /// bytes, so the default build's output and the byte pins stay what they were. A handler
+    /// operation that a reachable closure record names stays (referenced, not called), and the
+    /// backend emits a stub body for it as before.
+    pub prune: bool
+}
+
+/// Every flag on.
+pub fn LirRules.all() -> LirRules {
+    LirRules {
+        sra: true
+        sra_records: true
+        devirt: true
+        sra_closures: true
+        rc_cleanup: true
+        rc_borrow: true
+        dce: true
+        drop_spec: true
+        borrow: true
+        reuse: true
+        switch: true
+        prune: true
+    }
+}
+
+/// Every flag off: every stage returns without changing the module.
+pub fn LirRules.none() -> LirRules {
+    LirRules {
+        sra: false
+        sra_records: false
+        devirt: false
+        sra_closures: false
+        rc_cleanup: false
+        rc_borrow: false
+        dce: false
+        drop_spec: false
+        borrow: false
+        reuse: false
+        switch: false
+        prune: false
+    }
+}
+
+/// The passes that are on by default: SRA, the `rc` cleanup with the local-base borrow elision,
+/// DCE, borrow inference (the M3 memory passes that pay for themselves), the switch normalisation
+/// (E4), which only joins structurally identical bodies or removes a dispatch whose arms all run
+/// one body, and closure devirtualisation (E5) with closure SRA (C5). The last two are a default
+/// change, not a rule change: the `effects` benchmark runs 0.892–0.906x on WASM and 0.849–0.852x
+/// on C with both on, the WASM output of the other 16 benchmark cases is byte-identical, and the
+/// passes are covered by `tests/opt/closure_sra.rs` end to end. Drop specialisation stays opt-in
+/// because its default-build size cost has no measured runtime gain; reuse stays opt-in so that
+/// the default build's output is unchanged; record SRA stays off because it rewrites nothing on
+/// the corpus; frame pruning has no pass, because `frame_prune.scan` finds no stale saved slot on
+/// the corpus. Reachability function pruning is off: it changes the C source and the WASM
+/// function indices, so the default output and the byte pins stay what they were.
+pub fn LirRules.default() -> LirRules {
+    LirRules {
+        sra: true
+        sra_records: false
+        devirt: true
+        sra_closures: true
+        rc_cleanup: true
+        rc_borrow: true
+        dce: true
+        drop_spec: false
+        borrow: true
+        reuse: false
+        switch: true
+        prune: false
+    }
+}
+
+/// The options of [[emela.lir.opt.run_mid_with]] and [[emela.lir.opt.run_heap_with]].
+@derive(Copy, Eq)
+pub struct Options {
+    /// Which LIR passes to run. `LirRules.default` by default: SRA, the `rc` cleanup with the
+    /// borrow elision, DCE, borrow inference, switch normalisation, and closure devirtualisation
+    /// with closure SRA, with record SRA, drop specialisation, reuse and reachability pruning off.
+    pub rules: LirRules
+}
+
+pub fn Options.default() -> Options { Options { rules: LirRules.default() } }
