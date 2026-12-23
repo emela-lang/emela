@@ -137,3 +137,25 @@ candidates are the sections at the end.
 - `K.Remember` and the memo: the rule that nothing is remembered once a cell exists
   (`Interp.stateful`) could be a service the cell builtins switch, instead of a flag read in two
   places.
+
+## Group lower-host: `lower/{fiber,host,derive_std,builtin_impls}`
+
+- `Lowerer.exit_code_main` declares the wrapper `main` and returns a tuple that
+  `Lowerer.define_exit_code_main` must receive once the source's `main` is lowered. A `linear`
+  struct (`ExitCodeMain { wrapper, main, exit_with }`) consumed by `define_exit_code_main` would
+  make a declared but undefined wrapper a compile error. It changes the signature the hub calls, so
+  it waits for the merge.
+- `StartCall.apply` and `AttemptCall.apply` take exactly one argument; `requires args.len() == 1`
+  would put on the caller the rule that the body now checks with `assert`.
+- `TaskItem.at` is an index into the binds of the with, and `Lowerer.wrap_task_items` relies on the
+  items being in increasing `at` (it subtracts the first one's `at` from the rest). A `requires` on
+  the order, or a refined `at < binds.len()`, would state what the comments only imply.
+- `builtin_impls` builds the tuple impls only for lengths of two or more (`tuple_compare_body`
+  asserts it). A refined `type TupleLen = u64 where self >= 2` for the `lengths` would carry it.
+- `derive_std`'s `int(n)` asserts that a field count fits in `Int`; a refined count type
+  (`where self <= 2147483647`) would make the check part of `Ctor.fields`.
+- `Lookups.defs` is an `Option` filled on first use; the Rust `get_or_insert_with` has no simpler
+  counterpart here. A service (`needs { DeriveDefs }`) provided once per lowering would remove the
+  `Option` and the check at every `std_def`.
+- `Lowerer.check_target`, `bundled_file` and `collect_host_exports` push to `cx.errors`; a
+  diagnostics sink service would separate reporting from the context, as for the other passes.
