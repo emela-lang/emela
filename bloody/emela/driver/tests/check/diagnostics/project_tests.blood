@@ -220,9 +220,6 @@ test "labels_warnings_and_locations" {
     }
 }
 
-/// Colour is not drawn yet: `emela.driver.render` writes `diag`'s text, which is ariadne's with
-/// colour off, whatever `color` says.
-@skip("pending: render draws no colour (pkg/diag writes ariadne's text with colour off)")
 test "color_output_has_escapes" {
     let sources = emela.driver.SourceDb.new()
     let file = sources.add("a.emel", "$$")
