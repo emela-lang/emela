@@ -202,15 +202,15 @@ pub struct Lowerer {
     /// functions whose R is empty.
     pub ev: Option<emela.core.Local>
     /// Inside the init of a handler that opens handler members, the cell that keeps the release of
-    /// what it opened, and whether that may suspend (`lower/member.blood`).
-    pub opened_cell: Option<(emela.core.Local, bool)>
+    /// what it opened (`lower/member.blood`).
+    pub opened_cell: Option<OpenedCell>
     /// Inside the operation bodies and the release of a handler: the handler, and the state and
     /// evidence table that the function making its value takes. `self` passed as the capability of
     /// the handler calls that function (`[effect.handler]`).
     pub self_cap: Option<(emela.resolve.hir.DefId, Option<emela.core.Local>, Option<emela.core.Local>)>
     /// The cells of the `with`s inside an init that release the handler members opened through
     /// their handlers (`ProgramTypes.member_open_withs`).
-    pub with_cells: Vec<(emela.resolve.hir.ExprId, (emela.core.Local, bool))>
+    pub with_cells: Vec<(emela.resolve.hir.ExprId, OpenedCell)>
     /// Effects and handler values provided by enclosing `with`s, outermost first. Only `with`s in
     /// the same function: a top-level fn, a handler operation, or the body of a lambda or a local
     /// fn, which starts empty, since the side that calls it provides its R (`[effect.with]`).
@@ -347,6 +347,14 @@ pub struct StateRun {
 pub struct Exposed {
     pub def: emela.resolve.hir.DefId
     pub exports: Vec<emela.core.HostExport>
+}
+
+/// A cell that keeps the release of the handler members an init or a `with` opened
+/// (`lower/member.blood`), and whether that release may suspend.
+@derive(Copy)
+pub struct OpenedCell {
+    pub cell: emela.core.Local
+    pub suspends: bool
 }
 
 /// A local fn lifted to a function of the module (`Lowerer.local_fns`, `local_fn.blood`).

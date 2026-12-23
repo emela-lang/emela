@@ -269,16 +269,9 @@ pub fn Lowerer.handler_parts(mut cx: Lowerer, def: emela.resolve.hir.DefId, h: e
     }
     // An init that opens handler members takes the cell that keeps their release
     // (`lower/member.blood`).
-    let opens = cx.init_opens(def)
-    let cell: Option<(emela.core.Local, bool)> = match opens {
-        .Some(s) => {
-            let ty = cx.opened_cell_ty(s)
-            .Some((cx.module.local("opened", ty), s))
-        }
-        .None => .None
-    }
-    if cell is .Some((c, _)) {
-        params.push(c)
+    let cell = cx.init_cell(def)
+    if cell is .Some(c) {
+        params.push(c.cell)
     }
     if cx.handler_ev_param(takes_ev) is .Some(ev) {
         params.push(ev)
@@ -294,9 +287,9 @@ pub fn Lowerer.handler_parts(mut cx: Lowerer, def: emela.resolve.hir.DefId, h: e
             .Some(b) => {
                 let lowered = cx.expr(b)
                 match cell {
-                    .Some((c, s)) => {
+                    .Some(c) => {
                         let name = cx.hir.def(def).name.clone()
-                        cx.guard_init(lowered, state_ty, c, s, name)
+                        cx.guard_init(lowered, state_ty, c.cell, c.suspends, name)
                     }
                     .None => lowered
                 }
