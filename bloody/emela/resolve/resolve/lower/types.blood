@@ -297,9 +297,7 @@ pub fn Lower.resolve_prefix(mut lw: Lower, t: cst.Tree, prefix: Vec<emela.syntax
         return .None
     }
     let (name, range) = token_name(t, prefix[0])
-    let .Some(left) = lw.r.lookup_dot_left(lw.module, name, range) else {
-        return .None
-    }
+    let left = lw.r.lookup_dot_left(lw.module, name, range)?
     match left {
         .Module(.Source(m)) => lw.refer(range, .Module(m))
         .Module(.Builtin(_)) => {}
@@ -310,9 +308,7 @@ pub fn Lower.resolve_prefix(mut lw: Lower, t: cst.Tree, prefix: Vec<emela.syntax
     }
     for i in 1..prefix.len() {
         let (name, range) = token_name(t, prefix[i])
-        let .Some(def) = lw.member_of_left(left, .Type, name, range) else {
-            return .None
-        }
+        let def = lw.member_of_left(left, .Type, name, range)?
         // The enum of `Lexer.Token.Word` (`[module.resolution]`).
         let kind = lw.r.def_kind(def)
         if !(kind is .Trait | .Effect | .Enum) {

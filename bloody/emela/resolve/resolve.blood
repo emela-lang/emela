@@ -374,61 +374,53 @@ pub fn Resolver.alloc_def(mut r: Resolver, module: emela.resolve.ModuleId, name:
 priv fn Resolver.check_fn_field_names(mut r: Resolver) {
     let found: Vec<(emela.resolve.ModuleId, cst.TextRange, emela.resolve.DiagnosticKind)> = []
     for def in r.program.items.ids() {
-        let .Some(item) = r.program.items.get_view(def) else {
-            continue
-        }
-        let .Fn(f) = item else {
-            continue
-        }
-        let data = r.program.defs.at_view(def)
-        let .Source(module) = data.module else {
-            continue
-        }
-        let .Some(span) = data.span else {
-            continue
-        }
-        if f.sig.params.is_empty() {
-            continue
-        }
-        let .Some(ty) = f.sig.params[0].ty else {
-            continue
-        }
-        let .Path { res, .. } = r.program.types.at_view(ty).kind else {
-            continue
-        }
-        let .Def(ty_def) = res else {
-            continue
-        }
-        if r.program.defs.at_view(ty_def).module != data.module {
-            continue
-        }
-        let fields: emela.resolve.hir.Fields = match r.program.items.get_view(ty_def) {
-            .Some(.Type(t)) => t.fields.clone()
-            .Some(.Error(e)) => e.fields.clone()
-            .Some(.Handler(h)) => {
-                let .Some(c) = h.ctor else {
-                    continue
-                }
-                match r.program.items.get_view(c) {
-                    .Some(.Ctor(ctor)) => ctor.fields.clone()
-                    _ => continue
-                }
-            }
-            _ => continue
-        }
-        let .Named(named) = fields else {
-            continue
-        }
-        for field in named {
-            if field.name == data.name {
-                found.push((module, span.range, .FnNamedLikeField { name: data.name.clone(), ty: r.program.defs.at_view(ty_def).name.clone() }))
-                break
-            }
+        if fn_named_like_field(r.program, def) is .Some(clash) {
+            found.push(clash)
         }
     }
     for (module, range, kind) in move found {
         r.error(module, range, kind)
     }
+}
+
+/// E3109 for `def`, if it is such an fn ([[emela.resolve.resolver.Resolver.check_fn_field_names]]):
+/// its module, the range of its name, and the diagnostic.
+priv fn fn_named_like_field(p: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<(emela.resolve.ModuleId, cst.TextRange, emela.resolve.DiagnosticKind)> {
+    let .Some(.Fn(f)) = p.items.get_view(def) else {
+        return .None
+    }
+    let data = p.defs.at_view(def)
+    let .Source(module) = data.module else {
+        return .None
+    }
+    let span = data.span?
+    let ty = f.sig.params.get_view(0)?.ty?
+    let .Path { res: .Def(ty_def), .. } = p.types.at_view(ty).kind else {
+        return .None
+    }
+    if p.defs.at_view(ty_def).module != data.module {
+        return .None
+    }
+    let fields: emela.resolve.hir.Fields = match p.items.get_view(ty_def) {
+        .Some(.Type(t)) => t.fields.clone()
+        .Some(.Error(e)) => e.fields.clone()
+        .Some(.Handler(h)) => {
+            match p.items.get_view(h.ctor?) {
+                .Some(.Ctor(ctor)) => ctor.fields.clone()
+                _ => return .None
+            }
+        }
+        _ => return .None
+    }
+    let .Named(named) = fields else {
+        return .None
+    }
+    for field in named {
+        if field.name == data.name {
+            return .Some((module, span.range, .FnNamedLikeField { name: data.name.clone(), ty: p.defs.at_view(ty_def).name.clone() }))
+        }
+    }
+    .None
 }
 
 /// Gives `module` an empty scope and an empty list of items, before its declarations are
@@ -513,9 +505,7 @@ pub fn Resolver.enum_of_variant(r: Resolver, def: emela.resolve.hir.DefId) -> Op
     if data.kind != .Ctor {
         return .None
     }
-    let .Some(parent) = data.parent else {
-        return .None
-    }
+    let parent = data.parent?
     if r.program.defs.at_view(parent).kind == .Enum { .Some(parent) } else { .None }
 }
 
@@ -744,16 +734,12 @@ priv fn Resolver.twin_of(r: Resolver, module: emela.resolve.ModuleId, t: cst.Tre
     if effects.len() != 1 {
         return .None
     }
-    let .Some(path) = effects[0].path(t) else {
-        return .None
-    }
+    let path = effects[0].path(t)?
     let segments = path.segments(t)
     if segments.len() != 1 || segments[0].text(t) != name {
         return .None
     }
-    let .Some(entry) = r.scopes[module.index()].get(.Type, name) else {
-        return .None
-    }
+    let entry = r.scopes[module.index()].get(.Type, name)?
     if !entry.imported && r.program.defs.at_view(entry.target).kind == .Effect {
         .Some(entry.target)
     } else {

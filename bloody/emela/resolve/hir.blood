@@ -484,12 +484,8 @@ pub fn int_literal_value(text: str) -> Option<I128> {
     let hi: u64 = 0
     let lo: u64 = 0
     for i in 0..digits.len() {
-        let .Some(d) = digit_value(digits.byte(i), radix) else {
-            return .None
-        }
-        let .Some(next) = mul_add(hi, lo, radix, d) else {
-            return .None
-        }
+        let d = digit_value(digits.byte(i), radix)?
+        let next = mul_add(hi, lo, radix, d)?
         hi = next.hi.to_u64()
         lo = next.lo
         if hi >> 63 != 0 {
@@ -1292,13 +1288,8 @@ pub fn Program.impl_fn(p: Program, def: DefId) -> Option<(DefId, ImplFn)> {
     if data.kind != DefKind.ImplFn {
         return .None
     }
-    let .Some(parent) = data.parent else {
-        return .None
-    }
-    let .Some(item) = p.items.get_view(parent) else {
-        return .None
-    }
-    let .Impl(i) = item else {
+    let parent = data.parent?
+    let .Some(.Impl(i)) = p.items.get_view(parent) else {
         return .None
     }
     for k in 0..i.fns.len() {
@@ -1312,21 +1303,13 @@ pub fn Program.impl_fn(p: Program, def: DefId) -> Option<(DefId, ImplFn)> {
 /// The effect a label stands for (`Console` for `effect AuditLog of Console`). `.None` for
 /// effects that are not labels, and for labels whose base did not resolve.
 pub fn Program.label_base(p: Program, effect: DefId) -> Option<DefId> {
-    let .Some(item) = p.items.get_view(effect) else {
+    let .Some(.Effect(e)) = p.items.get_view(effect) else {
         return .None
     }
-    let .Effect(e) = item else {
+    let .Some(LabelOf { base: .Def(base), .. }) = e.label else {
         return .None
     }
-    match e.label {
-        .Some(l) => {
-            match l.base {
-                .Def(base) => .Some(base)
-                _ => .None
-            }
-        }
-        .None => .None
-    }
+    .Some(base)
 }
 
 /// The expressions directly inside `expr`, in source order: operands, arguments, statements,

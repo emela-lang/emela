@@ -625,9 +625,7 @@ pub fn Lower.pattern_params(mut lw: Lower, t: cst.Tree, param_list: Option<emela
 }
 
 pub fn Lower.named_fields(mut lw: Lower, t: cst.Tree, field_list: Option<emela.syntax.ast.FieldList>) -> Option<Vec<emela.resolve.hir.FieldDef>> {
-    let .Some(list) = field_list else {
-        return .None
-    }
+    let list = field_list?
     let seen: Map<str, cst.TextRange> = Map.new()
     let fields: Vec<emela.resolve.hir.FieldDef> = []
     for field in list.fields(t) {
@@ -729,9 +727,7 @@ priv fn Lower.enum_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
 /// The effect of `uses E` on a type or enum declaration (`[type.rules]`). The clause names
 /// one effect; further ones are ignored.
 priv fn Lower.bound(mut lw: Lower, t: cst.Tree, decl: emela.syntax.SyntaxNode) -> Option<emela.resolve.hir.EffectRef> {
-    let .Some(clause) = emela.syntax.ast.child_of_kind(decl, t, .UsesClause) else {
-        return .None
-    }
+    let clause = emela.syntax.ast.child_of_kind(decl, t, .UsesClause)?
     let items = lw.effect_set(t, clause).items
     if items.is_empty() {
         return .None

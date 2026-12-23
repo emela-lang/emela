@@ -67,9 +67,7 @@ priv fn Lower.rejoin_error(mut lw: Lower, t: cst.Tree, node: emela.syntax.Syntax
             break
         }
     }
-    let .Some(name) = name_node else {
-        return .None
-    }
+    let name = name_node?
     let range = name.text_range(t)
     let count = lw.r.diagnostic_count()
     let res: emela.resolve.hir.Res = match name.kind(t) {
@@ -761,9 +759,7 @@ priv fn Lower.handler_of_ctor(lw: Lower, def: emela.resolve.hir.DefId) -> Option
     if lw.r.def_kind(def) != .Ctor {
         return .None
     }
-    let .Some(owner) = lw.r.def_parent(def) else {
-        return .None
-    }
+    let owner = lw.r.def_parent(def)?
     if lw.r.def_kind(owner) == .Handler { .Some(owner) } else { .None }
 }
 
@@ -968,9 +964,7 @@ priv fn Lower.with_item(mut lw: Lower, t: cst.Tree, c: emela.syntax.SyntaxNode) 
                 break
             }
         }
-        let .Some(inner) = inner_node else {
-            return .None
-        }
+        let inner = inner_node?
         let .Some((item, _)) = lw.with_item(t, inner) else {
             return .None
         }
@@ -1033,9 +1027,7 @@ priv fn Lower.with_item(mut lw: Lower, t: cst.Tree, c: emela.syntax.SyntaxNode) 
         return .None
     }
     let s = emela.syntax.ast.Supply { syntax: c }
-    let .Some(item) = lw.supplied(t, s, .WithItem) else {
-        return .None
-    }
+    let item = lw.supplied(t, s, .WithItem)?
     .Some((emela.resolve.hir.WithItem {
         res: item.res
         span: item.span
@@ -1075,9 +1067,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
             }
         }
         let cap_expr = lw.alloc_expr(.Path(res), range)
-        let .Some(m) = cm.member else {
-            return .None
-        }
+        let m = cm.member?
         let (mname, mrange) = token_name(t, m)
         let label = emela.resolve.hir.Label { name: mname, span: lw.span(mrange) }
         let args = lw.supply_args(t, s, .Err)
@@ -1092,9 +1082,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
             ty_args: []
         })
     }
-    let .Some(p) = s.path(t) else {
-        return .None
-    }
+    let p = s.path(t)?
     lw.member_label = .None
     let res = lw.resolve_type_ns(t, p, expected)
     let label = std.mem.replace(mut lw.member_label, .None)
@@ -1109,9 +1097,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
 /// construction of the handler value, so a trailing `..` (a record update, spec 5.3) is
 /// E2111.
 pub fn Lower.supply_args(mut lw: Lower, t: cst.Tree, supply: emela.syntax.ast.Supply, res: emela.resolve.hir.Res) -> Option<emela.resolve.hir.SupplyArgs> {
-    let .Some(list) = supply.arg_list(t) else {
-        return .None
-    }
+    let list = supply.arg_list(t)?
     let (args, spread) = lw.arg_list(t, list)
     if spread is .Some(base) {
         let range = lw.r.program.exprs.at_view(base).span.range
@@ -1562,12 +1548,8 @@ pub fn is_pat(kind: emela.syntax.SyntaxKind) -> bool {
 /// The record update `H(n: 2, ..a)` at `node`, a call, with the range of its callee
 /// (`Lower.call_update`).
 priv fn call_update(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<(cst.TextRange, CallUpdate)> {
-    let .Some(callee) = nth_expr_child(t, node, 0) else {
-        return .None
-    }
-    let .Some(list) = child_of(t, node, .ArgList) else {
-        return .None
-    }
+    let callee = nth_expr_child(t, node, 0)?
+    let list = child_of(t, node, .ArgList)?
     let written: Vec<(Option<str>, str)> = []
     let base: Option<emela.syntax.SyntaxNode> = .None
     for arg in list.children(t) {
@@ -1584,9 +1566,7 @@ priv fn call_update(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<(cst.T
             written.push((.None, arg.text(t).to_owned()))
         }
     }
-    let .Some(b) = base else {
-        return .None
-    }
+    let b = base?
     let text = b.text(t).to_owned()
     let base_text = if b.kind(t) == .NameRef { text } else { "($text)" }
     .Some((callee.text_range(t), CallUpdate { written, base: base_text }))
