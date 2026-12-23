@@ -85,12 +85,21 @@ pub fn Reporter.default() -> Reporter {
     .Plain
 }
 
-/// The reporter when `--reporter` is omitted: `agent` inside a coding agent
-/// ([[emela.driver.runs_in_agent]]), else `pretty` when stdout is a terminal, else `plain`.
-pub fn Reporter.detect(in_agent: bool, stdout_is_terminal: bool) -> Reporter {
-    if in_agent {
+/// What decides the reporter when `--reporter` is omitted.
+@derive(Copy, Eq)
+pub struct ReporterContext {
+    /// Inside a coding agent ([[emela.driver.runs_in_agent]]).
+    pub in_agent: bool
+    pub stdout_is_terminal: bool
+}
+
+/// The reporter when `--reporter` is omitted: `agent` inside a coding agent, else `pretty` when
+/// stdout is a terminal, else `plain`. The Rust function takes the two facts as two `bool`s;
+/// named fields keep a call from swapping them.
+pub fn Reporter.detect(context: ReporterContext) -> Reporter {
+    if context.in_agent {
         .Agent
-    } else if stdout_is_terminal {
+    } else if context.stdout_is_terminal {
         .Pretty
     } else {
         .Plain

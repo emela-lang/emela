@@ -502,10 +502,10 @@ test "pretty_reporter_shows_every_failure" {
 /// `[cmd.test.reporter]`: `agent` inside a coding agent, else `pretty` at a terminal, else
 /// `plain`.
 test "reporter_is_detected_from_the_environment" {
-    assert emela.driver.Reporter.detect(true, true) == .Agent
-    assert emela.driver.Reporter.detect(true, false) == .Agent
-    assert emela.driver.Reporter.detect(false, true) == .Pretty
-    assert emela.driver.Reporter.detect(false, false) == .Plain
+    assert emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent: true, stdout_is_terminal: true }) == .Agent
+    assert emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent: true, stdout_is_terminal: false }) == .Agent
+    assert emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent: false, stdout_is_terminal: true }) == .Pretty
+    assert emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent: false, stdout_is_terminal: false }) == .Plain
 }
 
 /// The Rust `env(vars)` closure: the value of `name` among `vars`.

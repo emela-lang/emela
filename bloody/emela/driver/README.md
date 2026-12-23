@@ -74,8 +74,8 @@ codes are `emela.driver.code.X`.
 - `r#test(input, mut frontend, TestOptions { out_dir, js_host, filter, output, reporter, color },
   before_node) -> Tested { analysis, report: Option<TestReport> }` (`test` is a Blood keyword).
   Needs `TestBackend` (`TestBackend.Js`, `.NoJs`) and writes the report to `std.sys.Stdio` (the
-  Rust `&mut dyn Write`). `Reporter` (`Plain`, `Pretty`, `Agent`, `Reporter.detect(terminal,
-  agent)`), `runs_in_agent(env)`, `AGENT_ENV_VARS`, `TestReport` (`passed`, `failed`, `is_ok`,
+  Rust `&mut dyn Write`). `Reporter` (`Plain`, `Pretty`, `Agent`, `Reporter.detect(ReporterContext { in_agent,
+  stdout_is_terminal })`), `runs_in_agent(env)`, `AGENT_ENV_VARS`, `TestReport` (`passed`, `failed`, `is_ok`,
   `exit_code`), `TEST_FAILURE_EXIT_CODE`, `default_test_out_dir(input)`,
   `default_test_out_dir_for(input, target)`.
 - The JS host: `js_host() -> JsHost { program, .. }` (from `EMELA_JS_HOST`, or the deprecated
