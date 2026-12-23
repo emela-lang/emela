@@ -409,3 +409,50 @@ than the tuple anyway.
 As in `friction/types.md` ("A view read through a `view` field borrows the whole struct"):
 `handler`, `open_inner` and `with` clone the `HandlerItem` (and `with`'s caller must pass a copy
 of the `WithItem`s) before lowering anything, since every step takes `mut cx`.
+
+## Group lower-host: `lower/{fiber,host,derive_std,builtin_impls}`
+
+What got in the way while porting `lower/fiber.rs`, `host.rs`, `derive_std.rs` and
+`builtin_impls.rs` on Blood v0.0.19. Newest last.
+
+### A closure taking `mut cx` cannot be given a view when `cx` has view fields
+
+```blood
+priv fn Lowerer.match_ctors(mut cx: Lowerer, d: Deriving, x: Local, body: (mut Lowerer, Ctor, [Local]) -> Expr) -> Expr {
+    for c in d.ctors {
+        let xs: Vec<Local> = ..
+        let made = body(mut cx, c, xs)   // view_escapes: `cx` holds a view of local `xs` past its scope
+        ..
+```
+
+`Lowerer` has `view` fields (`hir`, `types`, ...), so the checker assumes the closure may store
+`c` or `xs` in `cx`. The same shape with `Builder` (no view fields, `builtin_impls.blood`) is
+accepted. Workaround: the Rust closure arguments of `match_ctors` and `by_tag` became small
+`@derive(Copy)` enums (`CtorBody`, `TagBody`) that the helper matches to call the right function.
+
+### `Map.get_view` of a `Copy` value is a view
+
+`found = .Some((def, id))` with `cx.fns.get_view(key) is .Some(id)` is `type_mismatch` (found
+`view FnId`). Workaround: `cx.fns.lookup(key)`, which copies.
+
+### `Module.ty(..).clone()` stays a view
+
+`let ty: emela.core.Type = cx.module.ty(f).clone()` is `type_mismatch` (found `view Type`).
+Workaround: `.to_owned()`.
+
+### No `Vec.split_off`, and `Vec.remove` fails
+
+`items.remove(0)` and `binds.split_off(at + 1)` (`wrap_task_items`) have no direct infallible
+counterpart. Workaround: `reverse`, `pop` and `reverse` again, and `truncate`.
+
+### No `Path::parent` in `emela.resolve.path`
+
+`Lowerer.external` takes the directory of a module's path (`Path::parent`). Workaround: a private
+`path_parent` in `host.blood` over `emela.resolve.path.components`. It belongs in
+`emela.resolve.path` beside `join` if another stage needs it.
+
+### Handler implementations are copied in `unannotated_reachable`
+
+The Rust walk keeps `&Expr`s of handler operations in a map and a stack until they are needed
+(no views in a `Vec` or a `Map`, as in `opt/fusion`). Workaround: the operation lambdas are
+cloned into the map and the stack.
