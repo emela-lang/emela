@@ -56,6 +56,25 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
   unfinished work, not a result; list the reasons in your report.
 - A difference against the oracle that the Rust tests do not cover still counts as a bug.
 
+## Blood features that Rust lacks
+
+The port ends (at the end of M1) with a refactoring pass that uses what Blood has and Rust does not, to
+make the code easier to follow, with the same observable output and the same tests. Examples:
+
+- refined types (`type Offset = u64 where ...`, `T.check(n)`) for indices, spans, arities and other values
+  whose invariant Rust keeps only in comments or `debug_assert!`;
+- `requires` / `ensures` contracts on functions whose callers must keep a rule (an IR pass's input shape,
+  a range inside the text);
+- services (`needs` / `provide`) for what Rust threads through as `&mut` contexts or trait objects:
+  diagnostics sinks, file access (`std.sys.MemFs` in tests instead of temp dirs), fetching, clocks;
+- `fails { ... }` rows instead of `Result` plumbing, `linear` types for things that must be finished or
+  closed (a tree builder's open nodes), `@derive(std.Json)` and the derived CLI instead of hand-written
+  (de)serialization and argument parsing, property tests and `verify` for laws the Rust tests state by example.
+
+While porting, use one of these when it falls out naturally and changes no behaviour. When it would
+mean restructuring, do not detour: add the place, the feature and what it would make clearer to
+`refactor/<area>.md` (one file per package or crate), and keep porting.
+
 ## Recording
 
 - Blood friction (a missing std function, a compiler bug, a rule that forced a workaround) goes into
