@@ -1,0 +1,454 @@
+/// The types of IR expressions ([[emela.core.Typer.type_of]]).
+///
+/// Every expression's type follows from the IR alone: locals, functions, lambdas, constructors,
+/// lists, builtins and operations carry what cannot be derived (`LocalData.ty`, `Function.ret`,
+/// `Expr.Lambda`'s `ty`, `OpDef`, the `ty_args` of calls, function values, constructors and
+/// builtins, `Expr.List`'s `elem`), and the rest is computed from them.
+///
+/// The type of an `if`, `match` or `escape` is that of its first branch that is not `Never` (a
+/// branch that never returns, like `fail` or `recur`, takes any type), and `Never` if all are.
+/// An operation call (`Callee.Op`) has the operation's return type (`OpDef.ret`) with its
+/// `ty_args` substituted. The handles `FiberOp.Fork` and `FiberOp.Deferred` return are
+/// `Type.Any` (their types differ per use).
+///
+/// # Cost
+///
+/// [[emela.core.Typer.type_of]] visits only the nodes that decide the type: the bodies of `let`,
+/// `with` and `loop`, the branches of `if` / `match` / `escape` up to the first that is not
+/// `Never`, the callee of an indirect call, the base of a field access, the elements of a tuple
+/// and the first argument of some concurrency operations. It never visits `let` values, call
+/// arguments, guards or lambda bodies. A backend that needs the type of every node can also
+/// compute types bottom-up as it walks, as the verifier does.
+///
+/// The Rust typer remembers the type found at the end of a `let` / `with` chain for every node of
+/// the chain, keyed by the node's address, so asking at each node of a chain costs O(n) in total.
+/// Blood has no addresses of values, so this typer walks the chain again each time (O(n²) for a
+/// question at every node of one chain). The answers are the same.
+namespace emela.core
+
+/// Computes types of the expressions of one module.
+///
+/// Types the module's table does not have yet (a tuple type no local has, say) are added to a
+/// copy of the table, made the first time one is needed. Their IDs extend the module's, so IDs of
+/// the module stay valid; read the structure with `Typer.ty` rather than `Module.ty`.
+pub struct Typer {
+    priv m: view Module
+    /// The copy of the module's table, once a type had to be added (`Cow::Owned` in Rust).
+    priv owned: Option<TypeTable>
+}
+
+pub fn Typer.new(m: view Module) -> Typer {
+    Typer { m, owned: .None }
+}
+
+pub fn Typer.module(t: Typer) -> view Module from { t } { t.m }
+
+/// The structure of the type, including types added by this typer (a copy).
+pub fn Typer.ty(t: Typer, id: TypeId) -> Type {
+    match t.owned {
+        .Some(o) => o.ty(id).to_owned()
+        .None => t.m.types.ty(id).to_owned()
+    }
+}
+
+/// The type table: the module's, plus the types added by this typer (a copy).
+pub fn Typer.types(t: Typer) -> TypeTable {
+    match t.owned {
+        .Some(o) => o.clone()
+        .None => t.m.types.clone()
+    }
+}
+
+/// Whether the type contains a `Type.Param`.
+pub fn Typer.has_param(t: Typer, id: TypeId) -> bool {
+    match t.owned {
+        .Some(o) => o.has_param(id)
+        .None => t.m.types.has_param(id)
+    }
+}
+
+/// The table with the types this typer added, to replace the module's (`Module.types`; the IDs
+/// extend it). `None` if it added none.
+pub fn Typer.into_types(move t: Typer) -> Option<TypeTable> {
+    t.owned
+}
+
+/// The ID of the type, adding it to the typer's copy of the table if new.
+pub fn Typer.intern(mut t: Typer, move ty: Type) -> TypeId {
+    let found: Option<TypeId> = match t.owned {
+        .Some(o) => o.get(ty)
+        .None => t.m.types.get(ty)
+    }
+    if found is .Some(id) {
+        return id
+    }
+    if t.owned.is_none() {
+        t.owned = .Some(t.m.types.clone())
+    }
+    let table: TypeTable = std.mem.replace(mut t.owned, .None) ?? TypeTable.new()
+    let id = table.intern(move ty)
+    t.owned = .Some(table)
+    id
+}
+
+/// Replaces `Type.Param(i)` with `args[i]`. A parameter without an argument is left as is (only
+/// in malformed IR, which the verifier reports).
+pub fn Typer.subst(mut t: Typer, ty: TypeId, args: [TypeId]) -> TypeId {
+    if args.is_empty() {
+        return ty
+    }
+    subst_type(mut t, ty, args)
+}
+
+pub fn Typer.subst_all(mut t: Typer, tys: [TypeId], args: [TypeId]) -> Vec<TypeId> {
+    let out: Vec<TypeId> = []
+    for x in tys {
+        out.push(t.subst(x, args))
+    }
+    out
+}
+
+/// The type of the expression. See the module documentation for what it visits.
+pub fn Typer.type_of(mut t: Typer, e: Expr) -> TypeId {
+    loop (cur: view Expr = e) {
+        match cur {
+            .Let { body, .. } => continue(body)
+            .With { body, .. } => continue(body)
+            _ => break t.node_type(cur)
+        }
+    }
+}
+
+/// `type_of` for an expression that is not a `let` or `with`.
+priv fn Typer.node_type(mut t: Typer, e: Expr) -> TypeId {
+    match e {
+        .Lit(lit) => lit_type(lit)
+        .Var(l) => t.m.locals[l.index()].ty
+        .Fn { f, ty_args } => t.fn_value(f, ty_args)
+        .Let { .. } | .With { .. } => t.type_of(e)
+        .Call { callee, .. } => {
+            match callee {
+                .Direct { f, ty_args } => {
+                    let ret = t.m.functions[f.index()].ret
+                    t.subst(ret, ty_args)
+                }
+                .Indirect(c) => {
+                    let ct = t.type_of(c)
+                    t.fn_ret(ct)
+                }
+                .Op { effect, op, ty_args, .. } => t.op_sig(effect, op, ty_args).1
+            }
+        }
+        .Builtin { op, ty_args, .. } => t.builtin_sig(op, ty_args).1
+        .Ctor { ctor, ty_args, .. } => t.intern(Type.Enum(ctor.enum_id, ty_args.clone()))
+        .Field { base, ctor, index } => {
+            let b = t.type_of(base)
+            t.field_type(b, ctor, index) ?? TypeId.ANY
+        }
+        .Tuple(es) => {
+            let ts: Vec<TypeId> = []
+            for x in es {
+                ts.push(t.type_of(x))
+            }
+            t.intern(Type.Tuple(ts))
+        }
+        .List { elem, .. } => t.intern(Type.List(elem))
+        .If { then, else_, .. } => {
+            let a = t.type_of(then)
+            if a == TypeId.NEVER { t.type_of(else_) } else { a }
+        }
+        .Match { arms, .. } => t.first_arm(TypeId.NEVER, arms)
+        .Escape { body, arms } => {
+            let b = t.type_of(body)
+            t.first_arm(b, arms)
+        }
+        .Binary { op, ty, .. } => bin_result(op, ty)
+        .Unary { op, ty, .. } => {
+            match op {
+                .Neg => op_ty_type(ty)
+                .Not => TypeId.BOOL
+            }
+        }
+        .Lambda { ty, .. } => ty
+        .Concat(_) => TypeId.STRING
+        .Loop { body, .. } => t.type_of(body)
+        .Recur(_) | .Fail(_) => TypeId.NEVER
+        .Assert(_) => TypeId.UNIT
+        .Use { effect, .. } => {
+            let h = t.m.handler_effect(effect)
+            t.intern(Type.Handler(h))
+        }
+        .Handler { effect, .. } => t.intern(Type.Handler(effect))
+        .Provide { .. } => TypeId.EVIDENCE
+        .Fiber { op, args } => {
+            let first: Option<TypeId> = match op {
+                .Scope { .. } | .Join | .Attempt { .. } | .DeferredAwait | .Poll | .Take | .QueuePoll => {
+                    if args.is_empty() { .None } else { .Some(t.type_of(args[0])) }
+                }
+                _ => .None
+            }
+            t.fiber_result(op, first)
+        }
+    }
+}
+
+/// `first` if it is not `Never`, else the type of the first arm body that is not `Never`.
+priv fn Typer.first_arm(mut t: Typer, first: TypeId, arms: [Arm]) -> TypeId {
+    if first != TypeId.NEVER {
+        return first
+    }
+    for arm in arms {
+        let ty = t.type_of(arm.body)
+        if ty != TypeId.NEVER {
+            return ty
+        }
+    }
+    TypeId.NEVER
+}
+
+/// The return type of calling a value of type `f`: `Any` unless it is a function type (or
+/// `Never`).
+pub fn Typer.fn_ret(t: Typer, f: TypeId) -> TypeId {
+    match t.ty(f) {
+        .Fn(ft) => ft.ret
+        .Never => TypeId.NEVER
+        _ => TypeId.ANY
+    }
+}
+
+/// The type of function `f` used as a value with type arguments `ty_args` (`Expr.Fn`).
+pub fn Typer.fn_value(mut t: Typer, f: FnId, ty_args: [TypeId]) -> TypeId {
+    let ev = t.m.takes_ev(f)
+    let func_params = t.m.functions[f.index()].params.clone()
+    let ret = t.m.functions[f.index()].ret
+    let fails = t.m.functions[f.index()].fails
+    let suspends = t.m.functions[f.index()].suspends
+    let declared = func_params.len() - (if ev { 1 } else { 0 })
+    let params: Vec<TypeId> = []
+    for i in 0..declared {
+        params.push(t.m.locals[func_params[i].index()].ty)
+    }
+    let fn_ty = FnType {
+        params: t.subst_all(params, ty_args)
+        ret: t.subst(ret, ty_args)
+        fails
+        suspends
+        // A function value takes the evidence table whether or not the function does
+        // (`Lowerer::ty_takes_ev`); monomorphization references one that does not through an
+        // entry that takes it and drops it (`Mono::ev_entry`).
+        ev: true
+        // The flags are the function's own, which for a generic function over-approximate the
+        // instantiation (`Function.sets`).
+        uses: ev
+        sets: .None
+    }
+    t.intern(Type.Fn(fn_ty))
+}
+
+/// The parameter types (including the evidence table) and the return type of a direct call to
+/// `f` with type arguments `ty_args`.
+pub fn Typer.direct_sig(mut t: Typer, f: FnId, ty_args: [TypeId]) -> (Vec<TypeId>, TypeId) {
+    let params: Vec<TypeId> = []
+    for p in t.m.functions[f.index()].params {
+        params.push(t.m.locals[p.index()].ty)
+    }
+    let ret = t.m.functions[f.index()].ret
+    (t.subst_all(params, ty_args), t.subst(ret, ty_args))
+}
+
+/// The parameter and return types of a call to operation `op` of `effect` with type arguments
+/// `ty_args` (`Callee.Op`). `Any` if there is no such operation (only in malformed IR).
+pub fn Typer.op_sig(mut t: Typer, effect: EffectId, op: u64, ty_args: [TypeId]) -> (Vec<TypeId>, TypeId) {
+    let ops = t.m.effects[effect.index()].ops
+    if op >= ops.len() {
+        return ([], TypeId.ANY)
+    }
+    let params = ops[op].params.clone()
+    let ret = ops[op].ret
+    (t.subst_all(params, ty_args), t.subst(ret, ty_args))
+}
+
+/// The parameter and return types of a builtin with type arguments `ty_args`.
+pub fn Typer.builtin_sig(mut t: Typer, op: Builtin, ty_args: [TypeId]) -> (Vec<TypeId>, TypeId) {
+    let arg = if ty_args.is_empty() { TypeId.ANY } else { ty_args[0] }
+    match op {
+        .CellNew => {
+            let cell = t.intern(Type.Cell(arg))
+            return ([arg], cell)
+        }
+        .CellGet => {
+            let cell = t.intern(Type.Cell(arg))
+            return ([cell], arg)
+        }
+        .CellSet => {
+            let cell = t.intern(Type.Cell(arg))
+            return ([cell, arg], TypeId.UNIT)
+        }
+        _ => {}
+    }
+    let info = op.info()
+    let params: Vec<TypeId> = []
+    for s in info.params {
+        params.push(t.sig_type(s, ty_args))
+    }
+    (params, t.sig_type(info.ret, ty_args))
+}
+
+priv fn Typer.sig_type(mut t: Typer, sig: Sig, ty_args: [TypeId]) -> TypeId {
+    match sig {
+        .Int => TypeId.INT
+        .Int64 => TypeId.INT64
+        .UInt8 => TypeId.UINT8
+        .UInt => TypeId.UINT
+        .UInt64 => TypeId.UINT64
+        .Float => TypeId.FLOAT
+        .Bool => TypeId.BOOL
+        .String => TypeId.STRING
+        .Bytes => TypeId.BYTES
+        .Array(e) => {
+            let x = t.sig_type(e, ty_args)
+            t.intern(Type.Array(x))
+        }
+        .Unit => TypeId.UNIT
+        .Never => TypeId.NEVER
+        .List(e) => {
+            let x = t.sig_type(e, ty_args)
+            t.intern(Type.List(x))
+        }
+        .Option(e) => {
+            let x = t.sig_type(e, ty_args)
+            t.option(x)
+        }
+        .Param(i) => if i.to_u64() < ty_args.len() { ty_args[i.to_u64()] } else { TypeId.ANY }
+    }
+}
+
+/// The field types of constructor `ctor` with the enum's type arguments `ty_args`.
+pub fn Typer.field_types(mut t: Typer, ctor: CtorRef, ty_args: [TypeId]) -> Vec<TypeId> {
+    let tys = t.m.enums[ctor.enum_id.index()].variants[ctor.variant].tys.clone()
+    t.subst_all(tys, ty_args)
+}
+
+/// The type of field `index` of a value of type `base` built with `ctor`. `None` unless `base` is
+/// an application of `ctor`'s enum with a field `index`.
+pub fn Typer.field_type(mut t: Typer, base: TypeId, ctor: CtorRef, index: u64) -> Option<TypeId> {
+    let .Enum(id, args) = t.ty(base) else {
+        return .None
+    }
+    if id != ctor.enum_id {
+        return .None
+    }
+    let tys = t.m.enums[ctor.enum_id.index()].variants[ctor.variant].tys
+    if index >= tys.len() {
+        return .None
+    }
+    let field = tys[index]
+    .Some(t.subst(field, args))
+}
+
+/// The `i`th type argument of an enum type (`A` of `Task[A]`); `Any` if it is not one.
+pub fn Typer.enum_arg(t: Typer, ty: TypeId, i: u64) -> TypeId {
+    match t.ty(ty) {
+        .Enum(_, args) => if i < args.len() { args[i] } else { TypeId.ANY }
+        .Never => TypeId.NEVER
+        _ => TypeId.ANY
+    }
+}
+
+/// The type of a concurrency operation. `first` is the type of its first argument, needed by
+/// `Scope`, `Join`, `Attempt`, `DeferredAwait`, `Poll`, `Take` and `QueuePoll`.
+pub fn Typer.fiber_result(mut t: Typer, op: FiberOp, first: Option<TypeId>) -> TypeId {
+    let arg = first ?? TypeId.ANY
+    match op {
+        // `body: fn(scope) -> A` → `A`.
+        .Scope { .. } => t.fn_ret(arg)
+        // Handles whose types differ per use (`Type.Any`).
+        .Fork | .Deferred | .Semaphore | .Queue => TypeId.ANY
+        // `Task[A] -> A`, `Deferred[A] -> A`.
+        .Join | .DeferredAwait => t.enum_arg(arg, 0)
+        // `fn() -> A fails E` → `Exit[A, E]`.
+        .Attempt { exit, .. } => {
+            let a = t.fn_ret(arg)
+            t.exit_type(exit, a)
+        }
+        .Acquire | .Release | .Close => TypeId.UNIT
+        .Complete | .TryAcquire | .Offer | .TryOffer => TypeId.BOOL
+        .Available | .Size => TypeId.INT
+        // `Deferred[A] -> Option[A]`, `Queue[A] -> Option[A]`.
+        .Poll | .Take | .QueuePoll => {
+            let a = t.enum_arg(arg, 0)
+            t.option(a)
+        }
+        .CauseKind { kind } => {
+            let args: Vec<TypeId> = []
+            for _ in 0..t.m.enums[kind.index()].params {
+                args.push(TypeId.UNIT)
+            }
+            t.intern(Type.Enum(kind, args))
+        }
+        .CauseToString => TypeId.STRING
+        .CauseRaise { .. } => TypeId.NEVER
+    }
+}
+
+/// `Option[a]`; `Any` in a module without Option (only hand-built IR, as lowering adds it first).
+priv fn Typer.option(mut t: Typer, a: TypeId) -> TypeId {
+    match t.m.option {
+        .Some(option) => t.intern(Type.Enum(option, [a]))
+        .None => TypeId.ANY
+    }
+}
+
+/// `Exit[a, E]`, with the error set E (a set type argument) as the placeholder `()`.
+priv fn Typer.exit_type(mut t: Typer, exit: EnumId, a: TypeId) -> TypeId {
+    let n = t.m.enums[exit.index()].params
+    let args: Vec<TypeId> = []
+    for i in 0..n {
+        args.push(if i == 0 { a } else { TypeId.UNIT })
+    }
+    t.intern(Type.Enum(exit, args))
+}
+
+impl TypeStore for Typer {
+    fn type_at(s: Self, ty: TypeId) -> Type { s.ty(ty) }
+    fn type_has_param(s: Self, ty: TypeId) -> bool { s.has_param(ty) }
+    fn intern_type(mut s: Self, move ty: Type) -> TypeId { s.intern(move ty) }
+}
+
+/// The type of a literal.
+pub fn lit_type(lit: Lit) -> TypeId {
+    match lit {
+        .Int(_) => TypeId.INT
+        .Int64(_) => TypeId.INT64
+        .UInt8(_) => TypeId.UINT8
+        .UInt(_) => TypeId.UINT
+        .UInt64(_) => TypeId.UINT64
+        .Float(_) => TypeId.FLOAT
+        .Bool(_) => TypeId.BOOL
+        .String(_) => TypeId.STRING
+        .Unit => TypeId.UNIT
+    }
+}
+
+/// The operand type an `OpTy` names; `Any` for `Structural` (any type).
+pub fn op_ty_type(ty: OpTy) -> TypeId {
+    match ty {
+        .Int => TypeId.INT
+        .Int64 => TypeId.INT64
+        .UInt8 => TypeId.UINT8
+        .UInt => TypeId.UINT
+        .UInt64 => TypeId.UINT64
+        .Float => TypeId.FLOAT
+        .Bool => TypeId.BOOL
+        .String => TypeId.STRING
+        .Structural => TypeId.ANY
+    }
+}
+
+/// The type of a binary operation: `Bool` for comparisons and `&&` / `||`, else the operand type.
+pub fn bin_result(op: BinOp, ty: OpTy) -> TypeId {
+    match op {
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .And | .Or => TypeId.BOOL
+        .Add | .Sub | .Mul | .Div | .Rem => op_ty_type(ty)
+    }
+}

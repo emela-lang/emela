@@ -1,0 +1,972 @@
+/// Checks that a module is well typed ([[emela.core.verify]]).
+///
+/// Lowering is meant to produce only well-typed IR, so an error here is a compiler bug. The
+/// driver runs it after lowering in debug builds, and lowering tests run it on every module they
+/// build.
+///
+/// Types are computed bottom-up in one pass over each function (the rules of
+/// [[emela.core.Typer]]), and each place a value flows into a typed slot is checked: call
+/// arguments against the callee's parameters after substituting `ty_args`, a `let` / `with` value
+/// against its local, a body against the function's or lambda's return type, constructor
+/// arguments against the field types, branches of `if` / `match` / `escape` against each other,
+/// `loop` initial values and `recur` arguments against the loop variables, patterns against the
+/// scrutinee, builtins and concurrency operations against their signatures, operation calls
+/// against the `OpDef` after substituting `ty_args`, the implementations in a handler value
+/// against the `OpDef`s (with resume last for a suspend fn), and a handler provided for an
+/// evidence table key against the key's effect.
+///
+/// A value of type `A` may flow into a slot of type `B` (`Verifier.compatible`) when they are
+/// equal, and also when:
+///
+/// - `A` is `Never` (the value never arrives);
+/// - either is `Any` (inside Scope's handler and the handles of `fiber#fork`, `fiber#deferred`,
+///   `fiber#semaphore` and `fiber#queue`, `Type.Any`);
+/// - `B` is `Evidence` and `A` is `()`: where there is no evidence table, `()` is passed (the
+///   callee does not use it, as the type checker has checked R);
+/// - both are function types whose parameters and return types are compatible (parameters the
+///   other way round), whatever their `fails`, `suspends` and `ev`. These flags come from the E
+///   and R sets; inside a generic function, set type parameters make them over-approximate those
+///   of an instantiation (`FnType.sets`), a value leaving a generic function keeps the generic
+///   flags, and the type checker lets a function with a smaller E or R be used as one with a
+///   larger one. The flags that decide a calling convention are checked where they are used
+///   instead: `Expr.Call`'s `fails` / `suspends` against the callee, and a lambda's parameters
+///   against its type's `ev`;
+/// - both are lists, tuples or applications of the same enum with compatible components; set
+///   type arguments (`Type.Set`, or the `()` placeholder) match each other;
+/// - before monomorphization, both are capabilities of instances of the same effect declaration,
+///   and one of them has type arguments with a type parameter (`Cell[$0]`). A generic function
+///   that returns or takes one (the functions of a handler with type parameters,
+///   `[effect.handler]`) is called with type arguments, but substituting them does not map effect
+///   instances: only monomorphization builds the instance for them (`Cell[Int]`).
+///
+/// What is not checked: that locals are bound before use and bound once, and `Expr.Call`'s
+/// `fails` of direct calls (a generic function's `Function.fails` over-approximates its
+/// instantiations). [[emela.core.verify_monomorphic]] checks more for the output of
+/// monomorphization.
+namespace emela.core
+
+/// One ill-typed place.
+@derive(Eq)
+pub struct VerifyError {
+    /// The function's IR name.
+    pub function: str
+    /// Where in the function body, outermost first (`let x%3 > arg 1`). Empty for the body
+    /// itself.
+    pub path: str
+    pub message: str
+}
+
+/// `function: path: message`, or `function: message` for the body itself (Rust's `Display`).
+pub fn VerifyError.to_string(e: VerifyError) -> str {
+    if e.path.is_empty() {
+        "${e.function}: ${e.message}"
+    } else {
+        "${e.function}: ${e.path}: ${e.message}"
+    }
+}
+
+/// Checks that every function body in the module is well typed. Returns all errors found.
+pub fn verify(m: Module) -> Result<(), Vec<VerifyError>> {
+    verify_run(m, false)
+}
+
+/// [[emela.core.verify]] for the output of monomorphization, which must also be fully
+/// monomorphic and have exact calling conventions:
+///
+/// - no function has type parameters or `Function.sets`; no type of a local, a return value, a
+///   `ty_args`, a lambda, a list, an embedded value or an assert, and no type argument of a used
+///   effect, has a `Type.Param` or a set type parameter (`TypeTable.has_param`). `Type.Any`
+///   stays (Scope's handler). Exceptions: the field types of an [[emela.core.EnumDef]] refer to
+///   the enum's own parameters, and an operation's types to its own (`OpDef.type_params`,
+///   `fork[A]`);
+/// - a function value flows only into a slot whose function type agrees on `ev`, so an indirect
+///   call passes the evidence table exactly when the value takes one;
+/// - `()` is never passed where an evidence table is expected;
+/// - a direct call to a function that may fail is marked `fails`.
+pub fn verify_monomorphic(m: Module) -> Result<(), Vec<VerifyError>> {
+    verify_run(m, true)
+}
+
+priv fn verify_run(m: Module, strict: bool) -> Result<(), Vec<VerifyError>> {
+    let v = Verifier { t: Typer.new(m), strict, function: "", path: [], loops: [], errors: [] }
+    for f in m.functions {
+        v.function = f.name.clone()
+        if f.constant && !f.params.is_empty() {
+            v.error("a const takes no parameters")
+        }
+        if strict {
+            if f.type_params != 0 || f.sets.is_some() {
+                v.error("a generic function after monomorphization")
+            }
+            for p in f.params {
+                v.mono(m.locals[p.index()].ty, "parameter")
+            }
+            v.mono(f.ret, "return type")
+        }
+        if f.external.is_some() {
+            continue
+        }
+        let t = v.expr(f.body)
+        v.expect(t, f.ret, "body")
+    }
+    if strict {
+        v.function = ""
+        for l in m.locals {
+            v.mono(l.ty, "local")
+        }
+        for e in m.effects {
+            for a in e.args {
+                v.mono(a, "effect type argument")
+            }
+        }
+    }
+    if v.errors.is_empty() {
+        .Ok(())
+    } else {
+        .Err(v.errors)
+    }
+}
+
+/// A step of the path to an error.
+priv enum Seg {
+    Name(str)
+    Index(str, u64)
+    Local(Local)
+}
+
+priv struct Verifier {
+    t: Typer
+    /// For monomorphized modules ([[emela.core.verify_monomorphic]]).
+    strict: bool
+    function: str
+    path: Vec<Seg>
+    /// The variables of the enclosing `loop`s, innermost last. Lambdas start afresh.
+    loops: Vec<Vec<Local>>
+    errors: Vec<VerifyError>
+}
+
+priv fn Verifier.error(mut v: Verifier, message: str) {
+    let parts: Vec<str> = []
+    for s in v.path {
+        let text: str = match s {
+            .Name(n) => n.clone()
+            .Index(n, i) => "$n $i"
+            .Local(l) => "let ${v.t.m.locals[l.index()].hint}%${l.raw}"
+        }
+        parts.push(text)
+    }
+    v.errors.push(VerifyError { function: v.function.clone(), path: std.text.join(parts, " > "), message: message.clone() })
+}
+
+priv fn Verifier.name(v: Verifier, ty: TypeId) -> str {
+    type_name(v.t.m, v.t, ty)
+}
+
+/// Reports `what: expected B, found A` unless `actual` may flow into `expected`.
+priv fn Verifier.expect(mut v: Verifier, actual: TypeId, expected: TypeId, what: str) {
+    if !v.compatible(actual, expected) {
+        let message = "$what: expected ${v.name(expected)}, found ${v.name(actual)}"
+        v.error(message)
+    }
+}
+
+/// Reports a type that is not fully monomorphic ([[emela.core.verify_monomorphic]]).
+priv fn Verifier.mono(mut v: Verifier, ty: TypeId, what: str) {
+    if v.strict && v.t.has_param(ty) {
+        let message = "$what of type ${v.name(ty)} after monomorphization"
+        v.error(message)
+    }
+}
+
+priv fn Verifier.mono_all(mut v: Verifier, tys: [TypeId], what: str) {
+    for t in tys {
+        v.mono(t, what)
+    }
+}
+
+/// Whether a value of type `a` may flow into a slot of type `b` (see the module documentation).
+priv fn Verifier.compatible(v: Verifier, a: TypeId, b: TypeId) -> bool {
+    if a == b || a == TypeId.NEVER || a == TypeId.ANY || b == TypeId.ANY {
+        return true
+    }
+    if b == TypeId.EVIDENCE && a == TypeId.UNIT {
+        return !v.strict
+    }
+    let ta = v.t.ty(a)
+    let tb = v.t.ty(b)
+    match (ta, tb) {
+        (.Fn(f), .Fn(g)) => v.all_compatible(g.params, f.params) && v.compatible(f.ret, g.ret) && (!v.strict || f.ev == g.ev)
+        (.List(x), .List(y)) => v.compatible(x, y)
+        (.Array(x), .Array(y)) => v.compatible(x, y)
+        (.Tuple(xs), .Tuple(ys)) => v.all_compatible(xs, ys)
+        (.Enum(i, xs), .Enum(j, ys)) => i == j && v.all_compatible(xs, ys)
+        (.Handler(x), .Handler(y)) if !v.strict => {
+            v.t.m.effects[x.index()].decl == v.t.m.effects[y.index()].decl && (v.generic_effect(x) || v.generic_effect(y))
+        }
+        // Set type arguments of enums carry no values. Some are still the `()` placeholder
+        // (`Exit[A, E]` from the concurrency operations).
+        (.Set(_), .Set(_)) | (.Set(_), .Unit) | (.Unit, .Set(_)) => true
+        _ => false
+    }
+}
+
+priv fn Verifier.generic_effect(v: Verifier, e: EffectId) -> bool {
+    for t in v.t.m.effects[e.index()].args {
+        if v.t.has_param(t) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Verifier.all_compatible(v: Verifier, xs: [TypeId], ys: [TypeId]) -> bool {
+    if xs.len() != ys.len() {
+        return false
+    }
+    for i in 0..xs.len() {
+        if !v.compatible(xs[i], ys[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Visits `e` with `seg` on the path and returns its type.
+priv fn Verifier.sub(mut v: Verifier, move seg: Seg, e: Expr) -> TypeId {
+    v.path.push(seg)
+    let t = v.expr(e)
+    let _ = v.path.pop() ?? Seg.Name("")
+    t
+}
+
+/// Visits `e` with `seg` on the path and checks it against `expected`.
+priv fn Verifier.sub_expect(mut v: Verifier, move seg: Seg, e: Expr, expected: TypeId) {
+    v.path.push(seg)
+    let t = v.expr(e)
+    v.expect(t, expected, "value")
+    v.pop_path()
+}
+
+priv fn Verifier.pop_path(mut v: Verifier) {
+    let _ = v.path.pop() ?? Seg.Name("")
+}
+
+/// Checks arguments against parameter types.
+priv fn Verifier.args(mut v: Verifier, args: [Expr], params: [TypeId]) {
+    if args.len() != params.len() {
+        v.error("${args.len()} arguments for ${params.len()} parameters")
+    }
+    for i in 0..args.len() {
+        if i < params.len() {
+            v.sub_expect(.Index("arg", i), args[i], params[i])
+        } else {
+            let _ = v.sub(.Index("arg", i), args[i])
+        }
+    }
+}
+
+/// The type of `e`, checking it and everything inside.
+priv fn Verifier.expr(mut v: Verifier, e: Expr) -> TypeId {
+    // A `let` / `with` chain is walked in a loop, so long chains do not deepen the stack.
+    loop (cur: view Expr = e) {
+        match cur {
+            .Let { var, value, body } => {
+                v.path.push(.Local(var))
+                let t = v.expr(value)
+                let want = v.t.m.locals[var.index()].ty
+                v.expect(t, want, "value")
+                v.pop_path()
+                continue(body)
+            }
+            .With { binds, body } => {
+                for b in binds {
+                    v.path.push(.Local(b.var))
+                    let t = v.expr(b.value)
+                    let want = v.t.m.locals[b.var.index()].ty
+                    v.expect(t, want, "value")
+                    // The release's value is discarded.
+                    if b.release is .Some(r) {
+                        let _ = v.sub(.Name("release"), r.body)
+                    }
+                    v.pop_path()
+                }
+                continue(body)
+            }
+            _ => break v.node(cur)
+        }
+    }
+}
+
+priv fn Verifier.node(mut v: Verifier, e: Expr) -> TypeId {
+    match e {
+        .Let { .. } | .With { .. } => v.expr(e)
+        .Lit(lit) => lit_type(lit)
+        .Var(l) => v.t.m.locals[l.index()].ty
+        .Fn { f, ty_args } => {
+            v.check_ty_args(f, ty_args)
+            v.mono_all(ty_args, "type argument")
+            v.t.fn_value(f, ty_args)
+        }
+        .Call { callee, args, fails, suspends } => v.call(callee, args, fails, suspends)
+        .Builtin { op, ty_args, args } => {
+            let info = op.info()
+            v.mono_all(ty_args, "type argument")
+            if ty_args.len() != info.ty_params.to_u64() {
+                v.error("${ty_args.len()} type arguments for @${info.path()} with ${info.ty_params}")
+            }
+            let (params, ret) = v.t.builtin_sig(op, ty_args)
+            v.args(args, params)
+            ret
+        }
+        .Ctor { ctor, ty_args, args } => {
+            let def_name = v.t.m.enums[ctor.enum_id.index()].name.clone()
+            let def_params = v.t.m.enums[ctor.enum_id.index()].params
+            let def_variants = v.t.m.enums[ctor.enum_id.index()].variants.len()
+            v.mono_all(ty_args, "type argument")
+            if ty_args.len() != def_params {
+                v.error("${ty_args.len()} type arguments for enum $def_name with $def_params")
+            }
+            if ctor.variant >= def_variants {
+                v.error("no constructor ${ctor.variant} in $def_name")
+                return TypeId.ANY
+            }
+            let fields = v.t.field_types(ctor, ty_args)
+            v.args(args, fields)
+            v.t.intern(Type.Enum(ctor.enum_id, ty_args.clone()))
+        }
+        .Field { base, ctor, index } => {
+            let b = v.sub(.Name("base"), base)
+            if b == TypeId.ANY || b == TypeId.NEVER {
+                return b
+            }
+            match v.t.field_type(b, ctor, index) {
+                .Some(t) => t
+                .None => {
+                    let enum_name = v.t.m.enums[ctor.enum_id.index()].name.clone()
+                    let variant_name = v.t.m.enums[ctor.enum_id.index()].variants[ctor.variant].name.clone()
+                    let message = "field $index of $enum_name.$variant_name on a value of type ${v.name(b)}"
+                    v.error(message)
+                    TypeId.ANY
+                }
+            }
+        }
+        .Tuple(es) => {
+            if es.len() < 2 {
+                v.error("a tuple of ${es.len()} elements")
+            }
+            let ts: Vec<TypeId> = []
+            for i in 0..es.len() {
+                ts.push(v.sub(.Index("elem", i), es[i]))
+            }
+            v.t.intern(Type.Tuple(ts))
+        }
+        .List { elem, elems, tail } => {
+            v.mono(elem, "list element")
+            for i in 0..elems.len() {
+                v.sub_expect(.Index("elem", i), elems[i], elem)
+            }
+            let list = v.t.intern(Type.List(elem))
+            if tail is .Some(t) {
+                v.sub_expect(.Name("tail"), t, list)
+            }
+            list
+        }
+        .If { cond, then, else_ } => {
+            v.sub_expect(.Name("cond"), cond, TypeId.BOOL)
+            let a = v.sub(.Name("then"), then)
+            let b = v.sub(.Name("else"), else_)
+            v.join(TypeId.NEVER, [a, b])
+        }
+        .Match { scrutinee, arms } => {
+            let s = v.sub(.Name("scrutinee"), scrutinee)
+            let tys: Vec<TypeId> = []
+            for i in 0..arms.len() {
+                v.path.push(.Index("arm", i))
+                v.pat(arms[i].pat, s)
+                let t = v.arm(arms[i])
+                v.pop_path()
+                tys.push(t)
+            }
+            v.join(TypeId.NEVER, tys)
+        }
+        .Escape { body, arms } => {
+            let b = v.sub(.Name("body"), body)
+            let tys: Vec<TypeId> = []
+            for i in 0..arms.len() {
+                v.path.push(.Index("arm", i))
+                let arm = arms[i]
+                match arm.pat {
+                    .Ctor { ctor, .. } if v.t.m.enums[ctor.enum_id.index()].error => {
+                        let ty = v.t.intern(Type.Enum(ctor.enum_id, []))
+                        v.pat(arm.pat, ty)
+                    }
+                    .Wild if arm.guard.is_none() => {}
+                    .Wild => v.error("an escape arm `_` with a guard")
+                    _ => v.error("an escape arm not matching an error")
+                }
+                let t = v.arm(arm)
+                v.pop_path()
+                tys.push(t)
+            }
+            v.join(b, tys)
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            let a = v.sub(.Name("lhs"), lhs)
+            let b = v.sub(.Name("rhs"), rhs)
+            let structural = ty == .Structural
+            let logical = op == .And || op == .Or
+            if structural && !(op == .Eq || op == .Ne) {
+                v.error("a structural operator other than == and !=")
+            }
+            if logical && ty != .Bool {
+                v.error("&& or || not on Bool")
+            }
+            if structural {
+                if !v.compatible(a, b) && !v.compatible(b, a) {
+                    let message = "comparing ${v.name(a)} with ${v.name(b)}"
+                    v.error(message)
+                }
+            } else {
+                let operand = op_ty_type(ty)
+                v.expect(a, operand, "lhs")
+                v.expect(b, operand, "rhs")
+            }
+            bin_result(op, ty)
+        }
+        .Unary { op, ty, operand } => {
+            let t = v.sub(.Name("operand"), operand)
+            match op {
+                .Neg => {
+                    // Unary minus on an unsigned type is a compile error (`[fn.operator]`).
+                    if !(ty == .Int || ty == .Int64 || ty == .Float) {
+                        v.error("negation of a non-number")
+                    }
+                    v.expect(t, op_ty_type(ty), "operand")
+                    op_ty_type(ty)
+                }
+                .Not => {
+                    v.expect(t, TypeId.BOOL, "operand")
+                    TypeId.BOOL
+                }
+            }
+        }
+        .Lambda { params, ty, body, suspends } => {
+            v.lambda(params, ty, body, suspends)
+            v.mono(ty, "lambda")
+            ty
+        }
+        .Concat(parts) => {
+            for i in 0..parts.len() {
+                if parts[i] is .Value(x, ty) {
+                    v.mono(ty, "embedded value")
+                    v.sub_expect(.Index("part", i), x, ty)
+                }
+            }
+            TypeId.STRING
+        }
+        .Loop { vars, inits, body } => {
+            if vars.len() != inits.len() {
+                v.error("${inits.len()} initial values for ${vars.len()} loop variables")
+            }
+            let n = std.num.min(inits.len(), vars.len())
+            for i in 0..n {
+                let want = v.t.m.locals[vars[i].index()].ty
+                v.sub_expect(.Index("init", i), inits[i], want)
+            }
+            v.loops.push(vars.clone())
+            let t = v.sub(.Name("loop"), body)
+            let _ = v.loops.pop() ?? []
+            t
+        }
+        .Recur(args) => {
+            if v.loops.is_empty() {
+                v.error("recur outside a loop")
+            } else {
+                let vars = v.loops[v.loops.len() - 1].clone()
+                let tys: Vec<TypeId> = []
+                for x in vars {
+                    tys.push(v.t.m.locals[x.index()].ty)
+                }
+                v.path.push(.Name("recur"))
+                v.args(args, tys)
+                v.pop_path()
+            }
+            TypeId.NEVER
+        }
+        .Assert(a) => {
+            match a.cond {
+                .Compare { ty, lhs, rhs, .. } => {
+                    v.mono(ty, "assert")
+                    v.sub_expect(.Name("lhs"), lhs, ty)
+                    v.sub_expect(.Name("rhs"), rhs, ty)
+                }
+                .Shown { cond, ty, lhs, rhs, .. } => {
+                    v.mono(ty, "assert")
+                    v.sub_expect(.Name("cond"), cond, TypeId.BOOL)
+                    v.shown_side("lhs", lhs, ty)
+                    v.shown_side("rhs", rhs, ty)
+                }
+                .Bool(c) => v.sub_expect(.Name("cond"), c, TypeId.BOOL)
+            }
+            TypeId.UNIT
+        }
+        .Fail(x) => {
+            let t = v.sub(.Name("fail"), x)
+            // A type parameter may stand for one error type (spec 7.2, `or_fail[A, E]`).
+            let is_error = match v.t.ty(t) {
+                .Enum(id, _) => v.t.m.enums[id.index()].error
+                .Param(_) => true
+                _ => t == TypeId.NEVER || t == TypeId.ANY
+            }
+            if !is_error {
+                let message = "failing with a non-error ${v.name(t)}"
+                v.error(message)
+            }
+            TypeId.NEVER
+        }
+        .Use { ctx, effect } => {
+            let t = v.sub(.Name("use"), ctx)
+            v.table(t)
+            let h = v.t.m.handler_effect(effect)
+            v.t.intern(Type.Handler(h))
+        }
+        .Provide { base, bindings } => {
+            if base is .Some(b) {
+                let t = v.sub(.Name("base"), b)
+                v.table(t)
+            }
+            for i in 0..bindings.len() {
+                let t = v.sub(.Index("binding", i), bindings[i].1)
+                v.binding(bindings[i].0, t, i)
+            }
+            TypeId.EVIDENCE
+        }
+        .Handler { effect, ops, .. } => {
+            let def_ops = v.t.m.effects[effect.index()].ops.clone()
+            if ops.len() != def_ops.len() {
+                let def_name = v.t.m.effects[effect.index()].name.clone()
+                v.error("${ops.len()} operations for effect $def_name with ${def_ops.len()}")
+            }
+            for i in 0..ops.len() {
+                v.path.push(.Index("op", i))
+                let t = v.expr(ops[i])
+                if i < def_ops.len() {
+                    v.implementation(def_ops[i], t)
+                }
+                v.pop_path()
+            }
+            v.t.intern(Type.Handler(effect))
+        }
+        .Fiber { op, args } => v.fiber(op, args)
+    }
+}
+
+priv fn Verifier.shown_side(mut v: Verifier, name: str, side: Expr, ty: TypeId) {
+    if !(side is .Var(_)) {
+        v.error("an assert's shown $name is not a variable")
+    }
+    v.sub_expect(.Name(name.clone()), side, ty)
+}
+
+/// Checks a guard and returns the arm body's type.
+priv fn Verifier.arm(mut v: Verifier, arm: Arm) -> TypeId {
+    if arm.guard is .Some(g) {
+        v.sub_expect(.Name("guard"), g, TypeId.BOOL)
+    }
+    v.sub(.Name("body"), arm.body)
+}
+
+/// The type of branches: the first that is not `Never` (`first` comes before `rest`); the
+/// others must be compatible with it.
+priv fn Verifier.join(mut v: Verifier, first: TypeId, rest: [TypeId]) -> TypeId {
+    let result = first
+    for t in rest {
+        if result == TypeId.NEVER {
+            result = t
+        } else if !v.compatible(t, result) && !v.compatible(result, t) {
+            let message = "branches of types ${v.name(result)} and ${v.name(t)}"
+            v.error(message)
+        }
+    }
+    result
+}
+
+/// A handler value of type `t` provided for `effect`. It may be the handler of another
+/// instantiation of the same effect declaration (`EffectDef.decl`): a call to a generic function
+/// adds the caller's handler (`State[Int]`) under the callee's key (`State[$modify.0]`,
+/// `generic_ev` in lowering). The key's type arguments then hold the callee's type parameters,
+/// which must stand for the handler's type arguments consistently (`instance_of`).
+priv fn Verifier.binding(mut v: Verifier, effect: EffectId, t: TypeId, i: u64) {
+    // A label's key holds a handler of its base (`EffectDef.label_of`).
+    let key = v.t.m.handler_effect(effect)
+    let ok = match v.t.ty(t) {
+        .Handler(h) => {
+            h == key || (v.t.m.effects[key.index()].decl == v.t.m.effects[h.index()].decl && instance_of(v.t, v.t.m.effects[key.index()].args, v.t.m.effects[h.index()].args))
+        }
+        _ => t == TypeId.NEVER || t == TypeId.ANY
+    }
+    if !ok {
+        let message = "binding $i: expected handler ${v.t.m.effects[key.index()].name}, found ${v.name(t)}"
+        v.error(message)
+    }
+}
+
+/// An implementation of type `t` of operation `o` in a handler value: a function value without
+/// the evidence table, taking the operation's parameters (and for a suspend fn, resume of type
+/// `fn(ret) -> ()` last) and returning the operation's result (`()` for a suspend fn, whose body's
+/// value is discarded, spec 8.4). The operation's own type parameters are `Any` (the
+/// implementation serves every instantiation, `OpDef`).
+priv fn Verifier.implementation(mut v: Verifier, o: OpDef, t: TypeId) {
+    if t == TypeId.NEVER || t == TypeId.ANY {
+        return
+    }
+    let .Fn(f) = v.t.ty(t) else {
+        let message = "operation ${o.name} implemented by a ${v.name(t)}"
+        v.error(message)
+        return
+    }
+    let any: Vec<TypeId> = []
+    for _ in 0..o.type_params {
+        any.push(TypeId.ANY)
+    }
+    let params = v.t.subst_all(o.params, any)
+    let ret = v.t.subst(o.ret, any)
+    let result = if o.suspend {
+        let resume = v.t.intern(Type.Fn(FnType.pure([ret], TypeId.UNIT)))
+        params.push(resume)
+        TypeId.UNIT
+    } else {
+        ret
+    }
+    if f.ev {
+        v.error("operation ${o.name} implemented taking evidence")
+    }
+    if f.fails && !o.fails {
+        v.error("operation ${o.name} that does not fail implemented failing")
+    }
+    if f.params.len() != params.len() {
+        v.error("operation ${o.name} with ${params.len()} parameters implemented with ${f.params.len()}")
+    }
+    // The operation's arguments flow into the implementation's parameters.
+    let n = std.num.min(params.len(), f.params.len())
+    for i in 0..n {
+        v.expect(params[i], f.params[i], "parameter")
+    }
+    v.expect(f.ret, result, "result")
+}
+
+/// An evidence table where one must be (`Use`'s `ctx`, `Provide`'s `base`): not `()`.
+priv fn Verifier.table(mut v: Verifier, t: TypeId) {
+    if !(t == TypeId.EVIDENCE || t == TypeId.NEVER) {
+        let message = "expected evidence, found ${v.name(t)}"
+        v.error(message)
+    }
+}
+
+priv fn Verifier.check_ty_args(mut v: Verifier, f: FnId, ty_args: [TypeId]) {
+    let type_params = v.t.m.functions[f.index()].type_params
+    if ty_args.len() != type_params {
+        let message = "${ty_args.len()} type arguments for ${v.t.m.functions[f.index()].name} with $type_params"
+        v.error(message)
+    }
+}
+
+priv fn Verifier.call(mut v: Verifier, callee: Callee, args: [Expr], fails: bool, suspends: bool) -> TypeId {
+    match callee {
+        .Direct { f, ty_args } => {
+            v.check_ty_args(f, ty_args)
+            v.mono_all(ty_args, "type argument")
+            let func_fails = v.t.m.functions[f.index()].fails
+            let func_suspends = v.t.m.functions[f.index()].suspends
+            let func_name = v.t.m.functions[f.index()].name.clone()
+            if v.strict && func_fails && !fails {
+                v.error("a call to fallible $func_name not marked fails")
+            }
+            if func_suspends != suspends {
+                v.error("a call to $func_name marked suspends: $suspends, but the function's is $func_suspends")
+            }
+            let (params, ret) = v.t.direct_sig(f, ty_args)
+            v.args(args, params)
+            ret
+        }
+        .Indirect(c) => {
+            let ct = v.sub(.Name("callee"), c)
+            let .Fn(f) = v.t.ty(ct) else {
+                if !(ct == TypeId.ANY || ct == TypeId.NEVER) {
+                    let message = "calling a ${v.name(ct)}"
+                    v.error(message)
+                }
+                for i in 0..args.len() {
+                    let _ = v.sub(.Index("arg", i), args[i])
+                }
+                return if ct == TypeId.NEVER { TypeId.NEVER } else { TypeId.ANY }
+            }
+            if f.fails && !fails {
+                v.error("a call to a fallible function value not marked fails")
+            }
+            if f.suspends && !suspends {
+                v.error("a call to a suspending function value not marked suspends")
+            }
+            let params = f.params.clone()
+            if f.ev {
+                params.push(TypeId.EVIDENCE)
+            }
+            v.args(args, params)
+            f.ret
+        }
+        .Op { handler, effect, op, ty_args } => {
+            v.mono_all(ty_args, "type argument")
+            let h = v.sub(.Name("handler"), handler)
+            let ty = v.t.intern(Type.Handler(effect))
+            v.expect(h, ty, "handler")
+            let def_name = v.t.m.effects[effect.index()].name.clone()
+            let ops = v.t.m.effects[effect.index()].ops.clone()
+            if op >= ops.len() {
+                v.error("no operation $op in $def_name")
+                for i in 0..args.len() {
+                    let _ = v.sub(.Index("arg", i), args[i])
+                }
+                return TypeId.ANY
+            }
+            let o = ops[op]
+            if o.suspend && !suspends {
+                v.error("a call to suspend fn $def_name#${o.name} not marked suspends")
+            }
+            if o.fails && !fails {
+                v.error("a call to fallible $def_name#${o.name} not marked fails")
+            }
+            if ty_args.len() != o.type_params {
+                v.error("${ty_args.len()} type arguments for $def_name#${o.name} with ${o.type_params}")
+            }
+            let (params, ret) = v.t.op_sig(effect, op, ty_args)
+            v.args(args, params)
+            ret
+        }
+    }
+}
+
+priv fn Verifier.lambda(mut v: Verifier, params: [Local], ty: TypeId, body: Expr, suspends: bool) {
+    let .Fn(f) = v.t.ty(ty) else {
+        let message = "a lambda of type ${v.name(ty)}"
+        v.error(message)
+        return
+    }
+    if suspends && !f.suspends {
+        v.error("a suspending lambda whose type does not suspend")
+    }
+    let ev: u64 = if f.ev { 1 } else { 0 }
+    let declared = if params.len() >= ev { params.len() - ev } else { 0 }
+    if declared != f.params.len() || params.len() < ev {
+        let message = "a lambda with ${params.len()} parameters of type ${v.name(ty)}"
+        v.error(message)
+    }
+    let n = std.num.min(params.len(), f.params.len())
+    for i in 0..n {
+        let want = v.t.m.locals[params[i].index()].ty
+        v.expect(f.params[i], want, "parameter")
+    }
+    if f.ev && !params.is_empty() && v.t.m.locals[params[params.len() - 1].index()].ty != TypeId.EVIDENCE {
+        v.error("a lambda whose type takes evidence without an evidence parameter")
+    }
+    let loops = std.mem.replace(mut v.loops, [])
+    v.path.push(.Name("lambda"))
+    let t = v.expr(body)
+    v.expect(t, f.ret, "body")
+    v.pop_path()
+    v.loops = loops
+}
+
+/// Checks a pattern against the type of the value it matches.
+priv fn Verifier.pat(mut v: Verifier, p: Pat, ty: TypeId) {
+    // Under `Never` and `Any` nothing is known about the parts.
+    let unknown = ty == TypeId.NEVER || ty == TypeId.ANY
+    match p {
+        .Wild => {}
+        .Bind(l) => {
+            let want = v.t.m.locals[l.index()].ty
+            v.expect(ty, want, "binding")
+        }
+        .Lit(lit) => v.expect(lit_type(lit), ty, "literal pattern")
+        .Ctor { ctor, fields } => {
+            let fields_tys: Option<Vec<TypeId>> = match v.t.ty(ty) {
+                .Enum(id, args) if id == ctor.enum_id => .Some(v.t.field_types(ctor, args))
+                _ if unknown => .None
+                _ => {
+                    let enum_name = v.t.m.enums[ctor.enum_id.index()].name.clone()
+                    let variant_name = v.t.m.enums[ctor.enum_id.index()].variants[ctor.variant].name.clone()
+                    let message = "pattern $enum_name.$variant_name against ${v.name(ty)}"
+                    v.error(message)
+                    .None
+                }
+            }
+            if fields_tys is .Some(tys) && tys.len() != fields.len() {
+                v.error("${fields.len()} field patterns for ${tys.len()} fields")
+            }
+            for i in 0..fields.len() {
+                let t: TypeId = match fields_tys {
+                    .Some(tys) => if i < tys.len() { tys[i] } else { TypeId.ANY }
+                    .None => TypeId.ANY
+                }
+                v.pat(fields[i], t)
+            }
+        }
+        .Tuple(ps) => {
+            let tys: Vec<TypeId> = match v.t.ty(ty) {
+                .Tuple(ts) if ts.len() == ps.len() => ts
+                _ => {
+                    if !unknown {
+                        let message = "a ${ps.len()}-tuple pattern against ${v.name(ty)}"
+                        v.error(message)
+                    }
+                    let anys: Vec<TypeId> = []
+                    for _ in 0..ps.len() {
+                        anys.push(TypeId.ANY)
+                    }
+                    anys
+                }
+            }
+            for i in 0..ps.len() {
+                v.pat(ps[i], tys[i])
+            }
+        }
+        .List { elems, rest } => {
+            let elem: TypeId = match v.t.ty(ty) {
+                .List(x) => x
+                _ => {
+                    if !unknown {
+                        let message = "a list pattern against ${v.name(ty)}"
+                        v.error(message)
+                    }
+                    TypeId.ANY
+                }
+            }
+            for x in elems {
+                v.pat(x, elem)
+            }
+            if rest is .Some(r) {
+                v.pat(r, ty)
+            }
+        }
+    }
+}
+
+priv fn Verifier.fiber(mut v: Verifier, op: FiberOp, args: [Expr]) -> TypeId {
+    if args.len() != op.arity() {
+        v.error("${args.len()} arguments for fiber#${op.name()} with ${op.arity()}")
+    }
+    let tys: Vec<TypeId> = []
+    for i in 0..args.len() {
+        tys.push(v.sub(.Index("arg", i), args[i]))
+    }
+    let first: Option<TypeId> = if tys.is_empty() { .None } else { .Some(tys[0]) }
+    let second: Option<TypeId> = if tys.len() < 2 { .None } else { .Some(tys[1]) }
+    match op {
+        // `body: fn(scope) -> A`.
+        .Scope { .. } => {
+            if first is .Some(t) {
+                let ok = match v.t.ty(t) {
+                    .Fn(f) => f.params.len() == 1 && f.params[0] == TypeId.FIBER_SCOPE
+                    _ => false
+                }
+                if !ok {
+                    let message = "fiber#scope of a ${v.name(t)}"
+                    v.error(message)
+                }
+            }
+        }
+        // `scope`, then for fork the parameterless child.
+        .Fork => {
+            if first is .Some(t) {
+                v.expect(t, TypeId.FIBER_SCOPE, "scope")
+            }
+            if second is .Some(child) {
+                let ok = match v.t.ty(child) {
+                    .Fn(f) => f.params.is_empty() && !f.ev
+                    _ => false
+                }
+                if !ok {
+                    let message = "fiber#fork of a ${v.name(child)}"
+                    v.error(message)
+                }
+            }
+        }
+        // `permits` or `capacity`.
+        .Semaphore | .Queue => {
+            if first is .Some(n) {
+                v.expect(n, TypeId.INT, "size")
+            }
+        }
+        // `semaphore`, `n: Int`.
+        .Acquire | .TryAcquire | .Release => {
+            if second is .Some(n) {
+                v.expect(n, TypeId.INT, "n")
+            }
+        }
+        // `deferred: Deferred[A]`, `value: A`; `queue: Queue[A]`, `value: A`.
+        .Complete | .Offer | .TryOffer => {
+            if first is .Some(d) && second is .Some(x) {
+                let a = v.t.enum_arg(d, 0)
+                v.expect(x, a, "value")
+            }
+        }
+        // `f: fn() -> A` without the evidence table.
+        .Attempt { .. } => {
+            if first is .Some(t) {
+                let ok = match v.t.ty(t) {
+                    .Fn(f) => f.params.is_empty() && !f.ev
+                    _ => t == TypeId.ANY || t == TypeId.NEVER
+                }
+                if !ok {
+                    let message = "fiber#attempt of a ${v.name(t)}"
+                    v.error(message)
+                }
+            }
+        }
+        _ => {}
+    }
+    v.t.fiber_result(op, first)
+}
+
+/// Whether the type arguments `actual` are an instance of `pattern`: the same, except that each
+/// `Type.Param(i)` of `pattern` stands for one type throughout. Function types are compared by
+/// their parameters and return types only (evidence table keys leave out E and R).
+priv fn instance_of(types: Typer, pattern: [TypeId], actual: [TypeId]) -> bool {
+    let bound: Map<u64, TypeId> = Map.new()
+    instance_all(types, pattern, actual, mut bound)
+}
+
+priv fn instance_all(types: Typer, ps: [TypeId], xs: [TypeId], mut bound: Map<u64, TypeId>) -> bool {
+    if ps.len() != xs.len() {
+        return false
+    }
+    for i in 0..ps.len() {
+        if !instance_go(types, ps[i], xs[i], mut bound) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn instance_go(types: Typer, p: TypeId, x: TypeId, mut bound: Map<u64, TypeId>) -> bool {
+    if p == x && !types.has_param(p) {
+        return true
+    }
+    match (types.ty(p), types.ty(x)) {
+        (.Param(i), _) => {
+            match bound.lookup(i) {
+                .Some(b) => b == x
+                .None => {
+                    bound.insert(i, x)
+                    true
+                }
+            }
+        }
+        (.List(q), .List(y)) => instance_go(types, q, y, mut bound)
+        (.Array(q), .Array(y)) => instance_go(types, q, y, mut bound)
+        (.Cell(q), .Cell(y)) => instance_go(types, q, y, mut bound)
+        (.Tuple(qs), .Tuple(ys)) => instance_all(types, qs, ys, mut bound)
+        (.Enum(i, qs), .Enum(j, ys)) => i == j && instance_all(types, qs, ys, mut bound)
+        (.Fn(f), .Fn(g)) => instance_all(types, f.params, g.params, mut bound) && instance_go(types, f.ret, g.ret, mut bound)
+        _ => p == x
+    }
+}

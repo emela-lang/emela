@@ -1,0 +1,478 @@
+/// Tests for the range analysis (`emela.core.opt.analysis.ranges`), from
+/// `crates/emela-core/tests/analysis/ranges.rs`.
+///
+/// The interesting half is the deopt: an operation whose exact result may wrap, a divisor that may
+/// be 0, a loop counter with no provable bound and a non-constant step must all come back as
+/// `Interval.Top` (or as no `Induction`), never as a narrower interval. The tests build the IR by
+/// hand so each shape is visible; the lowered shape of a `for` loop (`let lo = …; let hi = …;
+/// loop i = lo { if i < hi then recur(i + 1) else … }`) is the one the loop tests use.
+namespace emela.core.tests.analysis.ranges
+
+/// An `Int` local.
+priv fn int(mut m: emela.core.Module, name: str) -> emela.core.Local { m.local(name, emela.core.TypeId.INT) }
+
+/// An `Int64` local.
+priv fn int64_local(mut m: emela.core.Module, name: str) -> emela.core.Local { m.local(name, emela.core.TypeId.INT64) }
+
+/// A `Bool` local.
+priv fn boolean(mut m: emela.core.Module, name: str) -> emela.core.Local { m.local(name, emela.core.TypeId.BOOL) }
+
+/// An `Int` literal.
+priv fn lit(value: i32) -> emela.core.Expr { .Lit(.Int(value)) }
+
+/// An `Int64` literal.
+priv fn lit64(value: i64) -> emela.core.Expr { .Lit(.Int64(value)) }
+
+/// A read of `local`.
+priv fn var(local: emela.core.Local) -> emela.core.Expr { .Var(local) }
+
+/// A binary operation with an explicit operand type.
+priv fn binary(op: emela.core.BinOp, ty: emela.core.OpTy, move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    .Binary { op, ty, lhs, rhs }
+}
+
+/// `a + b` on `Int`.
+priv fn add(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr { binary(.Add, .Int, move lhs, move rhs) }
+
+/// `a - b` on `Int`.
+priv fn sub(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr { binary(.Sub, .Int, move lhs, move rhs) }
+
+/// `a * b` on `Int`.
+priv fn mul(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr { binary(.Mul, .Int, move lhs, move rhs) }
+
+/// `a / b` on `Int`.
+priv fn div(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr { binary(.Div, .Int, move lhs, move rhs) }
+
+/// `a % b` on `Int`.
+priv fn rem(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr { binary(.Rem, .Int, move lhs, move rhs) }
+
+/// `a < b` on `Int`.
+priv fn less(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr { binary(.Lt, .Int, move lhs, move rhs) }
+
+/// `-a` on `Int`.
+priv fn neg(move operand: emela.core.Expr) -> emela.core.Expr { .Unary { op: .Neg, ty: .Int, operand } }
+
+/// A function without parameters and with `body`.
+priv fn function(mut m: emela.core.Module, name: str, move body: emela.core.Expr) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    m.define(f, [], emela.core.TypeId.UNIT, move body)
+    f
+}
+
+/// The range of `e` with no bound locals.
+priv fn range(m: emela.core.Module, e: emela.core.Expr) -> emela.core.opt.analysis.ranges.Interval {
+    emela.core.opt.analysis.ranges.of_expr(m, e, emela.core.opt.analysis.ranges.Env.new())
+}
+
+/// An environment with one binding.
+priv fn one(local: emela.core.Local, interval: emela.core.opt.analysis.ranges.Interval) -> emela.core.opt.analysis.ranges.Env {
+    let env = emela.core.opt.analysis.ranges.Env.new()
+    env.set(local, interval)
+    env
+}
+
+/// The ranges of `f`, which the analysis always knows.
+priv fn ranges_of(m: emela.core.Module, f: emela.core.FnId) -> emela.core.opt.analysis.ranges.FnRanges {
+    match emela.core.opt.analysis.ranges.of_function(m, f) {
+        .Known(ranges) => ranges
+        .Unknown => {
+            // The range analysis is total.
+            assert false
+            emela.core.opt.analysis.ranges.FnRanges.new()
+        }
+    }
+}
+
+/// The inductions of `f`, which the analysis always knows.
+priv fn inductions_of(m: emela.core.Module, f: emela.core.FnId) -> Vec<emela.core.opt.analysis.ranges.Induction> {
+    match emela.core.opt.analysis.ranges.inductions(m, f) {
+        .Known(inductions) => inductions
+        .Unknown => {
+            // The range analysis is total.
+            assert false
+            []
+        }
+    }
+}
+
+priv fn point(v: i64) -> emela.core.opt.analysis.ranges.Interval { emela.core.opt.analysis.ranges.Interval.point(v) }
+
+priv fn span(lo: i64, hi: i64) -> emela.core.opt.analysis.ranges.Interval { emela.core.opt.analysis.ranges.Interval.range(lo, hi) }
+
+priv fn top() -> emela.core.opt.analysis.ranges.Interval { emela.core.opt.analysis.ranges.Interval.Top }
+
+priv fn step(v: i64) -> emela.core.opt.analysis.ranges.Step { emela.core.opt.analysis.ranges.Step.of(v) }
+
+priv fn body_of(m: emela.core.Module, f: emela.core.FnId) -> emela.core.Expr { m.functions[f.index()].body.clone() }
+
+/// A literal is a point; Bool is 0 or 1; a value the analysis does not model is Top.
+test "literals_are_points" {
+    let m = emela.core.Module.new()
+    assert range(m, lit(5)) == point(5)
+    assert range(m, lit(-7)) == point(-7)
+    assert range(m, lit64(5_000_000_000)) == point(5_000_000_000)
+    assert range(m, .Lit(.Bool(true))) == point(1)
+    assert range(m, .Lit(.Bool(false))) == point(0)
+    assert range(m, .Lit(.Float(1.5))) == top()
+    assert range(m, .Lit(.Unit)) == top()
+}
+
+/// Add, sub and mul combine the bounds exactly when the result fits the width.
+test "arithmetic_without_overflow_is_exact" {
+    let m = emela.core.Module.new()
+    let a = int(mut m, "a")
+    let b = int(mut m, "b")
+    let env = emela.core.opt.analysis.ranges.Env.new()
+    env.set(a, span(1, 3))
+    env.set(b, span(4, 5))
+    assert emela.core.opt.analysis.ranges.of_expr(m, add(var(a), var(b)), env) == span(5, 8)
+    assert emela.core.opt.analysis.ranges.of_expr(m, sub(var(a), var(b)), env) == span(-4, -1)
+
+    let env2 = emela.core.opt.analysis.ranges.Env.new()
+    env2.set(a, span(-2, 3))
+    env2.set(b, span(-4, 5))
+    assert emela.core.opt.analysis.ranges.of_expr(m, mul(var(a), var(b)), env2) == span(-12, 15)
+
+    assert range(m, add(lit(std.i32.MAX - 1), lit(1))) == point(std.i32.MAX.to_i64())
+    assert range(m, mul(lit(-3), lit(4))) == point(-12)
+}
+
+/// An exact result outside the width may wrap, so the answer is Top.
+test "overflow_widens_to_top" {
+    let m = emela.core.Module.new()
+    assert range(m, add(lit(std.i32.MAX), lit(1))) == top()
+    assert range(m, sub(lit(std.i32.MIN), lit(1))) == top()
+    assert range(m, mul(lit(std.i32.MAX), lit(2))) == top()
+
+    assert range(m, binary(.Add, .Int64, lit64(std.i64.MAX), lit64(1))) == top()
+    assert range(m, binary(.Sub, .Int64, lit64(std.i64.MIN), lit64(1))) == top()
+    assert range(m, binary(.Mul, .Int64, lit64(std.i64.MAX), lit64(2))) == top()
+
+    // A range whose upper end overflows is Top, not a clamped bound.
+    let width = emela.core.Module.new()
+    let x = int(mut width, "x")
+    let env = one(x, span(std.i32.MAX.to_i64() - 2, std.i32.MAX.to_i64()))
+    assert emela.core.opt.analysis.ranges.of_expr(width, add(var(x), lit(1)), env) == top()
+}
+
+/// The minimum-value cases: wrapping and `MIN / -1` are not claimed as bounds.
+test "minimum_value_cases_widen_to_top" {
+    let m = emela.core.Module.new()
+    assert range(m, neg(lit(std.i32.MIN))) == top()
+    assert range(m, .Unary { op: .Neg, ty: .Int64, operand: lit64(std.i64.MIN) }) == top()
+    assert range(m, div(lit(std.i32.MIN), lit(-1))) == top()
+    assert range(m, div(lit(std.i32.MIN), lit(1))) == point(std.i32.MIN.to_i64())
+    // The exact result is 2^31, outside Int.
+    assert range(m, mul(lit(std.i32.MIN), lit(-1))) == top()
+}
+
+/// Negation of a range is the mirrored range, and it deopts when the mirror does not fit.
+test "negation_of_a_range" {
+    let m = emela.core.Module.new()
+    let x = int(mut m, "x")
+    let env = one(x, span(-5, 3))
+    assert emela.core.opt.analysis.ranges.of_expr(m, neg(var(x)), env) == span(-3, 5)
+
+    let env2 = one(x, span(std.i32.MIN.to_i64(), 5))
+    assert emela.core.opt.analysis.ranges.of_expr(m, neg(var(x)), env2) == top()
+}
+
+/// Division is exact only when the divisor excludes 0; a range containing 0 is Top.
+test "division_and_remainder_are_conservative" {
+    let m = emela.core.Module.new()
+    let x = int(mut m, "x")
+    let d = int(mut m, "d")
+
+    let env = emela.core.opt.analysis.ranges.Env.new()
+    env.set(x, span(10, 20))
+    env.set(d, span(2, 4))
+    assert emela.core.opt.analysis.ranges.of_expr(m, div(var(x), var(d)), env) == span(2, 10)
+
+    // A divisor range containing 0 may divide by zero.
+    let env2 = one(d, span(-1, 1))
+    assert emela.core.opt.analysis.ranges.of_expr(m, div(lit(10), var(d)), env2) == top()
+    assert emela.core.opt.analysis.ranges.of_expr(m, rem(lit(10), var(d)), env2) == top()
+
+    // The remainder has the sign of the dividend and a magnitude below the largest divisor.
+    let env3 = one(d, span(3, 5))
+    let remainder = emela.core.opt.analysis.ranges.of_expr(m, rem(lit(-8), var(d)), env3)
+    // The corner `-8 % 3` is in the bound.
+    assert remainder.contains(-2)
+    assert remainder == span(-4, 0)
+
+    assert range(m, div(lit(std.i32.MIN), lit(0))) == top()
+}
+
+/// Comparisons give the Bool interval, whatever the operands.
+test "comparisons_are_bool" {
+    let m = emela.core.Module.new()
+    assert range(m, less(lit(1), lit(10))) == span(0, 1)
+    assert range(m, binary(.Eq, .Int64, lit64(std.i64.MIN), lit64(std.i64.MAX))) == span(0, 1)
+}
+
+/// `let x = literal` and `let y = x` propagate; the ranges of the locals are recorded.
+test "let_propagation" {
+    let m = emela.core.Module.new()
+    let x = int(mut m, "x")
+    let y = int(mut m, "y")
+    let body: emela.core.Expr = .Let { var: x, value: lit(5), body: .Let { var: y, value: var(x), body: mul(var(y), lit(2)) } }
+    let f = function(mut m, "f", body)
+    assert range(m, body_of(m, f)) == point(10)
+
+    let ranges = ranges_of(m, f)
+    assert ranges.range(x) == point(5)
+    assert ranges.range(y) == point(5)
+}
+
+/// The join at an `if` is the hull of the branches, and it flows into the bound local.
+test "the_join_at_an_if_is_the_hull" {
+    let m = emela.core.Module.new()
+    let c = boolean(mut m, "c")
+    let x = int(mut m, "x")
+    let arm: emela.core.Expr = .If { cond: var(c), then: lit(1), else_: lit(10) }
+    let body: emela.core.Expr = .Let { var: x, value: arm, body: add(var(x), lit(1)) }
+    let f = function(mut m, "f", body)
+    assert range(m, body_of(m, f)) == span(2, 11)
+    assert ranges_of(m, f).range(x) == span(1, 10)
+}
+
+/// The join at a `match` is the hull of its arms, and a bind pattern takes the scrutinee's range.
+test "the_join_at_a_match_is_the_hull" {
+    let m = emela.core.Module.new()
+    let x = int(mut m, "x")
+    let y = int(mut m, "y")
+    let arms: Vec<emela.core.Arm> = [
+        emela.core.Arm { pat: .Bind(y), guard: .None, body: var(y) },
+        emela.core.Arm { pat: .Wild, guard: .None, body: lit(0) },
+    ]
+    let body: emela.core.Expr = .Let { var: x, value: lit(5), body: .Match { scrutinee: var(x), arms } }
+    let f = function(mut m, "f", body)
+    assert range(m, body_of(m, f)) == span(0, 5)
+    assert ranges_of(m, f).range(y) == point(5)
+}
+
+/// A `for i in 0..10`-shaped loop reaches the fixed point [0, 10] and reports step 1 and 10
+/// iterations.
+test "a_bounded_loop_reaches_a_fixpoint" {
+    let m = emela.core.Module.new()
+    let i = int(mut m, "i")
+    let hi = int(mut m, "hi")
+    let loop_body: emela.core.Expr = .If { cond: less(var(i), var(hi)), then: .Recur([add(var(i), lit(1))]), else_: var(i) }
+    let body: emela.core.Expr = .Let { var: hi, value: lit(10), body: .Loop { vars: [i], inits: [lit(0)], body: loop_body } }
+    let f = function(mut m, "count", body)
+
+    let ranges = ranges_of(m, f)
+    assert ranges.range(i) == span(0, 10)
+    assert ranges.range(hi) == point(10)
+    let want: Vec<emela.core.opt.analysis.ranges.Induction> = [
+        emela.core.opt.analysis.ranges.Induction { var: i, init: point(0), step: step(1), iterations: .Some(10) },
+    ]
+    assert ranges.inductions == want
+
+    // The value of the loop is the counter at the guard, 10.
+    assert range(m, body_of(m, f)) == point(10)
+}
+
+/// An inner loop whose initial value is the outer counter is visited once per outer round. Only
+/// the settled round is published: there `0 - j` is not a point, so the inner variable has no
+/// entry. An early round (`j = 0`) must not leave an entry behind.
+test "a_nested_loop_publishes_only_the_settled_round" {
+    let m = emela.core.Module.new()
+    let j = int(mut m, "j")
+    let i = int(mut m, "i")
+    let inner_result = int(mut m, "r")
+
+    let inner: emela.core.Expr = .Loop {
+        vars: [i]
+        inits: [sub(lit(0), var(j))]
+        body: .If { cond: less(var(i), lit(3)), then: .Recur([add(var(i), lit(1))]), else_: lit(0) }
+    }
+    let outer: emela.core.Expr = .Loop {
+        vars: [j]
+        inits: [lit(0)]
+        body: .If {
+            cond: less(var(j), lit(3))
+            then: .Let { var: inner_result, value: inner, body: .Recur([add(var(j), lit(1))]) }
+            else_: lit(0)
+        }
+    }
+    let f = function(mut m, "nested", outer)
+
+    let found = inductions_of(m, f)
+    assert found.len() == 1
+    assert found[0].var == j
+    assert found[0].iterations == Option<u64>.Some(3)
+    // The inner variable kept no entry from an earlier round.
+    for entry in found {
+        assert entry.var != i
+    }
+}
+
+/// A loop whose guard does not bound the counter deopts to Top within the cap instead of running
+/// for an unbounded time.
+test "an_unbounded_loop_widens_to_top" {
+    let m = emela.core.Module.new()
+    let i = int(mut m, "i")
+    let body: emela.core.Expr = .Loop { vars: [i], inits: [lit(0)], body: .Recur([add(var(i), lit(1))]) }
+    let f = function(mut m, "spin", body)
+
+    let ranges = ranges_of(m, f)
+    assert ranges.range(i) == top()
+    // The shape is still an induction with a constant step, but nothing proves the trip count.
+    let want: Vec<emela.core.opt.analysis.ranges.Induction> = [
+        emela.core.opt.analysis.ranges.Induction { var: i, init: point(0), step: step(1), iterations: .None },
+    ]
+    assert ranges.inductions == want
+}
+
+/// A negative step descends and its trip count is proved.
+test "a_negative_step_counts_down" {
+    let m = emela.core.Module.new()
+    let i = int(mut m, "i")
+    let loop_body: emela.core.Expr = .If { cond: binary(.Gt, .Int, var(i), lit(0)), then: .Recur([add(var(i), lit(-1))]), else_: var(i) }
+    let body: emela.core.Expr = .Loop { vars: [i], inits: [lit(10)], body: loop_body }
+    let f = function(mut m, "countdown", body)
+
+    let want: Vec<emela.core.opt.analysis.ranges.Induction> = [
+        emela.core.opt.analysis.ranges.Induction { var: i, init: point(10), step: step(-1), iterations: .Some(10) },
+    ]
+    assert inductions_of(m, f) == want
+    assert ranges_of(m, f).range(i) == span(0, 10)
+}
+
+/// A loop that can also leave from inside the continuing branch has no provable trip count: the
+/// guard does not decide how many back edges are taken.
+test "a_loop_that_can_leave_early_has_no_iteration_count" {
+    let m = emela.core.Module.new()
+    let i = int(mut m, "i")
+    let hi = int(mut m, "hi")
+    let c = boolean(mut m, "c")
+    let inner: emela.core.Expr = .If { cond: var(c), then: .Recur([add(var(i), lit(1))]), else_: lit(0) }
+    let loop_body: emela.core.Expr = .If { cond: less(var(i), var(hi)), then: inner, else_: lit(0) }
+    let body: emela.core.Expr = .Let { var: hi, value: lit(10), body: .Loop { vars: [i], inits: [lit(0)], body: loop_body } }
+    let f = function(mut m, "early", body)
+    let found = inductions_of(m, f)
+    assert found.len() == 1
+    assert found[0].step == step(1)
+    assert found[0].iterations == Option<u64>.None
+}
+
+/// A step that is not a constant is not an induction variable.
+test "a_non_constant_step_is_not_an_induction" {
+    let m = emela.core.Module.new()
+    let i = int(mut m, "i")
+    let n = int(mut m, "n")
+    let body: emela.core.Expr = .Let { var: n, value: var(n), body: .Loop { vars: [i], inits: [lit(0)], body: .Recur([add(var(i), var(n))]) } }
+    let f = function(mut m, "step", body)
+    assert inductions_of(m, f).is_empty()
+}
+
+/// A bound that is not a known point leaves the trip count unknown, not wrong.
+test "a_variable_bound_leaves_the_iteration_count_unknown" {
+    let m = emela.core.Module.new()
+    let i = int(mut m, "i")
+    let n = int(mut m, "n")
+    let loop_body: emela.core.Expr = .If { cond: less(var(i), var(n)), then: .Recur([add(var(i), lit(1))]), else_: var(i) }
+    let body: emela.core.Expr = .Let { var: n, value: var(n), body: .Loop { vars: [i], inits: [lit(0)], body: loop_body } }
+    let f = function(mut m, "until", body)
+
+    let found = inductions_of(m, f)
+    assert found.len() == 1
+    assert found[0].var == i
+    assert found[0].step == step(1)
+    assert found[0].iterations == Option<u64>.None
+    // The loop does not reach a bounded fixed point.
+    assert ranges_of(m, f).range(i) == top()
+}
+
+/// An `Int64` counter is analysed with 64-bit bounds.
+test "an_int64_counter_uses_64_bit_bounds" {
+    let m = emela.core.Module.new()
+    let i = int64_local(mut m, "i")
+    let hi = int64_local(mut m, "hi")
+    let loop_body: emela.core.Expr = .If {
+        cond: binary(.Lt, .Int64, var(i), var(hi))
+        then: .Recur([binary(.Add, .Int64, var(i), lit64(1))])
+        else_: var(i)
+    }
+    let body: emela.core.Expr = .Let { var: hi, value: lit64(3), body: .Loop { vars: [i], inits: [lit64(0)], body: loop_body } }
+    let f = function(mut m, "count64", body)
+
+    let ranges = ranges_of(m, f)
+    assert ranges.range(i) == span(0, 3)
+    let want: Vec<emela.core.opt.analysis.ranges.Induction> = [
+        emela.core.opt.analysis.ranges.Induction { var: i, init: point(0), step: step(1), iterations: .Some(3) },
+    ]
+    assert ranges.inductions == want
+}
+
+/// The analysis API answers `Known`, carries the ranges of every function and is deterministic.
+test "the_analysis_api_is_known_and_deterministic" {
+    let m = emela.core.Module.new()
+    let x = int(mut m, "x")
+    let f = function(mut m, "f", .Let { var: x, value: lit(7), body: var(x) })
+
+    let first = emela.core.opt.analysis.ranges.analyze(m)
+    let second = emela.core.opt.analysis.ranges.analyze(m)
+    assert first == second
+    let .Known(all) = first else {
+        // The range analysis is total.
+        assert false
+        return
+    }
+    let .Some(of_f) = all.get(f) else {
+        assert false
+        return
+    }
+    assert of_f.range(x) == point(7)
+
+    // Two runs give the same result.
+    assert emela.core.opt.analysis.ranges.of_function(m, f) == emela.core.opt.analysis.ranges.of_function(m, f)
+}
+
+/// The join is a hull and is monotone; the order is the interval order.
+test "join_is_a_hull_and_monotone" {
+    let a = span(1, 3)
+    let b = span(2, 8)
+    assert a.join(b) == span(1, 8)
+    assert a.le(a.join(b))
+    assert b.le(a.join(b))
+    assert a.join(emela.core.opt.analysis.ranges.Interval.Bottom) == a
+
+    // A monotone map on the lattice: joining a larger interval cannot give a smaller result.
+    let wider = span(0, 10)
+    assert a.le(wider)
+    assert a.join(b).le(wider.join(b))
+    // Overlapping but not nested intervals are incomparable.
+    assert span(0, 2).partial_cmp(span(1, 3)) == Option<Ordering>.None
+}
+
+/// `of_expr` is pure with respect to the environment it is given.
+test "of_expr_does_not_change_the_environment" {
+    let m = emela.core.Module.new()
+    let x = int(mut m, "x")
+    let env = one(x, point(3))
+    let before = env.clone()
+    assert emela.core.opt.analysis.ranges.of_expr(m, add(var(x), lit(1)), env) == point(4)
+    assert env == before
+}
+
+/// A `fail` produces no value, so a join with it keeps the other branch.
+test "a_failing_branch_does_not_widen_the_join" {
+    let m = emela.core.Module.new()
+    let c = boolean(mut m, "c")
+    let arm: emela.core.Expr = .If { cond: var(c), then: .Fail(lit(0)), else_: lit(10) }
+    assert range(m, arm) == point(10)
+}
+
+/// A local no binder reaches is Top, and an empty module is a known empty map.
+test "unbound_locals_and_empty_modules_are_known" {
+    let m = emela.core.Module.new()
+    let x = int(mut m, "x")
+    assert range(m, var(x)) == top()
+
+    let empty = emela.core.Module.new()
+    assert emela.core.opt.analysis.ranges.analyze(empty).is_known()
+    let want: emela.core.opt.analysis.Fact<emela.core.opt.analysis.ranges.ModuleRanges> = .Known(emela.core.opt.analysis.ranges.ModuleRanges.new())
+    assert emela.core.opt.analysis.ranges.analyze(empty) == want
+}

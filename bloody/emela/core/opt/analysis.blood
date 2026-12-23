@@ -1,0 +1,273 @@
+/// Analyses of the Core IR, shared by the rules that need them.
+///
+/// An analysis answers a question about the module (`which functions may fail`, `where is a local
+/// used`, `which calls are in a cycle`, `what range may a local hold`) without changing it. The
+/// reduction rules and the later passes ask for a fact instead of walking the IR again.
+///
+/// # Contract
+///
+/// ```text
+/// Analysis ID: see [[emela.core.opt.analysis.AnalysisId]]
+/// Domain / lattice: each analysis documents its own; every fact has a top element `Unknown`
+/// Transfer: each analysis documents how one expression or function is summarised
+/// Soundness: a `Known` fact is true. `Unknown` means the analysis could not prove anything;
+///            it never means "none" or "pure".
+/// Deopt (unknown): a consumer that gets `Unknown` must leave the expression it wanted to rewrite
+///                  alone and count the decision as a deopt. It must not fall back to a default
+///                  that assumes the property (for example "no effects" or "cannot fail").
+/// Consumers: the rules and later passes named in the module documentation of each analysis
+/// ```
+///
+/// # Status
+///
+/// B0/PR-002 fixes the API. B1/PR-020 implements `effect`, B2/PR-021 implements `uses` and
+/// `callgraph`, and B5/PR-024 implements `ranges`: their `analyze` functions return `Known` for a
+/// well-formed module. The analyses of the LIR (`emela_lir::opt::analysis`) are implemented by
+/// their own pull requests (B3, B4, B6).
+///
+/// # The Blood port
+///
+/// The Rust trait `Analysis` has an associated output type and an associated const `ID`. Blood
+/// traits have neither, so [[emela.core.opt.analysis.Analysis]] takes the output as a type
+/// parameter, and each analysis has a companion const `ID` (`emela.core.opt.analysis.effect.Effect.ID`).
+///
+/// The Rust [[emela.core.opt.analysis.Cache]] keeps `Box<dyn Any>` values and a getter downcasts
+/// them to the type it asks for. Blood has no `Any`: a cached value is a
+/// [[emela.core.opt.analysis.Cached]], one variant per type the cache can hold, and the typed
+/// getter goes through [[emela.core.opt.analysis.CacheValue]]. A getter of another type than the
+/// one stored is still a miss.
+namespace emela.core.opt.analysis
+
+/// A fact an analysis may or may not know.
+///
+/// `Unknown` is the top of every analysis's lattice and the default. It is not an "empty" or
+/// "negative" fact: a consumer must treat it as "no answer" and deopt.
+@derive(Copy, Eq)
+pub enum Fact<T> {
+    /// The analysis proved the value.
+    Known(T)
+    /// The analysis has no answer.
+    Unknown
+}
+
+/// Whether the fact is `Known`.
+pub fn Fact.is_known<T>(f: Fact<T>) -> bool { f is .Known(_) }
+
+/// Whether the fact is `Unknown`.
+pub fn Fact.is_unknown<T>(f: Fact<T>) -> bool { f is .Unknown }
+
+/// The value, consuming the fact.
+pub fn Fact.known<T>(move f: Fact<T>) -> Option<T> {
+    match move f {
+        .Known(value) => .Some(value)
+        .Unknown => .None
+    }
+}
+
+/// The conservative default: no answer.
+impl<T> std.Default for Fact<T> {
+    fn default() -> Self { Fact<T>.Unknown }
+}
+
+/// The conservative default: no answer (`Fact::default()`).
+pub fn Fact.new<T>() -> Fact<T> { Fact<T>.Unknown }
+
+/// What a concrete analysis computes, and the key under which [[emela.core.opt.analysis.Cache]]
+/// keeps it.
+///
+/// An analysis does not rewrite the module. A consumer asks for its output, stores it in the
+/// cache with the analysis's `ID`, and invalidates the cache entry after a rewrite that could
+/// change the answer. `O` is the Rust trait's associated `Output`.
+pub trait Analysis<O> {
+    /// Computes the analysis of `m`.
+    ///
+    /// Returning `Unknown` (inside the output) is the rule, not an error: the default is
+    /// conservative until the analysis is implemented.
+    fn analyze(a: Self, m: emela.core.Module) -> O;
+}
+
+/// The analyses of the Core IR.
+///
+/// The variants are stable identifiers for caches and for the statistics a rule reports. A new
+/// analysis adds a variant; it does not change an existing one.
+@derive(Copy, Eq, Hash)
+pub enum AnalysisId {
+    /// Effects, failures, suspensions and defects of a function (`effect`).
+    Effect
+    /// Use counts of locals (`uses`).
+    Uses
+    /// Calls between functions and their strongly connected components (`callgraph`).
+    CallGraph
+    /// Ranges of integer locals and induction variables (`ranges`).
+    Ranges
+}
+
+/// A value the cache can hold: the outputs of the analyses, and the plain integers the cache's
+/// own tests store.
+@derive(Eq)
+pub enum Cached {
+    U32(u32)
+    U64(u64)
+    Effect(Fact<emela.core.opt.analysis.effect.EffectSummaries>)
+    CallGraph(Fact<emela.core.opt.analysis.callgraph.CallGraph>)
+    Ranges(Fact<emela.core.opt.analysis.ranges.ModuleRanges>)
+    /// The output of `uses`: the reads of each local.
+    Uses(Fact<Map<emela.core.Local, u32>>)
+}
+
+/// A type the cache can store and give back: the stand-in for Rust's `T: 'static` with `Any`.
+pub trait CacheValue {
+    /// The value as a cache entry.
+    fn into_cached(move v: Self) -> Cached;
+    /// The value of an entry, when the entry holds this type.
+    fn from_cached(c: Cached) -> Option<Self>;
+}
+
+impl CacheValue for u32 {
+    fn into_cached(move v: Self) -> Cached { .U32(v) }
+    fn from_cached(c: Cached) -> Option<Self> {
+        match c {
+            .U32(v) => .Some(v)
+            _ => .None
+        }
+    }
+}
+
+impl CacheValue for u64 {
+    fn into_cached(move v: Self) -> Cached { .U64(v) }
+    fn from_cached(c: Cached) -> Option<Self> {
+        match c {
+            .U64(v) => .Some(v)
+            _ => .None
+        }
+    }
+}
+
+impl CacheValue for Fact<emela.core.opt.analysis.effect.EffectSummaries> {
+    fn into_cached(move v: Self) -> Cached { .Effect(v) }
+    fn from_cached(c: Cached) -> Option<Self> {
+        match c {
+            .Effect(v) => .Some(v.clone())
+            _ => .None
+        }
+    }
+}
+
+impl CacheValue for Fact<emela.core.opt.analysis.callgraph.CallGraph> {
+    fn into_cached(move v: Self) -> Cached { .CallGraph(v) }
+    fn from_cached(c: Cached) -> Option<Self> {
+        match c {
+            .CallGraph(v) => .Some(v.clone())
+            _ => .None
+        }
+    }
+}
+
+impl CacheValue for Fact<emela.core.opt.analysis.ranges.ModuleRanges> {
+    fn into_cached(move v: Self) -> Cached { .Ranges(v) }
+    fn from_cached(c: Cached) -> Option<Self> {
+        match c {
+            .Ranges(v) => .Some(v.clone())
+            _ => .None
+        }
+    }
+}
+
+impl CacheValue for Fact<Map<emela.core.Local, u32>> {
+    fn into_cached(move v: Self) -> Cached { .Uses(v) }
+    fn from_cached(c: Cached) -> Option<Self> {
+        match c {
+            .Uses(v) => .Some(v.clone())
+            _ => .None
+        }
+    }
+}
+
+priv struct Entry {
+    /// The generation the value was computed in. A value from an older generation is stale even
+    /// if it is still in the map, because an invalidation does not have to remove every entry.
+    generation: u64
+    value: Cached
+}
+
+/// A cache of analysis results, keyed by [[emela.core.opt.analysis.AnalysisId]].
+///
+/// The cache is invalidated on request: `Cache.invalidate` drops one analysis and
+/// `Cache.invalidate_all` drops every result and starts a new generation. A consumer that
+/// rewrites the IR calls `Cache.invalidate_all` (or the narrower invalidation when only one
+/// analysis is affected), so no rule reads a fact that described the module before the rewrite.
+///
+/// A getter asks for the concrete type the analysis produces; a wrong type or a stale entry
+/// returns `None`, and the caller recomputes. The getter returns a copy of the value (Rust lends
+/// a reference).
+pub struct Cache {
+    priv generation: u64
+    priv entries: Map<AnalysisId, Entry>
+}
+
+/// An empty cache at generation zero.
+pub fn Cache.new() -> Cache { Cache { generation: 0, entries: Map.new() } }
+
+/// The current generation. It changes at every `Cache.invalidate_all`.
+pub fn Cache.generation(c: Cache) -> u64 { c.generation }
+
+/// The cached value of `id`, if it was computed in the current generation and has type `T`.
+pub fn Cache.get<T: CacheValue>(c: Cache, id: AnalysisId) -> Option<T> {
+    let .Some(entry) = c.entries.get_view(id) else {
+        return .None
+    }
+    if entry.generation != c.generation {
+        return .None
+    }
+    T.from_cached(entry.value)
+}
+
+/// Stores the value of `id` for the current generation.
+pub fn Cache.insert<T: CacheValue>(mut c: Cache, id: AnalysisId, move value: T) {
+    let generation = c.generation
+    c.entries.insert(id, Entry { generation, value: T.into_cached(move value) })
+}
+
+/// Removes the cached value of `id`.
+pub fn Cache.invalidate(mut c: Cache, id: AnalysisId) {
+    let _ = c.entries.remove(id)
+}
+
+/// Removes every cached value and starts a new generation.
+pub fn Cache.invalidate_all(mut c: Cache) {
+    c.generation += 1
+    c.entries.clear()
+}
+
+/// The `Analysis` side of `uses` (the Rust `Uses` and `analyze` of `src/opt/analysis/uses.rs`).
+/// It lives here, beside [[emela.core.opt.analysis.Fact]], while the counts themselves are in
+/// `analysis/uses.blood`.
+namespace emela.core.opt.analysis.uses
+
+/// The use-count analysis.
+@derive(Copy)
+pub struct Uses {}
+
+/// The identity of the analysis in a cache and in deopt reports.
+pub const Uses.ID: emela.core.opt.analysis.AnalysisId = emela.core.opt.analysis.AnalysisId.Uses
+
+impl emela.core.opt.analysis.Analysis<emela.core.opt.analysis.Fact<Map<emela.core.Local, u32>>> for Uses {
+    /// The reads of every local of the module.
+    ///
+    /// A `Local` is bound at most once in the whole module, so the per-function maps of
+    /// `of_module` cannot collide: merging them into one map is the same as walking every body
+    /// into one map. There is no expression this analysis cannot count, so the result is always
+    /// `Known`.
+    fn analyze(a: Self, m: emela.core.Module) -> emela.core.opt.analysis.Fact<Map<emela.core.Local, u32>> {
+        analyze(m)
+    }
+}
+
+/// The use counts of `m`.
+pub fn analyze(m: emela.core.Module) -> emela.core.opt.analysis.Fact<Map<emela.core.Local, u32>> {
+    let counts: Map<emela.core.Local, u32> = Map.new()
+    for function in m.functions {
+        count_reads(function.body, mut counts)
+    }
+    .Known(counts)
+}

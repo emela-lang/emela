@@ -1,0 +1,66 @@
+/// The tests of `src/opt/analysis/mod.rs`.
+namespace emela.core.opt.analysis
+
+/// The default of every fact is the top element, not a negative answer.
+test "the_default_fact_is_unknown" {
+    let fact: Fact<u32> = std.Default.default()
+    assert fact.is_unknown()
+    assert !fact.is_known()
+    assert Fact.known(move fact) == Option<u32>.None
+}
+
+/// The implemented analyses answer `Known`, even for an empty module, and carry their stable
+/// id.
+test "implemented_analyses_are_known" {
+    let m = emela.core.Module.new()
+    assert emela.core.opt.analysis.effect.analyze(m).is_known()
+    let no_uses: Fact<Map<emela.core.Local, u32>> = .Known(Map.new())
+    assert emela.core.opt.analysis.uses.analyze(m) == no_uses
+    let no_calls: Fact<emela.core.opt.analysis.callgraph.CallGraph> = .Known(emela.core.opt.analysis.callgraph.CallGraph.new())
+    assert emela.core.opt.analysis.callgraph.analyze(m) == no_calls
+    assert emela.core.opt.analysis.effect.Effect.ID == AnalysisId.Effect
+    assert emela.core.opt.analysis.uses.Uses.ID == AnalysisId.Uses
+    assert emela.core.opt.analysis.callgraph.CallGraphAnalysis.ID == AnalysisId.CallGraph
+    assert emela.core.opt.analysis.ranges.RangesAnalysis.ID == AnalysisId.Ranges
+    let no_ranges: Fact<emela.core.opt.analysis.ranges.ModuleRanges> = .Known(emela.core.opt.analysis.ranges.ModuleRanges.new())
+    assert emela.core.opt.analysis.ranges.analyze(m) == no_ranges
+}
+
+/// A cached fact is returned until it is invalidated on its own.
+test "invalidating_one_analysis_drops_only_it" {
+    let cache = Cache.new()
+    let seven: u32 = 7
+    let eleven: u32 = 11
+    cache.insert(AnalysisId.Effect, seven)
+    cache.insert(AnalysisId.Uses, eleven)
+    assert cache.get<u32>(AnalysisId.Effect) == Option<u32>.Some(7)
+
+    cache.invalidate(AnalysisId.Effect)
+    assert cache.get<u32>(AnalysisId.Effect) == Option<u32>.None
+    // An unrelated analysis stays cached.
+    assert cache.get<u32>(AnalysisId.Uses) == Option<u32>.Some(11)
+}
+
+/// Invalidating everything starts a new generation and drops every result. An entry that was
+/// inserted in the old generation is never returned, even if the map still held it.
+test "invalidating_all_drops_every_entry" {
+    let cache = Cache.new()
+    let generation = cache.generation()
+    let three: u32 = 3
+    cache.insert(AnalysisId.Ranges, three)
+    assert cache.get<u32>(AnalysisId.Ranges) == Option<u32>.Some(3)
+
+    cache.invalidate_all()
+    assert cache.generation() != generation
+    assert cache.get<u32>(AnalysisId.Ranges) == Option<u32>.None
+    assert cache.get<u32>(AnalysisId.Effect) == Option<u32>.None
+}
+
+/// A getter of the wrong type is a miss, not a panic: the caller recomputes.
+test "a_value_of_another_type_is_a_miss" {
+    let cache = Cache.new()
+    let one: u32 = 1
+    cache.insert(AnalysisId.CallGraph, one)
+    assert cache.get<u64>(AnalysisId.CallGraph) == Option<u64>.None
+    assert cache.get<u32>(AnalysisId.CallGraph) == Option<u32>.Some(1)
+}

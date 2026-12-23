@@ -1,0 +1,641 @@
+/// The builtin function table.
+///
+/// Holds core functions that cannot be written in Emela (string operations, numeric conversion,
+/// showing) and the Prelude functions, as functions whose names and types the compiler knows.
+/// Name resolution and type inference look them up via `Builtin.lookup` and
+/// `BuiltinInfo::scheme`; each backend maps `Builtin` to its own implementation.
+///
+/// Functions writable in Emela, such as `List.map`, do not belong here (core is written in
+/// Emela). Each row has exactly one `@intrinsic` declaration in the bundled sources
+/// (`lib/*.emel`), and `Builtin.lookup_intrinsic` finds the row from the declaration.
+///
+/// No two rows do the same thing under different names: a conversion lives only in the module
+/// that depends on the other (`Int.to_string`, not also `String.from_int`; `Int64.from_int`, not
+/// also `Int.to_int64`), as `[lib.api-rules]` asks.
+///
+/// Types are written as [[emela.core.Sig]], not as the type checker's `Ty`, because the `TyConId`s
+/// of `Option`, `Bytes` and `Array` are assigned by the type checker's tables. The Rust crate's
+/// `Sig::to_ty`, `SigCons` and `BuiltinInfo::scheme`, which build the type checker's types, belong
+/// with the type checker's port and are not here.
+///
+/// The Rust module is `emela_core::intrinsics`, re-exported at the crate root; here its items live
+/// in `emela.core`.
+namespace emela.core
+
+@derive(Copy, Eq, Hash)
+pub enum Builtin {
+    // String (spec 16.2).
+    /// `String.length`: the number of grapheme clusters.
+    StringLength
+    /// `String.byte_size`: the number of bytes in UTF-8.
+    StringByteSize
+    /// `String.append(a, b)`．
+    StringAppend
+    StringContains
+    StringStartsWith
+    StringEndsWith
+    /// `String.split(s, sep)`. An empty separator splits into graphemes.
+    StringSplit
+    /// `String.chars`: one string per grapheme cluster.
+    StringChars
+    /// `List.join(parts, sep)`, formerly `String.join`. It makes a String.
+    StringJoin
+    /// `String.trim`: removes leading and trailing Unicode White_Space.
+    StringTrim
+    /// `String.code_points`.
+    StringCodePoints
+    /// `String.from_code_point`. `None` if not a Unicode scalar value.
+    StringFromCodePoint
+    /// `String.ascii_lower` (private): `to_ascii_lowercase` without the wrapper. Only ASCII A to
+    /// Z become a to z.
+    StringAsciiLower
+    /// `String.ascii_upper` (private): `to_ascii_uppercase` without the wrapper. Only ASCII a to
+    /// z become A to Z.
+    StringAsciiUpper
+    /// `String.show_nested` (`@internal`): the Show of a value inside another value (spec 10.6),
+    /// for the Show impls in core. Monomorphization replaces it with `Builtin.ShowString` for a
+    /// String and with a call of `Show.show` for any other type, so backends never see it.
+    ShowNested
+
+    // Int.
+    IntToString
+    /// The body of `Int.parse`. Reads only decimal digits with an optional leading sign; anything
+    /// else, or out of range, is `None`.
+    IntParse
+    /// `Int.checked_add`. `None` on overflow.
+    IntCheckedAdd
+    /// `Int.checked_sub`. `None` on overflow.
+    IntCheckedSub
+    IntBitAnd
+    IntBitOr
+    IntBitXor
+    IntBitNot
+    /// `Int.shift_left(n, by)`. Shift amounts as in `[api.int]`.
+    IntShiftLeft
+    /// `Int.shift_right(n, by)`. Keeps the sign (arithmetic shift).
+    IntShiftRight
+    /// `Int.shift_right_unsigned(n, by)`. Fills the high bits with 0 (logical shift).
+    IntShiftRightUnsigned
+
+    // Int64.
+    Int64FromInt
+    Int64ToString
+    /// `Int64.to_int`. Keeps the low 32 bits.
+    Int64ToInt
+    Int64BitAnd
+    Int64BitOr
+    Int64BitXor
+    Int64BitNot
+    Int64ShiftLeft
+    Int64ShiftRight
+    Int64ShiftRightUnsigned
+    /// `Int64.checked_add`. `None` on overflow.
+    Int64CheckedAdd
+    /// `Int64.checked_sub`. `None` on overflow.
+    Int64CheckedSub
+
+    // UInt8 (`[api.uint8]`). Arithmetic wraps modulo 2^8; shifts as in `[api.int]`, and
+    // `shift_right` fills the high bits with 0.
+    /// `UInt8.to_int`: the same value.
+    UInt8ToInt
+    /// `UInt8.from_int`. `None` outside 0 to 255.
+    UInt8FromInt
+    /// `UInt8.from_int_bits`: the low 8 bits.
+    UInt8FromIntBits
+    UInt8ToString
+    /// The body of `UInt8.parse`. Reads only decimal digits with an optional leading `+`;
+    /// anything else, or out of range, is `None`.
+    UInt8Parse
+    /// `UInt8.checked_add`. `None` if the result is outside 0 to 255.
+    UInt8CheckedAdd
+    /// `UInt8.checked_sub`. `None` if the result is below 0.
+    UInt8CheckedSub
+    UInt8BitAnd
+    UInt8BitOr
+    UInt8BitXor
+    UInt8BitNot
+    UInt8ShiftLeft
+    UInt8ShiftRight
+
+    // UInt (`[api.uint]`). Arithmetic wraps modulo 2^32.
+    /// `UInt.to_int64`: the same value.
+    UIntToInt64
+    /// `UInt.from_int64`. `None` outside 0 to 2^32 - 1.
+    UIntFromInt64
+    /// `UInt.from_int_bits`: the 32 bits read as unsigned.
+    UIntFromIntBits
+    /// `UInt.to_int_bits`: the 32 bits read in two's complement.
+    UIntToIntBits
+    UIntToString
+    /// The body of `UInt.parse`, as for `Builtin.UInt8Parse`.
+    UIntParse
+    UIntCheckedAdd
+    UIntCheckedSub
+    UIntBitAnd
+    UIntBitOr
+    UIntBitXor
+    UIntBitNot
+    UIntShiftLeft
+    UIntShiftRight
+
+    // UInt64 (`[api.uint64]`). Arithmetic wraps modulo 2^64.
+    /// `UInt64.from_uint`: the same value.
+    UInt64FromUInt
+    /// `UInt64.to_uint`. `None` if 2^32 or more.
+    UInt64ToUInt
+    /// `UInt64.from_int64`. `None` if negative.
+    UInt64FromInt64
+    /// `UInt64.to_int64`. `None` if 2^63 or more.
+    UInt64ToInt64
+    /// `UInt64.from_int64_bits`: the 64 bits read as unsigned.
+    UInt64FromInt64Bits
+    /// `UInt64.to_int64_bits`: the 64 bits read in two's complement.
+    UInt64ToInt64Bits
+    UInt64ToString
+    /// The body of `UInt64.parse`, as for `Builtin.UInt8Parse`.
+    UInt64Parse
+    UInt64CheckedAdd
+    UInt64CheckedSub
+    UInt64BitAnd
+    UInt64BitOr
+    UInt64BitXor
+    UInt64BitNot
+    UInt64ShiftLeft
+    UInt64ShiftRight
+
+    // Float. Converting to Int is a defect if the result is NaN or outside the range of Int. This
+    // follows the trap of WASM's `i32.trunc_f64_s`, and keeps NaN from silently becoming 0.
+    FloatToString
+    /// `Float.from_int`. Every Int is exactly representable as a Float.
+    FloatFromInt
+    /// The body of `Float.parse`. Reads only the forms `to_string` writes; anything else is
+    /// `None`.
+    FloatParse
+    FloatFloor
+    FloatCeil
+    /// Ties round away from zero.
+    FloatRound
+    FloatTruncate
+
+    // Std.Bytes (`[api.std.bytes]`). The rest of the module is written in Emela over these.
+    /// `Bytes.from_list`. `None` if an element is outside 0 to 255.
+    BytesFromList
+    BytesToList
+    BytesSize
+    /// `Bytes.get(b, index)`. `None` if out of range or negative.
+    BytesGet
+    /// `Bytes.slice(b, from, to)`. Both ends are clamped to 0 to the size; empty if `from` is not
+    /// less than `to`.
+    BytesSlice
+    BytesConcat
+    /// `Bytes.encode_utf8`: the UTF-8 bytes of the string.
+    BytesEncodeUtf8
+    /// The private `decode_valid_utf8`: the string of bytes that `decode_utf8` has already
+    /// checked to be valid UTF-8. Backends need not check again.
+    BytesDecodeValidUtf8
+
+    // Std.Array (`[api.std.array]`). Generic in the element type `A`; backends read the element's
+    // representation from the types of the arguments and of the result. The rest of the module is
+    // written in Emela over these.
+    /// `Array.from_list(xs)`: the elements in the order of `xs`.
+    ArrayFromList
+    ArrayToList
+    ArraySize
+    /// `Array.get(a, index)`. `None` if out of range or negative.
+    ArrayGet
+    /// `Array.set(a, index, value)`. A defect if `index` is out of range or negative. Unlike every
+    /// other builtin, it consumes its array argument (`heap::rc` in `emela-lir`): when that was the
+    /// last reference, the runtime updates the array in place instead of copying it.
+    ArraySet
+    /// `Array.slice(a, from, to)`. Both ends are clamped to 0 to the size; empty if `from` is not
+    /// less than `to`.
+    ArraySlice
+    ArrayConcat
+
+    // Prelude (spec 15.1).
+    /// `panic(message)`.
+    Panic
+    /// `todo()`. Raises a `not yet implemented` defect.
+    Todo
+    /// `dbg(value)`. Prints the debug display of the value to stderr on one line and returns the
+    /// value (spec 10.6). Takes no trait; what reaches a backend is shown by its structure
+    /// (monomorphization rewrites the rest).
+    Dbg
+    /// `inspect(value)`: the debug display of a value with Show (spec 10.6), a String quoted.
+    /// What reaches a backend is shown by its structure, which is its Show.
+    Inspect
+
+    // Internal builtins used only by lowering. Not in `ALL`, so sources cannot call them.
+    /// Makes a cell holding one value (the state of `State.run`, spec 8.8).
+    CellNew
+    CellGet
+    /// Replaces the cell's contents. The value is `()`.
+    CellSet
+    /// A String shown inside another value: quoted and escaped (spec 10.6). What
+    /// `Builtin.ShowNested` becomes for a String, and what derived Show uses for a String field.
+    ShowString
+    /// Prints the String as it is on one line to stderr. What `dbg` becomes for a value shown
+    /// through its Show impl (spec 10.6). The value is `()`.
+    DebugPrint
+    /// `(message, location)`: the defect of a failed assert, with the location of the assert
+    /// expression outside the message (`[test.assert]`). What monomorphization makes of an assert
+    /// whose sides are shown through a written Show impl. The location is a string literal.
+    AssertFail
+    /// `Array.get_or(a, index, d)`: the element at `index`, or `d`. What the Core IR pass that
+    /// fuses `Option.or(Array.get(a, index), d)` makes (`opt::fusion::option`). Every argument is
+    /// evaluated once, in `a`, `index`, `d` order, and `d` is evaluated even when `index` is in
+    /// range. A reference result (the element or `d`) is owned once more, as for every builtin.
+    ArrayGetOr
+    /// `Array.load_unchecked(a, index)`: the element at `index`. What the Core IR pass that fuses
+    /// `match Array.get(a, index) { … }` makes (`opt::fusion::option`); the caller has checked that
+    /// `index` is in range. A reference result is owned once more.
+    ArrayLoadUnchecked
+    /// `$Array.map_range(lo, hi, f)`: the array of `f(i)` for each `i` in `lo..hi`, in ascending
+    /// order. What the Core IR pass that fuses
+    /// `Array.from_list(List.map(List.range(lo, hi), f))` makes (`opt::fusion::list`); it builds neither
+    /// the range nor the mapped list. `f` is pure (no evidence table, no failure, no suspension)
+    /// and is called `max(0, hi - lo)` times, unless it raises a defect: a defect is not part of
+    /// its type, so it stops the call at the first one, and the array is released with the
+    /// elements already written. The type arguments are the element type and the type of `f`.
+    ArrayMapRange
+}
+
+/// `@intrinsic` declarations (module name, function name) that lowering maps as runtime handlers.
+/// They are not in the builtin table: `State.run` calls its body and extends the evidence table,
+/// so it is not a single function's implementation.
+pub fn runtime_handlers() -> Vec<(str, str)> {
+    [("Std.State", "run")]
+}
+
+pub fn is_runtime_handler(module: str, name: str) -> bool {
+    for h in runtime_handlers() {
+        if h.0 == module && h.1 == name {
+            return true
+        }
+    }
+    false
+}
+
+/// A simple representation of builtin types, converted to the type checker's `Ty` by
+/// `Sig::to_ty` (in the type checker's port).
+@derive(Eq)
+pub enum Sig {
+    Int
+    Int64
+    UInt8
+    UInt
+    UInt64
+    Float
+    Bool
+    String
+    /// `Std.Bytes.Bytes`.
+    Bytes
+    /// `Std.Array.Array[A]`.
+    Array(Sig)
+    Unit
+    Never
+    List(Sig)
+    Option(Sig)
+    /// A type parameter of the function; becomes `Ty::Bound(i)`.
+    Param(u32)
+}
+
+@derive(Eq)
+pub struct BuiltinInfo {
+    /// The module name used to qualify. `None` for Prelude functions (called unqualified).
+    pub module: Option<str>
+    pub name: str
+    /// The number of type parameters, referred to by `Sig.Param(i)` in `params` and `ret`.
+    pub ty_params: u32
+    pub params: Vec<Sig>
+    pub ret: Sig
+    /// The Prelude only holds pure functions (spec 15.1), so every row is `true` today. `dbg`
+    /// writes to stderr but counts as pure as a debugging exception.
+    pub pure: bool
+}
+
+/// A qualified name like `String.length`; just the name for Prelude functions.
+pub fn BuiltinInfo.path(i: BuiltinInfo) -> str {
+    match i.module {
+        .Some(m) => "$m.${i.name}"
+        .None => i.name.clone()
+    }
+}
+
+priv fn row(move module: Option<str>, name: str, move params: Vec<Sig>, move ret: Sig) -> BuiltinInfo {
+    BuiltinInfo { module, name: name.clone(), ty_params: 0, params, ret, pure: true }
+}
+
+/// A row of `Std.Array`, generic in the element type `A` (`Param(0)`).
+priv fn array(name: str, move params: Vec<Sig>, move ret: Sig) -> BuiltinInfo {
+    BuiltinInfo { ty_params: 1, ..row(.Some("Std.Array"), name, move params, move ret) }
+}
+
+/// Every builtin that sources can call, in table order. The internal builtins used only by
+/// lowering and the Core IR passes are not here.
+pub fn Builtin.all() -> Vec<Builtin> {
+    [
+        Builtin.StringLength,
+        Builtin.StringByteSize,
+        Builtin.StringAppend,
+        Builtin.StringContains,
+        Builtin.StringStartsWith,
+        Builtin.StringEndsWith,
+        Builtin.StringSplit,
+        Builtin.StringChars,
+        Builtin.StringJoin,
+        Builtin.StringTrim,
+        Builtin.StringCodePoints,
+        Builtin.StringFromCodePoint,
+        Builtin.StringAsciiLower,
+        Builtin.StringAsciiUpper,
+        Builtin.ShowNested,
+        Builtin.IntToString,
+        Builtin.IntParse,
+        Builtin.IntCheckedAdd,
+        Builtin.IntCheckedSub,
+        Builtin.IntBitAnd,
+        Builtin.IntBitOr,
+        Builtin.IntBitXor,
+        Builtin.IntBitNot,
+        Builtin.IntShiftLeft,
+        Builtin.IntShiftRight,
+        Builtin.IntShiftRightUnsigned,
+        Builtin.Int64FromInt,
+        Builtin.Int64ToString,
+        Builtin.Int64ToInt,
+        Builtin.Int64BitAnd,
+        Builtin.Int64BitOr,
+        Builtin.Int64BitXor,
+        Builtin.Int64BitNot,
+        Builtin.Int64ShiftLeft,
+        Builtin.Int64ShiftRight,
+        Builtin.Int64ShiftRightUnsigned,
+        Builtin.Int64CheckedAdd,
+        Builtin.Int64CheckedSub,
+        Builtin.UInt8ToInt,
+        Builtin.UInt8FromInt,
+        Builtin.UInt8FromIntBits,
+        Builtin.UInt8ToString,
+        Builtin.UInt8Parse,
+        Builtin.UInt8CheckedAdd,
+        Builtin.UInt8CheckedSub,
+        Builtin.UInt8BitAnd,
+        Builtin.UInt8BitOr,
+        Builtin.UInt8BitXor,
+        Builtin.UInt8BitNot,
+        Builtin.UInt8ShiftLeft,
+        Builtin.UInt8ShiftRight,
+        Builtin.UIntToInt64,
+        Builtin.UIntFromInt64,
+        Builtin.UIntFromIntBits,
+        Builtin.UIntToIntBits,
+        Builtin.UIntToString,
+        Builtin.UIntParse,
+        Builtin.UIntCheckedAdd,
+        Builtin.UIntCheckedSub,
+        Builtin.UIntBitAnd,
+        Builtin.UIntBitOr,
+        Builtin.UIntBitXor,
+        Builtin.UIntBitNot,
+        Builtin.UIntShiftLeft,
+        Builtin.UIntShiftRight,
+        Builtin.UInt64FromUInt,
+        Builtin.UInt64ToUInt,
+        Builtin.UInt64FromInt64,
+        Builtin.UInt64ToInt64,
+        Builtin.UInt64FromInt64Bits,
+        Builtin.UInt64ToInt64Bits,
+        Builtin.UInt64ToString,
+        Builtin.UInt64Parse,
+        Builtin.UInt64CheckedAdd,
+        Builtin.UInt64CheckedSub,
+        Builtin.UInt64BitAnd,
+        Builtin.UInt64BitOr,
+        Builtin.UInt64BitXor,
+        Builtin.UInt64BitNot,
+        Builtin.UInt64ShiftLeft,
+        Builtin.UInt64ShiftRight,
+        Builtin.FloatToString,
+        Builtin.FloatFromInt,
+        Builtin.FloatParse,
+        Builtin.FloatFloor,
+        Builtin.FloatCeil,
+        Builtin.FloatRound,
+        Builtin.FloatTruncate,
+        Builtin.BytesFromList,
+        Builtin.BytesToList,
+        Builtin.BytesSize,
+        Builtin.BytesGet,
+        Builtin.BytesSlice,
+        Builtin.BytesConcat,
+        Builtin.BytesEncodeUtf8,
+        Builtin.BytesDecodeValidUtf8,
+        Builtin.ArrayFromList,
+        Builtin.ArrayToList,
+        Builtin.ArraySize,
+        Builtin.ArrayGet,
+        Builtin.ArraySet,
+        Builtin.ArraySlice,
+        Builtin.ArrayConcat,
+        Builtin.Panic,
+        Builtin.Todo,
+        Builtin.Dbg,
+        Builtin.Inspect,
+    ]
+}
+
+pub fn Builtin.info(b: Builtin) -> BuiltinInfo {
+    match b {
+        .StringLength => row(.Some("String"), "length", [Sig.String], Sig.Int)
+        .StringByteSize => row(.Some("String"), "byte_size", [Sig.String], Sig.Int)
+        .StringAppend => row(.Some("String"), "append", [Sig.String, Sig.String], Sig.String)
+        .StringContains => row(.Some("String"), "contains", [Sig.String, Sig.String], Sig.Bool)
+        .StringStartsWith => row(.Some("String"), "starts_with", [Sig.String, Sig.String], Sig.Bool)
+        .StringEndsWith => row(.Some("String"), "ends_with", [Sig.String, Sig.String], Sig.Bool)
+        .StringSplit => row(.Some("String"), "split", [Sig.String, Sig.String], Sig.List(Sig.String))
+        .StringChars => row(.Some("String"), "chars", [Sig.String], Sig.List(Sig.String))
+        .StringJoin => row(.Some("List"), "join", [Sig.List(Sig.String), Sig.String], Sig.String)
+        .StringTrim => row(.Some("String"), "trim", [Sig.String], Sig.String)
+        .StringCodePoints => row(.Some("String"), "code_points", [Sig.String], Sig.List(Sig.Int))
+        .StringFromCodePoint => row(.Some("String"), "from_code_point", [Sig.Int], Sig.Option(Sig.String))
+        .StringAsciiLower => row(.Some("String"), "ascii_lower", [Sig.String], Sig.String)
+        .StringAsciiUpper => row(.Some("String"), "ascii_upper", [Sig.String], Sig.String)
+        .ShowNested => BuiltinInfo {
+            ty_params: 1,
+            ..row(.Some("String"), "show_nested", [Sig.Param(0)], Sig.String)
+        }
+        .IntToString => row(.Some("Int"), "to_string", [Sig.Int], Sig.String)
+        .IntParse => row(.Some("Int"), "parse_or_none", [Sig.String], Sig.Option(Sig.Int))
+        .IntCheckedAdd => row(.Some("Int"), "checked_add", [Sig.Int, Sig.Int], Sig.Option(Sig.Int))
+        .IntCheckedSub => row(.Some("Int"), "checked_sub", [Sig.Int, Sig.Int], Sig.Option(Sig.Int))
+        .IntBitAnd => row(.Some("Int"), "bit_and", [Sig.Int, Sig.Int], Sig.Int)
+        .IntBitOr => row(.Some("Int"), "bit_or", [Sig.Int, Sig.Int], Sig.Int)
+        .IntBitXor => row(.Some("Int"), "bit_xor", [Sig.Int, Sig.Int], Sig.Int)
+        .IntBitNot => row(.Some("Int"), "bit_not", [Sig.Int], Sig.Int)
+        .IntShiftLeft => row(.Some("Int"), "shift_left", [Sig.Int, Sig.Int], Sig.Int)
+        .IntShiftRight => row(.Some("Int"), "shift_right", [Sig.Int, Sig.Int], Sig.Int)
+        .IntShiftRightUnsigned => row(.Some("Int"), "shift_right_unsigned", [Sig.Int, Sig.Int], Sig.Int)
+        .Int64FromInt => row(.Some("Int64"), "from_int", [Sig.Int], Sig.Int64)
+        .Int64ToString => row(.Some("Int64"), "to_string", [Sig.Int64], Sig.String)
+        .Int64ToInt => row(.Some("Int64"), "to_int", [Sig.Int64], Sig.Int)
+        .Int64BitAnd => row(.Some("Int64"), "bit_and", [Sig.Int64, Sig.Int64], Sig.Int64)
+        .Int64BitOr => row(.Some("Int64"), "bit_or", [Sig.Int64, Sig.Int64], Sig.Int64)
+        .Int64BitXor => row(.Some("Int64"), "bit_xor", [Sig.Int64, Sig.Int64], Sig.Int64)
+        .Int64BitNot => row(.Some("Int64"), "bit_not", [Sig.Int64], Sig.Int64)
+        .Int64ShiftLeft => row(.Some("Int64"), "shift_left", [Sig.Int64, Sig.Int], Sig.Int64)
+        .Int64ShiftRight => row(.Some("Int64"), "shift_right", [Sig.Int64, Sig.Int], Sig.Int64)
+        .Int64ShiftRightUnsigned => {
+            row(.Some("Int64"), "shift_right_unsigned", [Sig.Int64, Sig.Int], Sig.Int64)
+        }
+        .Int64CheckedAdd => row(.Some("Int64"), "checked_add", [Sig.Int64, Sig.Int64], Sig.Option(Sig.Int64))
+        .Int64CheckedSub => row(.Some("Int64"), "checked_sub", [Sig.Int64, Sig.Int64], Sig.Option(Sig.Int64))
+        .UInt8ToInt => row(.Some("UInt8"), "to_int", [Sig.UInt8], Sig.Int)
+        .UInt8FromInt => row(.Some("UInt8"), "from_int", [Sig.Int], Sig.Option(Sig.UInt8))
+        .UInt8FromIntBits => row(.Some("UInt8"), "from_int_bits", [Sig.Int], Sig.UInt8)
+        .UInt8ToString => row(.Some("UInt8"), "to_string", [Sig.UInt8], Sig.String)
+        .UInt8Parse => row(.Some("UInt8"), "parse_or_none", [Sig.String], Sig.Option(Sig.UInt8))
+        .UInt8CheckedAdd => row(.Some("UInt8"), "checked_add", [Sig.UInt8, Sig.UInt8], Sig.Option(Sig.UInt8))
+        .UInt8CheckedSub => row(.Some("UInt8"), "checked_sub", [Sig.UInt8, Sig.UInt8], Sig.Option(Sig.UInt8))
+        .UInt8BitAnd => row(.Some("UInt8"), "bit_and", [Sig.UInt8, Sig.UInt8], Sig.UInt8)
+        .UInt8BitOr => row(.Some("UInt8"), "bit_or", [Sig.UInt8, Sig.UInt8], Sig.UInt8)
+        .UInt8BitXor => row(.Some("UInt8"), "bit_xor", [Sig.UInt8, Sig.UInt8], Sig.UInt8)
+        .UInt8BitNot => row(.Some("UInt8"), "bit_not", [Sig.UInt8], Sig.UInt8)
+        .UInt8ShiftLeft => row(.Some("UInt8"), "shift_left", [Sig.UInt8, Sig.Int], Sig.UInt8)
+        .UInt8ShiftRight => row(.Some("UInt8"), "shift_right", [Sig.UInt8, Sig.Int], Sig.UInt8)
+        .UIntToInt64 => row(.Some("UInt"), "to_int64", [Sig.UInt], Sig.Int64)
+        .UIntFromInt64 => row(.Some("UInt"), "from_int64", [Sig.Int64], Sig.Option(Sig.UInt))
+        .UIntFromIntBits => row(.Some("UInt"), "from_int_bits", [Sig.Int], Sig.UInt)
+        .UIntToIntBits => row(.Some("UInt"), "to_int_bits", [Sig.UInt], Sig.Int)
+        .UIntToString => row(.Some("UInt"), "to_string", [Sig.UInt], Sig.String)
+        .UIntParse => row(.Some("UInt"), "parse_or_none", [Sig.String], Sig.Option(Sig.UInt))
+        .UIntCheckedAdd => row(.Some("UInt"), "checked_add", [Sig.UInt, Sig.UInt], Sig.Option(Sig.UInt))
+        .UIntCheckedSub => row(.Some("UInt"), "checked_sub", [Sig.UInt, Sig.UInt], Sig.Option(Sig.UInt))
+        .UIntBitAnd => row(.Some("UInt"), "bit_and", [Sig.UInt, Sig.UInt], Sig.UInt)
+        .UIntBitOr => row(.Some("UInt"), "bit_or", [Sig.UInt, Sig.UInt], Sig.UInt)
+        .UIntBitXor => row(.Some("UInt"), "bit_xor", [Sig.UInt, Sig.UInt], Sig.UInt)
+        .UIntBitNot => row(.Some("UInt"), "bit_not", [Sig.UInt], Sig.UInt)
+        .UIntShiftLeft => row(.Some("UInt"), "shift_left", [Sig.UInt, Sig.Int], Sig.UInt)
+        .UIntShiftRight => row(.Some("UInt"), "shift_right", [Sig.UInt, Sig.Int], Sig.UInt)
+        .UInt64FromUInt => row(.Some("UInt64"), "from_uint", [Sig.UInt], Sig.UInt64)
+        .UInt64ToUInt => row(.Some("UInt64"), "to_uint", [Sig.UInt64], Sig.Option(Sig.UInt))
+        .UInt64FromInt64 => row(.Some("UInt64"), "from_int64", [Sig.Int64], Sig.Option(Sig.UInt64))
+        .UInt64ToInt64 => row(.Some("UInt64"), "to_int64", [Sig.UInt64], Sig.Option(Sig.Int64))
+        .UInt64FromInt64Bits => row(.Some("UInt64"), "from_int64_bits", [Sig.Int64], Sig.UInt64)
+        .UInt64ToInt64Bits => row(.Some("UInt64"), "to_int64_bits", [Sig.UInt64], Sig.Int64)
+        .UInt64ToString => row(.Some("UInt64"), "to_string", [Sig.UInt64], Sig.String)
+        .UInt64Parse => row(.Some("UInt64"), "parse_or_none", [Sig.String], Sig.Option(Sig.UInt64))
+        .UInt64CheckedAdd => {
+            row(.Some("UInt64"), "checked_add", [Sig.UInt64, Sig.UInt64], Sig.Option(Sig.UInt64))
+        }
+        .UInt64CheckedSub => {
+            row(.Some("UInt64"), "checked_sub", [Sig.UInt64, Sig.UInt64], Sig.Option(Sig.UInt64))
+        }
+        .UInt64BitAnd => row(.Some("UInt64"), "bit_and", [Sig.UInt64, Sig.UInt64], Sig.UInt64)
+        .UInt64BitOr => row(.Some("UInt64"), "bit_or", [Sig.UInt64, Sig.UInt64], Sig.UInt64)
+        .UInt64BitXor => row(.Some("UInt64"), "bit_xor", [Sig.UInt64, Sig.UInt64], Sig.UInt64)
+        .UInt64BitNot => row(.Some("UInt64"), "bit_not", [Sig.UInt64], Sig.UInt64)
+        .UInt64ShiftLeft => row(.Some("UInt64"), "shift_left", [Sig.UInt64, Sig.Int], Sig.UInt64)
+        .UInt64ShiftRight => row(.Some("UInt64"), "shift_right", [Sig.UInt64, Sig.Int], Sig.UInt64)
+        .FloatToString => row(.Some("Float"), "to_string", [Sig.Float], Sig.String)
+        .FloatFromInt => row(.Some("Float"), "from_int", [Sig.Int], Sig.Float)
+        .FloatParse => row(.Some("Float"), "parse_or_none", [Sig.String], Sig.Option(Sig.Float))
+        .FloatFloor => row(.Some("Float"), "floor", [Sig.Float], Sig.Int)
+        .FloatCeil => row(.Some("Float"), "ceil", [Sig.Float], Sig.Int)
+        .FloatRound => row(.Some("Float"), "round", [Sig.Float], Sig.Int)
+        .FloatTruncate => row(.Some("Float"), "truncate", [Sig.Float], Sig.Int)
+        .BytesFromList => row(.Some("Std.Bytes"), "from_list", [Sig.List(Sig.Int)], Sig.Option(Sig.Bytes))
+        .BytesToList => row(.Some("Std.Bytes"), "to_list", [Sig.Bytes], Sig.List(Sig.Int))
+        .BytesSize => row(.Some("Std.Bytes"), "size", [Sig.Bytes], Sig.Int)
+        .BytesGet => row(.Some("Std.Bytes"), "get", [Sig.Bytes, Sig.Int], Sig.Option(Sig.Int))
+        .BytesSlice => row(.Some("Std.Bytes"), "slice", [Sig.Bytes, Sig.Int, Sig.Int], Sig.Bytes)
+        .BytesConcat => row(.Some("Std.Bytes"), "concat", [Sig.List(Sig.Bytes)], Sig.Bytes)
+        .BytesEncodeUtf8 => row(.Some("Std.Bytes"), "encode_utf8", [Sig.String], Sig.Bytes)
+        .BytesDecodeValidUtf8 => row(.Some("Std.Bytes"), "decode_valid_utf8", [Sig.Bytes], Sig.String)
+        .ArrayFromList => array("from_list", [Sig.List(Sig.Param(0))], Sig.Array(Sig.Param(0)))
+        .ArrayToList => array("to_list", [Sig.Array(Sig.Param(0))], Sig.List(Sig.Param(0)))
+        .ArraySize => array("size", [Sig.Array(Sig.Param(0))], Sig.Int)
+        .ArrayGet => array("get", [Sig.Array(Sig.Param(0)), Sig.Int], Sig.Option(Sig.Param(0)))
+        .ArraySet => array("set", [Sig.Array(Sig.Param(0)), Sig.Int, Sig.Param(0)], Sig.Array(Sig.Param(0)))
+        .ArraySlice => array("slice", [Sig.Array(Sig.Param(0)), Sig.Int, Sig.Int], Sig.Array(Sig.Param(0)))
+        .ArrayConcat => array("concat", [Sig.List(Sig.Array(Sig.Param(0)))], Sig.Array(Sig.Param(0)))
+        .Panic => row(.None, "panic", [Sig.String], Sig.Never)
+        .Todo => row(.None, "todo", [], Sig.Never)
+        .Dbg => BuiltinInfo {
+            ty_params: 1,
+            ..row(.None, "dbg", [Sig.Param(0)], Sig.Param(0))
+        }
+        .Inspect => BuiltinInfo {
+            ty_params: 1,
+            ..row(.None, "inspect", [Sig.Param(0)], Sig.String)
+        }
+        // A cell's type cannot be written as a `Sig`, so the content type `A` stands in for
+        // `Cell[A]` (it is never passed to type inference). The type argument is the content
+        // type: `new(A) -> Cell[A]`, `get(Cell[A]) -> A`, `set(Cell[A], A) -> ()`.
+        .CellNew => BuiltinInfo {
+            pure: false,
+            ty_params: 1,
+            ..row(.Some("$$Cell"), "new", [Sig.Param(0)], Sig.Param(0))
+        }
+        .CellGet => BuiltinInfo {
+            pure: false,
+            ty_params: 1,
+            ..row(.Some("$$Cell"), "get", [Sig.Param(0)], Sig.Param(0))
+        }
+        .CellSet => BuiltinInfo {
+            pure: false,
+            ty_params: 1,
+            ..row(.Some("$$Cell"), "set", [Sig.Param(0), Sig.Param(0)], Sig.Unit)
+        }
+        .ShowString => row(.Some("$$Show"), "string", [Sig.String], Sig.String)
+        .DebugPrint => BuiltinInfo {
+            pure: false,
+            ..row(.Some("$$Debug"), "print", [Sig.String], Sig.Unit)
+        }
+        .AssertFail => row(.Some("$$Assert"), "fail", [Sig.String, Sig.String], Sig.Never)
+        // Internal builtins of the Array module used only by the Core IR passes. They are not
+        // in `ALL`, so sources cannot call them.
+        .ArrayGetOr => BuiltinInfo {
+            ty_params: 1,
+            ..row(.Some("$$Array"), "get_or", [Sig.Array(Sig.Param(0)), Sig.Int, Sig.Param(0)], Sig.Param(0))
+        }
+        .ArrayLoadUnchecked => BuiltinInfo {
+            ty_params: 1,
+            ..row(.Some("$$Array"), "load_unchecked", [Sig.Array(Sig.Param(0)), Sig.Int], Sig.Param(0))
+        }
+        // The type arguments are the element type `A` and the type of `f`: `Sig` cannot write a
+        // function parameter, so it is a type parameter of this row.
+        .ArrayMapRange => BuiltinInfo {
+            ty_params: 2,
+            ..row(
+                .Some("$$Array"),
+                "map_range",
+                [Sig.Int, Sig.Int, Sig.Param(1)],
+                Sig.Array(Sig.Param(0))
+            )
+        }
+    }
+}
+
+pub fn Builtin.arity(b: Builtin) -> u64 {
+    b.info().params.len()
+}
+
+/// Prelude functions use `None` for `module`.
+pub fn Builtin.lookup(module: Option<str>, name: str) -> Option<Builtin> {
+    for b in Builtin.all() {
+        let i = b.info()
+        if i.module == module && i.name == name {
+            return .Some(b)
+        }
+    }
+    .None
+}
+
+/// Looks up from an `@intrinsic` declaration in the bundled sources. `module` is a module name of
+/// the bundled sources; declarations in the Prelude source ([[emela.core.PRELUDE]]) match rows
+/// whose `module` is `None`.
+pub fn Builtin.lookup_intrinsic(module: str, name: str) -> Option<Builtin> {
+    let m: Option<str> = if module != PRELUDE { .Some(module.clone()) } else { .None }
+    Builtin.lookup(m, name)
+}

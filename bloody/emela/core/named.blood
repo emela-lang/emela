@@ -1,0 +1,66 @@
+/// Reordering named arguments.
+///
+/// IR arguments are in positional order, but evaluation follows written order. When the two
+/// differ, arguments that may have side effects are bound with `let` in written order, and the
+/// variables are then passed in positional order.
+namespace emela.core.named
+
+/// Calls `build` with arguments in positional order, given `(position, expr, type)` triples in
+/// written order, preserving evaluation order.
+///
+/// `build` receives the arguments in positional order (usable for both constructors and calls).
+/// If the callee is an expression, the caller is responsible for evaluating it first.
+pub fn in_written_order(mut module: emela.core.Module, move written: Vec<(u64, emela.core.Expr, emela.core.TypeId)>, build: (move Vec<emela.core.Expr>) -> emela.core.Expr) -> emela.core.Expr {
+    let in_order = true
+    for i in 1..written.len() {
+        if written[i - 1].0 >= written[i].0 {
+            in_order = false
+        }
+    }
+    if in_order {
+        let args: Vec<emela.core.Expr> = []
+        for w in move written {
+            args.push(w.1)
+        }
+        return build(move args)
+    }
+
+    let lets: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let slots: Vec<Option<emela.core.Expr>> = []
+    for _ in 0..written.len() {
+        slots.push(.None)
+    }
+    for w in move written {
+        let (pos, e, ty) = w
+        let arg: emela.core.Expr = if is_atomic(e) {
+            e
+        } else {
+            let l = module.local("arg", ty)
+            lets.push((l, e))
+            .Var(l)
+        }
+        slots[pos] = .Some(arg)
+    }
+    let args: Vec<emela.core.Expr> = []
+    for s in move slots {
+        match move s {
+            .Some(a) => args.push(a)
+            // A position is missing: the positions are not a permutation of `0..n`.
+            .None => assert false
+        }
+    }
+    let body = build(move args)
+    while (try lets.pop()).ok() is .Some(l) {
+        let (var, value) = l
+        body = .Let { var, value, body }
+    }
+    body
+}
+
+/// Evaluating it has no effect, so reordering it is unobservable.
+priv fn is_atomic(e: emela.core.Expr) -> bool {
+    match e {
+        .Lit(_) | .Var(_) | .Fn { .. } | .Lambda { .. } => true
+        _ => false
+    }
+}

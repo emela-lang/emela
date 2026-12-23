@@ -1,0 +1,394 @@
+namespace emela.core.opt.reduce.subst
+
+/// `lhs + rhs`, an operator that is not trivial.
+priv fn add(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    .Binary { op: .Add, ty: .Int, lhs, rhs }
+}
+
+/// A call to a fresh function, which may have an effect or fail.
+priv fn call_fresh(mut m: emela.core.Module) -> emela.core.Expr {
+    let f = m.declare("f", false)
+    .Call { callee: .Direct { f, ty_args: [] }, args: [], fails: false, suspends: false }
+}
+
+priv fn int_lit(n: i32) -> emela.core.Expr { .Lit(.Int(n)) }
+
+/// `uses` counts reads, and a binder is not one: the variable of a `let` is a definition.
+test "use_count_counts_reads_and_not_binders" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let other = m.local("other", emela.core.TypeId.INT)
+    let e = emela.core.build.let_(y, .Var(x), .Tuple([.Var(x), .Var(y)]))
+    // The value and the first element.
+    assert use_count(e, x) == 2
+    // Only the read, not the binder.
+    assert use_count(e, y) == 1
+    assert use_count(e, other) == 0
+}
+
+/// `subst` replaces the reads and leaves the binding alone: locals are unique, so a read is the
+/// only place the replacement can go.
+test "subst_replaces_reads_only" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let e = add(.Var(x), .Var(x))
+    let done = subst(mut m, mut e, x, .Var(y))
+    assert done == Subst { replaced: 2, fresh: 0, deopt: false }
+    assert use_count(e, x) == 0
+    assert use_count(e, y) == 2
+
+    // The binder is not a read, so substituting the bound variable cannot capture the binder.
+    let binder = emela.core.build.let_(x, int_lit(0), .Var(x))
+    let done2 = subst(mut m, mut binder, x, int_lit(1))
+    assert done2.replaced == 1
+    let .Let { var, value, body } = binder else {
+        assert false
+        return
+    }
+    assert var == x
+    assert value == int_lit(0)
+    assert body == int_lit(1)
+}
+
+/// A call is not trivial, whatever the callee is: the expression stays as it was.
+test "a_non_trivial_value_deopts_without_changing_the_expression" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let e: emela.core.Expr = .Var(x)
+    let before = e.clone()
+    let value = call_fresh(mut m)
+    let done = subst(mut m, mut e, x, value)
+    assert done.deopt
+    assert done.replaced == 0
+    assert done.fresh == 0
+    assert e == before
+}
+
+/// A builtin may have an effect, fail or suspend, so it is not a value to copy either.
+test "a_builtin_value_deopts" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let e: emela.core.Expr = .Var(x)
+    let before = e.clone()
+    let value: emela.core.Expr = .Builtin { op: .StringLength, ty_args: [], args: [.Lit(.String("a"))] }
+    let done = subst(mut m, mut e, x, value)
+    assert done.deopt
+    assert e == before
+}
+
+/// A `fail` ends the computation, so it is not trivial and is never moved to a use.
+test "a_fail_value_deopts" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let e: emela.core.Expr = .Var(x)
+    let before = e.clone()
+    let value: emela.core.Expr = .Fail(int_lit(1))
+    let done = subst(mut m, mut e, x, value)
+    assert done.deopt
+    assert e == before
+}
+
+/// Making a lambda allocates only, so it is trivial; copying it would duplicate its binder, which
+/// `subst` refuses: `freshen` is the copying mechanism.
+test "a_lambda_value_that_binds_a_local_deopts" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let p = m.local("p", emela.core.TypeId.INT)
+    let ty = m.fn_type([], emela.core.TypeId.INT)
+    let e: emela.core.Expr = .Var(x)
+    let before = e.clone()
+    let value: emela.core.Expr = .Lambda { params: [p], ty, body: int_lit(1), suspends: false }
+    assert is_trivial(value)
+    let done = subst(mut m, mut e, x, value)
+    assert done.deopt
+    assert e == before
+}
+
+/// No occurrence is not a deopt: the caller decides whether the binding may go.
+test "a_missing_variable_changes_nothing" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let e: emela.core.Expr = .Var(y)
+    let done = subst(mut m, mut e, x, .Lit(.Unit))
+    assert done == Subst {}
+    assert e == emela.core.Expr.Var(y)
+}
+
+/// The boundaries `is_trivial` is trusted for.
+test "is_trivial_boundaries" {
+    let m = emela.core.Module.new()
+    // A call.
+    assert !is_trivial(call_fresh(mut m))
+    // A constructor of a trivial element.
+    let some = m.some_ctor()
+    assert is_trivial(.Ctor { ctor: some, ty_args: [emela.core.TypeId.INT], args: [int_lit(1)] })
+    // A division.
+    assert !is_trivial(.Binary { op: .Div, ty: .Int, lhs: int_lit(1), rhs: int_lit(0) })
+    // A lambda.
+    let ty = m.fn_type([], emela.core.TypeId.INT)
+    assert is_trivial(.Lambda { params: [], ty, body: int_lit(1), suspends: false })
+    // A field of a trivial base.
+    let base = m.local("x", emela.core.TypeId.INT)
+    assert is_trivial(.Field { base: .Var(base), ctor: some, index: 0 })
+    // A concatenation of literals.
+    assert is_trivial(.Concat([.Lit("a"), .Lit("b")]))
+    // A concatenation with a value.
+    assert !is_trivial(.Concat([.Lit("a"), .Value(.Var(base), emela.core.TypeId.INT)]))
+}
+
+/// `size` counts expression nodes: a leaf is one, and each operand adds its own tree.
+test "size_counts_nodes" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    assert size(int_lit(1)) == 1
+    assert size(add(.Var(x), int_lit(1))) == 3
+    // The binding, its value and the body.
+    assert size(emela.core.build.let_(x, int_lit(1), .Var(x))) == 3
+}
+
+/// A rewrite that removes a node makes the size smaller, which is what the non-increase assertions
+/// rely on.
+test "a_rewrite_that_removes_a_node_decreases_the_size" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    // `let x = 1 in x + 2`, and the body alone after ζ removes the binding.
+    let e = emela.core.build.let_(x, int_lit(1), add(.Var(x), int_lit(2)))
+    let before = size(e)
+    let .Let { body, .. } = e else {
+        assert false
+        return
+    }
+    assert size(body) < before
+}
+
+/// A body with every binder form the Core IR has: a `let`, a lambda parameter, a loop variable
+/// and a `match` pattern bind, nested so that all of them are in scope where they are read.
+priv fn body_with_every_binder(mut m: emela.core.Module) -> (Vec<emela.core.Local>, emela.core.Expr) {
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let int_fn = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let h = m.local("h", int_fn)
+    let p = m.local("p", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let some = m.some_ctor()
+    let none = m.none_ctor()
+
+    // `let h = |p| p + x in h(y)`
+    let some_arm = emela.core.Arm {
+        pat: .Ctor { ctor: some, fields: [.Bind(y)] }
+        guard: .None
+        body: emela.core.build.let_(
+            h,
+            .Lambda { params: [p], ty: int_fn, body: add(.Var(p), .Var(x)), suspends: false },
+            .Call { callee: .Indirect(.Var(h)), args: [.Var(y)], fails: false, suspends: false },
+        )
+    }
+    // `loop i = x { i }`
+    let none_arm = emela.core.Arm {
+        pat: .Ctor { ctor: none, fields: [] }
+        guard: .None
+        body: .Loop { vars: [i], inits: [.Var(x)], body: .Var(i) }
+    }
+    let body = emela.core.build.let_(
+        x,
+        int_lit(0),
+        .Match { scrutinee: .Ctor { ctor: some, ty_args: [emela.core.TypeId.INT], args: [.Var(x)] }, arms: [some_arm, none_arm] },
+    )
+    ([x, y, h, p, i], body)
+}
+
+/// Every local the expression mentions, whether it binds or reads it.
+priv fn mentioned(e: emela.core.Expr) -> Set<emela.core.Local> {
+    let locals: Vec<emela.core.Local> = []
+    collect_mentioned(e, mut locals)
+    let set: Set<emela.core.Local> = Set.new()
+    for l in locals {
+        let _ = set.insert(l)
+    }
+    set
+}
+
+/// The locals the expression binds.
+priv fn binders_of(e: emela.core.Expr) -> Vec<emela.core.Local> {
+    let locals: Vec<emela.core.Local> = []
+    collect_binders_in(e, mut locals)
+    locals
+}
+
+priv fn push_binders(e: emela.core.Expr, mut locals: Vec<emela.core.Local>) {
+    match e {
+        .Let { var, .. } => locals.push(var)
+        .Lambda { params, .. } => {
+            for p in params {
+                locals.push(p)
+            }
+        }
+        .Loop { vars, .. } => {
+            for v in vars {
+                locals.push(v)
+            }
+        }
+        .With { binds, .. } => {
+            for b in binds {
+                locals.push(b.var)
+            }
+        }
+        .Match { arms, .. } | .Escape { arms, .. } => {
+            for arm in arms {
+                collect_pat_mentioned(arm.pat, mut locals)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn collect_binders_in(e: emela.core.Expr, mut locals: Vec<emela.core.Local>) {
+    push_binders(e, mut locals)
+    e.for_each_child { c => collect_binders_in_child(c, mut locals) }
+}
+
+priv fn collect_binders_in_child(e: emela.core.Expr, mut locals: Vec<emela.core.Local>) {
+    collect_binders_in(e, mut locals)
+}
+
+priv fn collect_mentioned(e: emela.core.Expr, mut locals: Vec<emela.core.Local>) {
+    if e is .Var(l) {
+        locals.push(l)
+    }
+    push_binders(e, mut locals)
+    e.for_each_child { c => collect_mentioned_child(c, mut locals) }
+}
+
+priv fn collect_mentioned_child(e: emela.core.Expr, mut locals: Vec<emela.core.Local>) {
+    collect_mentioned(e, mut locals)
+}
+
+priv fn collect_pat_mentioned(p: emela.core.Pat, mut locals: Vec<emela.core.Local>) {
+    match p {
+        .Bind(l) => locals.push(l)
+        .Ctor { fields, .. } => {
+            for f in fields {
+                collect_pat_mentioned(f, mut locals)
+            }
+        }
+        .Tuple(ps) => {
+            for x in ps {
+                collect_pat_mentioned(x, mut locals)
+            }
+        }
+        .List { elems, rest } => {
+            for x in elems {
+                collect_pat_mentioned(x, mut locals)
+            }
+            if rest is .Some(r) {
+                collect_pat_mentioned(r, mut locals)
+            }
+        }
+        .Wild | .Lit(_) => {}
+    }
+}
+
+/// Every binder gets its own fresh local, and every read of it is renamed.
+test "freshen_gives_every_binder_a_distinct_local" {
+    let m = emela.core.Module.new()
+    let (old, body) = body_with_every_binder(mut m)
+    let fresh_count = freshen(mut m, mut body)
+    // One fresh local per binder.
+    assert fresh_count == old.len().to_u32()
+
+    let new = binders_of(body)
+    assert new.len() == old.len()
+    let distinct: Set<emela.core.Local> = Set.new()
+    for l in new {
+        let _ = distinct.insert(l)
+    }
+    // The fresh binders are distinct.
+    assert distinct.len() == new.len()
+    // No binder kept its old local.
+    for l in new {
+        assert !old.contains(l)
+    }
+    // No read still mentions an old local.
+    let seen = mentioned(body)
+    for l in old {
+        assert !seen.contains(l)
+    }
+}
+
+/// Each read of a binder follows its renamed binder: the loop body still reads its loop again.
+test "freshen_renames_reads_with_their_binder" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let body: emela.core.Expr = .Loop { vars: [x], inits: [int_lit(0)], body: add(.Var(x), int_lit(1)) }
+    assert freshen(mut m, mut body) == 1
+    let .Loop { vars, body: inner, .. } = body else {
+        assert false
+        return
+    }
+    assert vars[0] != x
+    assert use_count(inner, vars[0]) == 1
+    assert use_count(inner, x) == 0
+}
+
+/// Two copies of the same body share no binder, so neither can rebind the other's reads.
+test "two_freshenings_share_no_binder" {
+    let m = emela.core.Module.new()
+    let (old, body) = body_with_every_binder(mut m)
+    let first = body.clone()
+    let second = body
+    let _ = freshen(mut m, mut first)
+    let _ = freshen(mut m, mut second)
+    let first_locals = mentioned(first)
+    let second_locals = mentioned(second)
+    for l in first_locals.items_view() {
+        assert !second_locals.contains(l)
+    }
+    for l in old {
+        assert !first_locals.contains(l) && !second_locals.contains(l)
+    }
+}
+
+/// A freshened body is still well typed, so the copy may be placed in a module.
+test "a_freshened_body_is_well_typed" {
+    let m = emela.core.Module.new()
+    let (_, body) = body_with_every_binder(mut m)
+    let _ = freshen(mut m, mut body)
+    let g = m.declare("g", false)
+    m.define(g, [], emela.core.TypeId.INT, move body)
+    assert emela.core.verify(m) is .Ok(_)
+}
+
+/// `rename` renames reads only; a binder and an unlisted local are left alone.
+test "rename_renames_reads_and_leaves_binders_alone" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let z = m.local("z", emela.core.TypeId.INT)
+    let w = m.local("w", emela.core.TypeId.INT)
+    let e = emela.core.build.let_(x, .Var(y), .Var(x))
+    let map: Map<emela.core.Local, emela.core.Local> = Map.new()
+    map.insert(x, z)
+    map.insert(y, w)
+    rename(mut e, map)
+    let .Let { var, value, body } = e else {
+        assert false
+        return
+    }
+    // The binder is not a read.
+    assert var == x
+    assert value == emela.core.Expr.Var(w)
+    assert body == emela.core.Expr.Var(z)
+}
+
+/// `fresh_like` copies the hint and the type of the original local.
+test "fresh_like_copies_hint_and_type" {
+    let m = emela.core.Module.new()
+    let old = m.local("value", emela.core.TypeId.INT)
+    let new = fresh_like(mut m, old)
+    assert new != old
+    assert m.locals[new.index()].hint == "value"
+    assert m.locals[new.index()].ty == emela.core.TypeId.INT
+}

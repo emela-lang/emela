@@ -1,0 +1,158 @@
+namespace emela.core.opt.analysis.uses
+
+/// A function with an empty parameter list and `body`.
+priv fn function(mut m: emela.core.Module, name: str, move body: emela.core.Expr) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    m.define(f, [], emela.core.TypeId.UNIT, move body)
+    f
+}
+
+/// `a + b` on Int.
+priv fn add(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    .Binary { op: .Add, ty: .Int, lhs, rhs }
+}
+
+priv fn int_lit(n: i32) -> emela.core.Expr { .Lit(.Int(n)) }
+
+/// A let-bound local read twice is counted twice, and the read of the value is not a use of the
+/// bound local.
+test "a_let_bound_local_read_twice_is_counted_twice" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Let { var: x, value: int_lit(1), body: add(.Var(x), .Var(x)) })
+    let counts = of_function(m, f)
+    assert counts.lookup(x) == .Some(2)
+    assert of_expr(m.functions[f.index()].body, x) == 2
+}
+
+/// The shared analysis API reports the same counts as the concrete functions and carries the
+/// stable analysis id.
+test "the_analysis_api_reports_the_concrete_counts" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Let { var: x, value: int_lit(1), body: add(.Var(x), .Var(x)) })
+    let .Known(counts) = analyze(m) else {
+        // A use count is always known.
+        assert false
+        return
+    }
+    assert counts.lookup(x) == .Some(2)
+    let per_function = of_module(m).lookup(f) ?? Map.new()
+    assert per_function.lookup(x) == .Some(2)
+    assert Uses.ID == emela.core.opt.analysis.AnalysisId.Uses
+}
+
+/// A lambda parameter is read in the lambda's body; the parameter itself is a binder.
+test "a_lambda_parameter_read_once_is_counted_once" {
+    let m = emela.core.Module.new()
+    let p = m.local("p", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let lambda = m.local("lambda", ty)
+    let f = function(mut m, "f", .Let {
+        var: lambda
+        value: .Lambda { params: [p], ty, body: add(.Var(p), int_lit(1)), suspends: false }
+        body: .Var(lambda)
+    })
+    let counts = of_function(m, f)
+    assert counts.lookup(p) == .Some(1)
+    assert counts.lookup(lambda) == .Some(1)
+}
+
+/// A loop variable is read in the body and in `recur`; the declaration in `vars` is not a read.
+test "a_loop_variable_is_counted_in_the_body_and_in_recur" {
+    let m = emela.core.Module.new()
+    let i = m.local("i", emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Loop { vars: [i], inits: [int_lit(0)], body: add(.Var(i), .Recur([.Var(i)])) })
+    let counts = of_function(m, f)
+    assert counts.lookup(i) == .Some(2)
+}
+
+/// A pattern binding is not a read, but a read of the bound local in the arm's body is.
+test "a_pattern_binding_read_once_is_counted_once" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Match {
+        scrutinee: int_lit(1)
+        arms: [emela.core.Arm { pat: .Bind(x), guard: .None, body: .Var(x) }]
+    })
+    let counts = of_function(m, f)
+    assert counts.lookup(x) == .Some(1)
+}
+
+/// A `with` release body may read a local bound outside the `with`, and the `with` variable is
+/// itself a binder.
+test "a_with_release_counts_a_read_of_an_outer_local" {
+    let m = emela.core.Module.new()
+    let outer = m.local("outer", emela.core.TypeId.INT)
+    let handler = m.local("handler", emela.core.TypeId.UNIT)
+    let f = function(mut m, "f", .With {
+        binds: [emela.core.WithBind.managed(handler, .Lit(.Unit), "h", .Var(outer))]
+        body: .Var(handler)
+    })
+    let counts = of_function(m, f)
+    assert counts.lookup(outer) == .Some(1)
+    assert counts.lookup(handler) == .Some(1)
+}
+
+/// A local that is bound and never read has no entry, which means zero.
+test "a_dead_local_has_count_zero" {
+    let m = emela.core.Module.new()
+    let dead = m.local("dead", emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Let { var: dead, value: int_lit(1), body: .Lit(.Unit) })
+    let counts = of_function(m, f)
+    assert counts.lookup(dead) == .None
+    assert (counts.lookup(dead) ?? 0) == 0
+    assert of_expr(m.functions[f.index()].body, dead) == 0
+}
+
+/// Locals are unique, so a binder of the same name in another function is another key.
+test "the_same_binder_name_in_two_functions_stays_separate" {
+    let m = emela.core.Module.new()
+    let x1 = m.local("x", emela.core.TypeId.INT)
+    let x2 = m.local("x", emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Let { var: x1, value: int_lit(1), body: .Var(x1) })
+    let g = function(mut m, "g", .Let { var: x2, value: int_lit(2), body: add(.Var(x2), .Var(x2)) })
+    let all = of_module(m)
+    let fc = all.lookup(f) ?? Map.new()
+    let gc = all.lookup(g) ?? Map.new()
+    assert all.contains(f) && all.contains(g)
+    assert fc.lookup(x1) == .Some(1)
+    assert fc.lookup(x2) == .None
+    assert gc.lookup(x2) == .Some(2)
+    assert gc.lookup(x1) == .None
+}
+
+/// Every child is walked, including a lambda body, an assert operand and a string part. This
+/// guards the walk against missing one expression variant.
+test "a_read_in_every_child_position_is_counted" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Tuple([
+        .Var(x),
+        .Lambda { params: [], ty, body: .Var(x), suspends: false },
+        emela.core.Assert.bool(.Var(x), "x"),
+        .Concat([.Lit("x="), .Value(.Var(x), emela.core.TypeId.INT)]),
+        .Unary { op: .Not, ty: .Bool, operand: .Var(x) },
+        .Call { callee: .Indirect(.Var(x)), args: [], fails: false, suspends: false },
+    ]))
+    let counts = of_function(m, f)
+    assert counts.lookup(x) == .Some(6)
+}
+
+/// A hand-built release and a `Pat` binding are not `Expr.Var`, so no variant of the walk treats
+/// a binder as a read.
+test "a_binder_is_not_a_read_in_any_position" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let bind = emela.core.WithBind {
+        var: y
+        value: .Lit(.Unit)
+        release: .Some(emela.core.Release { handler: "h", body: .Lit(.Unit), mark: true })
+    }
+    let f = function(mut m, "f", .With { binds: [bind], body: .Var(x) })
+    let counts = of_function(m, f)
+    assert counts.lookup(x) == .Some(1)
+    assert counts.lookup(y) == .None
+}

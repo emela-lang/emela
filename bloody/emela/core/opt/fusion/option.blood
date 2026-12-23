@@ -1,0 +1,248 @@
+/// Option fusion laws: `Option.or` with `Array.get`, and a match on `Array.get`.
+///
+/// `Option.or(Array.get(a, i), d)` becomes the internal `ArrayGetOr(a, i, d)`, and
+/// `match Array.get(a, i) { Some(x) -> …; None -> … }` becomes a bounds test with
+/// `ArrayLoadUnchecked`. Both remove the `Some` allocation, which is most of some programs'
+/// allocations, and keep the evaluation order and every failure, effect and drop point.
+///
+/// Both produce the element, so the element type must have a representation. The passes run
+/// before monomorphisation, which is what makes the check read a type parameter as open: it may
+/// be instantiated with `()`, and a value without representation has no destination in the Flow
+/// IR. A type parameter therefore deopts (see `has_repr`).
+///
+/// These are the bodies of the registry entries `LawId.OptionOr` and `LawId.ArrayGetMatch`; the
+/// registry's flags, order and budget are in [[emela.core.opt.fusion]], and the contract text of
+/// each law is beside its entry in [[emela.core.opt.fusion.law]].
+namespace emela.core.opt.fusion.option
+
+/// Rewrites `Option.or(Array.get(a, i), d)` to `ArrayGetOr(a, i, d)`.
+///
+/// Preconditions: the callee is the bundled core `Option.or` (`CoreFn.OptionOr`), the call
+/// neither fails nor suspends, its one type argument is the element type of the `Array.get`, and
+/// that type is known to have a representation (`has_repr`).
+/// Postconditions: the value is the element at `i`, or `d`; each of `a`, `i`, `d` is evaluated
+/// once, in that order. `d` is evaluated even when `i` is in range, as before.
+/// Preserves: evaluation order, failures and effects of the arguments, and drop points. The
+/// `Some` the original call made is not observable.
+/// Deopt: a call that is not this shape (an indirect call, a user's `or`, another element type,
+/// an element type that may have no representation, a failing or suspending callee) is left
+/// alone.
+/// Measures: `matmul`, `fannkuch` and `spectral` (the `Option.or` part of their `Some`
+/// allocations).
+pub fn option_or(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let changed: u32 = 0
+    emela.core.opt.each_body(mut m) { m, e => rewrite_option_or(mut m, mut e, core_fns, mut changed) }
+    emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { option_or: changed } }
+}
+
+/// Rewrites `match Array.get(a, i) { Some(x) -> …; None -> … }` to a bounds test and a load.
+///
+/// Preconditions: the scrutinee is a direct `Array.get(a, i)`; the arms are exactly one
+/// `Some(x)` or `Some(_)` and one `None`, in either order, with no guards; the element type is
+/// known to have a representation (`has_repr`).
+/// Postconditions: `a` and `i` are evaluated once each, in that order, before the test; the
+/// `Some` arm's body sees the element, and the `None` arm's body runs when `i < 0` or
+/// `i >= Array.size(a)`. The `Some` wrapper is not made.
+/// Preserves: evaluation order, failures and effects of the scrutinee and both bodies, and drop
+/// points.
+/// Deopt: a `match` on a `let`-bound scrutinee (`let t = Array.get(..); match t`) is not fused
+/// yet; neither is any other pattern shape, a guarded arm, or an element type that may have no
+/// representation.
+/// Measures: `matmul` (its `match Array.get` is most of its `Some` allocations).
+///
+/// `core_fns` is unused: the scrutinee is recognised by its builtin.
+pub fn array_get_match(mut m: emela.core.Module, _core_fns: emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun {
+    let changed: u32 = 0
+    emela.core.opt.each_body(mut m) { m, e => rewrite_array_get_match(mut m, mut e, mut changed) }
+    emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { array_get_match: changed } }
+}
+
+priv fn rewrite_option_or(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    if fuse_option_or(m, e, core_fns) is .Some(fused) {
+        e = fused
+        changed += 1
+    }
+    // Recurse into the replacement too, so an argument that holds another match is fused on the
+    // same run and a second run changes nothing.
+    e.for_each_child_mut { c => rewrite_option_or_child(mut m, mut c, core_fns, mut changed) }
+}
+
+priv fn rewrite_option_or_child(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    rewrite_option_or(mut m, mut e, core_fns, mut changed)
+}
+
+priv fn fuse_option_or(m: emela.core.Module, e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> Option<emela.core.Expr> {
+    let .Call { callee: .Direct { f, ty_args }, args, fails: false, suspends: false } = e else {
+        return .None
+    }
+    if !(core_fns.get(f) is .Some(.OptionOr)) || ty_args.len() != 1 || args.len() != 2 {
+        return .None
+    }
+    let .Builtin { op: .ArrayGet, ty_args: get_ty_args, args: get_args } = args[0] else {
+        return .None
+    }
+    if get_ty_args.len() != 1 || get_ty_args[0] != ty_args[0] || get_args.len() != 2 {
+        return .None
+    }
+    let elem = ty_args[0]
+    if !has_repr(m, elem) {
+        return .None
+    }
+    .Some(.Builtin { op: .ArrayGetOr, ty_args: [elem], args: [get_args[0].clone(), get_args[1].clone(), args[1].clone()] })
+}
+
+/// Whether a value of `ty` has a representation, from what a pass can know before
+/// monomorphisation.
+///
+/// The passes run before monomorphisation, so a type parameter is still open: the instantiation
+/// may be `()`, which has no representation. `ArrayGetOr` and `ArrayLoadUnchecked` produce the
+/// element, and a value without representation has no destination in the Flow IR; the backends
+/// reject them (or would have to drop the read). A type parameter therefore counts as having no
+/// representation, whatever it is instantiated with later.
+///
+/// The other types without representation are those a value cannot have: `()` and `Never`.
+priv fn has_repr(m: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    !(m.ty(ty) is .Unit | .Never | .Param(_))
+}
+
+priv fn rewrite_array_get_match(mut m: emela.core.Module, mut e: emela.core.Expr, mut changed: u32) {
+    if fuse_array_get_match(mut m, mut e) {
+        changed += 1
+    }
+    e.for_each_child_mut { c => rewrite_array_get_match_child(mut m, mut c, mut changed) }
+}
+
+priv fn rewrite_array_get_match_child(mut m: emela.core.Module, mut e: emela.core.Expr, mut changed: u32) {
+    rewrite_array_get_match(mut m, mut e, mut changed)
+}
+
+/// What the check of the `match` shape found: the element type, the indices of the `Some` and
+/// `None` arms and the local the `Some` field binds.
+@derive(Copy)
+priv struct MatchShape {
+    elem: emela.core.TypeId
+    some_index: u64
+    none_index: u64
+    binding: Option<emela.core.Local>
+}
+
+/// The `match` shape of `e`, if it is one (the checks of `fuse_array_get_match` in Rust, before
+/// the expression is taken apart).
+priv fn array_get_match_shape(m: emela.core.Module, e: emela.core.Expr) -> Option<MatchShape> {
+    let .Match { scrutinee, arms } = e else {
+        return .None
+    }
+    if arms.len() != 2 {
+        return .None
+    }
+    let .Builtin { op: .ArrayGet, ty_args, args } = scrutinee else {
+        return .None
+    }
+    if ty_args.len() != 1 || args.len() != 2 {
+        return .None
+    }
+    let elem = ty_args[0]
+    if !has_repr(m, elem) {
+        return .None
+    }
+    let .Some(option) = m.option else {
+        return .None
+    }
+    let .Some((some_index, none_index, binding)) = option_arms(arms, option) else {
+        return .None
+    }
+    .Some(MatchShape { elem, some_index, none_index, binding })
+}
+
+/// Rewrites `e` if it is the `match` shape, and returns whether it did.
+priv fn fuse_array_get_match(mut m: emela.core.Module, mut e: emela.core.Expr) -> bool {
+    let .Some(shape) = array_get_match_shape(m, e) else {
+        return false
+    }
+    let elem = shape.elem
+
+    // The checked shape is still there: take it apart and build the replacement.
+    let old = e.take()
+    let .Match { scrutinee, arms } = move old else {
+        assert false
+        return false
+    }
+    let .Builtin { args, .. } = move scrutinee else {
+        assert false
+        return false
+    }
+    let a = args[0].take()
+    let i = args[1].take()
+    let some_body = arms[shape.some_index].body.take()
+    let none_body = arms[shape.none_index].body.take()
+
+    let array_ty = m.intern(.Array(elem))
+    let a_local = m.local("a", array_ty)
+    let i_local = m.local("i", emela.core.TypeId.INT)
+    let x_local = match shape.binding {
+        .Some(l) => l
+        .None => m.local("x", elem)
+    }
+
+    let in_range: emela.core.Expr = .Binary {
+        op: .And
+        ty: .Bool
+        lhs: .Binary { op: .Ge, ty: .Int, lhs: .Var(i_local), rhs: .Lit(.Int(0)) }
+        rhs: .Binary {
+            op: .Lt
+            ty: .Int
+            lhs: .Var(i_local)
+            rhs: .Builtin { op: .ArraySize, ty_args: [elem], args: [.Var(a_local)] }
+        }
+    }
+    let load: emela.core.Expr = .Builtin { op: .ArrayLoadUnchecked, ty_args: [elem], args: [.Var(a_local), .Var(i_local)] }
+    let then: emela.core.Expr = .Let { var: x_local, value: load, body: some_body }
+    let if_: emela.core.Expr = .If { cond: in_range, then, else_: none_body }
+    e = .Let { var: a_local, value: a, body: .Let { var: i_local, value: i, body: if_ } }
+    true
+}
+
+/// The indices of the `Some` and `None` arms and the local the `Some` field binds (`.None` for
+/// `Some(_)`), or `.None` if the two patterns are not exactly one of each, unguarded.
+priv fn option_arms(arms: Vec<emela.core.Arm>, option: emela.core.EnumId) -> Option<(u64, u64, Option<emela.core.Local>)> {
+    let some: Option<(u64, Option<emela.core.Local>)> = .None
+    let none: Option<u64> = .None
+    let index: u64 = 0
+    for arm in arms {
+        if arm.guard.is_some() {
+            return .None
+        }
+        let .Ctor { ctor, fields } = arm.pat else {
+            return .None
+        }
+        if ctor.enum_id != option {
+            return .None
+        }
+        if ctor.variant == emela.core.OPTION_SOME && fields.len() == 1 {
+            let binding: Option<emela.core.Local> = match fields[0] {
+                .Bind(l) => .Some(l)
+                .Wild => .None
+                _ => return .None
+            }
+            if some.is_some() {
+                return .None
+            }
+            some = .Some((index, binding))
+        } else if ctor.variant == emela.core.OPTION_NONE && fields.is_empty() {
+            if none.is_some() {
+                return .None
+            }
+            none = .Some(index)
+        } else {
+            return .None
+        }
+        index += 1
+    }
+    let .Some((some_index, binding)) = some else {
+        return .None
+    }
+    let .Some(none_index) = none else {
+        return .None
+    }
+    .Some((some_index, none_index, binding))
+}

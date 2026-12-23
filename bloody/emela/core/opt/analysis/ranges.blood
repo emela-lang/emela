@@ -1,0 +1,1339 @@
+/// Ranges of integer locals, including induction variables.
+///
+/// # Contract
+///
+/// ```text
+/// Analysis ID: AnalysisId::Ranges
+/// Domain / lattice: an inclusive integer interval over the values of one local, with a bottom
+///                   and a top. `Bottom` has no value (an unreachable point); `Top` has every
+///                   value and is the element a consumer must treat as "no answer". The order is
+///                   Bottom <= every interval; [lo, hi] <= [lo', hi'] iff lo' <= lo and hi <= hi';
+///                   every interval <= Top. The join is the hull (the smallest interval that
+///                   contains both operands), and Top is absorbing. The meet is the intersection,
+///                   and Bottom is absorbing.
+/// Transfer: a literal gives a point; `Add`, `Sub`, `Mul`, `Div` and `Rem` are evaluated on the
+///           bounds exactly and kept only when the exact result is within the width of `Int`
+///           (32-bit) or `Int64` (64-bit); an operation whose result may wrap, or may divide by
+///           zero, gives Top. Comparisons give the Bool interval [0, 1]. A construct the analysis
+///           does not model gives Top.
+/// Soundness: a bounded interval contains every value the local can hold at that point, under the
+///            two's-complement wrap of `Int` and `Int64` and the defects of division. A narrowing
+///            is only made when the bounds prove it.
+/// Deopt (unknown): a construct outside the transfer gives `Interval.Top`, and a consumer treats a
+///                  Top local exactly like `Fact.Unknown`: it keeps the bounds check or the
+///                  branch it wanted to remove, and never assumes an index is in bounds.
+/// Consumers: bounds-check elimination (A11/PR-040), induction variables and loop unswitching.
+/// ```
+///
+/// # Domain
+///
+/// An [[emela.core.opt.analysis.ranges.Interval]] is one of three things:
+///
+/// - `Interval.Bottom`: the empty set. It is the value of an expression that never produces one
+///   (`fail`, a `match` with no arms, an `if` whose condition has no value). A join with Bottom
+///   is the other operand.
+/// - `Interval.Range { lo, hi }`: the set `{ lo, ..., hi }`, inclusive, with `lo <= hi`.
+/// - `Interval.Top`: every value of the local's type. Top means the analysis could not bound
+///   the local; it is not the full interval of a type written as `Range`, because consumers need
+///   one element to deopt on.
+///
+/// The order (`Interval.partial_cmp`) is the usual interval order:
+///
+/// ```text
+/// Bottom <= [lo, hi] <= Top
+/// [lo, hi] <= [lo', hi']  iff  lo' <= lo and hi <= hi'
+/// ```
+///
+/// Two bounded intervals that overlap but are not nested are incomparable. The join
+/// (`Interval.join`) is the hull, not the intersection: the analysis over-approximates, and a
+/// value from either path is a value of the joined local. The meet (`Interval.meet`) is the
+/// intersection, used only to narrow a local with a condition that is known to hold on one branch.
+///
+/// # Transfer
+///
+/// `of_expr` walks one expression with an [[emela.core.opt.analysis.ranges.Env]] of the locals
+/// bound so far and returns the interval of the expression's value. The transfer is:
+///
+/// - `Lit(Int(n))`, `Lit(Int64(n))`: the point `[n, n]`. `Lit(Bool(b))` is `[b, b]` (Bool is 0 or
+///   1). Float, String and Unit are Top: no consumer asks for their range.
+/// - `Var(x)`: the binding of `x` in the environment, or Top when `x` is unbound (a parameter or a
+///   local the walk did not reach).
+/// - `Add`, `Sub`, `Mul`: the bounds are combined exactly. The result is kept only when every
+///   value of the exact result fits the operation's width (`Int`: 32-bit, `Int64`: 64-bit). If
+///   the result may wrap, the answer is Top: the analysis never reports a wrapped interval,
+///   because a wrap makes the result jump to the other end of the type and no smaller interval
+///   describes it.
+/// - `Div`, `Rem`: Top when the divisor interval contains 0 (the operation is then a defect) or
+///   when the result may not fit the width (`Int::MIN / -1` wraps). A quotient is bounded by the
+///   four corner quotients; a remainder is bounded by `max(|divisor|) - 1` with the sign of the
+///   dividend, which is a sound bound for a divisor range wider than one value.
+/// - `Neg`: `[-hi, -lo]`, or Top when the result may not fit the width (`-Int::MIN` spells
+///   `Int::MIN` again through the wrap, but the analysis does not claim a bound it cannot prove).
+/// - Comparisons (`Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`): the Bool interval `[0, 1]`.
+/// - `If`: both branches are transferred in environments narrowed by the condition, and their
+///   results and environments are joined. `Match` and `Escape` join their arms the same way.
+/// - `Let`: the value's interval is bound to the local and the body is transferred; a local bound
+///   to a literal or to another local therefore keeps that range.
+/// - `Loop`: see below.
+/// - `Recur`: the value of a back edge is not a value of the loop expression; it is Bottom. The
+///   arguments are still transferred, so their ranges are recorded.
+/// - Every other construct: its children are transferred (so their ranges are recorded) and the
+///   result is Top. A `fail` is Bottom, because it produces no value.
+///
+/// # Loops
+///
+/// `Expr.Loop { vars, inits, body }` binds `vars` to `inits` and evaluates `body`; a `Recur` in
+/// tail position starts the next iteration with its arguments bound to `vars`. The analysis starts
+/// from the intervals of the `inits` and joins, for each variable, the interval of every `Recur`
+/// argument computed in the current environment. The environment of a round is a superset of the
+/// one before it, so the sequence is monotone. A loop runs at most `LOOP_ROUNDS` rounds before
+/// it must have reached a fixed point; a variable that is still growing then is widened to Top and
+/// recorded as Top, and one more round gives the result. The cap makes the analysis terminate on a
+/// loop whose counter has no provable bound (`i = i + 1` with no guard); the deopt is Top, never a
+/// wrong interval.
+///
+/// An `If` in the loop body narrows its branches with the condition, using the bound the condition
+/// gives (for example `i < hi` with `hi` known narrows the then-branch to `i <= hi - 1`). That is
+/// what lets a bounded loop reach a fixed point in a few rounds instead of widening.
+///
+/// # Induction variables
+///
+/// `inductions` reports at most one [[emela.core.opt.analysis.ranges.Induction]] per loop variable
+/// when every one of its `Recur` arguments is `Var(x) + const` (or `const + Var(x)`, or
+/// `Var(x) - const`) with the same constant, and its initial interval is a point. `iterations` is
+/// `Some(n)` only when the loop body is a `let*`-wrapped `if` whose continuation condition compares
+/// the variable with a point bound that does not depend on the loop, the step is not 0, there is
+/// exactly one `Recur` site, and the counter does not wrap before the guard fails. Otherwise
+/// `iterations` is `None` and only the step is promised. A variable whose initial interval is not a
+/// point or whose step is not constant gets no entry, so a consumer treats it as Top.
+///
+/// A loop nested in another is evaluated once per round of the enclosing loop's fixed point. Each
+/// evaluation replaces the entries of its variables, so the entry that remains is the one from the
+/// last (settled) round. The earlier rounds are narrower than any value the program can reach;
+/// they are not published. If the settled round cannot prove an entry, the variable has none.
+///
+/// # Status
+///
+/// B5/PR-024 implements the interval domain, the wrap-aware transfer, the loop fixed point and the
+/// induction variables. `analyze` returns `Known` for a well-formed module: the analysis is
+/// total over the IR, and an unknown value is `Interval.Top` inside the result, not
+/// `Fact.Unknown`. A consumer still deopts on Top.
+///
+/// # The Blood port
+///
+/// Blood has no `i128`, which the Rust analysis uses for the bounds so that bound arithmetic is
+/// exact before it is narrowed to a width. Here a bound is an `i64`, and the arithmetic is checked:
+///
+/// - A stored bound always fits an `i64`. Every interval comes from a literal of `Int`, `Int64` or
+///   `Bool`, from an arithmetic result already checked against the width of `Int` or `Int64`, or
+///   from a join, meet or clip of such intervals.
+/// - An arithmetic result that overflows `i64` is outside both widths, which is exactly when the
+///   Rust code answers Top, so an overflow answers Top.
+/// - A narrowing bound of `v - 1` or `v + 1` that leaves `i64` is below every lower bound (or
+///   above every upper bound), so the narrowed interval is Bottom, as the Rust clip gives
+///   (`Edge.Empty`).
+/// - An induction step can be `2^63` (`i - Int64.MIN`), one more than an `i64` holds, so a step is
+///   a sign and a magnitude ([[emela.core.opt.analysis.ranges.Step]]), and the trip count is
+///   computed on unsigned magnitudes with the same results as the Rust `i128` code.
+///
+/// The Rust `RecurSite` borrows its arguments from the IR; here it keeps copies. The Rust
+/// `ModuleRanges` and `Ranges` type aliases are the struct
+/// [[emela.core.opt.analysis.ranges.ModuleRanges]] and a plain `Map`. No result depends on the
+/// order of these maps: they are only looked up, joined key by key and compared with an
+/// order-independent equality, and the induction entries are a `Vec` in visiting order.
+namespace emela.core.opt.analysis.ranges
+
+/// How many rounds a loop may take before its unstable variables are widened to Top.
+///
+/// A loop with a provable bound (its guard narrows the counter) reaches a fixed point in a couple
+/// of rounds. A loop without one grows by one each round and would otherwise never stop; after
+/// this many rounds the analysis deopts to Top instead of running for an unbounded time.
+pub const LOOP_ROUNDS: u64 = 16
+
+/// An inclusive integer interval, with a bottom and a top.
+///
+/// See the namespace documentation for the lattice, the order and the join.
+@derive(Copy, Eq, Hash)
+pub enum Interval {
+    /// No value: an unreachable point.
+    Bottom
+    /// The set `{ lo, ..., hi }`, inclusive, with `lo <= hi`.
+    Range { lo: i64, hi: i64 }
+    /// Every value of the local's type: the analysis could not bound it.
+    Top
+}
+
+/// The conservative default: no bound.
+impl std.Default for Interval {
+    fn default() -> Self { Interval.Top }
+}
+
+/// No value.
+pub fn Interval.bottom() -> Interval { .Bottom }
+
+/// Every value.
+pub fn Interval.top() -> Interval { .Top }
+
+/// The interval `[lo, hi]`, or `Interval.Bottom` when `lo > hi` (the set is empty).
+pub fn Interval.range(lo: i64, hi: i64) -> Interval {
+    if lo <= hi { .Range { lo, hi } } else { .Bottom }
+}
+
+/// The point `[v, v]`.
+pub fn Interval.point(v: i64) -> Interval { .Range { lo: v, hi: v } }
+
+/// Whether this is `Interval.Bottom`.
+pub fn Interval.is_bottom(i: Interval) -> bool { i is .Bottom }
+
+/// Whether this is `Interval.Top`.
+pub fn Interval.is_top(i: Interval) -> bool { i is .Top }
+
+/// The smallest value, or `None` when the interval is Top or Bottom.
+pub fn Interval.lo(i: Interval) -> Option<i64> {
+    match i {
+        .Range { lo, .. } => .Some(lo)
+        .Bottom | .Top => .None
+    }
+}
+
+/// The largest value, or `None` when the interval is Top or Bottom.
+pub fn Interval.hi(i: Interval) -> Option<i64> {
+    match i {
+        .Range { hi, .. } => .Some(hi)
+        .Bottom | .Top => .None
+    }
+}
+
+/// The point `v`, if this interval is exactly that point.
+pub fn Interval.as_point(i: Interval) -> Option<i64> {
+    match i {
+        .Range { lo, hi } if lo == hi => .Some(lo)
+        _ => .None
+    }
+}
+
+/// Whether `v` is in the interval. Top contains every value.
+pub fn Interval.contains(i: Interval, v: i64) -> bool {
+    match i {
+        .Bottom => false
+        .Top => true
+        .Range { lo, hi } => lo <= v && v <= hi
+    }
+}
+
+/// The hull: the smallest interval that contains both operands. Top is absorbing and Bottom is
+/// the identity.
+pub fn Interval.join(i: Interval, other: Interval) -> Interval {
+    match (i, other) {
+        (.Top, _) | (_, .Top) => .Top
+        (.Bottom, x) | (x, .Bottom) => x
+        (.Range { lo: a, hi: b }, .Range { lo: c, hi: d }) => Interval.range(std.num.min(a, c), std.num.max(b, d))
+    }
+}
+
+/// The intersection. Bottom is absorbing and Top is the identity.
+pub fn Interval.meet(i: Interval, other: Interval) -> Interval {
+    match (i, other) {
+        (.Bottom, _) | (_, .Bottom) => .Bottom
+        (.Top, x) | (x, .Top) => x
+        (.Range { lo: a, hi: b }, .Range { lo: c, hi: d }) => Interval.range(std.num.max(a, c), std.num.min(b, d))
+    }
+}
+
+/// This interval intersected with `[lo, hi]`.
+priv fn Interval.clip(i: Interval, lo: i64, hi: i64) -> Interval {
+    i.meet(Interval.range(lo, hi))
+}
+
+/// The interval order documented on the namespace. Two overlapping intervals that are not nested
+/// are incomparable, so this is partial, not total (Rust's `PartialOrd`).
+pub fn Interval.partial_cmp(i: Interval, other: Interval) -> Option<Ordering> {
+    match (i, other) {
+        (.Bottom, .Bottom) | (.Top, .Top) => .Some(.Equal)
+        (.Bottom, _) => .Some(.Less)
+        (_, .Bottom) => .Some(.Greater)
+        (.Top, _) => .Some(.Greater)
+        (_, .Top) => .Some(.Less)
+        (.Range { lo: a, hi: b }, .Range { lo: c, hi: d }) => {
+            if a == c && b == d {
+                .Some(.Equal)
+            } else if c <= a && b <= d {
+                .Some(.Less)
+            } else if a <= c && d <= b {
+                .Some(.Greater)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// `i <= other` in the interval order.
+pub fn Interval.le(i: Interval, other: Interval) -> bool {
+    i.partial_cmp(other) is .Some(.Less) | .Some(.Equal)
+}
+
+/// `i < other` in the interval order.
+pub fn Interval.lt(i: Interval, other: Interval) -> bool {
+    i.partial_cmp(other) is .Some(.Less)
+}
+
+/// The width of an integer operation, from its `OpTy`.
+@derive(Copy, Eq)
+priv enum IntWidth {
+    /// `Int`: 32-bit, wrapping.
+    I32
+    /// `Int64`: 64-bit, wrapping.
+    I64
+}
+
+/// The width of an operand type, or `None` for a type whose arithmetic the analysis does not
+/// model (the unsigned types, Float, Bool, String, Structural).
+priv fn IntWidth.of_op(ty: emela.core.OpTy) -> Option<IntWidth> {
+    match ty {
+        .Int => .Some(.I32)
+        .Int64 => .Some(.I64)
+        .UInt8 | .UInt | .UInt64 | .Float | .Bool | .String | .Structural => .None
+    }
+}
+
+/// The width of a local's type, for an induction variable.
+priv fn IntWidth.of_type(ty: emela.core.TypeId) -> Option<IntWidth> {
+    if ty == emela.core.TypeId.INT {
+        .Some(.I32)
+    } else if ty == emela.core.TypeId.INT64 {
+        .Some(.I64)
+    } else {
+        .None
+    }
+}
+
+/// The smallest and largest value of the width.
+priv fn IntWidth.bounds(w: IntWidth) -> (i64, i64) {
+    match w {
+        .I32 => (std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+        .I64 => (std.i64.MIN, std.i64.MAX)
+    }
+}
+
+/// The ranges of the locals of one function.
+///
+/// The map is the hull of the intervals seen at every binding and read of a local, so it over-
+/// approximates the local at any one point. A local that is absent is Top.
+@derive(Eq)
+pub struct FnRanges {
+    /// The range of each local the analysis could bound. An absent local is Top (`Ranges` in
+    /// Rust).
+    pub ranges: Map<emela.core.Local, Interval>
+    /// The induction variables of the loops in the function.
+    pub inductions: Vec<Induction>
+}
+
+/// No range and no induction variable (`FnRanges::default()`).
+pub fn FnRanges.new() -> FnRanges { FnRanges { ranges: Map.new(), inductions: [] } }
+
+/// The range of `local`: Top when the map has no entry.
+pub fn FnRanges.range(r: FnRanges, local: emela.core.Local) -> Interval {
+    r.ranges.lookup(local) ?? Interval.Top
+}
+
+/// The ranges of every function of a module, keyed by function (the Rust type alias
+/// `ModuleRanges` of an `FxHashMap`).
+@derive(Eq)
+pub struct ModuleRanges {
+    pub map: Map<emela.core.FnId, FnRanges>
+}
+
+/// No function (`ModuleRanges::default()`).
+pub fn ModuleRanges.new() -> ModuleRanges { ModuleRanges { map: Map.new() } }
+
+/// The ranges of `f`, if the analysis has them.
+pub fn ModuleRanges.get(r: ModuleRanges, f: emela.core.FnId) -> Option<view FnRanges> from { r } {
+    r.map.get_view(f)
+}
+
+pub fn ModuleRanges.len(r: ModuleRanges) -> u64 { r.map.len() }
+
+pub fn ModuleRanges.is_empty(r: ModuleRanges) -> bool { r.map.len() == 0 }
+
+/// The constant step of an induction variable: an integer in `-2^63 ..= 2^63` (the Rust field is
+/// an `i128`). `i - Int64.MIN` steps by `2^63`, one more than an `i64` holds, so the step is a
+/// sign and a magnitude. Zero is never negative, so equal steps are equal values.
+@derive(Copy, Eq, Hash)
+pub struct Step {
+    /// Whether the step is below zero.
+    pub negative: bool
+    /// The absolute value of the step.
+    pub magnitude: u64
+}
+
+/// The step `v`.
+pub fn Step.of(v: i64) -> Step { Step { negative: v < 0, magnitude: v.unsigned_abs() } }
+
+/// The step with the opposite sign.
+pub fn Step.negated(s: Step) -> Step {
+    Step { negative: !s.negative && s.magnitude != 0, magnitude: s.magnitude }
+}
+
+/// Whether the step is zero.
+pub fn Step.is_zero(s: Step) -> bool { s.magnitude == 0 }
+
+/// `v + s * n`, when it fits an `i64`.
+pub fn Step.advance(s: Step, v: i64, n: u64) -> Option<i64> {
+    let .Some(d) = (try std.u64.checked_mul(s.magnitude, n)).ok() else {
+        return .None
+    }
+    if !s.negative {
+        // `MAX - v` is exact as an unsigned value, since `v <= MAX`.
+        if d > std.i64.wrapping_sub(std.i64.MAX, v).to_u64() {
+            return .None
+        }
+        .Some(std.i64.wrapping_add(v, d.to_i64()))
+    } else {
+        if d > std.i64.wrapping_sub(v, std.i64.MIN).to_u64() {
+            return .None
+        }
+        .Some(std.i64.wrapping_sub(v, d.to_i64()))
+    }
+}
+
+/// A loop counter whose every back edge updates it by the same constant.
+///
+/// See the namespace documentation for when an entry is reported and when `iterations` is `Some`.
+@derive(Copy, Eq)
+pub struct Induction {
+    /// The loop variable.
+    pub var: emela.core.Local
+    /// The interval of the initial value.
+    pub init: Interval
+    /// The constant added on every back edge.
+    pub step: Step
+    /// The number of back edges the loop's guard allows from `init`, when it proves one.
+    ///
+    /// This is exact for an evaluation that reaches the guard on every iteration and ends by
+    /// leaving the loop normally. An evaluation that fails or defects earlier ends the loop
+    /// sooner, so a consumer treats it as the count of a complete loop.
+    pub iterations: Option<u64>
+}
+
+/// The bindings of the locals bound so far.
+///
+/// A local that is not bound is Top. A `Local` is bound at most once in a module, so joining two
+/// branch environments is a union with the hull on a key both sides hold; a local bound on one
+/// side only stays with that side's interval, because it is out of scope after the join.
+@derive(Eq)
+pub struct Env {
+    priv bindings: Map<emela.core.Local, Interval>
+}
+
+/// The empty environment: every local is Top.
+pub fn Env.new() -> Env { Env { bindings: Map.new() } }
+
+/// The interval of `local`, or Top when it is not bound.
+pub fn Env.get(env: Env, local: emela.core.Local) -> Interval {
+    env.bindings.lookup(local) ?? Interval.Top
+}
+
+/// Binds `local` to `interval`.
+pub fn Env.set(mut env: Env, local: emela.core.Local, interval: Interval) {
+    env.bindings.insert(local, interval)
+}
+
+/// Joins another environment into this one: the hull on a key both hold, the other side's
+/// interval on a key only it holds.
+priv fn Env.join_into(mut env: Env, other: Env) {
+    other.bindings.for_each { local, interval =>
+        let joined = match env.bindings.lookup(local) {
+            .Some(mine) => mine.join(interval)
+            .None => interval
+        }
+        env.bindings.insert(local, joined)
+    }
+}
+
+/// The range analysis.
+@derive(Copy)
+pub struct RangesAnalysis {}
+
+/// The identity of the analysis in a cache and in deopt reports.
+pub const RangesAnalysis.ID: emela.core.opt.analysis.AnalysisId = emela.core.opt.analysis.AnalysisId.Ranges
+
+impl emela.core.opt.analysis.Analysis<emela.core.opt.analysis.Fact<ModuleRanges>> for RangesAnalysis {
+    /// The ranges of every function of `m`.
+    ///
+    /// Always `Known`: the walk is total over the IR and an unbounded value is `Interval.Top`
+    /// inside the result. A consumer treats Top and `Fact.Unknown` the same way.
+    fn analyze(a: Self, m: emela.core.Module) -> emela.core.opt.analysis.Fact<ModuleRanges> {
+        analyze(m)
+    }
+}
+
+/// The ranges of `m`.
+pub fn analyze(m: emela.core.Module) -> emela.core.opt.analysis.Fact<ModuleRanges> {
+    let all = ModuleRanges.new()
+    for i in 0..m.functions.len() {
+        let f = emela.core.FnId.from_index(i)
+        if of_function(m, f) is .Known(ranges) {
+            all.map.insert(f, ranges)
+        }
+    }
+    .Known(all)
+}
+
+/// The interval of `e`, evaluated with `env` for the locals it reads.
+///
+/// The walk records nothing: it answers for one expression. Use `of_function` for the ranges of
+/// every local.
+pub fn of_expr(m: emela.core.Module, e: emela.core.Expr, env: Env) -> Interval {
+    let ctx = Ctx.new(env.clone())
+    ctx.transfer(m, e)
+}
+
+/// The ranges of the locals of `f` and its induction variables.
+pub fn of_function(m: emela.core.Module, f: emela.core.FnId) -> emela.core.opt.analysis.Fact<FnRanges> {
+    let ctx = Ctx.new(Env.new())
+    let function = m.functions[f.index()]
+    for param in function.params {
+        ctx.bind(param, Interval.Top)
+    }
+    let _ = ctx.transfer(m, function.body)
+    .Known(FnRanges { ranges: ctx.ranges, inductions: ctx.inductions })
+}
+
+/// The induction variables of the loops of `f`.
+///
+/// `Known` with at most one entry per loop variable, published from the last visit of its loop. A
+/// loop whose step is not constant, or whose initial interval is not a point at that visit,
+/// contributes nothing. See [[emela.core.opt.analysis.ranges.Induction]] for when `iterations` is
+/// `Some`.
+pub fn inductions(m: emela.core.Module, f: emela.core.FnId) -> emela.core.opt.analysis.Fact<Vec<Induction>> {
+    match of_function(m, f) {
+        .Known(ranges) => .Known(ranges.inductions)
+        .Unknown => .Unknown
+    }
+}
+
+/// One `Recur` site of the loop being transferred, with the intervals of its arguments in the
+/// environment of the round.
+priv struct RecurSite {
+    args: Vec<emela.core.Expr>
+    intervals: Vec<Interval>
+}
+
+/// The state of one `of_expr` walk.
+priv struct Ctx {
+    env: Env
+    ranges: Map<emela.core.Local, Interval>
+    inductions: Vec<Induction>
+    /// One frame per enclosing `Loop`; a `Recur` appends to the innermost.
+    recur_stack: Vec<Vec<RecurSite>>
+}
+
+priv fn Ctx.new(move env: Env) -> Ctx {
+    Ctx { env, ranges: Map.new(), inductions: [], recur_stack: [] }
+}
+
+/// Binds `local` and records its range.
+priv fn Ctx.bind(mut c: Ctx, local: emela.core.Local, interval: Interval) {
+    c.env.set(local, interval)
+    c.record(local, interval)
+}
+
+/// Records `interval` as a possible range of `local`. Top adds nothing: the entry would only
+/// say what a missing entry already says.
+priv fn Ctx.record(mut c: Ctx, local: emela.core.Local, interval: Interval) {
+    if interval.is_top() {
+        return
+    }
+    let entry = (c.ranges.lookup(local) ?? Interval.Bottom).join(interval)
+    c.ranges.insert(local, entry)
+}
+
+/// Forgets the range of `local`: it is unknown, not bounded by what was seen.
+priv fn Ctx.deopt(mut c: Ctx, local: emela.core.Local) {
+    c.env.set(local, Interval.Top)
+    c.ranges.insert(local, Interval.Top)
+}
+
+/// The interval of `e` in the current environment, without recording.
+priv fn Ctx.interval(c: Ctx, m: emela.core.Module, e: emela.core.Expr) -> Interval {
+    of_expr(m, e, c.env)
+}
+
+/// The interval of one expression, recording the ranges of the locals it binds and reads.
+priv fn Ctx.transfer(mut c: Ctx, m: emela.core.Module, e: emela.core.Expr) -> Interval {
+    match e {
+        .Lit(lit) => literal(lit)
+        .Var(local) => {
+            let interval = c.env.get(local)
+            c.record(local, interval)
+            interval
+        }
+        .Fn { .. } => Interval.Top
+        .Let { var, value, body } => {
+            let interval = c.transfer(m, value)
+            c.bind(var, interval)
+            c.transfer(m, body)
+        }
+        .If { cond, then, else_ } => c.transfer_if(m, cond, then, else_)
+        .Match { scrutinee, arms } => c.transfer_match(m, scrutinee, arms)
+        .Escape { body, arms } => {
+            let result = c.transfer(m, body)
+            // The error value is not an Int or Int64 the analysis knows.
+            for arm in arms {
+                c.bind_pattern(arm.pat, Interval.Top)
+                if arm.guard is .Some(guard) {
+                    let _ = c.transfer(m, guard)
+                }
+                result = result.join(c.transfer(m, arm.body))
+            }
+            result
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            let l = c.transfer(m, lhs)
+            let r = c.transfer(m, rhs)
+            binary(op, ty, l, r)
+        }
+        .Unary { op, ty, operand } => {
+            let v = c.transfer(m, operand)
+            unary(op, ty, v)
+        }
+        .Lambda { params, body, .. } => {
+            let outer = c.env.clone()
+            for param in params {
+                c.bind(param, Interval.Top)
+            }
+            let _ = c.transfer(m, body)
+            c.env = outer
+            Interval.Top
+        }
+        .Loop { vars, inits, body } => c.transfer_loop(m, vars, inits, body)
+        .Recur(args) => {
+            let intervals: Vec<Interval> = []
+            for a in args {
+                intervals.push(c.transfer(m, a))
+            }
+            if c.recur_stack.len() > 0 {
+                let top = c.recur_stack.len() - 1
+                c.recur_stack[top].push(RecurSite { args: args.clone(), intervals })
+            }
+            // The value of a back edge is not the value of the loop expression.
+            Interval.Bottom
+        }
+        .Fail(inner) => {
+            let _ = c.transfer(m, inner)
+            Interval.Bottom
+        }
+        .With { binds, body } => {
+            for b in binds {
+                let interval = c.transfer(m, b.value)
+                c.bind(b.var, interval)
+                if b.release is .Some(release) {
+                    let _ = c.transfer(m, release.body)
+                }
+            }
+            c.transfer(m, body)
+        }
+        // Every construct the analysis does not model: transfer the children so their ranges
+        // are recorded, and answer Top for the value.
+        _ => {
+            e.for_each_child { child => transfer_child(mut c, m, child) }
+            Interval.Top
+        }
+    }
+}
+
+priv fn transfer_child(mut c: Ctx, m: emela.core.Module, e: emela.core.Expr) {
+    let _ = c.transfer(m, e)
+}
+
+/// `if cond then else_`: narrow both branches by the condition and join their results.
+priv fn Ctx.transfer_if(mut c: Ctx, m: emela.core.Module, cond: emela.core.Expr, then: emela.core.Expr, else_: emela.core.Expr) -> Interval {
+    if c.transfer(m, cond).is_bottom() {
+        return Interval.Bottom
+    }
+    let base = c.env.clone()
+    c.refine(m, cond, true)
+    let then_interval = c.transfer(m, then)
+    let then_env = std.mem.replace(mut c.env, base.clone())
+    c.refine(m, cond, false)
+    let else_interval = c.transfer(m, else_)
+    let else_env = std.mem.replace(mut c.env, base)
+    c.env.join_into(then_env)
+    c.env.join_into(else_env)
+    then_interval.join(else_interval)
+}
+
+/// `match scrutinee { arms }`: bind each arm's pattern and join the arms.
+priv fn Ctx.transfer_match(mut c: Ctx, m: emela.core.Module, scrutinee: emela.core.Expr, arms: [emela.core.Arm]) -> Interval {
+    let scrutinee_interval = c.transfer(m, scrutinee)
+    let base = c.env.clone()
+    let result = Interval.Bottom
+    let arm_envs: Vec<Env> = []
+    for arm in arms {
+        c.env = base.clone()
+        if scrutinee is .Var(local) && literal_point(arm.pat) is .Some(value) {
+            c.env.set(local, Interval.point(value))
+        }
+        c.bind_pattern(arm.pat, scrutinee_interval)
+        if arm.guard is .Some(guard) {
+            let _ = c.transfer(m, guard)
+        }
+        result = result.join(c.transfer(m, arm.body))
+        arm_envs.push(std.mem.replace(mut c.env, base.clone()))
+    }
+    c.env = base
+    for env in arm_envs {
+        c.env.join_into(env)
+    }
+    if arms.len() == 0 {
+        Interval.Bottom
+    } else {
+        result
+    }
+}
+
+/// Binds the locals a pattern binds. A nested field or element is Top: the analysis does not
+/// split a value's interval.
+priv fn Ctx.bind_pattern(mut c: Ctx, pat: emela.core.Pat, interval: Interval) {
+    match pat {
+        .Wild | .Lit(_) => {}
+        .Bind(local) => c.bind(local, interval)
+        .Ctor { fields, .. } | .Tuple(fields) => {
+            for field in fields {
+                c.bind_pattern(field, Interval.Top)
+            }
+        }
+        .List { elems, rest } => {
+            for elem in elems {
+                c.bind_pattern(elem, Interval.Top)
+            }
+            if rest is .Some(r) {
+                c.bind_pattern(r, Interval.Top)
+            }
+        }
+    }
+}
+
+/// A bound a narrowing restricts a local to.
+@derive(Copy, Eq)
+priv enum Edge {
+    /// The other operand has no bound: nothing to narrow.
+    Unbounded
+    /// The bound is past the end of `i64` (`i64::MIN - 1` or `i64::MAX + 1`): no value is left,
+    /// so the narrowed interval is Bottom (the Rust `i128` bound gives an empty clip).
+    Empty
+    /// The bound.
+    At(i64)
+}
+
+/// The bound `v` itself.
+priv fn Edge.of(v: Option<i64>) -> Edge {
+    match v {
+        .Some(x) => .At(x)
+        .None => .Unbounded
+    }
+}
+
+/// The bound `v - 1`.
+priv fn Edge.below(v: Option<i64>) -> Edge {
+    match v {
+        .Some(x) => if x == std.i64.MIN { .Empty } else { .At(x - 1) }
+        .None => .Unbounded
+    }
+}
+
+/// The bound `v + 1`.
+priv fn Edge.above(v: Option<i64>) -> Edge {
+    match v {
+        .Some(x) => if x == std.i64.MAX { .Empty } else { .At(x + 1) }
+        .None => .Unbounded
+    }
+}
+
+/// The comparison of `cond`, with the width of its operands, when it is an integer comparison.
+/// The operands are read from `cond` by the caller.
+priv fn comparison(cond: emela.core.Expr) -> Option<(emela.core.BinOp, IntWidth)> {
+    let .Binary { op, ty, .. } = cond else {
+        return .None
+    }
+    if !(op is .Eq | .Ne | .Lt | .Le | .Gt | .Ge) {
+        return .None
+    }
+    let .Some(width) = IntWidth.of_op(ty) else {
+        return .None
+    }
+    .Some((op, width))
+}
+
+/// Narrows the current environment with the comparison `cond`, for the branch where it is
+/// `truth`. Only a bound on a `Var` is used, and only when the other operand has a bound.
+priv fn Ctx.refine(mut c: Ctx, m: emela.core.Module, cond: emela.core.Expr, truth: bool) {
+    let .Some((cmp, width)) = comparison(cond) else {
+        return
+    }
+    let .Binary { lhs, rhs, .. } = cond else {
+        return
+    }
+    let op = if truth { cmp } else { negate(cmp) }
+    let (lo, hi) = width.bounds()
+    let left = c.interval(m, lhs)
+    let right = c.interval(m, rhs)
+    match op {
+        .Lt => {
+            c.narrow_hi(lhs, Edge.below(right.hi()), lo, hi)
+            c.narrow_lo(rhs, Edge.above(left.lo()), lo, hi)
+        }
+        .Le => {
+            c.narrow_hi(lhs, Edge.of(right.hi()), lo, hi)
+            c.narrow_lo(rhs, Edge.of(left.lo()), lo, hi)
+        }
+        .Gt => {
+            c.narrow_lo(lhs, Edge.above(right.lo()), lo, hi)
+            c.narrow_hi(rhs, Edge.below(left.hi()), lo, hi)
+        }
+        .Ge => {
+            c.narrow_lo(lhs, Edge.of(right.lo()), lo, hi)
+            c.narrow_hi(rhs, Edge.of(left.hi()), lo, hi)
+        }
+        .Eq => {
+            c.narrow_meet(lhs, right, lo, hi)
+            c.narrow_meet(rhs, left, lo, hi)
+        }
+        .Ne | .And | .Or | .Add | .Sub | .Mul | .Div | .Rem => {}
+    }
+}
+
+/// Restricts `e` (a `Var`) to a largest value of `hi`.
+priv fn Ctx.narrow_hi(mut c: Ctx, e: emela.core.Expr, hi: Edge, lo: i64, type_hi: i64) {
+    let .Var(local) = e else {
+        return
+    }
+    let narrowed = match hi {
+        .Unbounded => return
+        .Empty => Interval.Bottom
+        .At(h) => c.env.get(local).clip(lo, std.num.min(h, type_hi))
+    }
+    c.bind(local, narrowed)
+}
+
+/// Restricts `e` (a `Var`) to a smallest value of `lo`.
+priv fn Ctx.narrow_lo(mut c: Ctx, e: emela.core.Expr, lo: Edge, type_lo: i64, hi: i64) {
+    let .Var(local) = e else {
+        return
+    }
+    let narrowed = match lo {
+        .Unbounded => return
+        .Empty => Interval.Bottom
+        .At(l) => c.env.get(local).clip(std.num.max(l, type_lo), hi)
+    }
+    c.bind(local, narrowed)
+}
+
+/// Restricts `e` (a `Var`) to the intersection with `with`.
+priv fn Ctx.narrow_meet(mut c: Ctx, e: emela.core.Expr, with: Interval, lo: i64, hi: i64) {
+    let .Var(local) = e else {
+        return
+    }
+    let narrowed = c.env.get(local).meet(with).clip(lo, hi)
+    c.bind(local, narrowed)
+}
+
+/// `Loop { vars, inits, body }`: the fixed point of the initial values and the back edges.
+priv fn Ctx.transfer_loop(mut c: Ctx, m: emela.core.Module, vars: [emela.core.Local], inits: [emela.core.Expr], body: emela.core.Expr) -> Interval {
+    let pre_env = c.env.clone()
+    let init_intervals: Vec<Interval> = []
+    let count = std.num.min(vars.len(), inits.len())
+    for i in 0..count {
+        let interval = c.transfer(m, inits[i])
+        c.bind(vars[i], interval)
+        init_intervals.push(interval)
+    }
+    let loop_env = c.env.clone()
+    c.recur_stack.push([])
+
+    let rounds: u64 = 0
+    let widened = false
+    let result = Interval.Top
+    let sites: Vec<RecurSite> = []
+    loop {
+        rounds += 1
+        let top = c.recur_stack.len() - 1
+        c.recur_stack[top].clear()
+        result = c.transfer(m, body)
+        sites = std.mem.replace(mut c.recur_stack[top], [])
+
+        let changed = false
+        let next = loop_env.clone()
+        for index in 0..vars.len() {
+            let var = vars[index]
+            let back = Interval.Bottom
+            for site in sites {
+                if site.intervals.get_cloned(index) is .Some(interval) {
+                    back = back.join(interval)
+                }
+            }
+            let joined = loop_env.get(var).join(back)
+            if joined != loop_env.get(var) {
+                changed = true
+            }
+            next.set(var, joined)
+        }
+        if !changed {
+            break
+        }
+        loop_env = next
+        if rounds >= LOOP_ROUNDS && !widened {
+            // No fixed point after the cap: deopt every loop variable to Top. A Top variable
+            // is absorbing, so the next round cannot change and the loop stops.
+            widened = true
+            for var in vars {
+                c.deopt(var)
+            }
+            loop_env = c.env.clone()
+        }
+        c.env = loop_env.clone()
+    }
+
+    let _ = c.recur_stack.pop() ?? []
+    c.env = loop_env
+    c.record_inductions(m, vars, init_intervals, sites, body, pre_env)
+    result
+}
+
+/// Reports the induction variables of a loop whose fixed point is known.
+///
+/// A loop nested in another is visited once per round of the enclosing fixed point. The visit
+/// that remains is the last one, whose environment is that fixed point, so the entries of
+/// earlier rounds are removed: a consumer must not see an interval narrower than the values
+/// the program can reach. A variable the settled visit cannot prove gets no entry.
+priv fn Ctx.record_inductions(mut c: Ctx, m: emela.core.Module, vars: [emela.core.Local], init_intervals: [Interval], sites: [RecurSite], body: emela.core.Expr, pre_env: Env) {
+    // Drop the entries of the previous visit of this loop. Keeping them would let a consumer
+    // combine an early, narrower round with the settled one.
+    let kept: Vec<Induction> = []
+    for entry in c.inductions {
+        if !contains_local(vars, entry.var) {
+            kept.push(entry)
+        }
+    }
+    c.inductions = kept
+    for index in 0..vars.len() {
+        let var = vars[index]
+        if index >= init_intervals.len() {
+            continue
+        }
+        let init = init_intervals[index]
+        if init.as_point().is_none() {
+            continue
+        }
+        let .Some(step) = constant_step(sites, index, var) else {
+            continue
+        }
+        let iterations = iteration_count(m, var, init, step, sites, body, pre_env)
+        c.inductions.push(Induction { var, init, step, iterations })
+    }
+}
+
+/// Whether `vars` holds `var` (`[T]` has no `contains`).
+priv fn contains_local(vars: [emela.core.Local], var: emela.core.Local) -> bool {
+    for v in vars {
+        if v == var {
+            return true
+        }
+    }
+    false
+}
+
+/// The trip count of an induction variable, when the loop's guard proves it.
+priv fn iteration_count(m: emela.core.Module, var: emela.core.Local, init: Interval, step: Step, sites: [RecurSite], body: emela.core.Expr, pre_env: Env) -> Option<u64> {
+    if step.is_zero() || sites.len() != 1 {
+        return .None
+    }
+    let start = init.as_point()?
+    let width = IntWidth.of_type(m.locals[var.index()].ty)?
+    let (min, max) = width.bounds()
+    let (guard, recur_in_then) = loop_guard(body)?
+    let (cmp, _) = comparison(guard)?
+    let .Binary { lhs, rhs, .. } = guard else {
+        return .None
+    }
+
+    let var_on_left = is_var(lhs, var)
+    if !var_on_left && !is_var(rhs, var) {
+        return .None
+    }
+    let bound_expr = if var_on_left { rhs } else { lhs }
+    if emela.core.opt.analysis.uses.of_expr(bound_expr, var) != 0 {
+        // A bound that mentions the counter is not independent of it.
+        return .None
+    }
+    let bound = of_expr(m, bound_expr, pre_env).as_point()?
+
+    // The condition under which the next iteration is taken.
+    let op = if recur_in_then { cmp } else { negate(cmp) }
+    if !var_on_left {
+        op = swap(op)
+    }
+
+    // The counts are computed on unsigned distances and magnitudes, which hold every value the
+    // Rust `i128` arithmetic reaches here (a distance between two `i64`s, a step up to `2^63`).
+    let stride = step.magnitude
+    let steps: u64 = if !step.negative {
+        match op {
+            .Lt => {
+                if start < bound {
+                    ceil_div(distance(start, bound), stride)
+                } else {
+                    0
+                }
+            }
+            .Le => {
+                if start <= bound {
+                    let q = distance(start, bound) / stride
+                    // `q + 1` is `2^64` when it does not fit: no `u64` count.
+                    if q == std.u64.MAX {
+                        return .None
+                    }
+                    q + 1
+                } else {
+                    0
+                }
+            }
+            .Gt | .Ge => {
+                if start > bound || (op == .Ge && start == bound) {
+                    // The guard holds while the counter grows: no iteration count.
+                    return .None
+                }
+                0
+            }
+            _ => return .None
+        }
+    } else {
+        match op {
+            .Gt => {
+                if start > bound {
+                    ceil_div(distance(bound, start), stride)
+                } else {
+                    0
+                }
+            }
+            .Ge => {
+                if start >= bound {
+                    let q = distance(bound, start) / stride
+                    if q == std.u64.MAX {
+                        return .None
+                    }
+                    q + 1
+                } else {
+                    0
+                }
+            }
+            .Lt | .Le => {
+                if start < bound || (op == .Le && start == bound) {
+                    return .None
+                }
+                0
+            }
+            _ => return .None
+        }
+    }
+
+    // The counter reaches its final value on the last back edge. If that value wraps, the
+    // guard would see the wrapped value and the count would not be the number of back edges.
+    let end = step.advance(start, steps)?
+    if end < min || end > max {
+        return .None
+    }
+    .Some(steps)
+}
+
+/// `hi - lo` for `lo <= hi`, which always fits a `u64`.
+priv fn distance(lo: i64, hi: i64) -> u64 {
+    std.i64.wrapping_sub(hi, lo).to_u64()
+}
+
+/// `ceil(a / b)` for `b > 0`.
+priv fn ceil_div(a: u64, b: u64) -> u64 {
+    let q = a / b
+    if a % b == 0 { q } else { q + 1 }
+}
+
+/// The interval of a literal.
+priv fn literal(lit: emela.core.Lit) -> Interval {
+    match lit {
+        .Int(v) => Interval.point(v.to_i64())
+        .Int64(v) => Interval.point(v)
+        .Bool(v) => Interval.point(if v { 1 } else { 0 })
+        // The analysis does not model the unsigned types (`IntWidth.of_op`).
+        .UInt8(_) | .UInt(_) | .UInt64(_) | .Float(_) | .String(_) | .Unit => Interval.Top
+    }
+}
+
+/// The point a literal pattern matches, for refining the scrutinee.
+priv fn literal_point(pat: emela.core.Pat) -> Option<i64> {
+    match pat {
+        .Lit(.Int(v)) => .Some(v.to_i64())
+        .Lit(.Int64(v)) => .Some(v)
+        .Lit(.Bool(v)) => .Some(if v { 1 } else { 0 })
+        _ => .None
+    }
+}
+
+/// The transfer of a binary operation.
+priv fn binary(op: emela.core.BinOp, ty: emela.core.OpTy, l: Interval, r: Interval) -> Interval {
+    match op {
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .And | .Or => {
+            if l.is_bottom() || r.is_bottom() {
+                Interval.Bottom
+            } else {
+                Interval.range(0, 1)
+            }
+        }
+        .Add | .Sub | .Mul | .Div | .Rem => {
+            let .Some(width) = IntWidth.of_op(ty) else {
+                return Interval.Top
+            }
+            arithmetic(op, width, l, r)
+        }
+    }
+}
+
+/// The exact bounds of an arithmetic operation on `width`, or Top when it may overflow or divide
+/// by zero.
+///
+/// The bounds are `i64`s and the operations are checked: a result that leaves `i64` leaves both
+/// widths too, so an overflow is Top, which is what the exact bound would give.
+priv fn arithmetic(op: emela.core.BinOp, width: IntWidth, l: Interval, r: Interval) -> Interval {
+    if l.is_bottom() || r.is_bottom() {
+        return Interval.Bottom
+    }
+    let (.Range { lo: ll, hi: lh }, .Range { lo: rl, hi: rh }) = (l, r) else {
+        return Interval.Top
+    }
+    let (min, max) = width.bounds()
+    let bounds: Option<(i64, i64)> = match op {
+        .Add => both(checked_add(ll, rl), checked_add(lh, rh))
+        .Sub => both(checked_sub(ll, rh), checked_sub(lh, rl))
+        .Mul => hull([checked_mul(ll, rl), checked_mul(ll, rh), checked_mul(lh, rl), checked_mul(lh, rh)])
+        .Div => {
+            if r.contains(0) {
+                return Interval.Top
+            }
+            hull([checked_div(ll, rl), checked_div(ll, rh), checked_div(lh, rl), checked_div(lh, rh)])
+        }
+        .Rem => {
+            if r.contains(0) {
+                return Interval.Top
+            }
+            // The remainder has the sign of the dividend and a magnitude below the largest
+            // divisor. A corner-based bound is not sound for a divisor range wider than one value.
+            // Neither divisor bound is 0, so the magnitude is at most `2^63 - 1`.
+            let magnitude = (std.num.max(rl.unsigned_abs(), rh.unsigned_abs()) - 1).to_i64()
+            if ll >= 0 {
+                .Some((0, magnitude))
+            } else if lh <= 0 {
+                .Some((-magnitude, 0))
+            } else {
+                .Some((-magnitude, magnitude))
+            }
+        }
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .And | .Or => {
+            // Handled by `binary`.
+            assert false
+            .None
+        }
+    }
+    let .Some((lo, hi)) = bounds else {
+        return Interval.Top
+    }
+    if lo < min || hi > max {
+        return Interval.Top
+    }
+    Interval.range(lo, hi)
+}
+
+priv fn checked_add(a: i64, b: i64) -> Option<i64> { (try std.i64.checked_add(a, b)).ok() }
+
+priv fn checked_sub(a: i64, b: i64) -> Option<i64> { (try std.i64.checked_sub(a, b)).ok() }
+
+priv fn checked_mul(a: i64, b: i64) -> Option<i64> { (try std.i64.checked_mul(a, b)).ok() }
+
+priv fn checked_div(a: i64, b: i64) -> Option<i64> { (try std.i64.checked_div(a, b)).ok() }
+
+/// `(lo, hi)` when both are known.
+priv fn both(lo: Option<i64>, hi: Option<i64>) -> Option<(i64, i64)> {
+    match (lo, hi) {
+        (.Some(a), .Some(b)) => .Some((a, b))
+        _ => .None
+    }
+}
+
+/// The smallest and largest of `values`, or `None` when one of them overflowed.
+priv fn hull(values: [Option<i64>; 4]) -> Option<(i64, i64)> {
+    let lo = std.i64.MAX
+    let hi = std.i64.MIN
+    for value in values {
+        let .Some(v) = value else {
+            return .None
+        }
+        lo = std.num.min(lo, v)
+        hi = std.num.max(hi, v)
+    }
+    .Some((lo, hi))
+}
+
+/// The transfer of a unary operation.
+priv fn unary(op: emela.core.UnOp, ty: emela.core.OpTy, operand: Interval) -> Interval {
+    if operand.is_bottom() {
+        return Interval.Bottom
+    }
+    match op {
+        .Neg => {
+            let .Some(width) = IntWidth.of_op(ty) else {
+                return Interval.Top
+            }
+            let .Range { lo, hi } = operand else {
+                return Interval.Top
+            }
+            let (min, max) = width.bounds()
+            // `-i64::MIN` is past both widths: Top.
+            if lo == std.i64.MIN {
+                return Interval.Top
+            }
+            let neg_lo = -hi
+            let neg_hi = -lo
+            if neg_lo < min || neg_hi > max {
+                return Interval.Top
+            }
+            Interval.range(neg_lo, neg_hi)
+        }
+        .Not => match operand {
+            // `1 - x` saturates at `i64::MAX`, far above the clip's 1, so the clip is the same.
+            .Range { lo, hi } => Interval.range(std.i64.saturating_sub(1, hi), std.i64.saturating_sub(1, lo)).clip(0, 1)
+            _ => Interval.Top
+        }
+    }
+}
+
+/// The comparison that holds when `op` does not.
+priv fn negate(op: emela.core.BinOp) -> emela.core.BinOp {
+    match op {
+        .Lt => .Ge
+        .Le => .Gt
+        .Gt => .Le
+        .Ge => .Lt
+        .Eq => .Ne
+        .Ne => .Eq
+        .Add | .Sub | .Mul | .Div | .Rem | .And | .Or => op
+    }
+}
+
+/// `op` with its operands exchanged.
+priv fn swap(op: emela.core.BinOp) -> emela.core.BinOp {
+    match op {
+        .Lt => .Gt
+        .Le => .Ge
+        .Gt => .Lt
+        .Ge => .Le
+        .Eq | .Ne | .Add | .Sub | .Mul | .Div | .Rem | .And | .Or => op
+    }
+}
+
+/// Whether `e` is a read of `local`.
+priv fn is_var(e: emela.core.Expr, local: emela.core.Local) -> bool {
+    e is .Var(v) && v == local
+}
+
+/// The constant a `Recur` argument adds to `var`, if it has the shape `var + c`, `c + var` or
+/// `var - c`.
+priv fn step_of(e: emela.core.Expr, var: emela.core.Local) -> Option<Step> {
+    let .Binary { op, lhs, rhs, .. } = e else {
+        return .None
+    }
+    match op {
+        .Add if is_var(lhs, var) => constant(rhs)
+        .Add if is_var(rhs, var) => constant(lhs)
+        .Sub if is_var(lhs, var) => .Some(constant(rhs)?.negated())
+        _ => .None
+    }
+}
+
+/// The value of an integer literal, possibly negated.
+priv fn constant(e: emela.core.Expr) -> Option<Step> {
+    match e {
+        .Lit(.Int(v)) => .Some(Step.of(v.to_i64()))
+        .Lit(.Int64(v)) => .Some(Step.of(v))
+        .Unary { op: .Neg, operand, .. } => .Some(constant(operand)?.negated())
+        _ => .None
+    }
+}
+
+/// The common constant step of `index` across every `Recur` site, or `None` when a site is not
+/// `var + const` or the steps differ.
+priv fn constant_step(sites: [RecurSite], index: u64, var: emela.core.Local) -> Option<Step> {
+    let step: Option<Step> = .None
+    for site in sites {
+        let .Some(argument) = site.args.get_view(index) else {
+            return .None
+        }
+        let found = step_of(argument, var)?
+        match step {
+            .None => step = .Some(found)
+            .Some(previous) if previous == found => {}
+            .Some(_) => return .None
+        }
+    }
+    step
+}
+
+/// The `if` whose one branch continues the loop (its condition, copied), with whether that branch
+/// is the then-branch.
+///
+/// Only a `let*`-wrapped `if` is recognised: any other shape has no provable trip count. The
+/// continuing branch must be the `Recur` itself (behind `let`s): a branch that reaches the back
+/// edge only on some of its paths can also leave the loop early, and then the guard does not
+/// determine how many back edges are taken.
+priv fn loop_guard(body: emela.core.Expr) -> Option<(emela.core.Expr, bool)> {
+    match body {
+        .Let { body: inner, .. } => loop_guard(inner)
+        .If { cond, then, else_ } => {
+            if is_recur_tail(then) && !has_recur(else_) {
+                .Some((cond.clone(), true))
+            } else if is_recur_tail(else_) && !has_recur(then) {
+                .Some((cond.clone(), false))
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+/// Whether the value of `e` is a `Recur`, with only `let` bindings between it and the tail.
+priv fn is_recur_tail(e: emela.core.Expr) -> bool {
+    match e {
+        .Let { body, .. } => is_recur_tail(body)
+        .Recur(_) => true
+        _ => false
+    }
+}
+
+/// Whether `e` contains a `Recur` of this loop. A nested `Loop` has its own `Recur`s, so the walk
+/// does not enter one.
+priv fn has_recur(e: emela.core.Expr) -> bool {
+    match e {
+        .Recur(_) => true
+        .Loop { .. } => false
+        _ => {
+            let found = false
+            e.for_each_child { child =>
+                if has_recur_in(child) {
+                    found = true
+                }
+            }
+            found
+        }
+    }
+}
+
+priv fn has_recur_in(e: emela.core.Expr) -> bool { has_recur(e) }

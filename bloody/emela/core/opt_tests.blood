@@ -1,0 +1,162 @@
+namespace emela.core.opt
+
+/// The total is the sum of what each pass returned: a counter belongs to exactly one pass.
+test "merge_adds_each_pass_counter" {
+    let total = Stats.new()
+    assert total.is_empty()
+
+    total.merge(Stats { option_or: 1, array_get_match: 2 })
+    total.merge(Stats { range_fold: 3, range_map: 4, delta: 5 })
+
+    assert total.option_or == 1
+    assert total.array_get_match == 2
+    assert total.range_fold == 3
+    assert total.range_map == 4
+    assert total.delta == 5
+    assert !total.is_empty()
+}
+
+/// Every new reduction counter is part of the total and of `is_empty`.
+test "merge_adds_the_new_reduction_counters" {
+    let total = Stats.new()
+    total.merge(Stats { zeta: 1, beta: 2, eta: 3, iota: 4, delta: 5, constant: 6, algebra: 7, bounds: 8, cse: 9 })
+    assert total.zeta == 1
+    assert total.beta == 2
+    assert total.eta == 3
+    assert total.iota == 4
+    assert total.delta == 5
+    assert total.constant == 6
+    assert total.algebra == 7
+    assert total.bounds == 8
+    assert total.cse == 9
+    assert !total.is_empty()
+}
+
+/// A deopt is not a rewrite: it does not make a run non-empty and it does not keep the
+/// fixed-point loop going.
+test "a_deopt_is_not_a_rewrite" {
+    let stats = Stats { deopt: 3 }
+    assert stats.is_empty()
+}
+
+/// `RuleStats` reports the two counters a rule fills.
+test "rule_stats_default_is_no_change" {
+    assert RuleStats.new() == RuleStats { applied: 0, deopt: 0 }
+    assert RuleStats.of_applied(4).applied == 4
+    assert RuleStats.of_applied(4).deopt == 0
+}
+
+/// `Default` turns every implemented rule on, and leaves only the reserved rules off; `all` turns
+/// every one on and `none` every one off.
+test "the_rule_flags_have_the_default_pipeline" {
+    let all = Rules.all()
+    assert all.zeta && all.beta && all.eta && all.iota && all.delta
+    assert all.fold && all.algebra && all.bounds && all.cse
+
+    let none = Rules.none()
+    assert !(none.zeta || none.beta || none.eta || none.iota || none.delta || none.fold || none.algebra || none.bounds || none.cse)
+
+    assert Rules.default() == Rules { bounds: false, cse: false, ..all }
+    assert Rules.default() != none
+    assert Rules.default() != all
+}
+
+/// Merging an empty pass changes no counter, so a pass that does nothing is invisible.
+test "merging_an_empty_pass_keeps_the_total" {
+    let total = Stats { option_or: 7 }
+    total.merge(Stats.new())
+    assert total == Stats { option_or: 7 }
+}
+
+/// `passes` is a count of sweeps, not a change: an empty `Stats` with sweeps in it is empty.
+test "a_sweep_count_is_not_a_change" {
+    let stats = Stats { passes: 2 }
+    assert stats.is_empty()
+}
+
+/// Merging adds the sweeps of both runs, so a total can say how often the pipeline ran.
+test "merge_adds_sweeps" {
+    let total = Stats { passes: 2 }
+    total.merge(Stats { passes: 3, delta: 1 })
+    assert total.passes == 5
+    assert total.delta == 1
+}
+
+/// The empty rules do not change the convergence of the pipeline: an empty module takes one sweep
+/// that changes nothing, whether every new rule is on or off.
+test "empty_rules_keep_the_pipeline_at_a_fixed_point" {
+    let cases: Vec<Rules> = [Rules.all(), Rules.default()]
+    for rules in cases {
+        let m = emela.core.Module.new()
+        let stats = run_with(mut m, CoreFns.new(), Options { rules, ..Options.default() })
+        assert stats.is_empty()
+        assert stats.passes == 1
+    }
+}
+
+/// The module of `tools/pipeline_oracle.rs`: inlining, β, ζ, ι, folding and a loopified self tail
+/// call, before the pipeline.
+priv fn pipeline_module() -> emela.core.Module {
+    let m = emela.core.Module.new()
+    // fn add(a, b) = a + b
+    let add = m.declare("add", false)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    m.define(add, [a, b], emela.core.TypeId.INT, emela.core.build.bin(.Add, .Int, .Var(a), .Var(b)))
+    // fn sq(x) = let y = x; y * y
+    let sq = m.declare("sq", false)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    m.define(sq, [x], emela.core.TypeId.INT, emela.core.build.let_(y, .Var(x), emela.core.build.bin(.Mul, .Int, .Var(y), .Var(y))))
+    // fn sum(n, acc) = if n == 0 then acc else sum(n - 1, add(acc, n))
+    let sum = m.declare("sum", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    m.define(sum, [n, acc], emela.core.TypeId.INT, emela.core.build.if_(
+        emela.core.build.bin(.Eq, .Int, .Var(n), emela.core.build.int(0)),
+        .Var(acc),
+        emela.core.build.call(sum, [emela.core.build.bin(.Sub, .Int, .Var(n), emela.core.build.int(1)), emela.core.build.call(add, [.Var(acc), .Var(n)])]),
+    ))
+    // export fn main(k) = let f = |z| sq(z) + 1; let c = 2 * 3; let o = Some(c);
+    //   match o { Some(v) -> f(v) + add(k, 0); None -> sum(k, 0) }
+    let main = m.declare("main", true)
+    let k = m.local("k", emela.core.TypeId.INT)
+    let z = m.local("z", emela.core.TypeId.INT)
+    let fty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let f = m.local("f", fty)
+    let c = m.local("c", emela.core.TypeId.INT)
+    let some = m.some_ctor()
+    let none = m.none_ctor()
+    let opt_int = m.enum_type(some.enum_id, [emela.core.TypeId.INT])
+    let o = m.local("o", opt_int)
+    let v = m.local("v", emela.core.TypeId.INT)
+    let body = emela.core.build.let_(f, emela.core.build.lambda([z], fty, emela.core.build.bin(.Add, .Int, emela.core.build.call(sq, [.Var(z)]), emela.core.build.int(1))),
+        emela.core.build.let_(c, emela.core.build.bin(.Mul, .Int, emela.core.build.int(2), emela.core.build.int(3)),
+        emela.core.build.let_(o, emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [.Var(c)]),
+        emela.core.build.match_(.Var(o), [
+            emela.core.build.arm(emela.core.build.p_ctor(some, [.Bind(v)]), emela.core.build.bin(.Add, .Int, emela.core.build.call_value(.Var(f), [.Var(v)]), emela.core.build.call(add, [.Var(k), emela.core.build.int(0)]))),
+            emela.core.build.arm(emela.core.build.p_ctor(none, []), emela.core.build.call(sum, [.Var(k), emela.core.build.int(0)])),
+        ]))))
+    m.define(main, [k], emela.core.TypeId.INT, move body)
+    emela.core.tail.loopify(mut m)
+    m
+}
+
+/// The whole pipeline against the Rust implementation: `tools/pipeline_oracle.rs`, built against
+/// the reference commit, runs `run_with` with `Rules::all()` and `Rules::default()` on the same
+/// module and prints the local count, the counters and the dump (`testdata/pipeline_oracle.txt`).
+test "the pipeline matches the Rust implementation" {
+    let out = ""
+    let cases: Vec<(str, Rules)> = [("all", Rules.all()), ("default", Rules.default())]
+    for case in cases {
+        let m = pipeline_module()
+        let s = run_with(mut m, CoreFns.new(), Options { rules: case.1, ..Options.default() })
+        out.push("== ${case.0} locals=${m.locals.len()}\n")
+        out.push("(${s.zeta}, ${s.beta}, ${s.eta}, ${s.iota}, ${s.delta}, ${s.constant}, ${s.algebra}, ${s.cse}, ${s.deopt}, ${s.passes}, ${s.invariant_vars}, ${s.hoist})\n")
+        out.push(emela.core.dump(m))
+    }
+    provide { std.sys.Host } {
+        let want = std.sys.Fs.read_text("emela/core/testdata/pipeline_oracle.txt")?
+        assert out == want
+    }
+}

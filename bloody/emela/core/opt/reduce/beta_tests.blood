@@ -1,0 +1,260 @@
+/// The tests of `src/opt/reduce/beta.rs`.
+namespace emela.core.opt.reduce.beta
+
+/// Defines `body` as the body of a parameterless function `g` and returns its id.
+priv fn define(mut m: emela.core.Module, move body: emela.core.Expr) -> emela.core.FnId {
+    let g = m.declare("g", false)
+    m.define(g, [], emela.core.TypeId.INT, move body)
+    g
+}
+
+/// Whether a call is marked `fails` and `suspends` (`lambda_let`'s two flags in Rust, one value
+/// here as Blood's lint asks).
+@derive(Copy)
+priv struct Marks {
+    fails: bool
+    suspends: bool
+}
+
+priv const UNMARKED: Marks = Marks { fails: false, suspends: false }
+
+/// `let f = |params| lambda_body; call`, where `call` is an indirect call to `f`.
+priv fn lambda_let(mut m: emela.core.Module, move params: Vec<emela.core.Local>, ty: emela.core.TypeId, move lambda_body: emela.core.Expr, move args: Vec<emela.core.Expr>, marks: Marks) -> emela.core.Expr {
+    let f = m.local("f", ty)
+    .Let {
+        var: f
+        value: .Lambda { params, ty, body: lambda_body, suspends: false }
+        body: .Call { callee: .Indirect(.Var(f)), args, fails: marks.fails, suspends: marks.suspends }
+    }
+}
+
+/// `x + 1`.
+priv fn add_one(x: emela.core.Local) -> emela.core.Expr {
+    .Binary { op: .Add, ty: .Int, lhs: .Var(x), rhs: .Lit(.Int(1)) }
+}
+
+/// The one entry point used by the tests: a lambda with one `Int` parameter.
+priv fn one_param(mut m: emela.core.Module) -> (emela.core.Local, emela.core.TypeId) {
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    (x, ty)
+}
+
+priv fn applied_deopt(applied: u32, deopt: u32) -> emela.core.opt.RuleStats {
+    emela.core.opt.RuleStats { applied, deopt }
+}
+
+/// One use as the callee: the `let` is gone and the call site is the body.
+test "one_use_as_callee_expands" {
+    let m = emela.core.Module.new()
+    let (x, ty) = one_param(mut m)
+    let body = lambda_let(mut m, [x], ty, add_one(x), [.Lit(.Int(2))], UNMARKED)
+    let g = define(mut m, move body)
+    let stats = beta(mut m)
+    assert stats == applied_deopt(1, 0)
+    let .Let { var, value, body } = m.functions[g.index()].body else {
+        // The argument is bound at the call site.
+        assert false
+        return
+    }
+    assert var == x
+    assert value == emela.core.Expr.Lit(.Int(2))
+    assert body is .Binary { .. }
+    assert emela.core.opt.reduce.subst.use_count(m.functions[g.index()].body, x) == 1
+    assert emela.core.verify(m) is .Ok(_)
+}
+
+/// A lambda that captures a value with a finalizer stays bound: expanding it would remove the
+/// closure that keeps the capture alive, moving the capture's last drop (R1, plan §3.1).
+test "a_capture_with_a_finalizer_deopts" {
+    let m = emela.core.Module.new()
+    let cell_ty = m.cell(emela.core.TypeId.INT)
+    let cell = m.local("cell", cell_ty)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT], cell_ty)
+    let body = lambda_let(mut m, [x], ty, .Var(cell), [.Lit(.Int(1))], UNMARKED)
+    // `cell` is a parameter of `g`, so it is bound outside the lambda and free in its body.
+    let g = m.declare("g", false)
+    m.define(g, [cell], cell_ty, move body)
+    let before = m.functions[g.index()].body.clone()
+    let stats = beta(mut m)
+    assert stats == applied_deopt(0, 1)
+    // A deopt changes nothing.
+    assert m.functions[g.index()].body == before
+    assert emela.core.verify(m) is .Ok(_)
+}
+
+/// A capture whose type has no finalizer still expands: the check is the type, not the fact of
+/// capturing.
+test "a_plain_capture_still_expands" {
+    let m = emela.core.Module.new()
+    let base = m.local("base", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let lambda_body = emela.core.Expr.Binary { op: .Add, ty: .Int, lhs: .Var(x), rhs: .Var(base) }
+    let body = lambda_let(mut m, [x], ty, move lambda_body, [.Lit(.Int(1))], UNMARKED)
+    let g = m.declare("g", false)
+    m.define(g, [base], emela.core.TypeId.INT, move body)
+    let stats = beta(mut m)
+    assert stats == applied_deopt(1, 0)
+    assert emela.core.opt.reduce.subst.use_count(m.functions[g.index()].body, base) == 1
+    assert emela.core.verify(m) is .Ok(_)
+}
+
+/// A finalizer-bearing local bound inside the lambda is not a capture: its scope is the whole
+/// body, which moves as a unit, so its drop point does not move.
+test "a_finalizer_bound_inside_the_lambda_does_not_deopt" {
+    let m = emela.core.Module.new()
+    let (x, ty) = one_param(mut m)
+    let cell_ty = m.cell(emela.core.TypeId.INT)
+    let c = m.local("c", cell_ty)
+    let lambda_body = emela.core.Expr.Let {
+        var: c
+        value: .Builtin { op: .CellNew, ty_args: [emela.core.TypeId.INT], args: [.Lit(.Int(1))] }
+        body: add_one(x)
+    }
+    let body = lambda_let(mut m, [x], ty, move lambda_body, [.Lit(.Int(1))], UNMARKED)
+    let _ = define(mut m, move body)
+    let stats = beta(mut m)
+    assert stats == applied_deopt(1, 0)
+    assert emela.core.verify(m) is .Ok(_)
+}
+
+/// A call node marked `fails` or `suspends` is left alone, even when its lambda is pure: the
+/// expansion would drop a result check or a suspension marker.
+test "marked_calls_deopt" {
+    let cases: Vec<Marks> = [Marks { fails: true, suspends: false }, Marks { fails: false, suspends: true }]
+    for marks in cases {
+        let m = emela.core.Module.new()
+        let (x, ty) = one_param(mut m)
+        let body = lambda_let(mut m, [x], ty, add_one(x), [.Lit(.Int(2))], marks)
+        let g = define(mut m, move body)
+        let before = m.functions[g.index()].body.clone()
+        let stats = beta(mut m)
+        assert stats == applied_deopt(0, 1)
+        // A deopt changes nothing.
+        assert m.functions[g.index()].body == before
+    }
+}
+
+/// Two parameters and one argument: a partial application is not expanded.
+test "partial_application_deopts" {
+    let m = emela.core.Module.new()
+    let a = m.local("a", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT, emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let body = lambda_let(mut m, [a, b], ty, add_one(a), [.Lit(.Int(1))], UNMARKED)
+    let g = define(mut m, move body)
+    let before = m.functions[g.index()].body.clone()
+    let stats = beta(mut m)
+    assert stats == applied_deopt(0, 1)
+    assert m.functions[g.index()].body == before
+}
+
+/// A lambda that reads its own binding has two uses of `f`: expanding the call would leave the
+/// closure and bind the parameter locals twice.
+test "recursive_lambda_deopts" {
+    let m = emela.core.Module.new()
+    let f_ty = m.fn_type([], emela.core.TypeId.INT)
+    let f = m.local("f", f_ty)
+    let self_call = emela.core.Expr.Call { callee: .Indirect(.Var(f)), args: [], fails: false, suspends: false }
+    let body = emela.core.Expr.Let {
+        var: f
+        value: .Lambda { params: [], ty: f_ty, body: self_call.clone(), suspends: false }
+        body: self_call
+    }
+    let g = define(mut m, move body)
+    let before = m.functions[g.index()].body.clone()
+    let stats = beta(mut m)
+    assert stats == applied_deopt(0, 1)
+    assert m.functions[g.index()].body == before
+}
+
+/// `fn(Int) -> Int` with the given evidence flag and sets.
+priv fn int_fn_type(mut m: emela.core.Module, ev: bool, move sets: Option<emela.core.FnSets>) -> emela.core.TypeId {
+    m.intern(emela.core.Type.Fn(emela.core.FnType {
+        params: [emela.core.TypeId.INT]
+        ret: emela.core.TypeId.INT
+        fails: false
+        suspends: false
+        ev
+        uses: false
+        sets
+    }))
+}
+
+/// A lambda that takes the evidence table expands like any other: the table is one more
+/// parameter, bound to the call's table.
+test "an_evidence_lambda_expands" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let ty = int_fn_type(mut m, true, .None)
+    let args: Vec<emela.core.Expr> = [.Lit(.Int(1)), .Provide { base: .None, bindings: [] }]
+    let body = lambda_let(mut m, [x, ev], ty, add_one(x), move args, UNMARKED)
+    let _ = define(mut m, move body)
+    assert beta(mut m) == applied_deopt(1, 0)
+}
+
+/// A lambda whose type takes the evidence table but whose parameters do not end with it is
+/// left alone.
+test "an_evidence_lambda_without_the_parameter_deopts" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ty = int_fn_type(mut m, true, .None)
+    let body = lambda_let(mut m, [x], ty, add_one(x), [.Lit(.Int(1))], UNMARKED)
+    let _ = define(mut m, move body)
+    assert beta(mut m) == applied_deopt(0, 1)
+}
+
+/// A lambda type with set type parameters is left alone: the expansion would have to
+/// substitute them.
+test "a_set_type_lambda_deopts" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let sets = emela.core.FnSets { errors: emela.core.TypeId.NEVER, effects: emela.core.TypeId.NEVER }
+    let ty = int_fn_type(mut m, false, .Some(sets))
+    let body = lambda_let(mut m, [x], ty, add_one(x), [.Lit(.Int(1))], UNMARKED)
+    let _ = define(mut m, move body)
+    assert beta(mut m) == applied_deopt(0, 1)
+}
+
+/// An expansion bigger than the budget is abandoned whole, so the pass is idempotent.
+test "an_expansion_over_budget_deopts" {
+    let m = emela.core.Module.new()
+    let (x, ty) = one_param(mut m)
+    // A tuple of enough literals to exceed `MAX_BETA_NODES` on its own.
+    let elems: Vec<emela.core.Expr> = []
+    for _ in 0..MAX_BETA_NODES.to_u64() {
+        elems.push(.Lit(.Int(1)))
+    }
+    let big = emela.core.Expr.Tuple(elems)
+    let body = lambda_let(mut m, [x], ty, move big, [.Lit(.Int(1))], UNMARKED)
+    let g = define(mut m, move body)
+    let before = m.functions[g.index()].body.clone()
+    let stats = beta(mut m)
+    assert stats == applied_deopt(0, 1)
+    assert m.functions[g.index()].body == before
+}
+
+/// A `let` whose value is not a lambda is not a candidate, so it is not counted as a deopt.
+test "a_plain_let_is_not_a_deopt" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let body = emela.core.Expr.Let { var: x, value: .Lit(.Int(1)), body: add_one(x) }
+    let _ = define(mut m, move body)
+    assert beta(mut m) == emela.core.opt.RuleStats.new()
+}
+
+/// The rewrite removes the binding, the lambda and the call and adds one `let` per parameter,
+/// so it does not grow the program.
+test "size_is_non_increasing" {
+    let m = emela.core.Module.new()
+    let (x, ty) = one_param(mut m)
+    let body = lambda_let(mut m, [x], ty, add_one(x), [.Lit(.Int(2))], UNMARKED)
+    let g = define(mut m, move body)
+    let before = emela.core.opt.reduce.subst.size(m.functions[g.index()].body)
+    assert beta(mut m).applied == 1
+    let after = emela.core.opt.reduce.subst.size(m.functions[g.index()].body)
+    assert after <= before
+}

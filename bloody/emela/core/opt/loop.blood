@@ -1,0 +1,480 @@
+/// Loop transformations: LICM, unswitching and induction variables.
+///
+/// These transformations are not reductions. They move work between the inside and the outside of
+/// a loop, or change the counter that a loop walks, so their contracts name the loop they apply to
+/// and the evaluations they move instead of an equation between expressions.
+///
+/// The module has two implemented transformations:
+///
+/// - **Unswitching**: an `if` inside a loop whose condition is invariant is lifted around the loop,
+///   so the test runs once. [[emela.core.opt.loop.unswitch]] performs it for the bounds test that
+///   `fusion`'s `array_get_match` builds for `match Array.get(a, i)`, and copies the load the test
+///   guards out of the loop with it. One call removes every invariant bounds test the per-function
+///   copy budget can afford, including the tests in the loops a previous unswitch created, so the
+///   pass reaches its own fixed point inside that call.
+/// - **Loop-invariant variables**: a loop variable that every `Recur` of its loop passes back as
+///   itself is removed, and the loop body reads its init instead.
+///   [[emela.core.opt.loop.invariant_vars]] performs it for every loop, the ones loopification
+///   builds and the ones the fusion laws build; its contract is in `loop/invariant.blood`.
+///
+/// Two transformations are reserved for later work:
+///
+/// - **Loop-invariant code motion (LICM)**: a computation in a loop whose operands are bound
+///   outside the loop is evaluated once before it. Copy propagation is not LICM: a `let x = y`
+///   whose `y` is bound outside is a ζ reduction (`reduce.zeta`), which removes the binding
+///   wherever it is, not a loop transform.
+/// - **Induction variables**: a counter whose value is an affine function of the loop counter is
+///   replaced by an affine update, or a derived counter is removed when the base counter and the
+///   step are known. B5/PR-024 supplies the ranges this needs.
+///
+/// # Contract: unswitching the bounds test
+///
+/// ```text
+/// Rule ID: loop.unswitch
+/// Theory: loop unswitching of an invariant condition
+/// Equation: loop { if c { A } else { B } } → if c { loop { A } } else { loop { B } }
+/// Preconditions: an `if` in a loop body whose condition is the bounds test of a fused
+///                `Array.get` on an array variable bound outside the loop and an index that is a
+///                variable bound outside or a literal, whose then branch starts with the matching
+///                `ArrayLoadUnchecked`, and whose body is no larger than MAX_UNSWITCH_NODES and
+///                fits the function's remaining copy budget.
+/// Postconditions: only one of the two loops runs, and only when the loop ran at least one
+///                 iteration does the branch's work happen, so a program's results, effects,
+///                 failures and suspension points are unchanged. The load the test guards is
+///                 bound once before the then loop instead of once per iteration.
+/// Preserves: evaluation order, effects, failures, suspension points, and the calls and the release
+///            order of `with`. The test is a comparison and a length read, so running it once
+///            instead of once per iteration changes nothing. No drop point moves except the one the
+///            unswitch is for: the reference the loaded element held is taken once and released
+///            after the loop instead of once per iteration. That reference is the loaded value's
+///            ordinary reference; the releases of `with` and the drops of values with finalizers do
+///            not move, because this pass does not duplicate or remove them. The changed moment the
+///            reference is released changes the memory use and when a program runs out of memory,
+///            which are implementation-defined (`[effect.handler]`); everything a program can
+///            observe through its results, its effects, its failures and its `with` releases is the
+///            same.
+/// Deopt: a condition that is not the shape the fusion builds, or whose array or index is bound
+///        inside the loop; a body over the size budget, where duplicating the loop would cost
+///        more than the test it removes, or one the function's remaining budget cannot afford.
+/// Budget: at most MAX_UNSWITCH_NODES expressions in the loop body, because the body is
+///         copied into both arms of the `if`. The copies also count against
+///         MAX_UNSWITCHED_NODES, the size the whole function body may reach; one call spends
+///         that budget on every test it can afford and then stops, so a function with many
+///         invariant tests cannot grow past the cap or take one sweep per test.
+/// Measures: `Stats.hoist`; `matmul` (the row of `a` in its `dot`), and the loops
+///           of the C target's by-value-record programs that read a fixed position of a record
+///           array.
+/// ```
+///
+/// [[emela.core.opt.loop.unswitch]] runs before δ and the fusions in the pipeline; see `opt.blood`.
+///
+/// `loop` is a Blood keyword, but it is accepted as a namespace segment, so the namespace keeps the
+/// Rust module's name.
+namespace emela.core.opt.loop
+
+/// The largest loop body the pass unswitches, in expressions. The body is copied once, so the
+/// budget keeps a function from doubling its size for a test that is cheap next to it. It fits
+/// `matmul`'s `dot` (about 55) and a two-deep read of an array of records (about 110) with room
+/// left, and stops before a body whose copy would be a function of its own.
+priv const MAX_UNSWITCH_NODES: u64 = 160
+
+/// The most expressions a function body may have after unswitching, including every loop the pass
+/// copies. A call spends the room left to this cap, `MAX_UNSWITCHED_NODES - count(body)`, on the
+/// tests it can afford and stops when none fits. The cap is absolute and per function: a later
+/// sweep may shrink the body with another pass and leave room for one more test, but the function
+/// still cannot grow past the cap. So `k` invariant `Array.get` tests no longer cost `2^k` loops
+/// over `k` sweeps.
+///
+/// 1024 is about six copies of a maximal 160-expression loop body by the cap (the copies compound,
+/// so far fewer in practice), while the bodies the pass is for still fit with room: `matmul`'s
+/// `dot` is about 55 expressions and a two-deep record read about 110. It bounds a function at
+/// roughly a thousand expressions, which is small enough that a program with many tests stops
+/// unswitching instead of doubling its output, and large enough not to change what the pass does
+/// on the loops it was written for.
+priv const MAX_UNSWITCHED_NODES: u64 = 1024
+
+/// Removes the loop-invariant variables of every loop in every function body (the Rust module
+/// re-exports `invariant::invariant_vars` here). See `loop/invariant.blood`.
+pub fn invariant_vars(mut m: emela.core.Module) -> emela.core.opt.Stats {
+    emela.core.opt.loop.invariant.invariant_vars(mut m)
+}
+
+/// Lifts the bounds test of a fused `Array.get` out of every loop it is invariant in.
+///
+/// See the module docs for the contract. The pass has to see the `match Array.get` that
+/// `fusion`'s `array_get_match` turned into a bounds test on the previous sweep, and it runs
+/// before δ so that it sees the loop before a callee's body is copied into it.
+///
+/// The budget belongs to the function body and is shared by every unswitch in this call, including
+/// the ones in the loops an earlier unswitch created, so the recursion below removes every test it
+/// can afford before returning. No test waits for a sweep of its own because an earlier unswitch
+/// copied the loop it is in.
+pub fn unswitch(mut m: emela.core.Module) -> emela.core.opt.Stats {
+    let changed: u32 = 0
+    emela.core.opt.each_body(mut m) { _, e =>
+        let budget = MAX_UNSWITCHED_NODES.saturating_sub(count(e))
+        rewrite(mut e, mut budget, mut changed)
+    }
+    emela.core.opt.Stats { hoist: changed }
+}
+
+/// Rewrites the loops in `e`, taking their copies from `budget`.
+///
+/// A loop is unswitched after its children (the loops nested in it), and the two loops the
+/// replacement creates are visited as well: they are copies the recursion above never saw, and
+/// each may still hold an invariant test. This is what makes one call reach the pass's fixed
+/// point.
+priv fn rewrite(mut e: emela.core.Expr, mut budget: u64, mut changed: u32) {
+    e.for_each_child_mut { c => rewrite_child(mut c, mut budget, mut changed) }
+    if !(e is .Loop { .. }) {
+        return
+    }
+    if unswitch_loop(e, mut budget) is .Some(unswitched) {
+        changed += 1
+        e = unswitched
+        e.for_each_child_mut { c => rewrite_child(mut c, mut budget, mut changed) }
+    }
+}
+
+priv fn rewrite_child(mut e: emela.core.Expr, mut budget: u64, mut changed: u32) {
+    rewrite(mut e, mut budget, mut changed)
+}
+
+/// `loop { if c { A } else { B } }` as `if c { loop { A } } else { loop { B } }`, when `c` is the
+/// bounds test of a fused `Array.get` on a variable and an index bound outside the loop, and the
+/// load the test guards leaves the loop with it.
+///
+/// `budget` is the number of expressions the function may still gain. A body larger than it is
+/// left alone, and a successful replacement subtracts the net size it added: the new `if` and its
+/// two loops, less the one loop it replaced. That keeps the function within
+/// MAX_UNSWITCHED_NODES and leaves the next call the same budget, so the pass is idempotent.
+///
+/// The Rust function takes `&mut Expr` only because its traversals use `for_each_child_mut`; it
+/// changes nothing in `e`, so this one reads it.
+priv fn unswitch_loop(e: emela.core.Expr, mut budget: u64) -> Option<emela.core.Expr> {
+    let .Loop { vars, inits, body } = e else {
+        return .None
+    }
+    let bound: Set<emela.core.Local> = Set.new()
+    for v in vars {
+        let _ = bound.insert(v)
+    }
+    bound_locals(body, mut bound)
+    let size = count(body)
+    if size > MAX_UNSWITCH_NODES || size > budget {
+        return .None
+    }
+    let .Some(fused) = find_test(body, bound) else {
+        return .None
+    }
+    let then_body = body.clone()
+    if !replace_test(mut then_body, bound, true) {
+        return .None
+    }
+    let else_body = body.clone()
+    if !replace_test(mut else_body, bound, false) {
+        return .None
+    }
+    let then_loop: emela.core.Expr = .Loop { vars: vars.clone(), inits: inits.clone(), body: then_body }
+    // The test holds in the then branch, so the load it guards runs in bounds whether or not the
+    // loop runs: it can leave the loop.
+    hoist_guarded_load(mut then_loop, fused.array, fused.index, fused.value)
+    let else_loop: emela.core.Expr = .Loop { vars: vars.clone(), inits: inits.clone(), body: else_body }
+    let replaced: emela.core.Expr = .If { cond: fused.cond, then: then_loop, else_: else_loop }
+    // `size` is the body's size and bounds the net growth, which is the part of the body outside
+    // the test that both copies keep. Subtract what this replacement actually added so that the
+    // budget tracks the function's final size and a second call declines the same tests.
+    let new_size = count(replaced)
+    let growth = new_size.saturating_sub(count(e))
+    // The admission check above bounds the body, but the `if` and the hoisted load add a little
+    // over the copy itself. Charge that too, so the function body never goes past the cap.
+    if growth > budget {
+        return .None
+    }
+    budget -= growth
+    .Some(replaced)
+}
+
+/// The parts of the `if` that `unswitch_loop` moves.
+priv struct FusedTest {
+    cond: emela.core.Expr
+    array: emela.core.Local
+    /// The index the test and the load share: a variable bound outside the loop, or a literal
+    /// (`Array.get(a, 0)` in a loop is the same shape with a constant index).
+    index: emela.core.Expr
+    /// The local the then branch binds to the loaded element.
+    value: emela.core.Local
+}
+
+/// The first `if` in `e` that is the bounds test of a fused `Array.get`, outside any nested loop
+/// or lambda, whose array and index are not bound in `bound`.
+///
+/// The shape is the one `fusion`'s `array_get_match` builds:
+///
+/// ```text
+/// if (i >= 0) && (i < Array.size(a)) {
+///   let x = ArrayLoadUnchecked(a, i)
+///   …
+/// } else {
+///   …
+/// }
+/// ```
+priv fn find_test(e: emela.core.Expr, bound: Set<emela.core.Local>) -> Option<FusedTest> {
+    if as_fused_test(e, bound) is .Some(found) {
+        return .Some(found)
+    }
+    if e is .Loop { .. } | .Lambda { .. } {
+        return .None
+    }
+    let found: Option<FusedTest> = .None
+    e.for_each_child { c =>
+        if found.is_none() {
+            found = find_test_child(c, bound)
+        }
+    }
+    found
+}
+
+priv fn find_test_child(e: emela.core.Expr, bound: Set<emela.core.Local>) -> Option<FusedTest> {
+    find_test(e, bound)
+}
+
+/// `e` as a `FusedTest`, when it is one and its variables are outside `bound`.
+priv fn as_fused_test(e: emela.core.Expr, bound: Set<emela.core.Local>) -> Option<FusedTest> {
+    let .If { cond, then, .. } = e else {
+        return .None
+    }
+    let .Some((index, array)) = in_range(cond) else {
+        return .None
+    }
+    if !outside(index, bound) || bound.contains(array) {
+        return .None
+    }
+    let .Let { var, value, .. } = then else {
+        return .None
+    }
+    if is_load(value, array, index) {
+        return .Some(FusedTest { cond: cond.clone(), array, index, value: var })
+    }
+    .None
+}
+
+/// Whether `e` is `ArrayLoadUnchecked(array, index)` (the Rust code matches the first two
+/// arguments, `args.first()` and `args.get(1)`).
+priv fn is_load(e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr) -> bool {
+    let .Builtin { op: .ArrayLoadUnchecked, args, .. } = e else {
+        return false
+    }
+    if args.len() < 2 {
+        return false
+    }
+    args[0] == emela.core.Expr.Var(array) && args[1] == index
+}
+
+/// Whether the index of a bounds test is the same in every iteration: a literal, or a variable
+/// bound outside the loop.
+priv fn outside(index: emela.core.Expr, bound: Set<emela.core.Local>) -> bool {
+    match index {
+        .Lit(_) => true
+        .Var(v) => !bound.contains(v)
+        _ => false
+    }
+}
+
+/// The `(index, array)` of the bounds test `(i >= 0) && (i < Array.size(a))`.
+priv fn in_range(cond: emela.core.Expr) -> Option<(emela.core.Expr, emela.core.Local)> {
+    let .Binary { op: .And, ty: .Bool, lhs, rhs } = cond else {
+        return .None
+    }
+    let .Binary { op: .Ge, ty: .Int, lhs: lower, rhs: zero } = lhs else {
+        return .None
+    }
+    if !(lower is .Var(_) | .Lit(_)) {
+        return .None
+    }
+    let index = lower.clone()
+    if zero != emela.core.Expr.Lit(.Int(0)) {
+        return .None
+    }
+    let .Binary { op: .Lt, ty: .Int, lhs: upper, rhs: size } = rhs else {
+        return .None
+    }
+    if upper != index {
+        return .None
+    }
+    let .Builtin { op: .ArraySize, args, .. } = size else {
+        return .None
+    }
+    let .Some(first) = args.get_view(0) else {
+        return .None
+    }
+    let .Var(array) = first else {
+        return .None
+    }
+    .Some((index, array))
+}
+
+/// Replaces the first fused test in `e` by its then branch (`take_then`) or its else branch.
+/// Returns whether it found one (`Option<()>` in Rust).
+priv fn replace_test(mut e: emela.core.Expr, bound: Set<emela.core.Local>, take_then: bool) -> bool {
+    if as_fused_test(e, bound).is_some() {
+        let taken = e.take()
+        e = match move taken {
+            .If { then, else_, .. } => if take_then { then } else { else_ }
+            other => {
+                // `as_fused_test` matched an `if`.
+                assert false
+                other
+            }
+        }
+        return true
+    }
+    if e is .Loop { .. } | .Lambda { .. } {
+        return false
+    }
+    let found = false
+    e.for_each_child_mut { c =>
+        if !found {
+            found = replace_test_child(mut c, bound, take_then)
+        }
+    }
+    found
+}
+
+priv fn replace_test_child(mut e: emela.core.Expr, bound: Set<emela.core.Local>, take_then: bool) -> bool {
+    replace_test(mut e, bound, take_then)
+}
+
+/// Copies `let value = ArrayLoadUnchecked(array, index)` out of the loop `e`.
+priv fn hoist_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr, value: emela.core.Local) {
+    if !(e is .Loop { .. }) {
+        return
+    }
+    let load: Option<emela.core.Expr> = .None
+    let old = e.take()
+    let loop_: emela.core.Expr = match move old {
+        .Loop { vars, inits, body } => {
+            take_guarded_load(mut body, array, index, value, mut load)
+            emela.core.Expr.Loop { vars, inits, body }
+        }
+        other => other
+    }
+    e = match move load {
+        .Some(l) => emela.core.Expr.Let { var: value, value: l, body: loop_ }
+        .None => loop_
+    }
+}
+
+/// Takes the guarded load out of `e` into `load`, leaving the body of its `let`. The value of a
+/// `let` may hold the load (`p = Array.get(a, 0) match { … }` keeps the match, and the load the
+/// test guards, inside the value of `let p`), so a `let` that is not the load is searched in its
+/// value, then its body, the order of `Expr.for_each_child_mut`.
+priv fn take_guarded_load(mut e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr, value_var: emela.core.Local, mut load: Option<emela.core.Expr>) {
+    if load.is_some() {
+        return
+    }
+    let matched = match e {
+        .Let { var, value, .. } => var == value_var && is_load(value, array, index)
+        _ => false
+    }
+    if matched {
+        let taken = e.take()
+        e = match move taken {
+            .Let { value, body, .. } => {
+                load = .Some(value)
+                body
+            }
+            other => other
+        }
+        return
+    }
+    if e is .Loop { .. } | .Lambda { .. } {
+        return
+    }
+    e.for_each_child_mut { c => take_guarded_load_child(mut c, array, index, value_var, mut load) }
+}
+
+priv fn take_guarded_load_child(mut e: emela.core.Expr, array: emela.core.Local, index: emela.core.Expr, value_var: emela.core.Local, mut load: Option<emela.core.Expr>) {
+    take_guarded_load(mut e, array, index, value_var, mut load)
+}
+
+/// The locals bound inside a loop's body: its variables, every `let` in it, the parameters of the
+/// lambdas in it, and every name a pattern or a `with` binds.
+///
+/// The unswitch only asks whether an array or an index name is bound inside the loop, so a
+/// conservative superset is enough; it never rewrites a name it thinks is bound elsewhere. The set
+/// is only asked for membership, so the binders of a node are added before its children are
+/// visited in `Expr.for_each_child`'s order, which visits the same children as the Rust match.
+priv fn bound_locals(e: emela.core.Expr, mut bound: Set<emela.core.Local>) {
+    match e {
+        .Let { var, .. } => {
+            let _ = bound.insert(var)
+        }
+        .Loop { vars, .. } => {
+            for v in vars {
+                let _ = bound.insert(v)
+            }
+        }
+        .Lambda { params, .. } => {
+            for p in params {
+                let _ = bound.insert(p)
+            }
+        }
+        .Match { arms, .. } | .Escape { arms, .. } => {
+            for arm in arms {
+                pattern(arm.pat, mut bound)
+            }
+        }
+        .With { binds, .. } => {
+            for b in binds {
+                let _ = bound.insert(b.var)
+            }
+        }
+        _ => {}
+    }
+    e.for_each_child { c => bound_locals_child(c, mut bound) }
+}
+
+priv fn bound_locals_child(e: emela.core.Expr, mut bound: Set<emela.core.Local>) {
+    bound_locals(e, mut bound)
+}
+
+/// The locals `pat` binds.
+priv fn pattern(pat: emela.core.Pat, mut bound: Set<emela.core.Local>) {
+    match pat {
+        .Wild | .Lit(_) => {}
+        .Bind(local) => {
+            let _ = bound.insert(local)
+        }
+        .Ctor { fields, .. } => {
+            for field in fields {
+                pattern(field, mut bound)
+            }
+        }
+        .Tuple(fields) => {
+            for field in fields {
+                pattern(field, mut bound)
+            }
+        }
+        .List { elems, rest } => {
+            for elem in elems {
+                pattern(elem, mut bound)
+            }
+            if rest is .Some(r) {
+                pattern(r, mut bound)
+            }
+        }
+    }
+}
+
+/// The number of expressions in `e`. (The Rust function walks with `for_each_child_mut`; this one
+/// reads the same children.)
+priv fn count(e: emela.core.Expr) -> u64 {
+    let n: u64 = 1
+    e.for_each_child { c => n += count_child(c) }
+    n
+}
+
+priv fn count_child(e: emela.core.Expr) -> u64 {
+    count(e)
+}

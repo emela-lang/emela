@@ -1,0 +1,1569 @@
+/// Tests of the fusion registry and its laws on IR built by hand.
+///
+/// The Rust crate has no unit tests here: the laws are covered by integration tests that go
+/// through the type checker, which are not ported yet. These tests build small well-typed modules
+/// (bundled `List`, `Option` and `Std.Array` functions with the shapes lowering gives them, and a
+/// few callers), run [[emela.core.opt.fusion.run_with_budget]] and compare the dump, the number of
+/// locals the module ends with and the counters with what the Rust implementation at the reference
+/// commit prints for the same module (a scratch program built against `crates/emela-core`).
+namespace emela.core.opt.fusion
+
+/// A module with the bundled functions the laws match, and their identities.
+priv struct Base {
+    m: emela.core.Module
+    core_fns: emela.core.opt.CoreFns
+    range: emela.core.FnId
+    fold: emela.core.FnId
+    map: emela.core.FnId
+    filter: emela.core.FnId
+    or: emela.core.FnId
+    amap: emela.core.FnId
+    afold: emela.core.FnId
+}
+
+/// `fn(params) -> ret` that takes the evidence table and is otherwise pure.
+priv fn step_ty(mut m: emela.core.Module, move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> emela.core.TypeId {
+    m.func(emela.core.FnType { params, ret, fails: false, suspends: false, ev: true, uses: false, sets: .None })
+}
+
+priv fn base() -> Base {
+    let m = emela.core.Module.new()
+    let option = m.option_enum()
+    let t0 = m.type_param(0)
+    let t1 = m.type_param(1)
+    let list_int = m.list(emela.core.TypeId.INT)
+    let list_t0 = m.list(t0)
+    let list_t1 = m.list(t1)
+    let arr_t0 = m.intern(.Array(t0))
+    let arr_t1 = m.intern(.Array(t1))
+    let opt_t0 = m.enum_type(option, [t0])
+    let core_fns = emela.core.opt.CoreFns.new()
+
+    let range = m.declare("List.range", false)
+    let lo = m.local("lo", emela.core.TypeId.INT)
+    let hi = m.local("hi", emela.core.TypeId.INT)
+    m.define(range, [lo, hi], list_int, emela.core.build.list(emela.core.TypeId.INT, []))
+    core_fns.insert(range, .ListRange)
+
+    let fold = m.declare("List.fold", false)
+    let xs = m.local("xs", list_t0)
+    let from = m.local("from", t1)
+    let fty = step_ty(mut m, [t1, t0], t1)
+    let f = m.local("f", fty)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    m.define(fold, [xs, from, f, ev], t1, .Var(from))
+    m.functions[fold.index()].type_params = 4
+    core_fns.insert(fold, .ListFold)
+
+    let map = m.declare("List.map", false)
+    let xs = m.local("xs", list_t0)
+    let fty = step_ty(mut m, [t0], t1)
+    let f = m.local("f", fty)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    m.define(map, [xs, f, ev], list_t1, emela.core.build.list(t1, []))
+    m.functions[map.index()].type_params = 4
+    core_fns.insert(map, .ListMap)
+
+    let filter = m.declare("List.filter", false)
+    let xs = m.local("xs", list_t0)
+    let pty = step_ty(mut m, [t0], emela.core.TypeId.BOOL)
+    let p = m.local("p", pty)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    m.define(filter, [xs, p, ev], list_t0, .Var(xs))
+    m.functions[filter.index()].type_params = 3
+    core_fns.insert(filter, .ListFilter)
+
+    let reverse = m.declare("List.reverse", false)
+    let xs = m.local("xs", list_t0)
+    m.define(reverse, [xs], list_t0, .Var(xs))
+    m.functions[reverse.index()].type_params = 1
+    core_fns.insert(reverse, .ListReverse)
+
+    let or = m.declare("Option.or", false)
+    let o = m.local("o", opt_t0)
+    let d = m.local("d", t0)
+    m.define(or, [o, d], t0, .Var(d))
+    m.functions[or.index()].type_params = 1
+    core_fns.insert(or, .OptionOr)
+
+    let amap = m.declare("Std.Array.map", false)
+    let a = m.local("a", arr_t0)
+    let fty = step_ty(mut m, [t0], t1)
+    let f = m.local("f", fty)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    m.define(amap, [a, f, ev], arr_t1, emela.core.build.builtin_ty(.ArrayFromList, [t1], [emela.core.build.list(t1, [])]))
+    m.functions[amap.index()].type_params = 4
+    core_fns.insert(amap, .ArrayMap)
+
+    let afold = m.declare("Std.Array.fold", false)
+    let a = m.local("a", arr_t0)
+    let from = m.local("from", t1)
+    let fty = step_ty(mut m, [t1, t0], t1)
+    let f = m.local("f", fty)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    m.define(afold, [a, from, f, ev], t1, .Var(from))
+    m.functions[afold.index()].type_params = 4
+    core_fns.insert(afold, .ArrayFold)
+
+    Base { m, core_fns, range, fold, map, filter, or, amap, afold }
+}
+
+/// The counters in the order and the form of Rust's `{:?}` of `Stats`.
+priv fn stats_debug(s: emela.core.opt.Stats) -> str {
+    "Stats { hoist: ${s.hoist}, option_or: ${s.option_or}, invariant_vars: ${s.invariant_vars}, array_get_match: ${s.array_get_match}, range_fold: ${s.range_fold}, range_map: ${s.range_map}, map_range: ${s.map_range}, map_map: ${s.map_map}, fold_map: ${s.fold_map}, filter_map: ${s.filter_map}, fold_filter: ${s.fold_filter}, map_filter: ${s.map_filter}, forward: ${s.forward}, ceval: ${s.ceval}, array_map_map: ${s.array_map_map}, array_fold_map: ${s.array_fold_map}, string_concat: ${s.string_concat}, zeta: ${s.zeta}, beta: ${s.beta}, eta: ${s.eta}, iota: ${s.iota}, delta: ${s.delta}, constant: ${s.constant}, algebra: ${s.algebra}, bounds: ${s.bounds}, cse: ${s.cse}, deopt: ${s.deopt}, passes: ${s.passes} }"
+}
+
+/// Runs the registry on `b` and renders what the Rust harness prints for the same module.
+priv fn report(name: str, mut b: Base, laws: Laws, budget: u32) -> str {
+    let stats = emela.core.opt.Stats.new()
+    let applied = run_with_budget(mut b.m, b.core_fns, laws, mut stats, budget)
+    let n_locals = b.m.locals.len()
+    "=== $name\n${emela.core.dump(b.m)}applied=$applied locals=$n_locals stats=${stats_debug(stats)}"
+}
+
+/// The parameters (the evidence table last) and the type of a lambda `fn(hints) -> ret` that takes
+/// the evidence table, allocated in the order the Rust harness allocates them.
+priv fn lam(mut b: Base, hints: Vec<(str, emela.core.TypeId)>, ret: emela.core.TypeId) -> (Vec<emela.core.Local>, emela.core.TypeId) {
+    let tys: Vec<emela.core.TypeId> = []
+    for h in hints {
+        tys.push(h.1)
+    }
+    let ty = step_ty(mut b.m, move tys, ret)
+    let params: Vec<emela.core.Local> = []
+    for h in hints {
+        params.push(b.m.local(h.0, h.1))
+    }
+    params.push(b.m.local("ev", emela.core.TypeId.EVIDENCE))
+    (params, ty)
+}
+
+priv fn add_int(move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr { emela.core.build.bin(.Add, .Int, move l, move r) }
+
+priv fn mul_int(move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr { emela.core.build.bin(.Mul, .Int, move l, move r) }
+
+priv fn int(n: i32) -> emela.core.Expr { emela.core.build.int(n) }
+
+/// `Option.or[Int](Array.get[Int](a, i), 0)` as `main(a, i)`.
+priv fn option_or_main(mut b: Base) {
+    let main = b.m.declare("main", true)
+    let arr = b.m.intern(.Array(emela.core.TypeId.INT))
+    let a = b.m.local("a", arr)
+    let i = b.m.local("i", emela.core.TypeId.INT)
+    let body = emela.core.build.call_ty(b.or, [emela.core.TypeId.INT], [
+        emela.core.build.builtin_ty(.ArrayGet, [emela.core.TypeId.INT], [.Var(a), .Var(i)]),
+        int(0),
+    ])
+    b.m.define(main, [a, i], emela.core.TypeId.INT, body)
+}
+
+priv fn check_report(actual: str, expected: str) -> bool {
+    if actual.trim() == expected.trim() {
+        return true
+    }
+    dbg(actual.clone())
+    false
+}
+
+test "registry order and flags" {
+    let table = laws()
+    let ids: Vec<str> = []
+    for entry in table {
+        ids.push(entry.rule_id())
+    }
+    assert std.text.join(ids, ",") == "option_or,array_get_match,map_map,fold_filter,fold_map,map_filter,filter_map,array_map_map,array_fold_map,range_fold,range_map_array,range_map,string_concat,array_pipeline"
+    for entry in table {
+        assert entry.implemented() == (entry.id != .ArrayPipeline)
+        assert Laws.default().is_enabled(entry.id) == (entry.id != .ArrayPipeline)
+        assert Laws.all().is_enabled(entry.id)
+        assert !Laws.none().is_enabled(entry.id)
+    }
+    assert MAX_FUSIONS_PER_SWEEP == 4096
+}
+
+test "option_or fuses Option.or of Array.get" {
+    let b = base()
+    option_or_main(mut b)
+    assert check_report(report("option_or", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === option_or
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(a%0: Array[Int], i%1: Int) -> Int {
+      @$$Array.get_or[Int](a%0, i%1, 0)
+    }
+    applied=1 locals=24 stats=Stats { hoist: 0, option_or: 1, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "array_get_match fuses either arm order" {
+    let b = base()
+    let some = b.m.some_ctor()
+    let none = b.m.none_ctor()
+    let arr = b.m.intern(.Array(emela.core.TypeId.INT))
+    let main = b.m.declare("main", true)
+    let a = b.m.local("a", arr)
+    let i = b.m.local("i", emela.core.TypeId.INT)
+    let x = b.m.local("x", emela.core.TypeId.INT)
+    let body = emela.core.build.match_(emela.core.build.builtin_ty(.ArrayGet, [emela.core.TypeId.INT], [.Var(a), .Var(i)]), [
+        emela.core.build.arm(emela.core.build.p_ctor(some, [.Bind(x)]), add_int(.Var(x), int(1))),
+        emela.core.build.arm(emela.core.build.p_ctor(none, []), int(0)),
+    ])
+    b.m.define(main, [a, i], emela.core.TypeId.INT, body)
+    let other = b.m.declare("other", true)
+    let a = b.m.local("a", arr)
+    let i = b.m.local("i", emela.core.TypeId.INT)
+    let body = emela.core.build.match_(emela.core.build.builtin_ty(.ArrayGet, [emela.core.TypeId.INT], [.Var(a), .Var(i)]), [
+        emela.core.build.arm(emela.core.build.p_ctor(none, []), int(0)),
+        emela.core.build.arm(emela.core.build.p_ctor(some, [.Wild]), int(7)),
+    ])
+    b.m.define(other, [a, i], emela.core.TypeId.INT, body)
+    assert check_report(report("array_get_match", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === array_get_match
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(a%0: Array[Int], i%1: Int) -> Int {
+      let a%2: Array[Int] = a%0
+      let i%3: Int = i%1
+      if ((i%3 >=[Int] 0) &&[Bool] (i%3 <[Int] @Std.Array.size[Int](a%2))) {
+        let x%4: Int = @$$Array.load_unchecked[Int](a%2, i%3)
+        (x%4 +[Int] 1)
+      } else {
+        0
+      }
+    }
+
+    export fn other(a%0: Array[Int], i%1: Int) -> Int {
+      let a%2: Array[Int] = a%0
+      let i%3: Int = i%1
+      if ((i%3 >=[Int] 0) &&[Bool] (i%3 <[Int] @Std.Array.size[Int](a%2))) {
+        let x%4: Int = @$$Array.load_unchecked[Int](a%2, i%3)
+        7
+      } else {
+        0
+      }
+    }
+    applied=2 locals=32 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 2, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "range_fold inlines a lambda and calls a function reference" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let add = b.m.declare("add", false)
+    let x = b.m.local("x", int_ty)
+    let y = b.m.local("y", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    b.m.define(add, [x, y, ev], int_ty, add_int(.Var(x), .Var(y)))
+    let main = b.m.declare("main", true)
+    let n = b.m.local("n", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (ps, ty) = lam(mut b, [("acc", int_ty), ("i", int_ty)], int_ty)
+    let step = emela.core.build.lambda(ps.clone(), ty, add_int(.Var(ps[0]), .Var(ps[1])))
+    let fold1 = emela.core.build.call_ty(b.fold, [int_ty, int_ty, unit_ty, unit_ty], [
+        emela.core.build.call(b.range, [int(0), .Var(n)]),
+        int(0),
+        step,
+        .Var(ev),
+    ])
+    let fold2 = emela.core.build.call_ty(b.fold, [int_ty, int_ty, unit_ty, unit_ty], [
+        emela.core.build.call(b.range, [int(1), .Var(n)]),
+        int(5),
+        emela.core.build.fn_ref(add),
+        .Var(ev),
+    ])
+    b.m.define(main, [n, ev], int_ty, add_int(fold1, fold2))
+    assert check_report(report("range_fold", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === range_fold
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn add(x%0: Int, y%1: Int, ev%2: evidence) -> Int {
+      (x%0 +[Int] y%1)
+    }
+
+    export fn main(n%0: Int, ev%1: evidence) -> Int {
+      ({
+        let lo%2: Int = 0
+        let hi%3: Int = n%0
+        let init%4: Int = 0
+        loop(i%5: Int = lo%2, acc%6: Int = init%4) {
+          if (i%5 <[Int] hi%3) {
+            recur((i%5 +[Int] 1), (acc%6 +[Int] i%5))
+          } else {
+            acc%6
+          }
+        }
+      } +[Int] {
+        let lo%7: Int = 1
+        let hi%8: Int = n%0
+        let init%9: Int = 5
+        let f%10: fn(Int, Int) -> Int ev = add
+        loop(i%11: Int = lo%7, acc%12: Int = init%9) {
+          if (i%11 <[Int] hi%8) {
+            recur((i%11 +[Int] 1), (f%10)(acc%12, i%11, ev%1))
+          } else {
+            acc%12
+          }
+        }
+      })
+    }
+    applied=2 locals=41 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 2, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "range_map builds the list and range_map_array builds the array" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let double = b.m.declare("double", false)
+    let x = b.m.local("x", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    b.m.define(double, [x, ev], int_ty, mul_int(.Var(x), int(2)))
+    let list_int = b.m.list(int_ty)
+    let arr = b.m.intern(.Array(int_ty))
+    let main = b.m.declare("main", true)
+    let n = b.m.local("n", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (ps, ty) = lam(mut b, [("i", int_ty)], int_ty)
+    let step = emela.core.build.lambda(ps.clone(), ty, mul_int(.Var(ps[0]), .Var(ps[0])))
+    let body = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [emela.core.build.call(b.range, [int(0), .Var(n)]), step, .Var(ev)])
+    b.m.define(main, [n, ev], list_int, body)
+    let arrays = b.m.declare("arrays", true)
+    let n = b.m.local("n", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (ps, ty) = lam(mut b, [("i", int_ty)], int_ty)
+    let step = emela.core.build.lambda(ps.clone(), ty, add_int(.Var(ps[0]), int(1)))
+    let a1 = emela.core.build.builtin_ty(.ArrayFromList, [int_ty], [
+        emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [emela.core.build.call(b.range, [int(0), .Var(n)]), step, .Var(ev)]),
+    ])
+    let a2 = emela.core.build.builtin_ty(.ArrayFromList, [int_ty], [
+        emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [emela.core.build.call(b.range, [int(0), .Var(n)]), emela.core.build.fn_ref(double), .Var(ev)]),
+    ])
+    let t = b.m.local("t", arr)
+    b.m.define(arrays, [n, ev], arr, emela.core.build.let_(t, a1, a2))
+    assert check_report(report("range_map", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === range_map
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn double(x%0: Int, ev%1: evidence) -> Int {
+      (x%0 *[Int] 2)
+    }
+
+    export fn main(n%0: Int, ev%1: evidence) -> List[Int] {
+      let lo%2: Int = 0
+      let hi%3: Int = n%0
+      let xs%4: List[Int] = loop(i%5: Int = lo%2, acc%6: List[Int] = []: List[Int]) {
+        if (i%5 <[Int] hi%3) {
+          recur((i%5 +[Int] 1), [(i%5 *[Int] i%5), ..acc%6]: List[Int])
+        } else {
+          acc%6
+        }
+      }
+      List.reverse[Int](xs%4)
+    }
+
+    export fn arrays(n%0: Int, ev%1: evidence) -> Array[Int] {
+      let t%2: Array[Int] = @$$Array.map_range[Int, fn(Int) -> Int](0, n%0, fn(i%3: Int) -> Int {
+        (i%3 +[Int] 1)
+      })
+      @$$Array.map_range[Int, fn(Int) -> Int](0, n%0, fn(i%4: Int) -> Int {
+        double(i%4, ev%1)
+      })
+    }
+    applied=3 locals=39 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 1, map_range: 2, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "map_map fold_map and filter_map compose lambdas over a list" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let list_int = b.m.list(int_ty)
+    let main = b.m.declare("main", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, add_int(.Var(fp[0]), int(1)))
+    let (gp, gty) = lam(mut b, [("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, mul_int(.Var(gp[0]), int(2)))
+    let inner = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [.Var(xs), f, .Var(ev)])
+    b.m.define(main, [xs, ev], list_int, emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [inner, g, .Var(ev)]))
+
+    let folds = b.m.declare("folds", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, add_int(.Var(fp[0]), int(1)))
+    let (gp, gty) = lam(mut b, [("a", int_ty), ("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, add_int(.Var(gp[0]), .Var(gp[1])))
+    let inner = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [.Var(xs), f, .Var(ev)])
+    b.m.define(folds, [xs, ev], int_ty, emela.core.build.call_ty(b.fold, [int_ty, int_ty, unit_ty, unit_ty], [inner, int(0), g, .Var(ev)]))
+
+    let filters = b.m.declare("filters", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (pp, pty) = lam(mut b, [("x", int_ty)], emela.core.TypeId.BOOL)
+    let p = emela.core.build.lambda(pp.clone(), pty, emela.core.build.bin(.Lt, .Int, .Var(pp[0]), int(3)))
+    let (fp, fty) = lam(mut b, [("y", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, mul_int(.Var(fp[0]), int(2)))
+    let inner = emela.core.build.call_ty(b.filter, [int_ty, unit_ty, unit_ty], [.Var(xs), p, .Var(ev)])
+    b.m.define(filters, [xs, ev], list_int, emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [inner, f, .Var(ev)]))
+    assert check_report(report("pipelines", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === pipelines
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(xs%0: List[Int], ev%1: evidence) -> List[Int] {
+      let f%2: fn(Int) -> Int ev = fn(x%3: Int, ev%4: evidence) -> Int {
+        (x%3 +[Int] 1)
+      }
+      let f%5: fn(Int) -> Int ev = fn(y%6: Int, ev%7: evidence) -> Int {
+        (y%6 *[Int] 2)
+      }
+      List.map[Int, Int, (), ()](xs%0, fn(x%8: Int, ev%9: evidence) -> Int {
+        (f%5)((f%2)(x%8, ev%9), ev%9)
+      }, ev%1)
+    }
+
+    export fn folds(xs%0: List[Int], ev%1: evidence) -> Int {
+      let f%2: fn(Int) -> Int ev = fn(x%3: Int, ev%4: evidence) -> Int {
+        (x%3 +[Int] 1)
+      }
+      let f%5: fn(Int, Int) -> Int ev = fn(a%6: Int, y%7: Int, ev%8: evidence) -> Int {
+        (a%6 +[Int] y%7)
+      }
+      List.fold[Int, Int, (), ()](xs%0, 0, fn(acc%9: Int, x%10: Int, ev%11: evidence) -> Int {
+        (f%5)(acc%9, (f%2)(x%10, ev%11), ev%11)
+      }, ev%1)
+    }
+
+    export fn filters(xs%0: List[Int], ev%1: evidence) -> List[Int] {
+      let f%2: fn(Int) -> Bool ev = fn(x%3: Int, ev%4: evidence) -> Bool {
+        (x%3 <[Int] 3)
+      }
+      let f%5: fn(Int) -> Int ev = fn(y%6: Int, ev%7: evidence) -> Int {
+        (y%6 *[Int] 2)
+      }
+      List.reverse[Int](List.fold[Int, List[Int], (), ()](xs%0, []: List[Int], fn(acc%8: List[Int], x%9: Int, ev%10: evidence) -> List[Int] {
+        if (f%2)(x%9, ev%10) {
+          [(f%5)(x%9, ev%10), ..acc%8]: List[Int]
+        } else {
+          acc%8
+        }
+      }, ev%1))
+    }
+    applied=3 locals=55 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 1, fold_map: 1, filter_map: 1, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "fold_filter and map_filter after forwarding a named stage" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let list_int = b.m.list(int_ty)
+    let pos = b.m.declare("pos", false)
+    let x = b.m.local("x", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    b.m.define(pos, [x, ev], emela.core.TypeId.BOOL, emela.core.build.bin(.Gt, .Int, .Var(x), int(0)))
+    let main = b.m.declare("main", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (gp, gty) = lam(mut b, [("a", int_ty), ("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, add_int(.Var(gp[0]), .Var(gp[1])))
+    let inner = emela.core.build.call_ty(b.filter, [int_ty, unit_ty, unit_ty], [.Var(xs), emela.core.build.fn_ref(pos), .Var(ev)])
+    b.m.define(main, [xs, ev], int_ty, emela.core.build.call_ty(b.fold, [int_ty, int_ty, unit_ty, unit_ty], [inner, int(0), g, .Var(ev)]))
+
+    let named = b.m.declare("named", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, emela.core.build.bin(.Sub, .Int, .Var(fp[0]), int(1)))
+    let ys = b.m.local("ys", list_int)
+    let mapped = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [.Var(xs), f, .Var(ev)])
+    let body = emela.core.build.let_(ys, mapped, emela.core.build.call_ty(b.filter, [int_ty, unit_ty, unit_ty], [.Var(ys), emela.core.build.fn_ref(pos), .Var(ev)]))
+    b.m.define(named, [xs, ev], list_int, body)
+    assert check_report(report("filters", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === filters
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn pos(x%0: Int, ev%1: evidence) -> Bool {
+      (x%0 >[Int] 0)
+    }
+
+    export fn main(xs%0: List[Int], ev%1: evidence) -> Int {
+      let f%2: fn(Int, Int) -> Int ev = fn(a%3: Int, y%4: Int, ev%5: evidence) -> Int {
+        (a%3 +[Int] y%4)
+      }
+      List.fold[Int, Int, (), ()](xs%0, 0, fn(acc%6: Int, x%7: Int, ev%8: evidence) -> Int {
+        if pos(x%7, ev%8) {
+          (f%2)(acc%6, x%7, ev%8)
+        } else {
+          acc%6
+        }
+      }, ev%1)
+    }
+
+    export fn named(xs%0: List[Int], ev%1: evidence) -> List[Int] {
+      let f%2: fn(Int) -> Int ev = fn(x%3: Int, ev%4: evidence) -> Int {
+        (x%3 -[Int] 1)
+      }
+      List.reverse[Int](List.fold[Int, List[Int], (), ()](xs%0, []: List[Int], fn(acc%5: List[Int], x%6: Int, ev%7: evidence) -> List[Int] {
+        let y%8: Int = (f%2)(x%6, ev%7)
+        if pos(y%8, ev%7) {
+          [y%8, ..acc%5]: List[Int]
+        } else {
+          acc%5
+        }
+      }, ev%1))
+    }
+    applied=3 locals=43 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 1, map_filter: 1, forward: 1, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "array_map_map and array_fold_map compose over an array" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let arr = b.m.intern(.Array(int_ty))
+    let main = b.m.declare("main", true)
+    let a = b.m.local("a", arr)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, add_int(.Var(fp[0]), int(1)))
+    let (gp, gty) = lam(mut b, [("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, mul_int(.Var(gp[0]), int(2)))
+    let inner = emela.core.build.call_ty(b.amap, [int_ty, int_ty, unit_ty, unit_ty], [.Var(a), f, .Var(ev)])
+    b.m.define(main, [a, ev], arr, emela.core.build.call_ty(b.amap, [int_ty, int_ty, unit_ty, unit_ty], [inner, g, .Var(ev)]))
+    let folds = b.m.declare("folds", true)
+    let a = b.m.local("a", arr)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, add_int(.Var(fp[0]), int(1)))
+    let (gp, gty) = lam(mut b, [("s", int_ty), ("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, add_int(.Var(gp[0]), .Var(gp[1])))
+    let inner = emela.core.build.call_ty(b.amap, [int_ty, int_ty, unit_ty, unit_ty], [.Var(a), f, .Var(ev)])
+    b.m.define(folds, [a, ev], int_ty, emela.core.build.call_ty(b.afold, [int_ty, int_ty, unit_ty, unit_ty], [inner, int(0), g, .Var(ev)]))
+    assert check_report(report("arrays", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === arrays
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(a%0: Array[Int], ev%1: evidence) -> Array[Int] {
+      let f%2: fn(Int) -> Int ev = fn(x%3: Int, ev%4: evidence) -> Int {
+        (x%3 +[Int] 1)
+      }
+      let f%5: fn(Int) -> Int ev = fn(y%6: Int, ev%7: evidence) -> Int {
+        (y%6 *[Int] 2)
+      }
+      Std.Array.map[Int, Int, (), ()](a%0, fn(x%8: Int, ev%9: evidence) -> Int {
+        (f%5)((f%2)(x%8, ev%9), ev%9)
+      }, ev%1)
+    }
+
+    export fn folds(a%0: Array[Int], ev%1: evidence) -> Int {
+      let f%2: fn(Int) -> Int ev = fn(x%3: Int, ev%4: evidence) -> Int {
+        (x%3 +[Int] 1)
+      }
+      let f%5: fn(Int, Int) -> Int ev = fn(s%6: Int, y%7: Int, ev%8: evidence) -> Int {
+        (s%6 +[Int] y%7)
+      }
+      Std.Array.fold[Int, Int, (), ()](a%0, 0, fn(acc%9: Int, x%10: Int, ev%11: evidence) -> Int {
+        (f%5)(acc%9, (f%2)(x%10, ev%11), ev%11)
+      }, ev%1)
+    }
+    applied=2 locals=44 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 1, array_fold_map: 1, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+priv fn append(move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.builtin(.StringAppend, [l, r])
+}
+
+test "string_concat flattens three leaves and leaves two alone" {
+    let b = base()
+    let s = emela.core.TypeId.STRING
+    let main = b.m.declare("main", true)
+    let x = b.m.local("x", s)
+    let y = b.m.local("y", s)
+    let t = b.m.local("t", s)
+    let body = emela.core.build.let_(
+        t,
+        append(.Var(x), .Var(y)),
+        append(append(.Var(t), emela.core.build.string("-")), append(.Var(x), append(.Var(y), emela.core.build.string("!")))),
+    )
+    b.m.define(main, [x, y], s, body)
+    assert check_report(report("string_concat", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === string_concat
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(x%0: String, y%1: String) -> String {
+      let t%2: String = @String.append(x%0, y%1)
+      concat(t%2 as String, "-" as String, x%0 as String, y%1 as String, "!" as String)
+    }
+    applied=1 locals=25 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 1, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+/// `main` (an `option_or` site) and `unknown` (a `map_map` site whose inner function is a
+/// parameter, which the law declines).
+priv fn budget_base() -> Base {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let arr = b.m.intern(.Array(int_ty))
+    let list_int = b.m.list(int_ty)
+    let fty = step_ty(mut b.m, [int_ty], int_ty)
+    let main = b.m.declare("main", true)
+    let a = b.m.local("a", arr)
+    let i = b.m.local("i", int_ty)
+    let body = emela.core.build.call_ty(b.or, [int_ty], [
+        emela.core.build.builtin_ty(.ArrayGet, [int_ty], [.Var(a), .Var(i)]),
+        int(0),
+    ])
+    b.m.define(main, [a, i], int_ty, body)
+    let unknown = b.m.declare("unknown", true)
+    let xs = b.m.local("xs", list_int)
+    let h = b.m.local("h", fty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (gp, gty) = lam(mut b, [("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, mul_int(.Var(gp[0]), int(2)))
+    let inner = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [.Var(xs), .Var(h), .Var(ev)])
+    b.m.define(unknown, [xs, h, ev], list_int, emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [inner, g, .Var(ev)]))
+    b
+}
+
+test "a budget of zero declines every implemented law" {
+    let b = budget_base()
+    assert check_report(report("budget_zero", mut b, Laws.all(), 0), """
+    === budget_zero
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(a%0: Array[Int], i%1: Int) -> Int {
+      Option.or[Int](@Std.Array.get[Int](a%0, i%1), 0)
+    }
+
+    export fn unknown(xs%0: List[Int], h%1: fn(Int) -> Int ev, ev%2: evidence) -> List[Int] {
+      List.map[Int, Int, (), ()](List.map[Int, Int, (), ()](xs%0, h%1, ev%2), fn(y%3: Int, ev%4: evidence) -> Int {
+        (y%3 *[Int] 2)
+      }, ev%2)
+    }
+    applied=0 locals=29 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 13, passes: 0 }
+    """)
+}
+
+test "a budget of one stops the sweep after the first law" {
+    let b = budget_base()
+    assert check_report(report("budget_one", mut b, Laws.all(), 1), """
+    === budget_one
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(a%0: Array[Int], i%1: Int) -> Int {
+      @$$Array.get_or[Int](a%0, i%1, 0)
+    }
+
+    export fn unknown(xs%0: List[Int], h%1: fn(Int) -> Int ev, ev%2: evidence) -> List[Int] {
+      List.map[Int, Int, (), ()](List.map[Int, Int, (), ()](xs%0, h%1, ev%2), fn(y%3: Int, ev%4: evidence) -> Int {
+        (y%3 *[Int] 2)
+      }, ev%2)
+    }
+    applied=1 locals=29 stats=Stats { hoist: 0, option_or: 1, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 12, passes: 0 }
+    """)
+}
+
+test "Laws.none runs nothing and counts nothing" {
+    let b = budget_base()
+    assert check_report(report("laws_none", mut b, Laws.none(), MAX_FUSIONS_PER_SWEEP), """
+    === laws_none
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(a%0: Array[Int], i%1: Int) -> Int {
+      Option.or[Int](@Std.Array.get[Int](a%0, i%1), 0)
+    }
+
+    export fn unknown(xs%0: List[Int], h%1: fn(Int) -> Int ev, ev%2: evidence) -> List[Int] {
+      List.map[Int, Int, (), ()](List.map[Int, Int, (), ()](xs%0, h%1, ev%2), fn(y%3: Int, ev%4: evidence) -> Int {
+        (y%3 *[Int] 2)
+      }, ev%2)
+    }
+    applied=0 locals=29 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "map_map declines a function value it cannot see" {
+    let b = budget_base()
+    assert check_report(report("declined", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === declined
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(a%0: Array[Int], i%1: Int) -> Int {
+      @$$Array.get_or[Int](a%0, i%1, 0)
+    }
+
+    export fn unknown(xs%0: List[Int], h%1: fn(Int) -> Int ev, ev%2: evidence) -> List[Int] {
+      List.map[Int, Int, (), ()](List.map[Int, Int, (), ()](xs%0, h%1, ev%2), fn(y%3: Int, ev%4: evidence) -> Int {
+        (y%3 *[Int] 2)
+      }, ev%2)
+    }
+    applied=1 locals=29 stats=Stats { hoist: 0, option_or: 1, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 1, passes: 0 }
+    """)
+}
+
+test "forward moves a binding to a first read after inert expressions only" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let list_int = b.m.list(int_ty)
+    let reverse = emela.core.FnId.from_index(4)
+    let main = b.m.declare("main", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, add_int(.Var(fp[0]), int(1)))
+    let (gp, gty) = lam(mut b, [("a", int_ty), ("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, add_int(.Var(gp[0]), .Var(gp[1])))
+    let ys = b.m.local("ys", list_int)
+    let body = emela.core.build.let_(
+        ys,
+        emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [.Var(xs), f, .Var(ev)]),
+        emela.core.build.call_ty(b.fold, [int_ty, int_ty, unit_ty, unit_ty], [.Var(ys), int(0), g, .Var(ev)]),
+    )
+    b.m.define(main, [xs, ev], int_ty, body)
+
+    let tuple_ty = b.m.tuple([int_ty, list_int])
+    let inert = b.m.declare("inert", true)
+    let xs = b.m.local("xs", list_int)
+    let n = b.m.local("n", int_ty)
+    let ys = b.m.local("ys", list_int)
+    let body = emela.core.build.let_(
+        ys,
+        emela.core.build.call_ty(reverse, [int_ty], [.Var(xs)]),
+        .Tuple([emela.core.build.bin(.Div, .Int, .Var(n), int(2)), .Var(ys)]),
+    )
+    b.m.define(inert, [xs, n], tuple_ty, body)
+
+    let busy = b.m.declare("busy", true)
+    let xs = b.m.local("xs", list_int)
+    let n = b.m.local("n", int_ty)
+    let ys = b.m.local("ys", list_int)
+    let body = emela.core.build.let_(
+        ys,
+        emela.core.build.call_ty(reverse, [int_ty], [.Var(xs)]),
+        .Tuple([emela.core.build.bin(.Div, .Int, .Var(n), .Var(n)), .Var(ys)]),
+    )
+    b.m.define(busy, [xs, n], tuple_ty, body)
+
+    let pair_ty = b.m.tuple([list_int, list_int])
+    let twice = b.m.declare("twice", true)
+    let xs = b.m.local("xs", list_int)
+    let ys = b.m.local("ys", list_int)
+    let body = emela.core.build.let_(ys, emela.core.build.call_ty(reverse, [int_ty], [.Var(xs)]), .Tuple([.Var(ys), .Var(ys)]))
+    b.m.define(twice, [xs], pair_ty, body)
+    assert check_report(report("forward", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === forward
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(xs%0: List[Int], ev%1: evidence) -> Int {
+      let f%2: fn(Int) -> Int ev = fn(x%3: Int, ev%4: evidence) -> Int {
+        (x%3 +[Int] 1)
+      }
+      let f%5: fn(Int, Int) -> Int ev = fn(a%6: Int, y%7: Int, ev%8: evidence) -> Int {
+        (a%6 +[Int] y%7)
+      }
+      List.fold[Int, Int, (), ()](xs%0, 0, fn(acc%9: Int, x%10: Int, ev%11: evidence) -> Int {
+        (f%5)(acc%9, (f%2)(x%10, ev%11), ev%11)
+      }, ev%1)
+    }
+
+    export fn inert(xs%0: List[Int], n%1: Int) -> (Int, List[Int]) {
+      ((n%1 /[Int] 2), List.reverse[Int](xs%0))
+    }
+
+    export fn busy(xs%0: List[Int], n%1: Int) -> (Int, List[Int]) {
+      let ys%2: List[Int] = List.reverse[Int](xs%0)
+      ((n%1 /[Int] n%1), ys%2)
+    }
+
+    export fn twice(xs%0: List[Int]) -> (List[Int], List[Int]) {
+      let ys%1: List[Int] = List.reverse[Int](xs%0)
+      (ys%1, ys%1)
+    }
+    applied=3 locals=43 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 1, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 2, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 0, passes: 0 }
+    """)
+}
+
+test "a pipeline law composes at most sixteen sites in one body" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let list_int = b.m.list(int_ty)
+    let main = b.m.declare("main", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let e: emela.core.Expr = .Var(xs)
+    for k in 0..18 {
+        let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+        let f = emela.core.build.lambda(fp.clone(), fty, add_int(.Var(fp[0]), int(k.to_i32())))
+        e = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [e, f, .Var(ev)])
+    }
+    b.m.define(main, [xs, ev], list_int, e)
+    assert check_report(report("compose_budget", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === compose_budget
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(xs%0: List[Int], ev%1: evidence) -> List[Int] {
+      let f%2: fn(Int) -> Int ev = fn(x%3: Int, ev%4: evidence) -> Int {
+        (x%3 +[Int] 16)
+      }
+      let f%5: fn(Int) -> Int ev = fn(x%6: Int, ev%7: evidence) -> Int {
+        (x%6 +[Int] 17)
+      }
+      let f%8: fn(Int) -> Int ev = fn(x%9: Int, ev%10: evidence) -> Int {
+        (x%9 +[Int] 15)
+      }
+      let f%11: fn(Int) -> Int ev = fn(x%12: Int, ev%13: evidence) -> Int {
+        (f%5)((f%2)(x%12, ev%13), ev%13)
+      }
+      let f%14: fn(Int) -> Int ev = fn(x%15: Int, ev%16: evidence) -> Int {
+        (x%15 +[Int] 14)
+      }
+      let f%17: fn(Int) -> Int ev = fn(x%18: Int, ev%19: evidence) -> Int {
+        (f%11)((f%8)(x%18, ev%19), ev%19)
+      }
+      let f%20: fn(Int) -> Int ev = fn(x%21: Int, ev%22: evidence) -> Int {
+        (x%21 +[Int] 13)
+      }
+      let f%23: fn(Int) -> Int ev = fn(x%24: Int, ev%25: evidence) -> Int {
+        (f%17)((f%14)(x%24, ev%25), ev%25)
+      }
+      let f%26: fn(Int) -> Int ev = fn(x%27: Int, ev%28: evidence) -> Int {
+        (x%27 +[Int] 12)
+      }
+      let f%29: fn(Int) -> Int ev = fn(x%30: Int, ev%31: evidence) -> Int {
+        (f%23)((f%20)(x%30, ev%31), ev%31)
+      }
+      let f%32: fn(Int) -> Int ev = fn(x%33: Int, ev%34: evidence) -> Int {
+        (x%33 +[Int] 11)
+      }
+      let f%35: fn(Int) -> Int ev = fn(x%36: Int, ev%37: evidence) -> Int {
+        (f%29)((f%26)(x%36, ev%37), ev%37)
+      }
+      let f%38: fn(Int) -> Int ev = fn(x%39: Int, ev%40: evidence) -> Int {
+        (x%39 +[Int] 10)
+      }
+      let f%41: fn(Int) -> Int ev = fn(x%42: Int, ev%43: evidence) -> Int {
+        (f%35)((f%32)(x%42, ev%43), ev%43)
+      }
+      let f%44: fn(Int) -> Int ev = fn(x%45: Int, ev%46: evidence) -> Int {
+        (x%45 +[Int] 9)
+      }
+      let f%47: fn(Int) -> Int ev = fn(x%48: Int, ev%49: evidence) -> Int {
+        (f%41)((f%38)(x%48, ev%49), ev%49)
+      }
+      let f%50: fn(Int) -> Int ev = fn(x%51: Int, ev%52: evidence) -> Int {
+        (x%51 +[Int] 8)
+      }
+      let f%53: fn(Int) -> Int ev = fn(x%54: Int, ev%55: evidence) -> Int {
+        (f%47)((f%44)(x%54, ev%55), ev%55)
+      }
+      let f%56: fn(Int) -> Int ev = fn(x%57: Int, ev%58: evidence) -> Int {
+        (x%57 +[Int] 7)
+      }
+      let f%59: fn(Int) -> Int ev = fn(x%60: Int, ev%61: evidence) -> Int {
+        (f%53)((f%50)(x%60, ev%61), ev%61)
+      }
+      let f%62: fn(Int) -> Int ev = fn(x%63: Int, ev%64: evidence) -> Int {
+        (x%63 +[Int] 6)
+      }
+      let f%65: fn(Int) -> Int ev = fn(x%66: Int, ev%67: evidence) -> Int {
+        (f%59)((f%56)(x%66, ev%67), ev%67)
+      }
+      let f%68: fn(Int) -> Int ev = fn(x%69: Int, ev%70: evidence) -> Int {
+        (x%69 +[Int] 5)
+      }
+      let f%71: fn(Int) -> Int ev = fn(x%72: Int, ev%73: evidence) -> Int {
+        (f%65)((f%62)(x%72, ev%73), ev%73)
+      }
+      let f%74: fn(Int) -> Int ev = fn(x%75: Int, ev%76: evidence) -> Int {
+        (x%75 +[Int] 4)
+      }
+      let f%77: fn(Int) -> Int ev = fn(x%78: Int, ev%79: evidence) -> Int {
+        (f%71)((f%68)(x%78, ev%79), ev%79)
+      }
+      let f%80: fn(Int) -> Int ev = fn(x%81: Int, ev%82: evidence) -> Int {
+        (x%81 +[Int] 3)
+      }
+      let f%83: fn(Int) -> Int ev = fn(x%84: Int, ev%85: evidence) -> Int {
+        (f%77)((f%74)(x%84, ev%85), ev%85)
+      }
+      let f%86: fn(Int) -> Int ev = fn(x%87: Int, ev%88: evidence) -> Int {
+        (x%87 +[Int] 2)
+      }
+      let f%89: fn(Int) -> Int ev = fn(x%90: Int, ev%91: evidence) -> Int {
+        (f%83)((f%80)(x%90, ev%91), ev%91)
+      }
+      let f%92: fn(Int) -> Int ev = fn(x%93: Int, ev%94: evidence) -> Int {
+        (x%93 +[Int] 1)
+      }
+      let f%95: fn(Int) -> Int ev = fn(x%96: Int, ev%97: evidence) -> Int {
+        (f%89)((f%86)(x%96, ev%97), ev%97)
+      }
+      List.map[Int, Int, (), ()](List.map[Int, Int, (), ()](xs%0, fn(x%98: Int, ev%99: evidence) -> Int {
+        (x%98 +[Int] 0)
+      }, ev%1), fn(x%100: Int, ev%101: evidence) -> Int {
+        (f%95)((f%92)(x%100, ev%101), ev%101)
+      }, ev%1)
+    }
+    applied=16 locals=128 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 16, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 1, passes: 0 }
+    """)
+}
+
+test "pipeline laws decline two restless evaluations and option_or declines an open element type" {
+    let b = base()
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let list_int = b.m.list(int_ty)
+    let main = b.m.declare("main", true)
+    let xs = b.m.local("xs", list_int)
+    let n = b.m.local("n", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, emela.core.build.bin(.Div, .Int, .Var(n), .Var(fp[0])))
+    let (gp, gty) = lam(mut b, [("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, emela.core.build.bin(.Rem, .Int, .Var(n), .Var(gp[0])))
+    let inner = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [.Var(xs), f, .Var(ev)])
+    b.m.define(main, [xs, n, ev], list_int, emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [inner, g, .Var(ev)]))
+
+    let folds = b.m.declare("folds", true)
+    let xs = b.m.local("xs", list_int)
+    let n = b.m.local("n", int_ty)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (fp, fty) = lam(mut b, [("x", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, emela.core.build.bin(.Div, .Int, .Var(n), .Var(fp[0])))
+    let (gp, gty) = lam(mut b, [("a", int_ty), ("y", int_ty)], int_ty)
+    let g = emela.core.build.lambda(gp.clone(), gty, add_int(.Var(gp[0]), .Var(gp[1])))
+    let inner = emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [.Var(xs), f, .Var(ev)])
+    let init = emela.core.build.bin(.Div, .Int, int(10), .Var(n))
+    b.m.define(folds, [xs, n, ev], int_ty, emela.core.build.call_ty(b.fold, [int_ty, int_ty, unit_ty, unit_ty], [inner, init, g, .Var(ev)]))
+
+    let t0 = b.m.type_param(0)
+    let arr_t0 = b.m.intern(.Array(t0))
+    let generic = b.m.declare("generic", true)
+    let a = b.m.local("a", arr_t0)
+    let i = b.m.local("i", int_ty)
+    let d = b.m.local("d", t0)
+    let body = emela.core.build.call_ty(b.or, [t0], [emela.core.build.builtin_ty(.ArrayGet, [t0], [.Var(a), .Var(i)]), .Var(d)])
+    b.m.define(generic, [a, i, d], t0, body)
+    b.m.functions[generic.index()].type_params = 1
+    assert check_report(report("declines", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === declines
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(xs%0: List[Int], n%1: Int, ev%2: evidence) -> List[Int] {
+      List.map[Int, Int, (), ()](List.map[Int, Int, (), ()](xs%0, fn(x%3: Int, ev%4: evidence) -> Int {
+        (n%1 /[Int] x%3)
+      }, ev%2), fn(y%5: Int, ev%6: evidence) -> Int {
+        (n%1 %[Int] y%5)
+      }, ev%2)
+    }
+
+    export fn folds(xs%0: List[Int], n%1: Int, ev%2: evidence) -> Int {
+      List.fold[Int, Int, (), ()](List.map[Int, Int, (), ()](xs%0, fn(x%3: Int, ev%4: evidence) -> Int {
+        (n%1 /[Int] x%3)
+      }, ev%2), (10 /[Int] n%1), fn(a%5: Int, y%6: Int, ev%7: evidence) -> Int {
+        (a%5 +[Int] y%6)
+      }, ev%2)
+    }
+
+    export fn generic[A](a%0: Array[A], i%1: Int, d%2: A) -> A {
+      Option.or[A](@Std.Array.get[A](a%0, i%1), d%2)
+    }
+    applied=0 locals=40 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 2, passes: 0 }
+    """)
+}
+
+test "filter_map declines without a List.reverse" {
+    let b = base()
+    let _ = b.core_fns.map.remove(emela.core.FnId.from_index(4))
+    let int_ty = emela.core.TypeId.INT
+    let unit_ty = emela.core.TypeId.UNIT
+    let list_int = b.m.list(int_ty)
+    let main = b.m.declare("main", true)
+    let xs = b.m.local("xs", list_int)
+    let ev = b.m.local("ev", emela.core.TypeId.EVIDENCE)
+    let (pp, pty) = lam(mut b, [("x", int_ty)], emela.core.TypeId.BOOL)
+    let p = emela.core.build.lambda(pp.clone(), pty, emela.core.build.bin(.Lt, .Int, .Var(pp[0]), int(3)))
+    let (fp, fty) = lam(mut b, [("y", int_ty)], int_ty)
+    let f = emela.core.build.lambda(fp.clone(), fty, mul_int(.Var(fp[0]), int(2)))
+    let inner = emela.core.build.call_ty(b.filter, [int_ty, unit_ty, unit_ty], [.Var(xs), p, .Var(ev)])
+    b.m.define(main, [xs, ev], list_int, emela.core.build.call_ty(b.map, [int_ty, int_ty, unit_ty, unit_ty], [inner, f, .Var(ev)]))
+    assert check_report(report("no_reverse", mut b, Laws.all(), MAX_FUSIONS_PER_SWEEP), """
+    === no_reverse
+    enum Option[A] {
+      Some(A)
+      None
+    }
+
+    fn List.range(lo%0: Int, hi%1: Int) -> List[Int] {
+      []: List[Int]
+    }
+
+    fn List.fold[A, B, C, D](xs%0: List[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    fn List.map[A, B, C, D](xs%0: List[A], f%1: fn(A) -> B ev, ev%2: evidence) -> List[B] {
+      []: List[B]
+    }
+
+    fn List.filter[A, B, C](xs%0: List[A], p%1: fn(A) -> Bool ev, ev%2: evidence) -> List[A] {
+      xs%0
+    }
+
+    fn List.reverse[A](xs%0: List[A]) -> List[A] {
+      xs%0
+    }
+
+    fn Option.or[A](o%0: Option[A], d%1: A) -> A {
+      d%1
+    }
+
+    fn Std.Array.map[A, B, C, D](a%0: Array[A], f%1: fn(A) -> B ev, ev%2: evidence) -> Array[B] {
+      @Std.Array.from_list[B]([]: List[B])
+    }
+
+    fn Std.Array.fold[A, B, C, D](a%0: Array[A], from%1: B, f%2: fn(B, A) -> B ev, ev%3: evidence) -> B {
+      from%1
+    }
+
+    export fn main(xs%0: List[Int], ev%1: evidence) -> List[Int] {
+      List.map[Int, Int, (), ()](List.filter[Int, (), ()](xs%0, fn(x%2: Int, ev%3: evidence) -> Bool {
+        (x%2 <[Int] 3)
+      }, ev%1), fn(y%4: Int, ev%5: evidence) -> Int {
+        (y%4 *[Int] 2)
+      }, ev%1)
+    }
+    applied=0 locals=28 stats=Stats { hoist: 0, option_or: 0, invariant_vars: 0, array_get_match: 0, range_fold: 0, range_map: 0, map_range: 0, map_map: 0, fold_map: 0, filter_map: 0, fold_filter: 0, map_filter: 0, forward: 0, ceval: 0, array_map_map: 0, array_fold_map: 0, string_concat: 0, zeta: 0, beta: 0, eta: 0, iota: 0, delta: 0, constant: 0, algebra: 0, bounds: 0, cse: 0, deopt: 1, passes: 0 }
+    """)
+}

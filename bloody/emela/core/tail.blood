@@ -1,0 +1,145 @@
+/// Self tail call loopification (spec 6.8).
+///
+/// A function with a direct call to itself in tail position of its body is rewritten to
+///
+/// ```text
+/// fn f(p0, p1) = Loop { vars: [q0, q1], inits: [p0, p1], body: body[p := q] }
+/// ```
+///
+/// and each tail-position `f(a, b)` becomes `Recur([a, b])`. The loop variables `q` are bound
+/// afresh on each iteration, so a lambda capturing them is not overwritten by later iterations.
+///
+/// Fallible self tail calls (`fails: true`) are loopified too. A failure of a tail-position call
+/// propagates straight to the caller, so failing on the next iteration gives the same result.
+///
+/// The Rust module also holds `for_each_child_mut`; here it is
+/// [[emela.core.Expr.for_each_child_mut]].
+namespace emela.core.tail
+
+pub fn loopify(mut module: emela.core.Module) {
+    for i in 0..module.functions.len() {
+        let _ = loopify_function(mut module, emela.core.FnId.from_index(i))
+    }
+}
+
+/// Does nothing if there is no self tail call. Returns whether the function was rewritten.
+pub fn loopify_function(mut module: emela.core.Module, f: emela.core.FnId) -> bool {
+    // A const's zero-argument entry point must pass through the runtime cell on every reference.
+    // Loopifying a self-tail-call in its initializer bypasses that guard and can hang forever.
+    if module.functions[f.index()].constant {
+        return false
+    }
+    let arity = module.functions[f.index()].params.len()
+    if !has_tail_self_call(module.functions[f.index()].body, f, arity) {
+        return false
+    }
+    let params = module.functions[f.index()].params.clone()
+    let vars: Vec<emela.core.Local> = []
+    for p in params {
+        let data = module.locals[p.index()].clone()
+        vars.push(module.local(data.hint, data.ty))
+    }
+    let subst: Map<emela.core.Local, emela.core.Local> = Map.new()
+    for i in 0..params.len() {
+        subst.insert(params[i], vars[i])
+    }
+    let body = module.functions[f.index()].body.take()
+    rename(mut body, subst)
+    rewrite_tail(mut body, f, arity)
+    let inits: Vec<emela.core.Expr> = []
+    for p in params {
+        inits.push(.Var(p))
+    }
+    module.functions[f.index()].body = .Loop { vars, inits, body }
+    true
+}
+
+priv fn is_self_call(e: emela.core.Expr, f: emela.core.FnId, arity: u64) -> bool {
+    match e {
+        .Call { callee: .Direct { f: g, .. }, args, .. } => g == f && args.len() == arity
+        _ => false
+    }
+}
+
+priv fn has_tail_self_call(e: emela.core.Expr, f: emela.core.FnId, arity: u64) -> bool {
+    if is_self_call(e, f, arity) {
+        return true
+    }
+    match e {
+        .Let { body, .. } => has_tail_self_call(body, f, arity)
+        .If { then, else_, .. } => has_tail_self_call(then, f, arity) || has_tail_self_call(else_, f, arity)
+        .Match { arms, .. } => {
+            for a in arms {
+                if has_tail_self_call(a.body, f, arity) {
+                    return true
+                }
+            }
+            false
+        }
+        // The right side of a short-circuit operator is in tail position too.
+        .Binary { op: .And | .Or, rhs, .. } => has_tail_self_call(rhs, f, arity)
+        // An escape's target is not in tail position (its arms may run afterwards, spec 6.8),
+        // and its arms are not visited either.
+        _ => false
+    }
+}
+
+priv fn rewrite_tail(mut e: emela.core.Expr, f: emela.core.FnId, arity: u64) {
+    if is_self_call(e, f, arity) {
+        let old = e.take()
+        if old is .Call { args, .. } {
+            e = .Recur(args)
+        }
+        return
+    }
+    // `&&` / `||` with a self tail call on the right are desugared to `if` before visiting:
+    // `a && b` is `if a then b else false`, `a || b` is `if a then true else b`.
+    let desugar = match e {
+        .Binary { op: .And | .Or, rhs, .. } => has_tail_self_call(rhs, f, arity)
+        _ => false
+    }
+    if desugar {
+        let old = e.take()
+        if old is .Binary { op, lhs, rhs, .. } {
+            e = if op == .And {
+                .If { cond: lhs, then: rhs, else_: .Lit(.Bool(false)) }
+            } else {
+                .If { cond: lhs, then: .Lit(.Bool(true)), else_: rhs }
+            }
+        }
+    }
+    let old = e.take()
+    e = match move old {
+        .Let { var, value, body } => {
+            rewrite_tail(mut body, f, arity)
+            emela.core.Expr.Let { var, value, body }
+        }
+        .If { cond, then, else_ } => {
+            rewrite_tail(mut then, f, arity)
+            rewrite_tail(mut else_, f, arity)
+            emela.core.Expr.If { cond, then, else_ }
+        }
+        .Match { scrutinee, arms } => {
+            for arm in mut arms {
+                rewrite_tail(mut arm.body, f, arity)
+            }
+            emela.core.Expr.Match { scrutinee, arms }
+        }
+        other => other
+    }
+}
+
+/// Locals are unique, so shadowing need not be considered.
+priv fn rename(mut e: emela.core.Expr, subst: Map<emela.core.Local, emela.core.Local>) {
+    if e is .Var(l) {
+        if subst.lookup(l) is .Some(new) {
+            e = .Var(new)
+        }
+        return
+    }
+    e.for_each_child_mut { c => rename_child(mut c, subst) }
+}
+
+priv fn rename_child(mut e: emela.core.Expr, subst: Map<emela.core.Local, emela.core.Local>) {
+    rename(mut e, subst)
+}
