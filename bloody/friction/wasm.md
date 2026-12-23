@@ -36,3 +36,17 @@ Workaround: `wasm.Instruction` is an enum, `Sink.instruction(ins)` encodes one, 
 A test that reads a file outside the package (`provide { std.sys.Host } { std.sys.Fs.read(..) }`)
 is refused until `package.blood` has `test_caps: [.Fs]`. The checks against real compiler output
 ran from an uncommitted test with that line added; the committed tests embed their data as hex.
+
+## `blood check` does not report a `requires` broken by a literal
+
+```blood
+priv fn f(bits: u64) requires bits == 32 || bits == 64 { .. }
+f(33)   // ok: check; traps with requires_violation only when a test reaches it
+```
+
+Workaround: a test must reach the call.
+
+## The type of `try { .Some(x) } catch { .. => .None }` is not inferred from a later use
+
+`let got = try { .Some(read.var_u32(..)?) } catch { e => .None }` is refused with `dot_call: the
+leading-dot call .Some has no expected type here`. Workaround: `let got: Option<u32> = ...`.

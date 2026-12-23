@@ -90,3 +90,15 @@ that cannot start a name (`"$1"`, `"$/cancelRequest"`) is already plain text.
 that contain them copyable, which the next run flags. It took four runs to reach zero findings, and
 `blood lint --fix` did not apply the change. Workaround: a loop that reads the findings and adds
 `Copy` until there are none.
+
+## `ensures` cannot see the state before the call
+
+`ensures { r => f.buf.len() == old(f.buf.len()) - consumed }` has no spelling: there is no
+`old(..)`. A contract that relates the result to the input's previous state cannot be written.
+Workaround: leave the property to tests.
+
+## A test run after editing without `blood load` pays re-analysis
+
+After files change, every `blood test` re-analyses the difference from what `blood load .`
+indexed (15 to 25 s here), which hides real timing differences. Workaround: run `blood load .`
+again before timing.

@@ -21,3 +21,14 @@ Workaround: `s[a..b].clone()`.
 A data-driven test that calls `fail_msg` for each failing case reports only the first, so a run
 over hundreds of recorded cases says nothing about how many differ. Workaround: collect the
 failures into one text, write it to `target/diag_failures.txt` and assert the count at the end.
+
+## A refined field cannot have a default
+
+```blood
+pub type TabWidth = u64 where self > 0
+pub struct Config { pub tab_width: TabWidth = 4 }
+let c = Config {}   // unsupported construct: refinement
+```
+
+A struct whose fields have defaults (a configuration) cannot use a refined type for any of them.
+Workaround: keep the field a plain `u64` and state the rule in its doc.
