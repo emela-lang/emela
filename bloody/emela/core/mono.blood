@@ -140,9 +140,11 @@ pub fn run_from(m: emela.core.Module, move caps: Option<Map<emela.core.EnumId, C
     let mono = Mono.new(m, move caps)
     let out_roots: Vec<Option<emela.core.FnId>> = []
     for f in roots {
-        let root: Option<emela.core.FnId> = match mono.root_type_args(f) {
-            .Some(args) => .Some(mono.target(f, args).f)
-            .None => .None
+        let root: Option<emela.core.FnId> = try {
+            let args = mono.root_type_args(f)?
+            .Some(mono.target(f, args).f)
+        } catch {
+            GenericRootWithArguments { .. } => .None
         }
         out_roots.push(root)
     }
@@ -325,7 +327,7 @@ pub fn Mono.add_function(mut mono: Mono, move f: emela.core.Function) -> emela.c
 }
 
 /// The type arguments the root `f` is instantiated with, in the output's table: `Never` for an
-/// ordinary type parameter and the empty set for a set type parameter. `None` for a generic
+/// ordinary type parameter and the empty set for a set type parameter. Fails for a generic
 /// function that takes arguments (other than the evidence table).
 ///
 /// Sound for a root that takes no arguments and that nothing calls (the entry, a test), by
@@ -336,14 +338,14 @@ pub fn Mono.add_function(mut mono: Mono, move f: emela.core.Function) -> emela.c
 /// for elements that only callers would add: what the body itself fails with or uses is already
 /// among the set's other elements, so the empty set (neither fails, suspends nor needs the
 /// evidence table) leaves the exact flags.
-priv fn Mono.root_type_args(mut mono: Mono, f: emela.core.FnId) -> Option<Vec<emela.core.TypeId>> {
+priv fn Mono.root_type_args(mut mono: Mono, f: emela.core.FnId) -> Vec<emela.core.TypeId> fails { GenericRootWithArguments } {
     let type_params = mono.m.functions[f.index()].type_params
     if type_params == 0 {
-        return .Some([])
+        return []
     }
     let ev: u64 = if mono.m.takes_ev(f) { 1 } else { 0 }
     if mono.m.functions[f.index()].params.len() - ev > 0 {
-        return .None
+        fail GenericRootWithArguments {}
     }
     let set_params = mono.m.functions[f.index()].set_params.clone()
     let empty = mono.out.intern(emela.core.Type.Set(emela.core.SetSummary.empty()))
@@ -351,8 +353,13 @@ priv fn Mono.root_type_args(mut mono: Mono, f: emela.core.FnId) -> Option<Vec<em
     for i in 0..type_params {
         args.push(if set_params.contains(i) { empty } else { emela.core.TypeId.NEVER })
     }
-    .Some(args)
+    args
 }
+
+/// Why [[emela.core.mono.Mono.root_type_args]] has no instantiation: the root is generic and takes
+/// arguments, so a caller could pass any type. [[emela.core.mono.run_from]] gives `None` for it.
+@derive(Copy)
+priv struct GenericRootWithArguments {}
 
 // ---- Step 1: types ----
 
