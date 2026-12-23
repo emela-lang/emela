@@ -34,6 +34,9 @@
 //! | `fusion::run`: `map_filter` | [`Stats::map_filter`] | filter fusion |
 //! | `fusion::run`: `array_map_map` | [`Stats::array_map_map`] | array fusion (D4/PR-031) |
 //! | `fusion::run`: `array_fold_map` | [`Stats::array_fold_map`] | array fusion (D4/PR-031) |
+//! | `fusion::run`: `array_filter` | [`Stats::array_filter`] | loops over positions |
+//! | `fusion::run`: `array_fold` | [`Stats::array_fold`] | loops over positions |
+//! | `fusion::run`: `array_map` | [`Stats::array_map`] | loops over positions |
 //! | `fusion::run`: `range_fold` | [`Stats::range_fold`] | range fusion |
 //! | `fusion::run`: `range_map_array` | [`Stats::map_range`] | range fusion |
 //! | `fusion::run`: `range_map` | [`Stats::range_map`] | range fusion |
@@ -66,8 +69,8 @@
 //!   (`map_map`, `fold_map`, `filter_map`) come before the range laws, because the call they build
 //!   (`List.map(xs, λx. g(f x))`, `List.fold(xs, init, λa, x. g(a, f x))`) is what the range laws
 //!   fuse next, in the same sweep, when `xs` is a range. The array laws (`array_map_map`,
-//!   `array_fold_map`) follow them: they build `Array.map`/`Array.fold` calls that no later law
-//!   fuses, so their position only has to be after the array identity is recorded.
+//!   `array_fold_map`) follow them: they build the `Array.map`/`Array.fold` calls that
+//!   `array_fold` and `array_map` turn into loops next, in the same sweep.
 //!   `range_map_array` comes before `range_map`, which would otherwise rewrite the `List.map`
 //!   inside the `Array.from_list` it is
 //!   looking for. `string_concat` runs last, after the range laws, because it matches a tree of

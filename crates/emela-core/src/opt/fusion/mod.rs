@@ -18,9 +18,9 @@
 //! - `map_map`, `fold_map` and `filter_map` build the call (`List.map(xs, λx. g(f x))`,
 //!   `List.fold(xs, init, λa, x. g(a, f x))`) that `range_fold` and `range_map` fuse next, so they
 //!   come before the range laws and a range pipeline is fused completely in one sweep;
-//! - `array_map_map` and `array_fold_map` build `Array.map`/`Array.fold` calls that no later law
-//!   consumes, so they only have to come after the `List` pipeline laws, whose shape they mirror
-//!   (D4/PR-031);
+//! - `array_map_map` and `array_fold_map` (D4/PR-031) build `Array.map`/`Array.fold` calls, so they
+//!   come before `array_fold` and `array_map`, which turn such a call into a loop;
+//! - `array_filter` matches a `List.filter` between two conversions, before anything rewrites it;
 //! - `range_fold` and `range_map_array` remove a range in a different consumer;
 //! - `range_map_array` must run before `range_map`, which would otherwise rewrite the
 //!   `List.map` inside the `Array.from_list` that the array fusion is looking for.
