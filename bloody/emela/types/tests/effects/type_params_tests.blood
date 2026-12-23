@@ -107,7 +107,7 @@ fn captured() {
 /// A TestClock that advances time. Depends on State[Instant]; sleep resumes immediately.
 test "test_clock" {
     provide { std.sys.Host } {
-        snapshot.check(snap("test_clock"), render(r#"
+        snapshot.check(snap("clock"), render(r#"
 import Std.Clock.{Clock}
 import Std.State.{State}
 import Std.Instant.{Instant}
