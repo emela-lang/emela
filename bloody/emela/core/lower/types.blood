@@ -1,0 +1,484 @@
+/// Types, enums and signatures: how the checker's types become IR types (`Lowerer.ty`), the enums
+/// and their constructors, and the parts of a function's signature.
+namespace emela.core.lower
+
+/// Allocates IDs and names for every type / enum / error. Constructors are added later.
+pub fn Lowerer.declare_enums(mut cx: Lowerer) {
+    let bool_def = cx.hir.prelude_def("Bool")
+    let option_def = cx.hir.prelude_def("Option")
+    for m in cx.hir.modules.ids() {
+        // Inner handlers (`[effect.handler]`) are not items of the module.
+        let defs: Vec<emela.resolve.hir.DefId> = match cx.hir.modules.get_view(m) {
+            .Some(items) => items.items.clone()
+            .None => []
+        }
+        let k: u64 = 0
+        while k < defs.len() {
+            let inner: Vec<emela.resolve.hir.DefId> = match cx.hir.item(defs[k]) {
+                .Some(.Handler(h)) => h.inner.clone()
+                _ => []
+            }
+            defs.append_move(move inner)
+            k += 1
+        }
+        for def in defs {
+            let is_bool = bool_def is .Some(b) && b == def
+            let is_option = option_def is .Some(o) && o == def
+            // What the definition declares, read before `cx` is borrowed mutably: 0 nothing, 1 a
+            // type (with its parameter count and whether it is external), 2 an enum, 3 an error,
+            // 4 a stateful handler, 5 Prelude's Option.
+            let (shape, params, external): (u64, u64, bool) = match cx.hir.item(def) {
+                // Bool is a builtin type in the IR (`TypeId.BOOL`).
+                .Some(.Type(_)) | .Some(.Enum(_)) if is_bool => (0, 0, false)
+                // Prelude's Option refers to the same definition as the builtins
+                // (`Module.option_enum`).
+                .Some(.Enum(_)) if is_option => (5, 0, false)
+                // A built-in type is `Type.Bytes` or `Type.Array` (`Lowerer.ty`).
+                .Some(.Type(t)) if t.is_intrinsic => (0, 0, false)
+                // An `@external type` has no constructor (spec 12.3).
+                .Some(.Type(t)) => (1, t.type_params.len(), t.ctor.is_none())
+                .Some(.Enum(e)) => (2, e.type_params.len(), false)
+                // An error defines a type and a constructor of the same name, like `type` (spec
+                // 7.1). It has no type parameters.
+                .Some(.Error(_)) => (3, 0, false)
+                // A stateful handler's value (self) is an enum with the handler's one constructor
+                // (spec 8.4). It takes the handler's type parameters (`[effect.handler]`).
+                .Some(.Handler(h)) => if is_stateful(h) { (4, 0, false) } else { (0, 0, false) }
+                _ => (0, 0, false)
+            }
+            if shape == 5 {
+                let id = cx.module.option_enum()
+                cx.enums.insert(def, id)
+            } else if shape == 1 || shape == 2 {
+                let id = cx.declare_enum(def, params)
+                cx.module.enums[id.index()].external = external
+                cx.enums.insert(def, id)
+            } else if shape == 3 {
+                let id = cx.declare_enum(def, 0)
+                cx.module.enums[id.index()].error = true
+                cx.enums.insert(def, id)
+            } else if shape == 4 {
+                let handler_params = cx.handler_type_params(def)
+                let id = cx.declare_enum(def, handler_params)
+                cx.enums.insert(def, id)
+            }
+        }
+    }
+}
+
+/// Adds constructors to enums and builds the constructor table (`ctors`).
+///
+/// Constructor field types come from the type checker's constructor declarations. A constructor's
+/// type parameters are in the same order as the constructed type's, so `Ty.Bound(i)` maps
+/// directly to `Type.Param(i)`.
+pub fn Lowerer.define_ctors(mut cx: Lowerer) {
+    // `cx.module` cannot be changed while `cx.enums` is walked, so copy the pairs first.
+    let enums: Vec<(emela.resolve.hir.DefId, emela.core.EnumId)> = []
+    for def in cx.enums.ids() {
+        if cx.enums.get(def) is .Some(e) {
+            enums.push((def, e))
+        }
+    }
+    for (def, enum_id) in enums {
+        let ctors: Vec<emela.resolve.hir.DefId> = match cx.hir.item(def) {
+            .Some(.Type(t)) => option_to_vec(t.ctor)
+            .Some(.Enum(e)) => e.variants.clone()
+            .Some(.Error(_)) => [def]
+            .Some(.Handler(h)) => option_to_vec(h.ctor)
+            _ => []
+        }
+        for variant in 0..ctors.len() {
+            let ctor = ctors[variant]
+            cx.ctors.insert(ctor, emela.core.CtorRef { enum_id, variant })
+            // Option's constructors were added by `EnumDef.option`.
+            let is_option = cx.module.option is .Some(o) && o == enum_id
+            if !is_option {
+                let v = cx.variant_def(ctor)
+                cx.module.enums[enum_id.index()].variants.push(v)
+            }
+        }
+    }
+}
+
+/// The Rust `option.into_iter().collect()` for a definition.
+priv fn option_to_vec(d: Option<emela.resolve.hir.DefId>) -> Vec<emela.resolve.hir.DefId> {
+    match d {
+        .Some(x) => [x]
+        .None => []
+    }
+}
+
+pub fn Lowerer.variant_def(mut cx: Lowerer, ctor: emela.resolve.hir.DefId) -> emela.core.VariantDef {
+    let fields: emela.core.VariantFields = match cx.hir.item(ctor) {
+        .Some(.Ctor(c)) => variant_fields(c.fields)
+        .Some(.Error(e)) => variant_fields(e.fields)
+        _ => .Unit
+    }
+    // A constructor without fields has the constructed type itself, not a function type.
+    let declared: Vec<emela.types.Ty> = match cx.types.sigs.get(ctor) {
+        .Some(sig) => match sig.scheme.ty {
+            .Fn(f) => f.view().params.clone()
+            _ => []
+        }
+        .None => []
+    }
+    let tys: Vec<emela.core.TypeId> = []
+    for t in declared {
+        tys.push(cx.ty(t))
+    }
+    emela.core.VariantDef { name: cx.hir.def(ctor).name.clone(), fields, tys }
+}
+
+/// The IR shape of a constructor's fields.
+priv fn variant_fields(fields: emela.resolve.hir.Fields) -> emela.core.VariantFields {
+    match fields {
+        .None => .Unit
+        .Positional(tys) => .Positional(tys.len())
+        .Named(fs) => {
+            let names: Vec<str> = []
+            for f in fs {
+                names.push(f.name.clone())
+            }
+            .Named(names)
+        }
+    }
+}
+
+/// Converts a type checker type to an IR type.
+pub fn Lowerer.ty(mut cx: Lowerer, ty: emela.types.Ty) -> emela.core.TypeId {
+    let t: emela.core.Type = match ty {
+        .Prim(p) => return match p {
+            .Int => emela.core.TypeId.INT
+            .Int64 => emela.core.TypeId.INT64
+            .UInt8 => emela.core.TypeId.UINT8
+            .UInt => emela.core.TypeId.UINT
+            .UInt64 => emela.core.TypeId.UINT64
+            .Float => emela.core.TypeId.FLOAT
+            .Bool => emela.core.TypeId.BOOL
+            .String => emela.core.TypeId.STRING
+            .Unit => emela.core.TypeId.UNIT
+        }
+        .Never => return emela.core.TypeId.NEVER
+        // A type variable generalized in the definition being lowered is its type parameter. One
+        // left undetermined (an unused `None`'s `Option[?]` and the like) can take any
+        // representation. `Ty.Error` only appears when there are type errors, and then lowering
+        // is not called.
+        .Var(v) => match cx.generalized_ty_param(cx.current_def, v) {
+            .Some(i) => .Param(i.to_u64())
+            .None => return emela.core.TypeId.UNIT
+        }
+        .Error => return emela.core.TypeId.UNIT
+        // Set type arguments of named types (`Handler[E, R]`) have no run-time representation, but
+        // what they decide about calling conventions is kept.
+        .Set(_, row) => return cx.set_ty(row)
+        // A label's capability is a handler of its base (`EffectDef.label_of`). A capability of
+        // several effects is the tuple of their handlers, in the order of `Ty.Cap`.
+        .Cap(tags, _) => {
+            let elems: Vec<emela.core.TypeId> = []
+            for tag in tags {
+                let key = cx.key_here(tag)
+                let id = cx.effect_id(key)
+                let id = cx.module.handler_effect(id)
+                elems.push(cx.module.handler(id))
+            }
+            if elems.len() == 1 {
+                return elems[0]
+            }
+            .Tuple(elems)
+        }
+        .Bound(i) => .Param(i.to_u64())
+        .Fn(f) => {
+            let fv = f.view()
+            let params: Vec<emela.core.TypeId> = []
+            for p in fv.params {
+                params.push(cx.ty(p))
+            }
+            let ret = cx.ty(fv.ret)
+            let fails = !fv.fails.is_empty()
+            let suspends = cx.row_suspends(fv.uses)
+            let uses = cx.row_needs_ev(fv.uses)
+            let sets = cx.fn_sets(fv.fails, fv.uses)
+            // Function values always take the evidence table (`ty_takes_ev`).
+            .Fn(emela.core.FnType { params, ret, fails, suspends, ev: true, uses, sets })
+        }
+        .Tuple(ts) => {
+            let elems: Vec<emela.core.TypeId> = []
+            for e in ts {
+                elems.push(cx.ty(e))
+            }
+            .Tuple(elems)
+        }
+        .List(e) => .List(cx.ty(e.view()))
+        .Named(con, args) => {
+            let def = cx.types.ty_table.def(con)
+            // The built-in types of `@intrinsic` declarations (`[api.std.bytes]`,
+            // `[api.std.array]`), told apart by their type parameter: `Bytes` has none, and
+            // `Array[A]` has the element type.
+            if cx.hir.item(def) is .Some(.Type(item)) && item.is_intrinsic {
+                if args.is_empty() {
+                    return emela.core.TypeId.BYTES
+                }
+                let elem = cx.ty(args[0])
+                return cx.module.intern(.Array(elem))
+            }
+            // The hidden capability sets of a declaration (`[type.rules]`) have no run-time
+            // representation and decide nothing about calls.
+            let visible = match cx.types.ty_table.decl_caps(def) {
+                .Some(c) => c.visible
+                .None => args.len()
+            }
+            let .Some(id) = cx.enums.get(def) else {
+                // `self` of a stateless handler. The value is `()` (`Lowerer.path`).
+                return emela.core.TypeId.UNIT
+            }
+            let lowered: Vec<emela.core.TypeId> = []
+            for i in 0..visible {
+                lowered.push(cx.ty(args[i]))
+            }
+            .Enum(id, lowered)
+        }
+    }
+    cx.module.intern(move t)
+}
+
+/// The summary of a set inside the definition being lowered ([[emela.core.SetSummary]]): set type
+/// parameters (`RowElem.Bound`, and set variables generalized by inference) are listed as
+/// `Type.Param`, and the flags come from the other elements by the same rules as the marks (a
+/// non-empty E fails, `row_needs_ev`, `row_suspends`). Error tags only make it fail and effect
+/// tags only set `ev` and `suspends`; a set variable left undetermined, whose kind is not known
+/// here, fails and needs the evidence table.
+pub fn Lowerer.set_ty(mut cx: Lowerer, row: emela.types.Row) -> emela.core.TypeId {
+    let set = emela.core.SetSummary.empty()
+    for e in row.elems() {
+        match e {
+            .Bound(i) => set.params.push(cx.module.type_param(i.to_u64()))
+            .Var(v) => match cx.generalized_row_param(v) {
+                .Some(i) => set.params.push(cx.module.type_param(i.to_u64()))
+                .None => {
+                    set.fails = true
+                    set.ev = true
+                }
+            }
+            // The host provides a host effect and External, so they have no evidence
+            // (`[effect.host]`, `[effect.external]`).
+            .Tag(t) => {
+                if cx.hir.item(t.def) is .Some(.Effect(_)) {
+                    set.ev = set.ev || !cx.hir.is_provided_by_host(t.def)
+                    set.suspends = set.suspends || !cx.is_immediate_effect(t.def)
+                } else {
+                    set.fails = true
+                }
+            }
+            .Of(_) => set.fails = true
+            // A capability is reached through its value, not the evidence table; whether a call
+            // may suspend is decided by its effect (`[effect.use]`). Its effect is kept as needing
+            // the evidence table, as before capabilities were told apart.
+            .Cap(c) => {
+                if cx.hir.item(c.tag.def) is .Some(.Effect(_)) {
+                    set.ev = set.ev || !cx.hir.is_provided_by_host(c.tag.def)
+                    set.suspends = set.suspends || !cx.is_immediate_effect(c.tag.def)
+                }
+            }
+        }
+    }
+    set.params.sort()
+    emela.core.dedup_type_ids(mut set.params)
+    cx.module.intern(.Set(set))
+}
+
+/// The type parameter that the set variable `v` was generalized to in the definition being
+/// lowered, if any.
+pub fn Lowerer.generalized_row_param(cx: Lowerer, v: emela.types.RowVar) -> Option<u32> {
+    let .Some(def) = cx.current_def else {
+        return .None
+    }
+    let .Some(rows) = cx.types.generalized_rows.get_view(def) else {
+        return .None
+    }
+    for k in 0..rows.len() {
+        let (w, i) = rows[k]
+        if w == v {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The type parameter that the type variable `v` was generalized to in `def`, if any (the Rust
+/// code writes this lookup inline in `ty` and `key_ty`).
+pub fn Lowerer.generalized_ty_param(cx: Lowerer, def: Option<emela.resolve.hir.DefId>, v: emela.types.TyVar) -> Option<u32> {
+    let .Some(d) = def else {
+        return .None
+    }
+    let .Some(vars) = cx.types.generalized_tys.get_view(d) else {
+        return .None
+    }
+    for k in 0..vars.len() {
+        let (w, i) = vars[k]
+        if w == v {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The E and R of a function type, if they contain set type parameters (`FnType.sets`).
+pub fn Lowerer.fn_sets(mut cx: Lowerer, fails: emela.types.Row, uses: emela.types.Row) -> Option<emela.core.FnSets> {
+    let errors = cx.set_ty(fails)
+    let effects = cx.set_ty(uses)
+    if is_open_set(cx.module, errors) || is_open_set(cx.module, effects) {
+        .Some(emela.core.FnSets { errors, effects })
+    } else {
+        .None
+    }
+}
+
+/// Whether `t` is a set with set type parameters (the Rust closure `open` in `fn_sets`).
+priv fn is_open_set(m: emela.core.Module, t: emela.core.TypeId) -> bool {
+    m.ty(t) is .Set(s) && !s.params.is_empty()
+}
+
+/// Whether the declared (or generalized) type's E is not empty. Opaque sets (set type
+/// parameters, generalized sets) count as not empty.
+pub fn Lowerer.declared_fails(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    match cx.types.sigs.get(def) {
+        .Some(sig) => match sig.scheme.ty {
+            .Fn(f) => !f.view().fails.is_empty()
+            _ => false
+        }
+        .None => false
+    }
+}
+
+/// The number of type arguments a constructor `def` gives its type at run time: the hidden
+/// capability sets of the type (`[type.rules]`) are left out.
+pub fn Lowerer.visible_params(cx: Lowerer, def: emela.resolve.hir.DefId) -> u64 {
+    let owner = match cx.hir.item(def) {
+        .Some(.Ctor(c)) => c.owner
+        _ => def
+    }
+    match cx.types.ty_table.decl_caps(owner) {
+        .Some(caps) => caps.visible
+        .None => std.u64.MAX
+    }
+}
+
+/// The IR type arguments of the reference `expr` to the generic definition `def`
+/// (`Callee.Direct`'s `ty_args`): the type checker's instantiation (`ProgramTypes.type_args`),
+/// with set type parameters as summaries of the instantiated sets (`ProgramTypes.type_rows`,
+/// `Lowerer.set_ty`).
+///
+/// A reference within a group being inferred is not instantiated (a self reference, or a
+/// reference to a definition whose scheme was not known yet). There the two definitions share the
+/// type variables that become type parameters, so each parameter of `def` is its generalized
+/// variable seen from the definition being lowered, and a self reference passes on its own
+/// parameters.
+pub fn Lowerer.ty_args(mut cx: Lowerer, def: emela.resolve.hir.DefId, expr: emela.resolve.hir.ExprId) -> Vec<emela.core.TypeId> {
+    // Which parameters are set parameters; empty for a definition without a signature.
+    let is_set: Vec<bool> = []
+    if cx.types.sigs.get(def) is .Some(sig) {
+        for p in sig.scheme.params {
+            is_set.push(p.kind is .Set)
+        }
+    }
+    let n = is_set.len()
+    if n == 0 {
+        return []
+    }
+    let recorded: Vec<emela.types.Ty> = match cx.types.type_args.get_view(expr) {
+        .Some(v) => v.to_owned()
+        .None => []
+    }
+    if recorded.is_empty() && cx.current_def is .Some(current) && current == def {
+        let own: Vec<emela.core.TypeId> = []
+        for i in 0..n {
+            let p = cx.module.type_param(i)
+            if is_set[i] {
+                own.push(cx.module.intern(.Set(emela.core.SetSummary { params: [p], ..emela.core.SetSummary.empty() })))
+            } else {
+                own.push(p)
+            }
+        }
+        return own
+    }
+    let out: Vec<emela.core.TypeId> = []
+    for t in recorded {
+        out.push(cx.ty(t))
+    }
+    resize_type_ids(mut out, n)
+    let generalized_tys: Vec<(emela.types.TyVar, u32)> = match cx.types.generalized_tys.get_view(def) {
+        .Some(v) => v.to_owned()
+        .None => []
+    }
+    for (v, i) in generalized_tys {
+        let i = i.to_u64()
+        if i >= recorded.len() && i < n {
+            out[i] = cx.ty(emela.types.Ty.Var(v))
+        }
+    }
+    // Set type parameters get the summary of the instantiated set (`ProgramTypes.type_rows`), or,
+    // for a reference within a group being inferred, of the shared set variable.
+    let rows: Vec<emela.types.Row> = match cx.types.type_rows.get_view(expr) {
+        .Some(r) => r.to_owned()
+        .None => []
+    }
+    let generalized_rows: Vec<(emela.types.RowVar, u32)> = match cx.types.generalized_rows.get_view(def) {
+        .Some(v) => v.to_owned()
+        .None => []
+    }
+    for i in 0..out.len() {
+        if !is_set[i] {
+            continue
+        }
+        let row: Option<emela.types.Row> = .None
+        if i < rows.len() {
+            row = .Some(rows[i].clone())
+        } else {
+            for (v, j) in generalized_rows {
+                if j.to_u64() == i {
+                    row = .Some(emela.types.Row.var(v))
+                    break
+                }
+            }
+        }
+        match row {
+            .Some(r) => out[i] = cx.set_ty(r)
+            // Not known here: may fail and need the evidence table, and suspends as the copy
+            // called does.
+            .None => {
+                let spec = cx.specialization_of(def, .Some(expr))
+                let suspends = i < 64 && (spec >> i) & 1 != 0
+                out[i] = cx.module.intern(.Set(emela.core.SetSummary { suspends, ..emela.core.SetSummary.unknown() }))
+            }
+        }
+    }
+    out
+}
+
+/// The type arguments of the const `def` compared with a value of type `ty` (a const pattern has
+/// no reference expression with recorded type arguments): read off by matching the const's
+/// declared type against `ty`.
+pub fn Lowerer.const_ty_args(mut cx: Lowerer, def: emela.resolve.hir.DefId, ty: emela.types.Ty) -> Vec<emela.core.TypeId> {
+    let (n, declared): (u64, emela.types.Ty) = match cx.types.sigs.get(def) {
+        .Some(sig) => (sig.scheme.params.len(), sig.scheme.ty.clone())
+        .None => return []
+    }
+    let found: Vec<Option<emela.types.Ty>> = []
+    for _ in 0..n {
+        found.push(.None)
+    }
+    match_bound(declared, ty, mut found)
+    let out: Vec<emela.core.TypeId> = []
+    for t in found {
+        match t {
+            .Some(t) => out.push(cx.ty(t))
+            .None => out.push(emela.core.TypeId.UNIT)
+        }
+    }
+    out
+}
+
+pub fn Lowerer.declare_enum(mut cx: Lowerer, def: emela.resolve.hir.DefId, params: u64) -> emela.core.EnumId {
+    let name = cx.ir_name(def)
+    cx.module.add_enum(emela.core.EnumDef { name, params, variants: [], error: false, external: false })
+}
