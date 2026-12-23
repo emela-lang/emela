@@ -123,9 +123,10 @@ pub struct Label {
     pub color: Option<Color> = .None
 }
 
-/// A label on `span`, without a message. Traps when the span starts after it ends.
-pub fn Label.new(move span: Span) -> Label {
-    assert span.start <= span.end
+/// A label on `span`, without a message. The span must not start after it ends.
+pub fn Label.new(move span: Span) -> Label
+    requires span.start <= span.end
+{
     Label { span }
 }
 
