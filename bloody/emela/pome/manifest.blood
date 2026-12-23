@@ -309,8 +309,8 @@ priv fn insert_sorted(mut out: Vec<(SourcePath, Requirement)>, path: SourcePath,
     out.sort_by { a, b => a.0.cmp(b.0) }
 }
 
-/// `RequirementEntry`, an untagged enum: a version string, or a table (or array) with `version`
-/// and `module`. `None` when neither matches.
+/// `RequirementEntry`, an untagged enum: a version string, or a table with `version` and
+/// `module`. `None` when neither matches.
 priv fn requirement_entry(v: emela.pome.de.Value) -> Option<Requirement> {
     if v.kind == .Str {
         let version = (try Version.parse(v.s)).ok()
@@ -319,13 +319,7 @@ priv fn requirement_entry(v: emela.pome.de.Value) -> Option<Requirement> {
         }
         return .None
     }
-    if v.kind == .Array {
-        if v.items.len() != 2 || v.items[0].kind != .Str || v.items[1].kind != .Str {
-            return .None
-        }
-        let .Some(version) = (try Version.parse(v.items[0].s)).ok() else { return .None }
-        return .Some(Requirement { version, module: .Some(v.items[1].s.clone()) })
-    }
+    // An array matches neither variant: the oracle refuses `["v1.0.0", "M"]` too.
     if v.kind != .Table {
         return .None
     }

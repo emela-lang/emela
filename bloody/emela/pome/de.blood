@@ -448,6 +448,9 @@ priv fn syntax_message(_text: str, e: toml.Error) -> str {
     if e.msg == "table is defined more than once" || e.msg == "duplicate key" {
         return "duplicate key"
     }
+    if e.msg == "invalid escape in a string" {
+        return "missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`"
+    }
     e.msg.clone()
 }
 
