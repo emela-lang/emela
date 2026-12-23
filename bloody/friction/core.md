@@ -322,3 +322,55 @@ match (v, t) {                      // t: an owned `Type`
 
 `args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
 (`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.
+
+## Group mono: `mono/`
+
+What got in the way while porting `mono.rs` and `mono/{capability,derive,debug}.rs` to Blood
+v0.0.19. Newest last.
+
+### A view read through a `view` field borrows the whole struct
+
+```blood
+pub struct S { m: view M, out: Vec<u64> }
+
+pub fn S.direct(mut s: S, i: u64) -> u64 {
+    let f = s.m.fns[i]        // a view into the module `s.m` views
+    let n = s.bump(f.tp)      // LenderKilled: lender was overwritten or dropped while a loan was live
+    n + f.params.len()
+}
+```
+
+The Rust pass reads the input (`self.m`, a shared reference) while it writes the output
+(`self.out`) all the time; in Blood a view taken through `mono.m` is a loan on `mono`, so any
+`mut mono` call ends it. Workaround: copy the scalars and small vectors the function needs
+before it changes `mono` (`Mono.target`, `Mono.effect`, `Mono.root`, `Mono.bind`), and walk an
+old body through the input passed as a separate parameter from the entry
+(`Mono.run(m)`, `Mono.define(m, ..)`), which is not a loan on `mono`.
+
+### Forwarding `s.m` as a parameter is refused once the callee is in a recursive cycle
+
+```blood
+pub fn Mono.target(mut mono: Mono, f: FnId, args: [TypeId]) -> Target {
+    mono.target_in(mono.m, f, args)   // aliased_call_arguments: argument 2 uses the same place argument 1 lends `mut`
+}
+```
+
+The same wrapper over a callee that calls nothing back (`S.with_m(s.m, i)` in a scratch package,
+or `root_type_args`) passes. `target`, `effect`, `bind`, `root` and `define` reach themselves
+through `emela.core.subst_type` → `TypeStore.map_effect` → `Mono.effect` → ..., and there the
+checker assumes the parameter may reach `mono`. Workaround: copies, as above.
+
+### No `mut` borrow in a struct, so no short-lived substitution stores
+
+Rust substitutes through `Subst { mono: &mut Mono, args }` and `KeySubst`, which differ in one
+`TypeStore` method, and capability's `InstanceSubst { finder: &mut Finder, args }`. Workaround:
+`Mono` and `Finder` are the `TypeStore` themselves, with the substitution's type arguments in a
+field (`subst_args`, and `subst_key` for which of the two Rust stores it stands for), saved and
+restored around each `subst_type` because substitutions nest (`map_effect` substitutes the
+effect's own type arguments).
+
+### `str` slices: `.to_owned()` is refused, a returned slice is a view
+
+`text[start..].to_owned()` is `dot_call` refused (slicing a `str` without a `view str`
+annotation already gives a `str`), but returning `rest[..end]` from a function is
+`view_escapes`. Workaround: `rest[..end].clone()` at the return.
