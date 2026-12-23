@@ -1,0 +1,185 @@
+/// Reports, labels and how they are drawn.
+namespace diag
+
+/// What kind of report this is; it is the first word of the heading.
+@derive(Eq, Show)
+pub enum Kind {
+    Error
+    Warning
+    Advice
+    /// A heading of the caller's choosing, such as `error[E0001]`.
+    Custom(str)
+}
+
+/// The heading word of `k`.
+pub fn Kind.heading(k: Kind) -> str {
+    match k {
+        .Error => "Error",
+        .Warning => "Warning",
+        .Advice => "Advice",
+        .Custom(s) => s.clone(),
+    }
+}
+
+/// Where on an inline label its arrow starts.
+@derive(Copy, Eq, Show)
+pub enum LabelAttach {
+    Start
+    Middle
+    End
+}
+
+/// The characters frames and arrows are drawn with.
+@derive(Copy, Eq, Show)
+pub enum CharSet {
+    /// Box-drawing characters.
+    Unicode
+    /// ASCII only.
+    Ascii
+}
+
+/// The unit of span offsets.
+@derive(Copy, Eq, Show)
+pub enum IndexType {
+    /// UTF-8 bytes.
+    Byte
+    /// Characters (Unicode scalar values).
+    Char
+}
+
+/// How a report is drawn. The defaults are those of `ariadne`'s `Config::default()`.
+@derive(Copy, Eq, Show)
+pub struct Config {
+    /// Leave a gap where a horizontal line crosses a vertical one, instead of drawing a cross.
+    pub cross_gap: bool = true
+    pub label_attach: LabelAttach = LabelAttach.Middle
+    /// Leave out the blank margin lines and the spacing between margin columns.
+    pub compact: bool = false
+    /// Underline the characters of inline labels.
+    pub underlines: bool = true
+    /// Draw an arrowhead where a multi-line label's line meets its span.
+    pub multiline_arrows: bool = true
+    pub tab_width: u64 = 4
+    pub char_set: CharSet = CharSet.Unicode
+    pub index_type: IndexType = IndexType.Char
+}
+
+/// A range `start..end` of a source, in the unit of the report's [[diag.IndexType]].
+pub struct Span {
+    /// The id of the source in [[diag.Sources]].
+    pub source: str
+    pub start: u64
+    pub end: u64
+}
+
+/// A span `start..end` of the source with id `source`.
+pub fn Span.new(source: str, start: u64, end: u64) -> Span {
+    Span { source: source.clone(), start, end }
+}
+
+/// A marked span of source with an optional message.
+pub struct Label {
+    pub span: Span
+    pub message: Option<str> = .None
+    /// Labels are laid out by ascending order first, then by position.
+    pub order: i32 = 0
+    /// Where spans overlap, the underline of the label with the higher priority wins.
+    pub priority: i32 = 0
+}
+
+/// A label on `span`, without a message. Traps when the span starts after it ends.
+pub fn Label.new(move span: Span) -> Label {
+    assert span.start <= span.end
+    Label { span }
+}
+
+/// `l` with the message `message`. An empty message still draws an arrow.
+pub fn Label.with_message(move l: Label, message: str) -> Label {
+    Label { message: .Some(message.clone()), ..l }
+}
+
+/// `l` with the order `order`.
+pub fn Label.with_order(move l: Label, order: i32) -> Label {
+    Label { order, ..l }
+}
+
+/// `l` with the priority `priority`.
+pub fn Label.with_priority(move l: Label, priority: i32) -> Label {
+    Label { priority, ..l }
+}
+
+/// A diagnostic: a heading, labels on source spans, and help and notes under the source.
+pub struct Report {
+    pub kind: Kind
+    pub code: Option<str> = .None
+    pub message: Option<str> = .None
+    pub notes: Vec<str> = []
+    pub help: Vec<str> = []
+    /// The location named after the first source's name, when its source is one of the labels'.
+    pub span: Span
+    pub labels: Vec<Label> = []
+    pub config: Config = Config {}
+}
+
+/// A report of kind `kind` located at `span`.
+pub fn Report.build(move kind: Kind, move span: Span) -> Report {
+    Report { kind, span }
+}
+
+/// `r` with the code `code`, shown as `[code] ` before the heading.
+pub fn Report.with_code(move r: Report, code: str) -> Report {
+    // `ariadne` formats the code with `{:02}`, which pads text shorter than two characters.
+    let c = code.clone()
+    if std.text.char_count(c) < 2 {
+        for _ in std.text.char_count(code)..2 {
+            c.push(" ")
+        }
+    }
+    Report { code: .Some(c), ..r }
+}
+
+/// `r` with the message `message`.
+pub fn Report.with_message(move r: Report, message: str) -> Report {
+    Report { message: .Some(message.clone()), ..r }
+}
+
+/// `r` with the configuration `config`.
+pub fn Report.with_config(move r: Report, config: Config) -> Report {
+    Report { config, ..r }
+}
+
+/// `r` with one more label.
+pub fn Report.with_label(move r: Report, move label: Label) -> Report {
+    let labels = r.labels
+    labels.push(label)
+    Report { labels, ..r }
+}
+
+/// `r` with one more note.
+pub fn Report.with_note(move r: Report, note: str) -> Report {
+    let notes = r.notes
+    notes.push(note.clone())
+    Report { notes, ..r }
+}
+
+/// `r` with one more help text.
+pub fn Report.with_help(move r: Report, help: str) -> Report {
+    let helps = r.help
+    helps.push(help.clone())
+    Report { help: helps, ..r }
+}
+
+/// Adds a label to `r`.
+pub fn Report.add_label(mut r: Report, move label: Label) {
+    r.labels.push(label)
+}
+
+/// Adds a note to `r`.
+pub fn Report.add_note(mut r: Report, note: str) {
+    r.notes.push(note.clone())
+}
+
+/// Adds a help text to `r`.
+pub fn Report.add_help(mut r: Report, help: str) {
+    r.help.push(help.clone())
+}
