@@ -1,0 +1,820 @@
+/// Tests for borrow inference (C2a/C2b, PR-026): the per-function borrowed-parameter signature
+/// that reference counting carries through its ownership rules, and the flag that runs it in the
+/// pipeline (on by default since M3).
+///
+/// Programs are lowered (with the Core IR optimisations off), monomorphised, converted and taken to
+/// `Stage.StateMachines`; a test then calls `insert_borrow_signature` explicitly, runs
+/// `insert_rc` and checks the balance with the verifier. A test of the owned convention builds the
+/// module with the flag off; the flag tests run it through `to_heap_with_options`.
+///
+/// The signature is a calling-convention fact, not a use. The tests check the three places that
+/// must agree: what the pass writes (`Function.borrowed`), what reference counting emits (no
+/// `drop` in the callee of a borrowed parameter, no `dup` in the caller of a borrowed argument),
+/// and the balance check of the verifier.
+namespace emela.lir.tests.opt.borrow_call
+
+/// Lowers (from `roots`), monomorphizes and converts to the Flow IR (before the Heap IR passes).
+priv fn flow(files: [(str, str)], roots: emela.core.Roots) -> emela.lir.Module {
+    let m = match emela.core.tests.support.try_lower_with_opt(files, roots, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if roots == .All || m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+    match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // conversion errors
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+/// The module at `Stage.StateMachines`: after closure conversion, explicit defects and the state
+/// machines, and before reference counting — the stage borrow inference runs at.
+priv fn staged(src: str) -> emela.lir.Module {
+    let m = flow([("main.emel", src.clone())], .Exported)
+    emela.lir.convert_closures(mut m)
+    emela.lir.explicit_defects(mut m)
+    emela.lir.state_machines(mut m)
+    assert m.stage == .StateMachines
+    m
+}
+
+priv fn check(m: emela.lir.Module) {
+    if emela.lir.verify(m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        // the borrow signature left invalid LIR
+        assert lines == []
+    }
+}
+
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    for i in 0..m.functions.len() {
+        if m.functions[i].name.starts_with(name) {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    // no function `name`
+    assert false
+    emela.lir.FnId.from_index(0)
+}
+
+priv fn has_dup(m: emela.lir.Module, f: emela.lir.FnId, v: emela.lir.VarId) -> bool {
+    for s in m.functions[f.index()].stmts {
+        if s is .Dup(x) && x == v {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_drop(m: emela.lir.Module, f: emela.lir.FnId, v: emela.lir.VarId) -> bool {
+    for s in m.functions[f.index()].stmts {
+        if s is .Drop(x) && x == v {
+            return true
+        }
+    }
+    false
+}
+
+/// The variable passed at `index` to a direct call of `callee` in `caller`.
+priv fn call_arg(m: emela.lir.Module, caller: emela.lir.FnId, callee: emela.lir.FnId, index: u64) -> emela.lir.VarId {
+    let f = m.functions[caller.index()]
+    for stmt in f.stmts {
+        let .Let { value: .Call { callee: .Direct(g), args, .. }, .. } = stmt else {
+            continue
+        }
+        if g == callee {
+            let .Var(v) = args[index] else {
+                // the argument is a constant
+                assert false
+                return emela.lir.VarId.from_index(0)
+            }
+            return v
+        }
+    }
+    // no direct call of `callee` in `caller`
+    assert false
+    emela.lir.VarId.from_index(0)
+}
+
+/// A read-only parameter is borrowed: the callee does not drop it and the caller does not `dup`
+/// the argument. The counted list view is read but not consumed, so the borrow removes counting
+/// work (C2). The second run of the pass writes the same signature.
+priv const FIRST: str = """
+    fn first(x: (Int, List[Int])) -> Int {
+      (_, xs) = x
+      xs match {
+        [] -> -1
+        [n, ..] -> n
+      }
+    }
+
+    fn main() {
+      t = (0, [1, 2, 3])
+      n = first(t)
+      m = first(t)
+      dbg(n + m)
+    }
+
+    """
+
+test "a_read_only_parameter_is_borrowed" {
+    let m = staged(FIRST)
+    let first = function(m, "first")
+    let main = function(m, "main")
+    let param = m.functions[first.index()].params[0]
+    // no signature yet
+    assert m.functions[first.index()].borrowed.is_empty()
+
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    assert m.functions[first.index()].borrowed == [true]
+    let signature = m.functions[first.index()].borrowed.clone()
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // a second run writes the same signature
+    assert m.functions[first.index()].borrowed == signature
+
+    let arg = call_arg(m, main, first, 0)
+    emela.lir.insert_rc(mut m)
+    check(m)
+    // the callee must not drop a borrowed parameter
+    assert !has_drop(m, first, param)
+    // the caller must not dup a borrowed argument, even when it stays live
+    assert !has_dup(m, main, arg)
+}
+
+/// Without the signature the program keeps the owned convention: the callee drops the parameter
+/// and the caller `dup`s the argument that is still live after the first call.
+test "without_the_signature_the_callee_owns_the_parameter" {
+    let m = staged(FIRST)
+    let first = function(m, "first")
+    let main = function(m, "main")
+    let param = m.functions[first.index()].params[0]
+    assert m.functions[first.index()].borrowed.is_empty()
+
+    let arg = call_arg(m, main, first, 0)
+    emela.lir.insert_rc(mut m)
+    check(m)
+    // the owned convention drops the parameter
+    assert has_drop(m, first, param)
+    // the owned convention dups an argument that stays live
+    assert has_dup(m, main, arg)
+}
+
+/// A parameter that the callee returns leaves the callee: it is not borrowed.
+test "a_parameter_returned_is_owned" {
+    let src = """
+        fn id(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn main() {
+          t = (1, 2)
+          u = id(t)
+          v = id(t)
+          dbg(u)
+          dbg(v)
+        }
+
+        """
+    let m = staged(src)
+    let id = function(m, "id")
+    let main = function(m, "main")
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // a returned parameter is not borrowed
+    assert m.functions[id.index()].borrowed.is_empty()
+    let param = m.functions[id.index()].params[0]
+    let arg = call_arg(m, main, id, 0)
+    emela.lir.insert_rc(mut m)
+    check(m)
+    // the callee returns the reference it was given instead of duplicating it
+    assert !has_dup(m, id, param)
+    // the returned reference leaves with the return value
+    assert !has_drop(m, id, param)
+    // the caller dups the owned argument that stays live
+    assert has_dup(m, main, arg)
+}
+
+/// A parameter that the callee stores in a container or captures in a closure leaves the callee:
+/// it is not borrowed.
+test "a_parameter_stored_or_captured_is_owned" {
+    let src = """
+        enum Box { Box((Int, Int)) }
+
+        fn box_it(x: (Int, Int)) -> Box { Box(x) }
+
+        fn capture(x: (Int, Int)) -> fn() -> Int {
+          || {
+            (a, _) = x
+            a
+          }
+        }
+
+        fn main() {
+          b = box_it((1, 2))
+          f = capture((3, 4))
+          b match { Box(p) -> dbg(p) }
+          dbg(f())
+        }
+
+        """
+    let m = staged(src)
+    let box_it = function(m, "box_it")
+    let capture = function(m, "capture")
+    for id in [box_it, capture] {
+        assert m.functions[id.index()].borrowed.is_empty()
+    }
+
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // a stored parameter is not borrowed
+    assert m.functions[box_it.index()].borrowed.is_empty()
+    // a captured parameter is not borrowed
+    assert m.functions[capture.index()].borrowed.is_empty()
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// A function whose value is taken may be called indirectly, and the indirect caller passes owned
+/// arguments because the signature is not visible at that call. Its signature is forced empty, even
+/// when its body only reads the parameter.
+test "functions_used_as_values_keep_the_owned_convention" {
+    let src = """
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn apply(f: fn((Int, Int)) -> Int, p: (Int, Int)) -> Int { f(p) }
+
+        fn main() {
+          g = first
+          dbg(apply(g, (1, 2)))
+        }
+
+        """
+    let m = staged(src)
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    let targets: Vec<emela.lir.FnId> = []
+    for f in m.functions {
+        for s in f.stmts {
+            if s is .Let { value: .MakeClosure { function, .. }, .. } {
+                targets.push(function)
+            }
+        }
+    }
+    // the value-taken closure has a target
+    assert !targets.is_empty()
+    for g in targets {
+        // `g` is used as a value and keeps the owned convention
+        assert !m.functions[g.index()].borrowed.contains(true)
+    }
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// A read-only function `name(x: pair) -> Int` that reads both fields of `x`.
+priv fn read_only(mut m: emela.lir.Module, name: str, exported: bool, pair: emela.core.TypeId, ints: emela.core.TypeId) -> emela.lir.FnId {
+    let b = emela.lir.FnBuilder.new(m.core, name)
+    b.set_ret(emela.core.TypeId.INT)
+    if exported {
+        b.set_exported()
+    }
+    let x = b.param("x", pair)
+    let _n = b.assign("n", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+    let xs = b.assign("xs", ints, .TupleGet { base: x, index: 1 })
+    let _empty = b.assign("empty", emela.core.TypeId.BOOL, .ListIsEmpty(xs))
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    m.add(b.finish())
+}
+
+/// An exported function is called by the host with owned arguments, and a `FnRef` takes a
+/// function's value. Both are forced to the owned convention; an ordinary read-only function is
+/// still marked borrowed. The functions are built by hand so that the test names the exact shape.
+test "exported_functions_and_functions_taken_as_values_are_forced_owned" {
+    let core = emela.core.Module.new()
+    let ints = core.list(emela.core.TypeId.INT)
+    let pair = core.tuple([emela.core.TypeId.INT, ints])
+    let fn_ty = core.func(emela.core.FnType { params: [pair], ret: emela.core.TypeId.INT, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+    let m = emela.lir.Module.new(core)
+
+    let plain = read_only(mut m, "plain", false, pair, ints)
+    let exported = read_only(mut m, "exported", true, pair, ints)
+    let taken = read_only(mut m, "taken", false, pair, ints)
+
+    // `taker` takes the value of `taken` (`let g = taken`).
+    let b = emela.lir.FnBuilder.new(m.core, "taker")
+    b.set_ret(emela.core.TypeId.INT)
+    let p = b.param("p", pair)
+    let _g = b.assign("g", fn_ty, .FnRef(taken))
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    let _ = p
+    let _ = m.add(b.finish())
+
+    // The pass runs at `StateMachines`; the hand-built module has no suspensions or closures to
+    // make explicit, so the stage is set directly.
+    m.stage = .StateMachines
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // an ordinary read-only parameter is borrowed
+    assert m.functions[plain.index()].borrowed == [true]
+    // an exported function keeps the owned convention
+    assert m.functions[exported.index()].borrowed.is_empty()
+    // a function whose value is taken keeps the owned convention
+    assert m.functions[taken.index()].borrowed.is_empty()
+}
+
+priv const NAPS: str = """
+    effect Clock {
+      suspend fn sleep(ms: Int) -> Int
+    }
+
+    handler InstantClock: Clock {
+      suspend fn sleep(ms, resume) { resume(ms) }
+    }
+
+    fn nap(ms: Int, label: String) -> String uses { Clock } {
+      n = (use Clock).sleep(ms)
+      "#{label} #{ms} #{n}"
+    }
+
+    fn main() {
+      with InstantClock { dbg(nap(1, "a")) }
+    }
+
+    """
+
+/// A borrowed parameter that a suspension frame saves must be owned by the frame: reference
+/// counting `dup`s it at the start of the function and drops it like any other owned variable.
+///
+/// B6 does not mark a parameter that a frame saves borrowed, and the integration keeps a parameter
+/// owned when a caller owns the counted argument of a suspending call (here `main` passes the
+/// evidence table to the suspending `nap`). So the test first checks that
+/// `insert_borrow_signature` leaves the parameter owned, then installs the signature by hand to
+/// exercise the counting rule that a more precise analysis would need.
+test "a_borrowed_parameter_that_a_frame_saves_is_owned_by_the_frame" {
+    let m = staged(NAPS)
+    let nap = function(m, "nap")
+    let label = m.functions[nap.index()].params[1]
+    // no signature before the pass
+    assert m.functions[nap.index()].borrowed.is_empty()
+
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // a frame-saved parameter stays owned
+    assert m.functions[nap.index()].borrowed.get_cloned(1) != .Some(true)
+
+    // The signature a later, more precise analysis could write. (The third parameter is the
+    // evidence table; the suspending call from `main` keeps it owned in this configuration.)
+    let n = m.functions[nap.index()].params.len()
+    m.functions[nap.index()].borrowed.truncate(n)
+    while m.functions[nap.index()].borrowed.len() < n {
+        m.functions[nap.index()].borrowed.push(false)
+    }
+    m.functions[nap.index()].borrowed[1] = true
+    emela.lir.insert_rc(mut m)
+    check(m)
+    let body = m.functions[nap.index()].body
+    // nap has a body
+    assert body.is_some()
+    let body = body ?? emela.lir.SeqId.from_index(0)
+    let first = m.functions[nap.index()].seqs[body.index()].stmts[0]
+    // a frame-saved borrowed parameter is dup'd at the start
+    assert m.functions[nap.index()].stmts[first.index()] is .Dup(v) && v == label
+    // the frame-owned parameter is dropped like any other owned variable
+    assert has_drop(m, nap, label)
+}
+
+/// A counted argument that the caller owns keeps the callee's parameter owned when the call may
+/// suspend: the caller's frame was built under the owned convention and does not save an argument
+/// the call would leave owned. `main` owns the evidence table it passes to the suspending `nap`.
+test "a_suspending_call_keeps_an_owned_argument_owned" {
+    let m = staged(NAPS)
+    let nap = function(m, "nap")
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // a counted argument of a suspending call stays owned
+    assert m.functions[nap.index()].borrowed.get_cloned(2) != .Some(true)
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// `Array.set` writes the array in place when its actual count is one, so its array argument must
+/// stay owned. B6 blocks it and the signature keeps the argument owned.
+test "array_set_keeps_its_array_argument_owned" {
+    let src = """
+        import Std.Array.{Array}
+
+        fn put(a: Array[Int], v: Int) -> Array[Int] {
+          Array.set(a, 0, v)
+        }
+
+        fn main() {
+          a = Array.from_list([1, 2])
+          b = put(a, 3)
+          c = put(b, 4)
+          dbg(c)
+        }
+
+        """
+    let m = staged(src)
+    let put = function(m, "put")
+    let facts = emela.lir.opt.analysis.borrow.analyze(m).known()
+    // a well-formed module has borrow facts
+    assert facts.is_some()
+    let facts = facts ?? emela.lir.opt.analysis.borrow.BorrowFacts.default()
+    // the array argument is written in place and the value is stored
+    assert facts.borrowed_params.lookup(put) == .Some([false, false])
+
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // the array argument of Array.set is not borrowed
+    assert m.functions[put.index()].borrowed.is_empty()
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// Builtins that only read an argument (`Array.get`, `Array.size`, `String.length`,
+/// `String.contains`) leave the parameter borrowable; whatever signature inference keeps, the
+/// counting stays balanced.
+test "read_only_builtins_keep_their_arguments_borrowable_and_balanced" {
+    let src = """
+        import Std.Array.{Array}
+
+        fn last(a: Array[Int]) -> Option[Int] {
+          Array.get(a, Array.size(a) - 1)
+        }
+
+        fn has(s: String, t: String) -> Int {
+          if String.contains(s, t) { String.length(s) } else { 0 }
+        }
+
+        fn main() {
+          a = Array.from_list([1, 2])
+          x = last(a)
+          y = last(a)
+          s = "abc"
+          dbg((x, y, a, has(s, "b"), has(s, "z"), s))
+        }
+
+        """
+    let m = staged(src)
+    let last = function(m, "last")
+    let has = function(m, "has")
+    let facts = emela.lir.opt.analysis.borrow.analyze(m).known()
+    // a well-formed module has borrow facts
+    assert facts.is_some()
+    let facts = facts ?? emela.lir.opt.analysis.borrow.BorrowFacts.default()
+    assert facts.borrowed_params.lookup(last) == .Some([true])
+    assert facts.borrowed_params.lookup(has) == .Some([true, true])
+
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// A list parameter that the function only reads. A list is a heap reference on both backends, so
+/// the call-site `dup` that the flag removes is visible in the emitted code as well as here.
+priv const LIST_FIRST: str = """
+    fn first(xs: List[Int]) -> Int {
+      xs match {
+        [] -> -1
+        [x, ..] -> x
+      }
+    }
+
+    fn main() {
+      xs = [1, 2, 3]
+      a = first(xs)
+      b = first(xs)
+      dbg(a + b)
+    }
+
+    """
+
+/// The default LIR options with borrow inference on.
+priv fn borrow_options() -> emela.lir.opt.Options {
+    emela.lir.opt.Options { rules: emela.lir.opt.LirRules { borrow: true, ..emela.lir.opt.LirRules.default() } }
+}
+
+/// `to_heap_with` is `to_heap_with_options` with the default options: the same Heap IR and the
+/// same counters, with borrow inference on (M3).
+test "the_default_options_match_to_heap_with" {
+    let plain = flow([("main.emel", LIST_FIRST)], .Exported)
+    let options = flow([("main.emel", LIST_FIRST)], .Exported)
+    let plain_stats = emela.lir.to_heap_with(mut plain, true)
+    let option_stats = emela.lir.to_heap_with_options(mut options, true, emela.lir.opt.Options.default())
+    assert emela.lir.dump(plain) == emela.lir.dump(options)
+    // Rust compares the `Debug` texts, which print every counter.
+    assert plain_stats == option_stats
+    assert option_stats.borrow_functions >= 1
+    assert option_stats.borrow_params >= 1
+    assert option_stats.borrow_args >= 1
+    check(plain)
+}
+
+/// The flag runs the pass in the pipeline: the signature appears, the call site no longer `dup`s
+/// the argument, the callee no longer drops the parameter, the counters report it, and the module
+/// still passes the balance check.
+test "the_borrow_flag_turns_the_signature_on_in_the_pipeline" {
+    let m = flow([("main.emel", LIST_FIRST)], .Exported)
+    let stats = emela.lir.to_heap_with_options(mut m, true, borrow_options())
+    let first = function(m, "first")
+    let main = function(m, "main")
+    let param = m.functions[first.index()].params[0]
+    let arg = call_arg(m, main, first, 0)
+    assert m.functions[first.index()].borrowed == [true]
+    check(m)
+    // the callee does not drop a borrowed parameter
+    assert !has_drop(m, first, param)
+    // the caller does not dup a borrowed argument even though it stays live
+    assert !has_dup(m, main, arg)
+    assert stats.borrow_functions >= 1
+    assert stats.borrow_params >= 1
+    assert stats.borrow_args >= 1
+}
+
+/// The flag does not weaken the ownership rules: a parameter the callee returns or stores keeps
+/// the owned convention, so the caller `dup`s the argument and the callee drops or moves it.
+test "the_borrow_flag_keeps_returned_and_stored_parameters_owned" {
+    let src = """
+        enum Box { Box((Int, Int)) }
+
+        fn id(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn store(x: (Int, Int)) -> Box { Box(x) }
+
+        fn main() {
+          t = (1, 2)
+          u = id(t)
+          v = id(t)
+          b = store((3, 4))
+          dbg(u)
+          dbg(v)
+          b match { Box(p) -> dbg(p) }
+        }
+
+        """
+    let m = flow([("main.emel", src)], .Exported)
+    let _ = emela.lir.to_heap_with_options(mut m, true, borrow_options())
+    let id = function(m, "id")
+    let store = function(m, "store")
+    let main = function(m, "main")
+    let id_param = m.functions[id.index()].params[0]
+    let store_param = m.functions[store.index()].params[0]
+    let arg = call_arg(m, main, id, 0)
+    check(m)
+    // a returned parameter is owned
+    assert m.functions[id.index()].borrowed.is_empty()
+    // a stored parameter is owned
+    assert m.functions[store.index()].borrowed.is_empty()
+    // the owned call dups the argument that stays live
+    assert has_dup(m, main, arg)
+    // the callee moves the reference it returns
+    assert !has_dup(m, id, id_param)
+    // the callee moves the reference it stores into the record
+    assert !has_dup(m, store, store_param) && !has_drop(m, store, store_param)
+}
+
+/// C2: a wrapper whose only use of a parameter is as an indirect callee removes no counting work.
+/// The B6 facts may borrow `f` (the indirect callee is a read), but the narrowed signature keeps
+/// it owned, so the caller passes the closure record and the callee drops it as before.
+priv const APPLY: str = """
+    fn first(x: (Int, List[Int])) -> Int {
+      (_, xs) = x
+      xs match {
+        [] -> -1
+        [n, ..] -> n
+      }
+    }
+
+    fn apply(f: fn((Int, List[Int])) -> Int, x: (Int, List[Int])) -> Int { f(x) }
+
+    fn main() {
+      g = first
+      dbg(apply(g, (0, [1, 2])))
+    }
+
+    """
+
+test "a_parameter_used_only_as_an_indirect_callee_is_owned" {
+    let m = staged(APPLY)
+    let apply = function(m, "apply")
+    let facts = emela.lir.opt.analysis.borrow.analyze(m).known()
+    // a well-formed module has borrow facts
+    assert facts.is_some()
+    let facts = facts ?? emela.lir.opt.analysis.borrow.BorrowFacts.default()
+    let params = facts.borrowed_params.lookup(apply) ?? []
+    // the facts still say the indirect callee is a read
+    assert params.get_cloned(0) == .Some(true)
+
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // borrowing the callee value saves no reference operation inside `apply`
+    assert m.functions[apply.index()].borrowed.is_empty()
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// C2: a read-only recursive traversal keeps its borrow. The `rest` view of the parameter is
+/// passed at `check`'s borrowed position, so it is not consumed; that view is the counting work
+/// the borrow removes, and the fixpoint keeps it.
+priv const CHECK: str = """
+    fn check(xs: List[Int]) -> Int {
+      xs match {
+        [] -> 0
+        [x, ..rest] -> x + check(rest)
+      }
+    }
+
+    fn main() {
+      xs = [1, 2, 3]
+      a = check(xs)
+      b = check(xs)
+      dbg(a + b)
+    }
+
+    """
+
+test "a_read_only_traversal_that_reads_a_view_keeps_its_borrow" {
+    let m = staged(CHECK)
+    let check_fn = function(m, "check")
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // the unconsumed `rest` view is what the borrow saves
+    assert m.functions[check_fn.index()].borrowed == [true]
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// C2: `insert`-style tree descent reads both children and stores them into the new node, so every
+/// view of the node parameter is consumed. Borrowing the node therefore moves a drop to the caller
+/// without removing a `dup`/`drop` pair; the position is cleared and the owned convention is
+/// balanced.
+priv const INSERT: str = """
+    enum Tree {
+      Leaf
+      Node(left: Tree, value: Int, right: Tree)
+    }
+
+    fn insert(t: Tree, x: Int) -> Tree {
+      t match {
+        Leaf -> Node(left: Leaf, value: x, right: Leaf)
+        Node(left:, value: here, right:) -> if x < here {
+          Node(left: insert(left, x), value: here, right:)
+        } else {
+          Node(left:, value: here, right: insert(right, x))
+        }
+      }
+    }
+
+    fn depth(t: Tree) -> Int {
+      t match {
+        Leaf -> 0
+        Node(left:, right:, ..) -> 1 + depth(left) + depth(right)
+      }
+    }
+
+    fn main() {
+      t = Node(left: Leaf, value: 2, right: Leaf)
+      u = insert(t, 1)
+      v = insert(u, 3)
+      dbg(depth(v))
+    }
+
+    """
+
+test "a_tree_insert_that_stores_every_view_is_owned" {
+    let m = staged(INSERT)
+    let insert_fn = function(m, "insert")
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // every view of the node is stored, so the borrow removes no counting work
+    assert m.functions[insert_fn.index()].borrowed.is_empty()
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// C2: a caller that passes a value it does not own (here `run` passes `xs`, a counted view of its
+/// tuple parameter) would `dup` it for an owned call. `wrap` reads no view out of its parameter (it
+/// only passes it on at `check`'s borrowed position), so the callee alone saves nothing, but the
+/// caller's `dup`/`drop` pair is what the borrow removes, and the position is kept.
+priv const WRAP_A_VIEW: str = """
+    fn check(xs: List[Int]) -> Int {
+      xs match {
+        [] -> 0
+        [x, ..rest] -> x + check(rest)
+      }
+    }
+
+    fn wrap(xs: List[Int]) -> Int { check(xs) + 1 }
+
+    fn run(h: (Int, List[Int])) -> Int {
+      (_, xs) = h
+      wrap(xs)
+    }
+
+    fn main() {
+      h = (0, [1, 2, 3])
+      dbg(run(h))
+      dbg(run(h))
+    }
+
+    """
+
+test "a_callee_without_views_passed_a_callers_view_keeps_its_borrow" {
+    let m = staged(WRAP_A_VIEW)
+    let wrap = function(m, "wrap")
+    let run = function(m, "run")
+    let param = m.functions[wrap.index()].params[0]
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // the caller passes a view it does not own, so the borrow removes its `dup`
+    assert m.functions[wrap.index()].borrowed == [true]
+    // `run` keeps its borrow for the view it passes at a borrowed position
+    assert m.functions[run.index()].borrowed == [true]
+    emela.lir.insert_rc(mut m)
+    check(m)
+    // the callee does not drop a borrowed parameter
+    assert !has_drop(m, wrap, param)
+
+    // Through the pipeline, rc cleanup removes the `dup`/`drop` pair around the borrowed call.
+    let m = flow([("main.emel", WRAP_A_VIEW)], .Exported)
+    let _ = emela.lir.to_heap_with_options(mut m, true, borrow_options())
+    check(m)
+    let wrap = function(m, "wrap")
+    let run = function(m, "run")
+    let arg = call_arg(m, run, wrap, 0)
+    // the caller does not dup the view it passes at a borrowed position
+    assert !has_dup(m, run, arg)
+}
+
+/// C2: the same callee called only with an owned temporary. No caller would `dup` the argument
+/// and the callee reads no view out of the parameter, so the borrow only moves a drop and the
+/// position is cleared.
+priv const WRAP_A_TEMPORARY: str = """
+    fn check(xs: List[Int]) -> Int {
+      xs match {
+        [] -> 0
+        [x, ..rest] -> x + check(rest)
+      }
+    }
+
+    fn wrap(xs: List[Int]) -> Int { check(xs) + 1 }
+
+    fn main() {
+      dbg(wrap([1, 2, 3]))
+    }
+
+    """
+
+test "a_callee_without_views_passed_only_owned_temporaries_is_owned" {
+    let m = staged(WRAP_A_TEMPORARY)
+    let wrap = function(m, "wrap")
+    let check_fn = function(m, "check")
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // no caller passes a value it does not own, so the borrow removes no `dup`
+    assert m.functions[wrap.index()].borrowed.is_empty()
+    // `check` still keeps its borrow for its own unconsumed view
+    assert m.functions[check_fn.index()].borrowed == [true]
+    emela.lir.insert_rc(mut m)
+    check(m)
+}
+
+/// C2: a caller that passes a view it does not own does not justify borrowing a callee that reads
+/// views out of the parameter and stores every one. Under the owned convention Perceus can reuse
+/// the node in place, which the caller's `dup` does not outweigh.
+test "a_tree_insert_passed_a_callers_view_stays_owned" {
+    let grown = INSERT.replace("dbg(depth(v))", "dbg(depth(v))\n  dbg(depth(grow((0, v))))")
+    let src = "$grown\nfn grow(p: (Int, Tree)) -> Tree {\n  (_, t) = p\n  insert(t, 5)\n}\n"
+    let m = staged(src)
+    let insert_fn = function(m, "insert")
+    let grow = function(m, "grow")
+    let _ = emela.lir.insert_borrow_signature(mut m)
+    // every view of the node is stored, so a caller's `dup` does not justify the borrow
+    assert m.functions[insert_fn.index()].borrowed.is_empty()
+    let arg = call_arg(m, grow, insert_fn, 0)
+    emela.lir.insert_rc(mut m)
+    check(m)
+    // `grow` dups the view it passes at the owned position
+    assert has_dup(m, grow, arg)
+}
