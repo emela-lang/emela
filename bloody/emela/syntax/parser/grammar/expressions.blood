@@ -13,9 +13,7 @@ pub fn expr(mut p: Parser) -> Option<CompletedMarker> {
         .FailKw => .FailExpr
         .AssertKw => .AssertExpr
         _ => {
-            let .Some(first) = expr_bp(mut p, 0) else {
-                return .None
-            }
+            let first = expr_bp(mut p, 0)?
             let lhs = first
             loop {
                 let k: emela.syntax.SyntaxKind = match p.current() {
@@ -397,9 +395,7 @@ priv fn infix_power(kind: emela.syntax.SyntaxKind) -> Option<u8> {
 
 /// Pratt parsing of binary operators of strength `min` or more. Left-associative.
 priv fn expr_bp(mut p: Parser, min: u8) -> Option<CompletedMarker> {
-    let .Some(first) = unary(mut p) else {
-        return .None
-    }
+    let first = unary(mut p)?
     let lhs = first
     let after_comparison = false
     loop {
@@ -471,9 +467,7 @@ priv fn unary(mut p: Parser) -> Option<CompletedMarker> {
             .Some(postfix_ops(mut p, use_expr))
         }
         _ => {
-            let .Some(lhs) = primary(mut p) else {
-                return .None
-            }
+            let lhs = primary(mut p)?
             .Some(postfix_ops(mut p, lhs))
         }
     }
