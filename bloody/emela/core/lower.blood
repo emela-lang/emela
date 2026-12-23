@@ -310,6 +310,12 @@ pub enum Target {
     Attempt(AttemptCall)
 }
 
+/// A callee that could not be lowered (`Lowerer.callee`): the diagnostic is already in
+/// `Lowerer.errors`, and `expr` is the substitute expression the whole call lowers to.
+pub struct Unlowered {
+    pub expr: emela.core.Expr
+}
+
 /// What is needed to lower `State.run(initial, body)`. Locals are allocated up front.
 ///
 /// Creates a cell holding the initial value (`$cellNew`), adds a handler value that reads and

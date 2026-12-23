@@ -134,8 +134,8 @@ pub fn AttemptCall.apply(move a: AttemptCall, move args: Vec<emela.core.Expr>) -
 }
 
 /// If the `@intrinsic` fn `def` is a chapter 11 function, its callee. `callee` is the referencing
-/// expression.
-pub fn Lowerer.fiber_target(mut cx: Lowerer, def: emela.resolve.hir.DefId, callee: emela.resolve.hir.ExprId, call: Call, span: emela.resolve.hir.Span) -> Option<Result<Target, emela.core.Expr>> {
+/// expression. Fails with the substitute expression after reporting one that cannot be lowered.
+pub fn Lowerer.fiber_target(mut cx: Lowerer, def: emela.resolve.hir.DefId, callee: emela.resolve.hir.ExprId, call: Call, span: emela.resolve.hir.Span) -> Option<Target> fails { Unlowered } {
     let module: str = match cx.hir.def(def).module {
         .Source(m) => std.text.show(cx.modules.name(m))
         _ => return .None
@@ -146,31 +146,31 @@ pub fn Lowerer.fiber_target(mut cx: Lowerer, def: emela.resolve.hir.DefId, calle
     }
     let callee_ty = cx.expr_ty(callee)
     let .Fn(fn_ty) = callee_ty else {
-        return .Some(.Err(cx.unsupported("$module.$name", span)))
+        fail Unlowered { expr: cx.unsupported("$module.$name", span) }
     }
     match which {
-        .Join => .Some(.Ok(.Fiber(.Join)))
-        .CauseToString => .Some(.Ok(.Fiber(.CauseToString)))
-        .CauseRaise => .Some(.Ok(.Fiber(.CauseRaise { fails: call.fails })))
+        .Join => .Some(.Fiber(.Join))
+        .CauseToString => .Some(.Fiber(.CauseToString))
+        .CauseRaise => .Some(.Fiber(.CauseRaise { fails: call.fails }))
         .CauseKind => match cx.ret_enum(fn_ty.view()) {
-            .Some(kind) => .Some(.Ok(.Fiber(.CauseKind { kind })))
-            .None => .Some(.Err(cx.unsupported("Cause.kind", span)))
+            .Some(kind) => .Some(.Fiber(.CauseKind { kind }))
+            .None => fail Unlowered { expr: cx.unsupported("Cause.kind", span) }
         }
         .Attempt => {
             let exit_found = cx.ret_enum(fn_ty.view())
             let f_ty_found: Option<emela.types.Ty> = fn_ty.view().params.get_cloned(0)
             let .Some(exit) = exit_found else {
-                return .Some(.Err(cx.unsupported("Exit.attempt", span)))
+                fail Unlowered { expr: cx.unsupported("Exit.attempt", span) }
             }
             let .Some(f_ty) = f_ty_found else {
-                return .Some(.Err(cx.unsupported("Exit.attempt", span)))
+                fail Unlowered { expr: cx.unsupported("Exit.attempt", span) }
             }
             let f_call = Call { fails: fails_nonempty(f_ty), suspends: cx.ty_suspends(f_ty) }
             let ev: Option<emela.core.Expr> = if cx.ty_takes_ev(f_ty) { .Some(cx.ev_arg()) } else { .None }
             let wrapped_ty = cx.wrapped_ty(f_ty, [], f_call)
             let f_ir_ty = cx.ty(f_ty)
             let f = cx.module.local("f", f_ir_ty)
-            .Some(.Ok(.Attempt(AttemptCall { exit, f_call, ev, wrapped_ty, f })))
+            .Some(.Attempt(AttemptCall { exit, f_call, ev, wrapped_ty, f }))
         }
     }
 }

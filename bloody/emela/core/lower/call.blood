@@ -25,10 +25,7 @@ pub fn Lowerer.call(mut cx: Lowerer, id: emela.resolve.hir.ExprId, callee: emela
     }
 
     // Resolve the callee before the arguments (evaluation is left to right, spec 14.1).
-    let target = match cx.callee(callee, span) {
-        .Ok(t) => t
-        .Err(e) => return e
-    }
+    let target = try { cx.callee(callee, span)? } catch { Unlowered { expr } => return expr }
     let args: Vec<(u64, emela.core.Expr, emela.core.TypeId)> = []
     for i in 0..written.len() {
         let arg = written[i]
@@ -110,11 +107,7 @@ pub fn Lowerer.wrap_in_lambda(mut cx: Lowerer, id: emela.resolve.hir.ExprId, spa
         if ev.is_some() {
             cx.ev = ev
         }
-        cx.callee(id, span)
-    }
-    let target = match move target {
-        .Ok(t) => t
-        .Err(e) => return e
+        try { cx.callee(id, span)? } catch { Unlowered { expr } => return expr }
     }
     let param_tys: Vec<emela.types.Ty> = match ref_ty {
         .Fn(f) => f.view().params.clone()
@@ -143,14 +136,14 @@ pub fn Lowerer.wrap_in_lambda(mut cx: Lowerer, id: emela.resolve.hir.ExprId, spa
     .Lambda { params, ty, body, suspends }
 }
 
-/// If it cannot be lowered, records a diagnostic and puts a substitute expression in `.Err`.
-pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Result<Target, emela.core.Expr> {
+/// If it cannot be lowered, records a diagnostic and fails with the substitute expression.
+pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Target fails { Unlowered } {
     // A call to a function value is decided by the callee expression's type.
     let callee_ty = cx.expr_ty(callee)
     let call = Call { fails: cx.callee_fails(callee), suspends: cx.ty_suspends(callee_ty) }
     // A local fn called by its name (`[fn.local]`).
     if cx.hir.expr(callee).kind is .Path(res) && cx.lifted(res) is .Some(lifted) {
-        return .Ok(cx.lifted_target(lifted))
+        return cx.lifted_target(lifted)
     }
     // Opening a handler member inside an init (`Files.Open(p)`, `fs.Open(p)`): the operation
     // that opens it (`lower/member.blood`).
@@ -160,19 +153,19 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
             _ => match callee_ty {
                 .Fn(f) => match f.view().uses.tags().get_cloned(0) {
                     .Some(tag) => .Effect(tag)
-                    .None => return .Err(cx.unsupported("handler member", span))
+                    .None => fail Unlowered { expr: cx.unsupported("handler member", span) }
                 }
-                _ => return .Err(cx.unsupported("handler member", span))
+                _ => fail Unlowered { expr: cx.unsupported("handler member", span) }
             }
         }
         let .Some(found) = cx.member_provider(member, provider, [], .None) else {
-            return .Err(cx.unsupported("handler member without a provider", span))
+            fail Unlowered { expr: cx.unsupported("handler member without a provider", span) }
         }
         let (handler, effect, index) = found
         let op_fails = cx.module.effects[effect.index()].ops[index].fails
         let op_suspends = cx.module.effects[effect.index()].ops[index].suspend
         let op_call = Call { fails: op_fails, suspends: op_suspends }
-        return .Ok(.Op { handler, effect, op: index, ty_args: [], call: op_call })
+        return .Op { handler, effect, op: index, ty_args: [], call: op_call }
     }
     let ev: Option<emela.core.Expr> = if cx.ty_takes_ev(callee_ty) { .Some(cx.ev_arg()) } else { .None }
     // An operation on a capability value (`log.info(...)`).
@@ -187,22 +180,22 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
             let .Some(table) = cx.cap_table(value, tags, op) else {
                 // The operation's effect is one of the capability's.
                 assert false
-                return .Err(emela.core.Expr.unit())
+                fail Unlowered { expr: emela.core.Expr.unit() }
             }
             let (handler, _) = table
             // start of TaskGroup and Spawn wraps the task function (`fiber.blood`).
             if cx.is_start_op(tag.def, op) {
                 let op_ty = cx.expr_ty(callee)
                 return match cx.start_call(handler, tag, op_ty, callee) {
-                    .Some(start) => .Ok(.Start(start))
-                    .None => .Err(cx.unsupported("start", span))
+                    .Some(start) => .Start(start)
+                    .None => fail Unlowered { expr: cx.unsupported("start", span) }
                 }
             }
             // Calls to suspend fn operations may suspend (spec 8.1); fn operation bodies do not
             // (E4303).
             let op_call = Call { fails: call.fails, suspends: cx.module.effects[effect.index()].ops[index].suspend }
             let ty_args = cx.op_ty_args(effect, index, callee)
-            return .Ok(.Op { handler, effect, op: index, ty_args, call: op_call })
+            return .Op { handler, effect, op: index, ty_args, call: op_call }
         }
         .None => {}
     }
@@ -213,7 +206,7 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
     }
     let .Some(def) = referenced else {
         let f = cx.expr(callee)
-        return .Ok(.Value { f, call, ev })
+        return .Value { f, call, ev }
     }
     match cx.callee_kind(def) {
         .Body => {
@@ -226,16 +219,12 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
             let f = cx.fn_ref(def, callee)
             let ty_args = cx.ty_args(def, callee)
             let direct = cx.direct_call(f, call)
-            .Ok(.Direct { f, ty_args, call: direct, ev: direct_ev })
+            .Direct { f, ty_args, call: direct, ev: direct_ev }
         }
-        .StateRun => match cx.state_run(callee, span) {
-            .Ok(r) => .Ok(.StateRun(r))
-            .Err(e) => .Err(e)
-        }
+        .StateRun => .StateRun(cx.state_run(callee, span)?)
         .Intrinsic => {
-            match move cx.fiber_target(def, callee, call, span) {
-                .Some(target) => return target
-                .None => {}
+            if cx.fiber_target(def, callee, call, span)? is .Some(target) {
+                return target
             }
             let module: str = match cx.hir.def(def).module {
                 .Source(m) => std.text.show(cx.modules.name(m))
@@ -243,7 +232,7 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
             }
             let name = cx.hir.def(def).name.clone()
             let .Some(op) = emela.core.Builtin.lookup_intrinsic(module, name) else {
-                return .Err(cx.unsupported("$module.$name", span))
+                fail Unlowered { expr: cx.unsupported("$module.$name", span) }
             }
             let ty_args: Vec<emela.core.TypeId> = []
             if cx.types.type_args.get(callee) is .Some(tys) {
@@ -257,7 +246,7 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
             if op == .ShowNested || ((op == .Dbg || op == .Inspect) && !basic) {
                 let _ = cx.prelude_trait_fn_id("Show", "show")
             }
-            .Ok(.Builtin { op, ty_args })
+            .Builtin { op, ty_args }
         }
         // External functions do not fail (spec 12.5), and their R is empty or only Async (spec
         // 12.2), so no table is passed.
@@ -265,15 +254,15 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
             let f = cx.fn_ref(def, callee)
             let ty_args = cx.ty_args(def, callee)
             let direct = cx.direct_call(f, Call { fails: false, suspends: call.suspends })
-            .Ok(.Direct { f, ty_args, call: direct, ev: .None })
+            .Direct { f, ty_args, call: direct, ev: .None }
         }
         .Ctor => match cx.ctors.get(def) {
             .Some(ctor) => {
                 let ty_args = cx.ty_args(def, callee)
                 ty_args.truncate(cx.visible_params(def))
-                .Ok(.Ctor { ctor, ty_args })
+                .Ctor { ctor, ty_args }
             }
-            .None => .Err(cx.unsupported("this constructor", span))
+            .None => fail Unlowered { expr: cx.unsupported("this constructor", span) }
         }
         // A trait function, called directly; monomorphization picks the impl (spec 10.3).
         .TraitFn => {
@@ -286,11 +275,11 @@ pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: e
             let f = cx.fn_ref(def, callee)
             let ty_args = cx.ty_args(def, callee)
             let direct = cx.direct_call(f, call)
-            .Ok(.Direct { f, ty_args, call: direct, ev: direct_ev })
+            .Direct { f, ty_args, call: direct, ev: direct_ev }
         }
         .Value => {
             let f = cx.expr(callee)
-            .Ok(.Value { f, call, ev })
+            .Value { f, call, ev }
         }
     }
 }
@@ -423,14 +412,14 @@ pub fn Lowerer.is_state_run(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
 }
 
 /// Prepares lowering a `State.run` call. `callee` is the expression referencing `State.run`.
-pub fn Lowerer.state_run(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Result<StateRun, emela.core.Expr> {
+pub fn Lowerer.state_run(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> StateRun fails { Unlowered } {
     let callee_ty = cx.expr_ty(callee)
     let .Fn(f) = callee_ty else {
-        return .Err(cx.unsupported("State.run", span))
+        fail Unlowered { expr: cx.unsupported("State.run", span) }
     }
     let body: emela.types.FnTy = match f.view().params.get_view(1) {
         .Some(.Fn(b)) => b.get()
-        _ => return .Err(cx.unsupported("State.run", span))
+        _ => fail Unlowered { expr: cx.unsupported("State.run", span) }
     }
     // The State[S] in body's R: the State effect of the same module as State.run.
     let module = cx.hir.def(cx.hir_def_of(callee)).module.clone()
@@ -444,7 +433,7 @@ pub fn Lowerer.state_run(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span
         }
     }
     let .Some(tag) = state_tag else {
-        return .Err(cx.unsupported("State.run", span))
+        fail Unlowered { expr: cx.unsupported("State.run", span) }
     }
     let key = cx.key_here(tag)
     let effect = cx.effect_id(key)
@@ -452,13 +441,13 @@ pub fn Lowerer.state_run(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span
     let set = state_op_index(cx.module, effect, "set")
     let update = state_op_index(cx.module, effect, "update")
     let .Some(get) = get else {
-        return .Err(cx.unsupported("State.run", span))
+        fail Unlowered { expr: cx.unsupported("State.run", span) }
     }
     let .Some(set) = set else {
-        return .Err(cx.unsupported("State.run", span))
+        fail Unlowered { expr: cx.unsupported("State.run", span) }
     }
     let .Some(update) = update else {
-        return .Err(cx.unsupported("State.run", span))
+        fail Unlowered { expr: cx.unsupported("State.run", span) }
     }
     let call = Call { fails: !body.fails.is_empty(), suspends: cx.row_suspends(body.uses) }
     let base: Option<emela.core.Expr> = match cx.ev {
@@ -491,7 +480,7 @@ pub fn Lowerer.state_run(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span
     let value = cx.module.local("value", state)
     let f_local = cx.module.local("f", update_ty)
     let result_local = cx.module.local("result", result)
-    .Ok(StateRun {
+    StateRun {
         effect,
         ops: (get, set, update),
         base,
@@ -503,7 +492,7 @@ pub fn Lowerer.state_run(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span
         value,
         f: f_local,
         result: result_local,
-    })
+    }
 }
 
 /// The index of the operation `name` of `effect` (the Rust closure `index` of `state_run`).
