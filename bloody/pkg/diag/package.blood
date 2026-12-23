@@ -1,0 +1,6 @@
+/// Source diagnostics rendered as text, byte for byte as the Rust crate `ariadne` 0.6 renders
+/// them without colour.
+Package {
+    name: "diag"
+    deps: [Dep { name: "unicode_width" }]
+}

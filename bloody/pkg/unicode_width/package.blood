@@ -1,0 +1,5 @@
+/// Display width of characters and strings in terminal columns, as the Rust crate
+/// `unicode-width` 0.2.2 computes it.
+Package {
+    name: "unicode_width"
+}

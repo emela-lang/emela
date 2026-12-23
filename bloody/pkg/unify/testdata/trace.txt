@@ -1,0 +1,367 @@
+0 new 0
+1 new 1
+2 union 0 0 -> 0
+4 union 0 1 -> 1
+5 new 2
+6 unioned 2 1 false
+9 union 1 1 -> 1
+10 new 3
+11 union 1 0 -> 1
+12 unioned 0 2 false
+13 unioned 0 1 true
+14 new 4
+15 new 5
+20 union 2 0 -> 1
+22 value 4 58 -> 58
+23 new 6
+26 snapshot
+27 new 7
+28 union 5 5 -> 5
+29 commit
+30 snapshot
+31 value 6 8 -> 8
+32 union 3 5 -> 5
+33 union 5 7 -> 5
+34 union 4 3 -> 5
+35 value 5 79 -> 58
+36 new 8
+37 value 5 45 -> 45
+38 union 2 2 -> 1
+39 rollback
+42 new 8
+43 new 9
+44 union 4 3 -> 3
+45 union 0 8 -> 1
+47 snapshot
+48 new 10
+49 rollback
+49 state 1:0 1:0 1:0 3:58 3:58 5:0 6:0 7:0 1:0 9:0
+50 new 10
+51 unioned 0 9 false
+52 union 1 9 -> 1
+53 unioned 5 10 false
+54 new 11
+55 union 6 1 -> 1
+56 new 12
+57 snapshot
+58 new 13
+59 new 14
+60 commit
+61 value 0 26 -> 26
+62 new 15
+64 union 14 9 -> 1
+65 value 14 99 -> 26
+66 union 12 2 -> 1
+67 unioned 2 12 true
+68 new 16
+69 union 10 4 -> 3
+70 unioned 2 13 false
+71 union 9 7 -> 1
+72 union 5 10 -> 3
+73 new 17
+74 unioned 8 14 true
+75 union 11 17 -> 17
+76 union 10 15 -> 3
+77 union 16 12 -> 1
+78 new 18
+80 snapshot
+81 union 13 8 -> 1
+82 new 19
+83 union 4 4 -> 3
+84 unioned 3 13 false
+85 new 20
+86 new 21
+87 union 1 12 -> 1
+88 union 8 20 -> 1
+89 snapshot
+90 rollback
+91 snapshot
+92 snapshot
+93 union 1 19 -> 1
+94 rollback
+95 new 22
+96 snapshot
+97 snapshot
+98 union 18 17 -> 17
+99 snapshot
+99 state 1:26 1:26 1:26 3:58 3:58 3:58 1:26 1:26 1:26 1:26 3:58 17:0 1:26 1:26 1:26 3:58 1:26 17:0 17:0 19:0 1:26 21:0 22:0
+100 snapshot
+101 rollback
+102 new 23
+103 new 24
+104 union 8 20 -> 1
+105 union 15 8 -> 1
+106 snapshot
+107 union 22 24 -> 24
+108 rollback
+109 union 14 7 -> 1
+110 union 15 0 -> 1
+111 new 25
+112 snapshot
+113 rollback
+114 union 19 22 -> 22
+115 new 26
+116 union 15 12 -> 1
+117 snapshot
+118 value 18 8 -> 8
+119 rollback
+120 commit
+121 value 15 98 -> 26
+122 snapshot
+123 value 26 86 -> 86
+124 new 27
+125 snapshot
+126 union 22 19 -> 22
+127 union 11 1 -> 1
+128 unioned 10 19 false
+129 snapshot
+130 new 28
+131 rollback
+132 union 24 24 -> 24
+133 value 9 26 -> 26
+134 value 17 80 -> 26
+135 rollback
+136 commit
+137 unioned 22 17 false
+138 union 18 12 -> 1
+139 unioned 3 7 true
+140 union 3 5 -> 1
+141 rollback
+142 union 8 14 -> 1
+143 rollback
+144 new 23
+145 union 6 22 -> 1
+146 commit
+147 snapshot
+148 union 17 17 -> 17
+149 union 12 5 -> 3
+149 state 3:26 3:26 3:26 3:26 3:26 3:26 3:26 3:26 3:26 3:26 3:26 17:0 3:26 3:26 3:26 3:26 3:26 17:0 18:0 19:0 3:26 21:0 3:26 23:0
+150 new 24
+151 value 7 49 -> 26
+152 unioned 0 20 true
+153 commit
+154 new 25
+155 unioned 13 12 true
+156 snapshot
+157 value 3 79 -> 26
+158 rollback
+159 new 26
+160 rollback
+163 new 19
+164 value 1 25 -> 25
+165 new 20
+166 unioned 13 10 false
+167 unioned 14 12 true
+169 snapshot
+170 union 3 19 -> 3
+171 union 10 9 -> 1
+172 commit
+174 value 5 96 -> 25
+176 value 19 49 -> 25
+177 value 12 42 -> 25
+179 snapshot
+180 value 10 93 -> 25
+181 union 0 14 -> 1
+182 union 17 4 -> 1
+183 value 3 75 -> 25
+184 unioned 7 14 true
+185 value 15 21 -> 21
+186 union 7 9 -> 1
+187 snapshot
+188 new 21
+189 value 20 100 -> 100
+190 unioned 9 4 true
+191 snapshot
+192 new 22
+193 union 12 14 -> 1
+194 union 11 7 -> 1
+195 value 4 73 -> 21
+196 commit
+197 rollback
+198 union 8 2 -> 1
+199 union 0 17 -> 1
+199 state 1:21 1:21 1:21 1:21 1:21 1:21 1:21 1:21 1:21 1:21 1:21 1:21 1:21 13:0 1:21 1:21 1:21 1:21 18:0 1:21 20:0
+200 new 21
+201 snapshot
+202 snapshot
+203 union 9 17 -> 1
+204 value 15 91 -> 21
+205 unioned 8 13 false
+206 new 22
+207 snapshot
+208 commit
+209 snapshot
+210 rollback
+211 new 23
+212 new 24
+213 new 25
+214 new 26
+215 commit
+216 new 27
+217 new 28
+218 union 23 25 -> 25
+219 union 16 1 -> 1
+220 union 21 8 -> 1
+221 union 21 15 -> 1
+222 union 0 1 -> 1
+223 new 29
+224 value 26 15 -> 15
+225 new 30
+226 value 27 55 -> 55
+227 value 12 14 -> 14
+228 union 26 20 -> 20
+229 new 31
+230 rollback
+231 unioned 1 21 false
+232 new 22
+233 value 6 39 -> 21
+234 new 23
+235 value 19 2 -> 2
+236 rollback
+238 value 5 48 -> 25
+239 unioned 8 14 true
+240 snapshot
+241 new 21
+242 union 11 12 -> 1
+243 new 22
+244 rollback
+245 new 21
+246 union 8 0 -> 1
+247 value 8 91 -> 25
+248 new 22
+249 unioned 22 16 false
+249 state 1:25 1:25 1:25 1:25 1:25 1:25 1:25 1:25 1:25 1:25 1:25 17:0 1:25 13:0 1:25 1:25 1:25 17:0 18:0 1:25 20:0 21:0 22:0
+250 new 23
+251 new 24
+252 unioned 7 12 true
+254 union 9 14 -> 1
+255 value 8 10 -> 10
+256 union 14 12 -> 1
+257 value 22 52 -> 52
+258 snapshot
+259 union 11 4 -> 1
+260 commit
+261 union 13 22 -> 22
+262 new 25
+263 union 12 25 -> 1
+264 new 26
+265 union 10 21 -> 1
+266 unioned 3 26 false
+267 union 17 23 -> 1
+269 snapshot
+270 value 16 13 -> 10
+271 commit
+272 unioned 4 7 true
+273 value 18 9 -> 9
+275 value 25 54 -> 10
+276 union 24 19 -> 1
+277 union 5 21 -> 1
+278 value 7 73 -> 10
+279 unioned 12 13 false
+280 union 10 15 -> 1
+282 union 6 22 -> 1
+283 union 5 20 -> 1
+285 new 27
+286 new 28
+289 new 29
+291 new 30
+292 unioned 21 16 true
+293 value 7 21 -> 10
+295 snapshot
+296 unioned 13 23 true
+297 value 0 67 -> 10
+298 union 9 5 -> 1
+299 union 11 7 -> 1
+299 state 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 1:10 18:9 1:10 1:10 1:10 1:10 1:10 1:10 1:10 26:0 27:0 28:0 29:0 30:0
+300 new 31
+301 new 32
+302 union 26 14 -> 1
+303 value 0 99 -> 10
+304 rollback
+306 new 31
+307 union 0 29 -> 1
+308 new 32
+309 new 33
+310 new 34
+311 union 7 21 -> 1
+312 union 21 14 -> 1
+314 snapshot
+315 new 35
+316 unioned 7 12 true
+317 commit
+318 unioned 29 31 false
+319 union 8 21 -> 1
+320 union 24 27 -> 1
+321 unioned 17 29 true
+322 union 9 4 -> 1
+323 value 33 66 -> 66
+324 new 36
+326 union 7 19 -> 1
+327 value 30 22 -> 22
+328 new 37
+329 new 38
+330 union 11 5 -> 1
+332 snapshot
+333 snapshot
+334 commit
+335 unioned 6 35 false
+336 new 39
+337 union 18 19 -> 1
+338 unioned 27 24 true
+339 union 25 4 -> 1
+340 unioned 7 17 true
+341 union 25 27 -> 1
+342 commit
+343 snapshot
+344 new 40
+345 commit
+347 new 41
+348 new 42
+349 new 43
+349 state 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 26:0 1:9 28:0 1:9 30:22 31:0 32:0 33:66 34:0 35:0 36:0 37:0 38:0 39:0 40:0 41:0 42:0 43:0
+350 union 0 33 -> 1
+351 snapshot
+352 new 44
+353 commit
+354 unioned 36 0 false
+355 union 15 37 -> 1
+356 new 45
+357 new 46
+358 snapshot
+359 new 47
+360 rollback
+361 unioned 34 12 false
+362 unioned 11 6 true
+366 unioned 16 45 false
+367 snapshot
+368 union 28 22 -> 1
+369 rollback
+370 union 7 31 -> 1
+371 new 47
+372 new 48
+373 union 41 6 -> 1
+374 new 49
+375 snapshot
+376 commit
+379 new 50
+380 union 29 45 -> 1
+381 unioned 9 24 true
+382 snapshot
+383 value 32 41 -> 41
+384 unioned 35 16 false
+385 unioned 28 28 true
+386 snapshot
+387 new 51
+388 new 52
+389 unioned 37 49 false
+390 value 24 62 -> 9
+391 union 9 46 -> 1
+392 new 53
+393 unioned 2 1 true
+394 value 6 74 -> 9
+395 unioned 15 20 true
+396 union 4 51 -> 1
+397 union 51 9 -> 1
+398 new 54
+399 union 47 29 -> 1
+399 state 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 1:9 26:0 1:9 28:0 1:9 30:22 1:9 32:41 1:9 34:0 35:0 36:0 1:9 38:0 39:0 40:0 1:9 42:0 43:0 44:0 1:9 1:9 1:9 48:0 49:0 50:0 1:9 52:0 53:0 54:0
