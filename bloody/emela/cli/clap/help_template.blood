@@ -1,0 +1,444 @@
+/// Help text (clap_builder `output/help.rs` and `output/help_template.rs`): the about line, the
+/// usage, and the `Commands:`, `Arguments:` and `Options:` sections in clap's default template,
+/// short (`-h`) or long (`--help`).
+///
+/// Built without clap's `wrap_help` feature, as emela's binary is: the width is 100 columns and
+/// nothing is wrapped; the width only decides whether help goes on the line after the argument.
+namespace emela.cli.clap
+
+/// clap's `TAB`.
+pub const TAB: str = "  "
+
+/// clap's `TAB_WIDTH`.
+pub const TAB_WIDTH: u64 = 2
+
+/// How far help on the next line is indented after the tab (clap's `NEXT_LINE_INDENT`).
+pub const NEXT_LINE_INDENT: str = "        "
+
+/// The terminal width clap assumes without `wrap_help` (`HelpTemplate::term_w`).
+pub const TERM_WIDTH: u64 = 100
+
+/// `a`, else `b`, else nothing (clap's `a.or_else(b).unwrap_or_default()`).
+priv fn first_of(a: Option<str>, b: Option<str>) -> str {
+    match a {
+        .Some(x) => x.clone()
+        .None => match b {
+            .Some(y) => y.clone()
+            .None => ""
+        }
+    }
+}
+
+/// clap's `display_width` over styled text: the characters outside escape codes.
+pub fn display_width(text: str) -> u64 {
+    std.text.char_count(strip_ansi(text))
+}
+
+/// clap's `write_help`: the help of `cmd`, ending with one newline.
+pub fn write_help(cmd: Command, use_long: bool) -> str {
+    let styles = Styles.styled()
+    let pos = false
+    let non_pos = false
+    for a in cmd.args {
+        if should_show_arg(use_long, a) {
+            if a.is_positional() {
+                pos = true
+            } else {
+                non_pos = true
+            }
+        }
+    }
+    let subcmds = cmd.has_visible_subcommands()
+    // `{before-help}{about-with-newline}\n{usage-heading} {usage}` then, when there is anything
+    // to list, `\n\n{all-args}`; `{after-help}` is empty.
+    let out = write_about(cmd, use_long)
+    out.push("\n")
+    out.push(styles.usage.paint("Usage:"))
+    out.push(" ")
+    out.push(create_usage_no_title(cmd, [], cmd.required_graph()))
+    if non_pos || pos || subcmds {
+        out.push("\n\n")
+        out.push(write_all_args(cmd, use_long))
+    }
+    let trimmed = std.text.trim_end(trim_start_lines(out))
+    trimmed.push("\n")
+    trimmed
+}
+
+/// clap's `StyledStr::trim_start_lines`: drops the first line when it is blank.
+priv fn trim_start_lines(text: str) -> str {
+    let Result.Ok(pos) = try text.find("\n") else { return text.clone() }
+    let leading: str = text[..pos + 1].clone()
+    if std.text.trim(leading).is_empty() { text[pos + 1..].clone() } else { text.clone() }
+}
+
+/// clap's `write_about(false, true)`: the about (long about in long help) and a newline.
+priv fn write_about(cmd: Command, use_long: bool) -> str {
+    let about = if use_long && cmd.long_about.is_some() { cmd.long_about.clone() } else { cmd.about.clone() }
+    match about {
+        .Some(text) => "${text.replace("{n}", "\n")}\n"
+        .None => ""
+    }
+}
+
+/// clap's `should_show_arg`.
+priv fn should_show_arg(use_long: bool, arg: Arg) -> bool {
+    !arg.hide
+}
+
+/// clap's `write_all_args`: the sections, separated by a blank line.
+priv fn write_all_args(cmd: Command, use_long: bool) -> str {
+    let header = Styles.styled().header
+    let pos: Vec<Arg> = []
+    let non_pos: Vec<Arg> = []
+    for a in cmd.args {
+        if !should_show_arg(use_long, a) {
+            continue
+        }
+        if a.is_positional() {
+            pos.push(a.clone())
+        } else {
+            non_pos.push(a.clone())
+        }
+    }
+    let out = ""
+    let first = true
+    if cmd.has_visible_subcommands() {
+        first = false
+        out.push("${header.paint("Commands:")}\n")
+        out.push(write_subcommands(cmd))
+    }
+    if !pos.is_empty() {
+        if !first {
+            out.push("\n\n")
+        }
+        first = false
+        out.push("${header.paint("Arguments:")}\n")
+        out.push(write_help_args(pos, true, use_long))
+    }
+    if !non_pos.is_empty() {
+        if !first {
+            out.push("\n\n")
+        }
+        out.push("${header.paint("Options:")}\n")
+        out.push(write_help_args(non_pos, false, use_long))
+    }
+    out
+}
+
+/// The order of an argument in its section: clap's `positional_sort_key` (the index) or
+/// `option_sort_key` (the display order, then the short name, the long name or `{` and the id).
+priv struct SortKey {
+    order: u64
+    name: str
+}
+
+priv fn sort_key(arg: Arg, positional: bool) -> SortKey {
+    if positional {
+        return SortKey { order: arg.index ?? 0, name: "" }
+    }
+    let name = match arg.short {
+        .Some(s) => {
+            let lower = std.text.lower(s)
+            if lower == s { "${lower}0" } else { "${lower}1" }
+        }
+        .None => match arg.long {
+            .Some(l) => l.clone()
+            .None => "{${arg.id}"
+        }
+    }
+    SortKey { order: arg.disp_ord ?? 999, name }
+}
+
+priv fn key_less(a: SortKey, b: SortKey) -> bool {
+    a.order < b.order || (a.order == b.order && str_less(a.name, b.name))
+}
+
+/// Byte-wise `a < b`, as Rust compares `String`s.
+priv fn str_less(a: str, b: str) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a.byte(i) != b.byte(i) {
+            return a.byte(i) < b.byte(i)
+        }
+    }
+    a.len() < b.len()
+}
+
+/// clap's `HelpTemplate::write_args`: the arguments of a section in order, aligned.
+priv fn write_help_args(args: Vec<Arg>, positional: bool, use_long: bool) -> str {
+    let longest: u64 = 2
+    let ord: Vec<Arg> = []
+    let keys: Vec<SortKey> = []
+    for arg in args {
+        if !should_show_arg(use_long, arg) {
+            continue
+        }
+        let width = display_width(arg.to_string())
+        let actual_width = if arg.long.is_some() { width + SHORT_SIZE } else { width }
+        longest = std.num.max(longest, actual_width)
+        let key = sort_key(arg, positional)
+        let at = keys.len()
+        for i in 0..keys.len() {
+            if key_less(key, keys[i]) {
+                at = i
+                break
+            }
+        }
+        keys.insert(at, key) catch { NotFound { .. } => {} }
+        ord.insert(at, arg.clone()) catch { NotFound { .. } => {} }
+    }
+    let next_line_help = will_args_wrap(args, longest, use_long)
+    let out = ""
+    for i in 0..ord.len() {
+        if i != 0 {
+            out.push("\n")
+            if next_line_help && use_long {
+                out.push("\n")
+            }
+        }
+        out.push(write_arg(ord[i], next_line_help, longest, use_long))
+    }
+    out
+}
+
+/// The width clap adds for `-s, ` before a long name (clap's `SHORT_SIZE`).
+priv const SHORT_SIZE: u64 = 4
+
+/// clap's `write_arg`: `-s, --long <VALUE>`, the padding and the help.
+priv fn write_arg(arg: Arg, next_line_help: bool, longest: u64, use_long: bool) -> str {
+    let literal = Styles.styled().literal
+    let spec_vals = spec_vals(arg, use_long)
+    let out = TAB
+    if arg.short is .Some(s) {
+        out.push(literal.paint("-$s"))
+    } else if arg.long.is_some() {
+        out.push("    ")
+    }
+    if arg.long is .Some(l) {
+        if arg.short.is_some() {
+            out.push(", ")
+        }
+        out.push(literal.paint("--$l"))
+    }
+    out.push(arg.stylize_arg_suffix(Styles.styled(), .None))
+    out.push(std.text.repeat(" ", align_to_about(arg, next_line_help, longest, use_long)))
+    let about = if use_long { first_of(arg.long_help, arg.help) } else { first_of(arg.help, arg.long_help) }
+    out.push(help(.Some(arg.clone()), about, spec_vals, next_line_help, longest, use_long))
+    out
+}
+
+/// clap's `align_to_about`: the spaces between the argument and its help on the same line.
+priv fn align_to_about(arg: Arg, next_line_help: bool, longest: u64, use_long: bool) -> u64 {
+    if use_long || next_line_help {
+        0
+    } else if !arg.is_positional() {
+        let self_len = display_width(arg.to_string()) + SHORT_SIZE
+        let padding = if arg.long.is_some() { TAB_WIDTH } else { TAB_WIDTH + 4 }
+        longest + padding - self_len
+    } else {
+        longest + TAB_WIDTH - display_width(arg.to_string())
+    }
+}
+
+/// clap's `HelpTemplate::help`: the help of an argument or subcommand, its default and possible
+/// values, indented to line up.
+priv fn help(arg: Option<Arg>, about: str, spec_vals: str, next_line_help: bool, longest: u64, use_long: bool) -> str {
+    let literal = Styles.styled().literal
+    let out = ""
+    if next_line_help {
+        out.push("\n$TAB$NEXT_LINE_INDENT")
+    }
+    let spaces = if next_line_help { TAB.len() + NEXT_LINE_INDENT.len() } else { longest + TAB_WIDTH * 2 }
+    let trailing_indent = std.text.repeat(" ", spaces)
+    let help = about.replace("{n}", "\n")
+    let help_is_empty = help.is_empty()
+    let next_line_specs = use_long && arg.is_some()
+    if !spec_vals.is_empty() && !next_line_specs {
+        if !help_is_empty {
+            help.push(" ")
+        }
+        help.push(spec_vals)
+        help_is_empty = help.is_empty()
+    }
+    out.push(indent(help, trailing_indent))
+    let has_possible_values = false
+    if arg is .Some(a) && use_long_pv(a, use_long) {
+        let possible_vals = a.get_possible_values()
+        if !possible_vals.is_empty() {
+            has_possible_values = true
+            let longest_pv: u64 = 0
+            for pv in possible_vals {
+                if !pv.hide {
+                    longest_pv = std.num.max(longest_pv, display_width(pv.name))
+                }
+            }
+            let pv_spaces = spaces + TAB_WIDTH - 2
+            let pv_trailing_indent = std.text.repeat(" ", pv_spaces + 2)
+            if !help_is_empty {
+                out.push("\n\n${std.text.repeat(" ", pv_spaces)}")
+            }
+            out.push("Possible values:")
+            for pv in possible_vals {
+                if pv.hide {
+                    continue
+                }
+                let descr = literal.paint(pv.name)
+                if pv.help is .Some(pv_help) {
+                    descr.push(": ${std.text.repeat(" ", longest_pv - display_width(pv.name))}")
+                    descr.push(pv_help)
+                }
+                out.push("\n${std.text.repeat(" ", pv_spaces)}- ")
+                out.push(indent(descr.replace("{n}", "\n"), pv_trailing_indent))
+            }
+        }
+    }
+    if !spec_vals.is_empty() && next_line_specs {
+        let specs = ""
+        if !help_is_empty || has_possible_values {
+            specs.push("\n\n")
+        }
+        specs.push(spec_vals)
+        out.push(indent(specs, trailing_indent))
+    }
+    out
+}
+
+/// clap's `StyledStr::indent("", trailing)`: every line after the first starts with `trailing`.
+priv fn indent(text: str, trailing: str) -> str {
+    text.replace("\n", "\n$trailing")
+}
+
+/// clap's `use_long_pv`: long help lists the possible values one per line when one has help.
+priv fn use_long_pv(arg: Arg, use_long: bool) -> bool {
+    if !use_long {
+        return false
+    }
+    for pv in arg.get_possible_values() {
+        if pv.should_show_help() {
+            return true
+        }
+    }
+    false
+}
+
+/// clap's `will_args_wrap`: whether the help of every argument goes on the next line.
+priv fn will_args_wrap(args: Vec<Arg>, longest: u64, use_long: bool) -> bool {
+    for arg in args {
+        if !should_show_arg(use_long, arg) {
+            continue
+        }
+        if use_long {
+            return true
+        }
+        let h = first_of(arg.help, arg.long_help)
+        if too_wide(display_width(h) + display_width(spec_vals(arg, use_long)), longest) {
+            return true
+        }
+    }
+    false
+}
+
+/// clap's "force next line" rule: the name column takes more than 40% of the width and the help
+/// does not fit in the rest.
+priv fn too_wide(help_width: u64, longest: u64) -> bool {
+    let taken = longest + TAB_WIDTH * 2
+    TERM_WIDTH >= taken && taken * 100 > 40 * TERM_WIDTH && help_width > TERM_WIDTH - taken
+}
+
+/// clap's `spec_vals`: `[default: ..]` and, unless long help lists them, `[possible values: ..]`.
+priv fn spec_vals(a: Arg, use_long: bool) -> str {
+    let styles = Styles.styled()
+    let ctx = styles.context
+    let ctx_val = styles.context_value()
+    let val_sep = ctx.paint(", ")
+    let parts: Vec<str> = []
+    if a.is_takes_value_set() && !a.default_vals.is_empty() {
+        let dvs: Vec<str> = []
+        for dv in a.default_vals {
+            dvs.push(escape(dv))
+        }
+        parts.push("${ctx.paint("[default: ")}${ctx_val.paint(std.text.join(dvs, " "))}${ctx.paint("]")}")
+    }
+    if !use_long_pv(a, use_long) {
+        let pvs: Vec<str> = []
+        for pv in a.get_possible_values() {
+            if !pv.hide {
+                pvs.push(ctx_val.paint(escape(pv.name)))
+            }
+        }
+        if !pvs.is_empty() {
+            parts.push("${ctx.paint("[possible values: ")}${std.text.join(pvs, val_sep)}${ctx.paint("]")}")
+        }
+    }
+    std.text.join(parts, if use_long { "\n" } else { " " })
+}
+
+/// clap's `Escape`: a value that is empty or has whitespace is quoted as Rust's `{:?}` does
+/// (with `\"` and `\\`).
+pub fn escape(v: str) -> str {
+    let needs = v.is_empty()
+    for i in 0..v.len() {
+        if is_space_byte(v.byte(i)) {
+            needs = true
+        }
+    }
+    if !needs {
+        return v.clone()
+    }
+    let out = "\""
+    out.push(v.replace("\\", "\\\\").replace("\"", "\\\""))
+    out.push("\"")
+    out
+}
+
+priv fn is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == 0x0b || b == 0x0c || b == '\r'
+}
+
+/// clap's `write_subcommands`: one line per visible subcommand, in display order.
+priv fn write_subcommands(cmd: Command) -> str {
+    let literal = Styles.styled().literal
+    let longest: u64 = 2
+    let ord: Vec<u64> = []
+    let names: Vec<str> = []
+    let orders: Vec<u64> = []
+    for i in 0..cmd.subcommands.len() {
+        let sub = cmd.subcommands[i].clone()
+        let styled = literal.paint(sub.name)
+        longest = std.num.max(longest, display_width(styled))
+        let order = sub.get_display_order()
+        let at = ord.len()
+        for k in 0..ord.len() {
+            if order < orders[k] || (order == orders[k] && str_less(styled, names[k])) {
+                at = k
+                break
+            }
+        }
+        ord.insert(at, i) catch { NotFound { .. } => {} }
+        names.insert(at, styled) catch { NotFound { .. } => {} }
+        orders.insert(at, order) catch { NotFound { .. } => {} }
+    }
+    let next_line_help = false
+    for sub in cmd.subcommands {
+        let about = first_of(sub.about, sub.long_about)
+        if too_wide(display_width(about), longest) {
+            next_line_help = true
+        }
+    }
+    let out = ""
+    for k in 0..ord.len() {
+        if 0 < k {
+            out.push("\n")
+        }
+        let sub = cmd.subcommands[ord[k]].clone()
+        out.push(TAB)
+        out.push(names[k])
+        if !next_line_help {
+            out.push(std.text.repeat(" ", longest + TAB_WIDTH - display_width(names[k])))
+        }
+        let about = first_of(sub.about, sub.long_about)
+        out.push(help(.None, about, "", next_line_help, longest, false))
+    }
+    out
+}

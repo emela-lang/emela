@@ -1,0 +1,471 @@
+/// The parser (clap_builder `parser/parser.rs`): walks the arguments once, matching subcommands,
+/// `--`, long flags and options (`--x v`, `--x=v`), the short `-h` and `-V`, and positionals, and
+/// fails with the error clap gives at the first problem. Then defaults are added and the
+/// [[emela.cli.clap.validate]] checks run, as in clap's `get_matches_with`.
+///
+/// Errors are Blood failures (`fails { Error }`) where clap returns `ClapResult`. What emela does
+/// not use is left out: short options with values, flag subcommands, hyphen values, terminators,
+/// delimiters, `require_equals`, external and inferred subcommands, and argument indices.
+namespace emela.cli.clap
+
+/// clap's `Command::try_get_matches_from`: `args[0]` is the program (its file name becomes the
+/// name in usage lines), the rest is parsed.
+pub fn Command.try_get_matches_from(mut cmd: Command, args: Vec<str>) -> ArgMatches fails { Error } {
+    if !args.is_empty() && cmd.bin_name.is_none() {
+        let argv0: str = args[0].clone()
+        let name = file_name(argv0)
+        if !name.is_empty() {
+            cmd.bin_name = .Some(name)
+        }
+    }
+    cmd.build_self()
+    let matcher = ArgMatcher.new()
+    get_matches_with(mut cmd, mut matcher, args, 1)?
+    matcher.into_inner()
+}
+
+/// Rust's `Path::file_name` of a `/`-separated path: the last component, ignoring trailing `/`
+/// and a final `.`; nothing for `..`.
+priv fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        let p = parts[i].clone()
+        if p.is_empty() || p == "." {
+            continue
+        }
+        if p == ".." {
+            return ""
+        }
+        return p
+    }
+    ""
+}
+
+/// clap's `get_matches_with`: parse, give the last pending values, add defaults, validate.
+priv fn get_matches_with(mut cmd: Command, mut matcher: ArgMatcher, raw: Vec<str>, start: u64) fails { Error } {
+    parse(mut cmd, mut matcher, raw, start)?
+    resolve_pending(cmd, mut matcher)?
+    add_defaults(cmd, mut matcher)?
+    validate(cmd, mut matcher)?
+}
+
+/// clap's `ParseState`: what the last argument left open.
+@derive(Eq)
+priv enum ParseState {
+    ValuesDone
+    /// An option still taking values.
+    Opt(str)
+    /// A positional taking more values.
+    Pos(str)
+}
+
+/// clap's `ParseResult`.
+@derive(Eq)
+priv enum ParseResult {
+    Opt(str)
+    ValuesDone
+    /// A value attached to a flag that takes none: the value, the arguments for the usage line,
+    /// and the flag.
+    UnneededAttachedValue(str, Vec<str>, str)
+    NoMatchingArg(str)
+    NoArg
+}
+
+/// clap's `Parser::parse`.
+priv fn parse(mut cmd: Command, mut matcher: ArgMatcher, raw: Vec<str>, start: u64) fails { Error } {
+    let subcmd_name: Option<str> = .None
+    let parse_state: ParseState = .ValuesDone
+    let pos_counter: u64 = 1
+    let valid_arg_found = false
+    let trailing_values = false
+    let positional_count = cmd.positional_count()
+    let contains_last = false
+    for a in cmd.args {
+        if a.last {
+            contains_last = true
+        }
+    }
+    let cursor = start
+    while cursor < raw.len() {
+        let arg_os: str = raw[cursor].clone()
+        cursor += 1
+        if !trailing_values {
+            if parse_state == .ValuesDone {
+                if possible_subcommand(cmd, arg_os) is .Some(sc_name) {
+                    if sc_name == "help" && !cmd.disable_help_subcommand {
+                        fail parse_help_subcommand(cmd, raw[cursor..])
+                    }
+                    subcmd_name = .Some(sc_name)
+                    break
+                }
+            }
+            if arg_os == "--" {
+                trailing_values = true
+                matcher.start_trailing()
+                continue
+            } else if arg_os.starts_with("--") {
+                let body: str = arg_os[2..].clone()
+                let long_arg = body.clone()
+                let long_value: Option<str> = .None
+                if (try body.find("=")).ok() is .Some(eq) {
+                    long_arg = body[..eq].clone()
+                    long_value = .Some(body[eq + 1..].clone())
+                }
+                match parse_long_arg(cmd, mut matcher, long_arg, long_value, mut valid_arg_found)? {
+                    .ValuesDone => {
+                        parse_state = .ValuesDone
+                        continue
+                    }
+                    .Opt(id) => {
+                        parse_state = .Opt(id)
+                        continue
+                    }
+                    .NoMatchingArg(arg) => {
+                        let _ = try resolve_pending(cmd, mut matcher)
+                        let remaining: Vec<str> = raw.slice(cursor, raw.len())
+                        fail did_you_mean_error(cmd, arg, mut matcher, remaining, trailing_values)
+                    }
+                    .UnneededAttachedValue(rest, used, arg) => {
+                        let _ = try resolve_pending(cmd, mut matcher)
+                        fail Error.too_many_values(cmd, rest, arg, .Some(create_usage_with_title(cmd, used, cmd.required_graph())))
+                    }
+                    .NoArg => {}
+                }
+            } else if arg_os.starts_with("-") && arg_os.len() > 1 {
+                match parse_short_arg(cmd, mut matcher, arg_os[1..], mut valid_arg_found)? {
+                    .ValuesDone => {
+                        parse_state = .ValuesDone
+                        continue
+                    }
+                    .Opt(id) => {
+                        parse_state = .Opt(id)
+                        continue
+                    }
+                    .NoMatchingArg(arg) => {
+                        let _ = try resolve_pending(cmd, mut matcher)
+                        let suggested_trailing_arg = !trailing_values && cmd.has_positionals()
+                        fail Error.unknown_argument(cmd, arg, .None, suggested_trailing_arg, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+                    }
+                    _ => {}
+                }
+            }
+            if parse_state is .Opt(id) {
+                // A value of the option before.
+                matcher.push_pending(id, .None, false, arg_os)
+                let Option.Some(i) = cmd.find(id) else { continue }
+                parse_state = if matcher.needs_more_vals(cmd.args[i]) { .Opt(id.clone()) } else { .ValuesDone }
+                continue
+            }
+        }
+        pos_counter = correct_pos_counter(cmd, raw, cursor, pos_counter, positional_count, contains_last, trailing_values, valid_arg_found)
+        if cmd.find_position(pos_counter) is .Some(i) {
+            let arg = cmd.args[i].clone()
+            if arg.last && !trailing_values {
+                let _ = try resolve_pending(cmd, mut matcher)
+                fail Error.unknown_argument(cmd, arg_os, .None, false, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+            }
+            if matcher.pending_arg_id() != .Some(arg.id.clone()) || !arg.is_multiple_values_set() {
+                resolve_pending(cmd, mut matcher)?
+            }
+            matcher.push_pending(arg.id, .Some(.Index), trailing_values, arg_os)
+            if !arg.is_multiple() {
+                pos_counter += 1
+                parse_state = .ValuesDone
+            } else {
+                parse_state = .Pos(arg.id.clone())
+            }
+            valid_arg_found = true
+        } else {
+            let _ = try resolve_pending(cmd, mut matcher)
+            fail match_arg_error(cmd, arg_os, valid_arg_found, trailing_values)
+        }
+    }
+    if subcmd_name is .Some(name) {
+        parse_subcommand(mut cmd, name, mut matcher, raw, cursor)?
+    }
+}
+
+/// clap's "correct pos_counter": skip to the last positional after `--` when one is `last`, and
+/// past a low-index positional with multiple values when the next argument cannot be its value.
+priv fn correct_pos_counter(cmd: Command, raw: Vec<str>, cursor: u64, pos_counter: u64, positional_count: u64, contains_last: bool, trailing_values: bool, valid_arg_found: bool) -> u64 {
+    let is_second_to_last = pos_counter + 1 == positional_count
+    let low_index_mults = false
+    if is_second_to_last {
+        let last_is_last = false
+        let any_low_mult = false
+        for p in cmd.positional_positions() {
+            let a = cmd.args[p].clone()
+            if a.is_multiple() && positional_count != (a.index ?? 0) {
+                any_low_mult = true
+            }
+            last_is_last = a.last
+        }
+        low_index_mults = any_low_mult && !last_is_last
+    }
+    if low_index_mults {
+        let skip_current = match raw.get_view(cursor) {
+            .Some(next) => match cmd.find_position(pos_counter) {
+                .Some(_) => is_new_arg(next) || possible_subcommand(cmd, next).is_some()
+                .None => true
+            }
+            .None => true
+        }
+        if skip_current { pos_counter + 1 } else { pos_counter }
+    } else if trailing_values && contains_last {
+        positional_count
+    } else {
+        pos_counter
+    }
+}
+
+/// clap's `is_new_arg` without hyphen values: a long or short flag.
+priv fn is_new_arg(next: str) -> bool {
+    (next.starts_with("--") && next != "--") || (next.starts_with("-") && next != "-" && !next.starts_with("--"))
+}
+
+/// clap's `possible_subcommand`: the subcommand named `arg`.
+priv fn possible_subcommand(cmd: Command, arg: str) -> Option<str> {
+    match cmd.find_subcommand(arg) {
+        .Some(i) => .Some(cmd.subcommands[i].name.clone())
+        .None => .None
+    }
+}
+
+/// clap's `match_arg_error`: an argument that is no positional.
+priv fn match_arg_error(cmd: Command, arg_os: str, valid_arg_found: bool, trailing_values: bool) -> Error {
+    if trailing_values && possible_subcommand(cmd, arg_os).is_some() {
+        return Error.unnecessary_double_dash(cmd, arg_os, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+    }
+    let suggested_trailing_arg = !trailing_values && cmd.has_positionals() && arg_os.starts_with("-") && arg_os != "-" && arg_os != "--"
+    if cmd.has_subcommands() {
+        let candidates = did_you_mean(arg_os, cmd.all_subcommand_names())
+        if !candidates.is_empty() {
+            return Error.invalid_subcommand(cmd, arg_os, candidates, cmd.get_bin_name_fallback(), suggested_trailing_arg, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+        }
+        if !cmd.has_positionals() {
+            return Error.unrecognized_subcommand(cmd, arg_os, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+        }
+    }
+    Error.unknown_argument(cmd, arg_os, .None, suggested_trailing_arg, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+}
+
+/// clap's `parse_help_subcommand`: the long help of the subcommand that the names after `help`
+/// lead to, or an error for a name that is not a subcommand.
+priv fn parse_help_subcommand(cmd: Command, cmds: [str]) -> Error {
+    let copy = cmd.clone()
+    help_subcommand_of(mut copy, cmds, 0)
+}
+
+priv fn help_subcommand_of(mut sc: Command, cmds: [str], at: u64) -> Error {
+    if at == cmds.len() {
+        return help_err(sc, true)
+    }
+    let name = cmds[at].clone()
+    match sc.find_subcommand(name) {
+        .Some(i) => {
+            let sc_name = sc.subcommands[i].name.clone()
+            let j = sc.build_subcommand(sc_name) ?? i
+            help_subcommand_of(mut sc.subcommands[j], cmds, at + 1)
+        }
+        .None => Error.unrecognized_subcommand(sc, name, .Some(create_usage_with_title(sc, [], sc.required_graph())))
+    }
+}
+
+/// clap's `parse_subcommand`: names and builds the subcommand, and parses the rest with it.
+priv fn parse_subcommand(mut cmd: Command, sc_name: str, mut matcher: ArgMatcher, raw: Vec<str>, cursor: u64) fails { Error } {
+    let Option.Some(i) = cmd.build_subcommand(sc_name) else { return }
+    let sc_matcher = ArgMatcher.new()
+    get_matches_with(mut cmd.subcommands[i], mut sc_matcher, raw, cursor)?
+    matcher.subcommand(SubCommand { name: cmd.subcommands[i].name.clone(), matches: sc_matcher.into_inner() })
+}
+
+/// clap's `parse_long_arg`.
+priv fn parse_long_arg(cmd: Command, mut matcher: ArgMatcher, long_arg: str, long_value: Option<str>, mut valid_arg_found: bool) -> ParseResult fails { Error } {
+    let Option.Some(i) = cmd.find_long(long_arg) else { return .NoMatchingArg(long_arg.clone()) }
+    valid_arg_found = true
+    let arg = cmd.args[i].clone()
+    if arg.is_takes_value_set() {
+        return parse_opt_value(cmd, mut matcher, .Long, long_value, arg)?
+    }
+    if long_value is .Some(rest) {
+        let required = cmd.required_graph()
+        let used: Vec<str> = []
+        for id in matcher.explicit_ids() {
+            let keep = match cmd.find(id) {
+                .Some(j) => !(cmd.args[j].hide || required.contains(cmd.args[j].id))
+                .None => true
+            }
+            if keep {
+                used.push(id.clone())
+            }
+        }
+        used.push(arg.id.clone())
+        return .UnneededAttachedValue(rest.clone(), used, arg.to_string())
+    }
+    react(cmd, mut matcher, .Some(.Long), .CommandLine, arg, [])?
+}
+
+/// clap's `parse_short_arg` for flags without values (emela's only short ones are `-h` and
+/// `-V`): each character is a flag.
+priv fn parse_short_arg(cmd: Command, mut matcher: ArgMatcher, short_arg: str, mut valid_arg_found: bool) -> ParseResult fails { Error } {
+    let ret: ParseResult = .NoArg
+    for c in short_arg.chars() {
+        let flag = std.text.from_scalar(c)
+        let Option.Some(i) = cmd.find_short(flag) else { return .NoMatchingArg("-$flag") }
+        valid_arg_found = true
+        let arg = cmd.args[i].clone()
+        ret = react(cmd, mut matcher, .Some(.Short), .CommandLine, arg, [])?
+    }
+    ret
+}
+
+/// clap's `parse_opt_value`: an attached value is given at once, else the values come next.
+priv fn parse_opt_value(cmd: Command, mut matcher: ArgMatcher, ident: Identifier, attached_value: Option<str>, arg: Arg) -> ParseResult fails { Error } {
+    match attached_value {
+        .Some(v) => {
+            react(cmd, mut matcher, .Some(ident), .CommandLine, arg, [v.clone()])?
+            .ValuesDone
+        }
+        .None => {
+            resolve_pending(cmd, mut matcher)?
+            matcher.start_pending(arg.id, .Some(ident), false)
+            .Opt(arg.id.clone())
+        }
+    }
+}
+
+/// clap's `resolve_pending`: gives the pending values to their argument.
+priv fn resolve_pending(cmd: Command, mut matcher: ArgMatcher) fails { Error } {
+    let Option.Some(pending) = matcher.take_pending() else { return }
+    let Option.Some(i) = cmd.find(pending.id) else { return }
+    let _ = react(cmd, mut matcher, pending.ident, .CommandLine, cmd.args[i], pending.raw_vals)?
+}
+
+/// clap's `react`: does what the argument's action says with its values.
+priv fn react(cmd: Command, mut matcher: ArgMatcher, ident: Option<Identifier>, source: ValueSource, arg: Arg, raw_vals: Vec<str>) -> ParseResult fails { Error } {
+    resolve_pending(cmd, mut matcher)?
+    if source == .CommandLine {
+        verify_num_args(cmd, arg, raw_vals)?
+    }
+    let vals = raw_vals.clone()
+    if vals.is_empty() && !arg.default_missing_vals.is_empty() {
+        vals = arg.default_missing_vals.clone()
+    }
+    match arg.get_action() {
+        .Set | .SetTrue => {
+            if arg.get_action() == .SetTrue && vals.is_empty() {
+                vals = ["true"]
+            }
+            if matcher.remove(arg.id) {
+                fail Error.argument_conflict(cmd, arg.to_string(), [arg.to_string()], .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+            }
+            start_custom_arg(cmd, mut matcher, arg, source)
+            push_arg_values(cmd, arg, vals, mut matcher)?
+            .ValuesDone
+        }
+        .Append => {
+            start_custom_arg(cmd, mut matcher, arg, source)
+            push_arg_values(cmd, arg, vals, mut matcher)?
+            .ValuesDone
+        }
+        .Help => fail help_err(cmd, ident != .Some(.Short))
+        .Version => fail Error.display_version(cmd, cmd.render_version())
+    }
+}
+
+/// clap's `help_err`.
+priv fn help_err(cmd: Command, use_long: bool) -> Error {
+    Error.display_help(cmd, cmd.write_help_err(use_long))
+}
+
+/// clap's `verify_num_args`.
+priv fn verify_num_args(cmd: Command, arg: Arg, raw_vals: Vec<str>) fails { Error } {
+    let actual = raw_vals.len()
+    let expected = arg.get_num_args()
+    if 0 < expected.min && actual == 0 {
+        fail Error.empty_value(cmd, arg.visible_possible_names(), arg.to_string())
+    } else if expected.num_values() is .Some(n) {
+        if n != actual {
+            fail Error.wrong_number_of_values(cmd, arg.to_string(), n, actual, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+        }
+    } else if actual < expected.min {
+        fail Error.too_few_values(cmd, arg.to_string(), expected.min, actual, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+    } else if expected.max < actual {
+        fail Error.too_many_values(cmd, raw_vals[actual - 1], arg.to_string(), .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
+    }
+}
+
+/// clap's `push_arg_values`: each value through the value parser.
+priv fn push_arg_values(cmd: Command, arg: Arg, raw_vals: Vec<str>, mut matcher: ArgMatcher) fails { Error } {
+    for raw_val in raw_vals {
+        match arg.value_parser {
+            .Some(.PathBuf) => {
+                if raw_val.is_empty() {
+                    fail Error.empty_value(cmd, [], arg.to_string())
+                }
+            }
+            .Some(.Enum(values)) => {
+                let found = false
+                for pv in values {
+                    if pv.name == raw_val {
+                        found = true
+                    }
+                }
+                if !found {
+                    fail Error.invalid_value(cmd, raw_val, arg.visible_possible_names(), arg.to_string())
+                }
+            }
+            _ => {}
+        }
+        matcher.add_val_to(arg.id, raw_val)
+    }
+}
+
+/// clap's `start_custom_arg`: the argument, and each group it is in when given explicitly.
+priv fn start_custom_arg(cmd: Command, mut matcher: ArgMatcher, arg: Arg, source: ValueSource) {
+    matcher.start_custom(arg.id, source)
+    if source.is_explicit() {
+        for group in cmd.groups_for_arg(arg.id) {
+            matcher.start_custom(group, source)
+            matcher.add_val_to(group, arg.id)
+        }
+    }
+}
+
+/// clap's `add_defaults`: the default values of the arguments not given.
+priv fn add_defaults(cmd: Command, mut matcher: ArgMatcher) fails { Error } {
+    for arg in cmd.args {
+        if !arg.default_vals.is_empty() && !matcher.contains(arg.id) {
+            let _ = react(cmd, mut matcher, .None, .DefaultValue, arg, arg.default_vals)?
+        }
+    }
+}
+
+/// clap's `did_you_mean_error`: an unknown long flag, with a similar flag of this command or of a
+/// subcommand named later.
+priv fn did_you_mean_error(cmd: Command, arg: str, mut matcher: ArgMatcher, remaining_args: Vec<str>, trailing_values: bool) -> Error {
+    let did_you_mean = did_you_mean_flag(arg, remaining_args, cmd.longs(), cmd.subcommands)
+    if did_you_mean is .Some(s) && cmd.find_long(s.flag) is .Some(i) {
+        start_custom_arg(cmd, mut matcher, cmd.args[i], .CommandLine)
+    }
+    let suggestion: Option<FlagSuggestion> = match did_you_mean {
+        .Some(s) => .Some(FlagSuggestion { flag: "--${s.flag}", subcommand: s.subcommand.clone() })
+        .None => .None
+    }
+    let used: Vec<str> = []
+    for id in matcher.explicit_ids() {
+        if cmd.find(id) is .Some(j) && !cmd.args[j].hide {
+            used.push(id.clone())
+        }
+    }
+    let captures_trailing = false
+    for p in cmd.positional_positions() {
+        if cmd.args[p].last {
+            captures_trailing = true
+        }
+    }
+    let suggested_trailing_arg = (suggestion.is_none() || captures_trailing) && !trailing_values && cmd.has_positionals()
+    Error.unknown_argument(cmd, "--$arg", suggestion, suggested_trailing_arg, .Some(create_usage_with_title(cmd, used, cmd.required_graph())))
+}

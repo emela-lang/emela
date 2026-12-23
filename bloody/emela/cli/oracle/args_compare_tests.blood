@@ -1,0 +1,133 @@
+/// The comparison of `emela`'s command-line parsing with the oracle's: help, versions, usage
+/// errors and their exit statuses (the clap derive of `crates/emela-cli/src/main.rs`).
+///
+/// It runs only when `EMELA_ORACLE` names the oracle binary. For each line of
+/// `emela/cli/oracle/args_lines.txt` (words separated by spaces, `'..'` quoting a word with
+/// spaces or an empty one, `#` starting a comment line) it runs the oracle with those arguments
+/// in an empty directory, and compares its stdout, stderr and exit status with the
+/// [[emela.cli.clap.Exit]] that [[emela.cli.parse]] returns without styling. argv[0] is the oracle's
+/// path on both sides, so usage lines name the same file.
+///
+/// Every line must end in help, a version or a usage error: a line that parses to a command is a
+/// failure (the oracle would run it), except `fmt` with `-` and another path, whose error the Rust
+/// `fmt` raises after parsing; that line is compared with [[emela.cli.fmt_stdin_conflict]].
+///
+/// With `EMELA_ORACLE_REPORT` naming a file, every difference is written there in full.
+namespace emela.cli.oracle.args_compare_tests
+
+@timeout(ms: 1800000)
+test "args_oracle_comparison" {
+    provide { std.sys.Host } {
+        let oracle = std.sys.Env.var("EMELA_ORACLE") ?? ""
+        if oracle.is_empty() {
+            assert oracle.is_empty()
+            return
+        }
+        let lines: Vec<Vec<str>> = []
+        for line in std.sys.Fs.read_text("emela/cli/oracle/args_lines.txt")?.lines() {
+            let trimmed = std.text.trim(line)
+            if trimmed.is_empty() || trimmed.starts_with("#") {
+                continue
+            }
+            lines.push(split_words(trimmed))
+        }
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-args")?
+        let cwd = dir.path()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cmds: Vec<std.sys.Command> = []
+        for words in lines {
+            let cmd = std.sys.command(oracle)
+            for w in words {
+                std.sys.arg(mut cmd, w)
+            }
+            std.sys.in_dir(mut cmd, cwd)
+            cmd.env = .Some(["PATH=/usr/bin:/bin", "HOME=$cwd"])
+            cmd.timeout_ns = 20_000_000_000
+            cmds.push(move cmd)
+        }
+        let outputs = std.sys.run_batch(cmds, 8)?
+        let report = ""
+        let differences: u64 = 0
+        for i in 0..lines.len() {
+            let args: Vec<str> = [oracle.clone()]
+            for w in lines[i] {
+                args.push(w.clone())
+            }
+            let expected = outputs[i].clone()
+            let expected_code: u8 = match expected.status {
+                std.sys.Exit.Code { code } => code
+                _ => 255
+            }
+            let shown = std.text.join(lines[i], " ")
+            let Option.Some(actual) = blood_exit(args) else {
+                differences += 1
+                report.push("### $shown\nparses to a command\n")
+                continue
+            }
+            if actual.stdout != expected.stdout || actual.stderr != expected.stderr || actual.code != expected_code {
+                differences += 1
+                report.push("### $shown\n--- oracle (status $expected_code)\n${expected.stdout}${expected.stderr}--- blood (status ${actual.code})\n${actual.stdout}${actual.stderr}")
+            }
+        }
+        let report_path = std.sys.Env.var("EMELA_ORACLE_REPORT") ?? ""
+        if !report_path.is_empty() {
+            std.sys.write_text(report_path, "${lines.len()} argument lines, $differences differences\n$report")?
+        }
+        assert differences == 0
+    }
+}
+
+/// What the port prints and exits with for `args`, or nothing when they parse to a command (but
+/// for `fmt` with `-` among several paths, which is the conflict error).
+priv fn blood_exit(args: Vec<str>) -> Option<emela.cli.clap.Exit> {
+    match emela.cli.parse(args, emela.cli.clap.Colors.none()) {
+        .Exit(e) => .Some(e)
+        .Run { cli, .. } => match cli.command {
+            .Fmt { paths, .. } => {
+                if paths.len() > 1 && paths.contains("-") {
+                    .Some(emela.cli.fmt_stdin_conflict(emela.cli.clap.Colors.none()))
+                } else {
+                    .None
+                }
+            }
+            _ => .None
+        }
+    }
+}
+
+/// The words of a line: separated by spaces, with `'..'` quoting.
+priv fn split_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let in_word = false
+    let quoted = false
+    let start: u64 = 0
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == '\'' {
+            word.push(line[start..i])
+            start = i + 1
+            quoted = !quoted
+            in_word = true
+        } else if b == ' ' && !quoted {
+            word.push(line[start..i])
+            start = i + 1
+            if in_word {
+                out.push(word.clone())
+            }
+            word = ""
+            in_word = false
+        } else {
+            in_word = true
+        }
+    }
+    word.push(line[start..])
+    if in_word {
+        out.push(word)
+    }
+    out
+}
+
+test "split_words splits at spaces and keeps quoted words" {
+    assert split_words("a  b 'c d' ''") == ["a", "b", "c d", ""]
+}
