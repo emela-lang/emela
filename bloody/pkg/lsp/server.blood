@@ -223,6 +223,21 @@ pub fn Server.take_outbox(mut s: Server) -> Vec<Message> {
     std.mem.take(mut s.outbox)
 }
 
+/// Handles `batch`, messages that were available at once, in order after applying the cancels
+/// among them, and stops after `exit`. Returns the exit code once `exit` has been handled.
+priv fn serve_batch(mut s: Server, move batch: Vec<Message>, on_event: (mut Server, move Event) -> ()) -> Option<u8> {
+    s.note_cancels(batch)
+    for m in move batch {
+        let e: Event = s.handle(m)
+        let exit_code: Option<u8> = if e is .Exit { code } { .Some(code) } else { .None }
+        on_event(mut s, e)
+        if exit_code.is_some() {
+            return exit_code
+        }
+    }
+    .None
+}
+
 /// Serves over standard input and output until `exit` or the end of the input. `on_event` is
 /// called for every event, `Exit` included, and sends through the server it is given. Returns
 /// the exit code: that of `exit`, or 1 when the input ends without it.
@@ -237,17 +252,11 @@ pub fn serve_stdio(mut s: Server, on_event: (mut Server, move Event) -> ()) -> u
         }
         let batch: Vec<Message> = [first]
         batch.append_move(conn.recv_buffered()?)
-        s.note_cancels(batch)
-        for m in move batch {
-            let e: Event = s.handle(m)
-            let exit_code: Option<u8> = if e is .Exit { code } { .Some(code) } else { .None }
-            on_event(mut s, e)
-            if exit_code is .Some(code) {
-                for m in move s.take_outbox() {
-                    conn.send(m)?
-                }
-                return code
+        if serve_batch(mut s, move batch, on_event) is .Some(code) {
+            for m in move s.take_outbox() {
+                conn.send(m)?
             }
+            return code
         }
     }
 }
@@ -260,17 +269,7 @@ pub fn MemoryConnection.serve(mut c: MemoryConnection, mut s: Server, on_event: 
     while c.recv()? is .Some(m) {
         batch.push(m)
     }
-    s.note_cancels(batch)
-    let result: Option<u8> = .None
-    for m in move batch {
-        if result.is_some() {
-            break
-        }
-        let e: Event = s.handle(m)
-        let exit_code: Option<u8> = if e is .Exit { code } { .Some(code) } else { .None }
-        on_event(mut s, e)
-        result = exit_code
-    }
+    let result: Option<u8> = serve_batch(mut s, move batch, on_event)
     for m in move s.take_outbox() {
         c.send(m)
     }
