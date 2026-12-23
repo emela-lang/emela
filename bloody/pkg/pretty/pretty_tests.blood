@@ -1,0 +1,394 @@
+namespace pretty
+
+/// The position-dependent documents the tests use.
+@derive(Copy)
+priv enum Probe {
+    /// `<column>`.
+    ShowColumn
+    /// `[nesting]`.
+    ShowNesting
+    /// `x` when the column is at most `k`, otherwise `y`.
+    Choose { k: u64, x: Doc, y: Doc }
+    /// A hard line and `x`, written from column 0 whatever the indentation.
+    Unnest { x: Doc }
+    /// `x` nested to the current column (`pretty`'s `align`), first step.
+    AlignAt { x: Doc }
+    /// `x` nested by `column - nesting`, second step.
+    AlignBy { x: Doc, column: u64 }
+    /// Nothing, as a zero-width marker.
+    ShowNothing
+}
+
+impl Thunk for Probe {
+    fn force(t: Self, mut arena: Arena<Self>, value: u64) -> Doc {
+        match t {
+            .ShowColumn => arena.text("<$value>"),
+            .ShowNesting => arena.text("[$value]"),
+            .Choose { k, x, y } => if value <= k { x } else { y },
+            .Unnest { x } => {
+                let h = arena.hardline()
+                let mark = arena.column(Probe.ShowNothing)
+                let d = arena.concat([h, mark, x])
+                arena.nest(d, 0 - value.to_i64())
+            }
+            .AlignAt { x } => arena.nesting(Probe.AlignBy { x, column: value }),
+            .AlignBy { x, column } => arena.nest(x, column.to_i64() - value.to_i64()),
+            .ShowNothing => arena.nil(),
+        }
+    }
+}
+
+priv fn render_static(mut a: Arena<Static>, d: Doc, width: u64) -> str {
+    render(mut a, d, width)
+}
+
+test "box_doc_inference" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("test")
+    let l = a.line()
+    let t2 = a.text("test")
+    let d = a.concat([t1, l, t2])
+    let g = a.group(d)
+    assert render_static(mut a, g, 70) == "test test"
+}
+
+test "newline_in_text" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("test")
+    let l = a.line()
+    let t2 = a.text("\"test\n     test\"")
+    let inner = a.append(l, t2)
+    let nested = a.nest(inner, 4)
+    let d = a.append(t1, nested)
+    let g = a.group(d)
+    assert render_static(mut a, g, 5) == "test\n    \"test\n     test\""
+}
+
+test "forced_newline" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("test")
+    let h = a.hardline()
+    let t2 = a.text("test")
+    let d = a.concat([t1, h, t2])
+    let g = a.group(d)
+    assert render_static(mut a, g, 70) == "test\ntest"
+}
+
+test "space_do_not_reset_pos" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("test")
+    let l1 = a.line()
+    let first = a.append(t1, l1)
+    let g1 = a.group(first)
+    let t2 = a.text("test")
+    let l2 = a.line()
+    let g2 = a.group(l2)
+    let t3 = a.text("test")
+    let d = a.concat([g1, t2, g2, t3])
+    assert render_static(mut a, d, 9) == "test test\ntest"
+}
+
+test "newline_does_not_cause_next_line_to_be_to_long" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("test")
+    let h = a.hardline()
+    let t2 = a.text("test")
+    let l = a.line()
+    let t3 = a.text("test")
+    let rest = a.concat([t2, l, t3])
+    let d = a.concat([t1, h, rest])
+    let g = a.group(d)
+    assert render_static(mut a, g, 6) == "test\ntest\ntest"
+}
+
+test "newline_after_group_does_not_affect_it" {
+    let a: Arena<Static> = Arena.new()
+    let x = a.text("x")
+    let l = a.line()
+    let y = a.text("y")
+    let d = a.concat([x, l, y])
+    let g = a.group(d)
+    let h = a.hardline()
+    let all = a.append(g, h)
+    assert render_static(mut a, all, 100) == "x y\n"
+}
+
+/// `{ line test (line | hardline) test }` nested by `nest`, grouped, as the `block` tests build it.
+priv fn block_doc(mut a: Arena<Static>, hard_middle: bool, nest: i64) -> Doc {
+    let open = a.text("{")
+    let l1 = a.line()
+    let t1 = a.text("test")
+    let mid = if hard_middle { a.hardline() } else { a.line() }
+    let t2 = a.text("test")
+    let body = a.concat([l1, t1, mid, t2])
+    let nested = a.nest(body, nest)
+    let l2 = a.line()
+    let close = a.text("}")
+    let d = a.concat([open, nested, l2, close])
+    a.group(d)
+}
+
+test "block" {
+    let a: Arena<Static> = Arena.new()
+    let d = block_doc(mut a, false, 2)
+    assert render_static(mut a, d, 5) == "{\n  test\n  test\n}"
+}
+
+test "block_with_hardline" {
+    let a: Arena<Static> = Arena.new()
+    let d = block_doc(mut a, true, 2)
+    assert render_static(mut a, d, 10) == "{\n  test\n  test\n}"
+}
+
+test "block_with_hardline_negative_nest" {
+    let a: Arena<Static> = Arena.new()
+    let d = block_doc(mut a, true, -2)
+    assert render_static(mut a, d, 10) == "{\ntest\ntest\n}"
+}
+
+test "line_comment" {
+    let a: Arena<Static> = Arena.new()
+    let open = a.text("{")
+    let l1 = a.line()
+    let t1 = a.text("test")
+    let l2 = a.line()
+    let c = a.text("// a")
+    let h = a.hardline()
+    let comment = a.append(c, h)
+    let t2 = a.text("test")
+    let body = a.concat([l1, t1, l2, comment, t2])
+    let nested = a.nest(body, 2)
+    let l3 = a.line()
+    let close = a.text("}")
+    let d = a.concat([open, nested, l3, close])
+    let g = a.group(d)
+    assert render_static(mut a, g, 14) == "{\n  test\n  // a\n  test\n}"
+}
+
+test "usize_max_value" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("test")
+    let l = a.line()
+    let t2 = a.text("test")
+    let d = a.concat([t1, l, t2])
+    let g = a.group(d)
+    assert render_static(mut a, g, std.u64.MAX) == "test test"
+}
+
+test "non_ascii_is_not_byte_length" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("ÅÄÖ")
+    let l = a.line()
+    let t2 = a.text("test")
+    let d = a.concat([t1, l, t2])
+    let g = a.group(d)
+    assert render_static(mut a, g, 8) == "ÅÄÖ test"
+}
+
+test "cjk_display_width" {
+    let a: Arena<Probe> = Arena.new()
+    let t1 = a.text("你好")
+    let l = a.line()
+    let abc = a.text("abc")
+    let inner = a.append(l, abc)
+    let aligned = a.column(Probe.AlignAt { x: inner })
+    let d = a.append(t1, aligned)
+    assert render(mut a, d, 70) == "你好\n    abc"
+}
+
+test "pretty_cow" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("abc")
+    let l = a.line()
+    let t2 = a.text("123")
+    let d = a.concat([t1, l, t2])
+    let g = a.group(d)
+    assert render_static(mut a, g, 8) == "abc 123"
+}
+
+test "stress_append_left_assoc" {
+    let a: Arena<Static> = Arena.new()
+    let d = a.nil()
+    for _ in 0..100000 {
+        let t = a.text("a")
+        d = a.append(d, t)
+    }
+    assert render_static(mut a, d, 80).len() == 100000
+}
+
+test "stress_append_right_assoc" {
+    let a: Arena<Static> = Arena.new()
+    let d = a.nil()
+    for _ in 0..100000 {
+        let t = a.text("a")
+        d = a.append(t, d)
+    }
+    assert render_static(mut a, d, 80).len() == 100000
+}
+
+test "the empty text is nil and groups of nil, text and groups are not wrapped" {
+    let a: Arena<Static> = Arena.new()
+    let n = a.nil()
+    assert a.text("") == n
+    let t = a.text("x")
+    assert a.group(t) == t
+    let g = a.group(a.line())
+    assert a.group(g) == g
+    assert a.nest(n, 4) == n
+    assert a.nest(t, 0) == t
+    assert a.append(n, t) == t && a.append(t, n) == t
+}
+
+priv const WORDS: [str; 12] = ["a", "bb", "ccc", "dddd", "hello", "world!", "{", "}", "宽", "é", "💩x", "a fairly long piece of text"]
+
+/// Builds the document the tokens `toks[at..]` describe and returns it with the index after it.
+priv fn parse_doc(mut a: Arena<Probe>, toks: [str], at: u64) -> (Doc, u64) {
+    let tok = toks[at].clone()
+    let next = at + 1
+    if tok == "n" {
+        return (a.nil(), next)
+    }
+    if tok == "h" {
+        return (a.hardline(), next)
+    }
+    if tok == "l" {
+        return (a.line(), next)
+    }
+    if tok == "l_" {
+        return (a.line_(), next)
+    }
+    if tok == "s" {
+        return (a.softline(), next)
+    }
+    if tok == "s_" {
+        return (a.softline_(), next)
+    }
+    if tok == "c" {
+        return (a.column(Probe.ShowColumn), next)
+    }
+    if tok == "m" {
+        return (a.nesting(Probe.ShowNesting), next)
+    }
+    let head = tok.byte(0)
+    let num: view str = tok[1..]
+    if head == 't' {
+        let i = std.num.parse_u64(num) ?? 0
+        return (a.text(WORDS[i]), next)
+    }
+    if tok == "a" || tok == "f" {
+        let (x, after_x) = parse_doc(mut a, toks, next)
+        let (y, after_y) = parse_doc(mut a, toks, after_x)
+        let d = if tok == "a" { a.append(x, y) } else { a.flat_alt(x, y) }
+        return (d, after_y)
+    }
+    if tok == "g" {
+        let (x, after) = parse_doc(mut a, toks, next)
+        return (a.group(x), after)
+    }
+    if head == 'i' {
+        let k = std.num.parse_i64(num) ?? 0
+        let (x, after) = parse_doc(mut a, toks, next)
+        return (a.nest(x, k), after)
+    }
+    if head == 'C' {
+        let k = std.num.parse_u64(num) ?? 0
+        let (x, after_x) = parse_doc(mut a, toks, next)
+        let (y, after_y) = parse_doc(mut a, toks, after_x)
+        return (a.column(Probe.Choose { k, x, y }), after_y)
+    }
+    // "M"
+    let (x, after) = parse_doc(mut a, toks, next)
+    (a.nesting(Probe.Unnest { x }), after)
+}
+
+priv fn escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\n", "\\n")
+}
+
+test "random documents render as pretty 0.12.5 renders them" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("pkg/pretty/testdata/random_docs.txt")?
+        let a: Arena<Probe> = Arena.new()
+        let doc = a.nil()
+        let bad: u64 = 0
+        let lines = text.lines()
+        for li in 0..lines.len() {
+            let line = lines[li].clone()
+            if line.starts_with("doc ") {
+                let toks = line.split(" ")
+                let (d, _) = parse_doc(mut a, toks, 1)
+                doc = d
+                continue
+            }
+            let sp = line.find(" ") ?? 0
+            let width = std.num.parse_u64(line[0..sp]) ?? 0
+            let want: view str = line[sp + 1..]
+            let got = escape(render(mut a, doc, width))
+            if got != want {
+                if bad < 3 {
+                    std.r#test.fail_msg("width $width: got [$got] want [$want]")
+                }
+                bad += 1
+            }
+        }
+        assert bad == 0
+    }
+}
+
+test "a group that ends exactly at the width stays flat" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("abcd")
+    let l = a.line()
+    let t2 = a.text("efghi")
+    let d = a.concat([t1, l, t2])
+    let g = a.group(d)
+    assert render_static(mut a, g, 10) == "abcd efghi"
+    assert render_static(mut a, g, 9) == "abcd\nefghi"
+}
+
+test "what follows a group up to the next line break counts toward its fit" {
+    let a: Arena<Static> = Arena.new()
+    let t1 = a.text("ab")
+    let l1 = a.line()
+    let t2 = a.text("cd")
+    let inner = a.concat([t1, l1, t2])
+    let g = a.group(inner)
+    let tail = a.text("efg")
+    let l2 = a.line()
+    let after = a.text("this does not count")
+    let d = a.concat([g, tail, l2, after])
+    // "ab cd" plus "efg" is 8 columns; the text after the outer line is not looked at.
+    assert render_static(mut a, d, 8) == "ab cdefg\nthis does not count"
+    assert render_static(mut a, d, 7) == "ab\ncdefg\nthis does not count"
+}
+
+@overflow(wrap)
+priv fn hash_text(s: str) -> u64 {
+    let h: u64 = 0
+    for i in 0..s.len() {
+        h = h * 31 + s.byte(i).to_u64()
+    }
+    h
+}
+
+test "deep nesting does not use the stack" {
+    let a: Arena<Static> = Arena.new()
+    let d = a.text("x")
+    for _ in 0..3000 {
+        let l = a.line()
+        let x = a.text("x")
+        let body = a.concat([d, l, x])
+        let n = a.nest(body, 1)
+        d = a.group(n)
+    }
+    let out = render_static(mut a, d, 80)
+    // The length and hash of what pretty 0.12.5 prints for the same document.
+    assert out.len() == 4391242
+    assert hash_text(out) == 11746261919051610626
+}
+
+test "text_width counts display columns" {
+    assert text_width("abc") == 3
+    assert text_width("宽字") == 4
+    assert text_width("\u{1f1ef}\u{1f1f5}") == 2
+}
