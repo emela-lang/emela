@@ -1,0 +1,1259 @@
+/// Builds IR by hand, emits JS, runs it on node and compares stdout. The emitted JS is also
+/// checked against the Rust crate's snapshots (`tests/run.rs`).
+namespace emela.codegen_js.tests.run
+
+// Short names for the IR builders (`use emela_core::build::*` in Rust).
+priv const INT: emela.core.TypeId = emela.core.TypeId.INT
+priv const INT64: emela.core.TypeId = emela.core.TypeId.INT64
+priv const FLOAT: emela.core.TypeId = emela.core.TypeId.FLOAT
+priv const BOOL: emela.core.TypeId = emela.core.TypeId.BOOL
+priv const STRING: emela.core.TypeId = emela.core.TypeId.STRING
+priv const UNIT: emela.core.TypeId = emela.core.TypeId.UNIT
+priv const NEVER: emela.core.TypeId = emela.core.TypeId.NEVER
+
+priv fn int(n: i32) -> emela.core.Expr { emela.core.build.int(n) }
+priv fn int64(n: i64) -> emela.core.Expr { emela.core.build.int64(n) }
+priv fn float(x: f64) -> emela.core.Expr { emela.core.build.float(x) }
+priv fn boolean(x: bool) -> emela.core.Expr { emela.core.build.bool(x) }
+priv fn string(s: str) -> emela.core.Expr { emela.core.build.string(s) }
+priv fn var(l: emela.core.Local) -> emela.core.Expr { emela.core.build.var(l) }
+priv fn let_(l: emela.core.Local, move value: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.let_(l, value, body)
+}
+priv fn call(f: emela.core.FnId, move args: Vec<emela.core.Expr>) -> emela.core.Expr { emela.core.build.call(f, args) }
+priv fn b(op: emela.core.Builtin, move args: Vec<emela.core.Expr>) -> emela.core.Expr { emela.core.build.builtin(op, args) }
+priv fn ctor(c: emela.core.CtorRef, move args: Vec<emela.core.Expr>) -> emela.core.Expr { emela.core.build.ctor(c, args) }
+priv fn ctor_ty(c: emela.core.CtorRef, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    emela.core.build.ctor_ty(c, ty_args, args)
+}
+priv fn if_(move cond: emela.core.Expr, move then: emela.core.Expr, move else_: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.if_(cond, then, else_)
+}
+priv fn match_(move scrutinee: emela.core.Expr, move arms: Vec<emela.core.Arm>) -> emela.core.Expr {
+    emela.core.build.match_(scrutinee, arms)
+}
+priv fn arm(move pat: emela.core.Pat, move body: emela.core.Expr) -> emela.core.Arm { emela.core.build.arm(pat, body) }
+priv fn arm_if(move pat: emela.core.Pat, move guard: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Arm {
+    emela.core.build.arm_if(pat, guard, body)
+}
+priv fn bin(op: emela.core.BinOp, ty: emela.core.OpTy, move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(op, ty, lhs, rhs)
+}
+priv fn int_op(op: emela.core.BinOp, move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(op, .Int, a, b)
+}
+priv fn list(elem: emela.core.TypeId, move elems: Vec<emela.core.Expr>) -> emela.core.Expr { emela.core.build.list(elem, elems) }
+priv fn list_with_tail(elem: emela.core.TypeId, move elems: Vec<emela.core.Expr>, move tail: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.list_with_tail(elem, elems, tail)
+}
+priv fn lit_part(s: str) -> emela.core.StrPart { emela.core.build.lit_part(s) }
+priv fn value_part(move e: emela.core.Expr, ty: emela.core.TypeId) -> emela.core.StrPart { emela.core.build.value_part(e, ty) }
+priv fn p_bind(l: emela.core.Local) -> emela.core.Pat { emela.core.Pat.Bind(l) }
+priv fn p_ctor(c: emela.core.CtorRef, move fields: Vec<emela.core.Pat>) -> emela.core.Pat { emela.core.build.p_ctor(c, fields) }
+priv fn p_list(move elems: Vec<emela.core.Pat>, move rest: Option<emela.core.Pat>) -> emela.core.Pat {
+    emela.core.build.p_list(elems, rest)
+}
+priv fn c(enum_id: emela.core.EnumId, variant: u64) -> emela.core.CtorRef { emela.core.CtorRef { enum_id, variant } }
+
+/// What `run_with` returns: the JS and what node printed.
+priv struct Run {
+    js: str
+    stdout: str
+    stderr: str
+}
+
+/// Emits `m`, writes it next to the runtime and runs the harness on node, which must end within
+/// 5 seconds.
+priv fn run_with(name: str, m: emela.core.Module, runtime: emela.codegen_js.RuntimeMode) -> Run needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.codegen_js.tests.common.assert_well_typed(m)
+    let js = emela.codegen_js.emit_module(m, emela.codegen_js.Options { runtime: runtime.clone() })
+    let files: Vec<(str, str)> = [
+        ("main.mjs", js.clone()),
+        (emela.codegen_js.RUNTIME_FILE, emela.codegen_js.RUNTIME),
+        ("harness.mjs", emela.codegen_js.tests.common.HARNESS),
+    ]
+    let dir = emela.codegen_js.tests.common.test_dir("codegen-js", name)
+    let out = emela.codegen_js.tests.common.run_node_in(dir, files, "harness.mjs", 5000)?
+    Run { js, stdout: out.stdout, stderr: out.stderr }
+}
+
+/// Loopifies, emits and runs. The JS is checked by snapshot.
+priv fn run(name: str, move m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.core.tail.loopify(mut m)
+    let r = run_with(name, m, .Import(.None))?
+    if !r.stderr.is_empty() {
+        std.r#test.fail_msg("node failed:\n${r.stderr}\n${r.js}")
+    }
+    snapshot.check(emela.codegen_js.tests.common.snap("run", name), r.js)
+    r.stdout
+}
+
+/// Like `run`, but also returns stderr (the output of `dbg`).
+priv fn run_stderr(name: str, move m: emela.core.Module) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.core.tail.loopify(mut m)
+    let r = run_with(name, m, .Import(.None))?
+    snapshot.check(emela.codegen_js.tests.common.snap("run", name), r.js)
+    (r.stdout, r.stderr)
+}
+
+/// The message when `main` ends in a defect. The JS is not snapshotted.
+priv fn defect_of(name: str, ret: emela.core.TypeId, move body: emela.core.Expr) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let m = emela.core.Module.new()
+    main_fn(mut m, ret, body)
+    let r = run_with(name, m, .Import(.None))?
+    if !r.stderr.is_empty() {
+        std.r#test.fail_msg("${r.stderr}\n${r.js}")
+    }
+    r.stdout
+}
+
+/// Joins string parts with newlines.
+priv fn lines(move parts: Vec<(emela.core.Expr, emela.core.TypeId)>) -> emela.core.Expr {
+    let ps: Vec<emela.core.StrPart> = []
+    let i: u64 = 0
+    for p in move parts {
+        if i > 0 {
+            ps.push(lit_part("\n"))
+        }
+        let (e, k) = p
+        ps.push(value_part(e, k))
+        i += 1
+    }
+    emela.core.Expr.Concat(ps)
+}
+
+priv fn main_fn(mut m: emela.core.Module, ret: emela.core.TypeId, move body: emela.core.Expr) {
+    emela.codegen_js.tests.common.main_fn(mut m, ret, body)
+}
+
+/// `List[Int]`．
+priv fn int_list() -> emela.core.Type {
+    emela.core.Type.List(INT)
+}
+
+/// A function type that neither fails, suspends nor takes an evidence table.
+priv fn fn_ty(move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> emela.core.Type {
+    emela.core.Type.Fn(emela.core.FnType { params, ret, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+}
+
+priv fn panic_(msg: str) -> emela.core.Expr {
+    b(.Panic, [string(msg)])
+}
+
+/// fn fact(n: Int, acc: Int64) = if n == 0 then acc else fact(n - 1, acc * Int64(n))
+priv fn fact_module() -> (emela.core.Module, emela.core.FnId) {
+    let m = emela.core.Module.new()
+    let fact = m.declare("fact", true)
+    let n = m.local("n", INT)
+    let k = m.local("k", INT64)
+    let acc = m.local("acc", INT64)
+    m.define(fact, [n, k, acc], INT64, if_(
+        int_op(.Eq, var(n), int(0)),
+        var(acc),
+        call(fact, [
+            int_op(.Sub, var(n), int(1)),
+            bin(.Sub, .Int64, var(k), int64(1)),
+            bin(.Mul, .Int64, var(acc), var(k)),
+        ]),
+    ))
+    (m, fact)
+}
+
+test "factorial_tail_recursive" {
+    let (m, fact) = fact_module()
+    let body = lines([
+        (call(fact, [int(5), int64(5), int64(1)]), INT64),
+        (call(fact, [int(20), int64(20), int64(1)]), INT64),
+        // 21! overflows 64 bits and wraps.
+        (call(fact, [int(21), int64(21), int64(1)]), INT64),
+        // 100,000 iterations do not overflow the stack.
+        (call(fact, [int(100000), int64(100000), int64(1)]), INT64),
+    ])
+    main_fn(mut m, STRING, body)
+    provide { std.sys.Host } {
+        assert run("factorial_tail_recursive", m)? == "120\n2432902008176640000\n-4249290049419214848\n0\n"
+    }
+}
+
+test "factorial_without_loopify_overflows_the_stack" {
+    // Without loopification, the same IR overflows the stack; this shows the test is meaningful.
+    let (m, fact) = fact_module()
+    main_fn(mut m, INT64, call(fact, [int(100000), int64(100000), int64(1)]))
+    provide { std.sys.Host } {
+        let r = run_with("factorial_without_loopify", m, .Import(.None))?
+        assert r.stderr.contains("Maximum call stack size exceeded")
+    }
+}
+
+priv fn float_op(op: emela.core.BinOp, move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    bin(op, .Float, a, b)
+}
+
+test "enum_match" {
+    // enum Shape { Circle(Float), Rect { w: Float, h: Float }, Empty }
+    // type Point { x: Int, y: Int }
+    let m = emela.core.Module.new()
+    let shape = m.add_enum(emela.core.EnumDef {
+        name: "Shape"
+        params: 0
+        variants: [
+            emela.core.VariantDef.positional("Circle", [FLOAT]),
+            emela.core.VariantDef.named("Rect", [("w", FLOAT), ("h", FLOAT)]),
+            emela.core.VariantDef.unit("Empty"),
+        ]
+        error: false
+        external: false
+    })
+    let point = m.add_enum(emela.core.EnumDef {
+        name: "Point"
+        params: 0
+        variants: [emela.core.VariantDef.named("Point", [("x", INT), ("y", INT)])]
+        error: false
+        external: false
+    })
+    let circle = c(shape, 0)
+    let rect = c(shape, 1)
+    let empty = c(shape, 2)
+    let pt = c(point, 0)
+
+    // fn describe(s) = match s {
+    //   Circle(r) if r > 10.0 => "big circle"
+    //   Circle(r) => "circle #{r}"
+    //   Rect { w, h } if w == h => "square #{w}"
+    //   Rect { w, h: _ } => "rect #{w}"
+    //   Empty => "empty"
+    // }
+    let describe = m.declare("describe", false)
+    let s = m.local("s", emela.core.Type.Enum(shape, []))
+    let r1 = m.local("r", FLOAT)
+    let r2 = m.local("r", FLOAT)
+    let w1 = m.local("w", FLOAT)
+    let h1 = m.local("h", FLOAT)
+    let w2 = m.local("w", FLOAT)
+    m.define(describe, [s], STRING, match_(var(s), [
+        arm_if(p_ctor(circle, [p_bind(r1)]), float_op(.Gt, var(r1), float(10.0)), string("big circle")),
+        arm(p_ctor(circle, [p_bind(r2)]), emela.core.Expr.Concat([lit_part("circle "), value_part(var(r2), FLOAT)])),
+        arm_if(
+            p_ctor(rect, [p_bind(w1), p_bind(h1)]),
+            float_op(.Eq, var(w1), var(h1)),
+            emela.core.Expr.Concat([lit_part("square "), value_part(var(w1), FLOAT)]),
+        ),
+        arm(p_ctor(rect, [p_bind(w2), .Wild]), emela.core.Expr.Concat([lit_part("rect "), value_part(var(w2), FLOAT)])),
+        arm(p_ctor(empty, []), string("empty")),
+    ]))
+
+    // fn norm1(p) = p.x + p.y      (field access)
+    let norm1 = m.declare("norm1", false)
+    let p = m.local("p", emela.core.Type.Enum(point, []))
+    m.define(norm1, [p], INT, int_op(.Add, emela.core.build.field(var(p), pt, 0), emela.core.build.field(var(p), pt, 1)))
+
+    let body = lines([
+        (call(describe, [ctor(circle, [float(12.0)])]), STRING),
+        (call(describe, [ctor(circle, [float(1.5)])]), STRING),
+        (call(describe, [ctor(rect, [float(2.0), float(2.0)])]), STRING),
+        (call(describe, [ctor(rect, [float(2.0), float(3.0)])]), STRING),
+        (call(describe, [ctor(empty, [])]), STRING),
+        (call(norm1, [ctor(pt, [int(3), int(-4)])]), INT),
+        // Structural equality.
+        (bin(.Eq, .Structural, ctor(rect, [float(1.0), float(2.0)]), ctor(rect, [float(1.0), float(2.0)])), BOOL),
+        (bin(.Ne, .Structural, ctor(empty, []), ctor(circle, [float(0.0)])), BOOL),
+    ])
+    main_fn(mut m, STRING, body)
+    provide { std.sys.Host } {
+        assert run("enum_match", m)? == "big circle\ncircle 1.5\nsquare 2.0\nrect 2.0\nempty\n-1\nTrue\nTrue\n"
+    }
+}
+
+test "list_recursion" {
+    let m = emela.core.Module.new()
+    // fn sum(xs) = match xs { [] => 0, [x, ..rest] => x + sum(rest) }   (non-tail recursion)
+    let sum = m.declare("sum", false)
+    let xs = m.local("xs", int_list())
+    let x = m.local("x", INT)
+    let rest = m.local("rest", int_list())
+    m.define(sum, [xs], INT, match_(var(xs), [
+        arm(p_list([], .None), int(0)),
+        arm(p_list([p_bind(x)], .Some(p_bind(rest))), int_op(.Add, var(x), call(sum, [var(rest)]))),
+    ]))
+
+    // fn map(xs, f) = match xs { [] => [], [x, ..rest] => [f(x), ..map(rest, f)] }
+    // Only used with Int here.
+    let map = m.declare("map", false)
+    let xs2 = m.local("xs", int_list())
+    let f = m.local("f", fn_ty([INT], INT))
+    let x2 = m.local("x", INT)
+    let rest2 = m.local("rest", int_list())
+    m.define(map, [xs2, f], int_list(), match_(var(xs2), [
+        arm(p_list([], .None), list(INT, [])),
+        arm(
+            p_list([p_bind(x2)], .Some(p_bind(rest2))),
+            list_with_tail(INT, [emela.core.build.call_value(var(f), [var(x2)])], call(map, [var(rest2), var(f)])),
+        ),
+    ]))
+
+    // fn range(n, acc) = if n == 0 then acc else range(n - 1, [n, ..acc])   (tail recursion)
+    let range = m.declare("range", false)
+    let n = m.local("n", INT)
+    let acc = m.local("acc", int_list())
+    m.define(range, [n, acc], int_list(), if_(
+        int_op(.Eq, var(n), int(0)),
+        var(acc),
+        call(range, [int_op(.Sub, var(n), int(1)), list_with_tail(INT, [var(n)], var(acc))]),
+    ))
+
+    // fn len(xs, acc) = match xs { [] => acc, [_, ..rest] => len(rest, acc + 1) }
+    let len = m.declare("len", false)
+    let xs3 = m.local("xs", int_list())
+    let acc3 = m.local("acc", INT)
+    let rest3 = m.local("rest", int_list())
+    m.define(len, [xs3, acc3], INT, match_(var(xs3), [
+        arm(p_list([], .None), var(acc3)),
+        arm(p_list([.Wild], .Some(p_bind(rest3))), call(len, [var(rest3), int_op(.Add, var(acc3), int(1))])),
+    ]))
+
+    // fn shape(xs) = match xs { [] => "none", [a] => "one #{a}", [a, b] => "two #{a} #{b}", [a, ..] => "many from #{a}" }
+    let shape = m.declare("shape", false)
+    let xs4 = m.local("xs", int_list())
+    let a1 = m.local("a", INT)
+    let a2 = m.local("a", INT)
+    let b2 = m.local("b", INT)
+    let a3 = m.local("a", INT)
+    m.define(shape, [xs4], STRING, match_(var(xs4), [
+        arm(p_list([], .None), string("none")),
+        arm(p_list([p_bind(a1)], .None), emela.core.Expr.Concat([lit_part("one "), value_part(var(a1), INT)])),
+        arm(
+            p_list([p_bind(a2), p_bind(b2)], .None),
+            emela.core.Expr.Concat([lit_part("two "), value_part(var(a2), INT), lit_part(" "), value_part(var(b2), INT)]),
+        ),
+        arm(p_list([p_bind(a3)], .Some(.Wild)), emela.core.Expr.Concat([lit_part("many from "), value_part(var(a3), INT)])),
+    ]))
+
+    let k = m.local("k", INT)
+    let y = m.local("y", INT)
+    let xs_main = m.local("xs", int_list())
+    let int_fn = m.intern(fn_ty([INT], INT))
+    // let k = 10; sum(map([1, 2, 3, 4], fn(y) => y * k))   the lambda captures k
+    let body = let_(k, int(10), let_(xs_main, list(INT, [int(1), int(2), int(3), int(4)]), lines([
+        (call(sum, [var(xs_main)]), INT),
+        (call(sum, [call(map, [var(xs_main), emela.core.build.lambda([y], int_fn, int_op(.Mul, var(y), var(k)))])]), INT),
+        (call(len, [call(range, [int(100000), list(INT, [])]), int(0)]), INT),
+        (call(shape, [list(INT, [])]), STRING),
+        (call(shape, [list(INT, [int(7)])]), STRING),
+        (call(shape, [list(INT, [int(7), int(8)])]), STRING),
+        (call(shape, [var(xs_main)]), STRING),
+        // Structural comparison of long lists does not use the stack either.
+        (bin(.Eq, .Structural, call(range, [int(100000), list(INT, [])]), call(range, [int(100000), list(INT, [])])), BOOL),
+    ])))
+    main_fn(mut m, STRING, body)
+    provide { std.sys.Host } {
+        assert run("list_recursion", m)? == "10\n100\n100000\nnone\none 7\ntwo 7 8\nmany from 1\nTrue\n"
+    }
+}
+
+test "tuples" {
+    let m = emela.core.Module.new()
+    // fn swap(t) = match t { (a, b) => (b, a) }
+    let swap = m.declare("swap", false)
+    let t = m.local("t", emela.core.Type.Tuple([STRING, INT]))
+    let a = m.local("a", STRING)
+    let bb = m.local("b", INT)
+    m.define(swap, [t], emela.core.Type.Tuple([INT, STRING]), match_(var(t), [
+        arm(emela.core.Pat.Tuple([p_bind(a), p_bind(bb)]), emela.core.Expr.Tuple([var(bb), var(a)])),
+    ]))
+    // fn classify(t) = match t { (0, _) => "zero first", (_, "x") => "x second", (n, s) => "#{n} #{s}" }
+    let classify = m.declare("classify", false)
+    let t2 = m.local("t", emela.core.Type.Tuple([INT, STRING]))
+    let n = m.local("n", INT)
+    let s = m.local("s", STRING)
+    m.define(classify, [t2], STRING, match_(var(t2), [
+        arm(emela.core.Pat.Tuple([.Lit(.Int(0)), .Wild]), string("zero first")),
+        arm(emela.core.Pat.Tuple([.Wild, .Lit(.String("x"))]), string("x second")),
+        arm(
+            emela.core.Pat.Tuple([p_bind(n), p_bind(s)]),
+            emela.core.Expr.Concat([value_part(var(n), INT), lit_part(" "), value_part(var(s), STRING)]),
+        ),
+    ]))
+    let p = m.local("p", emela.core.Type.Tuple([INT, STRING]))
+    let body = let_(p, call(swap, [emela.core.Expr.Tuple([string("y"), int(5)])]), lines([
+        (call(classify, [var(p)]), STRING),
+        (call(classify, [emela.core.Expr.Tuple([int(0), string("q")])]), STRING),
+        (call(classify, [emela.core.Expr.Tuple([int(1), string("x")])]), STRING),
+        (bin(.Eq, .Structural, var(p), emela.core.Expr.Tuple([int(5), string("y")])), BOOL),
+    ]))
+    main_fn(mut m, STRING, body)
+    provide { std.sys.Host } {
+        assert run("tuples", m)? == "5 y\nzero first\nx second\nTrue\n"
+    }
+}
+
+priv fn len_of(s: str) -> emela.core.Expr {
+    b(.StringLength, [string(s)])
+}
+
+test "string_interpolation" {
+    let m = emela.core.Module.new()
+    let name = m.local("name", STRING)
+    let body = let_(name, string("Emela"), emela.core.Expr.Concat([
+        lit_part("hello, "),
+        value_part(var(name), STRING),
+        lit_part("! `$${not interpolated}` \\ \"q\"\n"),
+        value_part(int(-42), INT),
+        lit_part(" "),
+        value_part(int64(9007199254740993), INT64),
+        lit_part(" "),
+        value_part(float(1.0), FLOAT),
+        lit_part(" "),
+        value_part(float(0.1), FLOAT),
+        lit_part(" "),
+        value_part(float(-2.5e-8), FLOAT),
+        lit_part(" "),
+        value_part(float(1e21), FLOAT),
+        lit_part(" "),
+        value_part(boolean(true), BOOL),
+        lit_part(" "),
+        value_part(boolean(false), BOOL),
+        lit_part("\n"),
+        // Grapheme cluster counts: a family emoji is one, and e plus a combining accent is one.
+        value_part(len_of("👨‍👩‍👧"), INT),
+        lit_part(" "),
+        value_part(len_of("e\u{301}"), INT),
+        lit_part(" "),
+        value_part(len_of("日本語"), INT),
+        lit_part(" "),
+        value_part(len_of(""), INT),
+    ]))
+    main_fn(mut m, STRING, body)
+    provide { std.sys.Host } {
+        assert run("string_interpolation", m)? == "hello, Emela! `$${not interpolated}` \\ \"q\"\n-42 9007199254740993 1.0 0.1 -2.5e-8 1e+21 True False\n1 1 3 0\n"
+    }
+}
+
+priv fn bool_op(op: emela.core.BinOp, move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr {
+    bin(op, .Bool, l, r)
+}
+
+/// A right side that needs statements (a match).
+priv fn complex_rhs(mut m: emela.core.Module) -> emela.core.Expr {
+    let v = m.local("v", NEVER)
+    match_(panic_("must not run"), [arm(p_bind(v), var(v))])
+}
+
+test "short_circuit" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", INT)
+    // Short-circuits even when the right side needs statements (match).
+    let c1 = complex_rhs(mut m)
+    let c2 = complex_rhs(mut m)
+    let body = lines([
+        (bool_op(.And, boolean(false), panic_("and")), BOOL),
+        (bool_op(.Or, boolean(true), panic_("or")), BOOL),
+        (bool_op(.And, boolean(false), c1), BOOL),
+        (bool_op(.Or, boolean(true), c2), BOOL),
+        (
+            let_(x, int(3), bool_op(
+                .And,
+                int_op(.Gt, var(x), int(1)),
+                match_(var(x), [arm(.Lit(.Int(3)), boolean(true)), arm(.Wild, boolean(false))]),
+            )),
+            BOOL,
+        ),
+        (emela.core.build.unary(.Not, .Bool, bool_op(.Or, boolean(false), boolean(false))), BOOL),
+    ])
+    main_fn(mut m, STRING, body)
+    provide { std.sys.Host } {
+        assert run("short_circuit", m)? == "False\nTrue\nFalse\nTrue\nTrue\nTrue\n"
+    }
+}
+
+priv fn i_(op: emela.core.BinOp, a: i32, y: i32) -> (emela.core.Expr, emela.core.TypeId) { (int_op(op, int(a), int(y)), INT) }
+
+priv fn l_(op: emela.core.BinOp, a: i64, y: i64) -> (emela.core.Expr, emela.core.TypeId) { (bin(op, .Int64, int64(a), int64(y)), INT64) }
+
+priv fn fl_(op: emela.core.BinOp, a: f64, y: f64) -> (emela.core.Expr, emela.core.TypeId) { (bin(op, .Float, float(a), float(y)), FLOAT) }
+
+test "int_arithmetic" {
+    let m = emela.core.Module.new()
+    let body = lines([
+        // Int overflow wraps in two's complement.
+        i_(.Add, std.i32.MAX, 1),
+        i_(.Sub, std.i32.MIN, 1),
+        i_(.Mul, 65536, 65536),
+        i_(.Mul, 123456789, 987654321),
+        (emela.core.build.unary(.Neg, .Int, int(std.i32.MIN)), INT),
+        i_(.Div, std.i32.MIN, -1),
+        // Division truncates toward zero; the remainder takes the dividend's sign.
+        i_(.Div, -7, 2),
+        i_(.Rem, -7, 2),
+        i_(.Rem, 7, -2),
+        i_(.Rem, -6, 3),
+        // Int64
+        l_(.Add, std.i64.MAX, 1),
+        l_(.Mul, std.i64.MAX, 2),
+        (emela.core.build.unary(.Neg, .Int64, int64(std.i64.MIN)), INT64),
+        l_(.Div, std.i64.MIN, -1),
+        l_(.Div, -7, 2),
+        l_(.Rem, -7, 2),
+        // Float division by zero follows IEEE.
+        fl_(.Div, 1.0, 0.0),
+        fl_(.Div, -1.0, 0.0),
+        fl_(.Div, 0.0, 0.0),
+        fl_(.Rem, 5.5, 2.0),
+        (bin(.Lt, .Int, int(-1), int(0)), BOOL),
+        (bin(.Lt, .String, string("b"), string("ab")), BOOL),
+        // Code point order. In UTF-16 order, U+FF61 would come after U+1F600.
+        (bin(.Lt, .String, string("\u{FF61}"), string("😀")), BOOL),
+    ])
+    main_fn(mut m, STRING, body)
+    provide { std.sys.Host } {
+        assert run("int_arithmetic", m)? == "-2147483648\n2147483647\n0\n-67153019\n-2147483648\n-2147483648\n-3\n-1\n1\n0\n-9223372036854775808\n-2\n-9223372036854775808\n-9223372036854775808\n-3\n-1\nInfinity\n-Infinity\nNaN\n1.5\nTrue\nFalse\nTrue\n"
+    }
+}
+
+test "division_by_zero_is_defect" {
+    let cases: Vec<(str, emela.core.OpTy, emela.core.BinOp)> = [
+        ("int_div_zero", .Int, .Div),
+        ("int_rem_zero", .Int, .Rem),
+        ("int64_div_zero", .Int64, .Div),
+        ("int64_rem_zero", .Int64, .Rem),
+    ]
+    provide { std.sys.Host } {
+        for case in cases {
+            let (name, ty, op) = case
+            let m = emela.core.Module.new()
+            let is_int = ty == .Int
+            let a: emela.core.Expr = if is_int { int(1) } else { int64(1) }
+            let z: emela.core.Expr = if is_int { int(0) } else { int64(0) }
+            let ret: emela.core.TypeId = if is_int { INT } else { INT64 }
+            main_fn(mut m, ret, bin(op, ty, a, z))
+            let r = run_with(name, m, .Import(.None))?
+            assert r.stdout == "defect: division by zero\n"
+        }
+    }
+}
+
+test "panic_and_unmatched_are_defects" {
+    let m = emela.core.Module.new()
+    main_fn(mut m, NEVER, panic_("boom"))
+    let m2 = emela.core.Module.new()
+    main_fn(mut m2, STRING, match_(int(3), [arm(.Lit(.Int(1)), string("one"))]))
+    provide { std.sys.Host } {
+        assert run("panic", m)? == "defect: boom\n"
+        assert run("unmatched", m2)? == "defect: unreachable: no match arm matched\n"
+    }
+}
+
+test "evaluation_order_is_left_to_right" {
+    // f(panic("a"), match 1 { _ => panic("b") })   the left argument is evaluated first
+    let m = emela.core.Module.new()
+    let f = m.declare("f", false)
+    let p = m.local("p", NEVER)
+    let q = m.local("q", NEVER)
+    m.define(f, [p, q], STRING, string("unreachable"))
+    main_fn(mut m, STRING, call(f, [panic_("a"), match_(int(1), [arm(.Wild, panic_("b"))])]))
+
+    // Named arguments f(q: panic("first"), p: panic("second")) are evaluated in written order.
+    let m2 = emela.core.Module.new()
+    let f2 = m2.declare("f", false)
+    let p2 = m2.local("p", NEVER)
+    let q2 = m2.local("q", NEVER)
+    m2.define(f2, [p2, q2], STRING, string("unreachable"))
+    let main = m2.declare("main", true)
+    let body = emela.core.named.in_written_order(mut m2, [(1, panic_("first"), NEVER), (0, panic_("second"), NEVER)]) { move args => emela.core.build.call(f2, move args) }
+    m2.define(main, [], STRING, body)
+    provide { std.sys.Host } {
+        assert run("evaluation_order", m)? == "defect: a\n"
+        assert run("named_args_order", m2)? == "defect: first\n"
+    }
+}
+
+test "closures_in_loop_capture_each_iteration" {
+    // fn build(n, acc) = if n == 0 then acc else build(n - 1, [fn() => n, ..acc])
+    // fn total(fs, acc) = match fs { [] => acc, [f, ..rest] => total(rest, acc * 10 + f()) }
+    let m = emela.core.Module.new()
+    let build = m.declare("build", false)
+    let thunk = m.intern(fn_ty([], INT))
+    let thunks = m.list(thunk)
+    let n = m.local("n", INT)
+    let acc = m.local("acc", thunks)
+    m.define(build, [n, acc], thunks, if_(
+        int_op(.Eq, var(n), int(0)),
+        var(acc),
+        call(build, [
+            int_op(.Sub, var(n), int(1)),
+            list_with_tail(thunk, [emela.core.build.lambda([], thunk, var(n))], var(acc)),
+        ]),
+    ))
+    let total = m.declare("total", false)
+    let fs = m.local("fs", thunks)
+    let acc2 = m.local("acc", INT)
+    let f = m.local("f", fn_ty([], INT))
+    let rest = m.local("rest", thunks)
+    m.define(total, [fs, acc2], INT, match_(var(fs), [
+        arm(p_list([], .None), var(acc2)),
+        arm(p_list([p_bind(f)], .Some(p_bind(rest))), call(total, [
+            var(rest),
+            int_op(.Add, int_op(.Mul, var(acc2), int(10)), emela.core.build.call_value(var(f), [])),
+        ])),
+    ]))
+    main_fn(mut m, INT, call(total, [call(build, [int(4), list(thunk, [])]), int(0)]))
+    provide { std.sys.Host } {
+        assert run("closures_in_loop", m)? == "1234\n"
+    }
+}
+
+test "inline_runtime_runs_standalone" {
+    // Even in the same scope as the runtime, user function names do not clash.
+    let m = emela.core.Module.new()
+    let segmenter = m.declare("segmenter", false)
+    m.define(segmenter, [], INT, int(7))
+    main_fn(mut m, STRING, emela.core.Expr.Concat([
+        value_part(b(.StringLength, [string("ok")]), INT),
+        lit_part(" "),
+        value_part(int_op(.Div, call(segmenter, []), int(2)), INT),
+    ]))
+    provide { std.sys.Host } {
+        let r = run_with("inline_runtime", m, .Inline)?
+        assert !r.js.contains("import ")
+        assert r.stdout == "2 3\n"
+    }
+}
+
+test "short_circuit_tail_call_does_not_grow_stack" {
+    // fn any_zero(xs) = match xs { [] => false, [x, ..rest] => x == 0 || any_zero(rest) }
+    // fn range(n, acc) = if n == 0 then acc else range(n - 1, [n, ..acc])
+    let m = emela.core.Module.new()
+    let any_zero = m.declare("any_zero", false)
+    let xs = m.local("xs", int_list())
+    let x = m.local("x", INT)
+    let rest = m.local("rest", int_list())
+    m.define(any_zero, [xs], BOOL, match_(var(xs), [
+        arm(p_list([], .None), boolean(false)),
+        arm(
+            p_list([p_bind(x)], .Some(p_bind(rest))),
+            bin(.Or, .Bool, int_op(.Eq, var(x), int(0)), call(any_zero, [var(rest)])),
+        ),
+    ]))
+    let range = m.declare("range", false)
+    let n = m.local("n", INT)
+    let acc = m.local("acc", int_list())
+    m.define(range, [n, acc], int_list(), if_(
+        int_op(.Eq, var(n), int(0)),
+        var(acc),
+        call(range, [int_op(.Sub, var(n), int(1)), list_with_tail(INT, [var(n)], var(acc))]),
+    ))
+    main_fn(mut m, STRING, lines([
+        (call(any_zero, [big(range)]), BOOL),
+        (call(any_zero, [list_with_tail(INT, [int(0)], big(range))]), BOOL),
+    ]))
+    provide { std.sys.Host } {
+        assert run("short_circuit_tail_call", m)? == "False\nTrue\n"
+    }
+}
+
+/// `range(100000, [])`.
+priv fn big(range: emela.core.FnId) -> emela.core.Expr {
+    call(range, [int(100000), list(INT, [])])
+}
+
+test "runtime_top_level_names_start_with_dollar" {
+    // With Inline, runtime.mjs's top-level names share the generated code's scope. Emela
+    // identifiers never contain `$`, so names starting with `$` cannot clash.
+    let kws: Vec<str> = ["let ", "const ", "var ", "function ", "class "]
+    let declared: u64 = 0
+    let clashing: Vec<str> = []
+    for line in emela.codegen_js.inline_runtime().lines() {
+        for kw in kws {
+            if (try line.strip_prefix(kw)) is .Ok(rest) {
+                declared += 1
+                if !rest.starts_with("$$") {
+                    clashing.push(line.clone())
+                }
+            }
+        }
+    }
+    // The runtime declares top-level names, and none of them can clash.
+    assert declared > 0
+    let none: Vec<str> = []
+    assert clashing == none
+}
+
+test "string_graphemes_and_bytes" {
+    let m = emela.core.Module.new()
+    let samples: Vec<str> = ["👍", "e\u{301}", "👨\u{200d}👩\u{200d}👧", "🇯🇵", "日本語", ""]
+    let strs = m.list(STRING)
+    let parts: Vec<(emela.core.Expr, emela.core.TypeId)> = []
+    for s in samples {
+        // Length, byte size, and splitting into graphemes
+        parts.push((b(.StringLength, [string(s)]), INT))
+        parts.push((b(.StringByteSize, [string(s)]), INT))
+        parts.push((b(.StringChars, [string(s)]), strs))
+    }
+    main_fn(mut m, STRING, lines(parts))
+    let shown: Vec<str> = [
+        "1\n4\n[\"👍\"]",
+        "1\n3\n[\"e\u{301}\"]",
+        "1\n18\n[\"👨\u{200d}👩\u{200d}👧\"]",
+        "1\n8\n[\"🇯🇵\"]",
+        "3\n9\n[\"日\", \"本\", \"語\"]",
+        "0\n0\n[]",
+    ]
+    provide { std.sys.Host } {
+        assert run("string_graphemes_and_bytes", m)? == "${std.text.join(shown, "\n")}\n"
+    }
+}
+
+priv fn split(s: str, sep: str) -> emela.core.Expr {
+    b(.StringSplit, [string(s), string(sep)])
+}
+
+priv fn two(op: emela.core.Builtin, a: str, x: str) -> emela.core.Expr {
+    b(op, [string(a), string(x)])
+}
+
+test "string_split_join_and_search" {
+    let m = emela.core.Module.new()
+    let strs = m.list(STRING)
+    let parts: Vec<(emela.core.Expr, emela.core.TypeId)> = [
+        (split("a,b,,c", ","), strs),
+        (split("", ","), strs),
+        (split("abc", ""), strs),
+        (split("", ""), strs),
+        (split("e\u{301}x", ""), strs),
+        (split("a--b--", "--"), strs),
+    ]
+    // join(split(s, sep), sep) == s
+    let pairs: Vec<(str, str)> = [("a,b,,c", ","), ("", ","), (",", ","), ("abc", ""), ("x--y", "--")]
+    for pair in pairs {
+        let (s, sep) = pair
+        parts.push((bin(.Eq, .String, b(.StringJoin, [split(s, sep), string(sep)]), string(s)), BOOL))
+    }
+    parts.push((two(.StringContains, "hello", "ell"), BOOL))
+    parts.push((two(.StringContains, "hello", ""), BOOL))
+    parts.push((two(.StringContains, "e\u{301}", "e"), BOOL))
+    parts.push((two(.StringStartsWith, "hello", "he"), BOOL))
+    parts.push((two(.StringStartsWith, "hello", "lo"), BOOL))
+    parts.push((two(.StringEndsWith, "hello", "lo"), BOOL))
+    parts.push((two(.StringAppend, "foo", "bar"), STRING))
+    parts.push((b(.StringTrim, [string(" \t\n\u{3000}\u{85}a b\u{a0}\r ")]), STRING))
+    // U+FEFF and U+200B are not White_Space, so they stay.
+    parts.push((b(.StringTrim, [string("\u{feff}x\u{200b}")]), STRING))
+    parts.push((b(.IntToString, [int(-7)]), STRING))
+    main_fn(mut m, STRING, lines(parts))
+    let want: Vec<str> = [
+        r#"["a", "b", "", "c"]"#,
+        r#"[""]"#,
+        r#"["a", "b", "c"]"#,
+        "[]",
+        "[\"e\u{301}\", \"x\"]",
+        r#"["a", "b", ""]"#,
+        "True\nTrue\nTrue\nTrue\nTrue",
+        "True\nTrue\nTrue\nTrue\nFalse\nTrue",
+        "foobar",
+        "a b",
+        "\u{feff}x\u{200b}",
+        "-7",
+    ]
+    provide { std.sys.Host } {
+        assert run("string_split_join_and_search", m)? == "${std.text.join(want, "\n")}\n"
+    }
+}
+
+priv fn checked_add(a: i32, y: i32) -> emela.core.Expr {
+    b(.IntCheckedAdd, [int(a), int(y)])
+}
+
+test "int_conversions_and_checked_add" {
+    let m = emela.core.Module.new()
+    let opt_id = m.option_enum()
+    let opt_int = m.enum_type(opt_id, [INT])
+    let parts: Vec<(emela.core.Expr, emela.core.TypeId)> = [
+        (checked_add(1, 2), opt_int),
+        (checked_add(std.i32.MAX, 1), opt_int),
+        (checked_add(std.i32.MIN, -1), opt_int),
+        (checked_add(std.i32.MAX, std.i32.MIN), opt_int),
+        (b(.IntToString, [int(-42)]), STRING),
+        (b(.FloatFromInt, [int(7)]), FLOAT),
+        // Converted to Int64 first, twice Int's maximum does not overflow.
+        (bin(.Mul, .Int64, b(.Int64FromInt, [int(std.i32.MAX)]), b(.Int64FromInt, [int(2)])), INT64),
+        (b(.Int64ToString, [int64(std.i64.MIN)]), STRING),
+        // Int64 to Int keeps the low 32 bits.
+        (b(.Int64ToInt, [int64(2147483648)]), INT),
+        (b(.Int64ToInt, [int64(4294967301)]), INT),
+        (b(.Int64ToInt, [int64(-1)]), INT),
+    ]
+    main_fn(mut m, STRING, lines(parts))
+    provide { std.sys.Host } {
+        assert run("int_conversions_and_checked_add", m)? == "Some(3)\nNone\nNone\nSome(-1)\n-42\n7.0\n4294967294\n-9223372036854775808\n-2147483648\n5\n-1\n"
+    }
+}
+
+test "float_conversions" {
+    let m = emela.core.Module.new()
+    let ops: Vec<emela.core.Builtin> = [.FloatFloor, .FloatCeil, .FloatRound, .FloatTruncate]
+    let xs: Vec<f64> = [2.5, -2.5, 0.5, -0.5, -0.4, 1.4999999999999998, 0.49999999999999994, 2147483646.6, -2147483647.6]
+    let parts: Vec<(emela.core.Expr, emela.core.TypeId)> = []
+    for x in xs {
+        let row: Vec<emela.core.StrPart> = []
+        for i in 0..ops.len() {
+            row.push(lit_part(if i == 0 { "" } else { " " }))
+            row.push(value_part(b(ops[i], [float(x)]), INT))
+        }
+        parts.push((emela.core.Expr.Concat(row), STRING))
+    }
+    let shown: Vec<f64> = [1.0, -0.0, 0.1, 1e21, std.f64.NAN, std.f64.NEG_INFINITY]
+    for x in shown {
+        parts.push((b(.FloatToString, [float(x)]), STRING))
+    }
+    main_fn(mut m, STRING, lines(parts))
+    let rows: Vec<str> = [
+        "2 3 3 2",
+        "-3 -2 -3 -2",
+        "0 1 1 0",
+        "-1 0 -1 0",
+        "-1 0 0 0",
+        "1 2 1 1",
+        "0 1 0 0",
+        "2147483646 2147483647 2147483647 2147483646",
+        "-2147483648 -2147483647 -2147483648 -2147483647",
+    ]
+    provide { std.sys.Host } {
+        assert run("float_conversions", m)? == "${std.text.join(rows, "\n")}\n1.0\n0.0\n0.1\n1e+21\nNaN\n-Infinity\n"
+    }
+}
+
+test "float_to_int_out_of_range_is_defect" {
+    let cases: Vec<(emela.core.Builtin, f64, str)> = [
+        (.FloatFloor, std.f64.NAN, "NaN"),
+        (.FloatCeil, std.f64.INFINITY, "Infinity"),
+        (.FloatTruncate, std.f64.NEG_INFINITY, "-Infinity"),
+        (.FloatTruncate, 2147483648.0, "2147483648.0"),
+        (.FloatRound, 2147483647.5, "2147483647.5"),
+        (.FloatFloor, -2147483648.5, "-2147483648.5"),
+        (.FloatCeil, 2147483647.1, "2147483647.1"),
+    ]
+    // The ends of the range fit exactly.
+    let m = emela.core.Module.new()
+    main_fn(mut m, STRING, lines([
+        (b(.FloatTruncate, [float(-2147483648.9)]), INT),
+        (b(.FloatFloor, [float(2147483647.9)]), INT),
+    ]))
+    provide { std.sys.Host } {
+        for i in 0..cases.len() {
+            let (op, x, shown) = cases[i]
+            assert defect_of("float_to_int_defect_$i", INT, b(op, [float(x)]))? == "defect: cannot convert $shown to Int\n"
+        }
+        assert run_with("float_to_int_edges", m, .Import(.None))?.stdout == "-2147483648\n2147483647\n"
+    }
+}
+
+priv fn two_ints(op: emela.core.Builtin, a: i32, y: i32) -> emela.core.Expr {
+    b(op, [int(a), int(y)])
+}
+
+test "int_bitwise_and_shifts" {
+    let m = emela.core.Module.new()
+    let parts: Vec<(emela.core.Expr, emela.core.TypeId)> = [
+        (two_ints(.IntBitAnd, 12, 10), INT),
+        (two_ints(.IntBitOr, 12, 10), INT),
+        (two_ints(.IntBitXor, 12, 10), INT),
+        (b(.IntBitNot, [int(0)]), INT),
+        (two_ints(.IntBitAnd, -1, std.i32.MIN), INT),
+    ]
+    // Shift amounts 0, 1, 31, 32 (exactly the width), and 100 (beyond the width).
+    let ops: Vec<emela.core.Builtin> = [.IntShiftLeft, .IntShiftRight, .IntShiftRightUnsigned]
+    let amounts: Vec<(i32, i32)> = [(1, 31), (-8, 1), (-1, 0), (-1, 31), (-1, 32), (5, 100)]
+    for op in ops {
+        for nb in amounts {
+            parts.push((two_ints(op, nb.0, nb.1), INT))
+        }
+    }
+    main_fn(mut m, STRING, lines(parts))
+    let shifts: Vec<str> = [
+        // shift_left: 1 << 31 wraps to the minimum.
+        "-2147483648\n-16\n-1\n-2147483648\n0\n0",
+        // shift_right: fills with the sign; 0 or -1 at or beyond the width.
+        "0\n-4\n-1\n-1\n-1\n0",
+        // shift_right_unsigned: the zero-filled result read as an Int.
+        "0\n2147483644\n-1\n1\n0\n0",
+    ]
+    provide { std.sys.Host } {
+        assert run("int_bitwise_and_shifts", m)? == "8\n14\n6\n-1\n-2147483648\n${std.text.join(shifts, "\n")}\n"
+    }
+}
+
+priv fn two_int64s(op: emela.core.Builtin, a: i64, y: i64) -> emela.core.Expr {
+    b(op, [int64(a), int64(y)])
+}
+
+priv fn shift64(op: emela.core.Builtin, a: i64, by: i32) -> emela.core.Expr {
+    b(op, [int64(a), int(by)])
+}
+
+test "int64_bitwise_and_shifts" {
+    let m = emela.core.Module.new()
+    let parts: Vec<(emela.core.Expr, emela.core.TypeId)> = [
+        (two_int64s(.Int64BitAnd, 12, 10), INT64),
+        (two_int64s(.Int64BitOr, 12, 10), INT64),
+        (two_int64s(.Int64BitXor, -1, std.i64.MAX), INT64),
+        (b(.Int64BitNot, [int64(std.i64.MAX)]), INT64),
+    ]
+    let ops: Vec<emela.core.Builtin> = [.Int64ShiftLeft, .Int64ShiftRight, .Int64ShiftRightUnsigned]
+    let amounts: Vec<(i64, i32)> = [(1, 63), (-8, 1), (-1, 0), (-1, 63), (-1, 64), (5, 100)]
+    for op in ops {
+        for nb in amounts {
+            parts.push((shift64(op, nb.0, nb.1), INT64))
+        }
+    }
+    // Shifts beyond 32 are done correctly in 64 bits.
+    parts.push((shift64(.Int64ShiftLeft, 3, 40), INT64))
+    main_fn(mut m, STRING, lines(parts))
+    let min = "-9223372036854775808"
+    // `(u64::MAX - 7) >> 1` and `3_i64 << 40`.
+    let ushr: u64 = (std.u64.MAX - 7) >> 1
+    let big: i64 = 3 << 40
+    let shifts: Vec<str> = [
+        "$min\n-16\n-1\n$min\n0\n0",
+        "0\n-4\n-1\n-1\n-1\n0",
+        "0\n$ushr\n-1\n1\n0\n0",
+    ]
+    provide { std.sys.Host } {
+        assert run("int64_bitwise_and_shifts", m)? == "8\n14\n$min\n$min\n${std.text.join(shifts, "\n")}\n$big\n"
+    }
+}
+
+test "negative_shift_is_defect" {
+    let cases: Vec<(emela.core.Expr, emela.core.TypeId)> = [
+        (b(.IntShiftLeft, [int(1), int(-1)]), INT),
+        (b(.IntShiftRight, [int(1), int(-1)]), INT),
+        (b(.IntShiftRightUnsigned, [int(1), int(-1)]), INT),
+        (b(.Int64ShiftLeft, [int64(1), int(-1)]), INT64),
+        (b(.Int64ShiftRight, [int64(1), int(-1)]), INT64),
+        (b(.Int64ShiftRightUnsigned, [int64(1), int(-1)]), INT64),
+    ]
+    provide { std.sys.Host } {
+        let i: u64 = 0
+        for case in move cases {
+            let (e, ty) = case
+            assert defect_of("negative_shift_$i", ty, e)? == "defect: negative shift amount: -1\n"
+            i += 1
+        }
+    }
+}
+
+priv fn points(s: str) -> emela.core.Expr {
+    b(.StringCodePoints, [string(s)])
+}
+
+priv fn from_point(n: i32) -> emela.core.Expr {
+    b(.StringFromCodePoint, [int(n)])
+}
+
+test "string_code_points" {
+    let m = emela.core.Module.new()
+    let opt_id = m.option_enum()
+    let opt_str = m.enum_type(opt_id, [STRING])
+    let ints = m.list(INT)
+    let parts: Vec<(emela.core.Expr, emela.core.TypeId)> = [
+        (points("aé"), ints),
+        // A character written as a surrogate pair is still one code point.
+        (points("👍"), ints),
+        // One grapheme cluster, but two code points.
+        (points("e\u{301}"), ints),
+        (points(""), ints),
+        (from_point(0x41), opt_str),
+        (from_point(0x1f44d), opt_str),
+        (from_point(0), opt_str),
+        (from_point(0x10ffff), opt_str),
+        (from_point(-1), opt_str),
+        (from_point(0xd800), opt_str),
+        (from_point(0xdfff), opt_str),
+        (from_point(0x110000), opt_str),
+    ]
+    main_fn(mut m, STRING, lines(parts))
+    let want: Vec<str> = [
+        "[97, 233]",
+        "[128077]",
+        "[101, 769]",
+        "[]",
+        r#"Some("A")"#,
+        "Some(\"👍\")",
+        r#"Some("\u{0}")"#,
+        "Some(\"\u{10ffff}\")",
+        "None\nNone\nNone\nNone",
+    ]
+    provide { std.sys.Host } {
+        assert run("string_code_points", m)? == "${std.text.join(want, "\n")}\n"
+    }
+}
+
+test "todo_is_defect" {
+    provide { std.sys.Host } {
+        assert defect_of("todo", NEVER, b(.Todo, []))? == "defect: not yet implemented\n"
+    }
+}
+
+/// `enum Shape { Circle(radius: Float), Rect(Float, Float), Empty }`,
+/// `enum Tree[A] { Leaf, Node(Tree[A], A, Tree[A]) }` and `type Point(x: Int, y: Int)`.
+priv fn show_module() -> (emela.core.Module, emela.core.EnumId, emela.core.EnumId, emela.core.EnumId) {
+    let m = emela.core.Module.new()
+    let shape = m.add_enum(emela.core.EnumDef {
+        name: "Shape"
+        params: 0
+        variants: [
+            emela.core.VariantDef.named("Circle", [("radius", FLOAT)]),
+            emela.core.VariantDef.positional("Rect", [FLOAT, FLOAT]),
+            emela.core.VariantDef.unit("Empty"),
+        ]
+        error: false
+        external: false
+    })
+    let tree = m.add_enum(emela.core.EnumDef {
+        name: "Tree"
+        params: 1
+        variants: [emela.core.VariantDef.unit("Leaf"), emela.core.VariantDef.unit("Node")]
+        error: false
+        external: false
+    })
+    let a = m.type_param(0)
+    let tree_a = m.enum_type(tree, [a])
+    m.enums[tree.index()].variants[1] = emela.core.VariantDef.positional("Node", [tree_a, a, tree_a])
+    let point = m.add_enum(emela.core.EnumDef {
+        name: "Point"
+        params: 0
+        variants: [emela.core.VariantDef.named("Point", [("x", INT), ("y", INT)])]
+        error: false
+        external: false
+    })
+    (m, shape, tree, point)
+}
+
+priv fn dbg_of(ty: emela.core.TypeId, move e: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.builtin_ty(.Dbg, [ty], [e])
+}
+
+priv fn typed(ty: emela.core.TypeId, move e: emela.core.Expr) -> (emela.core.Expr, emela.core.TypeId) {
+    (dbg_of(ty, e), ty)
+}
+
+priv fn leaf(tree: emela.core.EnumId) -> emela.core.Expr {
+    ctor_ty(c(tree, 0), [STRING], [])
+}
+
+test "dbg_shows_values_in_source_syntax" {
+    let (m, shape, tree, point) = show_module()
+    let some = m.some_ctor()
+    let none = m.none_ctor()
+    let opt = m.option_enum()
+    let shape_ty = m.enum_type(shape, [])
+    let tree_s = m.enum_type(tree, [STRING])
+    let x = m.local("x", STRING)
+    let point_ty = m.enum_type(point, [])
+    let ints = m.list(INT)
+    let int_string = m.tuple([INT, STRING])
+    let strs = m.list(STRING)
+    let opt_strs = m.enum_type(opt, [strs])
+    let opt_strs_list = m.list(opt_strs)
+    let bools = m.list(BOOL)
+    let shape_bools = m.tuple([shape_ty, bools])
+    let shape_bools_list = m.list(shape_bools)
+    let values: Vec<(emela.core.Expr, emela.core.TypeId)> = [
+        typed(shape_ty, ctor(c(shape, 0), [float(1.0)])),
+        typed(shape_ty, ctor(c(shape, 1), [float(1.0), float(2.5)])),
+        typed(shape_ty, ctor(c(shape, 2), [])),
+        typed(point_ty, ctor(c(point, 0), [int(-1), int(2)])),
+        typed(ints, list(INT, [int(1), int(2), int(3)])),
+        typed(ints, list(INT, [])),
+        typed(int_string, emela.core.Expr.Tuple([int(1), string("a")])),
+        typed(STRING, string("say \"hi\"\n\\ #{x} # \t")),
+        typed(STRING, string("")),
+        typed(BOOL, boolean(true)),
+        typed(FLOAT, float(3.0)),
+        typed(INT64, int64(std.i64.MAX)),
+        typed(UNIT, emela.core.build.unit()),
+        typed(opt_strs_list, list(opt_strs, [
+            ctor_ty(some, [strs], [list(STRING, [string("a"), string("b")])]),
+            ctor_ty(none, [strs], []),
+        ])),
+        typed(tree_s, ctor_ty(c(tree, 1), [STRING], [
+            ctor_ty(c(tree, 1), [STRING], [leaf(tree), string("l"), leaf(tree)]),
+            string("root"),
+            leaf(tree),
+        ])),
+        typed(shape_bools_list, list(shape_bools, [
+            emela.core.Expr.Tuple([ctor(c(shape, 2), []), list(BOOL, [boolean(false)])]),
+        ])),
+    ]
+    // dbg returns its value as is: let x = dbg("héllo") in String.length(x)
+    let body = let_(x, dbg_of(STRING, string("héllo")), b(.StringLength, [var(x)]))
+    while (try values.pop()).ok() is .Some(vt) {
+        let (v, ty) = vt
+        let l = m.local("_", ty)
+        body = let_(l, v, body)
+    }
+    main_fn(mut m, INT, body)
+    let want: Vec<str> = [
+        "Circle(radius: 1.0)",
+        "Rect(1.0, 2.5)",
+        "Empty",
+        "Point(x: -1, y: 2)",
+        "[1, 2, 3]",
+        "[]",
+        r#"(1, "a")"#,
+        r#""say \"hi\"\n\\ \#{x} # \t""#,
+        r#""""#,
+        "True",
+        "3.0",
+        "9223372036854775807",
+        "()",
+        r#"[Some(["a", "b"]), None]"#,
+        r#"Node(Node(Leaf, "l", Leaf), "root", Leaf)"#,
+        "[(Empty, [False])]",
+        r#""héllo""#,
+    ]
+    provide { std.sys.Host } {
+        let (stdout, stderr) = run_stderr("dbg_shows_values_in_source_syntax", m)?
+        assert stdout == "5\n"
+        assert stderr == "${std.text.join(want, "\n")}\n"
+    }
+}
+
+test "interpolation_shows_any_type" {
+    // Interpolation embeds only a top-level String as is; nested Strings are quoted.
+    let (m, shape, _, _) = show_module()
+    let some = m.some_ctor()
+    let opt = m.option_enum()
+    let shape_ty = m.enum_type(shape, [])
+    let strs = m.list(STRING)
+    let opt_string = m.enum_type(opt, [STRING])
+    main_fn(mut m, STRING, emela.core.Expr.Concat([
+        lit_part("s="),
+        value_part(string("a\"b"), STRING),
+        lit_part(" shape="),
+        value_part(ctor(c(shape, 0), [float(2.0)]), shape_ty),
+        lit_part(" xs="),
+        value_part(list(STRING, [string("x"), string("y")]), strs),
+        lit_part(" opt="),
+        value_part(ctor_ty(some, [STRING], [string("z")]), opt_string),
+        lit_part(" unit="),
+        value_part(emela.core.build.unit(), UNIT),
+    ]))
+    provide { std.sys.Host } {
+        assert run("interpolation_shows_any_type", m)? == "s=a\"b shape=Circle(radius: 2.0) xs=[\"x\", \"y\"] opt=Some(\"z\") unit=()\n"
+    }
+}
+
+test "option_from_builtin_matches_user_patterns" {
+    // The result of checked_add can be matched with user-written Some / None patterns.
+    // match Int.checked_add(a, 1) { Some(n) => n, None => 0 }
+    let m = emela.core.Module.new()
+    let some = m.some_ctor()
+    let none = m.none_ctor()
+    let f = m.declare("inc_or_zero", false)
+    let a = m.local("a", INT)
+    let n = m.local("n", INT)
+    m.define(f, [a], INT, match_(b(.IntCheckedAdd, [var(a), int(1)]), [
+        arm(p_ctor(some, [p_bind(n)]), var(n)),
+        arm(p_ctor(none, []), int(0)),
+    ]))
+    let opt_id = m.option_enum()
+    let opt_int = m.enum_type(opt_id, [INT])
+    main_fn(mut m, STRING, lines([
+        (call(f, [int(41)]), INT),
+        (call(f, [int(std.i32.MAX)]), INT),
+        // None shares the runtime's value, so structural equality holds too.
+        (bin(.Eq, .Structural, b(.IntCheckedAdd, [int(std.i32.MAX), int(1)]), ctor_ty(none, [INT], [])), BOOL),
+        (ctor_ty(some, [INT], [int(1)]), opt_int),
+    ]))
+    provide { std.sys.Host } {
+        assert run("option_from_builtin", m)? == "42\n0\nTrue\nSome(1)\n"
+    }
+}
+
+/// Rust: `#[should_panic(expected = "is only valid inside an enum show function")]`; the Blood
+/// assertion in `Emitter.show_fn` carries no message.
+///
+/// The emitter traps, which is what the test expects. `std.test.expect_trap_kind` would run it in
+/// a forked child through `std.test.TrapChild`, an `extern service` that only a package declaring
+/// FFI in its manifest may provide; `emela.codegen_js` declares none (the same as `emela.lir`, see
+/// `friction/lir.md`).
+@skip("pending: a trap test needs std.test.TrapChild, which needs FFI in the package manifest")
+test "showing_type_param_outside_enum_show_panics" {
+    let m = emela.core.Module.new()
+    let a = m.type_param(0)
+    main_fn(mut m, STRING, emela.core.Expr.Concat([value_part(int(1), a)]))
+    let _ = emela.codegen_js.emit_module(m, emela.codegen_js.Options.new())
+    // Not reached: `emit_module` traps.
+    assert false
+}
+
+/// A const (spec 5.6) is evaluated on the first reference only, and its value is remembered. A
+/// defect while evaluating names the const and is remembered too; a reference to a const while it
+/// is being evaluated is a defect.
+test "constants_are_evaluated_once" {
+    // `ANSWER` traces its evaluation with `dbg`; `main` refers to it twice.
+    let m = emela.core.Module.new()
+    let answer = m.declare("ANSWER", false)
+    m.functions[answer.index()].constant = true
+    let ignored = m.local("ignored", STRING)
+    m.define(answer, [], INT, let_(ignored, dbg_of(STRING, string("evaluating ANSWER")), int(21)))
+    main_fn(mut m, INT, bin(.Add, .Int, call(answer, []), call(answer, [])))
+
+    // `OUTER = INNER + 1` and `INNER = 1 / 0`: each const on the way adds its name.
+    let m2 = emela.core.Module.new()
+    let inner = m2.declare("INNER", false)
+    let outer = m2.declare("OUTER", false)
+    m2.functions[inner.index()].constant = true
+    m2.functions[outer.index()].constant = true
+    m2.define(inner, [], INT, bin(.Div, .Int, int(1), int(0)))
+    m2.define(outer, [], INT, bin(.Add, .Int, call(inner, []), int(1)))
+    main_fn(mut m2, INT, call(outer, []))
+
+    // `SELF = f()` where `f` refers to `SELF`.
+    let m3 = emela.core.Module.new()
+    let this_c = m3.declare("SELF", false)
+    let f = m3.declare("f", false)
+    m3.functions[this_c.index()].constant = true
+    m3.define(this_c, [], INT, call(f, []))
+    m3.define(f, [], INT, call(this_c, []))
+    main_fn(mut m3, INT, call(this_c, []))
+
+    // A self-reference in a conditional arm is excluded from E2113, but must still pass through
+    // the runtime const guard rather than being loopified into an infinite loop.
+    let m4 = emela.core.Module.new()
+    let a_c = m4.declare("A", false)
+    m4.functions[a_c.index()].constant = true
+    m4.define(a_c, [], INT, emela.core.Expr.If { cond: .Lit(.Bool(true)), then: call(a_c, []), else_: int(0) })
+    main_fn(mut m4, INT, call(a_c, []))
+
+    provide { std.sys.Host } {
+        let (stdout, stderr) = run_stderr("constant_evaluated_once", m)?
+        assert stdout == "42\n"
+        assert stderr == "\"evaluating ANSWER\"\n"
+
+        let r = run_with("constant_defect", m2, .Import(.None))?
+        assert r.stdout == "defect: while evaluating const OUTER: while evaluating const INNER: division by zero\n"
+
+        let r3 = run_with("constant_self_reference", m3, .Import(.None))?
+        assert r3.stdout == "defect: const SELF refers to itself while being evaluated\n"
+
+        let r4 = run_with("constant_self_reference_in_if", m4, .Import(.None))?
+        assert r4.stdout == "defect: const A refers to itself while being evaluated\n"
+    }
+}
+
+/// The entry's `main` is the launcher's export even when it also has a host export: the launcher
+/// calls `main`, and the host calls `run`.
+test "main_with_a_host_export_keeps_the_launcher_export" {
+    let m = emela.core.Module.new()
+    let main = m.declare("main", true)
+    m.define(main, [], INT, int(41))
+    m.functions[main.index()].host_exports = [emela.core.HostExport { target: "js", interface: .None, name: "run" }]
+    emela.core.tail.loopify(mut m)
+    provide { std.sys.Host } {
+        let r = run_with("main_with_host_export_keeps_the_launcher_export", m, .Import(.None))?
+        assert r.stderr.is_empty()
+        assert r.stdout == "41\n"
+        assert r.js.contains("export { main, main$$host as run };")
+        snapshot.check(emela.codegen_js.tests.common.snap("run", "main_with_host_export_keeps_the_launcher_export"), r.js)
+    }
+}
