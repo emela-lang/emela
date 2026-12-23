@@ -14,7 +14,7 @@ Package {
         Dep { name: "emela.resolve" }
         Dep { name: "emela.types" }
         Dep { name: "emela.core" }
-        Dep { name: "emela.codegen_js" }
+        Dep { name: "emela.codegen_js", allow_ffi: true }
         Dep { name: "emela.pome" }
         Dep { name: "rsfmt" }
         Dep { name: "toml", source: .Blood }
