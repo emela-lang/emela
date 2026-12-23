@@ -330,8 +330,8 @@ What got in the way while porting these LIR integration tests. Newest last.
 ### No type aliases for the analysis results
 
 The Rust tests name `EscapeSets`, `ParameterSummary`, `LiveSets` and `UniqueRefs`
-(`type UniqueRefs = FxHashMap<FnId, FxHashMap<StmtId, FxHashMap<VarId, Fact<bool>>>>`). Blood has
-no plain alias (`type T = U where ..` makes a refined type). Workaround: every helper signature
+(`type UniqueRefs = FxHashMap<FnId, FxHashMap<StmtId, FxHashMap<VarId, Fact<bool>>>>`). The skill
+docs name no plain alias (`type T = U where ..` makes a refined type). Workaround: every helper signature
 spells out the map, e.g. `Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId,
 emela.lir.opt.analysis.Fact<bool>>>>`, which makes the signatures of `consistency_tests.blood`
 hard to read.
