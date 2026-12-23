@@ -67,9 +67,7 @@ priv fn Lower.rejoin_error(mut lw: Lower, t: cst.Tree, node: emela.syntax.Syntax
             break
         }
     }
-    let .Some(name) = name_node else {
-        return .None
-    }
+    let name = name_node?
     let range = name.text_range(t)
     let count = lw.r.diagnostic_count()
     let res: emela.resolve.hir.Res = match name.kind(t) {
@@ -78,10 +76,10 @@ priv fn Lower.rejoin_error(mut lw: Lower, t: cst.Tree, node: emela.syntax.Syntax
     }
     // A name of another kind is reported as the name of `?T?`, which belongs to the
     // experimental feature.
-    for i in count..lw.r.diagnostics.len() {
-        let d = lw.r.diagnostics[i].clone()
-        if d.kind is .WrongKind { name: n, found, .. } {
-            lw.r.diagnostics[i] = emela.resolve.Diagnostic { kind: .RejoinNotError { name: n, found }, ..d }
+    lw.r.reword_since(count) { d =>
+        match d.kind {
+            .WrongKind { name: n, found, .. } => .Some(.RejoinNotError { name: n.clone(), found: found.clone() })
+            _ => .None
         }
     }
     if res is .Def(def) && lw.r.def_kind(def) == .TypeParam {
@@ -242,9 +240,9 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
             .Rejoin { expr, error }
         }
         .BlockExpr => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             let block = lw.block_body(t, node)
-            lw.pop_scope()
+            lw.pop_scope(move scope)
             .Block(block)
         }
         .IfExpr => {
@@ -284,7 +282,7 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
             }
             // A bound name (`src = Files.Open(path)`, `[effect.with]`) is in scope in the
             // body only; the arguments of the items are evaluated outside the `with`.
-            lw.push_scope()
+            let scope = lw.push_scope()
             let binder = Binder.new()
             let handlers: Vec<emela.resolve.hir.WithItem> = []
             for (item, bind) in move items {
@@ -295,26 +293,26 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
                 handlers.push(it)
             }
             lw.bind_all(binder)
-            let saved = lw.enter_region()
+            let entered = lw.enter_region()
             let body = lw.child_expr(t, node, 0)
-            lw.r#region = saved
-            lw.pop_scope()
+            lw.leave_region(move entered)
+            lw.pop_scope(move scope)
             .With { handlers, body }
         }
         .LoopExpr => {
             return lw.loop_expr(t, emela.syntax.ast.LoopExpr { syntax: node })
         }
         .LambdaExpr => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             let list: Option<emela.syntax.ast.ParamList> = match child_of(t, node, .ParamList) {
                 .Some(l) => .Some(emela.syntax.ast.ParamList { syntax: l })
                 .None => .None
             }
             let pp = lw.pattern_params(t, list, .LambdaParam)
-            let saved = lw.enter_region()
+            let entered = lw.enter_region()
             let body = lw.child_expr(t, node, 0)
-            lw.r#region = saved
-            lw.pop_scope()
+            lw.leave_region(move entered)
+            lw.pop_scope(move scope)
             // `|p| body` is `|t| { p = t; body }` (`[fn.decl]`). A body that is not a block
             // (`|(a, b)| a + b`) is put in one, spanning the body.
             if !pp.lets.is_empty() {
@@ -399,10 +397,16 @@ priv fn Lower.alias_use(mut lw: Lower, local: emela.resolve.hir.LocalId, range: 
     .Some(id)
 }
 
-/// Starts a new region (`Lower.region`) and returns the one to go back to.
-pub fn Lower.enter_region(mut lw: Lower) -> u32 {
+/// Starts a new region (`Lower.region`).
+pub fn Lower.enter_region(mut lw: Lower) -> Region {
     lw.regions += 1
-    std.mem.replace(mut lw.r#region, lw.regions)
+    Region { outer: std.mem.replace(mut lw.r#region, lw.regions) }
+}
+
+/// Goes back to the region that `entered` was entered from.
+pub fn Lower.leave_region(mut lw: Lower, move entered: Region) {
+    let Region { outer } = entered
+    lw.r#region = outer
 }
 
 /// A reference to `local`: if it is bound to `use E`, whether it is still only a receiver in
@@ -524,16 +528,16 @@ priv fn Lower.local_fn(mut lw: Lower, t: cst.Tree, f: emela.syntax.ast.LocalFn) 
             }
         }
     }
-    lw.push_scope()
+    let scope = lw.push_scope()
     let params = lw.params(t, f.param_list(t), .Param)
     let sig = lw.signature(t, node, [], params, false)
-    let saved = lw.enter_region()
+    let entered = lw.enter_region()
     let body = match f.body(t) {
         .Some(b) => lw.block(t, b)
         .None => lw.alloc_expr(.Missing, node.text_range(t))
     }
-    lw.r#region = saved
-    lw.pop_scope()
+    lw.leave_region(move entered)
+    lw.pop_scope(move scope)
     lw.ignored_type_params.truncate(ignored)
     .LocalFn(emela.resolve.hir.LocalFn { local, sig, body, span: lw.span(node.text_range(t)) })
 }
@@ -549,7 +553,7 @@ priv fn Lower.arms(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, es
         if arm.kind(t) != .MatchArm {
             continue
         }
-        lw.push_scope()
+        let scope = lw.push_scope()
         let binder = Binder.new()
         let pat_node: Option<emela.syntax.SyntaxNode> = .None
         for c in arm.children(t) {
@@ -577,15 +581,16 @@ priv fn Lower.arms(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, es
             .None => .None
         }
         let body = lw.child_expr(t, arm, 0)
-        lw.pop_scope()
+        lw.pop_scope(move scope)
         out.push(emela.resolve.hir.Arm { pat, guard, body })
     }
     out
 }
 
 priv fn Lower.set_local_kind(mut lw: Lower, local: emela.resolve.hir.LocalId, kind: emela.resolve.hir.LocalKind) {
-    let data = lw.r.program.locals.at_view(local).to_owned()
-    lw.r.program.locals.set_at(local, emela.resolve.hir.LocalData { kind, ..data })
+    lw.r.program.locals.update_at(local) { mut data =>
+        data.kind = kind
+    }
 }
 
 priv fn Lower.string(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> emela.resolve.hir.ExprKind {
@@ -755,9 +760,7 @@ priv fn Lower.handler_of_ctor(lw: Lower, def: emela.resolve.hir.DefId) -> Option
     if lw.r.def_kind(def) != .Ctor {
         return .None
     }
-    let .Some(owner) = lw.r.def_parent(def) else {
-        return .None
-    }
+    let owner = lw.r.def_parent(def)?
     if lw.r.def_kind(owner) == .Handler { .Some(owner) } else { .None }
 }
 
@@ -962,9 +965,7 @@ priv fn Lower.with_item(mut lw: Lower, t: cst.Tree, c: emela.syntax.SyntaxNode) 
                 break
             }
         }
-        let .Some(inner) = inner_node else {
-            return .None
-        }
+        let inner = inner_node?
         let .Some((item, _)) = lw.with_item(t, inner) else {
             return .None
         }
@@ -1027,9 +1028,7 @@ priv fn Lower.with_item(mut lw: Lower, t: cst.Tree, c: emela.syntax.SyntaxNode) 
         return .None
     }
     let s = emela.syntax.ast.Supply { syntax: c }
-    let .Some(item) = lw.supplied(t, s, .WithItem) else {
-        return .None
-    }
+    let item = lw.supplied(t, s, .WithItem)?
     .Some((emela.resolve.hir.WithItem {
         res: item.res
         span: item.span
@@ -1069,9 +1068,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
             }
         }
         let cap_expr = lw.alloc_expr(.Path(res), range)
-        let .Some(m) = cm.member else {
-            return .None
-        }
+        let m = cm.member?
         let (mname, mrange) = token_name(t, m)
         let label = emela.resolve.hir.Label { name: mname, span: lw.span(mrange) }
         let args = lw.supply_args(t, s, .Err)
@@ -1086,9 +1083,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
             ty_args: []
         })
     }
-    let .Some(p) = s.path(t) else {
-        return .None
-    }
+    let p = s.path(t)?
     lw.member_label = .None
     let res = lw.resolve_type_ns(t, p, expected)
     let label = std.mem.replace(mut lw.member_label, .None)
@@ -1103,9 +1098,7 @@ pub fn Lower.supplied(mut lw: Lower, t: cst.Tree, s: emela.syntax.ast.Supply, ex
 /// construction of the handler value, so a trailing `..` (a record update, spec 5.3) is
 /// E2111.
 pub fn Lower.supply_args(mut lw: Lower, t: cst.Tree, supply: emela.syntax.ast.Supply, res: emela.resolve.hir.Res) -> Option<emela.resolve.hir.SupplyArgs> {
-    let .Some(list) = supply.arg_list(t) else {
-        return .None
-    }
+    let list = supply.arg_list(t)?
     let (args, spread) = lw.arg_list(t, list)
     if spread is .Some(base) {
         let range = lw.r.program.exprs.at_view(base).span.range
@@ -1556,12 +1549,8 @@ pub fn is_pat(kind: emela.syntax.SyntaxKind) -> bool {
 /// The record update `H(n: 2, ..a)` at `node`, a call, with the range of its callee
 /// (`Lower.call_update`).
 priv fn call_update(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<(cst.TextRange, CallUpdate)> {
-    let .Some(callee) = nth_expr_child(t, node, 0) else {
-        return .None
-    }
-    let .Some(list) = child_of(t, node, .ArgList) else {
-        return .None
-    }
+    let callee = nth_expr_child(t, node, 0)?
+    let list = child_of(t, node, .ArgList)?
     let written: Vec<(Option<str>, str)> = []
     let base: Option<emela.syntax.SyntaxNode> = .None
     for arg in list.children(t) {
@@ -1578,9 +1567,7 @@ priv fn call_update(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<(cst.T
             written.push((.None, arg.text(t).to_owned()))
         }
     }
-    let .Some(b) = base else {
-        return .None
-    }
+    let b = base?
     let text = b.text(t).to_owned()
     let base_text = if b.kind(t) == .NameRef { text } else { "($text)" }
     .Some((callee.text_range(t), CallUpdate { written, base: base_text }))

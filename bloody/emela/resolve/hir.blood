@@ -46,45 +46,45 @@ pub fn DefId.index(id: DefId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn DefId.from_index(i: u64) -> DefId {
-    DefId { raw: i.to_u32() }
+    DefId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn LocalId.index(id: LocalId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn LocalId.from_index(i: u64) -> LocalId {
-    LocalId { raw: i.to_u32() }
+    LocalId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn ExprId.index(id: ExprId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn ExprId.from_index(i: u64) -> ExprId {
-    ExprId { raw: i.to_u32() }
+    ExprId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn PatId.index(id: PatId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn PatId.from_index(i: u64) -> PatId {
-    PatId { raw: i.to_u32() }
+    PatId { raw: std.arena.narrow_u32(i) }
 }
 
 pub fn TypeId.index(id: TypeId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The id with index `i`.
+/// The id with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn TypeId.from_index(i: u64) -> TypeId {
-    TypeId { raw: i.to_u32() }
+    TypeId { raw: std.arena.narrow_u32(i) }
 }
 
 /// Hashes as the Rust `Idx` does: its raw `u32`.
@@ -484,12 +484,8 @@ pub fn int_literal_value(text: str) -> Option<I128> {
     let hi: u64 = 0
     let lo: u64 = 0
     for i in 0..digits.len() {
-        let .Some(d) = digit_value(digits.byte(i), radix) else {
-            return .None
-        }
-        let .Some(next) = mul_add(hi, lo, radix, d) else {
-            return .None
-        }
+        let d = digit_value(digits.byte(i), radix)?
+        let next = mul_add(hi, lo, radix, d)?
         hi = next.hi.to_u64()
         lo = next.lo
         if hi >> 63 != 0 {
@@ -1292,13 +1288,8 @@ pub fn Program.impl_fn(p: Program, def: DefId) -> Option<(DefId, ImplFn)> {
     if data.kind != DefKind.ImplFn {
         return .None
     }
-    let .Some(parent) = data.parent else {
-        return .None
-    }
-    let .Some(item) = p.items.get_view(parent) else {
-        return .None
-    }
-    let .Impl(i) = item else {
+    let parent = data.parent?
+    let .Some(.Impl(i)) = p.items.get_view(parent) else {
         return .None
     }
     for k in 0..i.fns.len() {
@@ -1312,21 +1303,13 @@ pub fn Program.impl_fn(p: Program, def: DefId) -> Option<(DefId, ImplFn)> {
 /// The effect a label stands for (`Console` for `effect AuditLog of Console`). `.None` for
 /// effects that are not labels, and for labels whose base did not resolve.
 pub fn Program.label_base(p: Program, effect: DefId) -> Option<DefId> {
-    let .Some(item) = p.items.get_view(effect) else {
+    let .Some(.Effect(e)) = p.items.get_view(effect) else {
         return .None
     }
-    let .Effect(e) = item else {
+    let .Some(LabelOf { base: .Def(base), .. }) = e.label else {
         return .None
     }
-    match e.label {
-        .Some(l) => {
-            match l.base {
-                .Def(base) => .Some(base)
-                _ => .None
-            }
-        }
-        .None => .None
-    }
+    .Some(base)
 }
 
 /// The expressions directly inside `expr`, in source order: operands, arguments, statements,

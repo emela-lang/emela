@@ -79,9 +79,9 @@ and assigning a captured local from the closure of `update_at` is refused too. `
 ## A struct cannot hold a `mut` borrow
 
 The Rust `Lower<'r, 'a> { r: &'r mut Resolver<'a>, .. }` lives for one item. Workaround: `Lower`
-owns the resolver for the whole lowering phase (`Lower.new(move r)`, `Lower.finish(move lw)`) and
-resets its per-item state before each item; the syntax tree of the item's module is passed as a
-parameter.
+takes the resolver by `move` for one item and gives it back (`Lower.new(move r, module)`,
+`Lower.finish(move lw)`; the other fields start from their defaults); the syntax tree of the
+item's module is passed as a parameter.
 
 ## A function and a namespace cannot share a path
 
@@ -109,3 +109,21 @@ lowering, with a note in the README that the namespace is internal.
   from a view); without it `check` refuses the function (`view_escapes`). Written
   `ModuleName.new([name.clone()])`, which both accept.
 - `blood test` stops a test after 30 s; the oracle comparison runs `--release --timeout 3600`.
+
+## A view taken with `?` cannot be read again inside a loop
+
+```blood
+pub fn R.find(r: R, k: u64, x: u64) -> Option<u64> {
+    let list = r.m.get_view(k)?          // Option<view Vec<u64>>
+    for i in 0..list.len() {
+        if list[i] == x {
+            return .Some(list[i])        // UseUninit: reading from an already-moved slot
+        }
+    }
+    .None
+}
+```
+
+The same body with `let .Some(list) = r.m.get_view(k) else { return .None }` is accepted.
+Workaround: that form in `Resolver.variant` and `Resolver.member`; the other `let .Some(x) = ..
+else { return .None }` of the package are `?` (refactoring pass).

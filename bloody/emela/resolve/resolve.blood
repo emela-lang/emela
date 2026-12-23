@@ -30,7 +30,7 @@ pub enum Ns {
     Value
 }
 
-/// The index of the namespace in the per-namespace tables.
+/// The index of the namespace in the per-namespace tables, which have three entries.
 pub fn Ns.index(ns: Ns) -> u64 {
     match ns {
         .Type => 0
@@ -64,7 +64,7 @@ pub struct Entry<T> {
 
 pub struct ModuleScope {
     /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
-    names: Vec<fxmap.FxMap<str, Entry<emela.resolve.hir.DefId>>>
+    names: [fxmap.FxMap<str, Entry<emela.resolve.hir.DefId>>; 3]
     pub modules: fxmap.FxMap<str, Entry<ModRef>>
     /// The variants the module defines, by name, of every enum. The constructor namespace keeps
     /// one of them per name; two enums of one module MAY have variants with the same name
@@ -126,8 +126,8 @@ pub struct Resolver {
     pub program: emela.resolve.hir.Program
     /// Per module, by its index.
     scopes: Vec<ModuleScope>
-    /// One table per namespace.
-    prelude: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>>
+    /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
+    prelude: [fxmap.FxMap<str, emela.resolve.hir.DefId>; 3]
     /// Trait functions and effect operations, looked up by name.
     members: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>
     /// Effects declared as labels (`effect AuditLog of Console`, issue #255).
@@ -195,13 +195,13 @@ pub fn resolve(modules: emela.resolve.ModuleMap, files: emela.resolve.ArenaMap<e
     for p in move others {
         ordered.push(p)
     }
-    let lw = Lower.new(move r)
     for p in move ordered {
         if files.get_view(p.module) is .Some(file) {
+            let lw = Lower.new(move r, p.module)
             lw.lower_item(file.tree, p)
+            r = lw.finish()
         }
     }
-    r = lw.finish()
     r.check_fn_field_names()
     // Reorder by module, and by position within a file; ties keep discovery order.
     let order: Map<str, u64> = Map.new()
@@ -292,7 +292,7 @@ pub fn has_child_annotation(t: cst.Tree, node: emela.syntax.SyntaxNode, name: st
 priv fn Resolver.new(modules: emela.resolve.ModuleMap, builtins: emela.resolve.BuiltinTable) -> Resolver {
     let program = emela.resolve.hir.Program.new()
     emela.resolve.build_prelude(mut program)
-    let prelude: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>> = [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
+    let prelude: [fxmap.FxMap<str, emela.resolve.hir.DefId>; 3] = [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
     for def in program.prelude.defs {
         let data = program.defs.at_view(def)
         let ns: Ns = match data.kind {
@@ -335,9 +335,19 @@ priv fn Resolver.new(modules: emela.resolve.ModuleMap, builtins: emela.resolve.B
     }
 }
 
-/// The number of diagnostics reported so far, for [[emela.resolve.resolver.Resolver.diagnostics_since]].
+/// The number of diagnostics reported so far, for [[emela.resolve.resolver.Resolver.reword_since]].
 pub fn Resolver.diagnostic_count(r: Resolver) -> u64 {
     r.diagnostics.len()
+}
+
+/// Rewords the diagnostics reported since there were `count` of them (the Rust
+/// `diagnostics_since`): `reword` gives the new kind of one, or `.None` to keep it.
+pub fn Resolver.reword_since(mut r: Resolver, count: u64, reword: emela.resolve.Diagnostic -> Option<emela.resolve.DiagnosticKind>) {
+    for i in count..r.diagnostics.len() {
+        if reword(r.diagnostics[i]) is .Some(kind) {
+            r.diagnostics[i].kind = kind
+        }
+    }
 }
 
 pub fn Resolver.error(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, move kind: emela.resolve.DiagnosticKind) {
@@ -374,61 +384,53 @@ pub fn Resolver.alloc_def(mut r: Resolver, module: emela.resolve.ModuleId, name:
 priv fn Resolver.check_fn_field_names(mut r: Resolver) {
     let found: Vec<(emela.resolve.ModuleId, cst.TextRange, emela.resolve.DiagnosticKind)> = []
     for def in r.program.items.ids() {
-        let .Some(item) = r.program.items.get_view(def) else {
-            continue
-        }
-        let .Fn(f) = item else {
-            continue
-        }
-        let data = r.program.defs.at_view(def)
-        let .Source(module) = data.module else {
-            continue
-        }
-        let .Some(span) = data.span else {
-            continue
-        }
-        if f.sig.params.is_empty() {
-            continue
-        }
-        let .Some(ty) = f.sig.params[0].ty else {
-            continue
-        }
-        let .Path { res, .. } = r.program.types.at_view(ty).kind else {
-            continue
-        }
-        let .Def(ty_def) = res else {
-            continue
-        }
-        if r.program.defs.at_view(ty_def).module != data.module {
-            continue
-        }
-        let fields: emela.resolve.hir.Fields = match r.program.items.get_view(ty_def) {
-            .Some(.Type(t)) => t.fields.clone()
-            .Some(.Error(e)) => e.fields.clone()
-            .Some(.Handler(h)) => {
-                let .Some(c) = h.ctor else {
-                    continue
-                }
-                match r.program.items.get_view(c) {
-                    .Some(.Ctor(ctor)) => ctor.fields.clone()
-                    _ => continue
-                }
-            }
-            _ => continue
-        }
-        let .Named(named) = fields else {
-            continue
-        }
-        for field in named {
-            if field.name == data.name {
-                found.push((module, span.range, .FnNamedLikeField { name: data.name.clone(), ty: r.program.defs.at_view(ty_def).name.clone() }))
-                break
-            }
+        if fn_named_like_field(r.program, def) is .Some(clash) {
+            found.push(clash)
         }
     }
     for (module, range, kind) in move found {
         r.error(module, range, kind)
     }
+}
+
+/// E3109 for `def`, if it is such an fn ([[emela.resolve.resolver.Resolver.check_fn_field_names]]):
+/// its module, the range of its name, and the diagnostic.
+priv fn fn_named_like_field(p: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<(emela.resolve.ModuleId, cst.TextRange, emela.resolve.DiagnosticKind)> {
+    let .Some(.Fn(f)) = p.items.get_view(def) else {
+        return .None
+    }
+    let data = p.defs.at_view(def)
+    let .Source(module) = data.module else {
+        return .None
+    }
+    let span = data.span?
+    let ty = f.sig.params.get_view(0)?.ty?
+    let .Path { res: .Def(ty_def), .. } = p.types.at_view(ty).kind else {
+        return .None
+    }
+    if p.defs.at_view(ty_def).module != data.module {
+        return .None
+    }
+    let fields: emela.resolve.hir.Fields = match p.items.get_view(ty_def) {
+        .Some(.Type(t)) => t.fields.clone()
+        .Some(.Error(e)) => e.fields.clone()
+        .Some(.Handler(h)) => {
+            match p.items.get_view(h.ctor?) {
+                .Some(.Ctor(ctor)) => ctor.fields.clone()
+                _ => return .None
+            }
+        }
+        _ => return .None
+    }
+    let .Named(named) = fields else {
+        return .None
+    }
+    for field in named {
+        if field.name == data.name {
+            return .Some((module, span.range, .FnNamedLikeField { name: data.name.clone(), ty: p.defs.at_view(ty_def).name.clone() }))
+        }
+    }
+    .None
 }
 
 /// Gives `module` an empty scope and an empty list of items, before its declarations are
@@ -513,9 +515,7 @@ pub fn Resolver.enum_of_variant(r: Resolver, def: emela.resolve.hir.DefId) -> Op
     if data.kind != .Ctor {
         return .None
     }
-    let .Some(parent) = data.parent else {
-        return .None
-    }
+    let parent = data.parent?
     if r.program.defs.at_view(parent).kind == .Enum { .Some(parent) } else { .None }
 }
 
@@ -715,8 +715,10 @@ priv fn Resolver.collect(mut r: Resolver, module: emela.resolve.ModuleId, t: cst
 }
 
 priv fn Resolver.set_def_flags(mut r: Resolver, def: emela.resolve.hir.DefId, is_pub: bool, is_opaque: bool) {
-    let data = r.program.defs.at_view(def).to_owned()
-    r.program.defs.set_at(def, emela.resolve.hir.DefData { is_pub, is_opaque, ..data })
+    r.program.defs.update_at(def) { mut data =>
+        data.is_pub = is_pub
+        data.is_opaque = is_opaque
+    }
 }
 
 priv fn Resolver.push_module_item(mut r: Resolver, module: emela.resolve.ModuleId, def: emela.resolve.hir.DefId) {
@@ -744,16 +746,12 @@ priv fn Resolver.twin_of(r: Resolver, module: emela.resolve.ModuleId, t: cst.Tre
     if effects.len() != 1 {
         return .None
     }
-    let .Some(path) = effects[0].path(t) else {
-        return .None
-    }
+    let path = effects[0].path(t)?
     let segments = path.segments(t)
     if segments.len() != 1 || segments[0].text(t) != name {
         return .None
     }
-    let .Some(entry) = r.scopes[module.index()].get(.Type, name) else {
-        return .None
-    }
+    let entry = r.scopes[module.index()].get(.Type, name)?
     if !entry.imported && r.program.defs.at_view(entry.target).kind == .Effect {
         .Some(entry.target)
     } else {

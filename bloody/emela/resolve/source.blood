@@ -147,9 +147,9 @@ pub fn ModuleId.index(id: ModuleId) -> u64 {
     id.raw.to_u64()
 }
 
-/// The module with index `i`.
+/// The module with index `i`, which must fit in a `u32` (`std.arena.narrow_u32` traps otherwise).
 pub fn ModuleId.from_index(i: u64) -> ModuleId {
-    ModuleId { raw: i.to_u32() }
+    ModuleId { raw: std.arena.narrow_u32(i) }
 }
 
 /// Hashes as the Rust `Idx` does: its raw `u32`.

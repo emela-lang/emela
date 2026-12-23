@@ -125,9 +125,7 @@ pub fn file_name(p: str) -> Option<str> {
 /// The file name without its extension (`Path::file_stem`): a name that starts with its only
 /// `.` has no extension.
 pub fn file_stem(p: str) -> Option<str> {
-    let .Some(name) = file_name(p) else {
-        return .None
-    }
+    let name = file_name(p)?
     let .Some(dot) = last_dot(name) else {
         return .Some(name)
     }
@@ -136,12 +134,8 @@ pub fn file_stem(p: str) -> Option<str> {
 
 /// The extension of the file name (`Path::extension`).
 pub fn extension(p: str) -> Option<str> {
-    let .Some(name) = file_name(p) else {
-        return .None
-    }
-    let .Some(dot) = last_dot(name) else {
-        return .None
-    }
+    let name = file_name(p)?
+    let dot = last_dot(name)?
     .Some(name[dot + 1..].clone())
 }
 
