@@ -1,0 +1,279 @@
+/// Drop specialisation (C3/PR-027): the type-directed block drop.
+///
+/// A `drop` whose value's payload holds no reference and whose type has no finalizer is classified
+/// as a block release; every other drop stays generic. The pass is opt-in (off by default) because
+/// of its measured size cost, so these tests turn it on explicitly; a test that needs the default
+/// sets the flag off explicitly.
+namespace emela.lir.tests.opt.drop_spec
+
+/// Lowers (from the exported functions), monomorphizes and converts to the Flow IR, with the Core
+/// IR optimisations off so that the values the program writes reach the LIR.
+priv fn flow(src: str) -> emela.lir.Module {
+    let m = match emela.core.tests.support.try_lower_with_opt([("main.emel", src.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].exported {
+            roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+    match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // conversion errors
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+/// The Heap IR of `src` under `rules`, verified.
+priv fn heap(src: str, rules: emela.lir.opt.LirRules) -> (emela.lir.Module, emela.lir.opt.Stats) {
+    let m = flow(src)
+    let stats = emela.lir.to_heap_with_options(mut m, true, emela.lir.opt.Options { rules })
+    if emela.lir.verify(m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        // Heap IR verifier errors
+        assert lines == []
+    }
+    (m, stats)
+}
+
+/// The rules of these tests: the default passes, with drop specialisation on.
+priv fn with_drop_spec() -> emela.lir.opt.LirRules {
+    emela.lir.opt.LirRules { drop_spec: true, ..emela.lir.opt.LirRules.default() }
+}
+
+/// The default passes, with drop specialisation explicitly off.
+priv fn without_drop_spec() -> emela.lir.opt.LirRules {
+    emela.lir.opt.LirRules { drop_spec: false, ..emela.lir.opt.LirRules.default() }
+}
+
+/// Only drop specialisation among the passes whose counters this file checks: the M3 passes that
+/// could move another counter are explicitly off.
+priv fn only_drop_spec() -> emela.lir.opt.LirRules {
+    emela.lir.opt.LirRules { drop_spec: true, dce: false, borrow: false, ..emela.lir.opt.LirRules.default() }
+}
+
+/// The drops of the module, as (type name, kind). A drop without an entry is `Generic`.
+priv fn drops(m: emela.lir.Module) -> Vec<(str, emela.lir.DropKind)> {
+    let out: Vec<(str, emela.lir.DropKind)> = []
+    for f in m.functions {
+        for i in 0..f.stmts.len() {
+            if f.stmts[i] is .Drop(v) {
+                let ty = emela.lir.core_ty(m.core, f.vars[v.index()].ty)
+                let kind = f.drop_kinds.lookup(emela.lir.StmtId.from_index(i)) ?? .Generic
+                out.push((ty, kind))
+            }
+        }
+    }
+    out
+}
+
+/// The kind of every drop of the named type; empty when the program has no drop of it.
+priv fn kinds_of(m: emela.lir.Module, ty: str) -> Vec<emela.lir.DropKind> {
+    let out: Vec<emela.lir.DropKind> = []
+    for (name, kind) in drops(m) {
+        if name == ty {
+            out.push(kind)
+        }
+    }
+    out
+}
+
+/// Whether every kind of `kinds` is `kind`.
+priv fn all_are(kinds: [emela.lir.DropKind], kind: emela.lir.DropKind) -> bool {
+    for k in kinds {
+        if k != kind {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether no function carries a drop kind.
+priv fn no_drop_kinds(m: emela.lir.Module) -> bool {
+    for f in m.functions {
+        if !f.drop_kinds.is_empty() {
+            return false
+        }
+    }
+    true
+}
+
+/// A program with drops of each kind the classification distinguishes.
+priv const PROGRAM: str = """
+    import Std.Array.{Array}
+
+    type Point(x: Int, y: Bool)
+    type Named(name: String, n: Int)
+
+    enum Colour { Red, Green }
+    enum Tagged { One(x: Int), Two(y: Int64) }
+    enum WithText { Text(s: String), Empty }
+
+    fn main() {
+      s = "hello"
+      a = Array.from_list([1, 2, 3])
+      b = Array.from_list([Int64.from_int(1), Int64.from_int(2)])
+      t = (1, True)
+      p = Point(x: 1, y: True)
+      c = Red
+      g = One(x: 2)
+      h = Two(y: Int64.from_int(3))
+      l = [1, 2, 3]
+      strs = Array.from_list(["a", "b"])
+      nt = Named(name: "n", n: 1)
+      wt = Text(s: "t")
+      dbg(s)
+      dbg(Array.size(a) + Array.size(b) + Array.size(strs))
+    }
+
+    """
+
+/// The classification table: a value whose payload has no reference becomes a block drop; a
+/// reference field, a list and a finalizer keep the generic drop.
+test "the_drop_kind_is_directed_by_the_type" {
+    let (m, _) = heap(PROGRAM, with_drop_spec())
+
+    // No references in the payload: the block holds data only. A nullary enum has no reference
+    // either, but its representation is the tag, so it has no drop.
+    for ty in ["String", "Array[Int]", "Array[Int64]", "(Int, Bool)", "Point", "Tagged"] {
+        let kinds = kinds_of(m, ty)
+        // the program has no drop of `ty`
+        assert !kinds.is_empty()
+        // `ty` has a generic drop
+        assert all_are(kinds, .Block)
+    }
+
+    // A reference field, a list (its tail is a reference), and an array of references stay
+    // generic.
+    for ty in ["List[Int]", "Array[String]", "Named", "WithText"] {
+        let kinds = kinds_of(m, ty)
+        // the program has no drop of `ty`
+        assert !kinds.is_empty()
+        // `ty` was specialised
+        assert all_are(kinds, .Generic)
+    }
+}
+
+/// The finalizer-bearing and untracked types are generic even when they hold no reference, and a
+/// type argument is substituted before a field's representation is read.
+test "a_finalizer_or_an_untracked_type_stays_generic" {
+    let core = emela.core.Module.new()
+    let int = emela.core.TypeId.INT
+    let effect = core.add_effect(emela.core.EffectDef.new("E", []))
+    let handler = core.handler(effect)
+    let cell = core.cell(int)
+    let list = core.list(int)
+    let function = core.fn_type([int], int)
+    let tuple = core.tuple([int, emela.core.TypeId.BOOL])
+    let tuple_with_text = core.tuple([int, emela.core.TypeId.STRING])
+    let arr_int = core.intern(.Array(int))
+    let arr_text = core.intern(.Array(emela.core.TypeId.STRING))
+    let point_id = core.add_enum(emela.core.EnumDef {
+        name: "Point",
+        params: 0,
+        variants: [emela.core.VariantDef.positional("Point", [int, emela.core.TypeId.BOOL])],
+        error: false,
+        external: false,
+    })
+    let point = core.enum_type(point_id, [])
+    let param = core.type_param(0)
+    let box_id = core.add_enum(emela.core.EnumDef {
+        name: "Box",
+        params: 1,
+        variants: [emela.core.VariantDef.positional("Box", [param])],
+        error: false,
+        external: false,
+    })
+    let boxed_int = core.enum_type(box_id, [int])
+    let boxed_text = core.enum_type(box_id, [emela.core.TypeId.STRING])
+
+    // Each must keep the generic drop.
+    for ty in [handler, emela.core.TypeId.EVIDENCE, cell, emela.core.TypeId.FIBER_SCOPE, emela.core.TypeId.ANY, list, function] {
+        assert emela.lir.opt.drop_spec.classify(core, ty) == .Generic
+    }
+    // A field held as a reference keeps the parent generic, including an instantiated type
+    // argument.
+    for ty in [tuple_with_text, arr_text, boxed_text] {
+        assert emela.lir.opt.drop_spec.classify(core, ty) == .Generic
+    }
+    // Each holds no reference.
+    for ty in [tuple, point, arr_int, boxed_int, emela.core.TypeId.STRING, emela.core.TypeId.BYTES] {
+        assert emela.lir.opt.drop_spec.classify(core, ty) == .Block
+    }
+}
+
+/// With the flag off no function carries a kind and the dump is what it was without the pass. The
+/// counters stay zero. `run_heap` uses the default rules, where the pass is off until it pays.
+test "the_flag_off_leaves_the_heap_ir_and_the_counters_alone" {
+    let (m, stats) = heap(PROGRAM, without_drop_spec())
+    // the flag off carries a drop kind
+    assert no_drop_kinds(m)
+    assert stats.drop_specialized == 0
+    assert stats.drop_deopts == 0
+
+    // `run_heap` uses the default rules, where drop specialisation is opt-in.
+    let (off, _) = heap(PROGRAM, without_drop_spec())
+    let stats = emela.lir.opt.run_heap(mut off, true)
+    // `run_heap` specialised a drop with the default rules
+    assert no_drop_kinds(off)
+    assert stats.drop_specialized == 0
+    assert stats.drop_deopts == 0
+}
+
+/// The classification is not a rewrite: the dump is the same with the flag on and off.
+test "specialising_a_drop_does_not_change_the_statements" {
+    let (off, _) = heap(PROGRAM, without_drop_spec())
+    let (on, stats) = heap(PROGRAM, with_drop_spec())
+    assert emela.lir.dump(off) == emela.lir.dump(on)
+    // the pass specialised nothing
+    assert stats.drop_specialized > 0
+    // the pass left nothing generic
+    assert stats.drop_deopts > 0
+    assert stats.drop_specialized.to_u64() + stats.drop_deopts.to_u64() == drops(on).len()
+}
+
+/// Running the pass again gives the same kinds and no stale entries.
+test "the_pass_is_idempotent" {
+    let (m, _) = heap(PROGRAM, with_drop_spec())
+    let before = drops(m)
+    let first = emela.lir.opt.drop_spec.run(mut m)
+    let second = emela.lir.opt.drop_spec.run(mut m)
+    assert drops(m) == before
+    assert first.drop_specialized == second.drop_specialized
+    assert first.drop_deopts == second.drop_deopts
+    assert emela.lir.verify(m).is_ok()
+}
+
+/// The borrow signature is untouched and no other counter moves: the pass only classifies drops.
+test "the_pass_writes_no_other_stat" {
+    let (_, stats) = heap(PROGRAM, only_drop_spec())
+    let default = emela.lir.opt.Stats.default()
+    assert stats.sra_tuples == default.sra_tuples
+    assert stats.sra_records == default.sra_records
+    assert stats.devirt == default.devirt
+    assert stats.borrow_functions == default.borrow_functions
+}

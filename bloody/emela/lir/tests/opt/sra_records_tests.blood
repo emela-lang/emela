@@ -1,0 +1,247 @@
+/// Tests for the scalar replacement of records on lowered programs (C5/PR-043): a non-escaping
+/// record of scalars loses its allocation behind `LirRules.sra_records`, while a record that
+/// leaves the function, has a reference field or is nested stays. The flag is off by default, so
+/// the same program keeps its allocation when it is not set.
+///
+/// A tag switch on a single-variant record, a record whose construction has a defect or suspension
+/// edge and an escape analysis that answers `Unknown` cannot be produced by lowering: they are
+/// tested on hand-built IR in the unit tests of `opt.sra`.
+namespace emela.lir.tests.opt.sra_records
+
+/// Lowers, monomorphizes and converts to the Flow IR, then lifts the closures (the stage of the
+/// closure-level optimisations).
+///
+/// The Core IR optimisations are off: these tests are about what the LIR passes do to the shapes
+/// lowering produces, and Core inlining would move those shapes into the caller.
+priv fn mid(files: [(str, str)], roots: emela.core.Roots) -> emela.lir.Module {
+    let m = match emela.core.tests.support.try_lower_with_opt(files, roots, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if roots == .All || m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // conversion errors
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+    emela.lir.convert_closures(mut lir)
+    lir
+}
+
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    // no function `name`
+    assert false
+    emela.lir.FnId.from_index(0)
+}
+
+priv fn text(m: emela.lir.Module, name: str) -> str {
+    emela.lir.dump_function(m, m.functions[function(m, name).index()])
+}
+
+priv fn no_errors(m: emela.lir.Module) -> bool {
+    emela.lir.verify(m).is_ok()
+}
+
+/// SRA with records on or off; the other LIR passes are off so a test sees exactly SRA.
+priv fn sra(records: bool) -> emela.lir.opt.Options {
+    emela.lir.opt.Options {
+        rules: emela.lir.opt.LirRules {
+            sra: true,
+            sra_records: records,
+            devirt: false,
+            sra_closures: false,
+            rc_cleanup: false,
+            rc_borrow: false,
+            dce: false,
+            drop_spec: false,
+            borrow: false,
+            reuse: false,
+            switch: false,
+            prune: false,
+        },
+    }
+}
+
+/// A program with a local record read field by field, returned from `add` as an Int.
+priv const POINT: str = """
+    pub type Point(x: Int, y: Int)
+
+    fn add(a: Int) -> Int {
+      p = Point(x: a * 2, y: a + 1)
+      p.x + p.y
+    }
+
+    fn main() { dbg(add(3)) }
+
+    """
+
+test "a_non_escaping_record_loses_its_allocation" {
+    let m = mid([("main.emel", POINT)], .Exported)
+    let stats = emela.lir.opt.run_mid_with(mut m, sra(true))
+    // record SRA did not fire
+    assert stats.sra_records > 0
+    // SRA left invalid LIR
+    assert no_errors(m)
+    let add = text(m, "add")
+    assert !add.contains("make")
+    assert !add.contains("field ")
+}
+
+test "the_flag_off_leaves_the_record_alone" {
+    let m = mid([("main.emel", POINT)], .Exported)
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.run_mid_with(mut m, sra(false))
+    assert stats.sra_records == 0
+    assert stats.sra_deopts == 0
+    assert emela.lir.dump(m) == before
+    assert text(m, "add").contains("make")
+}
+
+test "a_returned_record_keeps_its_allocation" {
+    let m = mid([("main.emel", """
+        pub type Point(x: Int, y: Int)
+
+        fn make(a: Int) -> Point {
+          Point(x: a, y: a + 1)
+        }
+
+        fn main() {
+          p = make(1)
+          dbg(p.x)
+        }
+
+        """)], .Exported)
+    let stats = emela.lir.opt.run_mid_with(mut m, sra(true))
+    assert stats.sra_records == 0
+    assert stats.sra_deopts > 0
+    // SRA left invalid LIR
+    assert no_errors(m)
+    assert text(m, "make").contains("make")
+}
+
+test "a_record_stored_in_a_list_keeps_its_allocation" {
+    let m = mid([("main.emel", """
+        pub type Point(x: Int, y: Int)
+
+        fn store(a: Int) -> Int {
+          p = Point(x: a, y: a + 1)
+          xs = [p]
+          List.length(xs)
+        }
+
+        fn main() { dbg(store(1)) }
+
+        """)], .Exported)
+    let stats = emela.lir.opt.run_mid_with(mut m, sra(true))
+    assert stats.sra_records == 0
+    // SRA left invalid LIR
+    assert no_errors(m)
+    assert text(m, "store").contains("make")
+}
+
+test "a_record_captured_by_a_closure_keeps_its_allocation" {
+    let m = mid([("main.emel", """
+        pub type Point(x: Int, y: Int)
+
+        fn capture(a: Int) -> Int {
+          p = Point(x: a, y: a + 1)
+          f = || p.x + p.y
+          f()
+        }
+
+        fn main() { dbg(capture(1)) }
+
+        """)], .Exported)
+    let stats = emela.lir.opt.run_mid_with(mut m, sra(true))
+    assert stats.sra_records == 0
+    // SRA left invalid LIR
+    assert no_errors(m)
+    assert text(m, "capture").contains("make")
+}
+
+test "a_record_with_a_reference_field_keeps_its_allocation" {
+    let m = mid([("main.emel", """
+        pub type Named(name: String, n: Int)
+
+        fn len(s: String) -> Int {
+          r = Named(name: s, n: 1)
+          String.length(r.name) + r.n
+        }
+
+        fn main() { dbg(len("abc")) }
+
+        """)], .Exported)
+    let stats = emela.lir.opt.run_mid_with(mut m, sra(true))
+    assert stats.sra_records == 0
+    assert stats.sra_deopts > 0
+    // SRA left invalid LIR
+    assert no_errors(m)
+    assert text(m, "len").contains("make")
+}
+
+test "a_nested_record_keeps_both_allocations" {
+    let m = mid([("main.emel", """
+        pub type Inner(n: Int)
+
+        pub type Outer(inner: Inner, k: Int)
+
+        fn read(a: Int) -> Int {
+          o = Outer(inner: Inner(n: a), k: 2)
+          o.k
+        }
+
+        fn main() { dbg(read(1)) }
+
+        """)], .Exported)
+    let stats = emela.lir.opt.run_mid_with(mut m, sra(true))
+    // a nested record was decomposed
+    assert stats.sra_records == 0
+    assert stats.sra_deopts == 2
+    // SRA left invalid LIR
+    assert no_errors(m)
+    let read = text(m, "read")
+    assert std.text.count(read, "make") == 2
+}
+
+test "the_record_pass_is_idempotent_on_a_lowered_program" {
+    let m = mid([("main.emel", POINT)], .Exported)
+    let first = emela.lir.opt.run_mid_with(mut m, sra(true))
+    assert first.sra_records > 0
+    let once = emela.lir.dump(m)
+    // SRA left invalid LIR
+    assert no_errors(m)
+    let second = emela.lir.opt.run_mid_with(mut m, sra(true))
+    // record SRA fired again
+    assert second.sra_records == 0
+    assert second.sra_deopts == 0
+    assert emela.lir.dump(m) == once
+}

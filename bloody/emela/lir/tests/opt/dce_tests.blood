@@ -1,0 +1,335 @@
+/// Tests for the LIR dead code elimination pass (C7/PR-028).
+///
+/// The pass removes a `let` whose value is pure and whose destination is never read. The tests
+/// build the Heap IR by hand (the shapes the counting pass emits) and lower a few programs to the
+/// Heap IR, then run the pass through `emela.lir.opt.run_heap_with` with only DCE on. Every result
+/// must pass the verifier.
+namespace emela.lir.tests.opt.dce
+
+/// Only DCE on, so a test sees exactly its effect (SRA and the `rc` cleanup stay off).
+priv fn only_dce(dce: bool) -> emela.lir.opt.Options {
+    emela.lir.opt.Options {
+        rules: emela.lir.opt.LirRules {
+            sra: false,
+            sra_records: false,
+            devirt: false,
+            sra_closures: false,
+            rc_cleanup: false,
+            rc_borrow: false,
+            dce,
+            drop_spec: false,
+            borrow: false,
+            reuse: false,
+            switch: false,
+            prune: false,
+        },
+    }
+}
+
+/// Lowers, monomorphizes and converts to the Flow IR, with the Core optimisations off.
+priv fn flow(files: [(str, str)], roots: emela.core.Roots) -> emela.lir.Module {
+    let m = match emela.core.tests.support.try_lower_with_opt(files, roots, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if roots == .All || m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+    match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // conversion errors
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+/// A program at the Heap IR, with every LIR optimisation off.
+priv fn refcounted(src: str) -> emela.lir.Module {
+    let m = flow([("main.emel", src.clone())], .Exported)
+    let _ = emela.lir.to_heap_with(mut m, false)
+    assert m.stage == .RefCounted
+    m
+}
+
+/// A module whose functions are built by hand, at the Heap IR stage.
+priv struct Fixture {
+    m: emela.lir.Module
+    /// `List[Int]`, for the `dup`/`drop` test.
+    list: emela.core.TypeId
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let list = core.list(emela.core.TypeId.INT)
+    Fixture { m: emela.lir.Module.new(core), list }
+}
+
+priv fn Fixture.build(mut fx: Fixture, name: str, f: (mut emela.lir.FnBuilder) -> ()) -> emela.lir.FnId {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    f(mut b)
+    let function = b.finish()
+    fx.m.add(function)
+}
+
+/// Runs the pass with only DCE on or off, at the stage of its precondition, and verifies.
+priv fn Fixture.run(mut fx: Fixture, dce: bool) -> emela.lir.opt.Stats {
+    fx.m.stage = .RefCounted
+    let stats = emela.lir.opt.run_heap_with(mut fx.m, only_dce(dce))
+    if emela.lir.verify(fx.m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        // DCE produced invalid IR
+        assert lines == []
+    }
+    stats
+}
+
+priv fn Fixture.dump(fx: Fixture, id: emela.lir.FnId) -> str {
+    emela.lir.dump_function(fx.m, fx.m.functions[id.index()])
+}
+
+/// An unused scalar literal is removed, and the verifier accepts the result.
+test "an_unused_scalar_literal_is_removed" {
+    let fx = Fixture.new()
+    let id = fx.build("literal") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.var("x", emela.core.TypeId.INT)
+        b.let_(.Some(x), .Const(.Int(42)))
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 1
+    assert stats.dce_deopts == 0
+    let text = fx.dump(id)
+    assert !text.contains("x =")
+    assert emela.lir.verify(fx.m).is_ok()
+}
+
+/// An unused pure arithmetic `let` is removed. A chain of them is removed in one run: removing the
+/// last statement makes the definition it read dead in turn.
+test "unused_pure_arithmetic_is_removed_to_a_fixed_point" {
+    let fx = Fixture.new()
+    let id = fx.build("arithmetic") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.assign("a", emela.core.TypeId.INT, .Const(.Int(1)))
+        let c = b.assign("c", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(a), .Const(.Int(2))] })
+        let d = b.assign("d", emela.core.TypeId.INT, .Prim { op: .Mul, ty: .I32, args: [.Var(c), .Const(.Int(3))] })
+        let _ = d
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 3
+    let text = fx.dump(id)
+    assert !text.contains(" = ")
+}
+
+/// A used `let` is kept.
+test "a_used_let_is_kept" {
+    let fx = Fixture.new()
+    let id = fx.build("used") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.assign("x", emela.core.TypeId.INT, .Const(.Int(42)))
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 0
+    assert fx.dump(id).contains(" = 42")
+}
+
+/// A call may effect, fail, defect or suspend, so an unused one is kept.
+test "an_unused_call_is_kept" {
+    let fx = Fixture.new()
+    let callee = fx.build("callee") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    let id = fx.build("caller") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.let_(.None, .Call { callee: .Direct(callee), args: [], suspends: false, on_fail: .None })
+        b.term(.Return(.Some(.Const(.Int(7)))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 0
+    let text = fx.dump(id)
+    assert text.contains("call callee")
+}
+
+/// Integer division may defect (a zero divisor), so an unused division is kept even when its
+/// divisor is a nonzero constant (the pass does not reason about the value).
+test "an_unused_division_is_kept" {
+    let fx = Fixture.new()
+    let id = fx.build("division") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.let_(.None, .Prim { op: .Div, ty: .I32, args: [.Const(.Int(10)), .Const(.Int(2))] })
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 0
+    assert fx.dump(id).contains("/")
+}
+
+/// A `dup` or `drop` is never removed: pairing them is the rc cleanup's job, and removing one
+/// alone would unbalance the reference count.
+test "a_dup_or_drop_is_never_removed" {
+    let fx = Fixture.new()
+    let list = fx.list
+    let id = fx.build("references") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let p = b.param("p", list)
+        let _ = b.stmt(.Dup(p))
+        let _ = b.stmt(.Drop(p))
+        let _ = b.stmt(.Drop(p))
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 0
+    let text = fx.dump(id)
+    assert text.contains("dup")
+    assert text.contains("drop")
+}
+
+/// A variable read only by a defect landing is live on that way on, so its definition is kept.
+test "a_let_live_only_on_a_defect_landing_is_kept" {
+    let fx = Fixture.new()
+    let callee = fx.build("may_defect") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    fx.m.functions[callee.index()].defects = true
+    let id = fx.build("landing") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.assign("x", emela.core.TypeId.INT, .Const(.Int(5)))
+        let landing = b.seq() { b => b.term(.Return(.Some(.Var(x)))) }
+        let n = b.var("n", emela.core.TypeId.INT)
+        let _ = b.stmt(.Let {
+            dst: .Some(n),
+            value: .Call { callee: .Direct(callee), args: [], suspends: false, on_fail: .None },
+            on_defect: .Some(landing),
+            on_suspend: .None,
+        })
+        b.term(.Return(.Some(.Const(.Int(7)))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 0
+    assert fx.dump(id).contains(" = 5")
+}
+
+/// The flag off leaves the module and the counters untouched.
+test "the_flag_off_leaves_the_module_identical" {
+    let fx = Fixture.new()
+    let _ = fx.build("literal") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.var("x", emela.core.TypeId.INT)
+        b.let_(.Some(x), .Const(.Int(42)))
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    fx.m.stage = .RefCounted
+    let before = emela.lir.dump(fx.m)
+    let stats = fx.run(false)
+    assert stats.dce == 0
+    assert stats.dce_deopts == 0
+    assert emela.lir.dump(fx.m) == before
+}
+
+/// A second run removes nothing and leaves the dump identical.
+test "the_pass_is_idempotent" {
+    let fx = Fixture.new()
+    let _ = fx.build("idem") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let a = b.assign("a", emela.core.TypeId.INT, .Const(.Int(1)))
+        let c = b.assign("c", emela.core.TypeId.INT, .Prim { op: .Add, ty: .I32, args: [.Var(a), .Const(.Int(2))] })
+        let _ = c
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    assert fx.run(true).dce == 2
+    let after_first = emela.lir.dump(fx.m)
+    let stats = fx.run(true)
+    assert stats.dce == 0
+    assert emela.lir.dump(fx.m) == after_first
+}
+
+/// A runtime operation that prints is an effect: it is kept even with no destination.
+test "an_unremovable_effect_is_kept" {
+    let fx = Fixture.new()
+    let id = fx.build("effect") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.let_(.None, .Runtime { op: .DebugPrint, args: [.Const(.String("kept"))] })
+        b.term(.Return(.Some(.Const(.Int(0)))))
+    }
+    let stats = fx.run(true)
+    assert stats.dce == 0
+    assert fx.dump(id).contains("debug_print")
+}
+
+/// An unused `make`, tuple or list allocates a reference; the counting pass gives each a `drop`,
+/// which makes the variable live, and the value itself is not pure. Either way it is kept.
+test "an_unused_allocation_is_kept" {
+    let m = refcounted("""
+        enum Thing {
+          One(n: Int),
+          Empty,
+        }
+
+        fn main() -> Int {
+          e = One(1)
+          t = (1, 2)
+          l = [1, 2]
+          0
+        }
+
+        """)
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.run_heap_with(mut m, only_dce(true))
+    assert stats.dce == 0
+    assert emela.lir.dump(m) == before
+    assert before.contains("make ")
+    assert before.contains("tuple(")
+    assert before.contains("list[")
+}
+
+/// Liveness has no answer before the Heap IR, so the pass changes nothing and counts a deopt per
+/// function, instead of reading `Unknown` as "not live".
+test "unknown_liveness_deopts_the_whole_function" {
+    let m = flow([("main.emel", """
+        fn main() -> Int {
+          x = 1
+          0
+        }
+
+        """)], .Exported)
+    assert m.stage == .Flow
+    let before = emela.lir.dump(m)
+    let functions: u64 = 0
+    for f in m.functions {
+        if f.body.is_some() {
+            functions += 1
+        }
+    }
+    let stats = emela.lir.opt.dce.run(mut m)
+    assert stats.dce == 0
+    assert stats.dce_deopts.to_u64() == functions
+    assert emela.lir.dump(m) == before
+}
