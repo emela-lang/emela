@@ -208,7 +208,7 @@ priv fn Uses.expr(mut u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve
         .Block(block) => u.block(p, block, range, pos)
         .If { cond, then_branch, else_branch } => {
             u.expr(p, cond, not_tail(.Used, range))
-            u.expr(p, then_branch, pos.clone())
+            u.expr(p, then_branch, pos)
             if else_branch is .Some(eb) {
                 u.expr(p, eb, pos)
             }
@@ -219,7 +219,7 @@ priv fn Uses.expr(mut u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve
                 if arm.guard is .Some(g) {
                     u.expr(p, g, not_tail(.Used, range))
                 }
-                u.expr(p, arm.body, pos.clone())
+                u.expr(p, arm.body, pos)
             }
         }
         .Escape { expr: target, arms } => {

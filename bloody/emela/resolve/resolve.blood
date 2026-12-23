@@ -53,7 +53,7 @@ pub enum ModRef {
     Builtin(str)
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Entry<T> {
     pub target: T
     /// The range of the definition's name or of the import's name.
@@ -559,6 +559,7 @@ pub fn Resolver.variant_names(r: Resolver, owner: emela.resolve.hir.DefId) -> Ve
 }
 
 /// What `collect` reads from an item: its kind, name token, `pub` and `opaque`.
+@derive(Copy)
 priv struct ItemHead {
     kind: emela.resolve.hir.DefKind
     name: Option<emela.syntax.SyntaxToken>
@@ -628,7 +629,7 @@ priv fn Resolver.collect(mut r: Resolver, module: emela.resolve.ModuleId, t: cst
         match kind {
             .Fn | .Const => r.insert(module, .Value, name, entry)
             .Error => {
-                r.insert(module, .Type, name, entry.clone())
+                r.insert(module, .Type, name, entry)
                 r.insert(module, .Ctor, name, entry)
             }
             .Impl => {}
@@ -1192,8 +1193,8 @@ pub fn Resolver.lookup_dot_left(mut r: Resolver, module: emela.resolve.ModuleId,
 
 /// A non-pub definition from another module is reported, then still returned so resolution
 /// can continue. Reports and returns `.None` if not found.
-pub fn Resolver.module_member(mut r: Resolver, module: emela.resolve.ModuleId, target: ModRef, ns: Ns, name: str, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
-    match target {
+pub fn Resolver.module_member(mut r: Resolver, module: emela.resolve.ModuleId, module_ref: ModRef, ns: Ns, name: str, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+    match module_ref {
         .Source(target) => {
             if ns == Ns.Ctor {
                 // A variant of two enums of M is ambiguous as `M.V` (E2114); when only one of
@@ -1438,7 +1439,7 @@ pub fn Resolver.def_module_name(r: Resolver, def: emela.resolve.hir.DefId) -> em
     match r.program.defs.at_view(def).module {
         .Source(m) => r.modules.name(m)
         .Prelude => emela.resolve.ModuleName.single(emela.resolve.PRELUDE)
-        .Builtin(name) => emela.resolve.ModuleName.single(name.clone())
+        .Builtin(name) => emela.resolve.ModuleName.new([name.clone()])
     }
 }
 

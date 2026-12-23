@@ -775,7 +775,7 @@ pub struct LocalFn {
     pub span: Span
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Arm {
     pub pat: PatId
     pub guard: Option<ExprId>
@@ -783,7 +783,7 @@ pub struct Arm {
 }
 
 /// Types are required in top-level fns and optional in lambdas, handlers and impls.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Param {
     pub local: LocalId
     pub ty: Option<TypeId>
@@ -848,7 +848,7 @@ pub struct FnItem {
 }
 
 /// One `@entry(T)` on a fn (spec 12.8).
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct EntryAttr {
     /// What `T` names. `.None` when the argument is not a single name or path (`@entry`,
     /// `@entry(1)`, `@entry(a, b)`), which is reported as not naming an entry adapter (E5104).
@@ -910,7 +910,7 @@ pub struct ErrorItem {
     pub derives: Vec<(Res, Span)>
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ConstItem {
     pub ty: Option<TypeId>
     pub value: ExprId
@@ -1165,7 +1165,7 @@ pub fn Program.new() -> Program {
 /// `T(f, ...)`. It has no name in scope and no span. Its expressions and parameters have an
 /// empty range at the end of the attribute, and a type error in it is reported at the attribute
 /// (E5105).
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct EntryExport {
     pub def: DefId
     /// `f`.

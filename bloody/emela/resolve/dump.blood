@@ -191,7 +191,7 @@ priv fn Dumper.item(mut d: Dumper, p: emela.resolve.hir.Program, modules: Module
             d.type_params(p, modules, 1, e.type_params)
             for variant in e.variants {
                 let fields: str = match p.items.get_view(variant) {
-                    .Some(.Ctor(ctor)) => d.fields_inline(p, modules, ctor.fields.clone())
+                    .Some(.Ctor(ctor)) => d.fields_inline(p, modules, ctor.fields)
                     _ => ""
                 }
                 d.line(1, "variant ${def_path(p, modules, variant)}$fields")
@@ -681,7 +681,7 @@ priv fn Dumper.expr(mut d: Dumper, p: emela.resolve.hir.Program, modules: Module
         .With { handlers, body } => {
             let names: Vec<str> = []
             for item in handlers {
-                let target = d.supplied(p, modules, item.res, item.label, item.cap.clone())
+                let target = d.supplied(p, modules, item.res, item.label, item.cap)
                 let bind: str = match item.bind {
                     .Some(local) => "${d.local(p, local)} = "
                     .None => ""
@@ -691,7 +691,7 @@ priv fn Dumper.expr(mut d: Dumper, p: emela.resolve.hir.Program, modules: Module
                 let label = "$bind$target$ty_args$parens"
                 match item.by {
                     .Some((by, _)) => {
-                        let b = d.supplied(p, modules, by, item.by_label, item.by_cap.clone())
+                        let b = d.supplied(p, modules, by, item.by_label, item.by_cap)
                         let by_args = d.ty_args(p, modules, item.by_args)
                         let by_parens = if item.by_init_args.is_some() { "(..)" } else { "" }
                         names.push("$label by $b$by_args$by_parens")

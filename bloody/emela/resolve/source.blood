@@ -109,12 +109,12 @@ pub fn MemoryFs.read_dir(fs: MemoryFs, dir: str) -> Vec<DirEntry> fails { Source
             // Not under `dir`, or `dir` itself (no first component left).
             continue
         }
-        let under = true
-        for i in 0..base.len() {
+        let under = for i in 0..base.len() {
             if parts[i] != base[i] {
-                under = false
-                break
+                break false
             }
+        } else {
+            true
         }
         if !under {
             continue

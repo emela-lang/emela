@@ -345,9 +345,9 @@ pub fn Lower.type_params(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.De
 /// name or the name of a type is not a type parameter but a malformed head (E3303, spec 10.2),
 /// so neither E2103 nor W2101 is reported; the second value tells whether the head is
 /// malformed. A repeated name still gets a type parameter, so the head keeps its arity.
-pub fn Lower.type_params_in(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.DefId, list: Option<emela.syntax.SyntaxNode>, impl_head: bool) -> (Vec<emela.resolve.hir.TypeParam>, bool) {
+pub fn Lower.type_params_in(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.DefId, type_param_list: Option<emela.syntax.SyntaxNode>, impl_head: bool) -> (Vec<emela.resolve.hir.TypeParam>, bool) {
     lw.type_params.push(fxmap.FxMap.new())
-    let .Some(list) = list else {
+    let .Some(list) = type_param_list else {
         return ([], false)
     }
     let params: Vec<(emela.resolve.hir.DefId, emela.syntax.SyntaxNode)> = []
@@ -519,8 +519,8 @@ pub fn Lower.signature(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode
 }
 
 /// Adds them to the current scope.
-pub fn Lower.params(mut lw: Lower, t: cst.Tree, list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> Vec<emela.resolve.hir.Param> {
-    let .Some(list) = list else {
+pub fn Lower.params(mut lw: Lower, t: cst.Tree, param_list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> Vec<emela.resolve.hir.Param> {
+    let .Some(list) = param_list else {
         return []
     }
     let binder = Binder.new()
@@ -582,8 +582,8 @@ pub struct PatternParams {
 /// becomes a hidden parameter (`PatParam`) and a binding `pattern = parameter` to put at the
 /// head of the body, so type inference checks it as a binding (E3108). Names bound by all
 /// parameters share one binder (E2109).
-pub fn Lower.pattern_params(mut lw: Lower, t: cst.Tree, list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> PatternParams {
-    let .Some(list) = list else {
+pub fn Lower.pattern_params(mut lw: Lower, t: cst.Tree, param_list: Option<emela.syntax.ast.ParamList>, kind: emela.resolve.hir.LocalKind) -> PatternParams {
+    let .Some(list) = param_list else {
         return PatternParams { params: [], lets: [] }
     }
     let binder = Binder.new()
@@ -623,8 +623,8 @@ pub fn Lower.pattern_params(mut lw: Lower, t: cst.Tree, list: Option<emela.synta
     PatternParams { params, lets }
 }
 
-pub fn Lower.named_fields(mut lw: Lower, t: cst.Tree, list: Option<emela.syntax.ast.FieldList>) -> Option<Vec<emela.resolve.hir.FieldDef>> {
-    let .Some(list) = list else {
+pub fn Lower.named_fields(mut lw: Lower, t: cst.Tree, field_list: Option<emela.syntax.ast.FieldList>) -> Option<Vec<emela.resolve.hir.FieldDef>> {
+    let .Some(list) = field_list else {
         return .None
     }
     let seen: Map<str, cst.TextRange> = Map.new()
@@ -647,8 +647,8 @@ pub fn Lower.named_fields(mut lw: Lower, t: cst.Tree, list: Option<emela.syntax.
     .Some(fields)
 }
 
-priv fn Lower.derives(mut lw: Lower, t: cst.Tree, clause: Option<emela.syntax.ast.DeriveClause>) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
-    let .Some(clause) = clause else {
+priv fn Lower.derives(mut lw: Lower, t: cst.Tree, derive: Option<emela.syntax.ast.DeriveClause>) -> Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> {
+    let .Some(clause) = derive else {
         return []
     }
     let out: Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> = []
@@ -1056,8 +1056,8 @@ priv fn Lower.member_of_effects(mut lw: Lower, effects: Vec<emela.resolve.hir.Ef
 }
 
 /// Reports if not found.
-priv fn Lower.member_of(mut lw: Lower, owner: emela.resolve.hir.Res, name: str, range: cst.TextRange) -> emela.resolve.hir.Res {
-    let .Def(owner) = owner else {
+priv fn Lower.member_of(mut lw: Lower, owner_res: emela.resolve.hir.Res, name: str, range: cst.TextRange) -> emela.resolve.hir.Res {
+    let .Def(owner) = owner_res else {
         return .Err
     }
     if lw.r.member(owner, name) is .Some(def) {

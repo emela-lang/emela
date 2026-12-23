@@ -64,7 +64,7 @@ pub fn ModuleName.child(m: ModuleName, last: str) -> ModuleName {
 
 impl std.Show for ModuleName {
     fn show(x: Self, mut s: str) {
-        s.push(std.text.join(x.segments.clone(), "."))
+        s.push(std.text.join(x.segments, "."))
     }
 }
 

@@ -168,8 +168,8 @@ priv fn Lower.effect_set_items(mut lw: Lower, t: cst.Tree, set: emela.syntax.Syn
 }
 
 /// Types in a TYPE_ARG_LIST. Empty if there is no list.
-pub fn Lower.type_arg_list(mut lw: Lower, t: cst.Tree, list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeId> {
-    let .Some(list) = list else {
+pub fn Lower.type_arg_list(mut lw: Lower, t: cst.Tree, arg_list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeId> {
+    let .Some(list) = arg_list else {
         return []
     }
     let out: Vec<emela.resolve.hir.TypeId> = []

@@ -301,8 +301,8 @@ pub fn DiagnosticKind.message(k: DiagnosticKind) -> str {
             out
         }
         .Io { message } => "cannot read directory: $message"
-        .UndefinedName { name, expected, suggestion } => "undefined ${expected.describe()} `$name`${suggest(suggestion.clone())}"
-        .UndefinedMember { name, owner, suggestion, .. } => "`$owner` has no `$name`${suggest(suggestion.clone())}"
+        .UndefinedName { name, expected, suggestion } => "undefined ${expected.describe()} `$name`${suggest(suggestion)}"
+        .UndefinedMember { name, owner, suggestion, .. } => "`$owner` has no `$name`${suggest(suggestion)}"
         .VariantOfHiddenEnum { name, module, .. } => "`$module` has no `$name`"
         .AmbiguousVariant { name, enums, .. } => {
             let quoted: Vec<str> = []
