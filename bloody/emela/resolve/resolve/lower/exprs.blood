@@ -76,10 +76,10 @@ priv fn Lower.rejoin_error(mut lw: Lower, t: cst.Tree, node: emela.syntax.Syntax
     }
     // A name of another kind is reported as the name of `?T?`, which belongs to the
     // experimental feature.
-    for i in count..lw.r.diagnostics.len() {
-        let d = lw.r.diagnostics[i].clone()
-        if d.kind is .WrongKind { name: n, found, .. } {
-            lw.r.diagnostics[i] = emela.resolve.Diagnostic { kind: .RejoinNotError { name: n, found }, ..d }
+    lw.r.reword_since(count) { d =>
+        match d.kind {
+            .WrongKind { name: n, found, .. } => .Some(.RejoinNotError { name: n.clone(), found: found.clone() })
+            _ => .None
         }
     }
     if res is .Def(def) && lw.r.def_kind(def) == .TypeParam {

@@ -335,9 +335,19 @@ priv fn Resolver.new(modules: emela.resolve.ModuleMap, builtins: emela.resolve.B
     }
 }
 
-/// The number of diagnostics reported so far, for [[emela.resolve.resolver.Resolver.diagnostics_since]].
+/// The number of diagnostics reported so far, for [[emela.resolve.resolver.Resolver.reword_since]].
 pub fn Resolver.diagnostic_count(r: Resolver) -> u64 {
     r.diagnostics.len()
+}
+
+/// Rewords the diagnostics reported since there were `count` of them (the Rust
+/// `diagnostics_since`): `reword` gives the new kind of one, or `.None` to keep it.
+pub fn Resolver.reword_since(mut r: Resolver, count: u64, reword: emela.resolve.Diagnostic -> Option<emela.resolve.DiagnosticKind>) {
+    for i in count..r.diagnostics.len() {
+        if reword(r.diagnostics[i]) is .Some(kind) {
+            r.diagnostics[i].kind = kind
+        }
+    }
 }
 
 pub fn Resolver.error(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, move kind: emela.resolve.DiagnosticKind) {

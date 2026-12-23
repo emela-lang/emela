@@ -102,15 +102,12 @@ priv fn Lower.alloc_or_lower_init(mut lw: Lower, t: cst.Tree, param: emela.synta
 /// help that says where the type comes from: the diagnostic that resolving the value
 /// reported at it is replaced.
 priv fn Lower.type_as_init(mut lw: Lower, before: u64, range: cst.TextRange, param: str) {
-    for i in before..lw.r.diagnostics.len() {
-        let d = lw.r.diagnostics[i].clone()
-        if d.range != .Some(range) {
-            continue
-        }
-        if d.kind is .WrongKind { name, found, .. } {
-            if found == "type" || found == "enum" || found == "error" || found == "type parameter" {
-                lw.r.diagnostics[i] = emela.resolve.Diagnostic { kind: .TypeAsLoopInit { name, found, param: param.clone() }, ..d }
+    lw.r.reword_since(before) { d =>
+        match d.kind {
+            .WrongKind { name, found, .. } if d.range == .Some(range) && (found == "type" || found == "enum" || found == "error" || found == "type parameter") => {
+                .Some(.TypeAsLoopInit { name: name.clone(), found: found.clone(), param: param.clone() })
             }
+            _ => .None
         }
     }
 }
