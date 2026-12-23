@@ -1,0 +1,75 @@
+enum Option[A] {
+  Some(A)
+  None
+}
+
+enum Shapes.Shape {
+  Circle(Float)
+  Rect(width: Float, height: Float)
+  Dot
+}
+
+external error enum E.Oops {
+  Oops(code: Int)
+}
+
+effect Log {
+  fn info(String) -> ()
+  suspend fn wait(A) -> A fails
+}
+
+effect St[$f.0] = St[A] {
+  fn get[A, B]() -> A
+}
+
+external fn ext(s%0: String) -> () = js["console.log"] wasm[bundled "std/x.mjs", "f\"q"] c[file "/a/b.c", "g"] n["env", "sin"]
+
+export suspend fn main[A, B, C](f%0: fn(Int, A) -> Bool fails suspends ev (E {fails, ev, A}, R {})) -> () fails {
+  let x%1: Int = (1 +[Int] -2)
+  let xs%2: List[Int] = [x%1, 3, ..[]: List[Int]]: List[Int]
+  let lam%3: Int = (fn(y%4: Int) -> Int fails may_suspend {
+    (-[Int] y%4)
+  })(4)?
+  let t%5: (Int, String) = (-5i64, "tab\t\"q\" é 😀 \u{7}")
+  let c%6: cell Int = @$Cell.new[Int](255u8)
+  let w%7: Array[Bytes] = 1.5e-7
+  let h%8: handler Log = handler H: Log {
+    info: ()
+    wait: ()
+  }
+  let ev%9: evidence = provide(ev%9; Log = h%8)
+  (match xs%2 {
+    [y%4, ..rest%10] -> y%4
+    [] if true -> 0
+    (1, _) -> 1
+    Shapes.Shape.Rect(width: 2.0, height: _) -> 2
+    Option.Some("s") -> 2
+  }, (Shapes.Shape.Rect(width: 1.0, height: 1e16)).height#1, f%0.#7, Option.Some[Int](7u32), Option.None[Int], if false {
+    {
+      fail E.Oops.Oops(code: 1)
+    } escape {
+      _ -> 9u64
+    }
+  } else {
+    recur(1)
+  }, loop(y%4: Int = 0) {
+    concat("a\n", y%4 as Int)
+  }, assert(x%1 <=[Int] 1, ty: Int, text: "x <= 1"), assert(true, text: "true", at: "a.emel:1:2"), assert(true, shows x%1 != y%4, ty: Int, text: "q"), h%8.Log#wait(1)!?, use[Log](ev%9), with {
+    let h%8: handler Log = () release H {
+      ()
+    }
+    let c%6: cell Int = () cleanup C {
+      let y%4: Int = 1
+      y%4
+    }
+    let fs%11: fiber_scope = ()
+  } {
+    x%1
+  }, fiber#scope[background](f%0)!?, fiber#attempt[Shapes.Shape](f%0), fiber#cause_kind[E.Oops](f%0), fiber#join(f%0)!, main[(Int, String), cell Int, fn(Int, A) -> Bool fails suspends ev (E {fails, ev, A}, R {})](ext[Array[Bytes]]), suspend fn() -> <not a function: Int> {
+    ()
+  }, NaN, -0.0, 1e300, 0.1, inf, false, (x%1 ||[Structural] x%1))
+}
+
+const fn k() -> List[Int] {
+  []: List[Int]
+}
