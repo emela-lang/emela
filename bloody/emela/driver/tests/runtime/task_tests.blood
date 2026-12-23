@@ -1,0 +1,628 @@
+/// Concurrency (spec chapter 11) through the `emela run` and `emela test` paths. Runs source
+/// through lowering, codegen-js and node, checking the behavior of the chapter 11 examples
+/// (spec 11.2, 11.3, 11.5, 11.7, 11.8).
+///
+/// The Rust tests also run every program on the native target (the runtime with its leak check)
+/// when cc starts, and assert that it gives the same result as JS. The C backend is not ported, so
+/// only the JS side runs here; the expected values are the ones the Rust tests state.
+///
+/// Time advances with SystemClock's real timers. Wait times differ widely, and only the order of
+/// events is checked.
+namespace emela.driver.tests.runtime.task
+
+/// What a program did: (exit code, stdout, stderr).
+priv struct TaskRan {
+    code: i32
+    stdout: str
+    stderr: str
+}
+
+/// Fails the test for every diagnostic other than W4401: the programs may still write `use E` as
+/// an expression (deprecated).
+priv fn task_only_deprecated_use(analysis: emela.driver.Analysis) needs { std.r#test.Asserts } {
+    for d in analysis.diagnostics {
+        if d.code != .Some(emela.driver.code.DEPRECATED_USE) {
+            std.r#test.fail_msg("js: ${d.code ?? "-"} ${d.message}")
+        }
+    }
+}
+
+/// Runs main with `emela run` on JS (the Rust `run_main`, without its C side).
+priv fn task_run_main(main: str) -> TaskRan needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, emela.driver.Diagnostic } {
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-task")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
+    provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
+        let input = emela.driver.Input.resolve("app")?
+        let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+        let frontend = emela.driver.Lower.default().with_target(.Js)
+        let ran = emela.driver.run(input, mut frontend, options) { _, _ => () }
+        task_only_deprecated_use(ran.analysis)
+        let .Some(out) = ran.output else {
+            std.r#test.fail_msg("js: the program did not run")
+            return TaskRan { code: -1, stdout: "", stderr: "" }
+        }
+        TaskRan { code: out.code, stdout: std.text.from_utf8(out.stdout)?, stderr: std.text.from_utf8(out.stderr)? }
+    }
+}
+
+/// The outcome of one test function: its name and the Rust `TestOutcome`.
+@derive(Eq, Show)
+priv struct TaskOutcome {
+    name: str
+    outcome: emela.driver.TestOutcome
+}
+
+/// Runs with `emela test` on JS (the Rust `run_tests`, without its C side). Returns the name and
+/// outcome per test.
+priv fn task_run_tests(main: str) -> Vec<TaskOutcome> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-task")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
+    provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.TestBackend.Js } {
+        let input = emela.driver.Input.resolve("app")?
+        let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+        let frontend = emela.driver.LowerTests.default().with_target(.Js)
+        let tested = emela.driver.r#test(input, mut frontend, options) { _ => () }
+        task_only_deprecated_use(tested.analysis)
+        let .Some(report) = tested.report else {
+            std.r#test.fail_msg("js: the tests did not run")
+            return []
+        }
+        let out: Vec<TaskOutcome> = []
+        for r in report.results {
+            out.push(TaskOutcome { name: r.name.clone(), outcome: r.outcome.clone() })
+        }
+        out
+    }
+}
+
+priv fn task_outcome(name: str, outcome: emela.driver.TestOutcome) -> TaskOutcome {
+    TaskOutcome { name: name.clone(), outcome: outcome.clone() }
+}
+
+/// Declarations shared by every example. `fetch(n, ms)` waits ms, prints `fetched n` and returns
+/// `n * 10`. `Res` is a handler that prints on init and release.
+priv const TASK_PRELUDE: str = r##"import Std.Console.{Console, SystemConsole}
+import Std.Clock.{Clock, SystemClock}
+import Std.Task.{Task, TaskGroup}
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause, CauseKind, Fail, Die}
+import Std.Deferred.{Deferred}
+
+error Boom
+
+effect Name {
+  fn name() -> String
+}
+
+handler Outer: Name {
+  fn name() { "outer" }
+}
+
+handler Inner: Name {
+  fn name() { "inner" }
+}
+
+handler Res: Name {
+  init {
+    (use Console).print_line("init res")
+    Self
+  }
+  fn name() { "res" }
+  release { (use Console).print_line("release res") }
+}
+
+fn say(text: String) -> () uses { Console } {
+  (use Console).print_line(text)
+}
+
+fn fetch(n: Int, ms: Int) -> Int uses { Clock, Console } {
+  (use Clock).sleep(ms)
+  say("fetched #{n}")
+  n * 10
+}
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn kind_name(k: CauseKind) -> String {
+  k match {
+    Fail -> "Fail"
+    Die -> "Die"
+  }
+}
+
+fn show[A, E](e: Exit[A, E]) -> String {
+  e match {
+    Success(_) -> "Success"
+    Failure(c) -> "#{kind_name(Cause.kind(c))} #{Cause.to_string(c)}"
+  }
+}
+"##
+
+priv fn task_source(main: str) -> str {
+    "$TASK_PRELUDE\n$main"
+}
+
+priv fn task_expect(ran: TaskRan, code: i32, stdout: str, stderr: str) needs { std.r#test.Asserts } {
+    std.r#test.assert_eq("code", ran.code, code)
+    std.r#test.assert_eq_str("stdout", ran.stdout, stdout)
+    std.r#test.assert_eq_str("stderr", ran.stderr, stderr)
+}
+
+test "children_run_concurrently_and_are_joined" {
+    // `[task.group]`: tasks wait concurrently and their values are received with join.
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+fn main() {
+  with SystemConsole, SystemClock {
+    total = with s = Task.Group {
+      a = s.start(|| fetch(1, 60))
+      b = s.start(|| fetch(2, 10))
+      a.join() + b.join()
+    }
+    say("total #{total}")
+  }
+}
+"##))?
+        task_expect(ran, 0, "fetched 2\nfetched 1\ntotal 30\n", "")
+    }
+}
+
+test "combinators" {
+    // spec 11.3: all, race, both, map, timeout. Results keep the original order; race takes the
+    // first to finish.
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+fn main() {
+  with SystemConsole, SystemClock {
+    xs = Task.all([|| fetch(1, 60), || fetch(2, 10)])
+    say("all #{xs}")
+    w = Task.race([|| fetch(3, 200), || fetch(4, 10)])
+    say("race #{w}")
+    (p, q) = Task.both(|| fetch(5, 10), || "x")
+    say("both #{p} #{q}")
+    ys = Task.map([1, 2, 3], |i| fetch(i, 100 - i * 40))
+    say("map #{ys}")
+    t = Task.timeout(200, || fetch(6, 10))
+    u = Task.timeout(10, || fetch(7, 1000))
+    say("timeout #{t} #{u}")
+    r = Task.race([|| boom(), || fetch(8, 1000)]) escape { Boom -> -1 }
+    say("race failed #{r}")
+  }
+}
+"##))?
+        task_expect(ran, 0, "fetched 2\nfetched 1\nall [10, 20]\nfetched 4\nrace 40\nfetched 5\nboth 50 x\nfetched 3\nfetched 2\nfetched 1\nmap [10, 20, 30]\nfetched 6\ntimeout Some(60) None\nrace failed -1\n", "")
+    }
+}
+
+test "tasks_get_the_handlers_outside_their_group" {
+    // `[task.group]`: a task uses the handlers in effect outside the with of its group. A `with`
+    // inside the body of the group does not reach tasks, even through a closure created inside
+    // that `with` (`[effect.with]`: the side that calls a closure provides its R).
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+fn main() {
+  with SystemConsole, Outer {
+    with tasks = Task.Group {
+      outside = || say((use Name).name())
+      with Inner {
+        a = tasks.start(outside)
+        b = tasks.start(|| say((use Name).name()))
+        say("body #{(use Name).name()}")
+        a.join()
+        b.join()
+      }
+    }
+  }
+}
+"##))?
+        task_expect(ran, 0, "body inner\nouter\nouter\n", "")
+    }
+}
+
+test "items_are_initialized_after_the_items_they_depend_on" {
+    // `[effect.with]`, `[dyn.with]` (issue #1157): an item is initialized after the item of the
+    // same with that meets its requirement, also when the type arguments of the provider are
+    // inferred (`Holds(v: 41)`, and `Task.Group` with the sets of its tasks, wider than what
+    // `GroupStarter` requires), and after a named item whose capability is in the type arguments
+    // of `Task.Background`, so that the background tasks end before that item is released.
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+effect Box[T] {
+  fn get() -> T
+}
+
+handler Holds[T](v: T): Box[T] {
+  init(v: T) { Self(v: v) }
+  fn get() { self.v }
+}
+
+effect Reader {
+  fn read() -> Int
+}
+
+handler UsesBox: Reader {
+  fn read() {
+    b <- Box[Int]
+    b.get()
+  }
+}
+
+effect Starter {
+  fn kick() -> ()
+}
+
+handler GroupStarter: Starter {
+  fn kick() {
+    tasks <- TaskGroup
+    _ = tasks.start(|| say("kicked"))
+    ()
+  }
+}
+
+effect Db {
+  fn read() -> String
+}
+
+handler RealDb: Db {
+  fn read() { "data" }
+  release { say("release RealDb") }
+}
+
+effect Source {
+  fn get() -> String
+}
+
+handler UsesDb: Source {
+  fn get() {
+    db <- Db
+    db.read()
+  }
+  release { say("release UsesDb") }
+}
+
+fn report(cause: Cause[Boom]) -> () uses { Console } {
+  say(Cause.to_string(cause))
+}
+
+fn main() {
+  with SystemConsole, SystemClock {
+    with UsesBox, Holds(v: 41) {
+      r <- Reader
+      say("read #{r.read()}")
+    }
+    with GroupStarter, Task.Group {
+      s <- Starter
+      s.kick()
+      tasks <- TaskGroup
+      _ = tasks.start(|| (use Clock).sleep(1))
+      (use Clock).sleep(10)
+    }
+    with h = UsesDb, bg = Task.Background(on_failure: report), RealDb {
+      bg.start(|| {
+        (use Clock).sleep(10)
+        say("task reads #{h.get()}")
+      })
+      say("body ends")
+    }
+  }
+}
+"##))?
+        task_expect(ran, 0, "read 41\nkicked\nbody ends\ntask reads data\nrelease UsesDb\nrelease RealDb\n", "")
+    }
+}
+
+test "tasks_start_siblings_into_their_own_group" {
+    // `[task.group]`: a task can start siblings into its group, and the group waits for them too.
+    // With nested groups, a task of the inner group starts into the inner group, and the
+    // capability of the outer group starts into the outer group. An error from a task started by
+    // a task of the inner group reaches the inner group.
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+fn main() {
+  with SystemConsole, SystemClock {
+    with tasks = Task.Group {
+      a = tasks.start(|| {
+        b = tasks.start(|| fetch(2, 10))
+        say("child")
+        b.join()
+      })
+      say("joined #{a.join()}")
+    }
+    r = with outer = Task.Group {
+      late = outer.start(|| fetch(9, 50))
+      inner = with tasks = Task.Group {
+        tasks.start(|| {
+          h = tasks.start(|| boom())
+          h.join()
+        })
+        (use Clock).sleep(1000)
+        0
+      } escape { Boom -> -1 }
+      say("inner #{inner}")
+      late.join()
+    }
+    say("outer #{r}")
+  }
+}
+"##))?
+        task_expect(ran, 0, "child\nfetched 2\njoined 20\ninner -1\nfetched 9\nouter 90\n", "")
+    }
+}
+
+test "a_failing_task_interrupts_its_siblings" {
+    // `[task.group]`, `[task.interrupt]`: a task's failure interrupts its siblings and the body,
+    // runs releases, then becomes the failure of the with. Remaining tasks are interrupted even
+    // when the body returns a value.
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+fn main() {
+  with SystemConsole, SystemClock {
+    r = with tasks = Task.Group {
+      tasks.start(|| with Res { (use Clock).sleep(1000) })
+      tasks.start(|| {
+        (use Clock).sleep(10)
+        boom()
+      })
+      (use Clock).sleep(1000)
+      say("not reached")
+      1
+    } escape { Boom -> -1 }
+    say("group #{r}")
+    v = with tasks = Task.Group {
+      tasks.start(|| with Res { (use Clock).sleep(1000) })
+      (use Clock).sleep(10)
+      2
+    }
+    say("value #{v}")
+  }
+}
+"##))?
+        task_expect(ran, 0, "init res\nrelease res\ngroup -1\ninit res\nrelease res\nvalue 2\n", "")
+    }
+}
+
+test "later_failures_are_notes" {
+    // `[task.group]`: if two or more tasks fail, the first failure is the result and later ones
+    // become notes.
+    provide { std.sys.Host } {
+        let source = task_source(r##"
+fn main() {
+  with SystemConsole, SystemClock {
+    with tasks = Task.Group {
+      tasks.start(|| {
+        (use Clock).sleep(10)
+        panic("first")
+      })
+      tasks.start(|| {
+        with Res {
+          (use Clock).sleep(1000)
+        }
+      })
+      (use Clock).sleep(1000)
+    }
+  }
+}
+"##).replace("release { (use Console).print_line(\"release res\") }", "release { panic(\"second\") }")
+        let ran = task_run_main(source)?
+        std.r#test.assert_eq("code", ran.code, 101)
+        std.r#test.assert_eq_str("stdout", ran.stdout, "init res\n")
+        std.r#test.assert_msg(ran.stderr.contains("first"), ran.stderr)
+        std.r#test.assert_msg(ran.stderr.contains("note: another task also failed: defect: second"), ran.stderr)
+    }
+}
+
+test "attempt_and_raise" {
+    // `[task.cause]`: attempt catches Fail and Die. Ending a nested group stops its task
+    // (`[task.interrupt]`). An error re-raised with Cause.raise can be caught by escape.
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+fn main() {
+  with SystemConsole, SystemClock {
+    say(show(Exit.attempt(|| boom())))
+    say(show(Exit.attempt(|| panic("bad"))))
+    say(show(Exit.attempt(|| fetch(1, 1))))
+    with tasks = Task.Group {
+      with stop = Task.Group {
+        stop.start(|| with Res { (use Clock).sleep(1000) })
+        (use Clock).sleep(10)
+      }
+      say("stopped")
+      ok = tasks.start(|| 7)
+      say("join #{show(Exit.attempt(|| ok.join()))}")
+    }
+    r = with tasks = Task.Group {
+      Exit.attempt(|| boom()) match {
+        Success(v) -> v
+        Failure(c) -> Cause.raise(c)
+      }
+    } escape { Boom -> -2 }
+    say("raise #{r}")
+  }
+}
+"##))?
+        task_expect(ran, 0, "Fail error: Boom\nDie defect: bad\nfetched 1\nSuccess\ninit res\nrelease res\nstopped\njoin Success\nraise -2\n", "")
+    }
+}
+
+test "deferred" {
+    // `[task.deferred]`: a Deferred can be completed once, resuming every waiter. poll does not
+    // wait.
+    provide { std.sys.Host } {
+        let ran = task_run_main(task_source(r##"
+fn main() {
+  with SystemConsole, SystemClock {
+    with d = Deferred {
+      with tasks = Task.Group {
+        a = tasks.start(|| d.await() + 1)
+        b = tasks.start(|| d.await() + 2)
+        tasks.start(|| {
+          (use Clock).sleep(10)
+          d.complete(40)
+        })
+        say("poll #{d.poll()}")
+        say("joined #{a.join()} #{b.join()}")
+        say("again #{d.complete(1)} #{d.poll()}")
+      }
+    }
+  }
+}
+"##))?
+        task_expect(ran, 0, "poll None\njoined 41 42\nagain False Some(40)\n", "")
+    }
+}
+
+test "tasks_in_tests" {
+    // spec chapter 13: tasks also run inside test functions. A task's failure becomes that test's
+    // error or defect. `child_defect` infers a type parameter (the task returns Never); the Rust
+    // test also checks that the native target instantiates it (with `Never`) instead of skipping
+    // the test.
+    provide { std.sys.Host } {
+        let outcomes = task_run_tests(task_source(r##"
+@test
+fn joins() {
+  with SystemConsole, SystemClock {
+    xs = Task.all([|| fetch(1, 20), || fetch(2, 10)])
+    assert xs == [10, 20]
+  }
+}
+
+@test
+fn races() {
+  with SystemConsole, SystemClock {
+    assert Task.race([|| fetch(1, 200), || fetch(2, 10)]) == 20
+  }
+}
+
+@test
+fn child_error() {
+  with tasks = Task.Group {
+    h = tasks.start(|| boom())
+    h.join()
+  }
+}
+
+@test
+fn child_defect() {
+  with tasks = Task.Group {
+    h = tasks.start(|| panic("child"))
+    h.join()
+  }
+}
+"##))?
+        let expected: Vec<TaskOutcome> = [
+            task_outcome("joins", .Passed),
+            task_outcome("races", .Passed),
+            task_outcome("child_error", .Error("Boom")),
+            task_outcome("child_defect", .Defect("child")),
+        ]
+        std.r#test.assert_eq("outcomes", outcomes, expected)
+    }
+}
+
+test "test_clock_runs_on_virtual_time" {
+    // spec 8.8: TestClock runs on virtual time. When no task can make progress, it advances to the
+    // earliest scheduled time and wakes sleepers at the same time in the order sleep was called.
+    // Task.timeout and race with a one-hour sleep finish without really waiting (spec 11.3).
+    provide { std.sys.Host } {
+        let started = std.sys.Clock.now()
+        let imports = "import Std.Clock.{TestClock}\nimport Std.Console.{TestConsole}\nimport Std.State.{State}\nimport Std.Instant.{Instant}\n"
+        let body = r##"
+fn at(text: String) -> () uses { Clock, Console } {
+  ms = Instant.to_unix_milliseconds((use Clock).now())
+  say("#{text} at #{ms}")
+}
+
+fn zero() -> Instant {
+  Instant.from_unix_milliseconds(Int64.from_int(0))
+}
+
+@test
+fn wakes_in_time_order() {
+  ((_, lines), end) = State.run(zero(), || {
+    State.run([], || {
+      with TestConsole, TestClock {
+        with tasks = Task.Group {
+          tasks.start(|| {
+            (use Clock).sleep(30)
+            at("a")
+          })
+          tasks.start(|| {
+            (use Clock).sleep(10)
+            at("b")
+          })
+          tasks.start(|| {
+            (use Clock).sleep(10)
+            at("c")
+          })
+          (use Clock).sleep(40)
+          at("body")
+        }
+      }
+    })
+  })
+  assert lines == ["b at 10", "c at 10", "a at 30", "body at 40"]
+  assert Instant.to_unix_milliseconds(end) == Int64.from_int(40)
+}
+
+@test
+fn timeout_gives_up_at_once() {
+  (r, end) = State.run(zero(), || {
+    with TestClock {
+      Task.timeout(60000, || {
+        (use Clock).sleep(3600000)
+        1
+      })
+    }
+  })
+  assert r == None
+  assert Instant.to_unix_milliseconds(end) == Int64.from_int(60000)
+}
+
+@test
+fn timeout_returns_in_time() {
+  (r, end) = State.run(zero(), || {
+    with TestClock {
+      Task.timeout(60000, || {
+        (use Clock).sleep(10)
+        5
+      })
+    }
+  })
+  assert r == Some(5)
+  assert Instant.to_unix_milliseconds(end) == Int64.from_int(10)
+}
+
+@test
+fn race_takes_the_earliest() {
+  (r, end) = State.run(zero(), || {
+    with TestClock {
+      Task.race([
+        || {
+          (use Clock).sleep(3600000)
+          1
+        },
+        || {
+          (use Clock).sleep(10)
+          2
+        },
+      ])
+    }
+  })
+  assert r == 2
+  assert Instant.to_unix_milliseconds(end) == Int64.from_int(10)
+}
+"##
+        let outcomes = task_run_tests("$imports$TASK_PRELUDE$body")?
+        let expected: Vec<TaskOutcome> = [
+            task_outcome("wakes_in_time_order", .Passed),
+            task_outcome("timeout_gives_up_at_once", .Passed),
+            task_outcome("timeout_returns_in_time", .Passed),
+            task_outcome("race_takes_the_earliest", .Passed),
+        ]
+        std.r#test.assert_eq("outcomes", outcomes, expected)
+        let elapsed = std.sys.Clock.now() - started
+        std.r#test.assert_msg(elapsed < 30_000_000_000, "took ${elapsed}ns")
+    }
+}
