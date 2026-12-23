@@ -43,6 +43,7 @@
 //! | `reduce::delta` | [`Stats::delta`] | δ reduction (A8/PR-017) |
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
+//! | `reduce::rebuild` | [`Stats::rebuild`] | reuse of a matched value |
 //! | `reduce::fold` | [`Stats::constant`] | constant folding (A6/PR-015) |
 //! | `reduce::algebra` | [`Stats::algebra`] | algebraic reduction (A7/PR-016) |
 //! | `reduce::cse` | [`Stats::cse`] | common subexpression elimination (A12/PR-041) |
@@ -89,6 +90,8 @@
 //! - **ι, then constant folding and algebra.** δ and β expose a known constructor and a constant
 //!   condition; ι removes the match, and folding and the algebraic laws simplify the values and
 //!   conditions it leaves in the same sweep.
+//! - **The reuse of a matched value after ι.** It replaces a constructor by the variable that an
+//!   enclosing `match` took apart; ι first removes the matches of constructors that are known.
 //! - **CSE after the reductions.** Folding and the algebraic laws leave the operands of a pure
 //!   expression in their simplest form, so two occurrences that were written differently but are
 //!   now equal become one. CSE only rewrites `let` chains, so it neither disturbs the fusions nor
@@ -129,7 +132,7 @@
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
-//! `eta`, `iota`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
+//! `eta`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
 //! implemented but off until their integrations; [`Rules::all`] turns every flag on and
 //! [`Rules::none`] turns every flag off. `loop::unswitch` and
 //! `loop::invariant_vars` are loop transformations, not reduction rules, and have no flag: they run
@@ -279,6 +282,8 @@ pub struct Rules {
     pub eta: bool,
     /// ι reduction: a match of a known constructor.
     pub iota: bool,
+    /// A constructor of exactly the fields an enclosing `match` bound is the matched value.
+    pub rebuild: bool,
     /// δ reduction: expansion of a direct call (inlining), within a budget.
     pub delta: bool,
     /// Constant folding.
@@ -301,6 +306,7 @@ impl Rules {
             beta: true,
             eta: true,
             iota: true,
+            rebuild: true,
             delta: true,
             fold: true,
             algebra: true,
@@ -316,6 +322,7 @@ impl Rules {
             beta: false,
             eta: false,
             iota: false,
+            rebuild: false,
             delta: false,
             fold: false,
             algebra: false,
@@ -336,6 +343,7 @@ impl Default for Rules {
             beta: true,
             eta: true,
             iota: true,
+            rebuild: true,
             delta: true,
             fold: true,
             algebra: true,
@@ -464,6 +472,8 @@ pub struct Stats {
     pub eta: u32,
     /// ι reductions: matches of a known constructor removed.
     pub iota: u32,
+    /// Constructors of the fields an enclosing `match` bound replaced by the matched value.
+    pub rebuild: u32,
     /// δ reductions: direct calls expanded within the budget. This is the counter the historical
     /// `inline` field became in A10/PR-019; one expansion is counted here once.
     pub delta: u32,
@@ -516,6 +526,7 @@ impl Stats {
         self.beta += other.beta;
         self.eta += other.eta;
         self.iota += other.iota;
+        self.rebuild += other.rebuild;
         self.delta += other.delta;
         self.constant += other.constant;
         self.algebra += other.algebra;
@@ -555,6 +566,7 @@ impl Stats {
             && self.beta == 0
             && self.eta == 0
             && self.iota == 0
+            && self.rebuild == 0
             && self.delta == 0
             && self.constant == 0
             && self.algebra == 0
@@ -649,6 +661,11 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             let done = reduce::iota(m);
             sweep.iota += done.applied;
             sweep.deopt += done.deopt;
+            check(m);
+        }
+        if rules.rebuild {
+            let done = reduce::rebuild(m);
+            sweep.rebuild += done.applied;
             check(m);
         }
         if rules.fold {
@@ -845,7 +862,7 @@ mod tests {
     #[test]
     fn the_rule_flags_have_the_default_pipeline() {
         let all = Rules::all();
-        assert!(all.zeta && all.beta && all.eta && all.iota && all.delta);
+        assert!(all.zeta && all.beta && all.eta && all.iota && all.rebuild && all.delta);
         assert!(all.fold && all.algebra && all.bounds && all.cse);
 
         let none = Rules::none();
@@ -854,6 +871,7 @@ mod tests {
                 || none.beta
                 || none.eta
                 || none.iota
+                || none.rebuild
                 || none.delta
                 || none.fold
                 || none.algebra
