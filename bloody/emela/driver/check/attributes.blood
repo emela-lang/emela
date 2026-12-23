@@ -23,13 +23,7 @@ priv struct KeyedElement {
 /// of the modules that were read (the Rust `parse_of`).
 pub fn check_key_tag(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
     let diagnostics: Vec<Diagnostic> = []
-    for module in analysis.modules.ids() {
-        let .Some(file) = analysis.files.get(module) else {
-            continue
-        }
-        let .Some(parse) = parses.get_view(module) else {
-            continue
-        }
+    analysis.for_each_read_module(parses) { _module, file, parse =>
         let t = parse.tree
         let nodes = parse.syntax().descendants(t)
         for node in nodes {

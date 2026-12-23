@@ -41,16 +41,10 @@ priv fn is_test_annotation(a: emela.syntax.ast.Annotation, t: cst.Tree) -> bool 
 /// errors are not collected.
 pub fn collect_tests(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> CollectedTests {
     let out = CollectedTests { tests: [], diagnostics: [] }
-    for module in analysis.modules.ids() {
+    analysis.for_each_read_module(parses) { module, file, parse =>
         // The tests of dependencies are theirs to run, not the project's.
         if analysis.modules.is_dependency(module) {
-            continue
-        }
-        let .Some(file) = analysis.files.get(module) else {
-            continue
-        }
-        let .Some(parse) = parses.get_view(module) else {
-            continue
+            return
         }
         let t = parse.tree
         for node in parse.syntax().descendants(t) {

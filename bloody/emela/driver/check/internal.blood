@@ -20,13 +20,7 @@ pub fn check_internal(analysis: Analysis, hir: emela.resolve.hir.Program, parses
     let diagnostics: Vec<Diagnostic> = []
     // Module and name range of each `@internal` fn (same as the resolver's `DefData.span`).
     let names: Vec<(emela.resolve.ModuleId, cst.TextRange)> = []
-    for module in analysis.modules.ids() {
-        let .Some(file) = analysis.files.get(module) else {
-            continue
-        }
-        let .Some(parse) = parses.get_view(module) else {
-            continue
-        }
+    analysis.for_each_read_module(parses) { module, file, parse =>
         let t = parse.tree
         for node in parse.syntax().descendants(t) {
             let .Some(annotation) = emela.syntax.ast.Annotation.cast(node, t) else {
@@ -115,15 +109,9 @@ priv fn misplaced_internal(span: Span, message: str) -> Diagnostic {
 /// module (`[effect.external]`).
 pub fn check_external_in_dependencies(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
     let diagnostics: Vec<Diagnostic> = []
-    for module in analysis.modules.ids() {
+    analysis.for_each_read_module(parses) { module, file, parse =>
         let .Some(package) = analysis.modules.package_of(module) else {
-            continue
-        }
-        let .Some(file) = analysis.files.get(module) else {
-            continue
-        }
-        let .Some(parse) = parses.get_view(module) else {
-            continue
+            return
         }
         let t = parse.tree
         for node in parse.syntax().descendants(t) {
