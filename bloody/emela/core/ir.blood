@@ -253,8 +253,11 @@ pub fn Module.declare(mut m: Module, name: str, exported: bool) -> FnId {
     id
 }
 
-/// Makes the function external (spec chapter 12). The body is unused.
-pub fn Module.define_external<T: IntoTypeId>(mut m: Module, f: FnId, move params: Vec<Local>, move ret: T, move external: External) {
+/// Makes the function external (spec chapter 12). The body is unused. `f` comes from
+/// `Module.declare` on this module.
+pub fn Module.define_external<T: IntoTypeId>(mut m: Module, f: FnId, move params: Vec<Local>, move ret: T, move external: External)
+    requires f.index() < m.functions.len()
+{
     let ret_id = T.into_type_id(move ret, mut m.types)
     m.functions[f.index()].params = params
     m.functions[f.index()].ret = ret_id
@@ -273,7 +276,10 @@ pub fn Module.add_effect(mut m: Module, move def: EffectDef) -> EffectId {
     id
 }
 
-pub fn Module.define<T: IntoTypeId>(mut m: Module, f: FnId, move params: Vec<Local>, move ret: T, move body: Expr) {
+/// Fills in a function made by `Module.declare` on this module.
+pub fn Module.define<T: IntoTypeId>(mut m: Module, f: FnId, move params: Vec<Local>, move ret: T, move body: Expr)
+    requires f.index() < m.functions.len()
+{
     let ret_id = T.into_type_id(move ret, mut m.types)
     m.functions[f.index()].params = params
     m.functions[f.index()].ret = ret_id
