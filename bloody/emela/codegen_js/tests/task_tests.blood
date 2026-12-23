@@ -82,12 +82,12 @@ priv fn clock_mjs() -> str {
     ""
 }
 
-priv fn run(name: str, m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn run(name: str, m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     run_timed(name, m)?.0
 }
 
 /// Also returns how long node ran, in milliseconds.
-priv fn run_timed(name: str, m: emela.core.Module) -> (str, u64) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn run_timed(name: str, m: emela.core.Module) -> (str, u64) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let looped = m.clone()
     emela.core.tail.loopify(mut looped)
     emela.codegen_js.tests.common.assert_well_typed(looped)
@@ -564,7 +564,7 @@ test "a_failing_child_interrupts_its_siblings_and_the_body" {
 }
 
 /// One case of `later_failures_are_added_as_notes`.
-priv fn notes_case(name: str, first: bool, expected: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn notes_case(name: str, first: bool, expected: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let m = emela.core.Module.new()
     let k = Kit.new(mut m)
     let c = k.clock_local(mut m, "c")
