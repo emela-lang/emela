@@ -1,0 +1,307 @@
+/// The project a command works on (spec 4.1): the source root and entry decided from the path on
+/// the command line, the Pomes it depends on (spec 4.7), and its default target (`[build].target`
+/// in `Pome.toml`).
+namespace emela.driver
+
+/// The file marking a project (spec 4.1). In 0.20 only its presence matters.
+pub const PROJECT_FILE: str = "Pome.toml"
+/// The source root inside a project.
+pub const SOURCE_DIR: str = "src"
+/// The test root inside a project: modules only the tests use (spec 4.1, 13.1).
+pub const TEST_DIR: str = "test"
+/// The project entry, relative to the source root.
+pub const ENTRY_FILE: str = "main.emel"
+/// The default JS output directory, relative to the project (or to the file's directory for a
+/// single file).
+pub const JS_OUT_DIR: str = "target/emela/js"
+/// The default output directory of the native target (`--target native`,
+/// `[target.native.output]`), relative like [[emela.driver.JS_OUT_DIR]].
+pub const NATIVE_OUT_DIR: str = "target/emela/native"
+/// The default WASM output directory (`--target wasm`), relative like [[emela.driver.JS_OUT_DIR]].
+pub const WASM_OUT_DIR: str = "target/emela/wasm"
+/// The default output directory of `emela doc`, relative like [[emela.driver.JS_OUT_DIR]].
+pub const DOC_OUT_DIR: str = "target/emela/doc"
+
+/// The source root and entry decided from the command line path (spec 4.1). All paths are
+/// absolute.
+@derive(Eq, Show)
+pub struct Input {
+    /// Module names are paths relative to this.
+    pub root: str
+    /// `.None` when a directory is passed and it has neither `src/main.emel` nor `src/lib.emel`.
+    pub entry: Option<str>
+    /// A directory-selected project with `src/lib.emel` but no `src/main.emel`. Build only checks
+    /// it; run rejects it even if the library defines a fn named `main`. Explicit file inputs are
+    /// never library-only.
+    pub library_only: bool
+    /// The project directory, or the file's directory for a single file. `target/` goes here, and
+    /// diagnostic paths are relative to it.
+    pub base: str
+    /// A single file without `Pome.toml`. Only the `.emel` files directly under the root are
+    /// modules.
+    pub single_file: bool
+    /// The Pomes the project depends on, resolved from `Pome.lock` by the caller (spec 4.7).
+    pub dependencies: Dependencies
+    /// The test root to read (`<project>/test`), set by [[emela.driver.Input.with_tests]] for
+    /// check, test and the language server. build and run leave it out (spec 13.1).
+    pub tests: Option<str>
+    /// The names given by the flags `--experimental-<name>` of the command, without the prefix
+    /// (`[cmd.build]`). They add to the `[experimental]` of the project's `Pome.toml`, and do not
+    /// apply to dependencies. The language server has none (`[lsp.project]`).
+    pub experimental: Vec<str>
+}
+
+/// The Pomes a project depends on, directly or not (spec 4.7). The caller (emela pome) resolves
+/// them from `Pome.lock` and gets their files; the pipeline adds their modules under root names.
+@derive(Eq, Show)
+pub struct Dependencies {
+    pub pomes: Vec<DependencyPome> = []
+    /// The project's `[dependencies]`.
+    pub project: Vec<DependencyRef> = []
+    /// The project's `[dev-dependencies]`, for the test root only. Empty unless the tests are read.
+    pub dev: Vec<DependencyRef> = []
+    /// The project's `Pome.toml`, where root name errors of the project are reported.
+    pub manifest: str = ""
+    /// `[external] allow` of the project: the source paths of the Pomes whose `@external` it
+    /// allows.
+    pub allow_external: Vec<str> = []
+}
+
+/// The Rust `Dependencies::default()`.
+pub fn Dependencies.default() -> Dependencies {
+    Dependencies {}
+}
+
+@derive(Eq, Show)
+pub struct DependencyPome {
+    /// The source path (`github.com/emela-lang/quince`).
+    pub name: str
+    /// The directory with its `Pome.toml`; its modules are under `src`.
+    pub dir: str
+    /// The last element of the source path without `/vN` (`quince`). The default root name.
+    pub last_element: str
+    /// `[pome].module`: the root name its author chose.
+    pub module: Option<str>
+    /// `[pome].emela`: the oldest compiler it needs.
+    pub emela: Option<str>
+    /// `[pome].targets`: the targets it runs on; `.None` for all of them.
+    pub targets: Option<Vec<str>>
+    /// The locked version (`v0.2.0`), or `replace` for a `[replace]` directory. Names its
+    /// directory in the output (spec 12.1).
+    pub version: str
+    /// Its `[dependencies]`.
+    pub dependencies: Vec<DependencyRef>
+    /// The experimental features its own `[experimental]` enables (`[module.pome]`).
+    pub experimental: Features
+}
+
+/// An entry of `[dependencies]`.
+@derive(Eq, Show)
+pub struct DependencyRef {
+    /// Index into the `pomes` of [[emela.driver.Dependencies]].
+    pub pome: u64
+    /// The root name the depending side gives it (`module` of the entry).
+    pub module: Option<str>
+}
+
+/// The directory of a path (`Path::parent`); `.None` for the root.
+priv fn project_parent(p: str) -> Option<str> {
+    if p == "/" || p.is_empty() {
+        return .None
+    }
+    let cs = emela.resolve.path.components(p)
+    if cs.len() <= 1 {
+        return if emela.resolve.path.is_absolute(p) { .None } else { .Some("") }
+    }
+    let parts: Vec<str> = []
+    for i in 0..cs.len() - 1 {
+        parts.push(emela.resolve.path.component_text(cs[i]))
+    }
+    if parts[0] == "/" {
+        if parts.len() == 1 {
+            return .Some("/")
+        }
+        return .Some("/${std.text.join(parts[1..].to_vec(), "/")}")
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// `dir` and its ancestors, nearest first (`Path::ancestors`).
+priv fn project_ancestors(dir: str) -> Vec<str> {
+    let out: Vec<str> = [dir.clone()]
+    let at = dir.clone()
+    while project_parent(at) is .Some(p) {
+        if p.is_empty() {
+            break
+        }
+        out.push(p.clone())
+        at = p
+    }
+    out
+}
+
+/// Whether `p` starts with `base`, component by component (`Path::starts_with`).
+pub fn path_starts_with(p: str, base: str) -> bool {
+    emela.resolve.path.strip_prefix(p, base).is_some()
+}
+
+/// Makes the given path absolute and walks up its ancestors; the first `Pome.toml` decides the
+/// project.
+///
+/// - A directory without `Pome.toml` is an error. The entry is `<project>/src/main.emel`, falling
+///   back to `src/lib.emel` for a library-only project.
+/// - A file without `Pome.toml` is a single file, rooted at the file's directory.
+/// - With `Pome.toml`, a file outside `<project>/src` and `<project>/test`, or a directory that is
+///   neither the project directory nor under one of them, is an error (E2006).
+pub fn Input.resolve(path: str) -> Input needs { FileSystem } fails { Diagnostic } {
+    let not_found = Diagnostic.error("`$path` not found").with_code(emela.driver.code.PATH_NOT_FOUND)
+    let absolute = FileSystem.absolute(path) catch {
+        IoError { .. } => fail not_found
+    }
+    let is_file = FileSystem.is_file(absolute)
+    if !is_file && !FileSystem.is_dir(absolute) {
+        fail not_found
+    }
+    let start: str = if is_file { project_parent(absolute) ?? "/" } else { absolute.clone() }
+    let project: Option<str> = .None
+    for dir in project_ancestors(start) {
+        if FileSystem.is_file(emela.resolve.path.join(dir, PROJECT_FILE)) {
+            project = .Some(dir.clone())
+            break
+        }
+    }
+    match project {
+        .Some(project) => {
+            let root = emela.resolve.path.join(project, SOURCE_DIR)
+            // The project directory itself means the whole project. Any other directory outside
+            // the source and test roots would be ignored, so it is rejected rather than silently
+            // checking `src` instead (spec appendix B).
+            let inside = path_starts_with(absolute, root) || path_starts_with(absolute, emela.resolve.path.join(project, TEST_DIR)) || (!is_file && emela.resolve.path.same(absolute, project))
+            if !inside {
+                let kind = if is_file { "file" } else { "directory" }
+                fail Diagnostic.error("$kind `$path` is outside the source root `$SOURCE_DIR`").with_code(emela.driver.code.OUTSIDE_SOURCE_ROOT).with_note("source files of a project (the directory with $PROJECT_FILE) go under $SOURCE_DIR/, and those only the tests use under $TEST_DIR/; pass the project directory, or a file or directory under one of them")
+            }
+            let library = emela.resolve.path.join(root, "lib.emel")
+            let entry: Option<str> = if is_file {
+                .Some(absolute.clone())
+            } else {
+                let main = emela.resolve.path.join(root, ENTRY_FILE)
+                if FileSystem.is_file(main) {
+                    .Some(main)
+                } else if FileSystem.is_file(library) {
+                    // A library-only project still has an entry module for checking and test
+                    // discovery. It is not an executable entry, even if it defines a fn named
+                    // `main`; `run` will report E2009.
+                    .Some(library.clone())
+                } else {
+                    .None
+                }
+            }
+            let library_only = !is_file && entry is .Some(e) && e == library
+            Input { root, entry, library_only, base: project, single_file: false, dependencies: Dependencies.default(), tests: .None, experimental: [] }
+        }
+        .None => {
+            if !is_file {
+                fail Diagnostic.error("no $PROJECT_FILE found in `$path` or its parent directories").with_code(emela.driver.code.NO_PROJECT_FILE).with_note("put a $PROJECT_FILE (it may be empty) in the project directory, or pass a single file")
+            }
+            Input { root: start.clone(), entry: .Some(absolute.clone()), library_only: false, base: start.clone(), single_file: true, dependencies: Dependencies.default(), tests: .None, experimental: [] }
+        }
+    }
+}
+
+/// Reads the test root too, if the project has one (check, test and the language server).
+pub fn Input.with_tests(move input: Input) -> Input needs { FileSystem } {
+    let dir = emela.resolve.path.join(input.base, TEST_DIR)
+    if !input.single_file && FileSystem.is_dir(dir) {
+        input.tests = .Some(dir)
+    }
+    input
+}
+
+pub fn Input.default_out_dir(input: Input) -> str {
+    emela.resolve.path.join(input.base, JS_OUT_DIR)
+}
+
+/// The default output directory of build and run for the target.
+pub fn Input.default_out_dir_for(input: Input, target: Target) -> str {
+    match target {
+        .Js => emela.resolve.path.join(input.base, JS_OUT_DIR)
+        .Native => emela.resolve.path.join(input.base, NATIVE_OUT_DIR)
+        .Wasm => emela.resolve.path.join(input.base, WASM_OUT_DIR)
+    }
+}
+
+pub fn Input.default_doc_out_dir(input: Input) -> str {
+    emela.resolve.path.join(input.base, DOC_OUT_DIR)
+}
+
+/// The project's default target, `[build].target` of its `Pome.toml`; `.None` if it has none (or
+/// for a single file). An unknown target is E2302. Other contents of the file are not read here.
+pub fn project_target(input: Input) -> Option<Target> needs { FileSystem } fails { Diagnostic } {
+    if input.single_file {
+        return .None
+    }
+    let path = emela.resolve.path.join(input.base, PROJECT_FILE)
+    let text = FileSystem.read_to_string(path) catch {
+        IoError { .. } => return .None
+    }
+    target_in(text, path)?
+}
+
+/// `[build].target` in the text of a `Pome.toml` at `path`. A file that is not TOML, or whose
+/// `target` is not a string, has no target as far as this is concerned.
+pub fn target_in(text: str, path: str) -> Option<Target> fails { Diagnostic } {
+    let table = toml.parse(text) catch {
+        toml.Error { .. } => return .None
+    }
+    let .Some(build) = table.get_table("build") else {
+        return .None
+    }
+    let .Some(name) = build.get_str("target") else {
+        return .None
+    }
+    match Target.parse(name) {
+        .Some(target) => .Some(target)
+        .None => fail Diagnostic.error("unknown target `$name` in `[build].target`").with_code(emela.driver.code.UNKNOWN_BUILD_TARGET).with_note("expected one of ${project_quoted(Target.names())}").at(.Path(path.clone()))
+    }
+}
+
+/// The build target of the project that contains `path` (`[cmd.doctor]`): `[build].target` of the
+/// nearest `Pome.toml` above it, else `js`. `.None` outside a project.
+///
+/// Unlike [[emela.driver.Input.resolve]], any path in the project is accepted, not only the
+/// project directory and the source and test roots, and no dependency is resolved, so nothing is
+/// fetched.
+pub fn enclosing_project_target(path: str) -> Option<Target> needs { FileSystem } fails { Diagnostic } {
+    let not_found = Diagnostic.error("`$path` not found").with_code(emela.driver.code.PATH_NOT_FOUND)
+    let absolute = FileSystem.absolute(path) catch {
+        IoError { .. } => fail not_found
+    }
+    if !FileSystem.is_file(absolute) && !FileSystem.is_dir(absolute) {
+        fail not_found
+    }
+    let project: Option<str> = .None
+    for dir in project_ancestors(absolute) {
+        if FileSystem.is_file(emela.resolve.path.join(dir, PROJECT_FILE)) {
+            project = .Some(dir.clone())
+            break
+        }
+    }
+    let .Some(project) = project else {
+        return .None
+    }
+    let manifest = emela.resolve.path.join(project, PROJECT_FILE)
+    let text = FileSystem.read_to_string(manifest) catch {
+        IoError { .. } => return .Some(Target.default())
+    }
+    let target = target_in(text, manifest)?
+    .Some(target ?? Target.default())
+}
+
+priv fn project_quoted(names: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for n in names {
+        parts.push("`$n`")
+    }
+    std.text.join(parts, ", ")
+}

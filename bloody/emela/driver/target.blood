@@ -1,0 +1,66 @@
+/// Build targets (spec chapter 16). The default target of a project (`[build].target` in
+/// `Pome.toml`) is read with the project.
+namespace emela.driver
+
+/// What build, run and test compile to.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    /// JS run on the JS host (Tier 1).
+    Js
+    /// An executable for the machine that builds, made by emitting C and compiling it with the C
+    /// compiler of that machine (Tier 2, `[target.native]`).
+    Native
+    /// WebAssembly (WASI) run with `wasmtime` (Tier 1).
+    Wasm
+}
+
+/// The Rust `Default`: [[emela.driver.Target.Js]].
+pub fn Target.default() -> Target {
+    .Js
+}
+
+/// The names `--target` and `[build].target` accept. `c`, the name of the native target before
+/// 0.28, is an unknown target since 0.29 (`[target.native]`).
+pub fn Target.names() -> Vec<str> {
+    ["js", "native", "wasm"]
+}
+
+/// The target that `name` names.
+pub fn Target.parse(name: str) -> Option<Target> {
+    match name {
+        "js" => .Some(.Js)
+        "native" => .Some(.Native)
+        "wasm" => .Some(.Wasm)
+        _ => .None
+    }
+}
+
+/// The name used by the CLI and `[build].target` (also the Rust `Display`).
+pub fn Target.name(t: Target) -> str {
+    match t {
+        .Js => "js"
+        .Native => "native"
+        .Wasm => "wasm"
+    }
+}
+
+/// The language of the code that the target links with: the first argument of the `@external`
+/// and `@export` that take effect on it (`[ext.decl]`).
+pub fn Target.language(t: Target) -> str {
+    match t {
+        .Js => "js"
+        .Native => "c"
+        .Wasm => "wasm"
+    }
+}
+
+/// The target whose language is `language` ([[emela.driver.Target.language]]).
+pub fn Target.of_language(language: str) -> Option<Target> {
+    let all: Vec<Target> = [.Js, .Native, .Wasm]
+    for t in all {
+        if t.language() == language {
+            return .Some(t)
+        }
+    }
+    .None
+}

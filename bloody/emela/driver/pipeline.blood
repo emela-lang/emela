@@ -1,0 +1,486 @@
+/// The pipeline: collects modules, has the [[emela.driver.Frontend]] parse them, and checks the
+/// import graph.
+///
+/// Parsing, type checking and emission (JS or C) are plugged in through the trait
+/// [[emela.driver.Frontend]] and the service [[emela.driver.Backend]].
+///
+/// The Rust `Backend<P>` trait is a service here: Blood traits are pure, and emitting writes and
+/// reads files (the host files of `@external`) and runs tools (cc). Every backend takes the
+/// lowered program ([[emela.core.Module]]); the Rust code never instantiates `Backend<P>` with
+/// another program.
+namespace emela.driver
+
+/// A virtual directory holding the bundled core sources. Diagnostics show paths like
+/// `<core>/list.emel`.
+pub const CORE_DIR: str = "<core>"
+
+/// Core sources bundled with the compiler (module name and contents), passed through the
+/// frontend's `core_sources`.
+@derive(Eq, Show)
+pub struct CoreSource {
+    /// The module name (`List`, `Prelude`), as given by `emela_core::core_sources()`.
+    pub module: str
+    pub text: str
+}
+
+/// All of `emela_core::core_sources()` (the Prelude and core modules).
+pub fn CoreSource.bundled() -> Vec<CoreSource> {
+    let out: Vec<CoreSource> = []
+    for pair in pending_core_sources() {
+        out.push(CoreSource { module: pair.0.clone(), text: pair.1.clone() })
+    }
+    out
+}
+
+/// The virtual path in the source table: `<core>/list.emel` for `List`, `<core>/int64.emel` for
+/// `Int64`, and `<core>/std/console.emel` for `Std.Console` (module name segments become
+/// directories).
+pub fn CoreSource.path(s: CoreSource) -> str {
+    "$CORE_DIR/${module_path(s.module)}"
+}
+
+/// The path of the copy of a bundled module's source, relative to the directory of copies
+/// (`[lsp.bundled-source]`): `core/list.emel` for `List`, `core/prelude.emel` for the Prelude,
+/// `std/console.emel` for `Std.Console` and `std/dynamic/number.emel` for `Std.Dynamic.Number`.
+/// These are the paths of the sources under `lib/` in `emela-core`.
+pub fn bundled_path(module: str) -> str {
+    let is_std = module.starts_with("Std.")
+    let lib = if is_std { "std" } else { "core" }
+    let rest: str = if is_std { module[4..].clone() } else { module.clone() }
+    "$lib/${module_path(rest)}"
+}
+
+/// One directory per segment of a module name and the file of the last one, each in lowercase
+/// with `_` before an inner capital that follows a letter in lowercase or a digit (`FileSystem` is
+/// `file_system`, and `UInt8` is `uint8`, the file of `[api.uint8]`). The Rust
+/// `push_module_path`, giving the relative path.
+priv fn module_path(module: str) -> str {
+    let segments = module.split(".")
+    let parts: Vec<str> = []
+    for i in 0..segments.len() {
+        let segment = segments[i]
+        let file = std.bytes.Bytes.new()
+        let previous: Option<u8> = .None
+        for k in 0..segment.len() {
+            let c = segment.byte(k)
+            let upper = c >= 'A' && c <= 'Z'
+            if upper && previous is .Some(p) && !(p >= 'A' && p <= 'Z') {
+                file.push_byte('_')
+            }
+            file.push_byte(std.text.ascii_lower(c))
+            previous = .Some(c)
+        }
+        if i + 1 == segments.len() {
+            file.push_str(".emel")
+        }
+        parts.push(file.to_str() ?? "")
+    }
+    std.text.join(parts, "/")
+}
+
+/// The parts of the parse result the pipeline uses. The syntax tree stays in the frontend.
+pub struct Parsed {
+    pub imports: Vec<emela.resolve.Import>
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// The type checking result. The program may be returned despite errors, as long as it can
+/// continue.
+pub struct Checked<P> {
+    pub program: Option<P>
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// The plug-in point for the parser and type checker. `P` is the type-checked program, passed to
+/// the backend (the Rust associated type `Program`; each frontend implements the trait for one
+/// `P`).
+///
+/// The IDE queries of the Rust trait (hover, completion, ...) are free functions over the
+/// program.
+pub trait Frontend<P> {
+    /// Lexes and parses one module, returning both lexer and parser diagnostics (the pipeline does
+    /// no lexing itself). Keeps the tree in `s` for `check`.
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed;
+
+    /// Called once after all read modules are parsed and imports checked. `order` is the
+    /// dependency order of the read modules only. Not called if imports are cyclic, since there
+    /// is no dependency order.
+    fn check(mut s: Self, analysis: Analysis, order: [emela.resolve.ModuleId]) -> Checked<P>;
+
+    /// Core sources bundled with the compiler. The pipeline adds them to the module table and,
+    /// like source modules, always reads them (even for a single file) and passes them to
+    /// `parse`.
+    fn core_sources(s: Self) -> Vec<CoreSource>;
+
+    /// Whether the entry module had a fn named `main` in the last `check` (spec 8.3). `emela run`
+    /// uses it for E2009. `.None` for frontends that cannot tell and when there is no entry (`run`
+    /// then proceeds without checking).
+    fn has_entry_main(s: Self) -> Option<bool>;
+
+    /// Whether the program is an HTTP service in the last `check` (`[lib.http-service]`).
+    /// `emela run` does not ask it for `main` (E2009).
+    fn is_http_service(s: Self) -> bool;
+}
+
+/// A lexer-only frontend: returns only lexer diagnostics, no imports, and no type checking.
+@derive(Copy)
+pub struct LexOnly {}
+
+impl Frontend<()> for LexOnly {
+    fn parse(mut s: Self, module: emela.resolve.ModuleId, file: FileId, source: SourceFile) -> Parsed {
+        let text: str = source.text().to_owned()
+        let lexed = emela.syntax.lex(text)
+        let diagnostics: Vec<Diagnostic> = []
+        for d in lexed.diagnostics {
+            diagnostics.push(Diagnostic.from_syntax(file, d))
+        }
+        Parsed { imports: [], diagnostics }
+    }
+
+    fn check(mut s: Self, analysis: Analysis, order: [emela.resolve.ModuleId]) -> Checked<()> {
+        Checked { program: .Some(()), diagnostics: [] }
+    }
+
+    fn core_sources(s: Self) -> Vec<CoreSource> {
+        []
+    }
+
+    fn has_entry_main(s: Self) -> Option<bool> {
+        .None
+    }
+
+    fn is_http_service(s: Self) -> bool {
+        false
+    }
+}
+
+/// What [[emela.driver.check]] leaves: the analysis and the program, if the frontend returned one
+/// (the Rust pair).
+pub struct Analyzed<P> {
+    pub analysis: Analysis
+    pub program: Option<P>
+}
+
+/// The `emela check` stage: collects modules, lexes and parses them, checks imports, and type
+/// checks.
+///
+/// The module table is always complete. A project reads and analyzes every module; a single file
+/// only those reachable from the entry through imports.
+pub fn check<F: Frontend<P>, P>(input: Input, mut frontend: F) -> Analyzed<P> needs { FileSystem } {
+    let analysis = Analysis.default()
+    analysis.library_only = input.library_only
+    analysis.sources.set_base(input.base)
+    analysis.host_roots = host_roots(input)
+    let collected = if input.single_file {
+        provide { FileSystem.Shallow } {
+            emela.resolve.collect_modules(input.root)
+        }
+    } else {
+        provide { FileSystem.Listing } {
+            emela.resolve.collect_modules(input.root)
+        }
+    }
+    analysis.modules = collected.map
+    let resolve_diagnostics = collected.diagnostics
+    if input.tests is .Some(tests) {
+        let more = provide { FileSystem.Listing } {
+            analysis.modules.add_test_root(tests)
+        }
+        resolve_diagnostics.append_move(move more)
+    }
+    // Bundled core sources. A source module with the same name is hidden, and a reserved name
+    // diagnostic is reported.
+    let core_texts: Map<emela.resolve.ModuleId, str> = Map.new()
+    for source in frontend.core_sources() {
+        let name = emela.resolve.ModuleName.parse(source.module)
+        let added = analysis.modules.add_core(name, source.path())
+        if added.shadowed is .Some(d) {
+            resolve_diagnostics.push(d.clone())
+        }
+        core_texts.insert(added.id, source.text.clone())
+    }
+    // A single file has no `Pome.toml`; only the flags enable features for it (`[cmd.build]`).
+    let manifest = emela.resolve.path.join(input.base, PROJECT_FILE)
+    let manifest_text: Option<str> = if input.single_file {
+        .None
+    } else {
+        (try FileSystem.read_to_string(manifest)).ok()
+    }
+    let manifest_arg: Option<(str, str)> = match manifest_text {
+        .Some(text) => .Some((text.clone(), manifest.clone()))
+        .None => .None
+    }
+    let features = project_features(manifest_arg, input.experimental, mut analysis.sources)
+    analysis.set_experimental(features.features)
+    analysis.diagnostics.append_move(move features.diagnostics)
+    if !input.single_file {
+        let added = provide { FileSystem.Listing } {
+            add_dependencies(mut analysis.modules, input.dependencies)
+        }
+        for d in added.resolve {
+            resolve_diagnostics.push(d.clone())
+        }
+        analysis.diagnostics.append_move(move added.diagnostics)
+        let by_pome: Map<str, Features> = Map.new()
+        for pome in input.dependencies.pomes {
+            by_pome.insert(pome.name.clone(), pome.experimental.clone())
+        }
+        analysis.set_dependency_experimental(by_pome)
+        if manifest_text is .Some(text) {
+            if check_license(text, manifest, mut analysis.sources) is .Some(d) {
+                analysis.diagnostics.push(d)
+            }
+        }
+    }
+    // Name resolution hides what an experimental feature declares in the core from the modules
+    // that do not enable it (`[intro.experimental]`).
+    for id in analysis.modules.ids() {
+        let names: Vec<str> = analysis.experimental(id).names()
+        analysis.modules.set_features(id, names)
+    }
+    if input.entry is .Some(entry) {
+        for id in analysis.modules.ids() {
+            if same_path(analysis.modules.file(id), entry) {
+                analysis.entry = .Some(id)
+                break
+            }
+        }
+    }
+
+    // The work list. For a single file it starts at the entry and grows as imports are found.
+    let work: Vec<emela.resolve.ModuleId> = []
+    if input.single_file {
+        if analysis.entry is .Some(e) {
+            work.push(e)
+        }
+        for id in analysis.modules.ids() {
+            if analysis.modules.is_core(id) {
+                work.push(id)
+            }
+        }
+    } else {
+        work = analysis.modules.ids()
+    }
+    let queued: Set<emela.resolve.ModuleId> = Set.new()
+    for id in work {
+        queued.insert(id)
+    }
+    let imports: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>> = emela.resolve.ArenaMap.new()
+    // Diagnostics are ordered by module, not by reading order.
+    let file_diagnostics: Map<emela.resolve.ModuleId, Vec<Diagnostic>> = Map.new()
+    while (try work.pop()).ok() is .Some(module) {
+        let path: str = analysis.modules.file(module)
+        let read: Result<str, IoError> = match core_texts.remove(module) {
+            .Some(text) => .Ok(text)
+            .None => try FileSystem.read_to_string(path)
+        }
+        let text: str = match read {
+            .Ok(text) => text
+            .Err(err) => {
+                file_diagnostics.insert(module, [Diagnostic.error("cannot read file: ${err.message}").with_code(emela.driver.code.CANNOT_READ).at(.Path(path.clone()))])
+                continue
+            }
+        }
+        let file = analysis.sources.add(path, text)
+        analysis.files.insert(module, file)
+        let parsed = frontend.parse(module, file, analysis.sources.file(file))
+        file_diagnostics.insert(module, parsed.diagnostics.clone())
+        if input.single_file {
+            for import in parsed.imports {
+                if analysis.modules.lookup(import.path) is .Some(target) && !queued.contains(target) {
+                    queued.insert(target)
+                    work.push(target)
+                }
+            }
+        }
+        imports.insert(module, parsed.imports.clone())
+    }
+
+    // Name resolution diagnostics are converted after files are in the table, so they can point
+    // by ID. For a single file, only those about reached modules are reported.
+    for d in resolve_diagnostics {
+        if !input.single_file || concerns_reached(d, input, analysis, queued) {
+            analysis.diagnostics.push(Diagnostic.from_resolve(d, analysis.sources))
+        }
+    }
+    for module in analysis.modules.ids() {
+        if file_diagnostics.remove(module) is .Some(ds) {
+            analysis.diagnostics.append_move(move ds)
+        }
+    }
+
+    if analysis.entry.is_none() && input.entry is .Some(entry) {
+        if input.tests.is_none() && path_starts_with(entry, emela.resolve.path.join(input.base, TEST_DIR)) {
+            analysis.diagnostics.push(Diagnostic.error("`${analysis.sources.display_path(entry)}` is under the test root, which only check and test read").with_code(emela.driver.code.OUTSIDE_SOURCE_ROOT).at(.Path(entry.clone())))
+        } else {
+            // Not a module (a bad name, ...). The resolver has already reported why.
+            analysis.diagnostics.push(Diagnostic.error("the entry `${analysis.sources.display_path(entry)}` is not a module").with_code(emela.driver.code.ENTRY_NOT_MODULE).at(.Path(entry.clone())))
+        }
+    }
+
+    let built = emela.resolve.build_import_graph(analysis.modules, imports)
+    analysis.graph = built.graph
+    for d in built.diagnostics {
+        analysis.diagnostics.push(Diagnostic.from_resolve(d, analysis.sources))
+    }
+
+    let .Some(full_order) = analysis.graph.order() else {
+        return Analyzed { analysis, program: .None }
+    }
+    let order: Vec<emela.resolve.ModuleId> = []
+    for id in full_order {
+        if analysis.files.contains(id) {
+            order.push(id)
+        }
+    }
+    let checked = frontend.check(analysis, order)
+    analysis.diagnostics.append_move(move checked.diagnostics)
+    Analyzed { analysis, program: checked.program }
+}
+
+/// For a single file, whether a name resolution diagnostic concerns the entry or a reached module.
+/// Name errors only count for the entry file, and duplicates only when that module name was
+/// reached.
+priv fn concerns_reached(diagnostic: emela.resolve.Diagnostic, input: Input, analysis: Analysis, reached: Set<emela.resolve.ModuleId>) -> bool {
+    if diagnostic.kind is .DuplicateModule { name, .. } {
+        if analysis.modules.lookup(name) is .Some(id) && reached.contains(id) {
+            return true
+        }
+    }
+    if input.entry is .Some(entry) && same_path(diagnostic.file, entry) {
+        return true
+    }
+    analysis.sources.file_id(diagnostic.file).is_some()
+}
+
+/// Treats `./src/main.emel` and `src/main.emel` as the same.
+pub fn same_path(a: str, b: str) -> bool {
+    let ca = same_path_normal(a)
+    let cb = same_path_normal(b)
+    ca == cb
+}
+
+priv fn same_path_normal(p: str) -> Vec<emela.resolve.path.Component> {
+    let out: Vec<emela.resolve.path.Component> = []
+    for c in emela.resolve.path.components(p) {
+        if !(c is .CurDir) {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+/// How the built program runs.
+@derive(Copy, Eq, Show)
+pub enum Runner {
+    /// Generated output that requires a separate toolchain and runner.
+    BuildOnly
+    /// A `.mjs` entry run on the JS host.
+    Node
+    /// A native executable.
+    Native
+    /// A `.wasm` component run with `wasmtime` (WASI 0.3).
+    Wasmtime
+}
+
+/// The plug-in point for the output stage (JS, or C later). Called only when there are no errors.
+///
+/// The service and its output ([[emela.driver.BuildOutput]]) are shared by every target, so their
+/// names do not say JS. What only JS uses keeps the JS name ([[emela.driver.Backend.Js]],
+/// [[emela.driver.JS_ENTRY_FILE]], [[emela.driver.Backend.NoJs]]).
+pub service Backend {
+    fn emit(module: emela.core.Module, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>>;
+
+    /// Called after the output is written under `out_dir`, with the path of its entry. Returns the
+    /// path of what runs: the entry itself for JS, the executable cc made for C.
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>>;
+
+    /// How what `finish` returned runs.
+    fn runner() -> Runner;
+}
+
+/// Reports, as a diagnostic, that JS emission is unavailable (the Rust `NoJsBackend`).
+pub layer Backend.NoJs: Backend {
+    fn emit(module: emela.core.Module, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        .Err([Diagnostic.error("JS output is not implemented yet")])
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        .Ok(entry.clone())
+    }
+
+    fn runner() -> Runner {
+        .Node
+    }
+}
+
+/// What [[emela.driver.build]] leaves: the analysis and the path of the written entry (the Rust
+/// pair).
+pub struct Built {
+    pub analysis: Analysis
+    pub entry: Option<str>
+}
+
+/// The `emela build` stage: emits output if checks pass and writes it to `out_dir`. Returns the
+/// path of the written entry. Output is produced even without main in the entry (spec 8.3),
+/// except for library-only directory inputs: those are only checked, with no backend calls or
+/// output.
+pub fn build<F: Frontend<emela.core.Module>>(input: Input, mut frontend: F, out_dir: str) -> Built needs { FileSystem, Backend, std.sys.Fs } {
+    build_with(input, mut frontend, out_dir, false)
+}
+
+/// With `require_main`, a missing main in the entry is E2009 and nothing is emitted (`emela run`,
+/// spec 8.3).
+pub fn build_with<F: Frontend<emela.core.Module>>(input: Input, mut frontend: F, out_dir: str, require_main: bool) -> Built needs { FileSystem, Backend, std.sys.Fs } {
+    let checked: Analyzed<emela.core.Module> = check(input, mut frontend)
+    let analysis = checked.analysis
+    if input.entry.is_none() {
+        analysis.diagnostics.push(Diagnostic.error("the entry `${analysis.sources.display_path(emela.resolve.path.join(input.root, ENTRY_FILE))}` does not exist").with_code(emela.driver.code.ENTRY_NOT_FOUND))
+    }
+    if analysis.has_errors() {
+        return Built { analysis, entry: .None }
+    }
+    // Not reported if there are other errors: a syntax error may just have hidden main.
+    if require_main && (input.library_only || (frontend.has_entry_main() == .Some(false) && !frontend.is_http_service())) {
+        if input.entry is .Some(entry) {
+            analysis.diagnostics.push(Diagnostic.error("entry `${analysis.sources.display_path(entry)}` has no `main` function").with_code(emela.driver.code.ENTRY_WITHOUT_MAIN).at(.Path(entry.clone())))
+            return Built { analysis, entry: .None }
+        }
+    }
+    if input.library_only {
+        // A library-only build is a successful check, not an executable or a library artifact. In
+        // particular, do not emit output, invoke cc, or require a lowered program.
+        return Built { analysis, entry: .None }
+    }
+    let .Some(program) = checked.program else {
+        // No errors but no program is a frontend bug.
+        analysis.diagnostics.push(Diagnostic.error("internal error: the type checker returned no program"))
+        return Built { analysis, entry: .None }
+    }
+    let output = match Backend.emit(program, analysis) {
+        .Ok(output) => output
+        .Err(ds) => {
+            analysis.diagnostics.append_move(move ds)
+            return Built { analysis, entry: .None }
+        }
+    }
+    let written = write_output(out_dir, output) catch {
+        d => {
+            analysis.diagnostics.push(d)
+            return Built { analysis, entry: .None }
+        }
+    }
+    let entry = match Backend.finish(out_dir, written) {
+        .Ok(entry) => entry
+        .Err(ds) => {
+            analysis.diagnostics.append_move(move ds)
+            return Built { analysis, entry: .None }
+        }
+    }
+    Built { analysis, entry: .Some(entry) }
+}
+
+/// The diagnostic of `run` or `test` on a backend that only builds output.
+pub fn build_only_diagnostic(command: str) -> Diagnostic {
+    Diagnostic.error("`$command` is not available for a backend that only builds output").with_note("help: build the output and run it with the backend's toolchain and runner")
+}

@@ -1,0 +1,341 @@
+/// The source table: file IDs, paths, text, and line/column conversion.
+///
+/// File reading goes through the service [[emela.driver.FileSystem]] (the Rust `&dyn FileSystem`):
+/// [[emela.driver.FileSystem.Os]] reads the real file system, [[emela.driver.FileSystem.Memory]]
+/// in-memory files ([[emela.driver.MemoryFiles]], for tests and unsaved LSP buffers).
+namespace emela.driver
+
+/// Assigned in insertion order.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct FileId {
+    priv raw: u32
+}
+
+pub fn FileId.index(id: FileId) -> u32 {
+    id.raw
+}
+
+pub fn FileId.from_index(raw: u32) -> FileId {
+    FileId { raw }
+}
+
+pub struct SourceFile {
+    priv path: str
+    priv text: str
+    priv line_index: line_index.LineIndex
+}
+
+pub fn SourceFile.path(f: SourceFile) -> view str {
+    f.path
+}
+
+pub fn SourceFile.text(f: SourceFile) -> view str {
+    f.text
+}
+
+pub fn SourceFile.line_index(f: SourceFile) -> view line_index.LineIndex {
+    f.line_index
+}
+
+/// Converts a byte offset to a line and column (both 0-based; the column counts UTF-8 bytes).
+pub fn SourceFile.line_col(f: SourceFile, offset: u32) -> line_index.LineCol {
+    f.line_index.line_col(offset)
+}
+
+pub struct SourceDb {
+    priv files: Vec<SourceFile>
+    priv by_path: Map<str, FileId>
+    /// The base for paths shown in diagnostics (the project directory).
+    priv base: Option<str>
+}
+
+pub fn SourceDb.new() -> SourceDb {
+    SourceDb { files: [], by_path: Map.new(), base: .None }
+}
+
+/// If the path is already present, replaces its text and returns the same ID.
+pub fn SourceDb.add(mut db: SourceDb, path: str, text: str) -> FileId {
+    let index = line_index.LineIndex.new(text)
+    if db.by_path.lookup(path) is .Some(id) {
+        let file = db.files[id.raw.to_u64()]
+        db.files[id.raw.to_u64()] = SourceFile { path: file.path.clone(), text: text.clone(), line_index: index }
+        return id
+    }
+    let id = FileId { raw: db.files.len().to_u32() }
+    db.by_path.insert(path.clone(), id)
+    db.files.push(SourceFile { path: path.clone(), text: text.clone(), line_index: index })
+    id
+}
+
+/// Sets the base for paths shown in diagnostics.
+pub fn SourceDb.set_base(mut db: SourceDb, base: str) {
+    db.base = .Some(base.clone())
+}
+
+/// The base for paths shown in diagnostics, if set.
+pub fn SourceDb.base(db: SourceDb) -> Option<str> {
+    db.base.clone()
+}
+
+/// Relative to the base if under it, with `/` between its components on every OS
+/// ([[emela.resolve.shown_path]]); otherwise unchanged.
+pub fn SourceDb.display_path(db: SourceDb, path: str) -> str {
+    let shown: str = match db.base {
+        .Some(base) => match emela.resolve.path.strip_prefix(path, base) {
+            .Some(relative) => if relative.is_empty() { path.clone() } else { relative }
+            .None => path.clone()
+        }
+        .None => path.clone()
+    }
+    emela.resolve.shown_path(shown)
+}
+
+pub fn SourceDb.file_id(db: SourceDb, path: str) -> Option<FileId> {
+    db.by_path.lookup(path)
+}
+
+pub fn SourceDb.len(db: SourceDb) -> u64 {
+    db.files.len()
+}
+
+pub fn SourceDb.is_empty(db: SourceDb) -> bool {
+    db.files.is_empty()
+}
+
+/// The file with this ID (the Rust `db[id]`).
+pub fn SourceDb.file(db: SourceDb, id: FileId) -> view SourceFile {
+    db.files[id.raw.to_u64()]
+}
+
+/// The IDs of every file, in insertion order (the Rust `iter()`, with [[emela.driver.SourceDb.file]]).
+pub fn SourceDb.ids(db: SourceDb) -> Vec<FileId> {
+    let out: Vec<FileId> = []
+    for i in 0..db.files.len() {
+        out.push(FileId { raw: i.to_u32() })
+    }
+    out
+}
+
+/// The text of a failed file operation, as Rust's `io::Error` displays it.
+@derive(Eq, Show)
+pub struct IoError {
+    pub message: str
+}
+
+/// A directory listing (the resolver's [[emela.resolve.SourceFs]]) plus file reading and kind
+/// checks (the Rust trait `FileSystem: SourceFs`).
+pub service FileSystem {
+    /// The entries directly under `dir`, in any order.
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError };
+    /// Makes the path absolute; an error if it does not exist.
+    fn absolute(path: str) -> str fails { IoError };
+    fn read_to_string(path: str) -> str fails { IoError };
+    fn is_file(path: str) -> bool;
+    fn is_dir(path: str) -> bool;
+}
+
+/// The real file system (Rust's `OsFs`). `absolute` resolves symlinks, as `canonicalize` does.
+pub layer FileSystem.Os: FileSystem needs { std.sys.Fs } {
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+        provide { emela.resolve.SourceFs.Os } {
+            emela.resolve.SourceFs.read_dir(dir)?
+        }
+    }
+
+    fn absolute(path: str) -> str fails { IoError } {
+        os_absolute(path)?
+    }
+
+    fn read_to_string(path: str) -> str fails { IoError } {
+        os_read_to_string(path)?
+    }
+
+    fn is_file(path: str) -> bool {
+        os_kind(path) is .Some(.File)
+    }
+
+    fn is_dir(path: str) -> bool {
+        os_kind(path) is .Some(.Dir)
+    }
+}
+
+/// In-memory files ([[emela.driver.MemoryFiles]]).
+pub layer FileSystem.Memory(move files: MemoryFiles): FileSystem {
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+        files.read_dir(dir)?
+    }
+
+    fn absolute(path: str) -> str fails { IoError } {
+        files.absolute(path)?
+    }
+
+    fn read_to_string(path: str) -> str fails { IoError } {
+        files.read_to_string(path)?
+    }
+
+    fn is_file(path: str) -> bool {
+        files.is_file(path)
+    }
+
+    fn is_dir(path: str) -> bool {
+        files.is_dir(path)
+    }
+}
+
+/// The resolver's directory listing over [[emela.driver.FileSystem]], so that module collection
+/// reads the same files as the driver.
+pub layer FileSystem.Listing: emela.resolve.SourceFs needs { FileSystem } {
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+        FileSystem.read_dir(dir)?
+    }
+}
+
+/// The listing for a single file (the Rust `Shallow`): only files directly under the root, never
+/// subdirectories. Filtering the listing keeps [[emela.resolve.collect_modules]] unchanged for
+/// single files.
+pub layer FileSystem.Shallow: emela.resolve.SourceFs needs { FileSystem } {
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+        let entries = FileSystem.read_dir(dir)?
+        entries.retain { e => !e.is_dir }
+        entries
+    }
+}
+
+priv fn os_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let .Some(resolved) = (try std.path.resolve(path)).ok() else {
+        return .None
+    }
+    match (try std.sys.Fs.stat(resolved)).ok() {
+        .Some(s) => .Some(s.kind)
+        .None => .None
+    }
+}
+
+priv fn os_absolute(path: str) -> str needs { std.sys.Fs } fails { IoError } {
+    std.path.resolve(path) catch {
+        std.sys.IoError { kind, .. } => fail IoError { message: io_message(kind) }
+    }
+}
+
+priv fn os_read_to_string(path: str) -> str needs { std.sys.Fs } fails { IoError } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail IoError { message: io_message(kind) }
+        std.Malformed { .. } => fail IoError { message: "stream did not contain valid UTF-8" }
+    }
+}
+
+/// What Rust's `io::Error` displays for an OS error of this kind (`strerror` and the code, as on
+/// macOS).
+pub fn io_message(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        .Exists => "File exists (os error 17)"
+        .NotDir => "Not a directory (os error 20)"
+        .IsDir => "Is a directory (os error 21)"
+        .Invalid => "Invalid argument (os error 22)"
+        .NotEmpty => "Directory not empty (os error 66)"
+        .TimedOut => "Operation timed out (os error 60)"
+        .BrokenPipe => "Broken pipe (os error 32)"
+        .WouldBlock => "Resource temporarily unavailable (os error 35)"
+        .UnexpectedEof => "failed to fill whole buffer"
+        .Other { code } => "os error $code"
+    }
+}
+
+/// In-memory files, built from path and text pairs.
+///
+/// Rooted at `/`. Relative paths are taken from `/`, and `.` and `..` segments are collapsed
+/// textually (`./src/main.emel` is the same as `/src/main.emel`). The paths are kept in Rust's
+/// `BTreeMap<PathBuf, _>` order (component by component).
+pub struct MemoryFiles {
+    priv paths: Vec<str>
+    priv texts: Map<str, str>
+}
+
+pub fn MemoryFiles.new(files: Vec<(str, str)>) -> MemoryFiles {
+    let texts: Map<str, str> = Map.new()
+    let paths: Vec<str> = []
+    for f in files {
+        let path = memory_clean(f.0)
+        if !texts.contains(path) {
+            paths.push(path.clone())
+        }
+        texts.insert(path, f.1.clone())
+    }
+    paths.sort_by { a, b => emela.resolve.path.compare(a, b) }
+    MemoryFiles { paths, texts }
+}
+
+/// Makes the path absolute from `/` and collapses `.` and `..`.
+priv fn memory_clean(path: str) -> str {
+    let parts: Vec<str> = []
+    for c in emela.resolve.path.components(path) {
+        match c {
+            .Normal(name) => parts.push(name.clone())
+            .ParentDir => {
+                let _ = try parts.pop()
+            }
+            _ => {}
+        }
+    }
+    "/${std.text.join(parts, "/")}"
+}
+
+/// Whether `file` is under `dir` (component-wise, `dir` itself included).
+priv fn memory_starts_with(file: str, dir: str) -> bool {
+    emela.resolve.path.strip_prefix(file, dir).is_some()
+}
+
+pub fn MemoryFiles.read_dir(fs: MemoryFiles, dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+    let dir = memory_clean(dir)
+    let entries: Vec<emela.resolve.DirEntry> = []
+    for file in fs.paths {
+        let .Some(rest) = emela.resolve.path.strip_prefix(file, dir) else {
+            continue
+        }
+        let components = emela.resolve.path.components(rest)
+        let .Some(first) = components.get_view(0) else {
+            continue
+        }
+        let entry = emela.resolve.DirEntry { name: emela.resolve.path.component_text(first), is_dir: components.len() > 1 }
+        // Paths sort segment by segment, so a directory's entries are adjacent.
+        if entries.is_empty() || entries[entries.len() - 1] != entry {
+            entries.push(entry)
+        }
+    }
+    if entries.is_empty() {
+        fail emela.resolve.SourceFsError { message: "`$dir` not found" }
+    }
+    entries
+}
+
+pub fn MemoryFiles.absolute(fs: MemoryFiles, path: str) -> str fails { IoError } {
+    let path = memory_clean(path)
+    if fs.is_file(path) || fs.is_dir(path) {
+        path
+    } else {
+        fail IoError { message: "`$path` not found" }
+    }
+}
+
+pub fn MemoryFiles.read_to_string(fs: MemoryFiles, path: str) -> str fails { IoError } {
+    match fs.texts.lookup(memory_clean(path)) {
+        .Some(text) => text
+        .None => fail IoError { message: "`$path` not found" }
+    }
+}
+
+pub fn MemoryFiles.is_file(fs: MemoryFiles, path: str) -> bool {
+    fs.texts.contains(memory_clean(path))
+}
+
+pub fn MemoryFiles.is_dir(fs: MemoryFiles, path: str) -> bool {
+    let path = memory_clean(path)
+    for file in fs.paths {
+        if file != path && memory_starts_with(file, path) {
+            return true
+        }
+    }
+    false
+}

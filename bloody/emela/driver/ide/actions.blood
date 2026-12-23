@@ -1,0 +1,11 @@
+/// Code actions (LSP). Only the part `emela check` needs is ported so far: the diagnostics of
+/// incomplete impls (E3301), which the Rust `Typecheck::check` takes from here.
+namespace emela.driver
+
+// pending: the port of `incomplete_impl_diagnostics` (stub: no diagnostic).
+pub fn incomplete_impl_diagnostics(hir: emela.resolve.hir.Program, analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
+    let _ = hir.defs.len()
+    let _ = analysis.diagnostics.len()
+    let _ = parses.len()
+    []
+}

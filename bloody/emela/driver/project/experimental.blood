@@ -1,0 +1,62 @@
+/// Experimental features (spec `[intro.experimental]`): the features the compiler knows, which of
+/// them each Pome enables, and the warnings for the names it does not know (W2304) and for values
+/// that are not booleans (W2305).
+///
+/// A Pome enables a feature in the `[experimental]` table of its `Pome.toml` (`[module.pome]`);
+/// the commands add the flags `--experimental-<name>` for the Pome being built (`[cmd.build]`).
+/// The checker asks [[emela.driver.Analysis.experimental]] for the features of the Pome a module
+/// belongs to.
+namespace emela.driver
+
+/// The experimental features enabled for one Pome (a Rust `BTreeSet<String>`: sorted, each name
+/// once).
+@derive(Eq, Show)
+pub struct Features {
+    priv names: Vec<str>
+}
+
+pub fn Features.new(names: Vec<str>) -> Features {
+    let sorted: Vec<str> = []
+    for n in names {
+        if !sorted.contains(n) {
+            sorted.push(n.clone())
+        }
+    }
+    sorted.sort()
+    Features { names: sorted }
+}
+
+/// No feature (the Rust `Features::default()`).
+pub fn Features.default() -> Features {
+    Features { names: [] }
+}
+
+pub fn Features.is_enabled(f: Features, name: str) -> bool {
+    f.names.contains(name)
+}
+
+pub fn Features.is_empty(f: Features) -> bool {
+    f.names.is_empty()
+}
+
+/// The names, in order (the Rust `iter()`).
+pub fn Features.names(f: Features) -> Vec<str> {
+    f.names.clone()
+}
+
+/// The features of the Pome being built and the warnings about its `[experimental]` (the Rust
+/// pair of `project_features`).
+pub struct ProjectFeatures {
+    pub features: Features
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// The features of the Pome being built, from its `Pome.toml` (`manifest`: its text and path;
+/// `.None` in single-file mode) and the flags of the command, with W2304 and W2305. `Pome.toml` is
+/// added to `sources` only when a diagnostic points into it.
+// pending: the port of `project_features_in` (stub: the flags only, no warnings).
+pub fn project_features(manifest: Option<(str, str)>, flags: Vec<str>, mut sources: SourceDb) -> ProjectFeatures {
+    let _ = manifest
+    let _ = sources.len()
+    ProjectFeatures { features: Features.new(flags), diagnostics: [] }
+}

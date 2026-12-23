@@ -1,0 +1,38 @@
+/// The files `@external` points to, in the JS output (spec 12.1): copied under the output
+/// directory and imported by relative paths, so that the output works wherever it is moved.
+///
+/// ```text
+/// <out>/emela_project/<path under the source root>           the project's files
+/// <out>/emela_tests/<path under the test root>                the files of the test root
+/// <out>/emela_pomes/<source path>@<version>/<path under src>  a dependency's files
+/// ```
+///
+/// Every file under a source root other than `.emel` is copied, so that a host file may import
+/// its neighbours. A single file has no source root of its own (its directory may be anything), so
+/// only the files `@external` points to are copied.
+namespace emela.driver
+
+pub const PROJECT_DIR: str = "emela_project"
+pub const TESTS_DIR: str = "emela_tests"
+pub const POMES_DIR: str = "emela_pomes"
+
+/// A directory whose host files go to `out` in the output.
+@derive(Eq, Show)
+pub struct HostRoot {
+    pub src: str
+    /// Relative to the output directory, `/`-separated.
+    pub out: str
+    /// Copy every file under `src` other than `.emel`, not only the ones pointed to.
+    pub copy_all: bool
+}
+
+pub fn host_roots(input: Input) -> Vec<HostRoot> {
+    let roots: Vec<HostRoot> = [HostRoot { src: input.root.clone(), out: PROJECT_DIR, copy_all: !input.single_file }]
+    if input.tests is .Some(tests) {
+        roots.push(HostRoot { src: tests.clone(), out: TESTS_DIR, copy_all: true })
+    }
+    for pome in input.dependencies.pomes {
+        roots.push(HostRoot { src: emela.resolve.path.join(pome.dir, SOURCE_DIR), out: "$POMES_DIR/${pome.name}@${pome.version}", copy_all: true })
+    }
+    roots
+}

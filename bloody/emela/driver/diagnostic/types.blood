@@ -1,0 +1,31 @@
+/// The driver's wording of type checker diagnostics (`Diagnostic::from_type`).
+namespace emela.driver
+
+// pending: the port of `diagnostic/types.rs` moves here from `emela/types/oracle/render.blood`
+// (this converts that copy's result for now).
+pub fn Diagnostic.from_type(d: emela.types.Diagnostic, cons: emela.types.TyCons, files: emela.resolve.ArenaMap<emela.resolve.ModuleId, FileId>) -> Diagnostic {
+    let r = emela.types.oracle.from_type(d, cons)
+    let severity: Severity = match r.severity {
+        .Error => .Error
+        .Warning => .Warning
+    }
+    let out = Diagnostic.new(severity, r.message)
+    out.code = r.code.clone()
+    if r.span is .Some(s) {
+        if files.get(s.module) is .Some(file) {
+            out.location = .Some(.Span(Span.new(file, s.range)))
+        }
+    }
+    for l in r.labels {
+        if files.get(l.span.module) is .Some(file) {
+            out.labels.push(Label { span: Span.new(file, l.span.range), message: l.message.clone() })
+        }
+    }
+    for n in r.notes {
+        out.notes.push(n.clone())
+    }
+    if r.help is .Some(h) {
+        out.notes.push("$HELP_PREFIX$h")
+    }
+    out
+}

@@ -1,0 +1,17 @@
+/// The Pomes a project depends on, added to the module table under their root names (spec 4.7).
+namespace emela.driver
+
+/// The diagnostics of [[emela.driver.add_dependencies]]: the driver's own, and those of module
+/// collection in the dependencies (the Rust pair).
+pub struct AddedDependencies {
+    pub diagnostics: Vec<Diagnostic>
+    pub resolve: Vec<emela.resolve.Diagnostic>
+}
+
+/// Adds the modules of every dependency to `modules` (the Rust `dependencies::add`).
+// pending: the port of `dependencies::add` (stub: adds nothing).
+pub fn add_dependencies(mut modules: emela.resolve.ModuleMap, dependencies: Dependencies) -> AddedDependencies needs { emela.resolve.SourceFs } {
+    let _ = modules.len()
+    let _ = dependencies.pomes.len()
+    AddedDependencies { diagnostics: [], resolve: [] }
+}

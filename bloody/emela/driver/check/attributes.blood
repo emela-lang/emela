@@ -1,0 +1,10 @@
+/// `@key` and `@tag` (E3309, E3310).
+namespace emela.driver
+
+/// Placement and arguments of `@key` and `@tag` (E3310), and repeated keys and tags (E3309).
+// pending: the port of `check/attributes.rs` (stub: no diagnostic).
+pub fn check_key_tag(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
+    let _ = analysis.diagnostics.len()
+    let _ = parses.len()
+    []
+}

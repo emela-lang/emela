@@ -1,0 +1,23 @@
+namespace emela.driver.output_tests
+
+test "rejects_paths_outside" {
+    for path in ["../x.mjs", "/x.mjs", "a/../../x.mjs", ""] {
+        assert !emela.driver.is_plain_relative(path)
+    }
+    for path in ["x.mjs", "a/b.mjs", "./c.mjs"] {
+        assert emela.driver.is_plain_relative(path)
+    }
+}
+
+test "entry_must_be_written" {
+    provide { std.sys.Host } {
+        let output = emela.driver.BuildOutput { files: [emela.driver.OutputFile.of_text("lib.mjs", "")], entry: "main.mjs" }
+        let message = try {
+            let _ = emela.driver.write_output("/nonexistent", output)?
+            ""
+        } catch {
+            emela.driver.Diagnostic { message, .. } => message
+        }
+        assert message == "internal error: the JS backend did not output the entry `main.mjs`"
+    }
+}

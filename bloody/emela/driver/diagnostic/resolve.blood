@@ -1,0 +1,13 @@
+/// The driver's wording of name resolution diagnostics (`Diagnostic::from_resolve`).
+namespace emela.driver
+
+// pending: the port of `diagnostic/resolve.rs` (stub: the resolver's message without a code).
+pub fn Diagnostic.from_resolve(d: emela.resolve.Diagnostic, sources: SourceDb) -> Diagnostic {
+    let severity: Severity = if d.kind.is_warning() { .Warning } else { .Error }
+    let out = Diagnostic.new(severity, d.kind.message())
+    match (sources.file_id(d.file), d.range) {
+        (.Some(file), .Some(range)) => out.with_span(Span.new(file, range))
+        (.Some(file), .None) => out.at(.File(file))
+        _ => out.at(.Path(d.file.clone()))
+    }
+}

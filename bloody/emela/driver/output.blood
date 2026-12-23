@@ -1,0 +1,87 @@
+/// What a backend ([[emela.driver.Backend]]) outputs (JS or C), and writing it out. The files that
+/// `@external` points to are copied into the output by `output/host_files.blood`.
+namespace emela.driver
+
+/// `path` is relative to the output directory.
+@derive(Eq, Show)
+pub struct OutputFile {
+    pub path: str
+    /// The contents, as bytes (text for JS and C, the encoded module for WASM).
+    pub contents: Vec<u8>
+}
+
+pub fn OutputFile.new(path: str, contents: Vec<u8>) -> OutputFile {
+    OutputFile { path: path.clone(), contents: contents.clone() }
+}
+
+/// A file whose contents are text.
+pub fn OutputFile.of_text(path: str, text: str) -> OutputFile {
+    OutputFile { path: path.clone(), contents: std.bytes.of_str(text) }
+}
+
+/// The contents as text (JS and C output); empty if they are not valid UTF-8.
+pub fn OutputFile.text(f: OutputFile) -> str {
+    std.text.from_utf8_slice(f.contents) ?? ""
+}
+
+/// `entry` is one of `files`: the `.mjs` run on node for JS, `main.c` for C (see
+/// [[emela.driver.Backend]]'s `finish`).
+@derive(Eq, Show)
+pub struct BuildOutput {
+    pub files: Vec<OutputFile>
+    pub entry: str
+}
+
+/// Writes under `out_dir` and returns the entry's path. Earlier output is overwritten, not
+/// removed.
+pub fn write_output(out_dir: str, output: BuildOutput) -> str needs { std.sys.Fs } fails { Diagnostic } {
+    for file in output.files {
+        if !is_plain_relative(file.path) {
+            fail Diagnostic.error("internal error: the JS backend wrote `${file.path}` outside the output directory").with_code(emela.driver.code.INVALID_JS_OUTPUT)
+        }
+    }
+    let has_entry = for file in output.files {
+        if emela.resolve.path.same(file.path, output.entry) {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_entry {
+        fail Diagnostic.error("internal error: the JS backend did not output the entry `${output.entry}`").with_code(emela.driver.code.INVALID_JS_OUTPUT)
+    }
+    write_files(out_dir, output.files)?
+    emela.resolve.path.join(out_dir, output.entry)
+}
+
+/// Writes each file under `out_dir`, making directories as needed. Earlier output is overwritten,
+/// not removed. The paths must be plain relative paths.
+pub fn write_files(out_dir: str, files: [OutputFile]) needs { std.sys.Fs } fails { Diagnostic } {
+    for file in files {
+        let path = emela.resolve.path.join(out_dir, file.path)
+        try {
+            if (try std.path.parent(path)).ok() is .Some(dir) {
+                if !dir.is_empty() {
+                    std.sys.Fs.make_dir_all(dir)?
+                }
+            }
+            std.sys.Fs.write(path, file.contents.clone())?
+        } catch {
+            std.sys.IoError { kind, .. } => fail Diagnostic.error("cannot write output: ${io_message(kind)}").with_code(emela.driver.code.CANNOT_WRITE_OUTPUT).at(.Path(path.clone()))
+        }
+    }
+}
+
+/// A relative path with no `..` and not absolute.
+pub fn is_plain_relative(path: str) -> bool {
+    let cs = emela.resolve.path.components(path)
+    if cs.is_empty() {
+        return false
+    }
+    for c in cs {
+        if !(c is .Normal(_) | .CurDir) {
+            return false
+        }
+    }
+    true
+}

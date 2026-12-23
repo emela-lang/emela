@@ -1,0 +1,12 @@
+/// `[pome].license` of the project's `Pome.toml` (`[pome.manifest]`).
+namespace emela.driver
+
+/// W2306-style warning for a `[pome].license` that is not an SPDX expression (the Rust
+/// `license::check`).
+// pending: the port of `license::check` (stub: no diagnostic).
+pub fn check_license(text: str, path: str, mut sources: SourceDb) -> Option<Diagnostic> {
+    let _ = text
+    let _ = path
+    let _ = sources.len()
+    .None
+}

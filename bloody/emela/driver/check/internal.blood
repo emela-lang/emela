@@ -1,0 +1,18 @@
+/// `@internal` (E2205, E2206) and `@external` in dependencies.
+namespace emela.driver
+
+/// Placement of `@internal` (E2206) and references from outside core (E2205).
+// pending: the port of `check/internal.rs` (stub: no diagnostic).
+pub fn check_internal(analysis: Analysis, hir: emela.resolve.hir.Program, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
+    let _ = analysis.diagnostics.len()
+    let _ = hir.defs.len()
+    let _ = parses.len()
+    []
+}
+
+// pending: the port of `check/internal.rs` (stub: no diagnostic).
+pub fn check_external_in_dependencies(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
+    let _ = analysis.diagnostics.len()
+    let _ = parses.len()
+    []
+}
