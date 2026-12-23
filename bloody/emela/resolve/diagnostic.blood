@@ -1,0 +1,367 @@
+/// Name-resolution diagnostics. Resolution does not stop at the first one; all are collected and
+/// returned together.
+namespace emela.resolve
+
+/// A path as the compiler and tools show it: a relative path (a file in the project, relative to
+/// the project directory) has its components separated by `/` on every OS, so the output of a
+/// project is the same on Windows (#812). An absolute path keeps the separators of the OS.
+pub fn shown_path(path: str) -> str {
+    if emela.resolve.path.is_absolute(path) {
+        return path.clone()
+    }
+    let shown = ""
+    for c in emela.resolve.path.components(path) {
+        if !shown.is_empty() {
+            shown.push("/")
+        }
+        shown.push(emela.resolve.path.component_text(c))
+    }
+    shown
+}
+
+/// `range` is the range within `file`, when known.
+@derive(Eq)
+pub struct Diagnostic {
+    pub file: str
+    pub range: Option<cst.TextRange>
+    pub kind: DiagnosticKind
+}
+
+/// Why a position in the body of a loop expression is not a tail position (`[fn.loop]`), for the
+/// label of E3111.
+@derive(Eq)
+pub enum NotTail {
+    /// An operator is applied to the result (`+`, `!`).
+    Operator(str)
+    /// The result is an argument of another call, or the value piped into one.
+    Argument
+    /// The result is an initial value of another loop expression.
+    LoopInit
+    /// The result is bound by a binding.
+    Binding
+    /// A later statement of the block runs after it.
+    LaterStatement
+    /// The target of an `escape`, whose arms can run after it.
+    EscapeTarget
+    /// The body of an arm of an `escape`.
+    EscapeArm
+    /// The operand of postfix `!`, whose match runs after it (Experimental
+    /// `option-error-operators`).
+    Divert
+    /// The operand of postfix `?` (`?T?` when `named`), inside the target of the escape it stands
+    /// for (Experimental `option-error-operators`).
+    Rejoin { named: bool }
+    /// The body of a `with`, whose handlers' release runs after it.
+    WithBody
+    /// The body of an anonymous function.
+    Lambda
+    /// The body of a local fn.
+    LocalFn
+    /// The body of another loop expression, named.
+    Loop(str)
+    /// The result is used by the enclosing expression in any other way (a condition, a field
+    /// access, an element of a list).
+    Used
+}
+
+@derive(Eq)
+pub enum DiagnosticKind {
+    /// The file name (without extension) cannot be converted to a type name.
+    InvalidFileName { name: str, error: NameError }
+    /// The directory name cannot be converted to a type name. Files under it do not become
+    /// modules.
+    InvalidDirName { name: str, error: NameError }
+    /// A file claims a reserved module name (`Prelude`).
+    ReservedModuleName { name: ModuleName }
+    /// Two files map to the same module name. `first` is the one kept in the module map.
+    DuplicateModule { name: ModuleName, first: str }
+    /// The imported module does not exist.
+    UndefinedModule { name: ModuleName }
+    /// E2010. A module of the source root imports a module of the test root or a
+    /// `[dev-dependencies]` Pome, which only the test root may import (spec 4.7, 13.1).
+    TestOnlyModule { name: ModuleName }
+    /// `modules` goes around the cycle once (the edge back to the first module is omitted).
+    ImportCycle { modules: Vec<ModuleName> }
+    /// A directory could not be read.
+    Io { message: str }
+    /// E2101. `expected` is the position the name was looked up in.
+    UndefinedName { name: str, expected: Expected, suggestion: Option<str> }
+    /// A module, trait or effect has no item with that name (E2102). Used for import lists,
+    /// `Module.f`, `Trait.f`, handler operations and impl functions.
+    UndefinedMember { name: str, owner: str, owner_kind: str, suggestion: Option<str> }
+    /// `X.Y` where the module X (`module`, by its full name) has no Y and the enum X in scope
+    /// (`enum_name`) has a variant Y (E2102, `[module.resolution]`). `write` is the form to write:
+    /// qualified by the module of the enum, or the unqualified name for an enum of the Prelude
+    /// (`prelude`) or of the module itself.
+    VariantOfHiddenEnum { name: str, module: str, enum_name: str, write: str, prelude: bool }
+    /// A variant written unqualified or qualified by its module (`qualifier`), whose name is a
+    /// variant of each of `enums` of that module (E2114, `[module.resolution]`).
+    AmbiguousVariant { name: str, enums: Vec<str>, qualifier: Option<str> }
+    /// A duplicate in the same namespace (E2103). `first` is the earlier definition or import in
+    /// the same file.
+    Duplicate { name: str, first: Option<cst.TextRange> }
+    /// A non-pub definition imported or referenced qualified from another module (E2104).
+    Private { name: str, module: ModuleName }
+    /// An opaque type constructed outside its defining module (E2105).
+    OpaqueConstruction { name: str, module: ModuleName }
+    /// An opaque type used in a pattern outside its defining module (E2105).
+    OpaquePattern { name: str, module: ModuleName }
+    /// A type name written as the initial value of the parameter `param` of a loop expression
+    /// (`loop go(i: Int)`, E2106, `[fn.loop]`).
+    TypeAsLoopInit { name: str, found: str, param: str }
+    /// A call to the name of a loop expression that is not in tail position of its body (E3111,
+    /// `[fn.loop]`). `at` is the construct that makes the position not a tail position.
+    LoopCallNotTail { name: str, reason: NotTail, at: cst.TextRange }
+    /// The name of a loop expression written as a value, not called (E3112, `[fn.loop]`).
+    LoopAsValue { name: str }
+    /// The name was found, but its kind cannot be written in that position (E2106).
+    WrongKind { name: str, expected: Expected, found: str }
+    /// The name left of `.` refers to both a module and a trait (E2107).
+    Ambiguous { name: str }
+    /// `self` or `Self` where it cannot be used (E2108).
+    SelfOutside { self_type: bool }
+    /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
+    /// names the handler's constructor, and outside its init that is E4005.
+    SelfValueOutside
+    /// `use E` written as an expression, which is deprecated (W4401, `[effect.use]`). `rewrite`
+    /// is the effect alias that means the same, when there is one.
+    DeprecatedUse { effect: str, rewrite: Option<DeprecatedRewrite> }
+    /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
+    /// `[effect.use]`).
+    EffectAliasAsValue { name: str }
+    /// A handler member opened through an effect alias (`fs.Temporary()`, E4404,
+    /// `[effect.use]`).
+    MemberThroughEffectAlias { alias: str, effect: str, member: str }
+    /// `Self` as the target of a record update `Self(f: e, ..r)` (E2111, `[grammar.expr]`).
+    SelfUpdate
+    /// The name of a handler written for its value inside its own init, as a constructor or a
+    /// record update (`[effect.handler]`): W4001 when `deprecated`, E4014 for an inner handler.
+    /// `update` is the `Self(...)` that a record update is rewritten to, with every field.
+    HandlerNameAsValue { handler: str, deprecated: bool, update: Option<str> }
+    /// A constructor pattern that names a handler (`[effect.handler]`): W4002 when
+    /// `deprecated`, E4015 for an inner handler or a handler without a constructor. `field` is
+    /// the field the help reads with `.`.
+    HandlerNamePattern { handler: str, deprecated: bool, field: str }
+    /// An effect name in a type position (E2110, spec 8.2). The type of a capability of the effect
+    /// is written `use E`, which the help suggests.
+    EffectAsType { name: str }
+    /// The same name bound twice in one pattern or parameter list (E2109).
+    DuplicateBinding { name: str, first: Option<cst.TextRange> }
+    /// The target of a record update `C(f: e, ..r)` is not something with a single constructor
+    /// (a type, an error, or a handler with fields) (E2111, spec 5.3). `found` is the kind of
+    /// name that was found.
+    InvalidUpdateTarget { name: Option<str>, found: str }
+    /// A record update gives a changed field by position (E2112, spec 5.3).
+    PositionalInUpdate
+    /// `@intrinsic` used outside the core sources bundled with the compiler (E2201).
+    IntrinsicOutsideCore
+    /// `@intrinsic` on something other than an fn without a body (E2202).
+    MisplacedIntrinsic
+    /// A type parameter hides an outer type of the same name (W2101, spec 2.3).
+    ShadowedByTypeParam { name: str }
+    /// A module definition or import hides a Prelude name of the same name (W2102).
+    ShadowsPrelude { name: str }
+    /// Postfix `!` or `?` (`op`) in a module that does not enable the experimental feature
+    /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
+    /// operator, so the driver reports it as the end of a statement that was expected (E1109).
+    DisabledOperator { op: str }
+    /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name
+    /// of another kind (E2106, Experimental `option-error-operators`, `[error.escape]`).
+    RejoinNotError { name: str, found: str }
+    /// An impl head that is not a type name with distinct type parameters (E3303, spec 10.2):
+    /// `impl List[Int]: Show`, `impl Pair[A, A]: Eq`. `head` is the head as written.
+    ImplHead { head: str }
+    /// In the module of a type, an fn whose first parameter has that type at its head has the
+    /// name of one of its fields (E3109, `[data.type]`). A method call would find both.
+    FnNamedLikeField { name: str, ty: str }
+}
+
+/// Where a name was looked up. Used in the diagnostic message.
+@derive(Copy, Eq, Hash)
+pub enum Expected {
+    /// Lowercase and uppercase names in expressions (variables, functions, consts).
+    Value
+    /// Type names in expressions and patterns (constructors).
+    Constructor
+    Type
+    /// Uppercase names in type positions.
+    TypeParam
+    /// Left of `.`.
+    ModuleOrTrait
+    /// `use X`, `handler H: X`, the `uses` clause.
+    Effect
+    /// The contents of a layer.
+    HandlerOrLayer
+    /// `with X`: a handler, a layer, or a label. Any effect fits here: whether it is a label is
+    /// left to type checking (E4202).
+    WithItem
+    /// The left of `by` in `with L by P`.
+    Label
+    /// The right of `by` in `with L by P`: a handler, an effect, or a handler member
+    /// (`[effect.label]`). A handler member is not named in the message, as for `WithItem`.
+    HandlerOrEffect
+    /// `fail e`, escape arms, the `fails` clause.
+    Error
+    /// Constraints, derive, impl.
+    Trait
+    /// Uppercase names in patterns.
+    Const
+}
+
+pub fn Expected.describe(e: Expected) -> str {
+    match e {
+        .Value => "value"
+        .Constructor => "constructor"
+        .Type => "type"
+        .TypeParam => "type parameter"
+        .ModuleOrTrait => "module or trait"
+        .Effect => "effect"
+        .HandlerOrLayer => "handler or layer"
+        .WithItem => "handler, layer or label"
+        .Label => "label"
+        .HandlerOrEffect => "handler or effect"
+        .Error => "error"
+        .Trait => "trait"
+        .Const => "constant"
+    }
+}
+
+/// How a deprecated `use E` can be rewritten to an effect alias with the same meaning
+/// ([[emela.resolve.DiagnosticKind]]`.DeprecatedUse`).
+@derive(Eq)
+pub enum DeprecatedRewrite {
+    /// `(use E).op(...)`: `alias <- E` before the statement, and `alias.op(...)` in place.
+    InPlace { alias: str, op: str }
+    /// `x = use E`, where x is only a receiver: `x <- E`.
+    Binding { alias: str }
+}
+
+/// Errors otherwise.
+pub fn DiagnosticKind.is_warning(k: DiagnosticKind) -> bool {
+    match k {
+        .ShadowedByTypeParam { .. } | .ShadowsPrelude { .. } | .DeprecatedUse { .. } => true
+        .HandlerNameAsValue { deprecated, .. } => deprecated
+        .HandlerNamePattern { deprecated, .. } => deprecated
+        _ => false
+    }
+}
+
+impl std.Show for Diagnostic {
+    fn show(x: Self, mut s: str) {
+        s.push(x.kind.message())
+    }
+}
+
+impl std.Show for DiagnosticKind {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message())
+    }
+}
+
+priv fn suggest(suggestion: Option<str>) -> str {
+    match suggestion {
+        .Some(s) => " (did you mean `$s`?)"
+        .None => ""
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+priv fn and_list(items: Vec<str>) -> str {
+    if items.is_empty() {
+        return ""
+    }
+    if items.len() == 1 {
+        return items[0].clone()
+    }
+    let init: Vec<str> = []
+    for i in 0..items.len() - 1 {
+        init.push(items[i].clone())
+    }
+    "${std.text.join(init, ", ")} and ${items[items.len() - 1]}"
+}
+
+/// The message, as the Rust `Display` writes it.
+pub fn DiagnosticKind.message(k: DiagnosticKind) -> str {
+    match k {
+        .InvalidFileName { name, error } => "file name `$name` cannot be a module name: $error"
+        .InvalidDirName { name, error } => "directory name `$name` cannot be a module name: $error"
+        .ReservedModuleName { name } => "module name `$name` is reserved"
+        .DuplicateModule { name, first } => "duplicate module `$name` (already defined by `${shown_path(first)}`)"
+        .UndefinedModule { name } => "undefined module `$name`"
+        .TestOnlyModule { name } => "module `$name` can only be imported under `test/`"
+        .ImportCycle { modules } => {
+            if modules.len() == 1 {
+                return "module `${modules[0]}` imports itself"
+            }
+            let out = "import cycle: "
+            for m in modules {
+                out.push("$m → ")
+            }
+            out.push("${modules[0]}")
+            out
+        }
+        .Io { message } => "cannot read directory: $message"
+        .UndefinedName { name, expected, suggestion } => "undefined ${expected.describe()} `$name`${suggest(suggestion.clone())}"
+        .UndefinedMember { name, owner, suggestion, .. } => "`$owner` has no `$name`${suggest(suggestion.clone())}"
+        .VariantOfHiddenEnum { name, module, .. } => "`$module` has no `$name`"
+        .AmbiguousVariant { name, enums, .. } => {
+            let quoted: Vec<str> = []
+            for e in enums {
+                quoted.push("`$e`")
+            }
+            "ambiguous variant `$name`: a variant of ${and_list(quoted)}"
+        }
+        .Duplicate { name, .. } => "duplicate `$name`"
+        .Private { name, module } => "`$name` is private to module `$module`"
+        .OpaqueConstruction { name, module } => "cannot construct opaque `$name` outside module `$module`"
+        .OpaquePattern { name, module } => "cannot match on opaque `$name` outside module `$module`"
+        .WrongKind { name, expected, found } => "expected ${expected.describe()}, found $found `$name`"
+        .Ambiguous { name } => "`$name` refers to both a module and a trait"
+        .SelfOutside { self_type } => {
+            if self_type {
+                "`Self` can only be used in traits and impls"
+            } else {
+                "`self` can only be used in handlers, impls, and traits"
+            }
+        }
+        .SelfValueOutside => "`Self` can only be used as a value in the `init` of a handler"
+        .SelfUpdate => "cannot update `Self` with `..`"
+        .HandlerNameAsValue { handler, deprecated, .. } => {
+            if deprecated {
+                "constructing `$handler` by its name is deprecated"
+            } else {
+                "the value of `$handler` is made with `Self`"
+            }
+        }
+        .HandlerNamePattern { handler, deprecated, .. } => {
+            if deprecated {
+                "matching `$handler` by its name is deprecated"
+            } else {
+                "handler `$handler` cannot be matched by its name"
+            }
+        }
+        .DeprecatedUse { effect, .. } => "`use $effect` as an expression is deprecated"
+        .EffectAliasAsValue { name } => "`$name` is an effect alias, not a value: only `$name.op(...)` and `$name.op` can be written"
+        .MemberThroughEffectAlias { alias, member, .. } => "handler member `$member` cannot be opened through effect alias `$alias`"
+        .EffectAsType { name } => "effect `$name` cannot be used as a type"
+        .DuplicateBinding { name, .. } => "`$name` is bound twice"
+        .TypeAsLoopInit { name, found, .. } => "expected constructor, found $found `$name`"
+        .LoopCallNotTail { name, .. } => "call to `$name` is not in tail position"
+        .LoopAsValue { name } => "loop `$name` can only be called"
+        .InvalidUpdateTarget { name, found } => {
+            match name {
+                .Some(n) => "$found `$n` cannot be updated"
+                .None => "$found cannot be updated"
+            }
+        }
+        .PositionalInUpdate => "fields to update must be named"
+        .IntrinsicOutsideCore => "`@intrinsic` can only be used in the bundled core sources"
+        .MisplacedIntrinsic => "`@intrinsic` can only be used on a function without a body"
+        .ShadowedByTypeParam { name } => "type parameter `$name` shadows an outer definition"
+        .ShadowsPrelude { name } => "`$name` shadows the prelude's `$name`"
+        .DisabledOperator { op } => "postfix `$op` is an experimental operator"
+        .RejoinNotError { name, found } => "expected an error, found $found `$name`"
+        .ImplHead { head } => "impl head must be a type with distinct type parameters: `$head`"
+        .FnNamedLikeField { name, ty } => "function `$name` has the same name as a field of `$ty`"
+    }
+}

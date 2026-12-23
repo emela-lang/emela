@@ -1,0 +1,161 @@
+/// The parts of Rust's `std::path` that module loading and diagnostics rely on, for Unix paths
+/// held as `str`: components, joining, ordering, prefixes, stems and extensions.
+///
+/// Rust keeps paths as `PathBuf` and compares them component by component, so `src/a/b.emel`
+/// sorts before `src/a.emel` (`a` < `a.emel`), which plain string order does not give. The
+/// module map, the in-memory file list and the order of diagnostics all depend on it.
+namespace emela.resolve.path
+
+/// One component of a path, in the order Rust's `Component` derives its ordering:
+/// the root, `.`, `..`, then names compared byte by byte.
+@derive(Eq, Ord)
+pub enum Component {
+    RootDir
+    CurDir
+    ParentDir
+    Normal(str)
+}
+
+/// The components of `p`, as `Path::components` gives them: repeated and trailing `/` are
+/// dropped, and `.` is kept only at the start of a relative path.
+pub fn components(p: str) -> Vec<Component> {
+    let out: Vec<Component> = []
+    if p.starts_with("/") {
+        out.push(Component.RootDir)
+    }
+    let parts = p.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() {
+            continue
+        }
+        if part == "." {
+            // Only a leading `.` of a relative path is a component.
+            if i == 0 {
+                out.push(Component.CurDir)
+            }
+            continue
+        }
+        if part == ".." {
+            out.push(Component.ParentDir)
+            continue
+        }
+        out.push(Component.Normal(part.clone()))
+    }
+    out
+}
+
+/// Whether `p` starts at the root.
+pub fn is_absolute(p: str) -> bool {
+    p.starts_with("/")
+}
+
+/// The text of a component.
+pub fn component_text(c: Component) -> str {
+    match c {
+        .RootDir => "/"
+        .CurDir => "."
+        .ParentDir => ".."
+        .Normal(s) => s.clone()
+    }
+}
+
+/// `dir` joined with `name` (`Path::join`): `name` itself when it is absolute.
+pub fn join(dir: str, name: str) -> str {
+    if is_absolute(name) || dir.is_empty() {
+        return name.clone()
+    }
+    if dir.ends_with("/") {
+        return "$dir$name"
+    }
+    "$dir/$name"
+}
+
+/// Rust's `Ord for Path`: component by component.
+pub fn compare(a: str, b: str) -> Ordering {
+    let ca = components(a)
+    let cb = components(b)
+    let n = std.num.min(ca.len(), cb.len())
+    for i in 0..n {
+        let o = ca[i].cmp(cb[i])
+        if o != Ordering.Equal {
+            return o
+        }
+    }
+    ca.len().cmp(cb.len())
+}
+
+/// Whether two paths are equal as Rust compares them (component by component).
+pub fn same(a: str, b: str) -> bool {
+    compare(a, b) == Ordering.Equal
+}
+
+/// `p` without the leading components `base` (`Path::strip_prefix`), joined with `/`; `.None`
+/// when `base` is not a prefix of `p`.
+pub fn strip_prefix(p: str, base: str) -> Option<str> {
+    let cp = components(p)
+    let cb = components(base)
+    if cb.len() > cp.len() {
+        return .None
+    }
+    for i in 0..cb.len() {
+        if cp[i] != cb[i] {
+            return .None
+        }
+    }
+    let rest: Vec<str> = []
+    for i in cb.len()..cp.len() {
+        rest.push(component_text(cp[i]))
+    }
+    .Some(std.text.join(rest, "/"))
+}
+
+/// The last component when it is a name (`Path::file_name`).
+pub fn file_name(p: str) -> Option<str> {
+    let cs = components(p)
+    if cs.is_empty() {
+        return .None
+    }
+    match cs[cs.len() - 1] {
+        .Normal(s) => .Some(s.clone())
+        _ => .None
+    }
+}
+
+/// The file name without its extension (`Path::file_stem`): a name that starts with its only
+/// `.` has no extension.
+pub fn file_stem(p: str) -> Option<str> {
+    let .Some(name) = file_name(p) else {
+        return .None
+    }
+    let .Some(dot) = last_dot(name) else {
+        return .Some(name)
+    }
+    .Some(name[0..dot].clone())
+}
+
+/// The extension of the file name (`Path::extension`).
+pub fn extension(p: str) -> Option<str> {
+    let .Some(name) = file_name(p) else {
+        return .None
+    }
+    let .Some(dot) = last_dot(name) else {
+        return .None
+    }
+    .Some(name[dot + 1..].clone())
+}
+
+/// The position of the `.` that starts an extension: the last one, unless it is the first byte.
+priv fn last_dot(name: str) -> Option<u64> {
+    if name == ".." {
+        return .None
+    }
+    let i = name.len()
+    while i > 1 {
+        i -= 1
+        if name.byte(i) == '.' {
+            return .Some(i)
+        }
+    }
+    .None
+}

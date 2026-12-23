@@ -1,0 +1,33 @@
+namespace emela.resolve
+
+test "距離" {
+    assert levenshtein("kitten", "sitting") == 3
+    assert levenshtein("", "abc") == 3
+    assert levenshtein("abc", "abc") == 0
+}
+
+test "近い名前を選ぶ" {
+    let names: Vec<str> = ["count", "counter", "map"]
+    assert best_match("cout", names) == .Some("count")
+    assert best_match("mpa", names) == .None
+    assert best_match("zzz", names) == .None
+}
+
+test "先頭の削除も一つの編集" {
+    assert levenshtein("ab", "b") == 1
+    assert levenshtein("abc", "c") == 2
+}
+
+/// A six-character name allows two edits; a five-character one only one.
+test "許す距離は名前の長さの三分の一" {
+    let names: Vec<str> = ["kittxx", "abxxx"]
+    assert best_match("kitten", names) == .Some("kittxx")
+    assert best_match("abcde", names) == .None
+}
+
+test "近いほうを選び同じ距離なら先の候補を選ぶ" {
+    let farther_first: Vec<str> = ["counxx", "countx", "counte"]
+    assert best_match("counter", farther_first) == .Some("counte")
+    let tied: Vec<str> = ["countx", "countz"]
+    assert best_match("counter", tied) == .Some("countx")
+}
