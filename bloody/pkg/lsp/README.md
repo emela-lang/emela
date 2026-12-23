@@ -159,7 +159,9 @@ after `"jsonrpc"`. Framing is not in `pkg/jsonrpc` at all.
 writes for the same value: in both directions where `lsp-types` reads its own output back to the
 same value, and otherwise against the text it writes after reading. Framing and message reading
 are checked against what `lsp-server` reads from the same bytes, and the lifecycle end to end over
-the in-memory connection.
+the in-memory connection and over standard input and output (`std.sys.Stdio.Capture`). Property
+tests (`std.Tape`) check that framed bodies split at random points come out whole and that a
+generated message reads back as it was written.
 
 The expected text comes from `oracle/`, a Rust program that writes each case with `lsp-types` and
 `lsp-server`. `python3 oracle/check.py` runs it and checks that every line it prints appears
