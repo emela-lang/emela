@@ -1,0 +1,233 @@
+/// Tests for compile-time evaluation on the monomorphic Core IR (`emela.core.opt.ceval`), from
+/// `crates/emela-core/tests/reduce/ceval.rs`.
+///
+/// A closed pure expression is replaced by its value; anything the interpreter must not or cannot
+/// decide (an effect, a defect, an unbounded loop) stays as it was, so the program behaves the same.
+namespace emela.core.tests.reduce.ceval
+
+/// The body of the function named `name`.
+priv fn body(m: emela.core.Module, name: str) -> emela.core.Expr {
+    for f in m.functions {
+        if f.name == name {
+            return f.body.clone()
+        }
+    }
+    // There is a function called `name`.
+    assert false
+    emela.core.Expr.unit()
+}
+
+/// Whether `e` contains the literal `lit`.
+priv fn has_lit(e: emela.core.Expr, lit: emela.core.Lit) -> bool {
+    if e is .Lit(l) {
+        if l == lit {
+            return true
+        }
+    }
+    let found = false
+    e.for_each_child { c =>
+        if !found {
+            found = has_lit_child(c, lit)
+        }
+    }
+    found
+}
+
+priv fn has_lit_child(e: emela.core.Expr, lit: emela.core.Lit) -> bool {
+    has_lit(e, lit)
+}
+
+/// The nodes [[emela.core.tests.reduce.ceval.count]] counts. (The Rust helper takes a predicate;
+/// a closure cannot be passed on through the recursion, so the two predicates the tests use are
+/// named here.)
+@derive(Copy)
+priv enum Node {
+    /// An integer division (`Expr.Binary` with `BinOp.Div`).
+    Div
+    /// A `dbg` (`Expr.Builtin` with `Builtin.Dbg`).
+    Dbg
+}
+
+/// Whether `e` is a `node`.
+priv fn is_node(e: emela.core.Expr, node: Node) -> bool {
+    match node {
+        .Div => e is .Binary { op: .Div, .. }
+        .Dbg => e is .Builtin { op: .Dbg, .. }
+    }
+}
+
+/// The number of nodes of `e` that are a `node`.
+priv fn count(e: emela.core.Expr, node: Node) -> u64 {
+    let n: u64 = if is_node(e, node) { 1 } else { 0 }
+    e.for_each_child { c => n += count_child(c, node) }
+    n
+}
+
+priv fn count_child(e: emela.core.Expr, node: Node) -> u64 {
+    count(e, node)
+}
+
+/// The number of nodes that are a `node` in every function of `m`.
+priv fn count_in_module(m: emela.core.Module, node: Node) -> u64 {
+    let n: u64 = 0
+    for f in m.functions {
+        n += count(f.body, node)
+    }
+    n
+}
+
+/// Whether `e` calls anything.
+priv fn has_call(e: emela.core.Expr) -> bool {
+    if e is .Call { .. } {
+        return true
+    }
+    let found = false
+    e.for_each_child { c =>
+        if !found {
+            found = has_call_child(c)
+        }
+    }
+    found
+}
+
+priv fn has_call_child(e: emela.core.Expr) -> bool {
+    has_call(e)
+}
+
+/// A naive Fibonacci of a literal is its value: the interpreter remembers the calls, so the
+/// exponential recursion costs the number of distinct calls.
+test "a_call_with_literal_arguments_becomes_its_value" {
+    let files = [("main.emel", """
+            fn fib(n: Int) -> Int {
+              if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+            }
+
+            fn main() {
+              dbg(fib(40))
+              ()
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", true)
+    assert stats.ceval >= 1
+    let main = body(m, "main")
+    assert has_lit(main, emela.core.Lit.Int(102334155))
+    assert !has_call(main)
+}
+
+/// Wrapping arithmetic, strings, records and lists are evaluated with the targets' semantics, and
+/// a binding whose value is known and no longer read disappears.
+test "data_and_wrapping_arithmetic_are_evaluated_as_the_targets_do" {
+    let files = [("main.emel", """
+            type Pt(x: Int, y: Int)
+
+            fn step(p: Pt) -> Pt {
+              Pt(x: p.x * 65599 + p.y, y: p.x - 1)
+            }
+
+            fn go(p: Pt, i: Int) -> Pt {
+              if i == 0 { p } else { go(step(p), i - 1) }
+            }
+
+            fn main() {
+              p = go(Pt(x: 1, y: 2), 100)
+              dbg("#{p.x} #{p.y}")
+              dbg(List.map([1, 2, 3], |x| x * 2))
+              ()
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", true)
+    assert stats.ceval >= 2
+    let main = body(m, "main")
+    assert !has_call(main)
+}
+
+/// A division by zero is a defect at run time; the interpreter stops and the expression stays, so
+/// the program still raises it.
+test "an_expression_that_raises_a_defect_stays" {
+    let files = [("main.emel", """
+            fn half(n: Int, d: Int) -> Int {
+              n / d
+            }
+
+            fn main() {
+              dbg(half(10, 0))
+              ()
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", true)
+    assert count_in_module(m, .Div) == 1
+}
+
+/// Output is an effect: `dbg` inside the evaluated function stops the interpreter.
+test "an_expression_with_output_stays" {
+    let files = [("main.emel", """
+            fn noisy(n: Int) -> Int {
+              dbg(n)
+              n + 1
+            }
+
+            fn main() {
+              dbg(noisy(1))
+              ()
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", true)
+    assert count_in_module(m, .Dbg) == 2
+}
+
+/// A loop that does not end within the fuel stays a loop.
+test "a_loop_over_the_fuel_stays" {
+    let files = [("main.emel", """
+            fn spin(i: Int) -> Int {
+              if i == 0 - 1 { i } else { spin(i + 1) }
+            }
+
+            fn main() {
+              dbg(spin(0))
+              ()
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", true)
+    assert has_call(body(m, "main"))
+}
+
+/// `--no-opt` evaluates nothing.
+test "no_opt_evaluates_nothing" {
+    let files = [("main.emel", """
+            fn main() {
+              dbg(1 + 2)
+              ()
+            }
+
+            """)]
+    let (_, stats) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", false)
+    assert stats.ceval == 0
+}
+
+/// The length of ASCII text counts CR LF as one grapheme cluster, as the targets do; text outside
+/// ASCII is left to the runtime.
+test "string_length_follows_the_grapheme_rules" {
+    let files = [("main.emel", """
+            fn len(s: String) -> Int {
+              String.length(s)
+            }
+
+            fn main() {
+              dbg(len("a\\r\\nb"))
+              dbg(len("e\\u{301}"))
+              ()
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_mono_with_stats(files, "c", true)
+    let main = body(m, "main")
+    assert has_lit(main, emela.core.Lit.Int(3))
+    assert !has_lit(main, emela.core.Lit.Int(4))
+    assert !has_lit(main, emela.core.Lit.Int(2))
+}
+

@@ -1,0 +1,217 @@
+/// Tests for constant folding (`emela.core.opt.reduce.fold`), from
+/// `crates/emela-core/tests/reduce/fold.rs`.
+///
+/// The rule replaces an operation on literals by the literal it evaluates to. The interesting half
+/// of the tests is what must *not* change: a division or remainder by zero (a defect at run time),
+/// Float arithmetic, structural equality, and an operation with an effectful operand.
+///
+/// Every test lowers with the Core IR optimisations off and then runs the pipeline with only the
+/// `fold` rule on ([[emela.core.tests.support.lower_files_with_rules]]), because the per-rule flags are off by
+/// default until A10/PR-019. The observable behaviour of the folded programs is checked by the
+/// mutation pair `fold_fused.emel` / `fold_expanded.emel` in `emela-driver/tests/opt_diff.rs`; the
+/// tests here fix the shape the rule leaves behind.
+namespace emela.core.tests.reduce.fold
+
+/// Only constant folding is on: no other reduction rule may do part of what a test asserts.
+priv fn fold() -> emela.core.opt.Rules {
+    emela.core.opt.Rules { fold: true, ..emela.core.opt.Rules.none() }
+}
+
+/// Lowers `main` with `body` as its body, with only constant folding on.
+priv fn main_ir(body: str) -> (str, emela.core.opt.Stats) {
+    let source = "fn main() {\n$body\n}\n"
+    let files = [("main.emel", source)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, fold())
+    (emela.core.dump(m), stats)
+}
+
+/// Lowers the whole `source`, with only constant folding on.
+priv fn program_ir(source: str) -> (str, emela.core.opt.Stats) {
+    let files = [("main.emel", source.clone())]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, fold())
+    (emela.core.dump(m), stats)
+}
+
+/// The dump of the body of `main` alone: the module's other functions are not what a test of one
+/// expression is about.
+priv fn main_only(ir: str) -> str {
+    let .Some(rest) = ir.split("export fn main").get_cloned(1) else {
+        return ir.clone()
+    }
+    rest.split("\nfn ").get_cloned(0) ?? rest
+}
+
+/// `1 + 2` is `3`: the operation is gone from the IR.
+test "literal_arithmetic_folds" {
+    let (ir, stats) = main_ir("dbg(1 + 2)")
+    assert stats.constant >= 1
+    assert main_only(ir).contains("@dbg[Int](3)")
+    assert !main_only(ir).contains("+[Int]")
+}
+
+/// Integer addition wraps in two's complement (spec `[target.number]`), so the folded value is
+/// the wrapped one, not a defect and not a wider value.
+test "integer_addition_wraps" {
+    let (ir, stats) = main_ir("dbg(2147483647 + 1)")
+    assert stats.constant >= 1
+    assert main_only(ir).contains("@dbg[Int](-2147483648)")
+}
+
+/// The minimum divided by `-1` overflows and wraps to the minimum (spec `[target.number]`). It is
+/// written as `-2147483647 - 1` because a source literal cannot be the minimum (spec 2.4); the two
+/// subtractions fold before the division, in the same sweep.
+test "the_minimum_divided_by_negative_one_wraps" {
+    let (ir, stats) = main_ir("dbg((-2147483647 - 1) / -1)")
+    assert stats.constant >= 3
+    assert main_only(ir).contains("@dbg[Int](-2147483648)")
+}
+
+/// A division by zero is a defect when the program runs, so it is never folded away. The site is
+/// a deopt: the rule saw a fold candidate and kept it for the defect.
+test "division_by_zero_is_kept" {
+    let (ir, stats) = main_ir("dbg(1 / 0)")
+    assert stats.constant == 0
+    assert stats.deopt == 1
+    assert main_only(ir).contains("/[Int]")
+    assert main_only(ir).contains("@dbg[Int]((1 /[Int] 0))")
+}
+
+/// The same for a remainder by zero.
+test "remainder_by_zero_is_kept" {
+    let (ir, stats) = main_ir("dbg(1 % 0)")
+    assert stats.constant == 0
+    assert stats.deopt == 1
+    assert main_only(ir).contains("%[Int]")
+    assert main_only(ir).contains("@dbg[Int]((1 %[Int] 0))")
+}
+
+/// Comparisons of integer and Bool literals are Bool values. Bool gets only equality: it is an
+/// enum in source, so it has no ordering.
+test "comparisons_fold_to_a_bool" {
+    let (ir, stats) = main_ir("dbg(1 < 2)\ndbg(1 == 2)\ndbg(3 >= 3)\ndbg(True != False)")
+    assert stats.constant >= 4
+    let main = main_only(ir)
+    assert main.contains("@dbg[Bool](true)")
+    assert main.contains("@dbg[Bool](false)")
+    assert !main.contains("<[Int]")
+    assert !main.contains("!=[Bool]")
+}
+
+/// `!true` is `false` and `!!true` is `true`: both `Not`s fold, bottom-up.
+test "not_folds" {
+    let (ir, stats) = main_ir("dbg(!True)\ndbg(!!True)")
+    assert stats.constant >= 3
+    let main = main_only(ir)
+    assert !main.contains("![Bool]")
+    assert main.contains("@dbg[Bool](false)")
+    assert main.contains("@dbg[Bool](true)")
+}
+
+/// Negation of an Int literal wraps, so negating the minimum gives the minimum again.
+test "negation_wraps" {
+    let (ir, stats) = main_ir("dbg(-(-2147483647 - 1))")
+    assert stats.constant >= 2
+    assert main_only(ir).contains("@dbg[Int](-2147483648)")
+}
+
+/// Float arithmetic is not folded: IEEE 754 rounding, NaN, the signed zero and infinities must
+/// come from the operation, not from a compile-time evaluation.
+test "float_arithmetic_is_not_folded" {
+    let (ir, stats) = main_ir("dbg(1.5 + 2.5)")
+    assert stats.constant == 0
+    assert main_only(ir).contains("+[Float]")
+}
+
+/// Structural equality is not folded: monomorphization may replace it with a call of an `Eq` impl,
+/// and a literal's structure is not necessarily what that impl gives.
+test "structural_equality_is_not_folded" {
+    let (ir, stats) = main_ir("dbg([1] == [1])")
+    assert stats.constant == 0
+    assert main_only(ir).contains("==[Structural]")
+}
+
+/// A comparison with an effectful side is not a comparison of literals, so it stays as it is.
+test "an_effectful_comparison_stays" {
+    let (ir, stats) = program_ir(
+        """
+            fn shout(x: Int) -> Int {
+              dbg(x)
+              x
+            }
+
+            fn main() {
+              dbg(shout(1) < 2)
+            }
+
+            """
+    )
+    assert stats.constant == 0
+    assert main_only(ir).contains("<[Int]")
+}
+
+/// The `Int64` counterparts of the same operations. The local's `Int64` type is what makes the
+/// literals `Int64` in the source (spec 2.4).
+test "int64_arithmetic_folds" {
+    let (ir, stats) = main_ir("x: Int64 = 1 + 2\ndbg(x)")
+    assert stats.constant >= 1
+    assert main_only(ir).contains("3i64")
+    assert !main_only(ir).contains("+[Int64]")
+}
+
+/// `Int64` addition wraps, and the widened range keeps values an `Int` cannot hold.
+test "int64_addition_wraps" {
+    let (ir, stats) = main_ir("x: Int64 = 9223372036854775807 + 1\ndbg(x)")
+    assert stats.constant >= 1
+    assert main_only(ir).contains("-9223372036854775808i64")
+}
+
+/// The minimum `Int64` divided by `-1` wraps to the minimum.
+test "the_int64_minimum_divided_by_negative_one_wraps" {
+    let (ir, stats) = main_ir("x: Int64 = (-9223372036854775807 - 1) / -1\ndbg(x)")
+    assert stats.constant >= 3
+    assert main_only(ir).contains("-9223372036854775808i64")
+}
+
+/// A division by literal zero in `Int64` keeps the defect, as the `Int` one.
+test "int64_division_by_zero_is_kept" {
+    let (ir, stats) = main_ir("x: Int64 = 1 / 0\ndbg(x)")
+    assert stats.constant == 0
+    assert stats.deopt == 1
+    assert main_only(ir).contains("/[Int64]")
+}
+
+/// Negation of an `Int64` literal wraps.
+test "int64_negation_wraps" {
+    let (ir, stats) = main_ir("x: Int64 = -(-9223372036854775807 - 1)\ndbg(x)")
+    assert stats.constant >= 2
+    assert main_only(ir).contains("-9223372036854775808i64")
+}
+
+/// With the rule off, nothing is folded and the counter stays zero.
+test "rules_none_keeps_the_operation" {
+    let files = [("main.emel", "fn main() {\n  dbg(1 + 2)\n}\n")]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, emela.core.opt.Rules.none())
+    assert stats.constant == 0
+    let ir = emela.core.dump(m)
+    assert main_only(ir).contains("+[Int]")
+    assert main_only(ir).contains("@dbg[Int]((1 +[Int] 2))")
+}
+
+/// The rule is idempotent: a run of the pipeline on the IR it already optimised changes nothing.
+test "a_second_run_changes_nothing" {
+    let source = """
+        fn main() {
+          dbg(1 + 2)
+          dbg(1 < 2)
+          dbg(!True)
+        }
+
+        """
+    let files = [("main.emel", source)]
+    let (m, _) = emela.core.tests.support.lower_files_with_rules(files, fold())
+    let once = emela.core.dump(m)
+    let second = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: fold(), ..emela.core.opt.Options.default() })
+    assert second.is_empty()
+    assert emela.core.dump(m) == once
+}
+

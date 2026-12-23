@@ -1,0 +1,214 @@
+/// Tests for algebraic reduction (`emela.core.opt.reduce.algebra`), from
+/// `crates/emela-core/tests/reduce/algebra.rs`.
+///
+/// The rule removes a constant side of `&&`, `||`, `if` and `!!`. The interesting half of the
+/// tests is what must *not* change: a side that is evaluated today and may have an effect (a
+/// call), and an `if` whose taken arm is the literal empty string (the native target would turn
+/// the run-time separator into a compile error). The `if` guard is also exercised through the
+/// driver by `emela-driver/tests/algebra.rs`, which builds and runs the program.
+///
+/// Every test lowers with the Core IR optimisations off and then runs the pipeline with only the
+/// `algebra` rule on ([[emela.core.tests.support.lower_files_with_rules]]), because the per-rule flags are off by
+/// default until A10/PR-019. The observable behaviour of the reduced programs is checked by the
+/// mutation pair `algebra_fused.emel` / `algebra_expanded.emel` in `emela-driver/tests/opt_diff.rs`;
+/// the tests here fix the shape the rule leaves behind.
+namespace emela.core.tests.reduce.algebra
+
+/// Only algebraic reduction is on: no other reduction rule may do part of what a test asserts.
+priv fn algebra() -> emela.core.opt.Rules {
+    emela.core.opt.Rules { algebra: true, ..emela.core.opt.Rules.none() }
+}
+
+/// Lowers `main` with `body` as its body, with only algebraic reduction on.
+priv fn main_ir(body: str) -> (str, emela.core.opt.Stats) {
+    let source = "fn main() {\n$body\n}\n"
+    let files = [("main.emel", source)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, algebra())
+    (emela.core.dump(m), stats)
+}
+
+/// Lowers the whole `source`, with only algebraic reduction on.
+priv fn program_ir(source: str) -> (str, emela.core.opt.Stats) {
+    let files = [("main.emel", source.clone())]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, algebra())
+    (emela.core.dump(m), stats)
+}
+
+/// The dump of the body of `main` alone: the module's other functions are not what a test of one
+/// expression is about.
+priv fn main_only(ir: str) -> str {
+    let .Some(rest) = ir.split("export fn main").get_cloned(1) else {
+        return ir.clone()
+    }
+    rest.split("\nfn ").get_cloned(0) ?? rest
+}
+
+/// `true && e` is `e`, `false && e` is `false` (the right side is not evaluated either way), and
+/// `e && true` is `e`.
+test "and_with_a_constant_folds" {
+    let (ir, stats) = main_ir(
+        """
+            x = True
+              dbg(True && x)
+              dbg(False && x)
+              dbg(x && True)
+            """
+    )
+    assert stats.algebra >= 3
+    let main = main_only(ir)
+    assert !main.contains("&&[Bool]")
+    assert main.contains("@dbg[Bool](false)")
+}
+
+/// `e && false` is `false` when `e` is trivial: dropping it evaluates nothing.
+test "and_false_drops_a_trivial_left_side" {
+    let (ir, stats) = main_ir(
+        """
+            x = True
+              dbg(x && False)
+            """
+    )
+    assert stats.algebra >= 1
+    let main = main_only(ir)
+    assert !main.contains("&&[Bool]")
+    assert main.contains("@dbg[Bool](false)")
+}
+
+/// The mirror cases of `||`: `false || e` is `e`, `true || e` is `true`, `e || false` is `e`, and
+/// `e || true` is `true` when `e` is trivial.
+test "or_with_a_constant_folds" {
+    let (ir, stats) = main_ir(
+        """
+            x = False
+              dbg(False || x)
+              dbg(True || x)
+              dbg(x || False)
+              dbg(x || True)
+            """
+    )
+    assert stats.algebra >= 4
+    let main = main_only(ir)
+    assert !main.contains("||[Bool]")
+    assert main.contains("@dbg[Bool](true)")
+}
+
+/// A call is not trivial: `e && false` must keep the call, which may print, fail or have another
+/// effect, even though its value cannot change the result. The site is a deopt, not a miss.
+test "and_false_keeps_a_non_trivial_left_side" {
+    let (ir, stats) = program_ir(
+        """
+            fn shout(x: Int) -> Bool {
+              dbg(x)
+              True
+            }
+
+            fn main() {
+              dbg(shout(1) && False)
+            }
+
+            """
+    )
+    assert stats.algebra == 0
+    assert stats.deopt >= 1
+    assert main_only(ir).contains("&&[Bool]")
+}
+
+/// `e || true` with a non-trivial `e` keeps the evaluation of `e` for the same reason.
+test "or_true_keeps_a_non_trivial_left_side" {
+    let (ir, stats) = program_ir(
+        """
+            fn shout(x: Int) -> Bool {
+              dbg(x)
+              True
+            }
+
+            fn main() {
+              dbg(shout(1) || True)
+            }
+
+            """
+    )
+    assert stats.algebra == 0
+    assert stats.deopt >= 1
+    assert main_only(ir).contains("||[Bool]")
+}
+
+/// `if` on a literal is the arm it takes, and the other arm is not evaluated.
+test "if_on_a_literal_takes_its_arm" {
+    let (ir, stats) = main_ir(
+        """
+            dbg(if True { 1 } else { 2 })
+              dbg(if False { 3 } else { 4 })
+            """
+    )
+    assert stats.algebra >= 2
+    let main = main_only(ir)
+    assert !main.contains("if ")
+    assert main.contains("@dbg[Int](1)")
+    assert main.contains("@dbg[Int](4)")
+}
+
+/// An `if` whose selected arm is the literal empty string folds like any other.
+test "an_empty_string_arm_is_folded" {
+    let (ir, stats) = main_ir("dbg(if True { \"\" } else { \",\" })")
+    assert stats.algebra >= 1
+    assert stats.deopt == 0
+    let main = main_only(ir)
+    assert !main.contains("if ")
+}
+
+/// An `if` with a string arm folds to that arm.
+test "a_non_empty_string_arm_is_folded" {
+    let (ir, stats) = main_ir("dbg(if True { \"a\" } else { \"b\" })")
+    assert stats.algebra >= 1
+    let main = main_only(ir)
+    assert !main.contains("if ")
+    assert main.contains("\"a\"")
+}
+
+/// `!!e` is `e` when both `!`s are the Bool one.
+test "not_folds" {
+    let (ir, stats) = main_ir(
+        """
+            x = True
+              dbg(!!x)
+            """
+    )
+    assert stats.algebra >= 1
+    let main = main_only(ir)
+    assert !main.contains("![Bool]")
+    assert main.contains("@dbg[Bool](x")
+}
+
+/// With the rule off, nothing is reduced and the counter stays zero.
+test "rules_none_keeps_the_operation" {
+    let files = [("main.emel", "fn main() {\n  dbg(True && False)\n}\n")]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, emela.core.opt.Rules.none())
+    assert stats.algebra == 0
+    let ir = emela.core.dump(m)
+    assert main_only(ir).contains("&&[Bool]")
+}
+
+/// The rule is idempotent: a run of the pipeline on the IR it already optimised changes nothing.
+test "a_second_run_changes_nothing" {
+    let source = """
+        fn main() {
+          x = True
+          dbg(True && x)
+          dbg(x && False)
+          dbg(False || x)
+          dbg(x || False)
+          dbg(!!x)
+          dbg(if True { 1 } else { 2 })
+          dbg(if True { "" } else { "," })
+        }
+
+        """
+    let files = [("main.emel", source)]
+    let (m, _) = emela.core.tests.support.lower_files_with_rules(files, algebra())
+    let once = emela.core.dump(m)
+    let second = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: algebra(), ..emela.core.opt.Options.default() })
+    assert second.is_empty()
+    assert emela.core.dump(m) == once
+}
+
