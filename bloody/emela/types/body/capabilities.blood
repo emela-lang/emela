@@ -1,0 +1,190 @@
+/// Capability sets (`[type.rules]`): the capabilities that `use E` and the capability types in
+/// signatures stand for, and the names of effects provided by name.
+///
+/// A capability value is an ordinary value (`[effect.use]`): it can be passed as an argument,
+/// stored in a data structure and returned. Leaving the `with` that made it is checked with the
+/// scopes of type and set variables (`crate::scopes`, `body/errors.blood`).
+namespace emela.types
+
+/// The capability set of `use E` written as the expression `expr`. An effect alias (and
+/// `(use E).op`) is the effect itself, resolved at the call. A value of `use E` (W4401) is a
+/// capability of the name E (`BodyInfer.anchor_name`).
+pub fn BodyInfer.use_caps(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, tag: Tag) -> Row {
+    if s.program.alias_uses.contains(expr) {
+        return Row.of_tag(tag.clone())
+    }
+    Row.one(s.anchor_name(tag))
+}
+
+/// The name of the effect of `tag` at the expression being inferred: the named effect of the
+/// innermost `with` that provides it by name in the same function (`CapId.Named`), or the
+/// effect itself when no `with` of the function provides it (the caller does).
+pub fn BodyInfer.anchor_name(mut s: BodyInfer, tag: Tag) -> RowElem {
+    // Copied, as the Rust code does: `same_tag` takes the inference context mutably.
+    let providers = s.name_providers.clone()
+    let i = providers.len()
+    while i > 0 {
+        i -= 1
+        let .Some((provider, provides)) = providers[i] else {
+            break
+        }
+        let found = for p in provides {
+            if s.ctx.same_tag(p, tag) {
+                break true
+            }
+        } else {
+            false
+        }
+        if found {
+            let name = s.program.def(tag.def).name.clone()
+            return .Cap(CapElem { id: .Named { provider, effect: tag.def }, name, tag: tag.clone() })
+        }
+    }
+    .Tag(tag.clone())
+}
+
+/// The capability that the `item`-th item of the `with` expression `with` makes, named by
+/// `name` (`[effect.with]`). `tag` is its first effect.
+pub fn BodyInfer.item_cap(s: BodyInfer, with: emela.resolve.hir.ExprId, item: u64, move name: str, move tag: Tag) -> RowElem {
+    .Cap(CapElem { id: .Item { with, item: item.to_u32() }, name, tag })
+}
+
+/// `ty` with each capability set in a position that only gives values (the type itself, the
+/// elements of lists and tuples, the type arguments of named types) replaced by a fresh set
+/// variable that contains it. A variable then fits where capabilities of other `with`s are
+/// put together with it (`[x, y]`): unification takes the union of sets (`[type.rules]`).
+/// Positions inside function types are kept as they are.
+pub fn BodyInfer.fresh_caps(mut s: BodyInfer, ty: Ty) -> Ty {
+    let t = s.ctx.shallow_resolve(ty)
+    match t {
+        .Cap(tags, caps) => {
+            let v = Row.var(s.ctx.new_row_var())
+            s.ctx.add_subset_of(.Caps, caps.clone(), v.clone(), .Lambda)
+            .Cap(tags.clone(), v)
+        }
+        .Set(.Caps, caps) => {
+            let v = Row.var(s.ctx.new_row_var())
+            s.ctx.add_subset_of(.Caps, caps.clone(), v.clone(), .Lambda)
+            .Set(.Caps, v)
+        }
+        .Fn(_) | .Set(_, _) => t
+        _ => {
+            let kids: Vec<Ty> = []
+            for child in t.children() {
+                kids.push(s.fresh_caps(child))
+            }
+            t.with_children(kids)
+        }
+    }
+}
+
+/// `ty`, written where omitted clauses are empty, with each capability set given a fresh set
+/// variable: a capability type written in an expression records the capabilities it is
+/// used with (`[type.rules]`).
+pub fn BodyInfer.infer_written_caps(mut s: BodyInfer, ty: Ty) -> Ty {
+    if ty is .Cap(tags, caps) && caps.is_empty() {
+        let out: Vec<Tag> = []
+        for t in tags {
+            let args: Vec<Ty> = []
+            for a in t.args {
+                args.push(s.infer_written_caps(a))
+            }
+            out.push(t.with_new_args(args))
+        }
+        return .Cap(out, Row.var(s.ctx.new_row_var()))
+    }
+    let kids: Vec<Ty> = []
+    for child in ty.children() {
+        kids.push(s.infer_written_caps(child))
+    }
+    ty.with_children(kids)
+}
+
+/// `ty`, the type of a reference to a definition, with each name of an effect in a capability
+/// set given to the `with` that provides the effect by name at the reference
+/// (`BodyInfer.anchor_name`). A name in a signature stands for the effect that the caller
+/// provides.
+pub fn BodyInfer.anchor_names(mut s: BodyInfer, ty: Ty) -> Ty {
+    match ty {
+        .Cap(tags, caps) => {
+            let out: Vec<Tag> = []
+            for t in tags {
+                let args: Vec<Ty> = []
+                for a in t.args {
+                    args.push(s.anchor_names(a))
+                }
+                out.push(t.with_new_args(args))
+            }
+            .Cap(out, s.anchor_row(caps))
+        }
+        .Set(.Caps, caps) => .Set(.Caps, s.anchor_row(caps))
+        _ => {
+            let kids: Vec<Ty> = []
+            for child in ty.children() {
+                kids.push(s.anchor_names(child))
+            }
+            ty.with_children(kids)
+        }
+    }
+}
+
+pub fn BodyInfer.anchor_row(mut s: BodyInfer, caps: Row) -> Row {
+    let n = s.name_providers.len()
+    if n == 0 || s.name_providers[n - 1].is_none() {
+        return caps.clone()
+    }
+    let elems: Vec<RowElem> = []
+    for e in caps.elems() {
+        match e {
+            .Tag(t) => elems.push(s.anchor_name(t))
+            _ => elems.push(e.clone())
+        }
+    }
+    Row.from_elems(elems)
+}
+
+/// `ty`, the type of the lambda `binder`, with its unknown sets (`CapId.Rigid`) quantified
+/// again, and in its R (`[type.rules]`).
+pub fn BodyInfer.requantify(mut s: BodyInfer, ty: Ty, binder: emela.resolve.hir.ExprId) -> Ty {
+    let .Fn(f) = ty else {
+        return ty.clone()
+    }
+    let quantified = Row.empty()
+    let params: Vec<Ty> = []
+    for p in f.view().params {
+        let resolved = s.ctx.resolve(p)
+        params.push(requantify_ty(resolved, binder, mut quantified))
+    }
+    let uses = f.view().uses.clone()
+    uses.extend(quantified)
+    Ty.func_sets(params, f.view().ret, f.view().fails, uses)
+}
+
+pub fn requantify_row(row: Row, binder: emela.resolve.hir.ExprId, mut quantified: Row) -> Row {
+    let elems: Vec<RowElem> = []
+    for e in row.elems() {
+        if e is .Cap(c) && c.id is .Rigid { binder: b, index } && b == binder {
+            let q = RowElem.Cap(CapElem { id: .Quant(index), name: c.name.clone(), tag: c.tag.clone() })
+            quantified.insert(q.clone())
+            elems.push(q)
+        } else {
+            elems.push(e.clone())
+        }
+    }
+    Row.from_elems(elems)
+}
+
+pub fn requantify_ty(ty: Ty, binder: emela.resolve.hir.ExprId, mut quantified: Row) -> Ty {
+    match ty {
+        .Cap(tags, caps) => .Cap(tags.clone(), requantify_row(caps, binder, mut quantified))
+        .Set(kind, caps) => .Set(kind, requantify_row(caps, binder, mut quantified))
+        .Fn(_) => ty.clone()
+        _ => {
+            let kids: Vec<Ty> = []
+            for c in ty.children() {
+                kids.push(requantify_ty(c, binder, mut quantified))
+            }
+            ty.with_children(kids)
+        }
+    }
+}

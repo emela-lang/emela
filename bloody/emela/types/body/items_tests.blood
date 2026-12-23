@@ -1,0 +1,37 @@
+namespace emela.types
+
+/// An entry of the `origin`-th item, provided by name or not.
+priv fn items_test_entry(origin: u64, named: bool) -> Entry {
+    let def = emela.resolve.hir.DefId.from_index(1)
+    let span = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.new(0, 1) }
+    Entry { supplier: .Handler(def), args: .Item(origin), effect: Tag.new(def), span, origin, from_layer: false, named, own: [], ty_args: [], cap_rows: [], layer_path: [], member_uses: .None, member_fails: .None }
+}
+
+test "bound_item is whether an entry of the item provides nothing by name" {
+    let entries: Vec<Entry> = [items_test_entry(0, true), items_test_entry(1, false), items_test_entry(1, true)]
+    assert !bound_item(entries, 0)
+    assert bound_item(entries, 1)
+    assert !bound_item(entries, 2)
+}
+
+test "a closure passed to SparseMap.update assigns a captured local, as report_item needs" {
+    let m: SparseMap<emela.resolve.hir.ExprId, Vec<ItemInst>> = SparseMap.new()
+    let insts: Vec<ItemInst> = [ItemInst {}, ItemInst {}]
+    let expr = emela.resolve.hir.ExprId.from_index(3)
+    let _ = m.insert(expr, insts)
+    let marked: Option<ItemInst> = .None
+    let i: u64 = 1
+    let _ = m.update(expr) { v =>
+        if i < v.len() && !v[i].reported {
+            v[i].reported = true
+            marked = .Some(v[i].clone())
+        }
+    }
+    assert marked is .Some(x) && x.reported
+    let again: Vec<ItemInst> = match m.get_view(expr) {
+        .Some(v) => v.to_owned()
+        .None => []
+    }
+    assert again[1].reported
+    assert !again[0].reported
+}

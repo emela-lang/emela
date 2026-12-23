@@ -1,0 +1,18 @@
+namespace emela.types
+
+test "handlers_cap_param_name_strips_the_set_parameter_wrapper" {
+    assert handlers_cap_param_name("C(db)") == "db"
+    assert handlers_cap_param_name("db") == "db"
+    assert handlers_cap_param_name("C(C(x)))") == "x"
+}
+
+test "handlers_show_params_pairs_names_and_types" {
+    let cons = TyCons.new()
+    let names: Vec<str> = ["path", "n"]
+    let tys: Vec<Ty> = [STRING, INT]
+    assert handlers_show_params(cons, names, tys) == "(path: String, n: Int)"
+    let one: Vec<Ty> = [STRING]
+    assert handlers_show_params(cons, names, one) == "(path: String)"
+    let none: Vec<str> = []
+    assert handlers_show_params(cons, none, tys) == "()"
+}

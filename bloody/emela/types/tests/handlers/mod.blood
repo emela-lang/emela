@@ -1,0 +1,81 @@
+/// Snapshot tests for kinds of handlers: built-in handlers, handlers with type parameters, handler
+/// members, handlers of several effects, and the calls an operation's implementation makes after
+/// resume (the Rust `tests/handlers/mod.rs`).
+namespace emela.types.tests.handlers
+
+/// Declared types, local variable types, handler dependencies, the type arguments of each item of
+/// a `with` and of a layer, diagnostics of `main.emel`, and expressions with a non-empty R.
+///
+/// The Rust `handlers/builtin.rs` and `handlers/generic.rs` each have an identical copy of this
+/// function (`render`); here they share it.
+pub fn render_items(src: str) -> str needs { std.sys.Fs } {
+    let (program, module, resolve_diagnostics) = emela.types.tests.common.resolve_main(src)
+    let types = emela.types.check_program_with(program, emela.types.CheckOptions {})
+
+    let out = ""
+    emela.types.tests.effects.write_fns(mut out, program, types, module, true)
+    emela.types.tests.effects.write_handler_uses(mut out, program, types, module)
+    // (start, position in `types.with_ty_args.ids()`, expr).
+    let withs: Vec<(u64, u64, emela.resolve.hir.ExprId)> = []
+    let ids = types.with_ty_args.ids()
+    for i in 0..ids.len() {
+        let span = program.expr(ids[i]).span
+        if span.module == module {
+            withs.push((span.range.start.to_u64(), i, ids[i]))
+        }
+    }
+    withs.sort_by { a, b =>
+        if a.0 != b.0 {
+            a.0.cmp(b.0)
+        } else {
+            a.1.cmp(b.1)
+        }
+    }
+    for w in withs {
+        let .With { handlers, .. } = program.expr(w.2).kind else {
+            continue
+        }
+        let .Some(items) = types.with_ty_args.get_view(w.2) else {
+            continue
+        }
+        // The Rust `zip`: as many as the shorter of the two.
+        let n = if handlers.len() < items.len() { handlers.len() } else { items.len() }
+        for k in 0..n {
+            let args = items[k]
+            if args.is_empty() {
+                continue
+            }
+            let range = handlers[k].span.range
+            let text: str = src[range.start.to_u64()..range.end.to_u64()].clone()
+            out.push("item $text: [${show(types.ty_table.cons, args)}]\n")
+        }
+    }
+    for layer in types.layer_ty_args.ids() {
+        if !emela.types.tests.effects.in_main(program, module, layer) {
+            continue
+        }
+        let .Some(members) = types.layer_ty_args.get_view(layer) else {
+            continue
+        }
+        for i in 0..members.len() {
+            if !members[i].is_empty() {
+                out.push("layer ${program.def(layer).name} #$i: [${show(types.ty_table.cons, members[i])}]\n")
+            }
+        }
+    }
+    for d in resolve_diagnostics {
+        out.push("resolve: $d\n")
+    }
+    emela.types.tests.common.write_diagnostics(mut out, src, types.ty_table.cons, types.diags, module)
+    emela.types.tests.effects.write_rows(mut out, src, program, types, module)
+    out
+}
+
+/// Type arguments separated by `, ` (the Rust closure `show`).
+priv fn show(cons: emela.types.TyCons, args: [emela.types.Ty]) -> str {
+    let shown: Vec<str> = []
+    for t in args {
+        shown.push(t.display(cons))
+    }
+    std.text.join(shown, ", ")
+}

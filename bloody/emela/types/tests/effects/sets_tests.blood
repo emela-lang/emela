@@ -1,0 +1,761 @@
+/// Effect sets R: `use`, `with`, declared `uses` and closed definitions.
+namespace emela.types.tests.effects.sets
+
+/// The declared type of the definition `name` of `main.emel` (the Rust closure `sig` of
+/// `group_references_place_inferred_sets`).
+priv fn sig_of(program: emela.resolve.hir.Program, types: emela.types.ProgramTypes, module: emela.resolve.ModuleId, name: str) -> str {
+    for def in program.defs.ids() {
+        let data = program.def(def)
+        if data.module == emela.resolve.hir.DefModule.Source(module) && data.name == name {
+            let .Some(sig) = types.sigs.get(def) else {
+                assert false
+                return ""
+            }
+            return sig.scheme.display(types.ty_table.cons)
+        }
+    }
+    assert false
+    ""
+}
+
+/// The Rust snapshot of the test `name`.
+priv fn snap(name: str) -> str {
+    "../crates/emela-types/tests/effects/snapshots/tests__effects__sets__$name.snap"
+}
+
+/// `use X` puts X in R, even inside a branch, for the whole function's R (spec 8.2). Calls inherit
+/// the callee's R.
+test "use_adds_to_r" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("use_adds_to_r"), emela.types.tests.effects.render_effects(r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+fn log(msg: String) {
+  (use Logger).info(msg)
+}
+
+fn maybe(c: Bool) -> Int {
+  if c { (use Clock).now() } else { 0 }
+}
+
+fn both() {
+  log("a")
+  maybe(True)
+}
+"#))
+    }
+}
+
+/// `with` removes the provided effects from R and adds the handlers' dependencies (spec 8.3, 9.4).
+/// Handler dependencies may be met by handlers for other effects in the same `with` (spec 14.2).
+test "with_provides_effects" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("with_provides_effects"), emela.types.tests.effects.render_effects(r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+handler Quiet: Logger {
+  fn info(msg) { () }
+}
+
+handler Stamped: Logger {
+  fn info(msg) {
+    t = (use Clock).now()
+    ()
+  }
+}
+
+handler Fixed: Clock {
+  fn now() { 0 }
+}
+
+fn greet() {
+  (use Logger).info("hi")
+  (use Clock).now()
+}
+
+fn partly() {
+  with Quiet { greet() }
+}
+
+fn needs_clock() {
+  with Stamped { (use Logger).info("x") }
+}
+
+fn sibling() {
+  with Stamped, Fixed { greet() }
+}
+
+fn main() {
+  with Quiet, Fixed { greet() }
+}
+"#))
+    }
+}
+
+/// Handlers in the same `with` depending on each other's effects form a cycle (E4101).
+test "handler_cycles" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("handler_cycles"), emela.types.tests.effects.render_effects(r#"
+effect Ping {
+  fn ping() -> ()
+}
+
+effect Pong {
+  fn pong() -> ()
+}
+
+handler HPing: Ping {
+  fn ping() { (use Pong).pong() }
+}
+
+handler HPong: Pong {
+  fn pong() { (use Ping).ping() }
+}
+
+fn f() {
+  with HPing, HPong { (use Ping).ping() }
+}
+"#))
+    }
+}
+
+/// Capability operation types come from the effect declaration, and an operation's fails adds to
+/// the call's E (spec 8.1). Named arguments use the operation's parameter names. Unknown
+/// operations are E4401.
+test "operations" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("operations"), emela.types.tests.effects.render_effects(r#"
+error NotFound(id: Int)
+
+effect Users {
+  fn find(id: Int) -> String fails NotFound
+}
+
+fn by_label() {
+  users = use Users
+  users.find(id: 1)
+}
+
+fn wrong() {
+  users = use Users
+  a = users.find("x")
+  users.fnd(1)
+}
+"#))
+    }
+}
+
+/// A written `uses` clause is exactly that set (spec 9.3); a larger body R is E4301. A function
+/// type with `uses {}` accepts only functions without effects (spec 9.2).
+test "declared_uses" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("declared_uses"), emela.types.tests.effects.render_effects(r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+fn declared() -> () uses { Logger } {
+  (use Logger).info("a")
+}
+
+fn too_many() -> () uses { Logger } {
+  (use Clock).now()
+  ()
+}
+
+fn pure_only() -> () uses {} {
+  (use Logger).info("a")
+}
+
+fn run_pure(f: fn() -> () uses {}) { f() }
+
+fn callers() {
+  run_pure(|| ())
+  run_pure(|| (use Logger).info("x"))
+  run_pure(declared)
+}
+"#))
+    }
+}
+
+/// The R of the guards flows into the match or escape (`[type.rules]`: `Re ∪ Rgi ∪ Rei`), and
+/// from there into the function and its callers: E4301 inside a function with a written
+/// `uses {}`, and at a caller with `uses {}` of a function whose guard uses the effect.
+test "guard_effects_flow_out" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("guard_effects_flow_out"), emela.types.tests.effects.render_effects(r#"
+effect Gate {
+  fn open(n: Int) -> Bool
+}
+
+error Bad(n: Int)
+
+fn fy(n: Int) -> Int fails Bad { fail Bad(n:) }
+
+fn by_match(o: Option[Int]) -> Int {
+  gate <- Gate
+  o match {
+    Some(x) where gate.open(x) -> x
+    _ -> 0
+  }
+}
+
+fn by_escape() -> Int {
+  gate <- Gate
+  fy(1) escape {
+    Bad(n:) where gate.open(n) -> n
+    Bad(_) -> 0
+  }
+}
+
+fn match_declared(o: Option[Int]) -> Int uses {} {
+  gate <- Gate
+  o match {
+    Some(x) where gate.open(x) -> x
+    _ -> 0
+  }
+}
+
+fn escape_declared() -> Int uses {} {
+  gate <- Gate
+  fy(1) escape {
+    Bad(n:) where gate.open(n) -> n
+    Bad(_) -> 0
+  }
+}
+
+fn calls_match() -> Int uses {} {
+  by_match(None)
+}
+
+fn calls_escape() -> Int uses {} {
+  by_escape()
+}
+"#))
+    }
+}
+
+/// Omitting `uses` on a function-typed parameter gives an invisible set variable that joins the
+/// caller's R (spec 9.2). Lambdas enclose their body's R. Type parameters in `uses { R }`
+/// (spec 9.5).
+test "hidden_and_named_sets" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("hidden_and_named_sets"), emela.types.tests.effects.render_effects(r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
+
+fn update[A, R](x: A, f: fn(A) -> A uses { R }) -> A uses { R } { f(x) }
+
+fn make() {
+  || (use Logger).info("later")
+}
+
+fn callers() {
+  a = apply(|n| { (use Logger).info("n")
+  n }, 1)
+  b = update(1, |n| n + 1)
+  c = List.map([1], |n| (use Logger).info("m"))
+  f = make()
+}
+
+fn caller() {
+  |g| g()
+}
+"#))
+    }
+}
+
+/// Capability values can be passed as arguments, stored in data structures, and returned, as any
+/// other value (`[effect.use]`).
+test "capability_values_as_values" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("capability_values_as_values"), emela.types.tests.effects.render_effects(r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+type Box(log: Int)
+
+fn f() {
+  log = use Logger
+  xs = [log]
+  p = (log, 1)
+  s = Some(log)
+  pipe = log |> Some
+  id = |x| x
+  id(log)
+  log
+}
+
+fn g() {
+  log = use Logger
+  || log
+}
+
+fn h() {
+  log = use Logger
+  || log.info("closure")
+}
+"#))
+    }
+}
+
+/// The R of `main` and test functions must be empty (spec 8.3, 13.3). A const's value cannot have
+/// effects (spec 5.6).
+test "closed_definitions" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("closed_definitions"), emela.types.tests.effects.render_effects(r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+handler Quiet: Logger {
+  fn info(msg) { () }
+}
+
+const C: () = (use Logger).info("c")
+
+fn main() {
+  (use Logger).info("main")
+}
+
+fn test_inside() {
+  with Quiet { (use Logger).info("ok") }
+}
+
+fn test_outside() -> () uses { Logger } {
+  (use Logger).info("t")
+}
+"#))
+    }
+}
+
+/// `uses { Quiet, R }` mixing an effect and a set type parameter (spec 8.3, 17.4), handled like the
+/// error case `fails Timeout | E` (spec 7.4). The listed effect is removed by `with` and the set
+/// type parameter remains. R gets the R of the passed function minus Quiet.
+test "mixed_effect_sets" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("mixed_effect_sets"), emela.types.tests.effects.render_effects(r#"
+effect Quiet {
+  fn hush() -> ()
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+handler Silent: Quiet {
+  fn hush() { () }
+}
+
+fn run[R](f: fn() -> () uses { Quiet, R }) -> () uses { R } {
+  with Silent { f() }
+}
+
+fn run_rev[R](f: fn() -> () uses { R, Quiet }) -> () uses { R } {
+  with Silent { f() }
+}
+
+fn run_inferred[R](f: fn() -> () uses { Quiet, R }) {
+  with Silent { f() }
+}
+
+fn run_hidden(f: fn() -> ()) {
+  with Silent { f() }
+}
+
+fn not_provided[R](f: fn() -> () uses { Quiet, R }) -> () uses { R } {
+  f()
+}
+
+fn wrap[R](f: fn() -> () uses { R }) -> fn() -> () uses { Quiet, R } {
+  || {
+    (use Quiet).hush()
+    f()
+  }
+}
+
+fn forward(g: fn() -> ()) {
+  run(g)
+}
+
+fn callers() {
+  a = run(|| {
+    (use Quiet).hush()
+    (use Logger).info("x")
+  })
+  b = run(|| (use Quiet).hush())
+  c = run(|| ())
+  d = run_hidden(|| (use Quiet).hush())
+  e = run(wrap(|| (use Logger).info("y")))
+}
+"#))
+    }
+}
+
+/// A local fn encloses its body's R in its type, and the R surfaces where it is called. A written
+/// `uses` is enforced as for a top-level fn (E4301). A local fn can return a capability value as
+/// a fn can (`[fn.local]`, `[effect.use]`).
+test "local_fn_effects" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("local_fn_effects"), emela.types.tests.effects.render_effects(r#"
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+fn inferred() {
+  fn say(m: String) {
+    log = use Log
+    log.info(m)
+  }
+  say("a")
+}
+
+fn never_called() -> Int {
+  fn say(m: String) {
+    log = use Log
+    log.info(m)
+  }
+  1
+}
+
+fn declared() uses { Log } {
+  fn say(m: String) -> () uses { Log } {
+    log = use Log
+    log.info(m)
+  }
+  say("a")
+}
+
+fn undeclared() {
+  fn say(m: String) -> () uses {} {
+    log = use Log
+    log.info(m)
+  }
+  say("a")
+}
+
+fn returns_capability() {
+  fn get() {
+    use Log
+  }
+  get()
+}
+"#))
+    }
+}
+
+/// The written `uses` of a local fn is enforced also when its parameters have sets of their own:
+/// the capability set of a parameter `use E` and the R of a function parameter whose `uses` is
+/// omitted. Those sets are part of the declared R, and they hold what the calls pass, not the
+/// effects the body uses by name (E4301 at the call in the body, not where the local fn is
+/// called). Calls through the parameters are allowed, and the sets of the parameters of a local
+/// fn returned from a fn without a return type are generalized. A local fn that writes `-> T`
+/// but not `uses` still has its R inferred (`[fn.local]`, `[type.inference]`).
+test "local_fn_declared_uses_with_parameter_sets" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("local_fn_declared_uses_with_parameter_sets"), emela.types.tests.effects.render_effects(r#"
+effect Db {
+  fn query(s: String) -> Int
+}
+
+effect Clock {
+  fn now() -> Int
+}
+
+handler FakeDb: Db {
+  fn query(s) { 1 }
+}
+
+fn use_db() -> Int uses { Db } {
+  d <- Db
+  d.query("a")
+}
+
+fn capability_of_the_effect(c: use Db) -> Int uses { Clock } {
+  fn step(x: use Db) -> Int uses { Clock } {
+    use_db() + x.query("b")
+  }
+  step(c)
+}
+
+fn capability_of_another_effect(c: use Clock) -> Int {
+  fn step(x: use Clock) -> Int uses { Clock } {
+    use_db() + x.now()
+  }
+  step(c)
+}
+
+fn function_parameter() -> Int uses { Clock } {
+  fn step(f: fn() -> Int) -> Int uses { Clock } {
+    use_db() + f()
+  }
+  step(|| 1)
+}
+
+fn through_the_parameters(c: use Db) -> Int uses { Db } {
+  with d = FakeDb {
+    fn step(x: use Db, f: fn() -> Int) -> Int uses {} {
+      x.query("c") + f()
+    }
+    step(c, || use_db()) + step(d, || 2)
+  }
+}
+
+fn returns_declared() {
+  fn step(g: fn() -> Int, f: fn() -> Int) -> Int uses {} {
+    g() + f()
+  }
+  step
+}
+
+fn calls_returned() -> Int uses { Db } {
+  s = returns_declared()
+  s(|| 1, || use_db())
+}
+
+fn fails_declared_uses_inferred() -> Int uses { Db } {
+  fn step() -> Int {
+    use_db()
+  }
+  step()
+}
+"#))
+    }
+}
+
+/// An effect declared in source has at least one operation (E4010, `[effect.decl]`). A label has
+/// the operations of the effect it stands for.
+test "effect_without_operations" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("effect_without_operations"), emela.types.tests.effects.render_effects(r#"
+effect Marker {}
+
+effect Console {
+  fn print(text: String) -> ()
+}
+
+effect Audit of Console
+"#))
+    }
+}
+
+/// A reference from another definition of the same group to a fn whose E or R is inferred places
+/// the referenced fn's type parameters and invisible sets in that E and R with the arguments of
+/// the reference (spec 9.3, issue #684). `b` and `d` list their type parameters in a different
+/// order from `a` and `c`, so an index of `a` or `c` taken as is would name another parameter of
+/// `b` or `d`, or none.
+test "group_references_place_inferred_sets" {
+    provide { std.sys.Host } {
+        let src = r#"
+fn a[A](x: A, f: fn(A) -> Bool, n: Int) -> Bool {
+  if n == 0 { f(x) } else { b(0, x, f, n - 1) }
+}
+
+fn b[B, A](y: B, x: A, f: fn(A) -> Bool, n: Int) -> Bool {
+  a(x, f, n)
+}
+
+fn c[A](x: A, f: fn(A) -> Bool, n: Int) {
+  if n == 0 { f(x) } else { d(0, x, f, n - 1) }
+}
+
+fn d[B, A](y: B, x: A, f: fn(A) -> Bool, n: Int) {
+  c(x, f, n)
+}
+"#
+        let (program, module, resolve_diagnostics) = emela.types.tests.common.resolve_main(src)
+        assert resolve_diagnostics.is_empty()
+        let types = emela.types.check_program(program)
+        assert types.diags.is_empty()
+        assert sig_of(program, types, module, "b") == "∀ B, A, E(f), R(f). fn(B, A, fn(A) -> Bool fails E(f) uses { R(f) }, Int) -> Bool fails E(f) uses { R(f) }"
+        assert sig_of(program, types, module, "d") == "∀ B, A, E(f), R(f). fn(B, A, fn(A) -> Bool fails E(f) uses { R(f) }, Int) -> Bool fails E(f) uses { R(f) }"
+    }
+}
+
+/// `[effect.use]`, `[type.rules]`: a call through an effect alias or `(use E).op(...)` adds E to
+/// the R of the innermost function that contains it, a closure or a local fn included. A `with`
+/// around the closure removes E only from the R of its own body; the closure's type keeps it.
+/// `x.op` without a call is a function value whose R contains E.
+test "effect_aliases_in_closures" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("effect_aliases_in_closures"), emela.types.tests.effects.render_effects(r#"
+effect Greeter {
+  fn greet(s: String) -> String
+}
+
+handler Plain: Greeter {
+  fn greet(s) { "plain #{s}" }
+}
+
+fn made_inside() -> fn(String) -> String uses { Greeter } {
+  with Plain {
+    g <- Greeter
+    |s| g.greet(s)
+  }
+}
+
+fn in_place() -> fn(String) -> String uses { Greeter } {
+  with Plain { |s| (use Greeter).greet(s) }
+}
+
+fn op_value() -> fn(String) -> String uses { Greeter } {
+  with Plain {
+    g <- Greeter
+    g.greet
+  }
+}
+
+fn local() -> String {
+  with Plain {
+    fn go(s: String) -> String {
+      g <- Greeter
+      g.greet(s)
+    }
+    go("x")
+  }
+}
+"#))
+    }
+}
+
+/// A loop expression is not a function value: its R is part of the R of the enclosing body, the
+/// `with` around it provides its handlers, and a written `uses` is enforced (E4301,
+/// `[fn.loop]`, `[effect.with]`).
+test "loop_effects" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("loop_effects"), emela.types.tests.effects.render_effects(r#"
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+handler Quiet: Log {
+  fn info(msg) { () }
+}
+
+fn inferred(n: Int) {
+  loop go(i: n) {
+    log = use Log
+    log.info("x")
+    if i > 0 { go(i - 1) } else { () }
+  }
+}
+
+fn provided(n: Int) {
+  with Quiet {
+    loop go(i: n) {
+      log = use Log
+      log.info("x")
+      if i > 0 { go(i - 1) } else { () }
+    }
+  }
+}
+
+fn undeclared(n: Int) {
+  with Quiet {
+    loop go(i: n) -> () uses {} {
+      log = use Log
+      log.info("x")
+    }
+  }
+}
+"#))
+    }
+}
+
+/// An effect set that contains itself through the type argument of one of its effects has no
+/// finite type (E3002): `A = fn() -> Bool uses { Sink[A] }` (#1124).
+test "set_containing_itself" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("set_containing_itself"), emela.types.tests.effects.render_effects(r#"
+effect Sink[A] {
+  fn put(value: A) -> Bool
+}
+
+fn put_it[A](x: A) -> Bool uses { Sink[A] } {
+  s <- Sink[A]
+  s.put(x)
+}
+
+fn use_same[A](x: A, y: A) -> Bool uses { Sink[A] } {
+  put_it(x)
+  put_it(y)
+}
+
+fn no_with() {
+  g = || False
+  use_same(g, || put_it(g))
+}
+"#))
+    }
+}
+
+/// An annotated parameter of an anonymous function follows the contravariant direction of function
+/// parameters for `uses` (`[type.rules]`, `[type.fn]`): an omitted `uses` receives the expected
+/// parameter's effects, a narrower `uses` is E4301, and a wider `uses` is accepted.
+test "lambda_param_annotation_uses" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("lambda_param_annotation_uses"), emela.types.tests.effects.render_effects(r#"
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+handler Quiet: Log {
+  fn log(msg) { () }
+}
+
+fn feed_log(f: fn(fn() -> () uses { Log }) -> ()) {
+  f(|| {
+    log <- Log
+    log.log("hi")
+  })
+}
+
+fn feed_pure(f: fn(fn() -> () uses {}) -> () uses { Log }) -> () uses { Log } {
+  f(|| ())
+}
+
+fn main() {
+  feed_log(|g: fn() -> ()| g())
+}
+
+fn omitted_propagates_handled() -> () {
+  with Quiet {
+    feed_log(|g: fn() -> ()| g())
+  }
+}
+
+fn narrower_rejected() -> () uses { Log } {
+  feed_log(|g: fn() -> () uses {}| g())
+}
+
+fn wider_accepted() -> () uses { Log } {
+  feed_pure(|g: fn() -> () uses { Log }| g())
+}
+
+fn wider_accepted_via_binding() -> () uses { Log } {
+  h = |g: fn() -> () uses { Log }| g()
+  feed_pure(h)
+}
+"#))
+    }
+}

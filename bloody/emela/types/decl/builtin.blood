@@ -1,0 +1,88 @@
+/// The providers of built-in effects (spec chapter 11).
+///
+/// A built-in effect is an `@intrinsic effect` of the bundled sources (`TaskGroup`, `Deferred`).
+/// Its provider is the built-in handler (`@intrinsic`) that implements it (`Task.Group`,
+/// `Deferred`), and users cannot write another (E4003).
+///
+/// Everything here is found from the declarations, not from names, so the checks follow the
+/// bundled sources.
+namespace emela.types
+
+/// Facts about the built-in effects of a program.
+pub struct Builtins {
+    /// The built-in handlers of built-in effects: (effect, display name).
+    pub handlers: Vec<(emela.resolve.hir.DefId, str)>
+}
+
+pub fn Builtins.new(program: emela.resolve.hir.Program) -> Builtins {
+    let effects: Vec<emela.resolve.hir.DefId> = []
+    for def in program.defs.ids() {
+        if is_intrinsic_effect(program, def) {
+            effects.push(def)
+        }
+    }
+    let builtins = Builtins { handlers: [] }
+    if effects.is_empty() {
+        return builtins
+    }
+    for def in program.defs.ids() {
+        // A built-in handler provides the one built-in effect it implements (`Deferred`,
+        // `[task.deferred]`). One with the name of its effect is shown by that name alone.
+        let .Some(.Handler(h)) = program.item(def) else {
+            continue
+        }
+        if !h.is_intrinsic || h.effects.len() != 1 {
+            continue
+        }
+        let .Def(effect) = h.effects[0].res else {
+            continue
+        }
+        if !effects.contains(effect) {
+            continue
+        }
+        let display = if program.twin_handler(effect) == .Some(def) {
+            program.def(def).name.clone()
+        } else {
+            qualified_name(program, def)
+        }
+        builtins.handlers.push((effect, display))
+    }
+    // A built-in effect opened by a handler member of another (`Permit`, opened by `Permits`
+    // of `Semaphore`) is provided by the handler that provides that one.
+    for effect in effects {
+        for member in program.effect_members(effect) {
+            let .Some(.Member(m)) = program.item(member) else {
+                continue
+            }
+            let .Some(display) = builtins.provider(effect) else {
+                continue
+            }
+            for r in m.effects {
+                if r.res is .Def(opened) && effects.contains(opened) && builtins.provider(opened).is_none() {
+                    builtins.handlers.push((opened, display.clone()))
+                }
+            }
+        }
+    }
+    builtins
+}
+
+/// The display name of the built-in handler that provides `effect` (`Task.Group`,
+/// `Deferred`).
+pub fn Builtins.provider(b: Builtins, effect: emela.resolve.hir.DefId) -> Option<str> {
+    for (e, d) in b.handlers {
+        if e == effect {
+            return .Some(d.clone())
+        }
+    }
+    .None
+}
+
+/// `Task.Group`: the last segment of the module and the definition's name.
+pub fn qualified_name(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> str {
+    let data = program.def(def)
+    if data.module is .Source(m) && program.modules.get_view(m) is .Some(items) && items.name.len() > 0 {
+        return "${items.name.last()}.${data.name}"
+    }
+    data.name.clone()
+}

@@ -1,0 +1,313 @@
+/// Field access and method calls (`[type.rules]`).
+///
+/// `x.f` is a field of the type of x, or an operation of a capability value. Called, `x.f(a)` can
+/// also be a method call: `M.f(x, a)` of the module M that defines the type of x, or
+/// `Trait.f(x, a)` of a trait visible by name in the calling module.
+///
+/// The callee `x.f` of a method call is typed as a reference to the function it finds: it gets
+/// that function's instantiated type, type arguments and sets (`exprs`, `type_args`,
+/// `type_rows`), and `methods` names the function. The `calls` of the call put x first, as for a
+/// pipe. E and R then flow as for `M.f(x, a)`: x is the callee's sub-expression and is evaluated
+/// first, and the callee's function type brings the function's E and R.
+namespace emela.types
+
+/// What `x.f` stands for.
+pub enum Dot {
+    /// A field, an operation of a capability value, or `Ty.Error` once a diagnostic is
+    /// reported: the type of the value.
+    Value(Ty)
+    /// The function a method call calls. Only for a callee.
+    Method(emela.resolve.hir.DefId)
+}
+
+/// The field of a type with a given name.
+pub enum Field {
+    /// The field index and type.
+    Found(u64, Ty)
+    /// An opaque type outside its module, whose fields cannot be accessed (E2105).
+    Opaque
+    /// The type has fields, but none with that name.
+    Missing
+    /// A type without fields.
+    NotARecord
+}
+
+/// Looks up `x.f` (`expr`), where x is `base` of type `base_ty`. `call` tells whether `x.f`
+/// is the callee of a call. In order (`[type.rules]`): (1) a field; (2) the fns of the module
+/// that defines the type whose first parameter has that type at its head; (3) the functions
+/// that take `self` of the traits that the type implements, among those visible by name. A
+/// field is taken when it is not called, without looking further. More than one candidate is
+/// E3110; a function found but not called is E3106.
+pub fn BodyInfer.infer_dot(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, base_ty: Ty, name: emela.resolve.hir.Label, call: bool) -> Dot {
+    let resolved = s.ctx.shallow_resolve(base_ty)
+    match resolved {
+        .Cap(tags, _) => return .Value(s.infer_op(expr, base, tags, name))
+        .Error | .Never => return .Value(Ty.Error)
+        .Var(_) => {
+            let kind = DiagnosticKind.FieldOnUnknownType { field: name.name.clone(), call }
+            return .Value(s.field_error(name, kind))
+        }
+        _ => {}
+    }
+    let field = s.lookup_field(resolved, name.name)
+    if field is .Found(index, field_ty) {
+        // E3109 keeps the fns of the module apart from the fields, so only traits can also
+        // be found here.
+        let traits: Vec<emela.resolve.hir.DefId> = if call { s.trait_methods(resolved, name.name) } else { [] }
+        if traits.is_empty() {
+            let _ = s.fields.insert(expr, index)
+            return .Value(field_ty.clone())
+        }
+        return .Value(s.ambiguous_method(base, resolved, name, true, traits))
+    }
+    let found = s.module_methods(resolved, name.name)
+    found.append_move(s.trait_methods(resolved, name.name))
+    let ty = s.ctx.resolve(resolved)
+    let kind = if found.len() == 1 {
+        if call {
+            return .Method(found[0])
+        }
+        DiagnosticKind.MethodNotCalled { ty, name: name.name.clone(), receiver: s.receiver_name(base) }
+    } else if found.len() >= 2 {
+        return .Value(s.ambiguous_method(base, resolved, name, false, found))
+    } else {
+        match field {
+            .Opaque => DiagnosticKind.OpaqueField { ty, field: name.name.clone() }
+            .Missing => DiagnosticKind.NoFieldOrFunction { ty, name: name.name.clone() }
+            _ => DiagnosticKind.NoFields { ty, field: name.name.clone() }
+        }
+    }
+    .Value(s.field_error(name, kind))
+}
+
+/// Types the call `x.f(args)` (`expr`) of the function `def` found for the callee `x.f`
+/// (`callee`) as `M.f(x, args)`. x (`base`) has already been inferred as `base_ty`, and is
+/// checked against the first parameter: only the head of its type was needed to find `def`.
+pub fn BodyInfer.infer_method_call(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, callee: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, base_ty: Ty, def: emela.resolve.hir.DefId, name: emela.resolve.hir.Label, args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Ty {
+    let (ty, tys, rows) = s.instantiate_def(def, name.span)
+    if !tys.is_empty() {
+        let _ = s.type_args.insert(callee, tys)
+    }
+    if !rows.is_empty() {
+        let _ = s.type_rows.insert(callee, rows)
+    }
+    let ty = s.open_fails(ty)
+    let _ = s.exprs.insert(callee, ty.clone())
+    let _ = s.methods.insert(callee, def)
+    let resolved = s.ctx.shallow_resolve(ty)
+    let callable = resolved is .Fn(f) && !f.view().params.is_empty()
+    let .Fn(f) = resolved else {
+        return methods_infer_args(mut s, args)
+    }
+    if !callable {
+        return methods_infer_args(mut s, args)
+    }
+    let params = f.view().params.clone()
+    let ret = f.view().ret.clone()
+    let uses = f.view().uses.clone()
+    let base_span = s.program.expr(base).span
+    s.coerce_at(base_span, params[0], base_ty)
+    s.callee_uses = .Some(uses)
+    // A fn of the same group without a declared type has no signature yet; its labels are
+    // the names of its parameters.
+    let labels: Option<Vec<Option<str>>> = match s.sigs.get(def) {
+        .Some(sig) => {
+            let rest: Vec<Option<str>> = []
+            for i in 1..sig.labels.len() {
+                rest.push(sig.labels[i].clone())
+            }
+            .Some(rest)
+        }
+        .None => match fn_parts(s.program, def) {
+            .Some(p) => {
+                // The Rust `&p.params[1..]`, which panics on no parameters; here none are
+                // labels then.
+                let rest: Vec<emela.resolve.hir.Param> = []
+                for i in 1..p.params.len() {
+                    rest.push(p.params[i])
+                }
+                .Some(param_labels(s.program, rest))
+            }
+            .None => .None
+        }
+    }
+    let rest_params: [Ty] = params.view_of()[1..]
+    let slots = s.check_args(.Some(name.name.clone()), labels, rest_params, args, span)
+    let all: Vec<Option<emela.resolve.hir.ExprId>> = [.Some(base)]
+    all.append_move(slots)
+    let _ = s.calls.insert(expr, all)
+    ret
+}
+
+/// The arguments of a method call whose callee is not a function with parameters: inferred
+/// only to record their types (the Rust early return of `infer_method_call`).
+priv fn methods_infer_args(mut s: BodyInfer, args: [emela.resolve.hir.Arg]) -> Ty {
+    for arg in args {
+        let _ = s.infer_expr(arg.value)
+    }
+    Ty.Error
+}
+
+/// The field `name` of `ty`, if `ty` is a type with fields that can be accessed here.
+pub fn BodyInfer.lookup_field(mut s: BodyInfer, ty: Ty, name: str) -> Field {
+    let .Named(id, args) = ty else {
+        return .NotARecord
+    }
+    let type_def = s.ty_table.def(id)
+    let data = s.program.def(type_def)
+    let opaque = data.is_opaque && data.module != s.module
+    match s.field_ty(type_def, args, name) {
+        .NotARecord => .NotARecord
+        .Found(index, field_ty) => if opaque { .Opaque } else { .Found(index, field_ty.clone()) }
+        .NoSuchField => if opaque { .Opaque } else { .Missing }
+    }
+}
+
+/// The fns `name` of the module that defines the head of `ty`, whose first parameter has
+/// that head (step 2 of `[type.rules]`). Outside that module, only pub fns. The scope of the
+/// calling module is not looked at.
+pub fn BodyInfer.module_methods(mut s: BodyInfer, ty: Ty, name: str) -> Vec<emela.resolve.hir.DefId> {
+    let .Some(head) = head_def(s.program, s.ty_table, ty) else {
+        return []
+    }
+    let .Some(module) = defining_module(s.program, head) else {
+        return []
+    }
+    let here = s.module == emela.resolve.hir.DefModule.Source(module)
+    // The fns by kind, name and visibility first, then by the head of their first parameter:
+    // the items are read through the program, which cannot stay borrowed across
+    // `first_param_head`. The order of the calls is the same.
+    let candidates: Vec<emela.resolve.hir.DefId> = []
+    if s.program.modules.get_view(module) is .Some(items) {
+        for def in items.items {
+            let data = s.program.def(def)
+            if data.kind is .Fn && data.name == name && (data.is_pub || here) {
+                candidates.push(def)
+            }
+        }
+    }
+    let found: Vec<emela.resolve.hir.DefId> = []
+    for def in candidates {
+        if s.first_param_head(def) == Option.Some(head) {
+            found.push(def)
+        }
+    }
+    found
+}
+
+/// The head of the type of the first parameter of the fn `def`. For a fn whose type is not
+/// known yet, the type written in its declaration. Only `x.f` written without a call can
+/// meet such a fn: a method call gives the fns without a declared type an edge in the order
+/// of inference (`check::groups`).
+pub fn BodyInfer.first_param_head(mut s: BodyInfer, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    let ty = match s.sigs.get(def) {
+        .Some(sig) => sig.scheme.ty.clone()
+        .None => match s.pending_ty(def) {
+            .Some((ty, _)) => ty
+            .None => return written_first_param(s.program, def)
+        }
+    }
+    let resolved = s.ctx.shallow_resolve(ty)
+    let .Fn(f) = resolved else {
+        return .None
+    }
+    let .Some(param) = f.view().params.get_cloned(0) else {
+        return .None
+    }
+    let first = s.ctx.shallow_resolve(param)
+    head_def(s.program, s.ty_table, first)
+}
+
+/// The functions `name` that take `self` of the traits that `ty` implements (step 3 of
+/// `[type.rules]`): among the traits visible by name in the calling module and, for a type
+/// parameter, the traits of its bounds and their supertraits (a bound includes its
+/// supertraits, `[trait.call]`).
+pub fn BodyInfer.trait_methods(s: BodyInfer, ty: Ty, name: str) -> Vec<emela.resolve.hir.DefId> {
+    let .Source(module) = s.module else {
+        return []
+    }
+    let env: Vec<TyParam> = match s.current {
+        .Some(d) => s.def_params(d)
+        .None => []
+    }
+    let head = erase_args(ty)
+    // The trait function is looked for before the impl: checking the impl marks a derived
+    // impl as used (W3301).
+    let out: Vec<emela.resolve.hir.DefId> = []
+    for t in candidate_traits(s.program, s.traits, module, ty, env) {
+        let found: Option<emela.resolve.hir.DefId> = .None
+        for f in trait_fns(s.program, t) {
+            if found.is_none() && s.program.def(f).name == name {
+                found = .Some(f)
+            }
+        }
+        let .Some(f) = found else {
+            continue
+        }
+        if !takes_self(s.sigs, f) {
+            continue
+        }
+        if s.traits.satisfies(s.program, s.ty_table, head, t, env).is_ok() {
+            out.push(f)
+        }
+    }
+    out
+}
+
+/// Reports more than one candidate for a method call (E3110). `field` tells whether a field
+/// is among them, besides the functions `fns`.
+pub fn BodyInfer.ambiguous_method(mut s: BodyInfer, base: emela.resolve.hir.ExprId, ty: Ty, name: emela.resolve.hir.Label, field: bool, fns: [emela.resolve.hir.DefId]) -> Ty {
+    let qualified: Vec<str> = []
+    for f in fns {
+        let data = s.program.def(f)
+        let owner: str = if data.kind is .TraitFn && data.parent is .Some(t) {
+            s.program.def(t).name.clone()
+        } else if data.module is .Source(m) {
+            match s.program.modules.get_view(m) {
+                .Some(items) => items.name.last()
+                .None => ""
+            }
+        } else {
+            ""
+        }
+        qualified.push("$owner.${data.name}")
+    }
+    let resolved = s.ctx.resolve(ty)
+    let kind = DiagnosticKind.AmbiguousMethod { ty: resolved, name: name.name.clone(), field, qualified, receiver: s.receiver_name(base) }
+    s.field_error(name, kind)
+}
+
+/// The definition a callee refers to: the definition of a `Path`, or the function that a
+/// method call calls.
+pub fn BodyInfer.callee_def(s: BodyInfer, callee: emela.resolve.hir.ExprId) -> Option<emela.resolve.hir.DefId> {
+    match s.program.expr(callee).kind {
+        .Path(.Def(def)) => .Some(def)
+        _ => s.methods.get(callee)
+    }
+}
+
+/// The name of x in `x.f`, when it is a variable, for the help of a diagnostic.
+pub fn BodyInfer.receiver_name(s: BodyInfer, base: emela.resolve.hir.ExprId) -> Option<str> {
+    match s.program.expr(base).kind {
+        .Path(.Local(local)) => .Some(s.program.local(local).name.clone())
+        _ => .None
+    }
+}
+
+/// The definition of the type written for the first parameter of the fn `def`, if it is a
+/// named type.
+pub fn written_first_param(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    let .Some(.Fn(item)) = program.item(def) else {
+        return .None
+    }
+    let .Some(param) = item.sig.params.get_view(0) else {
+        return .None
+    }
+    let .Some(ty) = param.ty else {
+        return .None
+    }
+    match program.ty(ty).kind {
+        .Path { res: .Def(d), .. } => if program.def(d).kind is .TypeParam { .None } else { .Some(d) }
+        _ => .None
+    }
+}

@@ -1,0 +1,479 @@
+/// Field access, capability operations and handler members, and updates of constructors.
+namespace emela.types
+
+/// The type of a capability operation `log.info` (spec 8.2): the declared operation type with
+/// the effect added to R. Effect type parameters are replaced with the capability value's
+/// type arguments (`get` of `use State[Int]` is `fn() -> Int`, spec 8.1).
+///
+/// When `base` is a capability value captured by the closure or local fn being inferred, the
+/// R is the capability itself (`uses { primary }`, `[effect.use]`); it widens to the effect.
+/// An operation on a capability of `tags`. Only the operations of those effects can be
+/// called (`[effect.use]`); calling one adds its own effect (`[type.rules]`).
+pub fn BodyInfer.infer_op(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, tags: [Tag], name: emela.resolve.hir.Label) -> Ty {
+    // `fs.Open(p)` opens a handler member of the handler that provides `fs`
+    // (`[effect.use]`).
+    if members_starts_upper(name.name) {
+        return s.infer_cap_member(expr, base, tags, name)
+    }
+    // A label has the operations of its base (issue #255).
+    let found: Option<(Tag, emela.resolve.hir.DefId)> = .None
+    for t in tags {
+        for op in s.program.effect_ops(t.def) {
+            if s.program.def(op).name == name.name {
+                found = .Some((t.clone(), op))
+                break
+            }
+        }
+        if found.is_some() {
+            break
+        }
+    }
+    let .Some((tag, op)) = found else {
+        let effect = cap_effects_name(s.program, tags)
+        return s.field_error(name, .UnknownOperation { effect, op: name.name.clone() })
+    }
+    let _ = s.ops.insert(expr, op)
+    // The effect's type parameters come first in the operation's scheme, followed by the
+    // operation's own (`start[A]`, spec 8.1), which are instantiated per reference. Through a
+    // label, they are the base's type arguments (`effect Hits of State[Int]`).
+    let args = s.sigs.base_of(tag).args
+    let receiver: Option<Row> = .None
+    let ty: Option<Ty> = .None
+    // The parts of the signature are copied first: `sig` borrows `s`, which the calls below take
+    // mutably.
+    let found_sig: Option<(u64, Vec<TyParam>, Ty, bool)> = match s.sigs.get(op) {
+        .Some(sig) => {
+            let n = std.num.min(args.len(), sig.scheme.params.len())
+            let np = sig.scheme.params.len()
+            let receives = np > 0 && sig.scheme.params[np - 1].name == "C(self)"
+            Option.Some((n, sig.scheme.params.slice(n, np), sig.scheme.ty.clone(), receives))
+        }
+        .None => .None
+    }
+    if found_sig is .Some((n, rest, scheme_ty, receives)) {
+        let (fresh, fresh_rows) = s.ctx.fresh_args(rest)
+        let tys = args.slice(0, n)
+        let rows: Vec<Row> = []
+        for i in 0..tys.len() {
+            match tys[i] {
+                .Set(_, row) => rows.push(row.clone())
+                _ => rows.push(Row.one(.Bound(i.to_u32())))
+            }
+        }
+        if !fresh.is_empty() {
+            let _ = s.type_args.insert(expr, fresh.clone())
+        }
+        // The set of the receiver (`[effect.handler]`, `op_signature`): the capability the
+        // operation is called on.
+        if receives && fresh_rows.len() > 0 {
+            receiver = .Some(fresh_rows[fresh_rows.len() - 1].clone())
+        }
+        tys.append_move(fresh)
+        rows.append_move(fresh_rows)
+        ty = .Some(substitute(scheme_ty, tys, rows))
+    }
+    if receiver is .Some(row) {
+        if s.exprs.get(base) is .Some(base_ty) {
+            if s.ctx.shallow_resolve(base_ty) is .Cap(_, caps) {
+                s.ctx.add_subset_of(.Caps, caps, row, .Lambda)
+            }
+        }
+    }
+    // A capability held in a field of the handler outlives the handler: it belongs to a
+    // `with` around the handler's, or to a handler member its init opened (`[effect.use]`,
+    // `[effect.handler]`). It is not a requirement of the handler: its element is the
+    // handler's `self`, which the end of the body removes. It still counts as its effect for
+    // whether the body may suspend (E4303). In release, a suspend fn called that way makes
+    // Async a requirement, so that leaving the `with` shows that it may suspend. The field
+    // may have been bound to a local variable first (`p = self.pool`): its set is still the
+    // field's (#866).
+    let field = s.field_capability(base)
+    let uses = match (field, s.current) {
+        (.Some(field), .Some(handler)) => {
+            let in_release = match s.program.item(handler) {
+                .Some(.Handler(h)) => match h.release {
+                    .Some((_, body)) => {
+                        let body_span = s.program.expr(body).span
+                        let at = s.program.expr(expr).span
+                        body_span.module == at.module && body_span.range.contains_range(at.range)
+                    }
+                    .None => false
+                }
+                _ => false
+            }
+            let row = Row.one(.Cap(CapElem { id: .SelfOf(handler), name: field, tag: tag.clone() }))
+            let suspend = s.program.item(op) is .Some(.Op(o)) && o.sig.is_suspend
+            if in_release && suspend {
+                if s.program.prelude_def("Async") is .Some(async_) {
+                    row.insert(.Tag(Tag.new(async_)))
+                }
+            }
+            row
+        }
+        // The capabilities the receiver may be (`[effect.use]`): each counts as the effect
+        // of the operation for whether the call may suspend. The name of an effect is the
+        // effect.
+        _ => s.receiver_uses(base, tag)
+    }
+    match ty {
+        // The capabilities passed to the operation's capability parameters are in R too. A
+        // set of a field of the handler among them (`self.pool.read(self.id)`) is removed at
+        // the end of the body, as the field's capability is (`end_self`, #866).
+        .Some(.Fn(f)) => {
+            uses.extend(f.view().uses)
+            Ty.func_sets(f.view().params, f.view().ret, f.view().fails, uses)
+        }
+        _ => Ty.Error
+    }
+}
+
+/// Whether `name` starts with an ASCII uppercase letter (the Rust
+/// `starts_with(|c: char| c.is_ascii_uppercase())`).
+pub fn members_starts_upper(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let b = name.byte(0)
+    b >= 65 && b <= 90
+}
+
+/// The name of the effect that declares the handler member `member`.
+pub fn BodyInfer.member_effect_name(s: BodyInfer, member: emela.resolve.hir.DefId) -> str {
+    match s.program.def(member).parent {
+        .Some(e) => s.program.def(e).name.clone()
+        .None => ""
+    }
+}
+
+/// Whether `expr` is a capability held in a field of the handler, and its name: a field of
+/// the implicit `self` (`self.inner`), or a local variable bound to one (`p` after
+/// `p = self.inner`). The type of such a local variable has a set variable whose solution is
+/// not known yet, so the binding is followed instead.
+pub fn BodyInfer.field_capability(s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Option<str> {
+    match s.program.expr(expr).kind {
+        .Field { base, name } => match s.program.expr(base).kind {
+            .Path(.Local(l)) if s.program.local(l).kind is .SelfParam => .Some("self.${name.name}")
+            _ => .None
+        }
+        .Path(.Local(l)) => match s.let_values.lookup(l) {
+            .Some(value) => s.field_capability(value)
+            .None => .None
+        }
+        _ => .None
+    }
+}
+
+/// The sets of the fields of `handler` as they are in its operation bodies and release: the
+/// hidden set type parameters of the handler's type, `Bound(i)` after the written type
+/// parameters (`[effect.handler]`). They are decided at each item of a with that runs the
+/// init. The written set type parameters of a built-in handler (`Background[E, R]`) are not.
+pub fn BodyInfer.field_sets(s: BodyInfer, handler: emela.resolve.hir.DefId) -> Vec<RowElem> {
+    let .Some(caps) = s.ty_table.decl_caps(handler) else {
+        return []
+    }
+    let n: u64 = match s.ty_table.self_ty(handler) {
+        .Some(.Named(_, args)) => args.len()
+        _ => 0
+    }
+    let out: Vec<RowElem> = []
+    for i in caps.visible..std.num.max(caps.visible, n) {
+        out.push(.Bound(i.to_u32()))
+    }
+    out
+}
+
+/// Opening a handler member is written only as an item of `with` and, as a call, inside an
+/// init (E4106, `[effect.use]`, `[effect.handler]`). Records the opening.
+pub fn BodyInfer.check_member_open(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, member: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) {
+    let _ = s.member_opens.insert(expr, member)
+    if s.in_init.is_none() || !s.member_callees.contains(expr) {
+        let name = s.program.def(member).name.clone()
+        let effect = s.member_effect_name(member)
+        s.diags.push(Diagnostic { span: .Some(span), kind: .MemberOutsideInit { member: name, effect } })
+    }
+}
+
+/// Records the innermost `with` inside the init that provides the handler `expr` opens
+/// `member` through: the capability `base`, or the name of its effect.
+pub fn BodyInfer.record_open_with(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, member: emela.resolve.hir.DefId, base: Option<emela.resolve.hir.ExprId>) {
+    if s.init_withs.is_empty() {
+        return
+    }
+    let caps: Vec<CapElem> = match base {
+        // A local's own type: a reference to it has a fresh set that contains it.
+        .Some(b) => {
+            let local_ty: Option<Ty> = match s.program.expr(b).kind {
+                .Path(.Local(l)) => s.locals.get(l)
+                _ => .None
+            }
+            let ty = match local_ty {
+                .Some(t) => Option.Some(t)
+                .None => s.exprs.get(b)
+            }
+            match ty {
+                .Some(t) => match s.ctx.shallow_resolve(t) {
+                    .Cap(_, caps) => s.ctx.resolve_row(caps).caps()
+                    _ => []
+                }
+                .None => []
+            }
+        }
+        .None => match s.program.def(member).parent {
+            .Some(effect) => match s.anchor_name(Tag.new(effect)) {
+                .Cap(c) => [c]
+                _ => []
+            }
+            .None => []
+        }
+    }
+    let i = s.init_withs.len()
+    while i > 0 {
+        i -= 1
+        let w = s.init_withs[i]
+        let found = for c in caps {
+            match c.id {
+                .Item { with, .. } => if with == w {
+                    break true
+                }
+                .Named { provider, .. } => if provider == w {
+                    break true
+                }
+                _ => {}
+            }
+        } else {
+            false
+        }
+        if found {
+            let _ = s.member_open_withs.insert(expr, w)
+            return
+        }
+    }
+}
+
+/// The type `ty` of opening `member` at `expr`, with the capability opened recording the
+/// `with` inside the init that provides its provider, if any (`BodyInfer.record_open_with`):
+/// it cannot leave that `with` (`[effect.handler]`).
+pub fn BodyInfer.opened_in_init(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, member: emela.resolve.hir.DefId, move ty: Ty) -> Ty {
+    let .Some(with) = s.member_open_withs.get(expr) else {
+        return ty
+    }
+    let .Fn(f) = ty else {
+        return ty
+    }
+    let .Cap(tags, _) = f.view().ret else {
+        return ty
+    }
+    let .Some(tag) = tags.get_cloned(0) else {
+        return ty
+    }
+    let name = s.program.def(member).name.clone()
+    let ret = Ty.Cap(tags.clone(), Row.one(.Cap(CapElem { id: .Item { with, item: OPENED_IN_INIT }, name, tag })))
+    Ty.func_sets(f.view().params, ret, f.view().fails, f.view().uses)
+}
+
+/// The type of opening the handler member `name` through the capability `base` of `tag`
+/// (`fs.Open`, `[type.rules]`): the member's type with the effect's type parameters replaced
+/// by the capability's type arguments, and the capability itself as its R, as for an
+/// operation (`BodyInfer.infer_op`).
+pub fn BodyInfer.infer_cap_member(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, tags: [Tag], name: emela.resolve.hir.Label) -> Ty {
+    let found: Option<(Tag, emela.resolve.hir.DefId)> = .None
+    for t in tags {
+        if s.program.effect_member(t.def, name.name) is .Some(m) {
+            found = .Some((t.clone(), m))
+            break
+        }
+    }
+    let .Some((tag, member)) = found else {
+        let effect = cap_effects_name(s.program, tags)
+        return s.field_error(name, .UnknownOperation { effect, op: name.name.clone() })
+    }
+    s.check_member_open(expr, member, name.span)
+    s.record_open_with(expr, member, .Some(base))
+    let ty = s.cap_member_ty(base, tag, member)
+    s.opened_in_init(expr, member, ty)
+}
+
+/// The type of opening `member` through the capability `cap` of `tag`. The effect's type
+/// parameters are the capability's type arguments. The set type parameters that follow them,
+/// those of the capabilities in the parameter types of the init, get fresh sets at each
+/// opening, which the arguments decide, as at a call (`[type.rules]`).
+pub fn BodyInfer.cap_member_ty(mut s: BodyInfer, cap: emela.resolve.hir.ExprId, tag: Tag, member: emela.resolve.hir.DefId) -> Ty {
+    let args = s.sigs.base_of(tag).args
+    // The parts of the signature are copied first: `sig` borrows `s`, which `fresh_args` takes
+    // mutably.
+    let found_sig: Option<(u64, Vec<TyParam>, Ty)> = match s.sigs.get(member) {
+        .Some(sig) => {
+            let n = std.num.min(args.len(), sig.scheme.params.len())
+            Option.Some((n, sig.scheme.params.slice(n, sig.scheme.params.len()), sig.scheme.ty.clone()))
+        }
+        .None => .None
+    }
+    let .Some((n, rest, scheme_ty)) = found_sig else {
+        return Ty.Error
+    }
+    let (fresh, fresh_rows) = s.ctx.fresh_args(rest)
+    let tys = args.slice(0, n)
+    let rows: Vec<Row> = []
+    for a in tys {
+        match a {
+            .Set(_, row) => rows.push(row.clone())
+            _ => rows.push(Row.empty())
+        }
+    }
+    tys.append_move(fresh)
+    rows.append_move(fresh_rows)
+    let ty = substitute(scheme_ty, tys, rows)
+    let .Fn(f) = ty else {
+        return Ty.Error
+    }
+    let uses = s.receiver_uses(cap, tag)
+    Ty.func_sets(f.view().params, f.view().ret, f.view().fails, uses)
+}
+
+/// What calling an operation of `tag` on the capability `base` adds to R: the capabilities
+/// it may be (`[effect.use]`). Each counts as `tag` for whether the call may suspend. The
+/// name of an effect is the effect itself in R.
+pub fn BodyInfer.receiver_uses(mut s: BodyInfer, base: emela.resolve.hir.ExprId, tag: Tag) -> Row {
+    let resolved = match s.exprs.get(base) {
+        .Some(t) => s.ctx.shallow_resolve(t)
+        .None => return Row.of_tag(tag.clone())
+    }
+    let .Cap(_, caps) = resolved else {
+        return Row.of_tag(tag.clone())
+    }
+    let elems: Vec<RowElem> = []
+    for e in caps.elems() {
+        match e {
+            .Cap(c) if c.id is .Named { .. } => elems.push(.Tag(c.tag.clone()))
+            .Cap(c) => elems.push(.Cap(CapElem { id: c.id, name: c.name.clone(), tag: tag.clone() }))
+            _ => elems.push(e.clone())
+        }
+    }
+    Row.from_elems(elems)
+}
+
+/// The type of field `field` of type definition `type_def` applied to `args`. Fields come from
+/// the constructor's declared type (labels and parameter types).
+pub fn BodyInfer.field_ty(mut s: BodyInfer, type_def: emela.resolve.hir.DefId, args: [Ty], field: str) -> FieldTy {
+    let ctor = match s.program.item(type_def) {
+        .Some(.Type(item)) => match item.ctor {
+            .Some(ctor) => ctor
+            .None => return .NotARecord
+        }
+        // An error is its own constructor.
+        .Some(.Error(_)) => type_def
+        // A handler value's fields (`self.conn`, spec 8.4).
+        .Some(.Handler(item)) => match item.ctor {
+            .Some(ctor) => ctor
+            .None => return .NoSuchField
+        }
+        _ => return .NotARecord
+    }
+    let .Some(sig) = s.sigs.get(ctor) else {
+        return .NotARecord
+    }
+    let .Fn(f) = sig.scheme.ty else {
+        // A type or error without fields.
+        return .NoSuchField
+    }
+    for i in 0..sig.labels.len() {
+        if sig.labels[i] is .Some(l) && l == field {
+            return .Found(i, substitute_bound(f.view().params[i], args))
+        }
+    }
+    .NoSuchField
+}
+
+/// Pushes a field diagnostic at the field name and returns `Ty::Error`.
+pub fn BodyInfer.field_error(mut s: BodyInfer, name: emela.resolve.hir.Label, move kind: DiagnosticKind) -> Ty {
+    s.diags.push(Diagnostic { span: .Some(name.span), kind })
+    Ty.Error
+}
+
+/// The type of an update `C(f: e, ..base)` (spec 5.3).
+///
+/// The constructor's type is instantiated twice: once for the value being built and once for
+/// `base`, and the type arguments may differ. Written fields are checked against the first;
+/// unwritten fields are carried over from `base`, so their types in the two instances are
+/// unified.
+///
+/// In the reordered arguments, only written fields are `Some`; unwritten ones are `None`
+/// (carried over from `base`).
+pub fn BodyInfer.infer_update(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, ctor: emela.resolve.hir.ExprId, fields: [emela.resolve.hir.Arg], base: emela.resolve.hir.ExprId) -> Ty {
+    let ctor_ty = s.infer_expr(ctor)
+    let .Path(.Def(ctor_def)) = s.program.expr(ctor).kind else {
+        // Name resolution has reported non-constructors.
+        for field in fields {
+            let _ = s.infer_expr(field.value)
+        }
+        let _ = s.infer_expr(base)
+        return Ty.Error
+    }
+    let .Fn(made) = s.ctx.shallow_resolve(ctor_ty) else {
+        // A constructor without fields (or without a declared type).
+        s.check_expr(base, ctor_ty)
+        for field in fields {
+            let _ = s.infer_expr(field.value)
+        }
+        return ctor_ty
+    }
+    let .Some(sig) = s.sigs.get(ctor_def) else {
+        return Ty.Error
+    }
+    // Copied: the checks below take `s` mutably.
+    let labels = sig.labels.clone()
+    let scheme = sig.scheme.clone()
+    let base_ty = s.ctx.instantiate(scheme)
+    let .Fn(from) = base_ty else {
+        return Ty.Error
+    }
+    s.check_expr(base, from.view().ret)
+
+    let n = made.view().params.len()
+    let written: Vec<bool> = []
+    let slots: Vec<Option<emela.resolve.hir.ExprId>> = []
+    for _ in 0..n {
+        written.push(false)
+        slots.push(.None)
+    }
+    for field in fields {
+        let .Some(label) = field.label else {
+            // Name resolution has reported fields written by position.
+            let _ = s.infer_expr(field.value)
+            continue
+        }
+        let slot: Option<u64> = for i in 0..labels.len() {
+            if labels[i] is .Some(l) && l == label.name {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+        match slot {
+            .Some(i) if written[i] => {
+                s.diags.push(Diagnostic { span: .Some(label.span), kind: .DuplicateArg { label: label.name.clone() } })
+                let _ = s.infer_expr(field.value)
+            }
+            .Some(i) => {
+                written[i] = true
+                slots[i] = .Some(field.value)
+                s.check_expr(field.value, made.view().params[i])
+            }
+            .None => {
+                let ty = s.ctx.resolve(made.view().ret)
+                s.diags.push(Diagnostic { span: .Some(label.span), kind: .NoField { ty, field: label.name.clone() } })
+                let _ = s.infer_expr(field.value)
+            }
+        }
+    }
+
+    // Unwritten fields are carried over from base.
+    let base_span = s.program.expr(base).span
+    for i in 0..n {
+        if !written[i] {
+            s.coerce_at(base_span, made.view().params[i], from.view().params[i])
+        }
+    }
+    let _ = s.calls.insert(expr, slots)
+    made.view().ret.clone()
+}

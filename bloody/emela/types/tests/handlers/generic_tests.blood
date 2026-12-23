@@ -1,0 +1,368 @@
+/// Handlers with type parameters (`[effect.handler]`, `[effect.with]`, `[effect.layer]`,
+/// `[effect.label]`, `[type.rules]`). Checks where the type arguments of an item are inferred
+/// from, that they are written where they cannot be inferred (E4107), and the errors of the
+/// declaration (E4009, E1213, E4013, E3001) and of the item (E3101, E3302).
+///
+/// The output shows declared types, local variable types, handler dependencies, the type
+/// arguments of each item of a `with` and of a layer, diagnostics of `main.emel`, and expressions
+/// with a non-empty R.
+namespace emela.types.tests.handlers.generic
+
+/// The Rust snapshot of the test `name`.
+priv fn snap(name: str) -> str {
+    "../crates/emela-types/tests/handlers/snapshots/tests__handlers__generic__$name.snap"
+}
+
+priv fn repo_decls() -> str {
+    r#"
+import Std.State.{State}
+
+type UserId(n: Int) derive Eq
+type User(name: String)
+
+effect Repo[K, V] {
+  fn find(key: K) -> Option[V]
+  fn save(key: K, value: V) -> ()
+}
+
+handler InMemoryRepo[K: Eq, V]: Repo[K, V] {
+  fn find(key) {
+    st <- State[List[(K, V)]]
+    List.find(st.get(), |(k, _)| k == key) |> Option.map(|(_, v)| v)
+  }
+
+  fn save(key, value) {
+    st <- State[List[(K, V)]]
+    st.update(|xs| [(key, value), ..xs])
+  }
+}
+
+handler Constant[S](value: S): State[S] {
+  init(value: S) { Self(value:) }
+
+  fn get() { self.value }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+handler Pass[S]: State[S] {
+  fn get() { (use State[S]).get() }
+  fn set(value) { (use State[S]).set(value) }
+  fn update(f) { (use State[S]).update(f) }
+}
+"#
+}
+
+/// [[emela.types.tests.handlers.render_items]] of `repo_decls()` followed by `rest`.
+priv fn repo(rest: str) -> str needs { std.sys.Fs } {
+    emela.types.tests.handlers.render_items("${repo_decls()}$rest")
+}
+
+/// The declaration (`[effect.handler]`): the type parameters are visible in the fields, the
+/// effects, init and the operation bodies; a bound's functions can be called; `self` has the type
+/// of the handler applied to them; the requirements keep them.
+test "declaration" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("declaration"), repo(""))
+    }
+}
+
+/// The type arguments of an item are inferred from the arguments of init, from the R of the
+/// body, from the requirements of the other items of the same `with`, from how `x` is used, and
+/// from what the outside provides; or written (`[effect.with]`). `provides(H)` and `requires(H)`
+/// are instantiated (`[type.rules]`).
+test "items_of_with" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("items_of_with"), repo(r#"
+fn count() -> Int uses { State[Int] } { (use State[Int]).get() }
+
+fn names() -> List[String] uses { State[List[String]] } { (use State[List[String]]).get() }
+
+fn repo_test() -> Option[User] uses { Repo[UserId, User] } {
+  (use Repo[UserId, User]).find(UserId(n: 1))
+}
+
+handler UserService: Logger {
+  fn info(msg) {
+    _ = (use Repo[UserId, User]).find(UserId(n: 1))
+    ()
+  }
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn log() -> () uses { Logger } { (use Logger).info("a") }
+
+fn from_init() { with Constant(value: 0) { count() } }
+
+fn from_body() { State.run([], || with InMemoryRepo { repo_test() }) }
+
+fn written() { State.run([], || with repo = InMemoryRepo[UserId, User] { repo.find(UserId(n: 1)) }) }
+
+fn from_other_item() { State.run([], || with InMemoryRepo, UserService { log() }) }
+
+fn from_binding() -> String { with x = Constant(value: "a") { x.get() } }
+
+fn from_use() -> Int { with x = Pass { x.get() + 1 } }
+
+fn from_outside() -> (Int, List[String]) { State.run(["a"], || with Pass { names() }) |> |(_, s)| (0, s) }
+
+fn written_with_args() { with Constant[Int](value: 0) { count() } }
+"#))
+    }
+}
+
+/// A type argument left as a variable that appears in the type of the enclosing declaration is
+/// generalized with it (`[effect.with]`).
+test "generalized" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("generalized"), repo(r#"
+fn peek() { with x = Pass { x.get() } }
+
+fn use_peek() -> Int uses { State[Int] } { peek() }
+"#))
+    }
+}
+
+/// Type arguments that are not determined are E4107: nothing determines them, two effects of
+/// the body fit, or the item may override another item of the same `with`. A bound item provides
+/// nothing by name (`[effect.with]`): neither of the last two applies to it, and its type
+/// arguments come from how its capability is used.
+test "not_determined" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("not_determined"), repo(r#"
+handler Fixed: State[Int] {
+  fn get() { 0 }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+handler Empty[A]: State[List[A]] {
+  fn get() { [] }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+fn ints() -> List[Int] uses { State[List[Int]] } { (use State[List[Int]]).get() }
+
+fn strings() -> List[String] uses { State[List[String]] } { (use State[List[String]]).get() }
+
+handler Blank[A](xs: List[A]): Logger {
+  init() { Self(xs: []) }
+  fn info(msg) { () }
+}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+fn nothing() { with Pass { () } }
+
+fn unknown() { with Blank { () } }
+
+fn declared() -> () uses { State[Int] } { with Pass { () } }
+
+fn two_fit() { with Empty { (ints(), strings()) } }
+
+fn may_override() { with Fixed, Pass { (use State[Int]).get() } }
+
+fn written_override() { with Fixed, Pass[Int] { (use State[Int]).get() } }
+
+fn init_narrows() { with Constant(value: [1]) { (ints(), strings()) } }
+
+fn bound_two_fit() {
+  with x = Empty {
+    x.set(["s"])
+    (ints(), strings())
+  }
+}
+
+fn bound_may_override() { with Fixed, x = Pass { x.get() + 1 } }
+"#))
+    }
+}
+
+/// The items of a layer determine their type arguments from the arguments of init, or write
+/// them (`[effect.layer]`); otherwise E4107.
+test "layers" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("layers"), repo(r#"
+layer AppTest {
+  InMemoryRepo[UserId, User]
+  Constant(value: 0)
+}
+
+layer Missing {
+  InMemoryRepo
+}
+
+fn count() -> Int uses { State[Int] } { (use State[Int]).get() }
+
+fn main() { State.run([], || with AppTest { count() }) }
+"#))
+    }
+}
+
+/// The right of `by` (`[effect.label]`): type arguments can be written, and are inferred from the
+/// arguments of init and from the underlying effect of the label.
+test "labels" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("labels"), repo(r#"
+effect Hits of State[Int]
+
+effect Names of State[List[String]]
+
+fn hits() -> Int uses { Hits } { (use Hits).get() }
+
+fn names() -> List[String] uses { Names } { (use Names).get() }
+
+fn from_label() { State.run(0, || with Hits by Pass { hits() }) }
+
+fn written() { with Hits by Constant[Int](value: 0) { hits() } }
+
+fn from_init() { with Names by Constant(value: ["a"]) { names() } }
+"#))
+    }
+}
+
+/// Errors in the declaration: a type parameter used as a set (E4009), one that appears in none
+/// of the effects, fields and init parameters (E4013), type parameters on an inner handler
+/// (E1213), and building the value with other type arguments in init (E3001).
+test "declaration_errors" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("declaration_errors"), emela.types.tests.handlers.render_items(r#"
+import Std.State.{State}
+
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect ReadFile {
+  fn read() -> String
+}
+
+effect Files {
+  fn exists(path: String) -> Bool
+  handler Open(path: String): ReadFile
+}
+
+handler AsSet[E]: State[fn() -> () fails E] {
+  fn get() { || () }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+handler Recording[A]: Logger {
+  fn info(msg) {
+    st <- State[List[A]]
+    ()
+  }
+}
+
+handler Nowhere[A]: Logger {
+  fn info(msg) { () }
+}
+
+handler InInit[A]: Logger {
+  init(x: A) { Self }
+  fn info(msg) { () }
+}
+
+handler Memory[S](value: S): State[S] {
+  init(value: S) { Self(value: 1) }
+  fn get() { self.value }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+handler Outer[S](value: S): Files {
+  init(value: S) { Self(value:) }
+  fn exists(path) { True }
+  handler Open[T](path: String): ReadFile {
+    init(path: String) { Self(path:) }
+    fn read() { self.path }
+  }
+}
+
+handler Sees[S](value: S): Files {
+  init(value: S) { Self(value:) }
+  fn exists(path) { True }
+  handler Open(path: String): ReadFile {
+    init(path: String) {
+      none: Option[S] = None
+      Self(path:)
+    }
+    fn read() { self.path }
+  }
+}
+
+handler Generic: State {
+  fn get() { 0 }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+"#))
+    }
+}
+
+/// Errors at an item: type arguments on a handler without type parameters, or a wrong number of
+/// them (E3101), and unmet bounds (E3302).
+test "item_errors" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("item_errors"), repo(r#"
+handler Fixed: State[Int] {
+  fn get() { 0 }
+  fn set(value) { () }
+  fn update(f) { () }
+}
+
+type Opaque(n: Int)
+
+fn not_generic() { with Fixed[Int] { () } }
+
+fn too_many() { with Pass[Int, String] { (use State[Int]).get() } }
+
+fn unbound() { State.run([], || with InMemoryRepo[Opaque, User] { () }) }
+
+fn mismatch() { with Constant[Int](value: "a") { () } }
+"#))
+    }
+}
+
+/// A handler with type parameters and a `with` that lists it in the same group of definitions
+/// that refer to each other: its requirements are not solved yet when the item is inferred, and
+/// are placed with the item's type arguments once solved (`[type.rules]`).
+test "same_group" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("same_group"), emela.types.tests.handlers.render_items(r#"
+import Std.State.{State}
+
+handler Pass[S]: State[S] {
+  fn get() {
+    _ = helper()
+    st <- State[S]
+    st.get()
+  }
+
+  fn set(value) {
+    st <- State[S]
+    st.set(value)
+  }
+
+  fn update(f) {
+    st <- State[S]
+    st.update(f)
+  }
+}
+
+fn helper() -> Int {
+  (n, _) = State.run(1, || with x = Pass { 0 })
+  n
+}
+
+fn outside() -> Int { helper() }
+"#))
+    }
+}

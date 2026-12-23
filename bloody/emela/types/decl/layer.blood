@@ -1,0 +1,1522 @@
+/// Layers (spec 8.5), and the expansion and initialization order of handlers listed in `with`
+/// (spec 8.3, 14.2).
+///
+/// - A layer is a bundle of handlers. Its contents are handlers or other layers, flattened in
+///   source order. Layers that include each other are E4103; expansion stops at the second
+///   encounter.
+/// - `with H1, ..., Hn` is the list of handlers with layers expanded. For handlers of the same
+///   effect the later one wins, and earlier ones are removed (never initialized).
+/// - Initialization order follows dependencies ("deps(H)" in spec 9.4). A handler depending on a
+///   handler in the same `with` that provides another effect is initialized after it. Without
+///   cycles, the order is the first one that preserves source order.
+/// - Errors inside a layer (two handlers providing the same effect, E4102; dependency cycles,
+///   E4101; mutual inclusion, E4103) are reported once, at the layer declaration
+///   ([[emela.types.check_layers]]), and not repeated at `with`.
+///
+/// The Rust code walks nested layers and the dependency graph by recursion; this file walks
+/// explicit stacks instead, so that a long chain of layers cannot overflow the stack. The order of
+/// the results is the same.
+namespace emela.types
+
+/// What provides an effect listed in `with`: a handler, or the provider of an effect already in
+/// scope (a label in `with AuditLog`, or the right of `by` in `with AuditLog by Console`, issue
+/// #255).
+@derive(Eq)
+pub enum Supplier {
+    Handler(emela.resolve.hir.DefId)
+    Effect(Tag)
+    /// An item that opens a handler member (`Files.Open(p)`, `fs.Open(p)`, `x = Files.Open(p)`,
+    /// `[effect.with]`), or the right of `by` that opens one (`Source by Files.Open(p)`,
+    /// `[effect.label]`). It provides each effect of effects(M), or the label left of `by`; an
+    /// item bound to a name provides them only through that name ([[emela.types.Entry]]'s
+    /// `named`). `item` is the index of the item in the `with`.
+    Member { member: emela.resolve.hir.DefId, provider: MemberProvider, item: u64 }
+}
+
+/// Whose handler member an item of `with` opens.
+@derive(Eq)
+pub enum MemberProvider {
+    /// The innermost provider of the effect (`Files.Open(p)`).
+    Effect(Tag)
+    /// The handler that provides the capability (`fs.Open(p)`).
+    Cap(emela.resolve.hir.ExprId)
+}
+
+/// Where the arguments of a handler's init are written (`[effect.handler]`).
+@derive(Copy, Eq)
+pub enum ArgsSource {
+    /// The item of the `with` with this index (`ProgramTypes.with_args`).
+    Item(u64)
+    /// The `member`-th item of `layer` (`ProgramTypes.layer_args`).
+    Layer { layer: emela.resolve.hir.DefId, member: u64 }
+}
+
+/// One provider listed in a `with` (or layer).
+pub struct Entry {
+    pub supplier: Supplier
+    /// Where the arguments of the handler's init are written.
+    pub args: ArgsSource
+    /// The effect provided and its type arguments. Effects with different type arguments are
+    /// different effects (spec 8.1).
+    pub effect: Tag
+    /// Where it was written in the `with` (layer). For handlers expanded from a layer, where the
+    /// layer's name was written.
+    pub span: emela.resolve.hir.Span
+    /// Index of the name in the `with` (layer) it came from.
+    pub origin: u64
+    /// Whether that name is a layer.
+    pub from_layer: bool
+    /// Whether it provides its effect by name. Only an unbound item does; an item bound
+    /// to a name (`x = H`) is initialized for its name and provides nothing by name
+    /// (`[effect.with]`).
+    pub named: bool
+    /// The effects whose requirements the supplier leaves to the outside: every effect a handler
+    /// implements (`[effect.handler]`, `[effect.with]`), or `effect` alone. A handler of several
+    /// effects has one entry for each, which share this.
+    pub own: Vec<Tag>
+    /// The type arguments of a handler with type parameters (`[effect.with]`): `effect` and
+    /// `own` are instantiated with them. Empty otherwise.
+    pub ty_args: Vec<Ty>
+    /// For a handler expanded from a layer, the capability-set arguments passed to its `init`
+    /// (`Bound(i)`), composed with the capability-set arguments of enclosing layers
+    /// (`[effect.layer]`). Empty for direct `with` items (which read `with_cap_rows`).
+    pub cap_rows: Vec<Row>
+    /// For items expanded from a layer, the chain of `(layer, member)` steps down to this item.
+    pub layer_path: Vec<(emela.resolve.hir.DefId, u64)>
+    /// For a handler member expanded from a layer, its requirement (`{ E }` or `{ cap }`) after
+    /// substituting capability set parameters.
+    pub member_uses: Option<Row>
+    /// For a handler member expanded from a layer, the E of its init.
+    pub member_fails: Option<Row>
+}
+
+/// A handler member opened as an item of a layer (`Files.Open(path: conf)` or `fs.Scratch()`,
+/// `[effect.layer]`).
+@derive(Eq)
+pub struct LayerMemberOpened {
+    pub member: emela.resolve.hir.DefId
+    pub provider: MemberProvider
+    pub effects: Vec<Tag>
+    pub uses: Row
+    pub fails: Row
+}
+
+/// The type arguments of the handlers listed in a `with` (`[effect.with]`) and in the layers it
+/// lists (`[effect.layer]`). Empty for a handler without type parameters.
+///
+/// The Rust maps are `FxHashMap`s that are only looked up (nothing that iterates them reaches
+/// output), so they are `Map`s here.
+pub struct Insts {
+    /// Per item of the `with`, those of the handler that supplies it (the right of `by`, or the
+    /// item). Missing items have none.
+    pub items: Vec<Vec<Ty>>
+    /// Per layer, per member.
+    pub layers: Map<emela.resolve.hir.DefId, Vec<Vec<Ty>>>
+    /// Per item of the `with`, the handler member it opens, once type inference has found it
+    /// ([[emela.types.OpenedMember]]). Missing items open none, or one not found yet.
+    pub members: Vec<Option<OpenedMember>>
+    /// Per layer, per member, the handler member it opens (if it is a handler member item).
+    pub layer_members: Map<emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>>
+    /// Per layer, per member, the capability-set arguments passed to a handler or nested layer.
+    pub layer_cap_args: Map<emela.resolve.hir.DefId, Vec<Vec<Row>>>
+    /// Per item of the `with`, the capability-set arguments passed to a parameterized layer.
+    pub with_layer_caps: Vec<Vec<Row>>
+}
+
+/// The handler member that an item of a `with` opens (`[effect.with]`): what type inference
+/// found for `Files.Open(p)`, `fs.Open(p)` or the right of `by` that opens one.
+@derive(Eq)
+pub struct OpenedMember {
+    pub member: emela.resolve.hir.DefId
+    pub provider: MemberProvider
+    /// effects(M): the effects after the colon of the declaration of M (`[effect.decl]`), in
+    /// the order of the capability type that opening it gives (`Ty.cap`). Their type arguments
+    /// are those that the arguments of the item and the provider determine, as they resolve when
+    /// the item is inferred.
+    pub effects: Vec<Tag>
+}
+
+/// The `Default` of the Rust `Insts`: no type arguments, members or capability-set arguments.
+pub fn Insts.default() -> Insts {
+    Insts { items: [], layers: Map.new(), members: [], layer_members: Map.new(), layer_cap_args: Map.new(), with_layer_caps: [] }
+}
+
+/// The type arguments of `items` (per item) and of the members of the layers they list,
+/// nested ones included, looked up with `layer`.
+pub fn Insts.new(program: emela.resolve.hir.Program, items: [emela.resolve.hir.WithItem], move item_args: Vec<Vec<Ty>>, layer: (emela.resolve.hir.DefId) -> Option<Vec<Vec<Ty>>>) -> Insts {
+    let layers: Map<emela.resolve.hir.DefId, Vec<Vec<Ty>>> = Map.new()
+    let todo: Vec<emela.resolve.hir.DefId> = []
+    for i in items {
+        if i.res is .Def(d) && program.item(d) is .Some(.Layer(_)) {
+            todo.push(d)
+        }
+    }
+    while todo.len() > 0 {
+        let l = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if layers.contains(l) {
+            continue
+        }
+        if program.item(l) is .Some(.Layer(item)) {
+            for m in item.members {
+                if m.res is .Def(d) && program.item(d) is .Some(.Layer(_)) {
+                    todo.push(d)
+                }
+            }
+        }
+        layers.insert(l, layer(l) ?? [])
+    }
+    Insts { items: item_args, layers, members: [], layer_members: Map.new(), layer_cap_args: Map.new(), with_layer_caps: [] }
+}
+
+/// The handler member that the `origin`-th item of the `with` opens.
+pub fn Insts.member(i: Insts, origin: u64) -> Option<OpenedMember> {
+    let .Some(m) = i.members.get_view(origin) else {
+        return .None
+    }
+    m.to_owned()
+}
+
+/// The type arguments written where `source` says. A copy: the Rust code lends a slice.
+priv fn Insts.of(i: Insts, source: ArgsSource) -> Vec<Ty> {
+    match source {
+        .Item(n) => {
+            let .Some(args) = i.items.get_view(n) else {
+                return []
+            }
+            args.to_owned()
+        }
+        .Layer { layer, member } => {
+            let .Some(m) = i.layers.get_view(layer) else {
+                return []
+            }
+            let .Some(args) = m.get_view(member) else {
+                return []
+            }
+            args.to_owned()
+        }
+    }
+}
+
+/// The handler member item of `layer` at `member`, as type inference recorded it.
+priv fn Insts.layer_member(i: Insts, layer: emela.resolve.hir.DefId, member: u64) -> Option<LayerMemberOpened> {
+    let .Some(v) = i.layer_members.get_view(layer) else {
+        return .None
+    }
+    let .Some(m) = v.get_view(member) else {
+        return .None
+    }
+    m.to_owned()
+}
+
+/// The capability-set arguments passed to the `member`-th item of `layer`.
+priv fn Insts.layer_caps(i: Insts, layer: emela.resolve.hir.DefId, member: u64) -> Vec<Row> {
+    let .Some(v) = i.layer_cap_args.get_view(layer) else {
+        return []
+    }
+    let .Some(rows) = v.get_view(member) else {
+        return []
+    }
+    rows.to_owned()
+}
+
+/// The effects of `handler` (provides(H), `[type.rules]`) instantiated with `args`. For a handler
+/// with type parameters whose type arguments are not known (an error elsewhere), the type
+/// parameters become broken types.
+pub fn handler_tags(sigs: Signatures, ty_table: TyTable, handler: emela.resolve.hir.DefId, args: [Ty]) -> Vec<Tag> {
+    let own = sigs.handler_effects(handler)
+    let n = handler_arity(ty_table, handler)
+    if n == 0 {
+        return own
+    }
+    let actual: Vec<Ty> = []
+    if args.len() == n {
+        actual = args.to_vec()
+    } else {
+        for _ in 0..n {
+            actual.push(Ty.Error)
+        }
+    }
+    let out: Vec<Tag> = []
+    for t in own {
+        out.push(t.map_args { a => substitute_bound(a, actual) })
+    }
+    out
+}
+
+/// The number of type parameters of a handler (`[effect.handler]`). Zero for an inner handler,
+/// whose type arguments are those of its outer handler.
+pub fn handler_arity(ty_table: TyTable, handler: emela.resolve.hir.DefId) -> u64 {
+    ty_table.handler_params(handler).len()
+}
+
+/// A provider of a `with`, as lowering needs it (issue #255).
+@derive(Eq)
+pub struct WithBind {
+    /// The effect provided.
+    pub effect: Tag
+    pub supplier: Supplier
+    /// The type arguments of a handler with type parameters (`[effect.with]`). Empty otherwise.
+    pub ty_args: Vec<Ty>
+    /// Where the arguments of the handler's init are written.
+    pub args: ArgsSource
+    /// Whether it provides `effect` by name ([[emela.types.Entry]]'s `named`). False for a bound
+    /// item, including one that opens a handler member.
+    pub named: bool
+    /// Index of the `with` item this bind came from.
+    pub origin: u64
+    /// For items expanded from a layer, the chain of `(layer, member)` steps from the `with`
+    /// item down to this leaf item. Empty for direct `with` items.
+    pub layer_path: Vec<(emela.resolve.hir.DefId, u64)>
+}
+
+/// The providers of a `with`.
+@derive(Eq)
+pub struct WithInfo {
+    /// In initialization order (spec 14.2). Layers are expanded, and providers overridden by
+    /// later ones in the same `with` are removed.
+    pub binds: Vec<WithBind>
+    /// Labels declared `default` that the `with` provides, with the index in `binds` of the
+    /// provider of their base. Only labels in the body's R.
+    pub defaults: Vec<(Tag, u64)>
+    /// Whether each item of the `with`, in source order, initializes a handler
+    /// ([[emela.types.item_initialized]]). Only the arguments of those items are evaluated
+    /// (`[effect.with]`).
+    pub initialized: Vec<bool>
+}
+
+/// The `Default` of the Rust `WithInfo`: no providers.
+pub fn WithInfo.default() -> WithInfo {
+    WithInfo { binds: [], defaults: [], initialized: [] }
+}
+
+/// A `with` whose initialization order and default labels are decided after sets are solved.
+pub struct PendingWith {
+    pub expr: emela.resolve.hir.ExprId
+    pub body: emela.resolve.hir.ExprId
+    pub entries: Vec<Entry>
+    pub deps: Vec<Row>
+    pub defaults: Vec<(Tag, u64)>
+    pub initialized: Vec<bool>
+}
+
+pub fn Entry.handler(e: Entry) -> Option<emela.resolve.hir.DefId> {
+    match e.supplier {
+        .Handler(h) => .Some(h)
+        .Effect(_) | .Member { .. } => .None
+    }
+}
+
+/// The supplier's name in diagnostics.
+priv fn Entry.name(e: Entry, program: emela.resolve.hir.Program) -> str {
+    match e.supplier {
+        .Handler(h) => program.defs.at_view(h).name.clone()
+        .Effect(t) => program.defs.at_view(t.def).name.clone()
+        .Member { member, .. } => match e.args {
+            .Layer { layer, member: idx } => layer_member_as_written(program, layer, idx)
+            .Item(_) => program.defs.at_view(member).name.clone()
+        }
+    }
+}
+
+/// The name of the local that a capability expression names (`fs` in `fs.Open`), or `""`.
+priv fn layer_cap_name(program: emela.resolve.hir.Program, cap: emela.resolve.hir.ExprId) -> str {
+    match program.exprs.at_view(cap).kind {
+        .Path(.Local(local)) => program.locals.at_view(local).name.clone()
+        _ => ""
+    }
+}
+
+/// The item of a layer as written without its arguments, for diagnostics and hover
+/// (`[effect.layer]`, `[lsp.hover]`): `Files.Open`, `fs.Scratch`, or the handler/layer name.
+pub fn layer_member_as_written(program: emela.resolve.hir.Program, layer: emela.resolve.hir.DefId, member_idx: u64) -> str {
+    let .Some(.Layer(item)) = program.item(layer) else {
+        return ""
+    }
+    let .Some(m) = item.members.get_view(member_idx) else {
+        return ""
+    }
+    if m.cap is .Some((cap, label)) {
+        return "${layer_cap_name(program, cap)}.${label.name}"
+    }
+    let .Def(def) = m.res else {
+        return ""
+    }
+    let data = program.defs.at_view(def)
+    if data.kind == emela.resolve.hir.DefKind.Member && data.parent is .Some(owner) {
+        return "${program.defs.at_view(owner).name}.${data.name}"
+    }
+    data.name.clone()
+}
+
+/// What a flattened layer item provides ([[emela.types.flatten_items]]).
+pub enum FlatKind {
+    Handler(emela.resolve.hir.DefId)
+    Member(LayerMemberOpened)
+}
+
+/// A handler or handler member in a layer, flattened ([[emela.types.flatten_items]]).
+pub struct Flat {
+    pub kind: FlatKind
+    /// The index of the name in the layer it came from.
+    pub origin: u64
+    /// The layer item that names the handler or handler member, which holds the arguments of its
+    /// init: an item of a nested layer for one that a nested layer brings in.
+    pub args: ArgsSource
+    /// Chain of `(layer, member)` steps from the outermost layer down to this leaf item.
+    pub path: Vec<(emela.resolve.hir.DefId, u64)>
+    /// Capability-set substitution mapping the leaf layer's `Bound(i)` into the caller's scope
+    /// (`.None` means identity — the leaf layer is the outermost layer itself).
+    pub cap_subst: Option<Vec<Row>>
+}
+
+/// A layer being walked, and the index of its next member.
+@derive(Copy)
+priv struct LayerVisit {
+    layer: emela.resolve.hir.DefId
+    next: u64
+}
+
+/// Whether `layer` is on the stack of layers being walked.
+priv fn layer_visiting(stack: [LayerVisit], layer: emela.resolve.hir.DefId) -> bool {
+    for v in stack {
+        if v.layer == layer {
+            return true
+        }
+    }
+    false
+}
+
+/// All handlers and nested layers reachable from `layer`, for dependency ordering in `check.rs`.
+pub fn flatten_defs(program: emela.resolve.hir.Program, layer: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    if !(program.item(layer) is .Some(.Layer(_))) {
+        return out
+    }
+    out.push(layer)
+    let stack: Vec<LayerVisit> = [LayerVisit { layer, next: 0 }]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let at = stack[top]
+        let .Some(.Layer(item)) = program.item(at.layer) else {
+            stack.truncate(top)
+            continue
+        }
+        if at.next >= item.members.len() {
+            stack.truncate(top)
+            continue
+        }
+        stack[top] = LayerVisit { layer: at.layer, next: at.next + 1 }
+        let .Def(d) = item.members[at.next].res else {
+            continue
+        }
+        match program.item(d) {
+            .Some(.Handler(_)) => out.push(d)
+            .Some(.Layer(_)) => {
+                if !layer_visiting(stack, d) {
+                    out.push(d)
+                    stack.push(LayerVisit { layer: d, next: 0 })
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Composes `outer_subst` with the capability-set arguments `args` passed to a handler or nested
+/// layer.
+priv fn compose_cap_subst(outer_subst: Option<Vec<Row>>, args: [Row]) -> Option<Vec<Row>> {
+    match outer_subst {
+        .None => .Some(args.to_vec())
+        .Some(subst) => {
+            let out: Vec<Row> = []
+            for r in args {
+                out.push(substitute_row(r, [], subst))
+            }
+            .Some(out)
+        }
+    }
+}
+
+/// Applies an optional capability-set substitution to `row`. Any `Bound(i)` beyond `subst`
+/// (which only happens when a layer's arguments were missing and E4104 was already reported) is
+/// dropped instead of leaking an unbound `'i` into the enclosing `R`.
+priv fn apply_cap_subst(row: Row, subst: Option<Vec<Row>>) -> Row {
+    let .Some(s) = subst else {
+        return row.clone()
+    }
+    let out = Row.empty()
+    for elem in row.elems() {
+        match elem {
+            .Bound(i) => {
+                let k = i.to_u64()
+                if k < s.len() {
+                    out.extend(s[k])
+                }
+            }
+            _ => out.insert(elem.clone())
+        }
+    }
+    out
+}
+
+/// A layer being flattened: the index of its next member, and the capability-set substitution
+/// into the outermost layer's scope.
+priv struct FlatVisit {
+    layer: emela.resolve.hir.DefId
+    next: u64
+    subst: Option<Vec<Row>>
+}
+
+/// The handlers and handler members in a layer, flattened in source order. Stops at the second
+/// encounter of layers that include each other.
+///
+/// The Rust callbacks lend what they find; these return copies.
+pub fn flatten_items(program: emela.resolve.hir.Program, layer: emela.resolve.hir.DefId, initial_caps: Option<Vec<Row>>, layer_members: (emela.resolve.hir.DefId, u64) -> Option<LayerMemberOpened>, layer_cap_args: (emela.resolve.hir.DefId, u64) -> Vec<Row>) -> Vec<Flat> {
+    let out: Vec<Flat> = []
+    if !(program.item(layer) is .Some(.Layer(_))) {
+        return out
+    }
+    // The stack is the chain of layers from the outermost one: each frame's `next - 1` is the
+    // member being expanded, so the frames give the path and the outermost one the origin.
+    let stack: Vec<FlatVisit> = [FlatVisit { layer, next: 0, subst: initial_caps.clone() }]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let at = stack[top].layer
+        let member = stack[top].next
+        let .Some(.Layer(item)) = program.item(at) else {
+            stack.truncate(top)
+            continue
+        }
+        if member >= item.members.len() {
+            stack.truncate(top)
+            continue
+        }
+        stack[top].next = member + 1
+        let origin = stack[0].next - 1
+        let path: Vec<(emela.resolve.hir.DefId, u64)> = []
+        for f in stack {
+            path.push((f.layer, f.next - 1))
+        }
+        if layer_members(at, member) is .Some(opened) {
+            out.push(Flat { kind: .Member(opened), origin, args: .Layer { layer: at, member }, path, cap_subst: stack[top].subst.clone() })
+            continue
+        }
+        let .Def(d) = item.members[member].res else {
+            continue
+        }
+        match program.item(d) {
+            .Some(.Handler(_)) => out.push(Flat { kind: .Handler(d), origin, args: .Layer { layer: at, member }, path, cap_subst: stack[top].subst.clone() })
+            .Some(.Layer(_)) => {
+                if !flat_visiting(stack, d) {
+                    let next_subst = compose_cap_subst(stack[top].subst, layer_cap_args(at, member))
+                    stack.push(FlatVisit { layer: d, next: 0, subst: next_subst })
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether `layer` is on the stack of layers being flattened.
+priv fn flat_visiting(stack: [FlatVisit], layer: emela.resolve.hir.DefId) -> bool {
+    for v in stack {
+        if v.layer == layer {
+            return true
+        }
+    }
+    false
+}
+
+/// One entry of a `with` item that is not expanded from a layer.
+priv fn direct_entry(supplier: Supplier, effect: Tag, span: emela.resolve.hir.Span, origin: u64, own: [Tag], ty_args: [Ty]) -> Entry {
+    Entry {
+        supplier: supplier.clone()
+        args: .Item(origin)
+        effect: effect.clone()
+        span
+        origin
+        from_layer: false
+        named: true
+        own: own.to_vec()
+        ty_args: ty_args.to_vec()
+        cap_rows: []
+        layer_path: []
+        member_uses: .None
+        member_fails: .None
+    }
+}
+
+/// Expands the items listed in `with` into providers. Layers are expanded into their handlers;
+/// a label `L` provides its base from `L`; `L by P` provides `L` from `P` (issue #255). Items
+/// that do not fit are skipped ([[emela.types.check_with_items]] reports them). For providers of
+/// the same effect, the later one is kept (spec 8.3).
+pub fn with_entries(program: emela.resolve.hir.Program, sigs: Signatures, ty_table: TyTable, items: [emela.resolve.hir.WithItem], insts: Insts) -> Vec<Entry> {
+    let all: Vec<Entry> = []
+    for origin in 0..items.len() {
+        let item = items[origin]
+        // An item that opens a handler member provides each effect of effects(M) as a handler of
+        // several effects does; `L by F.M(a)` provides L alone, through the effect of effects(M)
+        // that is the base of L (`[effect.with]`, `[effect.label]`).
+        if insts.member(origin) is .Some(opened) {
+            let supplier = Supplier.Member { member: opened.member, provider: opened.provider.clone(), item: origin }
+            let own: Vec<Tag> = []
+            if item.by is .Some(_) {
+                let .Def(label) = item.res else {
+                    continue
+                }
+                let .Some(base) = sigs.label_base(label) else {
+                    continue
+                }
+                // Not a label, or one that effects(M) does not serve (E4202, E4203).
+                if !opened.effects.contains(base) {
+                    continue
+                }
+                own.push(Tag.new(label))
+            } else {
+                own = opened.effects.clone()
+            }
+            for effect in own {
+                all.push(direct_entry(supplier, effect, item.span, origin, own, []))
+            }
+            continue
+        }
+        let .Def(def) = item.res else {
+            continue
+        }
+        let span = item.span
+        if item.by is .Some((by, _)) {
+            let .Some(base) = sigs.label_base(def) else {
+                continue
+            }
+            let ty_args = insts.of(.Item(origin))
+            let scratch: Vec<Diagnostic> = []
+            let .Some((supplier, provided)) = by_tag(program, sigs, ty_table, by, item.by_args, ty_args, mut scratch) else {
+                continue
+            }
+            if !provided.contains(base) {
+                continue
+            }
+            let entry_args: Vec<Ty> = if supplier is .Handler(_) { ty_args } else { [] }
+            let own: Vec<Tag> = [Tag.new(def)]
+            all.push(direct_entry(supplier, Tag.new(def), span, origin, own, entry_args))
+            continue
+        }
+        match program.item(def) {
+            .Some(.Handler(_)) => {
+                let ty_args = insts.of(.Item(origin))
+                let own = handler_tags(sigs, ty_table, def, ty_args)
+                for effect in own {
+                    all.push(direct_entry(Supplier.Handler(def), effect, span, origin, own, ty_args))
+                }
+            }
+            .Some(.Layer(_)) => {
+                let initial_caps: Vec<Row> = []
+                if insts.with_layer_caps.get_view(origin) is .Some(caps) {
+                    initial_caps = caps.to_owned()
+                }
+                let flat = flatten_items(program, def, .Some(initial_caps), { l, m => insts.layer_member(l, m) }, { l, m => insts.layer_caps(l, m) })
+                for f in flat {
+                    match f.kind {
+                        .Handler(handler) => {
+                            let ty_args = insts.of(f.args)
+                            let cap_rows: Vec<Row> = match f.args {
+                                .Layer { layer, member } => compose_cap_subst(f.cap_subst, insts.layer_caps(layer, member)) ?? []
+                                .Item(_) => []
+                            }
+                            let own = handler_tags(sigs, ty_table, handler, ty_args)
+                            for effect in own {
+                                all.push(Entry {
+                                    supplier: .Handler(handler)
+                                    args: f.args
+                                    effect: effect.clone()
+                                    span
+                                    origin
+                                    from_layer: true
+                                    named: true
+                                    own: own.clone()
+                                    ty_args: ty_args.clone()
+                                    cap_rows: cap_rows.clone()
+                                    layer_path: f.path.clone()
+                                    member_uses: .None
+                                    member_fails: .None
+                                })
+                            }
+                        }
+                        .Member(opened) => {
+                            let supplier = Supplier.Member { member: opened.member, provider: opened.provider.clone(), item: origin }
+                            let uses = apply_cap_subst(opened.uses, f.cap_subst)
+                            let fails = match f.cap_subst {
+                                .None => opened.fails.clone()
+                                .Some(s) => substitute_row(opened.fails, [], s)
+                            }
+                            for effect in opened.effects {
+                                all.push(Entry {
+                                    supplier: supplier.clone()
+                                    args: f.args
+                                    effect: effect.clone()
+                                    span
+                                    origin
+                                    from_layer: true
+                                    named: true
+                                    own: opened.effects.clone()
+                                    ty_args: []
+                                    cap_rows: []
+                                    layer_path: f.path.clone()
+                                    member_uses: .Some(uses.clone())
+                                    member_fails: .Some(fails.clone())
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            .Some(.Effect(_)) => {
+                if sigs.label_base(def) is .Some(base) {
+                    let own: Vec<Tag> = [base.to_owned()]
+                    all.push(direct_entry(Supplier.Effect(Tag.new(def)), base, span, origin, own, []))
+                }
+            }
+            _ => {}
+        }
+    }
+    keep_last(move all) { origin => items[origin].bind.is_some() }
+}
+
+/// The right of `by` as a supplier, with the effects it provides (with type arguments): a
+/// handler provides every effect it implements, one of which serves the label
+/// (`[effect.label]`), instantiated with `ty_args` if it has type parameters; an effect `X` (or
+/// `X[Int]`) provides itself, or its base if it is a label. `.None` for anything else.
+priv fn by_tag(program: emela.resolve.hir.Program, sigs: Signatures, ty_table: TyTable, by_res: emela.resolve.hir.Res, args: [emela.resolve.hir.TypeId], ty_args: [Ty], mut diags: Vec<Diagnostic>) -> Option<(Supplier, Vec<Tag>)> {
+    let .Def(by) = by_res else {
+        return .None
+    }
+    if !sigs.handler_effects(by).is_empty() {
+        let effects = handler_tags(sigs, ty_table, by, ty_args)
+        return .Some((Supplier.Handler(by), effects))
+    }
+    if program.defs.at_view(by).kind != emela.resolve.hir.DefKind.Effect {
+        return .None
+    }
+    let scope = Scope.empty()
+    let .Some(tag) = ty_table.effect_tag(program, scope, by, args, .None, .None, mut diags) else {
+        return .None
+    }
+    let provided = sigs.base_of(tag)
+    let provides: Vec<Tag> = [provided]
+    .Some((Supplier.Effect(tag), provides))
+}
+
+/// The name of a definition, for diagnostics.
+priv fn layer_def_name(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> str {
+    program.defs.at_view(def).name.clone()
+}
+
+/// Reports the items in `with` that do not fit (issue #255): an effect that is not a label
+/// listed alone or left of `by` (E4202), a provider of another effect right of `by` (E4203), and
+/// the same label given a provider twice (E4204).
+pub fn check_with_items(program: emela.resolve.hir.Program, sigs: Signatures, ty_table: TyTable, items: [emela.resolve.hir.WithItem], insts: Insts, mut diags: Vec<Diagnostic>) {
+    let plugged: Vec<emela.resolve.hir.DefId> = []
+    for origin in 0..items.len() {
+        let item = items[origin]
+        let .Def(def) = item.res else {
+            continue
+        }
+        if program.defs.at_view(def).kind != emela.resolve.hir.DefKind.Effect {
+            continue
+        }
+        // A label whose base cannot be used is reported at its declaration (E4201).
+        if !is_label(program, def) {
+            diags.push(Diagnostic { span: .Some(item.span), kind: .NotALabel { name: layer_def_name(program, def), by: item.by.is_some() } })
+            continue
+        }
+        if item.bind is .Some(local) {
+            if unmade_label_item(program, sigs, ty_table, item, insts, origin) is .Some(provided) {
+                let item_text = match item.by {
+                    .Some((.Def(by), _)) => "${layer_def_name(program, def)} by ${layer_def_name(program, by)}"
+                    _ => layer_def_name(program, def)
+                }
+                diags.push(Diagnostic {
+                    span: .Some(item.span)
+                    kind: .BoundLabelItem { item: item_text, name: program.locals.at_view(local).name.clone(), effect: effect_name(ty_table.cons, provided) }
+                })
+            }
+        }
+        let .Some((by, by_span)) = item.by else {
+            continue
+        }
+        // Only the unbound items provide the label by name, so only they can provide it
+        // twice (`[effect.label]`).
+        if item.bind.is_none() {
+            if plugged.contains(def) {
+                diags.push(Diagnostic { span: .Some(item.span), kind: .LabelProvidedTwice { label: layer_def_name(program, def) } })
+            }
+            plugged.push(def)
+        }
+        let .Some(base) = sigs.label_base(def) else {
+            continue
+        }
+        // The right of `by` that opens a handler member serves the label through effects(M)
+        // (`[effect.label]`).
+        if insts.member(origin) is .Some(opened) {
+            if !opened.effects.contains(base) {
+                let provided: Vec<str> = []
+                for t in opened.effects {
+                    provided.push(effect_name(ty_table.cons, t))
+                }
+                diags.push(Diagnostic {
+                    span: .Some(by_span)
+                    kind: .LabelMismatch { label: layer_def_name(program, def), base: effect_name(ty_table.cons, base), provider: member_as_written(program, item), provided: std.text.join(provided, " + ") }
+                })
+            }
+            continue
+        }
+        let arg_diags: Vec<Diagnostic> = []
+        let .Some((_, provided)) = by_tag(program, sigs, ty_table, by, item.by_args, insts.of(.Item(origin)), mut arg_diags) else {
+            continue
+        }
+        // Missing or wrong type arguments are reported once (E4008, E3101).
+        if !arg_diags.is_empty() {
+            for d in move arg_diags {
+                diags.push(Diagnostic { span: .Some(by_span), kind: d.kind })
+            }
+            continue
+        }
+        if !provided.contains(base) {
+            let .Def(by_def) = by else {
+                continue
+            }
+            let names: Vec<str> = []
+            for t in provided {
+                names.push(effect_name(ty_table.cons, t))
+            }
+            diags.push(Diagnostic {
+                span: .Some(by_span)
+                kind: .LabelMismatch { label: layer_def_name(program, def), base: effect_name(ty_table.cons, base), provider: layer_def_name(program, by_def), provided: std.text.join(names, " + ") }
+            })
+        }
+    }
+}
+
+/// For a label item that makes no handler (`L`, or `L by P` where P is an effect or a label),
+/// the effect it would provide by name if it had no name: L for `L by P`, the underlying effect
+/// for `L`. Such an item cannot be bound to a name (E4105, `[effect.with]`). `.None` for an item
+/// whose right of `by` is a handler, or does not resolve.
+priv fn unmade_label_item(program: emela.resolve.hir.Program, sigs: Signatures, ty_table: TyTable, item: emela.resolve.hir.WithItem, insts: Insts, origin: u64) -> Option<Tag> {
+    let .Def(def) = item.res else {
+        return .None
+    }
+    let .Some((by, _)) = item.by else {
+        let .Some(base) = sigs.label_base(def) else {
+            return .None
+        }
+        return .Some(base.to_owned())
+    }
+    let scratch: Vec<Diagnostic> = []
+    let .Some((supplier, _)) = by_tag(program, sigs, ty_table, by, item.by_args, insts.of(.Item(origin)), mut scratch) else {
+        return .None
+    }
+    if supplier is .Effect(_) {
+        return .Some(Tag.new(def))
+    }
+    .None
+}
+
+/// Whether the `origin`-th item of a `with` initializes a handler or opens a handler member
+/// (directly or through a layer), and is not completely overridden by later items. The arguments
+/// of other items are not evaluated, and their E and R are not those of the `with`
+/// (`[effect.with]`, `[effect.layer]`).
+pub fn item_initialized(entries: [Entry], origin: u64) -> bool {
+    for e in entries {
+        if e.origin == origin && (e.supplier is .Handler(_) || e.supplier is .Member { .. }) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether an item of `with` opens a handler member (`Files.Open(p)`, `x = fs.Open(p)`,
+/// `[effect.with]`), also on the right of `by` (`Source by Files.Open(p)`, `[effect.label]`).
+pub fn is_member_item(program: emela.resolve.hir.Program, item: emela.resolve.hir.WithItem) -> bool {
+    if item.supplier_cap().is_some() {
+        return true
+    }
+    match item.supplier() {
+        .Def(def) => program.defs.at_view(def).kind == emela.resolve.hir.DefKind.Member
+        _ => false
+    }
+}
+
+/// The handler member that an item of `with` opens, as written without its arguments, for
+/// diagnostics and the hover (`[lsp.hover]`): `Files.Open`, `Audit.Open` through a label, and
+/// `fs.Open` through a capability.
+pub fn member_as_written(program: emela.resolve.hir.Program, item: emela.resolve.hir.WithItem) -> str {
+    if item.supplier_cap() is .Some((cap, member)) {
+        return "${layer_cap_name(program, cap)}.${member.name}"
+    }
+    let .Def(member) = item.supplier() else {
+        return ""
+    }
+    let owner = match item.supplier_label() {
+        .Some(l) => Option<emela.resolve.hir.DefId>.Some(l)
+        .None => program.defs.at_view(member).parent
+    }
+    match owner {
+        .Some(owner) => "${layer_def_name(program, owner)}.${layer_def_name(program, member)}"
+        .None => layer_def_name(program, member)
+    }
+}
+
+/// Whether the arguments of the `origin`-th item of a `with` are evaluated: it initializes a
+/// handler or opens a handler member ([[emela.types.item_initialized]]). An item that opens a
+/// handler member that type inference has not found (an error elsewhere) counts as evaluated, so
+/// that its arguments are still checked.
+pub fn item_evaluated(program: emela.resolve.hir.Program, entries: [Entry], items: [emela.resolve.hir.WithItem], insts: Insts, origin: u64) -> bool {
+    item_initialized(entries, origin) || (is_member_item(program, items[origin]) && insts.member(origin).is_none())
+}
+
+/// The arguments written on an item of a `with`, after the item and after the right of `by`.
+/// The Rust code returns an iterator.
+pub fn item_args(item: emela.resolve.hir.WithItem) -> Vec<emela.resolve.hir.ExprId> {
+    let out: Vec<emela.resolve.hir.ExprId> = []
+    if item.args is .Some(a) {
+        for arg in a.args {
+            out.push(arg.value)
+        }
+    }
+    if item.by_init_args is .Some(a) {
+        for arg in a.args {
+            out.push(arg.value)
+        }
+    }
+    out
+}
+
+/// The arguments written on the items of a `with` that are evaluated: those of the items that
+/// initialize a handler ([[emela.types.item_initialized]]), in source order.
+pub fn evaluated_args(program: emela.resolve.hir.Program, sigs: Signatures, ty_table: TyTable, items: [emela.resolve.hir.WithItem], insts: Insts) -> Vec<emela.resolve.hir.ExprId> {
+    let entries = with_entries(program, sigs, ty_table, items, insts)
+    let out: Vec<emela.resolve.hir.ExprId> = []
+    for i in 0..items.len() {
+        if item_evaluated(program, entries, items, insts, i) {
+            for e in item_args(items[i]) {
+                out.push(e)
+            }
+        }
+    }
+    out
+}
+
+/// For handlers of the same effect, only the later unbound item is kept. An item bound
+/// to a name (`bound`) is always kept for its name, but provides nothing by name
+/// ([[emela.types.Entry]]'s `named`, `[effect.with]`): it is never overridden, and it does not
+/// override an earlier item.
+priv fn keep_last(move entries: Vec<Entry>, bound: (u64) -> bool) -> Vec<Entry> {
+    let by_name: Vec<bool> = []
+    for e in entries {
+        by_name.push(e.from_layer || !bound(e.origin))
+    }
+    let out: Vec<Entry> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if !by_name[i] {
+            out.push(Entry { named: false, ..e.clone() })
+            continue
+        }
+        let overridden = for j in (i + 1)..entries.len() {
+            if by_name[j] && entries[j].effect == e.effect {
+                break true
+            }
+        } else {
+            false
+        }
+        if !overridden {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// Whether a requirement `req` is met by a provider of `provided`, as the type checker has matched
+/// them: the same effect with type arguments of the same shape ([[emela.types.same_shape]]). The
+/// sets in them are not compared: a group meets a requirement whose sets are included in its own
+/// (`[task.group]`, `[task.background]`), the E and R of a function type are matched by inclusion
+/// both ways (`[type.rules]`), and the type checker relates them by constraints. The evidence of
+/// the Core IR is keyed the same way, so that the item ordered first is the one the Core IR binds.
+priv fn meets(req: Tag, provided: Tag) -> bool {
+    req.def == provided.def && all_same_shape(req.args, provided.args)
+}
+
+/// `a` and `b` are the same type apart from the sets in it: set type arguments, the E and R of
+/// function types, and the capability sets of capability types. Sets are rows, whose equality
+/// also depends on the order their elements were added in.
+priv fn same_shape(a: Ty, b: Ty) -> bool {
+    match a {
+        .Set(_, _) => b is .Set(_, _)
+        .Fn(f) => {
+            let .Fn(g) = b else {
+                return false
+            }
+            all_same_shape(f.view().params, g.view().params) && same_shape(f.view().ret, g.view().ret)
+        }
+        .Tuple(x) => {
+            let .Tuple(y) = b else {
+                return false
+            }
+            all_same_shape(x, y)
+        }
+        .List(x) => {
+            let .List(y) = b else {
+                return false
+            }
+            same_shape(x.view(), y.view())
+        }
+        .Named(c, x) => {
+            let .Named(d, y) = b else {
+                return false
+            }
+            c == d && all_same_shape(x, y)
+        }
+        .Cap(x, _) => {
+            let .Cap(y, _) = b else {
+                return false
+            }
+            if x.len() != y.len() {
+                return false
+            }
+            for k in 0..x.len() {
+                if !meets(x[k], y[k]) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => a == b
+    }
+}
+
+priv fn all_same_shape(a: [Ty], b: [Ty]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for k in 0..a.len() {
+        if !same_shape(a[k], b[k]) {
+            return false
+        }
+    }
+    true
+}
+
+/// `i` depends on `j` when `j` provides by name an effect among `i`'s dependencies that is not one
+/// of `i`'s own effects ([[emela.types.Entry]]'s `own`, `[effect.with]`), or when `i`'s
+/// dependencies include the capability of the item `j` comes from in the `with` expression `with`,
+/// written before `i`'s: the tasks of `Task.Group` and `Task.Background` may use the named items
+/// written before them, which then have to be released after the tasks end (`[effect.with]`,
+/// `[dyn.with]`). The capability of an item written after them is E4405 already
+/// (`check_task_items`), and is not counted, so that it is not reported again as a cycle. The type
+/// arguments of `entries` and `deps` are resolved.
+priv fn depends(entries: [Entry], deps: [Row], with: Option<emela.resolve.hir.ExprId>, i: u64, j: u64) -> bool {
+    if j == i {
+        return false
+    }
+    let provider = entries[j]
+    if provider.named {
+        let own_meets = for t in entries[i].own {
+            if meets(t, provider.effect) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !own_meets {
+            for t in deps[i].tags() {
+                if meets(t, provider.effect) {
+                    return true
+                }
+            }
+        }
+    }
+    let .Some(w) = with else {
+        return false
+    }
+    if provider.from_layer || provider.origin >= entries[i].origin {
+        return false
+    }
+    let item = CapId.Item { with: w, item: provider.origin.to_u32() }
+    for c in deps[i].caps() {
+        if c.id == item {
+            return true
+        }
+    }
+    false
+}
+
+/// Initialization order, as indices into `entries`; dependencies come first. On a dependency
+/// cycle, returns the indices along the cycle as `.Err`. `with` is the `with` expression the
+/// entries are the items of, and `.None` for the items of a layer declaration, which has no named
+/// items.
+pub fn init_order(entries: [Entry], deps: [Row], with: Option<emela.resolve.hir.ExprId>) -> Result<Vec<u64>, Vec<u64>> {
+    let n = entries.len()
+    let cycle = find_cycle(n) { i => {
+        let out: Vec<u64> = []
+        for j in 0..n {
+            if depends(entries, deps, with, i, j) {
+                out.push(j)
+            }
+        }
+        out
+    } }
+    if cycle is .Some(c) {
+        return .Err(c)
+    }
+    // Among those whose dependencies are all placed, pick the first in source order.
+    let done: Vec<bool> = []
+    for _ in 0..n {
+        done.push(false)
+    }
+    let order: Vec<u64> = []
+    while order.len() < n {
+        let next: u64 = n
+        for i in 0..n {
+            if done[i] {
+                continue
+            }
+            let ready = for j in 0..n {
+                if !done[j] && depends(entries, deps, with, i, j) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if ready {
+                next = i
+                break
+            }
+        }
+        assert next < n
+        done[next] = true
+        order.push(next)
+    }
+    .Ok(order)
+}
+
+/// The dependency-cycle diagnostic (E4101).
+pub fn cycle_diagnostic(program: emela.resolve.hir.Program, entries: [Entry], cycle: [u64]) -> Diagnostic {
+    let names: Vec<str> = []
+    for i in cycle {
+        names.push(entries[i].name(program))
+    }
+    names.push(names[0].clone())
+    Diagnostic { span: .Some(entries[cycle[0]].span), kind: .HandlerCycle { cycle: names } }
+}
+
+/// One item in a layer's initialization order, for hover (`[lsp.hover]`).
+@derive(Eq)
+pub enum LayerHoverItem {
+    Handler(emela.resolve.hir.DefId)
+    /// A handler member as written without its arguments (`Files.Open`, `fs.Scratch`).
+    Member(str)
+}
+
+/// An expanded layer.
+pub struct LayerInfo {
+    /// Items (handlers and handler members) in initialization order. Release runs in reverse.
+    pub items: Vec<LayerHoverItem>
+    /// Handlers in initialization order.
+    pub handlers: Vec<emela.resolve.hir.DefId>
+    /// Union of the Es of the inits of the layer's items (`[lsp.hover]`).
+    pub fails: Row
+    /// Dependencies the layer leaves unmet. They remain in the R of `with` (spec 8.5).
+    pub uses: Row
+}
+
+/// The `Default` of the Rust `LayerInfo`: nothing.
+pub fn LayerInfo.default() -> LayerInfo {
+    LayerInfo { items: [], handlers: [], fails: Row.empty(), uses: Row.empty() }
+}
+
+/// The index of the first entry that provides `effect`.
+priv fn first_providing(entries: [Entry], effect: Tag) -> Option<u64> {
+    for k in 0..entries.len() {
+        if entries[k].effect == effect {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+/// Checks layer declarations and returns their expansions. `handler_uses` and `handler_fails`
+/// hold the dependencies and init errors of handlers already inferred, `layer_ty_args` the type
+/// arguments of the members of each layer (`[effect.layer]`), `layer_members` the opened handler
+/// member items, and `layer_cap_args` the capability-set arguments passed to handlers or nested
+/// layers.
+pub fn check_layers(program: emela.resolve.hir.Program, sigs: Signatures, ty_table: TyTable, handler_uses: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Row>, handler_fails: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Row>, layer_ty_args: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Ty>>>, layer_members: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>>, layer_cap_args: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Row>>>, mut diags: Vec<Diagnostic>) -> emela.resolve.ArenaMap<emela.resolve.hir.DefId, LayerInfo> {
+    let cons = ty_table.cons
+    let out: emela.resolve.ArenaMap<emela.resolve.hir.DefId, LayerInfo> = emela.resolve.ArenaMap.new()
+    // The Rust code keeps an `FxHashSet` that is only inserted into.
+    let reported_cycles: Vec<Vec<emela.resolve.hir.DefId>> = []
+    for layer in program.defs.ids() {
+        let data = program.defs.at_view(layer)
+        let .Some(.Layer(item)) = program.item(layer) else {
+            continue
+        }
+        // Layers that include each other (E4103). Each cycle is reported once.
+        if layer_cycle(program, layer) is .Some(cycle) {
+            let key = cycle.clone()
+            key.sort()
+            if !reported_cycles.contains(key) {
+                reported_cycles.push(key)
+                let names: Vec<str> = []
+                for l in cycle {
+                    names.push(layer_def_name(program, l))
+                }
+                names.push(names[0].clone())
+                diags.push(Diagnostic { span: data.span, kind: .LayerCycle { cycle: names } })
+            }
+        }
+
+        let flat = flatten_items(program, layer, .None, { l, m => check_layers_member(layer_members, l, m) }, { l, m => check_layers_caps(layer_cap_args, l, m) })
+        let entries: Vec<Entry> = []
+        for f in flat {
+            let member = item.members[f.origin].res
+            let span = item.members[f.origin].span
+            let from_layer = member is .Def(m) && program.item(m) is .Some(.Layer(_))
+            match f.kind {
+                .Handler(handler) => {
+                    let ty_args: Vec<Ty> = match f.args {
+                        .Layer { layer: l, member: m } => check_layers_ty_args(layer_ty_args, l, m)
+                        .Item(_) => []
+                    }
+                    let cap_rows: Vec<Row> = match f.args {
+                        .Layer { layer: l, member: m } => compose_cap_subst(f.cap_subst, check_layers_caps(layer_cap_args, l, m)) ?? []
+                        .Item(_) => []
+                    }
+                    let own = handler_tags(sigs, ty_table, handler, ty_args)
+                    // A handler of several effects counts as providing each of them (E4102,
+                    // `[effect.layer]`).
+                    for effect in own {
+                        if first_providing(entries, effect) is .Some(k) {
+                            let first = entries[k]
+                            if !(from_layer && first.from_layer && first.origin == f.origin) {
+                                diags.push(Diagnostic {
+                                    span: .Some(span)
+                                    kind: .DuplicateLayerEffect { layer: data.name.clone(), effect: effect_name(cons, effect), first: first.name(program), second: layer_def_name(program, handler), is_member: false }
+                                })
+                            }
+                            continue
+                        }
+                        entries.push(Entry {
+                            supplier: .Handler(handler)
+                            args: f.args
+                            effect: effect.clone()
+                            span
+                            origin: f.origin
+                            from_layer
+                            named: true
+                            own: own.clone()
+                            ty_args: ty_args.clone()
+                            cap_rows: cap_rows.clone()
+                            layer_path: f.path.clone()
+                            member_uses: .None
+                            member_fails: .None
+                        })
+                    }
+                }
+                .Member(opened) => {
+                    let second_name = match f.args {
+                        .Layer { layer: l, member: m } => layer_member_as_written(program, l, m)
+                        .Item(_) => layer_def_name(program, opened.member)
+                    }
+                    let supplier = Supplier.Member { member: opened.member, provider: opened.provider.clone(), item: f.origin }
+                    let uses = apply_cap_subst(opened.uses, f.cap_subst)
+                    let fails = match f.cap_subst {
+                        .None => opened.fails.clone()
+                        .Some(s) => substitute_row(opened.fails, [], s)
+                    }
+                    for effect in opened.effects {
+                        if first_providing(entries, effect) is .Some(k) {
+                            let first = entries[k]
+                            if !(from_layer && first.from_layer && first.origin == f.origin) {
+                                diags.push(Diagnostic {
+                                    span: .Some(span)
+                                    kind: .DuplicateLayerEffect { layer: data.name.clone(), effect: effect_name(cons, effect), first: first.name(program), second: second_name.clone(), is_member: true }
+                                })
+                            }
+                            continue
+                        }
+                        entries.push(Entry {
+                            supplier: supplier.clone()
+                            args: f.args
+                            effect: effect.clone()
+                            span
+                            origin: f.origin
+                            from_layer
+                            named: true
+                            own: opened.effects.clone()
+                            ty_args: []
+                            cap_rows: []
+                            layer_path: f.path.clone()
+                            member_uses: .Some(uses.clone())
+                            member_fails: .Some(fails.clone())
+                        })
+                    }
+                }
+            }
+        }
+
+        let deps: Vec<Row> = []
+        for e in entries {
+            let d = match e.supplier {
+                .Handler(h) => match handler_uses.get_view(h) {
+                    .Some(r) => instantiate_row(r, e.ty_args, e.cap_rows)
+                    .None => Row.empty()
+                }
+                .Member { .. } => e.member_uses.clone() ?? Row.empty()
+                .Effect(t) => Row.of_tag(t.clone())
+            }
+            deps.push(d)
+        }
+        let order: Vec<u64> = match init_order(entries, deps, .None) {
+            .Ok(o) => o
+            .Err(cycle) => {
+                // A cycle only inside a nested layer is reported at that layer.
+                if !same_inner_layer(entries, cycle) {
+                    diags.push(cycle_diagnostic(program, entries, cycle))
+                }
+                let all: Vec<u64> = []
+                for k in 0..entries.len() {
+                    all.push(k)
+                }
+                all
+            }
+        }
+        let provided: Vec<Tag> = []
+        for e in entries {
+            provided.push(e.effect.clone())
+        }
+        let uses = Row.empty()
+        let fails = Row.empty()
+        for k in 0..entries.len() {
+            let e = entries[k]
+            // Dependencies on the item's own effect are met from outside (spec 8.3).
+            for elem in deps[k].elems() {
+                let met = match elem {
+                    .Tag(t) => met_inside(e.own, provided, t)
+                    _ => false
+                }
+                if !met {
+                    uses.insert(elem.clone())
+                }
+            }
+            match e.supplier {
+                .Handler(h) => {
+                    if handler_fails.get_view(h) is .Some(f) {
+                        fails.extend(instantiate_row(f, e.ty_args, e.cap_rows))
+                    }
+                }
+                .Member { .. } => {
+                    if e.member_fails is .Some(f) {
+                        fails.extend(f)
+                    }
+                }
+                .Effect(_) => {}
+            }
+        }
+        let hover_items: Vec<LayerHoverItem> = []
+        let handlers: Vec<emela.resolve.hir.DefId> = []
+        let seen_args: Vec<ArgsSource> = []
+        for i in order {
+            let e = entries[i]
+            if seen_args.contains(e.args) {
+                continue
+            }
+            seen_args.push(e.args)
+            match e.supplier {
+                .Handler(h) => {
+                    hover_items.push(.Handler(h))
+                    handlers.push(h)
+                }
+                .Member { .. } => hover_items.push(.Member(e.name(program)))
+                .Effect(_) => {}
+            }
+        }
+        out.insert(layer, LayerInfo { items: hover_items, handlers, fails, uses })
+    }
+    out
+}
+
+/// Whether the dependency `t` of an entry whose own effects are `own` is met by another entry of
+/// the same layer (`provided`).
+priv fn met_inside(own: [Tag], provided: [Tag], t: Tag) -> bool {
+    for o in own {
+        if meets(t, o) {
+            return false
+        }
+    }
+    for p in provided {
+        if meets(t, p) {
+            return true
+        }
+    }
+    false
+}
+
+/// The handler member item of `layer` at `member`, from the maps [[emela.types.check_layers]]
+/// takes.
+priv fn check_layers_member(layer_members: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>>, layer: emela.resolve.hir.DefId, member: u64) -> Option<LayerMemberOpened> {
+    let .Some(v) = layer_members.get_view(layer) else {
+        return .None
+    }
+    let .Some(m) = v.get_view(member) else {
+        return .None
+    }
+    m.to_owned()
+}
+
+/// The capability-set arguments of the `member`-th item of `layer`, from the maps
+/// [[emela.types.check_layers]] takes.
+priv fn check_layers_caps(layer_cap_args: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Row>>>, layer: emela.resolve.hir.DefId, member: u64) -> Vec<Row> {
+    let .Some(v) = layer_cap_args.get_view(layer) else {
+        return []
+    }
+    let .Some(rows) = v.get_view(member) else {
+        return []
+    }
+    rows.to_owned()
+}
+
+/// The type arguments of the `member`-th item of `layer`, from the maps
+/// [[emela.types.check_layers]] takes.
+priv fn check_layers_ty_args(layer_ty_args: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Ty>>>, layer: emela.resolve.hir.DefId, member: u64) -> Vec<Ty> {
+    let .Some(v) = layer_ty_args.get_view(layer) else {
+        return []
+    }
+    let .Some(args) = v.get_view(member) else {
+        return []
+    }
+    args.to_owned()
+}
+
+/// requires(H) or init E of a handler, instantiated with the type arguments and capability-set
+/// arguments of an item (`[type.rules]`). As is without them.
+pub fn instantiate_row(row: Row, ty_args: [Ty], cap_rows: [Row]) -> Row {
+    if ty_args.is_empty() && cap_rows.is_empty() {
+        return row.clone()
+    }
+    substitute_row(row, ty_args, cap_rows)
+}
+
+/// The effect name for diagnostics; `State[Int]` if it has type arguments.
+priv fn effect_name(cons: TyCons, effect: Tag) -> str {
+    Row.of_tag(effect.clone()).display_effects(cons, [])
+}
+
+/// Whether every handler along the cycle came from the same nested layer (already reported
+/// there).
+pub fn same_inner_layer(entries: [Entry], cycle: [u64]) -> bool {
+    let first = entries[cycle[0]]
+    if !first.from_layer {
+        return false
+    }
+    for i in cycle {
+        if entries[i].origin != first.origin {
+            return false
+        }
+    }
+    true
+}
+
+/// A cycle in the layer inclusion relation leading from `layer` back to itself.
+///
+/// The Rust code recurses; the stack of layers walked here is its `path`.
+priv fn layer_cycle(program: emela.resolve.hir.Program, layer: emela.resolve.hir.DefId) -> Option<Vec<emela.resolve.hir.DefId>> {
+    let stack: Vec<LayerVisit> = [LayerVisit { layer, next: 0 }]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let at = stack[top]
+        let .Some(.Layer(item)) = program.item(at.layer) else {
+            stack.truncate(top)
+            continue
+        }
+        if at.next >= item.members.len() {
+            stack.truncate(top)
+            continue
+        }
+        stack[top] = LayerVisit { layer: at.layer, next: at.next + 1 }
+        let .Def(m) = item.members[at.next].res else {
+            continue
+        }
+        if !(program.item(m) is .Some(.Layer(_))) {
+            continue
+        }
+        if m == layer {
+            let path: Vec<emela.resolve.hir.DefId> = []
+            for v in stack {
+                path.push(v.layer)
+            }
+            return .Some(path)
+        }
+        if layer_visiting(stack, m) {
+            continue
+        }
+        stack.push(LayerVisit { layer: m, next: 0 })
+    }
+    .None
+}
+
+/// A vertex being visited by [[emela.types.find_cycle]], its edges and the index of the next one.
+priv struct CycleVisit {
+    v: u64
+    edges: Vec<u64>
+    next: u64
+}
+
+/// Finds one cycle in a directed graph, as the vertices along it (the first vertex appears once).
+///
+/// The Rust code recurses along edges; this walks an explicit stack (whose vertices are the
+/// Rust `path`) in the same order.
+pub fn find_cycle(n: u64, edges: (u64) -> Vec<u64>) -> Option<Vec<u64>> {
+    // 0: unvisited, 1: in progress, 2: done.
+    let state: Vec<u8> = []
+    for _ in 0..n {
+        state.push(0)
+    }
+    for root in 0..n {
+        if state[root] != 0 {
+            continue
+        }
+        state[root] = 1
+        let stack: Vec<CycleVisit> = [CycleVisit { v: root, edges: edges(root), next: 0 }]
+        while stack.len() > 0 {
+            let top = stack.len() - 1
+            let i = stack[top].next
+            if i >= stack[top].edges.len() {
+                state[stack[top].v] = 2
+                stack.truncate(top)
+                continue
+            }
+            let w = stack[top].edges[i]
+            stack[top].next = i + 1
+            if state[w] == 1 {
+                let cycle: Vec<u64> = []
+                let on = false
+                for f in stack {
+                    if f.v == w {
+                        on = true
+                    }
+                    if on {
+                        cycle.push(f.v)
+                    }
+                }
+                return .Some(cycle)
+            }
+            if state[w] == 0 {
+                state[w] = 1
+                stack.push(CycleVisit { v: w, edges: edges(w), next: 0 })
+            }
+        }
+    }
+    .None
+}

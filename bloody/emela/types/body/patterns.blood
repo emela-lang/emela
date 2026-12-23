@@ -1,0 +1,117 @@
+/// Patterns: binding the locals they introduce and checking them against the scrutinee's type.
+namespace emela.types
+
+/// Also records the types of the variables the pattern binds.
+///
+/// `ty` is the type of the incoming value, so it is the expected side and the pattern's type
+/// the actual side: a mismatch reads as the pattern not fitting the value. Patterns that
+/// cannot be placed (an extra field) get `Ty.Error`.
+pub fn BodyInfer.bind_pat(mut s: BodyInfer, pat: emela.resolve.hir.PatId, ty: Ty) {
+    let _ = s.pats.insert(pat, ty.clone())
+    let span = s.program.pat(pat).span
+    // A copy of the pattern's kind: the program is read through a view field of `s`, which
+    // cannot stay borrowed across the calls below.
+    let kind = s.program.pat(pat).kind.clone()
+    match kind {
+        .Bind(local) => s.set_local(local, ty.clone())
+        .Unit => s.coerce_at(span, ty, UNIT)
+        .Lit(lit) => {
+            let lit_ty = s.lit_ty(lit, span)
+            s.coerce_at(span, ty, lit_ty)
+        }
+        .Const(.Def(def)) => {
+            let const_ty = s.infer_def_ref(def, span)
+            s.coerce_at(span, ty, const_ty)
+        }
+        .Const(_) => {}
+        .Tuple(elems) => {
+            let elem_tys: Vec<Ty> = []
+            for _ in elems {
+                elem_tys.push(s.ctx.new_var())
+            }
+            s.coerce_at(span, ty, Ty.tuple(elem_tys.clone()))
+            for i in 0..elems.len() {
+                s.bind_pat(elems[i], elem_tys[i])
+            }
+        }
+        .List { elems, rest } => {
+            let elem_ty = s.ctx.new_var()
+            s.coerce_at(span, ty, Ty.list(elem_ty.clone()))
+            for elem in elems {
+                s.bind_pat(elem, elem_ty)
+            }
+            if rest is .Some(r) && r.binding is .Some(local) {
+                s.set_local(local, Ty.list(elem_ty.clone()))
+            }
+        }
+        .Ctor { res: .Def(def), args, rest } => s.bind_ctor_pat(pat, def, args, rest, ty)
+        .Ctor { .. } => {}
+        .Missing => {}
+        .Wild => {}
+    }
+}
+
+/// Constructor patterns: instantiates the constructor's type, checks the constructed type
+/// against `ty`, and passes types to the fields. Fields are reordered like call arguments;
+/// omitting fields without `..` is E3105 (spec 6.5).
+pub fn BodyInfer.bind_ctor_pat(mut s: BodyInfer, pat: emela.resolve.hir.PatId, def: emela.resolve.hir.DefId, args: Option<Vec<emela.resolve.hir.PatArg>>, rest: bool, ty: Ty) {
+    let span = s.program.pat(pat).span
+    let ctor_ty = s.infer_def_ref(def, span)
+    let labels: Option<Vec<Option<str>>> = match s.sigs.get(def) {
+        .Some(sig) => .Some(sig.labels.clone())
+        .None => .None
+    }
+    let resolved = s.ctx.shallow_resolve(ctor_ty)
+    let fields_tys: Vec<Ty> = []
+    let made_ty = match resolved {
+        .Fn(f) => {
+            fields_tys = f.view().params.clone()
+            f.view().ret.clone()
+        }
+        _ => resolved.clone()
+    }
+    let ctor_name = s.program.def(def).name.clone()
+    let pairs: Vec<(Option<emela.resolve.hir.Label>, emela.resolve.hir.PatId)> = []
+    if args is .Some(pat_args) {
+        for arg in pat_args {
+            pairs.push((arg.label.clone(), arg.pat))
+        }
+    }
+    let found = pairs.len()
+    let assigned = s.assign_args(.Some(ctor_name.clone()), labels, fields_tys.len(), pairs)
+
+    if !assigned.reported {
+        if assigned.too_many {
+            s.diags.push(Diagnostic { span: .Some(span), kind: .PatternFieldCount { ctor: ctor_name.clone(), expected: assigned.slots.len(), found } })
+        } else if assigned.has_missing() && !rest {
+            // Collect every unfilled named field; positional fields have no name.
+            let missing_fields: Vec<str> = []
+            if labels is .Some(names) {
+                let n = std.num.min(assigned.slots.len(), names.len())
+                for i in 0..n {
+                    if assigned.slots[i].is_none() && names[i] is .Some(name) {
+                        missing_fields.push(name.clone())
+                    }
+                }
+            }
+            if !missing_fields.is_empty() {
+                s.diags.push(Diagnostic { span: .Some(span), kind: .MissingPatternFields { ctor: ctor_name.clone(), fields: missing_fields } })
+            } else {
+                s.diags.push(Diagnostic { span: .Some(span), kind: .PatternFieldCount { ctor: ctor_name.clone(), expected: assigned.slots.len(), found } })
+            }
+        }
+    }
+
+    let n = std.num.min(assigned.slots.len(), fields_tys.len())
+    for i in 0..n {
+        if assigned.slots[i] is .Some(field_pat) {
+            s.bind_pat(field_pat, fields_tys[i])
+        }
+    }
+    for extra in assigned.extra {
+        s.bind_pat(extra, Ty.Error)
+    }
+    let _ = s.pat_fields.insert(pat, assigned.slots)
+
+    s.coerce_at(span, ty, made_ty)
+}

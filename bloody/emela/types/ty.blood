@@ -1,0 +1,1385 @@
+/// Type representation.
+///
+/// Types are nominal. Types declared with `type` and `enum` are registered in
+/// [[emela.types.TyCons]] and referred to by [[emela.types.TyConId]]. Primitive types, `List`,
+/// tuples and functions are structural.
+///
+/// `List` could be a named type of the Prelude, but it is built in to keep display and
+/// unification simple. The Prelude's `Bool` enum (`True` / `False`) is `Prim.Bool`, and its
+/// constructors have type `Bool`; the spec's enum is the meaning users see, and the
+/// representation is left to the implementation (`[target.unspecified]`).
+///
+/// # Sets
+///
+/// Error sets E (spec chapter 7) and effect sets R (spec chapter 8) share one representation.
+///
+/// A set is a union of tags ([[emela.types.Tag]]: an error definition, or an effect definition
+/// with its type arguments) and sets whose contents are not known (spec 9.4). There are three
+/// kinds of the latter:
+///
+/// - Inference set variables ([[emela.types.RowVar]]). Once a body's inference is done, each is
+///   fixed to the union of its lower bounds (the least solution).
+/// - Set type parameters of a type scheme (`RowElem.Bound`): the `E` of `fails E`, and the
+///   invisible set variables of function-typed parameters. Inside the definition's body they are
+///   sets with unknown contents.
+/// - The type of a single error (`RowElem.Of`): a type parameter also used as a value type, like
+///   the type of `e` in `fail e` or the `E` of `or_fail`. It becomes a tag once the type is
+///   known. Appears only in E.
+///
+/// An effect set has one more kind of element: a capability (`RowElem.Cap`, `[effect.use]`). It
+/// stands for one handler after its init has run and before its release. It is not widened to
+/// its effect: a set that has only the effect does not contain it (`[type.rules]`).
+///
+/// A capability set (`SetKind.Caps`, `[type.rules]`) is the set that a capability type `use E`
+/// or a capability-bound type records. It shares the representation: its elements are
+/// capabilities, the name of an effect (a `RowElem.Tag`, for `use E` written as an expression
+/// and for a value returned by an operation called through the name of its effect), set
+/// variables, and set type parameters (the set of a capability parameter). Calling an operation
+/// of a value adds its capability set to R.
+///
+/// # Schemes
+///
+/// Type schemes `∀ A. T`, and the substitution of their parameters.
+///
+/// # Display
+///
+/// Displays types the way the spec writes them (`List[Int]`, `fn(Int) -> Bool fails NotFound`,
+/// `(Int, String)`).
+///
+/// Names of named types and error tags live in `TyCons`, so displaying takes the table. Type
+/// variables are shown as `?0` without following bindings; to show the resolved form, pass the
+/// type through `InferCtx.resolve` first. The Rust `TyDisplay`, `RowDisplay` and `SchemeDisplay`
+/// values are the strings the `display*` functions return.
+///
+/// An empty error set or effect set in a function type drops the whole `fails` or `uses`
+/// clause. Inside a parameter type, however, dropping them would read as "anything", so they are
+/// shown as `fails {}` and `uses {}` (spec 9.2). The set of a uses clause always has braces
+/// (`uses { Logger }`, `[type.inference]`). When a function returns a function type and the
+/// outer function type has a `fails` or `uses` clause, the return type is parenthesized so it is
+/// clear which function the clause belongs to (spec 5.5).
+///
+/// Capability value types (`Ty.Cap`) are shown as they are written in source, `use Logger` or
+/// `use Logger + Db` (`[effect.use]`). Effects with type arguments are shown as `State[Int]`,
+/// both in sets and as capability values (spec 8.1).
+namespace emela.types
+
+@derive(Copy, Eq, Hash)
+pub enum Prim {
+    /// 32-bit.
+    Int
+    Int64
+    /// 8-bit unsigned (`[data.basic]`).
+    UInt8
+    /// 32-bit unsigned.
+    UInt
+    /// 64-bit unsigned.
+    UInt64
+    Float
+    Bool
+    String
+    /// `()`．
+    Unit
+}
+
+pub fn Prim.name(p: Prim) -> str {
+    match p {
+        .Int => "Int"
+        .Int64 => "Int64"
+        .UInt8 => "UInt8"
+        .UInt => "UInt"
+        .UInt64 => "UInt64"
+        .Float => "Float"
+        .Bool => "Bool"
+        .String => "String"
+        .Unit => "()"
+    }
+}
+
+/// The five integer types, the types an integer literal can have (`[lex.literal]`).
+pub fn Prim.is_integer(p: Prim) -> bool {
+    p is .Int | .Int64 | .UInt8 | .UInt | .UInt64
+}
+
+/// UInt8, UInt and UInt64, on which unary minus is not defined (`[fn.operator]`).
+pub fn Prim.is_unsigned(p: Prim) -> bool {
+    p is .UInt8 | .UInt | .UInt64
+}
+
+/// Displayed as `?0`.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub struct TyVar {
+    priv raw: u32
+}
+
+pub fn TyVar.index(v: TyVar) -> u32 {
+    v.raw
+}
+
+pub fn TyVar.from_index(i: u32) -> TyVar {
+    TyVar { raw: i }
+}
+
+impl fxmap.FxHash for TyVar {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
+    }
+}
+
+/// The value of a class of type variables: `.None` means unbound.
+@derive(Eq)
+pub struct TyVarValue {
+    pub bound: Option<Ty>
+}
+
+impl unify.Value for TyVarValue {
+    fn merge(move a: Self, move b: Self) -> Self {
+        // Never unioned with both sides bound: `InferCtx` unifies the structures first.
+        if a.bound.is_some() { a } else { b }
+    }
+}
+
+/// A type constructor (the Rust `Idx<TyConData>`).
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub struct TyConId {
+    priv raw: u32
+}
+
+pub fn TyConId.index(id: TyConId) -> u64 {
+    id.raw.to_u64()
+}
+
+pub fn TyConId.from_index(i: u64) -> TyConId {
+    TyConId { raw: i.to_u32() }
+}
+
+impl fxmap.FxHash for TyConId {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum TyConKind {
+    /// A record.
+    Type
+    Enum
+    /// `error` (spec 7.1). Registered here because it also defines a type of the same name
+    /// (`[error.decl]`). Error sets hold errors by `DefId`; the type table maps between the two.
+    Error
+    /// A handler value (spec 8.4). Cannot be written in source; appears only as the value of a
+    /// handler's `init` and as the type of `self`. Takes no type arguments. A handler without
+    /// fields uses the same type for `self` (accessing a field is E3106).
+    Handler
+}
+
+/// There is no syntax for kinds; the kind is determined by where the parameter is used
+/// (spec 9.2).
+@derive(Copy, Eq, Hash)
+pub enum ParamKind {
+    /// An ordinary type, referred to by `Ty.Bound(i)`. If it is also written in `fails`, it is
+    /// the type of a single error (the `E` of `or_fail`, spec 7.2) and appears in sets as
+    /// `RowElem.Of(Ty.Bound(i))`.
+    Type
+    /// A set, referred to by `RowElem.Bound(i)`. Whether it is an error set (the `E` of
+    /// `fails E`) or an effect set (the `R` of `uses { R }`) depends on where it is written.
+    /// Includes the invisible set variables of function-typed parameters.
+    Set
+}
+
+/// The name of the built-in Immediate bound (spec 9.5).
+pub const IMMEDIATE: str = "Immediate"
+
+/// The name of the built-in trait Capability (`[trait.builtin]`).
+pub const CAPABILITY: str = "Capability"
+
+/// A type parameter and its constraints (`A: Ord + Show`).
+@derive(Eq)
+pub struct TyParam {
+    pub name: str
+    /// The names of the constraints, for display: the traits and `Immediate`.
+    pub bounds: Vec<str>
+    /// The trait constraints, checked where the parameter is instantiated (E3302, spec 10.3).
+    /// Supertraits are not added; they are followed when a constraint is looked up.
+    pub traits: Vec<emela.resolve.hir.DefId>
+    pub kind: ParamKind
+    /// For the set type parameter of a capability parameter (`C(db)`, `[type.rules]`): the
+    /// effects of its capability type, which decide whether its operations may suspend.
+    pub caps: Option<Vec<Tag>>
+}
+
+pub fn TyParam.new(name: str) -> TyParam {
+    TyParam { name: name.clone(), bounds: [], traits: [], kind: .Type, caps: .None }
+}
+
+/// A set (error or effect) type parameter.
+pub fn TyParam.set(name: str) -> TyParam {
+    TyParam { name: name.clone(), bounds: [], traits: [], kind: .Set, caps: .None }
+}
+
+pub fn TyParam.with_bounds(name: str, bounds: Vec<str>) -> TyParam {
+    TyParam { name: name.clone(), bounds: bounds.clone(), traits: [], kind: .Type, caps: .None }
+}
+
+@derive(Eq)
+pub struct TyConData {
+    pub name: str
+    pub kind: TyConKind
+    pub params: Vec<TyParam>
+}
+
+/// Also holds the names of set tags (error and effect definitions), for display.
+pub struct TyCons {
+    priv arena: std.arena.Arena<TyConId, TyConData>
+    priv tags: emela.resolve.ArenaMap<emela.resolve.hir.DefId, str>
+}
+
+pub fn TyCons.new() -> TyCons {
+    TyCons { arena: std.arena.Arena.new(), tags: emela.resolve.ArenaMap.new() }
+}
+
+pub fn TyCons.alloc(mut c: TyCons, move data: TyConData) -> TyConId {
+    c.arena.alloc(data)
+}
+
+/// The data of `id` (the Rust `cons[id]`).
+pub fn TyCons.data(c: TyCons, id: TyConId) -> view TyConData from { c } {
+    c.arena.at_view(id)
+}
+
+/// Appends type parameters to `id`, for adding hidden ones once the table is built (the Rust
+/// `params_mut(id).extend(params)`).
+pub fn TyCons.extend_params(mut c: TyCons, id: TyConId, move params: Vec<TyParam>) {
+    let data = c.arena.at_view(id).to_owned()
+    data.params.append_move(params)
+    c.arena.set_at(id, data)
+}
+
+pub fn TyCons.set_tag_name(mut c: TyCons, def: emela.resolve.hir.DefId, name: str) {
+    c.tags.insert(def, name.clone())
+}
+
+/// `.None` if not registered.
+pub fn TyCons.tag_name(c: TyCons, def: emela.resolve.hir.DefId) -> Option<str> {
+    match c.tags.get_view(def) {
+        .Some(name) => .Some(name.to_owned())
+        .None => .None
+    }
+}
+
+/// The constructors in the order they were allocated (the Rust `iter`).
+pub fn TyCons.ids(c: TyCons) -> Vec<TyConId> {
+    c.arena.ids()
+}
+
+pub fn TyCons.len(c: TyCons) -> u64 {
+    c.arena.len()
+}
+
+/// `fn(A, B) -> C fails E uses { R }`.
+@derive(Eq)
+pub struct FnTy {
+    pub params: Vec<Ty>
+    pub ret: Ty
+    /// The error set E (spec chapter 7, 9.2). Empty means the function cannot fail.
+    pub fails: Row
+    /// The effect set R (spec chapter 8, 9.2). Tags are effect definitions. Empty means the
+    /// function does not depend on its environment.
+    pub uses: Row
+}
+
+/// Whether the function type quantifies capability sets (`[type.rules]`): its R has them.
+pub fn FnTy.quantifies(f: FnTy) -> bool {
+    for e in f.uses.elems {
+        if e is .Cap(c) && c.id is .Quant(_) {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Eq)
+pub enum Ty {
+    Prim(Prim)
+    /// The type with no values. Joins with any type.
+    Never
+    Var(TyVar)
+    /// A type parameter quantified by a type scheme; an index into `Scheme.params`.
+    Bound(u32)
+    Fn(Box<FnTy>)
+    /// At least two elements, except one element after a syntax error (see `Ty.tuple`).
+    Tuple(Vec<Ty>)
+    List(Box<Ty>)
+    /// An application of a named type (`Pair[A, B]`, `Option[A]`).
+    Named(TyConId, Vec<Ty>)
+    /// A set passed as a set type argument of a named type (the `E` and `R` of `Handler[E, R]`,
+    /// spec 9.2). Appears only in type argument positions of named types; not a value type.
+    /// `SetKind` decides how it is displayed (`A | B` or `{ A, B }`).
+    ///
+    /// Substitution, generalization and resolution after solving treat it like the E and R of
+    /// a function type. Generalization counts set variables here as negative positions, since a
+    /// type argument is used in both directions.
+    Set(SetKind, Row)
+    /// The type of a capability value (`[effect.use]`): `use E` returned by `use E`, or
+    /// `use E1 + ... + En` for a handler that implements several effects. Holds each effect
+    /// definition and its type arguments (`use State[Int]`, spec 8.1).
+    ///
+    /// Never empty. Build it with `Ty.cap`, which puts the effects in the order of their
+    /// definitions, so that `use A + B` and `use B + A` are the same type; effects with the same
+    /// definition keep the order written. That order is also the order of the operation tables
+    /// of a capability of several effects at run time.
+    ///
+    /// The row is the set of capabilities the value may be (`[type.rules]`, `SetKind.Caps`). It
+    /// is not written in source and not shown in the type.
+    Cap(Vec<Tag>, Row)
+    /// A broken type, made from a type that could not be read or a name that could not be
+    /// resolved. Unification silently accepts it against any type so errors do not cascade, and
+    /// type variables unified with it are bound to it. Lowering never sees it: it is not called
+    /// when there is any error.
+    Error
+}
+
+pub const INT: Ty = Ty.Prim(Prim.Int)
+pub const INT64: Ty = Ty.Prim(Prim.Int64)
+pub const UINT8: Ty = Ty.Prim(Prim.UInt8)
+pub const UINT: Ty = Ty.Prim(Prim.UInt)
+pub const UINT64: Ty = Ty.Prim(Prim.UInt64)
+pub const FLOAT: Ty = Ty.Prim(Prim.Float)
+pub const BOOL: Ty = Ty.Prim(Prim.Bool)
+pub const STRING: Ty = Ty.Prim(Prim.String)
+pub const UNIT: Ty = Ty.Prim(Prim.Unit)
+
+/// The type of a capability of `tags` (`use E1 + ... + En`), in the order of `Ty.Cap`. A tag
+/// that appears twice is kept once.
+pub fn Ty.cap(tags: Vec<Tag>, caps: Row) -> Ty {
+    let out: Vec<Tag> = []
+    for t in tags {
+        if !out.contains(t) {
+            out.push(t.clone())
+        }
+    }
+    out.sort_by_key { t => t.def }
+    .Cap(out, caps.clone())
+}
+
+pub fn Ty.func(params: Vec<Ty>, ret: Ty) -> Ty {
+    Ty.func_sets(params, ret, Row.empty(), Row.empty())
+}
+
+pub fn Ty.func_fails(params: Vec<Ty>, ret: Ty, fails: Row) -> Ty {
+    Ty.func_sets(params, ret, fails, Row.empty())
+}
+
+pub fn Ty.func_sets(params: Vec<Ty>, ret: Ty, fails: Row, uses: Row) -> Ty {
+    .Fn(Box.new(FnTy { params: params.clone(), ret: ret.clone(), fails: fails.clone(), uses: uses.clone() }))
+}
+
+/// [[emela.types.Ty.func_sets]] taking its parts by value.
+pub fn Ty.func_of(move params: Vec<Ty>, move ret: Ty, move fails: Row, move uses: Row) -> Ty {
+    .Fn(Box.new(FnTy { params, ret, fails, uses }))
+}
+
+/// A tuple has at least two elements (`[data.tuple]`). The type `(Int,)`, the expression `(1,)`
+/// and the patterns `(a,)` and `(a)` are E1103, and are read as tuples of one element so that
+/// checking continues; parser recovery that drops an element (`(Int, ,)`, `|(self, _)| 0`)
+/// leaves one too. A tuple with no element also comes only from source with a syntax error
+/// (`(,)`, `|(self, self)| 0`); that error is already reported, so it is `Ty.Error`.
+pub fn Ty.tuple(move elems: Vec<Ty>) -> Ty {
+    if elems.is_empty() {
+        return .Error
+    }
+    .Tuple(elems)
+}
+
+pub fn Ty.list(move elem: Ty) -> Ty {
+    .List(Box.new(elem))
+}
+
+pub fn Ty.named(id: TyConId, move args: Vec<Ty>) -> Ty {
+    .Named(id, args)
+}
+
+/// For a function type that quantifies capability sets (`[type.rules]`): the type with each of
+/// them replaced by `with(i, element)`. Function types inside that quantify their own are left
+/// as they are. `with` is called once per quantified set, in the order the sets are first met.
+pub fn Ty.open_quant(t: Ty, with: (u32, CapElem) -> Row) -> Ty {
+    let .Fn(f) = t else {
+        return t.clone()
+    }
+    if !f.view().quantifies() {
+        return t.clone()
+    }
+    // One replacement per quantified set, wherever it occurs.
+    let made: Vec<(u32, Row)> = []
+    open_quant_fn(f.view(), with, mut made)
+}
+
+priv fn open_quant_fn(f: FnTy, with: (u32, CapElem) -> Row, mut made: Vec<(u32, Row)>) -> Ty {
+    let params: Vec<Ty> = []
+    for p in f.params {
+        params.push(open_quant_inner(p, with, mut made))
+    }
+    let ret = open_quant_inner(f.ret, with, mut made)
+    let uses = open_quant_row(f.uses, with, mut made)
+    Ty.func_of(params, ret, f.fails.clone(), uses)
+}
+
+priv fn open_quant_inner(t: Ty, with: (u32, CapElem) -> Row, mut made: Vec<(u32, Row)>) -> Ty {
+    match t {
+        .Fn(f) => if f.view().quantifies() { t.clone() } else { open_quant_fn(f.view(), with, mut made) }
+        .Cap(tags, caps) => .Cap(tags.clone(), open_quant_row(caps, with, mut made))
+        .Set(kind, caps) => .Set(kind, open_quant_row(caps, with, mut made))
+        .Tuple(elems) => {
+            let out: Vec<Ty> = []
+            for e in elems {
+                out.push(open_quant_inner(e, with, mut made))
+            }
+            .Tuple(out)
+        }
+        .Named(id, args) => {
+            let out: Vec<Ty> = []
+            for a in args {
+                out.push(open_quant_inner(a, with, mut made))
+            }
+            .Named(id, out)
+        }
+        .List(elem) => Ty.list(open_quant_inner(elem.view(), with, mut made))
+        _ => t.clone()
+    }
+}
+
+priv fn open_quant_row(r: Row, with: (u32, CapElem) -> Row, mut made: Vec<(u32, Row)>) -> Row {
+    let out = Row.empty()
+    for e in r.elems {
+        if e is .Cap(c) && c.id is .Quant(i) {
+            let found: Option<Row> = .None
+            for m in made {
+                if m.0 == i {
+                    found = .Some(m.1.clone())
+                    break
+                }
+            }
+            let row = match found {
+                .Some(row) => row
+                .None => {
+                    let row = with(i, c)
+                    made.push((i, row.clone()))
+                    row
+                }
+            }
+            out.append(row)
+        } else {
+            out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// Visits this type and every type inside it, the type before its children.
+pub fn Ty.visit(t: Ty, f: (Ty) -> ()) {
+    f(t)
+    match t {
+        .Cap(tags, caps) => {
+            for tag in tags {
+                for a in tag.args {
+                    a.visit(f)
+                }
+            }
+            caps.visit_tys(f)
+        }
+        .Fn(fun) => {
+            for p in fun.view().params {
+                p.visit(f)
+            }
+            fun.view().ret.visit(f)
+            fun.view().fails.visit_tys(f)
+            fun.view().uses.visit_tys(f)
+        }
+        .Set(_, row) => row.visit_tys(f)
+        .Tuple(elems) => {
+            for e in elems {
+                e.visit(f)
+            }
+        }
+        .Named(_, elems) => {
+            for e in elems {
+                e.visit(f)
+            }
+        }
+        .List(elem) => elem.view().visit(f)
+        _ => {}
+    }
+}
+
+/// [[emela.types.Ty.visit]] over each type inside the elements of a set.
+priv fn Row.visit_tys(r: Row, f: (Ty) -> ()) {
+    for e in r.elems {
+        match e {
+            .Of(ty) => ty.visit(f)
+            .Tag(t) => {
+                for a in t.args {
+                    a.visit(f)
+                }
+            }
+            .Cap(c) => {
+                for a in c.tag.args {
+                    a.visit(f)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Visits the immediate child types, including types inside a function type's error set
+/// (`RowElem.Of`) and type arguments of effect-set tags (the `Int` of `State[Int]`).
+pub fn Ty.for_each_child(t: Ty, f: (Ty) -> ()) {
+    match t {
+        .Cap(tags, caps) => {
+            for tag in tags {
+                for a in tag.args {
+                    f(a)
+                }
+            }
+            caps.for_each_ty(f)
+        }
+        .Fn(fun) => {
+            for p in fun.view().params {
+                f(p)
+            }
+            f(fun.view().ret)
+            fun.view().fails.for_each_ty(f)
+            fun.view().uses.for_each_ty(f)
+        }
+        .Set(_, row) => row.for_each_ty(f)
+        .Tuple(elems) => {
+            for e in elems {
+                f(e)
+            }
+        }
+        .Named(_, elems) => {
+            for e in elems {
+                f(e)
+            }
+        }
+        .List(elem) => f(elem.view())
+        _ => {}
+    }
+}
+
+/// Replaces the immediate child types with `f`, including types inside a function type's error
+/// set and type arguments of effect-set tags.
+pub fn Ty.map_children(t: Ty, f: (Ty) -> Ty) -> Ty {
+    match t {
+        .Cap(tags, caps) => {
+            let out: Vec<Tag> = []
+            for tag in tags {
+                out.push(tag.map_args(f))
+            }
+            .Cap(out, caps.map_tys(f))
+        }
+        .Fn(fun) => {
+            let params: Vec<Ty> = []
+            for p in fun.view().params {
+                params.push(f(p))
+            }
+            let ret = f(fun.view().ret)
+            let fails = fun.view().fails.map_tys(f)
+            let uses = fun.view().uses.map_tys(f)
+            Ty.func_of(params, ret, fails, uses)
+        }
+        .Set(kind, row) => .Set(kind, row.map_tys(f))
+        .Tuple(elems) => {
+            let out: Vec<Ty> = []
+            for e in elems {
+                out.push(f(e))
+            }
+            .Tuple(out)
+        }
+        .Named(id, args) => {
+            let out: Vec<Ty> = []
+            for a in args {
+                out.push(f(a))
+            }
+            .Named(id, out)
+        }
+        .List(elem) => Ty.list(f(elem.view()))
+        _ => t.clone()
+    }
+}
+
+/// The immediate child types, in the order [[emela.types.Ty.map_children]] visits them. Used by
+/// recursive free functions, where a closure that calls its enclosing function is refused
+/// (`friction/types.md`).
+pub fn Ty.children(t: Ty) -> Vec<Ty> {
+    let out: Vec<Ty> = []
+    t.for_each_child { c => out.push(c.clone()) }
+    out
+}
+
+/// The type with its immediate children replaced by `kids`, given in the order of
+/// [[emela.types.Ty.children]].
+pub fn Ty.with_children(t: Ty, move kids: Vec<Ty>) -> Ty {
+    let pos: u64 = 0
+    t.map_children { _ => {
+        let k = kids[pos].clone()
+        pos += 1
+        k
+    } }
+}
+
+/// The arguments replaced by `args`.
+pub fn Tag.with_new_args(t: Tag, move args: Vec<Ty>) -> Tag {
+    Tag { def: t.def, args }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum SetKind {
+    Errors
+    Effects
+    /// The capabilities that a capability type or a capability-bound type records
+    /// (`[type.rules]`).
+    Caps
+}
+
+/// Displayed as `?e0`.
+@derive(Copy, Eq, Ord, Hash)
+pub struct RowVar {
+    priv raw: u32
+}
+
+pub fn RowVar.index(v: RowVar) -> u32 {
+    v.raw
+}
+
+pub fn RowVar.from_index(i: u32) -> RowVar {
+    RowVar { raw: i }
+}
+
+impl fxmap.FxHash for RowVar {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
+    }
+}
+
+/// For E, an error definition; for R, an effect definition and its type arguments (spec 8.1).
+///
+/// An effect with different type arguments is a different tag (`State[Int]` and
+/// `State[String]`). `args` is empty for errors and effects without type parameters. The
+/// arguments may still hold inference type variables, so resolve them with
+/// `InferCtx.resolve_row` before comparing.
+@derive(Eq)
+pub struct Tag {
+    pub def: emela.resolve.hir.DefId
+    pub args: Vec<Ty>
+}
+
+pub fn Tag.new(def: emela.resolve.hir.DefId) -> Tag {
+    Tag { def, args: [] }
+}
+
+pub fn Tag.with_args(def: emela.resolve.hir.DefId, move args: Vec<Ty>) -> Tag {
+    Tag { def, args }
+}
+
+pub fn Tag.map_args(t: Tag, f: (Ty) -> Ty) -> Tag {
+    let args: Vec<Ty> = []
+    for a in t.args {
+        args.push(f(a))
+    }
+    Tag { def: t.def, args }
+}
+
+/// The `item` of `CapId.Item` for the handler members that an init opens through the handlers
+/// of a `with` inside the init (`[effect.handler]`): they live as long as that `with`, as its
+/// items do, and the `with` removes them from R.
+pub const OPENED_IN_INIT: u32 = 4294967295
+
+/// Which capability an element is (`[effect.with]`, `[type.rules]`).
+@derive(Copy, Eq, Ord, Hash)
+pub enum CapId {
+    /// The capability that the `item`-th item of the `with` expression makes. For an item
+    /// without a name, it is reached only through the name of its effect.
+    Item { with: emela.resolve.hir.ExprId, item: u32 }
+    /// The name of an effect inside something that provides it by name: a `with` (`provider`
+    /// is the `with` expression), or a function passed to a parameter whose function type
+    /// writes the effect out while the callee does not have it (`provider` is the lambda,
+    /// `[effect.escape]`). It is the effect itself in R. Outside its provider it would leave the
+    /// provider, so it is told apart from the plain name of the effect (`RowElem.Tag`) in
+    /// capability sets.
+    Named { provider: emela.resolve.hir.ExprId, effect: emela.resolve.hir.DefId }
+    /// `self` in an operation body or the release of the handler `handler`
+    /// (`[effect.handler]`).
+    SelfOf(emela.resolve.hir.DefId)
+    /// The unknown set that a closure receives for the `index`-th quantified capability set of
+    /// the function type it is checked against (`[type.rules]`). `binder` is the lambda.
+    Rigid { binder: emela.resolve.hir.ExprId, index: u32 }
+    /// The `i`-th capability set quantified at a function type (`fn(use ReadFile) -> String`,
+    /// `[type.rules]`). The function type that has it in its R binds it: the R of a quantified
+    /// function type always has its quantified sets. Shown as `any`.
+    Quant(u32)
+    /// The unknown set put for a quantified set where a function value other than a closure is
+    /// placed at a quantified function type. Lives in the scope where it is made.
+    Skolem(u32)
+}
+
+/// A capability as an element of a set (`uses { primary }`, `[effect.use]`).
+@derive(Eq)
+pub struct CapElem {
+    pub id: CapId
+    /// How it is shown (`[lsp.hover]`): the variable of a named item, the handler of an item
+    /// without a name, `self`, or `any`.
+    pub name: str
+    /// The effect of the capability. In R it is the effect of the operation called, which
+    /// decides whether the call may suspend (E4303); it is not widened to it.
+    pub tag: Tag
+}
+
+/// The same capability: the tag and the name do not take part.
+pub fn CapElem.same(c: CapElem, other: CapElem) -> bool {
+    c.id == other.id
+}
+
+@derive(Eq)
+pub enum RowElem {
+    /// For E, an error definition; for R, an effect definition and its type arguments.
+    Tag(Tag)
+    /// A set type parameter of a type scheme (`ParamKind.Set`); an index into `Scheme.params`.
+    Bound(u32)
+    /// The tag of the error type `ty`, once `ty` resolves to a named error type.
+    Of(Ty)
+    Var(RowVar)
+    /// A capability (effect sets and capability sets). Contained only in a set that has the
+    /// same capability (`CapElem.same`).
+    Cap(CapElem)
+}
+
+/// The effect of a tag or of a capability, which decides whether it may suspend.
+pub fn RowElem.effect_tag(e: RowElem) -> Option<Tag> {
+    match e {
+        .Tag(t) => .Some(t.clone())
+        .Cap(c) => .Some(c.tag.clone())
+        _ => .None
+    }
+}
+
+/// Elements are not duplicated: two capabilities with the same `CapId` are one element (the
+/// first one inserted is kept). Order has no meaning, but for stable display the elements are
+/// sorted as tags, capabilities, type parameters, types, then set variables (tags, type
+/// parameters and set variables by number within their group).
+@derive(Eq)
+pub struct Row {
+    priv elems: Vec<RowElem>
+}
+
+pub fn Row.empty() -> Row {
+    Row { elems: [] }
+}
+
+pub fn Row.tag(def: emela.resolve.hir.DefId) -> Row {
+    Row { elems: [RowElem.Tag(Tag.new(def))] }
+}
+
+pub fn Row.of_tag(move tag: Tag) -> Row {
+    Row { elems: [RowElem.Tag(tag)] }
+}
+
+pub fn Row.var(v: RowVar) -> Row {
+    Row { elems: [RowElem.Var(v)] }
+}
+
+pub fn Row.one(move elem: RowElem) -> Row {
+    Row { elems: [elem] }
+}
+
+pub fn Row.from_elems(move elems: Vec<RowElem>) -> Row {
+    let row = Row.empty()
+    for e in move elems {
+        row.insert(e)
+    }
+    row
+}
+
+pub fn Row.is_empty(r: Row) -> bool {
+    r.elems.is_empty()
+}
+
+pub fn Row.len(r: Row) -> u64 {
+    r.elems.len()
+}
+
+pub fn Row.elems(r: Row) -> [RowElem] from { r } {
+    r.elems.view_of()
+}
+
+pub fn Row.contains(r: Row, elem: RowElem) -> bool {
+    match elem {
+        .Cap(c) => r.has_cap(c)
+        _ => r.elems.contains(elem)
+    }
+}
+
+/// Does nothing if the element is already present.
+pub fn Row.insert(mut r: Row, move elem: RowElem) {
+    if r.contains(elem) {
+        return
+    }
+    let key = row_order(elem)
+    let at = r.elems.len()
+    for i in 0..r.elems.len() {
+        if order_gt(row_order(r.elems[i]), key) {
+            at = i
+            break
+        }
+    }
+    if at == r.elems.len() {
+        r.elems.push(elem)
+    } else {
+        r.elems.insert(at, elem) ?? {}
+    }
+}
+
+pub fn Row.union(r: Row, other: Row) -> Row {
+    let out = r.clone()
+    out.extend(other)
+    out
+}
+
+pub fn Row.extend(mut r: Row, other: Row) {
+    // `other` is already sorted without repeats, so it is the result as is.
+    if r.elems.is_empty() {
+        r.elems = other.elems.clone()
+        return
+    }
+    for e in other.elems {
+        r.insert(e.clone())
+    }
+}
+
+/// [[emela.types.Row.extend]] with a row that is not needed afterwards, without copying its
+/// elements.
+pub fn Row.append(mut r: Row, move other: Row) {
+    if r.elems.is_empty() {
+        r.elems = other.elems
+        return
+    }
+    for e in move other.elems {
+        r.insert(e)
+    }
+}
+
+/// The tags.
+pub fn Row.tags(r: Row) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    for e in r.elems {
+        if e is .Tag(t) {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+/// Whether some tag has the definition `def`.
+pub fn Row.has_tag_def(r: Row, def: emela.resolve.hir.DefId) -> bool {
+    for e in r.elems {
+        if e is .Tag(t) && t.def == def {
+            return true
+        }
+    }
+    false
+}
+
+/// The tags, and the effects of capability elements.
+pub fn Row.effect_tags(r: Row) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    for e in r.elems {
+        match e {
+            .Tag(t) => out.push(t.clone())
+            .Cap(c) => out.push(c.tag.clone())
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The capabilities.
+pub fn Row.caps(r: Row) -> Vec<CapElem> {
+    let out: Vec<CapElem> = []
+    for e in r.elems {
+        if e is .Cap(c) {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+/// Whether the set has the capability `cap` (`CapElem.same`).
+pub fn Row.has_cap(r: Row, cap: CapElem) -> bool {
+    for e in r.elems {
+        if e is .Cap(c) && c.id == cap.id {
+            return true
+        }
+    }
+    false
+}
+
+/// The set with each named effect of a provider (`CapId.Named`) replaced by the effect: in R,
+/// the name of an effect is the effect.
+pub fn Row.names_as_effects(r: Row) -> Row {
+    let out = Row.empty()
+    for e in r.elems {
+        if e is .Cap(c) && c.id is .Named { .. } {
+            out.insert(.Tag(c.tag.clone()))
+        } else {
+            out.insert(e.clone())
+        }
+    }
+    out
+}
+
+pub fn Row.vars(r: Row) -> Vec<RowVar> {
+    let out: Vec<RowVar> = []
+    for e in r.elems {
+        if e is .Var(v) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+/// Visits the types inside the elements (`RowElem.Of` and tag type arguments).
+pub fn Row.for_each_ty(r: Row, f: (Ty) -> ()) {
+    for e in r.elems {
+        match e {
+            .Of(ty) => f(ty)
+            .Tag(t) => {
+                for a in t.args {
+                    f(a)
+                }
+            }
+            .Cap(c) => {
+                for a in c.tag.args {
+                    f(a)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Replaces the types inside the elements (`RowElem.Of` and tag type arguments) with `f`.
+pub fn Row.map_tys(r: Row, f: (Ty) -> Ty) -> Row {
+    let out = Row.empty()
+    for e in r.elems {
+        match e {
+            .Of(ty) => out.insert(.Of(f(ty)))
+            .Tag(t) => out.insert(.Tag(t.map_args(f)))
+            .Cap(c) => out.insert(.Cap(CapElem { id: c.id, name: c.name.clone(), tag: c.tag.map_args(f) }))
+            _ => out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// `f` may expand one element into a set.
+pub fn Row.flat_map(r: Row, f: (RowElem) -> Row) -> Row {
+    let out = Row.empty()
+    for e in r.elems {
+        out.append(f(e))
+    }
+    out
+}
+
+/// Sort key. Types inside `Of`, and tags of the same definition with different type arguments,
+/// keep insertion order. Capabilities come after the tags, by variable.
+priv fn row_order(e: RowElem) -> (u8, u32) {
+    match e {
+        .Tag(t) => (0, t.def.index().to_u32())
+        .Cap(c) => (1, cap_order(c.id))
+        .Bound(i) => (2, i)
+        .Of(_) => (3, 0)
+        .Var(v) => (4, v.raw)
+    }
+}
+
+priv fn order_gt(a: (u8, u32), b: (u8, u32)) -> bool {
+    a.0 > b.0 || (a.0 == b.0 && a.1 > b.1)
+}
+
+@overflow(wrap)
+priv fn cap_order(id: CapId) -> u32 {
+    match id {
+        .Item { with, item } => with.index().to_u32() * 8 + item
+        .Named { provider, .. } => provider.index().to_u32()
+        .SelfOf(def) => def.index().to_u32()
+        .Rigid { binder, index } => binder.index().to_u32() + index
+        .Quant(i) => i
+        .Skolem(i) => i
+    }
+}
+
+/// `Ty.Bound(i)` inside `ty` refers to `params[i]`.
+///
+/// Only top-level functions are generalized; bindings inside blocks stay monomorphic.
+@derive(Eq)
+pub struct Scheme {
+    pub params: Vec<TyParam>
+    pub ty: Ty
+}
+
+pub fn Scheme.new(move params: Vec<TyParam>, move ty: Ty) -> Scheme {
+    Scheme { params, ty }
+}
+
+pub fn Scheme.mono(move ty: Ty) -> Scheme {
+    Scheme { params: [], ty }
+}
+
+pub fn Scheme.is_mono(s: Scheme) -> bool {
+    s.params.is_empty()
+}
+
+/// Names for generalized type parameters: `A` to `Z`, then `T26`, `T27`, ...
+pub fn param_name(i: u64) -> str {
+    if i < 26 {
+        let b = std.bytes.Bytes.new()
+        b.push_byte('A' + i.to_u8())
+        b.to_str() ?? ""
+    } else {
+        "T$i"
+    }
+}
+
+/// Names for generalized set type parameters: with prefix `E`, `E`, `E1`, `E2`, ...
+pub fn set_param_name(prefix: str, i: u64) -> str {
+    if i == 0 { prefix.clone() } else { "$prefix$i" }
+}
+
+/// Replaces `Ty.Bound(i)` with `args[i]`; used to substitute type arguments of named types. Set
+/// type parameters (`RowElem.Bound(i)`) are replaced when `args[i]` is a set (`Ty.Set`), and
+/// left as is otherwise.
+pub fn substitute_bound(ty: Ty, args: [Ty]) -> Ty {
+    let rows: Vec<Row> = []
+    for i in 0..args.len() {
+        match args[i] {
+            .Set(_, row) => rows.push(row.clone())
+            _ => rows.push(Row.one(.Bound(i.to_u32())))
+        }
+    }
+    substitute(ty, args, rows)
+}
+
+/// Replaces `Ty.Bound(i)` with `tys[i]` and `RowElem.Bound(i)` in sets with `rows[i]`.
+/// Out-of-range indices are left as is.
+pub fn substitute(ty: Ty, tys: [Ty], rows: [Row]) -> Ty {
+    match ty {
+        .Bound(i) => {
+            let k = i.to_u64()
+            if k < tys.len() { tys[k].clone() } else { ty.clone() }
+        }
+        .Fn(f) => {
+            let params: Vec<Ty> = []
+            for p in f.view().params {
+                params.push(substitute(p, tys, rows))
+            }
+            let ret = substitute(f.view().ret, tys, rows)
+            let fails = substitute_row(f.view().fails, tys, rows)
+            let uses = substitute_row(f.view().uses, tys, rows)
+            Ty.func_of(params, ret, fails, uses)
+        }
+        .Set(kind, row) => .Set(kind, substitute_row(row, tys, rows))
+        .Cap(tags, caps) => {
+            let out: Vec<Tag> = []
+            for t in tags {
+                out.push(substitute_tag(t, tys, rows))
+            }
+            .Cap(out, substitute_row(caps, tys, rows))
+        }
+        _ => {
+            let kids: Vec<Ty> = []
+            for child in ty.children() {
+                kids.push(substitute(child, tys, rows))
+            }
+            ty.with_children(kids)
+        }
+    }
+}
+
+priv fn substitute_tag(t: Tag, tys: [Ty], rows: [Row]) -> Tag {
+    let args: Vec<Ty> = []
+    for a in t.args {
+        args.push(substitute(a, tys, rows))
+    }
+    Tag { def: t.def, args }
+}
+
+/// Replaces type parameters inside a set like [[emela.types.substitute]].
+pub fn substitute_row(row: Row, tys: [Ty], rows: [Row]) -> Row {
+    let out = Row.empty()
+    for e in row.elems {
+        match e {
+            .Bound(i) => {
+                let k = i.to_u64()
+                if k < rows.len() { out.append(rows[k].clone()) } else { out.insert(e.clone()) }
+            }
+            .Of(t) => out.insert(.Of(substitute(t, tys, rows)))
+            .Tag(t) => out.insert(.Tag(substitute_tag(t, tys, rows)))
+            .Cap(c) => out.insert(.Cap(CapElem { id: c.id, name: c.name.clone(), tag: substitute_tag(c.tag, tys, rows) }))
+            _ => out.insert(e.clone())
+        }
+    }
+    out
+}
+
+// Display.
+
+/// The `NotFound | E` form; `{}` if empty.
+pub fn Row.display(r: Row, cons: TyCons) -> str {
+    let out = ""
+    fmt_row(mut out, r, false, false, cons, [], false)
+    out
+}
+
+/// Like [[emela.types.Row.display]], taking the names of `Bound(i)` from `bound`.
+pub fn Row.display_with(r: Row, cons: TyCons, bound: [TyParam]) -> str {
+    let out = ""
+    fmt_row(mut out, r, false, false, cons, bound, false)
+    out
+}
+
+/// The effect-set form of a set type argument (spec 17.4): `Logger` for one element,
+/// `{ Logger, Clock }` for two or more, `{}` if empty. Also names one effect alone
+/// (`State[Int]`). Takes the names of `Bound(i)` from `bound`.
+pub fn Row.display_effects(r: Row, cons: TyCons, bound: [TyParam]) -> str {
+    let out = ""
+    fmt_row(mut out, r, true, false, cons, bound, false)
+    out
+}
+
+/// The set of a uses clause (`[type.inference]`): always in braces, `{ Logger }`,
+/// `{ Logger, Clock }`, `{}`. The caller writes `uses` before it. Takes the names of `Bound(i)`
+/// from `bound`.
+pub fn Row.display_uses(r: Row, cons: TyCons, bound: [TyParam]) -> str {
+    let out = ""
+    fmt_row(mut out, r, true, true, cons, bound, false)
+    out
+}
+
+pub fn Ty.display(t: Ty, cons: TyCons) -> str {
+    let out = ""
+    fmt_ty(mut out, t, cons, [], false)
+    out
+}
+
+/// Like [[emela.types.Ty.display]], taking the names of `Bound(i)` from `bound`.
+pub fn Ty.display_with(t: Ty, cons: TyCons, bound: [TyParam]) -> str {
+    let out = ""
+    fmt_ty(mut out, t, cons, bound, false)
+    out
+}
+
+/// `∀ A: Ord + Show, B. fn(A) -> B`. A scheme without quantifiers shows only the type.
+pub fn Scheme.display(s: Scheme, cons: TyCons) -> str {
+    let out = ""
+    // The sets of capability parameters are named after the parameters in R, not quantified
+    // in the display (`[lsp.hover]`).
+    let first = true
+    for p in s.params {
+        if p.caps.is_some() {
+            continue
+        }
+        out.push(if first { "∀ " } else { ", " })
+        first = false
+        out.push(p.name)
+        for j in 0..p.bounds.len() {
+            out.push(if j == 0 { ": " } else { " + " })
+            out.push(p.bounds[j])
+        }
+    }
+    if !first {
+        out.push(". ")
+    }
+    fmt_ty(mut out, s.ty, cons, s.params, false)
+    out
+}
+
+/// Error sets separate elements with ` | `. Effect sets with two or more elements are wrapped
+/// in braces as `{ A, B }` and separated with `, `; the set of a uses clause always is.
+/// `effects` asks for the effect-set form, `clause` for the braces of a uses clause even with
+/// one element; types inside elements are shown with `bound` and `in_param`.
+priv fn fmt_row(mut out: str, row: Row, effects: bool, clause: bool, cons: TyCons, bound: [TyParam], in_param: bool) {
+    if row.is_empty() {
+        out.push("{}")
+        return
+    }
+    let braces = effects && (clause || row.elems.len() > 1)
+    if braces {
+        out.push("{ ")
+    }
+    let first = true
+    for e in row.elems {
+        // The name of an effect inside its provider is the effect (`[type.rules]`): shown once.
+        if e is .Cap(c) && c.id is .Named { .. } && row.has_tag_def(c.tag.def) {
+            continue
+        }
+        if !first {
+            out.push(if effects { ", " } else { " | " })
+        }
+        first = false
+        match e {
+            .Tag(tag) => fmt_tag(mut out, tag, cons, bound, in_param)
+            // The set of a capability parameter is named by the parameter (`[lsp.hover]`).
+            .Bound(i) => {
+                let k = i.to_u64()
+                if k < bound.len() {
+                    let p = bound[k]
+                    if p.caps.is_some() {
+                        out.push(cap_param_name(p.name))
+                    } else {
+                        out.push(p.name)
+                    }
+                } else {
+                    out.push("'$i")
+                }
+            }
+            .Of(ty) => fmt_ty(mut out, ty, cons, bound, in_param)
+            .Var(v) => out.push("?e${v.raw}")
+            .Cap(c) => out.push(c.name)
+        }
+    }
+    if braces {
+        out.push(" }")
+    }
+}
+
+priv fn fmt_list(mut out: str, tys: [Ty], cons: TyCons, bound: [TyParam], in_param: bool) {
+    for i in 0..tys.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        fmt_ty(mut out, tys[i], cons, bound, in_param)
+    }
+}
+
+/// `State[Int]` if the tag has type arguments (spec 8.1).
+priv fn fmt_tag(mut out: str, tag: Tag, cons: TyCons, bound: [TyParam], in_param: bool) {
+    match cons.tag_name(tag.def) {
+        .Some(name) => out.push(name)
+        .None => out.push("#${tag.def.index()}")
+    }
+    // The capability sets an error records are not written (`[type.rules]`).
+    let args: Vec<Ty> = []
+    for a in tag.args {
+        if !(a is .Set(.Caps, _)) {
+            args.push(a.clone())
+        }
+    }
+    if !args.is_empty() {
+        out.push("[")
+        fmt_list(mut out, args, cons, bound, in_param)
+        out.push("]")
+    }
+}
+
+priv fn fmt_ty(mut out: str, t: Ty, cons: TyCons, bound: [TyParam], in_param: bool) {
+    match t {
+        .Prim(p) => out.push(p.name())
+        .Never => out.push("Never")
+        .Error => out.push("{unknown}")
+        .Var(v) => out.push("?${v.raw}")
+        .Bound(i) => {
+            let k = i.to_u64()
+            if k < bound.len() {
+                out.push(bound[k].name)
+            } else {
+                out.push("'$i")
+            }
+        }
+        .Cap(tags, _) => {
+            out.push("use ")
+            for i in 0..tags.len() {
+                if i > 0 {
+                    out.push(" + ")
+                }
+                fmt_tag(mut out, tags[i], cons, bound, in_param)
+            }
+        }
+        .Fn(fun) => {
+            let f = fun.view()
+            out.push("fn(")
+            for i in 0..f.params.len() {
+                if i > 0 {
+                    out.push(", ")
+                }
+                fmt_ty(mut out, f.params[i], cons, bound, true)
+            }
+            // The quantified sets are in the R of their function type without being written
+            // (`[type.rules]`).
+            let uses = Row.empty()
+            for e in f.uses.elems {
+                if !(e is .Cap(c) && c.id is .Quant(_)) {
+                    uses.insert(e.clone())
+                }
+            }
+            let show_fails = !f.fails.is_empty() || in_param
+            let show_uses = !uses.is_empty() || in_param
+            if f.ret is .Fn(_) && (show_fails || show_uses) {
+                out.push(") -> (")
+                fmt_ty(mut out, f.ret, cons, bound, in_param)
+                out.push(")")
+            } else {
+                out.push(") -> ")
+                fmt_ty(mut out, f.ret, cons, bound, in_param)
+            }
+            if show_fails {
+                out.push(" fails ")
+                fmt_row(mut out, f.fails, false, false, cons, bound, in_param)
+            }
+            if show_uses {
+                out.push(" uses ")
+                fmt_row(mut out, uses, true, true, cons, bound, in_param)
+            }
+        }
+        // Set type arguments of a named type (`Handler[NotFound | Timeout, { Db, Logger }]`).
+        .Set(kind, row) => fmt_row(mut out, row, kind == .Effects, false, cons, bound, in_param)
+        .Tuple(elems) => {
+            out.push("(")
+            fmt_list(mut out, elems, cons, bound, in_param)
+            // A tuple of one element is not the parenthesized element.
+            out.push(if elems.len() == 1 { ",)" } else { ")" })
+        }
+        .List(elem) => {
+            out.push("List[")
+            fmt_ty(mut out, elem.view(), cons, bound, in_param)
+            out.push("]")
+        }
+        .Named(id, args) => {
+            let data = cons.data(id)
+            out.push(data.name)
+            // The hidden capability sets of a declaration are not written (`[type.rules]`).
+            let visible: Vec<Ty> = []
+            for i in 0..args.len() {
+                if i >= data.params.len() || data.params[i].caps.is_none() {
+                    visible.push(args[i].clone())
+                }
+            }
+            if !visible.is_empty() {
+                out.push("[")
+                fmt_list(mut out, visible, cons, bound, in_param)
+                out.push("]")
+            }
+        }
+    }
+}
+
+/// The parameter that the set type parameter of a capability parameter belongs to: `db` for
+/// `C(db)` (`[lsp.hover]`).
+pub fn cap_param_name(name: str) -> str {
+    if name.starts_with("C(") && name.ends_with(")") && name.len() >= 3 {
+        let inner: str = name[2..name.len() - 1].clone()
+        return match (try inner.find(",")).ok() {
+            .Some(i) => inner[0..i].clone()
+            .None => inner
+        }
+    }
+    name.clone()
+}

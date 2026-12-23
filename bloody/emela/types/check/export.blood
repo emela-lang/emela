@@ -1,0 +1,552 @@
+/// Exported functions and entry adapters (`[ext.export]`, `[ext.entry]`).
+///
+/// [[emela.types.add_entry_exports]] runs before type checking, because it adds definitions: for
+/// each `@entry(T)` on `f`, a fn whose body is `T(f, ...)`. Type checking then infers it like any
+/// other fn, so matching `f` against the first parameter of `T` (and instantiating `T`) needs
+/// nothing of its own; an error in that body is reported as E5105 instead
+/// ([[emela.types.export_check]]).
+///
+/// [[emela.types.export_check]] runs after inference: the boundary types of an exported fn (E5101)
+/// and its empty E (E4301). Its R is closed like main's ([[emela.types.CheckOptions]] is not
+/// involved: every fn with an `@export` is closed, see `check_program_with`).
+namespace emela.types
+
+/// Whether `def` is an entry adapter: an `@export` fn whose first parameter has a function type
+/// (`[ext.entry]`).
+pub fn is_entry_adapter(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> bool {
+    let .Some(.Fn(f)) = program.item(def) else {
+        return false
+    }
+    if f.exports.is_empty() {
+        return false
+    }
+    let .Some(ty) = first_param_type(f) else {
+        return false
+    }
+    program.ty(ty).kind is .Fn { .. }
+}
+
+/// The written type of the first parameter of `f`.
+priv fn first_param_type(f: emela.resolve.hir.FnItem) -> Option<emela.resolve.hir.TypeId> {
+    match f.sig.params.get_view(0) {
+        .Some(p) => p.ty
+        .None => .None
+    }
+}
+
+/// The host effects other than Async in the uses of the function type of the first parameter of
+/// entry adapter `def` (`[ext.entry]`): the host provides them for each launch through it. Empty
+/// for a fn that is not an entry adapter.
+pub fn adapter_hosts(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    let .Some(.Fn(f)) = program.item(def) else {
+        return out
+    }
+    if f.exports.is_empty() {
+        return out
+    }
+    let .Some(ty) = first_param_type(f) else {
+        return out
+    }
+    let .Fn { uses: .Some(uses), .. } = program.ty(ty).kind else {
+        return out
+    }
+    for e in uses.items {
+        if e.res is .Def(d) && program.is_host_effect(d) && program.def(d).name != "Async" {
+            out.push(d)
+        }
+    }
+    out
+}
+
+/// Whether the program is an HTTP service (`[lib.http-service]`): an fn of the entry module has
+/// `@entry(Http.serve)`, the entry adapter of the bundled `Std.Http`. `Std` cannot be the root
+/// name of a project or a dependency (spec 4.1), so the module name identifies the bundled one.
+pub fn is_http_service(program: emela.resolve.hir.Program) -> bool {
+    for e in program.entry_exports {
+        if is_http_serve(program, e.adapter) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `def` is `serve` of the bundled `Std.Http`.
+pub fn is_http_serve(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> bool {
+    let data = program.def(def)
+    data.name == "serve" && in_module(program, data.module, "Std", "Http")
+}
+
+/// Whether `def` is in the source module `entry`.
+priv fn in_entry(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, entry: Option<emela.resolve.ModuleId>) -> bool {
+    let .Some(m) = entry else {
+        return false
+    }
+    program.def(def).module == .Source(m)
+}
+
+/// Checks where `@export` and `@entry` are written (E5102, E5104) and that no two exports share a
+/// name (E5103), and adds the fns that `@entry` exposes (`Program.entry_exports`). `entry` is
+/// the entry module; without one, every `@export` that is not an entry adapter and every `@entry`
+/// is outside it.
+pub fn add_entry_exports(mut program: emela.resolve.hir.Program, entry: Option<emela.resolve.ModuleId>) -> Vec<Diagnostic> {
+    let diags: Vec<Diagnostic> = []
+    let entries: Vec<(emela.resolve.hir.DefId, emela.resolve.hir.DefId, emela.resolve.hir.Span)> = []
+    let fns: Vec<emela.resolve.hir.DefId> = []
+    for def in program.items.ids() {
+        if program.item(def) is .Some(.Fn(_)) {
+            fns.push(def)
+        }
+    }
+    for def in fns {
+        let .Some(.Fn(f)) = program.item(def) else {
+            continue
+        }
+        let inside = in_entry(program, def, entry)
+        if !inside && !f.exports.is_empty() && !is_entry_adapter(program, def) {
+            diags.push(Diagnostic { span: .Some(f.exports[0].span), kind: .ExportOutsideEntry { attr: "export" } })
+        }
+        for attr in f.entries {
+            if !inside {
+                diags.push(Diagnostic { span: .Some(attr.span), kind: .ExportOutsideEntry { attr: "entry" } })
+                continue
+            }
+            match attr.adapter {
+                // Already reported by name resolution.
+                .Some(.Err) => {}
+                .Some(.Def(adapter)) => {
+                    if is_entry_adapter(program, adapter) {
+                        entries.push((def, adapter, attr.span))
+                    } else {
+                        let name = display_name(program, adapter, entry)
+                        diags.push(Diagnostic { span: .Some(attr.span), kind: .NotEntryAdapter { name: .Some(name) } })
+                    }
+                }
+                .Some(.Local(_)) | .None => {
+                    diags.push(Diagnostic { span: .Some(attr.span), kind: .NotEntryAdapter { name: .None } })
+                }
+            }
+        }
+    }
+    for (f, adapter, span) in entries {
+        if entry_fn(mut program, f, adapter, span) is .Some(def) {
+            program.entry_exports.push(emela.resolve.hir.EntryExport { def, entry: f, adapter, span })
+        }
+    }
+    duplicates(program, entry, mut diags)
+    diags
+}
+
+/// `Http.serve` for a fn of another module, `serve` for one of the entry module.
+priv fn display_name(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, entry: Option<emela.resolve.ModuleId>) -> str {
+    let data = program.def(def)
+    if data.module is .Source(m) && entry != .Some(m) && program.modules.get_view(m) is .Some(items) && !items.name.segments().is_empty() {
+        return "${items.name.last()}.${data.name}"
+    }
+    data.name.clone()
+}
+
+/// The span of the expressions and parameters of a fn made by `@entry` at `attr`: an empty range at
+/// the end of the attribute. Being empty, it covers no position, so hover, references and inlay
+/// hints do not see the fn; being unique to the attribute, it tells which diagnostics are about the
+/// fn ([[emela.types.export_check]]).
+priv fn body_span(attr: emela.resolve.hir.Span) -> emela.resolve.hir.Span {
+    emela.resolve.hir.Span { module: attr.module, range: cst.TextRange.empty(attr.range.end) }
+}
+
+/// Adds `fn f$entry(p1: T1, ...) -> R { adapter(f, p1, ...) }` to the entry module, with the
+/// parameters and return type of `adapter` after its first parameter. It has no span of its own,
+/// and its expressions and parameters have [[emela.types.body_span]].
+///
+/// `None` if a parameter or the return type of `adapter` names one of its type parameters (which
+/// is not a boundary type, E5101 on `adapter`): the new fn could not refer to it.
+priv fn entry_fn(mut program: emela.resolve.hir.Program, f: emela.resolve.hir.DefId, adapter: emela.resolve.hir.DefId, attr: emela.resolve.hir.Span) -> Option<emela.resolve.hir.DefId> {
+    let span = body_span(attr)
+    let rest: Vec<(str, Option<emela.resolve.hir.TypeId>)> = []
+    let own_params: Vec<emela.resolve.hir.DefId> = []
+    let ret: Option<emela.resolve.hir.TypeId> = .None
+    {
+        let .Some(.Fn(item)) = program.item(adapter) else {
+            return .None
+        }
+        for i in 1..item.sig.params.len() {
+            let p = item.sig.params[i]
+            rest.push((program.local(p.local).name.clone(), p.ty))
+        }
+        for tp in item.sig.type_params {
+            own_params.push(tp.def)
+        }
+        ret = item.sig.ret
+    }
+    for (_, ty) in rest {
+        if ty is .Some(t) && mentions(program, t, own_params) {
+            return .None
+        }
+    }
+    if ret is .Some(t) && mentions(program, t, own_params) {
+        return .None
+    }
+    let count: u64 = 0
+    for e in program.entry_exports {
+        if e.entry == f {
+            count += 1
+        }
+    }
+    let name = "${program.def(f).name}$$entry$count"
+    let module = program.def(f).module.clone()
+    let def = program.defs.alloc(emela.resolve.hir.DefData {
+        name
+        kind: .Fn
+        module
+        parent: .None
+        span: .None
+        is_pub: false
+        is_opaque: false
+    })
+    let params: Vec<emela.resolve.hir.Param> = []
+    let first = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Path(.Def(f)), span })
+    let args: Vec<emela.resolve.hir.Arg> = [emela.resolve.hir.Arg { label: .None, value: first, punned: false }]
+    for (param_name, ty) in move rest {
+        let local = program.locals.alloc(emela.resolve.hir.LocalData { name: param_name, kind: .Param, span })
+        params.push(emela.resolve.hir.Param { local, ty, borrowed: .None })
+        let value = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Path(.Local(local)), span })
+        args.push(emela.resolve.hir.Arg { label: .None, value, punned: false })
+    }
+    let callee = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Path(.Def(adapter)), span })
+    let call = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Call { callee, args }, span })
+    let block = emela.resolve.hir.Block { stmts: [], tail: .Some(call) }
+    let body = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Block(block), span })
+    let sig = emela.resolve.hir.FnSig {
+        type_params: []
+        params
+        ret
+        fails: .None
+        uses: .None
+        is_suspend: false
+    }
+    program.items.insert(def, .Fn(emela.resolve.hir.FnItem {
+        sig
+        body: .Some(body)
+        is_external: false
+        externals: []
+        is_intrinsic: false
+        exports: []
+        entries: []
+    }))
+    .Some(def)
+}
+
+/// Whether the type `ty` names one of `defs`.
+///
+/// The Rust function takes a predicate; its one caller asks for the type parameters of the
+/// adapter, so this takes them as a list.
+priv fn mentions(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeId, defs: Vec<emela.resolve.hir.DefId>) -> bool {
+    match program.ty(ty).kind {
+        .Path { res, args } => {
+            if res is .Def(def) && defs.contains(def) {
+                return true
+            }
+            for a in args {
+                if mentions(program, a, defs) {
+                    return true
+                }
+            }
+            false
+        }
+        .Tuple(elems) => {
+            for a in elems {
+                if mentions(program, a, defs) {
+                    return true
+                }
+            }
+            false
+        }
+        .Fn { params, ret, .. } => {
+            for a in params {
+                if mentions(program, a, defs) {
+                    return true
+                }
+            }
+            if ret is .Some(r) {
+                return mentions(program, r, defs)
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// A fn that the program exposes to the host, with its host names (`[ext.export]`). The exports
+/// are copied on purpose: borrowing them here hits an issue in Blood v0.0.19 that has been reported
+/// to its maintainers. Keep the copy until a Blood release fixes it.
+pub struct HostExports {
+    pub def: emela.resolve.hir.DefId
+    /// The `@export`s of the fn, or of the entry adapter for a fn made by `@entry`.
+    pub exports: Vec<emela.resolve.hir.ExternalAttr>
+    /// The `@entry` attribute, for a fn made by `@entry`.
+    pub entry: Option<emela.resolve.hir.Span>
+}
+
+/// The fns that the program exposes: the entry module's `@export` fns that are not entry adapters,
+/// then the fns made by `@entry`.
+pub fn host_exports(program: emela.resolve.hir.Program, entry: Option<emela.resolve.ModuleId>) -> Vec<HostExports> {
+    let out: Vec<HostExports> = []
+    for def in program.items.ids() {
+        let .Some(.Fn(f)) = program.item(def) else {
+            continue
+        }
+        if in_entry(program, def, entry) && !f.exports.is_empty() && !is_entry_adapter(program, def) {
+            out.push(HostExports { def, exports: f.exports.clone(), entry: .None })
+        }
+    }
+    for e in program.entry_exports {
+        if program.item(e.adapter) is .Some(.Fn(adapter)) {
+            out.push(HostExports { def: e.def, exports: adapter.exports.clone(), entry: .Some(e.span) })
+        }
+    }
+    out
+}
+
+/// The order of diagnostics at different places: by module, then by offset.
+priv fn span_order(span: emela.resolve.hir.Span) -> (emela.resolve.ModuleId, u32) {
+    (span.module, span.range.start)
+}
+
+/// Two exports with the same name for the same target (E5103), reported at the second: at its
+/// `@export`, or at the `@entry` that made it.
+priv fn duplicates(program: emela.resolve.hir.Program, entry: Option<emela.resolve.ModuleId>, mut diags: Vec<Diagnostic>) {
+    let seen: Vec<(str, Vec<str>)> = []
+    let found: Vec<(emela.resolve.hir.Span, emela.resolve.hir.ExternalAttr)> = []
+    for exposed in host_exports(program, entry) {
+        for export in exposed.exports {
+            let key = (export.target.clone(), export.args.clone())
+            if seen.contains(key) {
+                found.push((exposed.entry ?? export.span, export.clone()))
+            } else {
+                seen.push(key)
+            }
+        }
+    }
+    found.sort_by_key { pair => span_order(pair.0) }
+    for (span, export) in found {
+        let name: str = ""
+        if export.args.len() > 0 {
+            name = export.args[export.args.len() - 1].clone()
+        }
+        diags.push(Diagnostic { span: .Some(span), kind: .DuplicateExport { name, target: export.target.clone() } })
+    }
+}
+
+/// After inference: the parameters and the return value of every `@export` fn are boundary types
+/// (E5101, the first parameter of an entry adapter excepted), and its E is empty (E4301). A type
+/// error in a fn made by `@entry` becomes one E5105 at the attribute.
+pub fn export_check(program: emela.resolve.hir.Program, ty_table: TyTable, sigs: Signatures, entry: Option<emela.resolve.ModuleId>, main: Option<emela.resolve.hir.DefId>, mut diags: Vec<Diagnostic>) {
+    for def in program.items.ids() {
+        let .Some(.Fn(f)) = program.item(def) else {
+            continue
+        }
+        if f.exports.is_empty() || f.body.is_none() {
+            continue
+        }
+        let .Some(sig) = sigs.get(def) else {
+            continue
+        }
+        let .Fn(fn_ty) = sig.scheme.ty else {
+            continue
+        }
+        let span: Option<emela.resolve.hir.Span> = .Some(f.exports[0].span)
+        let name = program.def(def).name.clone()
+        let skip: u64 = if is_entry_adapter(program, def) { 1 } else { 0 }
+        let params = fn_ty.view().params
+        for i in skip..params.len() {
+            let ty = params[i]
+            if !is_boundary(program, ty_table, ty) {
+                let shown = ty.display_with(ty_table.cons, sig.scheme.params)
+                diags.push(Diagnostic { span, kind: .NotBoundary { function: name.clone(), ty: shown, ret: false } })
+            }
+        }
+        let ret = fn_ty.view().ret
+        if !is_boundary(program, ty_table, ret) {
+            let shown = ret.display_with(ty_table.cons, sig.scheme.params)
+            diags.push(Diagnostic { span, kind: .NotBoundary { function: name.clone(), ty: shown, ret: true } })
+        }
+        export_fails(program, ty_table, sigs, def, span, mut diags)
+    }
+    for e in program.entry_exports {
+        export_fails(program, ty_table, sigs, e.def, .Some(body_span(e.span)), mut diags)
+        let before = diags.len()
+        let body: Option<emela.resolve.hir.Span> = .Some(body_span(e.span))
+        diags.retain { d => d.span != body || d.kind.is_warning() }
+        if diags.len() != before {
+            let entry_name = program.def(e.entry).name.clone()
+            let adapter = display_name(program, e.adapter, def_module(program, e.entry))
+            diags.push(Diagnostic { span: .Some(e.span), kind: .EntryMismatch { entry: entry_name, adapter } })
+        }
+    }
+    reserved_js_names(program, sigs, entry, main, mut diags)
+}
+
+/// Whether `def` has a declared type whose R may suspend ([[emela.types.may_suspend]]).
+priv fn suspended(program: emela.resolve.hir.Program, sigs: Signatures, def: emela.resolve.hir.DefId) -> bool {
+    match sigs.get(def) {
+        .Some(sig) => may_suspend(program, sig)
+        .None => false
+    }
+}
+
+/// The names `main.mjs` already exports (`[target.js.module]`) and a two-argument
+/// `@export(js, "name")` may not take: `main` when the entry has a `main` (`main`, which excludes
+/// tests), and `$start` when the entry's `main` or a fn with an `@export(js, ...)` may suspend.
+/// The `$start` of a fn with several exports is emitted only for a `js` export, and tests are not
+/// in the output of a build. An export with one of these names is a duplicate of the launcher's
+/// export (E5103).
+///
+/// Reported once per name, at the first such export in source order (at the `@entry` for an export
+/// it makes). Later exports of the same name are [[emela.types.duplicates]]' diagnostics.
+priv fn reserved_js_names(program: emela.resolve.hir.Program, sigs: Signatures, entry: Option<emela.resolve.ModuleId>, main: Option<emela.resolve.hir.DefId>, mut diags: Vec<Diagnostic>) {
+    let .Some(entry_module) = entry else {
+        return
+    }
+    let exposed = host_exports(program, .Some(entry_module))
+    let start = false
+    if main is .Some(m) && suspended(program, sigs, m) {
+        start = true
+    }
+    for e in exposed {
+        let js = false
+        for x in e.exports {
+            if x.target == "js" {
+                js = true
+            }
+        }
+        if js && suspended(program, sigs, e.def) {
+            start = true
+        }
+    }
+    let names: Vec<str> = ["main", "$$start"]
+    for name in names {
+        if (name == "main" && main.is_none()) || (name == "$$start" && !start) {
+            continue
+        }
+        let spans: Vec<emela.resolve.hir.Span> = []
+        for e in exposed {
+            for export in e.exports {
+                // Only the named form collides; the three-argument form is a property of the
+                // default export object.
+                if export.target == "js" && export.args.len() == 1 && export.args[0] == name {
+                    spans.push(e.entry ?? export.span)
+                }
+            }
+        }
+        // The first of the earliest, as Rust's `min_by_key` picks.
+        let .Some(first) = spans.get_cloned(0) else {
+            continue
+        }
+        let span = first
+        for s in spans {
+            if span_order(s) < span_order(span) {
+                span = s
+            }
+        }
+        // Two such exports at the same place (an `@entry` whose adapter exports the name twice)
+        // are already reported there by `duplicates`.
+        let same: u64 = 0
+        for s in spans {
+            if s == span {
+                same += 1
+            }
+        }
+        if same > 1 {
+            continue
+        }
+        diags.push(Diagnostic { span: .Some(span), kind: .DuplicateExport { name: name.clone(), target: "js" } })
+    }
+}
+
+/// Whether the R of `sig` contains `Async`, the only effect an `@export` fn may have
+/// (`[ext.export]`). An open set counts as maybe suspending, because JavaScript then needs
+/// `$start` ([[emela.types.reserved_js_names]]).
+priv fn may_suspend(program: emela.resolve.hir.Program, sig: Signature) -> bool {
+    let .Some(async_def) = program.prelude_def("Async") else {
+        return true
+    }
+    let .Fn(f) = sig.scheme.ty else {
+        return false
+    }
+    for e in f.view().uses.elems() {
+        let suspends = match e {
+            .Tag(t) => t.def == async_def
+            .Cap(c) => c.tag.def == async_def
+            .Bound(_) | .Var(_) => true
+            .Of(_) => false
+        }
+        if suspends {
+            return true
+        }
+    }
+    false
+}
+
+/// E4301 when the E of `def` is not empty. A hidden set variable of a parameter's function type
+/// counts (spec 9.4 adds it to the fn's E), so a callback parameter is written with `fails {}`.
+priv fn export_fails(program: emela.resolve.hir.Program, ty_table: TyTable, sigs: Signatures, def: emela.resolve.hir.DefId, span: Option<emela.resolve.hir.Span>, mut diags: Vec<Diagnostic>) {
+    let .Some(sig) = sigs.get(def) else {
+        return
+    }
+    let .Fn(fn_ty) = sig.scheme.ty else {
+        return
+    }
+    let fails = fn_ty.view().fails
+    if fails.elems().is_empty() {
+        return
+    }
+    diags.push(Diagnostic {
+        span
+        kind: .ExportFails {
+            function: program.def(def).name.clone()
+            errors: fails.display_with(ty_table.cons, sig.scheme.params)
+        }
+    })
+}
+
+priv fn def_module(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<emela.resolve.ModuleId> {
+    match program.def(def).module {
+        .Source(m) => .Some(m)
+        _ => .None
+    }
+}
+
+/// `[ext.boundary]`: the integer types, Float, Bool, String, Bytes, `()`, an `@external type`,
+/// `Array[A]` of a boundary type `A` other than a function type, and function types made of these.
+priv fn is_boundary(program: emela.resolve.hir.Program, ty_table: TyTable, ty: Ty) -> bool {
+    match ty {
+        .Prim(_) => true
+        .Named(con, args) => {
+            let .Some(.Type(t)) = program.item(ty_table.def(con)) else {
+                return false
+            }
+            if t.is_intrinsic && !args.is_empty() {
+                // `Array[A]` (`[ext.boundary]`), the built-in type with a type parameter, when its
+                // element type is a boundary type other than a function type.
+                for a in args {
+                    if a is .Fn(_) || !is_boundary(program, ty_table, a) {
+                        return false
+                    }
+                }
+                true
+            } else {
+                // `Bytes` and `@external type`s.
+                args.is_empty() && t.ctor.is_none()
+            }
+        }
+        .Fn(f) => {
+            for p in f.view().params {
+                if !is_boundary(program, ty_table, p) {
+                    return false
+                }
+            }
+            is_boundary(program, ty_table, f.view().ret)
+        }
+        _ => false
+    }
+}

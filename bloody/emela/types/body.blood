@@ -1,0 +1,1976 @@
+/// Inference of fn and const bodies: assigns types to expressions and patterns.
+///
+/// A [[emela.types.BodyInfer]] is created per group of mutually referring definitions (a strongly
+/// connected component of the call graph), and expressions are inferred bottom-up. On a type
+/// mismatch, a diagnostic with the expression's span is pushed and inference continues.
+/// Definitions without a declared type (fns without a return type or `uses` clause, consts
+/// without a type) are referred to monomorphically within the group and generalized once the
+/// group is inferred (`check.rs`). Handlers are definitions in the group too: their operation
+/// bodies are inferred and their dependencies (the R of the operation bodies) computed.
+///
+/// The Rust `impl BodyInfer` is split over `body.rs` and the sixteen files of `body/`; here the
+/// companion functions of `BodyInfer` are spread the same way over `body.blood` and `body/`.
+/// They are all `pub`, since a private companion is private to its file.
+///
+/// `BodyInfer` keeps the read-only inputs (the program, the declared types, ...) as `view`
+/// fields. A view read through one of them (`s.program.expr(e).kind`) counts as a borrow of the
+/// whole `BodyInfer`, so it cannot stay live across a call that takes `mut s`: payloads of the
+/// HIR are copied or cloned out first (`let arms = arms.clone()`). Borrows of different fields
+/// (`s.ctx.resolve(..)` while holding `s.program.expr(e)`) are fine.
+namespace emela.types
+
+/// The result of inferring one group of definitions. Types have unification bindings followed.
+pub struct BodyTypes {
+    pub exprs: SparseMap<emela.resolve.hir.ExprId, Ty>
+    pub pats: SparseMap<emela.resolve.hir.PatId, Ty>
+    pub locals: SparseMap<emela.resolve.hir.LocalId, Ty>
+    /// The definition whose body a local variable belongs to.
+    pub local_owner: SparseMap<emela.resolve.hir.LocalId, emela.resolve.hir.DefId>
+    pub fields: SparseMap<emela.resolve.hir.ExprId, u64>
+    pub calls: SparseMap<emela.resolve.hir.ExprId, Vec<Option<emela.resolve.hir.ExprId>>>
+    pub type_args: SparseMap<emela.resolve.hir.ExprId, Vec<Ty>>
+    /// References to generic definitions → the sets instantiating set type parameters.
+    pub type_rows: SparseMap<emela.resolve.hir.ExprId, Vec<Row>>
+    /// For definitions without a declared type: generalized set variables and the indices of
+    /// their type parameters.
+    pub generalized_rows: Vec<(emela.resolve.hir.DefId, Vec<(RowVar, u32)>)>
+    /// For definitions without a declared type: generalized type variables and the indices of
+    /// their type parameters.
+    pub generalized_tys: Vec<(emela.resolve.hir.DefId, Vec<(TyVar, u32)>)>
+    pub pat_fields: SparseMap<emela.resolve.hir.PatId, Vec<Option<emela.resolve.hir.PatId>>>
+    pub diags: Vec<Diagnostic>
+    /// The generalized declared types of definitions that had none.
+    pub inferred: Vec<(emela.resolve.hir.DefId, Signature)>
+    /// The error set E of each expression (spec 9.4).
+    pub errors: SparseMap<emela.resolve.hir.ExprId, Row>
+    /// The effect set R of each expression (spec 9.4).
+    pub effects: SparseMap<emela.resolve.hir.ExprId, Row>
+    /// References to capability operations (the `Field` expression of `log.info`) → the effect
+    /// operation's definition.
+    pub ops: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.DefId>
+    /// Openings of handler members (`[effect.handler]`, `[effect.with]`) → the member: the callee
+    /// of `Files.Open(p)` or `fs.Open(p)` in an init, and the capability of an item
+    /// `x = fs.Open(p)`.
+    pub members: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.DefId>
+    /// Handler members opened inside an init through a handler that a `with` inside the init
+    /// provides → that `with`: they are released at its end (`[effect.handler]`).
+    pub member_open_withs: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.ExprId>
+    /// The `use E` expressions (W4401) and the effect aliases written as a value (E4404) for
+    /// which a bound item would send the other uses of E by name in the body of the `with` that
+    /// provides E to an outer handler (`[effect.with]`): their help does not suggest one.
+    pub bound_item_redirects: Vec<emela.resolve.hir.Span>
+    /// Method calls (the `Field` callee of `x.f(a)`) → the function they call.
+    pub methods: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.DefId>
+    /// Dependencies of the group's handlers (the union of the R of init, release and the
+    /// operation bodies).
+    pub handler_uses: Vec<(emela.resolve.hir.DefId, Row)>
+    /// The init E of the group's handlers.
+    pub handler_fails: Vec<(emela.resolve.hir.DefId, Row)>
+    /// `with` expressions → handlers in initialization order (layers expanded, later handlers
+    /// overriding earlier ones).
+    pub with_handlers: SparseMap<emela.resolve.hir.ExprId, WithInfo>
+    /// `with` expressions → per item, the arguments of init reordered by parameter.
+    pub with_args: SparseMap<emela.resolve.hir.ExprId, Vec<Vec<Option<emela.resolve.hir.ExprId>>>>
+    /// Arguments whose capability is passed as fewer effects (`[effect.use]`) → the effects of
+    /// the parameter.
+    pub narrowings: SparseMap<emela.resolve.hir.ExprId, Vec<Tag>>
+    /// `self` passed as the capability of its handler (`BodyInfer.self_as_capability`). Only
+    /// looked up, so a `Set` (the Rust `FxHashSet`).
+    pub self_caps: Set<emela.resolve.hir.ExprId>
+    /// Layers → per member, the arguments of init reordered by parameter.
+    pub layer_args: Vec<(emela.resolve.hir.DefId, Vec<Vec<Option<emela.resolve.hir.ExprId>>>)>
+    /// `with` expressions → per item, the type arguments of the handler with type parameters
+    /// that supplies it (`[effect.with]`). Empty for other items.
+    pub with_ty_args: SparseMap<emela.resolve.hir.ExprId, Vec<Vec<Ty>>>
+    /// Layers → per member, the type arguments of a handler with type parameters
+    /// (`[effect.layer]`).
+    pub layer_ty_args: Vec<(emela.resolve.hir.DefId, Vec<Vec<Ty>>)>
+    /// Layers → per member, the opened handler member if it is a handler member item.
+    pub layer_members: Vec<(emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>)>
+    /// Layers → per member, the capability-set arguments passed to a nested layer.
+    pub layer_cap_args: Vec<(emela.resolve.hir.DefId, Vec<Vec<Row>>)>
+}
+
+/// A handler operation body (`BodyInfer.infer_handler`), used when computing E and R.
+pub struct HandlerBody {
+    pub handler: emela.resolve.hir.DefId
+    /// The operation's index within the handler (`HandlerItem.ops`).
+    pub index: u64
+    pub body: emela.resolve.hir.ExprId
+    /// The E of the effect operation's declaration.
+    pub fails: Row
+    /// A suspend fn implementation that uses `resume` other than by calling it directly (spec
+    /// 8.7). Async is added to the dependencies.
+    pub resume_later: bool
+    /// Whether it implements a suspend fn. fn operation bodies cannot suspend (E4303).
+    pub suspend: bool
+    /// The `resume` parameter of a suspend fn implementation, for E4305.
+    pub resume: Option<emela.resolve.hir.LocalId>
+}
+
+/// A handler's init or release body, used when computing E and R.
+@derive(Copy)
+pub struct HandlerPart {
+    pub handler: emela.resolve.hir.DefId
+    pub body: emela.resolve.hir.ExprId
+    /// Otherwise init. release's E must be empty (spec 8.4).
+    pub release: bool
+}
+
+/// A local fn of a body being inferred (`[fn.local]`), for computing E and R once the types are
+/// settled.
+pub struct LocalFnInfo {
+    /// The parameter names, the labels of its named arguments (`[fn.args]`).
+    pub labels: Vec<Option<str>>
+    pub body: emela.resolve.hir.ExprId
+    /// The E and R of its type. The E and R of the body are contained in them.
+    pub fails: Row
+    pub uses: Row
+    /// Whether its E is declared (`-> T` is written, with or without `fails`). Then the E of the
+    /// body is checked against it (E3201); otherwise it is a set variable.
+    pub fails_declared: bool
+    /// Whether `fails` is written, for the message of E3201.
+    pub fails_written: bool
+    /// Whether `uses` is written. Then the R of the body is checked against it (E4301).
+    pub uses_written: bool
+}
+
+/// Handler facts computed in earlier groups.
+@derive(Copy)
+pub struct HandlerFacts {
+    /// Dependencies (the union of the R of init, release and the operation bodies).
+    pub uses: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Row>
+    /// init's E, which goes into the E of `with` (spec 9.4).
+    pub fails: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Row>
+    /// The type arguments of the members of layers (`[effect.layer]`).
+    pub layer_ty_args: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Ty>>>
+    /// Opened handler members of layers inferred in earlier groups.
+    pub layer_members: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>>
+    /// Capability-set arguments passed to nested layers inferred in earlier groups.
+    pub layer_cap_args: view emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Vec<Row>>>
+}
+
+/// State while inferring one group of definitions.
+///
+/// The Rust `FxHashMap`s and `FxHashSet`s here are only looked up, so they are `Map`s and `Set`s,
+/// except `item_set_vars`, which `check_task_items` walks in order to report leaks.
+pub struct BodyInfer {
+    pub program: view emela.resolve.hir.Program
+    pub ty_table: view TyTable
+    pub sigs: view Signatures
+    /// Handler dependencies and init E computed in earlier groups.
+    pub handler_facts: view HandlerFacts
+    /// Definitions whose R must be empty (`main` and test functions).
+    pub closed: view Map<emela.resolve.hir.DefId, EffectContext>
+    /// Built-in effects and scope functions (spec chapter 11).
+    pub builtins: view Builtins
+    pub current: Option<emela.resolve.hir.DefId>
+    /// The module of the definition being inferred, for deciding whether opaque fields are
+    /// accessible.
+    pub module: emela.resolve.hir.DefModule
+    /// Type parameters of the fn being inferred.
+    pub type_params: Vec<emela.resolve.hir.DefId>
+    /// Kinds of the fn's type parameters, in the same order as `type_params`.
+    pub param_kinds: Vec<ParamKind>
+    /// What `Self` stands for in the definition being inferred: the impl's type in an impl's
+    /// function, `Bound(0)` in a trait's default implementation.
+    pub self_ty: Option<Ty>
+    /// Supertraits and impls.
+    pub traits: view Traits
+    pub ctx: InferCtx
+    /// Monomorphic types and type parameters (written and invisible set ones) of the group's
+    /// definitions without declared types. Generalized once the group is inferred.
+    pub pending: Vec<(emela.resolve.hir.DefId, Ty, Vec<TyParam>)>
+    /// Inferred definitions (fns with bodies and consts), in inference order.
+    pub defs: Vec<emela.resolve.hir.DefId>
+    /// Lambdas checked against a function type that quantifies capability sets
+    /// (`[type.rules]`): their unknown sets (`CapId.Rigid`) are removed from the R of the body,
+    /// since the R of such a type has them.
+    pub quantified_lambdas: Map<emela.resolve.hir.ExprId, Vec<CapElem>>
+    /// Lambda expressions → the set variables of their type's error and effect sets, which
+    /// include the body's E and R (`body/errors.blood`, `body/effects.blood`).
+    pub lambda_rows: SparseMap<emela.resolve.hir.ExprId, (RowVar, RowVar)>
+    /// Local fns (`[fn.local]`), by the local that names them.
+    pub local_fns: SparseMap<emela.resolve.hir.LocalId, LocalFnInfo>
+    /// Set variables for the dependencies and the init E of the group's handlers.
+    pub pending_handlers: Vec<(emela.resolve.hir.DefId, RowVar, RowVar)>
+    pub handler_bodies: Vec<HandlerBody>
+    pub handler_parts: Vec<HandlerPart>
+    /// The handler whose init is being inferred. A handler value's constructor can only be used
+    /// in its own init (E4005).
+    pub in_init: Option<emela.resolve.hir.DefId>
+    /// The value each local variable bound by `x = value` was bound to: a capability in a field
+    /// of a handler stays one through such a binding (`p = self.pool`,
+    /// `BodyInfer.field_capability`).
+    pub let_values: Map<emela.resolve.hir.LocalId, emela.resolve.hir.ExprId>
+    /// References from other definitions in the group to `pending` definitions with written type
+    /// parameters. Checked against the definitions' final types once the group is inferred
+    /// (`BodyInfer.finish`).
+    ///
+    /// Such a reference replaces the written type parameters, and the parts not yet known, with
+    /// fresh type variables. Unifying with the definition's type directly would leak its type
+    /// parameters into the other definitions. An inferred E or R of the referenced fn goes
+    /// through `instance_sets` instead.
+    pub deferred: Vec<DeferredRef>
+    /// The inferred E and R of the definitions that `deferred` references refer to, placed at
+    /// each reference once solved (`body/errors.blood`).
+    pub instance_sets: Vec<InstanceSet>
+    pub locals: SparseMap<emela.resolve.hir.LocalId, Ty>
+    pub local_owner: SparseMap<emela.resolve.hir.LocalId, emela.resolve.hir.DefId>
+    /// The anonymous function or local fn whose body is being inferred: the lambda expression,
+    /// or the body of the local fn. `.None` in the body of the definition itself.
+    pub binder: Option<emela.resolve.hir.ExprId>
+    /// The binder each local variable is bound in (`binder`). A local used inside another binder
+    /// is captured (`[effect.use]`).
+    pub local_binder: SparseMap<emela.resolve.hir.LocalId, Option<emela.resolve.hir.ExprId>>
+    /// While computing R: the `with` expressions enclosing the expression, innermost last, with
+    /// the effects they provide (`body/effects.blood`).
+    pub with_stack: Vec<(emela.resolve.hir.ExprId, Vec<Tag>)>
+    /// While computing R: the callees of calls and pipes, so that an operation of an effect alias
+    /// that is called is told from one taken as a function value (`body/effects.blood`).
+    pub called: Set<emela.resolve.hir.ExprId>
+    /// Field access expressions → field indices.
+    pub fields: SparseMap<emela.resolve.hir.ExprId, u64>
+    /// Call, pipe and update expressions → the arguments reordered by position.
+    pub calls: SparseMap<emela.resolve.hir.ExprId, Vec<Option<emela.resolve.hir.ExprId>>>
+    /// References to generic definitions → instantiated type arguments.
+    pub type_args: SparseMap<emela.resolve.hir.ExprId, Vec<Ty>>
+    /// References to generic definitions → the sets instantiating set type parameters.
+    pub type_rows: SparseMap<emela.resolve.hir.ExprId, Vec<Row>>
+    /// Constructor patterns → the patterns reordered by field position.
+    pub pat_fields: SparseMap<emela.resolve.hir.PatId, Vec<Option<emela.resolve.hir.PatId>>>
+    pub exprs: SparseMap<emela.resolve.hir.ExprId, Ty>
+    pub pats: SparseMap<emela.resolve.hir.PatId, Ty>
+    pub diags: Vec<Diagnostic>
+    /// Numeric type constraints, checked when the body is done (`BodyInfer.check_numbers`).
+    pub numbers: Vec<NumConstraint>
+    /// Matches and bindings to check for coverage once types are settled
+    /// (`BodyInfer.check_coverage`).
+    pub coverage: Vec<CoverageSite>
+    /// Each expression's error set, computed after body inference (`body/errors.blood`).
+    pub expr_rows: SparseMap<emela.resolve.hir.ExprId, Row>
+    /// Set variables that remove elements from a set variable's solution (`δ ⊇ v ∖ elems`): the
+    /// tags caught by `escape` or provided by `with`, the capabilities whose root or binding ends
+    /// (`[effect.use]`), and quantified/skolem capabilities inside a captured function type's
+    /// parameters. A tag removes only the same tag, not a capability of that effect.
+    pub row_diffs: Vec<RowDiff>
+    /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`): as
+    /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
+    pub cap_provenance: Map<(RowVar, CapId), Option<emela.resolve.hir.Span>>
+    /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
+    /// check.
+    pub escapes: Vec<Escape>
+    /// Postfix `!` whose operand's type was not known where it was inferred
+    /// (`BodyInfer.finish_diverts`).
+    pub pending_diverts: Vec<PendingDivert>
+    /// Postfix `?`, whose operand's E is checked once the error sets are solved
+    /// (`BodyInfer.check_rejoins`).
+    pub rejoins: Vec<Rejoin>
+    /// `?T?`: the operand, where `T` is written and `T`, for the W3201 check.
+    pub named_rejoins: Vec<(emela.resolve.hir.ExprId, emela.resolve.hir.Span, emela.resolve.hir.DefId)>
+    /// The call on the right side of a pipe `x |> f(a)` → the pipe expression, where its
+    /// arguments are recorded (`body/effects.blood`).
+    pub piped_calls: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.ExprId>
+    /// Each expression's effect set, computed after body inference (`body/effects.blood`).
+    pub expr_effects: SparseMap<emela.resolve.hir.ExprId, Row>
+    /// References to capability operations → effect operations.
+    pub ops: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.DefId>
+    /// Openings of handler members → the member (`BodyTypes.members`).
+    pub member_opens: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.DefId>
+    /// See `BodyTypes.member_open_withs`.
+    pub member_open_withs: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.ExprId>
+    /// See `BodyTypes.bound_item_redirects`.
+    pub bound_item_redirects: Vec<emela.resolve.hir.Span>
+    /// The `with`s inside the init being inferred, outermost first.
+    pub init_withs: Vec<emela.resolve.hir.ExprId>
+    /// See `BodyTypes.narrowings`.
+    pub narrowings: SparseMap<emela.resolve.hir.ExprId, Vec<Tag>>
+    /// See `BodyTypes.self_caps`.
+    pub self_caps: Set<emela.resolve.hir.ExprId>
+    /// Callees of calls, where a handler member may be opened inside an init.
+    pub member_callees: Set<emela.resolve.hir.ExprId>
+    /// Variables bound to the capability a handler member item of `with` opens. Its operations
+    /// add the variable to R, which the `with` removes (`[effect.with]`).
+    pub member_bound: Set<emela.resolve.hir.LocalId>
+    /// While inferring types: the `with` expressions around the expression, innermost last, with
+    /// the effects they provide by name. `.None` marks the body of an anonymous function or a
+    /// local fn, whose R the withs around it do not provide (`[effect.with]`).
+    pub name_providers: Vec<Option<(emela.resolve.hir.ExprId, Vec<Tag>)>>
+    /// The R of the function being called, for the arguments checked next
+    /// (`BodyInfer.check_args`).
+    pub callee_uses: Option<Row>
+    /// The effects that the function being called provides by name to the lambda checked next
+    /// (`[effect.escape]`).
+    pub provided_to_lambda: Option<Vec<Tag>>
+    /// `with` expressions → the items that open handler members, with the types of opening them.
+    pub with_members: SparseMap<emela.resolve.hir.ExprId, Vec<(u64, FnTy)>>
+    /// Method calls (the `Field` callee) → the fn or trait function called (`[type.rules]`).
+    pub methods: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.DefId>
+    /// `with` expressions with their listed handlers (layers expanded) and dependencies. The
+    /// initialization order and dependency cycles are decided after sets are solved
+    /// (`body/effects.blood`).
+    pub withs: Vec<PendingWith>
+    /// `with` expressions → providers in initialization order.
+    pub with_handlers: SparseMap<emela.resolve.hir.ExprId, WithInfo>
+    /// `with` expressions → per item, the arguments of init reordered by parameter
+    /// (`BodyInfer.infer_supply_args`). Empty for an item without them.
+    pub with_args: SparseMap<emela.resolve.hir.ExprId, Vec<Vec<Option<emela.resolve.hir.ExprId>>>>
+    /// `with` expressions → per item, the capability sets that the item gives the parameters of
+    /// the init it runs (`BodyInfer.infer_supply_args`): requires(H) names them as `Bound(i)`.
+    /// Empty for an item without them.
+    pub with_cap_rows: SparseMap<emela.resolve.hir.ExprId, Vec<Vec<Row>>>
+    /// Layers → per member, the arguments of init reordered by parameter.
+    pub layer_args: Vec<(emela.resolve.hir.DefId, Vec<Vec<Option<emela.resolve.hir.ExprId>>>)>
+    /// `with` expressions → per item, the type arguments it gives a handler with type
+    /// parameters (`body/items.blood`).
+    pub item_insts: SparseMap<emela.resolve.hir.ExprId, Vec<ItemInst>>
+    /// The set variables that are the set type arguments of a built-in handler at an item
+    /// (`Group[E, R]`), with the `with` and the index of the item. Such a set may have the
+    /// capabilities of the items before it in the same `with` (`[task.group]`).
+    pub item_set_vars: fxmap.FxMap<RowVar, (emela.resolve.hir.ExprId, u32)>
+    /// Layers of this group → per member, the type arguments it gives a handler with type
+    /// parameters.
+    pub layer_insts: Vec<(emela.resolve.hir.DefId, Vec<ItemInst>)>
+    /// Layers of this group → per member, the opened handler member if it is a handler member
+    /// item.
+    pub layer_members: Vec<(emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>)>
+    /// Layers of this group → per member, the capability-set arguments passed to a nested layer.
+    pub layer_cap_args: Vec<(emela.resolve.hir.DefId, Vec<Vec<Row>>)>
+    /// `with` expressions → per item, the capability-set arguments passed to a parameterized
+    /// layer.
+    pub with_layer_caps: SparseMap<emela.resolve.hir.ExprId, Vec<Vec<Row>>>
+    /// Effect sets required to be `Immediate` (`body/suspend.blood`).
+    pub immediates: Vec<ImmediateObligation>
+    /// Types required to satisfy a trait by the constraints of instantiated type parameters,
+    /// checked once the group's types are settled (`BodyInfer.check_traits`).
+    pub trait_obligations: Vec<TraitObligation>
+    /// The trait constraints of the type parameters of handlers instantiated at items
+    /// (`body/items.blood`), checked once the effects of the group are inferred.
+    pub item_obligations: Vec<TraitObligation>
+    /// The `Self` of referenced trait functions that only the result type determines, checked
+    /// to be known once the group's types are settled (`BodyInfer.check_known_selves`).
+    pub self_obligations: Vec<SelfObligation>
+    /// Set variables that get an `Immediate` bound when generalized.
+    pub immediate_vars: Set<RowVar>
+}
+
+/// A set variable `dst` that receives the solution of `src` minus `minus` (and, when
+/// `exclude_quant` is set, without `CapId.Quant` / `CapId.Skolem`).
+pub struct RowDiff {
+    pub dst: RowVar
+    pub src: RowVar
+    pub minus: Vec<RowElem>
+    pub exclude_quant: bool
+}
+
+/// The parameters and body of a function definition: a top-level fn, a trait's function or an
+/// impl's function. The Rust struct borrows them from the program; here they are copies.
+pub struct FnParts {
+    pub params: Vec<emela.resolve.hir.Param>
+    pub body: Option<emela.resolve.hir.ExprId>
+    /// The declaration the type comes from: the trait function's for an impl function. `.None`
+    /// for the Prelude's traits, which have no source.
+    pub sig: Option<emela.resolve.hir.FnSig>
+}
+
+pub fn fn_parts(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<FnParts> {
+    match program.item(def) {
+        .Some(item) => match item {
+            .Fn(f) | .TraitFn(f) => .Some(FnParts { params: f.sig.params.clone(), body: f.body, sig: .Some(f.sig.clone()) })
+            _ => .None
+        }
+        .None => {
+            let .Some((_, f)) = program.impl_fn(def) else {
+                return .None
+            }
+            let sig: Option<emela.resolve.hir.FnSig> = match f.trait_fn {
+                .Def(t) => match program.item(t) {
+                    .Some(.TraitFn(item)) => .Some(item.sig.clone())
+                    _ => .None
+                }
+                _ => .None
+            }
+            .Some(FnParts { params: f.params.clone(), body: f.body, sig })
+        }
+    }
+}
+
+pub fn BodyInfer.new(program: emela.resolve.hir.Program, ty_table: TyTable, sigs: Signatures, handler_facts: HandlerFacts, closed: Map<emela.resolve.hir.DefId, EffectContext>, builtins: Builtins, traits: Traits) -> BodyInfer from { program, ty_table, sigs, handler_facts, closed, builtins, traits } {
+    let ctx = InferCtx.with_error_tags(ty_table.error_tags())
+    BodyInfer {
+        program
+        ty_table
+        sigs
+        handler_facts
+        closed
+        builtins
+        current: .None
+        module: .Prelude
+        type_params: []
+        param_kinds: []
+        self_ty: .None
+        traits
+        ctx
+        pending: []
+        defs: []
+        quantified_lambdas: Map.new()
+        lambda_rows: SparseMap.new()
+        local_fns: SparseMap.new()
+        pending_handlers: []
+        handler_bodies: []
+        handler_parts: []
+        in_init: .None
+        let_values: Map.new()
+        deferred: []
+        instance_sets: []
+        locals: SparseMap.new()
+        local_owner: SparseMap.new()
+        binder: .None
+        local_binder: SparseMap.new()
+        with_stack: []
+        called: Set.new()
+        fields: SparseMap.new()
+        calls: SparseMap.new()
+        type_args: SparseMap.new()
+        type_rows: SparseMap.new()
+        pat_fields: SparseMap.new()
+        exprs: SparseMap.new()
+        pats: SparseMap.new()
+        diags: []
+        numbers: []
+        coverage: []
+        expr_rows: SparseMap.new()
+        row_diffs: []
+        cap_provenance: Map.new()
+        escapes: []
+        pending_diverts: []
+        rejoins: []
+        named_rejoins: []
+        piped_calls: SparseMap.new()
+        expr_effects: SparseMap.new()
+        ops: SparseMap.new()
+        member_opens: SparseMap.new()
+        member_open_withs: SparseMap.new()
+        bound_item_redirects: []
+        init_withs: []
+        narrowings: SparseMap.new()
+        self_caps: Set.new()
+        member_callees: Set.new()
+        member_bound: Set.new()
+        name_providers: []
+        callee_uses: .None
+        provided_to_lambda: .None
+        with_members: SparseMap.new()
+        methods: SparseMap.new()
+        withs: []
+        with_handlers: SparseMap.new()
+        with_args: SparseMap.new()
+        with_cap_rows: SparseMap.new()
+        layer_args: []
+        item_insts: SparseMap.new()
+        item_set_vars: fxmap.FxMap.new()
+        layer_insts: []
+        layer_members: []
+        layer_cap_args: []
+        with_layer_caps: SparseMap.new()
+        immediates: []
+        trait_obligations: []
+        item_obligations: []
+        self_obligations: []
+        immediate_vars: Set.new()
+    }
+}
+
+/// Switches to the definition about to be inferred, taking its module and type parameters.
+pub fn BodyInfer.enter(mut s: BodyInfer, def: emela.resolve.hir.DefId) {
+    s.current = .Some(def)
+    s.ctx.reset_scopes()
+    s.binder = .None
+    s.module = s.program.def(def).module.clone()
+    s.self_ty = .None
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    let kinds: Vec<ParamKind> = []
+    let self_ty: Option<Ty> = .None
+    match s.program.item(def) {
+        // The handler's type parameters (`[effect.handler]`), or for an inner handler those of
+        // its outer handler.
+        .Some(.Handler(_)) => {
+            defs = type_param_defs(s.program, def)
+            for _ in 0..defs.len() {
+                kinds.push(.Type)
+            }
+        }
+        .Some(.Fn(item)) => {
+            let params = FnParams.new(s.program, s.ty_table, item)
+            defs = params.defs
+            kinds = params.kinds
+        }
+        .Some(.TraitFn(item)) => {
+            let trait_def = s.program.def(def).parent
+            let params = FnParams.with_self(s.program, s.ty_table, item, trait_def)
+            self_ty = params.self_ty.clone()
+            defs = params.defs
+            kinds = params.kinds
+        }
+        // The impl's type parameters can be named in its functions; the trait function's own
+        // cannot.
+        _ => if s.program.impl_fn(def) is .Some((impl_def, _)) {
+            if s.program.item(impl_def) is .Some(.Impl(i)) {
+                for tp in i.type_params {
+                    defs.push(tp.def)
+                }
+            }
+            if s.traits.head(impl_def) is .Some(h) {
+                self_ty = .Some(h.self_ty.clone())
+            }
+            for _ in 0..defs.len() {
+                kinds.push(.Type)
+            }
+        }
+    }
+    s.self_ty = self_ty
+    s.type_params = defs
+    s.param_kinds = kinds
+}
+
+/// Gives a definition without a declared type the monomorphic type used within the group: for
+/// a fn, the written parameter types, the return type (a type variable if not written), and E
+/// and R (set variables if not written); for a const, a type variable; for a handler, set
+/// variables for its dependencies and init E.
+pub fn BodyInfer.declare(mut s: BodyInfer, def: emela.resolve.hir.DefId) {
+    s.enter(def)
+    // A layer has no type; only the arguments of its members are inferred.
+    if s.program.item(def) is .Some(.Layer(_)) {
+        return
+    }
+    if s.program.item(def) is .Some(.Handler(_)) {
+        let uses = s.ctx.new_row_var()
+        let fails = s.ctx.new_row_var()
+        s.pending_handlers.push((def, uses, fails))
+        return
+    }
+    let item = match s.program.item(def) {
+        .Some(.Fn(item)) => item.clone()
+        _ => {
+            let ty = s.ctx.new_var()
+            s.pending.push((def, ty, []))
+            return
+        }
+    }
+    let fn_params = FnParams.new(s.program, s.ty_table, item)
+    let params = fn_params.lower_params(s.program, s.ty_table, item.sig.params, mut s.diags)
+    let ret: Ty = Ty.Error
+    let fails = Row.empty()
+    match item.sig.ret {
+        .Some(ret_ref) => {
+            let ctx = std.mem.replace(mut s.ctx, InferCtx.new())
+            let scope = fn_params.result_scope(.Fresh(ctx))
+            ret = s.ty_table.lower_in(s.program, mut scope, ret_ref, true, mut s.diags)
+            s.restore_ctx(move scope)
+            let declared = fn_params.declared_fails(s.program, s.ty_table, item.sig, mut s.diags)
+            if has_omitted_fails(s.program, ret_ref) {
+                // E is inferred from the body and checked to be contained in the declared E (the
+                // written fails clause and invisible sets). If the returned function only calls
+                // a parameter function, this fn itself does not fail (compose in spec 9.2).
+                fails = Row.var(s.ctx.new_row_var())
+                s.ctx.add_subset(fails.clone(), declared, .Body(def))
+            } else {
+                // Return type and E as declared; only R is inferred.
+                fails = declared
+            }
+        }
+        .None => {
+            ret = s.ctx.new_var()
+            fails = Row.var(s.ctx.new_row_var())
+        }
+    }
+    // Without a `uses` clause, R is inferred from the body (spec 9.3).
+    let uses = match item.sig.uses {
+        .Some(_) => fn_params.declared_uses(s.program, s.ty_table, item.sig, mut s.diags)
+        .None => Row.var(s.ctx.new_row_var())
+    }
+    let ty = Ty.func_sets(params, ret, fails, uses)
+    s.pending.push((def, ty, fn_params.all_params()))
+}
+
+/// Places the body at the declared type (or the type given by `BodyInfer.declare`).
+pub fn BodyInfer.infer_def(mut s: BodyInfer, def: emela.resolve.hir.DefId) {
+    s.enter(def)
+    s.defs.push(def)
+    if s.program.item(def) is .Some(.Handler(item)) {
+        let item = item.clone()
+        s.infer_handler(def, item)
+        return
+    }
+    if s.program.item(def) is .Some(.Layer(item)) {
+        let item = item.clone()
+        if s.sigs.layer_params(def) is .Some(params) {
+            let tys = params.tys.clone()
+            for i in 0..item.params.len() {
+                let ty = tys.get_cloned(i) ?? Ty.Error
+                s.set_local(item.params[i].local, ty)
+            }
+        }
+        let insts: Vec<ItemInst> = []
+        let members: Vec<Option<LayerMemberOpened>> = []
+        let cap_args: Vec<Vec<Row>> = []
+        let args: Vec<Vec<Option<emela.resolve.hir.ExprId>>> = []
+        for m in item.members {
+            if s.infer_layer_member(m) is .Some((opened, member_args)) {
+                insts.push(ItemInst {})
+                members.push(opened.clone())
+                cap_args.push([])
+                args.push(member_args.clone())
+                continue
+            }
+            let inst = s.instantiate_item(m.res, m.ty_args, m.span, true)
+            let (item_args, caps) = s.infer_supply_args(m.res, m.args, m.span, inst.args)
+            s.freeze(mut inst)
+            insts.push(inst)
+            members.push(.None)
+            cap_args.push(caps)
+            args.push(item_args)
+        }
+        s.layer_args.push((def, args))
+        s.layer_insts.push((def, insts))
+        s.layer_members.push((def, members))
+        s.layer_cap_args.push((def, cap_args))
+        return
+    }
+    let declared = match s.sigs.get(def) {
+        .Some(sig) => sig.scheme.ty.clone()
+        .None => match s.pending_ty(def) {
+            .Some((ty, _)) => ty
+            .None => return
+        }
+    }
+    if s.program.item(def) is .Some(.Const(item)) {
+        let value = item.value
+        s.check_expr(value, declared)
+    } else if fn_parts(s.program, def) is .Some(parts) {
+        let in_impl = s.program.def(def).kind is .ImplFn
+        s.infer_fn(parts.params, parts.body, declared, in_impl)
+    }
+}
+
+/// `declared` is the fn's type. An impl's function (`in_impl`) may write parameter types; they
+/// must be the trait's (`[trait.impl]`). A parameter beyond the declared ones has a broken type
+/// (E3101 is reported with the impl).
+pub fn BodyInfer.infer_fn(mut s: BodyInfer, params: [emela.resolve.hir.Param], body: Option<emela.resolve.hir.ExprId>, declared: Ty, in_impl: bool) {
+    let .Fn(f) = declared else {
+        return
+    }
+    for i in 0..params.len() {
+        let p = params[i]
+        let ty = f.view().params.get_cloned(i) ?? Ty.Error
+        if in_impl {
+            if p.ty is .Some(written) {
+                let written_ty = s.lower_type(written)
+                let span = s.program.ty(written).span ?? s.program.local(p.local).span
+                s.expect_written_at(span, ty, written_ty)
+            }
+        }
+        s.set_local(p.local, ty)
+    }
+    if body is .Some(b) {
+        s.check_expr(b, f.view().ret)
+    }
+}
+
+/// Checks that `written`, a type written on a parameter of an fn of an impl or a handler, is
+/// `declared`, the type the declaration gives (`[trait.impl]`, `[effect.handler]`). Unlike a
+/// value placed at an expected type, a written type is not a value: `Never` is not a special
+/// case, and the sets of a function type are equal both ways rather than included one way.
+pub fn BodyInfer.expect_written_at(mut s: BodyInfer, span: emela.resolve.hir.Span, declared: Ty, written: Ty) {
+    s.ctx.set_origin(.Some(span), s.current)
+    let result = s.ctx.unify_exact(declared, written)
+    s.ctx.set_origin(.None, s.current)
+    if result is .Err(e) {
+        s.diags.push(Diagnostic { span: .Some(span), kind: .Mismatch(e) })
+    }
+}
+
+/// For an inner handler, the E its init may have: the `fails` of its handler member.
+pub fn BodyInfer.inner_init_fails(mut s: BodyInfer, handler: emela.resolve.hir.DefId) -> Option<Row> {
+    let member = match s.program.item(handler) {
+        .Some(.Handler(item)) => match item.member {
+            .Some(.Def(member)) => member
+            _ => return .None
+        }
+        _ => return .None
+    }
+    match s.inner_member_ty(handler, member) {
+        .Some(f) => .Some(f.fails)
+        .None => .None
+    }
+}
+
+/// A handler's init E, which goes into the E of `with` (spec 9.4).
+pub fn BodyInfer.handler_init_fails(s: BodyInfer, handler: emela.resolve.hir.DefId) -> Row {
+    if s.handler_facts.fails.get_view(handler) is .Some(row) {
+        return row.to_owned()
+    }
+    for p in s.pending_handlers {
+        if p.0 == handler {
+            return Row.var(p.2)
+        }
+    }
+    Row.empty()
+}
+
+/// Whether the definition being inferred is a handler.
+pub fn BodyInfer.in_handler(s: BodyInfer) -> bool {
+    s.current is .Some(def) && s.program.def(def).kind is .Handler
+}
+
+/// The monomorphic type and type parameters of a definition without a declared type in this
+/// group.
+pub fn BodyInfer.pending_ty(s: BodyInfer, def: emela.resolve.hir.DefId) -> Option<(Ty, Vec<TyParam>)> {
+    for p in s.pending {
+        if p.0 == def {
+            return .Some((p.1.clone(), p.2.clone()))
+        }
+    }
+    .None
+}
+
+/// Whether the module of the definition being inferred sees the definitions of the
+/// experimental feature `unsigned-int` (`[intro.experimental]`).
+pub fn BodyInfer.sees_unsigned_int(s: BodyInfer) -> bool {
+    match s.module {
+        .Source(module) => match s.program.modules.get_view(module) {
+            .Some(items) => items.unsigned_int
+            .None => true
+        }
+        _ => true
+    }
+}
+
+/// Checks match exhaustiveness, redundant arms, and that binding patterns always succeed
+/// (spec 6.3, 6.5). Skipped when the scrutinee type is `Ty.Error`, since another error has
+/// been reported.
+pub fn BodyInfer.check_coverage(mut s: BodyInfer) {
+    let coverage = std.mem.replace(mut s.coverage, [])
+    // The types are resolved first and the diagnostics collected aside: `Shapes` borrows the
+    // whole `BodyInfer` through its views, so `s.ctx` and `s.diags` cannot change while it lives.
+    let resolved: Vec<Ty> = []
+    for site in coverage {
+        resolved.push(match site {
+            .Match { ty, .. } | .Binding { ty, .. } => s.ctx.resolve(ty)
+            .Escape { .. } => Ty.Error
+        })
+    }
+    let unsigned_int = s.sees_unsigned_int()
+    let shapes = Shapes { program: s.program, ty_table: s.ty_table, sigs: s.sigs, unsigned_int }
+    let diags: Vec<Diagnostic> = []
+    for k in 0..coverage.len() {
+        let ty = resolved[k]
+        match coverage[k] {
+            .Match { scrutinee, arms, .. } => {
+                if ty == Ty.Error {
+                    continue
+                }
+                let result = shapes.check_arms(ty, arms)
+                if !result.missing.is_empty() {
+                    diags.push(Diagnostic { span: .Some(shapes.program.expr(scrutinee).span), kind: .NonExhaustiveMatch { missing: witnesses(result.missing) } })
+                }
+                for i in result.redundant {
+                    diags.push(Diagnostic { span: .Some(shapes.program.pat(arms[i].pat).span), kind: .UnreachableArm })
+                }
+            }
+            .Escape { groups } => {
+                for group in groups {
+                    for i in shapes.check_arms(group.0, group.1).redundant {
+                        diags.push(Diagnostic { span: .Some(shapes.program.pat(group.1[i].pat).span), kind: .UnreachableArm })
+                    }
+                }
+            }
+            .Binding { pat, .. } => {
+                if ty == Ty.Error {
+                    continue
+                }
+                let arm = shapes.arm(pat, ty, false)
+                let result = check_match(shapes, ty, [arm])
+                if !result.missing.is_empty() {
+                    diags.push(Diagnostic { span: .Some(shapes.program.pat(pat).span), kind: .RefutableBinding { missing: witnesses(result.missing) } })
+                }
+            }
+        }
+    }
+    s.diags.append_move(diags)
+}
+
+/// Replaces undetermined type variables in the type with fresh ones, consistently.
+pub fn BodyInfer.freshen(mut s: BodyInfer, ty: Ty, mut fresh: Map<TyVar, Ty>) -> Ty {
+    let t = s.ctx.shallow_resolve(ty)
+    if t is .Var(v) {
+        if fresh.get_view(v) is .Some(known) {
+            return known.to_owned()
+        }
+        let new_ty = s.ctx.new_var()
+        fresh.insert(v, new_ty.clone())
+        return new_ty
+    }
+    // The Rust `map_children` with a closure that calls `freshen` again: a closure cannot call
+    // the function it is written in, so the children are mapped in a loop.
+    let kids: Vec<Ty> = []
+    for child in t.children() {
+        kids.push(s.freshen(child, mut fresh))
+    }
+    t.with_children(kids)
+}
+
+/// Also records which definition's body the local belongs to.
+pub fn BodyInfer.set_local(mut s: BodyInfer, local: emela.resolve.hir.LocalId, move ty: Ty) {
+    let _ = s.locals.insert(local, ty)
+    let _ = s.local_binder.insert(local, s.binder)
+    if s.current is .Some(def) {
+        let _ = s.local_owner.insert(local, def)
+    }
+}
+
+/// Finishes inference: checks numeric types, generalizes definitions without declared types,
+/// and returns the types with bindings followed.
+///
+/// Trait constraints and undetermined `Self` (E3302, E3307) are checked after numeric types,
+/// so an integer literal left open counts as Int, and before generalization, so a `Self`
+/// still open is reported rather than quantified.
+pub fn BodyInfer.finish(mut s: BodyInfer) -> BodyTypes {
+    let deferred = std.mem.replace(mut s.deferred, [])
+    for r in deferred {
+        if s.pending_ty(r.def) is .Some((ty, _)) {
+            let ty = s.ctx.resolve(ty)
+            let actual = keep_instance_sets(substitute(ty, r.args, r.rows), r.instance)
+            s.coerce_at(r.span, r.instance, actual)
+        }
+    }
+    s.check_numbers()
+    // After the literals take their default types: `0!` is an Int.
+    s.finish_diverts()
+    s.check_known_selves()
+    s.check_traits()
+    // Compute and solve the error and effect sets (`body/errors.blood`, `body/effects.blood`).
+    s.infer_errors()
+    s.infer_effects()
+    s.trait_obligations = std.mem.replace(mut s.item_obligations, [])
+    s.check_traits()
+    s.solve_errors()
+    s.check_rejoins()
+    s.check_result_errors()
+    s.check_leaks()
+    s.check_infinite_sets()
+    s.check_immediates()
+    s.check_fn_op_bodies()
+    s.check_suspend_after_resume()
+    s.check_handler_cycles()
+    s.find_bound_item_redirects()
+    s.check_coverage()
+
+    let inferred: Vec<(emela.resolve.hir.DefId, Signature)> = []
+    let generalized_rows: Vec<(emela.resolve.hir.DefId, Vec<(RowVar, u32)>)> = []
+    let generalized_tys: Vec<(emela.resolve.hir.DefId, Vec<(TyVar, u32)>)> = []
+    let no_env: Vec<TyVar> = []
+    for entry in move std.mem.replace(mut s.pending, []) {
+        let def = entry.0
+        let labels: Vec<Option<str>> = match s.program.item(def) {
+            .Some(.Fn(item)) => param_labels(s.program, item.sig.params).clone()
+            _ => []
+        }
+        // Top level, so no environment type variables.
+        let (scheme, rows, tys) = s.ctx.generalize_bounded(entry.1, entry.2, no_env, s.immediate_vars)
+        inferred.push((def, Signature { scheme, labels }))
+        generalized_rows.push((def, rows))
+        generalized_tys.push((def, tys))
+    }
+    s.check_items_determined(generalized_tys)
+    let with_ty_args: SparseMap<emela.resolve.hir.ExprId, Vec<Vec<Ty>>> = SparseMap.new()
+    let item_insts_in = std.mem.replace(mut s.item_insts, SparseMap.new())
+    for expr in item_insts_in.ids() {
+        let args: Vec<Vec<Ty>> = []
+        if item_insts_in.get_view(expr) is .Some(insts) {
+            for inst in insts.view_of() {
+                args.push(resolve_tys(mut s.ctx, inst.args))
+            }
+        }
+        let _ = with_ty_args.insert(expr, args)
+    }
+    let layer_ty_args: Vec<(emela.resolve.hir.DefId, Vec<Vec<Ty>>)> = []
+    for entry in move std.mem.replace(mut s.layer_insts, []) {
+        let args: Vec<Vec<Ty>> = []
+        for inst in entry.1 {
+            args.push(resolve_tys(mut s.ctx, inst.args))
+        }
+        layer_ty_args.push((entry.0, args))
+    }
+    let layer_members: Vec<(emela.resolve.hir.DefId, Vec<Option<LayerMemberOpened>>)> = []
+    for entry in move std.mem.replace(mut s.layer_members, []) {
+        let members: Vec<Option<LayerMemberOpened>> = []
+        for opened in entry.1 {
+            members.push(match opened {
+                .Some(m) => .Some(resolve_member_opened(mut s.ctx, m))
+                .None => .None
+            })
+        }
+        layer_members.push((entry.0, members))
+    }
+    let layer_cap_args: Vec<(emela.resolve.hir.DefId, Vec<Vec<Row>>)> = []
+    for entry in move std.mem.replace(mut s.layer_cap_args, []) {
+        let members: Vec<Vec<Row>> = []
+        for rows in entry.1 {
+            let resolved: Vec<Row> = []
+            for r in rows {
+                resolved.push(s.ctx.resolve_row(r))
+            }
+            members.push(resolved)
+        }
+        layer_cap_args.push((entry.0, members))
+    }
+
+    let exprs = resolve_all(mut s.ctx, s.exprs)
+    let errors: SparseMap<emela.resolve.hir.ExprId, Row> = SparseMap.new()
+    let expr_rows_in = std.mem.replace(mut s.expr_rows, SparseMap.new())
+    for expr in expr_rows_in.ids() {
+        if expr_rows_in.get_view(expr) is .Some(row) {
+            let _ = errors.insert(expr, s.ctx.resolve_row(row))
+        }
+    }
+    let effects: SparseMap<emela.resolve.hir.ExprId, Row> = SparseMap.new()
+    let expr_effects_in = std.mem.replace(mut s.expr_effects, SparseMap.new())
+    for expr in expr_effects_in.ids() {
+        if expr_effects_in.get_view(expr) is .Some(row) {
+            let _ = effects.insert(expr, s.ctx.resolve_row(row))
+        }
+    }
+    let pending_handlers = std.mem.replace(mut s.pending_handlers, [])
+    let handler_uses: Vec<(emela.resolve.hir.DefId, Row)> = []
+    for h in pending_handlers {
+        handler_uses.push((h.0, s.ctx.resolve_row(Row.var(h.1))))
+    }
+    let handler_fails: Vec<(emela.resolve.hir.DefId, Row)> = []
+    for h in pending_handlers {
+        handler_fails.push((h.0, s.ctx.resolve_row(Row.var(h.2))))
+    }
+    let pats = resolve_all(mut s.ctx, s.pats)
+    let locals = resolve_all(mut s.ctx, s.locals)
+    let type_args: SparseMap<emela.resolve.hir.ExprId, Vec<Ty>> = SparseMap.new()
+    let type_args_in = std.mem.replace(mut s.type_args, SparseMap.new())
+    for expr in type_args_in.ids() {
+        if type_args_in.get_view(expr) is .Some(args) {
+            let _ = type_args.insert(expr, resolve_tys(mut s.ctx, args.view_of()))
+        }
+    }
+    let type_rows: SparseMap<emela.resolve.hir.ExprId, Vec<Row>> = SparseMap.new()
+    let type_rows_in = std.mem.replace(mut s.type_rows, SparseMap.new())
+    for expr in type_rows_in.ids() {
+        if type_rows_in.get_view(expr) is .Some(rows) {
+            let resolved: Vec<Row> = []
+            for r in rows.view_of() {
+                resolved.push(s.ctx.resolve_row(r))
+            }
+            let _ = type_rows.insert(expr, resolved)
+        }
+    }
+    BodyTypes {
+        exprs
+        pats
+        locals
+        local_owner: std.mem.replace(mut s.local_owner, SparseMap.new())
+        fields: std.mem.replace(mut s.fields, SparseMap.new())
+        calls: std.mem.replace(mut s.calls, SparseMap.new())
+        type_args
+        type_rows
+        generalized_rows
+        generalized_tys
+        pat_fields: std.mem.replace(mut s.pat_fields, SparseMap.new())
+        diags: std.mem.replace(mut s.diags, [])
+        inferred
+        errors
+        effects
+        ops: std.mem.replace(mut s.ops, SparseMap.new())
+        members: std.mem.replace(mut s.member_opens, SparseMap.new())
+        member_open_withs: std.mem.replace(mut s.member_open_withs, SparseMap.new())
+        bound_item_redirects: std.mem.replace(mut s.bound_item_redirects, [])
+        methods: std.mem.replace(mut s.methods, SparseMap.new())
+        handler_uses
+        handler_fails
+        with_handlers: std.mem.replace(mut s.with_handlers, SparseMap.new())
+        with_args: std.mem.replace(mut s.with_args, SparseMap.new())
+        narrowings: std.mem.replace(mut s.narrowings, SparseMap.new())
+        self_caps: std.mem.replace(mut s.self_caps, Set.new())
+        layer_args: std.mem.replace(mut s.layer_args, [])
+        with_ty_args
+        layer_ty_args
+        layer_members
+        layer_cap_args
+    }
+}
+
+/// The types with unification bindings followed (the Rust
+/// `.iter().map(|t| self.ctx.resolve(t)).collect()`).
+priv fn resolve_tys(mut ctx: InferCtx, tys: [Ty]) -> Vec<Ty> {
+    let out: Vec<Ty> = []
+    for t in tys {
+        out.push(ctx.resolve(t))
+    }
+    out
+}
+
+/// A layer member opened in this group, with unification bindings followed in the effects it
+/// gives and in its sets.
+priv fn resolve_member_opened(mut ctx: InferCtx, m: LayerMemberOpened) -> LayerMemberOpened {
+    let provider = match m.provider {
+        .Effect(tag) => MemberProvider.Effect(tag.map_args { a => ctx.resolve(a) })
+        .Cap(expr) => MemberProvider.Cap(expr)
+    }
+    let effects: Vec<Tag> = []
+    for t in m.effects {
+        effects.push(t.map_args { a => ctx.resolve(a) })
+    }
+    LayerMemberOpened { member: m.member, provider, effects, uses: ctx.resolve_row(m.uses), fails: ctx.resolve_row(m.fails) }
+}
+
+/// Places `actual` where `expected` is expected; pushes a diagnostic at `span` on mismatch.
+pub fn BodyInfer.coerce_at(mut s: BodyInfer, span: emela.resolve.hir.Span, expected: Ty, actual: Ty) {
+    s.ctx.set_origin(.Some(span), s.current)
+    let result = s.ctx.coerce(expected, actual)
+    s.ctx.set_origin(.None, s.current)
+    if result is .Err(e) {
+        s.diags.push(Diagnostic { span: .Some(span), kind: .Mismatch(e) })
+    }
+}
+
+/// Unifies a written parameter type `actual` against the expected parameter type `expected`
+/// in the contravariant direction (`[type.rules]`); pushes a diagnostic at `span` on mismatch.
+pub fn BodyInfer.unify_contra_at(mut s: BodyInfer, span: emela.resolve.hir.Span, expected: Ty, actual: Ty) {
+    s.ctx.set_origin(.Some(span), s.current)
+    let result = s.ctx.unify_contra(expected, actual)
+    s.ctx.set_origin(.None, s.current)
+    if result is .Err(e) {
+        s.diags.push(Diagnostic { span: .Some(span), kind: .Mismatch(e) })
+    }
+}
+
+/// Infers, records and returns the expression's type.
+pub fn BodyInfer.infer_expr(mut s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Ty {
+    let span = s.program.expr(expr).span
+    s.ctx.push_hint(span)
+    let ty = s.infer_expr_kind(expr, .None)
+    s.ctx.pop_hint()
+    let _ = s.exprs.insert(expr, ty.clone())
+    ty
+}
+
+/// `expected` is the expected type. Blocks, if, match and with pass it down to their last
+/// expression or each branch (the body for with); lambdas and lists pass it to their
+/// parameters or elements first (`BodyInfer.check_expr`). Other expressions ignore it.
+pub fn BodyInfer.infer_expr_kind(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, expected: Option<view Ty>) -> Ty {
+    let span = s.program.expr(expr).span
+    match s.program.expr(expr).kind {
+        .Missing => Ty.Error
+        .Lit(lit) => {
+            let lit = lit.clone()
+            s.lit_ty(lit, span)
+        }
+        .Unit => UNIT
+        .Tuple(elems) => {
+            let elems = elems.clone()
+            let tys: Vec<Ty> = []
+            for elem in elems {
+                tys.push(s.infer_expr(elem))
+            }
+            Ty.tuple(tys)
+        }
+        .Path(.Local(local)) => match s.locals.get(local) {
+            .Some(ty) => {
+                let ty = s.open_fails(ty)
+                s.fresh_caps(ty)
+            }
+            .None => Ty.Error
+        }
+        .Path(.Def(def)) => {
+            s.check_handler_ctor(def, span)
+            let made_by = s.check_bound_ctor(def, span)
+            let is_member = s.program.def(def).kind is .Member
+            if is_member {
+                s.check_member_open(expr, def, span)
+                s.record_open_with(expr, def, .None)
+            }
+            let (ty, args, rows) = s.instantiate_def(def, span)
+            if made_by is .Some(cap) {
+                s.record_maker(ty, cap.clone())
+            }
+            let ty = match s.program.member_labels.get(expr) {
+                .Some(label) => through_label(ty, label)
+                .None => ty
+            }
+            let ty = if is_member { s.opened_in_init(expr, def, ty) } else { ty }
+            if !args.is_empty() {
+                let _ = s.type_args.insert(expr, args)
+            }
+            if !rows.is_empty() {
+                let _ = s.type_rows.insert(expr, rows)
+            }
+            s.open_fails(ty)
+        }
+        .Path(.Err) => Ty.Error
+        .Block(block) => {
+            let block = block.clone()
+            s.infer_block(block, span, expected)
+        }
+        .Call { callee, args } => {
+            let args = args.clone()
+            s.infer_call(expr, callee, args, span)
+        }
+        .If { cond, then_branch, else_branch } => s.infer_if(cond, then_branch, else_branch, span, expected)
+        .Match { scrutinee, arms } => {
+            let arms = arms.clone()
+            s.infer_match(scrutinee, arms, expected)
+        }
+        .Binary { op, lhs, rhs } => s.infer_binary(expr, op, lhs, rhs, span)
+        .Unary { op, operand } => s.infer_unary(op, operand, span)
+        .Divert(operand) => s.infer_divert(expr, operand)
+        .Rejoin { expr: operand, error } => s.infer_rejoin(expr, operand, error)
+        .Lambda { params, body } => {
+            let params = params.clone()
+            s.infer_lambda(expr, params, body, span, expected)
+        }
+        .List { elems, rest } => {
+            let elems = elems.clone()
+            s.infer_list(elems, rest, span, expected)
+        }
+        .Field { base, name } => {
+            let name = name.clone()
+            s.infer_field(expr, base, name)
+        }
+        .Interpolated(parts) => {
+            let parts = parts.clone()
+            for part in parts {
+                if part is .Interp(e) {
+                    let ty = s.infer_expr(e)
+                    let part_span = s.program.expr(e).span
+                    s.require_prelude_trait(ty, "Show", part_span)
+                }
+            }
+            STRING
+        }
+        .Assert(cond) => {
+            s.check_expr(cond, BOOL)
+            UNIT
+        }
+        .Update { ctor, fields, base } => {
+            let fields = fields.clone()
+            s.infer_update(expr, ctor, fields, base)
+        }
+        // `fail e` is Never. The tag of e's type is added to E when the body's E is computed
+        // (spec 7.2).
+        .Fail(inner) => {
+            let _ = s.infer_expr(inner)
+            Ty.Never
+        }
+        .Escape { expr: inner, arms } => {
+            let arms = arms.clone()
+            s.infer_escape(inner, arms)
+        }
+        .Use { effect, args } => {
+            let .Def(effect) = effect else {
+                return Ty.Error
+            }
+            let args = args.clone()
+            s.infer_use(expr, effect, args, span)
+        }
+        .With { handlers, body } => {
+            let handlers = handlers.clone()
+            s.infer_with_args(expr, handlers)
+            let insts = s.item_insts(expr, handlers)
+            let provides: Vec<Tag> = []
+            for entry in with_entries(s.program, s.sigs, s.ty_table, handlers, insts) {
+                if entry.named {
+                    provides.push(entry.effect.clone())
+                }
+            }
+            s.name_providers.push(.Some((expr, provides)))
+            s.ctx.enter_scope(expr)
+            let in_init = s.in_init.is_some()
+            if in_init {
+                s.init_withs.push(expr)
+            }
+            let ty = match expected {
+                .Some(exp) => {
+                    s.check_expr(body, exp)
+                    exp.to_owned()
+                }
+                .None => s.infer_expr(body)
+            }
+            if in_init {
+                s.init_withs.truncate(s.init_withs.len() - 1)
+            }
+            s.ctx.exit_scope()
+            s.name_providers.truncate(s.name_providers.len() - 1)
+            ty
+        }
+    }
+}
+
+/// The type of `use X`, `expr`, with X the effect `effect` resolved and `args` its written type
+/// arguments: X's capability value (spec 8.2). X is added to R when the body's R is computed.
+/// The arm of the Rust `infer_expr_kind`, split out to keep that `match` short.
+///
+/// A host effect and External have no operations; only the host provides them (`[effect.host]`,
+/// `[effect.external]`). A built-in effect's type arguments may be omitted (`use TaskGroup`,
+/// `[task.group]`); they are inferred. Effects with type parameters need their type arguments
+/// (`use State[Int]`, spec 8.1); omitting them is E4008.
+pub fn BodyInfer.infer_use(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, effect: emela.resolve.hir.DefId, args: [emela.resolve.hir.TypeId], span: emela.resolve.hir.Span) -> Ty {
+    if s.program.is_provided_by_host(effect) {
+        s.diags.push(Diagnostic { span: .Some(span), kind: .UseHostEffect { effect: s.program.def(effect).name.clone(), external: s.program.is_external_effect(effect) } })
+        return Ty.Error
+    }
+    if args.is_empty() && is_intrinsic_effect(s.program, effect) {
+        let n = effect_params(s.program, effect).len()
+        let tag_args: Vec<Ty> = []
+        for i in 0..n {
+            tag_args.push(match s.ty_table.set_kind(effect, i) {
+                .Some(kind) => Ty.Set(kind, Row.var(s.ctx.new_row_var()))
+                .None => s.ctx.new_var()
+            })
+        }
+        let tag = Tag.with_args(effect, tag_args)
+        let caps = s.use_caps(expr, tag)
+        return Ty.cap([tag], caps)
+    }
+    let scope = s.scope(.Empty)
+    match s.ty_table.effect_tag(s.program, scope, effect, args, .Some(span), .None, mut s.diags) {
+        .Some(tag) => {
+            // The capability sets of capability types in the type arguments are inferred
+            // (`use State[use Name]`, `[type.rules]`).
+            let tag = tag.map_args { a => s.infer_written_caps(a) }
+            let caps = s.use_caps(expr, tag)
+            Ty.cap([tag], caps)
+        }
+        .None => Ty.Error
+    }
+}
+
+/// The scope a type written in the definition being inferred is lowered in: its type parameters
+/// and `Self`, with set type parameters allowed, and `omitted` for what an omitted clause stands
+/// for (the Rust `Scope { params: &self.type_params, .. }` literal).
+pub fn BodyInfer.scope(s: BodyInfer, move omitted: Omitted) -> Scope {
+    Scope { params: s.type_params.clone(), kinds: s.param_kinds.clone(), omitted, sets: true, self_ty: s.self_ty.clone(), result_caps: .None, quant: .None }
+}
+
+/// Puts back the inference context that `scope` borrowed for `Omitted.Fresh` (the Rust
+/// `Omitted::Fresh(&mut self.ctx)`: a struct cannot hold a `mut` borrow, so the context is moved
+/// into the scope and taken back after lowering).
+pub fn BodyInfer.restore_ctx(mut s: BodyInfer, move scope: Scope) {
+    let omitted = std.mem.replace(mut scope.omitted, Omitted.Empty)
+    match move omitted {
+        .Fresh(ctx) => s.ctx = ctx
+        _ => {}
+    }
+}
+
+/// `()` if the block ends with a binding or is empty. With an expected type, it is passed to
+/// the last expression and becomes the block's type.
+pub fn BodyInfer.infer_block(mut s: BodyInfer, block: emela.resolve.hir.Block, span: emela.resolve.hir.Span, expected: Option<view Ty>) -> Ty {
+    if block.stmts.len() == 1 {
+        if block.stmts[0] is .LocalFn(f) && s.program.local(f.local).kind is .Loop {
+            if block.tail is .Some(call) {
+                return s.infer_loop(f, call, expected)
+            }
+        }
+    }
+    for stmt in block.stmts {
+        match stmt {
+            .Let { pat, ty, value } => {
+                let bound_ty = match ty {
+                    .Some(written) => {
+                        let expected_ty = s.lower_type(written)
+                        s.check_expr(value, expected_ty)
+                        expected_ty
+                    }
+                    .None => s.infer_expr(value)
+                }
+                if s.program.pat(pat).kind is .Bind(local) {
+                    s.let_values.insert(local, value)
+                }
+                s.bind_pat(pat, bound_ty)
+                s.coverage.push(CoverageSite.Binding { pat, ty: bound_ty })
+            }
+            .LocalFn(f) => s.infer_local_fn(f)
+            .Expr(e) => {
+                let _ = s.infer_expr(e)
+            }
+        }
+    }
+    match block.tail {
+        .Some(e) => match expected {
+            .Some(exp) => {
+                s.check_expr(e, exp)
+                exp.to_owned()
+            }
+            .None => s.infer_expr(e)
+        }
+        .None => s.unit_at(span, expected)
+    }
+}
+
+/// The type of a reference to a function value, with fresh set variables added to E and R. A
+/// function with a smaller E (R) may be used as one with a larger E (R), so functions with
+/// different E can be combined in merged branches or list elements.
+pub fn BodyInfer.open_fails(mut s: BodyInfer, move ty: Ty) -> Ty {
+    match s.ctx.shallow_resolve(ty) {
+        .Fn(f) => {
+            let fails = f.view().fails.clone()
+            fails.insert(.Var(s.ctx.new_row_var()))
+            let uses = f.view().uses.clone()
+            uses.insert(.Var(s.ctx.new_row_var()))
+            Ty.func_sets(f.view().params, f.view().ret, fails, uses)
+        }
+        _ => ty
+    }
+}
+
+/// With an expected type, `()` is placed at it.
+pub fn BodyInfer.unit_at(mut s: BodyInfer, span: emela.resolve.hir.Span, expected: Option<view Ty>) -> Ty {
+    if expected is .Some(exp) {
+        s.coerce_at(span, exp, UNIT)
+    }
+    UNIT
+}
+
+/// Types like `BodyInfer.infer_def_ref`, also returning the instantiated type arguments and
+/// sets (both in the declaration's type parameter order; sets are empty at positions that are
+/// not set parameters). References without written type parameters (including monomorphic
+/// ones) and a definition's references to itself are not instantiated (both empty).
+pub fn BodyInfer.instantiate_def(mut s: BodyInfer, def: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) -> (Ty, Vec<Ty>, Vec<Row>) {
+    if s.sigs.get(def) is .Some(sig) {
+        let scheme = sig.scheme.clone()
+        let (tys, rows) = s.ctx.fresh_args(scheme.params)
+        s.require_immediate(def, scheme.params, rows, span)
+        s.require_traits(scheme.params, tys, span)
+        s.require_known_self(def, scheme, tys, span)
+        let ty = substitute(scheme.ty, tys, rows)
+        return (s.anchor_names(ty), tys, rows)
+    }
+    if s.pending_ty(def) is .Some((ty, params)) {
+        if s.current == Option.Some(def) || params.is_empty() {
+            return (ty.clone(), [], [])
+        }
+        // Written type parameters (`Ty.Bound(i)`) and invisible set type parameters only mean
+        // something inside their definition, so references from other definitions replace them
+        // with fresh type and set variables. Undetermined parts (such as the return type) may
+        // later turn out to be that definition's type parameters, so they get fresh type
+        // variables here and are checked once the group is inferred.
+        let ty = s.ctx.resolve(ty)
+        let (args, rows) = s.ctx.fresh_args(params)
+        s.require_immediate(def, params, rows, span)
+        s.require_traits(params, args, span)
+        let fresh: Map<TyVar, Ty> = Map.new()
+        let instance = s.freshen(substitute(ty, args, rows), mut fresh)
+        let instance = s.instance_sets(ty, instance, args, rows)
+        s.deferred.push(DeferredRef { def, args: args.clone(), rows: rows.clone(), instance: instance.clone(), span })
+        return (instance, args, rows)
+    }
+    // Kinds of definitions not typed yet (effect operations referred to by name, ...).
+    s.diags.push(Diagnostic { span: .Some(span), kind: .Unsupported { what: "reference to this kind of definition" } })
+    (Ty.Error, [], [])
+}
+
+/// Remembers the trait constraints of the type parameters `params` instantiated with `tys` at
+/// `span`, to check once types are settled.
+pub fn BodyInfer.require_traits(mut s: BodyInfer, params: [TyParam], tys: [Ty], span: emela.resolve.hir.Span) {
+    let n = if params.len() < tys.len() { params.len() } else { tys.len() }
+    for i in 0..n {
+        for trait_def in params[i].traits {
+            s.trait_obligations.push(TraitObligation { ty: tys[i].clone(), trait_def, span, owner: s.current, float_ok: false })
+        }
+    }
+}
+
+/// Without else, the body is `()` or `Never` and the whole is `()` (spec 6.4). With an expected
+/// type and an else, both branches get the expected type.
+pub fn BodyInfer.infer_if(mut s: BodyInfer, cond: emela.resolve.hir.ExprId, then_branch: emela.resolve.hir.ExprId, else_branch: Option<emela.resolve.hir.ExprId>, span: emela.resolve.hir.Span, expected: Option<view Ty>) -> Ty {
+    s.check_expr(cond, BOOL)
+    match else_branch {
+        .Some(other) => match expected {
+            .Some(exp) => {
+                s.check_expr(then_branch, exp)
+                s.check_expr(other, exp)
+                exp.to_owned()
+            }
+            .None => {
+                let then_ty = s.infer_expr(then_branch)
+                let else_ty = s.infer_expr(other)
+                let else_span = s.program.expr(other).span
+                s.join_at(else_span, then_ty, else_ty)
+            }
+        }
+        .None => {
+            s.check_expr(then_branch, UNIT)
+            s.unit_at(span, expected)
+        }
+    }
+}
+
+/// Binary operators (spec 6.6). Pipes are read as calls (spec 6.7).
+pub fn BodyInfer.infer_binary(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, op: emela.resolve.hir.BinaryOp, lhs: emela.resolve.hir.ExprId, rhs: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Ty {
+    match op {
+        // Arithmetic: both sides have the same numeric type.
+        .Add | .Sub | .Mul | .Div | .Rem => {
+            let ty = s.infer_expr(lhs)
+            s.check_expr(rhs, ty)
+            s.require_numeric(ty, span, false)
+            ty
+        }
+        // Comparison: both sides have the same type, which satisfies Eq (`==`, `!=`) or Ord
+        // (spec 10.3). Float's ordering operators are built in (spec 10.6).
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => {
+            let ty = s.infer_expr(lhs)
+            s.check_expr(rhs, ty)
+            let name = if op is .Eq | .Ne { "Eq" } else { "Ord" }
+            s.require_prelude_trait(ty, name, span)
+            BOOL
+        }
+        // Logical: both sides are Bool.
+        .And | .Or => {
+            s.check_expr(lhs, BOOL)
+            s.check_expr(rhs, BOOL)
+            BOOL
+        }
+        .Pipe => s.infer_pipe(expr, lhs, rhs, span)
+    }
+}
+
+/// Infers `x |> f(a)` as `f(x, a)` and `x |> f` as `f(x)` (spec 6.7). The reordered arguments
+/// (including the left side) are recorded on the pipe expression `expr`. The callee is the
+/// right side's callee if it is a call, otherwise the right side itself.
+pub fn BodyInfer.infer_pipe(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, lhs: emela.resolve.hir.ExprId, rhs: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Ty {
+    let piped = emela.resolve.hir.Arg { label: .None, value: lhs, punned: false }
+    match s.program.expr(rhs).kind {
+        .Call { callee, args } => {
+            let all: Vec<emela.resolve.hir.Arg> = [piped]
+            for a in args {
+                all.push(a.clone())
+            }
+            let ty = s.infer_call(expr, callee, all, span)
+            // Also record the rewritten call's type on the right side's call expression.
+            let _ = s.exprs.insert(rhs, ty.clone())
+            ty
+        }
+        _ => {
+            let one: Vec<emela.resolve.hir.Arg> = [piped]
+            s.infer_call(expr, rhs, one, span)
+        }
+    }
+}
+
+/// All elements have the same type, and `..rest` is a list of that type (spec 2.4, 17.5). If
+/// the expected type is a list, its element type is passed to each element first.
+pub fn BodyInfer.infer_list(mut s: BodyInfer, elems: [emela.resolve.hir.ExprId], rest: Option<emela.resolve.hir.ExprId>, span: emela.resolve.hir.Span, expected: Option<view Ty>) -> Ty {
+    let from_context: Option<Ty> = match expected {
+        .Some(t) => match s.ctx.shallow_resolve(t) {
+            .List(elem) => .Some(elem.get())
+            _ => .None
+        }
+        .None => .None
+    }
+    let elem_ty = match from_context {
+        .Some(elem) => elem.clone()
+        .None => s.ctx.new_var()
+    }
+    for elem in elems {
+        s.check_expr(elem, elem_ty)
+    }
+    let ty = Ty.list(elem_ty)
+    if rest is .Some(r) {
+        s.check_expr(r, ty)
+    }
+    if from_context.is_none() {
+        if expected is .Some(exp) {
+            s.coerce_at(span, exp, ty)
+        }
+    }
+    ty
+}
+
+/// The type of `x.name` when it is not called: a field, looked up in the declaration of the
+/// base type (type or error), or an operation of a capability value. The base type must be
+/// known by now; it is not inferred backwards from the name.
+pub fn BodyInfer.infer_field(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, name: emela.resolve.hir.Label) -> Ty {
+    let base_ty = s.infer_expr(base)
+    match s.infer_dot(expr, base, base_ty, name, false) {
+        .Value(ty) => ty
+        // A method is found only for a call.
+        .Method(_) => {
+            assert false
+            Ty.Error
+        }
+    }
+}
+
+/// `!` takes Bool, `-` a numeric type (spec 6.6).
+pub fn BodyInfer.infer_unary(mut s: BodyInfer, op: emela.resolve.hir.UnaryOp, operand: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Ty {
+    match op {
+        .Not => {
+            s.check_expr(operand, BOOL)
+            BOOL
+        }
+        .Neg => {
+            let ty = s.infer_expr(operand)
+            s.require_numeric(ty, span, true)
+            ty
+        }
+    }
+}
+
+/// Each arm's pattern gets the scrutinee type and the arm bodies' types are joined, starting
+/// from `Never`; a match without arms is `Never`. With an expected type, it is passed to each
+/// arm body.
+pub fn BodyInfer.infer_match(mut s: BodyInfer, scrutinee: emela.resolve.hir.ExprId, arms: [emela.resolve.hir.Arm], expected: Option<view Ty>) -> Ty {
+    let (scrutinee_ty, coverage_ty) = match s.infer_logical_scrutinee(scrutinee) {
+        // The arm patterns are checked against the right operand, which is what they were
+        // written for, so they do not repeat the mismatch. Coverage is skipped: the arms were
+        // not written for Bool, and the mismatch has been reported.
+        .Some(rhs_ty) => (rhs_ty, Ty.Error)
+        .None => {
+            let ty = s.infer_expr(scrutinee)
+            (ty.clone(), ty)
+        }
+    }
+    s.coverage.push(CoverageSite.Match { scrutinee, ty: coverage_ty, arms: arms.to_vec() })
+    let result: Ty = Ty.Never
+    for arm in arms {
+        s.bind_pat(arm.pat, scrutinee_ty)
+        if arm.guard is .Some(guard) {
+            s.check_expr(guard, BOOL)
+        }
+        match expected {
+            .Some(exp) => {
+                s.check_expr(arm.body, exp)
+                result = exp.to_owned()
+            }
+            .None => {
+                let body_ty = s.infer_expr(arm.body)
+                let body_span = s.program.expr(arm.body).span
+                result = s.join_at(body_span, result, body_ty)
+            }
+        }
+    }
+    result
+}
+
+/// A scrutinee `l && r` or `l || r` whose right operand is not Bool (`[fn.operator]`). `match`
+/// binds more loosely than `&&` and `||`, so `a && k match { ... }` matches on `a && k`; such a
+/// right operand is usually the value the arms were written for. Reports one E3001 at the
+/// right operand (`DiagnosticKind.MatchOnLogical`), records the operator expression as Bool,
+/// and returns the right operand's type for the arm patterns.
+///
+/// `.None` when the scrutinee is not such an expression, and also when the right operand is a
+/// block, `if`, `match`, lambda, list or `with`, which take the expected type inside
+/// (`BodyInfer.check_expr`): those are inferred as usual so that a mismatch points inside them.
+pub fn BodyInfer.infer_logical_scrutinee(mut s: BodyInfer, scrutinee: emela.resolve.hir.ExprId) -> Option<Ty> {
+    let span = s.program.expr(scrutinee).span
+    let .Binary { op, lhs, rhs } = s.program.expr(scrutinee).kind else {
+        return .None
+    }
+    let op_name = match op {
+        .And => "&&"
+        .Or => "||"
+        _ => return .None
+    }
+    let r_span = s.program.expr(rhs).span
+    if s.program.expr(rhs).kind is .Block(_) | .If { .. } | .Match { .. } | .Lambda { .. } | .List { .. } | .With { .. } {
+        return .None
+    }
+    s.ctx.push_hint(span)
+    s.check_expr(lhs, BOOL)
+    let rhs_ty = s.infer_expr(rhs)
+    let resolved = s.ctx.resolve(rhs_ty)
+    let misread = !(resolved is .Prim(.Bool) | .Var(_) | .Never | .Error | .Bound(_))
+    let arm_ty = if misread {
+        let error = TypeError { expected: BOOL, actual: resolved.clone(), kind: .Mismatch { expected: BOOL, actual: resolved } }
+        s.diags.push(Diagnostic { span: .Some(r_span), kind: .MatchOnLogical(MatchOnLogical { error, op: op_name, scrutinee: span }) })
+        rhs_ty
+    } else {
+        s.coerce_at(r_span, BOOL, rhs_ty)
+        BOOL
+    }
+    s.ctx.pop_hint()
+    let _ = s.exprs.insert(scrutinee, BOOL.clone())
+    .Some(arm_ty)
+}
+
+/// The type of `escape` (`[error.escape]`). Arm patterns are error constructors matched against
+/// values of that type, or `_`. Arm results have the inner expression's type or Never, and the
+/// whole has the inner expression's type. Caught tags and E are handled when the body's E is
+/// computed (`body/errors.blood`). Arms need not be exhaustive.
+///
+/// Every arm below an arm `_` without a guard is unreachable (W3101), whatever the E of the
+/// inner expression. Such arms are reported here and left out of the per-error groups, so an arm
+/// both below `_` and covered by an arm of its error is reported once.
+pub fn BodyInfer.infer_escape(mut s: BodyInfer, inner: emela.resolve.hir.ExprId, arms: [emela.resolve.hir.Arm]) -> Ty {
+    let inner_ty = s.infer_expr(inner)
+    let groups: Vec<(emela.resolve.hir.DefId, Ty, Vec<emela.resolve.hir.Arm>)> = []
+    let result = inner_ty
+    let below_wildcard = false
+    for arm in arms {
+        let p_span = s.program.pat(arm.pat).span
+        if below_wildcard {
+            s.diags.push(Diagnostic { span: .Some(p_span), kind: .UnreachableArm })
+        }
+        let error_def: Option<emela.resolve.hir.DefId> = match s.program.pat(arm.pat).kind {
+            .Ctor { res: .Def(def), .. } => if s.program.def(def).kind is .Error { .Some(def) } else { .None }
+            _ => .None
+        }
+        let wild = s.program.pat(arm.pat).kind is .Wild
+        let ctor_or_missing = s.program.pat(arm.pat).kind is .Ctor { .. } | .Missing
+        if error_def is .Some(def) {
+            // The sets of the error's fields come from the tag in E (`body/errors.blood`).
+            let ty = s.ty_table.self_ty(def) ?? Ty.Error
+            let ty = s.fresh_hidden_caps(def, ty)
+            s.bind_pat(arm.pat, ty)
+            if !below_wildcard {
+                let found = false
+                for g in mut groups {
+                    if !found && g.0 == def {
+                        g.2.push(arm)
+                        found = true
+                    }
+                }
+                if !found {
+                    let one: Vec<emela.resolve.hir.Arm> = [arm]
+                    groups.push((def, ty, one))
+                }
+            }
+        } else if wild {
+            // `_` binds nothing, so its type is never read.
+            s.bind_pat(arm.pat, Ty.Error)
+            match arm.guard {
+                .Some(guard) => s.diags.push(Diagnostic { span: .Some(s.program.expr(guard).span), kind: .EscapeWildcardGuard })
+                .None => below_wildcard = true
+            }
+        } else if ctor_or_missing {
+            // Name resolution has reported non-error constructors.
+            s.bind_pat(arm.pat, Ty.Error)
+        } else {
+            s.diags.push(Diagnostic { span: .Some(p_span), kind: .EscapeArmNotError })
+            s.bind_pat(arm.pat, Ty.Error)
+        }
+        if arm.guard is .Some(guard) {
+            s.check_expr(guard, BOOL)
+        }
+        let body_ty = s.infer_expr(arm.body)
+        let body_span = s.program.expr(arm.body).span
+        result = s.join_at(body_span, result, body_ty)
+    }
+    let escape_groups: Vec<(Ty, Vec<emela.resolve.hir.Arm>)> = []
+    for g in move groups {
+        escape_groups.push((g.1, g.2))
+    }
+    s.coverage.push(CoverageSite.Escape { groups: escape_groups })
+    result
+}
+
+/// Infers the expression and places it at the expected type.
+///
+/// Blocks, if, match and with pass the expected type down to their last expression or each
+/// branch, so a mismatch points at the innermost differing expression. Lambdas and lists pass
+/// it to their parameters or elements first. Other expressions are inferred, then checked.
+pub fn BodyInfer.check_expr(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, expected: Ty) {
+    let span = s.program.expr(expr).span
+    if s.program.expr(expr).kind is .Block(_) | .If { .. } | .Match { .. } | .Lambda { .. } | .List { .. } | .With { .. } {
+        let ty = s.infer_expr_kind(expr, .Some(expected))
+        let _ = s.exprs.insert(expr, ty)
+    } else {
+        let actual = s.infer_expr(expr)
+        s.coerce_at(span, expected, actual)
+    }
+}
+
+/// Converts a type annotation inside a body.
+///
+/// An omitted `fails` on function types in binding annotations and lambda parameter types is
+/// inferred from the body (spec 9.2).
+pub fn BodyInfer.lower_type(mut s: BodyInfer, ty: emela.resolve.hir.TypeId) -> Ty {
+    let ctx = std.mem.replace(mut s.ctx, InferCtx.new())
+    let scope = s.scope(.Fresh(ctx))
+    let lowered = s.ty_table.lower_in(s.program, mut scope, ty, true, mut s.diags)
+    s.restore_ctx(move scope)
+    lowered
+}
+
+/// The common type of two branches. On mismatch, pushes a diagnostic at `span` and takes `a`
+/// as the overall type.
+pub fn BodyInfer.join_at(mut s: BodyInfer, span: emela.resolve.hir.Span, a: Ty, b: Ty) -> Ty {
+    s.ctx.set_origin(.Some(span), s.current)
+    let result = s.ctx.join(a, b)
+    s.ctx.set_origin(.None, s.current)
+    match result {
+        .Ok(ty) => ty
+        .Err(e) => {
+            s.diags.push(Diagnostic { span: .Some(span), kind: .Mismatch(e) })
+            a.clone()
+        }
+    }
+}
+
+/// Integers get a type variable bindable only to an integer type, decided by context
+/// (`[lex.literal]`).
+pub fn BodyInfer.lit_ty(mut s: BodyInfer, lit: emela.resolve.hir.Literal, span: emela.resolve.hir.Span) -> Ty {
+    match lit {
+        .Int(text) => {
+            let ty = s.ctx.new_int_var()
+            s.numbers.push(NumConstraint { ty: ty.clone(), span, kind: .Integer, literal: .Some(text.clone()) })
+            ty
+        }
+        .Float(_) => FLOAT
+        .String(_) => STRING
+    }
+}
+
+/// Requires `ty` to be an integer type or Float (arithmetic operators), or with `negate`, a
+/// signed one (unary minus, `[fn.operator]`). Checked once the body is inferred.
+pub fn BodyInfer.require_numeric(mut s: BodyInfer, ty: Ty, span: emela.resolve.hir.Span, negate: bool) {
+    let kind = if negate { NumKind.Negate } else { NumKind.Numeric }
+    s.numbers.push(NumConstraint { ty: ty.clone(), span, kind, literal: .None })
+}
+
+/// Checks numeric type constraints. Undetermined type variables become Int (spec 2.4). Integer
+/// literals are also checked to fit the decided type.
+pub fn BodyInfer.check_numbers(mut s: BodyInfer) {
+    let numbers = std.mem.replace(mut s.numbers, [])
+    for c in numbers {
+        let ty = match s.ctx.shallow_resolve(c.ty) {
+            .Var(_) => {
+                // A number constrained to nothing is Int; unification always succeeds.
+                let _ = s.ctx.unify(INT, c.ty)
+                INT
+            }
+            ty => ty
+        }
+        if ty is .Error | .Never {
+            continue
+        }
+        let ok = match ty {
+            .Prim(p) => {
+                if c.kind == NumKind.Negate && p.is_unsigned() {
+                    s.diags.push(Diagnostic { span: .Some(c.span), kind: .NegateUnsigned { ty: ty.clone() } })
+                    continue
+                }
+                p.is_integer() || (p == Prim.Float && c.kind != NumKind.Integer)
+            }
+            _ => false
+        }
+        if !ok {
+            s.diags.push(Diagnostic { span: .Some(c.span), kind: .NotNumeric { found: s.ctx.resolve(ty), integer: c.kind == NumKind.Integer } })
+            continue
+        }
+        if c.literal is .Some(literal) {
+            if !int_literal_fits(literal, ty) {
+                s.diags.push(Diagnostic { span: .Some(c.span), kind: .IntLiteralOutOfRange { literal: literal.clone(), ty } })
+            }
+        }
+    }
+}
+
+/// The result of reordering arguments by parameter position (`BodyInfer.assign_args`).
+pub struct Assigned<T> {
+    /// Arguments per position; `.None` if unfilled.
+    pub slots: Vec<Option<T>>
+    /// Arguments that could not be placed. Inferred only to record their types, not checked.
+    pub extra: Vec<T>
+    /// Whether a label error was reported; if so, count errors are not reported on top.
+    pub reported: bool
+    /// Whether there were more positional arguments than parameters.
+    pub too_many: bool
+}
+
+pub fn Assigned.has_missing<T>(a: Assigned<T>) -> bool {
+    for slot in a.slots {
+        if slot.is_none() {
+            return true
+        }
+    }
+    false
+}
+
+/// Follows unification bindings for every type in the table.
+pub fn resolve_all<Id: std.arena.Ordinal>(mut ctx: InferCtx, map: SparseMap<Id, Ty>) -> SparseMap<Id, Ty> {
+    let out: SparseMap<Id, Ty> = SparseMap.new()
+    for id in map.ids() {
+        if map.get_view(id) is .Some(ty) {
+            let _ = out.insert(id, ctx.resolve(ty))
+        }
+    }
+    out
+}
+
+pub struct NumConstraint {
+    pub ty: Ty
+    /// The diagnostic span: the literal or the operator expression.
+    pub span: emela.resolve.hir.Span
+    pub kind: NumKind
+    /// For integer literals, the digits (without `_`; a `0x` or `0b` prefix is kept).
+    pub literal: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum NumKind {
+    /// An integer type, for integer literals.
+    Integer
+    /// An integer type or Float, for arithmetic operators.
+    Numeric
+    /// Int, Int64 or Float, for unary minus (`[fn.operator]`).
+    Negate
+}
+
+/// Whether an integer literal fits the type. In expressions negative numbers are unary minus, so
+/// only a pattern's literal can be negative (spec 6.5). Not reinterpreted as two's complement
+/// (`0xFFFF_FFFF` does not fit Int, spec 2.4).
+pub fn int_literal_fits(literal: str, ty: Ty) -> bool {
+    let (lo, hi) = match ty {
+        .Prim(.Int) => (emela.resolve.hir.I128.from_i64(-2147483648), emela.resolve.hir.I128.from_i64(2147483647))
+        .Prim(.Int64) => (emela.resolve.hir.I128.from_i64(std.i64.MIN), emela.resolve.hir.I128.from_i64(std.i64.MAX))
+        .Prim(.UInt8) => (emela.resolve.hir.I128.from_u64(0), emela.resolve.hir.I128.from_u64(255))
+        .Prim(.UInt) => (emela.resolve.hir.I128.from_u64(0), emela.resolve.hir.I128.from_u64(4294967295))
+        .Prim(.UInt64) => (emela.resolve.hir.I128.from_u64(0), emela.resolve.hir.I128.from_u64(std.u64.MAX))
+        _ => return true
+    }
+    match emela.resolve.hir.int_literal_value(literal) {
+        .Some(n) => lo <= n && n <= hi
+        .None => false
+    }
+}
+
+pub enum FieldTy {
+    /// The field index and type.
+    Found(u64, Ty)
+    /// The type has fields, but none with that name.
+    NoSuchField
+    /// A type without fields (an enum, or an `@external` type without fields).
+    NotARecord
+}
+
+/// An effect set required to be `Immediate` (spec 9.5), checked after sets are solved
+/// (`body/suspend.blood`).
+pub struct ImmediateObligation {
+    /// The instantiated set.
+    pub row: Row
+    /// The span of the reference.
+    pub span: emela.resolve.hir.Span
+    /// The referenced definition (`RowElem.Bound` in `row` refers to its type parameters).
+    pub owner: Option<emela.resolve.hir.DefId>
+    pub source: ImmediateSource
+    /// For a callback of an external function: whether its parameter is `@borrowed`, so that
+    /// capabilities may be in its R (`[ext.boundary]`).
+    pub borrowed: bool
+    /// For a callback of an external function: the External of the module that declares it,
+    /// which may be in its R (`[effect.external]`).
+    pub allowed_external: Option<emela.resolve.hir.DefId>
+}
+
+/// The type of opening a handler member through the label `label` (`Audit.Open`,
+/// `[effect.label]`): it requires the label, not its base.
+pub fn through_label(move ty: Ty, label: emela.resolve.hir.DefId) -> Ty {
+    match ty {
+        .Fn(f) => Ty.func_sets(f.view().params, f.view().ret, f.view().fails, Row.of_tag(Tag.new(label)))
+        _ => ty
+    }
+}
+
+/// A type that must satisfy a trait: the instantiation of a constrained type parameter at a
+/// reference (`[A: Ord]`, spec 10.3).
+pub struct TraitObligation {
+    pub ty: Ty
+    pub trait_def: emela.resolve.hir.DefId
+    /// The span of the reference.
+    pub span: emela.resolve.hir.Span
+    /// The definition whose body has the reference; `Ty.Bound(i)` in `ty` is its type
+    /// parameter.
+    pub owner: Option<emela.resolve.hir.DefId>
+    /// A Float passes: the operand of a comparison, which is the built-in IEEE 754 operator on
+    /// Float rather than Ord (spec 10.6).
+    pub float_ok: bool
+}
+
+/// The `Self` of a trait function determined only by its result type (E3307).
+pub struct SelfObligation {
+    pub ty: Ty
+    pub trait_def: emela.resolve.hir.DefId
+    /// The span of the reference.
+    pub span: emela.resolve.hir.Span
+}
+
+/// A reference within the group to a definition without a declared type but with written type
+/// parameters.
+pub struct DeferredRef {
+    pub def: emela.resolve.hir.DefId
+    /// Type variables placed for the type parameters.
+    pub args: Vec<Ty>
+    /// Set variables placed for the set type parameters.
+    pub rows: Vec<Row>
+    /// The type given to the reference expression.
+    pub instance: Ty
+    pub span: emela.resolve.hir.Span
+}
+
+/// The inferred E or R (`inferred`) of a definition of the group referred to from another
+/// definition, and the set variable (`instance`) that stands for it in the reference's type.
+/// Once solved, `inferred` with `args` and `rows` placed is contained in `instance`
+/// (`body/errors.blood`).
+pub struct InstanceSet {
+    pub inferred: Row
+    pub instance: RowVar
+    pub kind: SetKind
+    pub args: Vec<Ty>
+    pub rows: Vec<Row>
+}
+
+/// `actual` with the E and R that `BodyInfer.instance_sets` replaced in `instance` taken from
+/// `instance`: those are related through [[emela.types.InstanceSet]] instead, once solved.
+pub fn keep_instance_sets(move actual: Ty, instance: Ty) -> Ty {
+    let .Fn(a) = actual else {
+        return actual
+    }
+    let .Fn(i) = instance else {
+        return actual
+    }
+    let fails = if a.view().fails.vars().is_empty() { a.view().fails.clone() } else { i.view().fails.clone() }
+    let uses = if a.view().uses.vars().is_empty() { a.view().uses.clone() } else { i.view().uses.clone() }
+    Ty.func_sets(a.view().params, a.view().ret, fails, uses)
+}
+
+/// Places where coverage is checked.
+pub enum CoverageSite {
+    Match { scrutinee: emela.resolve.hir.ExprId, ty: Ty, arms: Vec<emela.resolve.hir.Arm> }
+    /// A binding `pat = value`, whose pattern must always succeed (spec 6.3).
+    Binding { pat: emela.resolve.hir.PatId, ty: Ty }
+    /// `escape` arms. Grouped by the caught error type; only redundant arms are checked
+    /// (exhaustiveness is not required).
+    Escape { groups: Vec<(Ty, Vec<emela.resolve.hir.Arm>)> }
+}
+
+/// Turns missing-value examples into strings.
+pub fn witnesses(missing: [Witness]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in missing {
+        out.push("$w")
+    }
+    out
+}
+
+/// The effects of a capability type as named in a diagnostic: `Query + Execute`.
+pub fn cap_effects_name(program: emela.resolve.hir.Program, tags: [Tag]) -> str {
+    let names: Vec<str> = []
+    for t in tags {
+        names.push(program.def(t.def).name.clone())
+    }
+    std.text.join(names, " + ")
+}
+
+/// The value a stub of `body/` returns after its `assert false` (`TODO(port)`), for return types
+/// without a value at hand. Never returns: the `assert` before it traps. Removed once every
+/// function of `body/` is ported.
+pub fn body_port_stub<T>() -> T {
+    assert false
+    body_port_stub()
+}

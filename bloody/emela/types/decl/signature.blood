@@ -1,0 +1,1393 @@
+/// Declared types: the types ([[emela.types.Scheme]]) of fns, constructors and consts, and
+/// parameter labels.
+///
+/// Call inference looks up the callee's type and labels here. Fns without a written return type,
+/// fns with a body but no `uses` clause, and consts without a written type are added after their
+/// bodies are inferred. Effect operation types also live here, for calls through capability
+/// values.
+namespace emela.types
+
+pub struct Signature {
+    pub scheme: Scheme
+    /// One label per parameter; `.None` for positional-only fields. Empty for non-functions.
+    pub labels: Vec<Option<str>>
+}
+
+/// The parameters of a handler's init (`init(binding: String)`, `[effect.handler]`) or of a
+/// layer (`layer AppLive(db_url: String)`, `[effect.layer]`).
+@derive(Eq)
+pub struct InitParams {
+    pub tys: Vec<Ty>
+    pub labels: Vec<Option<str>>
+    /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with (or nested
+    /// layer) that runs the init or opens the layer decides them.
+    pub caps: u64
+    /// The parameter name for each capability set `Bound(0)` and on, for hover and signature help
+    /// (`[lsp.hover]`, `[lsp.completion]`).
+    pub cap_names: Vec<str>
+}
+
+/// Also holds the effect tags that handlers implement and the parameters of their inits and of
+/// layers.
+pub struct Signatures {
+    priv by_def: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Signature>
+    /// Handler → the parameters of its init. Absent for a handler whose init takes none.
+    priv init_params: emela.resolve.ArenaMap<emela.resolve.hir.DefId, InitParams>
+    /// Layer → its parameters (`[effect.layer]`). Absent for a layer that declares none.
+    priv layer_params: emela.resolve.ArenaMap<emela.resolve.hir.DefId, InitParams>
+    /// Handler → the effects it implements and their type arguments (`H: State[Int]`, spec 8.1),
+    /// in the order written (`[effect.handler]`). Host effects, built-in effects, labels
+    /// (E4003), unknown effects and an effect listed a second time (E4012) are left out; a
+    /// handler with none left is absent.
+    priv handler_effects: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<Tag>>
+    /// Label → the effect it stands for (`effect AuditLog of Console`, issue #255). Labels whose
+    /// base cannot be used (E4201) are absent.
+    priv label_bases: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Tag>
+    /// Effect → its labels declared `default`, in definition order. A `with` providing the effect
+    /// also provides them (issue #255).
+    priv default_labels: emela.resolve.ArenaMap<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>
+}
+
+pub fn Signatures.new() -> Signatures {
+    Signatures {
+        by_def: emela.resolve.ArenaMap.new()
+        init_params: emela.resolve.ArenaMap.new()
+        layer_params: emela.resolve.ArenaMap.new()
+        handler_effects: emela.resolve.ArenaMap.new()
+        label_bases: emela.resolve.ArenaMap.new()
+        default_labels: emela.resolve.ArenaMap.new()
+    }
+}
+
+/// provides(H) (`[type.rules]`): the effects `handler` implements, in the order written.
+/// Empty for a handler that implements none that can be provided.
+///
+/// Returns a copy (the Rust method returns a slice).
+pub fn Signatures.handler_effects(s: Signatures, handler: emela.resolve.hir.DefId) -> Vec<Tag> {
+    match s.handler_effects.get_view(handler) {
+        .Some(tags) => tags.to_owned()
+        .None => []
+    }
+}
+
+/// The effect of `handler` that declares the operation or handler member `op`, with the type
+/// arguments written in the handler's head (`[effect.handler]`).
+pub fn Signatures.handler_effect_of(s: Signatures, program: emela.resolve.hir.Program, handler: emela.resolve.hir.DefId, op: emela.resolve.hir.DefId) -> Option<Tag> {
+    let .Some(effect) = program.def(op).parent else {
+        return .None
+    }
+    let .Some(tags) = s.handler_effects.get_view(handler) else {
+        return .None
+    }
+    for i in 0..tags.len() {
+        if tags[i].def == effect {
+            return .Some(tags[i].clone())
+        }
+    }
+    .None
+}
+
+/// The parameters of a handler's init. `.None` if it takes none (or has no init).
+pub fn Signatures.init_params(s: Signatures, handler: emela.resolve.hir.DefId) -> Option<view InitParams> {
+    s.init_params.get_view(handler)
+}
+
+/// The parameters of a layer (`[effect.layer]`). `.None` if it declares none.
+pub fn Signatures.layer_params(s: Signatures, layer: emela.resolve.hir.DefId) -> Option<view InitParams> {
+    s.layer_params.get_view(layer)
+}
+
+/// The effect a label stands for. `.None` for effects that are not labels.
+pub fn Signatures.label_base(s: Signatures, label: emela.resolve.hir.DefId) -> Option<view Tag> {
+    s.label_bases.get_view(label)
+}
+
+/// The effect whose operations a capability of `tag` has: the base for a label, else `tag`.
+/// Returns a copy (the Rust method returns one of the two references).
+pub fn Signatures.base_of(s: Signatures, tag: Tag) -> Tag {
+    match s.label_bases.get_view(tag.def) {
+        .Some(base) => base.to_owned()
+        .None => tag.clone()
+    }
+}
+
+/// The labels of `effect` (with its type arguments) declared `default`.
+pub fn Signatures.default_labels(s: Signatures, effect: Tag) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    let .Some(labels) = s.default_labels.get_view(effect.def) else {
+        return out
+    }
+    for i in 0..labels.len() {
+        let l = labels[i]
+        if s.label_bases.get_view(l) is .Some(base) && base == effect {
+            out.push(l)
+        }
+    }
+    out
+}
+
+pub fn Signatures.insert(mut s: Signatures, def: emela.resolve.hir.DefId, move signature: Signature) {
+    s.by_def.insert(def, signature)
+}
+
+pub fn Signatures.get(s: Signatures, def: emela.resolve.hir.DefId) -> Option<view Signature> {
+    s.by_def.get_view(def)
+}
+
+/// Collects the declared types of fns, constructors, consts and effect operations.
+pub fn Signatures.collect(program: emela.resolve.hir.Program, ty_table: TyTable, mut diags: Vec<Diagnostic>) -> Signatures {
+    let builtins = Builtins.new(program)
+    Signatures.collect_with_builtins(program, ty_table, builtins, mut diags)
+}
+
+/// [[emela.types.Signatures.collect]] with the built-in effects already gathered, so that a
+/// caller that also needs them gathers them once. A handler member that lists a built-in effect
+/// names its provider in E4003 (`[effect.decl]`).
+pub fn Signatures.collect_with_builtins(program: emela.resolve.hir.Program, ty_table: TyTable, builtins: Builtins, mut diags: Vec<Diagnostic>) -> Signatures {
+    let sigs = Signatures.new()
+
+    for def in program.defs.ids() {
+        check_borrowed(program, def, mut diags)
+        let sig: Option<Signature> = match program.item(def) {
+            .Some(.Fn(item)) => {
+                check_bounds(program, ty_table, def, item, mut diags)
+                if item.is_external {
+                    check_external_uses(program, def, item, mut diags)
+                }
+                fn_signature(program, ty_table, def, item, mut diags)
+            }
+            .Some(.Ctor(item)) => ctor_signature(program, ty_table, item.owner, def, item.fields, mut diags)
+            .Some(.Error(item)) => ctor_signature(program, ty_table, def, def, item.fields, mut diags)
+            .Some(.TraitFn(item)) => match program.def(def).parent {
+                .Some(tr) => .Some(trait_fn_signature(program, ty_table, tr, item, mut diags))
+                .None => .None
+            }
+            .None => {
+                if program.def(def).kind == .TraitFn {
+                    prelude_trait_fn_signature(program, ty_table, def)
+                } else {
+                    .None
+                }
+            }
+            .Some(.Const(item)) => match item.ty {
+                .Some(ty) => .Some(Signature { scheme: Scheme.mono(ty_table.lower(program, [], ty, mut diags)), labels: [] })
+                .None => .None
+            }
+            .Some(.Op(item)) => {
+                let effect = program.def(def).parent
+                let name = program.def(def).name.clone()
+                .Some(op_signature(program, ty_table, effect, name, item.sig, mut diags))
+            }
+            .Some(.Member(item)) => {
+                let effect = program.def(def).parent
+                .Some(member_signature(program, ty_table, builtins, def, effect, item, mut diags))
+            }
+            .Some(.Effect(item)) => {
+                check_effect_params(program, ty_table, def, mut diags)
+                // Only the compiler declares effects without operations: the host effects, which
+                // are in the Prelude, and External (`[effect.decl]`). A label has the operations
+                // of its base. An effect with handler members has something to provide.
+                if item.ops.is_empty() && item.members.is_empty() && item.label.is_none() && program.def(def).module is .Source(_) && !program.is_external_effect(def) {
+                    diags.push(Diagnostic { span: program.def(def).span, kind: .EffectWithoutOps { effect: program.def(def).name.clone() } })
+                }
+                if item.label is .Some(label) && label_base(program, ty_table, def, label, mut diags) is .Some(base) {
+                    if label.default {
+                        let labels: Vec<emela.resolve.hir.DefId> = match sigs.default_labels.get_view(base.def) {
+                            .Some(l) => l.to_owned()
+                            .None => []
+                        }
+                        labels.push(def)
+                        sigs.default_labels.insert(base.def, labels)
+                    }
+                    sigs.label_bases.insert(def, base)
+                }
+                .None
+            }
+            .Some(.Handler(item)) => {
+                check_handler_params(program, ty_table, def, item, mut diags)
+                let defs = type_param_defs(program, def)
+                if !item.init_params.is_empty() {
+                    let init = init_params(program, ty_table, def, defs, item.init_params, mut diags)
+                    sigs.init_params.insert(def, init)
+                }
+                let tags: Vec<Tag> = []
+                for effect_ref in item.effects {
+                    let .Def(effect) = effect_ref.res else {
+                        continue
+                    }
+                    if is_label(program, effect) {
+                        diags.push(Diagnostic {
+                            span: program.def(def).span
+                            kind: .HandlerOfLabel { handler: program.def(def).name.clone(), label: program.def(effect).name.clone(), base: label_base_name(program, effect), owner: .None }
+                        })
+                        continue
+                    }
+                    // A built-in effect is provided only by its built-in handler.
+                    if program.is_provided_by_host(effect) || (is_intrinsic_effect(program, effect) && !item.is_intrinsic) {
+                        continue
+                    }
+                    let kinds = ty_table.param_kinds(def, defs.len())
+                    let scope = Scope.new(defs, kinds, .Empty, item.is_intrinsic)
+                    // The type arguments are written; they may name the handler's own type
+                    // parameters (`[effect.decl]`). Omitting them is E4008.
+                    let span = program.def(def).span
+                    let name = program.def(def).name.clone()
+                    let .Some(tag) = ty_table.effect_tag(program, scope, effect, effect_ref.args, span, .Some(name), mut diags) else {
+                        continue
+                    }
+                    check_listed_effect(program, def, false, tags, tag, effect_ref.span, mut diags)
+                    if !tags.contains(tag) {
+                        tags.push(tag)
+                    }
+                }
+                if !tags.is_empty() {
+                    sigs.handler_effects.insert(def, tags)
+                }
+                .None
+            }
+            .Some(.Layer(item)) => {
+                if !item.params.is_empty() {
+                    let params = layer_params(program, ty_table, def, item.params, mut diags)
+                    sigs.layer_params.insert(def, params)
+                }
+                .None
+            }
+            _ => .None
+        }
+
+        match move sig {
+            .Some(s) => sigs.insert(def, s)
+            .None => {}
+        }
+    }
+
+    sigs
+}
+
+/// `@borrowed` can be written only on a parameter of function type of an external function
+/// (E5004, `[ext.boundary]`).
+priv fn check_borrowed(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, mut diags: Vec<Diagnostic>) {
+    let params: Vec<emela.resolve.hir.Param> = []
+    let external = false
+    match program.item(def) {
+        .Some(.Fn(f)) => {
+            params = f.sig.params.clone()
+            external = f.is_external
+        }
+        .Some(.TraitFn(f)) => {
+            params = f.sig.params.clone()
+            external = f.is_external
+        }
+        .Some(.Op(o)) => params = o.sig.params.clone()
+        .Some(.Member(m)) => params = m.sig.params.clone()
+        .Some(.Layer(l)) => params = l.params.clone()
+        .Some(.Handler(h)) => {
+            params = h.init_params.clone()
+            for o in h.ops {
+                for p in o.params {
+                    params.push(p)
+                }
+            }
+        }
+        _ => return
+    }
+    for p in params {
+        let .Some(span) = p.borrowed else {
+            continue
+        }
+        let fn_typed = p.ty is .Some(t) && program.ty(t).kind is .Fn { .. }
+        if !(external && fn_typed) {
+            diags.push(Diagnostic { span: .Some(span), kind: .BorrowedPosition })
+        }
+    }
+}
+
+/// The uses clause of an external function contains only ProcessHost and PageHost (E5002,
+/// `[ext.call]`). Async is declared with `suspend fn` instead, and a set type parameter or an
+/// effect of the program would let the host function run outside a handler.
+priv fn check_external_uses(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, item: emela.resolve.hir.FnItem, mut diags: Vec<Diagnostic>) {
+    let .Some(uses) = item.sig.uses else {
+        return
+    }
+    for effect in uses.items {
+        let allowed = match effect.res {
+            .Def(d) => program.is_host_effect(d) && program.def(d).name != "Async"
+            // An unresolved name is reported by name resolution.
+            .Err => true
+            _ => false
+        }
+        if !allowed {
+            let external = effect.res is .Def(d) && program.is_external_effect(d)
+            diags.push(Diagnostic { span: .Some(effect.span), kind: .ExternalUses { function: program.def(def).name.clone(), external } })
+        }
+    }
+}
+
+/// Whether `effect` is declared as a label (`effect AuditLog of Console`).
+pub fn is_label(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> bool {
+    match program.item(effect) {
+        .Some(.Effect(e)) => e.label.is_some()
+        _ => false
+    }
+}
+
+/// The base of label `def` as a tag with its type arguments (`State[Int]`), or `.None` with a
+/// diagnostic if it cannot be used (E4201). A label has no type parameters of its own, so the
+/// arguments are concrete; omitting them is E4008.
+priv fn label_base(program: emela.resolve.hir.Program, ty_table: TyTable, def: emela.resolve.hir.DefId, label: emela.resolve.hir.LabelOf, mut diags: Vec<Diagnostic>) -> Option<Tag> {
+    let .Def(base) = label.base else {
+        return .None
+    }
+    if program.def(base).kind != .Effect {
+        return .None
+    }
+    let reason: Option<LabelBaseReason> = if is_label(program, base) {
+        let inner: str = match program.label_base(base) {
+            .Some(b) => program.def(b).name.clone()
+            .None => "?"
+        }
+        .Some(.Label(inner))
+    } else if program.is_provided_by_host(base) || is_intrinsic_effect(program, base) {
+        .Some(.BuiltIn)
+    } else {
+        .None
+    }
+    if reason is .Some(r) {
+        diags.push(Diagnostic { span: .Some(label.span), kind: .LabelBase { label: program.def(def).name.clone(), base: program.def(base).name.clone(), reason: r.clone() } })
+        return .None
+    }
+    ty_table.effect_tag(program, Scope.empty(), base, label.args, .Some(label.span), .None, mut diags)
+}
+
+/// `.None` if no return type is written (it is inferred from the body). Also `.None` if the
+/// return type contains a function type with `fails` or `uses` omitted, since that E and R are
+/// inferred from the body, except for an external function, which has no body: there they are
+/// empty (`[ext.boundary]`, a hidden set variable is taken as empty). A fn with a body and no
+/// `uses` clause is `.None` too, since R is inferred (spec 9.3). For a fn without a body
+/// (`@external`, `@intrinsic`), an omitted `uses` means an empty R.
+///
+/// An external function has the External of its module in R and in the functions it returns
+/// ([[emela.types.add_external]], `[effect.external]`).
+priv fn fn_signature(program: emela.resolve.hir.Program, ty_table: TyTable, def: emela.resolve.hir.DefId, item: emela.resolve.hir.FnItem, mut diags: Vec<Diagnostic>) -> Option<Signature> {
+    let .Some(ret) = item.sig.ret else {
+        return .None
+    }
+    if (!item.is_external && (has_omitted_fails(program, ret) || has_omitted_uses(program, ret))) || (item.body.is_some() && item.sig.uses.is_none()) {
+        return .None
+    }
+    let params = FnParams.new(program, ty_table, item)
+    let arg_tys = params.lower_params(program, ty_table, item.sig.params, mut diags)
+    let labels = param_labels(program, item.sig.params)
+    let scope = params.result_scope(.Empty)
+    let ret_ty = ty_table.lower_in(program, mut scope, ret, true, mut diags)
+    let fails = params.declared_fails(program, ty_table, item.sig, mut diags)
+    let uses = params.declared_uses(program, ty_table, item.sig, mut diags)
+    if item.is_external {
+        ret_ty = add_external(program, def, item, mut uses, ret_ty)
+    }
+    // `@external suspend fn` requires Async (spec 12.2).
+    if item.sig.is_suspend && program.prelude_def("Async") is .Some(async_) {
+        uses.insert(.Tag(Tag.new(async_)))
+    }
+    .Some(Signature { scheme: Scheme.new(params.all_params(), Ty.func_of(arg_tys, ret_ty, fails, uses)), labels })
+}
+
+/// Adds the External of the module that declares the external function `def` to its R `uses`,
+/// and, with the host effects of its uses clause, to the R of the functions it returns: `ret`
+/// when it is a function type, and the return types of those function types in turn
+/// (`[effect.external]`). The host may return a host function or a callback it received
+/// earlier. The parameters of those function types are callbacks that Emela passes to the host
+/// and are left as written (`[ext.boundary]`).
+///
+/// An external function declared with `uses {}` that is not a `suspend fn` adds nothing
+/// (`[ext.call]`). Returns the new `ret` (the Rust function changes it in place).
+priv fn add_external(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, item: emela.resolve.hir.FnItem, mut uses: Row, move ret: Ty) -> Ty {
+    let declared_pure = item.sig.uses is .Some(u) && u.items.is_empty()
+    if declared_pure && !item.sig.is_suspend {
+        return ret
+    }
+    let .Source(module) = program.def(def).module else {
+        return ret
+    }
+    let .Some(external) = program.external_effect(module) else {
+        return ret
+    }
+    let added = uses.clone()
+    added.insert(.Tag(Tag.new(external)))
+    uses = added.clone()
+    add_to_returns(ret, added)
+}
+
+/// `ty` with `added` in the R of each function type along its chain of return types.
+priv fn add_to_returns(ty: Ty, added: Row) -> Ty {
+    let .Fn(f) = ty else {
+        return ty.clone()
+    }
+    let fv = f.view()
+    let fn_uses = fv.uses.clone()
+    for e in added.elems() {
+        fn_uses.insert(e.clone())
+    }
+    Ty.func_of(fv.params.clone(), add_to_returns(fv.ret, added), fv.fails.clone(), fn_uses)
+}
+
+/// The type of a trait's function (spec 10.1): `Self` is the first type parameter, constrained
+/// by the trait, and `self` has its type. A function without a return type returns `()`. E and R
+/// are the written `fails` and `uses` clauses, empty if omitted (spec 10.4).
+priv fn trait_fn_signature(program: emela.resolve.hir.Program, ty_table: TyTable, trait_def: emela.resolve.hir.DefId, item: emela.resolve.hir.FnItem, mut diags: Vec<Diagnostic>) -> Signature {
+    let params = FnParams.with_self(program, ty_table, item, .Some(trait_def))
+    let arg_tys = params.lower_params(program, ty_table, item.sig.params, mut diags)
+    let labels = param_labels(program, item.sig.params)
+    let scope = params.result_scope(.Empty)
+    let ret_ty = match item.sig.ret {
+        .Some(ret) => ty_table.lower_in(program, mut scope, ret, true, mut diags)
+        .None => UNIT
+    }
+    let fails = params.declared_fails(program, ty_table, item.sig, mut diags)
+    let uses = params.declared_uses(program, ty_table, item.sig, mut diags)
+    Signature { scheme: Scheme.new(params.all_params(), Ty.func_of(arg_tys, ret_ty, fails, uses)), labels }
+}
+
+/// The functions of the Prelude's traits, which have no source (`emela_resolve::builtins`):
+/// `Eq.eq(self, other: Self) -> Bool`, `Ord.compare(self, other: Self) -> Ordering` and
+/// `Show.show(self) -> String`.
+priv fn prelude_trait_fn_signature(program: emela.resolve.hir.Program, ty_table: TyTable, def: emela.resolve.hir.DefId) -> Option<Signature> {
+    let .Some(trait_def) = program.def(def).parent else {
+        return .None
+    }
+    let ordering: Ty = match program.prelude_def("Ordering") {
+        .Some(d) => match ty_table.con(d) {
+            .Some(id) => Ty.named(id, [])
+            .None => .Error
+        }
+        .None => .Error
+    }
+    let name = program.def(def).name.clone()
+    let count: u64 = 0
+    let ret: Ty = .Error
+    if name == "eq" {
+        count = 2
+        ret = BOOL
+    } else if name == "compare" {
+        count = 2
+        ret = ordering
+    } else if name == "show" {
+        count = 1
+        ret = STRING
+    } else {
+        return .None
+    }
+    let labels: Vec<Option<str>> = [.Some("self")]
+    let params: Vec<Ty> = [.Bound(0)]
+    if count == 2 {
+        labels.push(.Some("other"))
+        params.push(.Bound(0))
+    }
+    .Some(Signature { scheme: Scheme.new([self_param(program, trait_def)], Ty.func_of(params, ret, Row.empty(), Row.empty())), labels })
+}
+
+/// Checks the bounds on a fn's type parameters (spec 9.5, `[trait.builtin]`).
+///
+/// - Immediate can only be put on effect sets (type parameters written in a `uses` clause)
+///   (E4304).
+/// - Capability can only be put on ordinary type parameters, not on error sets or effect sets
+///   (E4408).
+/// - Bounds other than Immediate (traits) on an effect set are "not supported yet". Trait bounds
+///   on ordinary type parameters are checked where the fn is referenced (spec 10.3).
+/// - A `uses` clause written in a function-typed parameter of an external function must be
+///   Immediate (E4302). An omitted `uses` clause is an invisible set and gets the Immediate bound
+///   ([[emela.types.FnParams.new]]).
+priv fn check_bounds(program: emela.resolve.hir.Program, ty_table: TyTable, def: emela.resolve.hir.DefId, item: emela.resolve.hir.FnItem, mut diags: Vec<Diagnostic>) {
+    let sig = item.sig
+    let types = sig_types(sig)
+    let immediate = program.prelude_def(IMMEDIATE)
+    let capability = program.prelude_def(CAPABILITY)
+    let constrained: Vec<emela.resolve.hir.DefId> = []
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    for tp in sig.type_params {
+        defs.push(tp.def)
+    }
+    let sets = ty_table.classify_fn_sets(program, defs, types, sig.uses)
+    for i in 0..sig.type_params.len() {
+        let tp = sig.type_params[i]
+        let in_uses_written = false
+        if sig.uses is .Some(u) {
+            for it in u.items {
+                if it.res == emela.resolve.hir.Res.Def(tp.def) {
+                    in_uses_written = true
+                }
+            }
+        }
+        let in_uses = sets[i] == .Some(SetKind.Effects) || in_uses_written
+        // Capability constrains only ordinary type parameters (E4408, `[trait.builtin]`).
+        let set: Option<SetKind> = if in_uses { .Some(.Effects) } else { sets[i] }
+        if set is .Some(k) {
+            for span in prelude_bounds(program, tp, CAPABILITY) {
+                diags.push(Diagnostic { span: .Some(span), kind: .CapabilityOnSet { param: program.def(tp.def).name.clone(), set: k } })
+            }
+        }
+        let spans = immediate_bounds(program, tp)
+        if !in_uses {
+            for span in spans {
+                diags.push(Diagnostic { span: .Some(span), kind: .ImmediateOnNonEffect { param: program.def(tp.def).name.clone() } })
+            }
+            continue
+        }
+        if !spans.is_empty() {
+            constrained.push(tp.def)
+        }
+        for (res, span) in tp.bounds {
+            if res is .Def(d) && immediate != .Some(d) && capability != .Some(d) {
+                diags.push(Diagnostic { span: .Some(span), kind: .Unsupported { what: "trait bounds on effect sets" } })
+            }
+        }
+    }
+    if !item.is_external {
+        return
+    }
+    // The `uses` clauses of an external function's callbacks. An effect other than a host
+    // effect cannot be there at all (`[ext.boundary]`); a host effect and a set must be
+    // Immediate.
+    for p in sig.params {
+        let .Some(ty) = p.ty else {
+            continue
+        }
+        let found = CallbackUses { callback: [], effects: [], sets: [] }
+        walk_callback_uses(program, ty, constrained, mut found)
+        if !found.callback.is_empty() {
+            diags.push(Diagnostic { span: program.ty(ty).span, kind: .CallbackEffects { externals: [], effects: found.callback.clone(), callee: .None, bound_item: true } })
+        }
+        if found.effects.is_empty() && found.sets.is_empty() {
+            continue
+        }
+        diags.push(Diagnostic {
+            span: program.ty(ty).span
+            kind: .NotImmediate { effects: found.effects.clone(), sets: found.sets.clone(), required: .ExternalCallback { callee: program.def(def).name.clone() } }
+        })
+    }
+}
+
+/// The parameter types and the return type of a signature, as written.
+priv fn sig_types(sig: emela.resolve.hir.FnSig) -> Vec<emela.resolve.hir.TypeId> {
+    let types: Vec<emela.resolve.hir.TypeId> = []
+    for p in sig.params {
+        if p.ty is .Some(t) {
+            types.push(t)
+        }
+    }
+    if sig.ret is .Some(r) {
+        types.push(r)
+    }
+    types
+}
+
+/// What the `uses` clauses of an external function's callback name ([[emela.types.check_bounds]];
+/// the Rust `Found`): effects that are not host effects, host effects that are not Immediate,
+/// and set type parameters without an Immediate bound.
+priv struct CallbackUses {
+    callback: Vec<str>
+    effects: Vec<str>
+    sets: Vec<str>
+}
+
+/// The Rust `walk` inside `check_bounds`.
+priv fn walk_callback_uses(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeId, constrained: Vec<emela.resolve.hir.DefId>, mut found: CallbackUses) {
+    match program.ty(ty).kind {
+        .Path { args, .. } => {
+            for a in args {
+                walk_callback_uses(program, a, constrained, mut found)
+            }
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                walk_callback_uses(program, e, constrained, mut found)
+            }
+        }
+        .Fn { params, ret, uses, .. } => {
+            if uses is .Some(u) {
+                for item in u.items {
+                    let .Def(d) = item.res else {
+                        continue
+                    }
+                    let name = program.def(d).name.clone()
+                    match program.def(d).kind {
+                        .Effect if !program.is_host_effect(d) => {
+                            if !found.callback.contains(name) {
+                                found.callback.push(name)
+                            }
+                        }
+                        .Effect if !is_immediate_effect(program, d) => {
+                            if !found.effects.contains(name) {
+                                found.effects.push(name)
+                            }
+                        }
+                        .TypeParam if !constrained.contains(d) => {
+                            if !found.sets.contains(name) {
+                                found.sets.push(name)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for p in params {
+                walk_callback_uses(program, p, constrained, mut found)
+            }
+            if ret is .Some(r) {
+                walk_callback_uses(program, r, constrained, mut found)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The type and labels of an effect operation (spec 8.1). Being inside a declaration, omitted
+/// `fails` and `uses` in function-typed parameters mean empty (spec 9.2). The operation's
+/// `fails` clause is its E. The operation type's R is empty; calls through a capability value
+/// add the effect. Operations cannot have a `uses` clause (E1211 in the syntax stage). An omitted
+/// return type is E1101 in the parser; it is read as `()` here to go on.
+///
+/// Effect type parameters (the `S` of `effect State[S]`) become scheme type parameters as
+/// `Bound(i)`. Capability values and handler implementations substitute the tag's type
+/// arguments.
+priv fn op_signature(program: emela.resolve.hir.Program, ty_table: TyTable, effect: Option<emela.resolve.hir.DefId>, name: str, sig: emela.resolve.hir.FnSig, mut diags: Vec<Diagnostic>) -> Signature {
+    let effect_defs: Vec<emela.resolve.hir.DefId> = []
+    if effect is .Some(e) {
+        for tp in effect_params(program, e) {
+            effect_defs.push(tp.def)
+        }
+    }
+    // The operation's own type parameters (`start[A]`, spec 8.1) follow the effect's. Only
+    // built-in effects may have them (E1213, `check_effect_params`); they are kept either way so
+    // errors do not cascade.
+    let defs = effect_defs.clone()
+    let own: Vec<emela.resolve.hir.DefId> = []
+    for tp in sig.type_params {
+        defs.push(tp.def)
+        own.push(tp.def)
+    }
+    // The effect's type parameters have the kinds decided from the whole effect, not from this
+    // operation alone (`TyTable.effect_param_kinds`); the operation's own, from its signature.
+    let kinds: Vec<ParamKind> = match effect {
+        .Some(e) => ty_table.effect_param_kinds(program, e)
+        .None => []
+    }
+    for k in ty_table.classify_params(program, own, sig_types(sig)) {
+        kinds.push(k)
+    }
+    // A capability set in a parameter type is decided at each call (`[effect.handler]`): a set
+    // type parameter after the others, in the R of the operation as for a function
+    // (`[type.inference]`).
+    let param_caps = FieldCaps.finding(.None, index_u32(defs.len()))
+    let params: Vec<Ty> = []
+    for p in sig.params {
+        match p.ty {
+            .Some(ty) => {
+                param_caps.start_field(program.local(p.local).name)
+                let taken = std.mem.replace(mut param_caps, FieldCaps.finding(.None, 0))
+                let scope = Scope.new(defs, kinds, .Fields(taken), true)
+                params.push(ty_table.lower_in(program, mut scope, ty, true, mut diags))
+                param_caps = scope.finish().into_fields() ?? FieldCaps.finding(.None, 0)
+            }
+            .None => params.push(param_ty(program, ty_table, defs, p, mut diags))
+        }
+    }
+    let found = param_caps.found()
+    let caps_elems: Vec<RowElem> = []
+    for i in 0..found.len() {
+        caps_elems.push(.Bound(index_u32(defs.len() + i)))
+    }
+    let caps_uses = Row.from_elems(caps_elems)
+    // A task started through a built-in effect may use the effect itself (to start a sibling),
+    // and that is provided by the same group, not from outside (`[task.group]`): a function-typed
+    // parameter whose `uses` names the effect's set type parameter also gets the effect with its
+    // own type parameters (`start[A](f: fn() -> A fails E uses { TaskGroup[E, R], R })`).
+    // Inclusion then only requires the task's `TaskGroup` arguments to be contained in the
+    // group's.
+    if effect is .Some(e) && is_intrinsic_effect(program, e) {
+        let own_effect = own_tag(ty_table, e, effect_defs.len())
+        let with_own: Vec<Ty> = []
+        for p in move params {
+            with_own.push(with_own_tag(p, own_effect, effect_defs.len()))
+        }
+        params = with_own
+    }
+    // A capability-bound type of the operation's own effect in the result records the receiver
+    // (`[effect.handler]`): a set type parameter after the others, which a call fills with the
+    // set of the capability it is called on, and a handler with its `self`.
+    let receiver = index_u32(defs.len() + found.len())
+    let scope = Scope.new(defs, kinds, .Empty, true)
+    if effect is .Some(e) {
+        let receiver_caps: Vec<(Vec<emela.resolve.hir.DefId>, Row)> = []
+        receiver_caps.push(([e], Row.one(.Bound(receiver))))
+        scope.result_caps = .Some(receiver_caps)
+    } else {
+        scope.result_caps = .Some([])
+    }
+    let ret: Ty = match sig.ret {
+        .Some(r) => {
+            let ty = ty_table.lower_in(program, mut scope, r, true, mut diags)
+            if caps_in_op_result(program, ty_table, effect, r, ty) is .Some(found_ty) {
+                diags.push(Diagnostic { span: program.ty(r).span, kind: .CapabilityInOpResult { op: name.clone(), ty: found_ty } })
+            }
+            ty
+        }
+        .None => UNIT
+    }
+    scope.result_caps = .None
+    let fails = match sig.fails {
+        .Some(set) => ty_table.lower_error_set(program, scope, set, mut diags)
+        .None => Row.empty()
+    }
+    // An operation's `uses` clause is E1211 in the syntax stage (spec 8.1); not read here.
+    let ty_params_out: Vec<TyParam> = []
+    let named = ty_params(program, defs)
+    // The Rust code zips the two, so the shorter decides.
+    for i in 0..std.num.min(named.len(), kinds.len()) {
+        let p = named[i].clone()
+        p.kind = kinds[i]
+        ty_params_out.push(p)
+    }
+    for (tags, cap_name) in found {
+        let p = TyParam.set(cap_name)
+        p.caps = .Some(tags.clone())
+        ty_params_out.push(p)
+    }
+    if effect is .Some(e) && signature_mentions_bound(ret, receiver) {
+        let p = TyParam.set("C(self)")
+        p.caps = .Some([Tag.new(e)])
+        ty_params_out.push(p)
+    }
+    Signature { scheme: Scheme.new(ty_params_out, Ty.func_of(params, ret, fails, caps_uses)), labels: param_labels(program, sig.params) }
+}
+
+/// What makes the result type `ty` of an operation of `effect` E4406 (`[effect.handler]`), as
+/// written: a capability type, or a type with hidden capability sets of another effect.
+priv fn caps_in_op_result(program: emela.resolve.hir.Program, ty_table: TyTable, effect: Option<emela.resolve.hir.DefId>, written: emela.resolve.hir.TypeId, ty: Ty) -> Option<str> {
+    if written_cap(program, written) is .Some(cap) {
+        return .Some(cap)
+    }
+    let found: Option<str> = .None
+    ty.visit { t =>
+        if found.is_none() && t is .Named(con, _) {
+            let def = ty_table.def(con)
+            if ty_table.decl_caps(def) is .Some(caps) {
+                let other = false
+                for tags in caps.effects {
+                    for tag in tags {
+                        if effect != .Some(tag.def) {
+                            other = true
+                        }
+                    }
+                }
+                if other {
+                    found = .Some(program.def(def).name.clone())
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The first capability type `use E` written in the type expression `ty`, as written.
+priv fn written_cap(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeId) -> Option<str> {
+    match program.ty(ty).kind {
+        .Cap(effects) => {
+            let names: Vec<str> = []
+            for e in effects {
+                if e.res is .Def(d) {
+                    names.push(program.def(d).name.clone())
+                }
+            }
+            .Some("use ${std.text.join(names, " + ")}")
+        }
+        .Path { args, .. } => {
+            for a in args {
+                if written_cap(program, a) is .Some(c) {
+                    return .Some(c)
+                }
+            }
+            .None
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                if written_cap(program, e) is .Some(c) {
+                    return .Some(c)
+                }
+            }
+            .None
+        }
+        .Fn { params, ret, .. } => {
+            for p in params {
+                if written_cap(program, p) is .Some(c) {
+                    return .Some(c)
+                }
+            }
+            match ret {
+                .Some(r) => written_cap(program, r)
+                .None => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+/// Whether a capability set in `ty` has the set type parameter `i` (the Rust `mentions_bound`
+/// of `signature.rs`; `body/refs.rs` has another).
+priv fn signature_mentions_bound(ty: Ty, i: u32) -> bool {
+    let found = false
+    ty.visit { t =>
+        match t {
+            .Set(.Caps, row) | .Cap(_, row) => {
+                if row.contains(.Bound(i)) {
+                    found = true
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The name of the underlying effect of a label, or `"?"` if it did not resolve.
+priv fn label_base_name(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> str {
+    if program.item(effect) is .Some(.Effect(e)) && e.label is .Some(l) && l.base is .Def(b) {
+        return program.def(b).name.clone()
+    }
+    "?"
+}
+
+/// The checks on one more effect `tag` listed after the `:` of a handler or a handler member,
+/// after `earlier` (`[effect.handler]`, `[effect.decl]`): the same effect listed again is E4012,
+/// and an operation or handler member whose name an earlier effect also has is E4012, since it
+/// would not be decided which implementation is which. Both are reported at the effect written.
+priv fn check_listed_effect(program: emela.resolve.hir.Program, handler: emela.resolve.hir.DefId, is_member: bool, earlier: Vec<Tag>, tag: Tag, span: emela.resolve.hir.Span, mut diags: Vec<Diagnostic>) {
+    let handler_name = program.def(handler).name.clone()
+    if earlier.contains(tag) {
+        diags.push(Diagnostic { span: .Some(span), kind: .RepeatedHandlerEffect { handler: handler_name, effect: program.def(tag.def).name.clone(), is_member } })
+        return
+    }
+    let own = op_and_member_names(program, tag.def)
+    for other in earlier {
+        for name in op_and_member_names(program, other.def) {
+            if own.contains(name) {
+                diags.push(Diagnostic {
+                    span: .Some(span)
+                    kind: .SharedOperationName { handler: handler_name.clone(), op: name.clone(), first: program.def(other.def).name.clone(), second: program.def(tag.def).name.clone(), is_member }
+                })
+            }
+        }
+    }
+}
+
+/// The names of the operations and then the handler members of `effect`.
+priv fn op_and_member_names(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in program.effect_ops(effect) {
+        out.push(program.def(d).name.clone())
+    }
+    for d in program.effect_members(effect) {
+        out.push(program.def(d).name.clone())
+    }
+    out
+}
+
+/// The type of opening a handler member (`[effect.decl]`, `[type.rules]`): a function from the
+/// parameters of the init to the capability of the handler opened, with the member's `fails`
+/// as its E and the effect that declares the member as its R. The scheme's parameters are the
+/// effect's type parameters, as for an operation. Opening through a capability (`c.Open(p)`)
+/// replaces the R with the capability.
+priv fn member_signature(program: emela.resolve.hir.Program, ty_table: TyTable, builtins: Builtins, member: emela.resolve.hir.DefId, effect: Option<emela.resolve.hir.DefId>, item: emela.resolve.hir.MemberItem, mut diags: Vec<Diagnostic>) -> Signature {
+    let sig = op_signature(program, ty_table, effect, "", item.sig, mut diags)
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    if effect is .Some(e) {
+        for tp in effect_params(program, e) {
+            defs.push(tp.def)
+        }
+    }
+    // The type arguments of the effects after the `:` read the effect's type parameters as its
+    // operations and parameters do (`TyTable.effect_param_kinds`).
+    let kinds: Vec<ParamKind> = match effect {
+        .Some(e) => ty_table.effect_param_kinds(program, e)
+        .None => []
+    }
+    let scope = Scope.new(defs, kinds, .Empty, true)
+    let owner_is_intrinsic = effect is .Some(e) && is_intrinsic_effect(program, e)
+    let member_name = program.def(member).name.clone()
+    let owner_name: str = match effect {
+        .Some(e) => program.def(e).name.clone()
+        .None => "?"
+    }
+    // The effects after the `:` follow the same rules as the head of a handler (`[effect.decl]`,
+    // `[effect.handler]`): effects that no handler can implement are E4003 (except built-in
+    // effects opened by a built-in effect, as `Semaphore.Permits` opens `Permit`), and repeated
+    // effects or clashing operation/member names are E4012. All of these are reported at the
+    // effect written.
+    let tags: Vec<Tag> = []
+    for effect_ref in item.effects {
+        let .Def(f) = effect_ref.res else {
+            continue
+        }
+        if is_label(program, f) {
+            diags.push(Diagnostic {
+                span: .Some(effect_ref.span)
+                kind: .HandlerOfLabel { handler: member_name.clone(), label: program.def(f).name.clone(), base: label_base_name(program, f), owner: .Some(owner_name.clone()) }
+            })
+            continue
+        }
+        if program.is_provided_by_host(f) {
+            diags.push(Diagnostic { span: .Some(effect_ref.span), kind: .HostEffectHandler { handler: member_name.clone(), effect: program.def(f).name.clone(), is_member: true } })
+            continue
+        }
+        if is_intrinsic_effect(program, f) && !owner_is_intrinsic {
+            let name = program.def(f).name.clone()
+            let provider = builtins.provider(f) ?? name.clone()
+            diags.push(Diagnostic { span: .Some(effect_ref.span), kind: .IntrinsicHandler { handler: member_name.clone(), provider, effect: name, is_member: true } })
+            continue
+        }
+        let .Some(tag) = ty_table.effect_tag(program, scope, f, effect_ref.args, .Some(effect_ref.span), .None, mut diags) else {
+            continue
+        }
+        check_listed_effect(program, member, true, tags, tag, effect_ref.span, mut diags)
+        if !tags.contains(tag) {
+            tags.push(tag)
+        }
+    }
+    let new_ty: Option<Ty> = match sig.scheme.ty {
+        .Fn(f) => {
+            let fv = f.view()
+            // The capability of the item that opens it (`[effect.with]`); the item gives its set.
+            let ret: Ty = if tags.is_empty() { .Error } else { Ty.cap(tags, Row.empty()) }
+            let uses = fv.uses.clone()
+            if effect is .Some(e) {
+                let args: Vec<Ty> = []
+                for i in 0..defs.len() {
+                    args.push(.Bound(index_u32(i)))
+                }
+                uses = Row.of_tag(Tag.with_args(e, args))
+            }
+            .Some(Ty.func_of(fv.params.clone(), ret, fv.fails.clone(), uses))
+        }
+        _ => .None
+    }
+    if new_ty is .Some(t) {
+        sig.scheme.ty = t.clone()
+    }
+    sig
+}
+
+/// A built-in effect applied to its own type parameters (`TaskGroup[E, R]` as `Bound(0)`,
+/// `Bound(1)`).
+priv fn own_tag(ty_table: TyTable, effect: emela.resolve.hir.DefId, n: u64) -> Tag {
+    let args: Vec<Ty> = []
+    for i in 0..n {
+        let bound = index_u32(i)
+        match ty_table.set_kind(effect, i) {
+            .Some(kind) => args.push(.Set(kind, Row.one(.Bound(bound))))
+            .None => args.push(.Bound(bound))
+        }
+    }
+    Tag.with_args(effect, args)
+}
+
+/// Adds `own` to the `uses` of a function type that names one of the effect's set type
+/// parameters (the first `n` scheme parameters).
+///
+/// Without it, the task's `TaskGroup[?e, ?r]` would become a lower bound of `?r` itself: the
+/// group would demand `TaskGroup` from outside (E4301, and the checker could overflow its
+/// stack), and in nested groups the task's `TaskGroup` would be met by the outer group while
+/// lowering points it at the inner one.
+priv fn with_own_tag(move ty: Ty, own: Tag, n: u64) -> Ty {
+    let rebuilt: Option<Ty> = match ty {
+        .Fn(f) => {
+            let fv = f.view()
+            let names_param = false
+            for e in fv.uses.elems() {
+                if e is .Bound(i) && i.to_u64() < n {
+                    names_param = true
+                }
+            }
+            if names_param {
+                let uses = fv.uses.clone()
+                uses.insert(.Tag(own.clone()))
+                .Some(Ty.func_of(fv.params.clone(), fv.ret.clone(), fv.fails.clone(), uses))
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+    rebuilt ?? ty
+}
+
+/// Effect type parameters are ordinary types only (`[effect.decl]`). A type parameter written
+/// only in the `fails` or `uses` of function types, in the parameters and return types of the
+/// operations, the parameters of the handler members and the type arguments of the effects after
+/// their `:` ([[emela.types.TyTable.effect_param_kinds]]), becomes a set, so it is E4009.
+/// Operations cannot have their own type parameters (E1213).
+///
+/// Built-in effects (`TaskGroup`, `[task.group]`) may have both.
+priv fn check_effect_params(program: emela.resolve.hir.Program, ty_table: TyTable, effect: emela.resolve.hir.DefId, mut diags: Vec<Diagnostic>) {
+    if is_intrinsic_effect(program, effect) {
+        return
+    }
+    let ops: Vec<emela.resolve.hir.DefId> = match program.item(effect) {
+        .Some(.Effect(e)) => e.ops.clone()
+        _ => []
+    }
+    for op in ops {
+        let .Some(.Op(o)) = program.item(op) else {
+            continue
+        }
+        if o.sig.type_params.len() > 0 {
+            let first = o.sig.type_params[0].def
+            diags.push(Diagnostic { span: program.def(first).span, kind: .OpTypeParams { op: program.def(op).name.clone() } })
+        }
+    }
+    let params = effect_params(program, effect)
+    let kinds = ty_table.effect_param_kinds(program, effect)
+    for i in 0..params.len() {
+        if i < kinds.len() && kinds[i] == .Set {
+            let tp = params[i].def
+            diags.push(Diagnostic { span: program.def(tp).span, kind: .EffectParamNotType { effect: program.def(effect).name.clone(), param: program.def(tp).name.clone() } })
+        }
+    }
+}
+
+/// The type parameters of a handler (`[effect.handler]`). Each is an ordinary type: one that
+/// appears only in the `fails` or `uses` of a function type would be a set (E4009). Each appears
+/// in the effects after the colon, in the type of a field or in the type of a parameter of init
+/// (E4013): the type of a handler cannot be written, so one that appears nowhere else would tell
+/// nothing apart. An inner handler cannot have its own (E1213); it reads the declaration with
+/// those of its outer handler.
+priv fn check_handler_params(program: emela.resolve.hir.Program, ty_table: TyTable, handler: emela.resolve.hir.DefId, item: emela.resolve.hir.HandlerItem, mut diags: Vec<Diagnostic>) {
+    let inner = program.def(handler).parent is .Some(p) && program.def(p).kind == .Handler
+    if inner {
+        if item.type_params.len() > 0 {
+            let first = item.type_params[0].def
+            diags.push(Diagnostic { span: program.def(first).span, kind: .InnerHandlerTypeParams { handler: program.def(handler).name.clone() } })
+        }
+        return
+    }
+    // A built-in handler may have set type parameters (`Group[E, R]`, `[task.group]`).
+    if item.type_params.is_empty() || item.is_intrinsic {
+        return
+    }
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    for tp in item.type_params {
+        defs.push(tp.def)
+    }
+    let types: Vec<emela.resolve.hir.TypeId> = []
+    for e in item.effects {
+        for a in e.args {
+            types.push(a)
+        }
+    }
+    for f in item.fields {
+        types.push(f.ty)
+    }
+    for p in item.init_params {
+        if p.ty is .Some(t) {
+            types.push(t)
+        }
+    }
+    let marks = ty_table.mark_all(program, defs, types)
+    for i in 0..item.type_params.len() {
+        let tp = item.type_params[i].def
+        let (in_type, in_set) = marks[i]
+        if in_type {
+            continue
+        }
+        let param = program.def(tp).name.clone()
+        let handler_name = program.def(handler).name.clone()
+        let kind: DiagnosticKind = if in_set.is_some() {
+            .HandlerParamNotType { handler: handler_name, param }
+        } else {
+            .UnusedHandlerParam { handler: handler_name, param }
+        }
+        diags.push(Diagnostic { span: program.def(tp).span, kind })
+    }
+}
+
+pub fn param_labels(program: emela.resolve.hir.Program, params: [emela.resolve.hir.Param]) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    for p in params {
+        out.push(.Some(program.local(p.local).name.clone()))
+    }
+    out
+}
+
+/// A fn's type parameters: those written (their kind decided by where they are used) and the
+/// invisible set type parameters inside parameter types.
+pub struct FnParams {
+    pub defs: Vec<emela.resolve.hir.DefId>
+    pub kinds: Vec<ParamKind>
+    priv declared: Vec<TyParam>
+    pub hidden: Hidden
+    /// `Bound(0)` for a trait's function, whose first type parameter is `Self`.
+    pub self_ty: Option<Ty>
+}
+
+/// For an external function, invisible effect sets in parameter types get an `Immediate`
+/// bound (callbacks must be Immediate, spec 9.5).
+pub fn FnParams.new(program: emela.resolve.hir.Program, ty_table: TyTable, item: emela.resolve.hir.FnItem) -> FnParams {
+    FnParams.with_self(program, ty_table, item, .None)
+}
+
+/// For a trait's function (`trait_def`), `Self` comes first: `Bound(0)`, constrained by the
+/// trait (spec 10.1). The trait's definition stands in for it in `defs`.
+pub fn FnParams.with_self(program: emela.resolve.hir.Program, ty_table: TyTable, item: emela.resolve.hir.FnItem, trait_def: Option<emela.resolve.hir.DefId>) -> FnParams {
+    let sig = item.sig
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    if trait_def is .Some(t) {
+        defs.push(t)
+    }
+    for tp in sig.type_params {
+        defs.push(tp.def)
+    }
+    let kinds: Vec<ParamKind> = []
+    for set in ty_table.classify_fn_sets(program, defs, sig_types(sig), sig.uses) {
+        kinds.push(if set.is_some() { ParamKind.Set } else { ParamKind.Type })
+    }
+    // `classify_fn_sets` sees `Self` as an ordinary type parameter.
+    if trait_def.is_some() && kinds.len() > 0 {
+        kinds[0] = .Type
+    }
+    let skip = defs.len() - sig.type_params.len()
+    // Immediate is kept on effect sets and traits on ordinary type parameters. Immediate on a
+    // non-effect-set type parameter is made E4304 by `check_bounds`, and a trait on an effect set
+    // is "not supported yet".
+    let declared: Vec<TyParam> = []
+    if trait_def is .Some(t) {
+        declared.push(self_param(program, t))
+    }
+    for i in 0..sig.type_params.len() {
+        let tp = sig.type_params[i]
+        let kind = kinds[skip + i]
+        let p = TyParam.new(program.def(tp.def).name)
+        p.kind = kind
+        match kind {
+            .Set => {
+                if !immediate_bounds(program, tp).is_empty() {
+                    p.bounds.push(IMMEDIATE.clone())
+                }
+            }
+            .Type => with_traits(program, mut p, tp)
+        }
+        declared.push(p)
+    }
+    let hidden = Hidden.new(defs.len(), item.is_external)
+    let self_ty: Option<Ty> = if trait_def.is_some() { .Some(.Bound(0)) } else { .None }
+    FnParams { defs, kinds, declared, hidden, self_ty }
+}
+
+/// A scope of these type parameters with `omitted`.
+pub fn FnParams.scope(p: FnParams, move omitted: Omitted) -> Scope {
+    let s = Scope.new(p.defs, p.kinds, omitted, true)
+    s.self_ty = p.self_ty.clone()
+    s
+}
+
+/// The scope of the result type: a capability type there takes its set from the parameters
+/// (`[type.rules]`).
+pub fn FnParams.result_scope(p: FnParams, move omitted: Omitted) -> Scope {
+    p.hidden.result_scope(p.scope(omitted))
+}
+
+/// Function types with `fails` omitted get an invisible set type parameter. Parameters without
+/// a type push E3006 (spec 6.1) and become `Ty.Error`.
+pub fn FnParams.lower_params(mut p: FnParams, program: emela.resolve.hir.Program, ty_table: TyTable, params: [emela.resolve.hir.Param], mut diags: Vec<Diagnostic>) -> Vec<Ty> {
+    let out: Vec<Ty> = []
+    for param in params {
+        // A trait's `self` has no written type.
+        if param.ty.is_none() && p.self_ty is .Some(self_ty) && program.local(param.local).kind == .SelfParam {
+            out.push(self_ty.clone())
+            continue
+        }
+        let .Some(ty) = param.ty else {
+            out.push(param_ty(program, ty_table, p.defs, param, mut diags))
+            continue
+        }
+        p.hidden.start_param(program.local(param.local).name)
+        let hidden = std.mem.replace(mut p.hidden, Hidden.new(0, false))
+        let scope = p.scope(.Hidden(hidden))
+        out.push(ty_table.lower_in(program, mut scope, ty, true, mut diags))
+        p.hidden = scope.finish().into_hidden() ?? Hidden.new(0, false)
+    }
+    out
+}
+
+/// The declared E: the written `fails` clause (empty if none) united with the invisible sets
+/// in positive positions of the parameter types. Invisible sets cannot be written, so errors
+/// from calling a function parameter may always propagate (spec 9.2).
+pub fn FnParams.declared_fails(p: FnParams, program: emela.resolve.hir.Program, ty_table: TyTable, sig: emela.resolve.hir.FnSig, mut diags: Vec<Diagnostic>) -> Row {
+    let written = match sig.fails {
+        .Some(set) => ty_table.lower_error_set(program, p.scope(.Empty), set, mut diags)
+        .None => Row.empty()
+    }
+    p.hidden.declared_fails(written)
+}
+
+/// The declared R: the written `uses` clause united with the invisible effect sets in positive
+/// positions of the parameter types. Unused when no `uses` clause is written, since R is then
+/// inferred from the body.
+pub fn FnParams.declared_uses(p: FnParams, program: emela.resolve.hir.Program, ty_table: TyTable, sig: emela.resolve.hir.FnSig, mut diags: Vec<Diagnostic>) -> Row {
+    // A capability type in the type arguments of an effect takes its set from the parameters,
+    // as in the result type (`[type.rules]`).
+    let written = match sig.uses {
+        .Some(set) => ty_table.lower_effect_set(program, p.result_scope(.Empty), set, mut diags)
+        .None => Row.empty()
+    }
+    p.hidden.declared_uses(written)
+}
+
+/// The written type parameters followed by the invisible set type parameters.
+pub fn FnParams.all_params(p: FnParams) -> Vec<TyParam> {
+    p.hidden.all_params(p.declared)
+}
+
+/// The type and labels of a constructor. `owner` is the type it constructs (type, enum, error or
+/// handler). A handler's constructor makes a handler value (spec 8.4) and may only be used in
+/// that handler's `init` (E4005).
+///
+/// A constructor without fields (`None`, `Empty`) is a value, not a function, so its type is the
+/// constructed type itself.
+priv fn ctor_signature(program: emela.resolve.hir.Program, ty_table: TyTable, owner: emela.resolve.hir.DefId, ctor: emela.resolve.hir.DefId, fields: emela.resolve.hir.Fields, mut diags: Vec<Diagnostic>) -> Option<Signature> {
+    let .Some(ret_ty) = ty_table.self_ty(owner) else {
+        return .None
+    }
+    let defs = type_param_defs(program, owner)
+
+    let field_tys: Vec<emela.resolve.hir.TypeId> = []
+    let labels: Vec<Option<str>> = []
+    match fields {
+        .None => {}
+        .Positional(tys) => {
+            for t in tys {
+                field_tys.push(t)
+                labels.push(.None)
+            }
+        }
+        .Named(fs) => {
+            for f in fs {
+                field_tys.push(f.ty)
+                labels.push(.Some(f.name.clone()))
+            }
+        }
+    }
+    // Omitted `fails` and `uses` in fields' function types mean empty (spec 9.2). The kinds of
+    // type parameters (whether sets) are as the type table decided (`type Handler[E, R]`).
+    let params: Vec<TyParam> = match ty_table.con(owner) {
+        .Some(id) => ty_table.cons.data(id).params.clone()
+        .None => ty_params(program, defs)
+    }
+    // The capability sets in the fields are the hidden set type parameters of the type
+    // (`[type.rules]`).
+    let ty: Ty = if fields is .None {
+        ret_ty
+    } else if ty_table.con(owner).is_some() {
+        let caps = FieldCaps.new(ty_table, owner)
+        Ty.func_of(ty_table.lower_fields(program, owner, ctor, mut caps, mut diags), ret_ty, Row.empty(), Row.empty())
+    } else {
+        let kinds: Vec<ParamKind> = []
+        for p in params {
+            kinds.push(p.kind)
+        }
+        let scope = Scope.new(defs, kinds, .Empty, true)
+        let tys: Vec<Ty> = []
+        for t in field_tys {
+            tys.push(ty_table.lower_in(program, mut scope, t, true, mut diags))
+        }
+        Ty.func_of(tys, ret_ty, Row.empty(), Row.empty())
+    }
+
+    .Some(Signature { scheme: Scheme.new(params, ty), labels })
+}
+
+/// The parameters of a handler's init. Their types MUST be written (E3006, `[effect.handler]`);
+/// a missing one becomes `Ty.Error`. An omitted E or R in a function type is empty, as in the
+/// type of a const. The handler's type parameters (`type_params`) are `Ty.Bound(i)`.
+priv fn init_params(program: emela.resolve.hir.Program, ty_table: TyTable, handler: emela.resolve.hir.DefId, type_params: [emela.resolve.hir.DefId], params: [emela.resolve.hir.Param], mut diags: Vec<Diagnostic>) -> InitParams {
+    // A capability set in a parameter type is decided by each item of a with that runs the init
+    // (`[effect.handler]`): `Bound(i)`, replaced at the item.
+    let caps = FieldCaps.finding(.None, 0)
+    let tys: Vec<Ty> = []
+    for p in params {
+        match p.ty {
+            .Some(ty) => {
+                caps.start_field(program.local(p.local).name)
+                // The set type parameters of a built-in handler (`Background[E, R]`).
+                let kinds = ty_table.param_kinds(handler, type_params.len())
+                let sets = kinds.contains(ParamKind.Set)
+                let taken = std.mem.replace(mut caps, FieldCaps.finding(.None, 0))
+                let scope = Scope.new(type_params, kinds, .Fields(taken), sets)
+                tys.push(ty_table.lower_in(program, mut scope, ty, true, mut diags))
+                caps = scope.finish().into_fields() ?? FieldCaps.finding(.None, 0)
+            }
+            .None => {
+                let local = program.local(p.local)
+                diags.push(Diagnostic { span: .Some(local.span), kind: .MissingInitParamType { handler: program.def(handler).name.clone(), param: local.name.clone() } })
+                tys.push(.Error)
+            }
+        }
+    }
+    let found = caps.found()
+    InitParams { tys, labels: param_labels(program, params), caps: found.len(), cap_names: cap_param_names(found) }
+}
+
+/// Strips the `C(...)` wrapper that `FieldCaps` puts around field capability names so hover
+/// displays layer and init capability parameters by their parameter names (`[lsp.hover]`).
+priv fn cap_param_names(found: [(Vec<Tag>, str)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for (_, name) in found {
+        out.push(cap_param_name(name))
+    }
+    out
+}
+
+/// The parameters of a layer (`[effect.layer]`). Their types MUST be written (E3006); a missing
+/// one becomes `Ty.Error`. Capability types (`use E`) and capability-bound types give the layer
+/// capability set parameters `Bound(i)`, decided at each `with` or nested `layer`.
+priv fn layer_params(program: emela.resolve.hir.Program, ty_table: TyTable, layer: emela.resolve.hir.DefId, params: [emela.resolve.hir.Param], mut diags: Vec<Diagnostic>) -> InitParams {
+    let caps = FieldCaps.finding(.None, 0)
+    let tys: Vec<Ty> = []
+    for p in params {
+        match p.ty {
+            .Some(ty) => {
+                caps.start_field(program.local(p.local).name)
+                let taken = std.mem.replace(mut caps, FieldCaps.finding(.None, 0))
+                let scope = Scope.new([], [], .Fields(taken), false)
+                tys.push(ty_table.lower_in(program, mut scope, ty, true, mut diags))
+                caps = scope.finish().into_fields() ?? FieldCaps.finding(.None, 0)
+            }
+            .None => {
+                let local = program.local(p.local)
+                diags.push(Diagnostic { span: .Some(local.span), kind: .MissingLayerParamType { layer: program.def(layer).name.clone(), param: local.name.clone() } })
+                tys.push(.Error)
+            }
+        }
+    }
+    let found = caps.found()
+    InitParams { tys, labels: param_labels(program, params), caps: found.len(), cap_names: cap_param_names(found) }
+}
+
+/// The type of a top-level fn parameter. If none is written, pushes E3006 (spec 6.1) and returns
+/// `Ty.Error`.
+pub fn param_ty(program: emela.resolve.hir.Program, ty_table: TyTable, type_params: [emela.resolve.hir.DefId], param: emela.resolve.hir.Param, mut diags: Vec<Diagnostic>) -> Ty {
+    match param.ty {
+        .Some(ty) => ty_table.lower(program, type_params, ty, mut diags)
+        .None => {
+            let local = program.local(param.local)
+            diags.push(Diagnostic { span: .Some(local.span), kind: .MissingParamType { param: local.name.clone() } })
+            .Error
+        }
+    }
+}
+
+/// `Self` of a trait's functions, constrained by the trait.
+pub fn self_param(program: emela.resolve.hir.Program, trait_def: emela.resolve.hir.DefId) -> TyParam {
+    let p = TyParam.new("Self")
+    p.traits = [trait_def]
+    p.bounds = [program.def(trait_def).name.clone()]
+    p
+}

@@ -1,0 +1,9 @@
+/// The declared environment of a program, computed before any body is inferred: type expressions
+/// lowered to types and the table of type constructors (`decl/lower.blood`), the declared types
+/// of definitions (`decl/signature.blood`), traits and impls (`decl/traits.blood`), the expansion
+/// of layers (`decl/layer.blood`), the functions a method call can call (`decl/methods.blood`) and
+/// the built-in handlers (`decl/builtin.blood`).
+///
+/// The Rust module tree `decl::{lower, signature, ...}` is kept as files; their items are in the
+/// crate's one namespace, `emela.types`.
+namespace emela.types

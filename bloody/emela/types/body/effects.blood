@@ -1,0 +1,926 @@
+/// Inference of effect sets R (spec chapter 8, 9.4).
+///
+/// As with E, after expression types are inferred the HIR is walked again to compute each
+/// expression's R. Constraints go into the same table as E and are solved together in
+/// `body/errors.blood`.
+///
+/// - The R of `use X` is `{X}`. Even inside a branch it lands in the whole function's R, since
+///   sub-expressions' R flows into the parent (spec 8.2).
+/// - A call adds the callee function type's R. A capability operation's type has that effect as
+///   its R.
+/// - The R of `with H1, ..., Hn { e }` is `e`'s R minus the provided effects, plus each handler's
+///   dependencies (spec 9.4). Layers expand into their handlers (spec 8.5, `crate::decl::layer`). A
+///   handler dependency met by a handler in the same `with` providing another effect is not
+///   added (spec 14.2). Effects are removed from set variables by replacing them with fresh set
+///   variables whose solutions exclude those effects; nothing is removed from set type
+///   parameters (sets with unknown contents).
+/// - A lambda encloses its body's R in its function type.
+/// - Calling an operation of a capability adds the capabilities its type records (`RowElem::Cap`,
+///   set variables and the set type parameters of capability parameters, `[effect.use]`). The
+///   `with` that made a capability removes it. A capability parameter's set stays in the R of
+///   its function, and a call puts the argument's set in its place by instantiation.
+/// - A closure or a local fn also has in its R the capabilities in the types of the values it
+///   captures (`[effect.use]`).
+/// - The `self` of a handler (`ty.CapId.SelfOf`) is removed at the end of the body
+///   of its operation, init or release.
+/// - A body's R is contained in the declared R. Without a `uses` clause the declared R is a set
+///   variable, and the body's R becomes its solution as is (spec 9.3). The bodies of `main` and
+///   test functions must have an empty R apart from Async (spec 8.3, 13.3), since the runtime
+///   provides Async.
+/// - A handler's dependencies are the union of the R of init, release and the operation bodies
+///   (a set variable). A suspend fn implementation that may call resume later also depends on
+///   Async (spec 8.7, `body/suspend.blood`).
+namespace emela.types
+
+
+/// Computes the R of inferred definition bodies and adds constraints that they are contained
+/// in the declared R.
+pub fn BodyInfer.infer_effects(mut s: BodyInfer) {
+    let defs = s.defs.clone()
+    for def in defs {
+        s.current = .Some(def)
+        s.ctx.reset_scopes()
+        match s.program.item(def) {
+            .Some(.Fn(_)) | .Some(.TraitFn(_)) | .None => s.effects_of_fn(def)
+            // The arguments of a layer's items cannot have effects (`[effect.layer]`).
+            .Some(.Layer(item)) => {
+                let args: Vec<(u64, emela.resolve.hir.ExprId)> = []
+                for member in 0..item.members.len() {
+                    if item.members[member].args is .Some(a) {
+                        for arg in a.args {
+                            args.push((member, arg.value))
+                        }
+                    }
+                }
+                for (member, value) in args {
+                    let row = s.expr_effects(value)
+                    let origin = Origin.LayerArg { layer: def, member, arg: value }
+                    s.ctx.add_subset_of(.Effects, row, Row.empty(), origin)
+                }
+            }
+            // A const's value cannot have effects (spec 5.6).
+            .Some(.Const(item)) => {
+                let value = item.value
+                let row = s.expr_effects(value)
+                s.ctx.add_subset_of(.Effects, row, Row.empty(), .Body(def))
+            }
+            .Some(.Handler(_)) => s.effects_of_handler(def)
+            _ => {}
+        }
+    }
+}
+
+/// The arm of `BodyInfer.infer_effects` for a fn (or an impl's or a trait's function).
+pub fn BodyInfer.effects_of_fn(mut s: BodyInfer, def: emela.resolve.hir.DefId) {
+    let .Some(parts) = fn_parts(s.program, def) else {
+        return
+    }
+    let .Some(body) = parts.body else {
+        return
+    }
+    let declared = match s.def_ty(def) {
+        .Some(ty) => match s.ctx.shallow_resolve(ty) {
+            .Fn(f) => f.view().uses.clone()
+            _ => return
+        }
+        .None => return
+    }
+    let row = s.expr_effects(body)
+    let hosts: Option<Vec<str>> = match s.closed.get_view(def) {
+        .Some(context) => .Some(context.provided_hosts())
+        .None => .None
+    }
+    if hosts is .Some(names) {
+        // The entry provides its host effects (`[effect.host]`): Async and ProcessHost for
+        // main and tests, Async for an `@export` fn, and what an entry adapter declares.
+        let allowed = Row.empty()
+        for name in names {
+            if s.program.prelude_def(name) is .Some(host) {
+                allowed.insert(.Tag(Tag.new(host)))
+            }
+        }
+        s.ctx.add_subset_of(.Effects, row.clone(), allowed, .Closed(def))
+    }
+    // When `main` or a test function has a `uses` clause, only report that it is not empty.
+    let uses_omitted = match parts.sig {
+        .Some(sig) => sig.uses.is_none()
+        .None => true
+    }
+    if hosts.is_none() || uses_omitted {
+        s.ctx.add_subset_of(.Effects, row, declared, .Body(def))
+    }
+}
+
+/// The arm of `BodyInfer.infer_effects` for a handler.
+pub fn BodyInfer.effects_of_handler(mut s: BodyInfer, def: emela.resolve.hir.DefId) {
+    let deps = s.handler_deps(def)
+    let bodies: Vec<(u64, emela.resolve.hir.ExprId, bool)> = []
+    for b in s.handler_bodies {
+        if b.handler == def {
+            bodies.push((b.index, b.body, b.resume_later))
+        }
+    }
+    for (index, body, resume_later) in bodies {
+        s.ctx.enter_scope(body)
+        let row = s.expr_effects(body)
+        s.ctx.exit_scope()
+        let row = s.end_self(row, def, true)
+        // The capability parameters end with the body (`[effect.handler]`).
+        if s.quantified_lambdas.get_view(body) is .Some(rigid) {
+            let minus = effects_caps_as_elems(rigid.view_of())
+            row = s.subtract_elems(row, minus)
+        }
+        // A suspend fn implementation that may call resume later requires Async (spec 8.7).
+        if resume_later {
+            if s.program.prelude_def("Async") is .Some(async_def) {
+                row.insert(.Tag(Tag.new(async_def)))
+            }
+        }
+        s.ctx.add_subset_of(.Effects, row, deps.clone(), .HandlerOp { handler: def, index })
+    }
+    // The R of init and release bodies are dependencies too (spec 9.4). release may call
+    // suspend operations (spec 8.4).
+    let parts: Vec<(emela.resolve.hir.ExprId, bool)> = []
+    for p in s.handler_parts {
+        if p.handler == def {
+            parts.push((p.body, p.release))
+        }
+    }
+    for (body, release) in parts {
+        let row = s.expr_effects(body)
+        let row = s.end_self(row, def, release)
+        s.ctx.add_subset_of(.Effects, row, deps.clone(), .HandlerPart)
+    }
+    // The requirements of the inner handlers are the outer handler's; they are provided where
+    // the outer handler is (`[effect.handler]`). The capabilities that the init of an inner
+    // handler receives (`Bound(i)`) are the arguments given where the member is opened, not
+    // where the outer handler is: they are not the outer handler's parameters of the same
+    // index.
+    let inner: Vec<emela.resolve.hir.DefId> = match s.program.item(def) {
+        .Some(.Handler(item)) => item.inner.clone()
+        _ => []
+    }
+    for h in inner {
+        let row = s.handler_deps(h)
+        let caps: u64 = match s.sigs.init_params(h) {
+            .Some(p) => p.caps
+            .None => 0
+        }
+        let params: Vec<RowElem> = []
+        for i in 0..caps {
+            params.push(.Bound(i.to_u32()))
+        }
+        let row = s.subtract_elems(row, params)
+        s.ctx.add_subset_of(.Effects, row, deps.clone(), .HandlerPart)
+    }
+}
+
+/// The capabilities `caps` as elements of a set.
+pub fn effects_caps_as_elems(caps: [CapElem]) -> Vec<RowElem> {
+    let out: Vec<RowElem> = []
+    for c in caps {
+        out.push(.Cap(c.clone()))
+    }
+    out
+}
+
+/// Sub-expressions' R flows into the parent (spec 9.4). Records the computed R per
+/// expression.
+pub fn BodyInfer.expr_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Row {
+    let row = match s.program.expr(expr).kind {
+        // `use` of a host effect or of External is an error (E4402) and not added to R.
+        .Use { effect: .Def(effect), .. } if s.program.is_provided_by_host(effect) => Row.empty()
+        // The capability value type's tag (`State[Int]` for effects with type arguments,
+        // spec 8.1).
+        .Use { .. } => match s.exprs.get_view(expr) {
+            .Some(.Cap(tags, _)) => {
+                let elems: Vec<RowElem> = []
+                for t in tags {
+                    elems.push(.Tag(t.clone()))
+                }
+                Row.from_elems(elems)
+            }
+            _ => Row.empty()
+        }
+        // The body's R is enclosed in the lambda type's R; it surfaces when the lambda is
+        // called (spec 9.4). The `with`s around the lambda do not provide it
+        // (`[effect.with]`), so `use E` inside has no root outside.
+        .Lambda { body, .. } => s.effects_of_lambda(expr, body)
+        // The body's R of a local fn is enclosed in its type's R, as for a lambda
+        // (`[fn.local]`). The block's R does not include it (`sub_exprs`).
+        .Block(block) => {
+            let fns: Vec<emela.resolve.hir.LocalId> = []
+            for stmt in block.stmts {
+                if stmt is .LocalFn(f) {
+                    fns.push(f.local)
+                }
+            }
+            for local in fns {
+                s.effects_of_local_fn(local)
+            }
+            s.sub_effects(expr)
+        }
+        .With { handlers, body } => {
+            let handlers = handlers.clone()
+            s.with_effects(expr, handlers, body)
+        }
+        // `x.op` without a call, through an effect alias or `(use E)`: a function value that
+        // resolves E when it is called (`[effect.use]`). E is in the R of its type, not in the
+        // R of the function that makes it.
+        .Field { base, .. } if s.ops.contains(expr) && s.program.alias_uses.contains(base) && !s.called.contains(expr) => Row.empty()
+        .Call { callee, .. } => {
+            let _ = s.called.insert(callee)
+            let row = s.sub_effects(expr)
+            let uses = s.callee_uses(callee)
+            row.append(uses)
+            row
+        }
+        // `x |> f(a)` is `f(x, a)`. If the right side is a call, that call expression adds the
+        // callee's R.
+        .Binary { op: .Pipe, rhs, .. } => {
+            let rhs_call = s.program.expr(rhs).kind is .Call { .. }
+            if rhs_call {
+                let _ = s.piped_calls.insert(rhs, expr)
+            } else {
+                let _ = s.called.insert(rhs)
+            }
+            let row = s.sub_effects(expr)
+            if !rhs_call {
+                let uses = s.callee_uses(rhs)
+                row.append(uses)
+            }
+            row
+        }
+        _ => s.sub_effects(expr)
+    }
+    let _ = s.expr_effects.insert(expr, row.clone())
+    row
+}
+
+/// The arm of `BodyInfer.expr_effects` for the lambda `expr` with the body `body`.
+pub fn BodyInfer.effects_of_lambda(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, body: emela.resolve.hir.ExprId) -> Row {
+    let outer = s.binder
+    s.binder = .Some(expr)
+    let withs = std.mem.replace(mut s.with_stack, [])
+    s.ctx.enter_scope(expr)
+    let body_row = s.expr_effects(body)
+    s.ctx.exit_scope()
+    s.with_stack = withs
+    s.binder = outer
+    let captured = s.captured_caps(expr)
+    body_row.append(captured)
+    // The unknown sets of a closure checked against a quantified function type are in the R
+    // of that type; the side that calls it provides them (`[type.rules]`).
+    if s.quantified_lambdas.get_view(expr) is .Some(rigid) {
+        let minus = effects_caps_as_elems(rigid.view_of())
+        body_row = s.subtract_elems(body_row, minus)
+    }
+    if s.lambda_rows.get(expr) is .Some((_, v)) {
+        s.ctx.add_subset_of(.Effects, body_row, Row.var(v), .Lambda)
+    }
+    Row.empty()
+}
+
+/// The part of the `Block` arm of `BodyInfer.expr_effects` for the local fn `local`.
+pub fn BodyInfer.effects_of_local_fn(mut s: BodyInfer, local: emela.resolve.hir.LocalId) {
+    let .Some(info) = s.local_fns.get_view(local) else {
+        return
+    }
+    let body = info.body
+    let uses = info.uses.clone()
+    let outer = s.binder
+    s.binder = .Some(body)
+    let withs = std.mem.replace(mut s.with_stack, [])
+    s.ctx.enter_scope(body)
+    let body_row = s.expr_effects(body)
+    s.ctx.exit_scope()
+    s.with_stack = withs
+    s.binder = outer
+    let captured = s.captured_caps(body)
+    body_row.append(captured)
+    s.ctx.add_subset_of(.Effects, body_row, uses, .LocalFn(local))
+}
+
+pub fn BodyInfer.sub_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Row {
+    let row = Row.empty()
+    let subs = s.sub_exprs(expr)
+    for e in subs {
+        row.append(s.expr_effects(e))
+    }
+    row
+}
+
+pub fn BodyInfer.callee_uses(mut s: BodyInfer, callee: emela.resolve.hir.ExprId) -> Row {
+    let ty = s.exprs.get(callee) ?? Ty.Error
+    match s.ctx.shallow_resolve(ty) {
+        .Fn(f) => f.view().uses.clone()
+        _ => Row.empty()
+    }
+}
+
+/// The R of `with H1, ..., Hn { body }` (spec 8.3, 8.5, 9.4). Layers are expanded, and for
+/// providers of the same effect the later one is kept (`crate::decl::layer::with_entries`).
+///
+/// A label `L` listed alone provides its base and depends on `L`; `L by P` provides `L` and
+/// depends on what `P` depends on (a handler's dependencies, or the effect `P`). A provider of
+/// an effect also provides the effect's labels declared `default`, unless the same `with`
+/// gives them a provider; those are removed from the body's R only, not from the other
+/// providers' dependencies (issue #255).
+///
+/// The arguments of init are evaluated outside the `with`, so their R is added as is: the
+/// items of the same `with` do not provide it. The R of the arguments of a handler a later
+/// item overrides is not added, since they are not evaluated (`[effect.with]`).
+pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId) -> Row {
+    let arg_rows: Vec<Vec<Row>> = []
+    for item in items {
+        let rows: Vec<Row> = []
+        for arg in item_args(item) {
+            rows.push(s.expr_effects(arg))
+        }
+        arg_rows.push(rows)
+    }
+    let insts = s.item_insts(expr, items)
+    let entries = with_entries(s.program, s.sigs, s.ty_table, items, insts)
+    let provides: Vec<Tag> = []
+    for e in entries {
+        if e.named {
+            provides.push(e.effect.clone())
+        }
+    }
+    s.with_stack.push((expr, provides.clone()))
+    s.ctx.enter_scope(expr)
+    let body_row = s.expr_effects(body)
+    s.ctx.exit_scope()
+    s.with_stack.truncate(s.with_stack.len() - 1)
+    check_with_items(s.program, s.sigs, s.ty_table, items, insts, mut s.diags)
+    // requires(H) instantiated with the type arguments of the item, and with the capability
+    // sets that the arguments of init give its parameters (`[type.rules]`). An item that opens
+    // a handler member requires the effect or the label that declares it, or the capability it
+    // is opened through (`[effect.with]`, `[dyn.with]`).
+    let opened: Vec<(u64, FnTy)> = s.with_members.get(expr) ?? []
+    let deps: Vec<Row> = []
+    for e in entries {
+        deps.push(s.effects_item_deps(expr, e, opened))
+    }
+    s.check_several_fits(expr, entries, body_row, deps)
+    let provided = provides
+    let defaults: Vec<(Tag, u64)> = []
+    for i in 0..entries.len() {
+        if !entries[i].named {
+            continue
+        }
+        for label in s.sigs.default_labels(entries[i].effect) {
+            let tag = Tag.new(label)
+            if !provided.contains(tag) && !effects_has_default(defaults, tag) {
+                defaults.push((tag, i))
+            }
+        }
+    }
+    let for_body = provided.clone()
+    for d in defaults {
+        for_body.push(d.0.clone())
+    }
+    let .Some(current) = s.current else {
+        // A `with` is inside a definition.
+        assert false
+        return Row.empty()
+    }
+    // The effects it provides, and the capabilities it made (`[effect.with]`), are removed at
+    // once: a set variable made outside the `with` cannot have its capabilities, even on the
+    // way (`[effect.escape]`).
+    let minus: Vec<RowElem> = []
+    for t in for_body {
+        minus.push(.Tag(t.clone()))
+    }
+    // The handler members that an init opened through this `with`'s handlers end with it too
+    // (`[effect.handler]`, `OPENED_IN_INIT`).
+    for i in 0..items.len() {
+        minus.push(effects_item_cap(expr, i.to_u32(), current))
+    }
+    minus.push(effects_item_cap(expr, OPENED_IN_INIT, current))
+    let row = s.subtract_elems(body_row, minus)
+    // Handler dependencies may be met by handlers in the same `with` providing other effects
+    // (spec 14.2). The handler's own effects, all those of a handler of several effects, are
+    // met from outside (`[effect.handler]`). Dependencies a layer leaves unmet also remain
+    // (spec 8.5).
+    for k in 0..entries.len() {
+        let others: Vec<Tag> = []
+        for t in provided {
+            if !entries[k].own.contains(t) {
+                others.push(t.clone())
+            }
+        }
+        // The tasks of a built-in handler may use the capabilities of the items before it, and
+        // its own to start siblings (`[task.group]`); they are met in the same `with`. Those of
+        // the items after it are removed too, so that they do not leave through the R of the
+        // `with`: the set type argument of the item reports them (`check_task_items`).
+        let builtin = match entries[k].supplier {
+            .Handler(h) => s.builtin_handler_sets(h, entries[k].ty_args, .Effects).is_some()
+            _ => false
+        }
+        if builtin {
+            let task_minus: Vec<RowElem> = []
+            for t in others {
+                task_minus.push(.Tag(t.clone()))
+            }
+            for i in 0..items.len() {
+                task_minus.push(effects_item_cap(expr, i.to_u32(), current))
+            }
+            // A capability the tasks cannot have is reported at the item.
+            s.ctx.push_hint(entries[k].span)
+            let task_deps = s.subtract_elems(deps[k], task_minus)
+            s.ctx.pop_hint()
+            row.append(task_deps)
+            continue
+        }
+        let met = s.subtract(deps[k], others)
+        row.append(met)
+    }
+    let initialized: Vec<bool> = []
+    for i in 0..items.len() {
+        initialized.push(item_evaluated(s.program, entries, items, insts, i))
+    }
+    for i in 0..arg_rows.len() {
+        if initialized.get_cloned(i) ?? false {
+            for r in arg_rows[i] {
+                row.extend(r)
+            }
+        }
+    }
+    s.withs.push(PendingWith { expr, body, entries, deps, defaults, initialized })
+    row
+}
+
+/// requires(H) of one entry of the `with` `expr` (the closure of the Rust `with_effects` that
+/// computes `deps`). `opened` are the items that open handler members, with the types of
+/// opening them.
+pub fn BodyInfer.effects_item_deps(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, e: Entry, opened: [(u64, FnTy)]) -> Row {
+    match e.supplier {
+        .Handler(h) => {
+            if s.builtin_handler_sets(h, e.ty_args, .Effects) is .Some(row) {
+                return row
+            }
+            let deps = s.handler_deps(h)
+            let rows = s.item_cap_rows(expr, e)
+            s.instantiate_facts(deps, e.ty_args, rows, .Effects)
+        }
+        .Effect(t) => Row.of_tag(t.clone())
+        .Member { item, .. } => {
+            if e.member_uses is .Some(uses) {
+                return uses.clone()
+            }
+            for o in opened {
+                if o.0 == item {
+                    return o.1.uses.clone()
+                }
+            }
+            Row.empty()
+        }
+    }
+}
+
+/// Whether `defaults` already has the label `tag`.
+pub fn effects_has_default(defaults: [(Tag, u64)], tag: Tag) -> bool {
+    for d in defaults {
+        if d.0 == tag {
+            return true
+        }
+    }
+    false
+}
+
+/// The capability that the `item`-th item of the `with` `expr` makes, in the definition
+/// `current`, as an element to remove.
+pub fn effects_item_cap(expr: emela.resolve.hir.ExprId, item: u32, current: emela.resolve.hir.DefId) -> RowElem {
+    .Cap(CapElem { id: .Item { with: expr, item }, name: "", tag: Tag.new(current) })
+}
+
+/// `row` without the `self` of the handler `def` (`CapId.SelfOf`): it ends with the body
+/// of the operation, the init or the release (`[effect.handler]`). With `fields`, in an
+/// operation body or the release, also without the sets of its fields (`Bound(i)`,
+/// `BodyInfer.field_sets`): the capabilities they hold belong to a with around the
+/// handler's, so they are not requirements of the handler, also when they are passed to an
+/// operation or recorded in a value (#866). In init, `Bound(i)` are the sets of init's
+/// parameters.
+///
+/// The External of the module of the handler is removed too: only the init, the release and
+/// the operation bodies of the handlers of a module remove it, before requires(H) is computed
+/// (`[effect.external]`). It stays in the types of the closures and local fns written in the
+/// body, and enters this R where they are called.
+pub fn BodyInfer.end_self(mut s: BodyInfer, row: Row, def: emela.resolve.hir.DefId, fields: bool) -> Row {
+    let minus: Vec<RowElem> = [RowElem.Cap(CapElem { id: .SelfOf(def), name: "", tag: Tag.new(def) })]
+    if fields {
+        minus.append_move(s.field_sets(def))
+    }
+    if s.program.def(def).module is .Source(module) {
+        if s.program.external_effect(module) is .Some(external) {
+            minus.push(.Tag(Tag.new(external)))
+        }
+    }
+    s.subtract_elems(row, minus)
+}
+
+/// The capabilities in the types of the values that the closure or local fn `binder`
+/// captures (`[effect.use]`): they are in its R. A captured `self` is the capability of its
+/// handler.
+pub fn BodyInfer.captured_caps(mut s: BodyInfer, binder: emela.resolve.hir.ExprId) -> Row {
+    let out = Row.empty()
+    let fn_param_caps = Row.empty()
+    let handler: Option<emela.resolve.hir.DefId> = match s.current {
+        .Some(def) => if s.program.item(def) is .Some(.Handler(_)) { .Some(def) } else { .None }
+        .None => .None
+    }
+    for local in s.captured_locals(binder) {
+        if s.program.local(local).kind == .SelfParam {
+            if handler is .Some(def) {
+                out.insert(.Cap(CapElem { id: .SelfOf(def), name: "self", tag: Tag.new(def) }))
+                continue
+            }
+        }
+        let .Some(ty) = s.locals.get(local) else {
+            continue
+        }
+        let ty = s.ctx.resolve(ty)
+        caps_in(ty, false, mut out, mut fn_param_caps)
+    }
+    // Capabilities inside a captured function type's parameters keep real capabilities in R
+    // (`[effect.use]`), but exclude quantified sets (`CapId.Quant`, bound by a function type
+    // inside the captured type) and skolems (`CapId.Skolem`, the unknown sets of a quantified
+    // function type the captured value was checked against): neither is a capability.
+    for e in fn_param_caps.elems() {
+        match e {
+            .Cap(c) if c.id is .Quant(_) || c.id is .Skolem(_) => {}
+            .Var(v) => {
+                let d = s.ctx.new_effect_row_var()
+                s.row_diffs.push(RowDiff { dst: d, src: v, minus: [], exclude_quant: true })
+                out.insert(.Var(d))
+            }
+            _ => out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// The local variables referred to inside `binder` (the expression of a closure, or the body
+/// of a local fn) that are bound outside it.
+pub fn BodyInfer.captured_locals(s: BodyInfer, binder: emela.resolve.hir.ExprId) -> Vec<emela.resolve.hir.LocalId> {
+    let span = s.program.expr(binder).span
+    let out: Vec<emela.resolve.hir.LocalId> = []
+    let stack: Vec<emela.resolve.hir.ExprId> = [binder]
+    while stack.try_pop() is .Some(e) {
+        if s.program.expr(e).kind is .Path(.Local(local)) {
+            if !s.effects_bound_inside(local, binder, span) && !out.contains(local) {
+                out.push(local)
+            }
+        }
+        stack.append_move(s.sub_exprs(e))
+        match s.program.expr(e).kind {
+            .Lambda { body, .. } => stack.push(body)
+            .Block(block) => {
+                for stmt in block.stmts {
+                    if stmt is .LocalFn(f) {
+                        stack.push(f.body)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether `local` is bound in `binder` (whose span is `span`) or in a closure or local fn
+/// inside it (the closure `bound_inside` of the Rust `captured_locals`).
+pub fn BodyInfer.effects_bound_inside(s: BodyInfer, local: emela.resolve.hir.LocalId, binder: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> bool {
+    match s.local_binder.get(local) {
+        .Some(.Some(b)) => {
+            if b == binder {
+                return true
+            }
+            let inner = s.program.expr(b).span
+            inner.module == span.module && span.range.contains_range(inner.range)
+        }
+        _ => false
+    }
+}
+
+/// Removes tags and capabilities from `row`, as `BodyInfer.subtract` does tags. A tag removes
+/// only the same tag, and a capability only the same variable.
+pub fn BodyInfer.subtract_elems(mut s: BodyInfer, row: Row, minus: [RowElem]) -> Row {
+    let out = Row.empty()
+    let resolved = s.ctx.resolve_row(row)
+    for e in resolved.elems() {
+        let removed = match e {
+            .Tag(t) => effects_minus_has_tag(mut s.ctx, minus, t)
+            .Cap(c) => effects_minus_has_cap(mut s.ctx, minus, c)
+            .Bound(_) => effects_has_elem(minus, e)
+            .Var(v) => {
+                let d = s.ctx.new_effect_row_var()
+                s.row_diffs.push(RowDiff { dst: d, src: v, minus: minus.to_vec(), exclude_quant: false })
+                out.insert(.Var(d))
+                continue
+            }
+            _ => false
+        }
+        if !removed {
+            out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// Whether some tag of `minus` is the same tag as `t` (`InferCtx.same_tag`, which may unify
+/// undetermined type arguments: the tags are tried in order and the search stops at the first
+/// match).
+pub fn effects_minus_has_tag(mut ctx: InferCtx, minus: [RowElem], t: Tag) -> bool {
+    for m in minus {
+        if m is .Tag(mt) && ctx.same_tag(mt, t) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `minus` removes the capability `c`: the same capability, or, in R, its effect when
+/// `c` is the name of an effect (`[type.rules]`).
+pub fn effects_minus_has_cap(mut ctx: InferCtx, minus: [RowElem], c: CapElem) -> bool {
+    for m in minus {
+        let hit = match m {
+            .Cap(mc) => mc.same(c)
+            // In R, the name of an effect is the effect (`[type.rules]`).
+            .Tag(mt) => c.id is .Named { .. } && ctx.same_tag(mt, c.tag)
+            _ => false
+        }
+        if hit {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `elems` has `e`.
+pub fn effects_has_elem(elems: [RowElem], e: RowElem) -> bool {
+    for x in elems {
+        if x == e {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether some tag of `tags` is the same tag as `t`, tried in order (`InferCtx.same_tag`).
+pub fn effects_any_same_tag(mut ctx: InferCtx, tags: [Tag], t: Tag) -> bool {
+    for p in tags {
+        if ctx.same_tag(p, t) {
+            return true
+        }
+    }
+    false
+}
+
+/// Removes the tags `tags` from `row`. Inference set variables are replaced with fresh ones
+/// whose solutions exclude those tags; nothing is removed from set type parameters. Effects
+/// with type arguments are removed only with matching type arguments (spec 8.1); undetermined
+/// type arguments are unified first (`InferCtx::same_tag`).
+pub fn BodyInfer.subtract(mut s: BodyInfer, row: Row, tags: [Tag]) -> Row {
+    let out = Row.empty()
+    let resolved = s.ctx.resolve_row(row)
+    for e in resolved.elems() {
+        let keep = true
+        match e {
+            .Tag(t) => if effects_any_same_tag(mut s.ctx, tags, t) {
+                keep = false
+            }
+            // In R, the name of an effect is the effect (`[type.rules]`).
+            .Cap(c) => if c.id is .Named { .. } && effects_any_same_tag(mut s.ctx, tags, c.tag) {
+                keep = false
+            }
+            .Var(v) => if !tags.is_empty() {
+                let d = s.ctx.new_effect_row_var()
+                let minus: Vec<RowElem> = []
+                for t in tags {
+                    minus.push(.Tag(t.clone()))
+                }
+                s.row_diffs.push(RowDiff { dst: d, src: v, minus, exclude_quant: false })
+                out.insert(.Var(d))
+                keep = false
+            }
+            _ => {}
+        }
+        if keep {
+            out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// Decides the initialization order of handlers listed in the same `with` (spec 14.2); a
+/// dependency cycle is E4101. Checked with the solved dependencies after sets are solved.
+/// Cycles only inside a layer are reported at the layer declaration.
+pub fn BodyInfer.check_handler_cycles(mut s: BodyInfer) {
+    let withs = std.mem.replace(mut s.withs, [])
+    for w in move withs {
+        let deps: Vec<Row> = []
+        for d in w.deps {
+            deps.push(s.ctx.resolve_row(d))
+        }
+        // The effects of items whose type arguments are inferred (`Holds(v: 41)`, `Task.Group`)
+        // are compared with the dependencies once solved, as the type checker matched them
+        // (`[effect.with]`, issue #1157).
+        let entries: Vec<Entry> = []
+        for e in w.entries {
+            let effect = effects_resolve_tag(mut s.ctx, e.effect)
+            let own: Vec<Tag> = []
+            for t in e.own {
+                own.push(effects_resolve_tag(mut s.ctx, t))
+            }
+            entries.push(Entry {
+                supplier: e.supplier.clone()
+                args: e.args
+                effect
+                span: e.span
+                origin: e.origin
+                from_layer: e.from_layer
+                named: e.named
+                own
+                ty_args: e.ty_args.clone()
+                cap_rows: e.cap_rows.clone()
+                layer_path: e.layer_path.clone()
+                member_uses: e.member_uses.clone()
+                member_fails: e.member_fails.clone()
+            })
+        }
+        let order: Vec<u64> = match init_order(entries, deps, .Some(w.expr)) {
+            .Ok(order) => order
+            .Err(cycle) => {
+                if !same_inner_layer(entries, cycle) {
+                    s.diags.push(cycle_diagnostic(s.program, entries, cycle))
+                }
+                let all: Vec<u64> = []
+                for i in 0..entries.len() {
+                    all.push(i)
+                }
+                all
+            }
+        }
+        // Only labels in the body's solved R are bound. A label left in a set the body cannot
+        // see (`f()` with `f`'s R a set parameter) is provided from outside, as the type says
+        // (spec 8.3).
+        let body_row = match s.expr_effects.get(w.body) {
+            .Some(r) => s.ctx.resolve_row(r)
+            .None => Row.empty()
+        }
+        // An item that opens a handler member of a label uses the label through its
+        // requirement in `deps`; an overridden one is not opened and uses nothing
+        // (`[effect.label]`, `[effect.with]`).
+        s.unused_label_providers(entries, deps, body_row)
+        let defaults: Vec<(Tag, u64)> = []
+        for d in w.defaults {
+            if !body_row.contains(.Tag(d.0.clone())) {
+                continue
+            }
+            for p in 0..order.len() {
+                if order[p] == d.1 {
+                    defaults.push((d.0.clone(), p))
+                    break
+                }
+            }
+        }
+        let binds: Vec<WithBind> = []
+        for i in order {
+            let supplier = s.resolve_supplier(entries[i].supplier)
+            let ty_args: Vec<Ty> = []
+            for t in entries[i].ty_args {
+                ty_args.push(s.ctx.resolve(t))
+            }
+            binds.push(WithBind {
+                effect: entries[i].effect.clone()
+                supplier
+                ty_args
+                args: entries[i].args
+                named: entries[i].named
+                origin: entries[i].origin
+                layer_path: entries[i].layer_path.clone()
+            })
+        }
+        let _ = s.with_handlers.insert(w.expr, WithInfo { binds, defaults, initialized: w.initialized.clone() })
+    }
+}
+
+/// `t` with its type arguments resolved (the Rust `t.map_args(|a| self.ctx.resolve(a))`).
+pub fn effects_resolve_tag(mut ctx: InferCtx, t: Tag) -> Tag {
+    let args: Vec<Ty> = []
+    for a in t.args {
+        args.push(ctx.resolve(a))
+    }
+    Tag { def: t.def, args }
+}
+
+/// `supplier` with the type arguments of the effect whose handler member it opens resolved:
+/// those of a provider with type parameters (`Store[T]`) are known only once sets are solved,
+/// after the item is inferred (`[effect.handler]`).
+pub fn BodyInfer.resolve_supplier(mut s: BodyInfer, supplier: Supplier) -> Supplier {
+    match supplier {
+        .Member { member, provider: .Effect(tag), item } => Supplier.Member { member, provider: .Effect(effects_resolve_tag(mut s.ctx, tag)), item }
+        _ => supplier.clone()
+    }
+}
+
+/// W4201 for label items of a `with` (`with L`, `L by P`, issue #255) whose effect neither
+/// the body nor another provider of the same `with` uses. Only when the body's R is fully
+/// known: a set with unknown contents (`f()` with `f`'s R a set parameter) may use it.
+pub fn BodyInfer.unused_label_providers(mut s: BodyInfer, entries: [Entry], deps: [Row], body: Row) {
+    for e in body.elems() {
+        if !(e is .Tag(_)) {
+            return
+        }
+    }
+    for i in 0..entries.len() {
+        let is_label_item = entries[i].supplier is .Effect(_) || s.sigs.label_base(entries[i].effect.def).is_some()
+        // A bound label item provides nothing by name, so the label never appears in the R of
+        // the body; it is used through its capability (`[effect.label]`).
+        if !is_label_item || entries[i].from_layer || !entries[i].named {
+            continue
+        }
+        let tag = RowElem.Tag(entries[i].effect.clone())
+        let used = body.contains(tag) || effects_used_by_other(entries, deps, i, tag)
+        if !used {
+            // `with L` provides the base from `L`; `L by P` provides `L`.
+            let label = match entries[i].supplier {
+                .Effect(t) if s.sigs.label_base(entries[i].effect.def).is_none() => t.def
+                _ => entries[i].effect.def
+            }
+            let span = entries[i].span
+            let name = s.program.def(label).name.clone()
+            s.diags.push(Diagnostic { span: .Some(span), kind: .UnusedLabelProvider { label: name } })
+        }
+    }
+}
+
+/// Whether the requirements of a provider of another effect than the `i`-th entry's have
+/// `tag`.
+pub fn effects_used_by_other(entries: [Entry], deps: [Row], i: u64, tag: RowElem) -> bool {
+    for j in 0..deps.len() {
+        if j != i && entries[j].effect != entries[i].effect && deps[j].contains(tag) {
+            return true
+        }
+    }
+    false
+}
+
+/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
+/// and capability-bound types, and the capabilities in the R of its function types. In R, the
+/// name of an effect is the effect.
+///
+/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
+/// caller can exclude `CapId::Quant` and `CapId::Skolem` while keeping real capabilities.
+/// Quantified sets in `f.uses` are bound by the function type itself and are not added.
+///
+/// The Rust recursion through `for_each_child` closures is a loop over `Ty.children()` (a
+/// closure cannot call the function it is written in, `friction/types.md`).
+pub fn caps_in(ty: Ty, in_fn_param: bool, mut out: Row, mut fn_param_out: Row) {
+    match ty {
+        .Cap(_, caps) | .Set(.Caps, caps) => {
+            let names = caps.names_as_effects()
+            if in_fn_param {
+                fn_param_out.append(names)
+            } else {
+                out.append(names)
+            }
+            for child in ty.children() {
+                caps_in(child, in_fn_param, mut out, mut fn_param_out)
+            }
+        }
+        .Fn(f) => {
+            for c in f.view().uses.caps() {
+                if !(c.id is .Quant(_)) {
+                    if in_fn_param {
+                        fn_param_out.insert(.Cap(c.clone()))
+                    } else {
+                        out.insert(.Cap(c.clone()))
+                    }
+                }
+            }
+            for p in f.view().params {
+                caps_in(p, true, mut out, mut fn_param_out)
+            }
+            caps_in(f.view().ret, in_fn_param, mut out, mut fn_param_out)
+            for child in effects_row_tys(f.view().fails) {
+                caps_in(child, in_fn_param, mut out, mut fn_param_out)
+            }
+            for child in effects_row_tys(f.view().uses) {
+                caps_in(child, in_fn_param, mut out, mut fn_param_out)
+            }
+        }
+        _ => for child in ty.children() {
+            caps_in(child, in_fn_param, mut out, mut fn_param_out)
+        }
+    }
+}
+
+/// The types inside the elements of `r`, in the order `Row.for_each_ty` visits them.
+pub fn effects_row_tys(r: Row) -> Vec<Ty> {
+    let out: Vec<Ty> = []
+    r.for_each_ty { t => out.push(t.clone()) }
+    out
+}

@@ -1,0 +1,198 @@
+/// The Rust derived `Debug` (`{:?}`) of the types the tests print: diagnostics, types, sets and
+/// the ids inside them. The Rust crate gets these from `#[derive(Debug)]`; there is no file of
+/// its own for them. `la_arena` ids print as `Idx::<DefData>(3)`, `TextRange` as `3..5`, a `Box`
+/// as what it holds.
+namespace emela.types
+
+/// `Name { a: x, b: y }`, the fields already rendered; `Name` alone without fields.
+pub fn debug_struct(name: str, fields: Vec<(str, str)>) -> str {
+    if fields.is_empty() {
+        return name.clone()
+    }
+    let out = name.clone()
+    out.push(" { ")
+    for i in 0..fields.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(fields[i].0)
+        out.push(": ")
+        out.push(fields[i].1)
+    }
+    out.push(" }")
+    out
+}
+
+/// `[a, b]`, the elements already rendered.
+pub fn debug_list(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(items[i])
+    }
+    out.push("]")
+    out
+}
+
+pub fn debug_strs(items: Vec<str>) -> str {
+    let shown: Vec<str> = []
+    for s in items {
+        shown.push(rsfmt.debug_str(s))
+    }
+    debug_list(shown)
+}
+
+pub fn debug_def(d: emela.resolve.hir.DefId) -> str {
+    "Idx::<DefData>(${d.index()})"
+}
+
+pub fn debug_expr(e: emela.resolve.hir.ExprId) -> str {
+    "Idx::<Expr>(${e.index()})"
+}
+
+pub fn debug_local(l: emela.resolve.hir.LocalId) -> str {
+    "Idx::<LocalData>(${l.index()})"
+}
+
+pub fn debug_span(s: emela.resolve.hir.Span) -> str {
+    "Span { module: Idx::<ModuleData>(${s.module.index()}), range: ${s.range.start}..${s.range.end} }"
+}
+
+pub fn Prim.debug(p: Prim) -> str {
+    match p {
+        .Unit => "Unit"
+        _ => p.name()
+    }
+}
+
+pub fn SetKind.debug(k: SetKind) -> str {
+    match k {
+        .Errors => "Errors"
+        .Effects => "Effects"
+        .Caps => "Caps"
+    }
+}
+
+pub fn TyVar.debug(v: TyVar) -> str {
+    "TyVar(${v.index()})"
+}
+
+pub fn RowVar.debug(v: RowVar) -> str {
+    "RowVar(${v.index()})"
+}
+
+pub fn TyConId.debug(id: TyConId) -> str {
+    "Idx::<TyConData>(${id.index()})"
+}
+
+priv fn debug_tys(tys: [Ty]) -> str {
+    let shown: Vec<str> = []
+    for t in tys {
+        shown.push(t.debug())
+    }
+    debug_list(shown)
+}
+
+pub fn Ty.debug(t: Ty) -> str {
+    match t {
+        .Prim(p) => "Prim(${p.debug()})"
+        .Never => "Never"
+        .Var(v) => "Var(${v.debug()})"
+        .Bound(i) => "Bound($i)"
+        .Fn(f) => "Fn(${f.view().debug()})"
+        .Tuple(elems) => "Tuple(${debug_tys(elems)})"
+        .List(elem) => "List(${elem.view().debug()})"
+        .Named(id, args) => "Named(${id.debug()}, ${debug_tys(args)})"
+        .Set(kind, row) => "Set(${kind.debug()}, ${row.debug()})"
+        .Cap(tags, caps) => {
+            let shown: Vec<str> = []
+            for tag in tags {
+                shown.push(tag.debug())
+            }
+            "Cap(${debug_list(shown)}, ${caps.debug()})"
+        }
+        .Error => "Error"
+    }
+}
+
+pub fn FnTy.debug(f: FnTy) -> str {
+    debug_struct("FnTy", [("params", debug_tys(f.params)), ("ret", f.ret.debug()), ("fails", f.fails.debug()), ("uses", f.uses.debug())])
+}
+
+pub fn Tag.debug(t: Tag) -> str {
+    debug_struct("Tag", [("def", debug_def(t.def)), ("args", debug_tys(t.args))])
+}
+
+pub fn CapId.debug(id: CapId) -> str {
+    match id {
+        .Item { with, item } => debug_struct("Item", [("with", debug_expr(with)), ("item", "$item")])
+        .Named { provider, effect } => debug_struct("Named", [("provider", debug_expr(provider)), ("effect", debug_def(effect))])
+        .SelfOf(def) => "SelfOf(${debug_def(def)})"
+        .Rigid { binder, index } => debug_struct("Rigid", [("binder", debug_expr(binder)), ("index", "$index")])
+        .Quant(i) => "Quant($i)"
+        .Skolem(i) => "Skolem($i)"
+    }
+}
+
+pub fn CapElem.debug(c: CapElem) -> str {
+    debug_struct("CapElem", [("id", c.id.debug()), ("name", rsfmt.debug_str(c.name)), ("tag", c.tag.debug())])
+}
+
+pub fn RowElem.debug(e: RowElem) -> str {
+    match e {
+        .Tag(t) => "Tag(${t.debug()})"
+        .Bound(i) => "Bound($i)"
+        .Of(ty) => "Of(${ty.debug()})"
+        .Var(v) => "Var(${v.debug()})"
+        .Cap(c) => "Cap(${c.debug()})"
+    }
+}
+
+pub fn Row.debug(r: Row) -> str {
+    let shown: Vec<str> = []
+    for e in r.elems() {
+        shown.push(e.debug())
+    }
+    debug_struct("Row", [("elems", debug_list(shown))])
+}
+
+pub fn TypeErrorKind.debug(k: TypeErrorKind) -> str {
+    match k {
+        .Mismatch { expected, actual } => debug_struct("Mismatch", [("expected", expected.debug()), ("actual", actual.debug())])
+        .InfiniteType { var, ty } => debug_struct("InfiniteType", [("var", var.debug()), ("ty", ty.debug())])
+    }
+}
+
+pub fn TypeError.debug(e: TypeError) -> str {
+    debug_struct("TypeError", [("expected", e.expected.debug()), ("actual", e.actual.debug()), ("kind", e.kind.debug())])
+}
+
+pub fn debug_opt_str(o: Option<str>) -> str {
+    match o {
+        .Some(v) => "Some(${rsfmt.debug_str(v)})"
+        .None => "None"
+    }
+}
+
+pub fn debug_opt_span(o: Option<emela.resolve.hir.Span>) -> str {
+    match o {
+        .Some(v) => "Some(${debug_span(v)})"
+        .None => "None"
+    }
+}
+
+priv fn debug_opt_layer_arg(o: Option<LayerArg>) -> str {
+    match o {
+        .Some(v) => "Some(${v.debug()})"
+        .None => "None"
+    }
+}
+
+priv fn debug_opt_bound(o: Option<BoundItem>) -> str {
+    match o {
+        .Some(v) => "Some(${v.debug()})"
+        .None => "None"
+    }
+}

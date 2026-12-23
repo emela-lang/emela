@@ -1,0 +1,10 @@
+/// Type inference, inference of `fails` and `uses`, trait resolution, match exhaustiveness and the
+/// capabilities that values hold.
+///
+/// Judgements have the form `Γ ⊢ e : T ! E ; R` (spec 9.1). T is inferred with Hindley-Milner;
+/// E and R are computed with set union and difference.
+///
+/// The whole crate is one namespace, `emela.types`, as the Rust crate re-exports its public
+/// items at its root. A free function whose Rust name is used by more than one module of the
+/// crate takes the module's name as a prefix (`check::export::check` is `export_check`).
+namespace emela.types

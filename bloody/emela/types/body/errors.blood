@@ -1,0 +1,2279 @@
+/// Inference of error sets E (spec chapter 7, 9.4).
+///
+/// After expression types are inferred, the HIR is walked again to compute each expression's E.
+/// A call's E is the callee function type's E, so this is easier once types are settled.
+///
+/// E is determined by the inclusion constraints collected during unification (when a function
+/// value is placed where a function type is expected) and the ones added here (a definition
+/// body's E ⊆ the declared E, a lambda body's E ⊆ the lambda type's E). Lower bounds are
+/// collected per set variable, the least solution is computed, and then every constraint is
+/// checked.
+///
+/// - If `sup` of a constraint `sub ⊆ sup` has a set variable, the elements of `sub` not in `sup`
+///   become lower bounds of the first set variable in `sup`, minus the tags of `sup` (passing a
+///   function to a parameter of type `fails Timeout | E` puts everything but Timeout into `E`,
+///   spec 7.4). The declared E and R of a local fn are the exception: the set variables in them
+///   are the sets of its parameters, which get only what the calls pass, so the constraint is
+///   only checked (`BodyInfer.is_declared_local_set`).
+/// - `escape` removes from the inner expression's E the tags whose values the arms fully catch.
+///   Set variables are replaced with fresh set variables whose solutions exclude those tags.
+///   Nothing is removed from set type parameters (sets with unknown contents) (spec 7.3).
+/// - In the type of a definition being generalized, a set variable in a negative position (the E
+///   of a function-typed parameter) with neither lower nor upper bounds is generalized into a set
+///   type parameter instead of becoming empty. Other set variables take the least solution.
+///   A negative-position set variable that does have a lower bound (`|g| { if c { g } else
+///   { f } }`) is not generalized, so the type is not the most general one (an approximation).
+///
+/// Constraints on effect sets R (`body/effects.blood`) go into the same table and are solved here
+/// together. E and R get separate set variables, so they never mix.
+namespace emela.types
+
+/// One lower bound of a set variable: the elements of `elem` minus the elements in `minus`.
+pub struct Lower {
+    pub elem: RowElem
+    /// Tags and capabilities.
+    pub minus: Vec<RowElem>
+    /// Also excludes quantified sets and skolems (`CapId.Quant`, `CapId.Skolem`), used for
+    /// capability sets inside a captured function type's parameters.
+    pub exclude_quant: bool
+    /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
+    pub span: Option<emela.resolve.hir.Span>
+}
+
+/// An `escape`, kept for the W3201 check after the error sets are solved.
+pub struct Escape {
+    /// The inner expression.
+    pub inner: emela.resolve.hir.ExprId
+    /// The arms above the first arm `_` that catch an error: pattern and tag.
+    pub caught: Vec<(emela.resolve.hir.PatId, emela.resolve.hir.DefId)>
+    /// The pattern of the first arm `_` without a guard.
+    pub wildcard: Option<emela.resolve.hir.PatId>
+}
+
+/// Computes the E of inferred definition bodies and adds constraints that they are contained
+/// in the declared E.
+pub fn BodyInfer.infer_errors(mut s: BodyInfer) {
+    let defs = s.defs.clone()
+    for def in defs {
+        s.current = .Some(def)
+        let is_fn = match s.program.item(def) {
+            .Some(.Fn(_)) | .Some(.TraitFn(_)) | .None => true
+            _ => false
+        }
+        let target: Option<(emela.resolve.hir.ExprId, Row)> = .None
+        if is_fn {
+            let .Some(parts) = fn_parts(s.program, def) else {
+                continue
+            }
+            let .Some(body) = parts.body else {
+                continue
+            }
+            let .Some(ty) = s.def_ty(def) else {
+                continue
+            }
+            let resolved = s.ctx.shallow_resolve(ty)
+            let .Fn(f) = resolved else {
+                continue
+            }
+            target = .Some((body, f.view().fails.clone()))
+        } else {
+            match s.program.item(def) {
+                // A const's value cannot fail (spec 5.6).
+                .Some(.Const(item)) => target = .Some((item.value, Row.empty()))
+                // A handler operation body's E must not exceed the operation's declared E
+                // (spec 8.1).
+                .Some(.Handler(_)) => {
+                    s.errors_handler(def)
+                    continue
+                }
+                // The arguments of a layer's items cannot fail (`[effect.layer]`).
+                .Some(.Layer(item)) => {
+                    let members = item.members.clone()
+                    s.errors_layer(def, members)
+                    continue
+                }
+                _ => continue
+            }
+        }
+        let .Some((body, declared)) = target else {
+            continue
+        }
+        let row = s.expr_row(body)
+        s.ctx.add_subset(row, declared, .Body(def))
+    }
+}
+
+/// The handler arm of `BodyInfer.infer_errors`: the E of the operation bodies, of init and of
+/// release.
+pub fn BodyInfer.errors_handler(mut s: BodyInfer, def: emela.resolve.hir.DefId) {
+    let bodies: Vec<(u64, emela.resolve.hir.ExprId, Row)> = []
+    for b in s.handler_bodies {
+        if b.handler == def {
+            bodies.push((b.index, b.body, b.fails.clone()))
+        }
+    }
+    for b in move bodies {
+        let row = s.expr_row(b.1)
+        s.ctx.add_subset(row, b.2, .HandlerOp { handler: def, index: b.0 })
+    }
+    // init's E goes into the E of `with` (spec 9.4); release's E is empty (spec 8.4).
+    let parts: Vec<(emela.resolve.hir.ExprId, bool)> = []
+    for p in s.handler_parts {
+        if p.handler == def {
+            parts.push((p.body, p.release))
+        }
+    }
+    for p in parts {
+        let row = s.expr_row(p.0)
+        if p.1 {
+            s.ctx.add_subset(row, Row.empty(), .Release(def))
+        } else {
+            // The init of an inner handler fails as its handler member declares
+            // (`[effect.decl]`).
+            if s.inner_init_fails(def) is .Some(f) {
+                s.ctx.add_subset(row.clone(), f, .MemberInit(def))
+            }
+            let fails = s.handler_init_fails(def)
+            s.ctx.add_subset(row, fails, .HandlerPart)
+        }
+    }
+}
+
+/// The layer arm of `BodyInfer.infer_errors`: the arguments of the layer's items cannot fail.
+pub fn BodyInfer.errors_layer(mut s: BodyInfer, def: emela.resolve.hir.DefId, members: [emela.resolve.hir.LayerMember]) {
+    for member in 0..members.len() {
+        let .Some(args) = members[member].args else {
+            continue
+        }
+        for arg in args.args {
+            let row = s.expr_row(arg.value)
+            s.ctx.add_subset(row, Row.empty(), .LayerArg { layer: def, member, arg: arg.value })
+        }
+    }
+}
+
+/// The declared type, or the monomorphic type within the group.
+pub fn BodyInfer.def_ty(s: BodyInfer, def: emela.resolve.hir.DefId) -> Option<Ty> {
+    match s.sigs.get(def) {
+        .Some(sig) => .Some(sig.scheme.ty.clone())
+        .None => match s.pending_ty(def) {
+            .Some((ty, _)) => .Some(ty)
+            .None => .None
+        }
+    }
+}
+
+/// The definition's type parameters (the names of `Bound(i)`).
+pub fn BodyInfer.def_params(s: BodyInfer, def: emela.resolve.hir.DefId) -> Vec<TyParam> {
+    // The type parameters of a handler, with their bounds (`[effect.handler]`); those of its
+    // outer handler for an inner handler.
+    if s.program.def(def).kind is .Handler {
+        return match s.ty_table.con(def) {
+            .Some(id) => s.ty_table.cons.data(id).params.clone()
+            .None => []
+        }
+    }
+    match s.sigs.get(def) {
+        .Some(sig) => sig.scheme.params.clone()
+        .None => match s.pending_ty(def) {
+            .Some((_, params)) => params
+            .None => []
+        }
+    }
+}
+
+/// Sub-expressions' E flows into the parent (spec 9.4). Records the computed E per
+/// expression.
+pub fn BodyInfer.expr_row(mut s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Row {
+    let span = s.program.expr(expr).span
+    let row = match s.program.expr(expr).kind {
+        .Missing | .Lit(_) | .Path(_) | .Unit | .Use { .. } => Row.empty()
+        .Interpolated(parts) => {
+            let parts = parts.clone()
+            let row = Row.empty()
+            for part in parts {
+                if part is .Interp(e) {
+                    row.append(s.expr_row(e))
+                }
+            }
+            row
+        }
+        .Field { base, .. } => s.expr_row(base)
+        .Call { callee, args } => {
+            let args = args.clone()
+            s.errors_call_row(callee, args, span)
+        }
+        .Unary { operand, .. } => s.expr_row(operand)
+        .Binary { op, lhs, rhs } => {
+            if op is .Pipe {
+                s.errors_pipe_row(lhs, rhs, span)
+            } else {
+                let l = s.expr_row(lhs)
+                let r = s.expr_row(rhs)
+                l.union(r)
+            }
+        }
+        .Tuple(elems) => {
+            let elems = elems.clone()
+            s.rows_of(elems)
+        }
+        .List { elems, rest } => {
+            let elems = elems.clone()
+            let row = s.rows_of(elems)
+            if rest is .Some(r) {
+                row.append(s.expr_row(r))
+            }
+            row
+        }
+        .Block(block) => {
+            let block = block.clone()
+            s.block_row(block)
+        }
+        .If { cond, then_branch, else_branch } => {
+            let row = s.expr_row(cond)
+            row.append(s.expr_row(then_branch))
+            if else_branch is .Some(e) {
+                row.append(s.expr_row(e))
+            }
+            row
+        }
+        .Match { scrutinee, arms } => {
+            let arms = arms.clone()
+            let row = s.expr_row(scrutinee)
+            row.append(s.errors_arms_row(arms))
+            row
+        }
+        .Escape { expr: inner, arms } => {
+            let arms = arms.clone()
+            s.errors_escape_row(inner, arms)
+        }
+        // `e!` fails as `e` does, and with the absence it diverts (`[type.rules]`).
+        .Divert(inner) => {
+            let row = s.expr_row(inner)
+            row.append(s.divert_row(inner))
+            row
+        }
+        // `e?` and `e?T?` stand for an escape around `e` that catches one error
+        // (`[error.escape]`). `e?` removes `Option.Missing`.
+        .Rejoin { expr: inner, error } => {
+            let inner_row = s.expr_row(inner)
+            let tags: Vec<emela.resolve.hir.DefId> = []
+            match error {
+                .Some((.Def(t), error_span)) => {
+                    s.named_rejoins.push((inner, error_span, t))
+                    tags.push(t)
+                }
+                // A name that is not an error (E2106): treat everything as caught so that
+                // errors do not cascade.
+                .Some(_) => return s.record_row(expr, Row.empty())
+                .None => if s.program.option_missing() is .Some(missing) {
+                    tags.push(missing)
+                }
+            }
+            s.without_tags(inner_row, tags)
+        }
+        .Fail(inner) => {
+            let row = s.expr_row(inner)
+            let ty = match s.exprs.get(inner) {
+                .Some(t) => t
+                .None => Ty.Error
+            }
+            let ty = s.ctx.resolve(ty)
+            if s.is_error_ty(ty) {
+                row.insert(.Of(ty))
+            } else {
+                let inner_span = s.program.expr(inner).span
+                s.diags.push(Diagnostic { span: .Some(inner_span), kind: .NotAnError { found: ty } })
+            }
+            row
+        }
+        .Assert(e) => s.expr_row(e)
+        .Update { ctor, fields, base } => {
+            let fields = fields.clone()
+            let row = s.expr_row(ctor)
+            for field in fields {
+                row.append(s.expr_row(field.value))
+            }
+            row.append(s.expr_row(base))
+            row
+        }
+        .With { handlers, body } => {
+            let handlers = handlers.clone()
+            s.errors_with_row(expr, handlers, body)
+        }
+        // The body's E is enclosed in the lambda type's E; it surfaces when the lambda is
+        // called (spec 9.4).
+        .Lambda { body, .. } => {
+            let body_row = s.expr_row(body)
+            let rows = s.lambda_rows.get(expr)
+            if rows is .Some((v, _)) {
+                s.ctx.add_subset(body_row, Row.var(v), .Lambda)
+            }
+            Row.empty()
+        }
+    }
+    s.record_row(expr, row)
+}
+
+/// The E of a call `callee(args)` at `span`: the callee's, the arguments', and the callee
+/// function type's (`BodyInfer.callee_fails`).
+pub fn BodyInfer.errors_call_row(mut s: BodyInfer, callee: emela.resolve.hir.ExprId, args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Row {
+    let row = s.expr_row(callee)
+    for arg in args {
+        row.append(s.expr_row(arg.value))
+    }
+    row.append(s.callee_fails(callee, span))
+    row
+}
+
+/// `x |> f(a)` is `f(x, a)`. The right side's call expression records E without the left
+/// side's.
+pub fn BodyInfer.errors_pipe_row(mut s: BodyInfer, lhs: emela.resolve.hir.ExprId, rhs: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Row {
+    let row = s.expr_row(lhs)
+    let rhs_row = match s.program.expr(rhs).kind {
+        .Call { callee, args } => {
+            let args = args.clone()
+            let r = s.errors_call_row(callee, args, span)
+            let _ = s.expr_rows.insert(rhs, r.clone())
+            r
+        }
+        _ => {
+            let r = s.expr_row(rhs)
+            r.append(s.callee_fails(rhs, span))
+            r
+        }
+    }
+    row.extend(rhs_row)
+    row
+}
+
+/// The E of the guards and bodies of `arms`, in order.
+pub fn BodyInfer.errors_arms_row(mut s: BodyInfer, arms: [emela.resolve.hir.Arm]) -> Row {
+    let row = Row.empty()
+    for arm in arms {
+        if arm.guard is .Some(guard) {
+            row.append(s.expr_row(guard))
+        }
+        row.append(s.expr_row(arm.body))
+    }
+    row
+}
+
+/// The E of `inner escape { arms }` (`[error.escape]`).
+pub fn BodyInfer.errors_escape_row(mut s: BodyInfer, inner: emela.resolve.hir.ExprId, arms: [emela.resolve.hir.Arm]) -> Row {
+    let inner_row = s.expr_row(inner)
+    // The first arm `_` without a guard handles every error that reaches it, so the arms below
+    // it never run (`[error.escape]`).
+    let wildcard: Option<u64> = .None
+    for i in 0..arms.len() {
+        if arms[i].guard.is_none() && s.program.pat(arms[i].pat).kind is .Wild {
+            wildcard = .Some(i)
+            break
+        }
+    }
+    let reachable_end = wildcard ?? arms.len()
+    let reachable: Vec<emela.resolve.hir.Arm> = []
+    for i in 0..reachable_end {
+        reachable.push(arms[i])
+    }
+    let caught: Vec<(emela.resolve.hir.PatId, emela.resolve.hir.DefId)> = []
+    for arm in reachable {
+        if s.program.pat(arm.pat).kind is .Ctor { res: .Def(def), .. } && s.program.def(def).kind is .Error {
+            caught.push((arm.pat, def))
+        }
+    }
+    // Only errors whose values the arms fully catch are removed from E (spec 7.3). Errors
+    // caught only partially (`NotFound(id: 1)`, guarded arms) stay in E, and unmatched values
+    // propagate.
+    let tags = s.escaped_tags(reachable, caught)
+    // The fields of an error caught by its constructor record the capabilities its tag records
+    // (`[type.rules]`): the tag in E is compared with that of the pattern, whose sets take those
+    // of the tag.
+    for c in caught {
+        let pat_ty = s.pats.get(c.0)
+        if pat_ty is .Some(.Named(_, args)) && !args.is_empty() {
+            let rest = Row.var(s.ctx.new_row_var())
+            let sup = Row.of_tag(Tag.with_args(c.1, args.clone()))
+            sup.extend(rest)
+            s.ctx.add_subset(inner_row.clone(), sup, .Lambda)
+        }
+    }
+    // If some arm is a variable or a guarded `_` (E3203), treat everything as caught so errors
+    // do not cascade.
+    let broken = false
+    for arm in arms {
+        let arm_broken = match s.program.pat(arm.pat).kind {
+            .Ctor { .. } | .Missing => false
+            .Wild => arm.guard.is_some()
+            _ => true
+        }
+        if arm_broken {
+            broken = true
+        }
+    }
+    // An arm `_` removes every tag and every set variable, opaque or not: the E of the escape is
+    // the E of its arms alone (`[type.rules]`).
+    let kept = if broken || wildcard.is_some() { Row.empty() } else { inner_row }
+    let row = s.without_tags(kept, tags)
+    row.append(s.errors_arms_row(arms))
+    let wildcard_pat: Option<emela.resolve.hir.PatId> = match wildcard {
+        .Some(i) => .Some(arms[i].pat)
+        .None => .None
+    }
+    s.escapes.push(Escape { inner, caught, wildcard: wildcard_pat })
+    row
+}
+
+/// The E of `with` is the body's E plus the init E of the listed handlers and the E of the
+/// arguments of their inits (spec 9.4). The arguments of a handler a later item overrides are not
+/// evaluated (`[effect.with]`).
+pub fn BodyInfer.errors_with_row(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, handlers: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId) -> Row {
+    let insts = s.item_insts(expr, handlers)
+    let entries = with_entries(s.program, s.sigs, s.ty_table, handlers, insts)
+    let row = Row.empty()
+    let evaluated: Vec<bool> = []
+    for i in 0..handlers.len() {
+        evaluated.push(item_evaluated(s.program, entries, handlers, insts, i))
+    }
+    for i in 0..handlers.len() {
+        let initialized = evaluated[i]
+        for arg in item_args(handlers[i]) {
+            let arg_row = s.expr_row(arg)
+            if initialized {
+                row.extend(arg_row)
+            }
+        }
+    }
+    row.append(s.expr_row(body))
+    for entry in entries {
+        if entry.handler() is .Some(h) {
+            // The tasks of a built-in handler fail the `with` (`[task.group]`).
+            if s.builtin_handler_sets(h, entry.ty_args, .Errors) is .Some(fails) {
+                row.extend(fails)
+                continue
+            }
+            // An error of init can record a capability init receives: it is the argument's
+            // capability at the item, as in requires(H).
+            let fails = s.handler_init_fails(h)
+            let rows = s.item_cap_rows(expr, entry)
+            let fails = s.instantiate_facts(fails, entry.ty_args, rows, .Errors)
+            row.extend(fails)
+        }
+        if entry.member_fails is .Some(fails) {
+            row.extend(fails)
+        }
+    }
+    // Opening a handler member fails as its init may (`[type.rules]`), unless a later item
+    // overrides the item and it is not opened (`[effect.with]`).
+    let members: Vec<(u64, FnTy)> = match s.with_members.get(expr) {
+        .Some(m) => m
+        .None => []
+    }
+    for m in members {
+        if evaluated[m.0] {
+            row.extend(m.1.fails)
+        }
+    }
+    row
+}
+
+/// Records the E of `expr` (`BodyInfer.expr_row`).
+pub fn BodyInfer.record_row(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, move row: Row) -> Row {
+    let _ = s.expr_rows.insert(expr, row.clone())
+    row
+}
+
+/// `row` without the tags `tags`, as an `escape` that fully catches them leaves it
+/// (`[error.escape]`). A set variable is replaced with one whose solution excludes them.
+/// Nothing is removed from set type parameters or error type parameters (spec 7.3).
+pub fn BodyInfer.without_tags(mut s: BodyInfer, row: Row, tags: [emela.resolve.hir.DefId]) -> Row {
+    let out = Row.empty()
+    let resolved = s.ctx.resolve_row(row)
+    for e in resolved.elems() {
+        match e {
+            .Tag(t) => if !errors_has_def(tags, t.def) {
+                out.insert(e.clone())
+            }
+            .Var(v) => {
+                if tags.is_empty() {
+                    out.insert(e.clone())
+                } else {
+                    let d = s.ctx.new_row_var()
+                    let minus: Vec<RowElem> = []
+                    for t in tags {
+                        minus.push(.Tag(Tag.new(t)))
+                    }
+                    s.row_diffs.push(RowDiff { dst: d, src: v, minus, exclude_quant: false })
+                    out.insert(.Var(d))
+                }
+            }
+            _ => out.insert(e.clone())
+        }
+    }
+    out
+}
+
+/// Whether `def` is among `defs` (a slice has no `contains`).
+priv fn errors_has_def(defs: [emela.resolve.hir.DefId], def: emela.resolve.hir.DefId) -> bool {
+    for d in defs {
+        if d == def {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `e` is among `elems`, compared as values (the Rust `<[RowElem]>::contains`).
+priv fn errors_has_elem(elems: [RowElem], e: RowElem) -> bool {
+    for x in elems {
+        if x == e {
+            return true
+        }
+    }
+    false
+}
+
+pub fn BodyInfer.rows_of(mut s: BodyInfer, exprs: [emela.resolve.hir.ExprId]) -> Row {
+    let row = Row.empty()
+    for e in exprs {
+        row.append(s.expr_row(e))
+    }
+    row
+}
+
+pub fn BodyInfer.block_row(mut s: BodyInfer, block: emela.resolve.hir.Block) -> Row {
+    let row = Row.empty()
+    for stmt in block.stmts {
+        match stmt {
+            .Let { value, .. } => row.append(s.expr_row(value))
+            .LocalFn(f) => s.local_fn_errors(f.local)
+            .Expr(e) => row.append(s.expr_row(e))
+        }
+    }
+    if block.tail is .Some(tail) {
+        row.append(s.expr_row(tail))
+    }
+    row
+}
+
+/// The E of the body of a local fn is enclosed in its type's E; it surfaces where the local
+/// fn is called, and the declaration has none (`[fn.local]`).
+pub fn BodyInfer.local_fn_errors(mut s: BodyInfer, local: emela.resolve.hir.LocalId) {
+    let (body, fails) = match s.local_fns.get_view(local) {
+        .Some(info) => (info.body, info.fails.clone())
+        .None => return
+    }
+    let row = s.expr_row(body)
+    s.ctx.add_subset(row, fails, .LocalFn(local))
+}
+
+/// Errors of the body of a local fn not contained in its declared E (E3201), reported as
+/// for a top-level fn.
+pub fn BodyInfer.report_local_fn_errors(mut s: BodyInfer, local: emela.resolve.hir.LocalId, missing: [RowElem]) {
+    let (body, written) = match s.local_fns.get_view(local) {
+        .Some(info) => {
+            if !info.fails_declared {
+                return
+            }
+            (info.body, info.fails_written)
+        }
+        .None => return
+    }
+    s.push_unhandled(body, written, .None, missing)
+}
+
+/// Effects of the body of a local fn not contained in its `uses` clause (E4301).
+pub fn BodyInfer.report_local_fn_effects(mut s: BodyInfer, local: emela.resolve.hir.LocalId, missing: [RowElem]) {
+    let body = match s.local_fns.get_view(local) {
+        .Some(info) => {
+            if !info.uses_written {
+                return
+            }
+            info.body
+        }
+        .None => return
+    }
+    let params: Vec<TyParam> = match s.local_owner.get(local) {
+        .Some(def) => s.def_params(def)
+        .None => []
+    }
+    s.push_unhandled_effects(body, params, missing, .Declared)
+}
+
+/// The callee function type's E. If a single-error type parameter is instantiated with a
+/// non-error type, pushes E3202 at `span` (the call expression).
+pub fn BodyInfer.callee_fails(mut s: BodyInfer, callee: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Row {
+    let ty = match s.exprs.get(callee) {
+        .Some(t) => t
+        .None => Ty.Error
+    }
+    let resolved = s.ctx.shallow_resolve(ty)
+    let .Fn(f) = resolved else {
+        return Row.empty()
+    }
+    let row = Row.empty()
+    for e in f.view().fails.elems() {
+        if e is .Of(of) {
+            let of = s.ctx.resolve(of)
+            if !s.is_error_ty(of) {
+                s.diags.push(Diagnostic { span: .Some(span), kind: .NotAnError { found: of } })
+                continue
+            }
+        }
+        row.insert(e.clone())
+    }
+    row
+}
+
+/// Whether the type can be used as an error type: a named error type, a type parameter, or a
+/// type variable not yet determined. `Never` and `Ty::Error` are accepted (adding nothing to
+/// E) so errors do not cascade.
+pub fn BodyInfer.is_error_ty(s: BodyInfer, ty: Ty) -> bool {
+    match ty {
+        .Named(con, _) => s.ctx.error_tag(con).is_some()
+        .Bound(_) | .Var(_) | .Never | .Error => true
+        _ => false
+    }
+}
+
+/// Tags are matched including type arguments; if those are not determined yet, unification is
+/// tried (spec 8.1, `InferCtx::same_tag`). A capability is contained only in a set that has
+/// the same capability: it is not widened to its effect (`[effect.use]`). The name of an
+/// effect inside its provider (`CapId.Named`) is contained in a set that has the name of
+/// the effect: it is the same name, seen from inside the provider. Whether it leaves its
+/// provider is checked separately (`[effect.escape]`).
+pub fn BodyInfer.contains_elem(mut s: BodyInfer, kind: SetKind, row: Row, e: RowElem) -> bool {
+    match e {
+        .Tag(t) => {
+            // In a capability set the name of an effect is the effect, whatever its type
+            // arguments (`[type.rules]`).
+            if kind == .Caps {
+                for r in row.elems() {
+                    match r {
+                        .Tag(rt) => if rt.def == t.def {
+                            return true
+                        }
+                        .Cap(c) => if c.id is .Named { .. } && c.tag.def == t.def {
+                            return true
+                        }
+                        _ => {}
+                    }
+                }
+                return false
+            }
+            if s.ctx.row_has_tag(row, t) {
+                return true
+            }
+            for c in row.caps() {
+                if c.id is .Named { .. } && c.tag.def == t.def && s.ctx.same_tag(c.tag, t) {
+                    return true
+                }
+            }
+            false
+        }
+        .Cap(c) => {
+            if !(c.id is .Named { .. }) {
+                return row.contains(e)
+            }
+            if row.contains(e) {
+                return true
+            }
+            if kind == .Caps {
+                return row.has_tag_def(c.tag.def)
+            }
+            s.ctx.row_has_tag(row, c.tag)
+        }
+        _ => row.contains(e)
+    }
+}
+
+/// Whether `minus` removes the element `a` of a lower bound (`Lower`).
+pub fn BodyInfer.removed(mut s: BodyInfer, a: RowElem, minus: [RowElem]) -> bool {
+    match a {
+        .Tag(t) => {
+            for m in minus {
+                if m is .Tag(mt) && s.ctx.same_tag(mt, t) {
+                    return true
+                }
+            }
+            false
+        }
+        .Cap(c) => {
+            for m in minus {
+                match m {
+                    .Cap(mc) => if mc.same(c) {
+                        return true
+                    }
+                    .Tag(mt) => if c.id is .Named { .. } && s.ctx.same_tag(mt, c.tag) {
+                        return true
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        // The set of a field of a handler, removed at the end of its operation body or release
+        // (`end_self`).
+        .Bound(_) => errors_has_elem(minus, a)
+        _ => false
+    }
+}
+
+/// Solves the inclusion constraints and pushes diagnostics for unsatisfied ones. Later
+/// `resolve` calls use the solution.
+///
+/// Constraints added while solving are kept, not dropped: for tags with set type arguments
+/// they are the whole point of the comparison. While solving, a constraint already recorded
+/// is not added again, so the rounds end.
+pub fn BodyInfer.solve_errors(mut s: BodyInfer) {
+    // Comparing tags with set type arguments (`TaskGroup[E, R]`, spec 11.2) and placing the
+    // solved E and R of the group's definitions at their references
+    // (`BodyInfer.place_instance_sets`) add constraints while solving, so solve again until no
+    // new constraint appears.
+    s.ctx.start_solving()
+    let row_diffs = std.mem.replace(mut s.row_diffs, [])
+    loop {
+        let count = s.ctx.subset_count()
+        s.solve_round(row_diffs)
+        s.place_instance_sets()
+        if s.ctx.subset_count() == count {
+            break
+        }
+    }
+    let subsets = s.ctx.finish_solving()
+    s.check_subsets(subsets)
+}
+
+/// Adds, for each reference from another definition of the group to a definition whose E or
+/// R is inferred, that the solved E (R) with the reference's type and set arguments placed is
+/// contained in the E (R) of the reference's type (`InstanceSet`).
+///
+/// The solution can name the referenced definition's type parameters and invisible sets
+/// (`Bound(i)`), which mean nothing in the referring definition, so it is placed with the
+/// arguments rather than included as is. Each round's solution only grows, so the rounds end.
+pub fn BodyInfer.place_instance_sets(mut s: BodyInfer) {
+    let sets = s.instance_sets.clone()
+    for set in sets {
+        let solved = s.ctx.resolve_row(set.inferred)
+        let placed = substitute_row(solved, set.args, set.rows)
+        s.ctx.add_subset_of(set.kind, placed, Row.var(set.instance), .Instance)
+    }
+}
+
+/// The solution being computed by `BodyInfer.solve_round` (the Rust `FxHashMap<RowVar, Row>`
+/// `solution`), with the set variables in the order they entered it. That order is the order in
+/// which the Rust map inserted them, so `ErrorsSolution.into_fx` rebuilds the same
+/// [[fxmap.FxMap]], whose iteration order reaches the diagnostics (`BodyInfer.check_leaks`).
+priv struct ErrorsSolution {
+    priv index: Map<RowVar, u64>
+    priv vars: Vec<RowVar>
+    priv rows: Vec<Row>
+}
+
+priv fn ErrorsSolution.new() -> ErrorsSolution {
+    ErrorsSolution { index: Map.new(), vars: [], rows: [] }
+}
+
+/// A copy of the solution of `v` so far (empty if it has none).
+priv fn ErrorsSolution.row(sol: ErrorsSolution, v: RowVar) -> Row {
+    match sol.index.lookup(v) {
+        .Some(i) => sol.rows[i].clone()
+        .None => Row.empty()
+    }
+}
+
+/// Whether the solution of `v` has `elem`.
+priv fn ErrorsSolution.has(sol: ErrorsSolution, v: RowVar, elem: RowElem) -> bool {
+    match sol.index.lookup(v) {
+        .Some(i) => sol.rows[i].contains(elem)
+        .None => false
+    }
+}
+
+/// Adds `elem` to the solution of `v`, which enters the solution if it had none (the Rust
+/// `solution.entry(v).or_default().insert(elem)`).
+priv fn ErrorsSolution.add(mut sol: ErrorsSolution, v: RowVar, move elem: RowElem) {
+    match sol.index.lookup(v) {
+        .Some(i) => sol.rows[i].insert(elem)
+        .None => {
+            sol.index.insert(v, sol.rows.len())
+            sol.vars.push(v)
+            sol.rows.push(Row.one(elem))
+        }
+    }
+}
+
+/// Sets the solution of `v`, which has none yet, to `row`.
+priv fn ErrorsSolution.set(mut sol: ErrorsSolution, v: RowVar, move row: Row) {
+    sol.index.insert(v, sol.rows.len())
+    sol.vars.push(v)
+    sol.rows.push(row)
+}
+
+/// The solution as the Rust map holds it: the same keys inserted in the same order, so the
+/// buckets and the iteration order are the same.
+priv fn ErrorsSolution.into_fx(move sol: ErrorsSolution) -> fxmap.FxMap<RowVar, Row> {
+    let out: fxmap.FxMap<RowVar, Row> = fxmap.FxMap.new()
+    let i: u64 = 0
+    for row in move sol.rows {
+        let _ = out.insert(sol.vars[i], row)
+        i += 1
+    }
+    out
+}
+
+/// The span of the first entry of the tag `t` into the set variable `v`, in `spans` (the Rust
+/// `tag_spans: FxHashMap<(RowVar, Tag), Span>`, only looked up).
+priv fn errors_tag_span(spans: [(RowVar, Tag, emela.resolve.hir.Span)], v: RowVar, t: Tag) -> Option<emela.resolve.hir.Span> {
+    for e in spans {
+        if e.0 == v && e.1 == t {
+            return .Some(e.2)
+        }
+    }
+    .None
+}
+
+/// Sets the span of `(v, t)` in `spans` (the Rust `tag_spans.insert`).
+priv fn errors_set_tag_span(mut spans: Vec<(RowVar, Tag, emela.resolve.hir.Span)>, v: RowVar, t: Tag, span: emela.resolve.hir.Span) {
+    for e in mut spans {
+        if e.0 == v && e.1 == t {
+            e.2 = span
+            return
+        }
+    }
+    spans.push((v, t.clone(), span))
+}
+
+/// Whether the tag records capabilities in a set type argument (`[type.rules]`).
+priv fn errors_records_caps(t: Tag) -> bool {
+    for a in t.args {
+        if a is .Set(.Caps, _) {
+            return true
+        }
+    }
+    false
+}
+
+/// Computes the least solution of the constraints collected so far. Also records where each
+/// capability first entered each set variable (`BodyInfer.cap_provenance`).
+pub fn BodyInfer.solve_round(mut s: BodyInfer, row_diffs: [RowDiff]) {
+    // Start from the set variables, not from the previous round's solution.
+    let subsets = s.ctx.start_round()
+
+    // Lower bounds of set variables. Only looked up (the set variables are visited in the
+    // order they were made), so a `Map`.
+    let lowers: Map<RowVar, Vec<Lower>> = Map.new()
+    for diff in row_diffs {
+        lowers.push_entry(diff.dst, Lower { elem: .Var(diff.src), minus: diff.minus.clone(), exclude_quant: diff.exclude_quant, span: .None })
+    }
+    // Set variables with an upper bound (contained in a set without set variables, or in a
+    // declared set of a local fn that does not hold them). Not generalized.
+    let upper: Set<RowVar> = Set.new()
+    for c in subsets {
+        let sub = s.ctx.resolve_row(c.sub)
+        let sup = s.ctx.resolve_row(c.sup)
+        let declared = s.is_declared_local_set(c)
+        let first: Option<RowVar> = if declared { .None } else { sup.vars().get_cloned(0) }
+        match first {
+            .Some(v) => {
+                let minus: Vec<RowElem> = []
+                for e in sup.elems() {
+                    if e.effect_tag().is_some() {
+                        minus.push(e.clone())
+                    }
+                }
+                let span: Option<emela.resolve.hir.Span> = match c.origin {
+                    .Coerce { span, .. } => span
+                    _ => .None
+                }
+                for e in sub.elems() {
+                    if !s.contains_elem(c.kind, sup, e) {
+                        lowers.push_entry(v, Lower { elem: e.clone(), minus: minus.clone(), exclude_quant: false, span })
+                    }
+                }
+            }
+            .None => {
+                // A declared set of a local fn holds the sets of its parameters, which the body
+                // uses through them: they are not bounded by it.
+                for v in sub.vars() {
+                    if !sup.contains(.Var(v)) {
+                        let _ = upper.insert(v)
+                    }
+                }
+                // A tag with set type arguments is contained when its sets are contained in
+                // those of the other tag (`InferCtx::same_tag`). Comparing them adds those
+                // constraints; add them here too, so that they are solved and checked like the
+                // others, also when this set has no set variable.
+                let nested = false
+                for e in sub.elems() {
+                    if e.effect_tag() is .Some(t) {
+                        for a in t.args {
+                            if a is .Set(_, _) {
+                                nested = true
+                            }
+                        }
+                    }
+                }
+                if nested {
+                    let saved = s.ctx.origin()
+                    let at: (Option<emela.resolve.hir.Span>, Option<emela.resolve.hir.DefId>) = match c.origin {
+                        .Coerce { span, def, .. } => (span, def)
+                        _ => (s.origin_span(c.origin), .None)
+                    }
+                    s.ctx.set_origin(at.0, at.1)
+                    for e in sub.elems() {
+                        let _ = s.contains_elem(c.kind, sup, e)
+                    }
+                    s.ctx.set_origin(saved.0, saved.1)
+                }
+            }
+        }
+    }
+
+    // Set variables to generalize.
+    let negative: Vec<RowVar> = []
+    let pending_tys: Vec<Ty> = []
+    for p in s.pending {
+        pending_tys.push(p.1.clone())
+    }
+    for ty in pending_tys {
+        s.negative_row_vars(ty, true, mut negative)
+    }
+    let solution = ErrorsSolution.new()
+    for v in negative {
+        if !lowers.contains(v) && !upper.contains(v) {
+            solution.set(v, Row.var(v))
+        }
+    }
+
+    // Where each tag that records capabilities first entered each set variable, and the order in
+    // which they entered. A tag that entered without a position is not recorded, so that it does
+    // not hide the position of a later tag that records the same capability.
+    let tag_spans: Vec<(RowVar, Tag, emela.resolve.hir.Span)> = []
+    let tag_order: Vec<(RowVar, Tag, emela.resolve.hir.Span)> = []
+    // The least solution: widen the union of lower bounds until nothing changes. The set
+    // variables are visited in the order they were made, not in the order of the hash map: where
+    // an element first enters a set variable is where E4405 is reported.
+    let order: Vec<RowVar> = []
+    for v in lowers.keys_view() {
+        order.push(v)
+    }
+    order.sort()
+    loop {
+        let changed = false
+        for v in order {
+            let .Some(entries) = lowers.get_view(v) else {
+                continue
+            }
+            for lower in entries.view_of() {
+                let from: Option<RowVar> = .None
+                let atoms = match lower.elem {
+                    .Var(w) => {
+                        from = .Some(w)
+                        solution.row(w)
+                    }
+                    _ => s.ctx.resolve_row(Row.one(lower.elem.clone()))
+                }
+                for a in atoms.elems() {
+                    if lower.exclude_quant && a is .Cap(c) && c.id is .Quant(_) | .Skolem(_) {
+                        continue
+                    }
+                    if s.removed(a, lower.minus) {
+                        continue
+                    }
+                    if solution.has(v, a) {
+                        continue
+                    }
+                    solution.add(v, a.clone())
+                    changed = true
+                    match a {
+                        .Cap(c) => {
+                            let span: Option<emela.resolve.hir.Span> = match lower.span {
+                                .Some(sp) => .Some(sp)
+                                .None => match from {
+                                    .Some(w) => match s.cap_provenance.lookup((w, c.id)) {
+                                        .Some(p) => p
+                                        .None => .None
+                                    }
+                                    .None => .None
+                                }
+                            }
+                            if !s.cap_provenance.contains((v, c.id)) {
+                                s.cap_provenance.insert((v, c.id), span)
+                            }
+                        }
+                        .Tag(t) => if errors_records_caps(t) {
+                            let span: Option<emela.resolve.hir.Span> = match lower.span {
+                                .Some(sp) => .Some(sp)
+                                .None => match from {
+                                    .Some(w) => errors_tag_span(tag_spans, w, t)
+                                    .None => .None
+                                }
+                            }
+                            if span is .Some(sp) {
+                                errors_set_tag_span(mut tag_spans, v, t, sp)
+                                tag_order.push((v, t.clone(), sp))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !changed {
+            break
+        }
+    }
+    s.ctx.set_row_solution(solution.into_fx())
+    // The capabilities that an error tag records in its set type arguments (`[type.rules]`) are
+    // known once those sets are solved. They entered the set variable where the first tag that
+    // records them did.
+    for entry in tag_order {
+        let v = entry.0
+        for arg in entry.1.args {
+            if arg is .Set(.Caps, r) {
+                let resolved = s.ctx.resolve_row(r)
+                for c in resolved.caps() {
+                    let known = match s.cap_provenance.lookup((v, c.id)) {
+                        .Some(p) => p.is_some()
+                        .None => false
+                    }
+                    if !known {
+                        s.cap_provenance.insert((v, c.id), .Some(entry.2))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether `c` contains the E or R of the body of a local fn in its declared E (`-> T` is
+/// written) or its written `uses` (`[fn.local]`).
+///
+/// The declared set also holds the sets of the parameters (`Omitted.Local`): the capability
+/// sets in the parameter types (`x: use E`, `b: DbBox` with a field of type `use Db`), and
+/// the omitted E and R of a function that the body can call through a parameter
+/// (`f: fn() -> Int`). They are set variables, since a local fn is not generalized, but they
+/// stand for what the calls pass, as the invisible set type parameters of a top-level fn do.
+/// So the body does not add to them, nor bound them: the constraint is only checked, against
+/// the sets that the calls give them. An element that the body adds and a call also passes in
+/// such a set is not told apart, since sets are compared by their elements.
+///
+/// `Omitted.Local`: crate::decl::lower::Omitted::Local
+pub fn BodyInfer.is_declared_local_set(s: BodyInfer, c: Subset) -> bool {
+    let .LocalFn(local) = c.origin else {
+        return false
+    }
+    match s.local_fns.get_view(local) {
+        .Some(info) => match c.kind {
+            .Errors => info.fails_declared
+            .Effects => info.uses_written
+            .Caps => false
+        }
+        .None => false
+    }
+}
+
+/// The elements of `row`, as a `Vec` (the Rust `row.elems().to_vec()`).
+priv fn errors_elems(row: Row) -> Vec<RowElem> {
+    let out: Vec<RowElem> = []
+    for e in row.elems() {
+        out.push(e.clone())
+    }
+    out
+}
+
+/// Pushes diagnostics for constraints the solution does not satisfy.
+pub fn BodyInfer.check_subsets(mut s: BodyInfer, subsets: [Subset]) {
+    for c in subsets {
+        let sub = s.ctx.resolve_row(c.sub)
+        let sup = s.ctx.resolve_row(c.sup)
+        let all_missing: Vec<RowElem> = []
+        for e in sub.elems() {
+            if !s.contains_elem(c.kind, sup, e) {
+                all_missing.push(e.clone())
+            }
+        }
+        if all_missing.is_empty() {
+            continue
+        }
+        if c.kind == .Caps {
+            s.report_caps(c, sup, all_missing)
+            continue
+        }
+        // In R, the name of an effect is the effect (`[type.rules]`).
+        let named = if c.kind == .Effects { errors_elems(Row.from_elems(all_missing).names_as_effects()) } else { all_missing }
+        // A capability that leaves the body of a definition, or that is in the R of a function
+        // value where only its effect is expected, does not fit by itself (`[effect.use]`).
+        let caps: Vec<RowElem> = []
+        let missing: Vec<RowElem> = []
+        for e in move named {
+            if e is .Cap(_) {
+                caps.push(e)
+            } else {
+                missing.push(e)
+            }
+        }
+        if !caps.is_empty() {
+            match c.origin {
+                .Coerce { span, def, swapped } => {
+                    let params: Vec<TyParam> = match def {
+                        .Some(d) => s.def_params(d)
+                        .None => []
+                    }
+                    let widened = false
+                    for e in caps {
+                        if e is .Cap(cap) && sup.has_tag_def(cap.tag.def) {
+                            widened = true
+                        }
+                    }
+                    let expected = if swapped { sub.display_uses(s.ty_table.cons, params) } else { sup.display_uses(s.ty_table.cons, params) }
+                    let found = if swapped { sup.display_uses(s.ty_table.cons, params) } else { sub.display_uses(s.ty_table.cons, params) }
+                    let external = if swapped { external_module(s.program, sup.elems()) } else { external_module(s.program, sub.elems()) }
+                    s.push_coerce_mismatch(Diagnostic { span, kind: .EffectSetMismatch { expected, found, widened, external } })
+                    continue
+                }
+                _ => {
+                    let span = s.origin_span(c.origin)
+                    for e in caps {
+                        if e is .Cap(cap) {
+                            s.push_leak(cap, span)
+                        }
+                    }
+                }
+            }
+            if missing.is_empty() {
+                continue
+            }
+        }
+        s.errors_report_missing(c, sub, sup, missing)
+    }
+
+    s.check_unraised()
+}
+
+/// The diagnostic of a constraint `c` whose `missing` elements of `sub` are not in `sup`: the
+/// tail of `BodyInfer.check_subsets`, by where the constraint comes from.
+pub fn BodyInfer.errors_report_missing(mut s: BodyInfer, c: Subset, sub: Row, sup: Row, missing: [RowElem]) {
+    match c.origin {
+        .Body(def) => match c.kind {
+            .Errors => s.report_unhandled(def, missing)
+            .Effects => {
+                let context = if s.program.item(def) is .Some(.Const(_)) { EffectContext.Const } else { EffectContext.Declared }
+                s.report_unhandled_effects(def, missing, context)
+            }
+            .Caps => {}
+        }
+        .HandlerOp { handler, index } => if c.kind == .Errors {
+            s.report_unhandled_op(handler, index, missing)
+        }
+        .Release(handler) => s.report_release_fails(handler, missing)
+        .MemberInit(handler) => s.report_unhandled_member_init(handler, missing)
+        .LayerArg { layer, member, arg } => {
+            let context = s.layer_arg(layer, member)
+            match c.kind {
+                .Errors => s.push_unhandled(arg, false, .Some(context), missing)
+                _ => {
+                    let none: Vec<TyParam> = []
+                    s.push_unhandled_effects(arg, none, missing, .LayerArg(context))
+                }
+            }
+        }
+        .Closed(def) => {
+            if s.closed.lookup(def) is .Some(context) {
+                s.report_unhandled_effects(def, missing, context)
+            }
+        }
+        .Coerce { span, def, swapped } => {
+            let params: Vec<TyParam> = match def {
+                .Some(d) => s.def_params(d)
+                .None => []
+            }
+            let kind: DiagnosticKind = match c.kind {
+                .Errors => {
+                    let expected = if swapped { sub.display_with(s.ty_table.cons, params) } else { sup.display_with(s.ty_table.cons, params) }
+                    let found = if swapped { sup.display_with(s.ty_table.cons, params) } else { sub.display_with(s.ty_table.cons, params) }
+                    .ErrorSetMismatch { expected, found }
+                }
+                _ => {
+                    let expected = if swapped { sub.display_uses(s.ty_table.cons, params) } else { sup.display_uses(s.ty_table.cons, params) }
+                    let found = if swapped { sup.display_uses(s.ty_table.cons, params) } else { sub.display_uses(s.ty_table.cons, params) }
+                    let external = if swapped { external_module(s.program, sup.elems()) } else { external_module(s.program, sub.elems()) }
+                    .EffectSetMismatch { expected, found, widened: false, external }
+                }
+            }
+            s.push_coerce_mismatch(Diagnostic { span, kind })
+        }
+        .LocalFn(local) => match c.kind {
+            .Errors => s.report_local_fn_errors(local, missing)
+            .Effects => s.report_local_fn_effects(local, missing)
+            .Caps => {}
+        }
+        // Lambda types' E and R, handler dependencies and the E and R of references within the
+        // group are set variables, so these always hold.
+        .Lambda | .HandlerPart | .Instance => {}
+    }
+}
+
+/// Collects set variables in negative positions (the E and R of function-typed parameters).
+/// Inside type arguments of named types, both positions count.
+pub fn BodyInfer.negative_row_vars(mut s: BodyInfer, ty: Ty, positive: bool, mut out: Vec<RowVar>) {
+    let t = s.ctx.shallow_resolve(ty)
+    match t {
+        .Fn(f) => {
+            if !positive {
+                for v in f.view().fails.vars() {
+                    if !out.contains(v) {
+                        out.push(v)
+                    }
+                }
+                for v in f.view().uses.vars() {
+                    if !out.contains(v) {
+                        out.push(v)
+                    }
+                }
+            }
+            for p in f.view().params {
+                s.negative_row_vars(p, !positive, mut out)
+            }
+            s.negative_row_vars(f.view().ret, positive, mut out)
+        }
+        .Named(_, args) => {
+            for a in args {
+                s.negative_row_vars(a, false, mut out)
+                s.negative_row_vars(a, true, mut out)
+            }
+        }
+        // Set type arguments of named types count as both positions (called from both above).
+        .Set(_, row) => if !positive {
+            for v in row.vars() {
+                if !out.contains(v) {
+                    out.push(v)
+                }
+            }
+        }
+        .List(elem) => s.negative_row_vars(elem.view(), positive, mut out)
+        .Tuple(elems) => {
+            for e in elems {
+                s.negative_row_vars(e, positive, mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Body errors not contained in the declared E (E3201). For each error, finds the expression
+/// that raised it (`fail` or a call) and groups errors from the same expression into one
+/// diagnostic.
+pub fn BodyInfer.report_unhandled(mut s: BodyInfer, def: emela.resolve.hir.DefId, missing: [RowElem]) {
+    let const_value: Option<emela.resolve.hir.ExprId> = match s.program.item(def) {
+        .Some(.Const(item)) => .Some(item.value)
+        _ => .None
+    }
+    let (body, declared) = match const_value {
+        .Some(value) => (value, false)
+        .None => {
+            let .Some(parts) = fn_parts(s.program, def) else {
+                return
+            }
+            let .Some(body) = parts.body else {
+                return
+            }
+            let declared = match parts.sig {
+                .Some(sig) => sig.fails.is_some()
+                .None => false
+            }
+            (body, declared)
+        }
+    }
+    s.push_unhandled(body, declared, .None, missing)
+}
+
+/// The layer item whose arguments are being reported.
+pub fn BodyInfer.layer_arg(s: BodyInfer, layer: emela.resolve.hir.DefId, member: u64) -> LayerArg {
+    let handler = layer_member_as_written(s.program, layer, member)
+    LayerArg { layer: s.program.def(layer).name.clone(), handler: if handler.is_empty() { "?" } else { handler } }
+}
+
+/// Errors of a handler operation body not contained in the effect operation's declared E
+/// (E3201, spec 8.1).
+pub fn BodyInfer.report_unhandled_op(mut s: BodyInfer, handler: emela.resolve.hir.DefId, index: u64, missing: [RowElem]) {
+    let (body, op) = match s.program.item(handler) {
+        .Some(.Handler(item)) => match item.ops[index].body {
+            .Some(body) => (body, item.ops[index].op)
+            .None => return
+        }
+        _ => return
+    }
+    let declared = match op {
+        .Def(op) => s.program.item(op) is .Some(.Op(o)) && o.sig.fails.is_some()
+        _ => false
+    }
+    s.push_unhandled(body, declared, .None, missing)
+}
+
+/// The E of the init of an inner handler that is not in the `fails` of its handler member
+/// (`[effect.decl]`), reported as for an operation body.
+pub fn BodyInfer.report_unhandled_member_init(mut s: BodyInfer, handler: emela.resolve.hir.DefId, missing: [RowElem]) {
+    let (init, member) = match s.program.item(handler) {
+        .Some(.Handler(item)) => match item.init {
+            .Some(init) => (init, item.member)
+            .None => return
+        }
+        _ => return
+    }
+    let declared = match member {
+        .Some(.Def(m)) => s.program.item(m) is .Some(.Member(mi)) && mi.sig.fails.is_some()
+        _ => false
+    }
+    s.push_unhandled(init, declared, .None, missing)
+}
+
+/// E4007, spec 8.4. Grouped by the expression that raised each error.
+pub fn BodyInfer.report_release_fails(mut s: BodyInfer, handler: emela.resolve.hir.DefId, missing: [RowElem]) {
+    let body = match s.program.item(handler) {
+        .Some(.Handler(item)) => match item.release {
+            .Some(release) => release.1
+            .None => return
+        }
+        _ => return
+    }
+    let rows = s.resolved_rows(.Errors)
+    let none: Vec<TyParam> = []
+    let groups = s.group_by_origin(rows, body, missing)
+    for g in groups {
+        let errors: Vec<str> = []
+        for e in g.1 {
+            errors.push(Row.one(e.clone()).display_with(s.ty_table.cons, none))
+        }
+        let span = s.program.expr(g.0).span
+        let name = s.program.def(handler).name.clone()
+        s.diags.push(Diagnostic { span: .Some(span), kind: .ReleaseFails { handler: name, errors } })
+    }
+}
+
+/// Pushes E3201, grouped by the expression that raised each error.
+pub fn BodyInfer.push_unhandled(mut s: BodyInfer, body: emela.resolve.hir.ExprId, declared: bool, move layer_arg: Option<LayerArg>, missing: [RowElem]) {
+    // Handler operations have no type parameters.
+    let params: Vec<TyParam> = match s.current_params(body) {
+        .Some(p) => p
+        .None => []
+    }
+    let rows = s.resolved_rows(.Errors)
+    let groups = s.group_by_origin(rows, body, missing)
+    for g in groups {
+        let errors: Vec<str> = []
+        for e in g.1 {
+            errors.push(Row.one(e.clone()).display_with(s.ty_table.cons, params))
+        }
+        let span = s.program.expr(g.0).span
+        s.diags.push(Diagnostic { span: .Some(span), kind: .UnhandledErrors { errors, declared, layer_arg: layer_arg.clone() } })
+    }
+}
+
+/// The body's R not contained in the R the declaration or context allows (E4301). For each
+/// effect, finds the expression that required it (`use` or a call) and groups effects from the
+/// same expression into one diagnostic.
+pub fn BodyInfer.report_unhandled_effects(mut s: BodyInfer, def: emela.resolve.hir.DefId, missing: [RowElem], move context: EffectContext) {
+    let const_value: Option<emela.resolve.hir.ExprId> = match s.program.item(def) {
+        .Some(.Const(item)) => .Some(item.value)
+        _ => .None
+    }
+    let body = match const_value {
+        .Some(value) => value
+        .None => {
+            let .Some(parts) = fn_parts(s.program, def) else {
+                return
+            }
+            let .Some(body) = parts.body else {
+                return
+            }
+            body
+        }
+    }
+    let params = s.def_params(def)
+    s.push_unhandled_effects(body, params, missing, context)
+}
+
+/// E4301 for the effects `missing` of `body`, grouped by the expression that required them.
+pub fn BodyInfer.push_unhandled_effects(mut s: BodyInfer, body: emela.resolve.hir.ExprId, params: [TyParam], missing: [RowElem], move context: EffectContext) {
+    let rows = s.resolved_rows(.Effects)
+    let groups = s.group_by_origin(rows, body, missing)
+    for g in groups {
+        let origin = g.0
+        let elems = g.1
+        let effects: Vec<str> = []
+        for e in elems {
+            effects.push(Row.one(e.clone()).display_effects(s.ty_table.cons, params))
+        }
+        let started = s.started_from(origin, elems)
+        let hosts: Vec<str> = []
+        for e in elems {
+            if e is .Tag(t) && s.program.is_host_effect(t.def) {
+                hosts.push(s.program.def(t.def).name.clone())
+            }
+        }
+        let process = for e in elems {
+            let effect: Option<emela.resolve.hir.DefId> = match e {
+                .Tag(t) => .Some(t.def)
+                .Cap(c) => .Some(c.tag.def)
+                _ => .None
+            }
+            if effect is .Some(d) && is_process_effect(s.program, d) && s.under_platform(rows, body, e) {
+                break true
+            }
+        } else {
+            false
+        }
+        let bound: Option<BoundItem> = .None
+        for e in elems {
+            if bound.is_none() {
+                bound = s.bound_provider(rows, body, e)
+            }
+        }
+        let external = external_module(s.program, elems)
+        let at = started ?? origin
+        let span = s.program.expr(at).span
+        s.diags.push(Diagnostic { span: .Some(span), kind: .UnhandledEffects { effects, context: context.clone(), in_task: started.is_some(), hosts, process, bound, external } })
+    }
+}
+
+/// If `origin` is a `with` whose items start tasks (`Task.Group`, `Task.Background`) and some
+/// of `elems` are required by a task started in its body (through the R of the item,
+/// `[task.group]`), the call of `start` that started it: E4301 points there, with the note
+/// that tasks get their handlers from outside the `with`.
+pub fn BodyInfer.started_from(mut s: BodyInfer, origin: emela.resolve.hir.ExprId, elems: [RowElem]) -> Option<emela.resolve.hir.ExprId> {
+    let body = match s.program.expr(origin).kind {
+        .With { body, .. } => body
+        _ => return .None
+    }
+    let within = s.program.expr(body).span
+    let calls: Vec<(emela.resolve.hir.ExprId, Option<emela.resolve.hir.ExprId>)> = []
+    for call in s.calls.ids() {
+        let first: Option<emela.resolve.hir.ExprId> = match s.calls.get_view(call) {
+            .Some(args) => match args.get_cloned(0) {
+                .Some(a) => a
+                .None => .None
+            }
+            .None => .None
+        }
+        calls.push((call, first))
+    }
+    let found: Option<emela.resolve.hir.ExprId> = .None
+    for entry in calls {
+        let call = entry.0
+        let span = s.program.expr(call).span
+        if span.module != within.module || !within.range.contains_range(span.range) {
+            continue
+        }
+        let callee = match s.program.expr(call).kind {
+            .Call { callee, .. } => callee
+            _ => continue
+        }
+        let .Some(op) = s.ops.get(callee) else {
+            continue
+        }
+        let builtin = match s.program.def(op).parent {
+            .Some(e) => is_intrinsic_effect(s.program, e)
+            .None => false
+        }
+        if !builtin || s.program.def(op).name != "start" {
+            continue
+        }
+        let .Some(f) = entry.1 else {
+            continue
+        }
+        let .Some(ty) = s.exprs.get(f) else {
+            continue
+        }
+        let resolved = s.ctx.resolve(ty)
+        let .Fn(fty) = resolved else {
+            continue
+        }
+        let uses = s.ctx.resolve_row(fty.view().uses)
+        let needs = for e in elems {
+            let hit = match e {
+                .Tag(t) => uses.has_tag_def(t.def)
+                _ => errors_has_elem(uses.elems(), e)
+            }
+            if hit {
+                break true
+            }
+        } else {
+            false
+        }
+        let earlier = match found {
+            .Some(c) => s.program.expr(c).span.range.start > span.range.start
+            .None => true
+        }
+        if needs && earlier {
+            found = .Some(call)
+        }
+    }
+    found
+}
+
+/// Each expression's E (R if `kind` says so), with set variables solved.
+pub fn BodyInfer.resolved_rows(mut s: BodyInfer, kind: SetKind) -> SparseMap<emela.resolve.hir.ExprId, Row> {
+    let errors = kind == .Errors
+    let ids = if errors { s.expr_rows.ids() } else { s.expr_effects.ids() }
+    let rows: SparseMap<emela.resolve.hir.ExprId, Row> = SparseMap.new()
+    for expr in ids {
+        let row = if errors { s.expr_rows.get(expr) } else { s.expr_effects.get(expr) }
+        if row is .Some(r) {
+            let _ = rows.insert(expr, s.ctx.resolve_row(r))
+        }
+    }
+    rows
+}
+
+/// Groups missing elements by the expression that raised them (`BodyInfer.origin_of`).
+pub fn BodyInfer.group_by_origin(s: BodyInfer, rows: SparseMap<emela.resolve.hir.ExprId, Row>, body: emela.resolve.hir.ExprId, missing: [RowElem]) -> Vec<(emela.resolve.hir.ExprId, Vec<RowElem>)> {
+    let groups: Vec<(emela.resolve.hir.ExprId, Vec<RowElem>)> = []
+    for e in missing {
+        let origin = s.origin_of(rows, body, e)
+        let found = false
+        for g in mut groups {
+            if !found && g.0 == origin {
+                g.1.push(e.clone())
+                found = true
+            }
+        }
+        if !found {
+            let one: Vec<RowElem> = [e.clone()]
+            groups.push((origin, one))
+        }
+    }
+    groups
+}
+
+/// `None` unless `body` is the body of a fn or const (that is, for handler operations). The
+/// body of a local fn has the type parameters of the definition it is in.
+pub fn BodyInfer.current_params(s: BodyInfer, body: emela.resolve.hir.ExprId) -> Option<Vec<TyParam>> {
+    for local in s.local_fns.ids() {
+        if s.local_fns.get_view(local) is .Some(info) && info.body == body {
+            return match s.local_owner.get(local) {
+                .Some(def) => .Some(s.def_params(def))
+                .None => .None
+            }
+        }
+    }
+    for d in s.defs {
+        let hit = match s.program.item(d) {
+            .Some(.Const(item)) => item.value == body
+            _ => match fn_parts(s.program, d) {
+                .Some(p) => p.body == Option.Some(body)
+                .None => false
+            }
+        }
+        if hit {
+            return .Some(s.def_params(d))
+        }
+    }
+    .None
+}
+
+/// The first sub-expression of `expr` (`BodyInfer.sub_exprs`) whose row in `rows` has `elem`.
+priv fn errors_next(s: BodyInfer, rows: SparseMap<emela.resolve.hir.ExprId, Row>, expr: emela.resolve.hir.ExprId, elem: RowElem) -> Option<emela.resolve.hir.ExprId> {
+    for e in s.sub_exprs(expr) {
+        if rows.get_view(e) is .Some(row) && row.contains(elem) {
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+/// The expression that raised error `elem`: follows the first sub-expression in source order
+/// whose E contains `elem`, and returns the one that cannot be followed further (`fail` or a
+/// call).
+pub fn BodyInfer.origin_of(s: BodyInfer, rows: SparseMap<emela.resolve.hir.ExprId, Row>, expr: emela.resolve.hir.ExprId, elem: RowElem) -> emela.resolve.hir.ExprId {
+    let current = expr
+    loop {
+        match errors_next(s, rows, current, elem) {
+            .Some(next) => current = next
+            .None => return current
+        }
+    }
+}
+
+/// Whether a `with` on the way from `expr` to the origin of `elem` (`BodyInfer.origin_of`)
+/// lists the layer `Platform` of `Std.Platform`.
+pub fn BodyInfer.under_platform(s: BodyInfer, rows: SparseMap<emela.resolve.hir.ExprId, Row>, expr: emela.resolve.hir.ExprId, elem: RowElem) -> bool {
+    let current = expr
+    loop {
+        if s.program.expr(current).kind is .With { handlers, .. } {
+            for h in handlers {
+                if h.supplier() is .Def(d) && is_std_def(s.program, d, "Platform", "Platform") {
+                    return true
+                }
+            }
+        }
+        match errors_next(s, rows, current, elem) {
+            .Some(next) => current = next
+            .None => return false
+        }
+    }
+}
+
+/// The first bound item of the effect of `elem` in a `with` on the way from `expr` to the
+/// origin of `elem` (`BodyInfer.origin_of`), searched for as `BodyInfer.under_platform` does. A
+/// bound item provides nothing by name (`[effect.with]`), so E4301 names it. The search stays
+/// inside the body being reported.
+pub fn BodyInfer.bound_provider(s: BodyInfer, rows: SparseMap<emela.resolve.hir.ExprId, Row>, expr: emela.resolve.hir.ExprId, elem: RowElem) -> Option<BoundItem> {
+    let .Tag(tag) = elem else {
+        return .None
+    }
+    let current = expr
+    loop {
+        if s.program.expr(current).kind is .With { handlers, .. } {
+            let insts = s.item_insts(current, handlers)
+            let entries = with_entries(s.program, s.sigs, s.ty_table, handlers, insts)
+            for e in entries {
+                let item = handlers[e.origin]
+                if item.bind is .Some(local) && !e.named && e.effect.def == tag.def {
+                    return .Some(BoundItem { span: item.span, name: s.program.local(local).name.clone(), effect: s.program.def(tag.def).name.clone() })
+                }
+            }
+        }
+        match errors_next(s, rows, current, elem) {
+            .Some(next) => current = next
+            .None => return .None
+        }
+    }
+}
+
+/// Sub-expressions whose E (R) flows into this one, in source order. Lambda bodies are
+/// excluded.
+pub fn BodyInfer.sub_exprs(s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Vec<emela.resolve.hir.ExprId> {
+    let out: Vec<emela.resolve.hir.ExprId> = []
+    match s.program.expr(expr).kind {
+        .Missing | .Lit(_) | .Path(_) | .Unit | .Use { .. } | .Lambda { .. } => {}
+        .Interpolated(parts) => {
+            for part in parts {
+                if part is .Interp(e) {
+                    out.push(e)
+                }
+            }
+        }
+        .Field { base, .. } => out.push(base)
+        .Call { callee, args } => {
+            out.push(callee)
+            for a in args {
+                out.push(a.value)
+            }
+        }
+        .Unary { operand, .. } => out.push(operand)
+        .Binary { lhs, rhs, .. } => {
+            out.push(lhs)
+            out.push(rhs)
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                out.push(e)
+            }
+        }
+        .List { elems, rest } => {
+            for e in elems {
+                out.push(e)
+            }
+            if rest is .Some(r) {
+                out.push(r)
+            }
+        }
+        .Block(block) => {
+            // The body of a local fn is excluded, as a lambda body is.
+            for stmt in block.stmts {
+                match stmt {
+                    .Let { value, .. } => out.push(value)
+                    .LocalFn(_) => {}
+                    .Expr(e) => out.push(e)
+                }
+            }
+            if block.tail is .Some(t) {
+                out.push(t)
+            }
+        }
+        .If { cond, then_branch, else_branch } => {
+            out.push(cond)
+            out.push(then_branch)
+            if else_branch is .Some(e) {
+                out.push(e)
+            }
+        }
+        .Match { scrutinee: inner, arms } | .Escape { expr: inner, arms } => {
+            out.push(inner)
+            for arm in arms {
+                if arm.guard is .Some(g) {
+                    out.push(g)
+                }
+                out.push(arm.body)
+            }
+        }
+        .Fail(e) | .Assert(e) | .Divert(e) | .Rejoin { expr: e, .. } => out.push(e)
+        .Update { ctor, fields, base } => {
+            out.push(ctor)
+            for f in fields {
+                out.push(f.value)
+            }
+            out.push(base)
+        }
+        // The arguments of a handler a later item overrides are not evaluated
+        // (`[effect.with]`), so no error or call in them is reported.
+        .With { handlers, body } => {
+            let insts = s.item_insts(expr, handlers)
+            out.append_move(evaluated_args(s.program, s.sigs, s.ty_table, handlers, insts))
+            out.push(body)
+        }
+    }
+    out
+}
+
+/// Whether `caught` has the arm pattern `pat` catching `def`.
+priv fn errors_catches(caught: [(emela.resolve.hir.PatId, emela.resolve.hir.DefId)], pat: emela.resolve.hir.PatId, def: emela.resolve.hir.DefId) -> bool {
+    for c in caught {
+        if c.0 == pat && c.1 == def {
+            return true
+        }
+    }
+    false
+}
+
+/// Errors whose values the `escape` arms fully catch (spec 7.3). Collects the arms per error
+/// and keeps those with no missing values by the exhaustiveness check. Errors have no type
+/// parameters, so this need not wait for types to settle.
+pub fn BodyInfer.escaped_tags(s: BodyInfer, arms: [emela.resolve.hir.Arm], caught: [(emela.resolve.hir.PatId, emela.resolve.hir.DefId)]) -> Vec<emela.resolve.hir.DefId> {
+    let unsigned_int = s.sees_unsigned_int()
+    let shapes = Shapes { program: s.program, ty_table: s.ty_table, sigs: s.sigs, unsigned_int }
+    let tags: Vec<emela.resolve.hir.DefId> = []
+    for c in caught {
+        let def = c.1
+        if tags.contains(def) {
+            continue
+        }
+        let .Some(ty) = s.ty_table.self_ty(def) else {
+            continue
+        }
+        let group: Vec<emela.resolve.hir.Arm> = []
+        for arm in arms {
+            if errors_catches(caught, arm.pat, def) {
+                group.push(arm)
+            }
+        }
+        if shapes.check_arms(ty, group).is_exhaustive() {
+            tags.push(def)
+        }
+    }
+    tags
+}
+
+/// Whether every element of `row` is a tag: the set has nothing with unknown contents.
+priv fn errors_only_tags(row: Row) -> bool {
+    for e in row.elems() {
+        if !(e is .Tag(_)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Warns when an `escape` arm catches an error the inner expression cannot raise (W3201), and
+/// when an arm `_` is on an inner expression whose E is empty. No warning if the inner E has a
+/// set with unknown contents (a set type parameter, an error type parameter, a set variable to
+/// be generalized), since it may be caught at run time. Arms below `_` are not looked at: they
+/// are W3101 instead (`[error.escape]`).
+pub fn BodyInfer.check_unraised(mut s: BodyInfer) {
+    // `?T?` on an operand that never raises `T`, as for an escape arm.
+    let named = std.mem.replace(mut s.named_rejoins, [])
+    for rejoin in named {
+        let (inner, span, tag) = rejoin
+        let .Some(row) = s.expr_rows.get(inner) else {
+            continue
+        }
+        let row = s.ctx.resolve_row(row)
+        if !errors_only_tags(row) || row.has_tag_def(tag) {
+            continue
+        }
+        let error = match s.ty_table.cons.tag_name(tag) {
+            .Some(name) => name
+            .None => s.program.def(tag).name.clone()
+        }
+        s.diags.push(Diagnostic { span: .Some(span), kind: .RejoinUnraised { error } })
+    }
+    let escapes = std.mem.replace(mut s.escapes, [])
+    for escape in escapes {
+        let .Some(row) = s.expr_rows.get(escape.inner) else {
+            continue
+        }
+        let row = s.ctx.resolve_row(row)
+        if !errors_only_tags(row) {
+            continue
+        }
+        if escape.wildcard is .Some(pat) && row.is_empty() {
+            let span = s.program.pat(pat).span
+            s.diags.push(Diagnostic { span: .Some(span), kind: .NoErrorRaised })
+        }
+        for c in escape.caught {
+            // A tag may record the capability sets of the error's fields.
+            if !row.has_tag_def(c.1) {
+                let error = s.program.def(c.1).name.clone()
+                let span = s.program.pat(c.0).span
+                s.diags.push(Diagnostic { span: .Some(span), kind: .UnraisedError { error } })
+            }
+        }
+    }
+}
+
+/// Whether `def` is `name` in the bundled module `Std.<module>`. `Std` cannot be the root name of a
+/// project or a dependency (spec 4.1), so the module name identifies the bundled one.
+pub fn is_std_def(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, module: str, name: str) -> bool {
+    let data = program.def(def)
+    if data.name != name {
+        return false
+    }
+    let .Source(m) = data.module else {
+        return false
+    }
+    match program.modules.get_view(m) {
+        .Some(items) => items.name.len() == 2 && items.name.segment(0) == "Std" && items.name.segment(1) == module
+        .None => false
+    }
+}
+
+/// Whether `effect` is one that the layer `Process` of `Std.Process` provides and `Platform` does
+/// not (`[lib.layers]`): the effects of the handlers that need a process.
+pub fn is_process_effect(program: emela.resolve.hir.Program, effect: emela.resolve.hir.DefId) -> bool {
+    for name in ["Args", "Stdin", "Stdout", "Stderr"] {
+        if is_std_def(program, effect, "Process", name) {
+            return true
+        }
+    }
+    is_std_def(program, effect, "Env", "Env") || is_std_def(program, effect, "FileSystem", "FileSystem") || is_std_def(program, effect, "Tcp", "Tcp")
+}
+
+/// Reports a capability set `missing` that is not contained in `sup` (`[type.rules]`): a
+/// capability that goes into a set fixed outside what made it leaks (E4405); a name or the set
+/// of a parameter is a mismatch of sets.
+pub fn BodyInfer.report_caps(mut s: BodyInfer, c: Subset, sup: Row, missing: [RowElem]) {
+    let span = s.origin_span(c.origin)
+    let others: Vec<RowElem> = []
+    for e in missing {
+        match e {
+            .Cap(cap) => s.push_leak(cap, span)
+            _ => others.push(e.clone())
+        }
+    }
+    if others.is_empty() {
+        return
+    }
+    let params: Vec<TyParam> = match c.origin {
+        .Coerce { def: .Some(d), .. } => s.def_params(d)
+        _ => []
+    }
+    let expected = sup.display_uses(s.ty_table.cons, params)
+    let found = Row.from_elems(others).display_uses(s.ty_table.cons, params)
+    s.diags.push(Diagnostic { span, kind: .CapabilitySetMismatch { expected, found } })
+}
+
+/// Pushes a set mismatch of a coercion unless the same one is already there. A written type
+/// compared with the declared one both ways (`InferCtx.unify_exact`) gives a
+/// pair of constraints, and when neither set contains the other both fail; reported with the
+/// declared set as the expected one, the two are the same diagnostic.
+pub fn BodyInfer.push_coerce_mismatch(mut s: BodyInfer, move diag: Diagnostic) {
+    if !s.diags.contains(diag) {
+        s.diags.push(diag)
+    }
+}
+
+/// The span a constraint is reported at.
+pub fn BodyInfer.origin_span(s: BodyInfer, origin: Origin) -> Option<emela.resolve.hir.Span> {
+    match origin {
+        .Coerce { span, .. } => span
+        .Body(def) | .Closed(def) => {
+            if fn_parts(s.program, def) is .Some(p) && p.body is .Some(b) {
+                return .Some(s.program.expr(b).span)
+            }
+            s.program.def(def).span
+        }
+        .LocalFn(local) => .Some(s.program.local(local).span)
+        .LayerArg { arg, .. } => .Some(s.program.expr(arg).span)
+        .HandlerOp { handler, .. } | .Release(handler) | .MemberInit(handler) => s.program.def(handler).span
+        .HandlerPart | .Lambda | .Instance => .None
+    }
+}
+
+/// E4405 for the capability `cap` at `span`, once per capability: the first place found is
+/// where it leaves.
+pub fn BodyInfer.push_leak(mut s: BodyInfer, cap: CapElem, span: Option<emela.resolve.hir.Span>) {
+    let (from, made_at) = s.errors_leak_from(cap)
+    for d in s.diags {
+        if d.kind is .CapabilityLeak { cap: a, made_at: x, .. } && a == cap.name && x == made_at {
+            return
+        }
+    }
+    s.diags.push(Diagnostic { span, kind: .CapabilityLeak { cap: cap.name.clone(), from, made_at } })
+}
+
+/// What made the capability `cap` and where (`DiagnosticKind.CapabilityLeak`).
+pub fn BodyInfer.errors_leak_from(s: BodyInfer, cap: CapElem) -> (LeakFrom, Option<emela.resolve.hir.Span>) {
+    match cap.id {
+        .Item { with, item } => {
+            let made_at: Option<emela.resolve.hir.Span> = match s.program.expr(with).kind {
+                // A handler member opened through the `with`'s handlers: the items.
+                .With { handlers, .. } => {
+                    if item == OPENED_IN_INIT {
+                        if handlers.is_empty() {
+                            .None
+                        } else {
+                            let a = handlers[0].span
+                            let b = handlers[handlers.len() - 1].span
+                            .Some(emela.resolve.hir.Span { module: a.module, range: a.range.cover(b.range) })
+                        }
+                    } else {
+                        match handlers.get_view(item.to_u64()) {
+                            .Some(i) => .Some(i.span)
+                            .None => .None
+                        }
+                    }
+                }
+                _ => .None
+            }
+            (.With, made_at)
+        }
+        .Named { provider, .. } => {
+            let provider_span = s.program.expr(provider).span
+            match s.program.expr(provider).kind {
+                .With { handlers, .. } => match handlers.get_view(0) {
+                    .Some(first) => (.With, .Some(first.span))
+                    .None => (.With, .Some(provider_span))
+                }
+                _ => (.Call(s.receiving_callee(provider)), .Some(provider_span))
+            }
+        }
+        .SelfOf(handler) => (.Handler(s.program.def(handler).name.clone()), .None)
+        .Rigid { binder, .. } => (.Call(s.receiving_callee(binder)), .Some(s.program.expr(binder).span))
+        .Quant(_) | .Skolem(_) => (.Quantified, .None)
+    }
+}
+
+/// The function that the closure `lambda` is passed to (`List.map`), for messages.
+pub fn BodyInfer.receiving_callee(s: BodyInfer, lambda: emela.resolve.hir.ExprId) -> str {
+    for call in s.calls.ids() {
+        let passed = match s.calls.get_view(call) {
+            .Some(args) => args.contains(.Some(lambda))
+            .None => false
+        }
+        if !passed {
+            continue
+        }
+        let callee = match s.program.expr(call).kind {
+            .Call { callee, .. } => callee
+            .Binary { rhs, .. } => match s.program.expr(rhs).kind {
+                .Call { callee, .. } => callee
+                _ => rhs
+            }
+            _ => continue
+        }
+        if s.program.expr(callee).kind is .Path(.Def(def)) {
+            return qualified_name(s.program, def)
+        }
+    }
+    "the function"
+}
+
+/// Once the sets are solved: a set variable made outside the scope of a capability that its
+/// solution has, a capability that a binding put into a type variable made outside its scope
+/// (`scopes`), and the value of a `with` body that has a capability of that `with`.
+pub fn BodyInfer.check_leaks(mut s: BodyInfer) {
+    s.check_task_items()
+    s.check_with_values()
+    for escape in s.ctx.take_escapes() {
+        s.push_leak(escape.0, escape.1)
+    }
+    for entry in s.ctx.solution_entries() {
+        let v = entry.0
+        let effects = s.ctx.is_effect_var(v)
+        // The sets an error tag records (`[type.rules]`).
+        let in_tags: Vec<CapElem> = []
+        for t in entry.1.tags() {
+            for a in t.args {
+                if a is .Set(.Caps, r) {
+                    let r = s.ctx.resolve_row(r)
+                    in_tags.append_move(r.caps())
+                }
+            }
+        }
+        let all = entry.1.caps()
+        all.append_move(in_tags)
+        for c in all {
+            if effects && c.id is .Named { .. } {
+                continue
+            }
+            // The set type argument of a built-in handler at an item may have the capabilities
+            // of the items before it, and its own (`[task.group]`).
+            if c.id is .Item { with, item } {
+                if s.item_set_vars.get(v) is .Some(at) && at.0 == with && item <= at.1 {
+                    continue
+                }
+            }
+            if !s.ctx.may_hold(v, c) {
+                let span: Option<emela.resolve.hir.Span> = match s.cap_provenance.lookup((v, c.id)) {
+                    .Some(.Some(sp)) => .Some(sp)
+                    _ => s.ctx.row_var_span(v)
+                }
+                s.push_leak(c, span)
+            }
+        }
+    }
+}
+
+/// Reports the set variables whose solutions contain themselves (E3002,
+/// `DiagnosticKind.InfiniteSet`).
+///
+/// A capability in a type argument fixed outside what made it leaves it (`[effect.with]`,
+/// `[effect.escape]`), and so does a capability in its own type argument
+/// (`x.put(|| x.put(..))` with `x: Sink[fn() -> Bool]`). `BodyInfer.check_leaks` reports that
+/// as the cause, so a set that contains itself only through a capability is not reported
+/// again here.
+pub fn BodyInfer.check_infinite_sets(mut s: BodyInfer) {
+    let vars: Vec<RowVar> = []
+    for entry in s.ctx.solution_entries() {
+        vars.push(entry.0)
+    }
+    vars.sort()
+    for v in vars {
+        let _ = s.ctx.resolve_row(Row.var(v))
+    }
+    let cyclic = s.ctx.take_cyclic_rows()
+    cyclic.sort()
+    let spans: Vec<Option<emela.resolve.hir.Span>> = []
+    for v in cyclic {
+        let set = s.ctx.resolve_row(Row.var(v))
+        if !occurs_outside_caps(set, v) {
+            continue
+        }
+        // The variables of one cycle are made at the same expressions: one report each.
+        let span = s.ctx.row_var_span(v)
+        if spans.contains(span) {
+            continue
+        }
+        spans.push(span)
+        let effects = s.ctx.is_effect_var(v)
+        s.diags.push(Diagnostic { span, kind: .InfiniteSet { var: v, set, effects } })
+    }
+    let _ = s.ctx.take_cyclic_rows()
+}
+
+/// The R of the tasks of a group or a background is provided outside its with, and by the
+/// items before it (`[task.group]`): a capability of an item after it, or of a with inside its
+/// body, leaves through the set type argument of the item. Reported at the item, before the
+/// same leak is found where the R of the with flows.
+pub fn BodyInfer.check_task_items(mut s: BodyInfer) {
+    // In the iteration order of the Rust `FxHashMap`, which decides the order of the reports.
+    let vars = s.item_set_vars.entries()
+    for entry in vars {
+        let v = entry.0
+        let with = entry.1.0
+        let i = entry.1.1
+        let span: Option<emela.resolve.hir.Span> = match s.program.expr(with).kind {
+            .With { handlers, .. } => match handlers.get_view(i.to_u64()) {
+                .Some(h) => .Some(h.span)
+                .None => .None
+            }
+            _ => continue
+        }
+        let row = s.ctx.resolve_row(Row.var(v))
+        for c in row.caps() {
+            let allowed = match c.id {
+                .Item { with: w, item } => w == with && item <= i
+                _ => false
+            }
+            if !allowed && !s.ctx.may_hold(v, c) {
+                s.push_leak(c, span)
+            }
+        }
+    }
+}
+
+/// Whether some tag of `tags` has the definition `def`.
+priv fn errors_provides(tags: [Tag], def: emela.resolve.hir.DefId) -> bool {
+    for t in tags {
+        if t.def == def {
+            return true
+        }
+    }
+    false
+}
+
+/// The value of a `with` body cannot have a capability that the `with` made, nor the name of
+/// an effect that it provides by name, in its type; neither can the E (the capabilities an
+/// error records) or the R of the `with` (`[effect.escape]`).
+pub fn BodyInfer.check_with_values(mut s: BodyInfer) {
+    let withs: Vec<emela.resolve.hir.ExprId> = []
+    for w in s.withs {
+        withs.push(w.expr)
+    }
+    for with in withs {
+        let (handlers, body) = match s.program.expr(with).kind {
+            .With { handlers, body } => (handlers.clone(), body)
+            _ => continue
+        }
+        let .Some(ty) = s.exprs.get(body) else {
+            continue
+        }
+        let ty = s.ctx.resolve(ty)
+        let insts = s.item_insts(with, handlers)
+        let entries = with_entries(s.program, s.sigs, s.ty_table, handlers, insts)
+        // The Rust `e.effect.map_args(|a| self.ctx.resolve(a))`: a closure capturing `s` here is
+        // refused (LenderKilled), a loop is not.
+        let provides: Vec<Tag> = []
+        for e in entries {
+            if e.named {
+                let args: Vec<Ty> = []
+                for a in e.effect.args {
+                    args.push(s.ctx.resolve(a))
+                }
+                provides.push(Tag.with_args(e.effect.def, args))
+            }
+        }
+        let found: Vec<RowElem> = []
+        caps_of(ty, mut found)
+        // The E of the `with`: the capabilities an error records (`[type.rules]`).
+        if s.expr_rows.get(with) is .Some(row) {
+            let row = s.ctx.resolve_row(row)
+            for t in row.tags() {
+                for a in t.args {
+                    caps_of(a, mut found)
+                }
+            }
+        }
+        // The R of the `with`: the type arguments of its effects (`State[use Logger]`).
+        if s.expr_effects.get(with) is .Some(row) {
+            let row = s.ctx.resolve_row(row)
+            for t in row.tags() {
+                for a in t.args {
+                    caps_of(a, mut found)
+                }
+            }
+            for c in move row.caps() {
+                found.push(.Cap(c))
+            }
+        }
+        let span: Option<emela.resolve.hir.Span> = .Some(tail_span(s.program, body))
+        for e in found {
+            match e {
+                .Cap(c) => {
+                    let own = match c.id {
+                        .Item { with: w, .. } => w == with
+                        .Named { provider, .. } => provider == with
+                        _ => false
+                    }
+                    if own {
+                        s.push_leak(c, span)
+                    }
+                }
+                .Tag(t) => if errors_provides(provides, t.def) {
+                    let name = s.program.def(t.def).name.clone()
+                    let cap = CapElem { id: .Named { provider: with, effect: t.def }, name, tag: t.clone() }
+                    s.push_leak(cap, span)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The elements of the capability sets in `ty`, and the capabilities in the R of its function
+/// types.
+pub fn caps_of(ty: Ty, mut out: Vec<RowElem>) {
+    match ty {
+        .Cap(_, caps) | .Set(.Caps, caps) => {
+            for e in caps.elems() {
+                out.push(e.clone())
+            }
+        }
+        .Fn(f) => {
+            for c in move f.view().uses.caps() {
+                out.push(.Cap(c))
+            }
+        }
+        _ => {}
+    }
+    // The Rust `for_each_child` with a closure that calls `caps_of` again: a closure cannot call
+    // the function it is written in, so the children are walked in a loop.
+    for child in ty.children() {
+        caps_of(child, mut out)
+    }
+}
+
+/// The last expression of a body: where its value comes from.
+pub fn tail_span(program: emela.resolve.hir.Program, body: emela.resolve.hir.ExprId) -> emela.resolve.hir.Span {
+    let current = body
+    loop {
+        let .Block(block) = program.expr(current).kind else {
+            return program.expr(current).span
+        }
+        let .Some(tail) = block.tail else {
+            return program.expr(current).span
+        }
+        current = tail
+    }
+}
+
+/// The name of the module whose External is among `elems` (`[effect.external]`), for the help of
+/// E4301 and E4301.
+pub fn external_module(program: emela.resolve.hir.Program, elems: [RowElem]) -> Option<str> {
+    for e in elems {
+        if e is .Tag(t) && program.external_module(t.def) is .Some(m) {
+            if program.modules.get_view(m) is .Some(items) {
+                return .Some("${items.name}")
+            }
+        }
+    }
+    .None
+}
+
+/// Whether the set variable `v` occurs in `row` other than inside a capability (`RowElem::Cap`,
+/// `Ty::Cap`) (`BodyInfer.check_infinite_sets`).
+pub fn occurs_outside_caps(row: Row, v: RowVar) -> bool {
+    for e in row.elems() {
+        let found = match e {
+            .Var(w) => w == v
+            .Of(ty) => ty_occurs_outside_caps(ty, v)
+            .Tag(t) => for a in t.args {
+                if ty_occurs_outside_caps(a, v) {
+                    break true
+                }
+            } else {
+                false
+            }
+            .Cap(_) | .Bound(_) => false
+        }
+        if found {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ty_occurs_outside_caps(ty: Ty, v: RowVar) -> bool {
+    match ty {
+        .Cap(_, _) => false
+        .Fn(f) => {
+            for p in f.view().params {
+                if ty_occurs_outside_caps(p, v) {
+                    return true
+                }
+            }
+            ty_occurs_outside_caps(f.view().ret, v) || occurs_outside_caps(f.view().fails, v) || occurs_outside_caps(f.view().uses, v)
+        }
+        .Set(_, row) => occurs_outside_caps(row, v)
+        _ => {
+            for child in ty.children() {
+                if ty_occurs_outside_caps(child, v) {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
