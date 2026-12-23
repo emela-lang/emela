@@ -330,7 +330,7 @@ pub fn BodyInfer.callee_uses(mut s: BodyInfer, callee: emela.resolve.hir.ExprId)
 /// The arguments of init are evaluated outside the `with`, so their R is added as is: the
 /// items of the same `with` do not provide it. The R of the arguments of a handler a later
 /// item overrides is not added, since they are not evaluated (`[effect.with]`).
-pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId) -> Row {
+pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId) -> Row requires s.current is .Some(_) {
     let arg_rows: Vec<Vec<Row>> = []
     for item in items {
         let rows: Vec<Row> = []
@@ -380,9 +380,8 @@ pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, 
     for d in defaults {
         for_body.push(d.0.clone())
     }
+    // A `with` is inside a definition (the `requires`).
     let .Some(current) = s.current else {
-        // A `with` is inside a definition.
-        assert false
         return Row.empty()
     }
     // The effects it provides, and the capabilities it made (`[effect.with]`), are removed at
