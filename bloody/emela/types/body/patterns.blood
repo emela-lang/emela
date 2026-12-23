@@ -102,8 +102,8 @@ pub fn BodyInfer.bind_ctor_pat(mut s: BodyInfer, pat: emela.resolve.hir.PatId, d
         }
     }
 
-    let n = std.num.min(assigned.slots.len(), fields_tys.len())
-    for i in 0..n {
+    // One slot per field (`BodyInfer.assign_args` ensures it).
+    for i in 0..fields_tys.len() {
         if assigned.slots[i] is .Some(field_pat) {
             s.bind_pat(field_pat, fields_tys[i])
         }

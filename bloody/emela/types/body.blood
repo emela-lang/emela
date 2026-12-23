@@ -1771,7 +1771,7 @@ pub fn BodyInfer.check_numbers(mut s: BodyInfer) {
 
 /// The result of reordering arguments by parameter position (`BodyInfer.assign_args`).
 pub struct Assigned<T> {
-    /// Arguments per position; `.None` if unfilled.
+    /// Arguments per position, one per parameter; `.None` if unfilled.
     pub slots: Vec<Option<T>>
     /// Arguments that could not be placed. Inferred only to record their types, not checked.
     pub extra: Vec<T>
