@@ -287,3 +287,27 @@ test "external_is_allowed_per_pome" {
     assert (map.package_of(p.router) ?? map.package(9)).external_allowed
     assert !(map.package_of(p.client) ?? map.package(9)).external_allowed
 }
+
+/// The listing of the driver for a single file (its `Shallow`): files only, over whatever
+/// listing is provided below it.
+priv layer SourceFs.FilesOnly: SourceFs needs { SourceFs } {
+    fn read_dir(dir: str) -> Vec<DirEntry> fails { SourceFsError } {
+        let out: Vec<DirEntry> = []
+        for e in SourceFs.read_dir(dir)? {
+            if !e.is_dir {
+                out.push(e.clone())
+            }
+        }
+        out
+    }
+}
+
+/// Not a Rust test: a layer over another listing, the way the driver and the language server
+/// plug in their own file systems.
+test "a_layer_over_another_listing" {
+    let fs = MemoryFs.new(["src/main.emel", "src/http/client.emel"])
+    provide { SourceFs.Memory(fs), SourceFs.FilesOnly } {
+        let c = collect_modules("src")
+        assert names(c.map) == ["Main = src/main.emel"]
+    }
+}
