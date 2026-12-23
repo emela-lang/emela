@@ -59,3 +59,6 @@ and `nesting`).
 
 The tests port the `pretty` crate's own tests and render 400 random documents (with
 `column`/`nesting` parts) at 8 widths each, comparing with output recorded from the Rust crate.
+A property test checks laws over random documents: a group at an unbounded width is laid out
+flat, layout at any width changes only spaces and line breaks, `group` of a group and `append`
+with `nil` change nothing.
