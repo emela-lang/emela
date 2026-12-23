@@ -1,18 +1,151 @@
-/// `@internal` (E2205, E2206) and `@external` in dependencies.
+/// Checks for fns visible only inside the bundled core (`@internal`), and `@external` in the
+/// modules of dependencies.
+///
+/// `@internal` may only be put on top-level fns in bundled core sources (E2206), and such fns
+/// cannot be referenced from outside core modules (E2205). It is for fns that only core should
+/// use, such as passing the contents of an opaque type to another core module. No fn in the
+/// current bundled core uses it; the check is kept for when one does.
+///
+/// The check runs in the type checking frontend, like E2204, after name resolution: it walks the
+/// references in HIR bodies ([[emela.types.body_refs]]). It is kept apart from `pub` visibility
+/// so that name resolution needs no change.
 namespace emela.driver
 
-/// Placement of `@internal` (E2206) and references from outside core (E2205).
-// pending: the port of `check/internal.rs` (stub: no diagnostic).
+pub const INTERNAL_ANNOTATION: str = "internal"
+
+/// Checks where `@internal` is placed (E2206) and reports references to `@internal` fns from
+/// outside core as E2205. References include uses as values, not just calls. `parses` are the
+/// trees of the modules that were read (the Rust `parse_of`).
 pub fn check_internal(analysis: Analysis, hir: emela.resolve.hir.Program, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
-    let _ = analysis.diagnostics.len()
-    let _ = hir.defs.len()
-    let _ = parses.len()
-    []
+    let diagnostics: Vec<Diagnostic> = []
+    // Module and name range of each `@internal` fn (same as the resolver's `DefData.span`).
+    let names: Vec<(emela.resolve.ModuleId, cst.TextRange)> = []
+    for module in analysis.modules.ids() {
+        let .Some(file) = analysis.files.get(module) else {
+            continue
+        }
+        let .Some(parse) = parses.get_view(module) else {
+            continue
+        }
+        let t = parse.tree
+        for node in parse.syntax().descendants(t) {
+            let .Some(annotation) = emela.syntax.ast.Annotation.cast(node, t) else {
+                continue
+            }
+            let is_internal = match annotation.name(t) {
+                .Some(name) => name.text(t) == INTERNAL_ANNOTATION
+                .None => false
+            }
+            if !is_internal {
+                continue
+            }
+            let span = Span.new(file, node.text_range(t))
+            if !analysis.modules.is_core(module) {
+                diagnostics.push(misplaced_internal(span, "`@internal` can only be used in the bundled core library"))
+                continue
+            }
+            let parent = node.parent(t)
+            // On a local fn, E1212 already reports it (`[fn.local]`).
+            if parent is .Some(p) && p.kind(t) == .LocalFn {
+                continue
+            }
+            let top_level: Option<emela.syntax.ast.FnDecl> = match parent {
+                .Some(p) => match p.parent(t) {
+                    .Some(pp) => if pp.kind(t) == .Root { emela.syntax.ast.FnDecl.cast(p, t) } else { .None }
+                    .None => .None
+                }
+                .None => .None
+            }
+            let name: Option<emela.syntax.SyntaxToken> = match top_level {
+                .Some(decl) => decl.name(t)
+                .None => .None
+            }
+            let .Some(name) = name else {
+                diagnostics.push(misplaced_internal(span, "`@internal` can only be used on top-level functions"))
+                continue
+            }
+            names.push((module, name.text_range(t)))
+        }
+    }
+
+    let internal: Vec<emela.resolve.hir.DefId> = []
+    for def in hir.defs.ids() {
+        let data = hir.def(def)
+        if data.kind == .Fn && data.span is .Some(s) && names.contains((s.module, s.range)) {
+            internal.push(def)
+        }
+    }
+    if internal.is_empty() {
+        return diagnostics
+    }
+    for def in hir.defs.ids() {
+        let .Source(module) = hir.def(def).module else {
+            continue
+        }
+        if analysis.modules.is_core(module) {
+            continue
+        }
+        for r in emela.types.body_refs(hir, def) {
+            let target = r.0
+            let span = r.1
+            if !internal.contains(target) {
+                continue
+            }
+            let .Some(file) = analysis.files.get(span.module) else {
+                continue
+            }
+            let data = hir.def(target)
+            let name = match data.module {
+                .Source(m) => "${analysis.modules.name(m)}.${data.name}"
+                _ => data.name.clone()
+            }
+            diagnostics.push(Diagnostic.error("function `$name` can only be used from the bundled core library").with_code(emela.driver.code.INTERNAL_FN_OUTSIDE_CORE).with_span(Span.new(file, span.range)).with_note("it is marked `@internal`"))
+        }
+    }
+    diagnostics
 }
 
-// pending: the port of `check/internal.rs` (stub: no diagnostic).
+priv fn misplaced_internal(span: Span, message: str) -> Diagnostic {
+    Diagnostic.error(message).with_code(emela.driver.code.MISPLACED_INTERNAL).with_span(span)
+}
+
+/// `@external` in the modules of a dependency (spec 4.7): only in a Pome that `[external] allow`
+/// of the project allows (E2303). It MAY be on a `pub` fn: the function keeps the External of
+/// the module that declares it, so the host is still reached only through the handlers of that
+/// module (`[effect.external]`).
 pub fn check_external_in_dependencies(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
-    let _ = analysis.diagnostics.len()
-    let _ = parses.len()
-    []
+    let diagnostics: Vec<Diagnostic> = []
+    for module in analysis.modules.ids() {
+        let .Some(package) = analysis.modules.package_of(module) else {
+            continue
+        }
+        let .Some(file) = analysis.files.get(module) else {
+            continue
+        }
+        let .Some(parse) = parses.get_view(module) else {
+            continue
+        }
+        let t = parse.tree
+        for node in parse.syntax().descendants(t) {
+            let .Some(annotation) = emela.syntax.ast.Annotation.cast(node, t) else {
+                continue
+            }
+            // `@export` reaches the host too, so it counts as `@external` for `allow`
+            // (`[module.pome]`). An entry adapter is named by `@entry` from the depending side,
+            // so it may be `pub`.
+            let .Some(token) = annotation.name(t) else {
+                continue
+            }
+            let attr: str = token.text(t).to_owned()
+            if attr != "external" && attr != "export" {
+                continue
+            }
+            if !package.external_allowed {
+                diagnostics.push(Diagnostic.error("`${package.name}` uses `@$attr`, but it is not allowed").with_code(emela.driver.code.EXTERNAL_IN_DEPENDENCY).with_span(Span.new(file, node.text_range(t))).with_note("${HELP_PREFIX}add it to `[external] allow` in Pome.toml, or run `emela pome add --allow-external ${package.name}`"))
+                // One error per module is enough to say the Pome needs allowing.
+                break
+            }
+        }
+    }
+    diagnostics
 }

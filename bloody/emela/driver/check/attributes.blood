@@ -1,10 +1,154 @@
-/// `@key` and `@tag` (E3309, E3310).
+/// Checks of the field attributes `@key` and `@tag` (`[kw.annotation]`).
+///
+/// `@key("...")` goes on a field of a type (an error declaration is one) or of the named contents
+/// of a variant, and `@tag("...")` on a variant, each once and with one string literal (E3310).
+/// The keys of the fields of one type or variant, and the tags of the variants of one enum, are
+/// distinct once the attributes are applied (E3309). Name resolution reads their values into the
+/// HIR ([[emela.resolve.string_attr_value]]) for the derivations; these checks only need the
+/// syntax, so they run beside the checks of `@test` and `@internal`.
 namespace emela.driver
 
-/// Placement and arguments of `@key` and `@tag` (E3310), and repeated keys and tags (E3309).
-// pending: the port of `check/attributes.rs` (stub: no diagnostic).
+priv const ATTRIBUTES_KEY: str = "key"
+priv const ATTRIBUTES_TAG: str = "tag"
+
+/// A field or variant with its key or tag (the attribute's value, else its name), for E3309.
+priv struct KeyedElement {
+    key: str
+    name: str
+    node: emela.syntax.SyntaxNode
+}
+
+/// E3310 for each misplaced `@key` or `@tag` or invalid argument, and E3309 for each key or tag
+/// that a field or variant before it in the same declaration already has. `parses` are the trees
+/// of the modules that were read (the Rust `parse_of`).
 pub fn check_key_tag(analysis: Analysis, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Vec<Diagnostic> {
-    let _ = analysis.diagnostics.len()
-    let _ = parses.len()
-    []
+    let diagnostics: Vec<Diagnostic> = []
+    for module in analysis.modules.ids() {
+        let .Some(file) = analysis.files.get(module) else {
+            continue
+        }
+        let .Some(parse) = parses.get_view(module) else {
+            continue
+        }
+        let t = parse.tree
+        let nodes = parse.syntax().descendants(t)
+        for node in nodes {
+            let .Some(annotation) = emela.syntax.ast.Annotation.cast(node, t) else {
+                continue
+            }
+            let .Some(token) = annotation.name(t) else {
+                continue
+            }
+            let name: str = token.text(t).to_owned()
+            let placed = if name == ATTRIBUTES_KEY {
+                attributes_on_field(node, t)
+            } else if name == ATTRIBUTES_TAG {
+                (node.parent(t) is .Some(p)) && p.kind(t) == .Variant
+            } else {
+                continue
+            }
+            let span = Span.new(file, node.text_range(t))
+            if !placed {
+                let target = if name == ATTRIBUTES_KEY { "a field" } else { "a variant" }
+                diagnostics.push(Diagnostic.error("`@$name` can only be placed on $target").with_code(emela.driver.code.MISPLACED_KEY_TAG).with_span(span))
+            } else if attributes_repeats_earlier(node, t, name) {
+                diagnostics.push(Diagnostic.error("`@$name` can only be placed once").with_code(emela.driver.code.MISPLACED_KEY_TAG).with_span(span))
+            } else if emela.resolve.string_attr_value(t, annotation).is_none() {
+                diagnostics.push(Diagnostic.error("`@$name` takes one string literal").with_code(emela.driver.code.MISPLACED_KEY_TAG).with_span(span))
+            }
+        }
+        for node in nodes {
+            let kind = node.kind(t)
+            if kind == .FieldList && (node.parent(t) is .Some(p)) && attributes_fields_owner(p.kind(t)) {
+                let named: Vec<KeyedElement> = []
+                for c in node.children(t) {
+                    let .Some(f) = emela.syntax.ast.Field.cast(c, t) else {
+                        continue
+                    }
+                    let .Some(n) = f.name(t) else {
+                        continue
+                    }
+                    let field_name: str = n.text(t).to_owned()
+                    let key = emela.resolve.string_attr(t, c, ATTRIBUTES_KEY) ?? field_name.clone()
+                    named.push(KeyedElement { key, name: field_name, node: c })
+                }
+                for r in attributes_repeated(named) {
+                    diagnostics.push(Diagnostic.error("key `${r.0}` is used by both `${r.1}` and `${r.2}`").with_code(emela.driver.code.DUPLICATE_KEY).with_span(Span.new(file, r.3.text_range(t))))
+                }
+            } else if kind == .VariantList {
+                let named: Vec<KeyedElement> = []
+                for c in node.children(t) {
+                    let .Some(v) = emela.syntax.ast.Variant.cast(c, t) else {
+                        continue
+                    }
+                    let .Some(n) = v.name(t) else {
+                        continue
+                    }
+                    let variant_name: str = n.text(t).to_owned()
+                    let tag = emela.resolve.string_attr(t, c, ATTRIBUTES_TAG) ?? variant_name.clone()
+                    named.push(KeyedElement { key: tag, name: variant_name, node: c })
+                }
+                for r in attributes_repeated(named) {
+                    diagnostics.push(Diagnostic.error("tag `${r.0}` is used by both `${r.1}` and `${r.2}`").with_code(emela.driver.code.DUPLICATE_KEY).with_span(Span.new(file, r.3.text_range(t))))
+                }
+            }
+        }
+    }
+    diagnostics
+}
+
+/// Whether `@key` (the annotation `node`) is on a field of a type, of an error declaration or of
+/// the named contents of a variant.
+priv fn attributes_on_field(node: emela.syntax.SyntaxNode, t: cst.Tree) -> bool {
+    let .Some(field) = node.parent(t) else {
+        return false
+    }
+    if field.kind(t) != .Field {
+        return false
+    }
+    let .Some(list) = field.parent(t) else {
+        return false
+    }
+    if list.kind(t) != .FieldList {
+        return false
+    }
+    let .Some(owner) = list.parent(t) else {
+        return false
+    }
+    attributes_fields_owner(owner.kind(t))
+}
+
+/// The declarations whose FIELD_LIST holds fields that `@key` applies to.
+priv fn attributes_fields_owner(kind: emela.syntax.SyntaxKind) -> bool {
+    kind is .TypeDecl | .ErrorDecl | .Variant
+}
+
+/// Whether an attribute `name` comes before the annotation `node` on the same declaration.
+priv fn attributes_repeats_earlier(node: emela.syntax.SyntaxNode, t: cst.Tree, name: str) -> bool {
+    loop (at: Option<emela.syntax.SyntaxNode> = node.prev_sibling(t)) {
+        let .Some(n) = at else {
+            break false
+        }
+        if emela.syntax.ast.Annotation.cast(n, t) is .Some(a) && (a.name(t) is .Some(k)) && k.text(t) == name {
+            break true
+        }
+        continue(n.prev_sibling(t))
+    }
+}
+
+/// For each element whose key an earlier one has: the key, the earlier name, its own name and its
+/// node.
+priv fn attributes_repeated(elements: Vec<KeyedElement>) -> Vec<(str, str, str, emela.syntax.SyntaxNode)> {
+    let seen: Map<str, str> = Map.new()
+    let out: Vec<(str, str, str, emela.syntax.SyntaxNode)> = []
+    for e in elements {
+        match seen.get_view(e.key) {
+            // The same name twice is E2103 of name resolution.
+            .Some(first) => if first != e.name {
+                out.push((e.key.clone(), first.to_owned(), e.name.clone(), e.node))
+            }
+            .None => seen.insert(e.key.clone(), e.name.clone())
+        }
+    }
+    out
 }
