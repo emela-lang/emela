@@ -41,5 +41,5 @@ what the index guarantees.
 ## doc: `DocKind` facts in one table
 
 `kind_label` (HTML), the test's `kind_name` and `is_type` are three switches over `DocKind`.
-`@derive(Show)` on `DocKind` already gives the Rust `{:?}` names; a `const` table of
+A `const` table of
 `(DocKind, label, is_type)` would state the rest once.
