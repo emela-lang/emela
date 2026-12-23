@@ -58,25 +58,26 @@ namespace emela.lir.opt.drop_spec
 /// documentation. Running it again recomputes the same entries (it is idempotent).
 pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
     let stats = emela.lir.opt.Stats.default()
-    for fi in 0..m.functions.len() {
+    // The functions are taken out of the module while their drops are classified against
+    // `m.core`, so the loop can edit each one in place.
+    let functions = std.mem.take(mut m.functions)
+    for f in mut functions {
         let kinds: Map<emela.lir.StmtId, emela.lir.DropKind> = Map.new()
-        {
-            let f = m.functions[fi]
-            for si in 0..f.stmts.len() {
-                let .Drop(v) = f.stmts[si] else {
-                    continue
+        for si in 0..f.stmts.len() {
+            let .Drop(v) = f.stmts[si] else {
+                continue
+            }
+            match classify(m.core, f.vars[v.index()].ty) {
+                .Block => {
+                    kinds.insert(emela.lir.StmtId.from_index(si), emela.lir.DropKind.Block)
+                    stats.drop_specialized += 1
                 }
-                match classify(m.core, f.vars[v.index()].ty) {
-                    .Block => {
-                        kinds.insert(emela.lir.StmtId.from_index(si), emela.lir.DropKind.Block)
-                        stats.drop_specialized += 1
-                    }
-                    .Generic => stats.drop_deopts += 1
-                }
+                .Generic => stats.drop_deopts += 1
             }
         }
-        m.functions[fi].drop_kinds = kinds
+        f.drop_kinds = kinds
     }
+    m.functions = functions
     stats
 }
 
