@@ -1,0 +1,483 @@
+/// `ServerCapabilities` and the options of each feature.
+///
+/// The capabilities of features this package has no types for (notebooks, colors, call and type
+/// hierarchy, monikers, linked editing, inline values, pull diagnostics) are kept as `Any`.
+namespace lsp
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ServerCapabilities {
+    @std.Json(omit_empty: true) pub position_encoding: Option<PositionEncodingKind> = .None
+    @std.Json(omit_empty: true) pub text_document_sync: Option<TextDocumentSyncCapability> = .None
+    @std.Json(omit_empty: true) pub notebook_document_sync: Option<Any> = .None
+    @std.Json(omit_empty: true) pub selection_range_provider: Option<SelectionRangeProviderCapability> = .None
+    @std.Json(omit_empty: true) pub hover_provider: Option<HoverProviderCapability> = .None
+    @std.Json(omit_empty: true) pub completion_provider: Option<CompletionOptions> = .None
+    @std.Json(omit_empty: true) pub signature_help_provider: Option<SignatureHelpOptions> = .None
+    @std.Json(omit_empty: true) pub definition_provider: Option<OneOf<bool, WorkDoneProgressOptions>> = .None
+    @std.Json(omit_empty: true) pub type_definition_provider: Option<TypeDefinitionProviderCapability> = .None
+    @std.Json(omit_empty: true) pub implementation_provider: Option<ImplementationProviderCapability> = .None
+    @std.Json(omit_empty: true) pub references_provider: Option<OneOf<bool, WorkDoneProgressOptions>> = .None
+    @std.Json(omit_empty: true) pub document_highlight_provider: Option<OneOf<bool, WorkDoneProgressOptions>> = .None
+    @std.Json(omit_empty: true) pub document_symbol_provider: Option<OneOf<bool, DocumentSymbolOptions>> = .None
+    @std.Json(omit_empty: true) pub workspace_symbol_provider: Option<OneOf<bool, WorkspaceSymbolOptions>> = .None
+    @std.Json(omit_empty: true) pub code_action_provider: Option<CodeActionProviderCapability> = .None
+    @std.Json(omit_empty: true) pub code_lens_provider: Option<CodeLensOptions> = .None
+    @std.Json(omit_empty: true) pub document_formatting_provider: Option<OneOf<bool, WorkDoneProgressOptions>> = .None
+    @std.Json(omit_empty: true) pub document_range_formatting_provider: Option<OneOf<bool, WorkDoneProgressOptions>> = .None
+    @std.Json(omit_empty: true) pub document_on_type_formatting_provider: Option<DocumentOnTypeFormattingOptions> = .None
+    @std.Json(omit_empty: true) pub rename_provider: Option<OneOf<bool, RenameOptions>> = .None
+    @std.Json(omit_empty: true) pub document_link_provider: Option<DocumentLinkOptions> = .None
+    @std.Json(omit_empty: true) pub color_provider: Option<Any> = .None
+    @std.Json(omit_empty: true) pub folding_range_provider: Option<FoldingRangeProviderCapability> = .None
+    @std.Json(omit_empty: true) pub declaration_provider: Option<DeclarationCapability> = .None
+    @std.Json(omit_empty: true) pub execute_command_provider: Option<ExecuteCommandOptions> = .None
+    @std.Json(omit_empty: true) pub workspace: Option<WorkspaceServerCapabilities> = .None
+    @std.Json(omit_empty: true) pub call_hierarchy_provider: Option<Any> = .None
+    @std.Json(omit_empty: true) pub semantic_tokens_provider: Option<SemanticTokensServerCapabilities> = .None
+    @std.Json(omit_empty: true) pub moniker_provider: Option<Any> = .None
+    @std.Json(omit_empty: true) pub linked_editing_range_provider: Option<Any> = .None
+    @std.Json(omit_empty: true) pub inline_value_provider: Option<Any> = .None
+    @std.Json(omit_empty: true) pub inlay_hint_provider: Option<OneOf<bool, InlayHintOptions>> = .None
+    @std.Json(omit_empty: true) pub diagnostic_provider: Option<Any> = .None
+    @std.Json(omit_empty: true) pub experimental: Option<Any> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceServerCapabilities {
+    @std.Json(omit_empty: true) pub workspace_folders: Option<WorkspaceFoldersServerCapabilities> = .None
+    @std.Json(omit_empty: true) pub file_operations: Option<Any> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceFoldersServerCapabilities {
+    @std.Json(omit_empty: true) pub supported: Option<bool> = .None
+    @std.Json(omit_empty: true) pub change_notifications: Option<OneOf<bool, str>> = .None
+}
+
+/// `hoverProvider`: a flag or the hover options.
+@derive(std.Eq, std.Show)
+pub enum HoverProviderCapability {
+    Simple(bool)
+    Options(WorkDoneProgressOptions)
+}
+
+impl std.Json for HoverProviderCapability {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Simple(b) => std.Json.to_json(b, mut out, mut at),
+            .Options(o) => std.Json.to_json(o, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> HoverProviderCapability fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HoverProviderCapability fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Simple(b)
+        }
+        if try_from_json<WorkDoneProgressOptions>(bytes, mut at, depth) is .Some(o) {
+            return .Options(o)
+        }
+        fail no_variant(bytes, at, "lsp.HoverProviderCapability")
+    }
+    fn absent() -> HoverProviderCapability fails { std.json.Bad } {
+        fail missing("lsp.HoverProviderCapability")
+    }
+}
+
+/// The selection range options with a registration.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SelectionRangeRegistrationOptions {
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    pub document_selector: Option<Vec<DocumentFilter>> = .None
+    @std.Json(omit_empty: true) pub id: Option<str> = .None
+}
+
+/// `selectionRangeProvider`: a flag, the options or the registration options.
+@derive(std.Eq, std.Show)
+pub enum SelectionRangeProviderCapability {
+    Simple(bool)
+    Options(WorkDoneProgressOptions)
+    RegistrationOptions(SelectionRangeRegistrationOptions)
+}
+
+impl std.Json for SelectionRangeProviderCapability {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Simple(b) => std.Json.to_json(b, mut out, mut at),
+            .Options(o) => std.Json.to_json(o, mut out, mut at),
+            .RegistrationOptions(r) => std.Json.to_json(r, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SelectionRangeProviderCapability fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SelectionRangeProviderCapability fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Simple(b)
+        }
+        if try_from_json<WorkDoneProgressOptions>(bytes, mut at, depth) is .Some(o) {
+            return .Options(o)
+        }
+        if try_from_json<SelectionRangeRegistrationOptions>(bytes, mut at, depth) is .Some(r) {
+            return .RegistrationOptions(r)
+        }
+        fail no_variant(bytes, at, "lsp.SelectionRangeProviderCapability")
+    }
+    fn absent() -> SelectionRangeProviderCapability fails { std.json.Bad } {
+        fail missing("lsp.SelectionRangeProviderCapability")
+    }
+}
+
+/// `foldingRangeProvider`: a flag, the (empty) folding provider options, or registration
+/// options. An object always reads as `FoldingProvider`, the first variant that fits it.
+@derive(std.Eq, std.Show)
+pub enum FoldingRangeProviderCapability {
+    Simple(bool)
+    FoldingProvider(FoldingProviderOptions)
+    Options(StaticTextDocumentRegistrationOptions)
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct FoldingProviderOptions {}
+
+impl std.Json for FoldingRangeProviderCapability {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Simple(b) => std.Json.to_json(b, mut out, mut at),
+            .FoldingProvider(o) => std.Json.to_json(o, mut out, mut at),
+            .Options(o) => std.Json.to_json(o, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> FoldingRangeProviderCapability fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FoldingRangeProviderCapability fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Simple(b)
+        }
+        if try_from_json<FoldingProviderOptions>(bytes, mut at, depth) is .Some(o) {
+            return .FoldingProvider(o)
+        }
+        if try_from_json<StaticTextDocumentRegistrationOptions>(bytes, mut at, depth) is .Some(o) {
+            return .Options(o)
+        }
+        fail no_variant(bytes, at, "lsp.FoldingRangeProviderCapability")
+    }
+    fn absent() -> FoldingRangeProviderCapability fails { std.json.Bad } {
+        fail missing("lsp.FoldingRangeProviderCapability")
+    }
+}
+
+/// `typeDefinitionProvider`: a flag or static registration options.
+@derive(std.Eq, std.Show)
+pub enum TypeDefinitionProviderCapability {
+    Simple(bool)
+    Options(StaticTextDocumentRegistrationOptions)
+}
+
+impl std.Json for TypeDefinitionProviderCapability {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Simple(b) => std.Json.to_json(b, mut out, mut at),
+            .Options(o) => std.Json.to_json(o, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> TypeDefinitionProviderCapability fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TypeDefinitionProviderCapability fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Simple(b)
+        }
+        if try_from_json<StaticTextDocumentRegistrationOptions>(bytes, mut at, depth) is .Some(o) {
+            return .Options(o)
+        }
+        fail no_variant(bytes, at, "lsp.TypeDefinitionProviderCapability")
+    }
+    fn absent() -> TypeDefinitionProviderCapability fails { std.json.Bad } {
+        fail missing("lsp.TypeDefinitionProviderCapability")
+    }
+}
+
+/// `implementationProvider`: a flag or static registration options.
+@derive(std.Eq, std.Show)
+pub enum ImplementationProviderCapability {
+    Simple(bool)
+    Options(StaticTextDocumentRegistrationOptions)
+}
+
+impl std.Json for ImplementationProviderCapability {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Simple(b) => std.Json.to_json(b, mut out, mut at),
+            .Options(o) => std.Json.to_json(o, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> ImplementationProviderCapability fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ImplementationProviderCapability fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Simple(b)
+        }
+        if try_from_json<StaticTextDocumentRegistrationOptions>(bytes, mut at, depth) is .Some(o) {
+            return .Options(o)
+        }
+        fail no_variant(bytes, at, "lsp.ImplementationProviderCapability")
+    }
+    fn absent() -> ImplementationProviderCapability fails { std.json.Bad } {
+        fail missing("lsp.ImplementationProviderCapability")
+    }
+}
+
+/// The declaration options with a registration.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DeclarationRegistrationOptions {
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    pub document_selector: Option<Vec<DocumentFilter>> = .None
+    @std.Json(omit_empty: true) pub id: Option<str> = .None
+}
+
+/// `declarationProvider`: a flag, registration options or options.
+@derive(std.Eq, std.Show)
+pub enum DeclarationCapability {
+    Simple(bool)
+    RegistrationOptions(DeclarationRegistrationOptions)
+    Options(WorkDoneProgressOptions)
+}
+
+impl std.Json for DeclarationCapability {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Simple(b) => std.Json.to_json(b, mut out, mut at),
+            .RegistrationOptions(r) => std.Json.to_json(r, mut out, mut at),
+            .Options(o) => std.Json.to_json(o, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> DeclarationCapability fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DeclarationCapability fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Simple(b)
+        }
+        if try_from_json<DeclarationRegistrationOptions>(bytes, mut at, depth) is .Some(r) {
+            return .RegistrationOptions(r)
+        }
+        if try_from_json<WorkDoneProgressOptions>(bytes, mut at, depth) is .Some(o) {
+            return .Options(o)
+        }
+        fail no_variant(bytes, at, "lsp.DeclarationCapability")
+    }
+    fn absent() -> DeclarationCapability fails { std.json.Bad } {
+        fail missing("lsp.DeclarationCapability")
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CompletionOptionsCompletionItem {
+    @std.Json(omit_empty: true) pub label_details_support: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CompletionOptions {
+    @std.Json(omit_empty: true) pub resolve_provider: Option<bool> = .None
+    @std.Json(omit_empty: true) pub trigger_characters: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub all_commit_characters: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    @std.Json(omit_empty: true) pub completion_item: Option<CompletionOptionsCompletionItem> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SignatureHelpOptions {
+    @std.Json(omit_empty: true) pub trigger_characters: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub retrigger_characters: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentSymbolOptions {
+    @std.Json(omit_empty: true) pub label: Option<str> = .None
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct WorkspaceSymbolOptions {
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    @std.Json(omit_empty: true) pub resolve_provider: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct CodeActionOptions {
+    @std.Json(omit_empty: true) pub code_action_kinds: Option<Vec<CodeActionKind>> = .None
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    @std.Json(omit_empty: true) pub resolve_provider: Option<bool> = .None
+}
+
+/// `codeActionProvider`: a flag or the code action options.
+@derive(std.Eq, std.Show)
+pub enum CodeActionProviderCapability {
+    Simple(bool)
+    Options(CodeActionOptions)
+}
+
+impl std.Json for CodeActionProviderCapability {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Simple(b) => std.Json.to_json(b, mut out, mut at),
+            .Options(o) => std.Json.to_json(o, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> CodeActionProviderCapability fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CodeActionProviderCapability fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Simple(b)
+        }
+        if try_from_json<CodeActionOptions>(bytes, mut at, depth) is .Some(o) {
+            return .Options(o)
+        }
+        fail no_variant(bytes, at, "lsp.CodeActionProviderCapability")
+    }
+    fn absent() -> CodeActionProviderCapability fails { std.json.Bad } {
+        fail missing("lsp.CodeActionProviderCapability")
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct CodeLensOptions {
+    @std.Json(omit_empty: true) pub resolve_provider: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentOnTypeFormattingOptions {
+    pub first_trigger_character: str
+    @std.Json(omit_empty: true) pub more_trigger_character: Option<Vec<str>> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct RenameOptions {
+    @std.Json(omit_empty: true) pub prepare_provider: Option<bool> = .None
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct DocumentLinkOptions {
+    @std.Json(omit_empty: true) pub resolve_provider: Option<bool> = .None
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct ExecuteCommandOptions {
+    pub commands: Vec<str>
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct InlayHintOptions {
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    @std.Json(omit_empty: true) pub resolve_provider: Option<bool> = .None
+}
+
+/// `full` in the semantic tokens options: a flag or `{ delta }`.
+@derive(std.Eq, std.Show)
+pub enum SemanticTokensFullOptions {
+    Bool(bool)
+    Delta { delta: Option<bool> = .None }
+}
+
+@derive(std.Json)
+priv struct SemanticTokensDeltaObject {
+    @std.Json(omit_empty: true) delta: Option<bool> = .None
+}
+
+impl std.Json for SemanticTokensFullOptions {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bool(b) => std.Json.to_json(b, mut out, mut at),
+            .Delta { delta } => std.Json.to_json(SemanticTokensDeltaObject { delta }, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SemanticTokensFullOptions fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SemanticTokensFullOptions fails { std.json.Bad } {
+        if try_from_json<bool>(bytes, mut at, depth) is .Some(b) {
+            return .Bool(b)
+        }
+        if try_from_json<SemanticTokensDeltaObject>(bytes, mut at, depth) is .Some(o) {
+            return .Delta { delta: o.delta }
+        }
+        fail no_variant(bytes, at, "lsp.SemanticTokensFullOptions")
+    }
+    fn absent() -> SemanticTokensFullOptions fails { std.json.Bad } {
+        fail missing("lsp.SemanticTokensFullOptions")
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SemanticTokensOptions {
+    @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
+    pub legend: SemanticTokensLegend
+    @std.Json(omit_empty: true) pub range: Option<bool> = .None
+    @std.Json(omit_empty: true) pub full: Option<SemanticTokensFullOptions> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SemanticTokensRegistrationOptions {
+    pub document_selector: Option<Vec<DocumentFilter>> = .None
+    @std.Json(flatten: true) pub semantic_tokens_options: SemanticTokensOptions
+    @std.Json(omit_empty: true) pub id: Option<str> = .None
+}
+
+/// `semanticTokensProvider`: the options or the registration options.
+@derive(std.Eq, std.Show)
+pub enum SemanticTokensServerCapabilities {
+    SemanticTokensOptions(SemanticTokensOptions)
+    SemanticTokensRegistrationOptions(SemanticTokensRegistrationOptions)
+}
+
+impl std.Json for SemanticTokensServerCapabilities {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .SemanticTokensOptions(o) => std.Json.to_json(o, mut out, mut at),
+            .SemanticTokensRegistrationOptions(r) => std.Json.to_json(r, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SemanticTokensServerCapabilities fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SemanticTokensServerCapabilities fails { std.json.Bad } {
+        if try_from_json<SemanticTokensOptions>(bytes, mut at, depth) is .Some(o) {
+            return .SemanticTokensOptions(o)
+        }
+        if try_from_json<SemanticTokensRegistrationOptions>(bytes, mut at, depth) is .Some(r) {
+            return .SemanticTokensRegistrationOptions(r)
+        }
+        fail no_variant(bytes, at, "lsp.SemanticTokensServerCapabilities")
+    }
+    fn absent() -> SemanticTokensServerCapabilities fails { std.json.Bad } {
+        fail missing("lsp.SemanticTokensServerCapabilities")
+    }
+}

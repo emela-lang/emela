@@ -1,0 +1,348 @@
+/// Semantic tokens and inlay hints.
+namespace lsp
+
+/// A semantic token type, such as `"variable"`.
+@derive(std.Json, std.Eq, std.Hash, std.Show)
+@std.Json(transparent)
+pub struct SemanticTokenType {
+    pub value: str
+}
+
+pub const SemanticTokenType.NAMESPACE: SemanticTokenType = SemanticTokenType { value: "namespace" }
+pub const SemanticTokenType.TYPE: SemanticTokenType = SemanticTokenType { value: "type" }
+pub const SemanticTokenType.CLASS: SemanticTokenType = SemanticTokenType { value: "class" }
+pub const SemanticTokenType.ENUM: SemanticTokenType = SemanticTokenType { value: "enum" }
+pub const SemanticTokenType.INTERFACE: SemanticTokenType = SemanticTokenType { value: "interface" }
+pub const SemanticTokenType.STRUCT: SemanticTokenType = SemanticTokenType { value: "struct" }
+pub const SemanticTokenType.TYPE_PARAMETER: SemanticTokenType = SemanticTokenType { value: "typeParameter" }
+pub const SemanticTokenType.PARAMETER: SemanticTokenType = SemanticTokenType { value: "parameter" }
+pub const SemanticTokenType.VARIABLE: SemanticTokenType = SemanticTokenType { value: "variable" }
+pub const SemanticTokenType.PROPERTY: SemanticTokenType = SemanticTokenType { value: "property" }
+pub const SemanticTokenType.ENUM_MEMBER: SemanticTokenType = SemanticTokenType { value: "enumMember" }
+pub const SemanticTokenType.EVENT: SemanticTokenType = SemanticTokenType { value: "event" }
+pub const SemanticTokenType.FUNCTION: SemanticTokenType = SemanticTokenType { value: "function" }
+pub const SemanticTokenType.METHOD: SemanticTokenType = SemanticTokenType { value: "method" }
+pub const SemanticTokenType.MACRO: SemanticTokenType = SemanticTokenType { value: "macro" }
+pub const SemanticTokenType.KEYWORD: SemanticTokenType = SemanticTokenType { value: "keyword" }
+pub const SemanticTokenType.MODIFIER: SemanticTokenType = SemanticTokenType { value: "modifier" }
+pub const SemanticTokenType.COMMENT: SemanticTokenType = SemanticTokenType { value: "comment" }
+pub const SemanticTokenType.STRING: SemanticTokenType = SemanticTokenType { value: "string" }
+pub const SemanticTokenType.NUMBER: SemanticTokenType = SemanticTokenType { value: "number" }
+pub const SemanticTokenType.REGEXP: SemanticTokenType = SemanticTokenType { value: "regexp" }
+pub const SemanticTokenType.OPERATOR: SemanticTokenType = SemanticTokenType { value: "operator" }
+pub const SemanticTokenType.DECORATOR: SemanticTokenType = SemanticTokenType { value: "decorator" }
+
+/// A semantic token modifier, such as `"readonly"`.
+@derive(std.Json, std.Eq, std.Hash, std.Show)
+@std.Json(transparent)
+pub struct SemanticTokenModifier {
+    pub value: str
+}
+
+pub const SemanticTokenModifier.DECLARATION: SemanticTokenModifier = SemanticTokenModifier { value: "declaration" }
+pub const SemanticTokenModifier.DEFINITION: SemanticTokenModifier = SemanticTokenModifier { value: "definition" }
+pub const SemanticTokenModifier.READONLY: SemanticTokenModifier = SemanticTokenModifier { value: "readonly" }
+pub const SemanticTokenModifier.STATIC: SemanticTokenModifier = SemanticTokenModifier { value: "static" }
+pub const SemanticTokenModifier.DEPRECATED: SemanticTokenModifier = SemanticTokenModifier { value: "deprecated" }
+pub const SemanticTokenModifier.ABSTRACT: SemanticTokenModifier = SemanticTokenModifier { value: "abstract" }
+pub const SemanticTokenModifier.ASYNC: SemanticTokenModifier = SemanticTokenModifier { value: "async" }
+pub const SemanticTokenModifier.MODIFICATION: SemanticTokenModifier = SemanticTokenModifier { value: "modification" }
+pub const SemanticTokenModifier.DOCUMENTATION: SemanticTokenModifier = SemanticTokenModifier { value: "documentation" }
+pub const SemanticTokenModifier.DEFAULT_LIBRARY: SemanticTokenModifier = SemanticTokenModifier { value: "defaultLibrary" }
+
+/// The token types and modifiers that token data indexes into.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SemanticTokensLegend {
+    pub token_types: Vec<SemanticTokenType>
+    pub token_modifiers: Vec<SemanticTokenModifier>
+}
+
+/// One token, relative to the previous one. Token data is written as a flat array of five
+/// integers per token.
+@derive(std.Eq, std.Show, Copy)
+pub struct SemanticToken {
+    pub delta_line: u32
+    pub delta_start: u32
+    pub length: u32
+    pub token_type: u32
+    pub token_modifiers_bitset: u32
+}
+
+/// The flat integer array of `tokens`.
+pub fn semantic_tokens_to_data(tokens: [SemanticToken]) -> Vec<u32> {
+    let data: Vec<u32> = Vec.with_capacity(tokens.len() * 5)
+    for t in tokens {
+        data.push(t.delta_line)
+        data.push(t.delta_start)
+        data.push(t.length)
+        data.push(t.token_type)
+        data.push(t.token_modifiers_bitset)
+    }
+    data
+}
+
+/// The tokens of a flat integer array, failing when its length is not a multiple of five.
+pub fn semantic_tokens_from_data(data: [u32]) -> Vec<SemanticToken> fails { std.json.Bad } {
+    if data.len() % 5 != 0 {
+        fail std.json.Bad { at: 0, field: .Some("data"), expected: "a multiple of 5 integers", found: std.json.Token.OpenList }
+    }
+    let tokens: Vec<SemanticToken> = Vec.with_capacity(data.len() / 5)
+    let i: u64 = 0
+    while i < data.len() {
+        tokens.push(SemanticToken {
+            delta_line: data[i],
+            delta_start: data[i + 1],
+            length: data[i + 2],
+            token_type: data[i + 3],
+            token_modifiers_bitset: data[i + 4],
+        })
+        i += 5
+    }
+    tokens
+}
+
+/// The result of the semantic token requests.
+@derive(std.Eq, std.Show)
+pub struct SemanticTokens {
+    pub result_id: Option<str> = .None
+    pub data: Vec<SemanticToken> = []
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SemanticTokensObject {
+    @std.Json(omit_empty: true) result_id: Option<str> = .None
+    data: Vec<u32>
+}
+
+impl std.Json for SemanticTokens {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let o = SemanticTokensObject { result_id: x.result_id.clone(), data: semantic_tokens_to_data(x.data) }
+        std.Json.to_json(o, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SemanticTokens fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SemanticTokens fails { std.json.Bad } {
+        let o: SemanticTokensObject = std.Json.from_json_at(bytes, mut at, depth)?
+        let data: Vec<SemanticToken> = semantic_tokens_from_data(o.data)?
+        SemanticTokens { result_id: o.result_id, data }
+    }
+    fn absent() -> SemanticTokens fails { std.json.Bad } {
+        fail missing("lsp.SemanticTokens")
+    }
+}
+
+/// A partial result of the semantic token requests.
+@derive(std.Eq, std.Show)
+pub struct SemanticTokensPartialResult {
+    pub data: Vec<SemanticToken> = []
+}
+
+@derive(std.Json)
+priv struct SemanticTokensPartialObject {
+    data: Vec<u32>
+}
+
+impl std.Json for SemanticTokensPartialResult {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(SemanticTokensPartialObject { data: semantic_tokens_to_data(x.data) }, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SemanticTokensPartialResult fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SemanticTokensPartialResult fails { std.json.Bad } {
+        let o: SemanticTokensPartialObject = std.Json.from_json_at(bytes, mut at, depth)?
+        let data: Vec<SemanticToken> = semantic_tokens_from_data(o.data)?
+        SemanticTokensPartialResult { data }
+    }
+    fn absent() -> SemanticTokensPartialResult fails { std.json.Bad } {
+        fail missing("lsp.SemanticTokensPartialResult")
+    }
+}
+
+/// The result of `textDocument/semanticTokens/full`.
+@derive(std.Eq, std.Show)
+pub enum SemanticTokensResult {
+    Tokens(SemanticTokens)
+    Partial(SemanticTokensPartialResult)
+}
+
+impl std.Json for SemanticTokensResult {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Tokens(t) => std.Json.to_json(t, mut out, mut at),
+            .Partial(p) => std.Json.to_json(p, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SemanticTokensResult fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SemanticTokensResult fails { std.json.Bad } {
+        if try_from_json<SemanticTokens>(bytes, mut at, depth) is .Some(t) {
+            return .Tokens(t)
+        }
+        if try_from_json<SemanticTokensPartialResult>(bytes, mut at, depth) is .Some(p) {
+            return .Partial(p)
+        }
+        fail no_variant(bytes, at, "lsp.SemanticTokensResult")
+    }
+    fn absent() -> SemanticTokensResult fails { std.json.Bad } {
+        fail missing("lsp.SemanticTokensResult")
+    }
+}
+
+/// The result of `textDocument/semanticTokens/range`, read and written as
+/// `SemanticTokensResult` is.
+@derive(std.Eq, std.Show)
+pub enum SemanticTokensRangeResult {
+    Tokens(SemanticTokens)
+    Partial(SemanticTokensPartialResult)
+}
+
+impl std.Json for SemanticTokensRangeResult {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Tokens(t) => std.Json.to_json(t, mut out, mut at),
+            .Partial(p) => std.Json.to_json(p, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SemanticTokensRangeResult fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SemanticTokensRangeResult fails { std.json.Bad } {
+        if try_from_json<SemanticTokens>(bytes, mut at, depth) is .Some(t) {
+            return .Tokens(t)
+        }
+        if try_from_json<SemanticTokensPartialResult>(bytes, mut at, depth) is .Some(p) {
+            return .Partial(p)
+        }
+        fail no_variant(bytes, at, "lsp.SemanticTokensRangeResult")
+    }
+    fn absent() -> SemanticTokensRangeResult fails { std.json.Bad } {
+        fail missing("lsp.SemanticTokensRangeResult")
+    }
+}
+
+/// The params of `textDocument/semanticTokens/full`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SemanticTokensParams {
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+    pub text_document: TextDocumentIdentifier
+}
+
+/// The params of `textDocument/semanticTokens/range`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct SemanticTokensRangeParams {
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    @std.Json(omit_empty: true) pub partial_result_token: Option<NumberOrString> = .None
+    pub text_document: TextDocumentIdentifier
+    pub range: Range
+}
+
+/// The kind of an inlay hint, written as its number.
+@derive(std.Json, std.Eq, std.Hash, std.Show, Copy)
+@std.Json(transparent)
+pub struct InlayHintKind {
+    pub value: i32
+}
+
+pub const InlayHintKind.TYPE: InlayHintKind = InlayHintKind { value: 1 }
+pub const InlayHintKind.PARAMETER: InlayHintKind = InlayHintKind { value: 2 }
+
+/// The params of `textDocument/inlayHint`.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct InlayHintParams {
+    @std.Json(omit_empty: true) pub work_done_token: Option<NumberOrString> = .None
+    pub text_document: TextDocumentIdentifier
+    pub range: Range
+}
+
+/// A tooltip: plain text or markup.
+@derive(std.Eq, std.Show)
+pub enum InlayHintTooltip {
+    String(str)
+    MarkupContent(MarkupContent)
+}
+
+impl std.Json for InlayHintTooltip {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .String(s) => std.json.put_str(mut out, mut at, s),
+            .MarkupContent(m) => std.Json.to_json(m, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> InlayHintTooltip fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> InlayHintTooltip fails { std.json.Bad } {
+        if try_from_json<str>(bytes, mut at, depth) is .Some(s) {
+            return .String(s)
+        }
+        if try_from_json<MarkupContent>(bytes, mut at, depth) is .Some(m) {
+            return .MarkupContent(m)
+        }
+        fail no_variant(bytes, at, "lsp.InlayHintTooltip")
+    }
+    fn absent() -> InlayHintTooltip fails { std.json.Bad } {
+        fail missing("lsp.InlayHintTooltip")
+    }
+}
+
+/// One part of an inlay hint label. Its tooltip is read and written as `InlayHintTooltip` is.
+@derive(std.Json, std.Eq, std.Show)
+pub struct InlayHintLabelPart {
+    pub value: str
+    @std.Json(omit_empty: true) pub tooltip: Option<InlayHintTooltip> = .None
+    @std.Json(omit_empty: true) pub location: Option<Location> = .None
+    @std.Json(omit_empty: true) pub command: Option<Command> = .None
+}
+
+/// The label of an inlay hint: a string or parts.
+@derive(std.Eq, std.Show)
+pub enum InlayHintLabel {
+    String(str)
+    LabelParts(Vec<InlayHintLabelPart>)
+}
+
+impl std.Json for InlayHintLabel {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .String(s) => std.json.put_str(mut out, mut at, s),
+            .LabelParts(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> InlayHintLabel fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> InlayHintLabel fails { std.json.Bad } {
+        if try_from_json<str>(bytes, mut at, depth) is .Some(s) {
+            return .String(s)
+        }
+        if try_from_json<Vec<InlayHintLabelPart>>(bytes, mut at, depth) is .Some(v) {
+            return .LabelParts(v)
+        }
+        fail no_variant(bytes, at, "lsp.InlayHintLabel")
+    }
+    fn absent() -> InlayHintLabel fails { std.json.Bad } {
+        fail missing("lsp.InlayHintLabel")
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct InlayHint {
+    pub position: Position
+    pub label: InlayHintLabel
+    @std.Json(omit_empty: true) pub kind: Option<InlayHintKind> = .None
+    @std.Json(omit_empty: true) pub text_edits: Option<Vec<TextEdit>> = .None
+    @std.Json(omit_empty: true) pub tooltip: Option<InlayHintTooltip> = .None
+    @std.Json(omit_empty: true) pub padding_left: Option<bool> = .None
+    @std.Json(omit_empty: true) pub padding_right: Option<bool> = .None
+    @std.Json(omit_empty: true) pub data: Option<Any> = .None
+}
