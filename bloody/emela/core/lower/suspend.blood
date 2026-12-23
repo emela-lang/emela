@@ -1,0 +1,220 @@
+/// Marking what may suspend (spec 8.1, 9.5, 16.5).
+///
+/// Functions, lambdas and calls are marked by whether the effect set R of their type is not
+/// Immediate (may suspend). Per element of R, an effect may suspend if it has a suspend fn or is
+/// Async (spec 9.5). An operation call is decided by the operation's declaration (`suspend fn` or
+/// not). An fn-operation implementation may suspend only when its body's R is not Immediate and the
+/// body contains a call marked as suspending (E4303, spec 8.1).
+///
+/// Whether a set type parameter (such as `R(f)` of `List.map`) may suspend depends on its
+/// instantiation. A suspending function becomes a generator and is called differently, so such a
+/// function gets "suspending copies" as separate IR functions for calls that instantiate it with
+/// suspending sets. Which type parameters may suspend is encoded as a specialization (a `u64`, the
+/// Rust `Specialization`: a bit per effect-set type parameter instantiated with a suspending set).
+/// 0 means all are Immediate and is the original function (unchanged output). Which one to call is
+/// decided per reference from the instantiated sets (`ProgramTypes.type_rows`). Inside a suspending
+/// copy, whether each set type parameter may suspend is fixed, so marks on lambdas and function
+/// value calls follow uniquely from the types.
+///
+/// Why copies rather than making every function that might suspend a generator: a call
+/// instantiated with Immediate sets would then call a generator as an ordinary function (and the
+/// other way round). Inside a copy, a lambda that escapes has an instantiated R that may suspend,
+/// so its callers mark the call the same way.
+///
+/// A set type parameter that appears only in parameter types also gets a bit, so copies are made
+/// that do not suspend themselves (a function that only builds lambdas). The output is right; the
+/// code is only larger.
+namespace emela.core.lower
+
+/// The name of the builtin constraint Immediate (spec 9.5).
+priv const IMMEDIATE: str = "Immediate"
+
+/// The number of bits of a specialization (the Rust `Specialization::BITS`).
+priv const SPEC_BITS: u32 = 64
+
+/// Whether the effect is Immediate (spec 9.5), as the type checker decides it: no suspend fn, no
+/// suspend handler member, and not Async (issue #699).
+pub fn Lowerer.is_immediate_effect(cx: Lowerer, effect: emela.resolve.hir.DefId) -> bool {
+    emela.types.is_immediate_effect(cx.hir, effect)
+}
+
+/// Whether the set `row` inside the function being lowered may suspend. Set type parameters (and
+/// set variables generalized by inference) are determined by the function being lowered (the
+/// original or a particular suspending copy).
+pub fn Lowerer.row_suspends(cx: Lowerer, row: emela.types.Row) -> bool {
+    for e in row.elems() {
+        let suspends = match e {
+            .Tag(effect) => !cx.is_immediate_effect(effect.def)
+            // A capability may suspend as its effect does (`[effect.use]`).
+            .Cap(c) => !cx.is_immediate_effect(c.tag.def)
+            .Bound(i) => spec_has(cx.spec, i)
+            .Var(v) => cx.generalized_row_suspends(v)
+            .Of(_) => false
+        }
+        if suspends {
+            return true
+        }
+    }
+    false
+}
+
+/// For [[emela.core.lower.Lowerer.row_suspends]]: whether the set variable `v`, generalized into
+/// the definition being lowered, stands for a type parameter that may suspend in the current copy.
+priv fn Lowerer.generalized_row_suspends(cx: Lowerer, v: emela.types.RowVar) -> bool {
+    let .Some(def) = cx.current_def else {
+        return false
+    }
+    let .Some(rows) = cx.types.generalized_rows.get_view(def) else {
+        return false
+    }
+    for r in rows.view_of() {
+        if r.0 == v {
+            return spec_has(cx.spec, r.1)
+        }
+    }
+    false
+}
+
+/// Whether calling a value of function type `ty` inside the function being lowered may suspend.
+pub fn Lowerer.ty_suspends(cx: Lowerer, ty: emela.types.Ty) -> bool {
+    match ty {
+        .Fn(f) => cx.row_suspends(f.view().uses)
+        _ => false
+    }
+}
+
+/// Whether copy `spec` of definition `def` may suspend (becomes a generator). Decided by the R of
+/// the declared type.
+pub fn Lowerer.fn_suspends(cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) -> bool {
+    let .Some(sig) = cx.types.sigs.get(def) else {
+        return false
+    }
+    let .Fn(f) = sig.scheme.ty else {
+        return false
+    }
+    for e in f.view().uses.elems() {
+        let suspends = match e {
+            .Tag(effect) => !cx.is_immediate_effect(effect.def)
+            .Cap(c) => !cx.is_immediate_effect(c.tag.def)
+            .Bound(i) => spec_has(spec, i)
+            _ => false
+        }
+        if suspends {
+            return true
+        }
+    }
+    false
+}
+
+/// The copy to call when definition `def` is referenced by expression `expr`. With `expr` of
+/// `.None` (a root with no referencing expression), the original function (0).
+pub fn Lowerer.specialization_of(cx: Lowerer, def: emela.resolve.hir.DefId, expr: Option<emela.resolve.hir.ExprId>) -> u64 {
+    let .Some(sig) = cx.types.sigs.get(def) else {
+        return 0
+    }
+    let candidates = effect_params(sig.scheme)
+    if candidates == 0 {
+        return 0
+    }
+    let .Some(reference) = expr else {
+        return 0
+    }
+    let spec: u64 = 0
+    match cx.types.type_rows.get_view(reference) {
+        .Some(rows) => {
+            for i in 0..rows.len() {
+                if spec_has(candidates, i.to_u32()) && cx.row_suspends(rows[i]) {
+                    spec = spec | (1 << i)
+                }
+            }
+        }
+        // A self reference is not instantiated (`instantiate_def` in the type checker), so it is
+        // the same as the function being lowered.
+        .None if cx.current_def == .Some(def) => return cx.spec
+        // References to definitions in the same group not yet generalized are not instantiated
+        // either; their type parameters share the generalized set variables as is.
+        .None => {
+            if cx.types.generalized_rows.get_view(def) is .Some(vars) {
+                for entry in vars.view_of() {
+                    let (v, i) = entry
+                    if spec_has(candidates, i) && cx.row_suspends(emela.types.Row.var(v)) {
+                        spec = spec | (1 << i.to_u64())
+                    }
+                }
+            }
+        }
+    }
+    spec
+}
+
+/// Whether the lowered expression `e` contains a suspending call (`Expr.Call`'s `suspends`).
+/// Lambda bodies are not visited (calling the lambda is marked as a function value call). Calls
+/// are marked by the same rule as E4303 in the type checker (operation calls by the operation's
+/// declaration, function calls by the R of the type).
+pub fn has_suspending_call(e: emela.core.Expr) -> bool {
+    match e {
+        .Lambda { .. } => false
+        .Call { suspends, .. } if suspends => true
+        .Fiber { op, .. } if op.suspends() => true
+        _ => {
+            let found = false
+            e.for_each_child { c => found = found || has_suspending_call_child(c) }
+            found
+        }
+    }
+}
+
+/// [[emela.core.lower.has_suspending_call]] on a child (a closure cannot call the function that
+/// passed it).
+priv fn has_suspending_call_child(c: emela.core.Expr) -> bool {
+    has_suspending_call(c)
+}
+
+/// Whether the `i`th type parameter may suspend in copy `spec`.
+priv fn spec_has(spec: u64, i: u32) -> bool {
+    i < SPEC_BITS && (spec & (1 << i.to_u64())) != 0
+}
+
+/// The scheme's type parameters used as effect sets without an Immediate constraint (the
+/// candidate bits for suspending copies).
+priv fn effect_params(scheme: emela.types.Scheme) -> u64 {
+    let out: u64 = 0
+    collect_effect_params(scheme.ty, mut out)
+    for i in 0..scheme.params.len() {
+        let immediate = false
+        for b in scheme.params[i].bounds {
+            if b == IMMEDIATE {
+                immediate = true
+            }
+        }
+        if immediate && i < SPEC_BITS.to_u64() {
+            out = out & ~(1 << i)
+        }
+    }
+    out
+}
+
+priv fn collect_effect_params(ty: emela.types.Ty, mut out: u64) {
+    match ty {
+        .Fn(f) => collect_effect_params_row(f.view().uses, mut out)
+        .Set(kind, r) => {
+            if kind == .Effects {
+                collect_effect_params_row(r, mut out)
+            }
+        }
+        _ => {}
+    }
+    for child in ty.children() {
+        collect_effect_params(child, mut out)
+    }
+}
+
+/// The bits of the set type parameters in `row` (the Rust closure `row` of
+/// `collect_effect_params`).
+priv fn collect_effect_params_row(row: emela.types.Row, mut out: u64) {
+    for e in row.elems() {
+        if e is .Bound(i) && i < SPEC_BITS {
+            out = out | (1 << i.to_u64())
+        }
+    }
+}

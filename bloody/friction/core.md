@@ -322,3 +322,56 @@ match (v, t) {                      // t: an owned `Type`
 
 `args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
 (`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.
+
+## Group lower-expr: `lower/{expr,operators,call,local_fn,suspend}`
+
+What got in the way while porting these files on Blood v0.0.19. Newest last.
+
+### A closure cannot move a value it captures
+
+```blood
+let built = emela.core.named.in_written_order(mut cx.module, args) { move positional =>
+    Target.apply(move target, move positional)   // unsupported closure: a closure is second-class
+}
+```
+
+The Rust `named::in_written_order(&mut m, args, |args| target.apply(args))` hands the closure an
+`FnOnce` that consumes `target`. Workaround (`Lowerer.call`): the target goes into an
+`Option<Target>` local, the closure captures it `mut`, and a one-line helper `apply_taken` takes
+it out with `std.mem.replace(mut slot, .None)`. Every Rust `FnOnce` callback that consumes a
+captured value has this shape.
+
+### `.to_owned()` on a payload bound by `match` on a view
+
+```blood
+let tags: Vec<Tag> = match cx.types.exprs.get_view(id) {
+    .Some(.Cap(tags, _)) => tags.to_owned()   // dot_call: no method `.to_owned` on `std.Vec<Tag>`
+    _ => ..
+}
+```
+
+A binding of a nested pattern under a `view` scrutinee is already an owned copy here (`match`
+copies payloads), so `.clone()` is the method; on `cx.ctors.get_view(d)` matched as `.Some(c)`
+the binding is a `view CtorRef` and needs `.to_owned()`. Which one applies is only told by the
+checker. Workaround: `ArenaMap.get` (an owned copy) wherever the value is small, `.clone()` on
+nested payloads.
+
+### A `match move` arm with a guard keeps its bindings as views
+
+```blood
+match move lambda {
+    .Lambda { params, ty, body, suspends } if at_call => .Lambda { .., body: .Let { .., body }, .. }
+    other => ..                     // view_escapes: `body` is a borrowed view
+}
+```
+
+Without the guard the same arm moves `body` out. Workaround (`bind_op_handler`): test the
+condition with an `if` before the `match`.
+
+### The arms of a `match` on an HIR item, decided before lowering
+
+`Lowerer.path` and `Lowerer.callee` match on `cx.hir.item(def)` with guards that call `cx`
+(`cx.has_generic_tags(def)`, `cx.is_state_run(def)`) and arms that take `mut cx`. Not refused,
+but each arm's payload is a view of `cx`; to keep the arms readable they first classify the item
+into a small `@derive(Copy)` enum (`PathKind`, `CalleeKind`) with a read-only companion, then
+lower by that. The same for the pattern of a block statement (`BindingKind`).

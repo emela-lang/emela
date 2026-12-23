@@ -137,3 +137,24 @@ candidates are the sections at the end.
 - `K.Remember` and the memo: the rule that nothing is remembered once a cell exists
   (`Interp.stateful`) could be a service the cell builtins switch, instead of a flag read in two
   places.
+
+## Group lower-expr: `lower/{expr,operators,call,local_fn,suspend}`
+
+- A specialization is a plain `u64` with the invariant "a bit per effect-set type parameter
+  below 64" that `spec_has`, `effect_params` and `collect_effect_params_row` each check
+  (`i < SPEC_BITS`). A refined index type (`type ParamIndex = u32 where self < 64`) built once
+  where a `RowElem.Bound` is read would leave one check, and a `Specialization` struct with
+  `has(i)` / `with(i)` would stop the shifts from being spelled out in four places.
+- `Lowerer.op_value`, `Lowerer.wrap_in_lambda` and `Lowerer.local_fn` save `cx.ev`,
+  `cx.bound` and `cx.fn_name`, set them, lower, and restore them by hand; a missed restore on an
+  early `return` would leak the inner table into the rest of the function. A `defer` (or a
+  service whose `provide` block scopes the evidence table and the `with` stack, `needs { Scope }`)
+  would make the restore structural.
+- `Lowerer.call` computes `positions` with an `assert found.is_some()`: the type checker puts
+  every written argument in `ProgramTypes.calls`. `requires` on `call` (each element of
+  `written` occurs in `calls[id]`) would state the contract instead of a fallback index 0.
+- `lit_value` relies on the type checker's range check (E3004) to truncate `I128.lo` to the
+  literal's width; a refined literal value per width would make the truncation a no-op by type.
+- `Lowerer.callee` returns `Result<Target, Expr>` where `.Err` is the substitute expression after
+  a reported error; a `fails { Unsupported(Expr) }` row would replace the `match .. { .Err(e) =>
+  return e }` at each caller (`call`, `wrap_in_lambda`).
