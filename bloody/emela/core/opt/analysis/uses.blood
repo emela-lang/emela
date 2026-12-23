@@ -1,0 +1,123 @@
+/// Use counts of locals.
+///
+/// # Contract
+///
+/// ```text
+/// Analysis ID: AnalysisId::Uses
+/// Domain / lattice: a partial map from Local to a count. `Unknown` is the top element; a map that
+///                   omits a local says the local has no use.
+/// Transfer: count every occurrence of a local as a value, a callee, an argument, a field base, a
+///           pattern guard's free variable, a release body and so on; a binder is not a use.
+/// Soundness: a count is the number of syntactic occurrences (reads) of the local in the function's
+///            tree, and never under-counts a read. A read in a loop or a lambda is one occurrence
+///            even though it may be evaluated many times.
+/// Deopt (unknown): a consumer that gets `Unknown` does not remove or duplicate a binding. In
+///                  particular, the β reduction does not assume a function is linear.
+/// Consumers: β and δ reduction (linearity), dead-let and dead-code removal, the bounds and CSE
+///            rules.
+/// ```
+///
+/// # What is a use
+///
+/// A use is an [`Expr::Var`] read. A binder is not a use: the variable of [`Expr::Let`], the
+/// parameters of [`Expr::Lambda`], the variables of [`Expr::Loop`], the variables of
+/// [`WithBind`](crate::ir::WithBind) and the local of [`Pat::Bind`](crate::ir::Pat::Bind) bind a
+/// name without reading it. Patterns contain no expressions, so the walk over a `Match` only
+/// reaches a guard and a body, which is where a pattern-bound local is read.
+///
+/// A read inside a nested lambda, inside a `with` release, or inside any other child expression
+/// still reads the local, so it is counted: the analysis answers "how many syntactic reads are in
+/// this function's tree", not "how many reads happen on one path" or "how many times the value is
+/// evaluated". A read in a loop or a lambda is one occurrence even though the loop or the lambda
+/// may evaluate it many times. β's linearity needs exactly one syntactic occurrence, which is the
+/// count this analysis gives.
+///
+/// # Order
+///
+/// [`Expr::for_each_child`] visits a `With` binding's value, then its release body, then the
+/// `with` body; [`crate::tail::for_each_child_mut`] uses the same order. The release of a `with`
+/// runs after the body, so the traversal is not an evaluation order. A use count does not depend
+/// on the order of the reads (it only adds one per read), so the two facts do not conflict. Any
+/// consumer that needs evaluation order reads the IR directly or uses a different analysis.
+///
+/// # Status
+///
+/// B2/PR-021 implements the analysis. [`Uses::analyze`] (and the free [`analyze`]) returns
+/// `Known` counts for a well-formed module, and [`of_function`], [`of_module`] and [`of_expr`]
+/// expose the same facts to a rule that wants one function or one expression.
+///
+/// `UseCounts` (`FxHashMap<Local, u32>` in Rust) is a `Map<emela.core.Local, u32>` here; the
+/// counts are only looked up. The `Analysis` implementation (`Uses`, `analyze`) lives with
+/// [[emela.core.opt.analysis.Fact]] in `analysis.blood`.
+namespace emela.core.opt.analysis.uses
+
+/// The number of reads of `local` in `e`.
+///
+/// This is the expression-level transfer function of the analysis, shared with substitution:
+/// [[emela.core.opt.reduce.subst.use_count]] is this count.
+pub fn of_expr(e: emela.core.Expr, local: emela.core.Local) -> u32 {
+    let count: u32 = 0
+    count_reads_of(e, local, mut count)
+    count
+}
+
+/// Adds one to `count` for every read of `local` under `e`.
+priv fn count_reads_of(e: emela.core.Expr, local: emela.core.Local, mut count: u32) {
+    if e is .Var(v) && v == local {
+        count += 1
+        return
+    }
+    e.for_each_child { c => count_reads_of_child(c, local, mut count) }
+}
+
+priv fn count_reads_of_child(e: emela.core.Expr, local: emela.core.Local, mut count: u32) {
+    count_reads_of(e, local, mut count)
+}
+
+/// The reads of each local in the body of `f`.
+///
+/// The map omits a local with no read, so a missing entry means zero. Locals are unique in a
+/// module, so entries of different functions cannot be confused with one another.
+pub fn of_function(m: emela.core.Module, f: emela.core.FnId) -> Map<emela.core.Local, u32> {
+    let counts: Map<emela.core.Local, u32> = Map.new()
+    count_reads(m.functions[f.index()].body, mut counts)
+    counts
+}
+
+/// The use counts of every function of `m`, keyed by function.
+pub fn of_module(m: emela.core.Module) -> Map<emela.core.FnId, Map<emela.core.Local, u32>> {
+    let all: Map<emela.core.FnId, Map<emela.core.Local, u32>> = Map.new()
+    for i in 0..m.functions.len() {
+        let f = emela.core.FnId.from_index(i)
+        all.insert(f, of_function(m, f))
+    }
+    all
+}
+
+/// The reads of every local of the module: the counts of [[emela.core.opt.analysis.uses.of_module]]
+/// merged into one map (locals are unique, so they cannot collide). What `Uses.analyze` returns
+/// as a known fact.
+pub fn module_counts(m: emela.core.Module) -> Map<emela.core.Local, u32> {
+    let counts: Map<emela.core.Local, u32> = Map.new()
+    for function in m.functions {
+        count_reads(function.body, mut counts)
+    }
+    counts
+}
+
+/// Adds one to the count of every read under `e`.
+///
+/// Bindings are not visited: only `Expr.Var` is a read, and a binder is never an `Expr`. The walk
+/// goes into every child, including nested lambdas and `with` releases.
+pub fn count_reads(e: emela.core.Expr, mut counts: Map<emela.core.Local, u32>) {
+    if e is .Var(local) {
+        let n = counts.lookup(local) ?? 0
+        counts.insert(local, n + 1)
+        return
+    }
+    e.for_each_child { c => count_reads_child(c, mut counts) }
+}
+
+priv fn count_reads_child(e: emela.core.Expr, mut counts: Map<emela.core.Local, u32>) {
+    count_reads(e, mut counts)
+}

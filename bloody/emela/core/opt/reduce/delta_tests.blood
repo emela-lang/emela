@@ -1,0 +1,98 @@
+/// The tests of `src/opt/reduce/delta.rs`.
+namespace emela.core.opt.reduce.delta
+
+/// A module with one function taking `params` `Int`s whose body is built by `body`, and the
+/// id of the function with its parameters.
+priv fn module_with(name: str, params: u64, body: (mut emela.core.Module, [emela.core.Local]) -> emela.core.Expr) -> (emela.core.Module, emela.core.FnId) {
+    let m = emela.core.Module.new()
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for i in 0..params {
+        ps.push(m.local("p$i", emela.core.TypeId.INT))
+    }
+    let e = body(mut m, ps)
+    m.define(f, move ps, emela.core.TypeId.INT, move e)
+    (m, f)
+}
+
+priv fn candidate(m: emela.core.Module, f: emela.core.FnId) -> bool {
+    let graph = call_graph(m)
+    let cyclic = cyclic_functions(graph)
+    is_candidate(m, f, emela.core.opt.CoreFns.new(), cyclic)
+}
+
+test "a_plain_function_is_a_candidate" {
+    let (m, f) = module_with("f", 1) { _, ps => .Var(ps[0]) }
+    assert candidate(m, f)
+}
+
+test "a_const_is_not_a_candidate" {
+    let (m, f) = module_with("X", 0) { _, _ => .Lit(.Int(1)) }
+    m.functions[f.index()].constant = true
+    assert !candidate(m, f)
+}
+
+test "a_derived_impl_is_not_a_candidate" {
+    let (m, f) = module_with("User: Show.show", 1) { _, _ => .Lit(.Unit) }
+    m.dispatch.insert(f, emela.core.Dispatch {
+        impls: []
+        default: false
+        structural: []
+        derived: .Some(emela.core.Derived { op: .Show, enums: [] })
+    })
+    assert !candidate(m, f)
+}
+
+/// An impl that calls its trait function back may reach itself through dispatch, so it is on a
+/// cycle of the call graph and is not copied.
+test "an_impl_that_calls_its_trait_function_is_not_a_candidate" {
+    let m = emela.core.Module.new()
+    let trait_fn = m.declare("T.method", false)
+    m.define(trait_fn, [], emela.core.TypeId.UNIT, emela.core.Expr.Lit(.Unit))
+    let impl_fn = m.declare("S: T.method", false)
+    m.define(
+        impl_fn,
+        [],
+        emela.core.TypeId.UNIT,
+        emela.core.Expr.Call { callee: .Direct { f: trait_fn, ty_args: [] }, args: [], fails: false, suspends: false },
+    )
+    m.dispatch.insert(trait_fn, emela.core.Dispatch {
+        impls: [(emela.core.TypeId.UNIT, impl_fn)]
+        default: false
+        structural: []
+        derived: .None
+    })
+    assert !candidate(m, impl_fn)
+}
+
+test "a_failing_or_suspending_function_is_not_a_candidate" {
+    let (m, f) = module_with("f", 0) { _, _ => .Lit(.Unit) }
+    m.functions[f.index()].fails = true
+    assert !candidate(m, f)
+    m.functions[f.index()].fails = false
+    m.functions[f.index()].suspends = true
+    assert !candidate(m, f)
+}
+
+test "a_function_with_too_many_parameters_is_not_a_candidate" {
+    let (m, f) = module_with("f", MAX_PARAMS + 1) { _, _ => .Lit(.Unit) }
+    assert !candidate(m, f)
+}
+
+test "a_body_with_a_handler_is_not_a_candidate" {
+    let (m, f) = module_with("f", 0) { _, _ => .Escape { body: .Lit(.Unit), arms: [] } }
+    assert !candidate(m, f)
+}
+
+test "a_loop_is_not_a_candidate" {
+    let (m, f) = module_with("f", 0) { m, _ =>
+        let v = m.local("v", emela.core.TypeId.INT)
+        .Loop { vars: [v], inits: [.Lit(.Int(0))], body: .Var(v) }
+    }
+    assert !candidate(m, f)
+}
+
+test "a_compiler_generated_helper_is_not_a_candidate" {
+    let (m, f) = module_with("Type$$init", 0) { _, _ => .Lit(.Unit) }
+    assert !candidate(m, f)
+}

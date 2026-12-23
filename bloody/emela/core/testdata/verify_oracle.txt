@@ -1,0 +1,25 @@
+main: let lam%4: a call to a suspending function value not marked suspends
+main: let t%8: value: expected (Int, String), found (Int64, String)
+main: let c%9 > arg 0: value: expected Int, found UInt8
+main: let w%11: value: expected Array[Bytes], found Float
+main: let h%7 > op 0: operation info implemented by a ()
+main: let h%7 > op 1: operation wait implemented by a ()
+main: elem 0 > arm 2: a 2-tuple pattern against List[Int]
+main: elem 0 > arm 3: pattern Shapes.Shape.Rect against List[Int]
+main: elem 0 > arm 4: pattern Option.Some against List[Int]
+main: elem 2: field 7 of Shapes.Shape.Rect on a value of type fn(Int, A) -> Bool fails suspends ev (E {fails, ev, A}, R {})
+main: elem 3 > arg 0: value: expected Int, found UInt
+main: elem 5 > else: recur outside a loop
+main: elem 10 > arg 0: value: expected A, found Int
+main: elem 12 > let h%7: value: expected handler Log, found ()
+main: elem 12 > let c%9: value: expected cell Int, found ()
+main: elem 12 > let fs%10: value: expected fiber_scope, found ()
+main: elem 13: fiber#scope of a fn(Int, A) -> Bool fails suspends ev (E {fails, ev, A}, R {})
+main: elem 14: fiber#attempt of a fn(Int, A) -> Bool fails suspends ev (E {fails, ev, A}, R {})
+main: elem 17: a call to main marked suspends: false, but the function's is true
+main: elem 17 > arg 0: 1 type arguments for ext with 0
+main: elem 17 > arg 0: value: expected fn(Int, (Int, String)) -> Bool fails ev, found fn(String) -> () ev
+main: elem 18: a lambda of type Int
+main: elem 25: a structural operator other than == and !=
+main: elem 25: && or || not on Bool
+main: body: expected (), found (Int, Float, any, Option[Int], Option[Int], UInt64, String, (), (), (), A, handler Log, Int, Bool, Shapes.Shape, E.Oops, any, (), Int, Float, Float, Float, Float, Float, Bool, Bool)

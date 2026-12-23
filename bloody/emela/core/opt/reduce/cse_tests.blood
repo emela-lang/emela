@@ -1,0 +1,48 @@
+/// The tests of `src/opt/reduce/cse.rs`.
+namespace emela.core.opt.reduce.cse
+
+priv fn int(v: i32) -> emela.core.Expr {
+    .Lit(.Int(v))
+}
+
+/// Floats are keyed by bits: `0.0` and `-0.0` are equal as floats but are different values,
+/// and NaN is not equal to itself.
+test "float_keys_compare_bits" {
+    let zero: emela.core.Expr = .Lit(.Float(0.0))
+    let negative_zero: emela.core.Expr = .Lit(.Float(-0.0))
+    let nan: emela.core.Expr = .Lit(.Float(std.f64.NAN))
+    assert key_of(zero) != key_of(negative_zero)
+    assert key_of(nan) == key_of(nan)
+}
+
+/// A division is not a pure operator: it may raise a defect, so neither it nor a tree that
+/// contains it is a candidate.
+test "a_division_is_not_a_candidate" {
+    let division: emela.core.Expr = .Binary { op: .Div, ty: .Int, lhs: int(1), rhs: int(0) }
+    assert !is_candidate_tree(division)
+    assert !is_candidate_node(division)
+    let tuple: emela.core.Expr = .Tuple([division])
+    assert !is_candidate_tree(tuple)
+}
+
+/// A call is not a candidate even when its arguments are pure, but it still has a key, so a
+/// repeated call is a deopt rather than an unnoticed miss.
+test "a_call_is_keyed_but_not_a_candidate" {
+    let other = emela.core.Module.new()
+    let call: emela.core.Expr = .Call {
+        callee: .Indirect(.Fn { f: other.declare("f", false), ty_args: [] })
+        args: [int(1)]
+        fails: false
+        suspends: false
+    }
+    assert key_of(call).is_some()
+    assert !is_candidate_node(call)
+}
+
+/// A pure tuple of integers is a candidate; a tuple holding a handler is not finalizer-free.
+test "finalizer_free_types" {
+    let m = emela.core.Module.new()
+    assert finalizer_free(mut m, .Tuple([int(1), int(2)]))
+    let evidence: emela.core.Expr = .Var(m.local("e", emela.core.Type.Evidence))
+    assert !finalizer_free(mut m, .Tuple([evidence]))
+}

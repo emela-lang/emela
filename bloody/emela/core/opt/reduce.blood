@@ -1,0 +1,34 @@
+/// The reduction kernel of the Core IR.
+///
+/// A reduction is an equation between a Core IR expression and the expression that replaces it.
+/// Every module here holds one reduction (`zeta`, `beta`, `eta`, `iota`, `delta`, `fold`,
+/// `algebra`, `cse`), or the shared substitution engine they build on (`subst`). The file order
+/// below is the order of plan §4; the order `crate::opt::run_with` applies them in is in the
+/// rustdoc of `crate::opt`.
+///
+/// Most rules have the shape `fn(&mut Module) -> RuleStats`; δ also takes the bundled core
+/// functions that it must leave as calls (`fn(&mut Module, &CoreFns) -> RuleStats`). Every rule
+/// fills only its counter. A rule that cannot keep its contract leaves the module untouched and
+/// records the reason in `RuleStats::deopt`; the pipeline merges the result into
+/// `crate::opt::Stats`.
+///
+/// # Status
+///
+/// Every rule of the kernel is implemented (A2/PR-011 to A8/PR-017, A11/PR-040 and A12/PR-041),
+/// and the rules of A2–A8 are on by default (A10/PR-019). `bounds` and `cse` stay off in
+/// `Rules::default` until their integrations. A rule whose `crate::opt::Rules` flag is off is
+/// skipped by the pipeline and contributes nothing, not even a deopt. `subst` is the shared
+/// substitution engine the rules build on.
+///
+/// `bounds` is the first rule that depends on an analysis (B5's ranges) and the first that stays
+/// off in `crate::opt::Rules::default` until its milestone measures it (A11/PR-040).
+///
+/// # The Blood port
+///
+/// Blood has no re-exports, so this file holds only the documentation of the kernel. Each rule
+/// is the function of its own namespace, named after its module: the pipeline calls
+/// `emela.core.opt.reduce.iota.iota(mut m)`, `emela.core.opt.reduce.delta.delta(mut m, core_fns)`,
+/// `emela.core.opt.reduce.cse.cse(mut m)` and so on. The guards of ζ's copy that Rust re-exports
+/// to the loop-invariant rewrite (`zeta::{Owners, has_finalizer}`) are called by their full path,
+/// `emela.core.opt.reduce.zeta.Owners` and `emela.core.opt.reduce.zeta.has_finalizer`.
+namespace emela.core.opt.reduce
