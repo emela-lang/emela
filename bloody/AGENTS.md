@@ -25,7 +25,10 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
   interpolation (write `$$` for a literal `$`; `\$` is an error); `let` is mutable; parameters borrow unless `mut`/`move`; `v[i]` traps,
   `get_view`/`get_cloned` do not.
 - Work from this directory: `blood load .` once per checkout, then `blood test <path or -k name>` while
-  working, and `blood check <path> && blood lint <path>` before committing. Tests run with this directory
+  working, and `blood check <path> && blood lint <path>` before committing. A bare `blood lint` also lints the fetched
+  Blood packages; lint `pkg emela` or your own paths. `package.lock` is shared by the whole workspace: if
+  you add a dependency, commit the regenerated lock; merge conflicts in it are resolved by re-running
+  `blood pkg lock`. Tests run with this directory
   as the working directory, so test data is reached as `../crates/...`.
 
 ## Layout
