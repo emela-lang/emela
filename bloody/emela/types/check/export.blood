@@ -276,31 +276,32 @@ priv fn mentions(program: emela.resolve.hir.Program, ty: emela.resolve.hir.TypeI
     }
 }
 
-/// A fn that the program exposes to the host, with its host names (`[ext.export]`).
-@derive(Copy)
+/// A fn that the program exposes to the host, with its host names (`[ext.export]`). The exports
+/// are copied on purpose: borrowing them here hits an issue in Blood v0.0.19 that has been reported
+/// to its maintainers. Keep the copy until a Blood release fixes it.
 pub struct HostExports {
     pub def: emela.resolve.hir.DefId
     /// The `@export`s of the fn, or of the entry adapter for a fn made by `@entry`.
-    pub exports: [emela.resolve.hir.ExternalAttr]
+    pub exports: Vec<emela.resolve.hir.ExternalAttr>
     /// The `@entry` attribute, for a fn made by `@entry`.
     pub entry: Option<emela.resolve.hir.Span>
 }
 
 /// The fns that the program exposes: the entry module's `@export` fns that are not entry adapters,
 /// then the fns made by `@entry`.
-pub fn host_exports(program: emela.resolve.hir.Program, entry: Option<emela.resolve.ModuleId>) -> Vec<HostExports> from { program } {
+pub fn host_exports(program: emela.resolve.hir.Program, entry: Option<emela.resolve.ModuleId>) -> Vec<HostExports> {
     let out: Vec<HostExports> = []
     for def in program.items.ids() {
         let .Some(.Fn(f)) = program.item(def) else {
             continue
         }
         if in_entry(program, def, entry) && !f.exports.is_empty() && !is_entry_adapter(program, def) {
-            out.push(HostExports { def, exports: f.exports.view_of(), entry: .None })
+            out.push(HostExports { def, exports: f.exports.clone(), entry: .None })
         }
     }
     for e in program.entry_exports {
         if program.item(e.adapter) is .Some(.Fn(adapter)) {
-            out.push(HostExports { def: e.def, exports: adapter.exports.view_of(), entry: .Some(e.span) })
+            out.push(HostExports { def: e.def, exports: adapter.exports.clone(), entry: .Some(e.span) })
         }
     }
     out
