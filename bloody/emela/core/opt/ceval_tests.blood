@@ -385,8 +385,9 @@ test "a_call_that_may_fail_or_an_effect_stays" {
 }
 
 test "a_recursion_deeper_than_the_interpreter_allows_stays" {
-    // fn down(n) = if n == 0 { 0 } else { 1 + down(n - 1) }: each call nests evaluations, so a
-    // deep enough one stops at MAX_DEPTH and stays; a shallow one is evaluated.
+    // fn down(n) = if n == 0 { 0 } else { 1 + down(n - 1) }: each call nests three evaluations,
+    // so down(100000) stops at MAX_DEPTH (100,000) and stays, while down(20000), far deeper than
+    // a recursive interpreter could go on a Blood thread, is evaluated as the oracle evaluates it.
     let m = emela.core.Module.new()
     let down = m.declare("down", false)
     let n = m.local("n", emela.core.TypeId.INT)
@@ -397,12 +398,12 @@ test "a_recursion_deeper_than_the_interpreter_allows_stays" {
     ))
     let ty = m.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
     let deep = emela.core.build.call(down, [int(100_000)])
-    let main = with_main(mut m, ty, .Tuple([emela.core.build.call(down, [int(100)]), deep.clone()]))
+    let main = with_main(mut m, ty, .Tuple([emela.core.build.call(down, [int(20_000)]), deep.clone()]))
     assert ceval(mut m) == 1
     let .Tuple(es) = m.functions[main.index()].body else {
         assert false
         return
     }
-    assert es[0] == int(100)
+    assert es[0] == int(20_000)
     assert es[1] == deep
 }
