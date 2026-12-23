@@ -1,0 +1,634 @@
+/// `Std.Process` (`[api.std.process]`) through `emela test` and `emela run` on each target: the
+/// arguments after `--`, standard input, and what both give under `emela test` (the Rust
+/// `tests/process.rs`). The programs are in `../crates/emela-cli/tests/process/`, read in place.
+///
+/// The Rust file runs JS always, C when the C compiler starts and WASM when wasmtime 49 or later
+/// starts. The Blood CLI has ported only target `js` so far, so [[emela.cli.tests.process.js_and_native]]
+/// and [[emela.cli.tests.process.every_target]] are `["js"]`. SystemStdin is not available on
+/// WASM yet (`[target.wasm.external]`), so standard input is checked on JS and C. Stdout and
+/// Stderr are checked on every target.
+///
+/// Each Rust test that talks to the program while it runs uses an [[std.sys.IoChild]]
+/// (`std.sys.spawn_io`). Two things it cannot do are done another way: closing only the read end
+/// of the child's standard output (`spawn_stdout_raw`, whose `close` closes the pipe before it
+/// waits) and of its standard error (the same, behind `sh -c 'exec "$@" 2>&1 1>file'`, which
+/// swaps the two streams). An argument that is not UTF-8 goes through a [[std.sys.RawCommand]].
+namespace emela.cli.tests.process
+
+/// A minute in nanoseconds: how long the tests wait for a program or a chunk of its output.
+priv const MINUTE_NS: u64 = 60_000_000_000
+
+/// JS, and native when cc starts. Native is added in milestone 2, when its backend is ported to
+/// the Blood implementation.
+priv fn js_and_native() -> Vec<str> {
+    ["js"]
+}
+
+/// JS, native when cc starts, and WASM when wasmtime starts. Native and WASM are added in
+/// milestone 2, when their backends are ported to the Blood implementation.
+priv fn every_target() -> Vec<str> {
+    ["js"]
+}
+
+/// The program `process/<file>` (the Rust `include_str!("process/<file>")`).
+priv fn program(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../crates/emela-cli/tests/process/$file")?
+}
+
+/// Writes a project with `src/main.emel` into `dir` (the Rust `Project::new`).
+priv fn write_project(dir: str, main: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", main.clone())])?
+}
+
+/// `emela <args>` in `dir` with standard input `input` (the Rust `Project::run`).
+priv fn run(dir: str, args: [str], input: [u8]) -> emela.cli.tests.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let e = emela.cli.tests.plain(dir, args)
+    e.stdin = .Some(input.to_vec())
+    e.output()?
+}
+
+/// `String::from_utf8_lossy`.
+priv fn text(bytes: [u8]) -> str {
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// The exit code of `exit`; `.None` when a signal stopped it (Rust's `ExitStatus::code`).
+priv fn code_of(exit: std.sys.Exit) -> Option<i32> {
+    match exit {
+        .Code { code } => .Some(code.to_i32())
+        _ => .None
+    }
+}
+
+/// The environment of the Rust `Project::emela`: the variables that mark a coding agent removed
+/// and `NO_COLOR=1`, as name and value.
+priv fn plain_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    let out: Vec<(str, str)> = []
+    let agents = emela.cli.tests.agent_vars()
+    for (name, value) in std.sys.Env.vars() {
+        if name != "NO_COLOR" && !agents.contains(name) {
+            out.push((name.clone(), value.clone()))
+        }
+    }
+    out.push(("NO_COLOR", "1"))
+    out
+}
+
+/// `emela <args>` in `dir` as a running child (the Rust `Project::emela(..).spawn()`).
+priv fn spawn(dir: str, args: [str], options: std.sys.SpawnOptions) -> std.sys.IoChild needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let argv: Vec<str> = [emela.cli.tests.emela_exe()]
+    for a in args {
+        argv.push(a.clone())
+    }
+    let cmd = std.sys.argv_command(argv)
+    std.sys.in_dir(mut cmd, dir)
+    cmd.env = .Some(emela.cli.tests.child_env([("NO_COLOR", "1")], emela.cli.tests.agent_vars()))
+    std.sys.spawn_io(cmd, options)?
+}
+
+/// `words` as the bytes of a [[std.sys.RawCommand]].
+priv fn raw_words(words: [str]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for w in words {
+        let b = std.bytes.Bytes.new()
+        b.push_str(w)
+        out.push(b)
+    }
+    out
+}
+
+/// A [[std.sys.RawCommand]] for `argv` in `dir` with the environment of
+/// [[emela.cli.tests.process.plain_env]].
+priv fn raw_command(dir: str, move argv: Vec<std.bytes.Bytes>) -> std.sys.RawCommand needs { std.sys.Env } fails { std.Malformed } {
+    let cmd = std.sys.RawCommand.new(move argv)
+    cmd.in_dir(dir)
+    cmd.env = .Some(std.sys.EnvMap.from(plain_env())?)
+    cmd
+}
+
+/// Checks that `emela test --target <target>` passes every test of `source`, on each target.
+priv fn assert_tests_pass(name: str, source: str, targets: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let project = std.r#test.TempDir.with_prefix("emela-cli-process-$name")?
+    defer std.r#test.TempDir.close_quiet(move project)
+    write_project(project.path(), source)?
+    for target in targets {
+        let out = run(project.path(), ["test", "--target", target.clone()], [])?
+        let stdout = out.out()
+        if !(out.success() && stdout.contains(" 0 failed")) {
+            std.r#test.fail_msg("$target: $stdout${out.err()}")
+        }
+    }
+}
+
+test "test_stdin_and_args_under_test_on_every_target" {
+    provide { std.sys.Host } {
+        assert_tests_pass("test-stdin", program("test_stdin.emel")?, every_target())?
+    }
+}
+
+test "system_stdin_reads_an_empty_input_under_test" {
+    provide { std.sys.Host } {
+        assert_tests_pass("system-stdin", program("system_stdin.emel")?, js_and_native())?
+    }
+}
+
+test "args_are_the_arguments_after_double_dash" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-args")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("args.emel")?)?
+        for target in every_target() {
+            let out = run(project.path(), ["run", "--target", target.clone(), "--", "a", "b c", ""], [])?
+            assert (out.code, out.out()) == (.Some(0), "[\"a\", \"b c\", \"\"]\nTrue\n[Some(\"a\"), Some(\"\"), None, None]\n")
+            let out = run(project.path(), ["run", "--target", target.clone()], [])?
+            assert out.out() == "[]\nTrue\n[None, None, None, None]\n"
+        }
+    }
+}
+
+/// Invalid UTF-8 in an argument becomes U+FFFD. wasmtime cannot pass such an argument, so WASM
+/// is not checked.
+test "invalid_utf8_in_an_argument_is_replaced" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-args-invalid")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("args.emel")?)?
+        let outputs = std.r#test.TempDir.with_prefix("emela-cli-process-args-invalid-out")?
+        defer std.r#test.TempDir.close_quiet(move outputs)
+        let out_path = emela.resolve.path.join(outputs.path(), "stdout")
+        let err_path = emela.resolve.path.join(outputs.path(), "stderr")
+        let arg: Vec<u8> = [0xff, 'x', 0xe3, 0x81]
+        for target in js_and_native() {
+            // The Rust `run_os` with an `OsStr` made from bytes.
+            let argv = raw_words([emela.cli.tests.emela_exe(), "run", "--target", target.clone(), "--"])
+            argv.push(std.bytes.Bytes.from_vec(arg.clone()))
+            let cmd = raw_command(project.path(), move argv)?
+            let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .File { path: out_path.clone() }, stderr: .File { path: err_path.clone() }, own_group: false, reset_sigpipe: true }
+            let child = std.sys.spawn_stdin_raw(cmd, options)?
+            let exit = child.close_exit()?
+            let stdout = text(std.sys.Fs.read(out_path)?)
+            let first = first_line(stdout)
+            if first != .Some("[\"\u{FFFD}x\u{FFFD}\"]") {
+                std.r#test.fail_msg("$target (${exit}): ${text(std.sys.Fs.read(err_path)?)}")
+            }
+            assert first == .Some("[\"\u{FFFD}x\u{FFFD}\"]")
+        }
+    }
+}
+
+/// The first of the lines of `text`, without its line ending (Rust's `lines().next()`).
+priv fn first_line(text: str) -> Option<str> {
+    let lines = emela.cli.tests.split_inclusive(text)
+    let .Some(line) = lines.get_cloned(0) else {
+        return .None
+    }
+    let .Ok(body) = try std.text.strip_suffix(line, "\n") else {
+        return .Some(line)
+    }
+    .Some(std.text.strip_suffix(body, "\r") ?? body)
+}
+
+test "quote_reads_each_line" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-quote")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("quote.emel")?)?
+        for target in js_and_native() {
+            let out = run(project.path(), ["run", "--target", target.clone(), "--", "# "], b"x\r\ny\n\nlast")?
+            assert (out.code, out.out()) == (.Some(0), "# x\n# y\n# \n# last\n")
+            let out = run(project.path(), ["run", "--target", target.clone()], [])?
+            assert out.out() == ""
+        }
+    }
+}
+
+/// Waits for `child` up to a minute; kills it and fails when it is still running. Then reads what
+/// is left of its standard output and error.
+priv fn wait(move child: std.sys.IoChild, what: str) -> emela.cli.tests.Output needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let waited: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(MINUTE_NS)
+    let exit = match move waited {
+        .Ok(.Some(exit)) => exit
+        .Ok(.None) => {
+            child.abort()
+            std.r#test.fail_msg("$what is still running after 60s")
+            fail std.sys.io(.TimedOut, what)
+        }
+        .Err(e) => {
+            child.abort()
+            fail e.clone()
+        }
+    }
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let read: Result<(), std.sys.IoError> = try {
+        while child.read_stdout_some(mut stdout)? > 0 {}
+        while child.read_stderr_some(mut stderr)? > 0 {}
+    }
+    if read is .Err(e) {
+        child.abort()
+        fail e
+    }
+    let _ = child.close_exit()?
+    emela.cli.tests.Output { code: code_of(exit), stdout: stdout.into_vec(), stderr: stderr.into_vec() }
+}
+
+/// Reads standard error line by line until the line `waiting`, and returns what it read up to
+/// that line and what it read after it.
+priv fn read_until_waiting(mut child: std.sys.IoChild) -> (str, str) fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let read = text(buf)
+        let seen = ""
+        for line in emela.cli.tests.split_inclusive(read) {
+            if !line.ends_with("\n") {
+                break
+            }
+            seen.push(line)
+            if line == "waiting\n" {
+                return (seen.clone(), read[seen.len()..].clone())
+            }
+        }
+        if child.read_stderr_some(mut buf)? == 0 {
+            return (read, "")
+        }
+    }
+}
+
+/// Line terminators, invalid UTF-8, U+0000, `read_text` after `read_line`, the end of the input,
+/// and no input lost when the first read is interrupted while it waits.
+test "stdin_lines_text_and_interruption" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-stdin")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("stdin.emel")?)?
+        for target in js_and_native() {
+            let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+            let child = spawn(project.path(), ["run", "--target", target.clone()], options)?
+            // The input is written only after the first read has timed out.
+            let read: Result<(str, str), std.sys.IoError> = try read_until_waiting(mut child)
+            let (seen, after) = match read {
+                .Ok(pair) => pair
+                .Err(e) => {
+                    child.abort()
+                    fail e
+                }
+            }
+            if !seen.ends_with("waiting\n") {
+                child.abort()
+                std.r#test.fail_msg("$target: no `waiting` on standard error: $seen")
+                return
+            }
+            let wrote: Result<(), std.sys.IoError> = try child.write_all(b"one\nbad\xffline\nn\x00ul\r\ntwo\nrest\r\nmore")
+            if wrote is .Err(e) {
+                child.abort()
+                fail e
+            }
+            child.close_stdin()
+            let out = wait(move child, target)?
+            let rest = "$after${out.err()}"
+            let expected = std.text.join(["None", "[111, 110, 101]", "InvalidInput", "[110, 0, 117, 108]", "[116, 119, 111]", "[114, 101, 115, 116, 13, 10, 109, 111, 114, 101]", "None", "True", ""], "\n")
+            if (out.code, out.out()) != (.Some(0), expected.clone()) {
+                std.r#test.fail_msg("$target: $seen$rest")
+            }
+            assert (out.code, out.out()) == (.Some(0), expected)
+        }
+    }
+}
+
+/// A program whose reads are done ends with its main, although standard input is still open.
+test "open_stdin_does_not_keep_the_program_running" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-open-stdin")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("open_stdin.emel")?)?
+        for target in js_and_native() {
+            // Built first, so that the limit below is about the program and not the compiler.
+            let built = run(project.path(), ["build", "--target", target.clone()], [])?
+            if !built.success() {
+                std.r#test.fail_msg("$target: ${built.err()}")
+            }
+            assert built.success()
+            let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+            let child = spawn(project.path(), ["run", "--target", target.clone()], options)?
+            let wrote: Result<(), std.sys.IoError> = try child.write_all(b"first\nsecond\n")
+            if wrote is .Err(e) {
+                child.abort()
+                fail e
+            }
+            // Standard input stays open until the program has ended: `wait` closes it only after.
+            let out = wait(move child, target)?
+            if (out.code, out.out()) != (.Some(0), "Some(\"first\")\n") {
+                std.r#test.fail_msg("$target: ${out.err()}")
+            }
+            assert (out.code, out.out()) == (.Some(0), "Some(\"first\")\n")
+        }
+    }
+}
+
+// ---- Stdout and Stderr ----
+
+/// What the program wrote to standard error, without the `running` line of `emela run`
+/// (`[cmd.build]`).
+priv fn program_stderr(stderr: [u8]) -> str {
+    let out = ""
+    for line in emela.cli.tests.split_inclusive(text(stderr)) {
+        if !line.starts_with("running `") {
+            out.push(line)
+        }
+    }
+    out
+}
+
+test "test_stdout_and_test_stderr_on_every_target" {
+    provide { std.sys.Host } {
+        assert_tests_pass("test-stdout", program("test_stdout.emel")?, every_target())?
+    }
+}
+
+/// `print` writes the text as is and `print_line` adds `\n`, with no conversion of line endings,
+/// through `Process` and in a function that is not a suspend fn.
+test "system_stdout_and_stderr_on_every_target" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-stdout")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("stdout.emel")?)?
+        for target in every_target() {
+            let out = run(project.path(), ["run", "--target", target.clone()], [])?
+            assert (out.code, out.out(), program_stderr(out.stderr)) == (.Some(0), "Hello, alice!\na\r\nb\n\nno newline", "e1 e2\ne3\r\n")
+        }
+    }
+}
+
+/// The lines `interleave.emel` writes for `n` (5000): to standard output, to standard error, and to both
+/// when they are the same pipe.
+priv fn interleaved(n: u64) -> (str, str, str) {
+    let out = ""
+    let err = ""
+    let both = ""
+    for i in 0..n {
+        let o = "out $i\nconsole $i\n"
+        out.push(o)
+        both.push(o)
+        if i % 100 == 0 {
+            let e = "err $i\nconsole error $i\n$i\n"
+            err.push(e)
+            both.push(e)
+        }
+    }
+    (out, err, both)
+}
+
+/// Writes mixed between Console, Stdout, Stderr and `dbg` keep their order, also when standard
+/// output and standard error are one pipe and its reader is slow (more is written than a pipe
+/// holds, so the writer has to wait).
+test "mixed_writes_keep_their_order" {
+    provide { std.sys.Host } {
+        let n: u64 = 5000
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-interleave")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("interleave.emel")?)?
+        let (out, err, both) = interleaved(n)
+        for target in every_target() {
+            let built = run(project.path(), ["build", "--target", target.clone()], [])?
+            if !built.success() {
+                std.r#test.fail_msg("$target: ${built.err()}")
+            }
+            assert built.success()
+
+            let separate = run(project.path(), ["run", "--target", target.clone()], [])?
+            assert (separate.code, separate.out(), program_stderr(separate.stderr)) == (.Some(0), out.clone(), err.clone())
+
+            // Standard error goes to the pipe of standard output (`2>&1`).
+            let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true }
+            let child = spawn(project.path(), ["run", "--target", target.clone()], options)?
+            // The command holds the only writing ends, so the read ends when it has ended. The
+            // reader starts late, so that the program fills the pipe and has to wait.
+            std.sys.Clock.sleep(std.time.millis(300))
+            let all = std.bytes.Bytes.new()
+            let read: Result<(), std.sys.IoError> = try {
+                while child.read_stdout_some(mut all)? > 0 {}
+            }
+            if read is .Err(e) {
+                child.abort()
+                fail e
+            }
+            let status = child.wait()?
+            assert (code_of(status), program_stderr(all)) == (.Some(0), both.clone())
+        }
+    }
+}
+
+/// Receives chunks of standard output until what was received ends with `end`, or fails after a
+/// minute without a chunk (the Rust `chunks` and `receive_until`: the reading thread and its
+/// channel are the child's own non-blocking reads here).
+priv fn receive_until(mut child: std.sys.IoChild, end: str, what: str) -> str needs { std.r#test.Asserts } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    while !seen.view_of().ends_with(std.bytes.of_str(end)) {
+        let read: Result<u64, std.sys.IoError> = try child.read_stdout_within(mut seen, MINUTE_NS)
+        let n: u64 = match read {
+            .Ok(n) => n
+            .Err(e) => if e.kind is .TimedOut { 0 } else { fail e }
+        }
+        if n == 0 {
+            std.r#test.fail_msg("$what: no `$end`: ${text(seen)}")
+            break
+        }
+    }
+    text(seen)
+}
+
+/// What is written with `print` reaches the host before SystemStdin waits for input.
+test "a_prompt_is_written_before_reading" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-prompt")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("prompt.emel")?)?
+        for target in js_and_native() {
+            let built = run(project.path(), ["build", "--target", target.clone()], [])?
+            if !built.success() {
+                std.r#test.fail_msg("$target: ${built.err()}")
+            }
+            assert built.success()
+            let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+            let child = spawn(project.path(), ["run", "--target", target.clone()], options)?
+            // The input is written only once the prompt has been read.
+            let prompt: Result<str, std.sys.IoError> = try receive_until(mut child, "name? ", target)
+            let prompt = match prompt {
+                .Ok(p) => p
+                .Err(e) => {
+                    child.abort()
+                    fail e
+                }
+            }
+            assert prompt == "name? "
+            let wrote: Result<(), std.sys.IoError> = try child.write_all(b"bob\n")
+            if wrote is .Err(e) {
+                child.abort()
+                fail e
+            }
+            child.close_stdin()
+            let rest: Result<str, std.sys.IoError> = try receive_until(mut child, "\n", target)
+            let rest = match rest {
+                .Ok(r) => r
+                .Err(e) => {
+                    child.abort()
+                    fail e
+                }
+            }
+            let out = wait(move child, target)?
+            if (out.code, rest.clone()) != (.Some(0), "Hello, bob!\n") {
+                std.r#test.fail_msg("$target: ${out.err()}")
+            }
+            assert (out.code, rest) == (.Some(0), "Hello, bob!\n")
+        }
+    }
+}
+
+/// Reads from `child`'s standard output until a line ending (or its end), and returns the first
+/// line with its line ending (Rust's `BufRead::read_line`).
+priv fn read_first_line(mut child: std.sys.ReadPipeChild) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while !text(buf).contains("\n") {
+        if child.read_some(mut buf)? == 0 {
+            break
+        }
+    }
+    let all = text(buf)
+    match (try all.find("\n")).ok() {
+        .Some(at) => all[0..at + 1].clone()
+        .None => all
+    }
+}
+
+/// Runs `argv` in `dir` with its standard output in a pipe of this process, reads the first line
+/// of it, closes the pipe and waits. Returns the exit and the first line.
+priv fn first_line_then_close(dir: str, move argv: Vec<std.bytes.Bytes>, move stderr: std.sys.Stream) -> (std.sys.Exit, str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let cmd = raw_command(dir, move argv)?
+    // `spawn_stdout_raw` owns the pipe of standard output; `.Inherit` stands for it.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_stdout_raw(cmd, options)?
+    let first: Result<str, std.sys.IoError> = try read_first_line(mut child)
+    match first {
+        .Ok(line) => {
+            // Closes the read end, then waits for the child.
+            let exit = child.close()?
+            (exit, line)
+        }
+        .Err(e) => {
+            child.abort()
+            fail e
+        }
+    }
+}
+
+/// Runs `emela run --target <target> -- <args>`, reads the first line of standard output, closes
+/// it, and returns the exit code and what the program wrote to standard error.
+priv fn run_until_stdout_closes(dir: str, target: str, args: [str]) -> (Option<i32>, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let words: Vec<str> = [emela.cli.tests.emela_exe(), "run", "--target", target.clone(), "--"]
+    for a in args {
+        words.push(a.clone())
+    }
+    let outputs = std.r#test.TempDir.with_prefix("emela-cli-process-closed-out")?
+    defer std.r#test.TempDir.close_quiet(move outputs)
+    let err_path = emela.resolve.path.join(outputs.path(), "stderr")
+    let (exit, first) = first_line_then_close(dir, raw_words(words), move .File { path: err_path.clone() })?
+    if first != "line 0\n" {
+        std.r#test.fail_msg("$target ${std.text.join(args.to_vec(), " ")}: $first")
+    }
+    assert first == "line 0\n"
+    (code_of(exit), program_stderr(std.sys.Fs.read(err_path)?))
+}
+
+/// A write to a standard output whose reader has closed it unwinds the program as interrupted:
+/// the releases of both fibers run, later writes to standard output are discarded, nothing after
+/// the scope runs, and the program exits with 141 without writing `interrupted`. The same holds
+/// for `print_line` of SystemConsole. On native, the releases show that the program was not
+/// stopped by SIGPIPE, whose exit code is also 141.
+test "a_closed_stdout_ends_the_program_with_141" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-closed-stdout")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("closed_stdout.emel")?)?
+        for target in every_target() {
+            let built = run(project.path(), ["build", "--target", target.clone()], [])?
+            if !built.success() {
+                std.r#test.fail_msg("$target: ${built.err()}")
+            }
+            assert built.success()
+            for how in ["stdout", "console"] {
+                assert run_until_stdout_closes(project.path(), target, [how.clone()])? == (.Some(141), "released\nreleased\n")
+            }
+        }
+    }
+}
+
+/// The same in a program that never suspends and in one that suspends but forks no fiber (the
+/// WASM runtime has a form for each): `Exit.attempt` does not catch what unwinds.
+test "a_closed_stdout_is_not_caught_by_attempt" {
+    provide { std.sys.Host } {
+        for (name, file) in [("closed-stdout-immediate", "closed_stdout_immediate.emel"), ("closed-stdout-suspend", "closed_stdout_suspend.emel")] {
+            let project = std.r#test.TempDir.with_prefix("emela-cli-process-$name")?
+            defer std.r#test.TempDir.close_quiet(move project)
+            write_project(project.path(), program(file)?)?
+            for target in every_target() {
+                let built = run(project.path(), ["build", "--target", target.clone()], [])?
+                if !built.success() {
+                    std.r#test.fail_msg("$name $target: ${built.err()}")
+                }
+                assert built.success()
+                assert run_until_stdout_closes(project.path(), target, [])? == (.Some(141), "released\n")
+            }
+        }
+    }
+}
+
+/// Swaps standard output and standard error of the command that follows, the output going to the
+/// file named by the first argument: so that [[emela.cli.tests.process.first_line_then_close]]
+/// reads and closes standard error. `exec` leaves no shell holding the pipe.
+priv const SWAP_STREAMS: str = r#"out=$1; shift; exec "$@" 2>&1 1>"$out""#
+
+/// Writes to a standard error whose reader has closed it are discarded, and the program goes on.
+test "a_closed_stderr_is_discarded" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-closed-stderr")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), program("closed_stderr.emel")?)?
+        let outputs = std.r#test.TempDir.with_prefix("emela-cli-process-closed-stderr-out")?
+        defer std.r#test.TempDir.close_quiet(move outputs)
+        let out_path = emela.resolve.path.join(outputs.path(), "stdout")
+        for target in every_target() {
+            let built = run(project.path(), ["build", "--target", target.clone()], [])?
+            if !built.success() {
+                std.r#test.fail_msg("$target: ${built.err()}")
+            }
+            assert built.success()
+            let argv = raw_words(["/bin/sh", "-c", SWAP_STREAMS, "sh", out_path.clone(), emela.cli.tests.emela_exe(), "run", "--target", target.clone()])
+            // The command writes its `running` line first; the program writes after it.
+            let (exit, running) = first_line_then_close(project.path(), move argv, move .Null)?
+            if !running.starts_with("running `") {
+                std.r#test.fail_msg("$target: $running")
+            }
+            assert running.starts_with("running `")
+            assert (code_of(exit), text(std.sys.Fs.read(out_path)?)) == (.Some(0), "done\n")
+        }
+    }
+}
+
+/// Under `emela test`, what SystemStdout writes without a line ending is shown as is, and the
+/// results after it are still read (`[cmd.test.output]`).
+test "system_stdout_under_test_on_every_target" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-process-stdout-under-test")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), "import Std.Process.{Process, Stdout}\n\n@test\nfn first() {\n  with Process {\n    stdout <- Stdout\n    stdout.print(\"no newline\")\n  }\n}\n\n@test\nfn second() {\n  with Process {\n    stdout <- Stdout\n    stdout.print_line(\"a line\")\n  }\n}\n")?
+        for target in every_target() {
+            let out = run(project.path(), ["test", "--target", target.clone(), "--reporter", "plain"], [])?
+            let stdout = out.out()
+            let ok = out.success() && stdout.contains("no newline") && stdout.contains("a line\n") && stdout.contains("test first ... ok") && stdout.contains("test second ... ok") && stdout.contains("2 passed; 0 failed")
+            if !ok {
+                std.r#test.fail_msg("$target: $stdout${out.err()}")
+            }
+            assert ok
+        }
+    }
+}

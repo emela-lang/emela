@@ -1,0 +1,249 @@
+/// Integration tests for suspend and Async (spec 8.4, 8.7, 14.5) through `emela run` and
+/// `emela test` (the Rust `tests/suspend.rs`).
+///
+/// The JsClock of spec 8.4 (a `suspend fn sleep` resumed later by `setTimeout`) is written in an
+/// `.mjs` next to the source. The same program also uses InstantClock, which resumes immediately.
+namespace emela.cli.tests.suspend
+
+/// The bundled Console that the programs print with (spec 15.2).
+priv const IMPORTS: str = "import Std.Console.{Console, SystemConsole}\n"
+
+priv const CLOCK_MJS: str = "export function after(ms, f) { setTimeout(f, ms); }\n"
+
+/// The JsClock of spec 8.4, and InstantClock, which resumes immediately.
+priv const CLOCK: str = r#"effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+@external(js, "./clock.mjs", "after")
+fn after(ms: Int, f: fn() -> ()) -> ()
+
+handler JsClock: Clock {
+  suspend fn sleep(ms, resume) {
+    after(ms, || resume(ms))
+  }
+}
+
+handler InstantClock: Clock {
+  suspend fn sleep(ms, resume) { resume(0) }
+}
+"#
+
+/// Writes the project of the Rust `Project::new` into `dir`: `main` after the imports and the
+/// clocks, and `clock.mjs` beside it.
+priv fn write_project(dir: str, main: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/clock.mjs", CLOCK_MJS), ("src/main.emel", "$IMPORTS\n$CLOCK\n$main")])?
+}
+
+/// Runs emela in `dir` (the Rust `Project::emela`). For `run`, the line naming the command that
+/// started the program is left out of stderr, which then holds only the program's own output.
+/// Both outputs must be UTF-8 (the Rust test's `String::from_utf8(..).unwrap()`).
+priv fn suspend_emela(dir: str, args: [str]) -> emela.cli.tests.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    // `emela test` prints in the `plain` format outside a coding agent ([cmd.test.reporter]).
+    let out = emela.cli.tests.plain(dir, args).output()?
+    let _stdout = std.text.from_utf8_slice(out.stdout)?
+    let _stderr = std.text.from_utf8_slice(out.stderr)?
+    out.run(args)
+}
+
+/// The JS that `emela run` wrote for the project in `dir`.
+priv fn main_mjs(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(emela.resolve.path.join(dir, "target/emela/js/main.mjs"))?
+}
+
+test "clocks_resume_later_and_in_place" {
+    provide { std.sys.Host } {
+        // JsClock's sleep resumes after setTimeout; InstantClock never suspends. List.map calls its
+        // suspending copy when given a suspending lambda, and the original otherwise.
+        let project = std.r#test.TempDir.with_prefix("emela-cli-suspend-clocks")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), r#"fn total(xs: List[Int]) -> Int uses { Clock } {
+  clock <- Clock
+  List.fold(List.map(xs, |ms| clock.sleep(ms)), 0, |a, b| a + b)
+}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    with JsClock {
+      console.print_line("start")
+      clock <- Clock
+      slept = clock.sleep(20)
+      console.print_line("slept #{slept}")
+      console.print_line("total #{total([3, 1, 2])}")
+    }
+    with InstantClock {
+      console.print_line("instant #{total([5, 5])}")
+    }
+    console.print_line("doubled #{List.map([1, 2], |n| n * 2)}")
+  }
+}
+"#)?
+        let run = suspend_emela(project.path(), ["run"])?
+        assert (run.code, run.stdout, run.stderr) == (.Some(0), "start\nslept 20\ntotal 6\ninstant 0\ndoubled [2, 4]\n", "")
+        let js = main_mjs(project.path())?
+        assert js.contains("function* main() {")
+        assert js.contains("function* List_map$$suspend")
+        // Monomorphized: the copy for `List.map[Int, Int, {}, {}]`.
+        assert js.contains("function List_map$$Int_Int(")
+    }
+}
+
+test "resuming_twice_is_a_defect" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-suspend-twice")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), r#"handler TwiceClock: Clock {
+  suspend fn sleep(ms, resume) {
+    resume(1)
+    resume(2)
+  }
+}
+
+fn main() {
+  with TwiceClock {
+    clock <- Clock
+    clock.sleep(1)
+  }
+  ()
+}
+"#)?
+        let run = suspend_emela(project.path(), ["run"])?
+        assert (run.code, run.stdout, run.stderr) == (.Some(101), "", "defect: resume called twice in operation `sleep` of handler `TwiceClock`\n")
+    }
+}
+
+test "dropped_resume_interrupts_main" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-suspend-dropped")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), r#"handler NeverClock: Clock {
+  suspend fn sleep(ms, resume) { () }
+}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    with NeverClock {
+      console.print_line("before")
+      clock <- Clock
+      clock.sleep(1)
+      console.print_line("never")
+    }
+  }
+}
+"#)?
+        let run = suspend_emela(project.path(), ["run"])?
+        assert (run.code, run.stdout, run.stderr) == (.Some(130), "before\n", "interrupted\n")
+    }
+}
+
+test "tests_wait_for_clocks" {
+    provide { std.sys.Host } {
+        // The test runner provides Async in a test's R (spec 13.3). A test that is never resumed
+        // fails.
+        let project = std.r#test.TempDir.with_prefix("emela-cli-suspend-test")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), r#"handler NeverClock: Clock {
+  suspend fn sleep(ms, resume) { () }
+}
+
+@test
+fn sleeps() {
+  with JsClock {
+    clock <- Clock
+    assert clock.sleep(5) == 5
+  }
+}
+
+@test
+fn instant() {
+  with InstantClock {
+    clock <- Clock
+    assert clock.sleep(5) == 0
+  }
+}
+
+@test
+fn never_resumed() {
+  with NeverClock {
+    clock <- Clock
+    clock.sleep(1)
+  }
+}
+"#)?
+        let run = suspend_emela(project.path(), ["test"])?
+        if run.code != .Some(1) {
+            std.r#test.fail_msg("${run.stdout}${run.stderr}")
+        }
+        assert run.code == .Some(1)
+        assert run.stdout.contains("test sleeps ... ok\ntest instant ... ok\ntest never_resumed ... FAILED\n")
+        assert run.stdout.contains("---- never_resumed ----\ninterrupted\n")
+    }
+}
+
+/// An fn-operation implementation that only calls fn operations does not suspend (spec 8.1,
+/// E4303). The inner InstantTimer's `now` returns the outer JsTimer's `now`, and `now` does not
+/// become a generator.
+test "fn_op_calls_outer_fn_op" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-suspend-fn-op")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        write_project(project.path(), r#"effect Timer {
+  suspend fn wait(ms: Int) -> Int
+  fn now() -> Int
+}
+
+handler JsTimer: Timer {
+  suspend fn wait(ms, resume) {
+    after(ms, || resume(ms))
+  }
+  fn now() { 42 }
+}
+
+handler InstantTimer: Timer {
+  suspend fn wait(ms, resume) { resume(0) }
+  fn now() {
+    timer <- Timer
+    timer.now() + 1
+  }
+}
+
+handler PureTimer: Timer {
+  suspend fn wait(ms, resume) { resume(ms * 2) }
+  fn now() { 0 }
+}
+
+handler LocalWait: Timer {
+  suspend fn wait(ms, resume) { resume(0) }
+  fn now() {
+    with PureTimer {
+      timer <- Timer
+      timer.wait(7)
+    }
+  }
+}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    with JsTimer {
+      timer <- Timer
+      waited = timer.wait(5)
+      with InstantTimer {
+        console.print_line("now #{timer.now()} after #{waited}")
+      }
+      with LocalWait {
+        console.print_line("local #{timer.now()}")
+      }
+    }
+  }
+}
+"#)?
+        let run = suspend_emela(project.path(), ["run"])?
+        assert (run.code, run.stdout, run.stderr) == (.Some(0), "now 43 after 5\nlocal 14\n", "")
+        let js = main_mjs(project.path())?
+        assert !js.contains("now: (function*")
+        assert js.contains("now: (() => (((ev$$")
+    }
+}
