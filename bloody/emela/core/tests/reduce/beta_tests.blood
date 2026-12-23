@@ -1,0 +1,256 @@
+/// Tests for β reduction (`emela.core.opt.reduce.beta`), from
+/// `crates/emela-core/tests/reduce/beta.rs`.
+///
+/// β turns `let f = |x| body; … f(a) …` into the body with the parameters bound to the arguments,
+/// but only when `f` is used exactly once, as the callee of the call: a lambda passed as a value,
+/// called twice, capturing itself, partially applied, suspending, taking the evidence table, or
+/// called through a node marked `fails`/`suspends` is left alone. The observable behaviour of the
+/// expansion is checked by the mutation pair `beta_fused.emel` / `beta_expanded.emel` in
+/// `emela-driver/tests/opt_diff.rs`; the tests here fix the shape the pass leaves behind.
+///
+/// The tests lower with the optimisations off and run only β (plus the older passes without a
+/// flag), so a binding the test looks for is not removed by ζ first.
+namespace emela.core.tests.reduce.beta
+
+/// The flags of a β-only run.
+priv fn beta_only() -> emela.core.opt.Rules {
+    emela.core.opt.Rules { beta: true, ..emela.core.opt.Rules.none() }
+}
+
+/// The body of the function `name` in the dump, without the declarations that follow it.
+priv fn body_of(ir: str, name: str) -> str {
+    let marker = "fn $name("
+    // `name` is in the dump.
+    let .Some(start) = (try ir.find(marker)).ok() else {
+        assert false
+        return ""
+    }
+    let rest: str = ir[start..].clone()
+    rest.split("\n\n").get_cloned(0) ?? rest
+}
+
+/// Where `needle` first occurs in `s`, which must contain it.
+priv fn position(s: str, needle: str) -> u64 {
+    let .Some(at) = (try s.find(needle)).ok() else {
+        assert false
+        return 0
+    }
+    at
+}
+
+/// The closure and the indirect call are gone: the call site is the lambda's body with the
+/// argument bound to its parameter. The closure captures `base`, which stays in scope.
+test "one_use_as_callee_expands" {
+    let files = [("main.emel", """
+            fn main() {
+              base = 10
+              f = |x| x + base
+              dbg(f(2))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta > 0
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    assert !main.contains("fn(")
+    assert !main.contains(")(")
+    assert main.contains(": Int = 2")
+}
+
+/// A lambda with no parameters leaves no binding at all: the call site becomes the body.
+test "a_lambda_without_parameters_is_replaced_by_its_body" {
+    let files = [("main.emel", """
+            fn main() {
+              f = || 3
+              dbg(f())
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta > 0
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    assert !main.contains("fn(")
+    assert main.contains("@dbg[Int](3)")
+}
+
+/// The arguments are bound once each, left to right, before the body. Substituting them into the
+/// body instead of binding them would print them twice (or not at all).
+test "arguments_are_bound_once_left_to_right" {
+    let files = [("main.emel", """
+            fn main() {
+              f = |a, b| a - b
+              dbg(f(dbg(1), dbg(2)))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta > 0
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    // The first argument is bound first, the second second, and the body is at the call site.
+    let first = position(main, ": Int = @dbg[Int](1)")
+    let second = position(main, ": Int = @dbg[Int](2)")
+    let body = position(main, "-[Int]")
+    assert first < second && second < body
+    assert std.text.count(main, "@dbg[Int](1)") == 1
+    assert std.text.count(main, "@dbg[Int](2)") == 1
+}
+
+/// Two uses of the local: expanding one call would leave the lambda behind and grow the code, so
+/// the whole `let` is left alone.
+test "a_lambda_used_twice_is_not_folded" {
+    let files = [("main.emel", """
+            fn main() {
+              f = |x| x + 1
+              dbg(f(1) + f(2))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta == 0
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    assert main.contains("fn(")
+    assert main.contains(")(1, ())")
+    assert main.contains(")(2, ())")
+}
+
+/// The one use of the local is an argument, not the callee of a call: the lambda escapes as a
+/// value, so β does not apply.
+test "a_lambda_passed_as_a_value_is_not_folded" {
+    let files = [("main.emel", """
+            fn apply_twice(f: fn(Int) -> Int, n: Int) -> Int {
+              if n == 0 { f(0) } else { apply_twice(f, n - 1) }
+            }
+
+            fn main() {
+              f = |x| x + 1
+              dbg(apply_twice(f, 1))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta == 0
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    assert main.contains("fn(")
+    assert main.contains("apply_twice")
+}
+
+/// A lambda takes the evidence table as its last parameter, which the expansion binds to the
+/// call's table like the other arguments, so the operation in its body still finds the handler.
+test "a_lambda_that_takes_the_evidence_table_is_folded" {
+    let files = [("main.emel", """
+            effect Log {
+              fn info(msg: String) -> ()
+            }
+
+            handler ConsoleLog: Log {
+              fn info(msg) {
+                dbg(msg)
+                ()
+              }
+            }
+
+            fn run() -> Int uses { Log } {
+              f = |x| {
+                (use Log).info("f")
+                x + 1
+              }
+              f(1)
+            }
+
+            fn main() {
+              with ConsoleLog { dbg(run()) }
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta > 0
+    let ir = emela.core.dump(m)
+    let run = body_of(ir, "run")
+    assert !run.contains("fn(")
+    assert !run.contains(")(1")
+}
+
+/// A suspending lambda captures the rest of the caller's computation; moving its body to the call
+/// site would move the suspension point, so it is left as a call.
+test "a_suspending_lambda_is_not_folded" {
+    let files = [("main.emel", """
+            effect Tick {
+              suspend fn tick(n: Int) -> Int
+            }
+
+            handler Instant: Tick {
+              suspend fn tick(n, resume) {
+                resume(n)
+              }
+            }
+
+            fn main() {
+              with Instant {
+                f = |n| (use Tick).tick(n) + 1
+                dbg(f(1))
+              }
+            }
+
+            """)]
+    // The handler's resume, a lambda over the runtime's continuation called once, is folded;
+    // the suspending lambda in main is not.
+    let (m, _) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    assert main.contains("fn(n")
+    assert main.contains(")(1,")
+}
+
+/// An expansion over the budget is abandoned whole, so the closure and the call stay.
+test "an_expansion_over_budget_is_not_folded" {
+    let literals: Vec<str> = []
+    for i in 1..=130 {
+        literals.push("$i")
+    }
+    let source = "fn main() {\n  f = |x| (${std.text.join(literals, ", ")})\n  dbg(f(0))\n}\n"
+    let files = [("main.emel", source)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta == 0
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    assert main.contains("fn(")
+}
+
+/// With β off the binding and the call are exactly as lowering wrote them.
+test "rules_none_leaves_it" {
+    let files = [("main.emel", """
+            fn main() {
+              f = |x| x + 1
+              dbg(f(2))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, emela.core.opt.Rules.none())
+    assert stats.beta == 0
+    let ir = emela.core.dump(m)
+    let main = body_of(ir, "main")
+    assert main.contains("fn(")
+    assert main.contains(")(2, ())")
+}
+
+/// The first run expands the binding; a second run finds nothing, so the pass is idempotent.
+test "a_second_run_changes_nothing" {
+    let files = [("main.emel", """
+            fn main() {
+              base = 10
+              f = |x| x + base
+              dbg(f(2))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, beta_only())
+    assert stats.beta > 0
+    let again = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: beta_only(), ..emela.core.opt.Options.default() })
+    assert again.beta == 0
+}
+
