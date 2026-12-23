@@ -1,0 +1,468 @@
+/// Test results and the reporters that display them (`[cmd.test.reporter]`, `[cmd.test.output]`).
+///
+/// The Rust `Display` writes to a `&mut dyn Write`; here it writes to the standard output of the
+/// service [[std.sys.Stdio]], which the CLI wires to the terminal and a test captures with
+/// [[std.sys.Stdio.Capture]]. Each Rust write helper builds its text here as a `str` (or bytes)
+/// that is written at once; write errors are ignored as in Rust.
+namespace emela.driver
+
+/// The exit code when any test failed.
+pub const TEST_FAILURE_EXIT_CODE: u8 = 1
+
+@derive(Eq, Show)
+pub struct TestResult {
+    pub name: str
+    pub outcome: TestOutcome
+    /// Where the failure happened, as `<path>:<line>:<column>`: only a defect from a failed assert
+    /// has one (`[cmd.test.outcome]`).
+    pub location: Option<str>
+}
+
+@derive(Eq, Show)
+pub enum TestOutcome {
+    Passed
+    /// Stopped by a defect (spec 7.5). The value is the defect message.
+    Defect(str)
+    /// Ended with an unhandled error (spec 13.3). The value is the error shown.
+    Error(str)
+    /// Unwound while suspended without a resume (spec 14.5).
+    Interrupted
+    /// The test runner (node) exited during this test. `code` is node's exit code, and `not_run`
+    /// the number of tests after it that never ran.
+    Aborted { code: i32, not_run: u64 }
+}
+
+pub fn TestOutcome.is_passed(o: TestOutcome) -> bool {
+    o is .Passed
+}
+
+@derive(Eq, Show)
+pub struct TestReport {
+    /// In run order.
+    pub results: Vec<TestResult>
+    /// Tests excluded by the filter.
+    pub filtered_out: u64
+    /// node's stderr (`dbg` output and such), only with [[emela.driver.Output.Capture]].
+    pub stderr: Vec<u8>
+}
+
+pub fn TestReport.passed(r: TestReport) -> u64 {
+    let n: u64 = 0
+    for result in r.results {
+        if result.outcome.is_passed() {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn TestReport.failed(r: TestReport) -> u64 {
+    r.results.len() - r.passed()
+}
+
+pub fn TestReport.is_ok(r: TestReport) -> bool {
+    r.failed() == 0
+}
+
+/// 0 if nothing failed, otherwise [[emela.driver.TEST_FAILURE_EXIT_CODE]].
+pub fn TestReport.exit_code(r: TestReport) -> u8 {
+    if r.is_ok() { 0 } else { TEST_FAILURE_EXIT_CODE }
+}
+
+/// How `emela test` displays its results (`[cmd.test.reporter]`).
+@derive(Copy, Eq, Show)
+pub enum Reporter {
+    /// For a person at a terminal. The layout is not specified, so it may change freely.
+    Pretty
+    /// The line format of `[cmd.test.output]`.
+    Plain
+    /// Only the failures and the summary line, for a coding agent.
+    Agent
+}
+
+/// The Rust `Default`: [[emela.driver.Reporter.Plain]].
+pub fn Reporter.default() -> Reporter {
+    .Plain
+}
+
+/// The reporter when `--reporter` is omitted: `agent` inside a coding agent
+/// ([[emela.driver.runs_in_agent]]), else `pretty` when stdout is a terminal, else `plain`.
+pub fn Reporter.detect(in_agent: bool, stdout_is_terminal: bool) -> Reporter {
+    if in_agent {
+        .Agent
+    } else if stdout_is_terminal {
+        .Pretty
+    } else {
+        .Plain
+    }
+}
+
+/// Environment variables that mean the command runs inside a coding agent when set and not empty.
+/// `AI_AGENT` is the one `[cmd.test.reporter]` names; the others are set by particular agents in
+/// the processes they start. Variables that a person's shell may also have (`REPL_ID`,
+/// `GOOSE_PROVIDER`) and guesses from the values of `PATH`, `EDITOR` or `TERM_PROGRAM` are left
+/// out, so that a person at a terminal is not taken for an agent.
+pub const AGENT_ENV_VARS: [str; 12] = [
+    "AI_AGENT",
+    "CLAUDECODE",
+    "CLAUDE_CODE",
+    "GEMINI_CLI",
+    "CODEX_SANDBOX",
+    "CODEX_THREAD_ID",
+    "OPENCODE",
+    "AUGMENT_AGENT",
+    "JUNIE_DATA",
+    "COPILOT_AGENT",
+    "COPILOT_CLI",
+    "CURSOR_AGENT",
+]
+
+/// Whether the command runs inside a coding agent, reading the environment through `var`
+/// ([[std.sys.Env]]'s `var` in the CLI).
+pub fn runs_in_agent(var: str -> Option<str>) -> bool {
+    for name in AGENT_ENV_VARS {
+        if var(name) is .Some(value) && !value.is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+/// Writes results with a [[emela.driver.Reporter]] as the test runner reports them (the Rust
+/// `report::Display`), to [[std.sys.Stdio]]'s standard output. Write errors are ignored: a closed
+/// stdout does not change which tests pass.
+pub struct TestDisplay {
+    priv reporter: Reporter
+    /// Only for [[emela.driver.Reporter.Pretty]].
+    priv color: bool
+    /// What the program wrote to stdout since the last result line. Tests run one at a time, so
+    /// with [[emela.driver.Reporter.Agent]] these lines belong to the test that is running.
+    priv output: Vec<u8>
+    /// The number of failures printed so far ([[emela.driver.Reporter.Agent]]).
+    priv failures: u64
+    /// The width of the name column ([[emela.driver.Reporter.Pretty]]).
+    priv width: u64
+    /// [[std.sys.Clock]]'s `now` when the tests started, in nanoseconds.
+    priv started: u64
+    /// When the last result arrived. The elapsed time of a test is the time between the arrival of
+    /// the result before it and its own, so the runtimes need not measure it. The first test's
+    /// time includes starting the runtime, which only `pretty` shows.
+    priv last: u64
+}
+
+pub fn TestDisplay.new(reporter: Reporter, color: bool) -> TestDisplay needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    TestDisplay { reporter, color, output: [], failures: 0, width: 0, started: now, last: now }
+}
+
+/// Called once before the tests start, with the names of the tests that will run.
+pub fn TestDisplay.start(mut d: TestDisplay, names: [str]) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    d.started = now
+    d.last = now
+    match d.reporter {
+        .Plain => report_write(report_header(names.len()))
+        .Pretty => {
+            let width: u64 = 0
+            for n in names {
+                width = std.num.max(width, report_char_count(n))
+            }
+            d.width = width
+        }
+        .Agent => {}
+    }
+}
+
+/// A stdout line of the program that is not a result line.
+pub fn TestDisplay.output(mut d: TestDisplay, line: [u8]) needs { std.sys.Stdio } {
+    match d.reporter {
+        .Plain | .Pretty => report_write_bytes(line)
+        .Agent => for b in line {
+            d.output.push(b)
+        }
+    }
+}
+
+pub fn TestDisplay.result(mut d: TestDisplay, result: TestResult) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let elapsed_ns = now - d.last
+    d.last = now
+    let output = std.mem.take(mut d.output)
+    match d.reporter {
+        .Plain => report_write(report_result(result))
+        .Pretty => report_write(d.pretty_result(result, elapsed_ns))
+        .Agent => if !result.outcome.is_passed() {
+            let text = std.bytes.Bytes.new()
+            if d.failures > 0 {
+                text.push_str("\n")
+            }
+            d.failures += 1
+            match result.location {
+                .Some(location) => text.push_str("FAIL ${result.name} $location\n")
+                .None => text.push_str("FAIL ${result.name}\n")
+            }
+            text.push_str(report_details(result.outcome))
+            text.push_bytes(output)
+            if !output.is_empty() && output[output.len() - 1] != '\n' {
+                text.push_str("\n")
+            }
+            report_write_bytes(text.view_of())
+        }
+    }
+}
+
+/// Called once after the last result.
+pub fn TestDisplay.finish(mut d: TestDisplay, report: TestReport) needs { std.sys.Clock, std.sys.Stdio } {
+    match d.reporter {
+        .Plain => report_write(report_summary(report))
+        .Pretty => report_write(d.pretty_summary(report))
+        .Agent => {
+            let blank: str = if d.failures > 0 { "\n" } else { "" }
+            report_write("$blank${report_summary_line(report)}")
+        }
+    }
+}
+
+/// `   ✓ <name>  <time>ms`, the name padded to the width of the longest.
+priv fn TestDisplay.pretty_result(d: TestDisplay, result: TestResult, elapsed_ns: u64) -> str {
+    let passed = result.outcome.is_passed()
+    let mark = d.paint(if passed { REPORT_GREEN } else { REPORT_RED }, if passed { "✓" } else { "×" })
+    let time = d.paint(REPORT_DIM, "${elapsed_ns / 1_000_000}ms")
+    "   $mark ${report_pad(result.name, d.width)}  $time\n"
+}
+
+priv fn TestDisplay.pretty_summary(d: TestDisplay, report: TestReport) -> str needs { std.sys.Clock } {
+    let out = ""
+    for failure in report.results {
+        if failure.outcome.is_passed() {
+            continue
+        }
+        let heading = d.paint(REPORT_RED, "──── FAIL  ${failure.name} ────")
+        out.push("\n$heading\n")
+        if failure.location is .Some(location) {
+            out.push(" --> ${d.paint(REPORT_DIM, location)}\n")
+        }
+        match failure.outcome {
+            .Defect(message) => out.push(d.pretty_defect(message))
+            _ => out.push(report_details(failure.outcome))
+        }
+    }
+    let counts: Vec<str> = []
+    if report.failed() > 0 {
+        counts.push(d.paint(REPORT_RED, "${report.failed()} failed"))
+    }
+    if report.passed() > 0 || report.failed() == 0 {
+        counts.push(d.paint(REPORT_GREEN, "${report.passed()} passed"))
+    }
+    if report.filtered_out > 0 {
+        counts.push("${report.filtered_out} filtered out")
+    }
+    out.push("\n${d.paint(REPORT_BOLD, " Tests ")} ${std.text.join(counts, " | ")} (${report.results.len()})\n")
+    let elapsed_ms = (std.sys.Clock.now() - d.started) / 1_000_000
+    out.push("${d.paint(REPORT_BOLD, " Duration ")} ${elapsed_ms}ms\n")
+    out
+}
+
+/// The details of a defect, with the place where the two sides of a comparison assert differ
+/// marked under the right side.
+priv fn TestDisplay.pretty_defect(d: TestDisplay, message: str) -> str {
+    let lines = report_lines(message)
+    let sides: Option<u64> = .None
+    if lines.len() >= 2 {
+        for i in 0..lines.len() - 1 {
+            if lines[i].starts_with(REPORT_LEFT_PREFIX) && lines[i + 1].starts_with(REPORT_RIGHT_PREFIX) {
+                sides = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(at) = sides else {
+        return "defect: $message\n"
+    }
+    if at == 0 {
+        return "defect: $message\n"
+    }
+    let out = "defect: ${std.text.join(lines.slice(0, at), "\n")}\n"
+    let left: str = lines[at][REPORT_LEFT_PREFIX.len()..].clone()
+    let right: str = lines[at + 1][REPORT_RIGHT_PREFIX.len()..].clone()
+    let left_line = d.paint(REPORT_RED, "  - left:  $left")
+    let right_line = d.paint(REPORT_GREEN, "  + right: $right")
+    out.push("$left_line\n$right_line\n")
+    let l = report_chars(left)
+    let r = report_chars(right)
+    let differs: Option<u64> = .None
+    for i in 0..std.num.min(l.len(), r.len()) {
+        if l[i] != r[i] {
+            differs = .Some(i)
+            break
+        }
+    }
+    if differs.is_none() && l.len() != r.len() {
+        differs = .Some(std.num.min(l.len(), r.len()))
+    }
+    if differs is .Some(column) {
+        let indent = ""
+        for _ in 0.."  + right: ".len() + column {
+            indent.push(" ")
+        }
+        out.push("$indent${d.paint(REPORT_BOLD, "^")}\n")
+    }
+    for i in at + 2..lines.len() {
+        out.push("${lines[i]}\n")
+    }
+    out
+}
+
+priv fn TestDisplay.paint(d: TestDisplay, code: str, text: str) -> str {
+    if d.color {
+        "\u{1b}[${code}m$text\u{1b}[0m"
+    } else {
+        text.clone()
+    }
+}
+
+/// How the runtimes lay out the two sides of a failed comparison assert (`[cmd.test.outcome]`).
+priv const REPORT_LEFT_PREFIX: str = "  left: "
+priv const REPORT_RIGHT_PREFIX: str = " right: "
+
+priv const REPORT_RED: str = "31"
+priv const REPORT_GREEN: str = "32"
+priv const REPORT_BOLD: str = "1"
+priv const REPORT_DIM: str = "2"
+
+/// `running 3 tests`．
+pub fn report_header(count: u64) -> str {
+    let plural = if count == 1 { "" } else { "s" }
+    "running $count test$plural\n"
+}
+
+/// `test name ... ok`．
+pub fn report_result(result: TestResult) -> str {
+    let status = if result.outcome.is_passed() { "ok" } else { "FAILED" }
+    "test ${result.name} ... $status\n"
+}
+
+/// The details of a failure (`[cmd.test.outcome]`). Empty for a test that passed (unreachable in
+/// Rust).
+pub fn report_details(outcome: TestOutcome) -> str {
+    match outcome {
+        .Passed => ""
+        .Defect(message) => "defect: $message\n"
+        .Error(message) => "error: $message\n"
+        .Interrupted => "interrupted\n"
+        .Aborted { code, not_run } => {
+            let head = "the test runner exited with code $code while running this test"
+            match not_run {
+                0 => "$head\n"
+                1 => "$head; 1 test after it did not run\n"
+                n => "$head; $n tests after it did not run\n"
+            }
+        }
+    }
+}
+
+/// Failure details and the final line of `plain`.
+pub fn report_summary(report: TestReport) -> str {
+    let out = ""
+    let failures: Vec<u64> = []
+    for i in 0..report.results.len() {
+        if !report.results[i].outcome.is_passed() {
+            failures.push(i)
+        }
+    }
+    if !failures.is_empty() {
+        out.push("\nfailures:\n")
+        for i in failures {
+            let failure = report.results[i]
+            out.push("\n---- ${failure.name} ----\n")
+            if failure.location is .Some(location) {
+                out.push(" --> $location\n")
+            }
+            out.push(report_details(failure.outcome))
+        }
+        out.push("\nfailures:\n")
+        for i in failures {
+            out.push("    ${report.results[i].name}\n")
+        }
+    }
+    out.push("\n")
+    out.push(report_summary_line(report))
+    out
+}
+
+/// `test result: ok. 1 passed; 0 failed; 0 filtered out`, shared by `plain` and `agent`.
+pub fn report_summary_line(report: TestReport) -> str {
+    let status = if report.is_ok() { "ok" } else { "FAILED" }
+    "test result: $status. ${report.passed()} passed; ${report.failed()} failed; ${report.filtered_out} filtered out\n"
+}
+
+priv fn report_write(text: str) needs { std.sys.Stdio } {
+    report_write_bytes(std.bytes.of_str(text))
+}
+
+/// Writes to standard output. A failed write is dropped: a closed stdout does not change which
+/// tests pass.
+priv fn report_write_bytes(bytes: [u8]) needs { std.sys.Stdio } {
+    let _ = report_written(bytes)
+}
+
+/// Whether the write to standard output succeeded.
+priv fn report_written(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(bytes) catch {
+        std.sys.IoError { .. } => return false
+    }
+    true
+}
+
+/// Rust's `str::lines`: split at `\n`, with a `\r` before it dropped, and no empty line after a
+/// final `\n`. A `\r` at the very end stays.
+priv fn report_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            let end = if i > start && s.byte(i - 1) == '\r' { i - 1 } else { i }
+            out.push(s[start..end].clone())
+            start = i + 1
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..].clone())
+    }
+    out
+}
+
+/// The Unicode scalar values of `s`, each as its UTF-8 bytes.
+priv fn report_chars(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let end = report_char_end(s, at)
+        out.push(s[at..end].clone())
+        at = end
+    }
+    out
+}
+
+/// Where the scalar that starts at `at` ends.
+priv fn report_char_end(s: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < s.len() && !s.is_char_boundary(end) {
+        end += 1
+    }
+    end
+}
+
+priv fn report_char_count(s: str) -> u64 {
+    std.text.char_count(s)
+}
+
+/// `s` padded with spaces to `width` scalar values (Rust's `{:<width$}`).
+priv fn report_pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n = report_char_count(s)
+    for _ in n..std.num.max(n, width) {
+        out.push(" ")
+    }
+    out
+}
