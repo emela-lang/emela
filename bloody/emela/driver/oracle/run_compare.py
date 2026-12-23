@@ -30,13 +30,14 @@ from the Pome cache makes the input not comparable. The Blood side is `run_tests
 Run from `bloody/`:
 
     python3 emela/driver/oracle/run_compare.py [ORACLE] [--only SUBSTRING] [--work DIR]
-        [--lines N] [--jobs N] [--timeout SECONDS] [--agent] [--update-fixed]
+        [--lines N] [--jobs N] [--timeout SECONDS] [--agent] [--no-opt] [--update-fixed]
 
 ORACLE defaults to `~/.cache/bloody-emela/emela-oracle-cc709495`. `--only` keeps the inputs whose
 path contains SUBSTRING. `--work` is where both sides write (a new temporary directory by
 default; it is kept). `--lines` limits the diff shown per step (default 20; 0 for all).
 `--jobs` is the number of Blood processes (default 4), `--timeout` the time a program may run,
-in seconds (default 60).
+in seconds (default 60). `--no-opt` runs every step of both sides with the hidden flag
+`--no-opt` (no IR optimisation passes).
 `--update-fixed` rewrites `js_parity/expected/<name>.mjs` of the fixed set of
 `js_parity_tests.blood` from the oracle and compares nothing. Prints the differing steps with a
 diff, the steps that are not comparable, then the numbers per step, and exits with 1 if any
@@ -81,6 +82,7 @@ LINES = int(take_option("--lines") or "20")
 JOBS = int(take_option("--jobs") or "4")
 TIMEOUT = int(take_option("--timeout") or "60")
 AGENT = take_flag("--agent")
+NO_OPT = take_flag("--no-opt")
 UPDATE_FIXED = take_flag("--update-fixed")
 ORACLE = ARGS[0] if ARGS else os.path.expanduser("~/.cache/bloody-emela/emela-oracle-cc709495")
 
@@ -177,7 +179,7 @@ def run_oracle(args, cwd, timeout=None):
 
 
 def flags(path):
-    return ["--experimental-" + name for name in experimental(path)]
+    return ["--experimental-" + name for name in experimental(path)] + (["--no-opt"] if NO_OPT else [])
 
 
 def oracle_input(work, i, path):
@@ -246,7 +248,8 @@ def blood_side(work, lines):
         with open(list_path, "w") as f:
             f.write("".join(part))
         env = dict(ENV, EMELA_DRIVER_ORACLE_RUN_INPUTS=list_path, EMELA_DRIVER_ORACLE_RUN_OUT=work,
-                   EMELA_DRIVER_ORACLE_RUN_TIMEOUT=str(TIMEOUT))
+                   EMELA_DRIVER_ORACLE_RUN_TIMEOUT=str(TIMEOUT),
+                   EMELA_DRIVER_ORACLE_RUN_NO_OPT="1" if NO_OPT else "")
         log = open(os.path.join(work, "blood-%d.log" % k), "w")
         procs.append((subprocess.Popen(
             ["blood", "test", "--release", "--timeout", "14400", "emela/driver/oracle/run_tests.blood"],

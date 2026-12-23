@@ -14,7 +14,8 @@
 /// and each writes `<step>.status` (`exit <status>`, or `not-comparable <reason>` when the step
 /// needs something this harness cannot do), `<step>.stdout` and `<step>.stderr`: what the CLI
 /// prints. Running programs have the timeout `EMELA_DRIVER_ORACLE_RUN_TIMEOUT` (seconds, 60 by
-/// default); a program stopped by it is not comparable.
+/// default); a program stopped by it is not comparable. With `EMELA_DRIVER_ORACLE_RUN_NO_OPT` set,
+/// every step runs as with `--no-opt`.
 ///
 /// What each step does is the CLI's (`crates/emela-cli/src/main.rs`): `resolve_input` (with
 /// `with_tests` for `test`; the project's dependencies through `project_dependencies`, the
@@ -65,6 +66,12 @@ test "oracle_run_comparison" {
         }
         assert true
     }
+}
+
+/// Whether the IR optimisation passes run: not when `EMELA_DRIVER_ORACLE_RUN_NO_OPT` is set and not
+/// empty (the CLI's hidden `--no-opt`).
+priv fn run_optimize() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("EMELA_DRIVER_ORACLE_RUN_NO_OPT") ?? "").is_empty()
 }
 
 /// What one step of the CLI did.
@@ -139,7 +146,7 @@ priv fn run_build(path: str, features: Vec<str>, out: str) -> RunOutcome needs {
             .Ok(input) => input
             .Err(outcome) => return outcome
         }
-        let frontend = emela.driver.Lower.default().with_target(.Js)
+        let frontend = emela.driver.Lower.default().with_target(.Js).with_optimize(run_optimize())
         let built = emela.driver.build(input, mut frontend, out)
         let status: u64 = if built.analysis.has_errors() { 1 } else { 0 }
         run_exit(status, run_rendered(built.analysis.diagnostics, built.analysis.sources))
@@ -175,7 +182,7 @@ priv fn run_run(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: u
             .Err(outcome) => return RunOutcome { stderr: "$stderr${outcome.stderr}", ..outcome }
         }
         let options = emela.driver.RunOptions { out_dir: out.clone(), js_host: program, args: [], output: .Capture }
-        let frontend = emela.driver.Lower.default().with_target(.Js)
+        let frontend = emela.driver.Lower.default().with_target(.Js).with_optimize(run_optimize())
         let code: u64 = 0
         let reported: u64 = 0
         let ran = emela.driver.run(input, mut frontend, options) { analysis, command =>
@@ -215,7 +222,7 @@ priv fn run_test(path: str, features: Vec<str>, out: str, cwd: str, timeout_ns: 
         }
         let reporter = emela.driver.Reporter.detect(emela.driver.runs_in_agent { name => std.sys.Env.var(name) }, false)
         let options = emela.driver.TestOptions { out_dir: out.clone(), js_host: program, filter: .None, output: .Capture, reporter, color: false }
-        let frontend = emela.driver.LowerTests.default().with_target(.Js)
+        let frontend = emela.driver.LowerTests.default().with_target(.Js).with_optimize(run_optimize())
         let code: u64 = 0
         let reported: u64 = 0
         let tested = emela.driver.r#test(input, mut frontend, options) { analysis =>
