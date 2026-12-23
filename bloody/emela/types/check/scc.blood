@@ -1,0 +1,111 @@
+/// Strongly connected components of a graph of definitions (Tarjan).
+namespace emela.types
+
+/// The strongly connected components of the graph, each sorted in definition order. A component
+/// comes after every component reachable from it.
+///
+/// The Rust code takes `FxHashMap`s; `edges` is only looked up, so it is a `Map` here. The Rust
+/// visit recurses along edges; this walks an explicit stack instead, so that a long chain of
+/// definitions cannot overflow the stack. The order of the components is the same.
+pub fn strongly_connected(nodes: [emela.resolve.hir.DefId], edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>) -> Vec<Vec<emela.resolve.hir.DefId>> {
+    let t = Tarjan {
+        index: Map.new(),
+        low: Map.new(),
+        on_stack: Map.new(),
+        stack: [],
+        next: 0,
+        groups: [],
+    }
+    for def in nodes {
+        if !t.index.contains(def) {
+            t.visit(edges, def)
+        }
+    }
+    t.groups
+}
+
+/// Tarjan's strongly connected components. A component comes after every component reachable
+/// from it (callees first).
+priv struct Tarjan {
+    index: Map<emela.resolve.hir.DefId, u64>
+    low: Map<emela.resolve.hir.DefId, u64>
+    on_stack: Map<emela.resolve.hir.DefId, bool>
+    stack: Vec<emela.resolve.hir.DefId>
+    next: u64
+    groups: Vec<Vec<emela.resolve.hir.DefId>>
+}
+
+/// A definition being visited, and the index of its next edge.
+@derive(Copy)
+priv struct Visit {
+    def: emela.resolve.hir.DefId
+    edge: u64
+}
+
+/// Visits `root` and every definition reachable from it that is not visited yet.
+priv fn Tarjan.visit(mut t: Tarjan, edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>, root: emela.resolve.hir.DefId) {
+    t.enter(root)
+    let work: Vec<Visit> = [Visit { def: root, edge: 0 }]
+    while work.len() > 0 {
+        let top = work.len() - 1
+        let v = work[top].def
+        let i = work[top].edge
+        let .Some(out) = edges.get_view(v) else {
+            t.leave(mut work, v)
+            continue
+        }
+        if i >= out.len() {
+            t.leave(mut work, v)
+            continue
+        }
+        work[top].edge = i + 1
+        let w = out[i]
+        match t.index.lookup(w) {
+            .None => {
+                // The parent's `low` takes the child's when the child is left.
+                t.enter(w)
+                work.push(Visit { def: w, edge: 0 })
+            }
+            .Some(w_index) => {
+                if t.on_stack.lookup(w) ?? false {
+                    let low = std.num.min(t.low.get(v) ?? 0, w_index)
+                    t.low.insert(v, low)
+                }
+            }
+        }
+    }
+}
+
+/// Numbers `v` and pushes it on the stack.
+priv fn Tarjan.enter(mut t: Tarjan, v: emela.resolve.hir.DefId) {
+    t.index.insert(v, t.next)
+    t.low.insert(v, t.next)
+    t.next += 1
+    t.stack.push(v)
+    t.on_stack.insert(v, true)
+}
+
+/// Finishes `v`, the top of `work`: passes its `low` to the definition that reached it, and pops
+/// its component if `v` is the component's root.
+priv fn Tarjan.leave(mut t: Tarjan, mut work: Vec<Visit>, v: emela.resolve.hir.DefId) {
+    work.truncate(work.len() - 1)
+    let v_low = t.low.get(v) ?? 0
+    if work.len() > 0 {
+        let parent = work[work.len() - 1].def
+        let low = std.num.min(t.low.get(parent) ?? 0, v_low)
+        t.low.insert(parent, low)
+    }
+    if v_low == (t.index.get(v) ?? 0) {
+        let group: Vec<emela.resolve.hir.DefId> = []
+        while (try t.stack.pop()).ok() is .Some(w) {
+            t.on_stack.insert(w, false)
+            group.push(w)
+            if w == v {
+                break
+            }
+        }
+        // Within a group, infer in definition order so diagnostics come in a stable order.
+        group.sort()
+        t.groups.push(group)
+    }
+}

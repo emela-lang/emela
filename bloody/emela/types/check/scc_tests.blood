@@ -1,0 +1,69 @@
+/// The order of the strongly connected components, which the order of inference depends on.
+/// `scc.rs` has no tests of its own; these follow the Rust visit by hand.
+namespace emela.types.scc_tests
+
+priv fn d(i: u64) -> emela.resolve.hir.DefId {
+    emela.resolve.hir.DefId.from_index(i)
+}
+
+priv fn defs(ids: [u64]) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    for i in ids {
+        out.push(d(i))
+    }
+    out
+}
+
+/// The components as indices.
+priv fn sccs(nodes: [u64], edges: [(u64, Vec<u64>)]) -> Vec<Vec<u64>> {
+    let map: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>> = Map.new()
+    for e in edges {
+        map.insert(d(e.0), defs(e.1))
+    }
+    let out: Vec<Vec<u64>> = []
+    for group in emela.types.strongly_connected(defs(nodes), map) {
+        let ids: Vec<u64> = []
+        for def in group {
+            ids.push(def.index())
+        }
+        out.push(ids)
+    }
+    out
+}
+
+test "a cycle comes after the component it reaches" {
+    // 0 -> 1 -> 2 -> 0, and 2 -> 3.
+    let edges: Vec<(u64, Vec<u64>)> = [(0, [1]), (1, [2]), (2, [0, 3])]
+    assert sccs([0, 1, 2, 3], edges) == [[3], [0, 1, 2]]
+}
+
+test "components follow the order of the nodes and of the edges" {
+    // 3 has no edges; 2 -> 0 -> 1, and 1 calls itself.
+    let edges: Vec<(u64, Vec<u64>)> = [(0, [1]), (1, [1]), (2, [0])]
+    assert sccs([3, 2, 0, 1], edges) == [[3], [1], [0], [2]]
+    assert sccs([0, 1, 2, 3], edges) == [[1], [0], [2], [3]]
+}
+
+test "a group is sorted in definition order" {
+    // 0 <-> 1 -> 2 <-> 3, the edges of 1 in either order.
+    let edges: Vec<(u64, Vec<u64>)> = [(0, [1]), (1, [0, 2]), (2, [3]), (3, [2])]
+    assert sccs([0, 1, 2, 3], edges) == [[2, 3], [0, 1]]
+    let edges: Vec<(u64, Vec<u64>)> = [(0, [1]), (1, [2, 0]), (2, [3]), (3, [2])]
+    assert sccs([3, 2, 1, 0], edges) == [[2, 3], [0, 1]]
+}
+
+test "a long chain does not overflow the stack" {
+    let n: u64 = 20_000
+    let nodes: Vec<u64> = []
+    let edges: Vec<(u64, Vec<u64>)> = []
+    for i in 0..n {
+        nodes.push(i)
+        if i + 1 < n {
+            edges.push((i, [i + 1]))
+        }
+    }
+    let groups = sccs(nodes, edges)
+    assert groups.len() == n
+    assert groups[0] == [n - 1]
+    assert groups[n - 1] == [0]
+}

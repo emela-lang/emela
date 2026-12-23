@@ -1,0 +1,405 @@
+/// The tests of `exhaustiveness.rs` (`exhaustiveness/tests.rs`). In their own namespace: titles
+/// such as `unit` and helpers such as `check` would collide with definitions of `emela.types`.
+namespace emela.types.exhaustiveness_tests
+
+/// A test type whose shape is visible only through `CtorTable`.
+priv enum T {
+    Int
+    Float
+    Str
+    Bool
+    Unit
+    /// An enum with no constructors.
+    Never
+    /// `enum Shape { Circle(radius: Float), Rect(w: Float, h: Float), Empty }` (spec 6.5).
+    Shape
+    Option(Box<T>)
+    Tuple(Vec<T>)
+    List(Box<T>)
+    /// `enum Tree { Leaf, Node(Tree, Int, Tree) }`．
+    Tree
+    /// `enum Json { Null, Arr(List[Option[Json]]) }`．
+    Json
+}
+
+@derive(Copy)
+priv struct Table {}
+
+priv fn variant(name: str, move fields: Vec<T>) -> emela.types.VariantShape<T> {
+    emela.types.VariantShape { name: name.clone(), fields, hidden: false }
+}
+
+impl emela.types.CtorTable<T> for Table {
+    fn shape(_table: Self, ty: T) -> emela.types.TyShape<T> {
+        match ty {
+            .Int | .Float | .Str => .Opaque,
+            .Bool => .Enum([variant("True", []), variant("False", [])]),
+            .Unit => .Tuple([]),
+            .Never => .Enum([]),
+            .Shape => .Enum([
+                variant("Circle", [T.Float]),
+                variant("Rect", [T.Float, T.Float]),
+                variant("Empty", []),
+            ]),
+            .Option(a) => .Enum([variant("Some", [a.get()]), variant("None", [])]),
+            .Tuple(ts) => .Tuple(ts.clone()),
+            .List(a) => .List(a.get()),
+            .Tree => .Enum([variant("Leaf", []), variant("Node", [T.Tree, T.Int, T.Tree])]),
+            .Json => .Enum([variant("Null", []), variant("Arr", [list(option(T.Json))])]),
+        }
+    }
+}
+
+priv fn option(move t: T) -> T {
+    T.Option(Box.new(t))
+}
+
+priv fn list(move t: T) -> T {
+    T.List(Box.new(t))
+}
+
+// Constructor indices follow the order in `Table`.
+priv fn w() -> emela.types.Pat {
+    emela.types.Pat.Wild
+}
+
+priv fn int(n: i64) -> emela.types.Pat {
+    .Lit(.Int(emela.resolve.hir.I128.from_i64(n)))
+}
+
+priv fn float(x: f64) -> emela.types.Pat {
+    .Lit(.Float(x))
+}
+
+priv fn string(s: str) -> emela.types.Pat {
+    .Lit(.Str(s.clone()))
+}
+
+priv fn tru() -> emela.types.Pat {
+    emela.types.Pat.variant(0, [])
+}
+
+priv fn fals() -> emela.types.Pat {
+    emela.types.Pat.variant(1, [])
+}
+
+priv fn some(move p: emela.types.Pat) -> emela.types.Pat {
+    emela.types.Pat.variant(0, [p])
+}
+
+priv fn none() -> emela.types.Pat {
+    emela.types.Pat.variant(1, [])
+}
+
+priv fn circle(move r: emela.types.Pat) -> emela.types.Pat {
+    emela.types.Pat.variant(0, [r])
+}
+
+priv fn rect(move w: emela.types.Pat, move h: emela.types.Pat) -> emela.types.Pat {
+    emela.types.Pat.variant(1, [w, h])
+}
+
+priv fn empty() -> emela.types.Pat {
+    emela.types.Pat.variant(2, [])
+}
+
+priv fn tuple(move ps: Vec<emela.types.Pat>) -> emela.types.Pat {
+    .Tuple(ps)
+}
+
+priv fn leaf() -> emela.types.Pat {
+    emela.types.Pat.variant(0, [])
+}
+
+priv fn node(move l: emela.types.Pat, move v: emela.types.Pat, move r: emela.types.Pat) -> emela.types.Pat {
+    emela.types.Pat.variant(1, [l, v, r])
+}
+
+priv fn null() -> emela.types.Pat {
+    emela.types.Pat.variant(0, [])
+}
+
+priv fn arr(move p: emela.types.Pat) -> emela.types.Pat {
+    emela.types.Pat.variant(1, [p])
+}
+
+priv fn arm(move pat: emela.types.Pat) -> emela.types.Arm {
+    emela.types.Arm { pat, guarded: false }
+}
+
+priv fn guarded(move pat: emela.types.Pat) -> emela.types.Arm {
+    emela.types.Arm { pat, guarded: true }
+}
+
+/// The displayed missing-value examples, and the indices of redundant arms.
+priv struct Checked {
+    missing: Vec<str>
+    redundant: Vec<u64>
+}
+
+priv fn check(ty: T, arms: [emela.types.Arm]) -> Checked {
+    let r = emela.types.check_match(Table {}, ty, arms)
+    let missing: Vec<str> = []
+    for w in r.missing {
+        missing.push("$w")
+    }
+    Checked { missing, redundant: r.redundant.clone() }
+}
+
+/// Whether the match is exhaustive with no redundant arm.
+priv fn clean(ty: T, arms: [emela.types.Arm]) -> bool {
+    let r = check(ty, arms)
+    r.missing.is_empty() && r.redundant.is_empty()
+}
+
+priv fn missing(ty: T, arms: [emela.types.Arm]) -> Vec<str> {
+    let r = check(ty, arms)
+    assert r.redundant == []
+    r.missing.clone()
+}
+
+priv fn redundant(ty: T, arms: [emela.types.Arm]) -> Vec<u64> {
+    let r = check(ty, arms)
+    assert r.missing == []
+    r.redundant.clone()
+}
+
+test "shape_spec_example" {
+    // Circle(radius:) where radius > 0.0 -> ...
+    // Circle(_) -> ...
+    // Rect(w, h) -> ...
+    // Empty -> ...
+    let arms = [guarded(circle(w())), arm(circle(w())), arm(rect(w(), w())), arm(empty())]
+    assert clean(T.Shape, arms)
+}
+
+test "shape_missing_rect" {
+    let arms = [arm(circle(w())), arm(empty())]
+    assert missing(T.Shape, arms) == ["Rect(_, _)"]
+}
+
+test "shape_missing_several" {
+    assert missing(T.Shape, [arm(empty())]) == ["Circle(_)", "Rect(_, _)"]
+}
+
+test "shape_named_fields_rest" {
+    // `Rect(h: 0.0, ..)` treats `w` as a wildcard.
+    let rect_h0 = emela.types.Pat.Variant { variant: 1, fields: [(1, float(0.0))] }
+    let arms = [arm(rect_h0), arm(circle(w())), arm(empty())]
+    assert missing(T.Shape, arms) == ["Rect(_, _)"]
+
+    let rect_h0 = emela.types.Pat.Variant { variant: 1, fields: [(1, float(0.0))] }
+    let arms = [arm(rect(w(), w())), arm(rect_h0), arm(circle(w())), arm(empty())]
+    assert redundant(T.Shape, arms) == [1]
+}
+
+test "no_arms" {
+    assert missing(T.Shape, []) == ["_"]
+    assert missing(T.Int, []) == ["_"]
+    // An enum with no constructors is exhaustive with no arms.
+    assert missing(T.Never, []) == []
+}
+
+// Bool
+
+test "bool_exhaustive" {
+    assert clean(T.Bool, [arm(tru()), arm(fals())])
+}
+
+test "bool_missing_false" {
+    assert missing(T.Bool, [arm(tru())]) == ["False"]
+}
+
+test "nested_option_missing_some_none" {
+    let ty = option(option(T.Bool))
+    let arms = [arm(some(some(w()))), arm(none())]
+    assert missing(ty, arms) == ["Some(None)"]
+}
+
+test "nested_option_lists_every_missing_case" {
+    let ty = option(option(T.Bool))
+    let arms = [arm(some(some(tru())))]
+    assert missing(ty, arms) == ["Some(Some(False))", "Some(None)", "None"]
+}
+
+test "nested_option_exhaustive" {
+    let ty = option(option(T.Bool))
+    let arms = [arm(some(some(tru()))), arm(some(some(fals()))), arm(some(none())), arm(none())]
+    assert clean(ty, arms)
+}
+
+test "tuple_of_bools" {
+    let ty = T.Tuple([T.Bool, T.Bool])
+    let arms = [arm(tuple([tru(), w()])), arm(tuple([w(), tru()]))]
+    assert missing(ty, arms) == ["(False, False)"]
+}
+
+test "tuple_exhaustive_and_redundant" {
+    let ty = T.Tuple([T.Bool, option(T.Int)])
+    let arms = [
+        arm(tuple([tru(), w()])),
+        arm(tuple([fals(), some(w())])),
+        arm(tuple([fals(), none()])),
+        arm(tuple([tru(), none()])),
+    ]
+    assert redundant(ty, arms) == [3]
+}
+
+test "unit" {
+    assert clean(T.Unit, [arm(tuple([]))])
+    assert missing(T.Unit, []) == ["_"]
+}
+
+test "list_empty_and_cons_exhaustive" {
+    let ty = list(T.Int)
+    let arms = [arm(emela.types.Pat.list([])), arm(emela.types.Pat.list_rest([w()]))]
+    assert clean(ty, arms)
+}
+
+test "list_missing_cons" {
+    assert missing(list(T.Int), [arm(emela.types.Pat.list([]))]) == ["[_, ..]"]
+}
+
+test "list_missing_empty" {
+    assert missing(list(T.Int), [arm(emela.types.Pat.list_rest([w()]))]) == ["[]"]
+}
+
+test "list_fixed_lengths_only" {
+    let arms = [
+        arm(emela.types.Pat.list([])),
+        arm(emela.types.Pat.list([w()])),
+        arm(emela.types.Pat.list([w(), w()])),
+    ]
+    assert missing(list(T.Int), arms) == ["[_, _, _, ..]"]
+}
+
+test "list_gap_between_fixed_and_rest" {
+    // `[]` and `[_, _, ..]` leave out length 1.
+    let arms = [arm(emela.types.Pat.list([])), arm(emela.types.Pat.list_rest([w(), w()]))]
+    assert missing(list(T.Int), arms) == ["[_]"]
+}
+
+test "list_element_patterns" {
+    let arms = [arm(emela.types.Pat.list([])), arm(emela.types.Pat.list_rest([tru()]))]
+    assert missing(list(T.Bool), arms) == ["[False, ..]"]
+}
+
+test "list_redundant" {
+    let arms = [
+        arm(emela.types.Pat.list([])),
+        arm(emela.types.Pat.list_rest([w()])),
+        arm(emela.types.Pat.list([w(), w()])),
+        arm(emela.types.Pat.list_rest([])),
+    ]
+    assert redundant(list(T.Int), arms) == [2, 3]
+}
+
+test "literals_need_wildcard" {
+    assert missing(T.Int, [arm(int(0)), arm(int(1))]) == ["_"]
+    assert missing(T.Str, [arm(string("a"))]) == ["_"]
+    assert clean(T.Int, [arm(int(0)), arm(w())])
+}
+
+test "literals_redundant" {
+    assert redundant(T.Int, [arm(int(0)), arm(int(0)), arm(w())]) == [1]
+    assert redundant(T.Str, [arm(string("a")), arm(w()), arm(string("b"))]) == [2]
+    // Floats are compared by value.
+    assert redundant(T.Float, [arm(float(0.0)), arm(float(-0.0)), arm(w())]) == [1]
+    // A NaN constant matches itself, so only the second arm is redundant.
+    assert redundant(T.Float, [arm(float(std.f64.NAN)), arm(float(std.f64.NAN)), arm(w())]) == [1]
+}
+
+test "literal_in_witness" {
+    let ty = T.Tuple([T.Int, T.Bool])
+    let arms = [arm(tuple([int(0), tru()])), arm(tuple([int(1), w()]))]
+    assert missing(ty, arms) == ["(0, False)", "(_, _)"]
+}
+
+test "literal_and_enum_columns" {
+    let ty = T.Tuple([T.Int, T.Bool])
+    let arms = [arm(tuple([int(0), tru()])), arm(tuple([w(), fals()]))]
+    assert missing(ty, arms) == ["(_, True)"]
+}
+
+test "guarded_arm_not_counted_for_exhaustiveness" {
+    let arms = [guarded(circle(w())), arm(rect(w(), w())), arm(empty())]
+    assert missing(T.Shape, arms) == ["Circle(_)"]
+    assert missing(T.Bool, [guarded(w())]) == ["_"]
+}
+
+test "guarded_arm_does_not_cover_later_arms" {
+    assert clean(T.Bool, [guarded(w()), arm(w())])
+    assert clean(T.Bool, [guarded(tru()), arm(tru()), arm(fals())])
+}
+
+test "guarded_arm_can_itself_be_redundant" {
+    let arms = [arm(tru()), guarded(tru()), arm(fals())]
+    assert redundant(T.Bool, arms) == [1]
+}
+
+test "redundant_after_wildcard" {
+    assert redundant(T.Shape, [arm(w()), arm(empty())]) == [1]
+}
+
+test "redundant_covered_by_several_arms" {
+    let arms = [arm(circle(w())), arm(rect(w(), w())), arm(empty()), arm(w())]
+    assert redundant(T.Shape, arms) == [3]
+}
+
+test "recursive_tree" {
+    let arms = [arm(leaf()), arm(node(leaf(), w(), w())), arm(node(node(w(), w(), w()), w(), leaf()))]
+    assert missing(T.Tree, arms) == ["Node(Node(_, _, _), _, Node(_, _, _))"]
+
+    let arms = [arm(node(w(), int(0), w())), arm(leaf())]
+    assert missing(T.Tree, arms) == ["Node(_, _, _)"]
+}
+
+test "recursive_through_list_and_option" {
+    let arms = [
+        arm(null()),
+        arm(arr(emela.types.Pat.list([]))),
+        arm(arr(emela.types.Pat.list_rest([none()]))),
+        arm(arr(emela.types.Pat.list_rest([some(null())]))),
+    ]
+    assert missing(T.Json, arms) == ["Arr([Some(Arr(_)), ..])"]
+}
+
+test "recursive_wildcard_only" {
+    assert clean(T.Json, [arm(w())])
+    assert missing(list(T.Json), []) == ["_"]
+}
+
+test "witness_display" {
+    let cases: Vec<(emela.types.Witness, str)> = [
+        (emela.types.Witness.List { elems: [], rest: true }, "[..]"),
+        (emela.types.Witness.List { elems: [], rest: false }, "[]"),
+        (emela.types.Witness.List { elems: [.Wild, .Wild], rest: false }, "[_, _]"),
+        (emela.types.Witness.Tuple([]), "()"),
+        (emela.types.Witness.Lit(.Float(1.0)), "1.0"),
+        (emela.types.Witness.Lit(.Str("a\"b")), r#""a\"b""#),
+        (emela.types.Witness.Variant { name: "Empty", args: [] }, "Empty"),
+    ]
+    for c in cases {
+        assert "${c.0}" == c.1
+    }
+}
+
+test "witnesses_are_limited" {
+    // Arms from `(0, True)` to `(99, True)` leave 100 values `(k, False)` missing.
+    let ty = T.Tuple([T.Int, T.Bool])
+    let arms: Vec<emela.types.Arm> = []
+    for k in 0..100 {
+        arms.push(arm(tuple([int(k.to_i64()), tru()])))
+    }
+    let r = emela.types.check_match(Table {}, ty, arms)
+    assert r.missing.len() == emela.types.WITNESS_LIMIT
+    assert "${r.missing[0]}" == "(0, False)"
+    assert !r.is_exhaustive()
+}
+
+test "compact_witnesses_for_wide_tuple" {
+    // Seven values are missing, but `_` groups them into three.
+    let ty = T.Tuple([T.Bool, T.Bool, T.Bool])
+    let arms = [arm(tuple([tru(), tru(), tru()]))]
+    assert missing(ty, arms) == ["(True, True, False)", "(True, False, _)", "(False, _, _)"]
+}
