@@ -2,8 +2,8 @@
 """Compares `emela check` of the Blood port with the oracle, byte for byte.
 
 Inputs: every project of the repository (a directory with `Pome.toml`: `examples/*`,
-`tests/laws`, `tools/spec`, ...), checked as a whole, and every `.emel` file outside a project,
-checked as a single file. Hidden directories (`.git`, `.blood`), `target` and `node_modules` are
+`tests/laws`, `tools/spec`, ...), checked as a whole, and every `.emel` file: a file outside a
+project is checked as a single file, one inside a project as the project's entry. Hidden directories (`.git`, `.blood`), `target` and `node_modules` are
 not walked. Every input is passed as an absolute path, and both sides run from `bloody/`, so the
 paths they show agree.
 
@@ -66,7 +66,7 @@ def inputs():
     for root, names in walk():
         for name in names:
             path = os.path.join(root, name)
-            if name.endswith(".emel") and not any(path.startswith(p + os.sep) for p in projects):
+            if name.endswith(".emel"):
                 files.append(path)
     out = projects + sorted(files)
     if ONLY:
