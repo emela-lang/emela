@@ -1,0 +1,484 @@
+/// Handler members (`[effect.decl]`, `[effect.handler]`, `[effect.with]`, `[dyn.with]`).
+///
+/// In the IR, a handler member `M` of an effect `E` is an operation of `E`, after the declared
+/// operations (`EffectDef.ops`). Calling it opens the inner handler that implements `M` in the
+/// handler that provides `E`: it runs the inner handler's init and returns a pair of the handler
+/// value opened and a function that releases it. Its parameters are those of the init, its
+/// failure is the init's, and it is a suspend fn operation exactly when `M` is a
+/// `suspend handler`. The backends need nothing new: opening is an operation call, and the
+/// inner handler is an ordinary handler whose functions take the outer handler's evidence table
+/// (its requirements are the outer handler's).
+///
+/// - An item `x = E.M(a)` or `x = c.M(a)` of `with` calls the operation on the handler of `E`
+///   (or `c`), binds the pair, and binds x to the handler value opened, with the release
+///   function of the pair as its release. x is not put in the evidence table.
+/// - Inside an init, `E.M(a)` and `c.M(a)` call the operation and register the release function
+///   with the handler being initialized. The init takes a cell holding a function that releases
+///   what it opened so far, newest first. The handler's release then runs that function after
+///   its own release; if the init fails, the init runs it before the failure propagates.
+/// - A handler member opened inside an init through a handler that a `with` inside the init
+///   provides is registered instead in a cell of that `with`, which runs it when the `with` ends,
+///   before the release of its handlers.
+namespace emela.core.lower
+
+/// The index in `EffectDef.ops` of the handler member `member` of `effect` (a label's are its
+/// base's): after the operations.
+pub fn Lowerer.member_index(cx: Lowerer, effect: emela.resolve.hir.DefId, member: emela.resolve.hir.DefId) -> Option<u64> {
+    let members = cx.hir.effect_members(effect)
+    for pos in 0..members.len() {
+        if members[pos] == member {
+            return .Some(cx.hir.effect_ops(effect).len() + pos)
+        }
+    }
+    .None
+}
+
+/// The operation that opens `member`, for the effect `tag` (its type arguments as seen from
+/// `ctx`, as in `EffectKey`).
+pub fn Lowerer.member_def(mut cx: Lowerer, member: emela.resolve.hir.DefId, tag: emela.types.Tag, ctx: Option<emela.resolve.hir.DefId>) -> emela.core.OpDef {
+    let name = cx.hir.def(member).name.clone()
+    let suspend = member_suspends(cx.hir, member)
+    let release = cx.release_fn_ty(suspend)
+    let declared: Option<emela.types.Ty> = match cx.types.sigs.get(member) {
+        .Some(s) => .Some(emela.types.substitute_bound(s.scheme.ty, tag.args))
+        .None => .None
+    }
+    let .Some(.Fn(f)) = declared else {
+        return emela.core.OpDef { suspend, ..emela.core.OpDef.new(name, [], emela.core.TypeId.UNIT) }
+    }
+    let outer = cx.current_def
+    cx.current_def = ctx
+    let params: Vec<emela.core.TypeId> = []
+    for t in f.view().params {
+        params.push(cx.ty(t))
+    }
+    let handler = cx.ty(f.view().ret)
+    cx.current_def = outer
+    let ret = cx.module.tuple([handler, release])
+    emela.core.OpDef {
+        name
+        suspend
+        type_params: 0
+        params
+        ret
+        fails: !f.view().fails.is_empty()
+    }
+}
+
+/// The type of a function that releases what a handler member opened: `fn() -> ()`, which may
+/// suspend for a `suspend handler`.
+pub fn Lowerer.release_fn_ty(mut cx: Lowerer, suspends: bool) -> emela.core.TypeId {
+    cx.module.func(emela.core.FnType {
+        params: []
+        ret: emela.core.TypeId.UNIT
+        fails: false
+        suspends
+        ev: false
+        uses: false
+        sets: .None
+    })
+}
+
+/// For a handler whose init opens handler members (`[effect.handler]`), whether any of them may
+/// suspend; `None` if its init opens none. Calls inside lambdas in the init count too.
+pub fn Lowerer.init_opens(cx: Lowerer, def: emela.resolve.hir.DefId) -> Option<bool> {
+    let init: emela.resolve.hir.ExprId = match cx.hir.item(def) {
+        .Some(.Handler(h)) => {
+            let .Some(init) = h.init else {
+                return .None
+            }
+            init
+        }
+        _ => return .None
+    }
+    let found: Option<bool> = .None
+    let stack: Vec<emela.resolve.hir.ExprId> = [init]
+    while (try stack.pop()).ok() is .Some(e) {
+        if cx.types.members.get(e) is .Some(m) {
+            let before = found ?? false
+            found = .Some(before || member_suspends(cx.hir, m))
+        }
+        for c in cx.hir.child_exprs(e) {
+            stack.push(c)
+        }
+    }
+    found
+}
+
+/// The type of the cell an init keeps the release of what it opened in.
+pub fn Lowerer.opened_cell_ty(mut cx: Lowerer, suspends: bool) -> emela.core.TypeId {
+    let f = cx.release_fn_ty(suspends)
+    cx.module.intern(emela.core.Type.Cell(f))
+}
+
+/// A new cell for an init that opens handler members, holding a function that does nothing.
+pub fn Lowerer.new_opened_cell(mut cx: Lowerer, suspends: bool) -> emela.core.Expr {
+    let f = cx.release_fn_ty(suspends)
+    .Builtin {
+        op: .CellNew
+        ty_args: [f]
+        args: [.Lambda { params: [], ty: f, body: emela.core.Expr.unit(), suspends: false }]
+    }
+}
+
+/// Calls the function in the cell `cell`: releases what the init opened, newest first.
+pub fn Lowerer.release_opened(mut cx: Lowerer, cell: emela.core.Local, suspends: bool) -> emela.core.Expr {
+    let f = cx.release_fn_ty(suspends)
+    .Call {
+        callee: .Indirect(.Builtin { op: .CellGet, ty_args: [f], args: [.Var(cell)] })
+        args: []
+        fails: false
+        suspends
+    }
+}
+
+/// `body`, then the release of what the init opened (`cell`), which runs even if `body` ends in a
+/// defect. `handler` names the handler, for a defect in a release.
+pub fn Lowerer.then_release_opened(mut cx: Lowerer, move body: emela.core.Expr, cell: emela.core.Local, suspends: bool, handler: str) -> emela.core.Expr {
+    let guard = cx.module.local("opened", emela.core.TypeId.UNIT)
+    let release = cx.release_opened(cell, suspends)
+    .With {
+        binds: [emela.core.WithBind.cleanup(guard, emela.core.Expr.unit(), handler, release)]
+        body
+    }
+}
+
+/// The body of an init that opens handler members: if `body` does not end with a value, what it
+/// opened so far is released, newest first, before the failure or defect propagates
+/// (`[effect.handler]`).
+pub fn Lowerer.guard_init(mut cx: Lowerer, move body: emela.core.Expr, ty: emela.core.TypeId, cell: emela.core.Local, suspends: bool, handler: str) -> emela.core.Expr {
+    let bool_ty = emela.core.TypeId.BOOL
+    let done_ty = cx.module_cell(bool_ty)
+    let done = cx.module.local("done", done_ty)
+    let guard = cx.module.local("opened", emela.core.TypeId.UNIT)
+    let value = cx.module.local("init", ty)
+    let released = cx.release_opened(cell, suspends)
+    let release: emela.core.Expr = .If {
+        cond: .Builtin { op: .CellGet, ty_args: [bool_ty], args: [.Var(done)] }
+        then: emela.core.Expr.unit()
+        else_: released
+    }
+    let ignored = cx.module.local("_", emela.core.TypeId.UNIT)
+    let set_done: emela.core.Expr = .Builtin {
+        op: .CellSet
+        ty_args: [bool_ty]
+        args: [.Var(done), .Lit(.Bool(true))]
+    }
+    .With {
+        binds: [
+            emela.core.WithBind.new(done, .Builtin { op: .CellNew, ty_args: [bool_ty], args: [.Lit(.Bool(false))] }),
+            emela.core.WithBind.cleanup(guard, emela.core.Expr.unit(), handler, release),
+        ]
+        body: .Let {
+            var: value
+            value: body
+            body: .Let { var: ignored, value: set_done, body: .Var(value) }
+        }
+    }
+}
+
+priv fn Lowerer.module_cell(mut cx: Lowerer, content: emela.core.TypeId) -> emela.core.TypeId {
+    cx.module.intern(emela.core.Type.Cell(content))
+}
+
+/// The implementation of the operation that opens `member` in the handler being lowered: a
+/// lambda that opens `inner` with its arguments (`[effect.handler]`). For a `suspend handler`, it
+/// takes resume last and resumes with the pair.
+pub fn Lowerer.member_impl(mut cx: Lowerer, inner: emela.resolve.hir.DefId, op: emela.core.OpDef) -> emela.core.Expr {
+    let params: Vec<emela.core.Local> = []
+    for t in op.params {
+        params.push(cx.module.local("x", t))
+    }
+    let args: Vec<emela.core.Expr> = [.Var(l) for l in params]
+    let (opened, suspends) = cx.open_inner(inner, args)
+    let lambda_params = params
+    let param_tys: Vec<emela.core.TypeId> = op.params.clone()
+    let body: emela.core.Expr = opened
+    let ret = op.ret
+    if op.suspend {
+        let resume_ty = cx.module.func(emela.core.FnType {
+            params: [op.ret]
+            ret: emela.core.TypeId.UNIT
+            fails: false
+            suspends: false
+            ev: false
+            uses: false
+            sets: .None
+        })
+        let resume = cx.module.local("resume", resume_ty)
+        lambda_params.push(resume)
+        param_tys.push(resume_ty)
+        body = .Call { callee: .Indirect(.Var(resume)), args: [body], fails: false, suspends: false }
+        ret = emela.core.TypeId.UNIT
+    }
+    let ty = cx.module.func(emela.core.FnType {
+        params: param_tys
+        ret
+        fails: op.fails
+        suspends
+        ev: false
+        uses: false
+        sets: .None
+    })
+    .Lambda { params: lambda_params, ty, body, suspends }
+}
+
+/// Opens the inner handler `inner` of the handler being lowered with the arguments of its init:
+/// the pair of its handler value and the function that releases it, and whether opening may
+/// suspend. The inner handler's functions take the outer handler's evidence table.
+priv fn Lowerer.open_inner(mut cx: Lowerer, inner: emela.resolve.hir.DefId, move args: Vec<emela.core.Expr>) -> (emela.core.Expr, bool) {
+    let item: emela.resolve.hir.HandlerItem = match cx.hir.item(inner) {
+        .Some(.Handler(h)) => h.clone()
+        _ => {
+            assert false
+            return (emela.core.Expr.unit(), false)
+        }
+    }
+    let suspend = match item.member {
+        .Some(.Def(m)) => member_suspends(cx.hir, m)
+        _ => false
+    }
+    let takes_ev = match cx.types.handler_uses.get_view(inner) {
+        .Some(r) => cx.row_needs_ev(r)
+        .None => false
+    }
+    let ev: Vec<emela.core.Expr> = if takes_ev { [cx.ev_arg()] } else { [] }
+    let f = cx.fn_id(inner, 0)
+    // The functions of an inner handler have the type parameters of its outer handler
+    // (`[effect.handler]`), and are called with them as they stand in the outer handler.
+    let ty_args = cx.own_ty_args(inner)
+    let release_ty = cx.release_fn_ty(suspend)
+    if !is_stateful(item) {
+        let value = generic_call(direct(f, ev, false), ty_args)
+        return (.Tuple([value, unit_release(release_ty)]), false)
+    }
+    let (init, release) = cx.handler_fns(inner)
+    let state_ty = cx.handler_state_ty(inner, item)
+    let state = cx.module.local("self", state_ty)
+    let opens = cx.init_opens(inner)
+    let cell: Option<(emela.core.Local, bool)> = match opens {
+        .Some(s) => {
+            let ty = cx.opened_cell_ty(s)
+            .Some((cx.module.local("opened", ty), s))
+        }
+        .None => .None
+    }
+    let init_fails = match cx.types.handler_fails.get_view(inner) {
+        .Some(r) => !r.is_empty()
+        .None => false
+    }
+    let init_args = args
+    if cell is .Some((c, _)) {
+        init_args.push(.Var(c))
+    }
+    for e in ev {
+        init_args.push(e.clone())
+    }
+    let init_call = generic_call(direct_marked(cx.module, init, init_args, init_fails), ty_args)
+    let init_suspends = cx.module.functions[init.index()].suspends
+    let with_state: Vec<emela.core.Expr> = [.Var(state)]
+    for e in move ev {
+        with_state.push(e)
+    }
+    let handler_value = generic_call(direct(f, with_state.clone(), false), ty_args)
+    // The value of release is discarded (`[effect.handler]`).
+    let release_body: emela.core.Expr = match release {
+        .Some(r) => {
+            // As `handler_parts` defines it, from the type of the release block.
+            let ret = match item.release {
+                .Some((_, b)) => {
+                    let ty = cx.expr_ty(b)
+                    cx.ty(ty)
+                }
+                .None => emela.core.TypeId.UNIT
+            }
+            let ignored = cx.module.local("_", ret)
+            let call = generic_call(direct_marked(cx.module, r, with_state, false), ty_args)
+            .Let { var: ignored, value: call, body: emela.core.Expr.unit() }
+        }
+        .None => emela.core.Expr.unit()
+    }
+    let release_suspends = match release {
+        .Some(r) => cx.module.functions[r.index()].suspends
+        .None => false
+    }
+    if cell is .Some((c, s)) {
+        let name = cx.hir.def(inner).name.clone()
+        release_body = cx.then_release_opened(release_body, c, s, name)
+        release_suspends = release_suspends || s
+    }
+    let release_fn: emela.core.Expr = .Lambda { params: [], ty: release_ty, body: release_body, suspends: release_suspends }
+    let pair: emela.core.Expr = .Tuple([handler_value, release_fn])
+    let body: emela.core.Expr = .Let { var: state, value: init_call, body: pair }
+    if cell is .Some((c, s)) {
+        let made = cx.new_opened_cell(s)
+        body = .Let { var: c, value: made, body }
+    }
+    (body, init_suspends)
+}
+
+/// The lambda `fn() { () }` of type `release_ty`: the release of an inner handler without state.
+priv fn unit_release(release_ty: emela.core.TypeId) -> emela.core.Expr {
+    .Lambda { params: [], ty: release_ty, body: emela.core.Expr.unit(), suspends: false }
+}
+
+/// The handler value that a handler member item of `with` opens a member of (`[effect.with]`),
+/// the effect whose operation opens it (a label's base), and the index of that operation.
+/// `earlier` are the providers already bound in the same `with`.
+pub fn Lowerer.member_provider(mut cx: Lowerer, member: emela.resolve.hir.DefId, provider: emela.types.MemberProvider, earlier: [(EffectKey, emela.core.Local)], cap_override: Option<emela.core.Local>) -> Option<(emela.core.Expr, emela.core.EffectId, u64)> {
+    let (value, tag) = match provider {
+        .Effect(tag) => {
+            let key = cx.key_here(tag)
+            let found: Option<emela.core.Local> = .None
+            let k = earlier.len()
+            while k > 0 {
+                k -= 1
+                if earlier[k].0.same(key) {
+                    found = .Some(earlier[k].1)
+                    break
+                }
+            }
+            let value: emela.core.Expr = match found {
+                .Some(l) => .Var(l)
+                .None => cx.lookup_effect(key)?
+            }
+            (value, tag.clone())
+        }
+        .Cap(cap) => {
+            let cap_ty = cx.types.exprs.get(cap)
+            let .Some(.Cap(tags, _)) = cap_ty else {
+                return .None
+            }
+            let value: emela.core.Expr = match cap_override {
+                .Some(l) => .Var(l)
+                .None => cx.expr(cap)
+            }
+            cx.cap_table(value, tags, member)?
+        }
+    }
+    let key = cx.key_here(tag)
+    let effect = cx.effect_id(key)
+    let effect = cx.module.handler_effect(effect)
+    let base = cx.types.sigs.base_of(tag).def
+    let index = cx.member_index(base, member)?
+    .Some((value, effect, index))
+}
+
+/// Opening a handler member inside an init (`Files.Open(p)`, `fs.Open(p)`): `call` is the call of
+/// the operation that opens it. Registers the release of what it opens in the init's cell, newest
+/// first, and gives the handler value.
+pub fn Lowerer.open_in_init(mut cx: Lowerer, move call: emela.core.Expr, callee: emela.resolve.hir.ExprId, effect: emela.core.EffectId, index: u64) -> emela.core.Expr {
+    let op = cx.module.effects[effect.index()].ops[index].clone()
+    // Opened through a handler that a `with` inside the init provides: released at the end of
+    // that `with` (`[effect.handler]`).
+    let in_with: Option<(emela.core.Local, bool)> = .None
+    if cx.types.member_open_withs.get(callee) is .Some(w) {
+        let k = cx.with_cells.len()
+        while k > 0 {
+            k -= 1
+            if cx.with_cells[k].0 == w {
+                in_with = .Some(cx.with_cells[k].1)
+                break
+            }
+        }
+    }
+    let chosen: Option<(emela.core.Local, bool)> = match in_with {
+        .Some(c) => .Some(c)
+        .None => cx.opened_cell
+    }
+    let .Some((cell, suspends)) = chosen else {
+        // The type checker allows it only inside an init (E4106).
+        return call
+    }
+    let pair = cx.module.local("opened", op.ret)
+    let (handler_ty, release_ty) = member_pair_types(cx.module, op.ret)
+    let cell_fn = cx.release_fn_ty(suspends)
+    let previous = cx.module.local("previous", cell_fn)
+    let release: emela.core.Expr = .Call {
+        callee: .Indirect(tuple_get(pair, 1, 2, release_ty, mut cx.module))
+        args: []
+        fails: false
+        suspends: op.suspend
+    }
+    let guard = cx.module.local("opened", emela.core.TypeId.UNIT)
+    let release_previous: emela.core.Expr = .Call { callee: .Indirect(.Var(previous)), args: [], fails: false, suspends }
+    let chained: emela.core.Expr = .Lambda {
+        params: []
+        ty: cell_fn
+        body: .With {
+            binds: [emela.core.WithBind.cleanup(guard, emela.core.Expr.unit(), op.name, release_previous)]
+            body: release
+        }
+        suspends
+    }
+    let ignored = cx.module.local("_", emela.core.TypeId.UNIT)
+    let handler = tuple_get(pair, 0, 2, handler_ty, mut cx.module)
+    .Let {
+        var: pair
+        value: call
+        body: .Let {
+            var: previous
+            value: .Builtin { op: .CellGet, ty_args: [cell_fn], args: [.Var(cell)] }
+            body: .Let {
+                var: ignored
+                value: .Builtin { op: .CellSet, ty_args: [cell_fn], args: [.Var(cell), chained] }
+                body: handler
+            }
+        }
+    }
+}
+
+/// The two element types of the pair a handler member's operation returns (`OpDef.ret`).
+pub fn member_pair_types(m: emela.core.Module, pair: emela.core.TypeId) -> (emela.core.TypeId, emela.core.TypeId) {
+    match m.ty(pair) {
+        .Tuple(elems) if elems.len() == 2 => (elems[0], elems[1])
+        _ => {
+            assert false
+            (emela.core.TypeId.UNIT, emela.core.TypeId.UNIT)
+        }
+    }
+}
+
+/// The handler member that the callee `callee` of a call opens inside an init, if any.
+pub fn Lowerer.member_callee(cx: Lowerer, callee: emela.resolve.hir.ExprId) -> Option<emela.resolve.hir.DefId> {
+    cx.types.members.get(callee)
+}
+
+/// Whether `member` is a `suspend handler`.
+pub fn member_suspends(hir: emela.resolve.hir.Program, member: emela.resolve.hir.DefId) -> bool {
+    match hir.item(member) {
+        .Some(.Member(m)) => m.sig.is_suspend
+        _ => false
+    }
+}
+
+/// Whether an inner handler implements a handler member without `suspend`: then its init and
+/// release do not suspend (E4303).
+pub fn implements_plain_member(hir: emela.resolve.hir.Program, h: emela.resolve.hir.HandlerItem) -> bool {
+    match h.member {
+        .Some(.Def(m)) => !member_suspends(hir, m)
+        _ => false
+    }
+}
+
+/// The element `index` of the tuple of `n` elements in `var`.
+pub fn tuple_get(var: emela.core.Local, index: u64, n: u64, ty: emela.core.TypeId, mut module: emela.core.Module) -> emela.core.Expr {
+    tuple_project(.Var(var), index, n, ty, mut module)
+}
+
+/// The `index`-th of the `n` elements of the tuple `value` evaluates to, of type `ty`.
+pub fn tuple_project(move value: emela.core.Expr, index: u64, n: u64, ty: emela.core.TypeId, mut module: emela.core.Module) -> emela.core.Expr {
+    let x = module.local("x", ty)
+    let pats: Vec<emela.core.Pat> = []
+    for i in 0..n {
+        if i == index {
+            pats.push(.Bind(x))
+        } else {
+            pats.push(.Wild)
+        }
+    }
+    .Match {
+        scrutinee: value
+        arms: [emela.core.Arm { pat: .Tuple(pats), guard: .None, body: .Var(x) }]
+    }
+}
