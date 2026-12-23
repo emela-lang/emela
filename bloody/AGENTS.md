@@ -22,7 +22,7 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
   The checkout `~/ghq/github.com/anomalyco/blood` has the tag `v0.0.19`; read `std/` and `pkg/` there for idioms.
 - Things that bite when porting Rust: closures are second-class (no closure in a local or a field; pass
   a literal at the call or use an enum/trait); no guaranteed tail calls; `$` in a string literal is
-  interpolation (write `\$`); `let` is mutable; parameters borrow unless `mut`/`move`; `v[i]` traps,
+  interpolation (write `$$` for a literal `$`; `\$` is an error); `let` is mutable; parameters borrow unless `mut`/`move`; `v[i]` traps,
   `get_view`/`get_cloned` do not.
 - Work from this directory: `blood load .` once per checkout, then `blood test <path or -k name>` while
   working, and `blood check <path> && blood lint <path>` before committing. Tests run with this directory
