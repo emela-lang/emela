@@ -1,0 +1,864 @@
+/// Tests for the array pipeline fusion laws (D4/PR-031): map∘map and fold∘map over `Array`, from
+/// `crates/emela-core/tests/fusion/array.rs`.
+///
+/// The two laws compose the function of one `Array` traversal with the function of the traversal
+/// that consumes its array:
+///
+/// - `array_map_map`: `Array.map(Array.map(a, f), g)` → `Array.map(a, λx. g(f x))`;
+/// - `array_fold_map`: `Array.fold(Array.map(a, f), init, g)` →
+///   `Array.fold(a, init, λacc, x. g(acc, f x))`.
+///
+/// `laws_tests.blood` fixes, for each law, that its equation fires on the left-hand side, that the
+/// hand-written right-hand side is not the law's shape, that a second run changes nothing and that
+/// the fused form is within the code-size budget. This file covers what is specific to the array
+/// laws:
+///
+/// - the representation: both functions are bundled `Std.Array` functions that lowering records by
+///   identity, not builtins, and the law matches the record (a map the lowering did not record is
+///   left alone);
+/// - the composed lambda's size against the two function expressions it composes;
+/// - the deopts: an effect in a function value (a `dbg` is observable), a function value whose
+///   body is not visible (a parameter), a map call that is failing through the set parameters of a
+///   generic caller, and two steps that may each reach a defect (the fused order could report the
+///   other one first);
+/// - `init`'s move in the fold: one of the three evaluations may stop the program, not two;
+/// - the per-body budget: a body gains at most sixteen compositions from one law in one sweep;
+/// - idempotence, and that an array pipeline over a mapped range is fused completely in one sweep
+///   (`range_map_array` builds the array the fold law consumes).
+///
+/// The driver's mutation pairs (`array_map_map_{fused,expanded}.emel`,
+/// `array_fold_map_{fused,expanded}.emel`) run both sides on native, WASM and JS and check that the
+/// fused source and the hand-written one-pass expansion print the same. The laws are off in the
+/// default pipeline (they are new), so the pair checks today that the two hand-written programs
+/// agree and becomes a direct check of the law's output when the law is turned on.
+///
+/// The Rust file `include_str!`s the driver's programs; here they are read from
+/// `crates/emela-driver/tests/programs/opt/`. The Rust assertion messages are comments above the
+/// assertions they belong to.
+namespace emela.core.tests.fusion.array
+
+/// A program of the driver's mutation pairs (`<name>.emel`).
+priv fn opt_program(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../crates/emela-driver/tests/programs/opt/$name.emel")?
+}
+
+/// `Array.map(Array.map(a, f), g)`, the left-hand side of `array_map_map`: the driver's mutation
+/// pair (`ARRAY_MAP_MAP_INPUT`).
+priv fn array_map_map_input() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { opt_program("array_map_map_fused")? }
+
+/// `Array.fold(Array.map(a, f), init, g)`, the left-hand side of `array_fold_map`
+/// (`ARRAY_FOLD_MAP_INPUT`).
+priv fn array_fold_map_input() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { opt_program("array_fold_map_fused")? }
+
+/// The most nodes a composed lambda may add over the two function expressions it composes. It
+/// mirrors `COMPOSE_OVERHEAD` in `opt.fusion.list`; the array laws share the composition shape.
+priv const COMPOSE_OVERHEAD: u64 = 20
+
+/// The name of an IR function up to its first `$` (the Rust `split_once('$')`).
+priv fn base_name(name: str) -> str {
+    match (try name.find("$$")) {
+        .Ok(i) => name[0..i].clone()
+        .Err(_) => name.clone()
+    }
+}
+
+/// What lowering recorded about the bundled functions, by IR function.
+///
+/// `Lowered` does not carry lowering's map, so the tests rebuild it from the IR names, as
+/// `tests/opt.rs` does. The `Std.Array` entries are the identities `D4/PR-031` added.
+priv fn core_fns(m: emela.core.Module) -> emela.core.opt.CoreFns {
+    let out = emela.core.opt.CoreFns.new()
+    for i in 0..m.functions.len() {
+        let name = base_name(m.functions[i].name)
+        let kind: emela.core.opt.CoreFn = if name == "Option.or" {
+            .OptionOr
+        } else if name == "List.fold" {
+            .ListFold
+        } else if name == "List.map" {
+            .ListMap
+        } else if name == "List.filter" {
+            .ListFilter
+        } else if name == "List.range" {
+            .ListRange
+        } else if name == "List.reverse" {
+            .ListReverse
+        } else if name.starts_with("List.") {
+            .Collection
+        } else if name == "Std.Array.map" {
+            .ArrayMap
+        } else if name == "Std.Array.fold" {
+            .ArrayFold
+        } else {
+            continue
+        }
+        out.insert(emela.core.FnId.from_index(i), kind)
+    }
+    out
+}
+
+/// A module as lowering makes it (the passes off) and the bundled functions a law matches.
+priv fn fixture(source: str) -> (emela.core.Module, emela.core.opt.CoreFns) {
+    let module = emela.core.tests.support.lower_files_with([("main.emel", source.clone())], false)
+    let core_fns = core_fns(module)
+    (module, core_fns)
+}
+
+/// The flag of one law only: a test isolates the law it exercises.
+priv fn only(id: emela.core.opt.fusion.law.LawId) -> emela.core.opt.fusion.Laws {
+    let laws = emela.core.opt.fusion.Laws.none()
+    match id {
+        .OptionOr => { laws.option_or = true }
+        .ArrayGetMatch => { laws.array_get_match = true }
+        .MapMap => { laws.map_map = true }
+        .FoldMap => { laws.fold_map = true }
+        .FilterMap => { laws.filter_map = true }
+        .FoldFilter => { laws.fold_filter = true }
+        .MapFilter => { laws.map_filter = true }
+        .ArrayMapMap => { laws.array_map_map = true }
+        .ArrayFoldMap => { laws.array_fold_map = true }
+        .RangeFold => { laws.range_fold = true }
+        .RangeMapArray => { laws.range_map_array = true }
+        .RangeMap => { laws.range_map = true }
+        .ArrayPipeline => { laws.array_pipeline = true }
+        .StringConcat => { laws.string_concat = true }
+    }
+    laws
+}
+
+/// The change counter of one law.
+priv fn counter(stats: emela.core.opt.Stats, id: emela.core.opt.fusion.law.LawId) -> u32 {
+    match id {
+        .ArrayMapMap => stats.array_map_map
+        .ArrayFoldMap => stats.array_fold_map
+        _ => 0
+    }
+}
+
+/// Runs `laws` on the module of `source`, returning the IR, the sites rewritten and the counters.
+priv fn apply(source: str, laws: emela.core.opt.fusion.Laws) -> (emela.core.Module, u32, emela.core.opt.Stats) {
+    let (module, core_fns) = fixture(source)
+    let stats = emela.core.opt.Stats.new()
+    let applied = emela.core.opt.fusion.run(mut module, core_fns, laws, mut stats)
+    // the law made ill-typed IR
+    assert emela.core.verify(module).is_ok()
+    (module, applied, stats)
+}
+
+/// The dump of the one function called `name`, without the rest of the module.
+priv fn function_dump(m: emela.core.Module, name: str) -> str {
+    let ir = emela.core.dump(m)
+    let head = "fn $name("
+    // no `head` in the dump
+    let .Ok(start) = try ir.find(head) else {
+        assert ir.contains(head)
+        return ""
+    }
+    let rest: str = ir[start..].clone()
+    let .Ok(close) = try rest.find("\n}\n") else {
+        // a function closes with `}`
+        assert rest.contains("\n}\n")
+        return ""
+    }
+    rest[..close + 2].clone()
+}
+
+/// The number of non-overlapping occurrences of `pat` in `s` (`s.matches(pat).count()`).
+priv fn count_matches(s: str, pat: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while (try s.find_from(pat, at)).ok() is .Some(i) {
+        n += 1
+        at = i + pat.len()
+    }
+    n
+}
+
+/// The number of expression nodes in `e`.
+priv fn nodes(e: emela.core.Expr) -> u64 {
+    let count: u64 = 1
+    e.for_each_child { c => count += nodes_child(c) }
+    count
+}
+
+priv fn nodes_child(e: emela.core.Expr) -> u64 { nodes(e) }
+
+/// The first lambda in `e`: the composed lambda of a fixture, whose entry has no other lambda.
+///
+/// The Rust helper returns a reference into `e`; this one returns a copy.
+priv fn composed(e: emela.core.Expr) -> Option<emela.core.Expr> {
+    if e is .Lambda { .. } {
+        return .Some(e.clone())
+    }
+    let found: Option<emela.core.Expr> = .None
+    e.for_each_child { c =>
+        if found.is_none() {
+            found = composed_child(c)
+        }
+    }
+    found
+}
+
+priv fn composed_child(e: emela.core.Expr) -> Option<emela.core.Expr> { composed(e) }
+
+/// The body of the one function called `name`.
+priv fn function(m: emela.core.Module, name: str) -> emela.core.Expr {
+    let bodies: Vec<emela.core.Expr> = []
+    for f in m.functions {
+        if f.name == name {
+            bodies.push(f.body.clone())
+        }
+    }
+    // no `name`
+    assert !bodies.is_empty()
+    // two functions named `name`
+    assert bodies.len() == 1
+    bodies[0].clone()
+}
+
+/// The law, its input and the entry function: the two array laws, in registry order (the Rust
+/// `CASES`).
+priv fn cases() -> Vec<(emela.core.opt.fusion.law.LawId, str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    [
+        (.ArrayMapMap, array_map_map_input()?, "pipeline"),
+        (.ArrayFoldMap, array_fold_map_input()?, "total"),
+    ]
+}
+
+/// The first function of `m` called `name`.
+priv fn first_named(m: emela.core.Module, name: str) -> Option<emela.core.Function> {
+    for f in m.functions {
+        if f.name == name {
+            return .Some(f.clone())
+        }
+    }
+    .None
+}
+
+/// How many functions `core_fns` records as `kind` (the Rust test's closure `recorded`).
+priv fn recorded(core_fns: emela.core.opt.CoreFns, kind: emela.core.opt.CoreFn) -> u64 {
+    let n: u64 = 0
+    for (_, k) in core_fns.map.entries() {
+        if k == kind {
+            n += 1
+        }
+    }
+    n
+}
+
+/// `Std.Array.map` and `Std.Array.fold` are bundled std functions, not builtins or intrinsics:
+/// the IR has a direct call with a body, lowering records the identity, and a computation over an
+/// array that is not one of the two is not recorded (so a law looking for the identity cannot see
+/// it through a name).
+test "the_array_functions_are_bundled_functions_recorded_by_identity" {
+    let source = """
+        import Std.Array.{Array}
+
+        fn main() {
+          a = Array.from_list([1, 2])
+          dbg(Array.map(a, |x| x + 1))
+          dbg(Array.fold(a, 0, |acc, x| acc + x))
+          dbg(Array.size(a))
+        }
+
+        """
+    let (module, core_fns) = fixture(source)
+    assert recorded(core_fns, .ArrayMap) == 1
+    assert recorded(core_fns, .ArrayFold) == 1
+
+    let map_fn = first_named(module, "Std.Array.map")
+    // the bundled Std.Array.map is in the module
+    assert map_fn.is_some()
+    let fold_fn = first_named(module, "Std.Array.fold")
+    // the bundled Std.Array.fold is in the module
+    assert fold_fn.is_some()
+    let .Some(map) = map_fn else {
+        return
+    }
+    let .Some(fold) = fold_fn else {
+        return
+    }
+    // A builtin has no body; these two have one, and it is the Emela source's.
+    // Std.Array.map has no body
+    assert nodes(map.body) > 1
+    // Std.Array.fold has no body
+    assert nodes(fold.body) > 1
+    // Both fail through their effect-polymorphic function parameter, so δ never copied them; the
+    // identity only makes the call visible to the laws.
+    assert map.fails && fold.fails
+    assert !map.suspends && !fold.suspends
+}
+
+/// The left-hand side becomes one call with a composed lambda, and only that law's counter counts
+/// it.
+test "the_equation_becomes_the_fused_shape" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    for (id, source, entry_name) in all_cases {
+        let (module, applied, stats) = apply(source, only(id))
+        assert applied == 1
+        assert counter(stats, id) == 1
+        assert stats.deopt == 0
+        let entry = function_dump(module, entry_name)
+        let map_calls: u64 = if id == .ArrayMapMap { 1 } else { 0 }
+        // the inner call is still there
+        assert count_matches(entry, "Std.Array.map[") == map_calls
+        let fold_calls: u64 = if id == .ArrayFoldMap { 1 } else { 0 }
+        assert count_matches(entry, "Std.Array.fold[") == fold_calls
+        // no composed lambda
+        assert entry.contains("fn(")
+    }
+}
+
+/// The composition is by call, in the order of the two traversals: `g`'s argument is the call of
+/// `f`.
+test "the_composed_lambda_calls_the_inner_function_first" {
+    let (map_map, fold_map) = provide { std.sys.Host } { (array_map_map_input()?, array_fold_map_input()?) }
+    let (module, _, _) = apply(map_map, only(.ArrayMapMap))
+    let entry = function_dump(module, "pipeline")
+    // the map∘map composition does not call `inc` inside `twice`
+    assert entry.contains("twice(inc(")
+
+    let (module, _, _) = apply(fold_map, only(.ArrayFoldMap))
+    let entry = function_dump(module, "total")
+    // the fold∘map composition does not pass `inc` to `add`
+    assert entry.contains(", inc(")
+}
+
+/// The composed lambda costs at most the two function expressions it composes plus the constant:
+/// the law writes a call of `f` and a call of `g`, not a copy of their bodies, so the composed
+/// lambda's size does not grow with the size of `f` or `g`.
+test "the_composed_lambda_is_within_its_code_size_budget" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    for (id, source, entry) in all_cases {
+        let (module, applied, _) = apply(source, only(id))
+        assert applied == 1
+        let body = function(module, entry)
+        let lambda = composed(body)
+        // the law did not build a lambda
+        assert lambda.is_some()
+        // `inc` and the second function are references to top-level functions: one node each.
+        let inputs: u64 = 2
+        if lambda is .Some(l) {
+            // the composed lambda has more nodes than `inputs` + `COMPOSE_OVERHEAD`
+            assert nodes(l) <= inputs + COMPOSE_OVERHEAD
+        }
+    }
+}
+
+/// A `dbg` in a function value is an observable write; the law must leave the site alone and count
+/// the deopt. The same program is then unchanged, so its stderr is the same with the law on and
+/// off.
+test "an_effect_in_a_function_value_deopts" {
+    let map_map = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int]) -> Array[Int] {
+          Array.map(Array.map(a, |x| {
+            dbg(x)
+            x + 1
+          }), |y| y * 2)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([1, 2])))
+          ()
+        }
+
+        """
+    let fold_map = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int]) -> Int {
+          Array.fold(Array.map(a, |x| x + 1), 0, |acc, y| {
+            dbg(y)
+            acc + y
+          })
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([1, 2])))
+          ()
+        }
+
+        """
+    let sites: Vec<(emela.core.opt.fusion.law.LawId, str)> = [(.ArrayMapMap, map_map), (.ArrayFoldMap, fold_map)]
+    for (id, source) in sites {
+        let (before, _) = fixture(source)
+        let (after, applied, stats) = apply(source, only(id))
+        // the law fused an effectful site
+        assert applied == 0
+        assert stats.deopt == 1
+        assert counter(stats, id) == 0
+        // the law changed an effectful site
+        assert emela.core.dump(after) == emela.core.dump(before)
+    }
+}
+
+/// A trait call in a generic function is resolved only at monomorphization. Before then the call
+/// may reach an impl that writes or divides, so the effect summary must include the impls and the
+/// law must decline the site (#856).
+test "a_trait_impl_that_writes_or_defects_deopts" {
+    let map_map = """
+        import Std.Array.{Array}
+
+        trait Describe {
+          fn describe(self) -> Int {
+            0
+          }
+        }
+
+        type Cell2(v: Int)
+
+        impl Cell2: Describe {
+          fn describe(self) {
+            dbg("d #{self.v}")
+            10 / self.v
+          }
+        }
+
+        fn touch[A: Describe](x: A) -> A {
+          _ = x.describe()
+          x
+        }
+
+        fn measure[A: Describe](x: A) -> Int {
+          x.describe() + 100
+        }
+
+        fn run(a: Array[Cell2]) -> Array[Int] {
+          Array.map(Array.map(a, touch), measure)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([Cell2(v: 1), Cell2(v: 2)])))
+          ()
+        }
+
+        """
+    let fold_map = """
+        import Std.Array.{Array}
+
+        trait Describe {
+          fn describe(self) -> Int {
+            0
+          }
+        }
+
+        type Cell2(v: Int)
+
+        impl Cell2: Describe {
+          fn describe(self) {
+            dbg("d #{self.v}")
+            10 / self.v
+          }
+        }
+
+        fn measure[A: Describe](x: A) -> Int {
+          x.describe() + 100
+        }
+
+        fn run(a: Array[Cell2]) -> Int {
+          Array.fold(Array.map(a, measure), 0, |acc, x| acc + x)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([Cell2(v: 1), Cell2(v: 2)])))
+          ()
+        }
+
+        """
+    let sites: Vec<(emela.core.opt.fusion.law.LawId, str)> = [(.ArrayMapMap, map_map), (.ArrayFoldMap, fold_map)]
+    for (id, source) in sites {
+        let (before, _) = fixture(source)
+        let (after, applied, stats) = apply(source, only(id))
+        // the law fused a call whose impl is not quiet
+        assert applied == 0
+        assert stats.deopt == 1
+        assert counter(stats, id) == 0
+        // the law changed the site
+        assert emela.core.dump(after) == emela.core.dump(before)
+    }
+}
+
+/// A function value that is not a lambda literal or a top-level function has no visible body, so
+/// the law cannot prove it effect-free: a parameter deopts.
+test "a_function_value_whose_body_is_not_visible_deopts" {
+    let map_map = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int], f: fn(Int) -> Int) -> Array[Int] {
+          Array.map(Array.map(a, f), |y| y * 2)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([1, 2]), |x| x + 1))
+          ()
+        }
+
+        """
+    let fold_map = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int], g: fn(Int, Int) -> Int) -> Int {
+          Array.fold(Array.map(a, |x| x + 1), 0, g)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([1, 2]), |acc, y| acc + y))
+          ()
+        }
+
+        """
+    let sites: Vec<(emela.core.opt.fusion.law.LawId, str)> = [(.ArrayMapMap, map_map), (.ArrayFoldMap, fold_map)]
+    for (id, source) in sites {
+        let (before, _) = fixture(source)
+        let (after, applied, stats) = apply(source, only(id))
+        // the law fused an opaque site
+        assert applied == 0
+        assert stats.deopt == 1
+        assert emela.core.dump(after) == emela.core.dump(before)
+    }
+}
+
+/// A caller with open error and effect sets passes an `Array.map` that may fail; the law refuses
+/// it, because the fused lambda has no evidence table to pass on.
+test "a_failing_map_call_deopts" {
+    let source = """
+        import Std.Array.{Array}
+
+        fn both[A, B](a: Array[A], f: fn(A) -> B, g: fn(B) -> A) -> Array[A] {
+          Array.map(Array.map(a, f), g)
+        }
+
+        fn main() {
+          dbg(both(Array.from_list([1, 2]), |x| x + 1, |y| y * 2))
+          ()
+        }
+
+        """
+    let (_, applied, stats) = apply(source, only(.ArrayMapMap))
+    assert applied == 0
+    assert stats.deopt == 1
+}
+
+/// The declarations of the `uses { Config }` fusion: an effect with an operation, a handler for
+/// it, a step whose body looks pure but whose signature takes the evidence table, and a pure step.
+priv const CONFIG_HEADER: str = """
+    import Std.Array.{Array}
+
+    effect Config {
+      fn url() -> String
+    }
+
+    handler Env: Config {
+      fn url() { "db" }
+    }
+
+    fn noisy(x: Int) -> Int uses { Config } {
+      x + 1
+    }
+
+    fn twice(x: Int) -> Int {
+      x * 2
+    }
+
+    """
+
+/// [[emela.core.tests.fusion.array.CONFIG_HEADER]], an empty line and `rest` (the Rust
+/// `format!("{CONFIG_HEADER}\n…")`).
+priv fn with_config(rest: str) -> str {
+    let out = CONFIG_HEADER.clone()
+    out.push("\n")
+    out.push(rest)
+    out
+}
+
+/// A step that uses an effect only by declaration still takes an evidence table. The composed
+/// lambda takes the table of the outer call and passes it on, so the law fuses the
+/// top-level-function shape and the lambda wrapper around it. `apply` verifies the result: the
+/// composed call passes one argument per parameter, which is what the issue saw go wrong.
+test "a_step_that_takes_an_evidence_table_is_fused" {
+    let map_map = with_config("""
+        fn run(a: Array[Int]) -> Array[Int] uses { Config } {
+          Array.map(Array.map(a, noisy), twice)
+        }
+
+        fn main() {
+          with Env { dbg(run(Array.from_list([1, 2]))) }
+        }
+
+        """)
+    let fold_map = with_config("""
+        fn run(a: Array[Int]) -> Int uses { Config } {
+          Array.fold(Array.map(a, noisy), 0, |acc, y| acc + y)
+        }
+
+        fn main() {
+          with Env { dbg(run(Array.from_list([1, 2]))) }
+        }
+
+        """)
+    let map_map_lambda = with_config("""
+        fn run(a: Array[Int]) -> Array[Int] uses { Config } {
+          Array.map(Array.map(a, |x| noisy(x)), twice)
+        }
+
+        fn main() {
+          with Env { dbg(run(Array.from_list([1, 2]))) }
+        }
+
+        """)
+    let sites: Vec<(emela.core.opt.fusion.law.LawId, str)> = [(.ArrayMapMap, map_map), (.ArrayFoldMap, fold_map), (.ArrayMapMap, map_map_lambda)]
+    for (id, source) in sites {
+        let (before, _) = fixture(source)
+        let (after, applied, stats) = apply(source, only(id))
+        // the law did not fuse a step that takes an evidence table
+        assert applied == 1
+        assert counter(stats, id) == 1
+        // the law left a fused step unchanged
+        assert emela.core.dump(after) != emela.core.dump(before)
+    }
+}
+
+/// A step that declares a failure but whose body cannot fail cannot be called with `fails`
+/// false, which is the mark the composed call carries, so the law declines.
+test "a_step_that_declares_a_failure_deopts" {
+    let source = """
+        import Std.Array.{Array}
+
+        error Boom
+
+        fn maybe(x: Int) -> Int fails Boom {
+          x + 1
+        }
+
+        fn twice(x: Int) -> Int {
+          x * 2
+        }
+
+        fn run(a: Array[Int]) -> Array[Int] fails Boom {
+          Array.map(Array.map(a, maybe), twice)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([1, 2])) escape {
+            Boom -> Array.from_list([0])
+          })
+        }
+
+        """
+    let (before, _) = fixture(source)
+    let (after, applied, stats) = apply(source, only(.ArrayMapMap))
+    // the law fused a declared failure
+    assert applied == 0
+    assert stats.deopt >= 1
+    assert emela.core.dump(after) == emela.core.dump(before)
+}
+
+/// The inner call is matched by identity, in the map lowering recorded, not by its name. A module
+/// cannot define a function called `Std.Array.map` (the std module name is reserved), so the way a
+/// same-named function could reach the IR is a lowering that did not record it as the bundled
+/// `Std.Array.map`; the map is then not the law's function and the site stays a call.
+test "a_map_the_lowering_did_not_record_is_not_fused" {
+    let source = provide { std.sys.Host } { array_map_map_input()? }
+    let (module, core_fns) = fixture(source)
+    let before = emela.core.dump(module)
+    let map: Option<emela.core.FnId> = .None
+    for (id, kind) in core_fns.map.entries() {
+        if map.is_none() && kind == .ArrayMap {
+            map = .Some(id)
+        }
+    }
+    // the module has the bundled Std.Array.map
+    assert map.is_some()
+    if map is .Some(id) {
+        let _ = core_fns.map.remove(id)
+    }
+    let stats = emela.core.opt.Stats.new()
+    let applied = emela.core.opt.fusion.run(mut module, core_fns, only(.ArrayMapMap), mut stats)
+    assert applied == 0
+    // an unrecorded map is not this shape
+    assert stats.deopt == 0
+    assert emela.core.dump(module) == before
+}
+
+/// A step that may reach a defect (an integer division by a variable) is fused when the other step
+/// cannot stop the program: that one's calls keep their order, so the first defect is the same.
+/// When both may stop, the fused interleaving could report the other one's defect first, so the
+/// law deopts.
+test "only_one_of_the_two_functions_may_stop_the_program" {
+    let one = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int]) -> Array[Int] {
+          Array.map(Array.map(a, |x| x / x), |y| y + 1)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([2, 3])))
+          ()
+        }
+
+        """
+    let both = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int]) -> Array[Int] {
+          Array.map(Array.map(a, |x| x / x), |y| y / y)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([2, 3])))
+          ()
+        }
+
+        """
+    let (_, applied, stats) = apply(one, only(.ArrayMapMap))
+    // one stopping step is not fused
+    assert applied == 1
+    assert stats.deopt == 0
+
+    let (before, _) = fixture(both)
+    let (after, applied, stats) = apply(both, only(.ArrayMapMap))
+    // two stopping steps were fused
+    assert applied == 0
+    assert stats.deopt == 1
+    assert emela.core.dump(after) == emela.core.dump(before)
+}
+
+/// `fold_map` also moves `init`: it is evaluated after the whole map before and as the fold's first
+/// argument after. `init` may be the one evaluation that stops the program, or one of the two
+/// steps, but not both.
+test "init_may_be_the_one_that_stops_the_program" {
+    let quiet_init = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int], n: Int) -> Int {
+          Array.fold(Array.map(a, |x| x / x), n, |acc, y| acc + y)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([2, 3]), 0))
+          ()
+        }
+
+        """
+    let moving_init = """
+        import Std.Array.{Array}
+
+        fn run(a: Array[Int], n: Int) -> Int {
+          Array.fold(Array.map(a, |x| x / x), n / n, |acc, y| acc + y)
+        }
+
+        fn main() {
+          dbg(run(Array.from_list([2, 3]), 0))
+          ()
+        }
+
+        """
+    let (_, applied, stats) = apply(quiet_init, only(.ArrayFoldMap))
+    // one stopping evaluation is not fused
+    assert applied == 1
+    assert stats.deopt == 0
+
+    let (before, _) = fixture(moving_init)
+    let (after, applied, stats) = apply(moving_init, only(.ArrayFoldMap))
+    // two stopping evaluations were fused
+    assert applied == 0
+    assert stats.deopt == 1
+    assert emela.core.dump(after) == emela.core.dump(before)
+}
+
+/// One function body gains at most sixteen compositions from one law in one sweep; the site over
+/// the budget is left alone and counted as a deopt. The traversal order is fixed, so the same sites
+/// are fused on every run.
+test "the_budget_stops_a_function_body" {
+    let source = "import Std.Array.{Array}\n\nfn run(a: Array[Int]) -> Int {\n"
+    for i in 0u64..17 {
+        source.push("  _ = Array.map(Array.map(a, |x| x + $i), |y| y * 2)\n")
+    }
+    source.push("  0\n}\n\nfn main() {\n  dbg(run(Array.from_list([1, 2])))\n  ()\n}\n")
+
+    let (module, applied, stats) = apply(source, only(.ArrayMapMap))
+    assert applied == 16
+    assert stats.array_map_map == 16
+    // the site over the budget is not a deopt
+    assert stats.deopt == 1
+    assert emela.core.verify(module).is_ok()
+}
+
+/// A second run of the same law changes nothing: the fused form is a fixed point.
+test "a_second_run_changes_nothing" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    for (id, source, _) in all_cases {
+        let (module, core_fns) = fixture(source)
+        let first_stats = emela.core.opt.Stats.new()
+        let first = emela.core.opt.fusion.run(mut module, core_fns, only(id), mut first_stats)
+        // the law did not fire
+        assert first > 0
+        let once = emela.core.dump(module)
+
+        let second_stats = emela.core.opt.Stats.new()
+        let second = emela.core.opt.fusion.run(mut module, core_fns, only(id), mut second_stats)
+        // the law fired again
+        assert second == 0
+        assert second_stats.is_empty()
+        // the law changed the IR
+        assert emela.core.dump(module) == once
+    }
+}
+
+/// An array pipeline over a mapped range is fused completely in one sweep: `array_fold_map` builds
+/// the fold over the array, and `range_map_array` turns the `Array.from_list(List.map(…))` it folds
+/// into `$Array.map_range`. No `Array.map` call is left, and a second sweep changes nothing.
+test "a_range_pipeline_and_an_array_pipeline_are_fused_in_one_sweep" {
+    let source = """
+        import Std.Array.{Array}
+
+        fn main() {
+          dbg(Array.fold(
+            Array.map(Array.from_list(List.map(List.range(0, 3), |x| x + 1)), |y| y * 2),
+            0,
+            |acc, y| acc + y,
+          ))
+          ()
+        }
+
+        """
+    let (module, core_fns) = fixture(source)
+    let options = emela.core.opt.Options { rules: emela.core.opt.Rules.none(), laws: emela.core.opt.fusion.Laws.all() }
+    let stats = emela.core.opt.run_with(mut module, core_fns, options)
+    assert stats.array_fold_map == 1
+    assert stats.map_range == 1
+    let main = function_dump(module, "main")
+    assert main.contains("@$$Array.map_range")
+    assert !main.contains("Std.Array.map[")
+    assert !main.contains("List.map[")
+
+    let again = emela.core.opt.run_with(mut module, core_fns, options)
+    // a second sweep changed the module
+    assert again.is_empty()
+}
+
+/// A generic caller is fused too: the composed lambda's parameter and result are the caller's type
+/// parameters, and monomorphization substitutes them like those of any other lambda.
+test "a_generic_composed_lambda_survives_monomorphization" {
+    let source = """
+        import Std.Array.{Array}
+
+        fn nested[A](a: Array[A]) -> Array[A] {
+          Array.map(Array.map(a, |x| x), |x| x)
+        }
+
+        fn main() {
+          dbg(nested(Array.from_list([1, 2])))
+          ()
+        }
+
+        """
+    let (module, applied, _) = apply(source, only(.ArrayMapMap))
+    assert applied == 1
+    assert emela.core.verify(module).is_ok()
+    let mono = emela.core.monomorphize(module)
+    // the fused generic lambda does not survive monomorphization
+    assert emela.core.verify_monomorphic(mono).is_ok()
+}
