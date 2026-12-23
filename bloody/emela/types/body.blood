@@ -296,9 +296,6 @@ pub struct BodyInfer {
     /// the effects they provide by name. `.None` marks the body of an anonymous function or a
     /// local fn, whose R the withs around it do not provide (`[effect.with]`).
     pub name_providers: Vec<Option<(emela.resolve.hir.ExprId, Vec<Tag>)>>
-    /// The R of the function being called, for the arguments checked next
-    /// (`BodyInfer.check_args`).
-    pub callee_uses: Option<Row>
     /// The effects that the function being called provides by name to the lambda checked next
     /// (`[effect.escape]`).
     pub provided_to_lambda: Option<Vec<Tag>>
@@ -458,7 +455,6 @@ pub fn BodyInfer.new(program: emela.resolve.hir.Program, ty_table: TyTable, sigs
         member_callees: Set.new()
         member_bound: Set.new()
         name_providers: []
-        callee_uses: .None
         provided_to_lambda: .None
         with_members: SparseMap.new()
         methods: SparseMap.new()

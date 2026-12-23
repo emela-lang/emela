@@ -9,7 +9,10 @@ namespace emela.types
 /// of them at `span` (E3101), checks each argument against its parameter's type and infers
 /// the extra ones (spec 6.2). Returns the arguments in parameter order. Shared by calls and
 /// the arguments of init (`[effect.handler]`).
-pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, params: [Ty], args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Vec<Option<emela.resolve.hir.ExprId>> {
+///
+/// `own` is the R of the function being called, `.None` for the arguments of init. The Rust
+/// code passes it through a field of the context that the caller sets right before the call.
+pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, params: [Ty], args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span, own: Option<Row>) -> Vec<Option<emela.resolve.hir.ExprId>> {
     let pairs: Vec<(Option<emela.resolve.hir.Label>, emela.resolve.hir.ExprId)> = []
     for arg in args {
         pairs.push((arg.label.clone(), arg.value))
@@ -22,7 +25,6 @@ pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: 
         }
         s.diags.push(Diagnostic { span: .Some(span), kind: .WrongArgCount { callee, expected: params.len(), found: args.len() } })
     }
-    let own = std.mem.replace(mut s.callee_uses, .None)
     // One slot per parameter (`BodyInfer.assign_args` ensures it): the Rust `zip`.
     for i in 0..params.len() {
         let .Some(arg) = assigned.slots[i] else {

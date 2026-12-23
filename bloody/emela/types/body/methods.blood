@@ -107,7 +107,6 @@ pub fn BodyInfer.infer_method_call(mut s: BodyInfer, expr: emela.resolve.hir.Exp
     let uses = f.view().uses.clone()
     let base_span = s.program.expr(base).span
     s.coerce_at(base_span, params[0], base_ty)
-    s.callee_uses = .Some(uses)
     // A fn of the same group without a declared type has no signature yet; its labels are
     // the names of its parameters.
     let labels: Option<Vec<Option<str>>> = match s.sigs.get(def) {
@@ -132,7 +131,7 @@ pub fn BodyInfer.infer_method_call(mut s: BodyInfer, expr: emela.resolve.hir.Exp
         }
     }
     let rest_params: [Ty] = params.view_of()[1..]
-    let slots = s.check_args(.Some(name.name.clone()), labels, rest_params, args, span)
+    let slots = s.check_args(.Some(name.name.clone()), labels, rest_params, args, span, .Some(uses))
     let all: Vec<Option<emela.resolve.hir.ExprId>> = [.Some(base)]
     all.append_move(slots)
     let _ = s.calls.insert(expr, all)

@@ -95,8 +95,7 @@ pub fn BodyInfer.infer_call(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, ca
         }
     }
 
-    s.callee_uses = .Some(f.uses.clone())
-    let slots = s.check_args(callee_name, labels, f.params, args, span)
+    let slots = s.check_args(callee_name, labels, f.params, args, span, .Some(f.uses.clone()))
     let _ = s.calls.insert(expr, slots)
     f.ret
 }
