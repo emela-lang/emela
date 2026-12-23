@@ -13,22 +13,33 @@ pub fn root(mut p: Parser) {
 /// position. The declaration opens with this marker, so `sink` puts the comment inside the
 /// declaration node.
 pub fn newlines_with_doc(mut p: Parser) -> Option<Marker> {
-    let doc: Option<Marker> = .None
     while p.at(.Newline) {
-        if doc.is_none() && p.at_doc_comment() {
-            doc = .Some(p.start())
+        if p.at_doc_comment() {
+            let doc = p.start()
+            while p.at(.Newline) {
+                p.bump()
+            }
+            return .Some(doc)
         }
         p.bump()
     }
-    doc
+    .None
+}
+
+/// Abandons the marker from [[emela.syntax.parser.newlines_with_doc]], if any, when no declaration
+/// follows: the doc comment then stays outside every node.
+pub fn abandon_doc(move doc: Option<Marker>, mut p: Parser) {
+    if move doc is .Some(d) {
+        d.abandon(mut p)
+    }
 }
 
 /// The marker from [[emela.syntax.parser.newlines_with_doc]], or a new one.
-pub fn doc_or_start(doc: Option<Marker>, mut p: Parser) -> Marker {
-    if doc is .Some(m) {
-        return m
+pub fn doc_or_start(move doc: Option<Marker>, mut p: Parser) -> Marker {
+    match move doc {
+        .Some(m) => m
+        .None => p.start()
     }
-    p.start()
 }
 
 /// `local_fn = "fn" lower_name "(" [ params ] ")" [ signature ] block` (`[fn.local]`), a statement
@@ -37,7 +48,7 @@ pub fn doc_or_start(doc: Option<Marker>, mut p: Parser) -> Marker {
 ///
 /// The parser also reads the attributes, `pub`, `suspend` and type parameters of a top-level fn
 /// into the node, and validation reports them (E1212, E1213). A missing body is reported here.
-pub fn local_fn(mut p: Parser, m: Marker) {
+pub fn local_fn(mut p: Parser, move m: Marker) {
     while p.at(.At) {
         annotation(mut p)
         while p.eat(.Newline) {}

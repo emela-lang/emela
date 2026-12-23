@@ -105,19 +105,15 @@ pub fn block(mut p: Parser) -> CompletedMarker {
         let doc = newlines_with_doc(mut p)
         let local = at_local_fn_start(mut p) && (p.braces_balance || p.line_indent() > indent)
         if !local && (p.at(.RBrace) || p.at_eof() || p.at_decl_start()) {
-            if doc is .Some(d) {
-                d.abandon(mut p)
-            }
+            abandon_doc(move doc, mut p)
             break
         }
         let before = p.position()
         if local {
-            let lm = doc_or_start(doc, mut p)
-            local_fn(mut p, lm)
+            let lm = doc_or_start(move doc, mut p)
+            local_fn(mut p, move lm)
         } else {
-            if doc is .Some(d) {
-                d.abandon(mut p)
-            }
+            abandon_doc(move doc, mut p)
             stmt(mut p)
         }
         if p.position() == before {
@@ -262,12 +258,13 @@ priv fn with_expr(mut p: Parser) {
 /// for the caller. At least one item is read: an empty list reports the missing item (E1101).
 priv fn with_items(mut p: Parser, end: emela.syntax.SyntaxKind) {
     loop {
-        let bind: Option<Marker> = .None
-        if p.at(.LowerName) && p.nth(1) == .Eq {
+        let bind: Option<Marker> = if p.at(.LowerName) && p.nth(1) == .Eq {
             let m = p.start()
             p.bump()
             p.bump()
-            bind = .Some(m)
+            .Some(m)
+        } else {
+            .None
         }
         if p.at(.LowerName) && p.nth(1) == .Dot {
             cap_member_supply(mut p)
@@ -289,7 +286,7 @@ priv fn with_items(mut p: Parser, end: emela.syntax.SyntaxKind) {
         } else {
             p.expect(.TypeName)
         }
-        if bind is .Some(m) {
+        if move bind is .Some(m) {
             m.close(mut p, .WithBind)
         }
         if !p.eat(.Comma) || p.at(end) {

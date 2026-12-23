@@ -9,20 +9,18 @@ pub fn source_file(mut p: Parser) {
     loop {
         let doc = newlines_with_doc(mut p)
         if p.at_eof() {
-            if doc is .Some(d) {
-                d.abandon(mut p)
-            }
+            abandon_doc(move doc, mut p)
             break
         }
-        let m = doc_or_start(doc, mut p)
+        let m = doc_or_start(move doc, mut p)
         if p.at(.ImportKw) {
             if seen_decl {
                 p.error(.ImportAfterDeclaration, "imports must come before declarations")
             }
-            import(mut p, m)
+            import(mut p, move m)
         } else {
             seen_decl = true
-            decl(mut p, m)
+            decl(mut p, move m)
         }
         if !p.at(.Newline) && !p.at_eof() && !p.at_line_start() {
             p.error(.ExpectedStatementEnd, "expected newline after declaration")
@@ -33,7 +31,7 @@ pub fn source_file(mut p: Parser) {
 }
 
 /// `"import" module_path [ "." "{" import_item { "," import_item } "}" ]`
-priv fn import(mut p: Parser, m: Marker) {
+priv fn import(mut p: Parser, move m: Marker) {
     p.bump_kind(.ImportKw)
     if p.at(.TypeName) {
         path(mut p)
@@ -56,7 +54,7 @@ priv fn import(mut p: Parser, m: Marker) {
 }
 
 /// `{ annotation NL } [ "pub" [ "opaque" ] ] item | impl_decl`
-priv fn decl(mut p: Parser, m: Marker) {
+priv fn decl(mut p: Parser, move m: Marker) {
     let annotated = false
     while p.at(.At) {
         annotated = true
@@ -199,7 +197,7 @@ priv fn handler_effects(mut p: Parser) {
 ///
 /// With `patterns` (an fn in an impl or a handler), each parameter is a pattern with an optional
 /// type (`pat_param`, `[fn.decl]`); otherwise it is a name (`param`).
-priv fn fn_decl(mut p: Parser, m: Marker, patterns: bool) {
+priv fn fn_decl(mut p: Parser, move m: Marker, patterns: bool) {
     fn_head_and_body(mut p, patterns)
     m.close(mut p, .FnDecl)
 }
@@ -264,7 +262,7 @@ priv fn type_param_list(mut p: Parser) {
 }
 
 /// `"type" type_name [ type_params ] [ "(" [ fields ] ")" ] [ "uses" effect_ref ] [ derive ]`
-priv fn type_decl(mut p: Parser, m: Marker) {
+priv fn type_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.TypeKw)
     decl_name(mut p, .TypeName)
     if p.at(.LBrack) {
@@ -279,7 +277,7 @@ priv fn type_decl(mut p: Parser, m: Marker) {
 }
 
 /// `"error" type_name [ "(" [ fields ] ")" ] [ derive ]`
-priv fn error_decl(mut p: Parser, m: Marker) {
+priv fn error_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.ErrorKw)
     decl_name(mut p, .TypeName)
     if p.at(.LParen) {
@@ -291,7 +289,7 @@ priv fn error_decl(mut p: Parser, m: Marker) {
 
 /// `"enum" type_name [ type_params ] [ "uses" effect_ref ] "{" variant { sep variant } "}"
 /// [ derive ]`．`sep = "," | NL`
-priv fn enum_decl(mut p: Parser, m: Marker) {
+priv fn enum_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.EnumKw)
     decl_name(mut p, .TypeName)
     if p.at(.LBrack) {
@@ -310,7 +308,7 @@ priv fn enum_decl(mut p: Parser, m: Marker) {
 priv fn variant_list(mut p: Parser) {
     let list = p.start()
     p.bump_kind(.LBrace)
-    separated_items(mut p, "variants") { mut q, im => variant_item(mut q, im) }
+    separated_items(mut p, "variants") { mut q, move im => variant_item(mut q, im) }
     p.expect(.RBrace)
     list.close(mut p, .VariantList)
 }
@@ -320,7 +318,7 @@ priv fn variant_list(mut p: Parser) {
 /// `item` reads each element. The marker it gets is opened at the doc comment's position, so the
 /// element node is completed with it. Does not consume `}`.
 /// One variant of an enum, for `separated_items`.
-priv fn variant_item(mut q: Parser, im: Marker) {
+priv fn variant_item(mut q: Parser, move im: Marker) {
     while q.at(.At) {
         annotation(mut q)
         while q.eat(.Newline) {}
@@ -347,18 +345,16 @@ priv fn variant_item(mut q: Parser, im: Marker) {
     im.close(mut q, .Variant)
 }
 
-priv fn separated_items(mut p: Parser, what: str, item: (mut Parser, Marker) -> ()) {
+priv fn separated_items(mut p: Parser, what: str, item: (mut Parser, move Marker) -> ()) {
     loop {
         let doc = newlines_with_doc(mut p)
         if p.at(.RBrace) || p.at_eof() || (p.at_decl_start() && !at_annotated_variant(p)) {
-            if doc is .Some(d) {
-                d.abandon(mut p)
-            }
+            abandon_doc(move doc, mut p)
             break
         }
-        let m = doc_or_start(doc, mut p)
+        let m = doc_or_start(move doc, mut p)
         let before = p.position()
-        item(mut p, m)
+        item(mut p, move m)
         if p.position() == before {
             // Not even one token was read. Skip that token to make progress.
             let e = p.start()
@@ -509,7 +505,7 @@ priv fn at_type_start(mut p: Parser) -> bool {
 }
 
 /// `"const" upper_name [ ":" type ] "=" expr`
-priv fn const_decl(mut p: Parser, m: Marker) {
+priv fn const_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.ConstKw)
     decl_name(mut p, .UpperName)
     if p.eat(.Colon) {
@@ -524,7 +520,7 @@ priv fn const_decl(mut p: Parser, m: Marker) {
 /// `"effect" type_name [ type_params ] "{" { effect_member NL } "}"` with
 /// `effect_member = op_sig | member_sig`, or a label
 /// `"effect" type_name "of" type_ref [ "[" type { "," type } "]" ] [ "default" ]`.
-priv fn effect_decl(mut p: Parser, m: Marker) {
+priv fn effect_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.EffectKw)
     decl_name(mut p, .TypeName)
     if p.at_contextual_kw("of") {
@@ -546,12 +542,12 @@ priv fn effect_decl(mut p: Parser, m: Marker) {
     if p.at(.LBrack) {
         type_param_list(mut p)
     }
-    item_list_in(mut p, true) { mut q, im => effect_member(mut q, im) }
+    item_list_in(mut p, true) { mut q, move im => effect_member(mut q, im) }
     m.close(mut p, .EffectDecl)
 }
 
 /// One member of an effect, for `item_list_in`.
-priv fn effect_member(mut q: Parser, im: Marker) {
+priv fn effect_member(mut q: Parser, move im: Marker) {
     let at_member = q.at(.HandlerKw) || (q.at(.SuspendKw) && q.nth(1) == .HandlerKw)
     if at_member {
         member_sig(mut q, im)
@@ -568,7 +564,7 @@ priv fn effect_member(mut q: Parser, im: Marker) {
 /// [ "fails" error_set ]`, a handler member (`[effect.decl]`).
 ///
 /// A uses clause is read as for an operation (`effects_and_errors`); validation reports it.
-priv fn member_sig(mut p: Parser, m: Marker) {
+priv fn member_sig(mut p: Parser, move m: Marker) {
     p.eat(.SuspendKw)
     p.expect(.HandlerKw)
     decl_name(mut p, .TypeName)
@@ -589,7 +585,7 @@ priv fn member_sig(mut p: Parser, m: Marker) {
 /// Type parameters are only allowed on built-in effects (spec 8.1); the type checker reports
 /// E1213. A uses clause is read too, and validation reports it over the clause (E1211, like E1210
 /// for impl fns), so that the `{` or newline after it does not pile up syntax errors.
-priv fn op_sig(mut p: Parser, m: Marker) {
+priv fn op_sig(mut p: Parser, move m: Marker) {
     p.eat(.SuspendKw)
     p.expect(.FnKw)
     decl_name(mut p, .LowerName)
@@ -622,7 +618,7 @@ priv fn op_sig(mut p: Parser, m: Marker) {
 /// `handler_item = "init" [ "(" [ params ] ")" ] block | "release" block
 ///               | [ "suspend" ] "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
 ///               | handler_decl`
-priv fn handler_decl(mut p: Parser, m: Marker) {
+priv fn handler_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.HandlerKw)
     decl_name(mut p, .TypeName)
     if p.at(.LBrack) {
@@ -649,12 +645,12 @@ priv fn handler_decl(mut p: Parser, m: Marker) {
         m.close(mut p, .HandlerDecl)
         return
     }
-    item_list_in(mut p, true) { mut q, im => handler_item(mut q, im) }
+    item_list_in(mut p, true) { mut q, move im => handler_item(mut q, im) }
     m.close(mut p, .HandlerDecl)
 }
 
 /// One item of a handler, for `item_list_in`.
-priv fn handler_item(mut q: Parser, im: Marker) {
+priv fn handler_item(mut q: Parser, move im: Marker) {
     let kind: emela.syntax.SyntaxKind = if q.at_contextual_kw("init") && (q.nth(1) is .LBrace | .LParen) {
         .HandlerInit
     } else if q.at_contextual_kw("release") && q.nth(1) == .LBrace {
@@ -683,7 +679,7 @@ priv fn handler_item(mut q: Parser, im: Marker) {
 }
 
 /// `"layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"`
-priv fn layer_decl(mut p: Parser, m: Marker) {
+priv fn layer_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.LayerKw)
     decl_name(mut p, .TypeName)
     if p.at(.LParen) {
@@ -691,7 +687,7 @@ priv fn layer_decl(mut p: Parser, m: Marker) {
     }
     let list = p.start()
     if p.expect(.LBrace) {
-        separated_items(mut p, "handlers") { mut q, im =>
+        separated_items(mut p, "handlers") { mut q, move im =>
             im.abandon(mut q)
             if q.at(.LowerName) && q.nth(1) == .Dot {
                 cap_member_supply(mut q)
@@ -710,7 +706,7 @@ priv fn layer_decl(mut p: Parser, m: Marker) {
 /// `"trait" type_name [ ":" bound { "+" bound } ] "{" { trait_item NL } "}"`
 ///
 /// `trait_item = "fn" lower_name "(" [ params ] ")" [ signature ] [ block ] | derive_rule`
-priv fn trait_decl(mut p: Parser, m: Marker) {
+priv fn trait_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.TraitKw)
     decl_name(mut p, .TypeName)
     if p.eat(.Colon) {
@@ -725,7 +721,7 @@ priv fn trait_decl(mut p: Parser, m: Marker) {
             }
         }
     }
-    item_list_in(mut p, false) { mut q, im =>
+    item_list_in(mut p, false) { mut q, move im =>
         if q.at(.FnKw) {
             fn_decl(mut q, im, false)
         } else if q.at_contextual_kw("derive") {
@@ -753,7 +749,7 @@ priv fn trait_decl(mut p: Parser, m: Marker) {
 /// into the tree the rewritten head would give (the leading type parameters as a TYPE_PARAM_LIST
 /// directly under IMPL_DECL), so name resolution and type checking go on as after the rewrite;
 /// validation reports E1402.
-priv fn impl_decl(mut p: Parser, m: Marker) {
+priv fn impl_decl(mut p: Parser, move m: Marker) {
     p.bump_kind(.ImplKw)
     // The old `impl[A: Eq] Box[A]: Eq` puts the type parameters first (E1402, reported by
     // validation).
@@ -786,7 +782,7 @@ priv fn impl_decl(mut p: Parser, m: Marker) {
             }
         }
     }
-    item_list_in(mut p, false) { mut q, im =>
+    item_list_in(mut p, false) { mut q, move im =>
         if q.at(.FnKw) {
             fn_decl(mut q, im, true)
         } else {
@@ -814,7 +810,7 @@ priv fn impl_type(mut p: Parser) {
 /// marker it gets. With `handlers`, `handler` at the start of a line is an item of the body (a
 /// handler member of an effect, or an inner handler of a handler), not a new declaration. (The
 /// Rust `item_list` is this with `handlers` false.)
-priv fn item_list_in(mut p: Parser, handlers: bool, item: (mut Parser, Marker) -> ()) {
+priv fn item_list_in(mut p: Parser, handlers: bool, item: (mut Parser, move Marker) -> ()) {
     let list = p.start()
     if !p.expect(.LBrace) {
         list.close(mut p, .ItemList)
@@ -823,14 +819,12 @@ priv fn item_list_in(mut p: Parser, handlers: bool, item: (mut Parser, Marker) -
     loop {
         let doc = newlines_with_doc(mut p)
         if p.at(.RBrace) || p.at_eof() || (p.at_top_decl_start() && !(handlers && p.at(.HandlerKw))) {
-            if doc is .Some(d) {
-                d.abandon(mut p)
-            }
+            abandon_doc(move doc, mut p)
             break
         }
-        let m = doc_or_start(doc, mut p)
+        let m = doc_or_start(move doc, mut p)
         let before = p.position()
-        item(mut p, m)
+        item(mut p, move m)
         if p.position() == before {
             let e = p.start()
             p.bump()
@@ -869,7 +863,7 @@ priv fn skip_braced_line(mut p: Parser) {
 
 /// An unreadable item in a body. Reports a diagnostic and wraps everything up to the end of the
 /// line or before `}` in ERROR.
-priv fn item_error(mut p: Parser, m: Marker, message: str) {
+priv fn item_error(mut p: Parser, move m: Marker, message: str) {
     p.error(.ExpectedToken, message)
     while !(p.current() is .Newline | .RBrace | .Eof) && !p.at_top_decl_start() {
         p.bump()
