@@ -67,3 +67,13 @@ impl std.Show for ModuleName {
         s.push(std.text.join(x.segments.clone(), "."))
     }
 }
+
+/// Hashes as the Rust `Vec<SmolStr>` does: the length, then each segment.
+impl fxmap.FxHash for ModuleName {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_usize(v.segments.len())
+        for s in v.segments {
+            fxmap.FxHash.fx_hash(s, mut h)
+        }
+    }
+}

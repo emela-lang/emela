@@ -152,9 +152,10 @@ pub fn ModuleId.from_index(i: u64) -> ModuleId {
     ModuleId { raw: i.to_u32() }
 }
 
+/// Hashes as the Rust `Idx` does: its raw `u32`.
 impl fxmap.FxHash for ModuleId {
-    fn fx_hash(x: Self) -> u64 {
-        fxmap.FxHash.fx_hash(x.raw)
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
     }
 }
 
@@ -242,7 +243,7 @@ pub fn ModuleMap.lookup(m: ModuleMap, name: ModuleName) -> Option<ModuleId> {
 
 /// The data of a module (the Rust `map[id]`).
 pub fn ModuleMap.data(m: ModuleMap, id: ModuleId) -> ModuleData {
-    m.modules.at_view(id).clone()
+    m.modules.at_view(id).to_owned()
 }
 
 /// The name of a module.
