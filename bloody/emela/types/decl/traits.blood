@@ -597,18 +597,26 @@ priv fn check_derives(program: emela.resolve.hir.Program, ty_table: TyTable, sig
                 failures.push(e)
             }
         }
-        traits.exempt.set(.Some(head.ty_def))
-        // A form that cannot be derived (E3308, E3311) is reported already.
-        let malformed = derivable_trait(program, head.trait_def) is .Some(d) && derive_form_error(program, head.ty_def, d).is_some()
-        let fields: Vec<Ty> = if malformed { [] } else { field_tys(program, sigs, head.ty_def) }
-        for field in fields {
-            if traits.satisfies(program, ty_table, field, head.trait_def, head.params) is .Err(e) && !failures.contains(e) {
-                failures.push(e)
-            }
-        }
-        traits.exempt.set(.None)
+        check_derive_fields(program, ty_table, sigs, traits, head, mut failures)
         for e in failures {
             diags.push(Diagnostic { span: .Some(d.span), kind: not_implemented(program, ty_table, e, head.params) })
+        }
+    }
+}
+
+/// Adds to `failures` the fields of the type of `head` that do not satisfy its trait. While they
+/// are checked, the type's own derived impls do not count as used (`Traits.exempt`): a recursive
+/// type's field is no use of it.
+priv fn check_derive_fields(program: emela.resolve.hir.Program, ty_table: TyTable, sigs: Signatures, traits: Traits, head: ImplHead, mut failures: Vec<Unsatisfied>) {
+    traits.exempt.set(.Some(head.ty_def))
+    defer traits.exempt.set(.None)
+    // A form that cannot be derived (E3308, E3311) is reported already.
+    if derivable_trait(program, head.trait_def) is .Some(d) && derive_form_error(program, head.ty_def, d).is_some() {
+        return
+    }
+    for field in field_tys(program, sigs, head.ty_def) {
+        if traits.satisfies(program, ty_table, field, head.trait_def, head.params) is .Err(e) && !failures.contains(e) {
+            failures.push(e)
         }
     }
 }
