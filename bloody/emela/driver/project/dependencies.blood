@@ -16,7 +16,7 @@ pub struct AddedDependencies {
 /// Adds the modules of every dependency to `modules`, gives the project and each Pome the root
 /// names of their dependencies, and checks those names and `[pome].emela` (the Rust
 /// `dependencies::add`).
-pub fn add_dependencies(mut modules: emela.resolve.ModuleMap, dependencies: Dependencies) -> AddedDependencies needs { emela.resolve.SourceFs } {
+pub fn add_dependencies(mut modules: emela.resolve.ModuleMap, dependencies: Dependencies) -> AddedDependencies needs { emela.resolve.SourceFs } requires dependencies.refs_in_range() {
     let diagnostics: Vec<Diagnostic> = []
     let resolve_diagnostics: Vec<emela.resolve.Diagnostic> = []
     let ids: Vec<u64> = []
@@ -108,7 +108,7 @@ priv fn dependencies_default_root_name(pome: DependencyPome) -> Option<str> {
 /// The root names one Pome (or the project) gives its dependencies, checked: a type name, not
 /// `Std`, `Prelude` or a core module, and not the same as its own modules or another dependency.
 /// Sorted by name (the Rust `BTreeMap`), each with the index of its Pome.
-priv fn root_names(refs: [DependencyRef], pomes: [DependencyPome], own: Vec<str>, modules: emela.resolve.ModuleMap, manifest: str, mut diagnostics: Vec<Diagnostic>) -> Vec<(str, u64)> {
+priv fn root_names(refs: [DependencyRef], pomes: [DependencyPome], own: Vec<str>, modules: emela.resolve.ModuleMap, manifest: str, mut diagnostics: Vec<Diagnostic>) -> Vec<(str, u64)> requires dependency_refs_below(refs, pomes.len()) {
     let names: Vec<(str, u64)> = []
     for r in refs {
         let pome = pomes[r.pome]

@@ -6,8 +6,9 @@ priv struct Chosen {
     warning: Option<(str, Option<str>)>
 }
 
-priv fn chosen(pairs: Vec<(str, str)>) -> Chosen {
-    let host = emela.driver.js_host_in { key => lookup(pairs, key) }
+priv fn chosen(pairs: Vec<(str, str)>) -> Chosen fails { std.Malformed } {
+    let env = std.sys.EnvMap.from(pairs)?
+    let host = provide { std.sys.Env.Fixed(move env) } { emela.driver.js_host() }
     let warning: Option<(str, Option<str>)> = match host.warning {
         .Some(w) => .Some((w.message.clone(), w.code.clone()))
         .None => .None
@@ -15,45 +16,36 @@ priv fn chosen(pairs: Vec<(str, str)>) -> Chosen {
     Chosen { program: host.program, warning }
 }
 
-priv fn lookup(pairs: Vec<(str, str)>, key: str) -> Option<str> {
-    for p in pairs {
-        if p.0 == key {
-            return .Some(p.1.clone())
-        }
-    }
-    .None
-}
-
 priv fn warned() -> Option<(str, Option<str>)> {
     .Some(("EMELA_NODE is deprecated; use EMELA_JS_HOST", .Some("W9101")))
 }
 
 test "the_js_host_is_node_when_nothing_is_set" {
-    let a = chosen([])
+    let a = chosen([])?
     assert a.program == "node" && a.warning.is_none()
-    let b = chosen([("EMELA_JS_HOST", ""), ("EMELA_NODE", "")])
+    let b = chosen([("EMELA_JS_HOST", ""), ("EMELA_NODE", "")])?
     assert b.program == "node" && b.warning.is_none()
 }
 
 test "emela_js_host_names_the_js_host" {
-    let a = chosen([("EMELA_JS_HOST", "bun")])
+    let a = chosen([("EMELA_JS_HOST", "bun")])?
     assert a.program == "bun" && a.warning.is_none()
-    let b = chosen([("EMELA_JS_HOST", "/opt/bun/bin/bun")])
+    let b = chosen([("EMELA_JS_HOST", "/opt/bun/bin/bun")])?
     assert b.program == "/opt/bun/bin/bun" && b.warning.is_none()
 }
 
 test "emela_node_is_read_with_w0902" {
-    let a = chosen([("EMELA_NODE", "/opt/node/bin/node")])
+    let a = chosen([("EMELA_NODE", "/opt/node/bin/node")])?
     assert a.program == "/opt/node/bin/node"
     assert a.warning == warned()
     // An empty `EMELA_JS_HOST` chooses nothing.
-    let b = chosen([("EMELA_JS_HOST", ""), ("EMELA_NODE", "bun")])
+    let b = chosen([("EMELA_JS_HOST", ""), ("EMELA_NODE", "bun")])?
     assert b.program == "bun"
     assert b.warning == warned()
 }
 
 test "emela_js_host_takes_precedence_and_emela_node_still_warns" {
-    let a = chosen([("EMELA_JS_HOST", "bun"), ("EMELA_NODE", "node")])
+    let a = chosen([("EMELA_JS_HOST", "bun"), ("EMELA_NODE", "node")])?
     assert a.program == "bun"
     assert a.warning == warned()
 }

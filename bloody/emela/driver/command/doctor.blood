@@ -1,9 +1,10 @@
 /// `emela doctor` (`[cmd.doctor]`): whether the programs each build target uses can be found and
 /// are new enough, and the settings for fetching Pomes.
 ///
-/// The environment is read through a function `env` that answers one variable (Rust's
-/// `&dyn Fn(&str) -> Option<OsString>`), so that the tests choose every variable; only
-/// [[emela.driver.doctor]] reads the environment of this process.
+/// The environment is read through the service [[std.sys.Env]] (Rust threads a function
+/// `env: &dyn Fn(&str) -> Option<OsString>` through every step), so that a test chooses every
+/// variable by providing `std.sys.Env.Fixed(..)`. The programs that are started still get the
+/// environment of this process.
 namespace emela.driver
 
 /// The result of checking one program.
@@ -115,7 +116,7 @@ pub enum DoctorFormat {
 /// process, as text or JSON, and the exit code: 1 when a program of the `required` target or a
 /// required `git` does not pass (`[cmd.doctor]`).
 pub fn doctor(required: Option<Target>, version: str, format: DoctorFormat, color: bool) -> (str, u8) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
-    let report = doctor_report(required) { k => std.sys.Env.var(k) }
+    let report = doctor_report(required)
     let output = match format {
         .Text => doctor_render_text(report, version, color)
         .Json => doctor_render_json(report, version)
@@ -165,10 +166,10 @@ pub fn doctor_is_executable(path: str) -> bool needs { std.sys.Fs } {
 
 /// The names `program` is looked up as. On Windows a name without an extension is also tried
 /// with each extension in `PATHEXT` (`node` is found as `node.exe` or `node.cmd`).
-priv fn doctor_candidates(program: str, env: str -> Option<str>) -> Vec<str> {
+priv fn doctor_candidates(program: str) -> Vec<str> needs { std.sys.Env } {
     let names: Vec<str> = [program.clone()]
     if std.os.target() is .Windows && emela.resolve.path.extension(program).is_none() {
-        let pathext = env("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD"
+        let pathext = std.sys.Env.var("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD"
         for ext in pathext.split(";") {
             if !ext.is_empty() {
                 names.push("$program${std.text.ascii_lower_str(ext)}")
@@ -180,9 +181,9 @@ priv fn doctor_candidates(program: str, env: str -> Option<str>) -> Vec<str> {
 
 /// The executable `program` names: a name with a directory is only checked itself (and made
 /// absolute); a bare name is looked up in each directory of `PATH`, in order.
-pub fn doctor_find_executable(program: str, env: str -> Option<str>) -> Option<str> needs { std.sys.Fs } {
+pub fn doctor_find_executable(program: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if emela.resolve.path.components(program).len() > 1 {
-        for p in doctor_candidates(program, env) {
+        for p in doctor_candidates(program) {
             if doctor_is_executable(p) {
                 return doctor_absolute(p)
             }
@@ -190,13 +191,13 @@ pub fn doctor_find_executable(program: str, env: str -> Option<str>) -> Option<s
         return .None
     }
 
-    let .Some(path) = env("PATH") else {
+    let .Some(path) = std.sys.Env.var("PATH") else {
         return .None
     }
     // `std::env::split_paths` on Unix: every `:` separates, and an empty part is an empty path.
     let separator = if std.os.target() is .Windows { ";" } else { ":" }
     for dir in path.split(separator) {
-        for name in doctor_candidates(program, env) {
+        for name in doctor_candidates(program) {
             let candidate = emela.resolve.path.join(dir, name)
             if doctor_is_executable(candidate) {
                 return .Some(candidate)
@@ -311,8 +312,8 @@ pub fn doctor_status(probed: Option<Result<Option<DoctorFound>, std.sys.IoError>
 }
 
 /// Checks one program, from finding it to the message and the help.
-pub fn doctor_check(spec: DoctorSpec, env: str -> Option<str>) -> ProgramCheck needs { std.sys.Process, std.sys.Fs } {
-    let executable = doctor_find_executable(spec.program, env)
+pub fn doctor_check(spec: DoctorSpec) -> ProgramCheck needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let executable = doctor_find_executable(spec.program)
     let probed: Option<Result<Option<DoctorFound>, std.sys.IoError>> = match executable {
         .Some(exe) => .Some(try doctor_find_version(spec, exe))
         .None => .None
@@ -364,8 +365,8 @@ pub fn doctor_check(spec: DoctorSpec, env: str -> Option<str>) -> ProgramCheck n
 
 /// The JS host (`[cmd.build]`). Before it has reported itself, it is named by the file name of
 /// its command (`node`, `bun`).
-pub fn js_host_spec(env: str -> Option<str>) -> DoctorSpec {
-    let program = js_host_in(env).program
+pub fn js_host_spec() -> DoctorSpec needs { std.sys.Env } {
+    let program = js_host().program
     let name = emela.resolve.path.file_name(program) ?? "node"
     DoctorSpec {
         name
@@ -378,11 +379,11 @@ pub fn js_host_spec(env: str -> Option<str>) -> DoctorSpec {
     }
 }
 
-pub fn wasmtime_spec(env: str -> Option<str>) -> DoctorSpec {
+pub fn wasmtime_spec() -> DoctorSpec needs { std.sys.Env } {
     DoctorSpec {
         name: "wasmtime"
         who: "target `wasm`"
-        program: wasmtime_program_in(env)
+        program: wasmtime_program()
         probe: .VersionFlag { parse: .Wasmtime, min_major: .Some(WASMTIME_MIN_MAJOR) }
         needs: "wasmtime $WASMTIME_MIN_MAJOR or later"
         missing_help: .Some(WASMTIME.missing_help())
@@ -390,8 +391,8 @@ pub fn wasmtime_spec(env: str -> Option<str>) -> DoctorSpec {
     }
 }
 
-pub fn cc_spec(env: str -> Option<str>) -> DoctorSpec {
-    let program = cc_command_in(env).0
+pub fn cc_spec() -> DoctorSpec needs { std.sys.Env } {
+    let program = cc_command().0
     DoctorSpec {
         name: "cc"
         who: "target `native`"
@@ -407,15 +408,15 @@ pub fn cc_spec(env: str -> Option<str>) -> DoctorSpec {
 /// and links [[emela.driver.cc_probe]] in a temporary directory with the command of a build,
 /// including `EMELA_CC_ARGS`. The executable is not started. Also records `EMELA_CC_ARGS` when it
 /// is set.
-pub fn check_cc_links(mut p: ProgramCheck, env: str -> Option<str>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    p.args = match env(CC_ARGS_ENV) {
+pub fn check_cc_links(mut p: ProgramCheck) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    p.args = match std.sys.Env.var(CC_ARGS_ENV) {
         .Some(v) if !rsfmt.trim(v).is_empty() => .Some(v)
         _ => .None
     }
     if p.status != .Ok {
         return
     }
-    let command = cc_command_in(env)
+    let command = cc_command()
     let .Some(failure) = compile_probe(p.executable, command.1) else {
         return
     }
@@ -536,8 +537,8 @@ pub fn git_spec() -> DoctorSpec {
 /// The Pome section: the settings from the environment (with an empty home directory, since the
 /// cache directory is not reported), and `git`, which is required when a private prefix or
 /// `direct` alone means fetching from repositories.
-pub fn pome_report(env: str -> Option<str>) -> PomeReport needs { std.sys.Process, std.sys.Fs } {
-    let config = try emela.pome.fetch.Config.from_env(.Some(""), env)
+pub fn pome_report() -> PomeReport needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let config = try emela.pome.fetch.Config.from_env(.Some("")) { k => std.sys.Env.var(k) }
 
     let git_required = match config {
         .Ok(c) => !c.private.is_empty() || (c.sources.len() == 1 && c.sources[0] is .Direct)
@@ -562,7 +563,7 @@ pub fn pome_report(env: str -> Option<str>) -> PomeReport needs { std.sys.Proces
         .Err(e) => .Err(e.message.clone())
     }
 
-    PomeReport { settings, git: doctor_check(git_spec(), env), git_required }
+    PomeReport { settings, git: doctor_check(git_spec()), git_required }
 }
 
 /// `url` with the userinfo of its authority replaced by `***`, so that a token is not shown.
@@ -586,23 +587,23 @@ pub fn mask_userinfo(url: str) -> str {
 }
 
 /// Checks every target, marking `required`, and the Pome section.
-pub fn doctor_report(required: Option<Target>, env: str -> Option<str>) -> DoctorReport needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn doctor_report(required: Option<Target>) -> DoctorReport needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let targets: Vec<TargetReport> = []
     let all: Vec<Target> = [.Js, .Native, .Wasm]
     for target in all {
         let spec = match target {
-            .Js => js_host_spec(env)
-            .Native => cc_spec(env)
-            .Wasm => wasmtime_spec(env)
+            .Js => js_host_spec()
+            .Native => cc_spec()
+            .Wasm => wasmtime_spec()
         }
-        let p = doctor_check(spec, env)
+        let p = doctor_check(spec)
         if target == .Native {
-            check_cc_links(mut p, env)
+            check_cc_links(mut p)
         }
         let is_required = required is .Some(r) && r == target
         targets.push(TargetReport { target, required: is_required, programs: [p] })
     }
-    DoctorReport { targets, pome: pome_report(env) }
+    DoctorReport { targets, pome: pome_report() }
 }
 
 /// 0 when every program of the required target passes and `git` passes or is not required;
@@ -714,153 +715,72 @@ pub fn doctor_render_text(report: DoctorReport, version: str, color: bool) -> st
     out
 }
 
-/// A JSON value with its object keys in the order they are written (serde_json's
-/// `preserve_order`), for [[emela.driver.doctor_render_json]].
-pub enum DoctorJson {
-    Null
-    Bool(bool)
-    Number(u64)
-    String(str)
-    Array(Vec<DoctorJson>)
-    Object(Vec<(str, DoctorJson)>)
+/// The JSON of one program (`[cmd.doctor]`). The keys are the field names, in this order.
+@derive(std.Json)
+priv struct DoctorProgramJson {
+    name: str
+    status: str
+    executable: str
+    version: Option<str>
+    message: Option<str>
+    help: Option<str>
 }
 
-priv fn doctor_json_opt(s: Option<str>) -> DoctorJson {
-    match s {
-        .Some(v) => .String(v.clone())
-        .None => .Null
+@derive(std.Json)
+priv struct DoctorTargetJson {
+    target: str
+    required: bool
+    programs: Vec<DoctorProgramJson>
+}
+
+/// `proxy`, `sumdb` and `private` are `null` when the Pome settings cannot be read.
+@derive(std.Json)
+priv struct DoctorPomeJson {
+    proxy: Option<Vec<str>>
+    sumdb: Option<str>
+    private: Option<u64>
+    git: DoctorProgramJson
+}
+
+@derive(std.Json)
+priv struct DoctorReportJson {
+    emela: str
+    targets: Vec<DoctorTargetJson>
+    pome: DoctorPomeJson
+}
+
+priv fn doctor_program_json(p: ProgramCheck) -> DoctorProgramJson {
+    DoctorProgramJson {
+        name: p.name.clone()
+        status: p.status.label()
+        executable: p.executable.clone()
+        version: p.version.clone()
+        message: p.message.clone()
+        help: p.help.clone()
     }
 }
 
-priv fn doctor_program_json(p: ProgramCheck) -> DoctorJson {
-    .Object([
-        ("name", DoctorJson.String(p.name.clone())),
-        ("status", DoctorJson.String(p.status.label())),
-        ("executable", DoctorJson.String(p.executable.clone())),
-        ("version", doctor_json_opt(p.version)),
-        ("message", doctor_json_opt(p.message)),
-        ("help", doctor_json_opt(p.help)),
-    ])
-}
-
 /// The report as one JSON object, for tools (`[cmd.doctor]`), written as serde_json's
-/// `to_string_pretty` writes it.
+/// `to_string_pretty` writes it (with `preserve_order`): the derived [[std.Json]] keeps the order
+/// of the fields, and [[std.json.encode_pretty]] indents by two spaces, writes `": "` after a key,
+/// `[]` for an empty array and `null` for `.None`, and escapes a string as serde_json does.
 ///
 /// When the Pome settings cannot be read, `proxy`, `sumdb` and `private` are `null`: the
 /// specification shows no key for the error yet.
 pub fn doctor_render_json(report: DoctorReport, version: str) -> str {
-    let targets: Vec<DoctorJson> = []
+    let targets: Vec<DoctorTargetJson> = []
     for t in report.targets {
-        let programs: Vec<DoctorJson> = []
+        let programs: Vec<DoctorProgramJson> = []
         for p in t.programs {
             programs.push(doctor_program_json(p))
         }
-        targets.push(.Object([
-            ("target", DoctorJson.String(t.target.name())),
-            ("required", DoctorJson.Bool(t.required)),
-            ("programs", DoctorJson.Array(programs)),
-        ]))
+        targets.push(DoctorTargetJson { target: t.target.name(), required: t.required, programs })
     }
-    let proxy: DoctorJson = .Null
-    let sumdb: DoctorJson = .Null
-    let private: DoctorJson = .Null
+    let pome = DoctorPomeJson { proxy: .None, sumdb: .None, private: .None, git: doctor_program_json(report.pome.git) }
     if report.pome.settings is .Ok(s) {
-        let items: Vec<DoctorJson> = []
-        for url in s.proxy {
-            items.push(.String(url.clone()))
-        }
-        proxy = .Array(items)
-        sumdb = doctor_json_opt(s.sumdb)
-        private = .Number(s.private)
+        pome.proxy = .Some(s.proxy.clone())
+        pome.sumdb = s.sumdb.clone()
+        pome.private = .Some(s.private)
     }
-    let value: DoctorJson = .Object([
-        ("emela", DoctorJson.String(version.clone())),
-        ("targets", DoctorJson.Array(targets)),
-        ("pome", DoctorJson.Object([
-            ("proxy", proxy),
-            ("sumdb", sumdb),
-            ("private", private),
-            ("git", doctor_program_json(report.pome.git)),
-        ])),
-    ])
-    let out: str = ""
-    doctor_write_json(mut out, value, 0)
-    out
-}
-
-/// serde_json's pretty printer: two spaces per level, `": "` after a key, and `[]` or `{}` for
-/// an empty array or object.
-priv fn doctor_write_json(mut out: str, v: DoctorJson, depth: u64) {
-    match v {
-        .Null => out.push("null")
-        .Bool(b) => out.push(if b { "true" } else { "false" })
-        .Number(n) => out.push("$n")
-        .String(s) => doctor_write_json_str(mut out, s)
-        .Array(items) => {
-            if items.is_empty() {
-                out.push("[]")
-                return
-            }
-            out.push("[")
-            for i in 0..items.len() {
-                out.push(if i == 0 { "\n" } else { ",\n" })
-                doctor_json_indent(mut out, depth + 1)
-                doctor_write_json(mut out, items[i], depth + 1)
-            }
-            out.push("\n")
-            doctor_json_indent(mut out, depth)
-            out.push("]")
-        }
-        .Object(entries) => {
-            if entries.is_empty() {
-                out.push("{}")
-                return
-            }
-            out.push("{")
-            for i in 0..entries.len() {
-                out.push(if i == 0 { "\n" } else { ",\n" })
-                doctor_json_indent(mut out, depth + 1)
-                doctor_write_json_str(mut out, entries[i].0)
-                out.push(": ")
-                doctor_write_json(mut out, entries[i].1, depth + 1)
-            }
-            out.push("\n")
-            doctor_json_indent(mut out, depth)
-            out.push("}")
-        }
-    }
-}
-
-priv fn doctor_json_indent(mut out: str, depth: u64) {
-    for _ in 0..depth {
-        out.push("  ")
-    }
-}
-
-/// A JSON string as serde_json writes it: `"` and `\` escaped, `\b \t \n \f \r` by name, other
-/// control characters as `\u00xx` (lowercase hex), and everything else as it is.
-priv fn doctor_write_json_str(mut out: str, s: str) {
-    let hex = "0123456789abcdef"
-    out.push("\"")
-    let start: u64 = 0
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        let escape: str = match b {
-            '"' => "\\\""
-            '\\' => "\\\\"
-            8 => "\\b"
-            '\t' => "\\t"
-            '\n' => "\\n"
-            12 => "\\f"
-            '\r' => "\\r"
-            _ => if b < 32 { "\\u00${hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${hex[(b & 15).to_u64()..(b & 15).to_u64() + 1]}" } else { "" }
-        }
-        if !escape.is_empty() {
-            out.push(s[start..i])
-            out.push(escape)
-            start = i + 1
-        }
-    }
-    out.push(s[start..])
-    out.push("\"")
+    std.json.encode_pretty(DoctorReportJson { emela: version.clone(), targets, pome })
 }

@@ -75,7 +75,7 @@ codes are `emela.driver.code.X`.
   before_node) -> Tested { analysis, report: Option<TestReport> }` (`test` is a Blood keyword).
   Needs `TestBackend` (`TestBackend.Js`, `.NoJs`) and writes the report to `std.sys.Stdio` (the
   Rust `&mut dyn Write`). `Reporter` (`Plain`, `Pretty`, `Agent`, `Reporter.detect(ReporterContext { in_agent,
-  stdout_is_terminal })`), `runs_in_agent(env)`, `AGENT_ENV_VARS`, `TestReport` (`passed`, `failed`, `is_ok`,
+  stdout_is_terminal })`), `runs_in_agent()` (needs `std.sys.Env`), `AGENT_ENV_VARS`, `TestReport` (`passed`, `failed`, `is_ok`,
   `exit_code`), `TEST_FAILURE_EXIT_CODE`, `default_test_out_dir(input)`,
   `default_test_out_dir_for(input, target)`.
 - The JS host: `js_host() -> JsHost { program, .. }` (from `EMELA_JS_HOST`, or the deprecated
@@ -104,6 +104,11 @@ documentation, doctor's text and JSON) is the Rust crate's. The shape follows Bl
   `Tested`, `FmtTargets`); `Option<&'static str>` codes are `Option<str>`.
 - File access, backends and the program settings are services rather than `&dyn` arguments and
   thread-locals.
+- The environment is the service `std.sys.Env`, not a closure `&dyn Fn(&str) -> Option<OsString>`:
+  `js_host()`, `wasmtime_program()`, `cc_command()`, `runs_in_agent()` and the steps of `doctor`
+  (`doctor_report(required)`, `doctor_check(spec)`, `doctor_find_executable(program)`, ...) read
+  it, and the tests provide `std.sys.Env.Fixed(std.sys.EnvMap.from([..])?)`. The Rust `_in`
+  variants (`js_host_in`, `wasmtime_program_in`, `cc_command_in`) are the same functions.
 - The bundled core is parsed again by each check (the Rust code caches its trees in a
   process-wide `Mutex`; Blood has no mutable globals).
 - The debug-build check that lowering produced well-typed IR (`verify_monomorphic` under

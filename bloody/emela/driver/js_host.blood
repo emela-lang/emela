@@ -29,15 +29,17 @@ pub struct JsHost {
 /// `EMELA_NODE` counts as read when it is set and not empty, also when `EMELA_JS_HOST` takes
 /// precedence. An empty value chooses nothing, the same as an unset one, so it is not reported.
 ///
-/// `env` looks a variable up (the Rust `&dyn Fn(&str) -> Option<OsString>`).
-pub fn js_host_in(env: str -> Option<str>) -> JsHost {
-    let node = js_host_non_empty(env(NODE_ENV))
+/// Rust has `js_host_in(env)`, taking the lookup as a closure for the tests, beside `js_host()`;
+/// here the environment is the service [[std.sys.Env]], which a test provides as
+/// `std.sys.Env.Fixed(..)`, so one function does both.
+pub fn js_host() -> JsHost needs { std.sys.Env } {
+    let node = js_host_non_empty(std.sys.Env.var(NODE_ENV))
     let warning: Option<Diagnostic> = if node.is_some() {
         .Some(Diagnostic.warning("$NODE_ENV is deprecated; use $JS_HOST_ENV").with_code(emela.driver.code.NODE_ENV_DEPRECATED))
     } else {
         .None
     }
-    let program: str = match js_host_non_empty(env(JS_HOST_ENV)) {
+    let program: str = match js_host_non_empty(std.sys.Env.var(JS_HOST_ENV)) {
         .Some(p) => p
         .None => match node {
             .Some(p) => p
@@ -53,11 +55,6 @@ priv fn js_host_non_empty(move value: Option<str>) -> Option<str> {
         .Some(v) if !v.is_empty() => .Some(v)
         _ => .None
     }
-}
-
-/// The JS host chosen from the environment of this process ([[emela.driver.js_host_in]]).
-pub fn js_host() -> JsHost needs { std.sys.Env } {
-    js_host_in { key => std.sys.Env.var(key) }
 }
 
 /// The command of the JS host chosen from the environment of this process, without the warning.
