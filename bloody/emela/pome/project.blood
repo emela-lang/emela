@@ -141,7 +141,7 @@ pub fn Project.open(root: str) -> Project needs { std.sys.Fs } fails { PomeError
 }
 
 /// `emela pome install`: makes the lock match `Pome.toml` and gets every dependency.
-pub fn Project.install(mut project: Project, fetcher: emela.pome.fetch.Fetcher) -> Outcome needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+pub fn Project.install(mut project: Project, fetcher: emela.pome.fetch.Fetcher) -> Outcome needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let text = project.text.clone()
     apply(mut project, fetcher, text, [], .None)?
 }
@@ -157,7 +157,7 @@ pub struct AddOptions {
 /// is given. With `allow_external`, the added Pome and the Pomes it newly brings in that use
 /// `@external` are added to `[external] allow`. With `dev`, it goes to `[dev-dependencies]`;
 /// without, a Pome in `[dev-dependencies]` moves to `[dependencies]`.
-pub fn Project.add(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: str, options: AddOptions) -> Outcome needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+pub fn Project.add(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: str, options: AddOptions) -> Outcome needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let allow_external = options.allow_external
     let dev = options.dev
     let parsed = parse_src(src)?
@@ -206,7 +206,7 @@ pub fn Project.add(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src:
 }
 
 /// `emela pome remove <src>`.
-pub fn Project.remove(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: str) -> Outcome needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+pub fn Project.remove(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: str) -> Outcome needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let path = emela.pome.SourcePath.from_input(src) catch { e => fail PomeError.Usage("$e") }
     let dev = emela.pome.requirement_of(project.manifest.dependencies, path).is_none()
     let table = if dev { emela.pome.edit.DEV_DEPENDENCIES } else { emela.pome.edit.DEPENDENCIES }
@@ -226,7 +226,7 @@ pub fn Project.remove(mut project: Project, fetcher: emela.pome.fetch.Fetcher, s
 
 /// `emela pome update [<src>]`: raises requirements to the latest version (all when none is
 /// given). Never lowers one.
-pub fn Project.update(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: Option<str>) -> Outcome needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+pub fn Project.update(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: Option<str>) -> Outcome needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let all: Vec<(emela.pome.SourcePath, emela.pome.Version, bool)> = []
     for d in project.manifest.dependencies {
         all.push((d.0.clone(), d.1.version.clone(), false))
@@ -273,7 +273,7 @@ pub fn Project.update(mut project: Project, fetcher: emela.pome.fetch.Fetcher, s
 
 /// `emela pome list`: the resolved dependency tree. Each line is the requirement, and the
 /// selected version when it is larger.
-pub fn Project.list(project: Project, fetcher: emela.pome.fetch.Fetcher) -> str needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+pub fn Project.list(project: Project, fetcher: emela.pome.fetch.Fetcher) -> str needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let .Some(lock) = project.lock else { fail missing_lock() }
     let selected: Vec<(emela.pome.SourcePath, emela.pome.Version)> = []
     for p in lock.pomes {
@@ -320,7 +320,7 @@ pub fn Project.verify(project: Project, fetcher: emela.pome.fetch.Fetcher) -> Ve
 /// Resolves with the new `Pome.toml` text and writes both files. With `allow`, the Pomes using
 /// `@external` that this change brings in (and `allow` itself) are added to `[external] allow`;
 /// any other Pome using `@external` without being allowed stops the change.
-priv fn apply(mut project: Project, fetcher: emela.pome.fetch.Fetcher, new_text: str, requirements: Vec<Change>, allow: Option<emela.pome.SourcePath>) -> Outcome needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+priv fn apply(mut project: Project, fetcher: emela.pome.fetch.Fetcher, new_text: str, requirements: Vec<Change>, allow: Option<emela.pome.SourcePath>) -> Outcome needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let manifest_file = join(project.root, emela.pome.MANIFEST_FILE)
     let text = new_text.clone()
     let manifest = parse_manifest(text, manifest_file)?
@@ -374,7 +374,7 @@ priv fn apply(mut project: Project, fetcher: emela.pome.fetch.Fetcher, new_text:
 /// `[dev-dependencies]` together, without the root and the `[replace]`d Pomes, each downloaded
 /// (or, if already locked at that version, fetched and checked against the old lock). The Pomes
 /// that only `[dev-dependencies]` reach are marked `dev` (spec 4.7).
-pub fn resolve(fetcher: emela.pome.fetch.Fetcher, root: str, manifest: emela.pome.Manifest, old: Option<emela.pome.Lock>) -> emela.pome.Lock needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+pub fn resolve(fetcher: emela.pome.fetch.Fetcher, root: str, manifest: emela.pome.Manifest, old: Option<emela.pome.Lock>) -> emela.pome.Lock needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let graph = Graph { fetcher: fetcher.clone(), root: root.clone(), replace: manifest.replace.clone(), lock: old.clone() }
     let requirements: Vec<(emela.pome.SourcePath, emela.pome.Version)> = []
     for d in manifest.dependencies {
@@ -438,7 +438,7 @@ priv fn replaced_dir(g: Graph, path: emela.pome.SourcePath) -> Option<str> {
     .None
 }
 
-priv fn graph_requirements(g: Graph, path: emela.pome.SourcePath, version: emela.pome.Version) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+priv fn graph_requirements(g: Graph, path: emela.pome.SourcePath, version: emela.pome.Version) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> needs { emela.pome.fetch.Fetching } fails { PomeError } {
     let .Some(dir) = replaced_dir(g, path) else {
         let locked: Option<emela.pome.H1> = match g.lock {
             .Some(l) => match l.get(path) {
@@ -469,7 +469,7 @@ priv fn tree(
     dev: Vec<emela.pome.SourcePath>,
     graph: Graph,
     mut on_path: Vec<emela.pome.SourcePath>,
-) -> () needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+) -> () needs { emela.pome.fetch.Fetching } fails { PomeError } {
     for i in 0..requirements.len() {
         let path = requirements[i].0.clone()
         let required = requirements[i].1.clone()
