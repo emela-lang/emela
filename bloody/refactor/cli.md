@@ -56,3 +56,50 @@ state them by example; `verify` or property tests would state them for all input
 orders, value enums and `from_arg_matches`). If Blood's `@derive(cli.Command)` could be given clap's
 help and error format, `Cli`, `Command` and the value enums could be derived and the hand-written
 builder and conversion would go.
+
+## Commands
+
+What the refactoring pass at the end of milestone 1 did in `main.blood`, `pome.blood` and
+`progress.blood` (Done), and what is left.
+
+### Done: stopping after a printed report is a failure row
+
+The Rust `resolve_input` and `resolve_target` return `Option` after printing diagnostics, and each
+of `check`, `build`, `run`, `test` and `doc` turns `None` into `ExitCode::from(DIAGNOSTIC_FAILURE)`.
+They fail `emela.cli.Reported` instead, the commands propagate it with `?`, and
+`emela.cli.run_command` maps it to the exit status once.
+
+### Done: the status line and the progress are services
+
+The Rust `StatusLine` holds a `Box<dyn Write + Send>` behind `Arc<Mutex<..>>` and a ticker
+`JoinHandle`; `CommandProgress` is shared with the fetcher through an `Arc` and a forwarding
+`Shared` wrapper so that the command can stop it before printing. Here `StatusLine` is a
+`shareable service` whose layers (`Hidden`, `To(width)`) write through `std.sys.Stdio`, its `defer`
+step erases the line when the `provide` ends (the Rust `Drop`), `Progress.Command` is a layer of
+`emela.pome`'s `Progress` over it, and the tests read what was written with
+`std.sys.Stdio.Capture` instead of a hand-written `Buffer`. The ticker is a linear task that must
+be joined (`stop_ticker`), so it cannot outlive the line.
+
+### Done: the network as a bundle
+
+The four layers every fetch needs are the bundle `Network` (with `http.ClientFetch(..)` beside it,
+since a bundle cannot hold a layer that takes arguments).
+
+### Done: unported targets as layers
+
+The Rust `match target` picks `CoreJs`, `Native(CoreC)` or `CoreWasm`. Here the backend is a layer
+chosen by the `provide`: `emela.driver.Backend.Js`, or `Backend.Unported(target)` for the targets of
+milestone 2, so the pipeline code is the same for every target.
+
+### Left: a refined exit status
+
+`u8` is used for the command's status and the program's status truncated to 8 bits alike. A type
+`ExitStatus` with named constants (`DIAGNOSTIC_FAILURE`, clap's 2) would keep a program's status
+from being confused with the CLI's own.
+
+### Left: the ticker scope as one helper
+
+`pome` and `dependencies` each write `scope { fork { tick_until(wake) } .. stop_ticker(..) }`
+around their work, because a closure that uses non-`shareable` services cannot be called inside a
+`scope` (see `friction/cli.md`). If Blood allowed the body of a `scope` to be a closure parameter
+that never crosses to a worker, `with_ticker(work)` would hold it in one place.

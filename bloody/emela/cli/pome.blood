@@ -9,7 +9,7 @@ namespace emela.cli
 pub fn pome(command: PomeCommand) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     let width = status_width()
     let result: Result<Done, emela.pome.project.PomeError> = match width {
-        .Some(w) => provide { StatusLine.To(w), Progress.Command, http.DnsLookup, http.ClientFetch(emela.pome.net.client_config()), emela.pome.net.Http } {
+        .Some(w) => provide { StatusLine.To(w), http.ClientFetch(emela.pome.net.client_config()), Network } {
             let wake = std.sync.WaitFlag.new()
             let got: Result<Done, emela.pome.project.PomeError> = scope {
                 let ticker = fork { tick_until(wake) }
@@ -20,7 +20,7 @@ pub fn pome(command: PomeCommand) -> u8 needs { std.sys.Host, std.tasks.Tasks } 
             std.sync.WaitFlag.close(move wake)
             got
         }
-        .None => provide { StatusLine.Hidden, Progress.Command, http.DnsLookup, http.ClientFetch(emela.pome.net.client_config()), emela.pome.net.Http } {
+        .None => provide { StatusLine.Hidden, http.ClientFetch(emela.pome.net.client_config()), Network } {
             try pome_run(command)
         }
     }
@@ -47,6 +47,13 @@ pub fn pome(command: PomeCommand) -> u8 needs { std.sys.Host, std.tasks.Tasks } 
     }
     0
 }
+
+/// What the dependency commands and the build fetch with: the progress of
+/// [[emela.cli.Progress.Command]] and the network transport of `emela.pome.net` over Blood's HTTP
+/// client (the Rust `Fetcher::new(config, Http::new()).with_progress(..)`). Provided beside a
+/// [[emela.cli.StatusLine]] layer and `http.ClientFetch(emela.pome.net.client_config())`: a
+/// bundle cannot hold a layer that takes arguments.
+pub bundle Network = { Progress.Command, http.DnsLookup, emela.pome.net.Http }
 
 /// What a command found, printed after its progress is erased.
 priv enum Done {
@@ -126,7 +133,7 @@ priv fn home() -> Option<str> needs { std.sys.Env } {
 pub fn dependencies(base: str, tests: bool) -> emela.driver.Dependencies needs { emela.driver.FileSystem, std.sys.Host, std.tasks.Tasks } fails { emela.pome.project.PomeError } {
     let fetcher = emela.pome.fetch.Fetcher.new(pome_config()?)
     let got: Result<emela.driver.Dependencies, emela.pome.project.PomeError> = match status_width() {
-        .Some(w) => provide { StatusLine.To(w), Progress.Command, http.DnsLookup, http.ClientFetch(emela.pome.net.client_config()), emela.pome.net.Http } {
+        .Some(w) => provide { StatusLine.To(w), http.ClientFetch(emela.pome.net.client_config()), Network } {
             let wake = std.sync.WaitFlag.new()
             let got: Result<emela.driver.Dependencies, emela.pome.project.PomeError> = scope {
                 let ticker = fork { tick_until(wake) }
@@ -137,7 +144,7 @@ pub fn dependencies(base: str, tests: bool) -> emela.driver.Dependencies needs {
             std.sync.WaitFlag.close(move wake)
             got
         }
-        .None => provide { StatusLine.Hidden, Progress.Command, http.DnsLookup, http.ClientFetch(emela.pome.net.client_config()), emela.pome.net.Http } {
+        .None => provide { StatusLine.Hidden, http.ClientFetch(emela.pome.net.client_config()), Network } {
             try emela.driver.project_dependencies(base, fetcher, tests)
         }
     }
