@@ -1,0 +1,59 @@
+/// The port against the Rust formatter on inputs from across the repository.
+///
+/// `testdata/oracle` holds, for each input, what `emela fmt -` of the reference commit printed
+/// (`<name>.out`) or, for an input it refused, the codes of its errors in order (`<name>.codes`).
+/// `<name>` is the input's path in the repository with `__` for `/`; the input is read in place.
+/// `tools/gen_oracle_fixtures.sh` rewrites the fixtures. The fixed set covers the code generator's
+/// and the driver's test programs, the parser's accepted and refused inputs, an editor fixture,
+/// an example and the law tests; every `.emel` file of the repository was compared once by hand
+/// the same way.
+namespace emela.fmt.tests
+
+priv const ORACLE: str = "emela/fmt/testdata/oracle"
+
+test "oracle と同じ出力" {
+    provide { std.sys.Host } {
+        let entries = std.sys.Fs.list(ORACLE) catch {
+            std.sys.IoError { .. } => []
+        }
+        let names: Vec<str> = []
+        for e in entries {
+            names.push(e.name.clone())
+        }
+        names.sort()
+        let compared: u64 = 0
+        for file in names {
+            let formatted = file.ends_with(".out")
+            if !formatted && !file.ends_with(".codes") {
+                continue
+            }
+            let name = if formatted { file[0..file.len() - 4].clone() } else { file[0..file.len() - 6].clone() }
+            let src = read_file("../${name.replace("__", "/")}")
+            let want = read_file("$ORACLE/$file")
+            match (try emela.fmt.format(src)) {
+                .Ok(out) => {
+                    if formatted {
+                        std.r#test.assert_eq_str(name, out, want)
+                        std.r#test.assert_eq_str("$name is not idempotent", format_ok(name, out, 100), out)
+                    } else {
+                        std.r#test.fail_msg("$name was formatted; the oracle refused it with $want")
+                    }
+                }
+                .Err(.Syntax(diagnostics)) => {
+                    let codes = ""
+                    for d in diagnostics {
+                        codes.push("${d.code}\n")
+                    }
+                    if formatted {
+                        std.r#test.fail_msg("$name was refused with $codes; the oracle formatted it")
+                    } else {
+                        std.r#test.assert_eq_str(name, codes, want)
+                    }
+                }
+                .Err(e) => std.r#test.fail_msg("$name: $e"),
+            }
+            compared += 1
+        }
+        assert compared >= 30
+    }
+}

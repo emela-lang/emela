@@ -1,0 +1,219 @@
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause, CauseKind, Fail, Die}
+import Std.Clock.{Clock, TestClock}
+import Std.Instant.{Instant}
+import Std.State.{State}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+error Boom
+
+error NotFound(id: Int) derive Show
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+## Resumes in place: the suspension point never really suspends.
+handler Ticks: Tick {
+  suspend fn tick(resume) { resume(()) }
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Res(label: String): Name {
+  init {
+    print("init res")
+    Self(label: "res")
+  }
+  fn name() { self.label }
+  release { print("release #{self.label}") }
+}
+
+handler BadRes: Name {
+  init { Self }
+  fn name() { "bad" }
+  release { panic("release failed") }
+}
+
+type Point(x: Int, y: Float)
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn zero(n: Int) -> Int { n / (n - n) }
+
+fn kind_name(k: CauseKind) -> String {
+  k match {
+    Fail -> "Fail"
+    Die  -> "Die"
+  }
+}
+
+fn show[A, E](e: Exit[A, E]) -> String {
+  e match {
+    Success(_) -> "Success"
+    Failure(c) -> "#{kind_name(Cause.kind(c))} #{Cause.to_string(c)}"
+  }
+}
+
+fn nap(ms: Int) -> () uses { Clock } {
+  (use Clock).sleep(ms)
+  print("slept #{ms}")
+}
+
+fn main() -> () uses { Async } {
+  # In place: values of every representation, an error, a defect.
+  dbg(Exit.attempt(|| 1 + 1))
+  dbg(Exit.attempt(|| "s"))
+  dbg(Exit.attempt(|| 1.5))
+  dbg(Exit.attempt(|| True))
+  dbg(Exit.attempt(|| ()))
+  dbg(Exit.attempt(|| Point(x: 1, y: 2.0)))
+  dbg(Exit.attempt(|| [1, 2]))
+  dbg(Exit.attempt(|| boom()))
+  print(show(Exit.attempt(|| boom())))
+  print(show(Exit.attempt(|| fail NotFound(id: 3))))
+  print(show(Exit.attempt(|| panic("bad"))))
+  print(show(Exit.attempt(|| zero(7))))
+  dbg(
+    Cause.kind(
+      Exit.attempt(|| boom()) match {
+        Success(_) -> panic("no")
+        Failure(c) -> c
+      },
+    ),
+  )
+  # The releases run before attempt returns, from the inside.
+  print(
+    show(
+      Exit.attempt(|| {
+        with Res {
+          print("body #{(use Name).name()}")
+          panic("inside")
+        }
+      }),
+    ),
+  )
+  print(
+    show(
+      Exit.attempt(|| {
+        with Res {
+          with BadRes { boom() }
+        }
+      }),
+    ),
+  )
+  print(
+    show(
+      Exit.attempt(|| {
+        with BadRes { panic("first") }
+      }),
+    ),
+  )
+  # Nested.
+  print(
+    show(
+      Exit.attempt(|| {
+        inner = Exit.attempt(|| panic("inner"))
+        print("inner #{show(inner)}")
+        boom()
+      }),
+    ),
+  )
+  # Raising a cause again.
+  raised = Exit.attempt(|| boom()) match {
+    Success(v) -> v
+    Failure(c) -> Cause.raise(c)
+  } escape { Boom -> -1 }
+  print("raised #{raised}")
+  again = Exit.attempt(|| {
+    Exit.attempt(|| panic("twice")) match {
+      Success(v) -> v
+      Failure(c) -> Cause.raise(c)
+    }
+  })
+  print("again #{show(again)}")
+  found = Exit.attempt(|| fail NotFound(id: 9)) match {
+    Success(_) -> 0
+    Failure(c) -> Cause.raise(c)
+  } escape { NotFound(id) -> id }
+  print("found #{found}")
+  # Suspension points inside: in place, and a real suspension (TestClock waits for the stall).
+  with Ticks {
+    print(
+      show(
+        Exit.attempt(|| {
+          (use Tick).tick()
+          boom()
+        }),
+      ),
+    )
+  }
+  start = Instant.from_unix_milliseconds(Int64.from_int(0))
+  _ = State.run(start, || {
+    with TestClock {
+      dbg(
+        Exit.attempt(|| {
+          nap(10)
+          42
+        }),
+      )
+      dbg(
+        Exit.attempt(|| {
+          nap(10)
+          "after"
+        }),
+      )
+      print(
+        show(
+          Exit.attempt(|| {
+            nap(10)
+            boom()
+          }),
+        ),
+      )
+      print(
+        show(
+          Exit.attempt(|| {
+            with Res {
+              nap(10)
+              print("woke #{(use Name).name()}")
+              panic("after sleep")
+            }
+          }),
+        ),
+      )
+      print(
+        show(
+          Exit.attempt(|| {
+            with Res {
+              inner = Exit.attempt(|| {
+                nap(5)
+                fail NotFound(id: 4)
+              })
+              print("inner #{show(inner)}")
+              nap(5)
+              with BadRes { 1 }
+            }
+          }),
+        ),
+      )
+      raised2 = Exit.attempt(|| {
+        nap(1)
+        boom()
+      }) match {
+        Success(v) -> v
+        Failure(c) -> {
+          nap(1)
+          Cause.raise(c)
+        }
+      } escape { Boom -> -2 }
+      print("raised #{raised2}")
+    }
+  })
+  print("done")
+}

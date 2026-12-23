@@ -1,0 +1,130 @@
+import Std.Task.{Task}
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+import Std.State.{State}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+error Nope
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+handler Ticks: Tick {
+  suspend fn tick(resume) { resume(()) }
+}
+
+fn spin(n: Int) -> () uses { Tick } {
+  if n == 0 {
+    ()
+  } else {
+    (use Tick).tick()
+    spin(n - 1)
+  }
+}
+
+effect Slow {
+  suspend fn slow(n: Int) -> Int
+}
+
+## An implementation that suspends before it resumes: it runs as another continuation of the
+## caller's fiber, and the caller goes on inside its resume (spec 14.5).
+handler Slowly: Slow {
+  suspend fn slow(n, resume) {
+    spin(n)
+    print("impl before resume #{n}")
+    resume(n * 2)
+    print("impl after resume #{n}")
+  }
+}
+
+effect Wait {
+  suspend fn wait(label: String) -> String
+}
+
+## Keeps the resume to call it later from another fiber.
+handler Parked: Wait {
+  suspend fn wait(label, resume) {
+    print("parked #{label}")
+    (use State[List[fn(String) -> ()]]).update(|rs| [resume, ..rs])
+  }
+}
+
+effect Twice {
+  suspend fn twice() -> Int
+}
+
+handler TwiceResumer: Twice {
+  suspend fn twice(resume) {
+    resume(1)
+    resume(2)
+  }
+}
+
+effect Late {
+  suspend fn late() -> Int fails Nope
+}
+
+handler FailsEarly: Late {
+  suspend fn late(resume) { fail Nope }
+}
+
+fn wake_all(rs: List[fn(String) -> ()], text: String) -> () {
+  rs match {
+    [] -> ()
+    [r, ..rest] -> {
+      r(text)
+      wake_all(rest, text)
+    }
+  }
+}
+
+fn show[A, E](e: Exit[A, E]) -> String {
+  e match {
+    Success(_) -> "Success"
+    Failure(c) -> Cause.to_string(c)
+  }
+}
+
+fn main() -> () uses { Async } {
+  with Ticks, Slowly {
+    with tasks = Task.Group {
+      a = tasks.start(|| {
+        v = (use Slow).slow(1500)
+        print("caller got #{v}")
+        v
+      })
+      b = tasks.start(|| {
+        spin(500)
+        print("other fiber")
+        1
+      })
+      print("joined #{a.join() + b.join()}")
+    }
+  }
+  (_, left) = State.run([], || {
+    with Parked {
+      with tasks = Task.Group {
+        x = tasks.start(|| print("x woke with #{(use Wait).wait("x")}"))
+        y = tasks.start(|| print("y woke with #{(use Wait).wait("y")}"))
+        tasks.start(|| {
+          wake_all((use State[List[fn(String) -> ()]]).get(), "hello")
+          print("woke all")
+        })
+        x.join()
+        y.join()
+      }
+    }
+  })
+  print("parked left #{List.length(left)}")
+  with FailsEarly {
+    r = (use Late).late() escape { Nope -> -1 }
+    print("failed early #{r}")
+  }
+  with TwiceResumer {
+    print(show(Exit.attempt(|| (use Twice).twice())))
+  }
+}
