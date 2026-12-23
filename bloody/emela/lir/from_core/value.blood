@@ -479,9 +479,8 @@ pub fn Lower.lambda(mut l: Lower, params: [emela.core.Local], ty: emela.core.Typ
         }
     }
     l.open()
-    match (try l.expr(body)) {
-        .Ok(v) => l.term(.Return(v.op))
-        .Err(_) => {}
+    if (try l.expr(body)) is .Ok(v) {
+        l.term(.Return(v.op))
     }
     let b = l.close()
     l.fail = saved_fail

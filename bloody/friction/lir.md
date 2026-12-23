@@ -333,3 +333,23 @@ A `match` binding is a copy, not a view of the matched place, so it does not fit
 Rust's `uses.entry(v).or_default()` hands back `&mut Uses`; a Blood function cannot return a `mut`
 view (see `lir.md`). Workaround: `get` returns the entry index from `Map.ensure`, and the caller
 changes the entry with `Map.with_value_mut(i) { u => .. }`.
+
+## refactor: A contract clause may not call `std.text.cmp` or take a closure
+
+```blood
+pub fn sorted(xs: [str]) -> bool {
+    let ok = true
+    for i in 1..xs.len() {
+        if std.text.cmp(xs[i - 1], xs[i]) != .Less { ok = false }
+    }
+    ok
+}
+pub fn n(move xs: Vec<str>) -> Vec<str> ensures { r => sorted(r) } { xs }
+// totality_violation: a definition held to totality returns on some path (at the `ensures`)
+```
+
+The same with `seen.any({ k => k == x })` in the helper instead of `std.text.cmp`. A helper with
+plain loops, early `return`s and index reads over `[u64]` is accepted. The message names the
+function with the contract, not the call that breaks totality. Workaround: none for
+`switch.normalize_cases` (its key order compares strings); the canonical form stays a documented
+postcondition (`refactor/lir.md`).

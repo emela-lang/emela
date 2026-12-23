@@ -51,13 +51,12 @@ pub fn Lower.with_(mut l: Lower, binds: [emela.core.WithBind], body: emela.core.
         if b.release is .Some(release) {
             let handler: Option<emela.lir.Operand> = l.locals.lookup(b.var) ?? .None
             l.open()
-            let ty: Option<emela.core.TypeId> = match (try l.with_(binds[i + 1..], body)) {
-                .Ok(v) => {
-                    let t = v.ty
-                    l.term(.Yield(v.op))
-                    .Some(t)
-                }
-                .Err(_) => .None
+            let ty: Option<emela.core.TypeId> = try {
+                let v = l.with_(binds[i + 1..], body)?
+                l.term(.Yield(v.op))
+                .Some(v.ty)
+            } catch {
+                Div {} => .None
             }
             let protected = l.close()
             // The release cannot fail (spec 8.4), so it has no failure target.

@@ -415,6 +415,8 @@ pub fn run_mid(mut m: emela.lir.Module, optimize: bool) -> Stats {
 pub fn run_mid_observed(mut m: emela.lir.Module, optimize: bool, observe: emela.lir.Module -> ()) -> Stats {
     if !optimize {
         // The closure optimisations run after closure conversion and before the state machines.
+        // An `assert`, not a `requires` as on the passes: `mid_rejects_a_flow_module` expects the
+        // trap kind `AssertionFailed` from this entry.
         assert m.stage == .ClosuresConverted
         observe(m)
         return Stats.default()
@@ -432,7 +434,8 @@ pub fn run_mid_with(mut m: emela.lir.Module, options: Options) -> Stats {
 
 /// [[emela.lir.opt.run_mid_with]], calling `observe` as [[emela.lir.opt.run_mid_observed]] does.
 pub fn run_mid_with_observed(mut m: emela.lir.Module, options: Options, observe: emela.lir.Module -> ()) -> Stats {
-    // The closure optimisations run after closure conversion and before the state machines.
+    // The closure optimisations run after closure conversion and before the state machines (an
+    // `assert` for the trap kind `mid_rejects_a_flow_module` expects, see `run_mid_observed`).
     assert m.stage == .ClosuresConverted
     observe(m)
     let stats = Stats.default()
@@ -479,10 +482,8 @@ pub fn run_mid_with_observed(mut m: emela.lir.Module, options: Options, observe:
 /// This is [[emela.lir.opt.run_heap_with]] with `Options.default` (the `rc` cleanup with the
 /// local-base borrow elision, DCE and switch normalisation on; drop specialisation and reuse are
 /// opt-in).
-pub fn run_heap(mut m: emela.lir.Module, optimize: bool) -> Stats {
+pub fn run_heap(mut m: emela.lir.Module, optimize: bool) -> Stats requires m.stage == .RefCounted {
     if !optimize {
-        // The Heap IR optimisations run after reference counting.
-        assert m.stage == .RefCounted
         return Stats.default()
     }
     run_heap_with(mut m, Options.default())
@@ -492,9 +493,7 @@ pub fn run_heap(mut m: emela.lir.Module, optimize: bool) -> Stats {
 ///
 /// The preconditions, postconditions, preserved behaviour and deopt are those of
 /// [[emela.lir.opt.run_heap]]; a pass whose flag is off does not run and leaves its counter zero.
-pub fn run_heap_with(mut m: emela.lir.Module, options: Options) -> Stats {
-    // The Heap IR optimisations run after reference counting.
-    assert m.stage == .RefCounted
+pub fn run_heap_with(mut m: emela.lir.Module, options: Options) -> Stats requires m.stage == .RefCounted {
     let stats = Stats.default()
     if options.rules.rc_cleanup {
         stats.merge(emela.lir.opt.rc.run(mut m, options.rules.rc_borrow))

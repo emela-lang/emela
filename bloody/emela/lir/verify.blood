@@ -348,18 +348,65 @@ priv fn or_void(r: Option<emela.lir.Repr>) -> emela.lir.Repr {
     }
 }
 
+/// A scope opened by [[emela.lir.verify.State.mark]]: the variables defined after it leave scope
+/// at [[emela.lir.verify.State.unscope]]. Linear, so a scope is closed exactly once on every path
+/// out of the step that opened it (the Rust code closes it by hand after the walk).
+priv linear struct ScopeMark {
+    /// The length of `State.scope` when the scope was opened.
+    at: u64
+}
+
+/// An enclosing construct entered with [[emela.lir.verify.State.enter]]. Linear, so every
+/// `enter` is matched by one [[emela.lir.verify.State.leave]].
+priv linear struct Entered {}
+
+/// A function or closure body entered with [[emela.lir.verify.State.enter_body]]: its frame, its
+/// `Encl.Frame` and the scope of its parameters, all left by [[emela.lir.verify.State.leave_body]].
+priv linear struct Body {
+    entered: Entered
+    scope: ScopeMark
+}
+
+/// Opens a scope: the variables defined from here on until the mark is given back.
+priv fn State.mark(c: State) -> ScopeMark {
+    ScopeMark { at: c.scope.len() }
+}
+
 /// Takes the variables defined since `mark` out of scope.
-priv fn State.unscope(mut c: State, mark: u64) {
-    for i in mark..c.scope.len() {
+priv fn State.unscope(mut c: State, move mark: ScopeMark) {
+    let ScopeMark { at } = mark
+    for i in at..c.scope.len() {
         let v = c.scope[i]
         c.in_scope[v.index()] = false
     }
-    c.scope.truncate(mark)
+    c.scope.truncate(at)
+}
+
+/// Enters an enclosing construct; it encloses what is checked until it is left.
+priv fn State.enter(mut c: State, move e: Encl) -> Entered {
+    c.enclosing.push(e)
+    Entered {}
 }
 
 /// Leaves the innermost enclosing construct.
-priv fn State.leave(mut c: State) {
+priv fn State.leave(mut c: State, move e: Entered) {
+    let Entered {} = e
     let _ = c.enclosing.try_pop()
+}
+
+/// Enters a function or closure body with its frame, and opens the scope of its parameters.
+priv fn State.enter_body(mut c: State, move frame: Frame) -> Body {
+    c.frames.push(frame)
+    let entered = c.enter(.Frame)
+    Body { entered, scope: c.mark() }
+}
+
+/// Leaves the body entered last: its parameters' scope, its `Encl.Frame` and its frame.
+priv fn State.leave_body(mut c: State, move body: Body) {
+    let Body { entered, scope } = body
+    c.unscope(move scope)
+    c.leave(move entered)
+    let _ = c.frames.try_pop()
 }
 
 /// The return representation of the innermost body.
@@ -417,14 +464,14 @@ priv fn Checker.function(x: Checker, mut c: State) {
     } else if f.external.is_none() && f.body.is_none() {
         x.error(mut c, .MissingBody, "no body")
     }
-    c.frames.push(Frame { captures: Set.new(), ret: emela.lir.repr_of(x.m.core, f.ret), fails: f.fails })
-    c.enclosing.push(.Frame)
+    let frame = c.enter_body(Frame { captures: Set.new(), ret: emela.lir.repr_of(x.m.core, f.ret), fails: f.fails })
     for p in f.params {
         x.define(mut c, p)
     }
     if f.body is .Some(body) {
         x.seq(mut c, body, .Body)
     }
+    c.leave_body(move frame)
 }
 
 // Variables.
@@ -521,7 +568,7 @@ priv fn Checker.seq(x: Checker, mut c: State, id: emela.lir.SeqId, to: YieldTo) 
     }
     c.seq_used[id.index()] = true
     let seq = x.f.seqs[id.index()]
-    let mark = c.scope.len()
+    let mark = c.mark()
     for s in seq.stmts {
         if c.stmt_used[s.index()] {
             x.error(mut c, .SharedNode, "statement ${s.raw} appears twice")
@@ -535,7 +582,7 @@ priv fn Checker.seq(x: Checker, mut c: State, id: emela.lir.SeqId, to: YieldTo) 
         }
     }
     x.term(mut c, seq.term, to)
-    c.unscope(mark)
+    c.unscope(move mark)
 }
 
 priv fn Checker.stmt(x: Checker, mut c: State, s: emela.lir.Stmt) {
@@ -578,7 +625,7 @@ priv fn Checker.stmt(x: Checker, mut c: State, s: emela.lir.Stmt) {
             }
             x.args(mut c, inits, expected, "loop initial values")
             let to = YieldTo.Stmt(x.dst_repr(dst))
-            let mark = c.scope.len()
+            let mark = c.mark()
             for v in vars {
                 x.define(mut c, v)
             }
@@ -586,10 +633,10 @@ priv fn Checker.stmt(x: Checker, mut c: State, s: emela.lir.Stmt) {
             for v in vars {
                 reprs.push(x.repr(v))
             }
-            c.enclosing.push(.Loop(reprs))
+            let loop_ = c.enter(.Loop(reprs))
             x.seq(mut c, body, to)
-            c.leave()
-            c.unscope(mark)
+            c.leave(move loop_)
+            c.unscope(move mark)
         }
         .Block { dst, label, body } => {
             if c.label_used[label.index()] {
@@ -597,9 +644,9 @@ priv fn Checker.stmt(x: Checker, mut c: State, s: emela.lir.Stmt) {
             }
             c.label_used[label.index()] = true
             let r = x.dst_repr(dst)
-            c.enclosing.push(.Label(label, r))
+            let block = c.enter(.Label(label, r))
             x.seq(mut c, body, .Stmt(r))
-            c.leave()
+            c.leave(move block)
         }
         .Dup(v) | .Drop(v) => {
             x.stage_at_least(mut c, .RefCounted, "dup and drop")
@@ -608,12 +655,12 @@ priv fn Checker.stmt(x: Checker, mut c: State, s: emela.lir.Stmt) {
         }
         .Protect { dst, body, cleanup } => {
             x.stage_at_most(mut c, .ClosuresConverted, "protect")
-            c.enclosing.push(.Protect)
+            let protect = c.enter(.Protect)
             x.seq(mut c, body, .Stmt(x.dst_repr(dst)))
-            c.leave()
-            c.enclosing.push(.Cleanup)
+            c.leave(move protect)
+            let in_cleanup = c.enter(.Cleanup)
             x.seq(mut c, cleanup, .Stmt(.Void))
-            c.leave()
+            c.leave(move in_cleanup)
         }
     }
 }
@@ -805,10 +852,10 @@ priv fn Checker.on_fail(x: Checker, mut c: State, on_fail: Option<emela.lir.OnFa
             if x.repr(error) != .Ref {
                 x.error(mut c, .ReprMismatch, "failure landing: ${x.name(error)} is not ref")
             }
-            let mark = c.scope.len()
+            let mark = c.mark()
             x.define(mut c, error)
             x.seq(mut c, body, .Landing)
-            c.unscope(mark)
+            c.unscope(move mark)
         }
         .Some(.Break(l)) => {
             if x.label_target(mut c, l, "failure edge") is .Some(r) {
@@ -1086,16 +1133,12 @@ priv fn Checker.value(x: Checker, mut c: State, v: emela.lir.Value, dst: Option<
             for cap in cl.captures {
                 let _ = captures.insert(cap)
             }
-            c.frames.push(Frame { captures, ret: emela.lir.repr_of(core, ft.ret), fails: ft.fails })
-            c.enclosing.push(.Frame)
-            let mark = c.scope.len()
+            let body = c.enter_body(Frame { captures, ret: emela.lir.repr_of(core, ft.ret), fails: ft.fails })
             for p in cl.params {
                 x.define(mut c, p)
             }
             x.seq(mut c, cl.body, .Body)
-            c.unscope(mark)
-            c.leave()
-            let _ = c.frames.try_pop()
+            c.leave_body(move body)
             .Exactly(.Ref)
         }
         .EvLookup { ev, .. } => {

@@ -38,9 +38,7 @@ namespace emela.lir.heap.defects
 /// Makes defects and cleanups explicit in every function, and sets `Function.defects` on every
 /// function. The module must be at `Stage.ClosuresConverted`; it is at `Stage.DefectsExplicit`
 /// afterwards.
-pub fn explicit_defects(mut m: emela.lir.Module) {
-    // Explicit defects run after closure conversion.
-    assert m.stage == .ClosuresConverted
+pub fn explicit_defects(mut m: emela.lir.Module) requires m.stage == .ClosuresConverted {
     let flags = analyse(m)
     for i in 0..m.functions.len() {
         m.functions[i].defects = flags[i]
@@ -389,7 +387,10 @@ priv fn Explicit.opt_operand(mut x: Explicit, r: Src, o: Option<emela.lir.Operan
     }
 }
 
-priv fn Explicit.term(mut x: Explicit, r: Src, t: emela.lir.Term, protect_top: bool, mut stmts: Vec<emela.lir.StmtId>) -> emela.lir.Term {
+/// The copy of a terminator, after the cleanups it runs on its way out. `protect_top` says that
+/// the sequence is the body of the innermost `protect`, whose entry is then the top of the stack:
+/// a `yield` from it runs that cleanup.
+priv fn Explicit.term(mut x: Explicit, r: Src, t: emela.lir.Term, protect_top: bool, mut stmts: Vec<emela.lir.StmtId>) -> emela.lir.Term requires !protect_top || !x.stack.is_empty() {
     match t {
         .Yield(v) => {
             let v = x.opt_operand(r, v)

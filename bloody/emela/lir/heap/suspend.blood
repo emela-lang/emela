@@ -38,9 +38,7 @@ namespace emela.lir.heap.suspend
 
 /// Makes every suspending function a state machine. The module must be at
 /// `Stage.DefectsExplicit`; it is at `Stage.StateMachines` afterwards.
-pub fn state_machines(mut m: emela.lir.Module) {
-    // The state machines are made after the defect paths are explicit.
-    assert m.stage == .DefectsExplicit
+pub fn state_machines(mut m: emela.lir.Module) requires m.stage == .DefectsExplicit {
     for i in 0..m.functions.len() {
         let .Some(body) = m.functions[i].body else {
             continue

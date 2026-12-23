@@ -381,9 +381,7 @@ pub fn suspend_saved(f: emela.lir.Function, stmt: emela.lir.Stmt) -> Vec<emela.l
 
 /// Inserts `dup` and `drop` into every function. The module must be at `Stage.StateMachines`; it
 /// is at `Stage.RefCounted` afterwards.
-pub fn insert_rc(mut m: emela.lir.Module) {
-    // Reference counting runs after the state machines are made.
-    assert m.stage == .StateMachines
+pub fn insert_rc(mut m: emela.lir.Module) requires m.stage == .StateMachines {
     for i in 0..m.functions.len() {
         if m.functions[i].body.is_none() {
             continue

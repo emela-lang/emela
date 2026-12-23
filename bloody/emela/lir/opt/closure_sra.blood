@@ -112,9 +112,7 @@ namespace emela.lir.opt.closure_sra
 /// Preconditions: the module is at `Stage.ClosuresConverted` in the pipeline
 /// (`emela.lir.opt.run_mid_with` calls it after `devirt`). The functions are visited in reverse
 /// arena order so that the clones copy bodies this pass has already rewritten.
-pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
-    // Closure scalar replacement runs after closure conversion and before the state machines.
-    assert m.stage == .ClosuresConverted
+pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats requires m.stage == .ClosuresConverted {
     let stats = emela.lir.opt.Stats.default()
     let count = m.functions.len()
     for k in 0..count {
