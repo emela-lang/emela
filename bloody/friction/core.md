@@ -322,3 +322,46 @@ match (v, t) {                      // t: an owned `Type`
 
 `args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
 (`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.
+
+## Group tests-a: `tests/{lower,dump,mono,opt,main}.rs`
+
+What got in the way while porting the integration tests of lowering, the dump, monomorphization
+and the pipeline. Newest last.
+
+### `r#"…"#` ends inside an Emela interpolation
+
+The Emela test programs write `"#{s}@#{t}"`, and `"#` closes a `r#"…"#` literal. Workaround:
+every Emela source is a `r##"…"##` literal (a raw string keeps a leading newline, so the source
+starts on the line of the opener, where the Rust `"\` continuation started it).
+
+### A `for` element of `str.split` is a view
+
+`for part in out.split("\n\n") { mine.push(part) }` is `convention_mismatch` (`push` takes by
+`move`), and `return part` is `view_escapes`. Workaround: `part.clone()` at each push and return.
+
+### `str.find` fails instead of answering `Option`
+
+The Rust `s.find(pat)` is an `Option<usize>`; here it fails `NotFound`. Workaround:
+`s.find(pat) ?? std.u64.MAX` and a sentinel test. There is no `matches(pat).count()` either; a
+`find_from` loop counts.
+
+### A helper's `assert_msg` needs `std.test.Asserts`
+
+`std.test.assert_msg` in a `priv fn` helper of a test file is `service_wiring` until the helper
+says `needs { std.test.Asserts }` (a plain `assert` needs nothing).
+
+### `provide { std.sys.Host, std.sys.Clock }` is refused
+
+```blood
+provide { std.sys.Host, std.sys.Clock } { .. }   // unsupported construct: provide
+```
+
+Workaround: `provide { std.sys.Host }` alone; `std.sys.Clock` has a default layer, so
+`std.time.Timer.start()` works inside it.
+
+### No counterpart of `#[ignore]`, and `conditional_assert` has no allowance
+
+The Rust `mono::measure` is `#[ignore]`d and returns when `EMELA_MONO_BENCH` is unset. `@skip` is
+the only way to keep it out of a run, and the lint refuses a test whose every check sits behind
+the early return (also under `@skip`). Workaround: `@skip("a measurement, run by hand (ignored in
+Rust)")`, and the branch without the variable fails instead of returning.
