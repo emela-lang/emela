@@ -1,0 +1,180 @@
+/// Scanning string bodies (spec 2.4).
+namespace emela.syntax.lexer.string
+
+/// The end of a string body and the diagnostics of its escapes.
+pub struct Scan {
+    pub end: u64
+    pub diagnostics: Vec<emela.syntax.Diagnostic>
+}
+
+/// The end of a multiline string body, the diagnostics of its escapes, and the start of each line
+/// that begins inside the body.
+pub struct MultiScan {
+    pub end: u64
+    pub diagnostics: Vec<emela.syntax.Diagnostic>
+    pub lines: Vec<u64>
+}
+
+/// Scans a string from `start` and returns the end of the body and the escape diagnostics.
+///
+/// Stops before any of the following, without consuming it:
+///
+/// - the closing `"` (`\"` does not stop)
+/// - an interpolation `#{` (`\#{` does not stop; `#` not followed by `{` is an ordinary character)
+/// - a newline `\n` or `\r`
+/// - the end of the input
+///
+/// Accepts the escapes `\" \\ \n \t \r \#` and `\u{...}` (1 to 6 hex digits). Any other escape
+/// gets a diagnostic over `\` and the next character, and scanning continues. A `\` right before
+/// the end of the input or a newline gets a diagnostic over the `\` alone.
+///
+/// Called only when `src[start..]` does not begin with one of the stop characters. `start` is on
+/// a character boundary.
+pub fn scan_string_text(src: str, start: u64) -> Scan {
+    let diagnostics: Vec<emela.syntax.Diagnostic> = []
+    let i = start
+    while i < src.len() {
+        let c = src.byte(i)
+        if c == '"' || c == '\n' || c == '\r' {
+            return Scan { end: i, diagnostics }
+        }
+        if c == '#' && emela.syntax.lexer.starts_at(src, i, "#{") {
+            return Scan { end: i, diagnostics }
+        }
+        if c == '\\' {
+            let .Some(next) = escape(src, i, mut diagnostics) else {
+                return Scan { end: i + 1, diagnostics }
+            }
+            i = next
+            continue
+        }
+        i += emela.syntax.lexer.utf8_len(c)
+    }
+    Scan { end: src.len(), diagnostics }
+}
+
+/// Scans a multiline string body from `start` and returns the end of the body, the escape
+/// diagnostics, and the start of each line that begins inside the body.
+///
+/// Stops before `"""` and an interpolation `#{`. On reaching a line holding only the closing
+/// `"""`, stops at the start of that line (its leading whitespace belongs to the closing token).
+/// Newlines and one or two `"` are part of the body.
+pub fn scan_multiline_text(src: str, start: u64) -> MultiScan {
+    let diagnostics: Vec<emela.syntax.Diagnostic> = []
+    let lines: Vec<u64> = []
+    let i = start
+    while i < src.len() {
+        let c = src.byte(i)
+        if c == '"' && emela.syntax.lexer.starts_at(src, i, "\"\"\"") {
+            break
+        }
+        if c == '#' && emela.syntax.lexer.starts_at(src, i, "#{") {
+            break
+        }
+        if c == '\n' {
+            i += 1
+            lines.push(i)
+            if closing_indent(src, i).is_some() {
+                break
+            }
+            continue
+        }
+        if c == '\\' {
+            // In a multiline string, a `\` before a newline does not end the body.
+            i = escape(src, i, mut diagnostics) ?? i + 1
+            continue
+        }
+        i += emela.syntax.lexer.utf8_len(c)
+    }
+    MultiScan { end: i, diagnostics, lines }
+}
+
+/// If `src[i..]` is a line of only whitespace and `"""`, returns the width of the whitespace.
+pub fn closing_indent(src: str, i: u64) -> Option<u64> {
+    let j = i
+    while j < src.len() && (src.byte(j) == ' ' || src.byte(j) == '\t') {
+        j += 1
+    }
+    if emela.syntax.lexer.starts_at(src, j, "\"\"\"") {
+        return .Some(j - i)
+    }
+    .None
+}
+
+/// Reads one escape starting at the `\` at `src[i]` and returns the next position. If nothing
+/// follows `\`, reports a diagnostic and returns `.None` (the caller keeps the `\` in the body and
+/// stops).
+priv fn escape(src: str, i: u64, mut diagnostics: Vec<emela.syntax.Diagnostic>) -> Option<u64> {
+    if i + 1 >= src.len() || src.byte(i + 1) == '\n' || src.byte(i + 1) == '\r' {
+        diagnostics.push(error(i, i + 1, .MissingEscapedCharacter, "missing character after `\\`"))
+        return .None
+    }
+    let next = src.byte(i + 1)
+    if next == '"' || next == '\\' || next == 'n' || next == 't' || next == 'r' || next == '#' {
+        return .Some(i + 2)
+    }
+    if next == 'u' {
+        return .Some(unicode_escape(src, i, mut diagnostics))
+    }
+    let other = std.text.decode_char(src, i + 1)
+    let end = i + 1 + other.len
+    let shown = rsfmt.char_escape_debug(other.c)
+    diagnostics.push(error(i, end, .UnknownEscape, "unknown escape sequence `\\$shown`"))
+    .Some(end)
+}
+
+/// Reports E1008 if the escape is malformed or its value is a surrogate or above 10FFFF.
+priv fn unicode_escape(src: str, i: u64, mut diagnostics: Vec<emela.syntax.Diagnostic>) -> u64 {
+    let after_u = i + 2
+    if !emela.syntax.lexer.starts_at(src, after_u, "{") {
+        diagnostics.push(error(i, after_u, .InvalidUnicodeEscape, "expected `{` after `\\u`"))
+        return after_u
+    }
+    let digits_start = after_u + 1
+    let digits_end = digits_start
+    while digits_end < src.len() && is_hex(src.byte(digits_end)) {
+        digits_end += 1
+    }
+    if !emela.syntax.lexer.starts_at(src, digits_end, "}") {
+        diagnostics.push(error(i, digits_end, .InvalidUnicodeEscape, "unterminated unicode escape: expected `}`"))
+        return digits_end
+    }
+    let end = digits_end + 1
+    let digits: str = src[digits_start..digits_end]
+    let digits_len = digits_end - digits_start
+    if digits_len < 1 || digits_len > 6 {
+        diagnostics.push(error(i, end, .InvalidUnicodeEscape, "a unicode escape needs 1 to 6 hex digits"))
+        return end
+    }
+    let value: u32 = 0
+    for k in 0..digits.len() {
+        value = value * 16 + hex_value(digits.byte(k))
+    }
+    if value >= 0xD800 && value <= 0xDFFF {
+        diagnostics.push(error(i, end, .InvalidUnicodeEscape, "`\\u{$digits}` is a surrogate, not a Unicode scalar value"))
+        return end
+    }
+    if value > 0x10FFFF {
+        diagnostics.push(error(i, end, .InvalidUnicodeEscape, "`\\u{$digits}` is out of range: the maximum is `\\u{10FFFF}`"))
+        return end
+    }
+    end
+}
+
+priv fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+priv fn hex_value(c: u8) -> u32 {
+    if c >= '0' && c <= '9' {
+        return (c - '0').to_u32()
+    }
+    if c >= 'a' && c <= 'f' {
+        return (c - 'a').to_u32() + 10
+    }
+    (c - 'A').to_u32() + 10
+}
+
+priv fn error(start: u64, end: u64, code: emela.syntax.DiagnosticCode, message: str) -> emela.syntax.Diagnostic {
+    emela.syntax.Diagnostic.new(emela.syntax.lexer.range(start, end), code, message)
+}

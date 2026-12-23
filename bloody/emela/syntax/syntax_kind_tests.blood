@@ -1,0 +1,49 @@
+namespace emela.syntax
+
+priv fn token_kinds() -> Vec<SyntaxKind> {
+    let out: Vec<SyntaxKind> = []
+    for raw in 0..SyntaxKind.Eof.to_raw() + 1 {
+        out.push(SyntaxKind.from_raw(raw))
+    }
+    out
+}
+
+test "すべてのトークンに固有の名前がある" {
+    for kind in token_kinds() {
+        assert kind.describe() != "syntax node"
+    }
+    assert SyntaxKind.Root.describe() == "syntax node"
+}
+
+/// Every punctuation token and reserved word is named by its own text in backquotes. The text
+/// comes from the lexer, not from the table under test.
+test "記号と予約語は書いたとおりの綴りで呼ぶ" {
+    let src = "fn type enum error const trait impl effect handler layer import pub opaque suspend if else match where fail escape use with assert loop self Self as _ ( ) [ ] { } , . .. : = -> | |> + - * / % ! ? == != < <= <- > >= && || @ \"#{x}\"\n\"\"\"\nt\n\"\"\"\n"
+    let seen: Set<SyntaxKind> = Set.new()
+    for token in lex(src).tokens {
+        let described = token.kind.describe()
+        if !described.starts_with("`") {
+            continue
+        }
+        let text = src[token.range.start.to_u64()..token.range.end.to_u64()]
+        std.r#test.assert_eq(token.kind.name(), described, "`$text`")
+        seen.insert(token.kind)
+    }
+    let backquoted: Set<SyntaxKind> = Set.new()
+    for k in token_kinds() {
+        if k.describe().starts_with("`") {
+            backquoted.insert(k)
+        }
+    }
+    assert seen.len() == backquoted.len()
+    for k in backquoted.items_view() {
+        assert seen.contains(k)
+    }
+}
+
+test "raw kinds round-trip" {
+    for raw in 0..SYNTAX_KIND_COUNT {
+        assert SyntaxKind.from_raw(raw).to_raw() == raw
+    }
+    assert SyntaxKind.Error.to_raw() + 1 == SYNTAX_KIND_COUNT
+}

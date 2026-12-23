@@ -1,0 +1,80 @@
+/// Classifying names and reserved words (spec 2.3, 3.1–3.3).
+namespace emela.syntax.lexer.name
+
+/// Classifies a word cut as `[A-Za-z_][A-Za-z0-9_]*`.
+///
+/// Reserved words are looked up with `keyword`. The contextual words of spec 3.2 and the words of
+/// spec 3.4 come back as ordinary names. Returns `.None` if no class matches; the caller reports
+/// the diagnostic.
+pub fn classify_name(word: str) -> Option<emela.syntax.SyntaxKind> {
+    if keyword(word) is .Some(kind) {
+        return .Some(kind)
+    }
+    if word == "_" {
+        return .Some(.Underscore)
+    }
+    if word.is_empty() {
+        return .None
+    }
+    let first = word.byte(0)
+    let upper_name = true
+    let type_name = true
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        let upper = b >= 'A' && b <= 'Z'
+        let lower = b >= 'a' && b <= 'z'
+        let digit = b >= '0' && b <= '9'
+        if !(upper || digit || b == '_') {
+            upper_name = false
+        }
+        if !(upper || lower || digit) {
+            type_name = false
+        }
+    }
+    if (first >= 'a' && first <= 'z') || first == '_' {
+        return .Some(.LowerName)
+    }
+    if first >= 'A' && first <= 'Z' && upper_name {
+        return .Some(.UpperName)
+    }
+    if first >= 'A' && first <= 'Z' && type_name {
+        return .Some(.TypeName)
+    }
+    .None
+}
+
+/// Reserved words (spec 3.1) and words reserved for the future (spec 3.3).
+priv fn keyword(word: str) -> Option<emela.syntax.SyntaxKind> {
+    let kind: emela.syntax.SyntaxKind = match word {
+        "fn" => .FnKw
+        "type" => .TypeKw
+        "enum" => .EnumKw
+        "error" => .ErrorKw
+        "const" => .ConstKw
+        "trait" => .TraitKw
+        "impl" => .ImplKw
+        "effect" => .EffectKw
+        "handler" => .HandlerKw
+        "layer" => .LayerKw
+        "import" => .ImportKw
+        "pub" => .PubKw
+        "opaque" => .OpaqueKw
+        "suspend" => .SuspendKw
+        "if" => .IfKw
+        "else" => .ElseKw
+        "match" => .MatchKw
+        "where" => .WhereKw
+        "fail" => .FailKw
+        "escape" => .EscapeKw
+        "use" => .UseKw
+        "with" => .WithKw
+        "assert" => .AssertKw
+        "loop" => .LoopKw
+        "self" => .SelfKw
+        "Self" => .SelfTypeKw
+        "as" => .AsKw
+        "var" | "return" | "while" | "let" | "mut" | "in" | "do" | "try" | "catch" | "throw" | "async" | "yield" | "defer" | "macro" | "mod" => .ReservedKw
+        _ => return .None
+    }
+    .Some(kind)
+}

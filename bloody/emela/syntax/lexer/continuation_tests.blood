@@ -1,0 +1,203 @@
+namespace emela.syntax.lexer.continuation
+
+/// Only the kinds of the newlines, in order.
+priv fn newlines(src: str) -> Vec<emela.syntax.SyntaxKind> {
+    let out: Vec<emela.syntax.SyntaxKind> = []
+    for t in emela.syntax.lex(src).tokens {
+        if t.kind is .Newline | .NewlineCont {
+            out.push(t.kind)
+        }
+    }
+    out
+}
+
+priv fn kinds(n: u64, k: emela.syntax.SyntaxKind) -> Vec<emela.syntax.SyntaxKind> {
+    let out: Vec<emela.syntax.SyntaxKind> = []
+    for _ in 0..n {
+        out.push(k)
+    }
+    out
+}
+
+test "二項演算子とドットと_escape_で始まる行は続き" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont]
+    assert newlines("a\n|> f") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .NewlineCont]
+    assert newlines("a\n  + b\n  * c") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .NewlineCont)
+    assert newlines("a\n&& b\n== d") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont]
+    assert newlines("users\n  .find(id)") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .Newline]
+    assert newlines("load(id)\nescape {\n}") == want
+}
+
+test "後置の_match_で始まる行は続き" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .NewlineCont, .Newline]
+    assert newlines("xs\n  |> f\n  match {\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .NewlineCont, .Newline]
+    assert newlines("a\n# c\nmatch {\n}") == want
+    // Prefix `match` (E1401) starts a new statement so the parser can report it.
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .Newline]
+    assert newlines("a\nmatch x {\n}") == want
+}
+
+test "マイナスと括弧で始まる行は新しい文" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("a\n-b") == want
+    // An operator at the end of a line does not continue the expression.
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("a = 10 -\n  1") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("a = 10 +\n  1") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("foo\n(bar)") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("foo\n[bar]") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("a\nb") == want
+}
+
+test "縦棒と二本の縦棒で始まる行は新しい文" {
+    // `||` at the start of a line starts an anonymous function, not the logical or.
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("x = a\n|| b") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(3, .Newline)
+    assert newlines("{\n  m\n  || m\n}") == want
+    // `|` outside the error set of a fails clause starts an anonymous function.
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(3, .Newline)
+    assert newlines("{\n  a\n  |x| x\n}") == want
+    // Inside parentheses, a line break continues by rule 2.
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(3, .NewlineCont)
+    assert newlines("(\n  a\n  || b\n)") == want
+}
+
+test "丸括弧と角括弧の中は続き" {
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(3, .NewlineCont)
+    assert newlines("f(\n  a,\n  b,\n)") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .NewlineCont)
+    assert newlines("[\n1\n]") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .NewlineCont)
+    assert newlines("\"#{\nx\n}\"") == want
+}
+
+test "波括弧の中は区切り" {
+    // If the innermost bracket is `{`, newlines separate statements even inside parentheses
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(3, .Newline)
+    assert newlines("f(|x| {\na\nb\n})") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .NewlineCont, .Newline]
+    assert newlines("{\na\n|> f\n}") == want
+}
+
+test "空白とコメントと空行は飛ばして次のトークンを見る" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont]
+    assert newlines("a  # c\n  |> f") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .NewlineCont)
+    assert newlines("a\n  # c\n  |> f") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .NewlineCont)
+    assert newlines("a\n\n|> f") == want
+}
+
+test "閉じ波括弧の後の_else_は続き" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .Newline, .NewlineCont, .Newline, .Newline]
+    assert newlines("if ok {\na\n}\nelse {\nb\n}") == want
+}
+
+test "行頭の矢印は続き" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont]
+    assert newlines("fn load(id: Int)\n  -> User") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .NewlineCont, .Newline]
+    assert newlines("x match {\n  A\n    -> 1\n}") == want
+}
+
+test "fails_節の_error_set_で終わる行の次の縦棒は続き" {
+    // Rule 5 of spec 2.5.
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont]
+    assert newlines("fn load(id: Int) -> User fails NotFound\n  | DbError") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .NewlineCont, .Newline]
+    assert newlines("fn f() -> A fails B | Http.Error\n  | C\n  | D {\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .NewlineCont, .NewlineCont, .Newline]
+    assert newlines("effect E {\n  fn get() -> Int\n    fails A\n    | B\n}") == want
+    // The `fails` is on an earlier line that rule 4 continued.
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .NewlineCont]
+    assert newlines("fn f() -> A\n  fails B\n  | C") == want
+    // A set type parameter, comment lines in between, and a binding's type annotation.
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .NewlineCont)
+    assert newlines("fn f() -> A fails E # c\n  # d\n  | B") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .NewlineCont, .Newline]
+    assert newlines("fn f() {\n  g: fn() -> A fails B\n    | C = h\n}") == want
+}
+
+test "それ以外の縦棒は新しい文" {
+    // Not inside the error set of a fails clause: a `|` starts an anonymous function.
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("a\n| b") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .Newline, .Newline]
+    assert newlines("effect E {\n  fn get() -> Int\n}\n|x| x") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("x = A\n|y| y") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("fn f() -> A fails {}\n  | B") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("fn f() -> A fails B uses { C }\n  | D") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .Newline]
+    assert newlines("fn f() -> A fails B {\n  | C\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("fails = A\n| b") == want
+    // A lower name other than `fails` before a type name does not open an error set.
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("type T(x: Int) derive Eq\n|y| y") == want
+}
+
+test "fails_と_uses_の後に名前か波括弧が続く行は続き" {
+    // Rule 4 of spec 2.5, with the example there.
+    let src = "pub fn get(url: String) -> Response\n  fails InvalidUrl | ConnectionFailed\n  uses { Http } {\n  x\n}"
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .NewlineCont, .Newline, .Newline]
+    assert newlines(src) == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .Newline, .Newline]
+    assert newlines("fn f() -> Int\n  uses Log {\n  1\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont]
+    assert newlines("fn f[R]() -> Int\n  uses R") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .NewlineCont)
+    assert newlines("fn f() -> Int\n  fails {}\n  uses {}") == want
+    // Effect operations and functions without a body.
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .NewlineCont, .Newline, .Newline]
+    assert newlines("effect E {\n  fn get() -> Int\n    fails Boom\n  fn put() -> ()\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .NewlineCont, .Newline]
+    assert newlines("@external(js, \"f\")\nfn f() -> Int\n  uses {}\nfn g() { 1 }") == want
+    // Anywhere, including the type annotation of a binding.
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .NewlineCont, .NewlineCont, .Newline]
+    assert newlines("fn f() {\n  g: fn() -> Int\n    fails Boom\n    uses { Db } = h\n}") == want
+}
+
+test "名前としての_fails_と_uses_で始まる行は新しい文" {
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(5, .Newline)
+    assert newlines("fn f() {\n  a\n  fails = 1\n  uses = 2\n  uses + fails\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(4, .Newline)
+    assert newlines("a\nuses(x)\nuses.y\nfails\nuses") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.NewlineCont, .NewlineCont, .Newline]
+    assert newlines("[\n  a\n]\nuses: Int = 1") == want
+}
+
+test "use_で始まる行は続かない" {
+    // `use` starts an expression; the old clause on its own line is left to the parser
+    // (E1404).
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .Newline, .Newline]
+    assert newlines("fn f() {\n  a\n  use Log\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .Newline, .Newline]
+    assert newlines("fn f() -> Int\n  use Log {\n  1\n}") == want
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline, .Newline, .Newline, .Newline]
+    assert newlines("effect E {\n  fn get() -> Int\n}\nfails\nuse X") == want
+}
+
+test "入力の終わりの改行は区切り" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.Newline]
+    assert newlines("a\n") == want
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(2, .Newline)
+    assert newlines("a\n  # c\n") == want
+}
+
+test "対応の合わない閉じ括弧でも止まらない" {
+    let want: Vec<emela.syntax.SyntaxKind> = kinds(3, .Newline)
+    assert newlines(")\n]\n}\na") == want
+}

@@ -1,0 +1,175 @@
+namespace emela.syntax.lexer
+
+priv fn kinds(src: str) -> Vec<emela.syntax.SyntaxKind> {
+    let out: Vec<emela.syntax.SyntaxKind> = []
+    for t in emela.syntax.lex(src).tokens {
+        out.push(t.kind)
+    }
+    out
+}
+
+/// The code and the range of each diagnostic, in order.
+priv fn diagnostics(lexed: emela.syntax.Lexed) -> Vec<(emela.syntax.DiagnosticCode, u32, u32)> {
+    let out: Vec<(emela.syntax.DiagnosticCode, u32, u32)> = []
+    for d in lexed.diagnostics {
+        out.push((d.code, d.range.start, d.range.end))
+    }
+    out
+}
+
+test "記号は最長一致で切る" {
+    let want: Vec<emela.syntax.SyntaxKind> = [
+        .PipeGt, .Whitespace, .Pipe2, .Whitespace, .Pipe, .Whitespace, .ThinArrow, .Whitespace,
+        .Minus, .Whitespace, .Dot2, .Whitespace, .Dot, .Whitespace, .Eq2, .Whitespace, .Eq,
+        .Whitespace, .Lteq, .Whitespace, .Gteq, .Whitespace, .Neq, .Whitespace, .Amp2, .Whitespace,
+        .At,
+    ]
+    assert kinds("|> || | -> - .. . == = <= >= != && @") == want
+}
+
+test "コメントは行末までで改行を含まない" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.Comment, .Newline, .DocComment, .Newline]
+    assert kinds("# a\n## b\r\n") == want
+}
+
+test "認識できない文字は診断を出して続ける" {
+    let lexed = emela.syntax.lex("( & ü )")
+    assert lexed.tokens[lexed.tokens.len() - 1].kind == .RParen
+    let want: Vec<(emela.syntax.DiagnosticCode, u32, u32)> = [(.UnrecognizedCharacter, 2, 3), (.UnrecognizedCharacter, 4, 6)]
+    assert diagnostics(lexed) == want
+}
+
+test "数値" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.Int, .Whitespace, .Int, .Whitespace, .Float, .Whitespace, .Float, .Whitespace, .Float]
+    assert kinds("42 1_000_000 3.14 1.0e9 2.5E-3") == want
+}
+
+test "範囲の点2つは浮動小数点にしない" {
+    let a: Vec<emela.syntax.SyntaxKind> = [.Int, .Dot2, .Int]
+    assert kinds("1..2") == a
+    let b: Vec<emela.syntax.SyntaxKind> = [.Int, .Dot, .LowerName]
+    assert kinds("1.x") == b
+}
+
+test "数値の直後の英字はかたまりごとエラー" {
+    for src in ["1e9", "1.0e", "3px", "1.0e9x"] {
+        let lexed = emela.syntax.lex(src)
+        let one: Vec<emela.syntax.SyntaxKind> = [.ErrorToken]
+        assert kinds(src) == one
+        let end = src.len().to_u32()
+        let want: Vec<(emela.syntax.DiagnosticCode, u32, u32)> = [(.InvalidNumber, 0, end)]
+        assert diagnostics(lexed) == want
+    }
+    // A missing exponent digit makes everything up to the sign an error.
+    let two: Vec<emela.syntax.SyntaxKind> = [.ErrorToken, .Plus]
+    assert kinds("1.0e+") == two
+}
+
+test "十六進と二進の整数" {
+    let want: Vec<emela.syntax.SyntaxKind> = [.Int, .Whitespace, .Int, .Whitespace, .Int, .Whitespace, .Int, .Whitespace, .Int]
+    assert kinds("0xFF 0xdead_BEEF 0b1010 0b1111_0000 0x0") == want
+    // A range or field after a binary integer still works.
+    let range: Vec<emela.syntax.SyntaxKind> = [.Int, .Dot2, .Int]
+    assert kinds("0b1..0x2") == range
+}
+
+test "接頭辞の誤りと十六進の小数はかたまりごとエラー" {
+    for src in ["0XFF", "0B1", "0o17", "0x", "0b", "0xFG", "0b102", "0x_1", "0x1.5", "0b1.0"] {
+        let lexed = emela.syntax.lex(src)
+        let one: Vec<emela.syntax.SyntaxKind> = [.ErrorToken]
+        assert kinds(src) == one
+        assert lexed.diagnostics.len() == 1
+        assert lexed.diagnostics[0].code == .InvalidNumber
+    }
+}
+
+test "補間" {
+    let empty: Vec<emela.syntax.SyntaxKind> = [.StringQuote, .StringQuote]
+    assert kinds("\"\"") == empty
+    let x: Vec<emela.syntax.SyntaxKind> = [.StringQuote, .InterpStart, .LowerName, .InterpEnd, .StringQuote]
+    assert kinds("\"#{x}\"") == x
+    let hello: Vec<emela.syntax.SyntaxKind> = [
+        .StringQuote, .StringText, .InterpStart, .LowerName, .Dot, .LowerName, .InterpEnd,
+        .StringText, .StringQuote,
+    ]
+    assert kinds("\"hello #{user.name}!\"") == hello
+}
+
+test "補間の中の括弧と文字列" {
+    let a: Vec<emela.syntax.SyntaxKind> = [
+        .StringQuote, .InterpStart, .LowerName, .LParen, .LBrace, .RBrace, .RParen, .InterpEnd,
+        .StringQuote,
+    ]
+    assert kinds("\"#{f({})}\"") == a
+    let b: Vec<emela.syntax.SyntaxKind> = [
+        .StringQuote, .InterpStart, .StringQuote, .InterpStart, .LowerName, .InterpEnd,
+        .StringQuote, .InterpEnd, .StringQuote,
+    ]
+    assert kinds("\"#{\"#{x}\"}\"") == b
+    let c: Vec<emela.syntax.SyntaxKind> = [.RBrace]
+    assert kinds("}") == c
+}
+
+test "閉じていない文字列" {
+    let lexed = emela.syntax.lex("\"\nx")
+    let a: Vec<emela.syntax.SyntaxKind> = [.StringQuote, .Newline, .LowerName]
+    assert kinds("\"\nx") == a
+    let da: Vec<(emela.syntax.DiagnosticCode, u32, u32)> = [(.UnterminatedString, 0, 1)]
+    assert diagnostics(lexed) == da
+    // Both the string and the interpolation are unclosed, each reported from where it opens to
+    // the end of the input.
+    let lexed2 = emela.syntax.lex("\"#{x")
+    let b: Vec<emela.syntax.SyntaxKind> = [.StringQuote, .InterpStart, .LowerName]
+    assert kinds("\"#{x") == b
+    let db: Vec<(emela.syntax.DiagnosticCode, u32, u32)> = [(.UnterminatedString, 0, 4), (.UnterminatedInterpolation, 1, 4)]
+    assert diagnostics(lexed2) == db
+}
+
+test "複数行文字列の本体は補間とエスケープした引用符を除いて一続き" {
+    let src = "\"\"\"\n  a # b \\\"\"\" c\n  \"\"\""
+    let lexed = emela.syntax.lex(src)
+    let want: Vec<emela.syntax.SyntaxKind> = [.TripleQuote, .StringText, .TripleQuote]
+    assert kinds(src) == want
+    let r = lexed.tokens[1].range
+    assert src[r.start.to_u64()..r.end.to_u64()] == "\n  a # b \\\"\"\" c\n"
+    assert lexed.diagnostics.is_empty()
+}
+
+/// The text of the tokens, joined.
+priv fn joined(src: str, lexed: emela.syntax.Lexed) -> str {
+    let out = ""
+    for t in lexed.tokens {
+        out.push(src[t.range.start.to_u64()..t.range.end.to_u64()])
+    }
+    out
+}
+
+test "連結すると入力に戻る" (seed: u64, mut random: std.Tape) {
+    let src = random.utf8(64)
+    let lexed = emela.syntax.lex(src)
+    assert joined(src, lexed) == src
+}
+
+/// Even with input biased toward multiline strings, interpolations and escapes, the tokens
+/// concatenate back to the input with no gaps.
+test "文字列の部品でも連結すると入力に戻る" (seed: u64, mut random: std.Tape) {
+    let pieces = ["\"\"\"", "\"", "#{", "}", "\\", "u{", "0x", "0b", "\n", "  ", "a", "Z", "0", "_", "9"]
+    let n = random.uint_span(0, 40)
+    let src = ""
+    for _ in 0..n {
+        let k = random.pick(pieces.len() + 26)
+        if k < pieces.len() {
+            src.push(pieces[k])
+        } else {
+            let c: u8 = 'a' + (k - pieces.len()).to_u8()
+            src.push(std.text.from_utf8([c]) ?? "")
+        }
+    }
+    let lexed = emela.syntax.lex(src)
+    let pos: u32 = 0
+    for t in lexed.tokens {
+        assert t.range.start == pos
+        pos = t.range.end
+    }
+    assert pos.to_u64() == src.len()
+}

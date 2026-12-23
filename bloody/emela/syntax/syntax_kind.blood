@@ -1,0 +1,1117 @@
+/// Token and node kinds.
+///
+/// Tokens are transcribed mechanically from spec chapters 2 and 3. Node kinds are added between
+/// `Root` and `Error` as the parser grows.
+///
+/// The variants keep the order of the Rust `SyntaxKind`, and [[emela.syntax.SyntaxKind.to_raw]]
+/// is the Rust discriminant, which is the kind stored in the [[cst.Tree]]. The Rust names
+/// (`LOWER_NAME`) are the variants' names in UpperCamel (`LowerName`); [[emela.syntax.SyntaxKind.name]]
+/// gives the Rust name, which the debug dumps print.
+namespace emela.syntax
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum SyntaxKind {
+    // Trivial tokens (spec 2.1, 2.2)
+    /// Spaces and tabs.
+    Whitespace
+    /// A statement-separating newline (`\n` or `\r\n`).
+    Newline
+    /// A newline that continues the previous line (spec 2.5). The lexer's last pass retags a
+    /// NEWLINE as this.
+    NewlineCont
+    /// `#` to the end of the line.
+    Comment
+    /// `##` to the end of the line. Attaches to the following declaration.
+    DocComment
+    // Literals (spec 2.4)
+    /// `42` `1_000_000`
+    Int
+    /// `3.14` `1.0e9` `2.5E-3`
+    Float
+    // Strings are split into pieces and the parser assembles them.
+    // `"a #{x} b"` is STRING_QUOTE STRING_TEXT INTERP_START LOWER_NAME INTERP_END STRING_TEXT STRING_QUOTE
+    /// The `"` that opens or closes a string.
+    StringQuote
+    /// The `"""` that opens or closes a multiline string. The closing one includes the
+    /// whitespace from the start of its line, which is the indentation stripped from every line.
+    /// `  """`
+    TripleQuote
+    /// The body of a string as written, escapes (`\" \\ \n \t \r \# \u{...}`) included.
+    StringText
+    /// `#{` inside a string.
+    InterpStart
+    /// The `}` that closes an interpolation, kept apart from R_BRACE.
+    InterpEnd
+    // Names (spec 2.3). Contextual words (spec 3.2: fails derive init release)
+    // lex as LOWER_NAME; the parser treats them as keywords by position.
+    /// Starts with a lowercase letter or `_`. `user_id` `find` `_tmp`
+    LowerName
+    /// Starts with an uppercase letter, has only letters and digits, and at least one lowercase
+    /// letter. `User` `Http` `True`
+    TypeName
+    /// Starts with an uppercase letter and has only uppercase letters, digits and `_`.
+    /// `MAX_SIZE` `A` `HTTP`
+    UpperName
+    /// `_`, a pattern that binds nothing.
+    Underscore
+    // Reserved words (spec 3.1)
+    /// `fn`
+    FnKw
+    /// `type`
+    TypeKw
+    /// `enum`
+    EnumKw
+    /// `error`
+    ErrorKw
+    /// `const`
+    ConstKw
+    /// `trait`
+    TraitKw
+    /// `impl`
+    ImplKw
+    /// `effect`
+    EffectKw
+    /// `handler`
+    HandlerKw
+    /// `layer`
+    LayerKw
+    /// `import`
+    ImportKw
+    /// `pub`
+    PubKw
+    /// `opaque`
+    OpaqueKw
+    /// `suspend`
+    SuspendKw
+    /// `if`
+    IfKw
+    /// `else`
+    ElseKw
+    /// `match`
+    MatchKw
+    /// `where`, before the guard of an arm (`[grammar.expr]`)
+    WhereKw
+    /// `fail`
+    FailKw
+    /// `escape`
+    EscapeKw
+    /// `use`
+    UseKw
+    /// `with`
+    WithKw
+    /// `assert`
+    AssertKw
+    /// `loop`
+    LoopKw
+    /// `self`
+    SelfKw
+    /// `Self`
+    SelfTypeKw
+    /// `as`
+    AsKw
+    /// Words reserved for the future (spec 3.3). They have no syntax, so they share one kind.
+    ///
+    /// `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw`
+    /// `async` `yield` `defer` `macro` `mod`
+    ///
+    /// The words of spec 3.3 that are reserved from 0.30 are `LOWER_NAME` until then (W1001).
+    ReservedKw
+    // Punctuation
+    /// `(`
+    LParen
+    /// `)`
+    RParen
+    /// `[`
+    LBrack
+    /// `]`
+    RBrack
+    /// `{`
+    LBrace
+    /// `}`. The `}` that closes an interpolation is INTERP_END instead.
+    RBrace
+    /// `,`
+    Comma
+    /// `.`
+    Dot
+    /// `..`
+    Dot2
+    /// `:`
+    Colon
+    /// `=`
+    Eq
+    /// `->`
+    ThinArrow
+    /// `|`
+    Pipe
+    /// `|>`
+    PipeGt
+    /// `+`
+    Plus
+    /// `-`
+    Minus
+    /// `*`
+    Star
+    /// `/`
+    Slash
+    /// `%`
+    Percent
+    /// `!`
+    Bang
+    /// `?` (postfix, `[grammar.expr]`)
+    Question
+    /// `==`
+    Eq2
+    /// `!=`
+    Neq
+    /// `<`
+    Lt
+    /// `<=`
+    Lteq
+    /// `<-`
+    LeftArrow
+    /// `>`
+    Gt
+    /// `>=`
+    Gteq
+    /// `&&`
+    Amp2
+    /// `||`
+    Pipe2
+    /// `@`
+    At
+    /// A character the lexer did not recognize.
+    ErrorToken
+    /// The end of the input. Used only for parser lookahead; never appears in the tree.
+    Eof
+    // Nodes
+    Root
+    // Declarations (spec 17.3)
+    /// `import Data.Json.{Json, decode}`
+    Import
+    /// `.{Json, decode}`
+    ImportList
+    /// `@external(js, "Math.sin")`
+    Annotation
+    /// `(js, "Math.sin")`
+    AnnotArgList
+    /// `js` `"Math.sin"` `name: "x"`
+    AnnotArg
+    /// `Http.serve`, the argument of `@entry` (spec 17.3 `qualified`)
+    AnnotPath
+    /// `pub fn find(id: Int) -> User fails NotFound uses { Users } { ... }`
+    FnDecl
+    /// `fn onto(to: Int, acc: List[Int]) -> List[Int] { ... }`, a statement of a block
+    /// (`[fn.local]`). Its children are laid out as in FN_DECL.
+    LocalFn
+    /// `type User(id: Int, name: String) derive Eq`
+    TypeDecl
+    /// `error NotFound(id: Int)`
+    ErrorDecl
+    /// `enum Shape { Circle(radius: Float)⏎ Empty }`
+    EnumDecl
+    /// `(id: Int, name: String)`
+    FieldList
+    /// `@json("n") name: String`
+    Field
+    /// `{ Circle(radius: Float), Empty }`
+    VariantList
+    /// `Circle(radius: Float)` `Rect(Float, Float)` `Empty`
+    Variant
+    /// Unnamed fields. `(Float, Float)`
+    TupleFieldList
+    /// `derive Eq, Show`
+    DeriveClause
+    /// `const MAX_RETRY: Int = 3`
+    ConstDecl
+    /// `effect Clock { suspend fn sleep(ms: Int) -> () }`
+    EffectDecl
+    /// An effect operation. `suspend fn sleep(ms: Int) -> ()`
+    OpSig
+    /// The base of a label (an effect declared `of` another). `of Console default`
+    EffectLabel
+    /// A handler member of an effect (`[effect.decl]`).
+    /// `suspend handler Open(path: String): ReadFile fails FileNotFound`
+    ///
+    /// The effect after `:` is a HANDLER_EFFECT, as in a handler declaration.
+    MemberSig
+    /// `handler PostgresUsers(conn: Connection): Users { ... }`
+    ///
+    /// The `:` is a direct child, as in `trait Ord: Eq`, so the formatter puts no space before it.
+    HandlerDecl
+    /// The effect a handler implements, after `:`. `Users`, `State[Int]`
+    HandlerEffect
+    /// `init { ... }`
+    HandlerInit
+    /// `release { ... }`
+    HandlerRelease
+    /// `layer AppLive { EnvConfig⏎ ConsoleLogger }`
+    LayerDecl
+    /// `trait Ord: Eq { ... }`
+    TraitDecl
+    /// `impl User: Show { ... }`
+    ImplDecl
+    /// The type of an impl with its type parameters, before `:`. `User`, `Map[K: Eq, V: Eq]`
+    ImplType
+    /// The `{ ... }` body of an effect, handler, layer, trait or impl.
+    ItemList
+    /// `[A, R: Immediate]`
+    TypeParamList
+    /// `R: Immediate + Show`
+    TypeParam
+    // Types (spec 17.4)
+    /// A type reference. `Http.Client` `User`
+    Path
+    /// A named type with type arguments. `List[Int]`
+    PathType
+    /// `[Int, String]`
+    TypeArgList
+    /// An uppercase name referring to a type parameter. `A`
+    TypeVar
+    /// `Self`
+    SelfType
+    /// `()`
+    UnitType
+    /// `(Int, String)`
+    TupleType
+    /// `(fn(Int) -> String)`
+    ParenType
+    /// `fn(A) -> B fails E uses { R }`
+    FnType
+    /// The type of a capability. `use Db` `use State[Int]`
+    CapType
+    /// The parameters of a function type. `(A, B)`
+    ParamTypeList
+    /// `-> T`
+    RetType
+    /// `fails E`
+    FailsClause
+    /// `{}` `NotFound | DbError` `E`
+    ErrorSet
+    /// `uses { R }`. Also the old clause `uses { R }` (E1404), read as the same node.
+    UsesClause
+    /// `{ Io, Clock }` `Users` `R`
+    EffectSet
+    // Literals (spec 2.4)
+    /// A numeric literal. `42` `3.14`
+    Literal
+    /// `"hello #{name}"`
+    String
+    /// `#{name}`
+    Interp
+    // Patterns (spec 17.6)
+    /// `_`
+    WildcardPat
+    /// Binds a name. `x`
+    IdentPat
+    /// `0` `"abc"`
+    LiteralPat
+    /// `MAX_SIZE`
+    ConstPat
+    /// A variant or record. `Circle(radius:)` `Empty`
+    VariantPat
+    /// `(radius:, ..)`
+    PatArgList
+    /// A named argument. `radius:` `name: n`
+    FieldPat
+    /// `()`
+    UnitPat
+    /// `(a, b)`
+    TuplePat
+    /// `[]` `[x, ..rest]`
+    ListPat
+    /// `..` `..rest`
+    RestPat
+    // Expressions (spec 17.5)
+    /// A lowercase name, uppercase name or `self`. `count` `MAX_SIZE` `self`
+    NameRef
+    /// A reference starting with a type name. `List` `Http.Client`
+    PathExpr
+    /// `_`. Accepted as an expression so that it can be read as the left side of a binding.
+    UnderscoreExpr
+    /// `()`
+    UnitExpr
+    /// `(a + b)`
+    ParenExpr
+    /// `(a, b)`
+    TupleExpr
+    /// `[x, y, ..rest]`
+    ListExpr
+    /// `..rest` `..List.tail(xs)`. A bare `..` is also accepted so that it can be read as the
+    /// left side of a binding.
+    RestExpr
+    /// `f(x, port: 5432)`
+    CallExpr
+    /// `(x, port: 5432)`
+    ArgList
+    /// `port: 5432` `input:`
+    NamedArg
+    /// A trailing `..expr` in an argument list: a partial update of a constructor (spec 5.3).
+    /// `User(name: "b", ..user)`
+    ///
+    /// A bare `..` is also accepted so that it can be read as the left side of a binding.
+    /// `User(name:, ..) = user`
+    ///
+    /// Kept apart from a list's REST_EXPR. Whether the callee is a constructor is not checked by
+    /// the parser.
+    SpreadArg
+    /// `user.name`
+    FieldExpr
+    /// `!valid` `-x`
+    PrefixExpr
+    /// `users.find(id)!`, the divert operator (Experimental `option-error-operators`,
+    /// `[error.escape]`).
+    DivertExpr
+    /// `{ ... }?` `Int.parse(s)?ParseError?`, the rejoin operator (Experimental
+    /// `option-error-operators`, `[error.escape]`). Children: the operand, `?`, and for `?T?`
+    /// the PATH of `T` and the closing `?`.
+    RejoinExpr
+    /// `a + b` `xs |> f`
+    BinExpr
+    /// `use Logger`
+    UseExpr
+    /// `fail NotFound(id:)`
+    FailExpr
+    /// `assert x == 1`
+    AssertExpr
+    /// `{ a = 1⏎ a + 1 }`
+    BlockExpr
+    /// The left side is parsed as an expression and checked as a pattern on the tree.
+    /// `(a, b): (Int, Int) = pair`
+    Binding
+    /// `log <- Logger` `st <- State[Int]` (an effect alias, `[effect.use]`).
+    EffectAlias
+    /// `if c { a } else { b }`
+    IfExpr
+    /// `x match { ... }`
+    ///
+    /// Children: the scrutinee, `match`, MATCH_ARM_LIST. The scrutinee is still the first
+    /// expression child, as in the old prefix form, so nothing after the parser had to change.
+    MatchExpr
+    /// The arms of `match` and `escape`. `{ A -> 1⏎ B -> 2 }`
+    MatchArmList
+    /// `Circle(r) where r > 0.0 -> r`
+    MatchArm
+    /// `where r > 0.0`, or `if r > 0.0` (W1401)
+    MatchGuard
+    /// `with ConsoleLogger, FixedClock { ... }`
+    WithExpr
+    /// An item of `with` that plugs a provider into a label. `AuditLog by HandlerA`
+    WithBy
+    /// A handler with the arguments of its init, as an item of `with` or `layer` or the right
+    /// of `by`. `WorkerKv(binding: "KV")`. Without arguments, the item is a bare PATH.
+    Supply
+    /// An item of `with` bound to a name (`[effect.with]`). `src = Files.Open("in.txt")`
+    WithBind
+    /// A handler member of a capability as an item of `with` (`[effect.with]`), before the
+    /// arguments. `fs.Open`
+    CapMember
+    /// `find(id) escape { NotFound(_) -> guest() }`
+    EscapeExpr
+    /// `|n| n + 1`
+    LambdaExpr
+    /// `loop onto(to:, acc: []) -> List[Int] { ... }` (`[fn.loop]`). Children: `loop`, the
+    /// name, LOOP_PARAM_LIST, the signature as in FN_DECL (RET_TYPE, FAILS_CLAUSE, USES_CLAUSE),
+    /// and the body.
+    LoopExpr
+    /// `(to:, acc: [])`, the parameters of a loop expression with their initial values.
+    LoopParamList
+    /// `acc: []` `to:`. An element that does not start with a name and `:` (`0`, `i`) is still
+    /// read into a LOOP_PARAM, without the name, and validation reports it (E1101).
+    LoopParam
+    /// `(x: Int, f)`
+    ParamList
+    /// `x: Int` `self`
+    Param
+    /// A range the parser skipped during error recovery.
+    Error
+}
+
+/// The number of kinds; every raw kind is below it.
+pub const SYNTAX_KIND_COUNT: u16 = 182
+
+/// The kind as stored in the tree: its position in the Rust enum.
+pub fn SyntaxKind.to_raw(k: SyntaxKind) -> u16 {
+    match k {
+        .Whitespace => 0
+        .Newline => 1
+        .NewlineCont => 2
+        .Comment => 3
+        .DocComment => 4
+        .Int => 5
+        .Float => 6
+        .StringQuote => 7
+        .TripleQuote => 8
+        .StringText => 9
+        .InterpStart => 10
+        .InterpEnd => 11
+        .LowerName => 12
+        .TypeName => 13
+        .UpperName => 14
+        .Underscore => 15
+        .FnKw => 16
+        .TypeKw => 17
+        .EnumKw => 18
+        .ErrorKw => 19
+        .ConstKw => 20
+        .TraitKw => 21
+        .ImplKw => 22
+        .EffectKw => 23
+        .HandlerKw => 24
+        .LayerKw => 25
+        .ImportKw => 26
+        .PubKw => 27
+        .OpaqueKw => 28
+        .SuspendKw => 29
+        .IfKw => 30
+        .ElseKw => 31
+        .MatchKw => 32
+        .WhereKw => 33
+        .FailKw => 34
+        .EscapeKw => 35
+        .UseKw => 36
+        .WithKw => 37
+        .AssertKw => 38
+        .LoopKw => 39
+        .SelfKw => 40
+        .SelfTypeKw => 41
+        .AsKw => 42
+        .ReservedKw => 43
+        .LParen => 44
+        .RParen => 45
+        .LBrack => 46
+        .RBrack => 47
+        .LBrace => 48
+        .RBrace => 49
+        .Comma => 50
+        .Dot => 51
+        .Dot2 => 52
+        .Colon => 53
+        .Eq => 54
+        .ThinArrow => 55
+        .Pipe => 56
+        .PipeGt => 57
+        .Plus => 58
+        .Minus => 59
+        .Star => 60
+        .Slash => 61
+        .Percent => 62
+        .Bang => 63
+        .Question => 64
+        .Eq2 => 65
+        .Neq => 66
+        .Lt => 67
+        .Lteq => 68
+        .LeftArrow => 69
+        .Gt => 70
+        .Gteq => 71
+        .Amp2 => 72
+        .Pipe2 => 73
+        .At => 74
+        .ErrorToken => 75
+        .Eof => 76
+        .Root => 77
+        .Import => 78
+        .ImportList => 79
+        .Annotation => 80
+        .AnnotArgList => 81
+        .AnnotArg => 82
+        .AnnotPath => 83
+        .FnDecl => 84
+        .LocalFn => 85
+        .TypeDecl => 86
+        .ErrorDecl => 87
+        .EnumDecl => 88
+        .FieldList => 89
+        .Field => 90
+        .VariantList => 91
+        .Variant => 92
+        .TupleFieldList => 93
+        .DeriveClause => 94
+        .ConstDecl => 95
+        .EffectDecl => 96
+        .OpSig => 97
+        .EffectLabel => 98
+        .MemberSig => 99
+        .HandlerDecl => 100
+        .HandlerEffect => 101
+        .HandlerInit => 102
+        .HandlerRelease => 103
+        .LayerDecl => 104
+        .TraitDecl => 105
+        .ImplDecl => 106
+        .ImplType => 107
+        .ItemList => 108
+        .TypeParamList => 109
+        .TypeParam => 110
+        .Path => 111
+        .PathType => 112
+        .TypeArgList => 113
+        .TypeVar => 114
+        .SelfType => 115
+        .UnitType => 116
+        .TupleType => 117
+        .ParenType => 118
+        .FnType => 119
+        .CapType => 120
+        .ParamTypeList => 121
+        .RetType => 122
+        .FailsClause => 123
+        .ErrorSet => 124
+        .UsesClause => 125
+        .EffectSet => 126
+        .Literal => 127
+        .String => 128
+        .Interp => 129
+        .WildcardPat => 130
+        .IdentPat => 131
+        .LiteralPat => 132
+        .ConstPat => 133
+        .VariantPat => 134
+        .PatArgList => 135
+        .FieldPat => 136
+        .UnitPat => 137
+        .TuplePat => 138
+        .ListPat => 139
+        .RestPat => 140
+        .NameRef => 141
+        .PathExpr => 142
+        .UnderscoreExpr => 143
+        .UnitExpr => 144
+        .ParenExpr => 145
+        .TupleExpr => 146
+        .ListExpr => 147
+        .RestExpr => 148
+        .CallExpr => 149
+        .ArgList => 150
+        .NamedArg => 151
+        .SpreadArg => 152
+        .FieldExpr => 153
+        .PrefixExpr => 154
+        .DivertExpr => 155
+        .RejoinExpr => 156
+        .BinExpr => 157
+        .UseExpr => 158
+        .FailExpr => 159
+        .AssertExpr => 160
+        .BlockExpr => 161
+        .Binding => 162
+        .EffectAlias => 163
+        .IfExpr => 164
+        .MatchExpr => 165
+        .MatchArmList => 166
+        .MatchArm => 167
+        .MatchGuard => 168
+        .WithExpr => 169
+        .WithBy => 170
+        .Supply => 171
+        .WithBind => 172
+        .CapMember => 173
+        .EscapeExpr => 174
+        .LambdaExpr => 175
+        .LoopExpr => 176
+        .LoopParamList => 177
+        .LoopParam => 178
+        .ParamList => 179
+        .Param => 180
+        .Error => 181
+    }
+}
+
+/// The kind stored in the tree as `raw`. A raw kind out of range is a bug, so it traps.
+pub fn SyntaxKind.from_raw(raw: u16) -> SyntaxKind {
+    match raw {
+        0 => .Whitespace
+        1 => .Newline
+        2 => .NewlineCont
+        3 => .Comment
+        4 => .DocComment
+        5 => .Int
+        6 => .Float
+        7 => .StringQuote
+        8 => .TripleQuote
+        9 => .StringText
+        10 => .InterpStart
+        11 => .InterpEnd
+        12 => .LowerName
+        13 => .TypeName
+        14 => .UpperName
+        15 => .Underscore
+        16 => .FnKw
+        17 => .TypeKw
+        18 => .EnumKw
+        19 => .ErrorKw
+        20 => .ConstKw
+        21 => .TraitKw
+        22 => .ImplKw
+        23 => .EffectKw
+        24 => .HandlerKw
+        25 => .LayerKw
+        26 => .ImportKw
+        27 => .PubKw
+        28 => .OpaqueKw
+        29 => .SuspendKw
+        30 => .IfKw
+        31 => .ElseKw
+        32 => .MatchKw
+        33 => .WhereKw
+        34 => .FailKw
+        35 => .EscapeKw
+        36 => .UseKw
+        37 => .WithKw
+        38 => .AssertKw
+        39 => .LoopKw
+        40 => .SelfKw
+        41 => .SelfTypeKw
+        42 => .AsKw
+        43 => .ReservedKw
+        44 => .LParen
+        45 => .RParen
+        46 => .LBrack
+        47 => .RBrack
+        48 => .LBrace
+        49 => .RBrace
+        50 => .Comma
+        51 => .Dot
+        52 => .Dot2
+        53 => .Colon
+        54 => .Eq
+        55 => .ThinArrow
+        56 => .Pipe
+        57 => .PipeGt
+        58 => .Plus
+        59 => .Minus
+        60 => .Star
+        61 => .Slash
+        62 => .Percent
+        63 => .Bang
+        64 => .Question
+        65 => .Eq2
+        66 => .Neq
+        67 => .Lt
+        68 => .Lteq
+        69 => .LeftArrow
+        70 => .Gt
+        71 => .Gteq
+        72 => .Amp2
+        73 => .Pipe2
+        74 => .At
+        75 => .ErrorToken
+        76 => .Eof
+        77 => .Root
+        78 => .Import
+        79 => .ImportList
+        80 => .Annotation
+        81 => .AnnotArgList
+        82 => .AnnotArg
+        83 => .AnnotPath
+        84 => .FnDecl
+        85 => .LocalFn
+        86 => .TypeDecl
+        87 => .ErrorDecl
+        88 => .EnumDecl
+        89 => .FieldList
+        90 => .Field
+        91 => .VariantList
+        92 => .Variant
+        93 => .TupleFieldList
+        94 => .DeriveClause
+        95 => .ConstDecl
+        96 => .EffectDecl
+        97 => .OpSig
+        98 => .EffectLabel
+        99 => .MemberSig
+        100 => .HandlerDecl
+        101 => .HandlerEffect
+        102 => .HandlerInit
+        103 => .HandlerRelease
+        104 => .LayerDecl
+        105 => .TraitDecl
+        106 => .ImplDecl
+        107 => .ImplType
+        108 => .ItemList
+        109 => .TypeParamList
+        110 => .TypeParam
+        111 => .Path
+        112 => .PathType
+        113 => .TypeArgList
+        114 => .TypeVar
+        115 => .SelfType
+        116 => .UnitType
+        117 => .TupleType
+        118 => .ParenType
+        119 => .FnType
+        120 => .CapType
+        121 => .ParamTypeList
+        122 => .RetType
+        123 => .FailsClause
+        124 => .ErrorSet
+        125 => .UsesClause
+        126 => .EffectSet
+        127 => .Literal
+        128 => .String
+        129 => .Interp
+        130 => .WildcardPat
+        131 => .IdentPat
+        132 => .LiteralPat
+        133 => .ConstPat
+        134 => .VariantPat
+        135 => .PatArgList
+        136 => .FieldPat
+        137 => .UnitPat
+        138 => .TuplePat
+        139 => .ListPat
+        140 => .RestPat
+        141 => .NameRef
+        142 => .PathExpr
+        143 => .UnderscoreExpr
+        144 => .UnitExpr
+        145 => .ParenExpr
+        146 => .TupleExpr
+        147 => .ListExpr
+        148 => .RestExpr
+        149 => .CallExpr
+        150 => .ArgList
+        151 => .NamedArg
+        152 => .SpreadArg
+        153 => .FieldExpr
+        154 => .PrefixExpr
+        155 => .DivertExpr
+        156 => .RejoinExpr
+        157 => .BinExpr
+        158 => .UseExpr
+        159 => .FailExpr
+        160 => .AssertExpr
+        161 => .BlockExpr
+        162 => .Binding
+        163 => .EffectAlias
+        164 => .IfExpr
+        165 => .MatchExpr
+        166 => .MatchArmList
+        167 => .MatchArm
+        168 => .MatchGuard
+        169 => .WithExpr
+        170 => .WithBy
+        171 => .Supply
+        172 => .WithBind
+        173 => .CapMember
+        174 => .EscapeExpr
+        175 => .LambdaExpr
+        176 => .LoopExpr
+        177 => .LoopParamList
+        178 => .LoopParam
+        179 => .ParamList
+        180 => .Param
+        181 => .Error
+        _ => {
+            assert raw < SYNTAX_KIND_COUNT
+            .Error
+        }
+    }
+}
+
+/// The Rust name of the kind (`LOWER_NAME`), as the debug dumps print it.
+pub fn SyntaxKind.name(k: SyntaxKind) -> str {
+    match k {
+        .Whitespace => "WHITESPACE"
+        .Newline => "NEWLINE"
+        .NewlineCont => "NEWLINE_CONT"
+        .Comment => "COMMENT"
+        .DocComment => "DOC_COMMENT"
+        .Int => "INT"
+        .Float => "FLOAT"
+        .StringQuote => "STRING_QUOTE"
+        .TripleQuote => "TRIPLE_QUOTE"
+        .StringText => "STRING_TEXT"
+        .InterpStart => "INTERP_START"
+        .InterpEnd => "INTERP_END"
+        .LowerName => "LOWER_NAME"
+        .TypeName => "TYPE_NAME"
+        .UpperName => "UPPER_NAME"
+        .Underscore => "UNDERSCORE"
+        .FnKw => "FN_KW"
+        .TypeKw => "TYPE_KW"
+        .EnumKw => "ENUM_KW"
+        .ErrorKw => "ERROR_KW"
+        .ConstKw => "CONST_KW"
+        .TraitKw => "TRAIT_KW"
+        .ImplKw => "IMPL_KW"
+        .EffectKw => "EFFECT_KW"
+        .HandlerKw => "HANDLER_KW"
+        .LayerKw => "LAYER_KW"
+        .ImportKw => "IMPORT_KW"
+        .PubKw => "PUB_KW"
+        .OpaqueKw => "OPAQUE_KW"
+        .SuspendKw => "SUSPEND_KW"
+        .IfKw => "IF_KW"
+        .ElseKw => "ELSE_KW"
+        .MatchKw => "MATCH_KW"
+        .WhereKw => "WHERE_KW"
+        .FailKw => "FAIL_KW"
+        .EscapeKw => "ESCAPE_KW"
+        .UseKw => "USE_KW"
+        .WithKw => "WITH_KW"
+        .AssertKw => "ASSERT_KW"
+        .LoopKw => "LOOP_KW"
+        .SelfKw => "SELF_KW"
+        .SelfTypeKw => "SELF_TYPE_KW"
+        .AsKw => "AS_KW"
+        .ReservedKw => "RESERVED_KW"
+        .LParen => "L_PAREN"
+        .RParen => "R_PAREN"
+        .LBrack => "L_BRACK"
+        .RBrack => "R_BRACK"
+        .LBrace => "L_BRACE"
+        .RBrace => "R_BRACE"
+        .Comma => "COMMA"
+        .Dot => "DOT"
+        .Dot2 => "DOT2"
+        .Colon => "COLON"
+        .Eq => "EQ"
+        .ThinArrow => "THIN_ARROW"
+        .Pipe => "PIPE"
+        .PipeGt => "PIPE_GT"
+        .Plus => "PLUS"
+        .Minus => "MINUS"
+        .Star => "STAR"
+        .Slash => "SLASH"
+        .Percent => "PERCENT"
+        .Bang => "BANG"
+        .Question => "QUESTION"
+        .Eq2 => "EQ2"
+        .Neq => "NEQ"
+        .Lt => "LT"
+        .Lteq => "LTEQ"
+        .LeftArrow => "LEFT_ARROW"
+        .Gt => "GT"
+        .Gteq => "GTEQ"
+        .Amp2 => "AMP2"
+        .Pipe2 => "PIPE2"
+        .At => "AT"
+        .ErrorToken => "ERROR_TOKEN"
+        .Eof => "EOF"
+        .Root => "ROOT"
+        .Import => "IMPORT"
+        .ImportList => "IMPORT_LIST"
+        .Annotation => "ANNOTATION"
+        .AnnotArgList => "ANNOT_ARG_LIST"
+        .AnnotArg => "ANNOT_ARG"
+        .AnnotPath => "ANNOT_PATH"
+        .FnDecl => "FN_DECL"
+        .LocalFn => "LOCAL_FN"
+        .TypeDecl => "TYPE_DECL"
+        .ErrorDecl => "ERROR_DECL"
+        .EnumDecl => "ENUM_DECL"
+        .FieldList => "FIELD_LIST"
+        .Field => "FIELD"
+        .VariantList => "VARIANT_LIST"
+        .Variant => "VARIANT"
+        .TupleFieldList => "TUPLE_FIELD_LIST"
+        .DeriveClause => "DERIVE_CLAUSE"
+        .ConstDecl => "CONST_DECL"
+        .EffectDecl => "EFFECT_DECL"
+        .OpSig => "OP_SIG"
+        .EffectLabel => "EFFECT_LABEL"
+        .MemberSig => "MEMBER_SIG"
+        .HandlerDecl => "HANDLER_DECL"
+        .HandlerEffect => "HANDLER_EFFECT"
+        .HandlerInit => "HANDLER_INIT"
+        .HandlerRelease => "HANDLER_RELEASE"
+        .LayerDecl => "LAYER_DECL"
+        .TraitDecl => "TRAIT_DECL"
+        .ImplDecl => "IMPL_DECL"
+        .ImplType => "IMPL_TYPE"
+        .ItemList => "ITEM_LIST"
+        .TypeParamList => "TYPE_PARAM_LIST"
+        .TypeParam => "TYPE_PARAM"
+        .Path => "PATH"
+        .PathType => "PATH_TYPE"
+        .TypeArgList => "TYPE_ARG_LIST"
+        .TypeVar => "TYPE_VAR"
+        .SelfType => "SELF_TYPE"
+        .UnitType => "UNIT_TYPE"
+        .TupleType => "TUPLE_TYPE"
+        .ParenType => "PAREN_TYPE"
+        .FnType => "FN_TYPE"
+        .CapType => "CAP_TYPE"
+        .ParamTypeList => "PARAM_TYPE_LIST"
+        .RetType => "RET_TYPE"
+        .FailsClause => "FAILS_CLAUSE"
+        .ErrorSet => "ERROR_SET"
+        .UsesClause => "USES_CLAUSE"
+        .EffectSet => "EFFECT_SET"
+        .Literal => "LITERAL"
+        .String => "STRING"
+        .Interp => "INTERP"
+        .WildcardPat => "WILDCARD_PAT"
+        .IdentPat => "IDENT_PAT"
+        .LiteralPat => "LITERAL_PAT"
+        .ConstPat => "CONST_PAT"
+        .VariantPat => "VARIANT_PAT"
+        .PatArgList => "PAT_ARG_LIST"
+        .FieldPat => "FIELD_PAT"
+        .UnitPat => "UNIT_PAT"
+        .TuplePat => "TUPLE_PAT"
+        .ListPat => "LIST_PAT"
+        .RestPat => "REST_PAT"
+        .NameRef => "NAME_REF"
+        .PathExpr => "PATH_EXPR"
+        .UnderscoreExpr => "UNDERSCORE_EXPR"
+        .UnitExpr => "UNIT_EXPR"
+        .ParenExpr => "PAREN_EXPR"
+        .TupleExpr => "TUPLE_EXPR"
+        .ListExpr => "LIST_EXPR"
+        .RestExpr => "REST_EXPR"
+        .CallExpr => "CALL_EXPR"
+        .ArgList => "ARG_LIST"
+        .NamedArg => "NAMED_ARG"
+        .SpreadArg => "SPREAD_ARG"
+        .FieldExpr => "FIELD_EXPR"
+        .PrefixExpr => "PREFIX_EXPR"
+        .DivertExpr => "DIVERT_EXPR"
+        .RejoinExpr => "REJOIN_EXPR"
+        .BinExpr => "BIN_EXPR"
+        .UseExpr => "USE_EXPR"
+        .FailExpr => "FAIL_EXPR"
+        .AssertExpr => "ASSERT_EXPR"
+        .BlockExpr => "BLOCK_EXPR"
+        .Binding => "BINDING"
+        .EffectAlias => "EFFECT_ALIAS"
+        .IfExpr => "IF_EXPR"
+        .MatchExpr => "MATCH_EXPR"
+        .MatchArmList => "MATCH_ARM_LIST"
+        .MatchArm => "MATCH_ARM"
+        .MatchGuard => "MATCH_GUARD"
+        .WithExpr => "WITH_EXPR"
+        .WithBy => "WITH_BY"
+        .Supply => "SUPPLY"
+        .WithBind => "WITH_BIND"
+        .CapMember => "CAP_MEMBER"
+        .EscapeExpr => "ESCAPE_EXPR"
+        .LambdaExpr => "LAMBDA_EXPR"
+        .LoopExpr => "LOOP_EXPR"
+        .LoopParamList => "LOOP_PARAM_LIST"
+        .LoopParam => "LOOP_PARAM"
+        .ParamList => "PARAM_LIST"
+        .Param => "PARAM"
+        .Error => "ERROR"
+    }
+}
+
+impl std.Show for SyntaxKind {
+    fn show(x: Self, mut s: str) {
+        s.push(x.name())
+    }
+}
+
+/// Whether the kind is trivia: whitespace, a continuation newline or a comment. A separating
+/// NEWLINE is not trivia.
+pub fn SyntaxKind.is_trivia(k: SyntaxKind) -> bool {
+    k is .Whitespace | .NewlineCont | .Comment | .DocComment
+}
+
+/// The name shown in diagnostics: `` `(` `` for punctuation and reserved words, the kind's name
+/// otherwise.
+pub fn SyntaxKind.describe(k: SyntaxKind) -> str {
+    match k {
+        .Whitespace => "whitespace"
+        .Newline => "newline"
+        .NewlineCont => "newline"
+        .Comment => "comment"
+        .DocComment => "doc comment"
+        .Int => "integer literal"
+        .Float => "float literal"
+        .StringQuote => "`\"`"
+        .TripleQuote => "`\"\"\"`"
+        .StringText => "string text"
+        .InterpStart => "`#{`"
+        .InterpEnd => "`}`"
+        .LowerName => "lower name"
+        .TypeName => "type name"
+        .UpperName => "upper name"
+        .Underscore => "`_`"
+        .FnKw => "`fn`"
+        .TypeKw => "`type`"
+        .EnumKw => "`enum`"
+        .ErrorKw => "`error`"
+        .ConstKw => "`const`"
+        .TraitKw => "`trait`"
+        .ImplKw => "`impl`"
+        .EffectKw => "`effect`"
+        .HandlerKw => "`handler`"
+        .LayerKw => "`layer`"
+        .ImportKw => "`import`"
+        .PubKw => "`pub`"
+        .OpaqueKw => "`opaque`"
+        .SuspendKw => "`suspend`"
+        .IfKw => "`if`"
+        .ElseKw => "`else`"
+        .MatchKw => "`match`"
+        .WhereKw => "`where`"
+        .FailKw => "`fail`"
+        .EscapeKw => "`escape`"
+        .UseKw => "`use`"
+        .WithKw => "`with`"
+        .AssertKw => "`assert`"
+        .LoopKw => "`loop`"
+        .SelfKw => "`self`"
+        .SelfTypeKw => "`Self`"
+        .AsKw => "`as`"
+        .ReservedKw => "reserved word"
+        .LParen => "`(`"
+        .RParen => "`)`"
+        .LBrack => "`[`"
+        .RBrack => "`]`"
+        .LBrace => "`{`"
+        .RBrace => "`}`"
+        .Comma => "`,`"
+        .Dot => "`.`"
+        .Dot2 => "`..`"
+        .Colon => "`:`"
+        .Eq => "`=`"
+        .ThinArrow => "`->`"
+        .Pipe => "`|`"
+        .PipeGt => "`|>`"
+        .Plus => "`+`"
+        .Minus => "`-`"
+        .Star => "`*`"
+        .Slash => "`/`"
+        .Percent => "`%`"
+        .Bang => "`!`"
+        .Question => "`?`"
+        .Eq2 => "`==`"
+        .Neq => "`!=`"
+        .Lt => "`<`"
+        .Lteq => "`<=`"
+        .LeftArrow => "`<-`"
+        .Gt => "`>`"
+        .Gteq => "`>=`"
+        .Amp2 => "`&&`"
+        .Pipe2 => "`||`"
+        .At => "`@`"
+        .ErrorToken => "invalid token"
+        .Eof => "end of file"
+        _ => "syntax node"
+    }
+}
+
+/// Whether the node absorbs the preceding doc comment `##`.
+pub fn SyntaxKind.takes_doc(k: SyntaxKind) -> bool {
+    k is .FnDecl
+        | .LocalFn
+        | .TypeDecl
+        | .ErrorDecl
+        | .EnumDecl
+        | .ConstDecl
+        | .EffectDecl
+        | .OpSig
+        | .MemberSig
+        | .HandlerDecl
+        | .HandlerInit
+        | .HandlerRelease
+        | .LayerDecl
+        | .TraitDecl
+        | .ImplDecl
+        | .Field
+        | .Variant
+        | .DeriveClause
+}
