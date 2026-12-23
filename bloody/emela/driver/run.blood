@@ -1,0 +1,582 @@
+/// Runs the emitted program: the JS on the JS host, a `.wasm` component with `wasmtime`, an
+/// executable as it is (the Rust `run` module).
+namespace emela.driver
+
+/// Why a child process could not start or finish (the Rust `io::Error` that the runner
+/// reports): its kind, and the message Rust's `Display` gives it.
+@derive(Eq, Show)
+pub struct ChildError {
+    pub kind: std.sys.IoKind
+    /// What follows the program in the diagnostic (`No such file or directory (os error 2)`,
+    /// `did not finish within 100ms and was stopped`).
+    pub message: str
+}
+
+/// The error of a failed process operation, with the message Rust gives the OS error.
+pub fn ChildError.of_io(e: std.sys.IoError) -> ChildError {
+    ChildError { kind: e.kind, message: io_message(e.kind) }
+}
+
+/// The error of a child killed for running past `limit_ns` (the Rust `Deadline::stop`).
+pub fn ChildError.timed_out(limit_ns: u64) -> ChildError {
+    ChildError { kind: .TimedOut, message: "did not finish within ${duration_debug(limit_ns)} and was stopped" }
+}
+
+/// `limit_ns` as Rust's `Debug` of `Duration` writes it: `100ms`, `30s`, `1.5s`, `250µs`, `7ns`.
+pub fn duration_debug(ns: u64) -> str {
+    let secs = ns / 1_000_000_000
+    let nanos = ns % 1_000_000_000
+    if secs > 0 {
+        return duration_decimal(secs, nanos, 100_000_000, "s")
+    }
+    if nanos >= 1_000_000 {
+        return duration_decimal(nanos / 1_000_000, nanos % 1_000_000, 100_000, "ms")
+    }
+    if nanos >= 1_000 {
+        return duration_decimal(nanos / 1_000, nanos % 1_000, 100, "µs")
+    }
+    duration_decimal(nanos, 0, 1, "ns")
+}
+
+/// Rust's `fmt_decimal` without a precision: the integer part, then the digits of the fraction
+/// until nothing is left of it.
+priv fn duration_decimal(integer: u64, fraction: u64, divisor: u64, suffix: str) -> str {
+    let out = "$integer"
+    if fraction > 0 {
+        out.push(".")
+        let rest = fraction
+        let d = divisor
+        while rest > 0 && d > 0 {
+            out.push("${rest / d}")
+            rest = rest % d
+            d = d / 10
+        }
+    }
+    out.push(suffix)
+    out
+}
+
+/// What a finished child wrote, byte for byte, and how it ended.
+priv struct Captured {
+    exit: std.sys.Exit
+    stdout: Vec<u8>
+    stderr: Vec<u8>
+}
+
+/// Runs `cmd` with its standard input on the null device and captures its standard output and
+/// error (Rust's `Command::output` with `Stdio::null()`).
+priv fn capture_output(cmd: std.sys.Command) -> Captured needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options)?
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let read: Result<(), std.sys.IoError> = try {
+        while child.read_stdout_some(mut stdout)? > 0 {}
+        while child.read_stderr_some(mut stderr)? > 0 {}
+    }
+    if read is .Err(e) {
+        child.abort()
+        fail e
+    }
+    let exit = child.close_exit()?
+    Captured { exit, stdout: stdout.into_vec(), stderr: stderr.into_vec() }
+}
+
+/// How the child process's stdio is handled.
+@derive(Copy, Eq, Show)
+pub enum Output {
+    /// Passes emela's stdio through (the CLI).
+    Inherit
+    /// Captures stdout and stderr (tests).
+    Capture
+}
+
+@derive(Eq, Show)
+pub struct RunOutput {
+    /// The exit code of the program; 128 plus the signal number if stopped by a signal.
+    pub code: i32
+    /// Filled only with [[emela.driver.Output.Capture]].
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+}
+
+/// The exit code of a child: its code, 128 plus the signal that stopped it, or 1 when neither is
+/// known.
+pub fn exit_code(status: std.sys.Exit) -> i32 {
+    match status {
+        .Code { code } => code.to_i32()
+        .Signal { number } => 128 + number.to_i32()
+        .Unknown => 1
+    }
+}
+
+/// An environment variable overriding the `wasmtime` executable; `wasmtime` on PATH otherwise.
+pub const WASMTIME_ENV: str = "EMELA_WASMTIME"
+
+/// `EMELA_WASMTIME` if it is set and not empty, otherwise `wasmtime`. `env` looks a variable up.
+pub fn wasmtime_program_in(env: str -> Option<str>) -> str {
+    match env(WASMTIME_ENV) {
+        .Some(v) if !v.is_empty() => v
+        _ => "wasmtime"
+    }
+}
+
+/// `EMELA_WASMTIME` if set, otherwise `wasmtime`.
+pub fn wasmtime_program() -> str needs { std.sys.Env } {
+    wasmtime_program_in { key => std.sys.Env.var(key) }
+}
+
+/// The oldest wasmtime major version that runs WASI 0.3 components with `-S p3=y`.
+pub const WASMTIME_MIN_MAJOR: u32 = 49
+
+/// A host program that a build target runs on, with the oldest major version it supports.
+pub struct Host {
+    /// The name in messages (`wasmtime`).
+    pub name: str
+    /// The name in the note's "install ..." (`Wasmtime`).
+    pub product: str
+    /// The build target that needs it.
+    pub target: str
+    /// The environment variable that overrides the executable.
+    pub env: str
+    pub min_major: u32
+    pub code: str
+    /// How to read the version from what `<program> --version` wrote (the Rust `fn` pointer,
+    /// which a Blood `const` cannot hold).
+    pub version: VersionFormat
+}
+
+/// How a [[emela.driver.Host]] writes its version.
+@derive(Copy, Eq, Show)
+pub enum VersionFormat {
+    /// [[emela.driver.wasmtime_version]].
+    Wasmtime
+}
+
+/// The version in what the program wrote.
+pub fn VersionFormat.read(f: VersionFormat, out: str) -> Option<Version> {
+    match f {
+        .Wasmtime => wasmtime_version(out)
+    }
+}
+
+/// wasmtime, which runs the output of target `wasm`.
+pub const WASMTIME: Host = Host { name: "wasmtime", product: "Wasmtime", target: "wasm", env: WASMTIME_ENV, min_major: WASMTIME_MIN_MAJOR, code: emela.driver.code.TOOL_UNAVAILABLE, version: .Wasmtime }
+
+/// An error when `<program> --version` reports a major version older than `min_major`, which
+/// would fail later with an unrelated error. Nothing is reported when the version cannot be read:
+/// a program that does not start is reported by the run itself.
+pub fn Host.check_version(h: Host, program: str) needs { std.sys.Process } fails { Diagnostic } {
+    let out = capture_output(std.sys.argv_command([program.clone(), "--version"])) catch {
+        std.sys.IoError { .. } => return
+    }
+    let version = std.text.from_utf8_lossy(out.stdout)
+    let parsed = h.version.read(version)
+    if parsed is .Some(v) && v.major is .Some(major) && major < h.min_major {
+        fail Diagnostic.error("`$program` is ${version.trim()}, but target `${h.target}` needs ${h.name} ${h.min_major} or later").with_code(h.code).with_note(h.too_old_help())
+    }
+}
+
+/// A diagnostic about failing to start `program`.
+pub fn Host.spawn_error(h: Host, program: str, err: ChildError) -> Diagnostic {
+    match err.kind {
+        .TimedOut => Diagnostic.error("`$program` ${err.message}")
+        .NotFound => Diagnostic.error("`$program` not found").with_code(h.code).with_note(h.missing_help())
+        _ => Diagnostic.error("cannot start `$program`: ${err.message}").with_code(h.code)
+    }
+}
+
+pub fn Host.missing_help(h: Host) -> str {
+    "install ${h.product} ${h.min_major} or later and add it to PATH, or set ${h.env} to the ${h.name} executable"
+}
+
+pub fn Host.too_old_help(h: Host) -> str {
+    "install ${h.product} ${h.min_major} or later, or set ${h.env} to a newer ${h.name} executable"
+}
+
+/// E9101 when `wasmtime --version` reports a version older than
+/// [[emela.driver.WASMTIME_MIN_MAJOR]] (`[target.wasm.run]`).
+pub fn check_wasmtime_version(wasmtime: str) needs { std.sys.Process } fails { Diagnostic } {
+    WASMTIME.check_version(wasmtime)?
+}
+
+/// The version in `wasmtime 49.0.3 (...)`: the second word.
+pub fn wasmtime_version(out: str) -> Option<Version> {
+    let words = split_whitespace(out)
+    let .Some(word) = words.get_cloned(1) else {
+        return .None
+    }
+    version_number(word)
+}
+
+/// Rust's `str::split_whitespace` over ASCII whitespace.
+priv fn split_whitespace(s: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let start: Option<u64> = .None
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let space = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12
+        if space {
+            if start is .Some(b) {
+                words.push(s[b..i].clone())
+            }
+            start = .None
+        } else if start.is_none() {
+            start = .Some(i)
+        }
+    }
+    if start is .Some(b) {
+        words.push(s[b..].clone())
+    }
+    words
+}
+
+/// Which program a [[emela.driver.ProgramCommand]] starts, for the diagnostic about failing to
+/// start it (the Rust `ProgramCommand`'s boxed `spawn_error` closure, which Blood cannot keep in a
+/// field).
+@derive(Copy, Eq, Show)
+pub enum ProgramKind {
+    /// The JS host ([[emela.driver.js_host_spawn_error]]).
+    JsHost
+    /// wasmtime ([[emela.driver.WASMTIME]]'s `spawn_error`).
+    Wasmtime
+    /// An executable the native target built.
+    Native
+}
+
+/// A program ready to start: the command, and which diagnostic reports failing to start it.
+@derive(Eq, Show)
+pub struct ProgramCommand {
+    /// What starts, as given (the JS host, wasmtime, the executable).
+    priv program: str
+    priv args: Vec<str>
+    /// The child's working directory ([[emela.driver.ProgramSettings]]'s `cwd`); `.None` keeps
+    /// this process's.
+    priv cwd: Option<str>
+    priv kind: ProgramKind
+}
+
+/// The command as one line, quoted for a POSIX shell, that `emela run` shows before starting the
+/// program (spec `[cmd.build]`).
+pub fn ProgramCommand.command_line(c: ProgramCommand) -> str {
+    let words: Vec<str> = [shell_word(c.program)]
+    for a in c.args {
+        words.push(shell_word(a))
+    }
+    std.text.join(words, " ")
+}
+
+/// The diagnostic about failing to start the program.
+pub fn ProgramCommand.spawn_error(c: ProgramCommand, err: ChildError) -> Diagnostic {
+    match c.kind {
+        .JsHost => js_host_spawn_error(c.program, err)
+        .Wasmtime => WASMTIME.spawn_error(c.program, err)
+        .Native => Diagnostic.error("cannot start `${c.program}`: ${err.message}")
+    }
+}
+
+/// `word` as it would be typed in a POSIX shell: as is when it has no characters the shell treats
+/// specially, otherwise in single quotes.
+pub fn shell_word(word: str) -> str {
+    let plain = !word.is_empty() && shell_plain(word)
+    if plain {
+        word.clone()
+    } else {
+        "'${word.replace("'", "'\\''")}'"
+    }
+}
+
+priv fn shell_plain(word: str) -> bool {
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        let alnum = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        let punct = b == '-' || b == '_' || b == '.' || b == '/' || b == '=' || b == ':' || b == '@' || b == '%' || b == '+' || b == ','
+        if !alnum && !punct {
+            return false
+        }
+    }
+    true
+}
+
+/// Where and for how long a child that the runner starts runs: the Rust thread-locals
+/// `PROGRAM_CWD` and `PROGRAM_TIMEOUT`, which `with_program_cwd` and `with_program_timeout` set
+/// around a whole `run` or `test`.
+///
+/// A service rather than a field of the options: the Rust harnesses set both around a call
+/// without passing them through it, and a service is Blood's scope for that. Where Rust writes
+/// `with_program_cwd(dir, || with_program_timeout(limit, || run(..)))`, Blood writes
+/// `provide { ProgramSettings.Unset, ProgramSettings.Cwd(dir), ProgramSettings.Timeout(limit_ns) } { run(..) }`
+/// (the wrapping layers sit over the base [[emela.driver.ProgramSettings.Unset]]). A `main` gets
+/// [[emela.driver.ProgramSettings.Unset]] without a `provide`.
+///
+/// Only the child changes directory; the driver's own filesystem stays where it was, so a
+/// relative entry is made absolute before the child starts ([[emela.driver.entry_for_child]]). A
+/// child still running after the timeout is killed, and the run or test that started it fails
+/// with a diagnostic saying so.
+pub service ProgramSettings default ProgramSettings.Unset {
+    /// The working directory of the child; `.None` keeps this process's.
+    fn cwd() -> Option<str>;
+    /// The longest the child may run, in nanoseconds; `.None` for no limit.
+    fn timeout_ns() -> Option<u64>;
+}
+
+/// Neither a working directory nor a timeout.
+pub layer ProgramSettings.Unset: ProgramSettings {
+    fn cwd() -> Option<str> {
+        .None
+    }
+
+    fn timeout_ns() -> Option<u64> {
+        .None
+    }
+}
+
+/// `dir` as the working directory of the child (the Rust `with_program_cwd`).
+pub layer ProgramSettings.Cwd(move dir: str): ProgramSettings needs { ProgramSettings } {
+    fn cwd() -> Option<str> {
+        .Some(dir.clone())
+    }
+
+    ..
+}
+
+/// `limit_ns` as the longest the child may run (the Rust `with_program_timeout`).
+pub layer ProgramSettings.Timeout(limit_ns: u64): ProgramSettings needs { ProgramSettings } {
+    fn timeout_ns() -> Option<u64> {
+        .Some(limit_ns)
+    }
+
+    ..
+}
+
+/// The `name` of the defect class, matching `$$Defect` in emela.codegen_js's runtime.
+pub const DEFECT_NAME: str = "Defect"
+/// The exit code when stopped by a defect.
+pub const DEFECT_EXIT_CODE: i32 = 101
+/// The exit code when stopped by an error that reached main (spec 14.3).
+pub const ERROR_EXIT_CODE: i32 = 1
+/// The exit code when main's continuation unwound while suspended (spec 14.5).
+pub const INTERRUPTED_EXIT_CODE: i32 = 130
+/// The `Symbol.for` key identifying failure values (`$$Fail` in emela.codegen_js's runtime). The
+/// key's function returns the error value shown.
+pub const FAIL_KEY: str = "emela.fail"
+
+/// This process's working directory (Rust's `std::env::current_dir`).
+priv fn current_dir() -> Option<str> needs { std.sys.Fs } {
+    (try std.path.resolve(".")).ok()
+}
+
+/// `entry` as the child names it: made absolute when the child runs in another directory
+/// ([[emela.driver.ProgramSettings]]) and it is relative.
+pub fn entry_for_child(entry: str) -> str needs { ProgramSettings, std.sys.Fs } {
+    if ProgramSettings.cwd().is_some() && !emela.resolve.path.is_absolute(entry) {
+        if current_dir() is .Some(dir) {
+            return emela.resolve.path.join(dir, entry)
+        }
+    }
+    entry.clone()
+}
+
+/// The work directory to preopen for wasmtime. It is made absolute before the child changes
+/// directory, so a relative [[emela.driver.ProgramSettings.Cwd]] directory is not resolved a
+/// second time inside it.
+priv fn preopen_dir() -> str needs { ProgramSettings, std.sys.Fs } {
+    let dir: str = ProgramSettings.cwd() ?? "."
+    if !emela.resolve.path.is_absolute(dir) {
+        if current_dir() is .Some(cwd) {
+            return emela.resolve.path.join(cwd, dir)
+        }
+    }
+    dir
+}
+
+/// The `wasmtime run` command for a WASI 0.3 component. Callers add the arguments of the
+/// program.
+///
+/// The output is a component exporting `wasi:cli/run@0.3.0`; p3 is not enabled by every wasmtime
+/// version, so the flag is explicit even where it is currently the default.
+///
+/// The program's work directory is preopened (the `--dir` equivalent), so `Std.FileSystem` sees
+/// the same directory the JS and C runs use. The path is the child's work directory
+/// ([[emela.driver.ProgramSettings]]) or `.` when the driver did not set one; the guest resolves
+/// relative paths against the preopen, which is what the JS and C handlers do against the process
+/// cwd.
+///
+/// The preopen is the sandbox root, not a view of the host's `/`: the guest can name only paths
+/// below it, and an absolute path or a `..` step that leaves it fails with WASI's
+/// `not-permitted` (reported by `Std.FileSystem` as `FileAccessDenied`). The directory is
+/// preopened for every wasm run because `Std.Process` constructs `SystemFileSystem` even when the
+/// program uses only `Console`; a component that does not import the file system cannot reach it.
+pub fn wasmtime_run_command(wasmtime: str, entry: str) -> ProgramCommand needs { ProgramSettings, std.sys.Fs } {
+    let args: Vec<str> = ["run", "-S", "p3=y", "--dir", preopen_dir(), entry_for_child(entry)]
+    ProgramCommand { program: wasmtime.clone(), args, cwd: ProgramSettings.cwd(), kind: .Wasmtime }
+}
+
+/// The command that runs the `.wasm` component `entry` with `wasmtime` (WASI 0.3). `args` are
+/// passed to the program. E9101 if the wasmtime is too old.
+pub fn wasmtime_command(entry: str, args: [str]) -> ProgramCommand needs { ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    let wasmtime = wasmtime_program()
+    check_wasmtime_version(wasmtime)?
+    let command = wasmtime_run_command(wasmtime, entry)
+    for a in args {
+        command.args.push(a.clone())
+    }
+    command
+}
+
+/// The command that serves the HTTP service `entry` with `wasmtime serve -S p3=y,cli=y`
+/// (`[target.wasm.run]`). `args` go to wasmtime, before the component. E9101 if the wasmtime is
+/// too old.
+pub fn wasmtime_serve_command(entry: str, args: [str]) -> ProgramCommand needs { ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    let wasmtime = wasmtime_program()
+    check_wasmtime_version(wasmtime)?
+    let all: Vec<str> = ["serve", "-S", "p3=y,cli=y"]
+    for a in args {
+        all.push(a.clone())
+    }
+    all.push(entry_for_child(entry))
+    ProgramCommand { program: wasmtime, args: all, cwd: ProgramSettings.cwd(), kind: .Wasmtime }
+}
+
+/// Runs the `.wasm` component `entry` with `wasmtime` (WASI 0.3). `args` are passed to the
+/// program.
+pub fn run_wasmtime(entry: str, args: [str], output: Output) -> RunOutput needs { ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    wasmtime_command(entry, args)?.run(output)?
+}
+
+/// `node <entry> <args...>`: `main.mjs` launches its `main`, and `serve.mjs` serves an HTTP
+/// service.
+pub fn node_command(node: str, entry: str, args: [str]) -> ProgramCommand needs { ProgramSettings, std.sys.Fs } {
+    let all: Vec<str> = [entry_for_child(entry)]
+    for a in args {
+        all.push(a.clone())
+    }
+    ProgramCommand { program: node.clone(), args: all, cwd: ProgramSettings.cwd(), kind: .JsHost }
+}
+
+/// Runs the `.mjs` `entry` on node. `args` are passed to the program.
+pub fn run_node(node: str, entry: str, args: [str], output: Output) -> RunOutput needs { ProgramSettings, std.sys.Fs, std.sys.Process } fails { Diagnostic } {
+    node_command(node, entry, args).run(output)?
+}
+
+/// The command that runs the executable `program` with `args`.
+pub fn native_command(program: str, args: [str]) -> ProgramCommand {
+    let all: Vec<str> = []
+    for a in args {
+        all.push(a.clone())
+    }
+    ProgramCommand { program: program.clone(), args: all, cwd: .None, kind: .Native }
+}
+
+/// Runs the program to the end ([[emela.driver.run_child]]).
+pub fn ProgramCommand.run(c: ProgramCommand, output: Output) -> RunOutput needs { ProgramSettings, std.sys.Process } fails { Diagnostic } {
+    let argv: Vec<str> = [c.program.clone()]
+    for a in c.args {
+        argv.push(a.clone())
+    }
+    let cmd = std.sys.argv_command(argv)
+    if c.cwd is .Some(dir) {
+        std.sys.in_dir(mut cmd, dir)
+    }
+    run_child(cmd, output) catch {
+        err => fail c.spawn_error(err)
+    }
+}
+
+/// Runs `cmd` to the end with its standard input inherited, through emela's stdio with
+/// [[emela.driver.Output.Inherit]] or capturing stdout and stderr with
+/// [[emela.driver.Output.Capture]], within the program timeout if there is one
+/// ([[emela.driver.ProgramSettings]]). A child still running at the timeout is killed.
+pub fn run_child(cmd: std.sys.Command, output: Output) -> RunOutput needs { ProgramSettings, std.sys.Process } fails { ChildError } {
+    let limit = ProgramSettings.timeout_ns()
+    let timed = cmd.clone()
+    if limit is .Some(ns) {
+        std.sys.timeout(mut timed, ns)
+    }
+    let stream: std.sys.Stream = match output {
+        .Inherit => .Inherit
+        .Capture => .Capture
+    }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: stream.clone(), stderr: stream, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(timed, options) catch {
+        e => fail ChildError.of_io(e)
+    }
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    if output == .Capture {
+        let read: Result<(), std.sys.IoError> = try {
+            read_all_stdout(mut child, mut stdout, limit)?
+            read_all_stderr(mut child, mut stderr, limit)?
+        }
+        if read is .Err(e) {
+            child.abort()
+            fail child_failure(e, limit)
+        }
+    }
+    let exit: std.sys.Exit = match limit {
+        .None => child.wait() catch {
+            e => fail ChildError.of_io(e)
+        }
+        .Some(ns) => {
+            let waited: Result<std.sys.Exit, std.sys.IoError> = try wait_until_exit(mut child, ns)
+            match waited {
+                .Ok(exit) => {
+                    child.close_exit() catch {
+                        e => fail ChildError.of_io(e)
+                    }
+                    exit
+                }
+                .Err(e) => {
+                    child.abort()
+                    fail child_failure(e, limit)
+                }
+            }
+        }
+    }
+    RunOutput { code: exit_code(exit), stdout: stdout.into_vec(), stderr: stderr.into_vec() }
+}
+
+/// The error of a failed read or wait: the timeout's when the child ran past it.
+priv fn child_failure(e: std.sys.IoError, limit: Option<u64>) -> ChildError {
+    match limit {
+        .Some(ns) if e.kind == .TimedOut => ChildError.timed_out(ns)
+        _ => ChildError.of_io(e)
+    }
+}
+
+/// Reads the child's stdout to its end. With a limit, a read fails `TimedOut` once the child's
+/// budget (set from the limit) is spent.
+priv fn read_all_stdout(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, limit: Option<u64>) fails { std.sys.IoError } {
+    loop {
+        let n: u64 = match limit {
+            .Some(ns) => child.read_stdout_within(mut into, ns)?
+            .None => child.read_stdout_some(mut into)?
+        }
+        if n == 0 {
+            break
+        }
+    }
+}
+
+/// Reads the child's stderr to its end, as [[emela.driver.read_all_stdout]] does stdout.
+priv fn read_all_stderr(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, limit: Option<u64>) fails { std.sys.IoError } {
+    loop {
+        let n: u64 = match limit {
+            .Some(ns) => child.read_stderr_within(mut into, ns)?
+            .None => child.read_stderr_some(mut into)?
+        }
+        if n == 0 {
+            break
+        }
+    }
+}
+
+/// Waits for the child to exit. Each wait lasts at most `slice_ns`; the child's budget ends the
+/// wait with `TimedOut`.
+priv fn wait_until_exit(mut child: std.sys.IoChild, slice_ns: u64) -> std.sys.Exit fails { std.sys.IoError } {
+    loop {
+        if child.wait_within(slice_ns)? is .Some(exit) {
+            break exit
+        }
+    }
+}

@@ -66,8 +66,10 @@ pub fn dedent(text: str) -> str {
     if text.trim_end().lines().len() <= 1 {
         return normalize(text)
     }
+    // insta's `min_indentation` looks at the lines of the text trimmed at the end, so a last line
+    // of only blanks (the indentation of the closing quote) does not count.
     let indent: u64 = std.u64.MAX
-    for line in lines {
+    for line in text.trim_end().lines() {
         if !line.is_empty() {
             indent = std.num.min(indent, leading_blanks(line))
         }

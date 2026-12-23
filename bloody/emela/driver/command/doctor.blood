@@ -1,0 +1,866 @@
+/// `emela doctor` (`[cmd.doctor]`): whether the programs each build target uses can be found and
+/// are new enough, and the settings for fetching Pomes.
+///
+/// The environment is read through a function `env` that answers one variable (Rust's
+/// `&dyn Fn(&str) -> Option<OsString>`), so that the tests choose every variable; only
+/// [[emela.driver.doctor]] reads the environment of this process.
+namespace emela.driver
+
+/// The result of checking one program.
+@derive(Copy, Eq, Show)
+pub enum DoctorStatus {
+    Ok
+    Missing
+    TooOld
+    Failed
+}
+
+/// The word in the output, in the text and in `status` of the JSON.
+pub fn DoctorStatus.label(s: DoctorStatus) -> str {
+    match s {
+        .Ok => "ok"
+        .Missing => "missing"
+        .TooOld => "too-old"
+        .Failed => "failed"
+    }
+}
+
+/// One program, checked.
+pub struct ProgramCheck {
+    /// The name of the program: as the JS host wrote it (`node`, `bun`), otherwise the name of
+    /// the spec, or for the JS host the file name of its command.
+    pub name: str
+    pub status: DoctorStatus
+    pub executable: str
+    pub version: Option<str>
+    pub message: Option<str>
+    pub help: Option<str>
+    /// The value of `EMELA_CC_ARGS` for the C compiler when it is set, shown on a line of its own
+    /// (`[cmd.doctor]`).
+    pub args: Option<str>
+}
+
+/// How the output of `<program> --version` is read (Rust passes the parsing function itself).
+@derive(Copy, Eq)
+pub enum VersionParser {
+    /// [[emela.driver.wasmtime_version]].
+    Wasmtime
+    /// [[emela.driver.git_version]].
+    Git
+    /// [[emela.driver.cc_version]].
+    Cc
+}
+
+pub fn VersionParser.parse(p: VersionParser, out: str) -> Option<Version> {
+    match p {
+        .Wasmtime => wasmtime_version(out)
+        .Git => git_version(out)
+        .Cc => cc_version(out)
+    }
+}
+
+/// How the version of a program is read.
+@derive(Copy)
+pub enum DoctorProbe {
+    /// From `<program> --version`, compared with the minimum major version if there is one.
+    VersionFlag { parse: VersionParser, min_major: Option<u32> }
+    /// From inside the JS host, compared with the minimum of the host it reports (`[cmd.build]`).
+    JsHost
+}
+
+/// What is checked for one program.
+pub struct DoctorSpec {
+    pub name: str
+    pub who: str
+    pub program: str
+    pub probe: DoctorProbe
+    /// What the target needs, in the message when the program is missing or cannot start.
+    pub needs: str
+    pub missing_help: Option<str>
+    pub too_old_help: Option<str>
+}
+
+/// The settings for fetching Pomes, as the report shows them.
+pub struct PomeSettings {
+    pub proxy: Vec<str>
+    pub sumdb: Option<str>
+    pub private: u64
+}
+
+pub struct PomeReport {
+    /// The settings, or the message of the error that reading them gave.
+    pub settings: Result<PomeSettings, str>
+    pub git: ProgramCheck
+    pub git_required: bool
+}
+
+pub struct DoctorReport {
+    pub targets: Vec<TargetReport>
+    pub pome: PomeReport
+}
+
+pub struct TargetReport {
+    pub target: Target
+    pub required: bool
+    pub programs: Vec<ProgramCheck>
+}
+
+@derive(Copy, Eq, Show)
+pub enum DoctorFormat {
+    Text
+    Json
+}
+
+/// The report on the programs and settings of this machine, read from the environment of this
+/// process, as text or JSON, and the exit code: 1 when a program of the `required` target or a
+/// required `git` does not pass (`[cmd.doctor]`).
+pub fn doctor(required: Option<Target>, version: str, format: DoctorFormat, color: bool) -> (str, u8) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let report = doctor_report(required) { k => std.sys.Env.var(k) }
+    let output = match format {
+        .Text => doctor_render_text(report, version, color)
+        .Json => doctor_render_json(report, version)
+    }
+    (output, doctor_exit_code(report))
+}
+
+/// The version in `git version 2.51.0 (...)`.
+pub fn git_version(out: str) -> Option<Version> {
+    let word = rsfmt.trim(out)
+    if !word.starts_with("git version ") {
+        return .None
+    }
+    let rest: str = word["git version ".len()..].clone()
+    let .Some(first) = rsfmt.split_whitespace(rest).get_cloned(0) else {
+        return .None
+    }
+    version_number(first)
+}
+
+/// The first line that is not blank, as it is, with no major version.
+pub fn cc_version(out: str) -> Option<Version> {
+    for line in std.text.lines(out) {
+        if !rsfmt.trim(line).is_empty() {
+            return .Some(Version { text: line.clone(), major: .None, minor: .None, patch: .None })
+        }
+    }
+    .None
+}
+
+/// Whether `path` is a file that can be started: on Unix, a file with an execute bit; on
+/// Windows there is no execute bit, so any file.
+pub fn doctor_is_executable(path: str) -> bool needs { std.sys.Fs } {
+    // `Path::metadata` follows symbolic links (`std.sys.Fs.stat` does not).
+    let .Some(st) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok() else {
+        return false
+    }
+    if !(st.kind is .File) {
+        return false
+    }
+    if std.os.target() is .Windows {
+        return true
+    }
+    // 0o111: the execute bits of the owner, the group and the others.
+    (st.mode & 73) != 0
+}
+
+/// The names `program` is looked up as. On Windows a name without an extension is also tried
+/// with each extension in `PATHEXT` (`node` is found as `node.exe` or `node.cmd`).
+priv fn doctor_candidates(program: str, env: str -> Option<str>) -> Vec<str> {
+    let names: Vec<str> = [program.clone()]
+    if std.os.target() is .Windows && emela.resolve.path.extension(program).is_none() {
+        let pathext = env("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD"
+        for ext in pathext.split(";") {
+            if !ext.is_empty() {
+                names.push("$program${std.text.ascii_lower_str(ext)}")
+            }
+        }
+    }
+    names
+}
+
+/// The executable `program` names: a name with a directory is only checked itself (and made
+/// absolute); a bare name is looked up in each directory of `PATH`, in order.
+pub fn doctor_find_executable(program: str, env: str -> Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if emela.resolve.path.components(program).len() > 1 {
+        for p in doctor_candidates(program, env) {
+            if doctor_is_executable(p) {
+                return doctor_absolute(p)
+            }
+        }
+        return .None
+    }
+
+    let .Some(path) = env("PATH") else {
+        return .None
+    }
+    // `std::env::split_paths` on Unix: every `:` separates, and an empty part is an empty path.
+    let separator = if std.os.target() is .Windows { ";" } else { ":" }
+    for dir in path.split(separator) {
+        for name in doctor_candidates(program, env) {
+            let candidate = emela.resolve.path.join(dir, name)
+            if doctor_is_executable(candidate) {
+                return .Some(candidate)
+            }
+        }
+    }
+    .None
+}
+
+/// Rust's `std::path::absolute` on Unix: a relative path is joined to the working directory and
+/// `.` components are dropped; `..` and symbolic links are kept as they are.
+priv fn doctor_absolute(p: str) -> Option<str> needs { std.sys.Fs } {
+    let out: str = ""
+    if emela.resolve.path.is_absolute(p) {
+        if p.starts_with("//") && !p.starts_with("///") {
+            out = "//"
+        }
+    } else {
+        // The working directory as `getcwd` gives it, which has no symbolic links.
+        let .Some(cwd) = (try std.sys.Fs.resolve(".")).ok() else {
+            return .None
+        }
+        out = cwd
+    }
+    for c in emela.resolve.path.components(p) {
+        match c {
+            .RootDir => {
+                if out.is_empty() {
+                    out = "/"
+                }
+            }
+            // A leading `./` is dropped too.
+            .CurDir => {}
+            _ => {
+                out = emela.resolve.path.join(out, emela.resolve.path.component_text(c))
+            }
+        }
+    }
+    if p.ends_with("/") && !out.ends_with("/") {
+        out.push("/")
+    }
+    .Some(out)
+}
+
+/// Starts `exe --version` and reads its version with `parse`, from the standard output, or from
+/// the standard error when the standard output has none. `.None` when it started but wrote no
+/// version; a failure when it cannot be started.
+pub fn doctor_probe(exe: str, parse: VersionParser) -> Option<Version> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(exe)
+    cmd.args.push("--version")
+    let out = std.sys.run_bytes(cmd, 0)?
+    if out.spawn is .Some(e) {
+        fail e.clone()
+    }
+    let stdout = std.text.from_utf8_lossy(out.stdout)
+    if parse.parse(stdout) is .Some(version) {
+        return .Some(version)
+    }
+    parse.parse(std.text.from_utf8_lossy(out.stderr))
+}
+
+/// The version that a program reported.
+pub struct DoctorFound {
+    /// The name the program wrote with its version (`node`, `bun`).
+    pub name: Option<str>
+    pub version: Version
+    /// When the version is older than the minimum: what the target needs (`Node 22 or later`)
+    /// and the version as it reads after "is" in the message (`Node 20.1.0`).
+    pub too_old: Option<(str, str)>
+}
+
+priv fn doctor_find_version(spec: DoctorSpec, exe: str) -> Option<DoctorFound> needs { std.sys.Process } fails { std.sys.IoError } {
+    match spec.probe {
+        .VersionFlag { parse, min_major } => {
+            let .Some(version) = doctor_probe(exe, parse)? else {
+                return .None
+            }
+            .Some(doctor_compare_major(version, min_major, spec.needs))
+        }
+        .JsHost => {
+            let .Some(probed) = js_host_probe(exe)? else {
+                return .None
+            }
+            let too_old: Option<(str, str)> = if probed.too_old() {
+                .Some(("${probed.kind.minimum_text()} or later", probed.describe()))
+            } else {
+                .None
+            }
+            .Some(DoctorFound { name: .Some(probed.kind.word()), version: probed.version.clone(), too_old })
+        }
+    }
+}
+
+/// A version read from `--version`, compared with the minimum major version if there is one.
+pub fn doctor_compare_major(version: Version, min_major: Option<u32>, needs: str) -> DoctorFound {
+    let too_old: Option<(str, str)> = .None
+    if min_major is .Some(min) && version.major is .Some(major) && major < min {
+        too_old = .Some((needs.clone(), version.text.clone()))
+    }
+    DoctorFound { name: .None, version: version.clone(), too_old }
+}
+
+/// The status of a program from what probing it found (Rust's `Option<&io::Result<Option<Found>>>`):
+/// missing when it was not found (`.None`), failed when it cannot be started (`.Err`), too old when its version is older than the minimum, and otherwise ok.
+pub fn doctor_status(probed: Option<Result<Option<DoctorFound>, std.sys.IoError>>) -> DoctorStatus {
+    match probed {
+        .None => .Missing
+        .Some(.Err(_)) => .Failed
+        .Some(.Ok(.Some(found))) if found.too_old.is_some() => .TooOld
+        .Some(.Ok(_)) => .Ok
+    }
+}
+
+/// Checks one program, from finding it to the message and the help.
+pub fn doctor_check(spec: DoctorSpec, env: str -> Option<str>) -> ProgramCheck needs { std.sys.Process, std.sys.Fs } {
+    let executable = doctor_find_executable(spec.program, env)
+    let probed: Option<Result<Option<DoctorFound>, std.sys.IoError>> = match executable {
+        .Some(exe) => .Some(try doctor_find_version(spec, exe))
+        .None => .None
+    }
+    let status = doctor_status(probed)
+    let shown: str = executable ?? spec.program.clone()
+    let found: Option<DoctorFound> = match probed {
+        .Some(.Ok(.Some(f))) => .Some(f.clone())
+        _ => .None
+    }
+    let version: Option<str> = .None
+    let name: str = spec.name.clone()
+    if found is .Some(f) {
+        version = .Some(f.version.text.clone())
+        if f.name is .Some(n) {
+            name = n.clone()
+        }
+    }
+    let error: str = match probed {
+        .Some(.Err(e)) => emela.pome.fetch.io_error_text(e)
+        _ => ""
+    }
+
+    let message: Option<str> = .None
+    let help: Option<str> = .None
+    match status {
+        .Ok => {}
+        .Missing => {
+            // A name with a directory is not looked up on PATH (see `doctor_find_executable`).
+            let why = if emela.resolve.path.components(spec.program).len() > 1 { "is not an executable file" } else { "is not on PATH" }
+            message = .Some("${spec.who} needs ${spec.needs}, but `$shown` $why")
+            help = spec.missing_help.clone()
+        }
+        .TooOld => {
+            let pair: (str, str) = ("", "")
+            if found is .Some(f) && f.too_old is .Some(t) {
+                pair = t.clone()
+            }
+            message = .Some("${spec.who} needs ${pair.0}, but `$shown` is ${pair.1}")
+            help = spec.too_old_help.clone()
+        }
+        .Failed => {
+            message = .Some("${spec.who} needs ${spec.needs}, but `$shown` cannot be started: $error")
+        }
+    }
+
+    ProgramCheck { name, status, executable: shown, version, message, help, args: .None }
+}
+
+/// The JS host (`[cmd.build]`). Before it has reported itself, it is named by the file name of
+/// its command (`node`, `bun`).
+pub fn js_host_spec(env: str -> Option<str>) -> DoctorSpec {
+    let program = js_host_in(env).program
+    let name = emela.resolve.path.file_name(program) ?? "node"
+    DoctorSpec {
+        name
+        who: "target `js`"
+        program
+        probe: .JsHost
+        needs: JS_HOST_NEEDS
+        missing_help: .Some(js_host_missing_help())
+        too_old_help: .Some(js_host_too_old_help())
+    }
+}
+
+pub fn wasmtime_spec(env: str -> Option<str>) -> DoctorSpec {
+    DoctorSpec {
+        name: "wasmtime"
+        who: "target `wasm`"
+        program: wasmtime_program_in(env)
+        probe: .VersionFlag { parse: .Wasmtime, min_major: .Some(WASMTIME_MIN_MAJOR) }
+        needs: "wasmtime $WASMTIME_MIN_MAJOR or later"
+        missing_help: .Some(WASMTIME.missing_help())
+        too_old_help: .Some(WASMTIME.too_old_help())
+    }
+}
+
+pub fn cc_spec(env: str -> Option<str>) -> DoctorSpec {
+    let program = cc_command_in(env).0
+    DoctorSpec {
+        name: "cc"
+        who: "target `native`"
+        program: program.clone()
+        probe: .VersionFlag { parse: .Cc, min_major: .None }
+        needs: "a C compiler"
+        missing_help: .Some(cc_unavailable_help(program))
+        too_old_help: .None
+    }
+}
+
+/// The second step of the check of the C compiler (`[cmd.doctor]`): once it starts, it compiles
+/// and links [[emela.driver.cc_probe]] in a temporary directory with the command of a build,
+/// including `EMELA_CC_ARGS`. The executable is not started. Also records `EMELA_CC_ARGS` when it
+/// is set.
+pub fn check_cc_links(mut p: ProgramCheck, env: str -> Option<str>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    p.args = match env(CC_ARGS_ENV) {
+        .Some(v) if !rsfmt.trim(v).is_empty() => .Some(v)
+        _ => .None
+    }
+    if p.status != .Ok {
+        return
+    }
+    let command = cc_command_in(env)
+    let .Some(failure) = compile_probe(p.executable, command.1) else {
+        return
+    }
+    p.status = .Failed
+    p.message = .Some("target `native` needs a C compiler that compiles and links against the C library, but `${p.executable}` failed: $failure")
+    p.help = .Some("install the C headers and the C library of the system, or set EMELA_CC to another compiler")
+}
+
+/// Compiles and links [[emela.driver.cc_probe]] with `cc` and `args` in a new temporary
+/// directory, which is removed afterwards. `.None` when it succeeds; otherwise the first line of
+/// the standard error that reports an error (the first line that is not blank when none says
+/// `error`).
+pub fn compile_probe(cc: str, args: [str]) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let nanos = std.sys.Clock.wall().ns % 1000000000
+    let dir = emela.resolve.path.join(std.sys.temp_dir(), "emela-doctor-${std.sys.Process.pid()}-$nanos")
+    let result = compile_probe_in(cc, args, dir)
+    // The directory may be left behind; the result of the check does not depend on it.
+    let _removed: bool = (try std.sys.Fs.remove_tree(dir)).is_ok()
+    result
+}
+
+priv fn compile_probe_in(cc: str, args: [str], dir: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let out = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(emela.resolve.path.join(dir, PROBE_FILE), cc_probe())?
+        let sources: Vec<str> = [PROBE_FILE]
+        std.sys.run_bytes(cc_invocation(cc, args, dir, sources), 0)?
+    } catch {
+        e => return .Some(emela.pome.fetch.io_error_text(e))
+    }
+    if out.spawn is .Some(e) {
+        return .Some(emela.pome.fetch.io_error_text(e))
+    }
+    if out.status is .Code { code: 0 } {
+        return .None
+    }
+    let stderr = std.text.from_utf8_lossy(out.stderr)
+    let lines: Vec<str> = []
+    for line in std.text.lines(stderr) {
+        let l = rsfmt.trim(line).clone()
+        if !l.is_empty() {
+            lines.push(l)
+        }
+    }
+    for l in lines {
+        if std.text.ascii_lower_str(l).contains("error") {
+            return .Some(l.clone())
+        }
+    }
+    if lines.get_cloned(0) is .Some(l) {
+        return .Some(l)
+    }
+    .Some(exit_status_text(out.status))
+}
+
+/// Rust's `Display` of an `ExitStatus` on Unix.
+priv fn exit_status_text(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code } => "exit status: $code"
+        .Signal { number } => "signal: $number"
+        .Unknown => "exit status: unknown"
+    }
+}
+
+pub const PROBE_FILE: str = "probe.c"
+
+/// The program the check of the C compiler compiles: the feature test macros of the runtime, and
+/// every system header that the runtime includes, with a `main` that needs the math library and
+/// threads at link time.
+pub fn cc_probe() -> str {
+    let text: str = "#define _POSIX_C_SOURCE 200809L\n#if defined(__APPLE__)\n#define _DARWIN_C_SOURCE\n#endif\n"
+    for line in runtime_headers() {
+        text.push(line)
+        text.push("\n")
+    }
+    text.push("#include <math.h>\n#include <pthread.h>\n\nint main(void) {\n    pthread_t self = pthread_self();\n    (void)self;\n    return (int)floor(0.5);\n}\n")
+    text
+}
+
+/// The `#include <...>` lines of the runtime's sources (`emela.h`, `emela_runtime.h`, then
+/// `emela_runtime.c` with the Unicode sources appended), each once, in order. Rust reads them
+/// from the sources it embeds; until `emela-codegen-c` is ported they are written here, and the
+/// test `runtime_headers_match_the_c_sources` reads the C sources to keep the two the same.
+pub fn runtime_headers() -> Vec<str> {
+    [
+        "#include <stdbool.h>",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "#include <errno.h>",
+        "#include <fcntl.h>",
+        "#include <inttypes.h>",
+        "#include <math.h>",
+        "#include <poll.h>",
+        "#include <pthread.h>",
+        "#include <signal.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        "#include <time.h>",
+        "#include <unistd.h>",
+        "#include <malloc/malloc.h>",
+        "#include <malloc.h>",
+    ]
+}
+
+pub fn git_spec() -> DoctorSpec {
+    DoctorSpec {
+        name: "git"
+        who: "fetching Pomes"
+        program: "git"
+        probe: .VersionFlag { parse: .Git, min_major: .None }
+        needs: "git"
+        missing_help: .None
+        too_old_help: .None
+    }
+}
+
+/// The Pome section: the settings from the environment (with an empty home directory, since the
+/// cache directory is not reported), and `git`, which is required when a private prefix or
+/// `direct` alone means fetching from repositories.
+pub fn pome_report(env: str -> Option<str>) -> PomeReport needs { std.sys.Process, std.sys.Fs } {
+    let config = try emela.pome.fetch.Config.from_env(.Some(""), env)
+
+    let git_required = match config {
+        .Ok(c) => !c.private.is_empty() || (c.sources.len() == 1 && c.sources[0] is .Direct)
+        .Err(_) => false
+    }
+
+    let settings: Result<PomeSettings, str> = match config {
+        .Ok(c) => {
+            let proxy: Vec<str> = []
+            for s in c.sources {
+                match s {
+                    .Proxy(url) => proxy.push(mask_userinfo(url))
+                    .Direct => proxy.push("direct")
+                }
+            }
+            let sumdb: Option<str> = match c.sumdb {
+                .Some(s) => .Some(mask_userinfo(s.url))
+                .None => .None
+            }
+            .Ok(PomeSettings { proxy, sumdb, private: c.private.len() })
+        }
+        .Err(e) => .Err(e.message.clone())
+    }
+
+    PomeReport { settings, git: doctor_check(git_spec(), env), git_required }
+}
+
+/// `url` with the userinfo of its authority replaced by `***`, so that a token is not shown.
+pub fn mask_userinfo(url: str) -> str {
+    let .Some(at) = (try url.find("://")).ok() else {
+        return url.clone()
+    }
+    let scheme: str = url[..at].clone()
+    let rest: str = url[at + 3..].clone()
+    let slash = (try rest.find("/")).ok() ?? rest.len()
+    let authority: str = rest[..slash].clone()
+    let path: str = rest[slash..].clone()
+    let i = authority.len()
+    while i > 0 {
+        i -= 1
+        if authority.byte(i) == '@' {
+            return "$scheme://***@${authority[i + 1..]}$path"
+        }
+    }
+    url.clone()
+}
+
+/// Checks every target, marking `required`, and the Pome section.
+pub fn doctor_report(required: Option<Target>, env: str -> Option<str>) -> DoctorReport needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let targets: Vec<TargetReport> = []
+    let all: Vec<Target> = [.Js, .Native, .Wasm]
+    for target in all {
+        let spec = match target {
+            .Js => js_host_spec(env)
+            .Native => cc_spec(env)
+            .Wasm => wasmtime_spec(env)
+        }
+        let p = doctor_check(spec, env)
+        if target == .Native {
+            check_cc_links(mut p, env)
+        }
+        let is_required = required is .Some(r) && r == target
+        targets.push(TargetReport { target, required: is_required, programs: [p] })
+    }
+    DoctorReport { targets, pome: pome_report(env) }
+}
+
+/// 0 when every program of the required target passes and `git` passes or is not required;
+/// otherwise 1.
+pub fn doctor_exit_code(report: DoctorReport) -> u8 {
+    for t in report.targets {
+        if t.required {
+            for p in t.programs {
+                if p.status != .Ok {
+                    return 1
+                }
+            }
+        }
+    }
+    if report.pome.git_required && report.pome.git.status != .Ok {
+        return 1
+    }
+    0
+}
+
+priv fn doctor_paint(color: bool, code: str, text: str) -> str {
+    if color { "\u{1b}[${code}m$text\u{1b}[0m" } else { text.clone() }
+}
+
+/// One line under a heading: the label padded to 9 columns, then the text. With colors, a result
+/// has a mark in place of the first space of the line (`[cmd.doctor]`): `✓` when it passes and `✗`
+/// when it fails. Both marks are one column wide in every terminal (East Asian Width N), so the
+/// columns stay aligned.
+priv fn doctor_item(mut out: str, color: bool, code: str, mark: Option<str>, label: str, text: str) {
+    let indent: str = "  "
+    if color && mark is .Some(m) {
+        indent = doctor_paint(color, code, "$m ")
+    }
+    let padded = label.clone()
+    while padded.len() < 9 {
+        padded.push(" ")
+    }
+    let painted = doctor_paint(color, code, padded)
+    out.push("$indent$painted$text\n")
+}
+
+priv fn doctor_help(mut out: str, text: str) {
+    out.push("           $text\n")
+}
+
+/// A heading: the name of a target or `pome`, and ` (required)` in bold when it is required.
+priv fn doctor_heading(mut out: str, color: bool, name: str, required: bool) {
+    if required {
+        out.push("$name ${doctor_paint(color, "1", "(required)")}\n")
+    } else {
+        out.push("$name\n")
+    }
+}
+
+/// The line of one program, the line of its help when it fails, and the line of `EMELA_CC_ARGS`
+/// when it is set.
+pub fn doctor_program(mut out: str, color: bool, p: ProgramCheck) {
+    doctor_program_result(mut out, color, p)
+    if p.args is .Some(args) {
+        // A setting, not a result, so the label is not colored.
+        doctor_item(mut out, false, "", .None, "args", "$args ($CC_ARGS_ENV)")
+    }
+}
+
+priv fn doctor_program_result(mut out: str, color: bool, p: ProgramCheck) {
+    match p.message {
+        .None => {
+            let version: str = match p.version {
+                .Some(v) => " $v"
+                .None => ""
+            }
+            let text = "${p.name}$version (${p.executable})"
+            doctor_item(mut out, color, "32", .Some("✓"), p.status.label(), text)
+        }
+        .Some(message) => {
+            doctor_item(mut out, color, "31", .Some("✗"), p.status.label(), message)
+            if p.help is .Some(text) {
+                doctor_help(mut out, text)
+            }
+        }
+    }
+}
+
+/// The report for a person at a terminal (`[cmd.doctor]`).
+pub fn doctor_render_text(report: DoctorReport, version: str, color: bool) -> str {
+    let out: str = "emela $version\n\n"
+    for target in report.targets {
+        doctor_heading(mut out, color, target.target.name(), target.required)
+        for p in target.programs {
+            doctor_program(mut out, color, p)
+        }
+    }
+
+    out.push("\n")
+    doctor_heading(mut out, color, "pome", report.pome.git_required)
+    match report.pome.settings {
+        .Ok(settings) => {
+            let proxy: str = if settings.proxy.is_empty() { "off" } else { std.text.join(settings.proxy, ", ") }
+            let sumdb: str = settings.sumdb ?? "off"
+            let private: str = if settings.private == 1 { "1 prefix" } else { "${settings.private} prefixes" }
+            // The settings are not a result, so their labels are not colored.
+            doctor_item(mut out, false, "", .None, "proxy", proxy)
+            doctor_item(mut out, false, "", .None, "sumdb", sumdb)
+            doctor_item(mut out, false, "", .None, "private", private)
+        }
+        .Err(error) => doctor_item(mut out, color, "31", .Some("✗"), "failed", error)
+    }
+    doctor_program(mut out, color, report.pome.git)
+    out
+}
+
+/// A JSON value with its object keys in the order they are written (serde_json's
+/// `preserve_order`), for [[emela.driver.doctor_render_json]].
+pub enum DoctorJson {
+    Null
+    Bool(bool)
+    Number(u64)
+    String(str)
+    Array(Vec<DoctorJson>)
+    Object(Vec<(str, DoctorJson)>)
+}
+
+priv fn doctor_json_opt(s: Option<str>) -> DoctorJson {
+    match s {
+        .Some(v) => .String(v.clone())
+        .None => .Null
+    }
+}
+
+priv fn doctor_program_json(p: ProgramCheck) -> DoctorJson {
+    .Object([
+        ("name", DoctorJson.String(p.name.clone())),
+        ("status", DoctorJson.String(p.status.label())),
+        ("executable", DoctorJson.String(p.executable.clone())),
+        ("version", doctor_json_opt(p.version)),
+        ("message", doctor_json_opt(p.message)),
+        ("help", doctor_json_opt(p.help)),
+    ])
+}
+
+/// The report as one JSON object, for tools (`[cmd.doctor]`), written as serde_json's
+/// `to_string_pretty` writes it.
+///
+/// When the Pome settings cannot be read, `proxy`, `sumdb` and `private` are `null`: the
+/// specification shows no key for the error yet.
+pub fn doctor_render_json(report: DoctorReport, version: str) -> str {
+    let targets: Vec<DoctorJson> = []
+    for t in report.targets {
+        let programs: Vec<DoctorJson> = []
+        for p in t.programs {
+            programs.push(doctor_program_json(p))
+        }
+        targets.push(.Object([
+            ("target", DoctorJson.String(t.target.name())),
+            ("required", DoctorJson.Bool(t.required)),
+            ("programs", DoctorJson.Array(programs)),
+        ]))
+    }
+    let proxy: DoctorJson = .Null
+    let sumdb: DoctorJson = .Null
+    let private: DoctorJson = .Null
+    if report.pome.settings is .Ok(s) {
+        let items: Vec<DoctorJson> = []
+        for url in s.proxy {
+            items.push(.String(url.clone()))
+        }
+        proxy = .Array(items)
+        sumdb = doctor_json_opt(s.sumdb)
+        private = .Number(s.private)
+    }
+    let value: DoctorJson = .Object([
+        ("emela", DoctorJson.String(version.clone())),
+        ("targets", DoctorJson.Array(targets)),
+        ("pome", DoctorJson.Object([
+            ("proxy", proxy),
+            ("sumdb", sumdb),
+            ("private", private),
+            ("git", doctor_program_json(report.pome.git)),
+        ])),
+    ])
+    let out: str = ""
+    doctor_write_json(mut out, value, 0)
+    out
+}
+
+/// serde_json's pretty printer: two spaces per level, `": "` after a key, and `[]` or `{}` for
+/// an empty array or object.
+priv fn doctor_write_json(mut out: str, v: DoctorJson, depth: u64) {
+    match v {
+        .Null => out.push("null")
+        .Bool(b) => out.push(if b { "true" } else { "false" })
+        .Number(n) => out.push("$n")
+        .String(s) => doctor_write_json_str(mut out, s)
+        .Array(items) => {
+            if items.is_empty() {
+                out.push("[]")
+                return
+            }
+            out.push("[")
+            for i in 0..items.len() {
+                out.push(if i == 0 { "\n" } else { ",\n" })
+                doctor_json_indent(mut out, depth + 1)
+                doctor_write_json(mut out, items[i], depth + 1)
+            }
+            out.push("\n")
+            doctor_json_indent(mut out, depth)
+            out.push("]")
+        }
+        .Object(entries) => {
+            if entries.is_empty() {
+                out.push("{}")
+                return
+            }
+            out.push("{")
+            for i in 0..entries.len() {
+                out.push(if i == 0 { "\n" } else { ",\n" })
+                doctor_json_indent(mut out, depth + 1)
+                doctor_write_json_str(mut out, entries[i].0)
+                out.push(": ")
+                doctor_write_json(mut out, entries[i].1, depth + 1)
+            }
+            out.push("\n")
+            doctor_json_indent(mut out, depth)
+            out.push("}")
+        }
+    }
+}
+
+priv fn doctor_json_indent(mut out: str, depth: u64) {
+    for _ in 0..depth {
+        out.push("  ")
+    }
+}
+
+/// A JSON string as serde_json writes it: `"` and `\` escaped, `\b \t \n \f \r` by name, other
+/// control characters as `\u00xx` (lowercase hex), and everything else as it is.
+priv fn doctor_write_json_str(mut out: str, s: str) {
+    let hex = "0123456789abcdef"
+    out.push("\"")
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let escape: str = match b {
+            '"' => "\\\""
+            '\\' => "\\\\"
+            8 => "\\b"
+            '\t' => "\\t"
+            '\n' => "\\n"
+            12 => "\\f"
+            '\r' => "\\r"
+            _ => if b < 32 { "\\u00${hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${hex[(b & 15).to_u64()..(b & 15).to_u64() + 1]}" } else { "" }
+        }
+        if !escape.is_empty() {
+            out.push(s[start..i])
+            out.push(escape)
+            start = i + 1
+        }
+    }
+    out.push(s[start..])
+    out.push("\"")
+}

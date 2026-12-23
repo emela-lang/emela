@@ -1,0 +1,216 @@
+/// The JS host: the command that runs the JS output, chosen from the environment, and the check
+/// of its version before a run (`[cmd.build]`, `[target]`).
+///
+/// The names of the Rust module `js_host` that would collide with other modules of the crate in
+/// the one namespace `emela.driver` take the prefix `js_host_` (`JS_HOST_` for constants,
+/// `JsHost` for types): `Kind` is [[emela.driver.JsHostKind]], `parse` is
+/// [[emela.driver.js_host_parse]], `PROBE` is [[emela.driver.JS_HOST_PROBE]], and so on.
+namespace emela.driver
+
+/// The environment variable that names the JS host (`[cmd.build]`).
+pub const JS_HOST_ENV: str = "EMELA_JS_HOST"
+/// The deprecated environment variable that named the JS host before
+/// [[emela.driver.JS_HOST_ENV]]. It is read after [[emela.driver.JS_HOST_ENV]], and reading it
+/// reports W9101 (`[cmd.build]`).
+pub const NODE_ENV: str = "EMELA_NODE"
+
+/// The JS host chosen from the environment (`[cmd.build]`).
+@derive(Eq, Show)
+pub struct JsHost {
+    /// The command that runs the JS output.
+    pub program: str
+    /// W9101 when `EMELA_NODE` was read. The caller reports it when it uses the JS host.
+    pub warning: Option<Diagnostic>
+}
+
+/// `EMELA_JS_HOST` if it is set and not empty, otherwise `EMELA_NODE` if it is set and not
+/// empty, otherwise `node` (`[cmd.build]`).
+///
+/// `EMELA_NODE` counts as read when it is set and not empty, also when `EMELA_JS_HOST` takes
+/// precedence. An empty value chooses nothing, the same as an unset one, so it is not reported.
+///
+/// `env` looks a variable up (the Rust `&dyn Fn(&str) -> Option<OsString>`).
+pub fn js_host_in(env: str -> Option<str>) -> JsHost {
+    let node = js_host_non_empty(env(NODE_ENV))
+    let warning: Option<Diagnostic> = if node.is_some() {
+        .Some(Diagnostic.warning("$NODE_ENV is deprecated; use $JS_HOST_ENV").with_code(emela.driver.code.NODE_ENV_DEPRECATED))
+    } else {
+        .None
+    }
+    let program: str = match js_host_non_empty(env(JS_HOST_ENV)) {
+        .Some(p) => p
+        .None => match node {
+            .Some(p) => p
+            .None => "node"
+        }
+    }
+    JsHost { program, warning }
+}
+
+/// The value unless it is empty.
+priv fn js_host_non_empty(move value: Option<str>) -> Option<str> {
+    match value {
+        .Some(v) if !v.is_empty() => .Some(v)
+        _ => .None
+    }
+}
+
+/// The JS host chosen from the environment of this process ([[emela.driver.js_host_in]]).
+pub fn js_host() -> JsHost needs { std.sys.Env } {
+    js_host_in { key => std.sys.Env.var(key) }
+}
+
+/// The command of the JS host chosen from the environment of this process, without the warning.
+pub fn js_host_program() -> str needs { std.sys.Env } {
+    js_host().program
+}
+
+/// A JS host that the JS target supports (`[target]`; the Rust `js_host::Kind`).
+@derive(Copy, Eq, Show)
+pub enum JsHostKind {
+    Node
+    Bun
+}
+
+/// The name in messages (`Node`, `Bun`).
+pub fn JsHostKind.name(k: JsHostKind) -> str {
+    match k {
+        .Node => "Node"
+        .Bun => "Bun"
+    }
+}
+
+/// The word that [[emela.driver.JS_HOST_PROBE]] writes before the version.
+pub fn JsHostKind.word(k: JsHostKind) -> str {
+    match k {
+        .Node => "node"
+        .Bun => "bun"
+    }
+}
+
+/// The oldest version that `[target]` supports, as major, minor and patch.
+pub fn JsHostKind.minimum(k: JsHostKind) -> (u32, u32, u32) {
+    match k {
+        .Node => (22, 0, 0)
+        .Bun => (1, 4, 3)
+    }
+}
+
+/// The oldest version that `[target]` supports, as it is written in messages.
+pub fn JsHostKind.minimum_written(k: JsHostKind) -> str {
+    match k {
+        .Node => "22"
+        .Bun => "1.4.3"
+    }
+}
+
+/// `Node 22`, `Bun 1.4.3`.
+pub fn JsHostKind.minimum_text(k: JsHostKind) -> str {
+    "${k.name()} ${k.minimum_written()}"
+}
+
+/// What every supported JS host needs, for messages that do not know which host it is (the Rust
+/// `js_host::NEEDS`).
+pub const JS_HOST_NEEDS: str = "Node 22 or later or Bun 1.4.3 or later"
+
+/// The module that the JS host runs with `-e` to report itself (`[cmd.build]`; the Rust
+/// `js_host::PROBE`). Bun defines `process.versions.node` as well, so `bun` is looked at first.
+pub const JS_HOST_PROBE: str = "const v = process.versions;\nprocess.stdout.write(v.bun === undefined ? `node $${v.node}\\n` : `bun $${v.bun}\\n`);\n"
+
+/// The host and version that [[emela.driver.JS_HOST_PROBE]] wrote (the Rust `js_host::Probed`).
+pub struct JsHostProbed {
+    pub kind: JsHostKind
+    pub version: Version
+}
+
+/// Older than the minimum of its host. A missing minor or patch counts as 0.
+pub fn JsHostProbed.too_old(p: JsHostProbed) -> bool {
+    let minimum = p.kind.minimum()
+    let .Some(major) = p.version.major else {
+        return false
+    }
+    let minor = p.version.minor ?? 0
+    let patch = p.version.patch ?? 0
+    if major != minimum.0 {
+        return major < minimum.0
+    }
+    if minor != minimum.1 {
+        return minor < minimum.1
+    }
+    patch < minimum.2
+}
+
+/// `Node 20.11.1`.
+pub fn JsHostProbed.describe(p: JsHostProbed) -> str {
+    "${p.kind.name()} ${p.version.text}"
+}
+
+/// Reads `node <version>` or `bun <version>` from the output of [[emela.driver.JS_HOST_PROBE]]
+/// (the Rust `js_host::parse`). The first line in that form counts, so that a wrapper set in
+/// `EMELA_JS_HOST` may write other lines.
+pub fn js_host_parse(out: str) -> Option<JsHostProbed> {
+    for line in out.lines() {
+        let trimmed = line.trim()
+        // Rust's `split_once(' ')`.
+        let .Some(space) = (try trimmed.find(" ")).ok() else {
+            continue
+        }
+        let word: str = trimmed[0..space].clone()
+        let rest: str = trimmed[space + 1..].clone()
+        let kinds: Vec<JsHostKind> = [.Node, .Bun]
+        let found: Option<JsHostKind> = for kind in kinds {
+            if kind.word() == word {
+                break .Some(kind)
+            }
+        } else {
+            .None
+        }
+        let .Some(kind) = found else {
+            continue
+        }
+        let .Some(version) = version_number(rest.trim()) else {
+            continue
+        }
+        return .Some(JsHostProbed { kind, version })
+    }
+    .None
+}
+
+/// Starts `program` with `--input-type=module -e` and [[emela.driver.JS_HOST_PROBE]], and reads
+/// what it wrote to standard output (the Rust `js_host::probe`). `.None` when it started but wrote
+/// nothing in the form of [[emela.driver.js_host_parse]].
+pub fn js_host_probe(program: str) -> Option<JsHostProbed> needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = capture_output(std.sys.argv_command([program.clone(), "--input-type=module", "-e", JS_HOST_PROBE]))?
+    js_host_parse(std.text.from_utf8_lossy(out.stdout))
+}
+
+/// E9101 when the JS host is older than the minimum of its host (`[cmd.build]`; the Rust
+/// `js_host::check_version`). Nothing is reported when the version cannot be read: a host that
+/// does not start is reported by the run itself.
+pub fn js_host_check_version(program: str) needs { std.sys.Process } fails { Diagnostic } {
+    let probed = js_host_probe(program) catch {
+        std.sys.IoError { .. } => return
+    }
+    if probed is .Some(p) && p.too_old() {
+        fail Diagnostic.error("`$program` is ${p.describe()}, but target `js` needs ${p.kind.minimum_text()} or later").with_code(emela.driver.code.TOOL_UNAVAILABLE).with_note(js_host_too_old_help())
+    }
+}
+
+/// A diagnostic about failing to start the JS host (the Rust `js_host::spawn_error`).
+pub fn js_host_spawn_error(program: str, err: ChildError) -> Diagnostic {
+    match err.kind {
+        .TimedOut => Diagnostic.error("`$program` ${err.message}")
+        .NotFound => Diagnostic.error("`$program` not found").with_code(emela.driver.code.TOOL_UNAVAILABLE).with_note(js_host_missing_help())
+        _ => Diagnostic.error("cannot start `$program`: ${err.message}").with_code(emela.driver.code.TOOL_UNAVAILABLE)
+    }
+}
+
+/// The note of E9101 when the JS host is not found.
+pub fn js_host_missing_help() -> str {
+    "install Node.js 22 or later or Bun 1.4.3 or later and add it to PATH, or set $JS_HOST_ENV to the JS host"
+}
+
+/// The note of E9101 when the JS host is too old (`[cmd.build]`).
+pub fn js_host_too_old_help() -> str {
+    "install Node.js 22 or later or Bun 1.4.3 or later, or set $JS_HOST_ENV to a newer JS host"
+}

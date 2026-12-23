@@ -36,3 +36,180 @@ pub fn host_roots(input: Input) -> Vec<HostRoot> {
     }
     roots
 }
+
+/// What [[emela.driver.place]] returns (the Rust pair): the module with every
+/// `@external(target, "./file", ...)` pointing to its copy in the output, and the copies to write.
+pub struct Placed {
+    pub module: emela.core.Module
+    pub files: Vec<OutputFile>
+}
+
+/// The module with every `@external(target, "./file", ...)` pointing to its copy in the output,
+/// and the copies to write.
+pub fn place(module: emela.core.Module, host_roots: [HostRoot], target: str) -> Result<Placed, Vec<Diagnostic>> needs { std.sys.Fs } {
+    let out = module.clone()
+    // Compared after resolving `..` and symbolic links: `[replace]` paths are written relative to
+    // the project, and lowering resolves a file from its source's directory.
+    let roots: Vec<str> = []
+    for r in host_roots {
+        roots.push(host_canonical(r.src))
+    }
+    // The roots copied whole, and the files of the others, each once and sorted (the Rust
+    // `BTreeSet`s).
+    let used: Vec<u64> = []
+    let single: Vec<(u64, str)> = []
+    for f in 0..out.functions.len() {
+        let .Some(external) = out.functions[f].external.clone() else {
+            continue
+        }
+        let bindings: Vec<emela.core.ExternalBinding> = []
+        for binding in external.bindings {
+            let placed = binding.clone()
+            if binding.target == target && binding.host is .Import { module: .File(path), name } {
+                let file = host_canonical(path)
+                // The deepest root containing the file (a dependency's directory is never under
+                // the project's source root, but `[replace]` may point anywhere).
+                let deepest: Option<u64> = .None
+                let depth: u64 = 0
+                for i in 0..roots.len() {
+                    if path_starts_with(file, roots[i]) {
+                        let d = emela.resolve.path.components(roots[i]).len()
+                        // `max_by_key` keeps the last of equal keys.
+                        if deepest.is_none() || d >= depth {
+                            deepest = .Some(i)
+                            depth = d
+                        }
+                    }
+                }
+                if deepest is .Some(i) {
+                    let root = host_roots[i]
+                    let relative = emela.resolve.path.strip_prefix(file, roots[i]) ?? ""
+                    if root.copy_all {
+                        if !used.contains(i) {
+                            used.push(i)
+                        }
+                    } else {
+                        let key: (u64, str) = (i, file.clone())
+                        if !single.contains(key) {
+                            single.push(key)
+                        }
+                    }
+                    placed = emela.core.ExternalBinding { target: binding.target.clone(), host: .Import { module: .Named("./${root.out}/${host_url_path(relative)}"), name: name.clone() } }
+                }
+            }
+            bindings.push(placed)
+        }
+        out.functions[f].external = .Some(emela.core.External { bindings })
+    }
+    used.sort()
+    single.sort_by { a, b => host_compare_single(a, b) }
+
+    let files: Vec<OutputFile> = []
+    let errors: Vec<Diagnostic> = []
+    for i in used {
+        let root = host_roots[i]
+        let found = host_files_under(roots[i]) catch {
+            std.sys.IoError { kind, .. } => {
+                errors.push(host_read_error(root.src, kind))
+                continue
+            }
+        }
+        for entry in found {
+            files.push(OutputFile.new("${root.out}/${entry.0}", entry.1))
+        }
+    }
+    for s in single {
+        let root = host_roots[s.0]
+        let relative = emela.resolve.path.strip_prefix(s.1, roots[s.0]) ?? ""
+        let contents = std.sys.Fs.read(s.1) catch {
+            std.sys.IoError { kind, .. } => {
+                errors.push(host_read_error(s.1, kind))
+                continue
+            }
+        }
+        files.push(OutputFile.new("${root.out}/${host_slash(relative)}", contents))
+    }
+    if errors.is_empty() {
+        .Ok(Placed { module: out, files })
+    } else {
+        .Err(errors)
+    }
+}
+
+/// The order of the Rust `BTreeSet<(usize, PathBuf)>`: by root, then by path, component by
+/// component.
+priv fn host_compare_single(a: (u64, str), b: (u64, str)) -> Ordering {
+    if a.0 != b.0 {
+        return a.0.cmp(b.0)
+    }
+    emela.resolve.path.compare(a.1, b.1)
+}
+
+/// Every file under `dir` other than `.emel` and hidden ones, as (`/`-separated relative path,
+/// contents), sorted.
+priv fn host_files_under(dir: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let stack: Vec<str> = [dir.clone()]
+    while (try stack.pop()).ok() is .Some(d) {
+        for entry in std.sys.Fs.list(d)? {
+            if entry.name.starts_with(".") {
+                continue
+            }
+            let path = emela.resolve.path.join(d, entry.name)
+            if entry.kind == .Dir {
+                stack.push(path)
+            } else if emela.resolve.path.extension(path) != .Some("emel") {
+                let relative = host_slash(emela.resolve.path.strip_prefix(path, dir) ?? "")
+                out.push((relative, std.sys.Fs.read(path)?))
+            }
+        }
+    }
+    out.sort_by { a, b => host_compare_entry(a, b) }
+    out
+}
+
+/// The order of the Rust `(String, Vec<u8>)`: by path as bytes, then by contents.
+priv fn host_compare_entry(a: (str, Vec<u8>), b: (str, Vec<u8>)) -> Ordering {
+    let by_path = a.0.cmp(b.0)
+    if by_path != .Equal {
+        return by_path
+    }
+    a.1.view_of().cmp(b.1.view_of())
+}
+
+/// `path` with `..` and symbolic links resolved, or as it is if that fails.
+priv fn host_canonical(path: str) -> str needs { std.sys.Fs } {
+    std.path.resolve(path) ?? path.clone()
+}
+
+/// The components of `path` joined with `/`.
+priv fn host_slash(path: str) -> str {
+    let parts: Vec<str> = []
+    for c in emela.resolve.path.components(path) {
+        parts.push(emela.resolve.path.component_text(c))
+    }
+    std.text.join(parts, "/")
+}
+
+/// A relative URL path: unreserved characters, `/` and `@` as they are, others percent-encoded.
+priv fn host_url_path(path: str) -> str {
+    let s = host_slash(path)
+    let out = std.bytes.Bytes.new()
+    let hex: str = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let alnum = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if alnum || b == '/' || b == '-' || b == '.' || b == '_' || b == '~' || b == '@' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn host_read_error(path: str, kind: std.sys.IoKind) -> Diagnostic {
+    Diagnostic.error("cannot read a host file for the output: ${io_message(kind)}").with_code(emela.driver.code.CANNOT_READ).at(.Path(path.clone()))
+}

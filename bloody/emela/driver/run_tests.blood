@@ -1,0 +1,87 @@
+namespace emela.driver.run_tests
+
+/// The exit code when a write to a standard output whose reader has closed it ended the program
+/// (`[api.std.process]`, `[cmd.build]`): 128 + SIGPIPE, which the native target exits with too.
+/// Written out in the runtime's `$$launchMain`; a test checks that the two agree.
+priv const CLOSED_STDOUT_EXIT_CODE: i32 = 141
+/// The `Symbol.for` key under which the runtime registers its output (`$$output` in
+/// emela.codegen_js's runtime), which the launcher and the test runner write through.
+priv const OUTPUT_KEY: str = "emela.output"
+/// The `Symbol.for` key under which the launcher passes the arguments of the program to
+/// `std/process.mjs`. Written out in the runtime's `$$launchMain`; a test checks that the two
+/// agree.
+priv const ARGS_KEY: str = "emela.args"
+
+test "launcher_uses_constants" {
+    let runtime = emela.codegen_js.RUNTIME
+    let at = runtime.find("function $$launchMain")?
+    let launcher: str = runtime[at..].clone()
+    assert launcher.contains("\"${emela.driver.DEFECT_NAME}\"")
+    assert launcher.contains("stop(${emela.driver.DEFECT_EXIT_CODE}, `defect: ")
+    assert launcher.contains("proc.exitCode = ${emela.driver.ERROR_EXIT_CODE};")
+    assert launcher.contains("stop(${emela.driver.INTERRUPTED_EXIT_CODE}, \"interrupted")
+    assert launcher.contains("proc.exitCode = ${emela.driver.INTERRUPTED_EXIT_CODE};")
+    assert launcher.contains("proc.exit($CLOSED_STDOUT_EXIT_CODE);")
+    // The runtime registers the output under the key the test runner reads.
+    let key = "Symbol.for(\"$OUTPUT_KEY\")"
+    assert runtime.contains(key)
+    assert emela.codegen_js.TEST_RUNNER.contains(key)
+    assert launcher.contains("Symbol.for(\"${emela.driver.FAIL_KEY}\")")
+    assert launcher.contains("Symbol.for(\"$ARGS_KEY\")")
+    // The runtime's `$$Fail` and the test runner use the same key.
+    let fail_key = "Symbol.for(\"${emela.driver.FAIL_KEY}\")"
+    assert runtime.contains(fail_key)
+    assert emela.codegen_js.TEST_RUNNER.contains(fail_key)
+}
+
+test "command_line_is_the_host_and_the_entry" {
+    provide { std.sys.Host, emela.driver.ProgramSettings.Unset } {
+        let command = emela.driver.node_command("node", "target/emela/js/main.mjs", ["a b", "it's", "--x=1"])
+        assert command.command_line() == r"node target/emela/js/main.mjs 'a b' 'it'\''s' --x=1"
+    }
+}
+
+test "shell_words" {
+    assert emela.driver.shell_word("main.wasm") == "main.wasm"
+    assert emela.driver.shell_word("p3=y") == "p3=y"
+    assert emela.driver.shell_word("") == "''"
+    assert emela.driver.shell_word("$$HOME") == "'$$HOME'"
+}
+
+test "missing_node" {
+    provide { std.sys.Host, emela.driver.ProgramSettings.Unset } {
+        let err = try {
+            let _ = emela.driver.run_node("/nonexistent/emela-test-node", "main.mjs", [], .Capture)?
+            std.r#test.fail_msg("the run did not fail")
+            return
+        } catch {
+            d => d
+        }
+        assert err.message == "`/nonexistent/emela-test-node` not found"
+        assert err.notes.len() == 1
+    }
+}
+
+test "program_timeout_kills_the_child" {
+    provide { std.sys.Host, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Timeout(100_000_000) } {
+        let started = std.sys.Clock.now()
+        let err = try {
+            let _ = emela.driver.run_child(std.sys.argv_command(["sleep", "30"]), .Capture)?
+            std.r#test.fail_msg("the run did not fail")
+            return
+        } catch {
+            e => e
+        }
+        assert err.kind == .TimedOut
+        assert std.sys.Clock.now() - started < 10_000_000_000
+    }
+}
+
+test "program_timeout_keeps_the_output_of_a_child_that_finishes" {
+    provide { std.sys.Host, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Timeout(30_000_000_000) } {
+        let out = emela.driver.run_child(std.sys.argv_command(["sh", "-c", "echo out; echo err >&2; exit 3"]), .Capture)?
+        assert out.code == 3
+        assert out.stdout == std.bytes.of_str("out\n")
+        assert out.stderr == std.bytes.of_str("err\n")
+    }
+}
