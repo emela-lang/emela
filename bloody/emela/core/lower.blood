@@ -1,0 +1,418 @@
+/// Builds the Core IR from the type checker's results (HIR and `ProgramTypes`): lowering.
+///
+/// The whole program (user modules, Prelude, core) becomes one IR [[emela.core.Module]]. All enums
+/// are allocated first (`Lowerer.declare_enums`); only fns reachable from the roots are lowered. A
+/// fn gets an ID and is pushed on the worklist when first referenced (`Lowerer.fn_id`), and bodies
+/// are lowered until the worklist is empty.
+///
+/// Since unreachable fns are not lowered, a construct lowering does not support yet
+/// (`LowerError.Unsupported`) is reported only once a reachable fn uses it. Type errors are not
+/// affected (the type checker checks every fn). The test `every_core_function_lowers`
+/// (`Roots.All`) makes sure all of core and std lowers, used or not.
+///
+/// # The Blood port
+///
+/// The public items (`lower`, `lower_with`, `LowerInput`, `Lowered`, `LowerError`, `Roots`) live in
+/// `emela.core`, as the Rust crate re-exports them at its root. Everything else is in one
+/// namespace, `emela.core.lower`, over the files of the Rust module tree (`lower/expr.rs` is
+/// `lower/expr.blood`): the methods of the Rust `Lowerer` are companion functions
+/// `Lowerer.<name>` with the Rust names (`&self` is `cx: Lowerer`, `&mut self` is
+/// `mut cx: Lowerer`), so a submodule calls another's methods by name without imports. A private
+/// free function whose name two Rust submodules use takes its module's name as a prefix.
+///
+/// This file holds the data types; the types a submodule defines in Rust and another file uses
+/// (`Specialization`, `Lifted`, `TaskItem`, `OnFailure`, `StartCall`, `AttemptCall`, `Lookups`)
+/// are here too, so every file sees them. Their methods stay in the submodule's file.
+namespace emela.core
+
+/// Why something that passed type checking could not be lowered.
+@derive(Eq)
+pub enum LowerError {
+    /// Not supported in the IR yet. `what` describes what, in English.
+    Unsupported { what: str, span: Option<emela.resolve.hir.Span> }
+    /// An external function reachable from the entry has no `@external` for the language of the
+    /// build target (`[ext.decl]`). `span` is the position of the function name.
+    MissingExternal { name: str, language: str, span: Option<emela.resolve.hir.Span> }
+    /// The file named by `@external(js, "./x.mjs", …)` in bundled core is not among the bundled
+    /// host files (`LowerInput.bundled_files`). An error in the bundled sources. `path` is the
+    /// specifier as written.
+    MissingCoreFile { path: str, span: Option<emela.resolve.hir.Span> }
+    /// An exported fn that may suspend, on the native target (E5202,
+    /// `[target.native.export]`). `name` is the fn, or the fn with `@entry` for an export made by
+    /// `@entry`. `span` is the `@export` or the `@entry`.
+    SuspendingExport { name: str, span: Option<emela.resolve.hir.Span> }
+    /// An `@export(wasm, ...)` written by a user, on the `wasm` target
+    /// (`[target.wasm.external]`). `span` is the `@export` or the `@entry`.
+    WasmExport { name: str, span: Option<emela.resolve.hir.Span> }
+    /// `@entry(Http.serve)` on the native target (E5203, `[target.native.unsupported]`). `span`
+    /// is the `@entry`.
+    HttpServiceOnC { span: Option<emela.resolve.hir.Span> }
+}
+
+/// Which fns lowering starts from.
+@derive(Copy, Eq)
+pub enum Roots {
+    /// The entry module's `main` and the fns the program exposes to the host (`[ext.export]`)
+    /// for the build target. The normal build.
+    Exported
+    /// The entry module's `main` and its `pub` fns, except test functions and fns with a
+    /// trait-bounded type parameter (no impl could be chosen for a caller that sees every type the
+    /// same). Available to external backends that select public entry points instead of the host
+    /// exports of a built-in target.
+    Public
+    /// The test functions (`LowerInput.tests`), for `emela test`.
+    Tests
+    /// Every fn and const with a body, every `@external` fn and every handler, including unused
+    /// ones. For lowering tests.
+    All
+}
+
+pub struct Lowered {
+    pub module: Module
+    /// The IR function for each test function in `LowerInput.tests`, in the same order. Filled
+    /// only with `Roots.Tests`.
+    pub tests: Vec<FnId>
+    /// What the Core IR optimisation passes changed (`opt.run`), and what the δ-only stage after
+    /// monomorphisation changed (`opt.delta_after_monomorphization`). The two stages share
+    /// `Stats.delta`; `Stats.passes` counts only the sweeps of `opt.run`. No change counter fires
+    /// with `lower_with(_, _, false)`, or while no pass has fired.
+    pub stats: emela.core.opt.Stats
+}
+
+/// What lowering reads. The Rust struct borrows everything; here the fields are views of the
+/// caller's values, which must outlive the call.
+pub struct LowerInput {
+    pub hir: view emela.resolve.hir.Program
+    pub types: view emela.types.ProgramTypes
+    /// Module names, used to prefix IR names.
+    pub modules: view emela.resolve.ModuleMap
+    /// Module sources, used to cut out the expression text shown when an assert fails (spec
+    /// 13.2).
+    pub sources: view emela.resolve.ArenaMap<emela.resolve.ModuleId, str>
+    /// The entry module. Its definitions' IR names get no module prefix. `None` for the tests of a
+    /// project with neither `src/main.emel` nor `src/lib.emel`.
+    pub entry: Option<emela.resolve.ModuleId>
+    /// `@test` fns (spec 13.1), not exported in a normal build. The caller has checked that normal
+    /// code does not reference them (E2204), so a normal build never reaches them and drops them.
+    pub tests: view Vec<emela.resolve.hir.DefId>
+    /// Source file paths of modules. Used to rewrite `@external` modules naming a file
+    /// (`"./ffi.mjs"`) to the file next to the declaring source (spec 12.1). Modules without a path
+    /// are left alone.
+    pub paths: view emela.resolve.ArenaMap<emela.resolve.ModuleId, str>
+    /// Source file paths of modules as diagnostics show them (relative to the project directory
+    /// when under it). Used for the location of an assert (`[test.assert]`). An assert in a module
+    /// without one has no location.
+    pub shown_paths: view emela.resolve.ArenaMap<emela.resolve.ModuleId, str>
+    /// Bundled host files (paths relative to `lib/` and contents; [[emela.core.bundled_files]]).
+    /// File specifiers of core modules are looked up here instead of next to the source, become
+    /// `HostModule.Bundled`, and the files are put in `Module.bundled_files`.
+    pub bundled_files: view Vec<(str, str)>
+    /// The language of the build target (`"js"`, `"wasm"` or `"c"`, `[ext.decl]`): the
+    /// `@external` and `@export` annotations of this language take effect. With `Some` and
+    /// `Roots.Exported` or `Roots.Tests`, the result is monomorphized
+    /// ([[emela.core.monomorphize_traced]]) from the roots, and then external functions reachable
+    /// from the entry are checked for an `@external` for that language (spec 12.1), on the
+    /// monomorphized IR and only when lowering found no other error. Lowering tests pick no
+    /// target, so `None` keeps the polymorphic IR.
+    pub language: Option<str>
+}
+
+/// Collects every place that cannot be lowered and returns them all in `Err`. Self tail calls
+/// come out as `Expr.Loop` / `Expr.Recur` (`emela.core.tail.loopify`).
+///
+/// The Core IR optimisation passes run after self tail call loopification and before the IR is
+/// checked and monomorphized (`emela.core.opt.run`); all targets get them. After
+/// monomorphisation one δ-only stage runs on the monomorphic module
+/// (`emela.core.opt.delta_after_monomorphization`). Both stages share `Stats.delta`.
+pub fn lower(input: LowerInput, roots: Roots) -> Result<Lowered, Vec<LowerError>> {
+    lower_with(input, roots, true)
+}
+
+/// [[emela.core.lower]] with the Core IR optimisation passes switched on or off. Lowering itself
+/// is the same either way: `optimize` only reaches `opt.run`.
+pub fn lower_with(input: LowerInput, roots: Roots, optimize: bool) -> Result<Lowered, Vec<LowerError>> {
+    emela.core.lower.lower_with(input, roots, optimize)
+}
+
+namespace emela.core.lower
+
+/// Which suspending copy: a bit per index of an effect-set type parameter instantiated with a
+/// suspending set. 0 is the original function (all Immediate). The Rust
+/// `type Specialization = u64`; Blood has no plain type alias, so the code writes `u64`, and this
+/// constant is `Specialization::MAX` (used while lowering an operation's declared type).
+pub const SPEC_MAX: u64 = std.u64.MAX
+
+/// The lowering context (the Rust `Lowerer<'a>`). The `view` fields are the caller's
+/// [[emela.core.LowerInput]].
+pub struct Lowerer {
+    pub hir: view emela.resolve.hir.Program
+    pub types: view emela.types.ProgramTypes
+    pub modules: view emela.resolve.ModuleMap
+    pub sources: view emela.resolve.ArenaMap<emela.resolve.ModuleId, str>
+    pub entry: Option<emela.resolve.ModuleId>
+    pub tests: view Vec<emela.resolve.hir.DefId>
+    /// Comparisons collected from const patterns while lowering a pattern (`x == LIMIT()`), placed
+    /// at the front of the arm's guard.
+    pub pat_guards: Vec<emela.core.Expr>
+    /// Prelude's `True` and `False`, which become `Lit.Bool` in the IR.
+    pub true_def: Option<emela.resolve.hir.DefId>
+    pub false_def: Option<emela.resolve.hir.DefId>
+    pub module: emela.core.Module
+    /// HIR fns and consts, with which suspending copy (`suspend.blood`) → IR functions. A const
+    /// becomes a parameterless function. Only `Lowerer.fn_id` adds to it, so that every reference
+    /// also puts the fn on the worklist. (A Rust `FxHashMap`; only `exit_code_main` walks it, to
+    /// find the one entry of `main`, so the order does not matter.)
+    pub fns: Map<(emela.resolve.hir.DefId, u64), emela.core.FnId>
+    /// Fns (and which suspending copy) that have an ID but whose bodies are not lowered yet.
+    pub worklist: Vec<(emela.resolve.hir.DefId, u64)>
+    /// The arguments of init written in layers → IR functions computing them
+    /// (`Lowerer.layer_arg`). Only that function adds to it.
+    pub layer_args: Map<emela.resolve.hir.ExprId, emela.core.FnId>
+    /// Arguments in `layer_args` (with their layer) whose bodies are not lowered yet.
+    pub layer_arg_work: Vec<(emela.resolve.hir.DefId, emela.resolve.hir.ExprId)>
+    /// The definition whose body is being lowered, and which suspending copy. Used to decide the
+    /// "may suspend" marks of lambdas and calls.
+    pub current_def: Option<emela.resolve.hir.DefId>
+    pub spec: u64
+    /// HIR type / enum / error → IR enum.
+    pub enums: emela.resolve.ArenaMap<emela.resolve.hir.DefId, emela.core.EnumId>
+    /// HIR constructors → IR constructors. An error declaration is itself the constructor. Bool's
+    /// constructors are not here.
+    pub ctors: emela.resolve.ArenaMap<emela.resolve.hir.DefId, emela.core.CtorRef>
+    /// HIR locals → IR locals. Only `Lowerer.local` adds to it.
+    pub locals: emela.resolve.ArenaMap<emela.resolve.hir.LocalId, emela.core.Local>
+    /// Effects with their type-argument keys ([[emela.core.lower.EffectKey]], by `EffectKey.id`)
+    /// → IR effects. Only `Lowerer.effect_id` adds to it.
+    pub effects: Map<(emela.resolve.hir.DefId, str), emela.core.EffectId>
+    /// Stateful handlers → IR functions for init and release. Only `Lowerer.handler_fns` adds to
+    /// it.
+    pub handler_parts: Map<emela.resolve.hir.DefId, (emela.core.FnId, Option<emela.core.FnId>)>
+    /// The current evidence table (evidence passing, spec 16.5): the last argument of a function
+    /// or lambda with a non-empty R, or a table extended by `with`. `None` outside functions and in
+    /// functions whose R is empty.
+    pub ev: Option<emela.core.Local>
+    /// Inside the init of a handler that opens handler members, the cell that keeps the release of
+    /// what it opened, and whether that may suspend (`lower/member.blood`).
+    pub opened_cell: Option<(emela.core.Local, bool)>
+    /// Inside the operation bodies and the release of a handler: the handler, and the state and
+    /// evidence table that the function making its value takes. `self` passed as the capability of
+    /// the handler calls that function (`[effect.handler]`).
+    pub self_cap: Option<(emela.resolve.hir.DefId, Option<emela.core.Local>, Option<emela.core.Local>)>
+    /// The cells of the `with`s inside an init that release the handler members opened through
+    /// their handlers (`ProgramTypes.member_open_withs`).
+    pub with_cells: Vec<(emela.resolve.hir.ExprId, (emela.core.Local, bool))>
+    /// Effects and handler values provided by enclosing `with`s, outermost first. Only `with`s in
+    /// the same function: a top-level fn, a handler operation, or the body of a lambda or a local
+    /// fn, which starts empty, since the side that calls it provides its R (`[effect.with]`).
+    /// `use X` searches from the back (spec 8.3).
+    pub bound: Vec<(EffectKey, emela.core.Local)>
+    pub paths: view emela.resolve.ArenaMap<emela.resolve.ModuleId, str>
+    pub shown_paths: view emela.resolve.ArenaMap<emela.resolve.ModuleId, str>
+    pub bundled_files: view Vec<(str, str)>
+    /// Whether a lowered external function pointed to a bundled host file.
+    pub uses_bundled: bool
+    pub errors: Vec<emela.core.LowerError>
+    /// The Prelude's trait functions by trait and name, once looked up.
+    pub prelude_trait_fns: Map<(str, str), Option<emela.resolve.hir.DefId>>
+    /// The fns exposed to the host for the build target, with their names (`[ext.export]`), in the
+    /// order of `emela.types.host_exports`. Filled only for `Roots.Exported`.
+    pub host_exports: Vec<Exposed>
+    pub roots: emela.core.Roots
+    /// Local fns of the function being lowered → the functions they were lifted to
+    /// (`local_fn.blood`). Only `Lowerer.local_fn` adds to it.
+    pub local_fns: emela.resolve.ArenaMap<emela.resolve.hir.LocalId, Lifted>
+    /// The IR name of the function being lowered, which names the local fns lifted from it.
+    pub fn_name: str
+    /// What the derived impls of std traits look up, once (`derive_std.blood`).
+    pub derive_std: Lookups
+    /// The bundled core functions a Core IR pass recognises by identity (`opt.CoreFn`), by IR
+    /// function. `Lowerer.fn_id` records every copy, `$suspend` ones too. Passed to
+    /// `emela.core.opt.run`; not stored in the module, which monomorphization rebuilds.
+    pub core_fns: emela.core.opt.CoreFns
+}
+
+/// An evidence table key: the effect and its type arguments as a string (empty for effects
+/// without type arguments). Effects with different type arguments are different effects (spec
+/// 8.1), so each gets its own IR effect. A type argument `Bound(i)` is written as the owning
+/// definition's IR name and the index (`$modify.0`).
+///
+/// Equality looks only at the effect and the string ([[emela.core.lower.EffectKey.same]], and
+/// `EffectKey.id` as the map key of `Lowerer.effects`). The tag and the definition it was read in
+/// (`Lowerer.tag_key`) are kept to build the IR effect's type arguments (`Lowerer.effect_id`).
+pub struct EffectKey {
+    pub def: emela.resolve.hir.DefId
+    pub args: str
+    pub tag: emela.types.Tag
+    pub ctx: Option<emela.resolve.hir.DefId>
+}
+
+/// The part of the key that equality and hashing look at (the Rust `PartialEq` and `Hash`).
+pub fn EffectKey.id(k: EffectKey) -> (emela.resolve.hir.DefId, str) {
+    (k.def, k.args.clone())
+}
+
+/// The Rust `PartialEq` of `EffectKey`: the effect and the argument string.
+pub fn EffectKey.same(a: EffectKey, b: EffectKey) -> bool {
+    a.def == b.def && a.args == b.args
+}
+
+/// A binding from a block statement.
+pub enum Bind {
+    /// `let var = value`.
+    Var(emela.core.Local, emela.core.Expr)
+    /// A match with one arm.
+    Pat(emela.core.Pat, emela.core.Expr)
+}
+
+/// The mark of a call (the Rust `Call`; `fails` is `Expr.Call`'s `fails`, `suspends` its
+/// `suspends`). [[emela.core.build.CallMarks]] has the same shape; this one keeps the Rust name.
+@derive(Copy, Eq)
+pub struct Call {
+    pub fails: bool
+    pub suspends: bool
+}
+
+/// The callee of a call.
+pub enum Target {
+    /// The function, its type arguments (`Callee.Direct`'s `ty_args`), the mark, and the evidence
+    /// table appended as the last argument (when calling a function with a non-empty R).
+    Direct { f: emela.core.FnId, ty_args: Vec<emela.core.TypeId>, call: Call, ev: Option<emela.core.Expr> }
+    /// A local fn lifted to a function of the module (`local_fn.blood`): a direct call whose
+    /// arguments start with `captures`. `ev` is as in `Direct`.
+    Lifted { f: emela.core.FnId, ty_args: Vec<emela.core.TypeId>, call: Call, captures: Vec<emela.core.Expr>, ev: Option<emela.core.Expr> }
+    Builtin { op: emela.core.Builtin, ty_args: Vec<emela.core.TypeId> }
+    /// The constructor and the enum's type arguments.
+    Ctor { ctor: emela.core.CtorRef, ty_args: Vec<emela.core.TypeId> }
+    /// A function value: an evaluated expression that can be referenced any number of times
+    /// without side effects (a variable or function). `ev` is as in `Direct`.
+    Value { f: emela.core.Expr, call: Call, ev: Option<emela.core.Expr> }
+    /// An operation on a capability value (`log.info`). `handler` is the capability value
+    /// expression.
+    Op { handler: emela.core.Expr, effect: emela.core.EffectId, op: u64, ty_args: Vec<emela.core.TypeId>, call: Call }
+    /// `State.run(initial, body)` (spec 8.8). A builtin handler provided by the runtime.
+    StateRun(StateRun)
+    /// A concurrency operation that passes its arguments through (spec chapter 11,
+    /// `fiber.blood`).
+    Fiber(emela.core.FiberOp)
+    /// `tasks.start(f)` (`[task.group]`, `[task.background]`).
+    Start(StartCall)
+    /// `Exit.attempt(f)` (11.5).
+    Attempt(AttemptCall)
+}
+
+/// What is needed to lower `State.run(initial, body)`. Locals are allocated up front.
+///
+/// Creates a cell holding the initial value (`$cellNew`), adds a handler value that reads and
+/// writes it to the evidence table under the key `State[S]`, calls body, and returns the pair of
+/// body's value and the final state. If body fails, the failure propagates as the call's failure
+/// and the state is discarded. If body suspends, so does the call; the state stays in the cell, so
+/// it carries over when body resumes.
+pub struct StateRun {
+    /// The IR effect of `State[S]`.
+    pub effect: emela.core.EffectId
+    /// Indices of the operations get, set and update in `EffectDef.ops`.
+    pub ops: (u64, u64, u64)
+    /// The base evidence table for calling body (the current table).
+    pub base: Option<emela.core.Expr>
+    /// The mark of the body call.
+    pub call: Call
+    /// The state type S.
+    pub state: emela.core.TypeId
+    /// The types of the operation implementations get, set and update.
+    pub op_tys: (emela.core.TypeId, emela.core.TypeId, emela.core.TypeId)
+    pub cell: emela.core.Local
+    pub handler: emela.core.Local
+    pub value: emela.core.Local
+    pub f: emela.core.Local
+    pub result: emela.core.Local
+}
+
+/// A fn exposed to the host, with its names for the build target (`Lowerer.host_exports`).
+pub struct Exposed {
+    pub def: emela.resolve.hir.DefId
+    pub exports: Vec<emela.core.HostExport>
+}
+
+/// A local fn lifted to a function of the module (`Lowerer.local_fns`, `local_fn.blood`).
+pub struct Lifted {
+    pub f: emela.core.FnId
+    /// The HIR locals of the enclosing scopes whose values are passed first, in this order.
+    pub captures: Vec<emela.resolve.hir.LocalId>
+    pub ty_args: Vec<emela.core.TypeId>
+    pub call: Call
+    pub takes_ev: bool
+}
+
+/// A `TaskGroup` or `Spawn` item of a `with` (`fiber.blood`).
+pub struct TaskItem {
+    /// The index of its placeholder in the binds of the with.
+    pub at: u64
+    /// The local its handler value is bound to.
+    pub local: emela.core.Local
+    /// The IR effect it provides (TaskGroup or Spawn).
+    pub effect: emela.core.EffectId
+    /// A background, and its `on_failure` with how to call it.
+    pub background: Option<OnFailure>
+    /// The table the tasks get: the one outside the with, with the items before this one.
+    pub ev: emela.core.Expr
+    /// Whether the tasks (and the rest of the with) may fail.
+    pub fails: bool
+}
+
+/// The `on_failure` of a background (`fiber.blood`).
+pub struct OnFailure {
+    pub value: emela.core.Expr
+    /// Its type, and whether it takes the table of the tasks.
+    pub ty: emela.core.TypeId
+    pub takes_ev: bool
+    pub suspends: bool
+}
+
+/// What is needed to lower `tasks.start(f)` (`fiber.blood`, `StartCall.apply` there).
+pub struct StartCall {
+    /// The capability value expression.
+    pub handler: emela.core.Expr
+    pub effect: emela.core.EffectId
+    pub op: u64
+    /// The type argument of start (`A`, the task's value type).
+    pub ty_args: Vec<emela.core.TypeId>
+    /// The mark of calls to the task function `f`.
+    pub f_call: Call
+    /// Whether `f` takes an evidence table.
+    pub f_takes_ev: bool
+    /// The type of the wrapped task function (`fn(ev) -> A`).
+    pub g_ty: emela.core.TypeId
+    pub cap: emela.core.Local
+    pub f: emela.core.Local
+    pub ev: emela.core.Local
+}
+
+/// What is needed to lower `Exit.attempt(f)` (`fiber.blood`, `AttemptCall.apply` there). If `f`'s
+/// R needs a table, `f` is wrapped in a parameterless function that calls it with the current
+/// table (the runtime calls `f` with no arguments).
+pub struct AttemptCall {
+    pub exit: emela.core.EnumId
+    pub f_call: Call
+    /// The current evidence table to pass to `f`; `None` if it needs none.
+    pub ev: Option<emela.core.Expr>
+    /// The type of `f` wrapped in a parameterless function.
+    pub wrapped_ty: emela.core.TypeId
+    pub f: emela.core.Local
+}
+
+/// The definitions of `Std.Dynamic` and `Std.Shape` that derived impls use, and the names of the
+/// IR functions, each gathered once instead of by a scan per use (`derive_std.blood`).
+pub struct Lookups {
+    /// `(module, name, kind)` → definition, for the modules `Std.Dynamic` and `Std.Shape`. `None`
+    /// until first used. (A Rust `FxHashMap`, only looked up.)
+    pub defs: Option<Map<(str, str, emela.resolve.hir.DefKind), emela.resolve.hir.DefId>> = .None
+    /// The names of `Module.functions[..named]`. (A Rust `FxHashSet`, only looked up.)
+    pub names: Set<str> = Set.new()
+    pub named: u64 = 0
+}
+
+/// The body of [[emela.core.lower_with]].
+pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimize: bool) -> Result<emela.core.Lowered, Vec<emela.core.LowerError>> {
+    // TODO(port): the Rust `lower_with`.
+    .Err([emela.core.LowerError.Unsupported { what: "lowering is not ported yet", span: .None }])
+}

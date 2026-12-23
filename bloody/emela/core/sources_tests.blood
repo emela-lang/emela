@@ -1,0 +1,286 @@
+/// The tests of `sources.rs`, and that the embedded sources (`tools/embed.sh`) still equal the
+/// files under `crates/emela-core/lib/`.
+namespace emela.core.sources.tests
+
+priv fn lib_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../crates/emela-core/lib/$path")?
+}
+
+/// The `.emel` file of a bundled module (`Std.Http.Request` is `std/http/request.emel`).
+priv fn module_file(module: str) -> str {
+    let segments = module.split(".")
+    let dir = "core"
+    let start: u64 = 0
+    if segments.len() > 1 && segments[0] == emela.core.STD {
+        dir = "std"
+        start = 1
+    }
+    let out = dir
+    for i in start..segments.len() {
+        out.push("/")
+        let seg = segments[i]
+        let previous_lower = false
+        for k in 0..seg.len() {
+            let c = seg.byte(k)
+            let upper = c >= 'A' && c <= 'Z'
+            // `FileSystem` is `file_system`; `UInt8` and `Int64` stay one word.
+            if upper && k > 0 && previous_lower {
+                out.push("_")
+            }
+            let b = std.bytes.Bytes.new()
+            b.push_byte(std.text.ascii_lower(c))
+            out.push(b.to_str() ?? "")
+            previous_lower = !upper
+        }
+    }
+    out.push(".emel")
+    out
+}
+
+test "embedded sources equal the files under lib" {
+    provide { std.sys.Host } {
+        // run tools/embed.sh when one of these fails
+        for (module, text) in emela.core.core_sources() {
+            assert text == lib_file(module_file(module))?
+        }
+        for (path, text) in emela.core.bundled_files() {
+            assert text == lib_file(path)?
+        }
+    }
+}
+
+priv fn fn_decls(p: emela.syntax.Parse) -> Vec<emela.syntax.ast.FnDecl> {
+    p.source_file().fn_decls(p.tree)
+}
+
+priv fn fn_name(f: emela.syntax.ast.FnDecl, t: cst.Tree) -> str {
+    match f.name(t) {
+        .Some(n) => n.text(t).to_owned()
+        .None => ""
+    }
+}
+
+/// The type as written, without whitespace.
+priv fn text(node: emela.syntax.SyntaxNode, t: cst.Tree) -> str {
+    let out = ""
+    for c in node.text(t).chars() {
+        if !(c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// Renders a builtin table type in Emela syntax, with type parameters `A`, `B`, ….
+priv fn render(sig: emela.core.Sig) -> str {
+    match sig {
+        .Int => "Int"
+        .Int64 => "Int64"
+        .UInt8 => "UInt8"
+        .UInt => "UInt"
+        .UInt64 => "UInt64"
+        .Float => "Float"
+        .Bool => "Bool"
+        .String => "String"
+        .Bytes => "Bytes"
+        .Array(t) => "Array[${render(t)}]"
+        .Unit => "()"
+        .Never => "Never"
+        .List(t) => "List[${render(t)}]"
+        .Option(t) => "Option[${render(t)}]"
+        .Param(i) => {
+            let b = std.bytes.Bytes.new()
+            b.push_byte('A' + i.to_u8())
+            b.to_str() ?? ""
+        }
+    }
+}
+
+test "sources_parse_without_syntax_errors" {
+    for (module, src) in emela.core.core_sources() {
+        let parse = emela.syntax.parse(src)
+        let t = parse.tree
+        let intrinsics: Vec<cst.TextRange> = []
+        for f in fn_decls(parse) {
+            if f.has_annotation(t, "intrinsic") {
+                intrinsics.push(f.syntax.text_range(t))
+            }
+        }
+        // E1204 on `@intrinsic` declarations is allowed, from when the syntax check required
+        // `@external` on every bodiless fn. It exempts `@intrinsic` now. Any other diagnostic is
+        // an error.
+        let errors: Vec<str> = []
+        for d in parse.diagnostics() {
+            let exempt = d.code == .MissingExternal && intrinsics.any({ r => r.contains_range(d.range) })
+            if !exempt {
+                errors.push("$module: ${d.code} ${d.message}")
+            }
+        }
+        assert errors.is_empty()
+        // The bundled sources are written in the current forms: no deprecated form (W1401).
+        assert parse.warnings().is_empty()
+        let error_nodes: u64 = 0
+        for n in parse.syntax().descendants(t) {
+            if n.kind(t) == .Error {
+                error_nodes += 1
+            }
+        }
+        assert error_nodes == 0
+    }
+}
+
+/// Task intrinsics (spec chapter 11). Lowering maps them to `Expr.Fiber` in the Core IR (`FiberFn`
+/// in `lower/fiber.blood`), so they have no row in the builtin table.
+priv fn is_fiber_intrinsic(module: str, name: str) -> bool {
+    (module == "Std.Task" && name == "join")
+        || (module == "Std.Exit" && name == "attempt")
+        || (module == "Std.Cause" && (name == "kind" || name == "to_string" || name == "raise"))
+}
+
+/// Every row is declared exactly once, with the table's parameter and return types and number of
+/// type parameters. Parameter names (the labels of named arguments) are not in the table: the
+/// source is the authority for them.
+test "intrinsics_match_the_table" {
+    let declared: Vec<emela.core.Builtin> = []
+    let problems: Vec<str> = []
+    for (module, src) in emela.core.core_sources() {
+        let parse = emela.syntax.parse(src)
+        let t = parse.tree
+        for f in fn_decls(parse) {
+            let name = fn_name(f, t)
+            if !f.has_annotation(t, "intrinsic") {
+                if !(f.body(t).is_some() || f.has_annotation(t, "external")) {
+                    problems.push("$module.$name has no body")
+                }
+                continue
+            }
+            if f.body(t).is_some() {
+                problems.push("@intrinsic $module.$name has a body")
+            }
+            // Runtime handlers (`State.run`) are mapped by lowering on the spot, and fiber
+            // intrinsics (spec chapter 11) are mapped to `Expr.Fiber`, so neither has a row in
+            // the table.
+            if emela.core.is_runtime_handler(module, name) || is_fiber_intrinsic(module, name) {
+                continue
+            }
+            let .Some(op) = emela.core.Builtin.lookup_intrinsic(module, name) else {
+                problems.push("$module.$name is not in the builtin table")
+                continue
+            }
+            let info = op.info()
+            let params: Vec<str> = []
+            if f.param_list(t) is .Some(list) {
+                for p in list.params(t) {
+                    match p.ty(t) {
+                        .Some(ty) => params.push(text(ty, t))
+                        .None => problems.push("a parameter of $module.$name has no type")
+                    }
+                }
+            }
+            let want: Vec<str> = []
+            for s in info.params {
+                want.push(render(s))
+            }
+            if params != want {
+                problems.push("parameter types of $module.$name")
+            }
+            let ret: Option<str> = match f.ret_type(t) {
+                .Some(r) => .Some(text(r, t))
+                .None => .None
+            }
+            if ret != .Some(render(info.ret)) {
+                problems.push("return type of $module.$name")
+            }
+            let ty_params: u32 = match f.type_params(t) {
+                .Some(list) => list.children(t).len().to_u32()
+                .None => 0
+            }
+            if ty_params != info.ty_params {
+                problems.push("type parameter count of $module.$name")
+            }
+            declared.push(op)
+        }
+    }
+    for op in emela.core.Builtin.all() {
+        let n: u64 = 0
+        for d in declared {
+            if d == op {
+                n += 1
+            }
+        }
+        if n != 1 {
+            problems.push("$n @intrinsic declarations of ${op.info().path()}")
+        }
+    }
+    assert problems == []
+}
+
+/// The `.mjs` and `.c` files under `dir` (relative to `lib`), recursively.
+priv fn host_files_under(lib: str, dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = if dir.is_empty() { lib.clone() } else { "$lib/$dir" }
+    for e in std.sys.Fs.list(full)? {
+        let rel = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+        if e.kind is .Dir {
+            host_files_under(lib, rel, mut out)?
+        } else if rel.ends_with(".mjs") || rel.ends_with(".c") {
+            out.push(rel)
+        }
+    }
+}
+
+/// Every `.mjs` and `.c` under `lib/` must be listed in `bundled_files`; otherwise an installed
+/// emela cannot read it.
+test "host_files_match_lib_dir" {
+    provide { std.sys.Host } {
+        let on_disk: Vec<str> = []
+        host_files_under("../crates/emela-core/lib", "", mut on_disk)?
+        on_disk.sort()
+        let listed: Vec<str> = []
+        for (p, _) in emela.core.bundled_files() {
+            listed.push(p.clone())
+        }
+        listed.sort()
+        assert listed == on_disk
+    }
+}
+
+test "platform_effects_are_bundled" {
+    let modules: Vec<str> = []
+    for (m, _) in emela.core.core_sources() {
+        modules.push(m.clone())
+    }
+    for module in ["Std.Console", "Std.Process", "Std.Random", "Std.Env", "Std.Clock", "Std.FileSystem", "Std.Tcp", "Std.Path", "Std.State", "Std.Platform"] {
+        assert modules.contains(module)
+    }
+    assert (emela.core.core_source("Option") ?? "").contains("pub fn or_fail")
+    let handlers: Vec<(str, Vec<str>)> = [
+        ("Std.Console", ["SystemConsole", "TestConsole"]),
+        ("Std.Process", ["SystemArgs", "SystemStdin", "TestStdin"]),
+        ("Std.Clock", ["SystemClock", "TestClock"]),
+        ("Std.Random", ["SystemRandom"]),
+        ("Std.Env", ["SystemEnv"]),
+        ("Std.FileSystem", ["SystemFileSystem", "TestFileSystem"]),
+        ("Std.Tcp", ["SystemTcp"]),
+    ]
+    for (module, hs) in handlers {
+        let source = emela.core.core_source(module) ?? ""
+        for h in hs {
+            // `pub handler H: E`, or `pub handler H(fields): E` for a handler with state.
+            assert source.contains("pub handler $h: ") || source.contains("pub handler $h(")
+        }
+    }
+    assert (emela.core.core_source("Std.Platform") ?? "").contains("pub layer Platform")
+    assert emela.core.lib_dir("Std.Clock") == "std"
+    assert emela.core.lib_dir("List") == "core"
+}
+
+test "lookup_intrinsic_maps_prelude_to_unqualified" {
+    assert emela.core.Builtin.lookup_intrinsic(emela.core.PRELUDE, "panic") == .Some(emela.core.Builtin.Panic)
+    assert emela.core.Builtin.lookup_intrinsic("String", "length") == .Some(emela.core.Builtin.StringLength)
+    assert emela.core.Builtin.lookup_intrinsic("String", "panic") == .None
+    assert emela.core.Builtin.lookup_intrinsic(emela.core.PRELUDE, "length") == .None
+    provide { std.sys.Host } {
+        assert emela.core.core_source("List") == .Some(lib_file("core/list.emel")?)
+    }
+    assert emela.core.core_source("Map") == .None
+}
