@@ -23,9 +23,198 @@ pub enum SupplyTarget {
 /// The handler with type parameters that supplies an item is instantiated first
 /// (`body/items.blood`), so that the effects the item provides, the type of a name bound to it
 /// and the parameters of its init have the same type variables.
+///
+/// The Rust `items.iter().map(..).collect()` closures, which push to `cap_rows` and `opened`
+/// on the side, are loops; `cap_rows` gets each item's sets once they are known instead of an
+/// empty entry replaced later, which is the same since nothing reads it inside the loop.
 pub fn BodyInfer.infer_with_args(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem]) {
-    // TODO(port): body/with.rs
-    assert false
+    let insts: Vec<ItemInst> = []
+    for item in items {
+        // A label left of `by` takes no type arguments (E3101).
+        if item.by.is_some() && !item.ty_args.is_empty() {
+            let _ = s.instantiate_item(item.res, item.ty_args, item.span, false)
+        }
+        if is_member_item(s.program, item) {
+            insts.push(ItemInst {})
+            continue
+        }
+        let target = item.supplier()
+        let span = match item.by {
+            .Some((_, by_span)) => by_span
+            .None => item.span
+        }
+        // The type arguments of an effect right of `by` are read by `by_tag`.
+        let by_effect = item.by.is_some() && target is .Def(d) && s.program.def(d).kind is .Effect
+        let written: Vec<emela.resolve.hir.TypeId> = if by_effect { [] } else { item.supplier_ty_args() }
+        let inst = s.instantiate_item(target, written, span, false)
+        if item.by.is_some() {
+            s.unify_with_label(item.res, inst)
+        }
+        s.freeze(mut inst)
+        insts.push(inst)
+    }
+    let _ = s.item_insts.insert(expr, insts.clone())
+    for i in 0..insts.len() {
+        for arg in insts[i].args {
+            if arg is .Set(_, row) {
+                let elems = row.elems()
+                if elems.len() == 1 && elems[0] is .Var(v) {
+                    let _ = s.item_set_vars.insert(v, (expr, i.to_u32()))
+                }
+            }
+        }
+    }
+    let insts_now = s.item_insts(expr, items)
+    let entries = with_entries(s.program, s.sigs, s.ty_table, items, insts_now)
+    let opened: Vec<(u64, FnTy)> = []
+    let cap_rows: Vec<Vec<Row>> = []
+    let args: Vec<Vec<Option<emela.resolve.hir.ExprId>>> = []
+    for i in 0..items.len() {
+        let item = items[i]
+        if s.infer_member_item(item) is .Some((f, member)) {
+            let ret = f.ret.clone()
+            // The label left of `by` takes no arguments.
+            if item.by.is_some() {
+                let no_ty_args: Vec<Ty> = []
+                let _ = s.infer_supply_args(item.res, item.args, item.span, no_ty_args)
+            }
+            let item_args: Vec<Option<emela.resolve.hir.ExprId>> = match item.supplier_args() {
+                .Some(supplied) => {
+                    let labels = with_member_labels(s.sigs, member)
+                    let name = s.program.def(member).name.clone()
+                    s.check_args(.Some(name), labels, f.params, supplied.args, supplied.span)
+                }
+                // A member whose init takes parameters needs them, as a handler does (E4104,
+                // `[effect.with]`).
+                .None => {
+                    if !f.params.is_empty() {
+                        let labels = with_member_labels(s.sigs, member)
+                        let member_name = s.program.def(member).name.clone()
+                        let effect = match item.supplier_label() {
+                            .Some(l) => s.program.def(l).name.clone()
+                            .None => s.member_effect_name(member)
+                        }
+                        s.diags.push(Diagnostic { span: .Some(item.supplier_span()), kind: .MissingMemberArgs { member: member_name, effect, params: with_flatten_labels(labels) } })
+                    }
+                    []
+                }
+            }
+            // The capability of the item itself (`[effect.with]`): of the label left of `by` for
+            // `x = L by F.M(a)` (`[effect.label]`).
+            if item.bind is .Some(local) {
+                let bound_ret = if item.by.is_some() && item.res is .Def(label) {
+                    Ty.cap([Tag.new(label)], Row.empty())
+                } else {
+                    ret
+                }
+                let ty = match s.ctx.resolve(bound_ret) {
+                    .Cap(tags, _) if !tags.is_empty() => {
+                        let name = s.program.local(local).name.clone()
+                        let cap = s.item_cap(expr, i, name, tags[0].clone())
+                        let elems: Vec<RowElem> = [cap]
+                        Ty.Cap(tags, Row.from_elems(elems))
+                    }
+                    other => other
+                }
+                s.set_local(local, ty)
+                let _ = s.member_bound.insert(local)
+            }
+            s.record_member(expr, i, item, member, f)
+            opened.push((i, f))
+            cap_rows.push([])
+            args.push(item_args)
+            continue
+        }
+        if item.res is .Def(def) && item.bind.is_some() && s.program.item(def) is .Some(.Layer(_)) {
+            s.diags.push(Diagnostic { span: .Some(item.span), kind: .BoundLayer { layer: s.program.def(def).name.clone() } })
+        }
+        // The capability of every effect the item provides: all of them for a handler of
+        // several effects (`[effect.with]`).
+        if item.bind is .Some(local) {
+            let tags: Vec<Tag> = []
+            for e in entries {
+                if e.origin == i && !e.from_layer {
+                    tags.push(e.effect.clone())
+                }
+            }
+            let ty = if tags.is_empty() {
+                Ty.Error
+            } else {
+                let name = s.program.local(local).name.clone()
+                let cap = s.item_cap(expr, i, name, tags[0].clone())
+                let elems: Vec<RowElem> = [cap]
+                Ty.cap(tags, Row.from_elems(elems))
+            }
+            s.set_local(local, ty)
+        }
+        let ty_args = insts[i].args.clone()
+        let (item_args, rows) = match item.by {
+            // The label left of `by` takes no arguments.
+            .Some((by, by_span)) => {
+                let no_ty_args: Vec<Ty> = []
+                let _ = s.infer_supply_args(item.res, item.args, item.span, no_ty_args)
+                s.infer_supply_args(by, item.by_init_args, by_span, ty_args)
+            }
+            .None => s.infer_supply_args(item.res, item.args, item.span, ty_args)
+        }
+        cap_rows.push(rows)
+        args.push(item_args)
+    }
+    let _ = s.with_args.insert(expr, args)
+    let any_caps = false
+    for c in cap_rows {
+        if !c.is_empty() {
+            any_caps = true
+        }
+    }
+    if any_caps {
+        let _ = s.with_layer_caps.insert(expr, cap_rows.clone())
+    }
+    let _ = s.with_cap_rows.insert(expr, cap_rows)
+    // The arguments of init may have determined the type arguments; only then does the item take
+    // part in overriding (`[effect.with]`).
+    for i in 0..insts.len() {
+        let inst = insts[i]
+        if !inst.args.is_empty() && !inst.determined && s.inst_known(inst) {
+            let known = inst.clone()
+            known.determined = true
+            s.freeze(mut known)
+            let _ = s.item_insts.update(expr) { v =>
+                if i < v.len() {
+                    v[i] = known.clone()
+                }
+            }
+        }
+    }
+    let insts_now = s.item_insts(expr, items)
+    let entries = with_entries(s.program, s.sigs, s.ty_table, items, insts_now)
+    s.check_item_overrides(expr, entries)
+    if !opened.is_empty() {
+        let _ = s.with_members.insert(expr, opened)
+    }
+}
+
+/// The parameter names of the init of the handler member `member`, the labels of its named
+/// arguments (the Rust `self.sigs.get(member).map(|s| s.labels.clone())`).
+pub fn with_member_labels(sigs: Signatures, member: emela.resolve.hir.DefId) -> Option<Vec<Option<str>>> {
+    match sigs.get(member) {
+        .Some(sig) => .Some(sig.labels.clone())
+        .None => .None
+    }
+}
+
+/// The names among `labels`, for E4104 (the Rust
+/// `labels.unwrap_or_default().into_iter().flatten().collect()`).
+pub fn with_flatten_labels(labels: Option<Vec<Option<str>>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if labels is .Some(ls) {
+        for l in ls {
+            if l is .Some(name) {
+                out.push(name.clone())
+            }
+        }
+    }
+    out
 }
 
 /// Records the handler member `member` that the `i`-th item of the `with` `expr` opens, with
@@ -33,16 +222,56 @@ pub fn BodyInfer.infer_with_args(mut s: BodyInfer, expr: emela.resolve.hir.ExprI
 /// (`OpenedMember`). From then on the item provides them as the other
 /// items do (`crate::decl::layer::with_entries`).
 pub fn BodyInfer.record_member(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, i: u64, item: emela.resolve.hir.WithItem, member: emela.resolve.hir.DefId, f: FnTy) {
-    // TODO(port): body/with.rs
-    assert false
+    let ret = s.ctx.resolve(f.ret)
+    let .Cap(effects, _) = ret else {
+        return
+    }
+    // On the right of `by`, the effect of the member that serves the label fits the label's
+    // underlying effect in one way only (`[effect.label]`), as for a handler with type
+    // parameters (`unify_with_label`).
+    if item.by.is_some() && item.res is .Def(label) {
+        let base: Option<Tag> = match s.sigs.label_base(label) {
+            .Some(b) => .Some(b.to_owned())
+            .None => .None
+        }
+        if base is .Some(base) {
+            for t in effects {
+                if t.def == base.def {
+                    let _ = s.ctx.same_tag(t, base)
+                    break
+                }
+            }
+        }
+    }
+    let resolved = with_resolve_tags(mut s.ctx, effects)
+    let provider = match item.supplier_cap() {
+        .Some((cap, _)) => MemberProvider.Cap(cap)
+        .None => {
+            let uses = s.ctx.resolve_row(f.uses)
+            let .Some(tag) = uses.effect_tags().get_cloned(0) else {
+                return
+            }
+            MemberProvider.Effect(tag)
+        }
+    }
+    let opened = OpenedMember { member, provider, effects: resolved }
+    let _ = s.item_insts.update(expr) { v =>
+        if i < v.len() {
+            v[i].member = .Some(opened.clone())
+        }
+    }
 }
 
 /// The handler member an item of `with` opens (`Files.Open(p)` or `fs.Open(p)`, also on the
 /// right of `by`).
 pub fn BodyInfer.member_item(s: BodyInfer, item: emela.resolve.hir.WithItem) -> Option<emela.resolve.hir.DefId> {
-    // TODO(port): body/with.rs
-    assert false
-    .None
+    if item.supplier() is .Def(def) && s.program.def(def).kind is .Member {
+        return .Some(def)
+    }
+    match item.supplier_cap() {
+        .Some((cap, _)) => s.member_opens.get(cap)
+        .None => .None
+    }
 }
 
 /// For an item of `with` that opens a handler member, also on the right of `by`, the type of
@@ -50,17 +279,170 @@ pub fn BodyInfer.member_item(s: BodyInfer, item: emela.resolve.hir.WithItem) -> 
 /// member's E, and the R that names the effect (`Files`), the label (`Audit`) or the
 /// capability (`fs`).
 pub fn BodyInfer.infer_member_item(mut s: BodyInfer, item: emela.resolve.hir.WithItem) -> Option<(FnTy, emela.resolve.hir.DefId)> {
-    // TODO(port): body/with.rs
-    assert false
-    .None
+    let target = item.supplier()
+    let (ty, member) = if target is .Def(member) && s.program.def(member).kind is .Member {
+        let ty = s.instantiate_def(member, item.supplier_span()).0
+        let ty = match item.supplier_label() {
+            .Some(label) => through_label(ty, label)
+            .None => ty
+        }
+        (ty, member)
+    } else {
+        let .Some((cap, name)) = item.supplier_cap() else {
+            return .None
+        }
+        let .Some((tag, member)) = s.with_cap_member(cap, name) else {
+            return .None
+        }
+        (s.cap_member_ty(cap, tag, member), member)
+    }
+    match ty {
+        .Fn(f) => .Some((f.get(), member))
+        _ => .None
+    }
+}
+
+/// The handler member named `name` of the effects of the capability `cap` (`fs.Open`), with the
+/// effect it belongs to, recorded in `member_opens`. E3105 when `cap` is not a capability and
+/// E4002 when none of its effects has the member; `.None` then, and for a broken type. The
+/// capability arm of the Rust `infer_member_item`, split out to keep that function short
+/// (`BodyInfer.infer_layer_member` has its own: it tells a broken type from the errors).
+pub fn BodyInfer.with_cap_member(mut s: BodyInfer, cap: emela.resolve.hir.ExprId, name: emela.resolve.hir.Label) -> Option<(Tag, emela.resolve.hir.DefId)> {
+    let cap_ty = s.infer_expr(cap)
+    let tags = match s.ctx.shallow_resolve(cap_ty) {
+        .Cap(tags, _) => tags
+        .Error => return .None
+        other => {
+            let ty = s.ctx.resolve(other)
+            s.diags.push(Diagnostic { span: .Some(name.span), kind: .NoFieldOrFunction { ty, name: name.name.clone() } })
+            return .None
+        }
+    }
+    let found: Option<(Tag, emela.resolve.hir.DefId)> = .None
+    for t in tags {
+        if s.program.effect_member(t.def, name.name) is .Some(m) {
+            found = .Some((t.clone(), m))
+            break
+        }
+    }
+    if found.is_none() {
+        s.diags.push(Diagnostic { span: .Some(name.span), kind: .UnknownOperation { effect: cap_effects_name(s.program, tags), op: name.name.clone() } })
+        return .None
+    }
+    if found is .Some((_, member)) {
+        let _ = s.member_opens.insert(cap, member)
+    }
+    found
 }
 
 /// Checks a handler member item inside a layer (`E.M(args)` or `c.M(args)`, `[effect.layer]`).
 /// Returns `None` if `m` is not a handler member item.
+///
+/// The Rust `Ty::Error => None?` in the capability arm returns `None` from the whole function,
+/// as if `m` were not a handler member item; so does the port.
 pub fn BodyInfer.infer_layer_member(mut s: BodyInfer, m: emela.resolve.hir.LayerMember) -> Option<(Option<LayerMemberOpened>, Vec<Option<emela.resolve.hir.ExprId>>)> {
-    // TODO(port): body/with.rs
-    assert false
-    .None
+    let def_member = m.res is .Def(def) && s.program.def(def).kind is .Member
+    let is_member = m.cap.is_some() || def_member
+    if !is_member {
+        return .None
+    }
+    let found: Option<(FnTy, emela.resolve.hir.DefId)> = .None
+    if def_member && m.res is .Def(member) {
+        found = match s.instantiate_def(member, m.span).0 {
+            .Fn(f) => .Some((f.get(), member))
+            _ => .None
+        }
+    } else if m.cap is .Some((cap, name)) {
+        let cap_ty = s.infer_expr(cap)
+        let tags = match s.ctx.shallow_resolve(cap_ty) {
+            .Cap(tags, _) => tags
+            .Error => return .None
+            other => {
+                let ty = s.ctx.resolve(other)
+                s.diags.push(Diagnostic { span: .Some(name.span), kind: .NoFieldOrFunction { ty, name: name.name.clone() } })
+                return .None
+            }
+        }
+        let tag_member: Option<(Tag, emela.resolve.hir.DefId)> = .None
+        for t in tags {
+            if s.program.effect_member(t.def, name.name) is .Some(op) {
+                tag_member = .Some((t.clone(), op))
+                break
+            }
+        }
+        let .Some((tag, member)) = tag_member else {
+            s.diags.push(Diagnostic { span: .Some(name.span), kind: .UnknownOperation { effect: cap_effects_name(s.program, tags), op: name.name.clone() } })
+            with_infer_supply_values(mut s, m.args)
+            return .Some((.None, []))
+        }
+        let _ = s.member_opens.insert(cap, member)
+        found = match s.cap_member_ty(cap, tag, member) {
+            .Fn(f) => .Some((f.get(), member))
+            _ => .None
+        }
+    }
+    let .Some((f, member)) = found else {
+        with_infer_supply_values(mut s, m.args)
+        return .Some((.None, []))
+    }
+    let args: Vec<Option<emela.resolve.hir.ExprId>> = match m.args {
+        .Some(supplied) => {
+            let labels = with_member_labels(s.sigs, member)
+            let name = s.program.def(member).name.clone()
+            s.check_args(.Some(name), labels, f.params, supplied.args, supplied.span)
+        }
+        .None => {
+            if !f.params.is_empty() {
+                let labels = with_member_labels(s.sigs, member)
+                let member_name = s.program.def(member).name.clone()
+                let effect = s.member_effect_name(member)
+                s.diags.push(Diagnostic { span: .Some(m.span), kind: .MissingMemberArgs { member: member_name, effect, params: with_flatten_labels(labels) } })
+            }
+            []
+        }
+    }
+    let ret = s.ctx.resolve(f.ret)
+    let opened: Option<LayerMemberOpened> = match ret {
+        .Cap(effects, _) => {
+            let resolved = with_resolve_tags(mut s.ctx, effects)
+            let provider: Option<MemberProvider> = match m.cap {
+                .Some((cap, _)) => .Some(MemberProvider.Cap(cap))
+                .None => {
+                    let uses = s.ctx.resolve_row(f.uses)
+                    match uses.effect_tags().get_cloned(0) {
+                        .Some(tag) => .Some(MemberProvider.Effect(tag))
+                        .None => .None
+                    }
+                }
+            }
+            match provider {
+                .Some(p) => .Some(LayerMemberOpened { member, provider: p, effects: resolved, uses: f.uses.clone(), fails: f.fails.clone() })
+                .None => .None
+            }
+        }
+        _ => .None
+    }
+    .Some((opened, args))
+}
+
+/// The tags with unification bindings followed in their type arguments (the Rust
+/// `effects.iter().map(|t| t.map_args(|a| self.ctx.resolve(a))).collect()`).
+pub fn with_resolve_tags(mut ctx: InferCtx, tags: [Tag]) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    for t in tags {
+        out.push(t.map_args { a => ctx.resolve(a) })
+    }
+    out
+}
+
+/// Infers the values of the arguments `args` without parameters to check them against (the
+/// Rust `for arg in m.args.iter().flat_map(|a| &a.args) { self.infer_expr(arg.value); }`).
+pub fn with_infer_supply_values(mut s: BodyInfer, args: Option<emela.resolve.hir.SupplyArgs>) {
+    if args is .Some(a) {
+        for arg in a.args {
+            let _ = s.infer_expr(arg.value)
+        }
+    }
 }
 
 /// Checks the arguments written after `target` (`WorkerKv(binding: "KV")` or
@@ -74,27 +456,156 @@ pub fn BodyInfer.infer_layer_member(mut s: BodyInfer, m: emela.resolve.hir.Layer
 /// For a handler with type parameters, the types of the parameters are instantiated with
 /// `ty_args`, the type arguments of the item (`[effect.with]`).
 pub fn BodyInfer.infer_supply_args(mut s: BodyInfer, target: emela.resolve.hir.Res, args: Option<emela.resolve.hir.SupplyArgs>, span: emela.resolve.hir.Span, ty_args: [Ty]) -> (Vec<Option<emela.resolve.hir.ExprId>>, Vec<Row>) {
-    // TODO(port): body/with.rs
-    assert false
+    let target_kind: Option<SupplyTarget> = match target {
+        .Def(def) => match s.program.item(def) {
+            .Some(.Handler(_)) => .Some(SupplyTarget.Handler(def))
+            .Some(.Layer(_)) => .Some(SupplyTarget.Layer(def))
+            _ => .None
+        }
+        _ => .None
+    }
+    // The Rust `target_kind.zip(instantiated)`: the target with the parameters of its init or of
+    // the layer, if it has them.
+    let params: Option<(SupplyTarget, InitParams)> = match target_kind {
+        .Some(.Handler(h)) => match s.sigs.init_params(h) {
+            .Some(p) => {
+                let p = p.to_owned()
+                if !ty_args.is_empty() {
+                    let tys: Vec<Ty> = []
+                    for t in p.tys {
+                        tys.push(substitute_bound(t, ty_args))
+                    }
+                    p.tys = tys
+                }
+                .Some((SupplyTarget.Handler(h), p))
+            }
+            .None => .None
+        }
+        .Some(.Layer(l)) => match s.sigs.layer_params(l) {
+            .Some(p) => .Some((SupplyTarget.Layer(l), p.to_owned()))
+            .None => .None
+        }
+        .None => .None
+    }
+    match params {
+        .None => {
+            let .Some(supplied) = args else {
+                return ([], [])
+            }
+            if target is .Def(def) {
+                let kind = if s.program.def(def).kind is .Effect && is_label(s.program, def) {
+                    "label"
+                } else {
+                    s.program.def(def).kind.describe()
+                }
+                s.diags.push(Diagnostic { span: .Some(supplied.span), kind: .UnexpectedInitArgs { name: s.program.def(def).name.clone(), kind } })
+            }
+            for arg in supplied.args {
+                let _ = s.infer_expr(arg.value)
+            }
+            ([], [])
+        }
+        .Some((t, p)) => match args {
+            .None => {
+                let labels: Vec<str> = []
+                for l in p.labels {
+                    if l is .Some(name) {
+                        labels.push(name.clone())
+                    }
+                }
+                match t {
+                    .Handler(h) => s.diags.push(Diagnostic { span: .Some(span), kind: .MissingInitArgs { handler: s.program.def(h).name.clone(), params: labels } })
+                    .Layer(l) => s.diags.push(Diagnostic { span: .Some(span), kind: .MissingLayerArgs { layer: s.program.def(l).name.clone(), params: labels } })
+                }
+                // No argument gives a capability: the parameters' sets are empty, so that
+                // requires(H) does not name them (`Bound(i)`) where the item is, and items of a
+                // layer do not leave unbound `Bound(i)` where the layer is used.
+                let rows: Vec<Row> = []
+                for _ in 0..p.caps {
+                    rows.push(Row.empty())
+                }
+                ([], rows)
+            }
+            .Some(supplied) => {
+                let def = match t {
+                    .Handler(d) | .Layer(d) => d
+                }
+                // The item decides the capability sets of the parameters.
+                let rows: Vec<Row> = []
+                for _ in 0..p.caps {
+                    rows.push(Row.var(s.ctx.new_row_var()))
+                }
+                let no_tys: Vec<Ty> = []
+                let tys: Vec<Ty> = []
+                for ty in p.tys {
+                    tys.push(substitute(ty, no_tys, rows))
+                }
+                let name = s.program.def(def).name.clone()
+                let checked = s.check_args(.Some(name), .Some(p.labels.clone()), tys, supplied.args, supplied.span)
+                (checked, rows)
+            }
+        }
+    }
 }
 
 /// A handler value's constructor can only be used inside that handler's init (E4005, spec
 /// 8.4), since constructing it elsewhere would skip init and release.
 pub fn BodyInfer.check_handler_ctor(mut s: BodyInfer, def: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) {
-    // TODO(port): body/with.rs
-    assert false
+    let owner = match s.program.item(def) {
+        .Some(.Ctor(ctor)) => ctor.owner
+        _ => return
+    }
+    if !(s.program.def(owner).kind is .Handler) || s.in_init == Option.Some(owner) {
+        return
+    }
+    s.diags.push(Diagnostic { span: .Some(span), kind: .HandlerCtorOutsideInit { handler: s.program.def(owner).name.clone() } })
 }
 
 /// A value of a capability-bound type of E can be constructed only inside a handler of E
 /// (E4407, `[type.rules]`). Returns the capability the value records: the handler's `self`.
 pub fn BodyInfer.check_bound_ctor(mut s: BodyInfer, def: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) -> Option<CapElem> {
-    // TODO(port): body/with.rs
-    assert false
-    .None
+    let owner = match s.program.item(def) {
+        .Some(.Ctor(ctor)) => ctor.owner
+        _ => return .None
+    }
+    let .Some(effect) = s.ty_table.bound_effect(owner) else {
+        return .None
+    }
+    let handler: Option<emela.resolve.hir.DefId> = if s.in_handler() { s.current } else { .None }
+    let implements: Option<(emela.resolve.hir.DefId, Tag)> = .None
+    if handler is .Some(h) {
+        for t in s.sigs.handler_effects(h) {
+            if t.def == effect {
+                implements = .Some((h, t.clone()))
+                break
+            }
+        }
+    }
+    match implements {
+        .Some((h, tag)) => .Some(CapElem { id: .SelfOf(h), name: "self", tag })
+        .None => {
+            s.diags.push(Diagnostic { span: .Some(span), kind: .BoundTypeOutsideHandler { ty: s.program.def(owner).name.clone(), effect: s.program.def(effect).name.clone() } })
+            .None
+        }
+    }
 }
 
 /// Puts `cap` in the set of the capability-bound type that the constructor type `ty` makes.
 pub fn BodyInfer.record_maker(mut s: BodyInfer, ty: Ty, move cap: CapElem) {
-    // TODO(port): body/with.rs
-    assert false
+    let made: Ty = match ty {
+        .Fn(f) => f.view().ret.clone()
+        _ => ty.clone()
+    }
+    let .Named(con, args) = made else {
+        return
+    }
+    let def = s.ty_table.def(con)
+    let .Some(caps) = s.ty_table.decl_caps(def) else {
+        return
+    }
+    let i = caps.visible
+    if args.get_cloned(i) is .Some(.Set(.Caps, row)) {
+        let elems: Vec<RowElem> = [.Cap(cap)]
+        s.ctx.add_subset_of(.Caps, Row.from_elems(elems), row, .Lambda)
+    }
 }
