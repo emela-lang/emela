@@ -1,0 +1,92 @@
+/// Not Rust tests: `decl/traits.rs` and `decl/methods.rs` have none of their own (the
+/// integration tests check them through `check_program`). These cover the helpers that need no
+/// `TyTable`.
+namespace emela.types
+
+/// A program with one core module `Std.Dynamic` (holding `Encode` and a trait function of it),
+/// one user module `App` (holding its own `Encode`), and the Prelude's `Eq` and `Show` with one
+/// trait function each.
+priv fn traits_program() -> emela.resolve.hir.Program {
+    let p = emela.resolve.hir.Program.new()
+    let dynamic = emela.resolve.ModuleId.from_index(0)
+    let app = emela.resolve.ModuleId.from_index(1)
+    let encode = p.defs.alloc(trait_def_data("Encode", .Source(dynamic)))
+    let _ = p.defs.alloc(emela.resolve.hir.DefData { parent: .Some(encode), kind: .TraitFn, ..trait_def_data("encode", .Source(dynamic)) })
+    let _ = p.defs.alloc(trait_def_data("Encode", .Source(app)))
+    let eq = p.defs.alloc(trait_def_data("Eq", .Prelude))
+    let _ = p.defs.alloc(emela.resolve.hir.DefData { parent: .Some(eq), kind: .TraitFn, ..trait_def_data("eq", .Prelude) })
+    let show = p.defs.alloc(trait_def_data("Show", .Prelude))
+    let _ = p.defs.alloc(emela.resolve.hir.DefData { parent: .Some(show), kind: .TraitFn, ..trait_def_data("show", .Prelude) })
+    let _ = p.defs.alloc(trait_def_data("Shaped", .Builtin("Shape")))
+    p.modules.insert(dynamic, module_items("Std.Dynamic", true))
+    p.modules.insert(app, module_items("App", false))
+    p
+}
+
+priv fn trait_def_data(name: str, module: emela.resolve.hir.DefModule) -> emela.resolve.hir.DefData {
+    emela.resolve.hir.DefData { name: name.clone(), kind: .Trait, module: module.clone(), parent: .None, span: .None, is_pub: true, is_opaque: false }
+}
+
+priv fn module_items(name: str, is_core: bool) -> emela.resolve.hir.ModuleItems {
+    emela.resolve.hir.ModuleItems {
+        name: emela.resolve.ModuleName.parse(name),
+        items: [],
+        is_core,
+        traits: [],
+        option_error_operators: is_core,
+        unsigned_int: is_core,
+    }
+}
+
+priv fn def_id(i: u64) -> emela.resolve.hir.DefId {
+    emela.resolve.hir.DefId.from_index(i)
+}
+
+test "derivable は core とプレリュードのトレイトだけを名前で認める" {
+    let p = traits_program()
+    // `Std.Dynamic.Encode`, a core module.
+    assert derivable(p, def_id(0)) == .Some("Encode")
+    // `App.Encode`, a user trait of the same name.
+    assert derivable(p, def_id(2)) == .None
+    assert derivable(p, def_id(3)) == .Some("Eq")
+    assert derivable(p, def_id(5)) == .Some("Show")
+    // A trait of a built-in module.
+    assert derivable(p, def_id(7)) == .None
+}
+
+test "trait_fns はソースのないトレイトの関数を親から探す" {
+    let p = traits_program()
+    assert trait_fns(p, def_id(3)) == [def_id(4)]
+    assert trait_fns(p, def_id(5)) == [def_id(6)]
+    assert trait_fns(p, def_id(2)) == []
+}
+
+test "erase_args は型引数だけを壊れた型にする" {
+    let pair = Ty.Named(TyConId.from_index(3), [INT, STRING])
+    assert erase_args(pair) == Ty.Named(TyConId.from_index(3), [Ty.Error, Ty.Error])
+    assert erase_args(Ty.list(INT.clone())) == Ty.list(Ty.Error)
+    assert erase_args(Ty.Tuple([INT, BOOL, UNIT])) == Ty.Tuple([Ty.Error, Ty.Error, Ty.Error])
+    assert erase_args(INT) == INT
+    assert erase_args(Ty.func([INT], BOOL)) == Ty.func([INT], BOOL)
+}
+
+test "is_capability_type は capability の値の型だけを数える" {
+    let cap = Ty.cap([Tag.new(def_id(0))], Row.empty())
+    assert is_capability_type(cap)
+    assert !is_capability_type(Ty.list(cap))
+    assert !is_capability_type(Ty.func([], INT))
+    assert !is_capability_type(INT)
+}
+
+test "takes_self は最初の引数のラベルが self かを見る" {
+    let sigs = Signatures.new()
+    sigs.insert(def_id(1), Signature { scheme: Scheme.mono(INT.clone()), labels: [.Some("self"), .Some("other")] })
+    sigs.insert(def_id(2), Signature { scheme: Scheme.mono(INT.clone()), labels: [.Some("value")] })
+    sigs.insert(def_id(3), Signature { scheme: Scheme.mono(INT.clone()), labels: [.None] })
+    sigs.insert(def_id(4), Signature { scheme: Scheme.mono(INT.clone()), labels: [] })
+    assert takes_self(sigs, def_id(1))
+    assert !takes_self(sigs, def_id(2))
+    assert !takes_self(sigs, def_id(3))
+    assert !takes_self(sigs, def_id(4))
+    assert !takes_self(sigs, def_id(5))
+}
