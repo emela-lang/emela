@@ -1,0 +1,162 @@
+namespace wasm
+
+test "the validator agrees with wasmparser on every case, message and offset included" {
+    let failures: u64 = 0
+    for case in validation_cases() {
+        let got = try {
+            validate(unhex(case.1))?
+            "VALID"
+        } catch {
+            e => e.to_text()
+        }
+        if got != case.2 {
+            std.r#test.fail_msg("${case.0}: got `$got`, want `${case.2}`")
+            failures += 1
+        }
+    }
+    assert failures == 0
+}
+
+test "the compiler-shaped fixture and the component are valid" {
+    validate(unhex(fixture_program()))?
+    validate(unhex(fixture_component()))?
+    assert true
+}
+
+test "the validation cases cover valid and invalid modules" {
+    let valid: u64 = 0
+    let invalid: u64 = 0
+    for case in validation_cases() {
+        if case.2 == "VALID" {
+            valid += 1
+        } else {
+            invalid += 1
+        }
+    }
+    assert valid >= 8
+    assert invalid >= 70
+}
+
+test "a module that uses SIMD is reported as unsupported, not accepted" {
+    let m = Module.new()
+    let t = TypeSection.new()
+    t.function([.V128], [])
+    m.section(t)
+    let got = try {
+        validate(m.finish())?
+        "VALID"
+    } catch {
+        e => e.to_text()
+    }
+    assert got == "SIMD (`v128`) is not supported by this validator (at offset 0xb)"
+}
+
+test "a module with an exception tag is reported as unsupported" {
+    let m = Module.new()
+    let t = TypeSection.new()
+    t.function([], [])
+    m.section(t)
+    let tags = TagSection.new()
+    tags.tag(TagType { func_type_idx: 0 })
+    m.section(tags)
+    let got = try {
+        validate(m.finish())?
+        "VALID"
+    } catch {
+        e => e.to_text()
+    }
+    assert got == "exception tags are not supported by this validator (at offset 0x10)"
+}
+
+/// A module that runs on its own: `fac(n)` with a loop, the sum of a data segment, and a call
+/// through a table. The same bytes ran under wasmtime 50 (`fac 10` = 3628800, `sum` = 10,
+/// `indirect` = 110) when this test was written.
+priv fn runnable() -> Vec<u8> {
+    let m = Module.new()
+    let t = TypeSection.new()
+    t.function([.I64], [.I64])
+    t.function([], [.I32])
+    m.section(t)
+    let f = FunctionSection.new()
+    f.function(0)
+    f.function(1)
+    f.function(1)
+    m.section(f)
+    let tab = TableSection.new()
+    tab.table(TableType.funcref(1))
+    m.section(tab)
+    let mem = MemorySection.new()
+    mem.memory(MemoryType { minimum: 1, maximum: .None, memory64: false, shared: false, page_size_log2: .None })
+    m.section(mem)
+    let e = ExportSection.new()
+    e.export("fac", .Func, 0)
+    e.export("sum", .Func, 1)
+    e.export("indirect", .Func, 2)
+    m.section(e)
+    let el = ElementSection.new()
+    el.active(.None, ConstExpr.i32_const(0), .Functions([1]))
+    m.section(el)
+    let c = CodeSection.new()
+    let fac = Function.new([(1, .I64)])
+    fac.sink.i64_const(1)
+    fac.sink.local_set(1)
+    fac.sink.block(.Empty)
+    fac.sink.loop_(.Empty)
+    fac.sink.local_get(0)
+    fac.sink.i64_eqz()
+    fac.sink.br_if(1)
+    fac.sink.local_get(1)
+    fac.sink.local_get(0)
+    fac.sink.i64_mul()
+    fac.sink.local_set(1)
+    fac.sink.local_get(0)
+    fac.sink.i64_const(1)
+    fac.sink.i64_sub()
+    fac.sink.local_set(0)
+    fac.sink.br(0)
+    fac.sink.end()
+    fac.sink.end()
+    fac.sink.local_get(1)
+    fac.sink.end()
+    c.function(fac)
+    let sum = Function.new([(2, .I32)])
+    sum.sink.block(.Empty)
+    sum.sink.loop_(.Empty)
+    sum.sink.local_get(0)
+    sum.sink.i32_const(4)
+    sum.sink.i32_ge_u()
+    sum.sink.br_if(1)
+    sum.sink.local_get(1)
+    sum.sink.local_get(0)
+    sum.sink.i32_load8_u(MemArg { offset: 16, align: 0, memory_index: 0 })
+    sum.sink.i32_add()
+    sum.sink.local_set(1)
+    sum.sink.local_get(0)
+    sum.sink.i32_const(1)
+    sum.sink.i32_add()
+    sum.sink.local_set(0)
+    sum.sink.br(0)
+    sum.sink.end()
+    sum.sink.end()
+    sum.sink.local_get(1)
+    sum.sink.end()
+    c.function(sum)
+    let ind = Function.new([])
+    ind.sink.i32_const(0)
+    ind.sink.call_indirect(0, 1)
+    ind.sink.i32_const(100)
+    ind.sink.i32_add()
+    ind.sink.end()
+    c.function(ind)
+    m.section(c)
+    let d = DataSection.new()
+    d.active(0, ConstExpr.i32_const(0), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4])
+    m.section(d)
+    m.finish()
+}
+
+test "a hand-built program validates and survives a round trip" {
+    let bytes = runnable()
+    validate(bytes)?
+    check_round_trip("runnable", bytes)
+}

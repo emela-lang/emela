@@ -1,0 +1,14 @@
+# Writes ../../fixtures_tests.blood: the bytes wasm-encoder writes for each encoder case, and what
+# wasmparser says about each parser and validator case. Run from this directory:
+#   python3 ../opcodes.py && cargo run --release > ../../fixtures_tests.blood
+[package]
+name = "wasm-fixtures"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wasmparser = "=0.261.0"
+wasm-encoder = "=0.261.0"
+
+[workspace]

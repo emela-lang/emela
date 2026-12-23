@@ -1,0 +1,835 @@
+/// The validator: the checks `wasmparser`'s `Validator` makes, for the features this package
+/// covers (the MVP, mutable globals, sign extension, non-trapping float-to-int conversion,
+/// multi-value, bulk memory, reference types with `funcref`, `externref`, `(ref func)` and
+/// `(ref extern)`, multi-memory, 64-bit memories and tables, shared memories, extended constant
+/// expressions and tail calls).
+///
+/// The messages and offsets are `wasmparser`'s. A module that uses a feature outside this set
+/// (SIMD, exceptions, GC types, typed function references beyond `ref.func`, atomics) is rejected
+/// with a message that says the validator does not support it, never accepted.
+///
+/// The module is checked section by section in its order, then every function body, as
+/// `wasmparser::validate` does. One difference remains: the reader parses the whole binary
+/// before validation starts, so when a binary has a parse error after a validation error, the
+/// parse error is reported.
+namespace wasm.check
+
+/// What a function body or a constant expression can use of its module.
+pub struct Ctx {
+    pub types: Vec<wasm.FuncType>
+    /// The type index of every function, imported ones first.
+    pub funcs: Vec<u32>
+    pub tables: Vec<wasm.TableType>
+    pub memories: Vec<wasm.MemoryType>
+    pub globals: Vec<wasm.GlobalType>
+    pub num_imported_globals: u64
+    pub elem_types: Vec<wasm.RefType>
+    pub data_count: Option<u32>
+    /// The functions `ref.func` may name: exported ones and those named by element segments and
+    /// by constant expressions outside function bodies.
+    pub refs: Set<u32>
+}
+
+/// A type on the operand stack: a known type, or the bottom type that unreachable code pops.
+@derive(Copy, Eq)
+pub enum Operand {
+    Bottom
+    Known(wasm.ValType)
+}
+
+@derive(Copy, Eq)
+pub enum FrameKind {
+    Block
+    Loop
+    If
+    Else
+}
+
+/// A control frame: the block's kind and type, the operand stack height and the local
+/// initialisation log height when it started, and whether the rest of it is unreachable.
+@derive(Copy)
+pub struct Frame {
+    pub kind: FrameKind
+    pub block_type: wasm.BlockType
+    pub height: u64
+    pub unreachable: bool
+    pub init_height: u64
+    /// Whether this is the outermost frame, whose results are the function's.
+    pub function: bool
+}
+
+/// The state of the operator checker.
+pub struct Checker {
+    pub operands: Vec<Operand>
+    pub control: Vec<Frame>
+    pub locals: Vec<wasm.ValType>
+    /// Whether each local holds a value; only locals of a non-nullable reference type start
+    /// without one.
+    pub inits: Vec<bool>
+    /// The locals initialised since the start of the function, in order, so that leaving a block
+    /// forgets the ones initialised inside it.
+    pub init_log: Vec<u32>
+    pub offset: u64
+    /// Whether this checks a constant expression, where only constant instructions are allowed.
+    pub const_mode: bool
+    /// The results of the function, or the type of the constant expression.
+    pub fn_results: Vec<wasm.ValType>
+}
+
+/// The most locals a function may have, parameters included, as in `wasmparser`.
+pub const MAX_LOCALS: u64 = 50_000
+
+/// The most tables or memories a module may have, as in `wasmparser`.
+pub const MAX_TABLES: u64 = 100
+
+/// The most element or data segments a module may have, as in `wasmparser`.
+pub const MAX_SEGMENTS: u64 = 100_000
+
+/// The largest function body, as in `wasmparser`.
+pub const MAX_FUNCTION_SIZE: u64 = 7_654_321
+
+/// The most entries an element segment may have, as in `wasmparser`.
+pub const MAX_TABLE_ENTRIES: u64 = 10_000_000
+
+priv fn err(offset: u64, message: str) -> wasm.Error {
+    wasm.Error { offset, message: message.clone() }
+}
+
+// ---- types ----
+
+/// A value type in `wasmparser`'s messages about operands.
+pub fn ty_text(t: wasm.ValType) -> str {
+    match t {
+        .Ref(r) => match r.heap_type {
+            .Concrete(_) => if r.nullable { "(ref null $$type)" } else { "(ref $$type)" },
+            .Exact(_) => if r.nullable { "(ref null (exact $$type))" } else { "(ref (exact $$type))" },
+            .Abstract { .. } => r.to_text(),
+        },
+        _ => t.to_text(),
+    }
+}
+
+/// Whether a reference to `a` is a reference to `b`. A concrete heap type is a function type
+/// here (the only types this validator accepts), so it is a subtype of `func`, and two concrete
+/// types match when their function types are equal, as canonicalisation makes them.
+priv fn heap_subtype(cx: Ctx, a: wasm.HeapType, b: wasm.HeapType) -> bool {
+    match (a, b) {
+        (.Concrete(i), .Concrete(j)) => {
+            if i == j {
+                return true
+            }
+            let .Some(x) = cx.types.get_view(i.to_u64()) else { return false }
+            let .Some(y) = cx.types.get_view(j.to_u64()) else { return false }
+            x == y
+        }
+        (.Concrete(_), .Abstract { shared, ty }) => !shared && ty == .Func,
+        _ => a == b,
+    }
+}
+
+/// Whether a value of type `a` is a value of type `b`.
+pub fn is_subtype(cx: Ctx, a: wasm.ValType, b: wasm.ValType) -> bool {
+    if a == b {
+        return true
+    }
+    match (a, b) {
+        (.Ref(ra), .Ref(rb)) => (rb.nullable || !ra.nullable) && heap_subtype(cx, ra.heap_type, rb.heap_type),
+        _ => false,
+    }
+}
+
+/// Fails unless `t` is a reference type this validator supports.
+priv fn check_ref_type(t: wasm.RefType, offset: u64) fails { wasm.Error } {
+    let supported = match t.heap_type {
+        .Abstract { shared, ty } => !shared && (ty == .Func || ty == .Extern),
+        _ => false,
+    }
+    if !supported {
+        fail err(offset, "the reference type `${t.to_text()}` is not supported by this validator")
+    }
+}
+
+/// Fails unless `t` is a value type this validator supports.
+priv fn check_value_type(t: wasm.ValType, offset: u64) fails { wasm.Error } {
+    match t {
+        .V128 => fail err(offset, "SIMD (`v128`) is not supported by this validator"),
+        .Ref(r) => check_ref_type(r, offset)?,
+        _ => {}
+    }
+}
+
+priv fn check_limits(minimum: u64, maximum: Option<u64>, offset: u64) fails { wasm.Error } {
+    if maximum is .Some(max) && minimum > max {
+        fail err(offset, "size minimum must not be greater than maximum")
+    }
+}
+
+priv fn check_table_type(t: wasm.TableType, offset: u64) fails { wasm.Error } {
+    if t.element_type != wasm.FUNCREF {
+        check_ref_type(t.element_type, offset)?
+    }
+    check_limits(t.minimum, t.maximum, offset)?
+    if t.shared {
+        fail err(offset, "shared tables require the shared-everything-threads proposal")
+    }
+    if !t.table64 {
+        let max = std.u32.MAX.to_u64()
+        let over = t.minimum > max || (t.maximum is .Some(m) && m > max)
+        if over {
+            fail err(offset, "table size must be at most 0xffffffff entries")
+        }
+    }
+}
+
+priv fn check_memory_type(t: wasm.MemoryType, offset: u64) fails { wasm.Error } {
+    check_limits(t.minimum, t.maximum, offset)?
+    if t.page_size_log2.is_some() {
+        fail err(offset, "the custom page sizes proposal must be enabled to customize a memory's page size")
+    }
+    let p48: u64 = 1 << 48
+    let true_max: u64 = if t.memory64 { p48 } else { 65536 }
+    let over = t.minimum > true_max || (t.maximum is .Some(m) && m > true_max)
+    if over {
+        fail err(offset, "memory size must be at most 0x${wasm.hex(true_max)} 65536-byte pages")
+    }
+    if t.shared && t.maximum.is_none() {
+        fail err(offset, "shared memory must have maximum size")
+    }
+}
+
+priv fn check_global_type(t: wasm.GlobalType, offset: u64) fails { wasm.Error } {
+    check_value_type(t.val_type, offset)?
+    if t.shared {
+        fail err(offset, "shared globals require the shared-everything-threads proposal")
+    }
+}
+
+/// The type at `index` in the module's messages (`unknown type 3: type index out of bounds`).
+priv fn module_func_type(cx: Ctx, index: u32, offset: u64) -> wasm.FuncType fails { wasm.Error } {
+    let .Some(t) = cx.types.get_cloned(index.to_u64()) else {
+        fail err(offset, "unknown type $index: type index out of bounds")
+    }
+    t
+}
+
+/// The index type of a 64-bit or 32-bit memory or table.
+priv fn index_type(is64: bool) -> wasm.ValType {
+    if is64 { .I64 } else { .I32 }
+}
+
+// ---- the operand and control stacks ----
+
+/// A checker for a body whose function type is `ty` and whose locals are `locals`, or for a
+/// constant expression (`const_mode`) of result `ty.results`.
+pub fn Checker.new(ty: wasm.FuncType, const_mode: bool) -> Checker {
+    let locals: Vec<wasm.ValType> = []
+    let inits: Vec<bool> = []
+    for p in ty.params {
+        locals.push(p)
+        inits.push(true)
+    }
+    let k = Checker { operands: [], control: [], locals, inits, init_log: [], offset: 0, const_mode, fn_results: ty.results.clone() }
+    k.control.push(Frame { kind: .Block, block_type: .Empty, height: 0, unreachable: false, init_height: 0, function: true })
+    k
+}
+
+/// The results of `frame`.
+priv fn frame_results(k: Checker, cx: Ctx, frame: Frame) -> Vec<wasm.ValType> fails { wasm.Error } {
+    if frame.function {
+        return k.fn_results.clone()
+    }
+    results(k, cx, frame.block_type)?
+}
+
+priv fn push(mut k: Checker, t: wasm.ValType) {
+    k.operands.push(.Known(t))
+}
+
+/// Pops an operand, checking it against `expected` when given.
+priv fn pop_operand(mut k: Checker, cx: Ctx, expected: Option<wasm.ValType>) -> Operand fails { wasm.Error } {
+    let frame = k.control[k.control.len() - 1]
+    let actual: Operand = .Bottom
+    if k.operands.len() == frame.height {
+        if !frame.unreachable {
+            let desc = if expected is .Some(t) { ty_text(t) } else { "a type" }
+            fail err(k.offset, "type mismatch: expected $desc but nothing on stack")
+        }
+    } else {
+        actual = k.operands[k.operands.len() - 1]
+        k.operands.truncate(k.operands.len() - 1)
+    }
+    if expected is .Some(want) && actual is .Known(got) {
+        if !is_subtype(cx, got, want) {
+            fail err(k.offset, "type mismatch: expected ${ty_text(want)}, found ${ty_text(got)}")
+        }
+    }
+    actual
+}
+
+priv fn pop(mut k: Checker, cx: Ctx, t: wasm.ValType) fails { wasm.Error } {
+    let _ = pop_operand(mut k, cx, .Some(t))?
+}
+
+/// Pops a reference of any type.
+priv fn pop_ref(mut k: Checker, cx: Ctx) fails { wasm.Error } {
+    let got = pop_operand(mut k, cx, .None)?
+    if got is .Known(t) && !t.is_reference() {
+        fail err(k.offset, "type mismatch: expected ref but found ${ty_text(t)}")
+    }
+}
+
+/// Marks the rest of the current frame unreachable and drops its operands.
+priv fn set_unreachable(mut k: Checker) {
+    let i = k.control.len() - 1
+    k.control[i].unreachable = true
+    k.operands.truncate(k.control[i].height)
+}
+
+/// The parameters of a block of type `bt`.
+priv fn params(k: Checker, cx: Ctx, bt: wasm.BlockType) -> Vec<wasm.ValType> fails { wasm.Error } {
+    match bt {
+        .FunctionType(i) => {
+            let .Some(t) = cx.types.get_view(i.to_u64()) else {
+                fail err(k.offset, "unknown type: type index out of bounds")
+            }
+            t.params.clone()
+        }
+        _ => [],
+    }
+}
+
+/// The results of a block of type `bt`.
+priv fn results(k: Checker, cx: Ctx, bt: wasm.BlockType) -> Vec<wasm.ValType> fails { wasm.Error } {
+    match bt {
+        .Empty => [],
+        .Result(t) => [t],
+        .FunctionType(i) => {
+            let .Some(t) = cx.types.get_view(i.to_u64()) else {
+                fail err(k.offset, "unknown type: type index out of bounds")
+            }
+            t.results.clone()
+        }
+    }
+}
+
+priv fn push_ctrl(mut k: Checker, cx: Ctx, kind: FrameKind, bt: wasm.BlockType) fails { wasm.Error } {
+    k.control.push(Frame { kind, block_type: bt, height: k.operands.len(), unreachable: false, init_height: k.init_log.len(), function: false })
+    for t in params(k, cx, bt)? {
+        push(mut k, t)
+    }
+}
+
+priv fn pop_ctrl(mut k: Checker, cx: Ctx) -> Frame fails { wasm.Error } {
+    let frame = k.control[k.control.len() - 1]
+    let rs = frame_results(k, cx, frame)?
+    let i = rs.len()
+    while i > 0 {
+        i -= 1
+        pop(mut k, cx, rs[i])?
+    }
+    if k.operands.len() != frame.height {
+        fail err(k.offset, "type mismatch: values remaining on stack at end of block")
+    }
+    k.control.truncate(k.control.len() - 1)
+    while k.init_log.len() > frame.init_height {
+        let local = k.init_log[k.init_log.len() - 1]
+        k.inits[local.to_u64()] = false
+        k.init_log.truncate(k.init_log.len() - 1)
+    }
+    frame
+}
+
+/// The types a branch to `depth` carries: a loop's parameters, any other block's results.
+priv fn label_types(mut k: Checker, cx: Ctx, depth: u32) -> Vec<wasm.ValType> fails { wasm.Error } {
+    if depth.to_u64() >= k.control.len() {
+        fail err(k.offset, "unknown label: branch depth too large")
+    }
+    let frame = k.control[k.control.len() - 1 - depth.to_u64()]
+    if frame.kind == .Loop {
+        return params(k, cx, frame.block_type)?
+    }
+    frame_results(k, cx, frame)?
+}
+
+/// Pops `tys`, last first.
+priv fn pop_all(mut k: Checker, cx: Ctx, tys: [wasm.ValType]) fails { wasm.Error } {
+    let i = tys.len()
+    while i > 0 {
+        i -= 1
+        pop(mut k, cx, tys[i])?
+    }
+}
+
+priv fn push_all(mut k: Checker, tys: [wasm.ValType]) {
+    for t in tys {
+        push(mut k, t)
+    }
+}
+
+priv fn check_block_type(k: Checker, cx: Ctx, bt: wasm.BlockType) fails { wasm.Error } {
+    match bt {
+        .Empty => {}
+        .Result(t) => check_value_type(t, k.offset)?,
+        .FunctionType(i) => {
+            if i.to_u64() >= cx.types.len() {
+                fail err(k.offset, "unknown type: type index out of bounds")
+            }
+        }
+    }
+}
+
+priv fn func_type_of(k: Checker, cx: Ctx, function: u32) -> wasm.FuncType fails { wasm.Error } {
+    let .Some(ti) = cx.funcs.get_cloned(function.to_u64()) else {
+        fail err(k.offset, "unknown function $function: function index out of bounds")
+    }
+    let .Some(t) = cx.types.get_cloned(ti.to_u64()) else {
+        fail err(k.offset, "unknown type: type index out of bounds")
+    }
+    t
+}
+
+priv fn type_at(k: Checker, cx: Ctx, index: u32) -> wasm.FuncType fails { wasm.Error } {
+    let .Some(t) = cx.types.get_cloned(index.to_u64()) else {
+        fail err(k.offset, "unknown type: type index out of bounds")
+    }
+    t
+}
+
+priv fn table_at(k: Checker, cx: Ctx, table: u32) -> wasm.TableType fails { wasm.Error } {
+    let .Some(t) = cx.tables.get_cloned(table.to_u64()) else {
+        fail err(k.offset, "unknown table $table: table index out of bounds")
+    }
+    t
+}
+
+priv fn memory_index_type(k: Checker, cx: Ctx, memory: u32) -> wasm.ValType fails { wasm.Error } {
+    let .Some(m) = cx.memories.get_cloned(memory.to_u64()) else {
+        fail err(k.offset, "unknown memory $memory")
+    }
+    index_type(m.memory64)
+}
+
+priv fn elem_type_at(k: Checker, cx: Ctx, segment: u32) -> wasm.RefType fails { wasm.Error } {
+    let .Some(t) = cx.elem_types.get_cloned(segment.to_u64()) else {
+        fail err(k.offset, "unknown elem segment $segment: segment index out of bounds")
+    }
+    t
+}
+
+priv fn check_data_segment(k: Checker, cx: Ctx, segment: u32) fails { wasm.Error } {
+    let .Some(n) = cx.data_count else {
+        fail err(k.offset, "data count section required")
+    }
+    if segment >= n {
+        fail err(k.offset, "unknown data segment $segment")
+    }
+}
+
+/// The results of the function being checked.
+priv fn function_results(k: Checker) -> Vec<wasm.ValType> {
+    k.fn_results.clone()
+}
+
+priv fn check_return(mut k: Checker, cx: Ctx) fails { wasm.Error } {
+    let rs = function_results(k)
+    pop_all(mut k, cx, rs)?
+    set_unreachable(mut k)
+}
+
+priv fn types_text(tys: [wasm.ValType]) -> str {
+    let out = ""
+    for i in 0..tys.len() {
+        if i > 0 {
+            out.push(" ")
+        }
+        out.push(tys[i].to_text())
+    }
+    out
+}
+
+priv fn check_call(mut k: Checker, cx: Ctx, ty: wasm.FuncType) fails { wasm.Error } {
+    pop_all(mut k, cx, ty.params)?
+    push_all(mut k, ty.results)
+}
+
+priv fn check_return_call(mut k: Checker, cx: Ctx, ty: wasm.FuncType) fails { wasm.Error } {
+    let caller = function_results(k)
+    let same = caller.len() == ty.results.len()
+    if same {
+        for i in 0..caller.len() {
+            if !is_subtype(cx, ty.results[i], caller[i]) {
+                same = false
+            }
+        }
+    }
+    if !same {
+        fail err(k.offset, "type mismatch: current function requires result type [${types_text(caller)}] but callee returns [${types_text(ty.results)}]")
+    }
+    check_call(mut k, cx, ty)?
+    check_return(mut k, cx)?
+}
+
+priv fn check_call_indirect(mut k: Checker, cx: Ctx, type_index: u32, table_index: u32) -> wasm.FuncType fails { wasm.Error } {
+    let t = table_at(k, cx, table_index)?
+    if !is_subtype(cx, .Ref(t.element_type), .Ref(wasm.FUNCREF)) {
+        fail err(k.offset, "type mismatch: indirect calls must go through a table with type <= funcref")
+    }
+    pop(mut k, cx, index_type(t.table64))?
+    type_at(k, cx, type_index)?
+}
+
+priv fn local_type(k: Checker, index: u32) -> wasm.ValType fails { wasm.Error } {
+    let .Some(t) = k.locals.get_cloned(index.to_u64()) else {
+        fail err(k.offset, "unknown local $index: local index out of bounds")
+    }
+    t
+}
+
+priv fn mark_init(mut k: Checker, index: u32) {
+    if !k.inits[index.to_u64()] {
+        k.inits[index.to_u64()] = true
+        k.init_log.push(index)
+    }
+}
+
+priv fn global_at(k: Checker, cx: Ctx, index: u32) -> wasm.GlobalType fails { wasm.Error } {
+    let .Some(g) = cx.globals.get_cloned(index.to_u64()) else {
+        fail err(k.offset, "unknown global: global index out of bounds")
+    }
+    g
+}
+
+/// Whether `ins` may appear in a constant expression.
+priv fn is_constant(ins: wasm.Instruction) -> bool {
+    ins is .I32Const(_) | .I64Const(_) | .F32Const(_) | .F64Const(_) | .RefNull(_) | .RefFunc(_) | .GlobalGet(_) | .End | .I32Add | .I32Sub | .I32Mul | .I64Add | .I64Sub | .I64Mul
+}
+
+/// Checks one instruction at `k.offset`.
+pub fn op(mut k: Checker, mut cx: Ctx, ins: wasm.Instruction) fails { wasm.Error } {
+    if k.const_mode {
+        if !is_constant(ins) {
+            fail err(k.offset, "constant expression required: non-constant operator: ${visit_name(ins)}")
+        }
+        match ins {
+            .GlobalGet(i) => {
+                let .Some(g) = cx.globals.get_cloned(i.to_u64()) else {
+                    fail err(k.offset, "unknown global $i: global index out of bounds")
+                }
+                if g.mutable {
+                    fail err(k.offset, "constant expression required: global.get of mutable global")
+                }
+            }
+            .RefFunc(f) => {
+                let _ = cx.refs.insert(f)
+            }
+            _ => {}
+        }
+    }
+    if numeric(ins) is .Some(sig) {
+        pop(mut k, cx, sig.a)?
+        if sig.n == 2 {
+            pop(mut k, cx, sig.a)?
+        }
+        push(mut k, sig.r)
+        return
+    }
+    if memory_access(ins) is .Some(acc) {
+        let it = memory_index_type(k, cx, acc.memarg.memory_index)?
+        if acc.memarg.align > acc.max_align {
+            fail err(k.offset, "invalid memop alignment: alignment must not be larger than natural")
+        }
+        if it == .I32 && acc.memarg.offset > std.u32.MAX.to_u64() {
+            fail err(k.offset, "offset out of range: must be <= 2**32")
+        }
+        if acc.store {
+            pop(mut k, cx, acc.ty)?
+            pop(mut k, cx, it)?
+        } else {
+            pop(mut k, cx, it)?
+            push(mut k, acc.ty)
+        }
+        return
+    }
+    match ins {
+        .Unreachable => set_unreachable(mut k),
+        .Nop => {}
+        .Block(bt) => {
+            check_block_type(k, cx, bt)?
+            pop_all(mut k, cx, params(k, cx, bt)?)?
+            push_ctrl(mut k, cx, .Block, bt)?
+        }
+        .Loop(bt) => {
+            check_block_type(k, cx, bt)?
+            pop_all(mut k, cx, params(k, cx, bt)?)?
+            push_ctrl(mut k, cx, .Loop, bt)?
+        }
+        .If(bt) => {
+            check_block_type(k, cx, bt)?
+            pop(mut k, cx, .I32)?
+            pop_all(mut k, cx, params(k, cx, bt)?)?
+            push_ctrl(mut k, cx, .If, bt)?
+        }
+        .Else => {
+            if k.control.len() == 0 || k.control[k.control.len() - 1].kind != .If {
+                fail err(k.offset + 1, "`else` found outside `If` block")
+            }
+            let frame = pop_ctrl(mut k, cx)?
+            push_ctrl(mut k, cx, .Else, frame.block_type)?
+        }
+        .End => {
+            let frame = pop_ctrl(mut k, cx)?
+            if frame.kind == .If {
+                push_ctrl(mut k, cx, .Else, frame.block_type)?
+                frame = pop_ctrl(mut k, cx)?
+            }
+            push_all(mut k, frame_results(k, cx, frame)?)
+        }
+        .Br(d) => {
+            pop_all(mut k, cx, label_types(mut k, cx, d)?)?
+            set_unreachable(mut k)
+        }
+        .BrIf(d) => {
+            pop(mut k, cx, .I32)?
+            let tys = label_types(mut k, cx, d)?
+            pop_all(mut k, cx, tys)?
+            push_all(mut k, tys)
+        }
+        .BrTable(targets, default) => {
+            pop(mut k, cx, .I32)?
+            let default_types = label_types(mut k, cx, default)?
+            for t in targets {
+                let tys = label_types(mut k, cx, t)?
+                if tys.len() != default_types.len() {
+                    fail err(k.offset, "type mismatch: br_table target labels have different number of types")
+                }
+                let popped: Vec<Operand> = []
+                let i = tys.len()
+                while i > 0 {
+                    i -= 1
+                    popped.push(pop_operand(mut k, cx, .Some(tys[i]))?)
+                }
+                let j = popped.len()
+                while j > 0 {
+                    j -= 1
+                    k.operands.push(popped[j])
+                }
+            }
+            pop_all(mut k, cx, default_types)?
+            set_unreachable(mut k)
+        }
+        .Return => check_return(mut k, cx)?,
+        .Call(f) => check_call(mut k, cx, func_type_of(k, cx, f)?)?,
+        .ReturnCall(f) => check_return_call(mut k, cx, func_type_of(k, cx, f)?)?,
+        .CallIndirect { type_index, table_index } => {
+            let t = check_call_indirect(mut k, cx, type_index, table_index)?
+            check_call(mut k, cx, t)?
+        }
+        .ReturnCallIndirect { type_index, table_index } => {
+            let t = check_call_indirect(mut k, cx, type_index, table_index)?
+            check_return_call(mut k, cx, t)?
+        }
+        .Drop => {
+            let _ = pop_operand(mut k, cx, .None)?
+        }
+        .Select => {
+            pop(mut k, cx, .I32)?
+            let a = pop_operand(mut k, cx, .None)?
+            let b = pop_operand(mut k, cx, .None)?
+            let is_ref = (a is .Known(.Ref(_))) || (b is .Known(.Ref(_)))
+            if is_ref {
+                fail err(k.offset, "type mismatch: select only takes integral types")
+            }
+            match (a, b) {
+                (.Known(x), .Known(y)) => {
+                    if x != y {
+                        fail err(k.offset, "type mismatch: select operands have different types")
+                    }
+                    k.operands.push(a)
+                }
+                (.Bottom, _) => k.operands.push(b),
+                _ => k.operands.push(a),
+            }
+        }
+        .TypedSelect(tys) => {
+            if tys.len() != 1 {
+                fail err(k.offset, "invalid result arity")
+            }
+            let t = tys[0]
+            check_value_type(t, k.offset)?
+            pop(mut k, cx, .I32)?
+            pop(mut k, cx, t)?
+            pop(mut k, cx, t)?
+            push(mut k, t)
+        }
+        .LocalGet(i) => {
+            let t = local_type(k, i)?
+            if !k.inits[i.to_u64()] {
+                fail err(k.offset, "uninitialized local: $i")
+            }
+            push(mut k, t)
+        }
+        .LocalSet(i) => {
+            let t = local_type(k, i)?
+            pop(mut k, cx, t)?
+            mark_init(mut k, i)
+        }
+        .LocalTee(i) => {
+            let t = local_type(k, i)?
+            pop(mut k, cx, t)?
+            mark_init(mut k, i)
+            push(mut k, t)
+        }
+        .GlobalGet(i) => push(mut k, global_at(k, cx, i)?.val_type),
+        .GlobalSet(i) => {
+            let g = global_at(k, cx, i)?
+            if !g.mutable {
+                fail err(k.offset, "global is immutable: cannot modify it with `global.set`")
+            }
+            pop(mut k, cx, g.val_type)?
+        }
+        .TableGet(t) => {
+            let tt = table_at(k, cx, t)?
+            pop(mut k, cx, index_type(tt.table64))?
+            push(mut k, .Ref(tt.element_type))
+        }
+        .TableSet(t) => {
+            let tt = table_at(k, cx, t)?
+            pop(mut k, cx, .Ref(tt.element_type))?
+            pop(mut k, cx, index_type(tt.table64))?
+        }
+        .MemorySize(m) => push(mut k, memory_index_type(k, cx, m)?),
+        .MemoryGrow(m) => {
+            let it = memory_index_type(k, cx, m)?
+            pop(mut k, cx, it)?
+            push(mut k, it)
+        }
+        .I32Const(_) => push(mut k, .I32),
+        .I64Const(_) => push(mut k, .I64),
+        .F32Const(_) => push(mut k, .F32),
+        .F64Const(_) => push(mut k, .F64),
+        .RefNull(h) => {
+            let r = wasm.RefType { nullable: true, heap_type: h }
+            check_ref_type(r, k.offset)?
+            push(mut k, .Ref(r))
+        }
+        .RefIsNull => {
+            pop_ref(mut k, cx)?
+            push(mut k, .I32)
+        }
+        .RefFunc(f) => {
+            let .Some(ti) = cx.funcs.get_cloned(f.to_u64()) else {
+                fail err(k.offset, "unknown function $f: function index out of bounds")
+            }
+            if !cx.refs.contains(f) {
+                fail err(k.offset, "undeclared function reference")
+            }
+            push(mut k, .Ref(wasm.RefType { nullable: false, heap_type: .Concrete(ti) }))
+        }
+        .MemoryInit { mem, data_index } => {
+            let it = memory_index_type(k, cx, mem)?
+            check_data_segment(k, cx, data_index)?
+            pop(mut k, cx, .I32)?
+            pop(mut k, cx, .I32)?
+            pop(mut k, cx, it)?
+        }
+        .DataDrop(s) => check_data_segment(k, cx, s)?,
+        .MemoryCopy { src_mem, dst_mem } => {
+            let dst = memory_index_type(k, cx, dst_mem)?
+            let src = memory_index_type(k, cx, src_mem)?
+            pop(mut k, cx, if src == .I32 { .I32 } else { dst })?
+            pop(mut k, cx, src)?
+            pop(mut k, cx, dst)?
+        }
+        .MemoryFill(m) => {
+            let it = memory_index_type(k, cx, m)?
+            pop(mut k, cx, it)?
+            pop(mut k, cx, .I32)?
+            pop(mut k, cx, it)?
+        }
+        .TableInit { elem_index, table } => {
+            let tt = table_at(k, cx, table)?
+            let et = elem_type_at(k, cx, elem_index)?
+            if !is_subtype(cx, .Ref(et), .Ref(tt.element_type)) {
+                fail err(k.offset, "type mismatch")
+            }
+            pop(mut k, cx, .I32)?
+            pop(mut k, cx, .I32)?
+            pop(mut k, cx, index_type(tt.table64))?
+        }
+        .ElemDrop(s) => {
+            let _ = elem_type_at(k, cx, s)?
+        }
+        .TableCopy { src_table, dst_table } => {
+            let src = table_at(k, cx, src_table)?
+            let dst = table_at(k, cx, dst_table)?
+            if !is_subtype(cx, .Ref(src.element_type), .Ref(dst.element_type)) {
+                fail err(k.offset, "type mismatch")
+            }
+            let si = index_type(src.table64)
+            let di = index_type(dst.table64)
+            pop(mut k, cx, if si == .I32 { .I32 } else { di })?
+            pop(mut k, cx, si)?
+            pop(mut k, cx, di)?
+        }
+        .TableGrow(t) => {
+            let tt = table_at(k, cx, t)?
+            pop(mut k, cx, index_type(tt.table64))?
+            pop(mut k, cx, .Ref(tt.element_type))?
+            push(mut k, index_type(tt.table64))
+        }
+        .TableSize(t) => push(mut k, index_type(table_at(k, cx, t)?.table64)),
+        .TableFill(t) => {
+            let tt = table_at(k, cx, t)?
+            pop(mut k, cx, index_type(tt.table64))?
+            pop(mut k, cx, .Ref(tt.element_type))?
+            pop(mut k, cx, index_type(tt.table64))?
+        }
+        _ => fail err(k.offset, "internal error: `${ins.name()}` has no rule"),
+    }
+}
+
+/// Checks a constant expression whose value must have type `ty`.
+pub fn const_expr(mut cx: Ctx, e: wasm.read.Expr, ty: wasm.ValType) fails { wasm.Error } {
+    let k = Checker.new(wasm.FuncType { params: [], results: [ty] }, true)
+    for i in 0..e.instructions.len() {
+        k.offset = e.offsets[i]
+        op(mut k, mut cx, e.instructions[i])?
+    }
+    if k.control.len() != 0 {
+        fail err(e.end, "control frames remain at end of function body or expression")
+    }
+}
+
+/// Checks the body of a function of type `ty`.
+pub fn body(mut cx: Ctx, b: wasm.read.Body, ty: wasm.FuncType) fails { wasm.Error } {
+    if b.code.end - b.offset > MAX_FUNCTION_SIZE {
+        fail err(b.offset, "function body size count exceeds limit of $MAX_FUNCTION_SIZE")
+    }
+    let k = Checker.new(ty, false)
+    for i in 0..b.locals.len() {
+        let (count, t) = b.locals[i]
+        let at = b.local_offsets[i]
+        check_value_type(t, at)?
+        if count == 0 {
+            continue
+        }
+        if k.locals.len() + count.to_u64() > MAX_LOCALS {
+            fail err(at, "too many locals: locals exceed maximum")
+        }
+        let init = t.is_defaultable()
+        for _ in 0..count {
+            k.locals.push(t)
+            k.inits.push(init)
+        }
+    }
+    for i in 0..b.code.instructions.len() {
+        k.offset = b.code.offsets[i]
+        if k.control.len() == 0 {
+            fail err(k.offset, "operators remaining after end of function body or expression")
+        }
+        op(mut k, mut cx, b.code.instructions[i])?
+    }
+    if k.control.len() != 0 {
+        fail err(b.code.end, "control frames remain at end of function body or expression")
+    }
+}
