@@ -1,0 +1,331 @@
+/// The impls of the Prelude's Eq, Ord and Show for the primitive types and tuples, which the
+/// compiler provides (spec 10.6). `List` and `Option` have theirs in the core sources.
+///
+/// They are added to `Module.dispatch` like impls written in source, once every function is
+/// lowered: a tuple impl is made for each length of tuple in the module's types. Monomorphization
+/// only makes types from these by substitution, so no other length can reach a trait function.
+///
+/// - Eq is `==` on the primitive types (IEEE 754 for Float), and element by element on tuples.
+/// - Ord is `compare` from `<` and `==` on the integer types and String, `False < True` on Bool,
+///   and lexicographic on tuples. Float has none.
+/// - Show is the show of interpolation on the primitive types, the String itself for a String,
+///   and `(1, "a")` on tuples, with each element shown through its own Show and a String element
+///   quoted (`Builtin.ShowNested`).
+namespace emela.core.lower
+
+/// The primitive types with their operand types and names. Float is not Ord. (The Rust const
+/// `PRIMS`.)
+priv fn prims() -> Vec<(emela.core.TypeId, emela.core.OpTy, str)> {
+    [
+        (emela.core.TypeId.INT, emela.core.OpTy.Int, "Int"),
+        (emela.core.TypeId.INT64, emela.core.OpTy.Int64, "Int64"),
+        (emela.core.TypeId.UINT8, emela.core.OpTy.UInt8, "UInt8"),
+        (emela.core.TypeId.UINT, emela.core.OpTy.UInt, "UInt"),
+        (emela.core.TypeId.UINT64, emela.core.OpTy.UInt64, "UInt64"),
+        (emela.core.TypeId.FLOAT, emela.core.OpTy.Float, "Float"),
+        (emela.core.TypeId.BOOL, emela.core.OpTy.Bool, "Bool"),
+        (emela.core.TypeId.STRING, emela.core.OpTy.String, "String"),
+    ]
+}
+
+/// Adds the built-in impls of the lowered trait functions to `Module.dispatch`.
+pub fn add(mut m: emela.core.Module, fns: emela.core.PreludeTraits) {
+    let lengths: Vec<u64> = []
+    for t in m.types.all() {
+        if t is .Tuple(ts) {
+            lengths.push(ts.len())
+        }
+    }
+    lengths.sort()
+    lengths.dedup()
+    // The builder owns the module while it works and gives it back at the end (the Rust
+    // `Builder` borrows it).
+    let b = Builder { m: std.mem.replace(mut m, emela.core.Module.new()) }
+    if fns.eq is .Some(eq) {
+        for (ty, op, name) in prims() {
+            let f = b.prim_eq(ty, op, name)
+            b.register(eq, ty, f)
+        }
+        let f = b.unit(emela.core.TypeId.BOOL, "Eq.eq", .Lit(.Bool(true)))
+        b.register(eq, emela.core.TypeId.UNIT, f)
+        for n in lengths {
+            let (ty, f) = b.tuple_eq(eq, n)
+            b.register(eq, ty, f)
+        }
+    }
+    if fns.compare is .Some(compare) {
+        let ordering = b.m.functions[compare.index()].ret
+        for (ty, op, name) in prims() {
+            if ty != emela.core.TypeId.FLOAT {
+                let f = b.prim_compare(ordering, ty, op, name)
+                b.register(compare, ty, f)
+            }
+        }
+        let equal = b.ordering(ordering, "Equal")
+        let f = b.unit(ordering, "Ord.compare", move equal)
+        b.register(compare, emela.core.TypeId.UNIT, f)
+        for n in lengths {
+            let (ty, f) = b.tuple_compare(compare, ordering, n)
+            b.register(compare, ty, f)
+        }
+    }
+    if fns.show is .Some(show) {
+        for (ty, name) in emela.core.builtin_show_types() {
+            let f = b.prim_show(ty, name)
+            b.register(show, ty, f)
+        }
+        for n in lengths {
+            let (ty, f) = b.tuple_show(n)
+            b.register(show, ty, f)
+        }
+    }
+    m = b.m
+}
+
+priv struct Builder {
+    m: emela.core.Module
+}
+
+priv fn Builder.register(mut b: Builder, trait_fn: emela.core.FnId, ty: emela.core.TypeId, f: emela.core.FnId) {
+    let _ = b.m.dispatch.modify(trait_fn) { d =>
+        d.impls.push((ty, f))
+        d.structural.push(f)
+    }
+}
+
+/// A function with parameters named `params`, all of type `ty`, and the body `body` makes from
+/// them. The name is made unique (a user type may be named `Int`).
+priv fn Builder.function(mut b: Builder, params: [str], ty: emela.core.TypeId, ret: emela.core.TypeId, type_params: u64, name: str, body: (mut Builder, [emela.core.Local]) -> emela.core.Expr) -> emela.core.FnId {
+    let unique: str = name.clone()
+    let i: u64 = 2
+    while b.has_function(unique) {
+        unique = "$name#$i"
+        i += 1
+    }
+    let f = b.m.declare(unique, false)
+    let locals: Vec<emela.core.Local> = []
+    for p in params {
+        locals.push(b.m.local(p, ty))
+    }
+    let made = body(mut b, locals)
+    b.m.define(f, locals, ret, made)
+    b.m.functions[f.index()].type_params = type_params
+    f
+}
+
+/// Whether a function of the module is named `name`.
+priv fn Builder.has_function(b: Builder, name: str) -> bool {
+    for f in b.m.functions {
+        if f.name == name {
+            return true
+        }
+    }
+    false
+}
+
+/// An impl of Eq or Ord for `()`, whose body does not look at its arguments.
+priv fn Builder.unit(mut b: Builder, ret: emela.core.TypeId, trait_fn: str, move body: emela.core.Expr) -> emela.core.FnId {
+    b.function(["self", "other"], emela.core.TypeId.UNIT, ret, 0, "(): $trait_fn") { _, _ => body.clone() }
+}
+
+priv fn Builder.ordering(b: Builder, ordering: emela.core.TypeId, variant: str) -> emela.core.Expr {
+    let .Enum(enum_id, _) = b.m.ty(ordering) else {
+        // Ord.compare returns Ordering.
+        assert false
+        return emela.core.Expr.unit()
+    }
+    let found: Option<u64> = .None
+    let variants = b.m.enums[enum_id.index()].variants
+    for i in 0..variants.len() {
+        if variants[i].name == variant {
+            found = .Some(i)
+            break
+        }
+    }
+    // A variant of Ordering.
+    assert found.is_some()
+    emela.core.Expr.Ctor { ctor: emela.core.CtorRef { enum_id, variant: found ?? 0 }, ty_args: [], args: [] }
+}
+
+priv fn Builder.prim_eq(mut b: Builder, ty: emela.core.TypeId, op: emela.core.OpTy, name: str) -> emela.core.FnId {
+    b.function(["self", "other"], ty, emela.core.TypeId.BOOL, 0, "$name: Eq.eq") { _, p => binary(.Eq, op, .Var(p[0]), .Var(p[1])) }
+}
+
+/// `if a == b { Equal } else if a < b { Less } else { Greater }`; for Bool, `b` instead of
+/// `a < b` (`False < True`).
+priv fn Builder.prim_compare(mut b: Builder, ordering: emela.core.TypeId, ty: emela.core.TypeId, op: emela.core.OpTy, name: str) -> emela.core.FnId {
+    b.function(["self", "other"], ty, ordering, 0, "$name: Ord.compare") { b, p =>
+        let a = emela.core.Expr.Var(p[0])
+        let c = emela.core.Expr.Var(p[1])
+        let less: emela.core.Expr = if op == emela.core.OpTy.Bool { c.clone() } else { binary(.Lt, op, a.clone(), c.clone()) }
+        let eq = b.ordering(ordering, "Equal")
+        let lt = b.ordering(ordering, "Less")
+        let gt = b.ordering(ordering, "Greater")
+        if_(binary(.Eq, op, a, c), eq, if_(less, lt, gt))
+    }
+}
+
+priv fn Builder.prim_show(mut b: Builder, ty: emela.core.TypeId, name: str) -> emela.core.FnId {
+    b.function(["self"], ty, emela.core.TypeId.STRING, 0, "$name: Show.show") { _, p =>
+        if ty == emela.core.TypeId.STRING {
+            emela.core.Expr.Var(p[0])
+        } else if ty == emela.core.TypeId.UNIT {
+            emela.core.Expr.Lit(.String("()"))
+        } else {
+            emela.core.Expr.Concat([.Value(.Var(p[0]), ty)])
+        }
+    }
+}
+
+/// The tuple type of length `n` with the impl's type parameters (`($0, $1)`).
+priv fn Builder.tuple(mut b: Builder, n: u64) -> (emela.core.TypeId, Vec<emela.core.TypeId>) {
+    let elems: Vec<emela.core.TypeId> = []
+    for i in 0..n {
+        elems.push(b.m.types.type_param(i))
+    }
+    (b.m.tuple(elems.clone()), elems)
+}
+
+priv fn Builder.tuple_name(n: u64) -> str {
+    let names: Vec<str> = []
+    for i in 0..n {
+        names.push(param_name(i))
+    }
+    "(${std.text.join(names, ", ")})"
+}
+
+/// Binds the elements of `value` (a tuple of `elems`) and evaluates `body` with them.
+priv fn Builder.destructure(mut b: Builder, value: emela.core.Local, elems: [emela.core.TypeId], hint: str, body: (mut Builder, [emela.core.Local]) -> emela.core.Expr) -> emela.core.Expr {
+    let locals: Vec<emela.core.Local> = []
+    for i in 0..elems.len() {
+        locals.push(b.m.local("$hint$i", elems[i]))
+    }
+    let made = body(mut b, locals)
+    let pats: Vec<emela.core.Pat> = []
+    for l in locals {
+        pats.push(.Bind(l))
+    }
+    emela.core.Expr.Match { scrutinee: .Var(value), arms: [emela.core.Arm { pat: .Tuple(pats), guard: .None, body: made }] }
+}
+
+/// `Eq.eq(a0, b0) && Eq.eq(a1, b1) && ...`.
+priv fn Builder.tuple_eq(mut b: Builder, eq: emela.core.FnId, n: u64) -> (emela.core.TypeId, emela.core.FnId) {
+    let (ty, elems) = b.tuple(n)
+    let name = "${Builder.tuple_name(n)}: Eq.eq"
+    let f = b.function(["self", "other"], ty, emela.core.TypeId.BOOL, n, name) { b, p =>
+        let x = p[0]
+        let y = p[1]
+        b.destructure(x, elems, "a") { b, xs =>
+            b.destructure(y, elems, "b") { b, ys => tuple_eq_body(b, eq, elems, xs, ys) }
+        }
+    }
+    (ty, f)
+}
+
+/// The body of a tuple's Eq over the bound elements `xs` and `ys` (the innermost closure of the
+/// Rust `tuple_eq`).
+priv fn tuple_eq_body(b: Builder, eq: emela.core.FnId, elems: [emela.core.TypeId], xs: [emela.core.Local], ys: [emela.core.Local]) -> emela.core.Expr {
+    let out: Option<emela.core.Expr> = .None
+    let i = elems.len()
+    while i > 0 {
+        i -= 1
+        let c = b.call(eq, elems[i], [.Var(xs[i]), .Var(ys[i])])
+        let rest: Option<emela.core.Expr> = std.mem.replace(mut out, .None)
+        out = match move rest {
+            .None => .Some(c)
+            .Some(r) => .Some(binary(.And, .Bool, c, r))
+        }
+    }
+    out ?? emela.core.Expr.Lit(.Bool(true))
+}
+
+/// `Ord.compare(a0, b0) match { Equal -> Ord.compare(a1, b1) ..., order -> order }`.
+priv fn Builder.tuple_compare(mut b: Builder, compare: emela.core.FnId, ordering: emela.core.TypeId, n: u64) -> (emela.core.TypeId, emela.core.FnId) {
+    let (ty, elems) = b.tuple(n)
+    let name = "${Builder.tuple_name(n)}: Ord.compare"
+    let f = b.function(["self", "other"], ty, ordering, n, name) { b, p =>
+        let x = p[0]
+        let y = p[1]
+        b.destructure(x, elems, "a") { b, xs =>
+            b.destructure(y, elems, "b") { b, ys => tuple_compare_body(mut b, compare, ordering, elems, xs, ys) }
+        }
+    }
+    (ty, f)
+}
+
+/// The body of a tuple's Ord over the bound elements `xs` and `ys` (the innermost closure of the
+/// Rust `tuple_compare`).
+priv fn tuple_compare_body(mut b: Builder, compare: emela.core.FnId, ordering: emela.core.TypeId, elems: [emela.core.TypeId], xs: [emela.core.Local], ys: [emela.core.Local]) -> emela.core.Expr {
+    let out: Option<emela.core.Expr> = .None
+    let i = elems.len()
+    while i > 0 {
+        i -= 1
+        let c = b.call(compare, elems[i], [.Var(xs[i]), .Var(ys[i])])
+        let rest: Option<emela.core.Expr> = std.mem.replace(mut out, .None)
+        out = match move rest {
+            .None => .Some(c)
+            .Some(r) => {
+                let equal = b.ordering(ordering, "Equal")
+                let .Ctor { ctor, .. } = equal else {
+                    assert false
+                    return emela.core.Expr.unit()
+                }
+                let order = b.m.local("order", ordering)
+                .Some(.Match {
+                    scrutinee: c
+                    arms: [
+                        emela.core.Arm { pat: .Ctor { ctor, fields: [] }, guard: .None, body: r },
+                        emela.core.Arm { pat: .Bind(order), guard: .None, body: .Var(order) },
+                    ]
+                })
+            }
+        }
+    }
+    // A tuple has two or more elements.
+    assert out.is_some()
+    out ?? emela.core.Expr.unit()
+}
+
+/// `"(#{a0}, #{a1})"`, each element shown as inside a value (`Builtin.ShowNested`).
+priv fn Builder.tuple_show(mut b: Builder, n: u64) -> (emela.core.TypeId, emela.core.FnId) {
+    let (ty, elems) = b.tuple(n)
+    let name = "${Builder.tuple_name(n)}: Show.show"
+    let f = b.function(["self"], ty, emela.core.TypeId.STRING, n, name) { b, p =>
+        b.destructure(p[0], elems, "a") { _, xs => tuple_show_body(elems, xs) }
+    }
+    (ty, f)
+}
+
+/// The body of a tuple's Show over the bound elements `xs` (the innermost closure of the Rust
+/// `tuple_show`).
+priv fn tuple_show_body(elems: [emela.core.TypeId], xs: [emela.core.Local]) -> emela.core.Expr {
+    let parts: Vec<emela.core.StrPart> = [.Lit("(")]
+    for i in 0..xs.len() {
+        if i > 0 {
+            parts.push(.Lit(", "))
+        }
+        let shown = emela.core.Expr.Builtin { op: emela.core.Builtin.ShowNested, ty_args: [elems[i]], args: [.Var(xs[i])] }
+        parts.push(.Value(shown, emela.core.TypeId.STRING))
+    }
+    parts.push(.Lit(")"))
+    emela.core.Expr.Concat(parts)
+}
+
+/// A call of the trait function `f` with `Self` = `ty`. The Prelude's trait functions are pure:
+/// they neither fail nor suspend, and take no evidence table.
+priv fn Builder.call(b: Builder, f: emela.core.FnId, ty: emela.core.TypeId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    emela.core.Expr.Call { callee: .Direct { f, ty_args: [ty] }, args, fails: false, suspends: false }
+}
+
+priv fn param_name(i: u64) -> str {
+    let c: u8 = 65 + (i % 26).to_u8()
+    std.text.from_utf8_slice([c]) ?? ""
+}
+
+priv fn binary(op: emela.core.BinOp, ty: emela.core.OpTy, move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    emela.core.Expr.Binary { op, ty, lhs, rhs }
+}
+
+priv fn if_(move cond: emela.core.Expr, move then: emela.core.Expr, move else_: emela.core.Expr) -> emela.core.Expr {
+    emela.core.Expr.If { cond, then, else_ }
+}
