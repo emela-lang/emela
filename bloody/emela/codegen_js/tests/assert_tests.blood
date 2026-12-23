@@ -1,0 +1,134 @@
+/// Builds `assert` (spec 13.2) IR by hand, emits JS, runs it on node and compares the results
+/// (`tests/assert.rs`).
+namespace emela.codegen_js.tests.assert
+
+priv struct Run {
+    js: str
+    stdout: str
+    stderr: str
+}
+
+/// Emits and runs a `main` whose body is what `build` returns (a String).
+priv fn run(name: str, build: (mut emela.core.Module) -> emela.core.Expr) -> Run needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let m = emela.core.Module.new()
+    let body = build(mut m)
+    let main = m.declare("main", true)
+    m.define(main, [], emela.core.TypeId.STRING, body)
+    emela.codegen_js.tests.common.assert_well_typed(m)
+    let js = emela.codegen_js.emit_module(m, emela.codegen_js.Options { runtime: .Import(.None) })
+    let out = emela.codegen_js.tests.common.run_node("codegen-js-assert", name, js, emela.codegen_js.tests.common.HARNESS)?
+    Run { js, stdout: out.stdout, stderr: out.stderr }
+}
+
+/// A body that returns `"ok"` after the assert.
+priv fn then_ok(mut m: emela.core.Module, move assert: emela.core.Expr) -> emela.core.Expr {
+    let unit = m.local("unit", emela.core.TypeId.UNIT)
+    emela.core.build.let_(unit, assert, emela.core.build.string("ok"))
+}
+
+priv fn eq(ty: emela.core.TypeId, op_ty: emela.core.OpTy, move lhs: emela.core.Expr, move rhs: emela.core.Expr, text: str) -> emela.core.Expr {
+    emela.core.Assert.compare(.Eq, op_ty, ty, lhs, rhs, text)
+}
+
+priv fn dbg(n: i32) -> emela.core.Expr {
+    emela.core.build.builtin_ty(.Dbg, [emela.core.TypeId.INT], [emela.core.build.int(n)])
+}
+
+priv fn pass_body(mut m: emela.core.Module) -> emela.core.Expr {
+    let a = eq(emela.core.TypeId.INT, .Int, emela.core.build.int(3), emela.core.build.int(3), "3 == 3")
+    let b = emela.core.Assert.compare(.Lt, .String, emela.core.TypeId.STRING, emela.core.build.string("a"), emela.core.build.string("b"), "")
+    let c = emela.core.Assert.bool(emela.core.build.bool(true), "True")
+    let u = m.local("u", emela.core.TypeId.UNIT)
+    let v = m.local("v", emela.core.TypeId.UNIT)
+    let body = then_ok(mut m, c)
+    emela.core.build.let_(u, a, emela.core.build.let_(v, b, body))
+}
+
+test "passing_comparison_continues" {
+    provide { std.sys.Host } {
+        let r = run("pass") { m => pass_body(mut m) }?
+        assert r.stderr == ""
+        assert r.stdout == "ok\n"
+    }
+}
+
+test "failing_comparison_shows_both_sides" {
+    provide { std.sys.Host } {
+        let r = run("strings") { m =>
+            then_ok(mut m, eq(emela.core.TypeId.STRING, .String, emela.core.build.string("bob"), emela.core.build.string("alice"), "user.name == \"alice\""))
+        }?
+        assert r.stdout == "defect: assertion failed: user.name == \"alice\"\n  left: \"bob\"\n right: \"alice\"\n"
+        snapshot.check(emela.codegen_js.tests.common.snap("assert", "failing_comparison"), r.js)
+    }
+}
+
+priv fn lists_body(mut m: emela.core.Module) -> emela.core.Expr {
+    let some = m.some_ctor()
+    let opt = m.option_enum()
+    let opt_int = m.enum_type(opt, [emela.core.TypeId.INT])
+    let ty = m.list(opt_int)
+    let a = eq(
+        ty,
+        .Structural,
+        emela.core.build.list(opt_int, [
+            emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [emela.core.build.int(1)]),
+            emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [emela.core.build.int(2)]),
+        ]),
+        emela.core.build.list(opt_int, [emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [emela.core.build.int(1)])]),
+        "xs == [Some(1)]",
+    )
+    then_ok(mut m, a)
+}
+
+test "structural_values_are_shown_in_source_syntax" {
+    provide { std.sys.Host } {
+        let r = run("lists") { m => lists_body(mut m) }?
+        assert r.stdout == "defect: assertion failed: xs == [Some(1)]\n  left: [Some(1), Some(2)]\n right: [Some(1)]\n"
+    }
+}
+
+test "operands_are_evaluated_once_from_left" {
+    // dbg prints its value to stderr and returns it. Used twice (compare and show), it still
+    // prints once per call.
+    provide { std.sys.Host } {
+        let r = run("once") { m =>
+            then_ok(mut m, emela.core.Assert.compare(.Ge, .Int, emela.core.TypeId.INT, dbg(1), dbg(2), ""))
+        }?
+        assert r.stderr == "1\n2\n"
+        assert r.stdout == "defect: assertion failed: left >= right\n  left: 1\n right: 2\n"
+    }
+}
+
+test "non_comparison_looks_only_at_the_value" {
+    provide { std.sys.Host } {
+        let r = run("bool") { m =>
+            let a = emela.core.Assert.bool(
+                emela.core.build.builtin(.StringContains, [emela.core.build.string("abc"), emela.core.build.string("x")]),
+                "String.contains(s, \"x\")",
+            )
+            then_ok(mut m, a)
+        }?
+        assert r.stdout == "defect: assertion failed: String.contains(s, \"x\")\n"
+
+        let r = run("bool_no_text") { m => then_ok(mut m, emela.core.Assert.bool(emela.core.build.bool(false), "")) }?
+        assert r.stdout == "defect: assertion failed\n"
+    }
+}
+
+priv fn order_body(mut m: emela.core.Module) -> emela.core.Expr {
+    let t = emela.core.Expr.Tuple([
+        dbg(1),
+        eq(emela.core.TypeId.INT, .Int, dbg(2), emela.core.build.int(2), "dbg(2) == 2"),
+    ])
+    let pair = m.local("pair", emela.core.Type.Tuple([emela.core.TypeId.INT, emela.core.TypeId.UNIT]))
+    emela.core.build.let_(pair, t, emela.core.build.string("ok"))
+}
+
+test "assert_as_an_argument_keeps_evaluation_order" {
+    // A tuple (dbg(1), assert dbg(2) == 2): the left element is evaluated before the assert.
+    provide { std.sys.Host } {
+        let r = run("order") { m => order_body(mut m) }?
+        assert r.stderr == "1\n2\n"
+        assert r.stdout == "ok\n"
+    }
+}

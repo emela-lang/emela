@@ -1,0 +1,1054 @@
+/// Tasks (spec chapter 11). Builds IR by hand, emits JS and runs it on node. Checks the order of
+/// lines printed with the host's `console.log` and the result of `main`. The emitted JS is also
+/// checked against the Rust crate's snapshots (`tests/task.rs`).
+namespace emela.codegen_js.tests.task
+
+/// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
+/// entry module (emela-driver), when the event loop empties without a resume, it unwinds with the
+/// function `$start` returned.
+///
+/// - a value: `42` (a suspending main prints `async 42`); an error: `error: Oops`; a defect:
+///   `defect: …`
+/// - unwound while suspended: `interrupted`
+priv const HARNESS: str = r#"import * as m from "./main.mjs";
+let over = false;
+let sync = true;
+let cancel;
+const out = (s) => process.stdout.write(s + "\n");
+const describe = (e) =>
+  e?.name === "Interrupted"
+    ? "interrupted"
+    : e?.name === "Defect"
+      ? "defect: " + e.message
+      : "throw: " + String(e);
+const show = (v) => {
+  const f = v?.[Symbol.for("emela.fail")];
+  return typeof f === "function" ? "error: " + f.call(v) : String(v);
+};
+const crash = (e) => {
+  if (over) return;
+  over = true;
+  out(describe(e));
+};
+process.on("uncaughtException", crash);
+process.on("beforeExit", () => {
+  if (over) return;
+  if (cancel !== undefined) {
+    cancel();
+    return;
+  }
+  over = true;
+  out("interrupted");
+});
+try {
+  const v = m.main();
+  if (Object.prototype.toString.call(v) === "[object Generator]") {
+    cancel = m.$start(v, (ok, r) => {
+      if (over) return;
+      over = true;
+      out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
+    });
+  } else {
+    over = true;
+    out(show(v));
+  }
+} catch (e) {
+  crash(e);
+}
+sync = false;
+"#
+
+/// A host function for the tests: resolves after `ms` milliseconds, and clears its timer when
+/// `signal` aborts (spec 12.2). It prints `timer cleared` then.
+priv const TIMER: str = r#"export function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      process.stdout.write("timer cleared\n");
+    }, { once: true });
+  });
+}
+"#
+
+/// The bundled host file `std/clock.mjs` (Rust: `emela_core::bundled_files()`, which the Blood
+/// port of `emela.core` does not have yet), read from the Rust crate's `lib/`.
+priv const CLOCK_MJS: str = "../crates/emela-core/lib/std/clock.mjs"
+
+priv fn run(name: str, m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    run_timed(name, m)?.0
+}
+
+/// Also returns how long node ran, in milliseconds.
+priv fn run_timed(name: str, m: emela.core.Module) -> (str, u64) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let looped = m.clone()
+    emela.core.tail.loopify(mut looped)
+    emela.codegen_js.tests.common.assert_well_typed(looped)
+    let js = emela.codegen_js.emit_module(looped, emela.codegen_js.Options { runtime: .Import(.None) })
+    let dir = emela.codegen_js.tests.common.test_dir("codegen-js-fiber", name)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/main.mjs", js)?
+    std.sys.write_text("$dir/${emela.codegen_js.RUNTIME_FILE}", emela.codegen_js.RUNTIME)?
+    std.sys.write_text("$dir/harness.mjs", HARNESS)?
+    std.sys.write_text("$dir/timer.mjs", TIMER)?
+    let clock = std.sys.Fs.read_text(CLOCK_MJS)?
+    std.sys.write_text("$dir/clock.mjs", clock)?
+    let cmd = std.sys.command("node")
+    std.sys.arg(mut cmd, "harness.mjs")
+    std.sys.in_dir(mut cmd, dir)
+    let out = std.sys.Process.run_status(cmd)?
+    if !out.stderr.is_empty() {
+        std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
+    }
+    snapshot.check(emela.codegen_js.tests.common.snap("task", name), js)
+    (out.stdout, out.elapsed_ms)
+}
+
+priv fn int(n: i32) -> emela.core.Expr { emela.core.build.int(n) }
+
+priv fn string(s: str) -> emela.core.Expr { emela.core.build.string(s) }
+
+priv fn unit() -> emela.core.Expr { emela.core.build.unit() }
+
+priv fn var(l: emela.core.Local) -> emela.core.Expr { emela.core.build.var(l) }
+
+priv fn let_(var: emela.core.Local, move value: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.let_(var, value, body)
+}
+
+priv fn fiber(op: emela.core.FiberOp, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    emela.core.build.fiber(op, args)
+}
+
+priv fn bind(l: emela.core.Local) -> emela.core.Pat { emela.core.Pat.Bind(l) }
+
+/// Parts for building IR by hand.
+priv struct Kit {
+    /// An external function calling `console.log(x)`.
+    log: emela.core.FnId
+    /// `effect Res { fn name() -> String }`．
+    res: emela.core.EffectId
+    /// `effect Clock { suspend fn sleep(ms: Int) -> () }`．
+    clock: emela.core.EffectId
+    /// A `JsClock` that resumes after `setTimeout`.
+    js_clock: emela.core.FnId
+    /// A `NeverClock` that drops resume without calling it.
+    never_clock: emela.core.FnId
+    /// `error Oops`．
+    oops: emela.core.CtorRef
+    /// `enum Exit[A, E] { Success(A), Failure(Cause[E]) }`．
+    exit: emela.core.EnumId
+    /// `enum CauseKind { Fail, Die }`．
+    kind: emela.core.EnumId
+    /// `@external type Cause[E]`．
+    cause: emela.core.EnumId
+    /// `@external type Task[A]`．
+    fiber: emela.core.EnumId
+    /// `@external type Deferred[A]`．
+    deferred: emela.core.EnumId
+    /// `fn() -> String`, the type of `name`'s implementation.
+    name_ty: emela.core.TypeId
+    /// The types of the bodies of run-time scopes, without and with `fails` (Rust:
+    /// `scope_body_ty: [TypeId; 2]`). They return `any`: the tests build them without tracking the
+    /// body's type.
+    scope_body_ty: (emela.core.TypeId, emela.core.TypeId)
+    /// The types of started tasks and attempted functions (`fn() -> any fails`), not suspending
+    /// and suspending.
+    thunk_ty: (emela.core.TypeId, emela.core.TypeId)
+}
+
+/// The type of a run-time scope's body (`Kit.scope_body_ty`).
+priv fn scope_body_type(mut m: emela.core.Module, fails: bool) -> emela.core.TypeId {
+    m.func(emela.core.FnType { params: [emela.core.TypeId.FIBER_SCOPE], ret: emela.core.TypeId.ANY, fails, suspends: true, ev: false, uses: false, sets: .None })
+}
+
+/// The type of a started task or attempted function (`Kit.thunk_ty`).
+priv fn thunk_type(mut m: emela.core.Module, suspends: bool) -> emela.core.TypeId {
+    m.func(emela.core.FnType { params: [], ret: emela.core.TypeId.ANY, fails: true, suspends, ev: false, uses: false, sets: .None })
+}
+
+/// An opaque host type with one type parameter (an `@external type`).
+priv fn opaque(mut m: emela.core.Module, name: str) -> emela.core.EnumId {
+    m.add_enum(emela.core.EnumDef { name: name.clone(), params: 1, variants: [], error: false, external: true })
+}
+
+priv fn Kit.new(mut m: emela.core.Module) -> Kit {
+    let log = external(mut m, "log", "console.log", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT)
+    let res = m.add_effect(emela.core.EffectDef.new("Res", [emela.core.OpDef.new("name", [], emela.core.TypeId.STRING)]))
+    let clock = m.add_effect(emela.core.EffectDef.new("Clock", [emela.core.OpDef.suspend_op("sleep", [emela.core.TypeId.INT], emela.core.TypeId.UNIT)]))
+    let callback = m.intern(fn_ty([], emela.core.TypeId.UNIT, false))
+    let set_timeout = external(mut m, "set_timeout", "setTimeout", [callback, emela.core.TypeId.INT], emela.core.TypeId.UNIT)
+    let js_clock = m.declare("JsClock", false)
+    let (ms, resume) = sleep_params(mut m)
+    let op_ty = sleep_ty(mut m, false)
+    let body = emela.core.build.call(set_timeout, [
+        emela.core.build.lambda([], callback, emela.core.build.call_value(var(resume), [unit()])),
+        var(ms),
+    ])
+    m.define(js_clock, [], emela.core.Type.Handler(clock), emela.core.Expr.Handler {
+        name: "JsClock"
+        effect: clock
+        ops: [emela.core.build.lambda([ms, resume], op_ty, body)]
+    })
+    let never_clock = m.declare("NeverClock", false)
+    let (ms2, resume2) = sleep_params(mut m)
+    m.define(never_clock, [], emela.core.Type.Handler(clock), emela.core.Expr.Handler {
+        name: "NeverClock"
+        effect: clock
+        ops: [emela.core.build.lambda([ms2, resume2], op_ty, unit())]
+    })
+    let oops = m.add_enum(emela.core.EnumDef {
+        name: "Oops"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Oops")]
+        error: true
+        external: false
+    })
+    // A Cause is opaque (an `@external type`, an enum without constructors); its field type is
+    // never shown here.
+    let cause = m.add_enum(emela.core.EnumDef { name: "Cause", params: 1, variants: [], error: false, external: true })
+    let a = m.type_param(0)
+    let e = m.type_param(1)
+    let cause_e = m.enum_type(cause, [e])
+    let exit = m.add_enum(emela.core.EnumDef {
+        name: "Exit"
+        params: 2
+        variants: [emela.core.VariantDef.positional("Success", [a]), emela.core.VariantDef.positional("Failure", [cause_e])]
+        error: false
+        external: false
+    })
+    let kind = m.add_enum(emela.core.EnumDef {
+        name: "CauseKind"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Fail"), emela.core.VariantDef.unit("Die")]
+        error: false
+        external: false
+    })
+    let fiber_id = opaque(mut m, "Fiber")
+    let deferred = opaque(mut m, "Deferred")
+    let name_ty = m.fn_type([], emela.core.TypeId.STRING)
+    let scope_body_ty = (scope_body_type(mut m, false), scope_body_type(mut m, true))
+    let thunk_ty = (thunk_type(mut m, false), thunk_type(mut m, true))
+    Kit {
+        log
+        res
+        clock
+        js_clock
+        never_clock
+        oops: emela.codegen_js.tests.common.ctor_ref(oops, 0)
+        exit
+        kind
+        cause
+        fiber: fiber_id
+        deferred
+        name_ty
+        scope_body_ty
+        thunk_ty
+    }
+}
+
+/// A Clock handler value.
+priv fn Kit.clock_ty(k: Kit, mut m: emela.core.Module) -> emela.core.TypeId { m.handler(k.clock) }
+
+/// A Res handler value.
+priv fn Kit.res_ty(k: Kit, mut m: emela.core.Module) -> emela.core.TypeId { m.handler(k.res) }
+
+/// `Fiber[a]`．
+priv fn Kit.fiber_ty(k: Kit, mut m: emela.core.Module, a: emela.core.TypeId) -> emela.core.TypeId {
+    m.enum_type(k.fiber, [a])
+}
+
+/// `Deferred[a]`．
+priv fn Kit.deferred_ty(k: Kit, mut m: emela.core.Module, a: emela.core.TypeId) -> emela.core.TypeId {
+    m.enum_type(k.deferred, [a])
+}
+
+/// `Exit[a, E]`. The error set argument has no run-time representation (`()`).
+priv fn Kit.exit_ty(k: Kit, mut m: emela.core.Module, a: emela.core.TypeId) -> emela.core.TypeId {
+    m.enum_type(k.exit, [a, emela.core.TypeId.UNIT])
+}
+
+/// `Cause[E]`．
+priv fn Kit.cause_ty(k: Kit, mut m: emela.core.Module) -> emela.core.TypeId {
+    m.enum_type(k.cause, [emela.core.TypeId.UNIT])
+}
+
+/// A Clock handler local.
+priv fn Kit.clock_local(k: Kit, mut m: emela.core.Module, hint: str) -> emela.core.Local {
+    let ty = k.clock_ty(mut m)
+    m.local(hint, ty)
+}
+
+/// A local for the run-time scope a `Fiber.scope` body receives.
+priv fn Kit.scope_local(k: Kit, mut m: emela.core.Module, hint: str) -> emela.core.Local {
+    m.local(hint, emela.core.TypeId.FIBER_SCOPE)
+}
+
+/// `log(text)`．
+priv fn Kit.log(k: Kit, text: str) -> emela.core.Expr {
+    emela.core.build.call(k.log, [string(text)])
+}
+
+/// `log(text); then`．
+priv fn Kit.log_then(k: Kit, mut m: emela.core.Module, text: str, move then: emela.core.Expr) -> emela.core.Expr {
+    k.then(mut m, k.log(text), then)
+}
+
+/// `first; then`, where `first` is `()`.
+priv fn Kit.then(k: Kit, mut m: emela.core.Module, move first: emela.core.Expr, move then: emela.core.Expr) -> emela.core.Expr {
+    k.then_ty(mut m, first, emela.core.TypeId.UNIT, then)
+}
+
+/// `first; then`, where `first` is of type `ty`.
+priv fn Kit.then_ty(k: Kit, mut m: emela.core.Module, move first: emela.core.Expr, ty: emela.core.TypeId, move then: emela.core.Expr) -> emela.core.Expr {
+    let x = m.local("_", ty)
+    let_(x, first, then)
+}
+
+/// `h.sleep(ms)` with the clock in `c`.
+priv fn Kit.sleep(k: Kit, c: emela.core.Local, ms: i32) -> emela.core.Expr {
+    emela.core.build.call_op(var(c), k.clock, 0, [int(ms)], emela.core.build.CallMarks { fails: false, suspends: true })
+}
+
+/// `with c = JsClock, n = NeverClock { body }`．
+priv fn Kit.clocks(k: Kit, c: emela.core.Local, n: emela.core.Local, move body: emela.core.Expr) -> emela.core.Expr {
+    with([
+        emela.core.WithBind.new(c, emela.core.build.call(k.js_clock, [])),
+        emela.core.WithBind.new(n, emela.core.build.call(k.never_clock, [])),
+    ], body)
+}
+
+/// The value of `handler Name: Res { fn name() { "name" } }`.
+priv fn Kit.handler(k: Kit, name: str) -> emela.core.Expr {
+    emela.core.Expr.Handler {
+        name: name.clone()
+        effect: k.res
+        ops: [emela.core.build.lambda([], k.name_ty, string(name))]
+    }
+}
+
+/// `with` a handler that prints `init <name>` on init and `release <name>` on release.
+priv fn Kit.managed(k: Kit, mut m: emela.core.Module, name: str, move body: emela.core.Expr) -> emela.core.Expr {
+    let ty = k.res_ty(mut m)
+    let h = m.local("h", ty)
+    let init = k.log_then(mut m, "init $name", k.handler(name))
+    let b = emela.core.WithBind.managed(h, init, name, k.log("release $name"))
+    with([b], body)
+}
+
+/// `with` a handler whose release prints `release <name>` and then calls `panic(message)`.
+priv fn Kit.breaking(k: Kit, mut m: emela.core.Module, name: str, message: str, move body: emela.core.Expr) -> emela.core.Expr {
+    let ty = k.res_ty(mut m)
+    let h = m.local("h", ty)
+    let release = k.log_then(mut m, "release $name", emela.core.build.builtin(.Panic, [string(message)]))
+    with([emela.core.WithBind.managed(h, k.handler(name), name, release)], body)
+}
+
+priv fn Kit.oops(k: Kit) -> emela.core.Expr {
+    emela.core.build.fail(emela.core.build.ctor(k.oops, []))
+}
+
+/// The type of a run-time scope's body, with or without `fails`.
+priv fn Kit.scope_body(k: Kit, fails: bool) -> emela.core.TypeId {
+    if fails { k.scope_body_ty.1 } else { k.scope_body_ty.0 }
+}
+
+/// `with s = Task.Group { body }`: the run-time scope of a group.
+priv fn Kit.scope(k: Kit, s: emela.core.Local, fails: bool, move body: emela.core.Expr) -> emela.core.Expr {
+    let ty = k.scope_body(fails)
+    fiber(.Scope { fails, background: false }, [emela.core.build.suspend_lambda([s], ty, body)])
+}
+
+/// The run-time scope of a background (`Task.Background`).
+priv fn Kit.background(k: Kit, s: emela.core.Local, fails: bool, move body: emela.core.Expr) -> emela.core.Expr {
+    let ty = k.scope_body(fails)
+    fiber(.Scope { fails, background: true }, [emela.core.build.suspend_lambda([s], ty, body)])
+}
+
+/// `s.start(|| body)`．
+priv fn Kit.fork(k: Kit, s: emela.core.Local, move body: emela.core.Expr) -> emela.core.Expr {
+    let ty = k.thunk_ty.1
+    fiber(.Fork, [var(s), emela.core.build.suspend_lambda([], ty, body)])
+}
+
+/// `Exit.attempt(|| body)`．
+priv fn Kit.attempt(k: Kit, suspends: bool, move body: emela.core.Expr) -> emela.core.Expr {
+    let ty = if suspends { k.thunk_ty.1 } else { k.thunk_ty.0 }
+    let f = if suspends {
+        emela.core.build.suspend_lambda([], ty, body)
+    } else {
+        emela.core.build.lambda([], ty, body)
+    }
+    fiber(.Attempt { exit: k.exit, suspends }, [f])
+}
+
+/// Describes an Exit: `Success <value>` (an Int) or `<kind> <Cause.to_string>`.
+priv fn Kit.describe(k: Kit, mut m: emela.core.Module, move exit: emela.core.Expr) -> emela.core.Expr {
+    // Some tests describe the Exit of a `()` fiber that never succeeds, so the value is `any`.
+    let v = m.local("v", emela.core.TypeId.ANY)
+    let cause_ty = k.cause_ty(mut m)
+    let c = m.local("c", cause_ty)
+    let kind_name = emela.core.build.match_(fiber(.CauseKind { kind: k.kind }, [var(c)]), [
+        emela.core.build.arm(emela.core.build.p_ctor(emela.codegen_js.tests.common.ctor_ref(k.kind, emela.core.CAUSE_FAIL), []), string("Fail")),
+        emela.core.build.arm(emela.core.build.p_ctor(emela.codegen_js.tests.common.ctor_ref(k.kind, emela.core.CAUSE_DIE), []), string("Die")),
+    ])
+    emela.core.build.match_(exit, [
+        emela.core.build.arm(
+            emela.core.build.p_ctor(emela.codegen_js.tests.common.ctor_ref(k.exit, emela.core.EXIT_SUCCESS), [bind(v)]),
+            .Concat([emela.core.build.lit_part("Success "), emela.core.build.value_part(var(v), emela.core.TypeId.INT)]),
+        ),
+        emela.core.build.arm(
+            emela.core.build.p_ctor(emela.codegen_js.tests.common.ctor_ref(k.exit, emela.core.EXIT_FAILURE), [bind(c)]),
+            .Concat([
+                emela.core.build.value_part(kind_name, emela.core.TypeId.STRING),
+                emela.core.build.lit_part(" "),
+                emela.core.build.value_part(fiber(.CauseToString, [var(c)]), emela.core.TypeId.STRING),
+            ]),
+        ),
+    ])
+}
+
+/// `log(describe(exit))`．
+priv fn Kit.log_exit(k: Kit, mut m: emela.core.Module, move exit: emela.core.Expr) -> emela.core.Expr {
+    let d = k.describe(mut m, exit)
+    emela.core.build.call(k.log, [d])
+}
+
+/// An external function calling the host function `path` (a global reference).
+priv fn external(mut m: emela.core.Module, name: str, path: str, params: Vec<emela.core.TypeId>, ret: emela.core.TypeId) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for t in params {
+        ps.push(m.local("x", t))
+    }
+    m.define_external(f, ps, ret, emela.core.External {
+        bindings: [emela.core.ExternalBinding { target: "js", host: .Global(path.clone()) }]
+    })
+    f
+}
+
+/// A function type that neither fails nor takes an evidence table.
+priv fn fn_ty(move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, suspends: bool) -> emela.core.Type {
+    emela.core.Type.Fn(emela.core.FnType { params, ret, fails: false, suspends, ev: false, uses: false, sets: .None })
+}
+
+/// The `ms` and `resume` parameters of Clock's `sleep`.
+priv fn sleep_params(mut m: emela.core.Module) -> (emela.core.Local, emela.core.Local) {
+    let resume = fn_ty([emela.core.TypeId.UNIT], emela.core.TypeId.UNIT, false)
+    let ms = m.local("ms", emela.core.TypeId.INT)
+    let r = m.local("resume", resume)
+    (ms, r)
+}
+
+/// The type of an implementation of Clock's `sleep`, which takes resume:
+/// `fn(Int, fn(()) -> ()) -> ()`.
+priv fn sleep_ty(mut m: emela.core.Module, suspends: bool) -> emela.core.TypeId {
+    let resume = m.intern(fn_ty([emela.core.TypeId.UNIT], emela.core.TypeId.UNIT, false))
+    m.intern(fn_ty([emela.core.TypeId.INT, resume], emela.core.TypeId.UNIT, suspends))
+}
+
+priv fn with(move binds: Vec<emela.core.WithBind>, move body: emela.core.Expr) -> emela.core.Expr {
+    .With { binds, body }
+}
+
+priv fn main_fn(mut m: emela.core.Module, suspends: bool, ret: emela.core.TypeId, move body: emela.core.Expr) {
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = suspends
+    m.define(main, [], ret, body)
+}
+
+/// Statements in order: `a; b; …; last`, where all but `last` are `()`.
+priv fn seq(k: Kit, mut m: emela.core.Module, move es: Vec<emela.core.Expr>) -> emela.core.Expr {
+    let typed: Vec<(emela.core.Expr, emela.core.TypeId)> = []
+    for e in move es {
+        typed.push((e, emela.core.TypeId.UNIT))
+    }
+    seq_ty(k, mut m, typed)
+}
+
+/// Like `seq`, with the type of each statement's discarded value (the last type is unused).
+priv fn seq_ty(k: Kit, mut m: emela.core.Module, move es: Vec<(emela.core.Expr, emela.core.TypeId)>) -> emela.core.Expr {
+    let last = try es.pop()
+    let .Ok(top) = last else {
+        assert false
+        return unit()
+    }
+    let body = top.0
+    while (try es.pop()).ok() is .Some(item) {
+        let (e, ty) = item
+        body = k.then_ty(mut m, e, ty, body)
+    }
+    body
+}
+
+priv fn add(move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(.Add, .Int, a, b)
+}
+
+test "children_run_concurrently_and_are_joined" {
+    // The scope waits only where the fibers wait: b's shorter sleep ends first (11.1, 11.2).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let fiber_int = k.fiber_ty(mut m, emela.core.TypeId.INT)
+    let a = m.local("a", fiber_int)
+    let b = m.local("b", fiber_int)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let child_a = seq(k, mut m, [k.sleep(c, 20), k.log("a"), int(1)])
+    let child_b = seq(k, mut m, [k.sleep(c, 10), k.log("b"), int(2)])
+    let joined = k.log_then(mut m, "joined", add(var(x), var(y)))
+    let body = let_(a, k.fork(s, child_a), let_(b, k.fork(s, child_b), let_(x, fiber(.Join, [var(a)]), let_(y, fiber(.Join, [var(b)]), joined))))
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("join", m)? == "b\na\njoined\nasync 3\n"
+    }
+}
+
+test "the_body_value_interrupts_the_remaining_children" {
+    // When the body returns, the children still running are interrupted, and the scope returns
+    // after their releases (11.2, 11.4).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let stuck = k.managed(mut m, "A", k.sleep(n, 1))
+    let quick = k.log("quick")
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let body = seq_ty(k, mut m, [
+        (k.fork(s, stuck), fiber_unit),
+        (k.fork(s, quick), fiber_unit),
+        (k.sleep(c, 10), emela.core.TypeId.UNIT),
+        (k.log("body done"), emela.core.TypeId.UNIT),
+        (int(7), emela.core.TypeId.INT),
+    ])
+    let r = m.local("r", emela.core.TypeId.INT)
+    let main = let_(r, k.scope(s, false, body), k.log_then(mut m, "after", var(r)))
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, main))
+    provide { std.sys.Host } {
+        assert run("body_value", m)? == "init A\nquick\nbody done\nrelease A\nafter\nasync 7\n"
+    }
+}
+
+test "a_failing_child_interrupts_its_siblings_and_the_body" {
+    // A child's error interrupts the siblings and the body, and becomes the scope's error (11.2).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let failing = seq(k, mut m, [k.sleep(c, 10), k.oops()])
+    let stuck = k.managed(mut m, "A", k.sleep(n, 1))
+    let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let inner = seq_ty(k, mut m, [
+        (k.fork(s, failing), fiber_never),
+        (k.fork(s, stuck), fiber_unit),
+        (k.sleep(c, 50), emela.core.TypeId.UNIT),
+        (int(1), emela.core.TypeId.INT),
+    ])
+    let body = k.managed(mut m, "B", inner)
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, true, body)))
+    provide { std.sys.Host } {
+        assert run("child_fails", m)? == "init B\ninit A\nrelease A\nrelease B\nasync error: Oops\n"
+    }
+}
+
+/// One case of `later_failures_are_added_as_notes`.
+priv fn notes_case(name: str, first: bool, expected: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let failure = if first { k.oops() } else { emela.core.build.builtin(.Panic, [string("first")]) }
+    let failing = seq(k, mut m, [k.sleep(c, 10), failure])
+    let breaking = k.breaking(mut m, "B", "second", k.sleep(n, 1))
+    let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let body = seq_ty(k, mut m, [
+        (k.fork(s, failing), fiber_never),
+        (k.fork(s, breaking), fiber_unit),
+        (k.sleep(c, 50), emela.core.TypeId.UNIT),
+        (int(1), emela.core.TypeId.INT),
+    ])
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, true, body)))
+    assert run(name, m)? == expected
+}
+
+test "later_failures_are_added_as_notes" {
+    // The first failure is the result; a sibling failing while it unwinds is a note (11.2).
+    provide { std.sys.Host } {
+        notes_case("notes_defect", false, "release B\nasync defect: first\nnote: another task also failed: defect: second\n")?
+        notes_case("notes_error", true, "release B\nasync error: Oops\nnote: another task also failed: defect: second\n")?
+    }
+}
+
+test "a_background_waits_for_its_tasks_without_interrupting_them" {
+    // The release of a background waits until its tasks end, and does not interrupt them
+    // (`[task.background]`).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let ends = seq(k, mut m, [k.sleep(c, 10), k.log("task ends"), unit()])
+    let task = k.managed(mut m, "A", ends)
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let body = seq_ty(k, mut m, [
+        (k.fork(s, task), fiber_unit),
+        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (k.log("body ends"), emela.core.TypeId.UNIT),
+        (int(0), emela.core.TypeId.INT),
+    ])
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.background(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("background", m)? == "init A\nbody ends\ntask ends\nrelease A\nasync 0\n"
+    }
+}
+
+test "attempt_turns_failures_into_values" {
+    // attempt is the boundary that turns Fail and Die into values; raise throws them again
+    // (11.5).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let fails = k.attempt(false, k.oops())
+    let dies = k.attempt(false, emela.core.build.builtin(.Panic, [string("boom")]))
+    let ok = k.attempt(false, int(5))
+    let exit_never = k.exit_ty(mut m, emela.core.TypeId.NEVER)
+    let e = m.local("e", exit_never)
+    let cause_ty = k.cause_ty(mut m)
+    let cause = m.local("cause", cause_ty)
+    let raised = emela.core.build.escape(
+        fiber(.CauseRaise { fails: true }, [var(cause)]),
+        [emela.core.build.arm(emela.core.build.p_ctor(k.oops, []), k.log("caught Oops"))],
+    )
+    let failure = emela.codegen_js.tests.common.ctor_ref(k.exit, emela.core.EXIT_FAILURE)
+    let reraise = let_(e, k.attempt(false, k.oops()), emela.core.build.match_(var(e), [
+        emela.core.build.arm(emela.core.build.p_ctor(failure, [bind(cause)]), raised),
+        emela.core.build.arm(.Wild, unit()),
+    ]))
+    let l1 = k.log_exit(mut m, fails)
+    let l2 = k.log_exit(mut m, dies)
+    let l3 = k.log_exit(mut m, ok)
+    let body = seq(k, mut m, [l1, l2, l3, reraise, int(0)])
+    main_fn(mut m, false, emela.core.TypeId.INT, body)
+    provide { std.sys.Host } {
+        assert run("attempt", m)? == "Fail error: Oops\nDie defect: boom\nSuccess 5\ncaught Oops\n0\n"
+    }
+}
+
+test "attempt_does_not_catch_its_own_interruption" {
+    // A child inside attempt is still interrupted when the scope ends (11.5).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let attempted = k.attempt(true, k.sleep(n, 1))
+    let exit_unit = k.exit_ty(mut m, emela.core.TypeId.UNIT)
+    let child = seq_ty(k, mut m, [
+        (attempted, exit_unit),
+        (k.log("attempt returned"), emela.core.TypeId.UNIT),
+        (unit(), emela.core.TypeId.UNIT),
+    ])
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let body = seq_ty(k, mut m, [
+        (k.fork(s, child), fiber_unit),
+        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (k.log("body done"), emela.core.TypeId.UNIT),
+        (int(0), emela.core.TypeId.INT),
+    ])
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("attempt_interrupt", m)? == "body done\nasync 0\n"
+    }
+}
+
+/// `d.complete(text)`.
+priv fn complete(d: emela.core.Local, text: str) -> emela.core.Expr {
+    fiber(.Complete, [var(d), string(text)])
+}
+
+/// `"<label>#{r}"`.
+priv fn report(label: str, r: emela.core.Local) -> emela.core.Expr {
+    .Concat([emela.core.build.lit_part(label), emela.core.build.value_part(var(r), emela.core.TypeId.BOOL)])
+}
+
+test "deferred_takes_the_first_value" {
+    // The first complete wins and wakes the waiting body; later ones return False (11.7).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let deferred_string = k.deferred_ty(mut m, emela.core.TypeId.STRING)
+    let d = m.local("d", deferred_string)
+    let r = m.local("r", emela.core.TypeId.BOOL)
+    let v = m.local("v", emela.core.TypeId.STRING)
+    let again = m.local("again", emela.core.TypeId.BOOL)
+    let r2 = m.local("r", emela.core.TypeId.BOOL)
+    let slow0 = let_(r2, complete(d, "slow"), emela.core.build.call(k.log, [report("slow ", r2)]))
+    let slow = k.then(mut m, k.sleep(c, 30), slow0)
+    let fast0 = let_(r, complete(d, "fast"), emela.core.build.call(k.log, [report("fast ", r)]))
+    let fast = k.then(mut m, k.sleep(c, 10), fast0)
+    let option = m.option_enum()
+    let empty = emela.core.build.match_(fiber(.Poll, [var(d)]), [
+        emela.core.build.arm(emela.core.build.p_ctor(emela.codegen_js.tests.common.ctor_ref(option, emela.core.OPTION_NONE), []), string("empty")),
+        emela.core.build.arm(.Wild, string("full")),
+    ])
+    let tail = seq(k, mut m, [
+        emela.core.build.call(k.log, [var(v)]),
+        emela.core.build.call(k.log, [report("again ", again)]),
+        var(v),
+    ])
+    let after = let_(v, fiber(.DeferredAwait, [var(d)]), let_(again, complete(d, "again"), tail))
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let rest = seq_ty(k, mut m, [
+        (k.fork(s, slow), fiber_unit),
+        (k.fork(s, fast), fiber_unit),
+        (emela.core.build.call(k.log, [empty]), emela.core.TypeId.UNIT),
+        (after, emela.core.TypeId.STRING),
+    ])
+    let body = let_(d, fiber(.Deferred, []), rest)
+    main_fn(mut m, true, emela.core.TypeId.STRING, k.clocks(c, n, k.scope(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("deferred", m)? == "empty\nfast True\nfast\nagain False\nasync fast\n"
+    }
+}
+
+test "starting_on_a_closed_group_is_a_defect" {
+    // A start on a group whose body has ended is a defect (`[task.group]`). The types keep the
+    // capability inside its with; the IR built by hand lets it out.
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let s1 = k.scope_local(mut m, "s")
+    let x = k.scope_local(mut m, "x")
+    let start_after = let_(x, k.scope(s1, false, var(s1)), k.fork(x, int(1)))
+    let logged = k.log_exit(mut m, k.attempt(true, start_after))
+    let body = seq(k, mut m, [logged, int(0)])
+    main_fn(mut m, true, emela.core.TypeId.INT, body)
+    provide { std.sys.Host } {
+        assert run("after_close", m)? == "Die defect: task group was used after it closed\nsync 0\n"
+    }
+}
+
+test "a_dropped_continuation_in_a_child_interrupts_only_that_child" {
+    // A suspend operation dropped inside a non-suspending function (`$sync`) unwinds that fiber as
+    // interrupted; the scope goes on (11.5, 14.5).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let h = m.local("h", fiber_unit)
+    let inner = m.declare("inner", false)
+    let n2 = k.clock_local(mut m, "n")
+    let inner_body = with([emela.core.WithBind.new(n2, emela.core.build.call(k.never_clock, []))], k.sleep(n2, 1))
+    m.define(inner, [], emela.core.TypeId.UNIT, inner_body)
+    let child = fiber(.Fork, [var(s), emela.core.build.lambda([], k.thunk_ty.0, emela.core.build.call(inner, []))])
+    let rest = seq(k, mut m, [k.sleep(c, 1), k.log("body goes on"), int(0)])
+    let body = let_(h, child, rest)
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("sync_child", m)? == "body goes on\nasync 0\n"
+    }
+}
+
+test "a_running_release_is_not_interrupted" {
+    // The scope ends while a child runs a suspending release; the interruption waits for it
+    // (11.4).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let res_ty = k.res_ty(mut m)
+    let a = m.local("a", res_ty)
+    let release = seq(k, mut m, [k.log("release A"), k.sleep(c, 20), k.log("released A")])
+    let child_body = seq(k, mut m, [k.sleep(c, 5), k.log("child done"), unit()])
+    let child = with([emela.core.WithBind.managed(a, k.handler("A"), "A", release)], child_body)
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let body = seq_ty(k, mut m, [
+        (k.fork(s, child), fiber_unit),
+        (k.sleep(c, 10), emela.core.TypeId.UNIT),
+        (int(0), emela.core.TypeId.INT),
+    ])
+    let r = m.local("r", emela.core.TypeId.INT)
+    let main = let_(r, k.scope(s, false, body), k.log_then(mut m, "after scope", var(r)))
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, main))
+    provide { std.sys.Host } {
+        assert run("release_hold", m)? == "child done\nrelease A\nreleased A\nafter scope\nasync 0\n"
+    }
+}
+
+test "an_inner_scope_failure_only_unwinds_its_body" {
+    // A child failure interrupts the body of its own scope, not the outer one (11.2).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let s2 = k.scope_local(mut m, "s2")
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let o = m.local("o", fiber_unit)
+    let outer_child_body = seq(k, mut m, [k.sleep(c, 30), k.log("outer child done"), unit()])
+    let outer_child = k.managed(mut m, "O", outer_child_body)
+    let failing = seq(k, mut m, [k.sleep(c, 5), k.oops()])
+    let inner_body = k.managed(mut m, "I", k.sleep(c, 100))
+    let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
+    let inner = seq_ty(k, mut m, [
+        (k.fork(s2, failing), fiber_never),
+        (inner_body, emela.core.TypeId.UNIT),
+    ])
+    let attempted = k.attempt(true, k.scope(s2, true, inner))
+    let logged = k.log_exit(mut m, attempted)
+    let rest = seq(k, mut m, [logged, fiber(.Join, [var(o)]), string("end")])
+    let body = let_(o, k.fork(s, outer_child), rest)
+    main_fn(mut m, true, emela.core.TypeId.STRING, k.clocks(c, n, k.scope(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("nested", m)? == "init I\ninit O\nrelease I\nFail error: Oops\nouter child done\nrelease O\nasync end\n"
+    }
+}
+
+test "a_dropped_main_unwinds_its_children" {
+    // When nothing can resume any fiber, the run unwinds as interrupted, children included
+    // (14.5).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let h = m.local("h", fiber_unit)
+    let stuck = k.managed(mut m, "A", k.sleep(n, 1))
+    let body = let_(h, k.fork(s, stuck), fiber(.Join, [var(h)]))
+    let main = k.managed(mut m, "M", k.scope(s, false, body))
+    main_fn(mut m, true, emela.core.TypeId.UNIT, k.clocks(c, n, main))
+    provide { std.sys.Host } {
+        assert run("dropped_main", m)? == "init M\ninit A\nrelease A\nrelease M\nasync interrupted\n"
+    }
+}
+
+test "fiber_operations_are_dumped" {
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let s = k.scope_local(mut m, "s")
+    let fiber_int = k.fiber_ty(mut m, emela.core.TypeId.INT)
+    let h = m.local("h", fiber_int)
+    let body = let_(h, k.fork(s, int(1)), fiber(.Join, [var(h)]))
+    main_fn(mut m, true, emela.core.TypeId.INT, k.scope(s, true, body))
+    let text = emela.core.dump(m)
+    let at = text.find("export suspend fn main")?
+    let main: view str = text[at..]
+    provide { std.sys.Host } {
+        snapshot.check(emela.codegen_js.tests.common.snap("task", "dump"), main.to_owned())
+    }
+}
+
+test "a_fiber_that_catches_a_failure_while_unwinding_is_unwound_again" {
+    // The child C is interrupted while it waits in an inner scope. The inner child fails after its
+    // release, so the inner scope returns that error and C's escape catches it. C is still
+    // interrupted: it unwinds again at its next suspension point (11.4).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let s2 = k.scope_local(mut m, "s2")
+    let res_ty = k.res_ty(mut m)
+    let r = m.local("r", res_ty)
+    let release = seq(k, mut m, [k.log("release R"), k.sleep(c, 20), k.log("released R")])
+    let held = with([emela.core.WithBind.managed(r, k.handler("R"), "R", release)], k.sleep(c, 5))
+    let inner_child = seq(k, mut m, [held, k.oops()])
+    let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
+    let inner_body = seq_ty(k, mut m, [
+        (k.fork(s2, inner_child), fiber_never),
+        (k.sleep(c, 100), emela.core.TypeId.UNIT),
+        (unit(), emela.core.TypeId.UNIT),
+    ])
+    let inner = k.scope(s2, true, inner_body)
+    let caught = emela.core.build.escape(inner, [emela.core.build.arm(emela.core.build.p_ctor(k.oops, []), k.log("caught"))])
+    let child = seq(k, mut m, [caught, k.log("after escape"), k.sleep(c, 1), k.log("not reached"), unit()])
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let body = seq_ty(k, mut m, [
+        (k.fork(s, child), fiber_unit),
+        (k.sleep(c, 10), emela.core.TypeId.UNIT),
+        (int(0), emela.core.TypeId.INT),
+    ])
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("unwound_again", m)? == "release R\nreleased R\ncaught\nafter escape\nasync 0\n"
+    }
+}
+
+/// An external function `name` exported by the module `module` (next to main.mjs). With
+/// `suspends`, it is an `@external suspend fn`.
+priv fn module_external(mut m: emela.core.Module, name: str, module: str, export: str, params: Vec<emela.core.TypeId>, suspends: bool) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for t in params {
+        ps.push(m.local("x", t))
+    }
+    m.define_external(f, ps, emela.core.TypeId.UNIT, emela.core.External {
+        bindings: [emela.core.ExternalBinding { target: "js", host: .Import { module: .File(module.clone()), name: export.clone() } }]
+    })
+    m.functions[f.index()].suspends = suspends
+    f
+}
+
+/// A handler of `Clock` whose `sleep(ms)` calls the suspending external function `wait(ms)` and
+/// then resumes, the form of SystemClock and TestClock (spec 12.2).
+priv fn waiting_clock(mut m: emela.core.Module, k: Kit, name: str, wait: emela.core.FnId) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let (ms, resume) = sleep_params(mut m)
+    let op_ty = sleep_ty(mut m, true)
+    let body = k.then(mut m, emela.core.build.call_suspends(wait, [var(ms)]), emela.core.build.call_value(var(resume), [unit()]))
+    let clock_ty = k.clock_ty(mut m)
+    m.define(f, [], clock_ty, emela.core.Expr.Handler {
+        name: name.clone()
+        effect: k.clock
+        ops: [emela.core.build.suspend_lambda([ms, resume], op_ty, body)]
+    })
+    f
+}
+
+/// `n - 1`.
+priv fn minus_one(n: emela.core.Local) -> emela.core.Expr {
+    emela.core.build.bin(.Sub, .Int, var(n), int(1))
+}
+
+/// `n == 0`.
+priv fn is_zero(n: emela.core.Local) -> emela.core.Expr {
+    emela.core.build.bin(.Eq, .Int, var(n), int(0))
+}
+
+test "a_busy_fiber_yields_to_the_others" {
+    // A fiber running a long suspending loop that never really suspends (its clock resumes at
+    // once) yields for fairness, so the heartbeat fiber and its host timer keep going (11.1).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let instant = m.declare("InstantClock", false)
+    let (ms, resume) = sleep_params(mut m)
+    let op_ty = sleep_ty(mut m, false)
+    let clock_ty = k.clock_ty(mut m)
+    m.define(instant, [], clock_ty, emela.core.Expr.Handler {
+        name: "InstantClock"
+        effect: k.clock
+        ops: [emela.core.build.lambda([ms, resume], op_ty, emela.core.build.call_value(var(resume), [unit()]))]
+    })
+    // suspend fn spin(h, n) = if n == 0 { () } else { h.sleep(0); spin(h, n - 1) }
+    let spin = m.declare("spin", false)
+    m.functions[spin.index()].suspends = true
+    let h = k.clock_local(mut m, "h")
+    let n0 = m.local("n", emela.core.TypeId.INT)
+    let again = k.then(mut m, k.sleep(h, 0), emela.core.build.call_suspends(spin, [var(h), minus_one(n0)]))
+    m.define(spin, [h, n0], emela.core.TypeId.UNIT, emela.core.build.if_(is_zero(n0), unit(), again))
+    // suspend fn beat(c, n) = if n == 0 { () } else { c.sleep(1); log("beat"); beat(c, n - 1) }
+    let beat = m.declare("beat", false)
+    m.functions[beat.index()].suspends = true
+    let c2 = k.clock_local(mut m, "c")
+    let n2 = m.local("n", emela.core.TypeId.INT)
+    let next = seq(k, mut m, [
+        k.sleep(c2, 1),
+        k.log("beat"),
+        emela.core.build.call_suspends(beat, [var(c2), minus_one(n2)]),
+    ])
+    m.define(beat, [c2, n2], emela.core.TypeId.UNIT, emela.core.build.if_(is_zero(n2), unit(), next))
+    let c = k.clock_local(mut m, "c")
+    let n = k.clock_local(mut m, "n")
+    let s = k.scope_local(mut m, "s")
+    let i = k.clock_local(mut m, "i")
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let b = m.local("b", fiber_unit)
+    let spun = seq(k, mut m, [
+        emela.core.build.call_suspends(spin, [var(i), int(2000000)]),
+        k.log("busy done"),
+        unit(),
+    ])
+    let busy = with([emela.core.WithBind.new(i, emela.core.build.call(instant, []))], spun)
+    let rest = seq_ty(k, mut m, [
+        (k.fork(s, emela.core.build.call_suspends(beat, [var(c), int(3)])), fiber_unit),
+        (fiber(.Join, [var(b)]), emela.core.TypeId.UNIT),
+        (int(0), emela.core.TypeId.INT),
+    ])
+    let body = let_(b, k.fork(s, busy), rest)
+    main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
+    provide { std.sys.Host } {
+        assert run("fairness", m)? == "beat\nbeat\nbeat\nbusy done\nasync 0\n"
+    }
+}
+
+test "interrupting_a_sleeper_clears_its_timer" {
+    // A child sleeps 10 s in a handler that waits for a host timer. When the scope ends, the child
+    // is interrupted, the AbortSignal passed to the host function aborts, and node exits at once
+    // (12.2).
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let wait = module_external(mut m, "wait", "./timer.mjs", "sleep", [emela.core.TypeId.INT], true)
+    let host_clock = waiting_clock(mut m, k, "HostClock", wait)
+    let c = k.clock_local(mut m, "c")
+    let s = k.scope_local(mut m, "s")
+    let sleeper = k.managed(mut m, "A", k.sleep(c, 10000))
+    let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    let body = seq_ty(k, mut m, [
+        (k.fork(s, sleeper), fiber_unit),
+        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (int(0), emela.core.TypeId.INT),
+    ])
+    let main = with([emela.core.WithBind.new(c, emela.core.build.call(host_clock, []))], k.scope(s, false, body))
+    main_fn(mut m, true, emela.core.TypeId.INT, main)
+    provide { std.sys.Host } {
+        let (out, elapsed_ms) = run_timed("abort", m)?
+        assert out == "init A\ntimer cleared\nrelease A\nasync 0\n"
+        assert elapsed_ms < 5000
+    }
+}
+
+/// `s.start(|| { c.sleep(at); log(text) })`.
+priv fn sleeper(k: Kit, mut m: emela.core.Module, c: emela.core.Local, s: emela.core.Local, at: i32, text: str) -> emela.core.Expr {
+    let body = seq(k, mut m, [k.sleep(c, at), k.log(text), unit()])
+    k.fork(s, body)
+}
+
+test "stalled_sleepers_wake_in_time_order" {
+    // The form of TestClock (8.8): each sleeper waits until the run stalls, and the earliest time
+    // wakes first; equal times wake in the order of the calls. An interrupted sleeper is taken
+    // back. Here `sleep(ms)` waits for the time `ms` itself.
+    let m = emela.core.Module.new()
+    let k = Kit.new(mut m)
+    let stalled = module_external(mut m, "when_stalled", "./clock.mjs", "whenStalled", [emela.core.TypeId.INT], true)
+    let virtual_clock = waiting_clock(mut m, k, "VirtualClock", stalled)
+    let c = k.clock_local(mut m, "c")
+    let s = k.scope_local(mut m, "s")
+    let inner = k.scope_local(mut m, "inner")
+    let a = sleeper(k, mut m, c, s, 30, "A at 30")
+    let b = sleeper(k, mut m, c, s, 10, "B at 10")
+    let cc = sleeper(k, mut m, c, s, 10, "C at 10")
+    let dropped = sleeper(k, mut m, c, inner, 5, "D at 5")
+    let sleeper_ty = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
+    // D is started in a group of its own, which ends (interrupting D) before D wakes.
+    let stopped = seq_ty(k, mut m, [
+        (dropped, sleeper_ty),
+        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (unit(), emela.core.TypeId.UNIT),
+    ])
+    let body = seq_ty(k, mut m, [
+        (a, sleeper_ty),
+        (b, sleeper_ty),
+        (cc, sleeper_ty),
+        (k.scope(inner, false, stopped), emela.core.TypeId.ANY),
+        (k.sleep(c, 40), emela.core.TypeId.UNIT),
+        (k.log("body at 40"), emela.core.TypeId.UNIT),
+        (int(0), emela.core.TypeId.INT),
+    ])
+    let main = with([emela.core.WithBind.new(c, emela.core.build.call(virtual_clock, []))], k.scope(s, false, body))
+    main_fn(mut m, true, emela.core.TypeId.INT, main)
+    provide { std.sys.Host } {
+        assert run("stalled", m)? == "B at 10\nC at 10\nA at 30\nbody at 40\nasync 0\n"
+    }
+}

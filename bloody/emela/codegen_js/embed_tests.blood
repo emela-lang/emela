@@ -1,0 +1,16 @@
+/// The embedded JS sources (`tools/embed.sh`) still equal the files the Rust crate pulls in with
+/// `include_str!`. Not a Rust test: Rust reads the files at build time, so they cannot drift.
+namespace emela.codegen_js.embed.tests
+
+priv fn source(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../crates/emela-codegen-js/src/$file")?
+}
+
+test "embedded sources equal the Rust crate's files" {
+    provide { std.sys.Host } {
+        // run tools/embed.sh when one of these fails
+        assert emela.codegen_js.RUNTIME == source("runtime.mjs")?
+        assert emela.codegen_js.SERVE == source("serve.mjs")?
+        assert emela.codegen_js.TEST_RUNNER == source("test_runner.mjs")?
+    }
+}

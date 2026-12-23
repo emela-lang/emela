@@ -1,0 +1,541 @@
+/// Emits effects (spec chapter 8) and external functions (spec chapter 12).
+///
+/// Handlers are passed as arguments and called directly (spec 16.5). The evidence table is an
+/// object mapping effect names to handler values, passed as the last argument of functions and
+/// lambdas whose R is not empty. `with` creates a new object extending the table via `__proto__`
+/// (the outer table is left unchanged). A handler value is an object mapping operation names to
+/// functions.
+///
+/// An external function becomes a wrapper that calls the host function. Thrown exceptions become
+/// defects (spec 12.5), lone surrogates in strings received from the host are replaced with
+/// U+FFFD (spec 12.5), an unsigned integer received from the host is checked to be in the range
+/// of its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
+/// (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
+/// Promise the host returns, passing an AbortSignal as the last argument (spec 12.2).
+///
+/// The free functions live in `emela.codegen_js.emit.effects`; the `Emitter` methods are
+/// companions of `emela.codegen_js.emit.Emitter`, which a Blood companion must be declared in the
+/// namespace of.
+namespace emela.codegen_js.emit.effects
+
+/// Whether evaluating `x` may suspend (a suspending call or fiber operation outside lambdas).
+pub fn may_suspend(x: emela.core.Expr) -> bool {
+    match x {
+        .Lambda { .. } => false
+        .Call { suspends, .. } => {
+            if suspends {
+                return true
+            }
+            children_may_suspend(x)
+        }
+        .Fiber { op, .. } => {
+            if op.suspends() {
+                return true
+            }
+            children_may_suspend(x)
+        }
+        _ => children_may_suspend(x)
+    }
+}
+
+priv fn children_may_suspend(x: emela.core.Expr) -> bool {
+    let found = false
+    x.for_each_child { c => found = found || may_suspend_child(c) }
+    found
+}
+
+/// `may_suspend` for a child: a function calling itself from inside a closure is refused
+/// (`bad_callback`).
+priv fn may_suspend_child(x: emela.core.Expr) -> bool { may_suspend(x) }
+
+/// The evidence table key. For an effect with type arguments (`State.State[Int]`, spec 8.1),
+/// turning the name into an identifier could collapse the type argument delimiters and collide,
+/// so the IR effect index is appended to keep keys distinct.
+///
+/// Keys start with an uppercase letter (effect names do), so they never shadow a name on
+/// `Object.prototype` that the table would otherwise inherit.
+pub fn effect_key(m: emela.core.Module, effect: emela.core.EffectId) -> str {
+    let name = m.effects[effect.index()].name.clone()
+    if name.contains("[") {
+        "${emela.codegen_js.emit.sanitize(name)}$$${effect.index()}"
+    } else {
+        emela.codegen_js.emit.sanitize(name)
+    }
+}
+
+/// Accessing an operation on a handler value (`.print_line`).
+pub fn op_access(name: str) -> str {
+    if name == "__proto__" { "[\"__proto__\"]" } else { ".$name" }
+}
+
+/// A key in a handler value's object literal.
+pub fn op_key(name: str) -> str {
+    if name == "__proto__" { "[\"__proto__\"]" } else { name.clone() }
+}
+
+/// An import specifier. Absolute paths (rewritten by lowering to files next to the source) become
+/// `file:` URLs; anything else (`node:fs`, package names) is kept as written.
+pub fn module_specifier(module: str) -> str {
+    if !module.starts_with("/") {
+        return module.clone()
+    }
+    let digits = "0123456789ABCDEF"
+    let url = "file://"
+    for i in 0..module.len() {
+        let b = module.byte(i)
+        let plain = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+            || b == '/' || b == '-' || b == '.' || b == '_' || b == '~'
+        if plain {
+            url.push(module[i..i + 1])
+        } else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            url.push("%")
+            url.push(digits[hi..hi + 1])
+            url.push(digits[lo..lo + 1])
+        }
+    }
+    url
+}
+
+/// What a value crossing the boundary is, for its defect message: the return value of a function
+/// (or the value a suspending one resolves to), or its argument `x`.
+pub enum Site {
+    Return(str)
+    Arg(str, str)
+}
+
+pub fn Site.function(s: Site) -> str {
+    match s {
+        .Return(f) => f.clone()
+        .Arg(f, _) => f.clone()
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Dir {
+    ToHost
+    FromHost
+}
+
+pub fn Dir.flip(d: Dir) -> Dir {
+    match d {
+        .ToHost => .FromHost
+        .FromHost => .ToHost
+    }
+}
+
+/// A global reference (`console.log`). Non-identifier segments become `globalThis["…"]`
+/// subscripts.
+pub fn global_ref(path: str) -> str {
+    let parts = path.split(".")
+    let all = true
+    for p in parts {
+        if !emela.codegen_js.emit.is_identifier_name(p) {
+            all = false
+        }
+    }
+    if all {
+        return path.clone()
+    }
+    let s = "globalThis"
+    for p in parts {
+        s.push("[${emela.codegen_js.emit.js_string(p)}]")
+    }
+    s
+}
+
+namespace emela.codegen_js.emit
+
+/// `{ __proto__: base, Console: h }`．
+///
+/// Each `with` makes a new table chained to the outer one instead of writing into it. A
+/// capability taken out of the outer table, or a closure that captured the outer table, keeps
+/// seeing the outer handlers.
+pub fn Emitter.provide(mut e: Emitter, m: emela.core.Module, base: Option<emela.core.Expr>, bindings: [(emela.core.EffectId, emela.core.Expr)]) -> str {
+    let simple: Vec<bool> = []
+    if base is .Some(b) {
+        simple.push(is_simple(b))
+    }
+    for b in bindings {
+        simple.push(is_simple(b.1))
+    }
+    let last = last_complex(simple)
+    let base_js: str = match base {
+        .Some(b) => e.ordered(m, b, 0, last)
+        .None => "null"
+    }
+    let offset: u64 = if base.is_some() { 1 } else { 0 }
+    let s = "{ __proto__: $base_js"
+    for i in 0..bindings.len() {
+        let v = e.ordered(m, bindings[i].1, i + offset, last)
+        s.push(", ${emela.codegen_js.emit.effects.effect_key(m, bindings[i].0)}: $v")
+    }
+    s.push(" }")
+    s
+}
+
+/// `{ print_line: (text) => …, … }`. Suspend fn operations are tagged with the handler and
+/// operation names via `$suspendOp`, for the defect message of a second resume (spec 14.5).
+pub fn Emitter.handler(mut e: Emitter, m: emela.core.Module, handler: str, effect: emela.core.EffectId, ops: [emela.core.Expr]) -> str {
+    let names = m.effects[effect.index()].ops
+    // invalid IR: wrong number of handler operations
+    assert names.len() == ops.len()
+    let vs = e.values_in_order(m, ops)
+    let fields: Vec<str> = []
+    for i in 0..names.len() {
+        let op = names[i]
+        let v: str = if op.suspend {
+            "${e.rt("$$suspendOp")}(${js_string(handler)}, ${js_string(op.name)}, ${vs[i]})"
+        } else {
+            vs[i].clone()
+        }
+        fields.push("${emela.codegen_js.emit.effects.op_key(op.name)}: $v")
+    }
+    "{ ${std.text.join(fields, ", ")} }"
+}
+
+/// Bindings of a `with` without release (handler values and evidence tables).
+pub fn Emitter.with_binds(mut e: Emitter, m: emela.core.Module, binds: [emela.core.WithBind]) {
+    for b in binds {
+        // bindings with release are emitted by with_
+        assert b.release.is_none()
+        let _ = e.bind(m, b)
+    }
+}
+
+pub fn Emitter.bind(mut e: Emitter, m: emela.core.Module, b: emela.core.WithBind) -> str {
+    let v = e.value(m, b.value)
+    let name = local(m, b.var)
+    e.line("const $name = $v;")
+    name
+}
+
+/// Statements that pass the value of a `with` to `dest` (spec 14.2, 14.4).
+///
+/// For each binding with release, the later bindings and the body are wrapped in `try`, and
+/// release is evaluated in `finally`. A failure of a later binding (init) or of the body leaves the
+/// `try` by `return` or `break`, so releases run in reverse binding order. When unwinding while
+/// suspended, the runtime throws `$Interrupted` into the waiting continuation, which runs the same
+/// `finally` from the inside out. Throwing replaced closing the generator with `gen.return()` so
+/// that interruption works per fiber: a scope (`$scope`) can catch the interruption aimed at its
+/// body on the way.
+///
+/// ```js
+/// const h$1 = Pool();
+/// let $t0;                         // what the body threw (a defect or $Interrupted)
+/// try {
+///   …                              // later bindings and the body
+/// } catch ($e) {
+///   $t0 = $e;
+///   throw $e;
+/// } finally {
+///   const $t1 = $hold();           // only when the release may suspend (spec 11.4)
+///   try {
+///     …                            // release
+///   } catch ($e) {
+///     throw $releaseDefect($t0, $e, "Pool");
+///   } finally {
+///     $unhold($t1);
+///   }
+/// }
+/// ```
+pub fn Emitter.with_(mut e: Emitter, m: emela.core.Module, binds: [emela.core.WithBind], body: emela.core.Expr, dest: Dest) {
+    // The temporaries for what the body threw, with the index of their binding.
+    let open: Vec<(str, u64)> = []
+    for i in 0..binds.len() {
+        let _ = e.bind(m, binds[i])
+        if binds[i].release.is_some() {
+            let thrown = e.tmp()
+            e.line("let $thrown;")
+            e.line("try {")
+            e.indent += 1
+            open.push((thrown, i))
+        }
+    }
+    e.stmt(m, body, dest)
+    let k = open.len()
+    while k > 0 {
+        k -= 1
+        let thrown = open[k].0.clone()
+        let .Some(r) = binds[open[k].1].release else {
+            assert false
+            return
+        }
+        e.indent -= 1
+        e.line("} catch ($$e) {")
+        e.line("  $thrown = $$e;")
+        e.line("  throw $$e;")
+        e.line("} finally {")
+        e.indent += 1
+        // A release that may suspend is not interrupted until it ends (spec 11.4).
+        let hold: Option<str> = .None
+        if emela.codegen_js.emit.effects.may_suspend(r.body) {
+            let h = e.tmp()
+            let f = e.rt("$$hold")
+            e.line("const $h = $f();")
+            hold = .Some(h)
+        }
+        e.line("try {")
+        e.indent += 1
+        // The release value is discarded. It cannot fail (E is empty, spec 8.4), so it needs no
+        // target.
+        let v = e.value(m, r.body)
+        if !is_atom(r.body) {
+            e.line("$v;")
+        }
+        e.indent -= 1
+        let handler = js_string(r.handler)
+        let merge = e.rt("$$releaseDefect")
+        e.line("} catch ($$e) {")
+        e.line("  throw $merge($thrown, $$e, $handler);")
+        e.line("} finally {")
+        if hold is .Some(h) {
+            let f = e.rt("$$unhold")
+            e.line("  $f($h);")
+        }
+        e.line("}")
+        e.indent -= 1
+        e.line("}")
+    }
+}
+
+/// The wrapper of an external function. Without a JS `@external`, calling it is a defect
+/// (lowering already reports functions reachable from the entry, so only unreachable ones get
+/// here).
+///
+/// The wrapper of an `@external suspend fn` (`Function.suspends`) is a generator: it awaits the
+/// host function's return value (a Promise) with `yield $await(…)` and converts the resolved value
+/// by the same rules as a return value. On rejection, the driver turns the reason into a defect
+/// with `$foreign` and throws it at the waiting point (spec 12.5).
+pub fn Emitter.external_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.FnId, ext: emela.core.External) {
+    let f = m.functions[id.index()]
+    let params: Vec<str> = []
+    let param_tys: Vec<emela.core.TypeId> = []
+    for p in f.params {
+        params.push(local(m, p))
+        param_tys.push(m.locals[p.index()].ty)
+    }
+    e.line("${function_keyword(f.suspends)} ${e.fn_js(id)}(${std.text.join(params, ", ")}) {")
+    e.indent += 1
+    let callee: Option<str> = match ext.binding("js") {
+        .None => .None
+        .Some(b) => match b.host {
+            .Global(path) => .Some(emela.codegen_js.emit.effects.global_ref(path))
+            .Import { module, name } => {
+                let specifier: str = match module {
+                    .Named(x) => x.clone()
+                    .File(x) => x.clone()
+                    .Bundled(path) => "./${emela.codegen_js.BUNDLED_DIR}/$path"
+                }
+                .Some(e.import(specifier, name))
+            }
+        }
+    }
+    let site = emela.codegen_js.emit.effects.Site.Return(source_name(f.name))
+    match callee {
+        .Some(callee) => {
+            let args: Vec<str> = []
+            for i in 0..params.len() {
+                args.push(e.convert(m, param_tys[i], params[i], .ToHost, 0, site))
+            }
+            let foreign = e.rt("$$foreign")
+            if f.suspends {
+                e.suspending_external(m, callee, args, f.ret, foreign, site)
+                e.indent -= 1
+                e.line("}")
+                return
+            }
+            let call = "$callee(${std.text.join(args, ", ")})"
+            e.line("try {")
+            e.indent += 1
+            if f.ret == emela.core.TypeId.UNIT {
+                e.line("$call;")
+                e.line("return undefined;")
+            } else {
+                let v = e.convert(m, f.ret, call, .FromHost, 0, site)
+                e.line("return $v;")
+            }
+            e.indent -= 1
+            e.line("} catch ($$e) {")
+            e.line("  throw $foreign($$e);")
+            e.line("}")
+        }
+        .None => {
+            let no = e.rt("$$noExternal")
+            e.line("return $no(${js_string(source_name(f.name))});")
+        }
+    }
+    e.indent -= 1
+    e.line("}")
+}
+
+/// The function the host calls for an exported fn (`[target.js.module]`), named `name`. It
+/// converts the arguments from the host, calls the fn as one launch and converts its value back. A
+/// fn that may suspend returns a Promise of the value, which rejects with the defect or the
+/// interruption the launch ends with; one that does not suspend returns the value and throws a
+/// defect.
+///
+/// With `serve`, it is the `fetch` of an HTTP service (`[lib.http-service]`): it also takes the
+/// arguments the host passes after the request, and `$serve` resolves its Promise when the launch
+/// hands over the response, before the launch ends.
+pub fn Emitter.host_export_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.FnId, name: str, serve: bool) {
+    let f = m.functions[id.index()]
+    let params: Vec<str> = []
+    for i in 0..f.params.len() {
+        params.push("$$p$i")
+    }
+    let serving = serve && f.suspends && params.len() == 1
+    if serving {
+        params.push("$$env")
+        params.push("$$ctx")
+    }
+    e.line("function $name(${std.text.join(params, ", ")}) {")
+    e.indent += 1
+    let fn_name = source_name(f.name)
+    let args: Vec<str> = []
+    for i in 0..f.params.len() {
+        let local = m.locals[f.params[i].index()]
+        let site = emela.codegen_js.emit.effects.Site.Arg(fn_name.clone(), local.hint.clone())
+        args.push(e.convert(m, local.ty, params[i], .FromHost, 0, site))
+    }
+    let call = "${e.fn_js(id)}(${std.text.join(args, ", ")})"
+    let site = emela.codegen_js.emit.effects.Site.Return(fn_name.clone())
+    if serving {
+        let launch = e.rt("$$export")
+        let serve_fn = e.rt("$$serve")
+        e.line("return $serve_fn($$p0, $$ctx, () => $launch($call));")
+    } else if f.suspends {
+        let launch = e.rt("$$export")
+        let value = e.convert(m, f.ret, "$$v", .ToHost, 0, site)
+        if value == "$$v" {
+            e.line("return $launch($call);")
+        } else {
+            e.line("return $launch($call).then(($$v) => $value);")
+        }
+    } else {
+        let value = e.convert(m, f.ret, call, .ToHost, 0, site)
+        e.line("return $value;")
+    }
+    e.indent -= 1
+    e.line("}")
+}
+
+/// Calls the host function `callee` with `args` (converted JS expressions) and an AbortSignal as
+/// the last argument (spec 12.2). The runtime aborts it when the waiting fiber is interrupted.
+pub fn Emitter.suspending_external(mut e: Emitter, m: emela.core.Module, callee: str, args: [str], ret: emela.core.TypeId, foreign: str, site: emela.codegen_js.emit.effects.Site) {
+    let abortable = e.rt("$$abortable")
+    e.line("const $$c = $abortable();")
+    let all: Vec<str> = []
+    for a in args {
+        all.push(a.clone())
+    }
+    all.push("$$c.signal")
+    e.line("let $$p;")
+    e.line("try {")
+    e.line("  $$p = $callee(${std.text.join(all, ", ")});")
+    e.line("} catch ($$e) {")
+    e.line("  throw $foreign($$e);")
+    e.line("}")
+    let wait = "(yield ${e.rt("$$await")}($$p, $$c))"
+    if ret == emela.core.TypeId.UNIT {
+        e.line("$wait;")
+        e.line("return undefined;")
+    } else {
+        e.line("const $$v = $wait;")
+        let v = e.convert(m, ret, "$$v", .FromHost, 0, site)
+        e.line("return $v;")
+    }
+}
+
+/// Imports `name` from the module and returns its local name. Each is imported only once.
+pub fn Emitter.import(mut e: Emitter, module: str, name: str) -> str {
+    for imp in e.imports {
+        if imp.0 == module && imp.1 == name {
+            return imp.2.clone()
+        }
+    }
+    let local = "$$ext${e.imports.len()}"
+    e.imports.push((module.clone(), name.clone(), local.clone()))
+    local
+}
+
+/// The JS expression converting `v` (a JS expression, used once) of type `ty` across the boundary
+/// in direction `dir` (spec 12.4, 12.5). Strings from the host are made well formed, unsigned
+/// integers from the host are checked to be in the range of their type, Bytes and Arrays from the
+/// host are checked and copied, an Array's elements converted one by one (`[target.js.value]`),
+/// and callbacks are wrapped to convert their arguments and results; other values pass as is.
+/// `site` says what `v` is, for the defect message of a value that is not a `Uint8Array` or not an
+/// array (also when it is an element of an Array).
+pub fn Emitter.convert(mut e: Emitter, m: emela.core.Module, ty: emela.core.TypeId, v: str, dir: emela.codegen_js.emit.effects.Dir, depth: u64, site: emela.codegen_js.emit.effects.Site) -> str {
+    let from_host = dir == .FromHost
+    match m.ty(ty) {
+        .String => {
+            if from_host {
+                return "${e.rt("$$wellFormed")}($v)"
+            }
+        }
+        .Bytes => {
+            if from_host {
+                let message: str = match site {
+                    .Return(f) => "external function `$f` returned a value that is not a `Uint8Array`"
+                    .Arg(f, x) => "argument `$x` of `$f` is not a `Uint8Array`"
+                }
+                return "${e.rt("$$hostBytes")}($v, ${js_string(message)})"
+            }
+        }
+        .UInt8 | .UInt | .UInt64 => {
+            if from_host {
+                // The largest value of a UInt8 or a UInt, which are numbers; a UInt64 is a bigint.
+                let (name, max) = match m.ty(ty) {
+                    .UInt8 => ("UInt8", Option<str>.Some("255"))
+                    .UInt => ("UInt", Option<str>.Some("4294967295"))
+                    _ => ("UInt64", Option<str>.None)
+                }
+                let message: str = match site {
+                    .Return(f) => "external function `$f` returned a value outside the range of `$name`"
+                    .Arg(f, x) => "argument `$x` of `$f` is outside the range of `$name`"
+                }
+                return match max {
+                    .Some(mx) => "${e.rt("$$hostUint")}($v, $mx, ${js_string(message)})"
+                    .None => "${e.rt("$$hostUint64")}($v, ${js_string(message)})"
+                }
+            }
+        }
+        .Array(elem) => {
+            if from_host {
+                let message: str = match site {
+                    .Return(f) => "external function `$f` returned a value that is not an array"
+                    .Arg(f, x) => "argument `$x` of `$f` is not an array"
+                }
+                let x = "$$e$depth"
+                let element = e.convert(m, elem, x, dir, depth + 1, site)
+                let convert: str = if element == x { "null" } else { "(($x) => $element)" }
+                return "${e.rt("$$hostArray")}($v, ${js_string(message)}, $convert)"
+            }
+        }
+        // The elements of an Array passed to the host are boundary types other than functions,
+        // which pass as they are, so the Array does too (the host does not modify it,
+        // `[ext.boundary]`).
+        .Fn(ft) => {
+            // Callback arguments convert the opposite way; return values the same way.
+            let names: Vec<str> = []
+            for i in 0..ft.params.len() {
+                names.push("$$a${depth}_$i")
+            }
+            // The parameters of a function type have no names, so a callback's argument is named
+            // by its position from 1, with the function the boundary belongs to.
+            let f = site.function()
+            let args: Vec<str> = []
+            for i in 0..ft.params.len() {
+                let arg_site = emela.codegen_js.emit.effects.Site.Arg(f.clone(), "${i + 1}")
+                args.push(e.convert(m, ft.params[i], names[i], dir.flip(), depth + 1, arg_site))
+            }
+            let call = "$$f$depth(${std.text.join(args, ", ")})"
+            let body = e.convert(m, ft.ret, call, dir, depth + 1, emela.codegen_js.emit.effects.Site.Return(f.clone()))
+            return "(($$f$depth) => (${std.text.join(names, ", ")}) => $body)($v)"
+        }
+        _ => {}
+    }
+    v.clone()
+}

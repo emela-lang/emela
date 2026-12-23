@@ -1,0 +1,124 @@
+/// Emits the fiber operations (spec chapter 11).
+///
+/// Each operation is a call of a runtime function. Operations that wait (the run-time scope of a
+/// group or a background, join, `Deferred.await`, acquire, offer, take) are generators or requests
+/// handled by the scheduler, chained in generators:
+///
+/// ```js
+/// const $t0 = (yield* $scope((function* (s$1) { … })));   // with tasks = Task.Group
+/// const a$2 = $fork(s$1, (function* () { … }));            // tasks.start(f)
+/// const v$3 = (yield $join(a$2));                          // a.join()
+/// ```
+///
+/// A request can also appear in a function that does not suspend. The built-in handlers Deferred,
+/// Semaphore and Queue do not require Async, so `with d = Deferred { d.await() }` leaves R
+/// Immediate (`[effect.with]`, `[task.deferred]`) and the function is not a generator (issue
+/// #942). No other fiber can use a capability made there, so the request either is served on the
+/// spot or is never served. `$syncWait` runs it in place and throws `$Interrupted` when it is not
+/// served (`[dyn.suspend]`), as `$syncPerform` does for a suspend fn operation.
+///
+/// `Exit.attempt` follows the rules of a function value call: `$attempt` returns a generator only
+/// when `f` does.
+namespace emela.codegen_js.emit.fiber
+
+/// How a fiber operation waits.
+@derive(Copy, Eq)
+pub enum Wait {
+    /// Does not suspend.
+    No
+    /// A runtime generator, chained with `yield*`.
+    Generator
+    /// A request to the scheduler, sent with `yield`.
+    Request
+}
+
+/// The runtime function of `op` and how it waits; `Attempt` is handled apart.
+pub fn runtime_fn(op: emela.core.FiberOp) -> (str, Wait) {
+    match op {
+        // A background passes the flag after the body (`$scope`).
+        .Scope { .. } => ("$$scope", .Generator)
+        .Fork => ("$$fork", .No)
+        .Deferred => ("$$deferred", .No)
+        .Join => ("$$join", .Request)
+        .Attempt { .. } => ("$$attempt", .No)
+        .Complete => ("$$complete", .No)
+        .DeferredAwait => ("$$deferredAwait", .Request)
+        .Poll => ("$$poll", .No)
+        .Semaphore => ("$$semaphore", .No)
+        .Queue => ("$$queue", .No)
+        .Acquire => ("$$acquire", .Request)
+        .TryAcquire => ("$$tryAcquire", .No)
+        .Release => ("$$release", .No)
+        .Available => ("$$available", .No)
+        .Offer => ("$$offer", .Request)
+        .Take => ("$$take", .Request)
+        .TryOffer => ("$$tryOffer", .No)
+        .QueuePoll => ("$$queuePoll", .No)
+        .Size => ("$$size", .No)
+        .Close => ("$$close", .No)
+        .CauseKind { .. } => ("$$causeKind", .No)
+        .CauseToString => ("$$causeToString", .No)
+        .CauseRaise { .. } => ("$$causeRaise", .No)
+    }
+}
+
+namespace emela.codegen_js.emit
+
+/// The JS expression of a fiber operation. A failure is not checked here.
+pub fn Emitter.fiber(mut e: Emitter, m: emela.core.Module, op: emela.core.FiberOp, args: [emela.core.Expr]) -> str {
+    // invalid IR: wrong number of arguments to the fiber operation
+    assert args.len() == op.arity()
+    match op {
+        .Attempt { exit, .. } => check_exit(m, exit)
+        .CauseKind { kind } => check_cause_kind(m, kind)
+        _ => {}
+    }
+    let vs = std.text.join(e.values_in_order(m, args), ", ")
+    if op is .Attempt { suspends, .. } {
+        let call = "${e.rt("$$attempt")}($vs)"
+        if !suspends {
+            return call
+        }
+        if !e.generator {
+            return "${e.rt("$$sync")}($call)"
+        }
+        return "(yield* ${e.rt("$$maybe")}($call))"
+    }
+    let (f, waits) = emela.codegen_js.emit.fiber.runtime_fn(op)
+    // A background passes the flag after the body (`$scope`).
+    let call: str = if op is .Scope { background: true, .. } {
+        "${e.rt(f)}($vs, true)"
+    } else {
+        "${e.rt(f)}($vs)"
+    }
+    match waits {
+        .No => call
+        .Generator => {
+            // A group or a background requires Async, so R is never Immediate here.
+            // invalid IR: the fiber operation is outside a suspending function
+            assert e.generator
+            "(yield* $call)"
+        }
+        .Request => if e.generator { "(yield $call)" } else { "${e.rt("$$syncWait")}($call)" }
+    }
+}
+
+/// The runtime builds `Exit` values as `{ $tag: 0 | 1, $0: … }`.
+priv fn check_exit(m: emela.core.Module, exit: emela.core.EnumId) {
+    let def = m.enums[exit.index()]
+    let ok = def.variants.len() == 2
+        && def.variants[emela.core.EXIT_SUCCESS].fields == .Positional(1)
+        && def.variants[emela.core.EXIT_FAILURE].fields == .Positional(1)
+    // invalid IR: Exit has the wrong shape
+    assert ok && !def.error
+}
+
+/// The runtime returns `CauseKind` values as `{ $tag: k }`.
+priv fn check_cause_kind(m: emela.core.Module, kind: emela.core.EnumId) {
+    let def = m.enums[kind.index()]
+    let ok = def.variants.len() == 2 && emela.core.CAUSE_FAIL == 0 && emela.core.CAUSE_DIE == 1
+        && def.variants[emela.core.CAUSE_FAIL].fields.is_empty()
+        && def.variants[emela.core.CAUSE_DIE].fields.is_empty()
+    // invalid IR: CauseKind has the wrong shape
+    assert ok && !def.error
+}

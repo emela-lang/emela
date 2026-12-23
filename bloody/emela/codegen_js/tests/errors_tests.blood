@@ -1,0 +1,256 @@
+/// Errors (spec chapter 7). Builds IR by hand, emits JS and runs it on node. Failures come back as
+/// return values (`$Fail`, spec 16.5). The emitted JS is also checked against the Rust crate's
+/// snapshots (`tests/errors.rs`).
+namespace emela.codegen_js.tests.errors
+
+/// Calls `main` and prints its return value; `error: <shown>` for an unhandled error, and
+/// `defect: <message>` for a defect.
+priv const HARNESS: str = r#"import { main } from "./main.mjs";
+try {
+  const value = main();
+  const show = value?.[Symbol.for("emela.fail")];
+  if (typeof show === "function") {
+    process.stdout.write("error: " + show.call(value) + "\n");
+  } else {
+    process.stdout.write(String(value) + "\n");
+  }
+} catch (e) {
+  if (e?.name !== "Defect") throw e;
+  process.stdout.write("defect: " + e.message + "\n");
+}
+"#
+
+/// Loopifies, emits, runs on node and returns stdout. The JS is checked by snapshot.
+priv fn run_mode(name: str, move m: emela.core.Module, move runtime: emela.codegen_js.RuntimeMode) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.core.tail.loopify(mut m)
+    emela.codegen_js.tests.common.assert_well_typed(m)
+    let js = emela.codegen_js.emit_module(m, emela.codegen_js.Options { runtime })
+    let out = emela.codegen_js.tests.common.run_node("codegen-js-errors", name, js, HARNESS)?
+    if !out.stderr.is_empty() {
+        std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
+    }
+    snapshot.check(emela.codegen_js.tests.common.snap("errors", name), js)
+    out.stdout
+}
+
+priv fn run(name: str, move m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    run_mode(name, m, .Import(.None))?
+}
+
+/// Adds an error with fields, or without (`fields` empty). Unless a field is a function, it is
+/// shown by its structure when it reaches the entry, as for `derive Show` (monomorphization
+/// records that in `Module.error_display`, spec 14.3).
+priv fn error(mut m: emela.core.Module, name: str, fields: Vec<(str, emela.core.TypeId)>) -> emela.core.CtorRef {
+    let showable = true
+    for f in fields {
+        if m.ty(f.1) is .Fn(_) {
+            showable = false
+        }
+    }
+    let variant = if fields.is_empty() { emela.core.VariantDef.unit(name) } else { emela.core.VariantDef.named(name, fields) }
+    let enum_id = m.add_enum(emela.core.EnumDef { name: name.clone(), params: 0, variants: [variant], error: true, external: false })
+    if showable {
+        m.error_display.insert(enum_id, .Structure)
+    }
+    emela.codegen_js.tests.common.ctor_ref(enum_id, 0)
+}
+
+priv fn int_op(op: emela.core.BinOp, move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.codegen_js.tests.common.int_op(op, a, b)
+}
+
+priv fn int(n: i32) -> emela.core.Expr { emela.core.build.int(n) }
+
+priv fn var(l: emela.core.Local) -> emela.core.Expr { emela.core.build.var(l) }
+
+/// What `find_module` builds.
+priv struct Find {
+    m: emela.core.Module
+    find: emela.core.FnId
+    not_found: emela.core.CtorRef
+    denied: emela.core.CtorRef
+}
+
+/// `fn find(id) = if id > 0 then id else if id == 0 then fail NotFound(id) else fail Denied`．
+priv fn find_module() -> Find {
+    let m = emela.core.Module.new()
+    let not_found = error(mut m, "NotFound", [("id", emela.core.TypeId.INT)])
+    let denied = error(mut m, "Denied", [])
+    let find = m.declare("find", false)
+    let id = m.local("id", emela.core.TypeId.INT)
+    m.define(find, [id], emela.core.TypeId.INT, emela.core.build.if_(
+        int_op(.Gt, var(id), int(0)),
+        var(id),
+        emela.core.build.if_(
+            int_op(.Eq, var(id), int(0)),
+            emela.core.build.fail(emela.core.build.ctor(not_found, [var(id)])),
+            emela.core.build.fail(emela.core.build.ctor(denied, [])),
+        ),
+    ))
+    Find { m, find, not_found, denied }
+}
+
+test "unhandled_error_returns_to_caller" {
+    let fx = find_module()
+    let m = fx.m
+    // `find(2) + find(0)`: the second failure propagates to main's caller.
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.INT, int_op(
+        .Add,
+        emela.core.build.call_fails(fx.find, [int(2)]),
+        emela.core.build.call_fails(fx.find, [int(0)]),
+    ))
+    provide { std.sys.Host } {
+        assert run("unhandled_error", m)? == "error: NotFound(id: 0)\n"
+    }
+}
+
+/// `find(arg) escape { NotFound(id) -> 100 - id }`.
+priv fn inner(mut m: emela.core.Module, fx: Find, arg: i32) -> emela.core.Expr {
+    let id = m.local("id", emela.core.TypeId.INT)
+    emela.core.build.escape(
+        emela.core.build.call_fails(fx.find, [int(arg)]),
+        [emela.core.build.arm(emela.core.build.p_ctor(fx.not_found, [.Bind(id)]), int_op(.Sub, int(100), var(id)))],
+    )
+}
+
+test "escape_catches_listed_errors_and_passes_others" {
+    let fx = find_module()
+    let m = fx.m.clone()
+    // The inner escape catches only NotFound; Denied propagates to the outer escape. A failure
+    // inside an outer arm propagates to main's caller.
+    let n = m.local("n", emela.core.TypeId.INT)
+    let a = inner(mut m, fx, 0)
+    let b = inner(mut m, fx, -1)
+    let c = inner(mut m, fx, -1)
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.INT, emela.core.build.let_(
+        n,
+        int_op(.Add, a, emela.core.build.escape(b, [emela.core.build.arm(emela.core.build.p_ctor(fx.denied, []), int(1000))])),
+        int_op(.Add, var(n), emela.core.build.escape(c, [
+            emela.core.build.arm(emela.core.build.p_ctor(fx.denied, []), emela.core.build.fail(emela.core.build.ctor(fx.not_found, [var(n)]))),
+        ])),
+    ))
+    provide { std.sys.Host } {
+        assert run("nested_escape", m)? == "error: NotFound(id: 1100)\n"
+    }
+}
+
+test "escape_arm_without_match_propagates" {
+    let fx = find_module()
+    let m = fx.m
+    // Even for an error named in an arm, a value that misses the pattern and guard propagates
+    // outward as an error (spec 7.3).
+    let id = m.local("id", emela.core.TypeId.INT)
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.INT, emela.core.build.escape(
+        emela.core.build.call_fails(fx.find, [int(0)]),
+        [
+            emela.core.build.arm(emela.core.build.p_ctor(fx.not_found, [.Lit(.Int(5))]), int(1)),
+            emela.core.build.arm_if(emela.core.build.p_ctor(fx.not_found, [.Bind(id)]), int_op(.Gt, var(id), int(0)), int(2)),
+        ],
+    ))
+    provide { std.sys.Host } {
+        assert run("partial_escape", m)? == "error: NotFound(id: 0)\n"
+    }
+}
+
+test "failures_in_lambdas_return_from_the_lambda" {
+    let fx = find_module()
+    let m = fx.m
+    // `apply(f, x) = f(x)` returns f's failure as is (tail position). A failure inside a lambda
+    // returns to the lambda's caller, and an enclosing escape can catch it.
+    let apply = m.declare("apply", false)
+    let f_ty = m.func(emela.core.FnType {
+        params: [emela.core.TypeId.INT]
+        ret: emela.core.TypeId.INT
+        fails: true
+        suspends: false
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let f = m.local("f", f_ty)
+    let x = m.local("x", emela.core.TypeId.INT)
+    m.define(apply, [f, x], emela.core.TypeId.INT, emela.core.build.call_value_fails(var(f), [var(x)]))
+    let y = m.local("y", emela.core.TypeId.INT)
+    let lam = emela.core.build.lambda([y], f_ty, int_op(.Mul, emela.core.build.call_fails(fx.find, [var(y)]), int(10)))
+    let id = m.local("id", emela.core.TypeId.INT)
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.INT, int_op(
+        .Add,
+        emela.core.build.call_fails(apply, [lam.clone(), int(3)]),
+        emela.core.build.escape(
+            emela.core.build.call_fails(apply, [lam, int(0)]),
+            [emela.core.build.arm(emela.core.build.p_ctor(fx.not_found, [.Bind(id)]), int(7))],
+        ),
+    ))
+    provide { std.sys.Host } {
+        assert run("lambda_failure", m)? == "37\n"
+    }
+}
+
+test "failing_self_tail_calls_loop" {
+    let fx = find_module()
+    let m = fx.m
+    // `count(n) = if n == 0 then fail NotFound(0) else count(n - 1)` uses no stack however deep.
+    let count = m.declare("count", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    m.define(count, [n], emela.core.TypeId.INT, emela.core.build.if_(
+        int_op(.Eq, var(n), int(0)),
+        emela.core.build.fail(emela.core.build.ctor(fx.not_found, [var(n)])),
+        emela.core.build.call_fails(count, [int_op(.Sub, var(n), int(1))]),
+    ))
+    let id = m.local("id", emela.core.TypeId.INT)
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.INT, emela.core.build.escape(
+        emela.core.build.call_fails(count, [int(1000000)]),
+        [emela.core.build.arm(emela.core.build.p_ctor(fx.not_found, [.Bind(id)]), int_op(.Sub, var(id), int(1)))],
+    ))
+    provide { std.sys.Host } {
+        assert run("failing_loop", m)? == "-1\n"
+    }
+}
+
+test "errors_are_values_with_their_own_tag" {
+    let fx = find_module()
+    let m = fx.m
+    // Error values are ordinary values: comparable and showable in interpolation (spec 7.1, 10.6).
+    let not_found_ty = m.enum_type(fx.not_found.enum_id, [])
+    let denied_ty = m.enum_type(fx.denied.enum_id, [])
+    let e = m.local("e", not_found_ty)
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.STRING, emela.core.build.let_(
+        e,
+        emela.core.build.ctor(fx.not_found, [int(1)]),
+        .Concat([
+            emela.core.build.value_part(var(e), not_found_ty),
+            emela.core.build.lit_part(" "),
+            emela.core.build.value_part(emela.core.build.ctor(fx.denied, []), denied_ty),
+            emela.core.build.lit_part(" "),
+            emela.core.build.value_part(
+                emela.core.build.bin(.Eq, .Structural, var(e), emela.core.build.ctor(fx.not_found, [int(1)])),
+                emela.core.TypeId.BOOL,
+            ),
+        ]),
+    ))
+    provide { std.sys.Host } {
+        assert run("error_values", m)? == "NotFound(id: 1) Denied True\n"
+    }
+}
+
+test "unshowable_error_shows_its_name" {
+    // An unhandled error with a function field prints only its name (spec 14.3). Even with the
+    // runtime inlined, the entry tells failures apart by the `Symbol.for` key.
+    let m = emela.core.Module.new()
+    let f = m.func(emela.core.FnType {
+        params: []
+        ret: emela.core.TypeId.INT
+        fails: false
+        suspends: false
+        ev: false
+        uses: false
+        sets: .None
+    })
+    let callback = error(mut m, "Callback", [("f", f)])
+    emela.codegen_js.tests.common.main_fn(mut m, emela.core.TypeId.NEVER, emela.core.build.fail(
+        emela.core.build.ctor(callback, [emela.core.build.lambda([], f, int(1))]),
+    ))
+    provide { std.sys.Host } {
+        assert run_mode("unshowable_error", m, .Inline)? == "error: Callback\n"
+    }
+}

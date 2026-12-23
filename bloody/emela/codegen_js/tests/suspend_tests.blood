@@ -1,0 +1,453 @@
+/// Suspension and resumption (spec 8.4, 14.5, 16.5). Builds IR by hand, emits JS and runs it on
+/// node. Suspending functions become generators stepped by the runtime's `$start`. The emitted JS
+/// is also checked against the Rust crate's snapshots (`tests/suspend.rs`).
+namespace emela.codegen_js.tests.suspend
+
+/// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
+/// entry module (emela-driver), it also prints whether it finished before `$start` returned
+/// (`sync` / `async`).
+///
+/// - a value: `sync 42`; an error: `async error: Oops`; a defect: `sync defect: …`
+/// - the event loop emptied without a resume, or the continuation was dropped without an
+///   immediate resume: `interrupted`
+/// - a defect inside a host callback: `defect: …`
+priv const HARNESS: str = r#"import * as m from "./main.mjs";
+let over = false;
+let sync = true;
+const out = (s) => process.stdout.write(s + "\n");
+const describe = (e) =>
+  e?.name === "Interrupted"
+    ? "interrupted"
+    : e?.name === "Defect"
+      ? "defect: " + e.message
+      : "throw: " + String(e);
+const show = (v) => {
+  const f = v?.[Symbol.for("emela.fail")];
+  return typeof f === "function" ? "error: " + f.call(v) : String(v);
+};
+const crash = (e) => {
+  if (over) return;
+  over = true;
+  out(describe(e));
+};
+process.on("uncaughtException", crash);
+process.on("beforeExit", () => {
+  if (over) return;
+  over = true;
+  out("interrupted");
+});
+try {
+  const v = m.main();
+  if (Object.prototype.toString.call(v) === "[object Generator]") {
+    m.$start(v, (ok, r) => {
+      if (over) return;
+      over = true;
+      out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
+    });
+  } else {
+    over = true;
+    out(show(v));
+  }
+} catch (e) {
+  crash(e);
+}
+sync = false;
+"#
+
+priv fn run(name: str, mut m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.core.tail.loopify(mut m)
+    emela.codegen_js.tests.common.assert_well_typed(m)
+    let js = emela.codegen_js.emit_module(m, emela.codegen_js.Options { runtime: .Import(.None) })
+    let out = emela.codegen_js.tests.common.run_node("codegen-js-suspend", name, js, HARNESS)?
+    if !out.stderr.is_empty() {
+        std.r#test.fail_msg("node failed:\n${out.stderr}\n$js")
+    }
+    snapshot.check(emela.codegen_js.tests.common.snap("suspend", name), js)
+    out.stdout
+}
+
+/// A function type that neither fails nor takes an evidence table.
+priv fn fn_ty(move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, suspends: bool) -> emela.core.Type {
+    .Fn(emela.core.FnType { params, ret, fails: false, suspends, ev: false, uses: false, sets: .None })
+}
+
+/// The type of resume in Clock's `sleep`: `fn(Int) -> ()`.
+priv fn resume_ty() -> emela.core.Type {
+    fn_ty([emela.core.TypeId.INT], emela.core.TypeId.UNIT, false)
+}
+
+/// The type of an implementation of Clock's `sleep`, which takes resume:
+/// `fn(Int, fn(Int) -> ()) -> ()`.
+priv fn sleep_ty(mut m: emela.core.Module, suspends: bool) -> emela.core.TypeId {
+    let resume = m.intern(resume_ty())
+    m.intern(fn_ty([emela.core.TypeId.INT, resume], emela.core.TypeId.UNIT, suspends))
+}
+
+/// `effect Clock { suspend fn sleep(ms: Int) -> Int }`. `sleep` returns the resumed value.
+priv fn clock(mut m: emela.core.Module) -> emela.core.EffectId {
+    m.add_effect(emela.core.EffectDef.new("Clock", [emela.core.OpDef.suspend_op("sleep", [emela.core.TypeId.INT], emela.core.TypeId.INT)]))
+}
+
+/// What the Rust `clock_handler` makes before it calls its body closure: the handler function
+/// `name`, and the `ms` and `resume` parameters of its `sleep`. The caller builds the body from
+/// them and finishes with [[emela.codegen_js.tests.suspend.define_clock_handler]] (Blood cannot
+/// pass a closure that takes the module `mut`, so the Rust helper is split in two around it).
+priv fn declare_clock_handler(mut m: emela.core.Module, name: str) -> (emela.core.FnId, emela.core.Local, emela.core.Local) {
+    let f = m.declare(name, false)
+    let ms = m.local("ms", emela.core.TypeId.INT)
+    let resume = m.local("resume", resume_ty())
+    (f, ms, resume)
+}
+
+/// The function of `handler Name: Clock { suspend fn sleep(ms, resume) { body } }`.
+priv fn define_clock_handler(mut m: emela.core.Module, clock: emela.core.EffectId, name: str, parts: (emela.core.FnId, emela.core.Local, emela.core.Local), move body: emela.core.Expr) -> emela.core.FnId {
+    let (f, ms, resume) = parts
+    let op_ty = sleep_ty(mut m, false)
+    m.define(f, [], emela.core.Type.Handler(clock), emela.core.Expr.Handler {
+        name: name.clone()
+        effect: clock
+        ops: [emela.core.build.lambda([ms, resume], op_ty, body)]
+    })
+    f
+}
+
+/// `resume(v)`．
+priv fn resume_with(resume: emela.core.Local, move v: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.call_value(emela.core.build.var(resume), [v])
+}
+
+/// `h.sleep(ms)` (named `call_sleep`: the lint `sleep_in_test` takes any call of a `sleep` for a real sleep).
+priv fn call_sleep(h: emela.core.Local, clock: emela.core.EffectId, ms: i32) -> emela.core.Expr {
+    emela.core.build.call_op(emela.core.build.var(h), clock, 0, [emela.core.build.int(ms)], emela.core.build.CallMarks { fails: false, suspends: true })
+}
+
+/// `h.sleep(ms)` that may fail.
+priv fn call_sleep_fails(move h: emela.core.Expr, clock: emela.core.EffectId, ms: i32) -> emela.core.Expr {
+    emela.core.build.call_op(h, clock, 0, [emela.core.build.int(ms)], emela.core.build.CallMarks { fails: true, suspends: true })
+}
+
+/// An external function calling the host's `setTimeout(callback, ms)`.
+priv fn set_timeout(mut m: emela.core.Module) -> emela.core.FnId {
+    let callback = m.intern(fn_ty([], emela.core.TypeId.UNIT, false))
+    external(mut m, "set_timeout", "setTimeout", [callback, emela.core.TypeId.INT], emela.core.TypeId.UNIT, false)
+}
+
+/// An external function calling the host function `path` (a global reference). With `suspends`,
+/// it is an `@external suspend fn`.
+priv fn external(mut m: emela.core.Module, name: str, path: str, params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, suspends: bool) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for t in params {
+        ps.push(m.local("x", t))
+    }
+    m.define_external(f, ps, ret, emela.core.External {
+        bindings: [emela.core.ExternalBinding { target: "js", host: .Global(path.clone()) }]
+    })
+    m.functions[f.index()].suspends = suspends
+    f
+}
+
+/// `export suspend fn main() -> Int { with H { body } }`. `h` is the local of the handler, which
+/// the caller allocates before building `body` (the Rust helper allocates it before calling its
+/// body closure).
+priv fn suspend_main(mut m: emela.core.Module, handler: emela.core.FnId, h: emela.core.Local, move body: emela.core.Expr) {
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = true
+    m.define(main, [], emela.core.TypeId.INT, .With {
+        binds: [emela.core.WithBind.new(h, emela.core.build.call(handler, []))]
+        body
+    })
+}
+
+/// A handler local of the Clock effect.
+priv fn handler_local(mut m: emela.core.Module, clock: emela.core.EffectId) -> emela.core.Local {
+    m.local("h", emela.core.Type.Handler(clock))
+}
+
+/// The `InstantClock` handler, which resumes at once with `ms`.
+priv fn instant_clock(mut m: emela.core.Module, clock: emela.core.EffectId) -> emela.core.FnId {
+    let parts = declare_clock_handler(mut m, "InstantClock")
+    let body = resume_with(parts.2, emela.core.build.var(parts.1))
+    define_clock_handler(mut m, clock, "InstantClock", parts, body)
+}
+
+/// The `NeverClock` handler, which drops resume.
+priv fn never_clock(mut m: emela.core.Module, clock: emela.core.EffectId) -> emela.core.FnId {
+    let parts = declare_clock_handler(mut m, "NeverClock")
+    define_clock_handler(mut m, clock, "NeverClock", parts, emela.core.build.unit())
+}
+
+test "immediate_resume_continues_without_suspending" {
+    // A handler that resumes immediately does not suspend (spec 14.5, item 3). Suspending calls
+    // inside a 100,000-iteration self tail call loop do not grow the stack. The loop yields for
+    // fairness now and then, through the host's event loop too (spec 11.1), so it finishes after
+    // `$start` returns.
+    let m = emela.core.Module.new()
+    let clock = clock(mut m)
+    let instant = instant_clock(mut m, clock)
+
+    // suspend fn count(h, n, acc) = if n == 0 { acc } else { count(h, n - 1, acc + h.sleep(1)) }
+    let count = m.declare("count", false)
+    m.functions[count.index()].suspends = true
+    let h = m.local("h", emela.core.Type.Handler(clock))
+    let n = m.local("n", emela.core.TypeId.INT)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    m.define(count, [h, n, acc], emela.core.TypeId.INT, emela.core.build.if_(
+        emela.core.build.bin(.Eq, .Int, emela.core.build.var(n), emela.core.build.int(0)),
+        emela.core.build.var(acc),
+        emela.core.build.call_suspends(count, [
+            emela.core.build.var(h),
+            emela.codegen_js.tests.common.int_op(.Sub, emela.core.build.var(n), emela.core.build.int(1)),
+            emela.codegen_js.tests.common.int_op(.Add, emela.core.build.var(acc), call_sleep(h, clock, 1)),
+        ]),
+    ))
+    let hm = handler_local(mut m, clock)
+    suspend_main(mut m, instant, hm, emela.core.build.call_suspends(count, [emela.core.build.var(hm), emela.core.build.int(100000), emela.core.build.int(0)]))
+    provide { std.sys.Host } {
+        assert run("immediate_resume", mut m)? == "async 100000\n"
+    }
+}
+
+test "later_resume_continues_from_the_callback" {
+    // Resuming later from a callback resumes the suspended caller (spec 14.5, item 2). The same
+    // holds for a handler taken from the evidence table, and across a suspending function call.
+    let m = emela.core.Module.new()
+    let clock = clock(mut m)
+    let set_timeout = set_timeout(mut m)
+    let parts = declare_clock_handler(mut m, "JsClock")
+    let callback = m.fn_type([], emela.core.TypeId.UNIT)
+    let body = emela.core.build.call(set_timeout, [
+        emela.core.build.lambda([], callback, resume_with(parts.2, emela.core.build.var(parts.1))),
+        emela.core.build.var(parts.1),
+    ])
+    let js_clock = define_clock_handler(mut m, clock, "JsClock", parts, body)
+
+    // suspend fn wait(ev) = (use Clock).sleep(5) + (use Clock).sleep(7)
+    let wait = m.declare("wait", false)
+    m.functions[wait.index()].suspends = true
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let marks = emela.core.build.CallMarks { fails: false, suspends: true }
+    m.define(wait, [ev], emela.core.TypeId.INT, emela.codegen_js.tests.common.int_op(
+        .Add,
+        emela.core.build.call_op(.Use { ctx: emela.core.build.var(ev), effect: clock }, clock, 0, [emela.core.build.int(5)], marks),
+        emela.core.build.call_op(.Use { ctx: emela.core.build.var(ev), effect: clock }, clock, 0, [emela.core.build.int(7)], marks),
+    ))
+    let h = handler_local(mut m, clock)
+    let ctx = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let main_body = emela.core.build.let_(
+        ctx,
+        .Provide { base: .None, bindings: [(clock, emela.core.build.var(h))] },
+        emela.codegen_js.tests.common.int_op(.Mul, emela.core.build.call_suspends(wait, [emela.core.build.var(ctx)]), emela.core.build.int(2)),
+    )
+    suspend_main(mut m, js_clock, h, main_body)
+    provide { std.sys.Host } {
+        assert run("later_resume", mut m)? == "async 24\n"
+    }
+}
+
+test "resuming_twice_in_place_is_a_defect" {
+    // A second resume is a defect whose message names the handler and operation (spec 14.5).
+    let m = emela.core.Module.new()
+    let clock = clock(mut m)
+    let parts = declare_clock_handler(mut m, "TwiceClock")
+    let first = m.local("_", emela.core.TypeId.UNIT)
+    let body = emela.core.build.let_(
+        first,
+        resume_with(parts.2, emela.core.build.var(parts.1)),
+        resume_with(parts.2, emela.core.build.var(parts.1)),
+    )
+    let twice = define_clock_handler(mut m, clock, "TwiceClock", parts, body)
+    let h = handler_local(mut m, clock)
+    suspend_main(mut m, twice, h, call_sleep(h, clock, 1))
+    provide { std.sys.Host } {
+        assert run("resume_twice", mut m)? == "sync defect: resume called twice in operation `sleep` of handler `TwiceClock`\n"
+    }
+}
+
+test "resuming_twice_later_is_a_defect" {
+    // A second resume inside a callback is also a defect. The first resume runs the caller up to
+    // the next sleep, and the second throws a defect inside the host callback.
+    let m = emela.core.Module.new()
+    let clock = clock(mut m)
+    let set_timeout = set_timeout(mut m)
+    let parts = declare_clock_handler(mut m, "LateTwiceClock")
+    let first = m.local("_", emela.core.TypeId.UNIT)
+    let callback = m.fn_type([], emela.core.TypeId.UNIT)
+    let body = emela.core.build.call(set_timeout, [
+        emela.core.build.lambda([], callback, emela.core.build.let_(
+            first,
+            resume_with(parts.2, emela.core.build.var(parts.1)),
+            resume_with(parts.2, emela.core.build.var(parts.1)),
+        )),
+        emela.core.build.int(0),
+    ])
+    let late = define_clock_handler(mut m, clock, "LateTwiceClock", parts, body)
+    let h = handler_local(mut m, clock)
+    suspend_main(mut m, late, h, emela.codegen_js.tests.common.int_op(.Add, call_sleep(h, clock, 1), call_sleep(h, clock, 2)))
+    provide { std.sys.Host } {
+        assert run("resume_twice_later", mut m)? == "defect: resume called twice in operation `sleep` of handler `LateTwiceClock`\n"
+    }
+}
+
+test "dropped_resume_interrupts_main" {
+    // Dropping resume without calling it leaves main suspended (spec 14.5).
+    let m = emela.core.Module.new()
+    let clock = clock(mut m)
+    let never = never_clock(mut m, clock)
+    let h = handler_local(mut m, clock)
+    suspend_main(mut m, never, h, call_sleep(h, clock, 1))
+    provide { std.sys.Host } {
+        assert run("dropped_resume", mut m)? == "interrupted\n"
+    }
+}
+
+test "failing_operation_fails_at_the_call" {
+    // An operation implementation that fails without resuming returns the failure to the
+    // operation's caller (the call's `fails` is true).
+    let m = emela.core.Module.new()
+    let oops_id = m.add_enum(emela.core.EnumDef {
+        name: "Oops"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Oops")]
+        error: true
+        external: false
+    })
+    let oops = emela.codegen_js.tests.common.ctor_ref(oops_id, 0)
+    let clock = clock(mut m)
+    let parts = declare_clock_handler(mut m, "FailingClock")
+    let failing = define_clock_handler(mut m, clock, "FailingClock", parts, emela.core.build.fail(emela.core.build.ctor(oops, [])))
+    let h = handler_local(mut m, clock)
+    let body = emela.codegen_js.tests.common.int_op(
+        .Add,
+        emela.core.build.escape(
+            call_sleep_fails(emela.core.build.var(h), clock, 1),
+            [emela.core.build.arm(emela.core.build.p_ctor(oops, []), emela.core.build.int(40))],
+        ),
+        call_sleep_fails(emela.core.build.var(h), clock, 1),
+    )
+    suspend_main(mut m, failing, h, body)
+    provide { std.sys.Host } {
+        assert run("failing_operation", mut m)? == "sync error: Oops\n"
+    }
+}
+
+test "external_promises_are_awaited" {
+    // `@external suspend fn` awaits the Promise the host returns (spec 12.2).
+    let m = emela.core.Module.new()
+    let resolve = external(mut m, "resolve", "Promise.resolve", [emela.core.TypeId.INT], emela.core.TypeId.INT, true)
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = true
+    m.define(main, [], emela.core.TypeId.INT, emela.codegen_js.tests.common.int_op(
+        .Add,
+        emela.core.build.call_suspends(resolve, [emela.core.build.int(41)]),
+        emela.core.build.int(1),
+    ))
+    provide { std.sys.Host } {
+        assert run("external_promise", mut m)? == "async 42\n"
+    }
+}
+
+test "rejected_promises_are_defects" {
+    // A rejected Promise is a defect (spec 12.5). A reason that is not an Error shows as
+    // `uncaught exception: …`.
+    let m = emela.core.Module.new()
+    let reject = external(mut m, "reject", "Promise.reject", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT, true)
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = true
+    m.define(main, [], emela.core.TypeId.UNIT, emela.core.build.call_suspends(reject, [emela.core.build.string("boom")]))
+    provide { std.sys.Host } {
+        assert run("rejected_promise", mut m)? == "async defect: uncaught exception: boom\n"
+    }
+}
+
+test "suspending_function_values" {
+    // A function value called by a suspending call may or may not suspend. A suspending operation
+    // implementation (a generator) may await a Promise before resuming.
+    let m = emela.core.Module.new()
+    let clock = clock(mut m)
+    let resolve = external(mut m, "resolve", "Promise.resolve", [emela.core.TypeId.INT], emela.core.TypeId.INT, true)
+    // suspend fn sleep(ms, resume) { resume(resolve(ms) * 10) }
+    let awaiting = m.declare("AwaitingClock", false)
+    let ms = m.local("ms", emela.core.TypeId.INT)
+    let resume = m.local("resume", resume_ty())
+    let op_ty = sleep_ty(mut m, true)
+    m.define(awaiting, [], emela.core.Type.Handler(clock), emela.core.Expr.Handler {
+        name: "AwaitingClock"
+        effect: clock
+        ops: [emela.core.build.suspend_lambda([ms, resume], op_ty, resume_with(
+            resume,
+            emela.codegen_js.tests.common.int_op(.Mul, emela.core.build.call_suspends(resolve, [emela.core.build.var(ms)]), emela.core.build.int(10)),
+        ))]
+    })
+
+    // suspend fn apply(f) = f()
+    let apply = m.declare("apply", false)
+    m.functions[apply.index()].suspends = true
+    let f = m.local("f", fn_ty([], emela.core.TypeId.INT, true))
+    m.define(apply, [f], emela.core.TypeId.INT, emela.core.build.call_value_suspends(emela.core.build.var(f), []))
+
+    let h = handler_local(mut m, clock)
+    let suspending = m.intern(fn_ty([], emela.core.TypeId.INT, true))
+    let immediate = m.intern(fn_ty([], emela.core.TypeId.INT, false))
+    let body = emela.codegen_js.tests.common.int_op(
+        .Add,
+        emela.core.build.call_suspends(apply, [emela.core.build.suspend_lambda([], suspending, call_sleep(h, clock, 4))]),
+        emela.core.build.call_suspends(apply, [emela.core.build.lambda([], immediate, emela.core.build.int(2))]),
+    )
+    suspend_main(mut m, awaiting, h, body)
+    provide { std.sys.Host } {
+        assert run("function_values", mut m)? == "async 42\n"
+    }
+}
+
+test "functions_without_the_mark_are_unchanged" {
+    // Unmarked functions are not generators, and `$start` is not exported.
+    let m = emela.core.Module.new()
+    let main = m.declare("main", true)
+    m.define(main, [], emela.core.TypeId.INT, emela.core.build.int(1))
+    emela.codegen_js.tests.common.assert_well_typed(m)
+    let js = emela.codegen_js.emit_module(m, emela.codegen_js.Options { runtime: .Import(.None) })
+    assert js.contains("function main() {")
+    assert js.contains("export { main };")
+    assert !js.contains("$$start")
+}
+
+test "immediate_contexts_run_suspending_calls_in_place" {
+    // Suspending calls can appear in a non-suspending function (R is Immediate) inside a `with`
+    // of an immediately resuming handler (spec 8.7). They run to completion on the spot; without
+    // a resume, the result is interrupted.
+    let m = emela.core.Module.new()
+    let clock_effect = clock(mut m)
+    let instant = instant_clock(mut m, clock_effect)
+    // suspend fn twice(h) = h.sleep(20) + h.sleep(1)
+    let twice = m.declare("twice", false)
+    m.functions[twice.index()].suspends = true
+    let h = handler_local(mut m, clock_effect)
+    m.define(twice, [h], emela.core.TypeId.INT, emela.codegen_js.tests.common.int_op(.Add, call_sleep(h, clock_effect, 20), call_sleep(h, clock_effect, 1)))
+    let h2 = handler_local(mut m, clock_effect)
+    let main = m.declare("main", true)
+    m.define(main, [], emela.core.TypeId.INT, .With {
+        binds: [emela.core.WithBind.new(h2, emela.core.build.call(instant, []))]
+        body: emela.codegen_js.tests.common.int_op(
+            .Add,
+            emela.core.build.call_suspends(twice, [emela.core.build.var(h2)]),
+            call_sleep(h2, clock_effect, 21),
+        )
+    })
+    provide { std.sys.Host } {
+        assert run("sync_in_place", mut m)? == "42\n"
+    }
+
+    let m2 = emela.core.Module.new()
+    let clock_effect2 = clock(mut m2)
+    let never = never_clock(mut m2, clock_effect2)
+    let h3 = handler_local(mut m2, clock_effect2)
+    let main2 = m2.declare("main", true)
+    m2.define(main2, [], emela.core.TypeId.INT, .With {
+        binds: [emela.core.WithBind.new(h3, emela.core.build.call(never, []))]
+        body: call_sleep(h3, clock_effect2, 1)
+    })
+    provide { std.sys.Host } {
+        assert run("sync_dropped", mut m2)? == "interrupted\n"
+    }
+}

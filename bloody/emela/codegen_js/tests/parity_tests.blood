@@ -1,0 +1,772 @@
+/// Parity tests: not ports of Rust tests. Each builds a Core IR module by hand that exercises a
+/// part of the backend the ported tests touch lightly (effects and externals, fibers, errors,
+/// asserts, builtins and operators, names and exports), emits it, and compares the JS byte for
+/// byte with what the Rust backend emits for the same module. The expected files in `testdata/`
+/// are written by `tools/gen_parity.rs`, which builds the same modules through `emela_core::build`.
+///
+/// The JS names of locals carry their numbers, so every local is allocated in its own `let`, in
+/// the order of the Rust builder.
+namespace emela.codegen_js.tests.parity
+
+/// Compares `actual` with `testdata/<name>.js` byte for byte. On a mismatch, writes the actual
+/// output to `target/parity/<name>.js` and fails with the first differing line.
+priv fn check(name: str, actual: str) needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let want = std.sys.Fs.read_text("emela/codegen_js/testdata/$name.js")?
+    if want == actual {
+        assert true
+        return
+    }
+    std.sys.Fs.make_dir_all("target/parity")?
+    std.sys.write_text("target/parity/$name.js", actual)?
+    let line = match snapshot.first_mismatch(want, actual) {
+        .Some(mm) => "line ${mm.line}\n  want: ${mm.want}\n  got:  ${mm.got}"
+        .None => "no line differs"
+    }
+    std.r#test.fail_msg("$name.js differs (full output in target/parity/$name.js): $line")
+}
+
+priv fn import() -> emela.codegen_js.Options {
+    emela.codegen_js.Options { runtime: .Import(.None) }
+}
+
+priv fn int(n: i32) -> emela.core.Expr { emela.core.build.int(n) }
+
+priv fn var(l: emela.core.Local) -> emela.core.Expr { emela.core.build.var(l) }
+
+priv fn string(s: str) -> emela.core.Expr { emela.core.build.string(s) }
+
+priv fn call(f: emela.core.FnId, move args: Vec<emela.core.Expr>) -> emela.core.Expr { emela.core.build.call(f, args) }
+
+priv fn bin(op: emela.core.BinOp, ty: emela.core.OpTy, move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(op, ty, a, b)
+}
+
+priv fn add(move a: emela.core.Expr, move b: emela.core.Expr) -> emela.core.Expr { bin(.Add, .Int, a, b) }
+
+priv fn let_(l: emela.core.Local, move value: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.let_(l, value, body)
+}
+
+priv fn op_call(move h: emela.core.Expr, effect: emela.core.EffectId, op: u64, move args: Vec<emela.core.Expr>, fails: bool, suspends: bool) -> emela.core.Expr {
+    emela.core.build.call_op(h, effect, op, args, emela.core.build.CallMarks { fails, suspends })
+}
+
+priv fn use_(l: emela.core.Local, effect: emela.core.EffectId) -> emela.core.Expr {
+    emela.core.Expr.Use { ctx: var(l), effect }
+}
+
+priv fn fiber(op: emela.core.FiberOp, move args: Vec<emela.core.Expr>) -> emela.core.Expr { emela.core.build.fiber(op, args) }
+
+priv fn ext(mut m: emela.core.Module, name: str, move host: emela.core.HostRef, params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, suspends: bool) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    let ps: Vec<emela.core.Local> = []
+    for t in params {
+        let l = m.local("x", t)
+        ps.push(l)
+    }
+    m.define_external(f, ps, ret, emela.core.External { bindings: [emela.core.ExternalBinding { target: "js", host }] })
+    m.functions[f.index()].suspends = suspends
+    f
+}
+
+priv fn fn_type(move params: Vec<emela.core.TypeId>, ret: emela.core.TypeId, fails: bool, suspends: bool) -> emela.core.FnType {
+    emela.core.FnType { params, ret, fails, suspends, ev: false, uses: false, sets: .None }
+}
+
+priv fn host_export(interface: Option<str>, name: str) -> emela.core.HostExport {
+    emela.core.HostExport { target: "js", interface: interface.clone(), name: name.clone() }
+}
+
+/// Effects, handlers, evidence, `with` with releases, external functions of every kind and host
+/// exports.
+priv fn effects() -> str {
+    let m = emela.core.Module.new()
+    let oops_id = m.add_enum(emela.core.EnumDef { name: "Oops", params: 0, variants: [emela.core.VariantDef.unit("Oops")], error: true, external: false })
+    let oops = emela.core.CtorRef { enum_id: oops_id, variant: 0 }
+    let console = m.add_effect(emela.core.EffectDef.new("Console", [
+        emela.core.OpDef.new("print_line", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT),
+        emela.core.OpDef.new("__proto__", [emela.core.TypeId.INT], emela.core.TypeId.INT).failing(),
+    ]))
+    let state = m.add_effect(emela.core.EffectDef {
+        name: "State.State[Int]"
+        decl: "State.State"
+        args: [emela.core.TypeId.INT]
+        ops: [emela.core.OpDef.new("get", [], emela.core.TypeId.INT), emela.core.OpDef.suspend_op("put", [emela.core.TypeId.INT], emela.core.TypeId.UNIT)]
+        label_of: .None
+        display: .None
+    })
+    let audit = m.add_effect(emela.core.EffectDef {
+        name: "Audit"
+        decl: "Audit"
+        args: []
+        ops: [
+            emela.core.OpDef.new("print_line", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT),
+            emela.core.OpDef.new("__proto__", [emela.core.TypeId.INT], emela.core.TypeId.INT).failing(),
+        ]
+        label_of: .Some(console)
+        display: .None
+    })
+
+    // External functions.
+    let log = ext(mut m, "log", .Global("console.log"), [emela.core.TypeId.STRING], emela.core.TypeId.UNIT, false)
+    let odd = ext(mut m, "odd", .Global("globalThis.my-lib.run"), [emela.core.TypeId.INT], emela.core.TypeId.INT, false)
+    let named = ext(mut m, "read", .Import { module: .Named("node:fs"), name: "readFileSync" }, [emela.core.TypeId.STRING], emela.core.TypeId.STRING, false)
+    let _ = ext(mut m, "read2", .Import { module: .Named("node:fs"), name: "readFileSync" }, [emela.core.TypeId.STRING], emela.core.TypeId.STRING, false)
+    let file = ext(mut m, "ffi", .Import { module: .File("/tmp/dir with space/ffi ü.mjs"), name: "my-name" }, [], emela.core.TypeId.INT, false)
+    let bundled = ext(mut m, "now", .Import { module: .Bundled("std/clock.mjs"), name: "now" }, [], emela.core.TypeId.UINT64, false)
+    let _ = ext(mut m, "bytes", .Global("makeBytes"), [emela.core.TypeId.UINT8, emela.core.TypeId.UINT], emela.core.TypeId.BYTES, false)
+    let arr_u8 = m.intern(emela.core.Type.Array(emela.core.TypeId.UINT8))
+    let arr_arr = m.intern(emela.core.Type.Array(arr_u8))
+    let arrays = ext(mut m, "arrays", .Global("arrays"), [arr_arr], arr_arr, false)
+    let cb_ty = m.intern(emela.core.Type.Fn(fn_type([emela.core.TypeId.STRING, emela.core.TypeId.UINT], emela.core.TypeId.UINT8, false, false)))
+    let cb_outer = m.intern(emela.core.Type.Fn(fn_type([cb_ty], emela.core.TypeId.STRING, false, false)))
+    let callbacks = ext(mut m, "callbacks", .Global("callbacks"), [cb_ty, cb_outer], cb_ty, false)
+    let fetch_text = ext(mut m, "fetch_text", .Global("fetchText"), [emela.core.TypeId.STRING], emela.core.TypeId.STRING, true)
+    let sleep_host = ext(mut m, "sleep_host", .Global("sleep"), [emela.core.TypeId.INT], emela.core.TypeId.UNIT, true)
+    let wasm_only = m.declare("wasm_only", false)
+    let wo_x = m.local("x", emela.core.TypeId.INT)
+    m.define_external(wasm_only, [wo_x], emela.core.TypeId.INT, emela.core.External { bindings: [emela.core.ExternalBinding { target: "wasm", host: .Global("f") }] })
+
+    // handler Doubler: Console and a State handler.
+    let doubler = m.declare("Doubler", false)
+    let text = m.local("text", emela.core.TypeId.STRING)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let print_ty = m.fn_type([emela.core.TypeId.STRING], emela.core.TypeId.UNIT)
+    let proto_ty = m.func(fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT, true, false))
+    let handler = emela.core.Expr.Handler {
+        name: "Doubler"
+        effect: console
+        ops: [
+            emela.core.build.lambda([text], print_ty, call(log, [var(text)])),
+            emela.core.build.lambda([n], proto_ty, emela.core.build.if_(
+                bin(.Gt, .Int, var(n), int(0)),
+                bin(.Mul, .Int, var(n), int(2)),
+                emela.core.build.fail(emela.core.build.ctor(oops, [])),
+            )),
+        ]
+    }
+    m.define(doubler, [], emela.core.Type.Handler(console), handler)
+
+    let cell = m.declare("Cell", false)
+    let v = m.local("v", emela.core.TypeId.INT)
+    let resume_fn = m.func(fn_type([emela.core.TypeId.UNIT], emela.core.TypeId.UNIT, false, false))
+    let resume = m.local("resume", resume_fn)
+    let get_ty = m.fn_type([], emela.core.TypeId.INT)
+    let resume_ty = m.fn_type([emela.core.TypeId.UNIT], emela.core.TypeId.UNIT)
+    let put_ty = m.fn_type([emela.core.TypeId.INT, resume_ty], emela.core.TypeId.UNIT)
+    let cell_handler = emela.core.Expr.Handler {
+        name: "Cell"
+        effect: state
+        ops: [
+            emela.core.build.lambda([], get_ty, int(7)),
+            emela.core.build.lambda([v, resume], put_ty, emela.core.build.call_value(var(resume), [emela.core.build.unit()])),
+        ]
+    }
+    m.define(cell, [], emela.core.Type.Handler(state), cell_handler)
+
+    // fn greet(ev) = (use Console).print_line("hi"); (use Audit).__proto__(1) + (use State).get()
+    let greet = m.declare("greet", false)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let u1 = m.local("u", emela.core.TypeId.UNIT)
+    m.define(greet, [ev], emela.core.TypeId.INT, let_(
+        u1,
+        op_call(use_(ev, console), console, 0, [string("hi")], false, false),
+        add(op_call(use_(ev, audit), audit, 1, [int(1)], true, false), op_call(use_(ev, state), state, 0, [], false, false)),
+    ))
+
+    // export suspend fn main() = with h = Doubler, s = Cell, ev = {..}, r = Doubler (release
+    // that suspends), c = cleanup { ... }
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = true
+    let h = m.local("h", emela.core.Type.Handler(console))
+    let s = m.local("s", emela.core.Type.Handler(state))
+    let ctx = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let ctx2 = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let r = m.local("r", emela.core.Type.Handler(console))
+    let c = m.local("c", emela.core.TypeId.UNIT)
+    let u2 = m.local("u", emela.core.TypeId.UNIT)
+    let u3 = m.local("u", emela.core.TypeId.UNIT)
+    let body = let_(
+        u2,
+        op_call(var(s), state, 1, [int(3)], false, true),
+        let_(
+            u3,
+            emela.core.build.call_suspends(sleep_host, [int(5)]),
+            add(
+                emela.core.build.call_fails(greet, [var(ctx2)]),
+                add(
+                    call(odd, [call(file, [])]),
+                    emela.core.build.builtin(.StringLength, [emela.core.build.call_suspends(fetch_text, [call(named, [string("a")])])]),
+                ),
+            ),
+        ),
+    )
+    m.define(main, [], emela.core.TypeId.INT, .With {
+        binds: [
+            emela.core.WithBind.new(h, call(doubler, [])),
+            emela.core.WithBind.new(s, call(cell, [])),
+            emela.core.WithBind.new(ctx, .Provide { base: .None, bindings: [(console, var(h)), (audit, var(h))] }),
+            emela.core.WithBind.new(ctx2, .Provide { base: .Some(var(ctx)), bindings: [(state, var(s))] }),
+            emela.core.WithBind.managed(r, call(doubler, []), "Doubler", emela.core.build.call_suspends(sleep_host, [int(1)])),
+            emela.core.WithBind.cleanup(c, emela.core.build.unit(), "Pool", call(log, [string("bye")])),
+        ]
+        body
+    })
+
+    // Host exports.
+    let run = m.declare("run", true)
+    let a = m.local("a", emela.core.TypeId.BYTES)
+    let b = m.local("b", emela.core.TypeId.UINT)
+    m.define(run, [a, b], arr_u8, call(arrays, [emela.core.build.list(emela.core.TypeId.INT, [])]))
+    m.functions[run.index()].host_exports = [
+        host_export(.None, "run"),
+        host_export(.None, "my-run"),
+        host_export(.None, "default"),
+        emela.core.HostExport { target: "wasm", interface: .None, name: "run" },
+    ]
+    let fetch = m.declare("fetch", true)
+    m.functions[fetch.index()].suspends = true
+    let req = m.local("req", emela.core.TypeId.STRING)
+    m.define(fetch, [req], emela.core.TypeId.STRING, emela.core.build.call_suspends(fetch_text, [var(req)]))
+    m.functions[fetch.index()].host_exports = [host_export(.Some("default"), "fetch")]
+    let handle = m.declare("handle", true)
+    let cb = m.local("cb", cb_ty)
+    m.define(handle, [cb], cb_ty, call(callbacks, [var(cb), emela.core.build.lambda([], cb_outer, string("x"))]))
+    m.functions[handle.index()].host_exports = [host_export(.Some("default"), "handle-it")]
+    let ticks = m.declare("ticks", true)
+    m.functions[ticks.index()].suspends = true
+    let tn = m.local("n", emela.core.TypeId.UINT64)
+    m.define(ticks, [tn], emela.core.TypeId.UINT64, call(bundled, []))
+    m.functions[ticks.index()].host_exports = [host_export(.None, "ticks")]
+    m.http_service = true
+    emela.codegen_js.emit_module(m, import())
+}
+
+/// Every fiber operation, suspending calls in and out of generators, and Exit and CauseKind.
+priv fn fibers() -> str {
+    let m = emela.core.Module.new()
+    let a = m.type_param(0)
+    let cause = m.add_enum(emela.core.EnumDef { name: "Cause", params: 1, variants: [], error: false, external: true })
+    let cause_a = m.enum_type(cause, [a])
+    let exit = m.add_enum(emela.core.EnumDef {
+        name: "Exit"
+        params: 1
+        variants: [emela.core.VariantDef.positional("Success", [a]), emela.core.VariantDef.positional("Failure", [cause_a])]
+        error: false
+        external: false
+    })
+    let kind = m.add_enum(emela.core.EnumDef {
+        name: "CauseKind"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Fail"), emela.core.VariantDef.unit("Die")]
+        error: false
+        external: false
+    })
+    let _ = m.option_enum()
+    let clock = m.add_effect(emela.core.EffectDef.new("Clock", [
+        emela.core.OpDef.suspend_op("sleep", [emela.core.TypeId.INT], emela.core.TypeId.INT),
+        emela.core.OpDef.new("now", [], emela.core.TypeId.INT),
+    ]))
+    let _ = m.add_effect(emela.core.EffectDef { display: .Some("<deferred>"), ..emela.core.EffectDef.new("Deferred", []) })
+
+    // suspend fn tick(n) = n
+    let tick = m.declare("tick", false)
+    m.functions[tick.index()].suspends = true
+    let tn = m.local("n", emela.core.TypeId.INT)
+    m.define(tick, [tn], emela.core.TypeId.INT, var(tn))
+
+    // fn sync_user(h, f) = tick(1) + h.sleep(2) + h.now() + f(3), run in place
+    let sync_user = m.declare("sync_user", false)
+    let sh = m.local("h", emela.core.Type.Handler(clock))
+    let sf_ty = m.func(fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT, false, true))
+    let sf = m.local("f", sf_ty)
+    let sd = m.local("d", emela.core.TypeId.ANY)
+    let sv = m.local("v", emela.core.TypeId.INT)
+    m.define(sync_user, [sh, sf, sd], emela.core.TypeId.INT, let_(
+        sv,
+        fiber(.DeferredAwait, [var(sd)]),
+        add(
+            add(emela.core.build.call_suspends(tick, [int(1)]), op_call(var(sh), clock, 0, [int(2)], false, true)),
+            add(
+                op_call(var(sh), clock, 1, [], false, true),
+                add(emela.core.build.call_value_suspends(var(sf), [int(3)]), fiber(.Attempt { exit, suspends: true }, [var(sf)])),
+            ),
+        ),
+    ))
+
+    let main = m.declare("main", true)
+    m.functions[main.index()].suspends = true
+    let s = m.local("s", emela.core.TypeId.FIBER_SCOPE)
+    let bg = m.local("bg", emela.core.TypeId.FIBER_SCOPE)
+    let t = m.local("t", emela.core.TypeId.ANY)
+    let d = m.local("d", emela.core.TypeId.ANY)
+    let sem = m.local("sem", emela.core.TypeId.ANY)
+    let q = m.local("q", emela.core.TypeId.ANY)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ex = m.local("ex", emela.core.TypeId.ANY)
+    let c = m.local("c", emela.core.TypeId.ANY)
+    let u = m.local("u", emela.core.TypeId.UNIT)
+    let body_ty = m.func(fn_type([emela.core.TypeId.FIBER_SCOPE], emela.core.TypeId.INT, true, true))
+    let task_ty = m.func(fn_type([], emela.core.TypeId.INT, false, true))
+    let thunk_ty = m.func(fn_type([], emela.core.TypeId.INT, false, false))
+    let discards: Vec<emela.core.Local> = []
+    for _ in 0..10 {
+        let l = m.local("_", emela.core.TypeId.ANY)
+        discards.push(l)
+    }
+    let body = add(fiber(.Join, [var(t)]), add(fiber(.Available, [var(sem)]), fiber(.Size, [var(q)])))
+    body = let_(discards[9], fiber(.Close, [var(q)]), body)
+    body = let_(discards[8], fiber(.QueuePoll, [var(q)]), body)
+    body = let_(discards[7], fiber(.TryOffer, [var(q), int(6)]), body)
+    body = let_(discards[6], fiber(.Take, [var(q)]), body)
+    body = let_(discards[5], fiber(.Offer, [var(q), int(5)]), body)
+    body = let_(discards[4], fiber(.Release, [var(sem), int(1)]), body)
+    body = let_(discards[3], fiber(.TryAcquire, [var(sem), int(1)]), body)
+    body = let_(discards[2], fiber(.Poll, [var(d)]), body)
+    body = let_(discards[1], fiber(.DeferredAwait, [var(d)]), body)
+    body = let_(discards[0], fiber(.Complete, [var(d), int(1)]), body)
+    body = let_(u, fiber(.Acquire, [var(sem), int(1)]), body)
+    body = let_(q, fiber(.Queue, [int(4)]), body)
+    body = let_(sem, fiber(.Semaphore, [int(2)]), body)
+    body = let_(d, fiber(.Deferred, []), body)
+    body = let_(t, fiber(.Fork, [var(s), emela.core.build.suspend_lambda([], task_ty, emela.core.build.call_suspends(tick, [int(1)]))]), body)
+    let group = fiber(.Scope { fails: true, background: false }, [emela.core.build.suspend_lambda([s], body_ty, body)])
+    let bg_body = fiber(.Scope { fails: false, background: true }, [emela.core.build.suspend_lambda([bg], body_ty, int(0))])
+    let attempt_now = fiber(.Attempt { exit, suspends: false }, [emela.core.build.lambda([], thunk_ty, int(1))])
+    let attempt_later = fiber(.Attempt { exit, suspends: true }, [emela.core.build.suspend_lambda([], task_ty, emela.core.build.call_suspends(tick, [int(2)]))])
+    let causes = let_(c, fiber(.CauseToString, [var(ex)]), add(fiber(.CauseKind { kind }, [var(ex)]), fiber(.CauseRaise { fails: true }, [var(ex)])))
+    m.define(main, [], emela.core.TypeId.INT, let_(x, add(group, bg_body), let_(ex, attempt_now, add(attempt_later, causes))))
+    emela.codegen_js.emit_module(m, import())
+}
+
+/// Escapes with wildcards, guards, repeated errors and failures in arms and lambdas; errors shown
+/// by an impl, by structure and by name.
+priv fn errors() -> str {
+    let m = emela.core.Module.new()
+    let not_found = m.add_enum(emela.core.EnumDef {
+        name: "NotFound"
+        params: 0
+        variants: [emela.core.VariantDef.named("NotFound", [("id", emela.core.TypeId.INT), ("__proto__", emela.core.TypeId.STRING)])]
+        error: true
+        external: false
+    })
+    let denied = m.add_enum(emela.core.EnumDef { name: "Auth.Denied", params: 0, variants: [emela.core.VariantDef.unit("Denied")], error: true, external: false })
+    let timeout = m.add_enum(emela.core.EnumDef {
+        name: "Timeout"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Timeout", [emela.core.TypeId.INT])]
+        error: true
+        external: false
+    })
+    let nf = emela.core.CtorRef { enum_id: not_found, variant: 0 }
+    let dn = emela.core.CtorRef { enum_id: denied, variant: 0 }
+    let to = emela.core.CtorRef { enum_id: timeout, variant: 0 }
+    let show_timeout = m.declare("show_timeout", false)
+    let st = m.local("t", emela.core.Type.Enum(timeout, []))
+    m.define(show_timeout, [st], emela.core.TypeId.STRING, string("timed out"))
+    m.error_display.insert(not_found, .Structure)
+    m.error_display.insert(timeout, .Impl(show_timeout))
+
+    // fn find(id) = if id > 0 then id else if id == 0 then fail NotFound(id, "x") else fail Denied
+    let find = m.declare("find", false)
+    m.functions[find.index()].fails = true
+    let id = m.local("id", emela.core.TypeId.INT)
+    m.define(find, [id], emela.core.TypeId.INT, emela.core.build.if_(
+        bin(.Gt, .Int, var(id), int(0)),
+        var(id),
+        emela.core.build.if_(
+            bin(.Eq, .Int, var(id), int(0)),
+            emela.core.build.fail(emela.core.build.ctor(nf, [var(id), string("x")])),
+            emela.core.build.if_(
+                bin(.Lt, .Int, var(id), int(-10)),
+                emela.core.build.fail(emela.core.build.ctor(to, [var(id)])),
+                emela.core.build.fail(emela.core.build.ctor(dn, [])),
+            ),
+        ),
+    ))
+
+    let main = m.declare("main", true)
+    let i1 = m.local("id", emela.core.TypeId.INT)
+    let i2 = m.local("id", emela.core.TypeId.INT)
+    let k = m.local("k", emela.core.TypeId.STRING)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let f_ty = m.func(fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT, true, false))
+    let inner = emela.core.build.escape(
+        add(emela.core.build.call_fails(find, [int(1)]), emela.core.build.call_fails(find, [int(2)])),
+        [
+            emela.core.build.arm_if(emela.core.build.p_ctor(nf, [.Bind(i1), .Wild]), bin(.Gt, .Int, var(i1), int(3)), var(i1)),
+            emela.core.build.arm(emela.core.build.p_ctor(nf, [.Lit(.Int(0)), .Bind(k)]), emela.core.build.builtin(.StringLength, [var(k)])),
+            emela.core.build.arm(emela.core.build.p_ctor(nf, [.Wild, .Wild]), int(5)),
+            emela.core.build.arm(emela.core.build.p_ctor(nf, [.Bind(i2), .Wild]), var(i2)),
+            emela.core.build.arm(emela.core.build.p_ctor(dn, []), emela.core.build.fail(emela.core.build.ctor(to, [int(9)]))),
+        ],
+    )
+    let lam = emela.core.build.lambda([y], f_ty, emela.core.build.escape(
+        emela.core.build.call_fails(find, [var(y)]),
+        [emela.core.build.arm(.Wild, int(0))],
+    ))
+    let outer = emela.core.build.escape(
+        let_(n, inner, add(var(n), emela.core.build.call_value_fails(lam, [int(4)]))),
+        [emela.core.build.arm(emela.core.build.p_ctor(to, [.Wild]), int(-1))],
+    )
+    m.define(main, [], emela.core.TypeId.INT, emela.core.build.if_(emela.core.build.bool(true), emela.core.build.call_fails(find, [outer]), int(0)))
+    emela.codegen_js.emit_module(m, import())
+}
+
+priv fn at(s: str) -> Option<str> { .Some("main.emel:$s") }
+
+/// Asserts of every form with locations, and the show functions of the types they show.
+priv fn asserts() -> str {
+    let m = emela.core.Module.new()
+    let pair = m.add_enum(emela.core.EnumDef {
+        name: "Pair"
+        params: 2
+        variants: [emela.core.VariantDef.named("Pair", [("first", emela.core.TypeId.ANY), ("second", emela.core.TypeId.ANY)])]
+        error: false
+        external: false
+    })
+    let p0 = m.type_param(0)
+    let p1 = m.type_param(1)
+    m.enums[pair.index()].variants[0].tys = [p0, p1]
+    let shape = m.add_enum(emela.core.EnumDef {
+        name: "Shape"
+        params: 0
+        variants: [
+            emela.core.VariantDef.positional("Circle", [emela.core.TypeId.FLOAT]),
+            emela.core.VariantDef.named("Rect", [("w", emela.core.TypeId.FLOAT), ("h", emela.core.TypeId.FLOAT)]),
+            emela.core.VariantDef.unit("Empty"),
+        ]
+        error: false
+        external: false
+    })
+    let sem = m.add_enum(emela.core.EnumDef { name: "Std.Semaphore.Semaphore", params: 0, variants: [], error: false, external: true })
+    let opt = m.option_enum()
+    let some = m.some_ctor()
+    let opt_int = m.enum_type(opt, [emela.core.TypeId.INT])
+    let shape_ty = m.enum_type(shape, [])
+    let list_shape = m.list(shape_ty)
+    let arr_str = m.intern(emela.core.Type.Array(emela.core.TypeId.STRING))
+    let tuple = m.tuple([emela.core.TypeId.INT64, emela.core.TypeId.UINT8, emela.core.TypeId.BYTES])
+    let pair_ty = m.enum_type(pair, [opt_int, list_shape])
+    let sem_ty = m.enum_type(sem, [])
+    let deferred = m.add_effect(emela.core.EffectDef { display: .Some("<deferred>"), ..emela.core.EffectDef.new("Deferred", []) })
+    let handler_ty = m.handler(deferred)
+    let fn_t = m.fn_type([], emela.core.TypeId.INT)
+    let set_ty = m.intern(emela.core.Type.Set(emela.core.SetSummary.empty()))
+    let pair_set = m.enum_type(pair, [set_ty, emela.core.TypeId.UNIT])
+
+    let main = m.declare("main", true)
+    let a = m.local("a", pair_ty)
+    let b = m.local("b", pair_ty)
+    let h = m.local("h", handler_ty)
+    let sm = m.local("sem", sem_ty)
+    let ps = m.local("ps", pair_set)
+    let units: Vec<emela.core.Local> = []
+    for _ in 0..12 {
+        let l = m.local("u", emela.core.TypeId.UNIT)
+        units.push(l)
+    }
+    let pv = emela.core.build.ctor_ty(emela.core.CtorRef { enum_id: pair, variant: 0 }, [opt_int, list_shape], [
+        emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [int(1)]),
+        emela.core.build.list(shape_ty, [
+            emela.core.build.ctor(emela.core.CtorRef { enum_id: shape, variant: 0 }, [emela.core.build.float(1.5)]),
+            emela.core.build.ctor(emela.core.CtorRef { enum_id: shape, variant: 2 }, []),
+        ]),
+    ])
+    let asserts: Vec<emela.core.Expr> = [
+        emela.core.Assert.at(emela.core.Assert.compare(.Eq, .Int, emela.core.TypeId.INT, int(1), int(2), "1 == 2"), at("1:1")),
+        emela.core.Assert.at(emela.core.Assert.compare(.Ne, .Int64, emela.core.TypeId.INT64, emela.core.build.int64(-3), emela.core.build.int64(4), "a != b"), at("2:1")),
+        emela.core.Assert.compare(.Lt, .UInt8, emela.core.TypeId.UINT8, emela.core.build.uint8(1), emela.core.build.uint8(255), ""),
+        emela.core.Assert.compare(.Le, .UInt, emela.core.TypeId.UINT, emela.core.build.uint(1), emela.core.build.uint(4294967295), "u <= v"),
+        emela.core.Assert.compare(.Gt, .UInt64, emela.core.TypeId.UINT64, emela.core.build.uint64(18446744073709551615), emela.core.build.uint64(0), "big"),
+        emela.core.Assert.compare(.Ge, .Float, emela.core.TypeId.FLOAT, emela.core.build.float(0.1), emela.core.build.float(-0.0), "floats"),
+        emela.core.Assert.compare(.Eq, .Structural, tuple, .Tuple([
+            emela.core.build.int64(1),
+            emela.core.build.uint8(2),
+            emela.core.build.builtin(.BytesFromList, [emela.core.build.list(emela.core.TypeId.UINT8, [])]),
+        ]), var(a), "tuples"),
+        emela.core.Assert.at(emela.core.Assert.compare(.Eq, .Structural, pair_ty, var(a), pv, "a == pair"), at("8:3")),
+        emela.core.Assert.at(emela.core.Assert.shown(call(main, []), .Lt, arr_str, (b, var(a)), (h, var(a)), "a < b"), at("9:2")),
+        emela.core.Assert.at(emela.core.Assert.bool(emela.core.build.bool(false), "flag"), at("10:5")),
+        emela.core.Assert.bool(emela.core.build.builtin_ty(.Dbg, [handler_ty], [var(h)]), ""),
+        emela.core.Assert.compare(.Eq, .Structural, pair_set, var(ps), var(ps), "sets"),
+    ]
+    let body = emela.core.build.builtin_ty(.Inspect, [fn_t], [emela.core.build.builtin_ty(.Dbg, [sem_ty], [var(sm)])])
+    let i = asserts.len()
+    while (try asserts.pop()).ok() is .Some(x) {
+        i -= 1
+        body = let_(units[i], x, body)
+    }
+    m.define(main, [], emela.core.TypeId.STRING, body)
+    emela.codegen_js.emit_module(m, import())
+}
+
+/// Every builtin, operators on every type, literals, string escapes, patterns, loops and the
+/// array a loop owns.
+priv fn builtins() -> str {
+    let m = emela.core.Module.new()
+    let _ = m.option_enum()
+    let all = emela.core.Builtin.all()
+    let internal: Vec<emela.core.Builtin> = [.CellNew, .CellGet, .CellSet, .ShowString, .DebugPrint, .AssertFail, .ArrayGetOr, .ArrayLoadUnchecked, .ArrayMapRange]
+    for op in internal {
+        all.push(op)
+    }
+    let calls_fn = m.declare("calls", false)
+    let parts: Vec<emela.core.Expr> = []
+    for op in all {
+        if op == .ShowNested {
+            continue
+        }
+        let info = op.info()
+        let args: Vec<emela.core.Expr> = []
+        for i in 0..info.params.len() {
+            args.push(int(i.to_i32()))
+        }
+        let ty_args: Vec<emela.core.TypeId> = []
+        for _ in 0..info.ty_params.to_u64() {
+            ty_args.push(emela.core.TypeId.STRING)
+        }
+        parts.push(.Builtin { op, ty_args, args })
+    }
+    m.define(calls_fn, [], emela.core.TypeId.UNIT, .Tuple(parts))
+
+    // Operators.
+    let ops_fn = m.declare("ops", false)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let es: Vec<emela.core.Expr> = []
+    let arith_cmp: Vec<emela.core.BinOp> = [.Add, .Sub, .Mul, .Div, .Rem, .Eq, .Ne, .Lt, .Le, .Gt, .Ge]
+    let cmps: Vec<emela.core.BinOp> = [.Eq, .Ne, .Lt, .Le, .Gt, .Ge]
+    let tys: Vec<emela.core.OpTy> = [.Int, .Int64, .UInt8, .UInt, .UInt64, .Float]
+    for ty in tys {
+        for op in arith_cmp {
+            es.push(bin(op, ty, var(x), var(y)))
+        }
+    }
+    for op in cmps {
+        es.push(bin(op, .String, var(x), var(y)))
+        es.push(bin(op, .Bool, var(x), var(y)))
+    }
+    es.push(bin(.Eq, .Structural, var(x), var(y)))
+    es.push(bin(.Ne, .Structural, var(x), var(y)))
+    es.push(bin(.And, .Bool, var(x), var(y)))
+    es.push(bin(.Or, .Bool, var(x), var(y)))
+    es.push(emela.core.build.unary(.Neg, .Int, var(x)))
+    es.push(emela.core.build.unary(.Neg, .Int64, var(x)))
+    es.push(emela.core.build.unary(.Neg, .Float, var(x)))
+    es.push(emela.core.build.unary(.Not, .Bool, var(x)))
+    let lits: Vec<emela.core.Expr> = [
+        int(0), int(-5), int(2147483647), int(std.i32.MIN), emela.core.build.int64(std.i64.MIN), emela.core.build.int64(42),
+        emela.core.build.uint8(255), emela.core.build.uint(4294967295), emela.core.build.uint64(18446744073709551615),
+        emela.core.build.float(0.0), emela.core.build.float(-0.0), emela.core.build.float(1.0), emela.core.build.float(0.1),
+        emela.core.build.float(-2.5), emela.core.build.float(1e16), emela.core.build.float(1.5e-7), emela.core.build.float(0.0001),
+        emela.core.build.float(123456789.0), emela.core.build.float(1e300), emela.core.build.float(std.f64.NAN),
+        emela.core.build.float(std.f64.INFINITY), emela.core.build.float(std.f64.NEG_INFINITY),
+        emela.core.build.bool(true), emela.core.build.bool(false), emela.core.build.unit(),
+        string("q\"b\\n\n\r\t\u{1}\u{1f}\u{7f}é\u{2028}\u{2029}€😀"),
+    ]
+    for l in move lits {
+        es.push(l)
+    }
+    // Interpolation of every kind of value, with template escapes.
+    let arr = m.intern(emela.core.Type.Array(emela.core.TypeId.INT))
+    let _ = m.cell(emela.core.TypeId.INT)
+    es.push(.Concat([
+        emela.core.build.lit_part("`a` $${b} \\ $$ \n\r\t\u{2}é"),
+        emela.core.build.value_part(var(x), emela.core.TypeId.INT),
+        emela.core.build.value_part(var(x), emela.core.TypeId.INT64),
+        emela.core.build.value_part(var(x), emela.core.TypeId.UINT8),
+        emela.core.build.value_part(var(x), emela.core.TypeId.UINT),
+        emela.core.build.value_part(var(x), emela.core.TypeId.UINT64),
+        emela.core.build.value_part(var(x), emela.core.TypeId.STRING),
+        emela.core.build.value_part(var(x), emela.core.TypeId.FLOAT),
+        emela.core.build.value_part(var(x), emela.core.TypeId.BOOL),
+        emela.core.build.value_part(var(x), emela.core.TypeId.UNIT),
+        emela.core.build.value_part(var(x), emela.core.TypeId.BYTES),
+        emela.core.build.value_part(var(x), arr),
+        emela.core.build.lit_part(""),
+    ]))
+    // `&&` whose right side needs statements, `if` as a value and as statements.
+    let l1 = m.local("t", emela.core.TypeId.INT)
+    es.push(bin(.Or, .Bool, var(x), let_(l1, var(y), bin(.Eq, .Int, var(l1), int(1)))))
+    es.push(emela.core.build.if_(var(x), int(1), int(2)))
+    let l2 = m.local("t", emela.core.TypeId.INT)
+    es.push(emela.core.build.if_(bin(.Eq, .Int, var(x), int(0)), let_(l2, int(1), var(l2)), int(3)))
+    m.define(ops_fn, [x, y], emela.core.TypeId.UNIT, .Tuple(es))
+
+    // Patterns.
+    let pats_fn = m.declare("pats", false)
+    let point = m.add_enum(emela.core.EnumDef {
+        name: "Point"
+        params: 0
+        variants: [emela.core.VariantDef.named("Point", [("x", emela.core.TypeId.INT), ("__proto__", emela.core.TypeId.INT)])]
+        error: false
+        external: false
+    })
+    let pt = emela.core.CtorRef { enum_id: point, variant: 0 }
+    let shape = m.add_enum(emela.core.EnumDef {
+        name: "Shape"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Circle", [emela.core.TypeId.FLOAT]), emela.core.VariantDef.unit("Empty")]
+        error: false
+        external: false
+    })
+    let circle = emela.core.CtorRef { enum_id: shape, variant: 0 }
+    let empty = emela.core.CtorRef { enum_id: shape, variant: 1 }
+    let v = m.local("v", emela.core.TypeId.ANY)
+    let a = m.local("a", emela.core.TypeId.INT)
+    let b = m.local("b", emela.core.TypeId.INT)
+    let r = m.local("r", emela.core.TypeId.INT)
+    let rest = m.local("rest", emela.core.TypeId.ANY)
+    let w = m.local("w", emela.core.TypeId.INT)
+    let res = m.local("res", emela.core.TypeId.INT)
+    let matched = emela.core.build.match_(var(v), [
+        emela.core.build.arm(.Tuple([.Lit(.Int(1)), .Bind(a)]), var(a)),
+        emela.core.build.arm(.Lit(.String("s")), int(2)),
+        emela.core.build.arm(.Lit(.Unit), int(3)),
+        emela.core.build.arm(emela.core.build.p_ctor(pt, [.Bind(b), .Lit(.Int(0))]), emela.core.build.field(var(v), pt, 1)),
+        emela.core.build.arm(emela.core.build.p_ctor(circle, [.Lit(.Float(1.0))]), int(4)),
+        emela.core.build.arm(emela.core.build.p_ctor(empty, []), emela.core.build.ctor(empty, [])),
+        emela.core.build.arm(emela.core.build.p_list([.Bind(r), .Wild], .Some(.Bind(rest))), var(r)),
+        emela.core.build.arm_if(emela.core.build.p_list([], .None), emela.core.build.bool(true), int(5)),
+        emela.core.build.arm(.Bind(w), var(w)),
+        emela.core.build.arm(.Wild, int(6)),
+    ])
+    let in_tuple = emela.core.build.match_(call(pats_fn, [int(1)]), [emela.core.build.arm(.Lit(.Bool(true)), int(1))])
+    m.define(pats_fn, [v], emela.core.TypeId.INT, let_(res, matched, .Tuple([
+        var(res),
+        in_tuple,
+        emela.core.build.list_with_tail(emela.core.TypeId.INT, [int(1), call(pats_fn, [int(2)])], var(rest)),
+        emela.core.build.list_with_tail(emela.core.TypeId.INT, [], var(rest)),
+        emela.core.build.list(emela.core.TypeId.INT, []),
+    ])))
+
+    // A loop that owns its array, and one that does not.
+    let loop_fn = m.declare("fill", false)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let arr_v = m.local("arr", arr)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let arr2 = m.local("arr2", arr)
+    let j = m.local("j", emela.core.TypeId.INT)
+    let owned = emela.core.Expr.Loop {
+        vars: [arr_v, i]
+        inits: [emela.core.build.builtin_ty(.ArrayFromList, [emela.core.TypeId.INT], [emela.core.build.list(emela.core.TypeId.INT, [])]), int(0)]
+        body: emela.core.build.if_(
+            bin(.Ge, .Int, var(i), emela.core.build.builtin_ty(.ArraySize, [emela.core.TypeId.INT], [var(arr_v)])),
+            var(arr_v),
+            .Recur([
+                emela.core.build.builtin_ty(.ArraySet, [emela.core.TypeId.INT], [
+                    var(arr_v),
+                    var(i),
+                    emela.core.build.builtin_ty(.ArrayGet, [emela.core.TypeId.INT], [var(arr_v), var(i)]),
+                ]),
+                add(var(i), int(1)),
+            ]),
+        )
+    }
+    let shared = emela.core.Expr.Loop {
+        vars: [arr2, j]
+        inits: [var(arr_v), int(0)]
+        body: emela.core.build.match_(var(j), [
+            emela.core.build.arm(.Lit(.Int(9)), var(arr2)),
+            emela.core.build.arm(.Wild, .Recur([
+                emela.core.build.builtin_ty(.ArraySet, [emela.core.TypeId.INT], [var(arr2), var(j), call(loop_fn, [var(arr2)])]),
+                int(1),
+            ])),
+        ])
+    }
+    m.define(loop_fn, [n], arr, let_(arr_v, owned, .Tuple([shared, var(n)])))
+    emela.codegen_js.emit_module(m, import())
+}
+
+/// What `program` emits: `emit_program`, `emit_module_exporting` and `emit_test_main`.
+priv struct Program {
+    program: str
+    exporting: str
+    test_main: str
+}
+
+/// Names (reserved words, globals, monomorphized copies, other modules), constants, exports of
+/// suspending functions, the launcher, a runtime import with a file name and the test entry.
+priv fn program() -> Program {
+    let m = emela.core.Module.new()
+    let _ = m.add_enum(emela.core.EnumDef {
+        name: "Color"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Red"), emela.core.VariantDef.unit("class")]
+        error: false
+        external: false
+    })
+    let names: Vec<str> = ["class", "Math", "Color$$Red", "Util.in_util", "List.map[Int, String]", "List.map$$suspend1[Int]", "new[{}]", "_private", "main"]
+    let fns: Vec<emela.core.FnId> = []
+    for name in names {
+        let f = m.declare(name, name == "Util.in_util" || name == "main" || name == "_private")
+        fns.push(f)
+    }
+    let limit = m.declare("LIMIT", false)
+    m.functions[limit.index()].constant = true
+    m.define(limit, [], emela.core.TypeId.INT, bin(.Mul, .Int, int(6), int(7)))
+    for k in 0..fns.len() {
+        if names[k] == "main" {
+            continue
+        }
+        m.define(fns[k], [], emela.core.TypeId.INT, int(k.to_i32()))
+    }
+    let worker = m.declare("worker", false)
+    m.functions[worker.index()].suspends = true
+    m.define(worker, [], emela.core.TypeId.INT, int(1))
+    let main = fns[fns.len() - 1]
+    m.functions[main.index()].host_exports = [host_export(.None, "run")]
+    let sum = call(limit, [])
+    for k in 0..fns.len() - 1 {
+        sum = add(sum, call(fns[k], []))
+    }
+    m.define(main, [], emela.core.TypeId.INT, sum)
+    let program = emela.codegen_js.emit_program(m, emela.codegen_js.Options { runtime: .Import(.Some("rt.mjs")) })
+    let exporting = emela.codegen_js.emit_module_exporting(m, import(), [worker, fns[0]])
+    let test_main = emela.codegen_js.emit_test_main("./main.mjs", [
+        emela.codegen_js.TestEntry { name: "adds \"one\"", export: "adds" },
+        emela.codegen_js.TestEntry { name: "Util.new", export: "new\u{2028}" },
+    ])
+    Program { program, exporting, test_main }
+}
+
+test "parity: effects, handlers, releases, externals and host exports" {
+    provide { std.sys.Host } {
+        check("effects", effects())?
+    }
+}
+
+test "parity: fiber operations and suspending calls" {
+    provide { std.sys.Host } {
+        check("fibers", fibers())?
+    }
+}
+
+test "parity: escapes and error display" {
+    provide { std.sys.Host } {
+        check("errors", errors())?
+    }
+}
+
+test "parity: asserts and show functions" {
+    provide { std.sys.Host } {
+        check("asserts", asserts())?
+    }
+}
+
+test "parity: builtins, operators, literals, patterns and loops" {
+    provide { std.sys.Host } {
+        check("builtins", builtins())?
+    }
+}
+
+test "parity: names, constants, exports, the launcher and the test entry" {
+    let p = program()
+    provide { std.sys.Host } {
+        check("program", p.program)?
+        check("exporting", p.exporting)?
+        check("test_main", p.test_main)?
+    }
+}

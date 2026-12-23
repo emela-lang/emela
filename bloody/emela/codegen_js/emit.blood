@@ -1,0 +1,1683 @@
+/// Emits JS text from the Core IR.
+///
+/// Expressions are emitted in two ways: `value` (returns a JS expression and may emit preceding
+/// statements) and `stmt` (emits statements that pass the value to a destination). Expressions
+/// that need statements (`let`, `match`, loops, ...) are assigned to a temporary and then used as
+/// an expression. Emitting statements first would move the evaluation of arguments to their left
+/// after them, so those left arguments are bound to temporaries first to keep left-to-right
+/// evaluation order.
+///
+/// The Rust `Emitter<'m>` borrows the module (`m: &'m Module`). A Blood struct holds no view, so
+/// here every method takes the module as a parameter next to the emitter (`e.value(m, x)`).
+namespace emela.codegen_js.emit
+
+/// Where `stmt` puts the value.
+pub enum Dest {
+    Return
+    Assign(str)
+}
+
+pub struct LoopCtx {
+    pub label: str
+    pub cells: Vec<str>
+    /// The loop variables that hold an array the loop owns once it has copied it (see
+    /// [[emela.codegen_js.emit.linear_arrays]]), with the JS flag that says whether it has.
+    pub owned: Vec<(emela.core.Local, str)>
+}
+
+pub struct Emitter {
+    pub out: str
+    pub indent: u64
+    pub next_tmp: u32
+    pub next_label: u32
+    /// The runtime names the output uses (a `BTreeSet` in Rust; sorted when the import is
+    /// written).
+    pub used: Set<str>
+    pub loops: Vec<LoopCtx>
+    /// Enums whose show functions are to be emitted. Emitted ones stay (up to `shows_done`).
+    pub shows: Vec<emela.core.EnumId>
+    pub shows_done: u64
+    /// The number of type parameters of the enum show function being emitted; `None` outside one.
+    pub show_params: Option<u64>
+    /// Failure targets, innermost escape last. Empty means the function's caller (`return`).
+    pub fail_targets: Vec<FailTarget>
+    /// Imports of external function modules (module, name, JS local name), in emission order.
+    pub imports: Vec<(str, str, str)>
+    /// Whether the function being emitted (top level or lambda) is a generator (may suspend,
+    /// spec 16.5).
+    pub generator: bool
+    /// JS names of the top-level functions, by `FnId` index ([[emela.codegen_js.emit.function_names]]).
+    pub fn_names: Vec<str>
+}
+
+/// Whether `id` is the function `f` of the module and one of the roots: exported, or in `extra`.
+priv fn is_exported(m: emela.core.Module, id: u64, extra: [emela.core.FnId]) -> bool {
+    if m.functions[id].exported {
+        return true
+    }
+    for x in extra {
+        if x.index() == id {
+            return true
+        }
+    }
+    false
+}
+
+/// `launch` ends the output with `$launch(import.meta.main, import.meta.url, main)`
+/// (`[target.js.module]`).
+pub fn emit_module(m: emela.core.Module, opts: emela.codegen_js.Options, extra_exports: [emela.core.FnId], launch: bool) -> str {
+    let e = Emitter {
+        out: ""
+        indent: 0
+        next_tmp: 0
+        next_label: 0
+        used: Set.new()
+        loops: []
+        shows: []
+        shows_done: 0
+        show_params: .None
+        fail_targets: []
+        imports: []
+        generator: false
+        fn_names: function_names(m)
+    }
+
+    // An error value carries a descriptor in `$tag` that identifies the error at run time.
+    e.error_descriptors(m)
+
+    // Variants without fields share a single value.
+    for i in 0..m.enums.len() {
+        let def = m.enums[i]
+        if m.option is .Some(o) && o.index() == i {
+            // Prelude's Option None is the same value the runtime returns.
+            assert def.variants.len() == 2 && def.variants[emela.core.OPTION_NONE].fields.is_empty()
+            let none = e.rt("$$None")
+            let name = unit_variant_name(def.name, def.variants[emela.core.OPTION_NONE].name)
+            e.line("const $name = $none;")
+            continue
+        }
+        for k in 0..def.variants.len() {
+            if def.variants[k].fields.is_empty() {
+                let tag = e.tag(m, emela.core.EnumId.from_index(i), k)
+                let name = unit_variant_name(def.name, def.variants[k].name)
+                e.line("const $name = Object.freeze({ $$tag: $tag });")
+            }
+        }
+    }
+    if !m.enums.is_empty() {
+        e.line("")
+    }
+
+    for i in 0..m.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        let f = m.functions[i]
+        if f.external is .Some(ext) {
+            e.external_fn(m, id, ext)
+            e.line("")
+            continue
+        }
+        let name = e.fn_js(id)
+        if f.constant {
+            // The function returns the remembered value and evaluates the body (`X$init`) only on
+            // the first call (spec 5.6).
+            let constant = e.rt("$$constant")
+            e.line("const $name$$cell = { state: 0, value: undefined };")
+            e.line("function $name() {")
+            e.line("  return $constant($name$$cell, ${js_string(source_name(f.name))}, $name$$init);")
+            e.line("}")
+            e.line("")
+        }
+        let params: Vec<str> = []
+        for p in f.params {
+            params.push(local(m, p))
+        }
+        let init: str = if f.constant { "$$init" } else { "" }
+        e.line("${function_keyword(f.suspends)} $name$init(${std.text.join(params, ", ")}) {")
+        e.indent += 1
+        e.generator = f.suspends
+        e.stmt(m, f.body, .Return)
+        e.generator = false
+        e.indent -= 1
+        e.line("}")
+        e.line("")
+    }
+
+    // A show function may need another enum's show function, so emit until none are left.
+    while e.shows_done < e.shows.len() {
+        let id = e.shows[e.shows_done]
+        e.shows_done += 1
+        e.show_enum_fn(m, id)
+        e.line("")
+    }
+
+    // The functions the host calls (`[target.js.module]`): named exports and the properties of
+    // the default export.
+    let host_named: Vec<(str, str)> = []
+    let host_default: Vec<(str, str)> = []
+    for i in 0..m.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        let f = m.functions[i]
+        let js_exports: Vec<emela.core.HostExport> = []
+        for x in f.host_exports {
+            if x.target == "js" {
+                js_exports.push(x.clone())
+            }
+        }
+        if js_exports.is_empty() {
+            continue
+        }
+        let wrapper = "${e.fn_js(id)}$$host"
+        // The `fetch` that `@entry(Http.serve)` makes answers before its launch ends.
+        let serve = false
+        if m.http_service {
+            for x in js_exports {
+                if x.interface is .Some(i) && i == "default" && x.name == "fetch" {
+                    serve = true
+                }
+            }
+        }
+        e.host_export_fn(m, id, wrapper, serve)
+        e.line("")
+        for x in js_exports {
+            match x.interface {
+                .None => host_named.push((wrapper.clone(), x.name.clone()))
+                .Some(_) => host_default.push((wrapper.clone(), x.name.clone()))
+            }
+        }
+    }
+
+    // The functions the runtime's launcher and the test runner call (`main`, the test functions).
+    let exports: Vec<str> = []
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        // The entry's `main` is the launcher's export even when it has host exports of its own
+        // (`@export(js, "run") fn main`); otherwise `emela run` would have nothing to call. The
+        // IR keeps the entry module's names, and among the roots only the entry's `main` is
+        // named `main`, so the name identifies it.
+        if !(is_exported(m, i, extra_exports) && (f.host_exports.is_empty() || (f.exported && f.name == "main"))) {
+            continue
+        }
+        let js = e.fn_js(emela.core.FnId.from_index(i))
+        if js == f.name {
+            exports.push(js)
+        } else if is_identifier_name(f.name) {
+            exports.push("$js as ${f.name}")
+        } else {
+            // Functions of other modules (`Util.in_util`) cannot be written as identifiers, so
+            // they are exported under string names (ES2022).
+            exports.push("$js as ${js_string(f.name)}")
+        }
+    }
+    // When a suspending function is exported, also export the driver that steps generators that
+    // call it. The entry module and the test runner use it, since they do not load the runtime.
+    let any_suspending = false
+    for i in 0..m.functions.len() {
+        if is_exported(m, i, extra_exports) && m.functions[i].suspends {
+            any_suspending = true
+        }
+    }
+    if any_suspending {
+        exports.push(e.rt("$$start"))
+    }
+    for x in host_named {
+        if is_identifier_name(x.1) && x.1 != "default" {
+            exports.push("${x.0} as ${x.1}")
+        } else {
+            exports.push("${x.0} as ${js_string(x.1)}")
+        }
+    }
+    if !exports.is_empty() {
+        e.line("export { ${std.text.join(exports, ", ")} };")
+    }
+    if !host_default.is_empty() {
+        let props: Vec<str> = []
+        for x in host_default {
+            props.push("${js_string(x.1)}: ${x.0}")
+        }
+        e.line("export default { ${std.text.join(props, ", ")} };")
+    }
+
+    // An HTTP service is started through `serve.mjs`, even when its entry has a `main`.
+    if launch && !m.http_service {
+        for i in 0..m.functions.len() {
+            let f = m.functions[i]
+            if f.exported && f.name == "main" {
+                let main = e.fn_js(emela.core.FnId.from_index(i))
+                let launch_fn = e.rt("$$launch")
+                e.line("")
+                e.line("$launch_fn(import.meta.main, import.meta.url, $main);")
+                break
+            }
+        }
+    }
+
+    let head = "// Generated by Emela.\n"
+    match opts.runtime {
+        .Import(spec) => {
+            if e.used.len() > 0 {
+                let names: Vec<str> = []
+                for n in e.used.items_view() {
+                    names.push(n.clone())
+                }
+                names.sort()
+                let file: str = match spec {
+                    .Some(s) => s.clone()
+                    .None => emela.codegen_js.RUNTIME_FILE
+                }
+                head.push("import { ${std.text.join(names, ", ")} } from ${js_string("./$file")};\n")
+            }
+        }
+        .Inline => {
+            head.push(emela.codegen_js.inline_runtime())
+            head.push("// Generated code starts here.\n")
+        }
+    }
+    for imp in e.imports {
+        let imported: str = if is_identifier_name(imp.1) { imp.1.clone() } else { js_string(imp.1) }
+        head.push("import { $imported as ${imp.2} } from ${js_string(emela.codegen_js.emit.effects.module_specifier(imp.0))};\n")
+    }
+    head.push("\n")
+    head.push(e.out)
+    head
+}
+
+pub fn Emitter.line(mut e: Emitter, s: str) {
+    if s.is_empty() {
+        e.out.push("\n")
+        return
+    }
+    for _ in 0..e.indent {
+        e.out.push("  ")
+    }
+    e.out.push(s)
+    e.out.push("\n")
+}
+
+/// The JS name of a top-level function.
+pub fn Emitter.fn_js(e: Emitter, f: emela.core.FnId) -> str {
+    e.fn_names[f.index()].clone()
+}
+
+/// Records that the output uses the runtime's `name` and returns it.
+pub fn Emitter.rt(mut e: Emitter, name: str) -> str {
+    let _ = e.used.insert(name.clone())
+    name.clone()
+}
+
+pub fn Emitter.tmp(mut e: Emitter) -> str {
+    let t = "$$t${e.next_tmp}"
+    e.next_tmp += 1
+    t
+}
+
+pub fn Emitter.label(mut e: Emitter, prefix: str) -> str {
+    let l = "$$$prefix${e.next_label}"
+    e.next_label += 1
+    l
+}
+
+/// The JS name of a local: its hint made an identifier, `$`, and its index.
+pub fn local(m: emela.core.Module, l: emela.core.Local) -> str {
+    "${sanitize(m.locals[l.index()].hint)}$$${l.index()}"
+}
+
+pub fn Emitter.emit_dest(mut e: Emitter, dest: Dest, v: str) {
+    match dest {
+        .Return => e.line("return $v;")
+        .Assign(t) => e.line("$t = $v;")
+    }
+}
+
+/// The position of the last expression that is not simple (`values_in_order`), from the
+/// simplicity of each expression in evaluation order.
+pub fn last_complex(simple: [bool]) -> Option<u64> {
+    let i = simple.len()
+    while i > 0 {
+        i -= 1
+        if !simple[i] {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The value of the `i`th of a sequence of expressions evaluated left to right, whose last
+/// expression that is not simple is at `last`: bound to a temporary when something after it
+/// needs statements, so that it is still evaluated first.
+///
+/// Rust's `values_in_order` takes `&[&Expr]`; Blood keeps no views in a `Vec`, so a caller whose
+/// expressions are not one slice computes `last` with [[emela.codegen_js.emit.last_complex]] and
+/// calls this per expression.
+pub fn Emitter.ordered(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr, i: u64, last: Option<u64>) -> str {
+    let v = e.value(m, x)
+    if last is .Some(k) && i < k && !is_atom(x) {
+        let t = e.tmp()
+        e.line("const $t = $v;")
+        return t
+    }
+    v
+}
+
+/// Evaluates `es` left to right.
+pub fn Emitter.values_in_order(mut e: Emitter, m: emela.core.Module, es: [emela.core.Expr]) -> Vec<str> {
+    let simple: Vec<bool> = []
+    for x in es {
+        simple.push(is_simple(x))
+    }
+    let last = last_complex(simple)
+    let vs: Vec<str> = []
+    for i in 0..es.len() {
+        vs.push(e.ordered(m, es[i], i, last))
+    }
+    vs
+}
+
+/// Binds an expression that needs statements to a temporary and returns its name.
+pub fn Emitter.via_tmp(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr) -> str {
+    let t = e.tmp()
+    e.line("let $t;")
+    e.stmt(m, x, .Assign(t.clone()))
+    t
+}
+
+pub fn Emitter.value(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr) -> str {
+    match x {
+        .Lit(lit) => lit_js(lit)
+        .Var(l) => local(m, l)
+        .Fn { f, .. } => e.fn_js(f)
+        .Let { var, value, body } => {
+            let v = e.value(m, value)
+            let name = local(m, var)
+            e.line("const $name = $v;")
+            e.value(m, body)
+        }
+        .Call { callee, args, fails, suspends } => {
+            let call = e.call(m, callee, args, suspends)
+            if fails { e.checked(call) } else { call }
+        }
+        .Builtin { op, ty_args, args } => e.builtin(m, op, ty_args, args)
+        .Ctor { ctor, args, .. } => {
+            let def = m.enums[ctor.enum_id.index()]
+            let variant = def.variants[ctor.variant]
+            assert args.len() == variant.fields.len()
+            if variant.fields.is_empty() {
+                return unit_variant_name(def.name, variant.name)
+            }
+            let vs = e.values_in_order(m, args)
+            let s = "{ $$tag: ${e.tag(m, ctor.enum_id, ctor.variant)}"
+            for i in 0..vs.len() {
+                s.push(", ${field_key(variant.fields, i)}: ${vs[i]}")
+            }
+            s.push(" }")
+            s
+        }
+        .Field { base, ctor, index } => {
+            let b = e.value(m, base)
+            let variant = m.variant(ctor)
+            "$b${field_access(variant.fields, index)}"
+        }
+        .Tuple(items) => {
+            let vs = e.values_in_order(m, items)
+            "[${std.text.join(vs, ", ")}]"
+        }
+        .List { elems, tail, .. } => {
+            let simple: Vec<bool> = []
+            for el in elems {
+                simple.push(is_simple(el))
+            }
+            if tail is .Some(t) {
+                simple.push(is_simple(t))
+            }
+            let last = last_complex(simple)
+            let vs: Vec<str> = []
+            for i in 0..elems.len() {
+                vs.push(e.ordered(m, elems[i], i, last))
+            }
+            let tail_js: Option<str> = match tail {
+                .Some(t) => .Some(e.ordered(m, t, elems.len(), last))
+                .None => .None
+            }
+            if vs.is_empty() {
+                return tail_js ?? "null"
+            }
+            let list = e.rt("$$list")
+            match tail_js {
+                .Some(t) => "$list([${std.text.join(vs, ", ")}], $t)"
+                .None => "$list([${std.text.join(vs, ", ")}])"
+            }
+        }
+        .If { cond, then, else_ } => {
+            if !is_simple(x) {
+                return e.via_tmp(m, x)
+            }
+            let c = e.value(m, cond)
+            let a = e.value(m, then)
+            let b = e.value(m, else_)
+            "($c ? $a : $b)"
+        }
+        .Binary { op, ty, lhs, rhs } => e.binary(m, op, ty, lhs, rhs)
+        .Unary { op, ty, operand } => {
+            let v = e.value(m, operand)
+            match (op, ty) {
+                (.Neg, .Int) => "((-$v) | 0)"
+                (.Neg, .Int64) => "BigInt.asIntN(64, -$v)"
+                (.Neg, .Float) => "(-$v)"
+                (.Not, .Bool) => "(!$v)"
+                _ => {
+                    // invalid IR: the unary operator cannot be applied to the type
+                    assert false
+                    v
+                }
+            }
+        }
+        .Lambda { params, body, suspends, .. } => e.lambda(m, params, body, suspends)
+        .Concat(parts) => {
+            let simple: Vec<bool> = []
+            for p in parts {
+                if p is .Value(v, _) {
+                    simple.push(is_simple(v))
+                }
+            }
+            let last = last_complex(simple)
+            let vs: Vec<str> = []
+            for p in parts {
+                if p is .Value(v, _) {
+                    vs.push(e.ordered(m, v, vs.len(), last))
+                }
+            }
+            let s = "`"
+            let k: u64 = 0
+            for p in parts {
+                match p {
+                    .Lit(text) => s.push(template_escape(text))
+                    .Value(_, ty) => {
+                        let v = vs[k].clone()
+                        k += 1
+                        // Interpolation embeds a String as is. The integer types convert in the
+                        // template to the same string as `Show`. Anything else goes through its
+                        // show function.
+                        let shown: str = if ty == emela.core.TypeId.INT || ty == emela.core.TypeId.INT64
+                            || ty == emela.core.TypeId.UINT8 || ty == emela.core.TypeId.UINT
+                            || ty == emela.core.TypeId.UINT64 || ty == emela.core.TypeId.STRING {
+                            v
+                        } else {
+                            e.show_call(m, ty, v)
+                        }
+                        s.push("$${$shown}")
+                    }
+                }
+            }
+            s.push("`")
+            s
+        }
+        .Match { .. } | .Loop { .. } | .Escape { .. } => e.via_tmp(m, x)
+        .Fail(inner) => {
+            e.fail(m, inner)
+            // The value is never used (`fail` has type Never).
+            lit_js(.Unit)
+        }
+        .Recur(_) => {
+            // invalid IR: Recur outside the tail position of a Loop
+            assert false
+            ""
+        }
+        .Use { ctx, effect } => {
+            let c = e.value(m, ctx)
+            "$c.${emela.codegen_js.emit.effects.effect_key(m, effect)}"
+        }
+        .Provide { base, bindings } => e.provide(m, base, bindings)
+        .Handler { name, effect, ops } => e.handler(m, name, effect, ops)
+        .With { binds, body } => {
+            // A `with` with release evaluates its body inside `try`, so the value goes through a
+            // temporary.
+            for b in binds {
+                if b.release.is_some() {
+                    return e.via_tmp(m, x)
+                }
+            }
+            e.with_binds(m, binds)
+            e.value(m, body)
+        }
+        .Assert(a) => {
+            e.assert(m, a)
+            lit_js(.Unit)
+        }
+        .Fiber { op, args } => {
+            let v = e.fiber(m, op, args)
+            if op.fails() { e.checked(v) } else { v }
+        }
+    }
+}
+
+/// A builtin call. `Array.set` of an array the innermost loop owns: the first one copies it (and
+/// the loop owns the copy), every later one writes into it.
+priv fn Emitter.builtin(mut e: Emitter, m: emela.core.Module, op: emela.core.Builtin, ty_args: [emela.core.TypeId], args: [emela.core.Expr]) -> str {
+    let info = op.info()
+    assert args.len() == info.params.len()
+    assert ty_args.len() == info.ty_params.to_u64()
+    let vs = e.values_in_order(m, args)
+    if op == .Dbg || op == .Inspect {
+        vs.push(e.show_fn(m, ty_args[0]))
+    }
+    let f = e.rt(emela.codegen_js.emit.builtins.runtime_name(op))
+    let call = "$f(${std.text.join(vs, ", ")})"
+    let owned: Option<str> = .None
+    if op == .ArraySet && args.len() > 0 && args[0] is .Var(v) && e.loops.len() > 0 {
+        let ctx = e.loops[e.loops.len() - 1]
+        for o in ctx.owned {
+            if o.0 == v {
+                owned = .Some(o.1.clone())
+                break
+            }
+        }
+    }
+    match owned {
+        .Some(flag) => {
+            let put = e.rt("$$arrayPut")
+            "($flag ? $put(${std.text.join(vs, ", ")}) : ($flag = true, $call))"
+        }
+        .None => call
+    }
+}
+
+/// Evaluates the callee and arguments left to right. Failures are not checked. A suspending call
+/// contains `yield*` or `yield` (`suspend.call`).
+pub fn Emitter.call(mut e: Emitter, m: emela.core.Module, callee: emela.core.Callee, args: [emela.core.Expr], suspends: bool) -> str {
+    let simple: Vec<bool> = []
+    match callee {
+        .Indirect(c) => simple.push(is_simple(c))
+        .Op { handler, .. } => simple.push(is_simple(handler))
+        .Direct { .. } => {}
+    }
+    for a in args {
+        simple.push(is_simple(a))
+    }
+    let last = last_complex(simple)
+    let f: str = match callee {
+        .Direct { f, .. } => e.fn_js(f)
+        .Indirect(c) => e.ordered(m, c, 0, last)
+        .Op { handler, effect, op, .. } => {
+            let h = e.ordered(m, handler, 0, last)
+            let name = m.effects[effect.index()].ops[op].name.clone()
+            "$h${emela.codegen_js.emit.effects.op_access(name)}"
+        }
+    }
+    let offset: u64 = if callee is .Direct { .. } { 0 } else { 1 }
+    let vs: Vec<str> = []
+    for i in 0..args.len() {
+        vs.push(e.ordered(m, args[i], i + offset, last))
+    }
+    e.suspending_call(m, callee, f, vs, suspends)
+}
+
+/// A JS expression for the string showing `v` (a JS expression) of type `ty`.
+///
+/// This shows the structure (the same constructor form as a derived Show). A type that reaches a
+/// written Show impl never gets here: monomorphization has already turned its interpolation,
+/// `dbg`, `inspect` and assert into calls of `Show.show`, and an assert on a type without Show
+/// into `AssertCond.Bool`.
+///
+/// `Type.Param(i)` is only valid inside an enum show function, where it calls the show function
+/// received as `$a{i}`.
+pub fn Emitter.show_call(mut e: Emitter, m: emela.core.Module, ty: emela.core.TypeId, v: str) -> str {
+    match m.ty(ty) {
+        .List(elem) => {
+            let f = e.show_fn(m, elem)
+            "${e.rt("$$showList")}($v, $f)"
+        }
+        // Monomorphization shows an Array through its written Show impl; this is the same text.
+        .Array(elem) => {
+            let f = e.show_fn(m, elem)
+            "${e.rt("$$showArray")}($v, $f)"
+        }
+        .Tuple(items) => {
+            let fs: Vec<str> = []
+            for t in items {
+                fs.push(e.show_fn(m, t))
+            }
+            "${e.rt("$$showTuple")}($v, [${std.text.join(fs, ", ")}])"
+        }
+        .Enum(id, args) => {
+            let s = "${e.show_enum(m, id)}($v"
+            for a in args {
+                let f = e.show_fn(m, a)
+                s.push(", $f")
+            }
+            s.push(")")
+            s
+        }
+        _ => "${e.show_fn(m, ty)}($v)"
+    }
+}
+
+pub fn Emitter.show_fn(mut e: Emitter, m: emela.core.Module, ty: emela.core.TypeId) -> str {
+    match m.ty(ty) {
+        .Int | .UInt8 | .UInt => e.rt("$$showInt")
+        .Int64 | .UInt64 => e.rt("$$showInt64")
+        .Float => e.rt("$$showFloat")
+        .Bool => e.rt("$$showBool")
+        .String => e.rt("$$showString")
+        // Monomorphization shows a Bytes through its written Show impl; this is the same text.
+        .Bytes => e.rt("$$showBytes")
+        // A set type argument of an enum has no values, so it is never shown; the enum's show
+        // function still takes a show function per type parameter.
+        .Unit | .Set(_) => e.rt("$$showUnit")
+        // Never has no values, so this is never called.
+        .Never => e.rt("$$unreachable")
+        .Param(i) => {
+            // invalid IR: showing a type parameter is only valid inside an enum show function
+            assert e.show_params is .Some(n) && i < n
+            "$$a$i"
+        }
+        .Enum(id, args) => {
+            if args.is_empty() {
+                return e.show_enum(m, id)
+            }
+            let body = e.show_call(m, ty, "$$x")
+            "(($$x) => $body)"
+        }
+        .List(_) | .Array(_) | .Tuple(_) => {
+            let body = e.show_call(m, ty, "$$x")
+            "(($$x) => $body)"
+        }
+        // Only `dbg` shows a function (`[trait.builtin]`): a function type has no Show, so
+        // interpolation and `inspect` of one never get here.
+        .Fn(_) => e.rt("$$showFn")
+        // Only the capabilities of Deferred, Queue and Semaphore are shown (`[task.deferred]`).
+        .Handler(effect) => {
+            match m.effects[effect.index()].display {
+                .Some(text) => "(() => ${js_string(text)})"
+                .None => {
+                    // invalid IR: capability values cannot be shown (spec 8.2)
+                    assert false
+                    ""
+                }
+            }
+        }
+        .Evidence | .Cell(_) | .FiberScope | .Any => {
+            // invalid IR: these values cannot be shown
+            assert false
+            ""
+        }
+    }
+}
+
+/// Schedules the enum's show function if it has not been emitted yet.
+pub fn Emitter.show_enum(mut e: Emitter, m: emela.core.Module, id: emela.core.EnumId) -> str {
+    if !e.shows.contains(id) {
+        e.shows.push(id)
+    }
+    "$$show$$${sanitize(m.enums[id.index()].name)}"
+}
+
+/// Type parameter show functions are received as `$a0`, `$a1`, …. Constructors are shown as
+/// written in source (`Circle(radius: 1.0)`, `Rect(1.0, 2.0)`, `Empty`).
+pub fn Emitter.show_enum_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.EnumId) {
+    let def = m.enums[id.index()]
+    let params: Vec<str> = ["v"]
+    for i in 0..def.params {
+        params.push("$$a$i")
+    }
+    let name = e.show_enum(m, id)
+    e.line("function $name(${std.text.join(params, ", ")}) {")
+    if def.runtime_display() is .Some(text) {
+        e.line("  return ${js_string(text)};")
+        e.line("}")
+        return
+    }
+    e.show_params = .Some(def.params)
+    e.indent += 1
+    let switch = def.variants.len() > 1
+    if switch {
+        e.line("switch (v.$$tag) {")
+        e.indent += 1
+    }
+    for k in 0..def.variants.len() {
+        let variant = def.variants[k]
+        assert variant.tys.len() == variant.fields.len()
+        let pieces = Pieces.new()
+        pieces.text(variant.name)
+        for i in 0..variant.tys.len() {
+            pieces.text(if i == 0 { "(" } else { ", " })
+            if variant.fields is .Named(names) {
+                pieces.text("${names[i]}: ")
+            }
+            let access = "v${field_access(variant.fields, i)}"
+            pieces.js(e.show_call(m, variant.tys[i], access))
+        }
+        if !variant.tys.is_empty() {
+            pieces.text(")")
+        }
+        let expr = pieces.concat()
+        if switch {
+            e.line("case $k: return $expr;")
+        } else {
+            e.line("return $expr;")
+        }
+    }
+    if switch {
+        e.indent -= 1
+        e.line("}")
+        let u = e.rt("$$unreachable")
+        e.line("return $u();")
+    }
+    e.show_params = .None
+    e.indent -= 1
+    e.line("}")
+}
+
+pub fn Emitter.binary(mut e: Emitter, m: emela.core.Module, op: emela.core.BinOp, ty: emela.core.OpTy, lhs: emela.core.Expr, rhs: emela.core.Expr) -> str {
+    if op == .And || op == .Or {
+        // invalid IR: `&&` and `||` only apply to Bool
+        assert ty == .Bool
+        let js_op: str = if op == .And { "&&" } else { "||" }
+        if is_simple(rhs) {
+            let a = e.value(m, lhs)
+            let b = e.value(m, rhs)
+            return "($a $js_op $b)"
+        }
+        // When the right side needs statements, branch on the left result before evaluating it.
+        let a = e.value(m, lhs)
+        let t = e.tmp()
+        e.line("let $t = $a;")
+        let cond: str = if op == .And { t.clone() } else { "!$t" }
+        e.line("if ($cond) {")
+        e.indent += 1
+        e.stmt(m, rhs, .Assign(t.clone()))
+        e.indent -= 1
+        e.line("}")
+        return t
+    }
+    let last = last_complex([is_simple(lhs), is_simple(rhs)])
+    let a = e.ordered(m, lhs, 0, last)
+    let b = e.ordered(m, rhs, 1, last)
+    e.binary_js(op, ty, a, b)
+}
+
+/// `a` and `b` are evaluated JS expressions. Does not handle `&&` and `||`.
+pub fn Emitter.binary_js(mut e: Emitter, op: emela.core.BinOp, ty: emela.core.OpTy, a: str, b: str) -> str {
+    match ty {
+        .Int => match op {
+            .Add => return "(($a + $b) | 0)"
+            .Sub => return "(($a - $b) | 0)"
+            .Mul => return "Math.imul($a, $b)"
+            .Div => return "${e.rt("$$idiv")}($a, $b)"
+            .Rem => return "${e.rt("$$irem")}($a, $b)"
+            _ => {}
+        }
+        .Int64 => match op {
+            .Add => return "BigInt.asIntN(64, $a + $b)"
+            .Sub => return "BigInt.asIntN(64, $a - $b)"
+            .Mul => return "BigInt.asIntN(64, $a * $b)"
+            .Div => return "${e.rt("$$ldiv")}($a, $b)"
+            .Rem => return "${e.rt("$$lrem")}($a, $b)"
+            _ => {}
+        }
+        // The unsigned types wrap modulo 2^n (`[fn.operator]`). A UInt8 or a UInt is a
+        // non-negative number, so `/`, `%` and the comparisons need no change other than the test
+        // for a zero divisor.
+        .UInt8 => match op {
+            .Add => return "(($a + $b) & 255)"
+            .Sub => return "(($a - $b) & 255)"
+            .Mul => return "(($a * $b) & 255)"
+            .Div => return "${e.rt("$$udiv")}($a, $b)"
+            .Rem => return "${e.rt("$$urem")}($a, $b)"
+            _ => {}
+        }
+        .UInt => match op {
+            .Add => return "(($a + $b) >>> 0)"
+            .Sub => return "(($a - $b) >>> 0)"
+            .Mul => return "(Math.imul($a, $b) >>> 0)"
+            .Div => return "${e.rt("$$udiv")}($a, $b)"
+            .Rem => return "${e.rt("$$urem")}($a, $b)"
+            _ => {}
+        }
+        .UInt64 => match op {
+            .Add => return "BigInt.asUintN(64, $a + $b)"
+            .Sub => return "BigInt.asUintN(64, $a - $b)"
+            .Mul => return "BigInt.asUintN(64, $a * $b)"
+            .Div => return "${e.rt("$$uldiv")}($a, $b)"
+            .Rem => return "${e.rt("$$ulrem")}($a, $b)"
+            _ => {}
+        }
+        .Float => match op {
+            .Add => return "($a + $b)"
+            .Sub => return "($a - $b)"
+            .Mul => return "($a * $b)"
+            .Div => return "($a / $b)"
+            .Rem => return "($a % $b)"
+            _ => {}
+        }
+        .Structural => match op {
+            .Eq => return "${e.rt("$$eq")}($a, $b)"
+            .Ne => return "(!${e.rt("$$eq")}($a, $b))"
+            _ => {
+                // invalid IR: ordering has no structural form
+                assert false
+                return ""
+            }
+        }
+        .String => match op {
+            .Eq => return "($a === $b)"
+            .Ne => return "($a !== $b)"
+            .Lt | .Le | .Gt | .Ge => return "(${e.rt("$$scmp")}($a, $b) ${cmp_op(op)} 0)"
+            _ => {
+                // invalid IR: arithmetic on String
+                assert false
+                return ""
+            }
+        }
+        .Bool => {}
+    }
+    match op {
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => "($a ${cmp_op(op)} $b)"
+        _ => {
+            // invalid IR: the binary operator cannot be applied to the type
+            assert false
+            ""
+        }
+    }
+}
+
+pub fn Emitter.lambda(mut e: Emitter, m: emela.core.Module, params: [emela.core.Local], body: emela.core.Expr, suspends: bool) -> str {
+    let names: Vec<str> = []
+    for p in params {
+        names.push(local(m, p))
+    }
+    let ps = std.text.join(names, ", ")
+    // A lambda body is a separate function, so it does not continue enclosing loops, and its
+    // failures return to the lambda's caller.
+    let loops = std.mem.replace(mut e.loops, [])
+    let fail_targets = std.mem.replace(mut e.fail_targets, [])
+    let generator = std.mem.replace(mut e.generator, suspends)
+    let s: str = if suspends {
+        // Arrow functions cannot `yield`, so use a generator function expression.
+        let inner = e.function_body(m, body)
+        "(function* ($ps) {\n$inner})"
+    } else if is_simple(body) {
+        let v = e.value(m, body)
+        "(($ps) => ($v))"
+    } else {
+        let inner = e.function_body(m, body)
+        "(($ps) => {\n$inner})"
+    }
+    e.loops = loops
+    e.fail_targets = fail_targets
+    e.generator = generator
+    s
+}
+
+/// Returns the lambda body's statements indented one level deeper, including the indentation
+/// before the closing brace.
+pub fn Emitter.function_body(mut e: Emitter, m: emela.core.Module, body: emela.core.Expr) -> str {
+    let outer = std.mem.replace(mut e.out, "")
+    e.indent += 1
+    e.stmt(m, body, .Return)
+    e.indent -= 1
+    let inner = std.mem.replace(mut e.out, outer)
+    for _ in 0..e.indent {
+        inner.push("  ")
+    }
+    inner
+}
+
+pub fn Emitter.stmt(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr, dest: Dest) {
+    match x {
+        .Let { var, value, body } => {
+            let v = e.value(m, value)
+            let name = local(m, var)
+            e.line("const $name = $v;")
+            e.stmt(m, body, dest)
+        }
+        .If { cond, then, else_ } => {
+            if is_simple(x) {
+                let v = e.value(m, x)
+                e.emit_dest(dest, v)
+                return
+            }
+            let c = e.value(m, cond)
+            e.line("if (${unparen(c)}) {")
+            e.indent += 1
+            e.stmt(m, then, dest)
+            e.indent -= 1
+            e.line("} else {")
+            e.indent += 1
+            e.stmt(m, else_, dest)
+            e.indent -= 1
+            e.line("}")
+        }
+        .Match { scrutinee, arms } => e.match_(m, scrutinee, arms, dest)
+        .Call { callee, args, fails, suspends } => {
+            // A call in return position can return a failure as is.
+            if fails && dest is .Return && e.fail_targets.is_empty() {
+                let call = e.call(m, callee, args, suspends)
+                e.emit_dest(dest, call)
+            } else {
+                let v = e.value(m, x)
+                e.emit_dest(dest, v)
+            }
+        }
+        .Fail(inner) => e.fail(m, inner)
+        .Escape { body, arms } => e.escape(m, body, arms, dest)
+        .With { binds, body } => e.with_(m, binds, body, dest)
+        .Loop { vars, inits, body } => {
+            let vs = e.values_in_order(m, inits)
+            let label = e.label("L")
+            let cells: Vec<str> = []
+            for _ in 0..vars.len() {
+                cells.push(e.tmp())
+            }
+            if !cells.is_empty() {
+                let decls: Vec<str> = []
+                for i in 0..cells.len() {
+                    decls.push("${cells[i]} = ${vs[i]}")
+                }
+                e.line("let ${std.text.join(decls, ", ")};")
+            }
+            let owned: Vec<(emela.core.Local, str)> = []
+            for k in linear_arrays(vars, body) {
+                let flag = e.tmp()
+                e.line("let $flag = false;")
+                owned.push((vars[k], flag))
+            }
+            e.line("$label: for (;;) {")
+            e.indent += 1
+            for i in 0..vars.len() {
+                let name = local(m, vars[i])
+                e.line("const $name = ${cells[i]};")
+            }
+            e.loops.push(LoopCtx { label: label.clone(), cells, owned })
+            e.stmt(m, body, dest)
+            e.loops.truncate(e.loops.len() - 1)
+            if dest is .Assign(_) {
+                e.line("break $label;")
+            }
+            e.indent -= 1
+            e.line("}")
+        }
+        .Recur(args) => {
+            let vs = e.values_in_order(m, args)
+            // invalid IR: Recur outside a Loop
+            assert e.loops.len() > 0
+            let ctx = e.loops[e.loops.len() - 1]
+            // invalid IR: wrong number of Recur arguments
+            assert ctx.cells.len() == vs.len()
+            let assigns: Vec<str> = []
+            for i in 0..vs.len() {
+                assigns.push("${ctx.cells[i]} = ${vs[i]};")
+            }
+            let label = ctx.label.clone()
+            for a in assigns {
+                e.line(a)
+            }
+            e.line("continue $label;")
+        }
+        _ => {
+            let v = e.value(m, x)
+            e.emit_dest(dest, v)
+        }
+    }
+}
+
+pub fn Emitter.match_(mut e: Emitter, m: emela.core.Module, scrutinee: emela.core.Expr, arms: [emela.core.Arm], dest: Dest) {
+    let v = e.value(m, scrutinee)
+    let s: str = if scrutinee is .Var(_) | .Lit(_) {
+        v
+    } else {
+        let t = e.tmp()
+        e.line("const $t = $v;")
+        t
+    }
+
+    // Unless the destination is return, wrap in a labeled block so the arms can break out.
+    let label: Option<str> = match dest {
+        .Return => .None
+        .Assign(_) => {
+            let l = e.label("m")
+            e.line("$l: {")
+            e.indent += 1
+            .Some(l)
+        }
+    }
+
+    let exhaustive = for arm in arms {
+        let conds: Vec<str> = []
+        let binds: Vec<(emela.core.Local, str)> = []
+        pattern(m, arm.pat, s, mut conds, mut binds)
+        let opened: u64 = 0
+        if !conds.is_empty() {
+            e.line("if (${std.text.join(conds, " && ")}) {")
+            e.indent += 1
+            opened += 1
+        }
+        for b in binds {
+            let name = local(m, b.0)
+            e.line("const $name = ${b.1};")
+        }
+        if arm.guard is .Some(g) {
+            let gv = e.value(m, g)
+            e.line("if (${unparen(gv)}) {")
+            e.indent += 1
+            opened += 1
+        }
+        e.stmt(m, arm.body, dest)
+        if label is .Some(l) {
+            e.line("break $l;")
+        }
+        for _ in 0..opened {
+            e.indent -= 1
+            e.line("}")
+        }
+        if opened == 0 {
+            // Arms after an irrefutable arm are unreachable.
+            break true
+        }
+    } else {
+        false
+    }
+    if !exhaustive {
+        let u = e.rt("$$unreachable")
+        e.line("$u();")
+    }
+
+    if label.is_some() {
+        e.indent -= 1
+        e.line("}")
+    }
+}
+
+/// The conditions for `access` matching `p`, and the variables it binds. The conditions are
+/// ordered so they can be evaluated left to right.
+pub fn pattern(m: emela.core.Module, p: emela.core.Pat, access: str, mut conds: Vec<str>, mut binds: Vec<(emela.core.Local, str)>) {
+    match p {
+        .Wild | .Lit(.Unit) => {}
+        .Bind(l) => binds.push((l, access.clone()))
+        .Lit(lit) => conds.push("$access === ${lit_js(lit)}")
+        .Ctor { ctor, fields } => {
+            let def = m.enums[ctor.enum_id.index()]
+            let variant = def.variants[ctor.variant]
+            assert fields.len() == variant.fields.len()
+            if def.variants.len() > 1 {
+                conds.push("$access.$$tag === ${ctor.variant}")
+            }
+            for i in 0..fields.len() {
+                let sub = "$access${field_access(variant.fields, i)}"
+                pattern(m, fields[i], sub, mut conds, mut binds)
+            }
+        }
+        .Tuple(items) => {
+            for i in 0..items.len() {
+                pattern(m, items[i], "$access[$i]", mut conds, mut binds)
+            }
+        }
+        .List { elems, rest } => {
+            let cur = access.clone()
+            for elem in elems {
+                conds.push("$cur !== null")
+                pattern(m, elem, "$cur.h", mut conds, mut binds)
+                cur = "$cur.t"
+            }
+            match rest {
+                .None => conds.push("$cur === null")
+                .Some(r) => pattern(m, r, cur, mut conds, mut binds)
+            }
+        }
+    }
+}
+
+/// One part of a [[emela.codegen_js.emit.Pieces]]: text, or a JS expression.
+pub struct Piece {
+    pub is_text: bool
+    pub s: str
+}
+
+/// Parts of a string concatenation. Adjacent string literals are merged into one.
+pub struct Pieces {
+    pub parts: Vec<Piece>
+}
+
+pub fn Pieces.new() -> Pieces { Pieces { parts: [] } }
+
+pub fn Pieces.text(mut p: Pieces, t: str) {
+    let n = p.parts.len()
+    if n > 0 && p.parts[n - 1].is_text {
+        p.parts[n - 1].s.push(t)
+        return
+    }
+    p.parts.push(Piece { is_text: true, s: t.clone() })
+}
+
+pub fn Pieces.js(mut p: Pieces, move x: str) {
+    p.parts.push(Piece { is_text: false, s: x })
+}
+
+pub fn Pieces.concat(p: Pieces) -> str {
+    let parts: Vec<str> = []
+    for x in p.parts {
+        parts.push(if x.is_text { js_string(x.s) } else { x.s.clone() })
+    }
+    std.text.join(parts, " + ")
+}
+
+/// Whether it can be emitted as a single JS expression with no statements.
+pub fn is_simple(x: emela.core.Expr) -> bool {
+    match x {
+        .Lit(_) | .Var(_) | .Fn { .. } | .Lambda { .. } => true
+        .Let { .. } | .Match { .. } | .Loop { .. } | .Recur(_) | .Assert(_) | .Fail(_) | .Escape { .. } | .With { .. } => false
+        .Use { ctx, .. } => is_simple(ctx)
+        .Provide { base, bindings } => {
+            if base is .Some(b) && !is_simple(b) {
+                return false
+            }
+            for b in bindings {
+                if !is_simple(b.1) {
+                    return false
+                }
+            }
+            true
+        }
+        .Handler { ops, .. } => all_simple(ops)
+        .Fiber { op, args } => !op.fails() && all_simple(args)
+        .Call { callee, args, fails, .. } => {
+            // A fallible call emits a statement that checks its result.
+            if fails {
+                return false
+            }
+            let callee_simple = match callee {
+                .Direct { .. } => true
+                .Indirect(c) => is_simple(c)
+                .Op { handler, .. } => is_simple(handler)
+            }
+            callee_simple && all_simple(args)
+        }
+        .Builtin { args, .. } | .Ctor { args, .. } => all_simple(args)
+        .Tuple(args) => all_simple(args)
+        .Field { base, .. } => is_simple(base)
+        .List { elems, tail, .. } => {
+            if tail is .Some(t) && !is_simple(t) {
+                return false
+            }
+            all_simple(elems)
+        }
+        .If { cond, then, else_ } => is_simple(cond) && is_simple(then) && is_simple(else_)
+        .Binary { lhs, rhs, .. } => is_simple(lhs) && is_simple(rhs)
+        .Unary { operand, .. } => is_simple(operand)
+        .Concat(parts) => {
+            for p in parts {
+                if p is .Value(v, _) && !is_simple(v) {
+                    return false
+                }
+            }
+            true
+        }
+    }
+}
+
+priv fn all_simple(xs: [emela.core.Expr]) -> bool {
+    for x in xs {
+        if !is_simple(x) {
+            return false
+        }
+    }
+    true
+}
+
+/// Suspending functions become generators (spec 16.5).
+pub fn function_keyword(suspends: bool) -> str {
+    if suspends { "function*" } else { "function" }
+}
+
+/// Evaluating it has no effect and always yields the same value.
+pub fn is_atom(x: emela.core.Expr) -> bool {
+    x is .Lit(_) | .Var(_) | .Fn { .. } | .Lambda { .. }
+}
+
+/// Strips one pair of parentheses around the whole expression (for readable `if` conditions). Not
+/// done when it contains a string, since parentheses could be miscounted.
+pub fn unparen(s: str) -> str {
+    if s.len() < 2 || s.byte(0) != '(' || s.byte(s.len() - 1) != ')' {
+        return s.clone()
+    }
+    let inner: view str = s[1..s.len() - 1]
+    if inner.contains("\"") || inner.contains("`") {
+        return s.clone()
+    }
+    let depth: i64 = 0
+    for i in 0..inner.len() {
+        let c = inner.byte(i)
+        if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            depth -= 1
+            if depth < 0 {
+                return s.clone()
+            }
+        }
+    }
+    if depth == 0 { inner.to_owned() } else { s.clone() }
+}
+
+pub fn cmp_op(op: emela.core.BinOp) -> str {
+    match op {
+        .Eq => "==="
+        .Ne => "!=="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        _ => {
+            assert false
+            ""
+        }
+    }
+}
+
+pub fn lit_js(lit: emela.core.Lit) -> str {
+    match lit {
+        .Int(n) => if n < 0 { "($n)" } else { "$n" }
+        .Int64(n) => if n < 0 { "(${n}n)" } else { "${n}n" }
+        .UInt8(n) => "$n"
+        .UInt(n) => "$n"
+        .UInt64(n) => "${n}n"
+        .Float(x) => {
+            if x.is_nan() {
+                return "NaN"
+            }
+            if x.is_infinite() {
+                return if x > 0.0 { "Infinity" } else { "(-Infinity)" }
+            }
+            // Rust's `{:?}` of an `f64`.
+            let s = ""
+            s.push_f64_shortest(x)
+            if std.f64.to_bits(x) >> 63 == 1 { "($s)" } else { s }
+        }
+        .Bool(b) => if b { "true" } else { "false" }
+        .String(s) => js_string(s)
+        .Unit => "undefined"
+    }
+}
+
+/// `s` as a JS string literal in double quotes.
+pub fn js_string(s: str) -> str {
+    let out = "\""
+    let start: u64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        let esc: str = if b == '"' {
+            "\\\""
+        } else if b == '\\' {
+            "\\\\"
+        } else if b == '\n' {
+            "\\n"
+        } else if b == '\r' {
+            "\\r"
+        } else if b == '\t' {
+            "\\t"
+        } else if b < 0x20 {
+            "\\u${hex4(b.to_u32())}"
+        } else if b == 0xE2 && i + 2 < n && s.byte(i + 1) == 0x80 && (s.byte(i + 2) == 0xA8 || s.byte(i + 2) == 0xA9) {
+            // U+2028 and U+2029 end a line in older JS.
+            if s.byte(i + 2) == 0xA8 { "\\u2028" } else { "\\u2029" }
+        } else {
+            i += 1
+            continue
+        }
+        let len: u64 = if b == 0xE2 { 3 } else { 1 }
+        out.push(s[start..i])
+        out.push(esc)
+        i += len
+        start = i
+    }
+    out.push(s[start..n])
+    out.push("\"")
+    out
+}
+
+/// Four lowercase hex digits (`{:04x}`).
+priv fn hex4(c: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u32 = 12
+    loop {
+        let d = ((c >> shift) & 15).to_u64()
+        out.push(digits[d..d + 1])
+        if shift == 0 {
+            break
+        }
+        shift -= 4
+    }
+    out
+}
+
+/// `s` as the text of a JS template literal.
+pub fn template_escape(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        let esc: str = if b == '`' {
+            "\\`"
+        } else if b == '\\' {
+            "\\\\"
+        } else if b == '$' {
+            "\\$$"
+        } else if b == '\n' {
+            "\\n"
+        } else if b == '\r' {
+            "\\r"
+        } else if b == '\t' {
+            "\\t"
+        } else if b < 0x20 {
+            "\\u${hex4(b.to_u32())}"
+        } else {
+            continue
+        }
+        out.push(s[start..i])
+        out.push(esc)
+        start = i + 1
+    }
+    out.push(s[start..n])
+    out
+}
+
+pub fn field_key(fields: emela.core.VariantFields, i: u64) -> str {
+    match fields {
+        .Named(names) => if names[i] == "__proto__" { "[\"__proto__\"]" } else { names[i].clone() }
+        _ => "$$$i"
+    }
+}
+
+pub fn field_access(fields: emela.core.VariantFields, i: u64) -> str {
+    match fields {
+        .Named(names) => if names[i] == "__proto__" { "[\"__proto__\"]" } else { ".${names[i]}" }
+        _ => ".$$$i"
+    }
+}
+
+pub fn unit_variant_name(enum_name: str, variant: str) -> str {
+    "${sanitize(enum_name)}$$${sanitize(variant)}"
+}
+
+/// ASCII letters, digits and `_` kept, every other char made `_`.
+pub fn sanitize(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c < 128 && (is_alnum(c) || c == '_') {
+            out.push_scalar(c)
+        } else {
+            out.push("_")
+        }
+    }
+    out
+}
+
+priv fn is_alnum(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn is_alpha(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// Whether the name can be written as an identifier in an export (ASCII only; reserved words are
+/// allowed as export names).
+pub fn is_identifier_name(name: str) -> bool {
+    let first = true
+    for c in name.chars() {
+        let ok = if first { is_alpha(c) || c == '_' || c == '$' } else { is_alnum(c) || c == '_' || c == '$' }
+        if !ok {
+            return false
+        }
+        first = false
+    }
+    !first
+}
+
+/// The JS names of the module's top-level functions, by `FnId` index, all different (and
+/// different from the shared values of variants without fields).
+///
+/// A copy made by monomorphization (`List.map[Int, String, {}, {}]`, `wrap[Int]#2`) gets the JS
+/// name of the original, a `$`, and the words of its type arguments joined by `_`
+/// (`List_map$Int_String`, `wrap$Int_2`): readable, and the `$` keeps it apart from the names of
+/// functions without type arguments. Names that still clash get `$$2`, `$$3`, …. Locals are
+/// `hint$<digits>` with a hint without `$` ([[emela.codegen_js.emit.local]]), so a function name
+/// never equals one: it has no `$`, or a `$` followed by something other than digits, or two
+/// `$`s.
+pub fn function_names(m: emela.core.Module) -> Vec<str> {
+    let used: Set<str> = Set.new()
+    for def in m.enums {
+        for v in def.variants {
+            if v.fields.is_empty() {
+                let _ = used.insert(unit_variant_name(def.name, v.name))
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for f in m.functions {
+        let base: str = match (try f.name.find("[")) {
+            .Err(_) => fn_name(f.name)
+            .Ok(at) => {
+                let name: view str = f.name[0..at]
+                let words: Vec<str> = []
+                let word = ""
+                for c in f.name[at + 1..].chars() {
+                    if c < 128 && is_alnum(c) {
+                        word.push_scalar(c)
+                    } else if !word.is_empty() {
+                        words.push(std.mem.replace(mut word, ""))
+                    }
+                }
+                if !word.is_empty() {
+                    words.push(word)
+                }
+                let args = std.text.join(words, "_")
+                if !args.is_empty() && args.byte(0) >= '0' && args.byte(0) <= '9' {
+                    args = "_$args"
+                }
+                "${fn_name(name.to_owned())}$$$args"
+            }
+        }
+        let name = base.clone()
+        let k: u64 = 2
+        while !used.insert(name.clone()) {
+            name = "$base$$$$$k"
+            k += 1
+        }
+        out.push(name)
+    }
+    out
+}
+
+/// The Emela name of a function, without the type arguments of a monomorphized copy (for defect
+/// messages, which name what the source wrote).
+pub fn source_name(name: str) -> str {
+    match (try name.find("[")) {
+        .Ok(at) => {
+            let base: view str = name[0..at]
+            base.to_owned()
+        }
+        .Err(_) => name.clone()
+    }
+}
+
+/// The JS name of a top-level function. A `$` is added when it clashes with a reserved word or a
+/// global used by generated code. The `$` in names of suspending copies made by lowering
+/// (`List.map$suspend1`) is kept: it never appears in Emela names, so it cannot clash with the
+/// original.
+pub fn fn_name(name: str) -> str {
+    let parts: Vec<str> = []
+    for p in name.split("$$") {
+        parts.push(sanitize(p))
+    }
+    let s = std.text.join(parts, "$$")
+    for r in RESERVED {
+        if r == s {
+            return "$s$$"
+        }
+    }
+    s
+}
+
+priv const RESERVED: [str; 60] = [
+    "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
+    "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function",
+    "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null",
+    "package", "private", "protected", "public", "return", "static", "super", "switch", "this",
+    "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "arguments", "eval",
+    "undefined", "NaN", "Infinity", "Math", "BigInt", "Object", "Intl", "Symbol", "Number",
+    "String", "Array", "Error",
+]
+
+/// The positions of the loop variables that the loop uses linearly as arrays, so that a copy the
+/// loop makes of one can be written in place.
+///
+/// A variable `v` at position `k` qualifies when every iteration of the loop body uses it only
+///
+/// - as the array read by `Array.size`, `Array.get`, `Array.get_or` or an unchecked load, outside
+///   any lambda (the read happens while the body runs);
+/// - as the array of an `Array.set` that is the `k`-th argument of a `Recur` of this loop, or as
+///   that argument itself, with no read of `v` evaluated after it in the `Recur`;
+/// - anywhere in an expression in tail position that ends the loop (no `Recur` of this loop in
+///   it), since no write follows it.
+///
+/// Every `Recur` of this loop passes `v` itself or `Array.set(v, …)` at position `k`. Then the
+/// array a `Recur` passes on is either the one the iteration started with or the result of the
+/// `Array.set`, and nothing else holds the result of an `Array.set`: no lambda, no data structure
+/// and no other function has seen it, and no read follows the write. The first `Array.set` of an
+/// evaluation of the loop copies the array (the variable's initial value may be shared), and the
+/// later ones may write into that copy, which no one else can observe.
+pub fn linear_arrays(vars: [emela.core.Local], body: emela.core.Expr) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..vars.len() {
+        let sets = false
+        if tail_linear(body, vars[k], k, mut sets) && sets {
+            out.push(k)
+        }
+    }
+    out
+}
+
+/// Whether the tail position `x` of the loop body uses `v` linearly (see `linear_arrays`). `sets`
+/// becomes true when a `Recur` passes `Array.set(v, …)`.
+priv fn tail_linear(x: emela.core.Expr, v: emela.core.Local, k: u64, mut sets: bool) -> bool {
+    match x {
+        .Recur(args) => {
+            for j in 0..args.len() {
+                let a = args[j]
+                if j < k {
+                    if !reads_only(a, v) {
+                        return false
+                    }
+                } else if j == k {
+                    match a {
+                        .Var(y) => {
+                            if y != v {
+                                return false
+                            }
+                        }
+                        .Builtin { op, args: set_args, .. } => {
+                            if !(op == .ArraySet && set_args.len() > 0 && set_args[0] is .Var(y) && y == v) {
+                                return false
+                            }
+                            for i in 1..set_args.len() {
+                                if !reads_only(set_args[i], v) {
+                                    return false
+                                }
+                            }
+                            sets = true
+                        }
+                        _ => return false
+                    }
+                } else if mentions(a, v) {
+                    return false
+                }
+            }
+            true
+        }
+        .Let { value, body, .. } => reads_only(value, v) && tail_linear(body, v, k, mut sets)
+        .If { cond, then, else_ } => reads_only(cond, v) && tail_linear(then, v, k, mut sets) && tail_linear(else_, v, k, mut sets)
+        .Match { scrutinee, arms } => {
+            if !reads_only(scrutinee, v) {
+                return false
+            }
+            for arm in arms {
+                if arm.guard is .Some(g) && !reads_only(g, v) {
+                    return false
+                }
+                if !tail_linear(arm.body, v, k, mut sets) {
+                    return false
+                }
+            }
+            true
+        }
+        // Any other expression in tail position ends the loop, unless it holds a `Recur` of this
+        // loop somewhere this walk does not follow.
+        _ => !has_recur(x)
+    }
+}
+
+/// Whether every occurrence of `v` in `x` is the array of a read, outside any lambda.
+priv fn reads_only(x: emela.core.Expr, v: emela.core.Local) -> bool {
+    match x {
+        .Var(y) => y != v
+        .Builtin { op, args, .. } => {
+            let read = op == .ArraySize || op == .ArrayGet || op == .ArrayGetOr || op == .ArrayLoadUnchecked
+            let from: u64 = if read && args.len() > 0 && args[0] is .Var(y) && y == v { 1 } else { 0 }
+            for i in from..args.len() {
+                if !reads_only(args[i], v) {
+                    return false
+                }
+            }
+            true
+        }
+        .Lambda { body, .. } => !mentions(body, v)
+        _ => {
+            let ok = true
+            x.for_each_child { c => ok = reads_only_child(c, v) && ok }
+            ok
+        }
+    }
+}
+
+/// `reads_only` for a child: a function calling itself from inside a closure is refused
+/// (`bad_callback`).
+priv fn reads_only_child(x: emela.core.Expr, v: emela.core.Local) -> bool { reads_only(x, v) }
+
+/// Whether `v` occurs in `x`.
+priv fn mentions(x: emela.core.Expr, v: emela.core.Local) -> bool {
+    if x is .Var(y) && y == v {
+        return true
+    }
+    let found = false
+    x.for_each_child { c => found = mentions_child(c, v) || found }
+    found
+}
+
+priv fn mentions_child(x: emela.core.Expr, v: emela.core.Local) -> bool { mentions(x, v) }
+
+/// Whether `x` holds a `Recur` of the loop it is in: one outside every nested loop body and
+/// lambda.
+priv fn has_recur(x: emela.core.Expr) -> bool {
+    match x {
+        .Recur(_) => true
+        .Loop { inits, .. } => {
+            for i in inits {
+                if has_recur(i) {
+                    return true
+                }
+            }
+            false
+        }
+        .Lambda { .. } => false
+        _ => {
+            let found = false
+            x.for_each_child { c => found = has_recur_child(c) || found }
+            found
+        }
+    }
+}
+
+priv fn has_recur_child(x: emela.core.Expr) -> bool { has_recur(x) }

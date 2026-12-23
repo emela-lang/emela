@@ -1,0 +1,29 @@
+/// The unit tests of `src/emit/builtins.rs`.
+namespace emela.codegen_js.emit.builtins.tests
+
+test "runtime_implements_every_builtin" {
+    let internal: Vec<emela.core.Builtin> = [
+        .CellNew,
+        .CellGet,
+        .CellSet,
+        .ShowString,
+        .DebugPrint,
+        .AssertFail,
+        .ArrayGetOr,
+        .ArrayLoadUnchecked,
+        .ArrayMapRange,
+    ]
+    let ops = emela.core.Builtin.all()
+    for op in internal {
+        ops.push(op)
+    }
+    for op in ops {
+        // monomorphization replaces String.show_nested
+        if op == .ShowNested {
+            continue
+        }
+        let name = emela.codegen_js.emit.builtins.runtime_name(op)
+        // the runtime has an implementation for every builtin
+        assert emela.codegen_js.RUNTIME.contains("export function $name(")
+    }
+}
