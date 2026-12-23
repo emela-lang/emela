@@ -1,0 +1,83 @@
+/// Integration tests that run `emela doc` as a process (the Rust `tests/doc_command.rs`).
+///
+/// Covers the arguments, where the files go, and refusing to write when there are errors. What
+/// the pages contain is tested in `emela.driver`'s `tests/project/doc_tests.blood`.
+namespace emela.cli.tests.doc_command
+
+/// `emela <args>` in `dir` with `NO_COLOR=1` (the file's `Project::emela`).
+priv fn doc_emela(dir: str, args: [str]) -> emela.cli.tests.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let e = emela.cli.tests.Emela { args: [], cwd: dir.clone(), env: [("NO_COLOR", "1")] }
+    for a in args {
+        e.args.push(a.clone())
+    }
+    e.output()?.run(args)
+}
+
+priv fn greet() -> Vec<(str, str)> {
+    [("Pome.toml", ""), ("src/main.emel", "## Greets.\npub fn greet(name: String) -> String { \"hi #{name}\" }\n\nfn main() {}\n")]
+}
+
+test "doc_writes_html_under_target" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-doc-html")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), greet())?
+        let run = doc_emela(project.path(), ["doc"])?
+        assert (run.code, run.stderr) == (.Some(0), "")
+        let dir = emela.resolve.path.join(project.path(), "target/emela/doc")
+        assert std.text.trim_end(run.stdout).ends_with("index.html")
+        for file in ["index.html", "style.css", "Main.html"] {
+            assert emela.cli.tests.exists(emela.resolve.path.join(dir, file))
+        }
+        let page = emela.cli.tests.read(emela.resolve.path.join(dir, "Main.html"))
+        assert page.contains("<p>Greets.</p>")
+    }
+}
+
+test "doc_writes_markdown_to_out_dir" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-doc-md")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), greet())?
+        let run = doc_emela(project.path(), ["doc", "--format", "md", "--out-dir", "docs"])?
+        assert (run.code, run.stderr) == (.Some(0), "")
+        let page = emela.cli.tests.read(emela.resolve.path.join(project.path(), "docs/Main.md"))
+        assert page.contains("```emela\nfn greet(name: String) -> String\n```")
+    }
+}
+
+test "doc_writes_nothing_on_errors" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-doc-errors")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), [("Pome.toml", ""), ("src/main.emel", "pub fn bad() -> Int { \"x\" }\n")])?
+        let run = doc_emela(project.path(), ["doc"])?
+        assert run.code == .Some(1)
+        assert run.stderr.contains("E3001")
+        assert !emela.cli.tests.exists(emela.resolve.path.join(project.path(), "target/emela/doc"))
+    }
+}
+
+test "doc_std_needs_no_project" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-doc-std")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let run = doc_emela(project.path(), ["doc", "--std"])?
+        assert (run.code, run.stderr) == (.Some(0), "")
+        let dir = emela.resolve.path.join(project.path(), "target/emela/doc")
+        for file in ["index.html", "List.html", "Std.Clock.html"] {
+            assert emela.cli.tests.exists(emela.resolve.path.join(dir, file))
+        }
+    }
+}
+
+test "doc_std_takes_no_path" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-doc-std-path")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), greet())?
+        let run = doc_emela(project.path(), ["doc", "--std", "."])?
+        assert run.code == .Some(2)
+        assert run.stderr.contains("cannot be used with")
+    }
+}

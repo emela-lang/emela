@@ -1,0 +1,292 @@
+/// What the integration tests of `emela.cli` share: the `emela` executable under test, projects
+/// in temporary directories, and running the executable as a process.
+///
+/// The Rust tests run `env!("CARGO_BIN_EXE_emela")`, which Cargo builds before it runs them. Blood
+/// has no such step, so [[emela.cli.tests.emela_exe]] is the executable named by the environment
+/// variable `EMELA_EXE`, else `target/emela` under `bloody/` (the working directory of the tests),
+/// built with `blood build emela.cli.main -o target/emela`. When that file does not exist, the
+/// first test to need it builds it, and the others wait for it. A stale `target/emela` is not
+/// rebuilt: build it again after changing the code, before `blood test emela/cli`.
+///
+/// Each Rust test file has its own `Project` helper that removes its directory on drop; here a
+/// project is a linear `std.r#test.TempDir` that the test closes with `defer`, and the files are
+/// written with [[emela.cli.tests.write_files]].
+namespace emela.cli.tests
+
+/// Where the tests look for the executable when `EMELA_EXE` is not set, relative to `bloody/`.
+pub const DEFAULT_EXE: str = "target/emela"
+
+/// The absolute path of the `emela` executable under test, built first if it is missing.
+pub fn emela_exe() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let path: str = match std.sys.Env.var("EMELA_EXE") {
+        .Some(p) if !p.is_empty() => p
+        _ => DEFAULT_EXE
+    }
+    if !exists(path) {
+        build_exe(path)
+    }
+    std.sys.Fs.resolve(path) ?? path
+}
+
+/// Builds the executable at `path` once: the test that creates the lock directory builds, the
+/// others wait until the lock is gone.
+priv fn build_exe(path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let lock = "$path.lock"
+    let parent = std.path.parent(path) ?? "."
+    let _made: bool = (try std.sys.Fs.make_dir_all(parent)).is_ok()
+    if (try std.sys.Fs.create_dir(lock)).is_ok() {
+        let cmd = std.sys.argv_command(["blood", "build", "emela.cli.main", "-o", path.clone()])
+        let _built: bool = (try std.sys.run_bytes(cmd, 0)).is_ok()
+        let _removed: bool = (try std.sys.Fs.remove_tree(lock)).is_ok()
+        return
+    }
+    // Another test is building it (for up to 15 minutes).
+    for _ in 0..9000 {
+        if !exists(lock) {
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+/// Writes `files` (relative paths and their text) under `dir`, making their directories, and
+/// makes `dir` itself when there are none.
+pub fn write_files(dir: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    for (path, text) in files {
+        let full = emela.resolve.path.join(dir, path)
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? dir)?
+        std.sys.write_text(full, text)?
+    }
+}
+
+/// Writes `script` to `path` and makes it executable (`chmod 755`).
+pub fn write_executable(path: str, script: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.write_text(path, script)?
+    let cmd = std.sys.argv_command(["/bin/chmod", "755", path.clone()])
+    let _ = std.sys.run_bytes(cmd, 0)?
+}
+
+/// The names in `dir`, sorted.
+pub fn dir_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        names.push(entry.name.clone())
+    }
+    names.sort()
+    names
+}
+
+/// How to run `emela`: the Rust tests' `Command` before `.output()`.
+pub struct Emela {
+    pub args: Vec<str>
+    /// The working directory.
+    pub cwd: str
+    /// Set (or replaced) in the inherited environment.
+    pub env: Vec<(str, str)> = []
+    /// Removed from the inherited environment.
+    pub env_remove: Vec<str> = []
+    /// Standard input; `.None` is the null device (Rust's default for `output()`).
+    pub stdin: Option<Vec<u8>> = .None
+}
+
+/// What a finished `emela` wrote, byte for byte, and how it ended.
+pub struct Output {
+    /// The exit code; `.None` when a signal stopped it.
+    pub code: Option<i32>
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+}
+
+/// `stdout` as text (`String::from_utf8_lossy`).
+pub fn Output.out(o: Output) -> str {
+    std.text.from_utf8_lossy(o.stdout)
+}
+
+/// `stderr` as text (`String::from_utf8_lossy`).
+pub fn Output.err(o: Output) -> str {
+    std.text.from_utf8_lossy(o.stderr)
+}
+
+/// Whether it exited with 0.
+pub fn Output.success(o: Output) -> bool {
+    o.code == .Some(0)
+}
+
+/// The environment of the child: this process's, without the variables of `remove`, with `set`.
+pub fn child_env(set: [(str, str)], remove: [str]) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        let replaced = false
+        for r in remove {
+            if r == name {
+                replaced = true
+            }
+        }
+        for (n, _) in set {
+            if n == name {
+                replaced = true
+            }
+        }
+        if !replaced {
+            out.push("$name=$value")
+        }
+    }
+    for (name, value) in set {
+        out.push("$name=$value")
+    }
+    out
+}
+
+/// Runs `emela` to the end. Standard output and error go to files of a temporary directory, so a
+/// child that writes much to both never waits on a full pipe.
+pub fn Emela.output(e: Emela) -> Output needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let exe = emela_exe()
+    let tmp = std.r#test.TempDir.with_prefix("emela-cli-out")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let out_path = emela.resolve.path.join(tmp.path(), "stdout")
+    let err_path = emela.resolve.path.join(tmp.path(), "stderr")
+    let argv: Vec<str> = [exe]
+    for a in e.args {
+        argv.push(a.clone())
+    }
+    let cmd = std.sys.argv_command(argv)
+    std.sys.in_dir(mut cmd, e.cwd)
+    cmd.env = .Some(child_env(e.env, e.env_remove))
+    let stdin: std.sys.StdinMode = if e.stdin.is_some() { .Pipe } else { .Null }
+    let options = std.sys.SpawnOptions { stdin, stdout: .File { path: out_path.clone() }, stderr: .File { path: err_path.clone() }, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options)?
+    if e.stdin is .Some(bytes) {
+        let wrote: Result<(), std.sys.IoError> = try child.write_all(bytes)
+        child.close_stdin()
+        if wrote is .Err(err) && err.kind != .BrokenPipe {
+            child.abort()
+            fail err
+        }
+    }
+    let exit = child.wait()?
+    let code: Option<i32> = match exit {
+        .Code { code } => .Some(code.to_i32())
+        _ => .None
+    }
+    Output { code, stdout: std.sys.Fs.read(out_path)?, stderr: std.sys.Fs.read(err_path)? }
+}
+
+/// `emela <args>` in `cwd` as most Rust tests start it: the variables that mark a coding agent
+/// removed (so that `emela test` prints in the `plain` format, `[cmd.test.reporter]`) and
+/// `NO_COLOR=1`.
+pub fn plain(cwd: str, args: [str]) -> Emela {
+    Emela { args: args.to_vec(), cwd: cwd.clone(), env: [("NO_COLOR", "1")], env_remove: agent_vars() }
+}
+
+/// The variables that mark a coding agent ([[emela.driver.AGENT_ENV_VARS]]).
+pub fn agent_vars() -> Vec<str> {
+    let out: Vec<str> = []
+    for v in emela.driver.AGENT_ENV_VARS {
+        out.push(v.clone())
+    }
+    out
+}
+
+/// What `emela` did as the Rust `cli.rs` tests read it: text, with the `running ...` line of
+/// `emela run` taken out of `stderr` into `command`.
+pub struct Run {
+    pub code: Option<i32>
+    pub stdout: str
+    pub stderr: str
+    /// The `running ...` line of `emela run`, without its line ending.
+    pub command: Option<str>
+}
+
+/// [[emela.cli.tests.Output]] as a [[emela.cli.tests.Run]]: for `run`, the first line that starts
+/// with "running `" is taken out of `stderr`.
+pub fn Output.run(o: Output, args: [str]) -> Run {
+    let stderr = o.err()
+    let command: Option<str> = .None
+    if args.len() > 0 && args[0] == "run" {
+        let at: u64 = 0
+        let rest = ""
+        let found = false
+        for line in split_inclusive(stderr) {
+            if !found && line.starts_with("running `") {
+                found = true
+                command = .Some(std.text.trim_end(line).clone())
+            } else {
+                rest.push(line)
+            }
+            at += line.len()
+        }
+        stderr = rest
+    }
+    Run { code: o.code, stdout: o.out(), stderr, command }
+}
+
+/// `emela <args>` in `cwd` with [[emela.cli.tests.plain]] (the Rust `Project::emela`).
+pub fn emela(cwd: str, args: [str]) -> Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    plain(cwd, args).output()?.run(args)
+}
+
+/// [[emela.cli.tests.emela]] with environment variables set (the Rust `emela_with_env`).
+pub fn emela_with_env(cwd: str, args: [str], env: [(str, str)]) -> Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let e = plain(cwd, args)
+    for (name, value) in env {
+        e.env.push((name.clone(), value.clone()))
+    }
+    e.output()?.run(args)
+}
+
+/// The lines of `text` with their line endings (Rust's `split_inclusive('\n')`).
+pub fn split_inclusive(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            out.push(text[start..i + 1].clone())
+            start = i + 1
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..].clone())
+    }
+    out
+}
+
+/// How many times `needle` occurs in `text`, without overlaps (Rust's `matches(..).count()`).
+pub fn count_matches(text: str, needle: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at + needle.len() <= text.len() {
+        if text[at..at + needle.len()] == needle {
+            n += 1
+            at += needle.len()
+        } else {
+            at += 1
+        }
+    }
+    n
+}
+
+/// Whether `text` is all ASCII.
+pub fn is_ascii(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) >= 128 {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a file or directory exists at `path`.
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// The text of the file at `path`, or `""` when it cannot be read.
+pub fn read(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// The JS host the tests expect `emela run` to start (`emela_driver::js_host_program()`).
+pub fn js_host_program() -> str needs { std.sys.Env } {
+    emela.driver.js_host_program()
+}
