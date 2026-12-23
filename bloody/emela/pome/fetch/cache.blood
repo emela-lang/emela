@@ -84,26 +84,7 @@ pub fn Cache.put_dir(c: Cache, path: emela.pome.SourcePath, version: emela.pome.
     }
     let parent = parent_of(dir)
     std.sys.Fs.make_dir_all(parent) catch { e => fail io_err(parent, e) }
-    let tmp = temp_dir_in(parent, ".tmp-")?
-    for f in files {
-        let name = f.0
-        // The callers hash the files first, which rejects these too; this keeps writes inside.
-        let bad = name.starts_with("/")
-        for e in name.split("/") {
-            if e.is_empty() || e == "." || e == ".." {
-                bad = true
-            }
-        }
-        if bad {
-            remove_read_only(tmp)
-            fail CacheError { message: "refusing to write `$name` outside the version's directory" }
-        }
-        let file = path_join(tmp, name)
-        let d = parent_of(file)
-        std.sys.Fs.make_dir_all(d) catch { e => fail io_err(d, e) }
-        std.sys.Fs.write(file, f.1) catch { e => fail io_err(file, e) }
-    }
-    make_read_only(tmp) catch { e => fail io_err(tmp, e) }
+    let tmp = staged_dir(parent, files)?
     let renamed = try std.sys.Fs.rename(tmp, dir)
     match renamed {
         .Ok(_) => dir,
@@ -116,6 +97,32 @@ pub fn Cache.put_dir(c: Cache, path: emela.pome.SourcePath, version: emela.pome.
             fail io_err(dir, e)
         }
     }
+}
+
+/// A new read-only directory in `parent` holding `files`, to be renamed into place. It is removed
+/// when any step fails, as the Rust crate's `tempfile::TempDir` is until it is kept.
+priv fn staged_dir(parent: str, files: [(str, Vec<u8>)]) -> str needs { std.sys.Fs } fails { CacheError } {
+    let tmp = temp_dir_in(parent, ".tmp-")?
+    errdefer remove_read_only(tmp)
+    for f in files {
+        let name = f.0
+        // The callers hash the files first, which rejects these too; this keeps writes inside.
+        let bad = name.starts_with("/")
+        for e in name.split("/") {
+            if e.is_empty() || e == "." || e == ".." {
+                bad = true
+            }
+        }
+        if bad {
+            fail CacheError { message: "refusing to write `$name` outside the version's directory" }
+        }
+        let file = path_join(tmp, name)
+        let d = parent_of(file)
+        std.sys.Fs.make_dir_all(d) catch { e => fail io_err(d, e) }
+        std.sys.Fs.write(file, f.1) catch { e => fail io_err(file, e) }
+    }
+    make_read_only(tmp) catch { e => fail io_err(tmp, e) }
+    tmp
 }
 
 /// Writes a file atomically.
