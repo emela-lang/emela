@@ -40,8 +40,8 @@ use crate::opt::{CoreFn, CoreFns, PassStats, each_body};
 
 use super::LawRun;
 use super::list::{
-    CoreCall, compose_all, compose_fold_over, compose_map_over, core_call, increment, inlined_step,
-    less_than, param_type, takes_ev,
+    self, CoreCall, compose_all, compose_fold_over, compose_map_over, core_call, increment,
+    inlined_step, less_than, param_type, range_args, takes_ev,
 };
 use super::option::has_repr;
 
@@ -211,6 +211,20 @@ fn size(elem: TypeId, a: Local) -> Expr {
     }
 }
 
+/// The `lo` and `hi` of `Array.from_list(List.range(lo, hi))`, if `e` is one. Element `i` of that
+/// array is `lo + i`, so a loop over it needs neither the array nor the list.
+fn range_array<'a>(e: &'a Expr, core_fns: &CoreFns) -> Option<(&'a Expr, &'a Expr)> {
+    let Expr::Builtin {
+        op: Builtin::ArrayFromList,
+        args,
+        ..
+    } = e
+    else {
+        return None;
+    };
+    range_args(args.first()?, core_fns)
+}
+
 fn let_(var: Local, value: Expr, body: Expr) -> Expr {
     Expr::Let {
         var,
@@ -227,6 +241,21 @@ fn fold_loop(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
     }
     let f_ty = param_type(m, *c.f, 2, c.ty_args);
     let ev = takes_ev(m, f_ty)?.then_some(&c.args[3]);
+    if let Some((lo, hi)) = range_array(&c.args[0], core_fns) {
+        return Some(list::fold_loop(
+            m,
+            lo.clone(),
+            hi.clone(),
+            c.args[1].clone(),
+            c.args[2].clone(),
+            c.args[3].clone(),
+            c.fails,
+            c.suspends,
+            b,
+            f_ty,
+            ev.is_some(),
+        ));
+    }
     let array_ty = m.intern(Type::Array(elem));
     let a = m.local("a", array_ty);
     let n = m.local("n", TypeId::INT);
@@ -387,12 +416,25 @@ fn map_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
     if !has_repr(m, elem) || !has_repr(m, b) || c.fails || c.suspends {
         return None;
     }
+    let i = m.local("i", TypeId::INT);
+    let ty = m.func(FnType::pure(vec![TypeId::INT], b));
+    if let Some((lo, hi)) = range_array(&c.args[0], core_fns) {
+        let lambda = Expr::Lambda {
+            params: vec![i],
+            ty,
+            body: Box::new(pure_step(m, &c, i)?),
+            suspends: false,
+        };
+        return Some(Expr::Builtin {
+            op: Builtin::ArrayMapRange,
+            ty_args: vec![b, ty],
+            args: vec![lo.clone(), hi.clone(), lambda],
+        });
+    }
     let array_ty = m.intern(Type::Array(elem));
     let a = m.local("a", array_ty);
-    let i = m.local("i", TypeId::INT);
     let x = m.local("x", elem);
     let step = pure_step(m, &c, x)?;
-    let ty = m.func(FnType::pure(vec![TypeId::INT], b));
     let lambda = Expr::Lambda {
         params: vec![i],
         ty,

@@ -361,7 +361,7 @@ fn fuse_map(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
 }
 
 /// The `lo` and `hi` of a direct `List.range(lo, hi)`, if `e` is one.
-fn range_args<'a>(e: &'a Expr, core_fns: &CoreFns) -> Option<(&'a Expr, &'a Expr)> {
+pub(super) fn range_args<'a>(e: &'a Expr, core_fns: &CoreFns) -> Option<(&'a Expr, &'a Expr)> {
     let Expr::Call {
         callee: Callee::Direct { f, ty_args },
         args,
@@ -402,8 +402,9 @@ fn reverse_fn(core_fns: &CoreFns) -> Option<FnId> {
         .min()
 }
 
+/// The loop `f(… f(init, lo) …, hi - 1)` over a counter.
 #[allow(clippy::too_many_arguments)]
-fn fold_loop(
+pub(super) fn fold_loop(
     m: &mut Module,
     lo: Expr,
     hi: Expr,

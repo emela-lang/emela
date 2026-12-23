@@ -486,11 +486,13 @@ pub(super) const LAWS: &[Law] = &[
                  range of its positions; the range is then only a counter.",
         equation: "Array.fold(a, init, f) → let a0 = a; let n = Array.size(a0); let init0 = init; \
                    loop i = 0..n with accumulator init0 calling \
-                   f(acc, Array.load_unchecked(a0, i))",
+                   f(acc, Array.load_unchecked(a0, i)); when a is \
+                   Array.from_list(List.range(lo, hi)) → loop i = lo..hi calling f(acc, i)",
         preconditions: "The callee is the bundled Std.Array.fold with its four type arguments and \
                         four arguments; the element type is known to have a representation.",
         postconditions: "f is called once per element, from the first, with the accumulator of the \
-                         element before it. No Option is made for an element.",
+                         element before it. No Option is made for an element, and neither the \
+                         list nor the array of a range.",
         preserves: "Evaluation order (a, init, f), effects, failures and suspension points of f, \
                     defects and evidence: the loop is the library function's own.",
         deopt: "Any other shape, or an element type that may have no representation.",
@@ -503,7 +505,8 @@ pub(super) const LAWS: &[Law] = &[
         theory: "An array is a function of its positions, so mapping it is making the array of \
                  f(a[i]) for each position.",
         equation: "Array.map(a, f) → let a0 = a; \
-                   Array.map_range(0, Array.size(a0), λi. f(Array.load_unchecked(a0, i)))",
+                   Array.map_range(0, Array.size(a0), λi. f(Array.load_unchecked(a0, i))); \
+                   when a is Array.from_list(List.range(lo, hi)) → Array.map_range(lo, hi, f)",
         preconditions: "The callee is the bundled Std.Array.map with its four type arguments and \
                         three arguments; f is a lambda literal or a reference to a top-level \
                         function and its instantiated type is pure; both element types are known \
