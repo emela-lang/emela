@@ -1,0 +1,34 @@
+# Refactoring notes: driver (running programs and tests)
+
+Places in `js_host.blood`, `run.blood`, `backend/js.blood`, `backend/testing.blood`,
+`backend/testing/report.blood`, `output/host_files.blood` and `pipeline.blood`'s `run` where a
+Blood feature that Rust lacks would make the code clearer, with the same output.
+
+Already used while porting:
+
+- `ProgramSettings` is a service with stacked layers instead of thread-locals restored by a
+  `Drop` guard.
+- `js_host_check_version`, `Host.check_version` and `check_wasmtime_version` fail `Diagnostic`
+  instead of returning `Result<(), Diagnostic>`; `run_child` fails `ChildError`.
+- `std.sys.IoChild` is linear, so every path of `run_child` and `testing_run` closes, waits for or
+  aborts the child (the Rust code relies on `Child`'s drop not killing it and on reading threads).
+
+Left for the refactoring pass:
+
+- `run.blood`, the timeout is a bare `u64` of nanoseconds; a refined `type Nanos = u64 where
+  self > 0` would rule out a zero budget, which `std.sys.Command` reads as "no budget".
+- `run.blood`, `exit_code` returns `i32`; a refined type (`0..=255` or `128 + signal`) would state
+  what codes the runner reports.
+- `backend/testing/report.blood`, `TestDisplay` must get `start`, then results, then `finish`
+  exactly once; a `linear struct` consumed by `finish` would make a forgotten summary a compile
+  error.
+- `backend/testing/report.blood`, `Reporter.detect(in_agent: bool, stdout_is_terminal: bool)`
+  keeps the Rust signature (the runtime tests call it with two literals); a struct of the two facts
+  would satisfy the `bool_param_flag` lint advice.
+- `backend/testing.blood`, `test_event` reads the runner's JSON by hand with `std.json.Value`; a
+  `@derive(std.Json)` tagged enum would state the event shape once, if derived JSON supports a tag
+  field and defaults the way serde does.
+- `backend/testing.blood`, `TestBackend` and `Backend` share `finish` and `runner`; one service
+  with the test emission as an extra op would remove the parallel layers `Js` / `NoJs`.
+- `output/host_files.blood`, `place` keeps two sorted, deduplicated `Vec`s for the Rust
+  `BTreeSet`s; an ordered set type (or `ensures` that they are sorted and unique) would say so.
