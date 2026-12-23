@@ -1,0 +1,596 @@
+/// Closure scalar replacement (C5/PR-043, closure half): a closure record that is made and only
+/// passed to its own direct calls becomes its captures.
+///
+/// Closure conversion makes every function value a record `{function, captures…}` and calls it
+/// indirectly. Closure devirtualisation (`emela.lir.opt.devirt`, E5/PR-037) turns a record that is
+/// made and only called in the same function into a direct call of the lifted function, with the
+/// record as the environment argument. The lifted function reads each capture from that
+/// environment (`env_get`). When nothing can observe the record, both the record and the
+/// environment argument are dead: the function is known, the captures are read by it and by
+/// nothing else, and the record is used only as the environment of those calls.
+///
+/// This pass removes the record and makes the captures direct: for a record `r = make_closure
+/// F[captures]` every call `call F(r, args)` becomes `call F'(captures, args)`, where `F'` is a copy
+/// of `F` with one parameter per capture in place of the environment. `F'` has no environment
+/// (`Function.env` is `.None`) and its body starts where the `env_get` reads did, reading the
+/// parameters directly. The original `F` is left in the module unchanged.
+///
+/// The rule is deliberately narrow. Only scalar captures (`i32`, `i64`, `f64`) are replaced, the
+/// lifted function must be infallible, non-suspending and free of defects, and the function that
+/// makes the record must not suspend. A reference capture would move an owned reference from the
+/// record to the caller's argument: the record consumes its captures when it is made, and the
+/// lifted function reads them from a borrowed environment; with the record gone, the captures stay
+/// owned by the caller and are consumed by the calls, and borrow inference decides later whether
+/// the callee borrows them. That moves a release from the record's drop point to the end of the
+/// callee's body, which needs its own ownership proof (a type with a finalizer can observe it). A
+/// failing or suspending call would likewise have to account for the captures on every way the
+/// call comes back and for the variables its frames save. This slice therefore changes no
+/// reference count, no drop point and no frame: it removes an allocation and a pure read, and
+/// nothing else.
+///
+/// `emela.lir.opt.sra` is the record and tuple half of C5/PR-043.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: SRA closure (C5/PR-043)
+/// Theory: scalar replacement of a closure record behind the use shape that closure
+///         devirtualisation leaves, with the lifted function specialised on its captures
+/// Equation: let r = make_closure F[c1, …, ck]
+///           … call F(r, a1, …, an) …
+///           -> let c1' = c1, …, ck' = ck in      (the variables stay where they are)
+///              … call F'(c1, …, ck, a1, …, an) …
+///           where F' = F with the environment parameter replaced by k capture parameters and
+///           every `env_get env#i` read replaced by its parameter; no record is allocated
+/// Preconditions: the module is at Stage.ClosuresConverted and its functions were allocated as
+///                closure conversion allocates them (a lifted function after the function that
+///                makes its record); the function that makes the record does not suspend; the
+///                record is defined by a `let` with a destination, without a defect landing or a
+///                suspension edge, and is used only as the first argument of direct calls of the
+///                same lifted function (at least one); the lifted function has a body, is not
+///                external, exported, constant, fallible, suspending or defect-raising; its
+///                environment lists exactly the record's captures with the same Core types; every
+///                capture is `i32`, `i64` or `f64`; every use of its environment parameter is
+///                exactly one plain `env_get env#i` read per capture, each with a destination and
+///                no landing or edge; every call site passes the record and arguments whose
+///                representations are the lifted function's parameters after the environment,
+///                suspends and fails like it (never), has no defect landing or suspension edge,
+///                and gives the lifted function's result representation
+/// Postconditions: the record's construction, the record variable and every `env_get` of the
+///                 environment are gone; each call names a fresh `F'` with the captures first and
+///                 the old arguments after them; `F'` is a new function of the module with the
+///                 same result, parameters after the environment, body, failure and suspension
+///                 flags, and no environment; `F` itself is unchanged; the module is still at
+///                 Stage.ClosuresConverted and verifies
+/// Preserves: evaluation order and effects (a `make_closure` and an `env_get` are pure reads, and
+///            the capture variables are read, never moved); failure, defect and suspension edges
+///            (there are none on a candidate, and neither function touched suspends, so no frame
+///            changes); the evidence tables (an environment table is a reference and deopts);
+///            drop points and reference counts (a capture is a scalar, so neither the record nor
+///            its removal owns or releases a reference); stdout, stderr, the exit code and test
+///            results. The value a call reads is the value the record was made with: a variable
+///            is bound once and a loop only rebinds its variables at `recur`, which leaves the
+///            sequence that defines the record.
+/// Deopt: the record of
+///        - a function that may suspend (a frame could save the record or its captures);
+///        - any use other than the first argument of a direct call of its function, including an
+///          indirect call (the pass runs after E5), a second position, a capture, a container, a
+///          terminator, a `dup`/`drop`, a view or a `coerce`;
+///        - a `let` without a destination, with a defect landing, or with a suspension edge;
+///        - no use at all;
+///        and a lifted function that
+///        - has no body, is external, is exported, or is a constant;
+///        - fails, suspends, or may raise a defect;
+///        - has an environment parameter used anywhere but one `env_get` per capture (or an
+///          `env_get` without a destination or with a landing);
+///        - captures a reference (`ref`), whatever its type (a function, `String`, `List`,
+///          `Any`, a handler, an evidence table, a cell, a tuple or a record);
+///        - has a call site whose arguments, flags or result representation do not fit it.
+///        Nothing is guessed: a record that fails one of these is left exactly as it was.
+/// Budget: one use scan of each function, one environment scan of the target per candidate, and
+///         one clone per candidate; O(statements) each. The functions are visited in reverse arena
+///         order, so a lifted function (allocated after the function that makes its record) is
+///         already rewritten when a clone copies it; a clone therefore contains no candidate, and
+///         a second run finds nothing. There is no fixpoint and no re-run. The number of rewrites
+///         is bounded by the number of `make_closure` statements, and each rewrite removes one of
+///         them.
+/// Measures: `Stats.sra_closures` (records replaced) and `Stats.sra_closure_deopts` (records left
+///           alone, one per `make_closure` bound by a `let`).
+/// ```
+///
+/// The pass does not consult the escape analysis: the use shape already proves that the record
+/// stays in its function. It could not use the intraprocedural set anyway, because after E5 the
+/// record is an argument of a direct call and the set marks every call argument as escaping.
+///
+/// The use table is keyed by variable (an `FxHashMap` in Rust) and only looked up; the candidates,
+/// their sites and the clones are made in the order of the sequence arena, as in Rust, so the
+/// numbering of the clones (`F$sra`, `F$sra$1`, …) is the same.
+namespace emela.lir.opt.closure_sra
+
+/// Replaces every removable closure record of every function by its captures.
+///
+/// Preconditions: the module is at `Stage.ClosuresConverted` in the pipeline
+/// (`emela.lir.opt.run_mid_with` calls it after `devirt`). The functions are visited in reverse
+/// arena order so that the clones copy bodies this pass has already rewritten.
+pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
+    // Closure scalar replacement runs after closure conversion and before the state machines.
+    assert m.stage == .ClosuresConverted
+    let stats = emela.lir.opt.Stats.default()
+    let count = m.functions.len()
+    for k in 0..count {
+        let i = count - 1 - k
+        let candidates: Vec<Candidate> = []
+        {
+            let f = m.functions[i]
+            if f.body.is_none() {
+                continue
+            }
+            let uses = uses(f)
+            let deopts = plan(m, f, uses, mut candidates)
+            stats.sra_closure_deopts += deopts
+        }
+        if candidates.is_empty() {
+            continue
+        }
+        let clones: Vec<emela.lir.FnId> = []
+        for c in candidates {
+            clones.push(clone(mut m, c))
+        }
+        apply(mut m.functions[i], candidates, clones)
+        stats.sra_closures += candidates.len().to_u32()
+    }
+    stats
+}
+
+/// A closure record to replace: its definition, its captures, its call sites and the lifted
+/// function to specialise.
+priv struct Candidate {
+    /// The `let` that makes the record.
+    definition: emela.lir.StmtId
+    /// The captured variables, in environment order.
+    captures: Vec<emela.lir.VarId>
+    /// The direct calls that take the record as the environment, in statement order.
+    sites: Vec<emela.lir.StmtId>
+    /// The lifted function the record names.
+    target: emela.lir.FnId
+    /// The Core types of `captures`, from the target's environment.
+    capture_types: Vec<emela.core.TypeId>
+    /// The destination of the `env_get` read of each capture, in environment order.
+    reads: Vec<emela.lir.VarId>
+}
+
+/// What the function does with each variable: the direct calls that take it as their first
+/// argument, and every other use.
+priv struct Uses {
+    /// `(the let, its callee)` for every direct call `call f(v, …)` whose first argument is the
+    /// variable.
+    first_args: Vec<(emela.lir.StmtId, emela.lir.FnId)>
+    /// Uses other than a first argument of a direct call: an operand, a capture, a callee, a
+    /// handler, a `dup`/`drop`, a switch scrutinee, a terminator, a saved frame slot.
+    other: u32
+}
+
+priv fn note_other(mut uses: Map<emela.lir.VarId, Uses>, v: emela.lir.VarId) {
+    if !uses.modify(v, { u => u.other += 1 }) {
+        uses.insert(v, Uses { first_args: [], other: 1 })
+    }
+}
+
+priv fn note_first_arg(mut uses: Map<emela.lir.VarId, Uses>, v: emela.lir.VarId, site: emela.lir.StmtId, g: emela.lir.FnId) {
+    if !uses.modify(v, { u => u.first_args.push((site, g)) }) {
+        uses.insert(v, Uses { first_args: [(site, g)], other: 0 })
+    }
+}
+
+priv fn note_operand(mut uses: Map<emela.lir.VarId, Uses>, o: emela.lir.Operand) {
+    if o is .Var(v) {
+        note_other(mut uses, v)
+    }
+}
+
+/// Classifies every use in the function.
+///
+/// Every statement is in some sequence, so walking the sequence arena (and not only the body) sees
+/// them all, the failure and defect landings included; the result is conservative for a statement
+/// an earlier pass left unreachable.
+priv fn uses(f: emela.lir.Function) -> Map<emela.lir.VarId, Uses> {
+    let uses: Map<emela.lir.VarId, Uses> = Map.new()
+    for seq in f.seqs {
+        for id in seq.stmts {
+            match f.stmts[id.index()] {
+                .Let { value, on_suspend, .. } => {
+                    match value {
+                        .Call { callee, args, .. } => {
+                            // A direct call's first argument is the environment of a lifted
+                            // function. It is recorded as a possible call site; every other
+                            // argument is an ordinary use.
+                            let start: u64 = 0
+                            if callee is .Direct(g) && args.len() > 0 && args[0] is .Var(v) {
+                                note_first_arg(mut uses, v, id, g)
+                                start = 1
+                            }
+                            match callee {
+                                .Direct(_) => {}
+                                .Indirect(v) | .Op { handler: v, .. } => note_other(mut uses, v)
+                            }
+                            for j in start..args.len() {
+                                note_operand(mut uses, args[j])
+                            }
+                        }
+                        other => other.for_each_var({ v => note_other(mut uses, v) })
+                    }
+                    if on_suspend is .Some(suspend) {
+                        for v in suspend.saved {
+                            note_other(mut uses, v)
+                        }
+                    }
+                }
+                .If { cond, .. } => note_operand(mut uses, cond)
+                .Switch { on, .. } => {
+                    let v = match on {
+                        .Tag(x) | .Lit(x) => x
+                    }
+                    note_other(mut uses, v)
+                }
+                .Loop { inits, .. } => {
+                    for o in inits {
+                        note_operand(mut uses, o)
+                    }
+                }
+                .Block { .. } | .Protect { .. } => {}
+                .Dup(v) | .Drop(v) => note_other(mut uses, v)
+            }
+        }
+        match seq.term {
+            .Yield(v) | .Return(v) | .Break { value: v, .. } => {
+                if v is .Some(o) {
+                    note_operand(mut uses, o)
+                }
+            }
+            .Fail(o) | .Defect(o, _) => note_operand(mut uses, o)
+            .Recur(args) => {
+                for o in args {
+                    note_operand(mut uses, o)
+                }
+            }
+            .Unwind | .Unreachable => {}
+        }
+    }
+    uses
+}
+
+/// The records of the function that may be replaced (pushed onto `candidates`), and how many
+/// records were left alone.
+priv fn plan(m: emela.lir.Module, f: emela.lir.Function, uses: Map<emela.lir.VarId, Uses>, mut candidates: Vec<Candidate>) -> u32 {
+    let deopts: u32 = 0
+    for seq in f.seqs {
+        for id in seq.stmts {
+            let .Let { dst: .Some(record), value: .MakeClosure { function, captures }, on_defect, on_suspend } = f.stmts[id.index()] else { continue }
+            if on_defect.is_some() || on_suspend.is_some() {
+                deopts += 1
+                continue
+            }
+            let .Some(used) = uses.get_view(record) else {
+                deopts += 1
+                continue
+            }
+            // Every use must be the environment of a direct call of the same lifted function.
+            // The creating function must not suspend: the record is live between its creation and
+            // its calls, so a suspension point there would save it; after the rewrite the captures
+            // would be saved instead, and the frame of the creating function would change. A
+            // narrow slice that changes no frame keeps every function it touches non-suspending.
+            if f.suspends || used.other > 0 || used.first_args.is_empty() || used.first_args.any({ a => a.1 != function }) {
+                deopts += 1
+                continue
+            }
+            let .Some((capture_types, reads)) = fits_function(m, f, function, captures) else {
+                deopts += 1
+                continue
+            }
+            if used.first_args.any({ a => !fits_call(m, f, a.0, record, function) }) {
+                deopts += 1
+                continue
+            }
+            let sites: Vec<emela.lir.StmtId> = []
+            for a in used.first_args {
+                sites.push(a.0)
+            }
+            candidates.push(Candidate { definition: id, captures: captures.clone(), sites, target: function, capture_types, reads })
+        }
+    }
+    deopts
+}
+
+/// Whether the lifted function `target` can be specialised on the record's `captures`: the
+/// environment types, the scalar restriction and the environment reads.
+///
+/// Answers the environment's Core types and the destination of each `env_get` read, in environment
+/// order. A `.None` is a deopt.
+priv fn fits_function(m: emela.lir.Module, f: emela.lir.Function, target: emela.lir.FnId, captures: [emela.lir.VarId]) -> Option<(Vec<emela.core.TypeId>, Vec<emela.lir.VarId>)> {
+    let t = m.functions[target.index()]
+    if t.body.is_none() || t.external.is_some() || t.exported || t.constant || t.fails || t.suspends || t.defects {
+        return .None
+    }
+    let .Some(types) = t.env else { return .None }
+    if types.len() != captures.len() {
+        return .None
+    }
+    for i in 0..types.len() {
+        let ty = types[i]
+        if f.vars[captures[i].index()].ty != ty {
+            return .None
+        }
+        // A reference capture would move ownership; see the module documentation.
+        if !(emela.lir.repr_of(m.core, ty) is .I32 | .I64 | .F64) {
+            return .None
+        }
+    }
+    let .Some(reads) = capture_reads(t) else { return .None }
+    .Some((types.clone(), reads))
+}
+
+/// The destination of each `env_get` read of the environment, in environment order, or `.None`
+/// when the environment is used in any other way.
+priv fn capture_reads(f: emela.lir.Function) -> Option<Vec<emela.lir.VarId>> {
+    let .Some(env) = f.params.get_cloned(0) else { return .None }
+    let .Some(types) = f.env else { return .None }
+    let reads: Vec<Option<emela.lir.VarId>> = []
+    for _ in 0..types.len() {
+        reads.push(.None)
+    }
+    let other = false
+    for seq in f.seqs {
+        for id in seq.stmts {
+            match f.stmts[id.index()] {
+                .Let { dst, value, on_defect, on_suspend } => {
+                    if value is .EnvGet { env: e, index } {
+                        if e != env {
+                            return .None
+                        }
+                        let plain = on_defect.is_none() && on_suspend.is_none()
+                        if dst is .Some(d) && plain && index < reads.len() && reads[index].is_none() {
+                            reads[index] = .Some(d)
+                        } else {
+                            other = true
+                        }
+                    } else if value_uses(value, env) {
+                        other = true
+                    }
+                    if on_suspend is .Some(suspend) && suspend.saved.contains(env) {
+                        other = true
+                    }
+                }
+                .If { cond, .. } => {
+                    if operand_uses(cond, env) {
+                        other = true
+                    }
+                }
+                .Switch { on, .. } => {
+                    let v = match on {
+                        .Tag(x) | .Lit(x) => x
+                    }
+                    if v == env {
+                        other = true
+                    }
+                }
+                .Loop { inits, .. } => {
+                    if inits.any({ o => operand_uses(o, env) }) {
+                        other = true
+                    }
+                }
+                .Block { .. } | .Protect { .. } => {}
+                .Dup(v) | .Drop(v) => {
+                    if v == env {
+                        other = true
+                    }
+                }
+            }
+        }
+        if term_uses(seq.term, env) {
+            other = true
+        }
+    }
+    if other {
+        return .None
+    }
+    let out: Vec<emela.lir.VarId> = []
+    for index in 0..reads.len() {
+        let .Some(read) = reads[index] else { return .None }
+        if f.vars[read.index()].ty != types[index] {
+            return .None
+        }
+        out.push(read)
+    }
+    .Some(out)
+}
+
+/// Whether the value uses the variable (`EnvGet` included).
+priv fn value_uses(value: emela.lir.Value, v: emela.lir.VarId) -> bool {
+    let used = false
+    value.for_each_var({ x =>
+        if x == v {
+            used = true
+        }
+    })
+    used
+}
+
+priv fn operand_uses(o: emela.lir.Operand, v: emela.lir.VarId) -> bool {
+    o is .Var(x) && x == v
+}
+
+priv fn term_uses(t: emela.lir.Term, v: emela.lir.VarId) -> bool {
+    match t {
+        .Yield(o) | .Return(o) | .Break { value: o, .. } => {
+            match o {
+                .Some(x) => operand_uses(x, v)
+                .None => false
+            }
+        }
+        .Fail(o) | .Defect(o, _) => operand_uses(o, v)
+        .Recur(args) => args.any({ o => operand_uses(o, v) })
+        .Unwind | .Unreachable => false
+    }
+}
+
+/// Whether the call at `site` passes `record` as the environment of `target` and fits it.
+///
+/// The record becomes the captures; the call's arguments follow them. The flags and the result must
+/// agree with the target, because a direct call is checked against the target's body.
+priv fn fits_call(m: emela.lir.Module, f: emela.lir.Function, site: emela.lir.StmtId, record: emela.lir.VarId, target: emela.lir.FnId) -> bool {
+    let t = m.functions[target.index()]
+    let .Let { dst, value: .Call { callee: .Direct(g), args, suspends, on_fail }, on_defect, on_suspend } = f.stmts[site.index()] else { return false }
+    if g != target || suspends || on_fail.is_some() || on_defect.is_some() || on_suspend.is_some() {
+        return false
+    }
+    if !(args.len() > 0 && args[0] is .Var(v) && v == record) {
+        return false
+    }
+    // The environment comes first, then the arguments the record's function type lists.
+    if t.params.len() != args.len() {
+        return false
+    }
+    for i in 1..args.len() {
+        if t.vars[t.params[i].index()].repr != operand_repr(f, args[i]) {
+            return false
+        }
+    }
+    let result = emela.lir.repr_of(m.core, t.ret)
+    match dst {
+        .Some(d) => f.vars[d.index()].repr == result
+        .None => true
+    }
+}
+
+/// The representation of an operand, as the verifier checks it.
+priv fn operand_repr(f: emela.lir.Function, o: emela.lir.Operand) -> emela.lir.Repr {
+    match o {
+        .Var(v) => f.vars[v.index()].repr
+        .Const(c) => c.repr()
+    }
+}
+
+/// A copy of the target with the environment parameter replaced by one parameter per capture.
+///
+/// The `env_get` reads are removed from the body and their destinations are the new parameters, so
+/// every use of a read is a use of the parameter.
+priv fn clone(mut m: emela.lir.Module, candidate: Candidate) -> emela.lir.FnId {
+    let src = m.functions[candidate.target.index()].clone()
+    let env = src.params[0]
+    let reads: Set<emela.lir.StmtId> = Set.new()
+    for i in 0..src.stmts.len() {
+        if src.stmts[i] is .Let { value: .EnvGet { env: e, .. }, .. } && e == env {
+            let _ = reads.insert(emela.lir.StmtId.from_index(i))
+        }
+    }
+    // `seq.stmts.retain(..)` is refused here (`block_expand`: a mut argument that is not a
+    // place), so the kept statements are collected and put back.
+    for seq in mut src.seqs {
+        let kept: Vec<emela.lir.StmtId> = []
+        for s in seq.stmts {
+            if !reads.contains(s) {
+                kept.push(s)
+            }
+        }
+        seq.stmts = kept
+    }
+
+    let name = unique_name(m, "${src.name}$$sra")
+    let out = emela.lir.Function.new(name)
+    out.ret = src.ret
+    out.fails = src.fails
+    out.suspends = src.suspends
+    out.constant = src.constant
+    out.defects = src.defects
+    out.env = .None
+    let copier = emela.lir.heap.copy.Copier.new(src)
+    let params: Vec<emela.lir.VarId> = []
+    for index in 0..candidate.capture_types.len() {
+        let ty = candidate.capture_types[index]
+        let read = candidate.reads[index]
+        let param = out.alloc_var(emela.lir.VarData { hint: src.vars[read.index()].hint.clone(), repr: emela.lir.repr_of(m.core, ty), ty })
+        params.push(param)
+        copier.rename(read, param)
+    }
+    for j in 1..src.params.len() {
+        params.push(copier.fresh(src, mut out, src.params[j]))
+    }
+    out.params = params
+    if src.body is .Some(body) {
+        out.body = .Some(copier.seq(src, mut out, body))
+    }
+    m.add(out)
+}
+
+/// A name not used by another function of the module.
+priv fn unique_name(m: emela.lir.Module, base: str) -> str {
+    if !taken(m, base) {
+        return base.clone()
+    }
+    loop (i: u64 = 1) {
+        let n = "$base$$$i"
+        if !taken(m, n) {
+            return n
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn taken(m: emela.lir.Module, n: str) -> bool {
+    m.functions.any({ f => f.name == n })
+}
+
+/// Removes the records and rewrites their call sites, then rebuilds the function.
+priv fn apply(mut f: emela.lir.Function, candidates: [Candidate], clones: [emela.lir.FnId]) {
+    for k in 0..candidates.len() {
+        let candidate = candidates[k]
+        let clone = clones[k]
+        for site in candidate.sites {
+            let stmt = f.take_stmt(site)
+            let rebuilt: emela.lir.Stmt = match move stmt {
+                .Let { dst, value, on_defect, on_suspend } => {
+                    let new_value: emela.lir.Value = match move value {
+                        .Call { args, suspends, on_fail, .. } => {
+                            let new_args: Vec<emela.lir.Operand> = []
+                            for v in candidate.captures {
+                                new_args.push(.Var(v))
+                            }
+                            for j in 1..args.len() {
+                                new_args.push(args[j].clone())
+                            }
+                            emela.lir.Value.Call { callee: .Direct(clone), args: new_args, suspends, on_fail }
+                        }
+                        other => {
+                            // A closure SRA site is a call.
+                            assert false
+                            other
+                        }
+                    }
+                    emela.lir.Stmt.Let { dst, value: new_value, on_defect, on_suspend }
+                }
+                other => {
+                    // A closure SRA site is a `let`.
+                    assert false
+                    other
+                }
+            }
+            f.set_stmt(site, rebuilt)
+        }
+    }
+    let definitions: Set<emela.lir.StmtId> = Set.new()
+    for c in candidates {
+        let _ = definitions.insert(c.definition)
+    }
+    // `seq.stmts.retain(..)` is refused here (`block_expand`: a mut argument that is not a
+    // place), so the kept statements are collected and put back.
+    for seq in mut f.seqs {
+        let kept: Vec<emela.lir.StmtId> = []
+        for s in seq.stmts {
+            if !definitions.contains(s) {
+                kept.push(s)
+            }
+        }
+        seq.stmts = kept
+    }
+    f = emela.lir.heap.copy.compact(f)
+}
