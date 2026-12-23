@@ -4,4 +4,5 @@
 Package {
     name: "emela.core"
     deps: [Dep { name: "rsfmt" }]
+    test_caps: [.Fs]
 }
