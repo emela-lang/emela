@@ -1,0 +1,252 @@
+/// Signed notes (C2SP signed-note) and checkpoints (C2SP tlog-checkpoint).
+///
+/// A note is a text, a blank line and signature lines `— <key name> <base64(key hash || sig)>`.
+/// A verifier key is `<name>+<key hash in 8 hex digits>+<base64(0x01 || Ed25519 public key)>`,
+/// where the key hash is the first 4 bytes of sha256(name + "\n" + 0x01 || public key).
+namespace emela.pome.sumdb.note
+
+priv const ALG_ED25519: u8 = 1
+priv const SIG_PREFIX: str = "\u{2014} "
+
+pub struct NoteError {
+    pub message: str
+}
+
+impl std.Show for NoteError {
+    fn show(x: Self, mut s: str) {
+        s.push("invalid note: ${x.message}")
+    }
+}
+
+pub struct Verifier {
+    pub name: str
+    priv key_hash: u32
+    priv key: [u8; 32]
+}
+
+priv fn verifier_error(m: str) -> NoteError {
+    NoteError { message: "verifier key: $m" }
+}
+
+pub fn Verifier.parse(vkey: str) -> Verifier fails { NoteError } {
+    let first = (try vkey.find("+")).ok()
+    let .Some(i) = first else { fail verifier_error("expected `<name>+<hash>+<key>`") }
+    let second = (try vkey.find_from("+", i + 1)).ok()
+    let .Some(j) = second else { fail verifier_error("expected `<name>+<hash>+<key>`") }
+    let name: str = vkey[..i].clone()
+    let hash: str = vkey[i + 1..j].clone()
+    let key: str = vkey[j + 1..].clone()
+    if name.is_empty() || has_whitespace(name) {
+        fail verifier_error("bad name")
+    }
+    let raw: Vec<u8> = std.enc.base64_decode_vec(key, .Standard) catch {
+        _ => fail verifier_error("key is not base64")
+    }
+    if raw.is_empty() {
+        fail verifier_error("empty key")
+    }
+    if raw[0] != ALG_ED25519 {
+        fail verifier_error("unknown algorithm")
+    }
+    if raw.len() != 33 {
+        fail verifier_error("key must be 32 bytes")
+    }
+    let public: [u8; 32] = [0; 32]
+    for k in 0..32 {
+        public[k] = raw[k + 1]
+    }
+    if !is_edwards_point(public) {
+        fail verifier_error("not an Ed25519 key")
+    }
+    let kh = key_hash(name, raw)
+    if hash.len() != 8 || parse_hex_u32(hash) != .Some(kh) {
+        fail verifier_error("key hash does not match")
+    }
+    Verifier { name, key_hash: kh, key: public }
+}
+
+/// The text of a note signed by `verifier`. Signatures by other keys are ignored.
+///
+/// Verification rejects non-canonical Ed25519 signatures and keys outside the prime-order group
+/// (spec `[pome.sumdb]`), as the Rust crate's `verify_strict` does. The checksum database signs
+/// canonically, so its notes pass.
+pub fn open(signed: str, verifier: Verifier) -> str fails { NoteError } {
+    let split = (try signed.rfind("\n\n")).ok()
+    let .Some(split) = split else { fail NoteError { message: "missing signature block" } }
+    let text: str = signed[..split + 1].clone()
+    if has_control(text) {
+        fail NoteError { message: "text has control characters" }
+    }
+    let after: str = signed[split + 2..].clone()
+    if !after.ends_with("\n") {
+        fail NoteError { message: "signature block must end with a newline" }
+    }
+    let block: str = after[..after.len() - 1].clone()
+    for line in block.split("\n") {
+        if !line.starts_with(SIG_PREFIX) {
+            fail NoteError { message: "bad signature line `$line`" }
+        }
+        let sig: str = line[SIG_PREFIX.len()..].clone()
+        let space = (try sig.find(" ")).ok()
+        let .Some(sp) = space else { fail NoteError { message: "bad signature line `$line`" } }
+        let name: str = sig[..sp].clone()
+        let b64: str = sig[sp + 1..].clone()
+        if name != verifier.name {
+            continue
+        }
+        let blob: Vec<u8> = std.enc.base64_decode_vec(b64, .Standard) catch { _ => continue }
+        if blob.len() < 4 {
+            continue
+        }
+        let h = (blob[0].to_u32() << 24) | (blob[1].to_u32() << 16) | (blob[2].to_u32() << 8) | blob[3].to_u32()
+        if h != verifier.key_hash {
+            continue
+        }
+        if blob.len() != 68 {
+            continue
+        }
+        let check = std.crypto.ed25519_verify_bytes(verifier.key, std.bytes.of_str(text), blob.view_of()[4..])
+        if check is .Valid {
+            return text
+        }
+    }
+    fail NoteError { message: "no valid signature by `${verifier.name}`" }
+}
+
+pub struct Checkpoint {
+    pub origin: str
+    pub size: u64
+    pub root: [u8; 32]
+}
+
+/// The text of a checkpoint: origin, tree size and base64 root on three lines. Lines after them
+/// are extensions and are ignored.
+pub fn Checkpoint.parse(text: str) -> Checkpoint fails { NoteError } {
+    if !text.ends_with("\n") {
+        fail bad_checkpoint()
+    }
+    let body: str = text[..text.len() - 1].clone()
+    let lines = body.split("\n")
+    if lines.len() < 3 {
+        fail bad_checkpoint()
+    }
+    let origin = lines[0].clone()
+    let size = lines[1].clone()
+    if origin.is_empty() || size.is_empty() || (size.len() > 1 && size.starts_with("0")) {
+        fail bad_checkpoint()
+    }
+    let n = std.num.parse_u64(size) catch { _ => fail bad_checkpoint() }
+    let root: Vec<u8> = std.enc.base64_decode_vec(lines[2], .Standard) catch { _ => fail bad_checkpoint() }
+    if root.len() != 32 {
+        fail bad_checkpoint()
+    }
+    let r: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        r[i] = root[i]
+    }
+    Checkpoint { origin, size: n, root: r }
+}
+
+pub fn Checkpoint.to_text(c: Checkpoint) -> str {
+    "${c.origin}\n${c.size}\n${std.enc.base64_str(c.root, .Standard)}\n"
+}
+
+priv fn bad_checkpoint() -> NoteError {
+    NoteError { message: "bad checkpoint" }
+}
+
+priv fn key_hash(name: str, alg_and_key: [u8]) -> u32 {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(name))
+    let nl: [u8; 1] = ['\n']
+    h.update(nl)
+    h.update(alg_and_key)
+    let d = h.finish()
+    (d[0].to_u32() << 24) | (d[1].to_u32() << 16) | (d[2].to_u32() << 8) | d[3].to_u32()
+}
+
+/// `u32::from_str_radix(s, 16)`: hex digits of either case, optionally after a `+`.
+priv fn parse_hex_u32(s: str) -> Option<u32> {
+    let digits: str = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    if digits.is_empty() || digits.len() > 8 {
+        return .None
+    }
+    let n: u32 = 0
+    for i in 0..digits.len() {
+        let .Some(v) = std.enc.hex_nibble(digits.byte(i)) else { return .None }
+        n = (n << 4) | v.to_u32()
+    }
+    .Some(n)
+}
+
+priv fn has_whitespace(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if emela.pome.is_unicode_whitespace(d.c) {
+            return true
+        }
+        i += d.len
+    }
+    false
+}
+
+/// Rust's `char::is_control` (general category Cc), other than `\n`.
+priv fn has_control(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c = d.c
+        if c != 0x0a && (c < 0x20 || (c >= 0x7f && c <= 0x9f)) {
+            return true
+        }
+        i += d.len
+    }
+    false
+}
+
+/// Whether the 32 bytes decompress to a point of edwards25519, as `VerifyingKey::from_bytes`
+/// requires: `x² = (y² − 1) / (d·y² + 1)` has a solution mod p (Euler's criterion). The sign bit
+/// is ignored, and a `y` of p or above is reduced, as curve25519-dalek decodes it.
+priv fn is_edwards_point(key: [u8; 32]) -> bool {
+    let p = field_prime()
+    let y = std.bigint.BigInt.zero()
+    for k in 0..32 {
+        let byte: u64 = if k == 0 { (key[31] & 0x7f).to_u64() } else { key[31 - k].to_u64() }
+        y = y.mul(std.bigint.BigInt.from_u64(256)).add(std.bigint.BigInt.from_u64(byte))
+    }
+    let d = std.bigint.BigInt.parse("37095705934669439343138083508754565189542113879843219016388785533085940283555") ?? std.bigint.BigInt.zero()
+    let one = std.bigint.BigInt.one()
+    let yy = mod_p(y.mul(y), p)
+    let u = mod_p(yy.sub(one).add(p), p)
+    let v = mod_p(d.mul(yy).add(one), p)
+    let two = std.bigint.BigInt.from_u64(2)
+    let r = mod_p(u.mul(mod_pow(v, p.sub(two), p)), p)
+    let legendre = mod_pow(r, p.sub(one).div(two) ?? one, p)
+    legendre.is_zero() || legendre == one
+}
+
+priv fn field_prime() -> std.bigint.BigInt {
+    // 2^255 - 19
+    std.bigint.BigInt.parse("57896044618658097711785492504343953926634992332820282019728792003956564819949") ?? std.bigint.BigInt.zero()
+}
+
+priv fn mod_p(x: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    x.rem(p) ?? std.bigint.BigInt.zero()
+}
+
+priv fn mod_pow(base: std.bigint.BigInt, exp: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    let result = std.bigint.BigInt.one()
+    let b = mod_p(base, p)
+    let n = exp.bit_len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        result = mod_p(result.mul(result), p)
+        let bit = exp.shr(i).bit_and(std.bigint.BigInt.one())
+        if !bit.is_zero() {
+            result = mod_p(result.mul(b), p)
+        }
+    }
+    result
+}

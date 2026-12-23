@@ -1,0 +1,199 @@
+/// The checksum database's tree: an RFC 6962 Merkle tree published as tiles (C2SP tlog-tiles).
+///
+///   leaf = sha256(0x00 || record)
+///   node = sha256(0x01 || left || right)
+///
+/// A tile of level L holds the hashes of the complete subtrees of height 8L, 256 to a tile. Any
+/// complete subtree is folded from the hashes of one tile. Proofs are not sent: the client rebuilds
+/// the root of a signed checkpoint from tiles, so tile contents are trusted only once the rebuilt
+/// root matches the signed one.
+///
+/// - Inclusion: the root of size n, with the leaf at the record's index recomputed from the record.
+/// - Consistency: the roots of the old size and the new size, both from the tiles of the new tree.
+///
+/// Rust's `Hash` alias is spelled out as `[u8; 32]`: Blood has no plain type aliases.
+///
+/// Where the Rust code takes a `TileSource` trait object, these functions take the source as a
+/// callback, whose own failures pass through (`fails E`).
+namespace emela.pome.sumdb.tlog
+
+pub const TILE_HEIGHT: u64 = 8
+pub const TILE_WIDTH: u64 = 256
+
+pub fn record_hash(record: [u8]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    let zero: [u8; 1] = [0]
+    h.update(zero)
+    h.update(record)
+    h.finish()
+}
+
+pub fn node_hash(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    let one: [u8; 1] = [1]
+    h.update(one)
+    h.update(left)
+    h.update(right)
+    h.finish()
+}
+
+/// A tile, as named in URLs: `tile/<level>/<index>[.p/<width>]`.
+@derive(Copy, Eq, Hash)
+pub struct Tile {
+    pub level: u64
+    pub index: u64
+    pub width: u64
+}
+
+/// The path under the checksum database: the index in groups of three digits, all but the last
+/// prefixed with `x` (1234067 → x001/x234/067).
+pub fn Tile.path(t: Tile) -> str {
+    let groups: Vec<str> = []
+    let n = t.index
+    loop {
+        let g = n % 1000
+        let s = ""
+        if g < 100 { s.push("0") }
+        if g < 10 { s.push("0") }
+        std.text.push_u64(mut s, g)
+        groups.push(s)
+        n /= 1000
+        if n == 0 { break }
+    }
+    let out = "tile/${t.level}/"
+    let last = groups.len() - 1
+    for i in 0..groups.len() {
+        let g = groups[last - i].clone()
+        if i < last {
+            out.push("x$g/")
+        } else {
+            out.push(g)
+        }
+    }
+    if t.width < TILE_WIDTH {
+        out.push(".p/${t.width}")
+    }
+    out
+}
+
+/// Why a proof failed, besides the tile source's own failure.
+pub enum ProofError {
+    /// A tile had the wrong length.
+    BadTile(Tile)
+    /// The rebuilt root differs from the signed one.
+    Mismatch
+}
+
+/// Hashes of the tree of a given size, read from tiles.
+pub struct TreeReader {
+    priv size: u64
+    priv tiles: Map<Tile, Vec<u8>>
+}
+
+pub fn TreeReader.new(size: u64) -> TreeReader {
+    TreeReader { size, tiles: Map.new() }
+}
+
+/// The root of the first `n` leaves (n ≤ size).
+pub fn TreeReader.root(mut r: TreeReader, n: u64, source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E } {
+    if n == 0 {
+        let empty: [u8; 0] = []
+        return std.crypto.sha256(empty)
+    }
+    tree_range(mut r, 0, n, .None, source)?
+}
+
+/// The root of the first `n` leaves with leaf `index` replaced by `leaf`.
+pub fn TreeReader.root_with_leaf(mut r: TreeReader, n: u64, index: u64, leaf: [u8; 32], source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E } {
+    tree_range(mut r, 0, n, .Some((index, leaf)), source)?
+}
+
+/// RFC 6962 MTH over leaves [lo, hi): split at the largest power of two below the width. An
+/// aligned power-of-two range not containing the replaced leaf is one stored subtree.
+priv fn tree_range(mut r: TreeReader, lo: u64, hi: u64, leaf: Option<(u64, [u8; 32])>, source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E } {
+    let width = hi - lo
+    let inside: Option<(u64, [u8; 32])> = match leaf {
+        .Some(l) => if l.0 >= lo && l.0 < hi { .Some(l) } else { .None },
+        .None => .None,
+    }
+    if inside is .Some(l) && width == 1 {
+        return l.1
+    }
+    if inside.is_none() && is_power_of_two(width) && lo % width == 0 {
+        return tree_subtree(mut r, width.trailing_zeros(), lo / width, source)?
+    }
+    let k: u64 = 1 << (63 - (width - 1).leading_zeros())
+    let left = tree_range(mut r, lo, lo + k, inside, source)?
+    let right = tree_range(mut r, lo + k, hi, inside, source)?
+    node_hash(left, right)
+}
+
+priv fn is_power_of_two(x: u64) -> bool {
+    x != 0 && (x & (x - 1)) == 0
+}
+
+/// The complete subtree of height `height` at `index`: 2^(height mod 8) hashes of one tile of
+/// level height / 8, folded.
+priv fn tree_subtree(mut r: TreeReader, height: u64, index: u64, source: Tile -> Vec<u8> fails E) -> [u8; 32] fails { ProofError, E } {
+    let level = height / TILE_HEIGHT
+    let span: u64 = 1 << (height % TILE_HEIGHT)
+    let first = index * span
+    let tile_index = first / TILE_WIDTH
+    let count = r.size >> (level * TILE_HEIGHT)
+    let tile = Tile { level, index: tile_index, width: std.num.min(count - tile_index * TILE_WIDTH, TILE_WIDTH) }
+    if !r.tiles.contains(tile) {
+        let d = source(tile)?
+        if d.len() != tile.width * 32 {
+            fail ProofError.BadTile(tile)
+        }
+        r.tiles.insert(tile, move d)
+    }
+    let .Some(data) = r.tiles.get_view(tile) else { fail ProofError.BadTile(tile) }
+    let start = first - tile_index * TILE_WIDTH
+    let hashes: Vec<[u8; 32]> = []
+    for i in start..start + span {
+        hashes.push(hash_at(data.view_of(), i))
+    }
+    while hashes.len() > 1 {
+        let next: Vec<[u8; 32]> = []
+        let j: u64 = 0
+        while j + 1 < hashes.len() {
+            next.push(node_hash(hashes[j], hashes[j + 1]))
+            j += 2
+        }
+        hashes = next
+    }
+    hashes[0]
+}
+
+/// The `i`th 32-byte hash of a tile.
+pub fn hash_at(data: [u8], i: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for j in 0..32 {
+        out[j] = data[i * 32 + j]
+    }
+    out
+}
+
+/// Whether `record` is leaf `index` of the tree whose signed root is `root`.
+pub fn verify_inclusion(size: u64, root: [u8; 32], index: u64, record: [u8], source: Tile -> Vec<u8> fails E) -> () fails { ProofError, E } {
+    if index >= size {
+        fail ProofError.Mismatch
+    }
+    let tree = TreeReader.new(size)
+    let rebuilt = tree.root_with_leaf(size, index, record_hash(record), source)?
+    if rebuilt != root {
+        fail ProofError.Mismatch
+    }
+}
+
+/// Whether the tree of `old_size` is a prefix of the tree of `new_size`.
+pub fn verify_consistency(old_size: u64, old_root: [u8; 32], new_size: u64, new_root: [u8; 32], source: Tile -> Vec<u8> fails E) -> () fails { ProofError, E } {
+    if old_size > new_size {
+        fail ProofError.Mismatch
+    }
+    let tree = TreeReader.new(new_size)
+    if tree.root(new_size, source)? != new_root || tree.root(old_size, source)? != old_root {
+        fail ProofError.Mismatch
+    }
+}
