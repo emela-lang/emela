@@ -24,3 +24,22 @@ drop_bound_item_helps(mut diagnostics, ...)   // type_mismatch: expected `std.Ve
 
 Passing the literal straight to a `Vec` parameter works; a `let` without a type does not.
 Workaround: `let diagnostics: Vec<Rendered> = [a, b]`.
+
+## `test` cannot name a field
+
+The driver's `TestDef` has a field `test`. In Blood `test` is a keyword:
+
+```blood
+pub struct TestDef { pub test: TestFn }   // syntax_error: `test` is a keyword; use `r#test` to name it
+```
+
+Workaround: `r#test`, also at every use (`d.r#test.name`).
+
+## A field of a call's result cannot be moved into a `move` parameter
+
+```blood
+resolve_tests(p.hir, collect_tests(...).tests)   // convention_mismatch: takes argument 2 by `move`, but this argument is `view`
+```
+
+The temporary holding the struct is not consumed by taking one field. Workaround: the callee
+borrows the vector and clones each element it keeps.

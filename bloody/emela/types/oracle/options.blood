@@ -1,0 +1,200 @@
+/// What the driver's `Typecheck::check` (`crates/emela-driver/src/frontend.rs`) gives the type
+/// checker besides the HIR: the entry module, its `main` and the `@test` functions
+/// (`check/test_fns.rs`: `collect_tests`, `resolve_tests`; `frontend.rs`: `entry_main`).
+///
+/// A temporary copy of driver code for the comparison with the oracle, like
+/// [[emela.types.oracle.render]]; the port of `crates/emela-driver` will own it.
+///
+/// E2203 (a misplaced `@test`) is produced here, since collecting the tests decides it. E2204 (a
+/// test function used outside the tests) is not: it needs `emela_types::body_refs`, and neither
+/// code is the type checker's.
+namespace emela.types.oracle
+
+/// The annotation name of test functions.
+pub const TEST_ANNOTATION: str = "test"
+
+/// E2203, given by the driver to a misplaced `@test`.
+pub const INVALID_TEST: str = "E2203"
+
+/// A `@test` function found in the syntax tree (the driver's `TestFn`, with the module standing
+/// for its file).
+@derive(Eq)
+pub struct TestFn {
+    pub module: emela.resolve.ModuleId
+    pub name: str
+    /// The name used for display and filtering: just the function name in the entry module, and
+    /// prefixed with the module name elsewhere, like `Http.Client.name`.
+    pub display_name: str
+    /// The range of the function's name token, the same range as the resolver's `DefData.span`,
+    /// so the HIR definition can be looked up.
+    pub name_range: cst.TextRange
+}
+
+/// The `@test` functions and the E2203 diagnostics of [[emela.types.oracle.collect_tests]].
+pub struct CollectedTests {
+    pub tests: Vec<TestFn>
+    pub diagnostics: Vec<Rendered>
+}
+
+/// `CheckOptions` of the type checker, as the driver fills it.
+@derive(Eq)
+pub struct Options {
+    /// `.None` without an entry, and for a library-only project (no `main.mjs`, so its launcher
+    /// names cannot collide with an export).
+    pub entry: Option<emela.resolve.ModuleId>
+    /// The entry's `main`, unless it is a test or the project is library-only.
+    pub main: Option<emela.resolve.hir.DefId>
+    pub tests: Vec<emela.resolve.hir.DefId>
+}
+
+priv fn invalid_test(module: emela.resolve.ModuleId, range: cst.TextRange, message: str) -> Rendered {
+    Rendered { severity: .Error, code: .Some(INVALID_TEST.clone()), message: message.clone(), span: .Some(emela.resolve.hir.Span { module, range }), labels: [], notes: [], help: .None }
+}
+
+/// Whether the annotation is named `test`.
+priv fn is_test_annotation(a: emela.syntax.ast.Annotation, t: cst.Tree) -> bool {
+    match a.name(t) {
+        .Some(name) => name.text(t) == TEST_ANNOTATION
+        .None => false
+    }
+}
+
+/// Collects `@test` functions from the trees of read modules (`parses`), in module order and then
+/// declaration order.
+///
+/// `@test` may only be put on top-level fns without parameters that have a body (not
+/// `@external`). `@test` elsewhere, and arguments like `@test(...)`, are E2203. Functions with
+/// errors are not collected. The tests of dependencies are theirs to run, not the project's.
+pub fn collect_tests(modules: emela.resolve.ModuleMap, entry: Option<emela.resolve.ModuleId>, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> CollectedTests {
+    let out = CollectedTests { tests: [], diagnostics: [] }
+    for module in modules.ids() {
+        if modules.is_dependency(module) {
+            continue
+        }
+        let .Some(parse) = parses.get_view(module) else {
+            continue
+        }
+        let t = parse.tree
+        for node in parse.syntax().descendants(t) {
+            let .Some(annotation) = emela.syntax.ast.Annotation.cast(node, t) else {
+                continue
+            }
+            if !is_test_annotation(annotation, t) {
+                continue
+            }
+            let range = node.text_range(t)
+            // Even empty parentheses like `@test()` form an argument list.
+            if emela.syntax.ast.child_of_kind(node, t, .AnnotArgList).is_some() {
+                out.diagnostics.push(invalid_test(module, range, "`@test` takes no arguments"))
+                continue
+            }
+            let parent = node.parent(t)
+            // On a local fn, E1212 already reports it (`[fn.local]`).
+            if parent is .Some(p) && p.kind(t) == .LocalFn {
+                continue
+            }
+            let top_level: Option<emela.syntax.ast.FnDecl> = match parent {
+                .Some(p) => match p.parent(t) {
+                    .Some(pp) => if pp.kind(t) == .Root { emela.syntax.ast.FnDecl.cast(p, t) } else { .None }
+                    .None => .None
+                }
+                .None => .None
+            }
+            let .Some(decl) = top_level else {
+                let d = invalid_test(module, range, "`@test` can only be used on top-level functions")
+                d.notes.push("a test is a function without parameters (13.1)")
+                out.diagnostics.push(d)
+                continue
+            }
+            // Two `@test`s on one function collect it once.
+            let first: Option<emela.syntax.ast.Annotation> = .None
+            for a in decl.annotations(t) {
+                if is_test_annotation(a, t) {
+                    first = .Some(a)
+                    break
+                }
+            }
+            if first is .Some(f) && f.syntax != node {
+                continue
+            }
+            // A declaration without a name already has a syntax diagnostic.
+            let .Some(name) = decl.name(t) else {
+                continue
+            }
+            let text: str = name.text(t).to_owned()
+            if decl.param_list(t) is .Some(params) && !params.params(t).is_empty() {
+                out.diagnostics.push(invalid_test(module, params.syntax.text_range(t), "test function `$text` cannot take parameters"))
+                continue
+            }
+            if decl.body(t).is_none() {
+                // A missing body itself is handled by the syntax stage (E1204) or as `@external`.
+                out.diagnostics.push(invalid_test(module, name.text_range(t), "test function `$text` needs a body"))
+                continue
+            }
+            let display_name = if entry == .Some(module) { text.clone() } else { "${modules.name(module)}.$text" }
+            out.tests.push(TestFn { module, name: text, display_name, name_range: name.text_range(t) })
+        }
+    }
+    out
+}
+
+/// A `@test` function that passed name resolution, with its HIR definition (the driver's
+/// `TestDef`).
+@derive(Eq)
+pub struct TestDef {
+    pub r#test: TestFn
+    pub def: emela.resolve.hir.DefId
+}
+
+/// Maps collected `@test` functions to HIR definitions: the fn whose span is the test's name
+/// (`resolve_tests` without its E2204 diagnostics). A test without one is dropped.
+pub fn resolve_tests(hir: emela.resolve.hir.Program, tests: Vec<TestFn>) -> Vec<TestDef> {
+    let out: Vec<TestDef> = []
+    for t in tests {
+        let found: Option<emela.resolve.hir.DefId> = .None
+        for def in hir.defs.ids() {
+            let data = hir.def(def)
+            if data.kind == .Fn && data.span is .Some(s) && s.module == t.module && s.range == t.name_range {
+                found = .Some(def)
+                break
+            }
+        }
+        if found is .Some(def) {
+            out.push(TestDef { r#test: t.clone(), def })
+        }
+    }
+    out
+}
+
+/// The entry module's `main` (a top-level fn).
+pub fn entry_main(hir: emela.resolve.hir.Program, entry: emela.resolve.ModuleId) -> Option<emela.resolve.hir.DefId> {
+    let .Some(items) = hir.modules.get_view(entry) else {
+        return .None
+    }
+    for def in items.items {
+        let data = hir.def(def)
+        if data.name == "main" && data.kind == .Fn {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// The options `Typecheck::check` passes to `check_program_with`. `library_only` is whether a
+/// directory input selected a project without `src/main.emel` (its entry is `src/lib.emel`).
+pub fn check_options(hir: emela.resolve.hir.Program, entry: Option<emela.resolve.ModuleId>, library_only: bool, tests: Vec<TestDef>) -> Options {
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    for t in tests {
+        defs.push(t.def)
+    }
+    let exe_entry: Option<emela.resolve.ModuleId> = if library_only { .None } else { entry }
+    // A library's fn named `main` is an ordinary function, and a `@test fn main` is a test.
+    let main: Option<emela.resolve.hir.DefId> = match exe_entry {
+        .Some(e) => match entry_main(hir, e) {
+            .Some(def) => if defs.contains(def) { .None } else { .Some(def) }
+            .None => .None
+        }
+        .None => .None
+    }
+    Options { entry: exe_entry, main, tests: defs }
+}
