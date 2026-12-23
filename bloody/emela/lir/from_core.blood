@@ -1,0 +1,545 @@
+/// The conversion from monomorphized Core IR to the Flow IR ([[emela.lir.from_core.from_core]]).
+///
+/// Each Core function becomes a Flow IR function of the same name, and every Core expression
+/// becomes statements in evaluation order (spec 14.1, as the JS backend evaluates them): left to
+/// right, the callee of an indirect or operation call before the arguments, a list's tail after its
+/// elements. What changes on the way:
+///
+/// - Values of a type without representation (`()`, `Never`) get no variable: parameters, results
+///   and arguments of those types are dropped (still evaluated). In containers (constructor fields,
+///   tuple and list elements, cells, concurrency operation arguments) they keep their slot with the
+///   placeholder `Const.Unit`.
+/// - `if`, `match`, `escape`, loops and `with` become compound statements that give their value
+///   through their destination (`dst` and `yield` / `break`).
+/// - Patterns become decision trees (`from_core.pat`).
+/// - Fallible calls get explicit failure edges: to the block of the innermost enclosing `escape`, or
+///   out of the function (or closure).
+/// - Showing (string interpolation, `dbg`, assert messages) and structural equality become calls to
+///   functions generated per type (`from_core.derive`).
+/// - Releases of `with` become `protect` / `cleanup`.
+/// - Lambdas become closures with explicit capture lists (`from_core.captures`).
+/// - `panic` and `todo` become `defect`.
+///
+/// The input must satisfy `emela.core.verify_monomorphic`. What the conversion cannot make sense
+/// of (a type that cannot be shown, a local used before it is bound) is reported as an error; the
+/// function is still converted, with a placeholder in its place.
+///
+/// # Lowering policy
+///
+/// What needs analysis goes to `opt`; what the syntax alone tells us goes to the module for that
+/// syntax. This conversion knows the syntax: it does not look inside a callee, analyse effects or
+/// use counts, or rewrite a pattern by the shape of its arms. Those are optimizations, and they do
+/// not belong here.
+///
+/// The choices made for the performance of the code it produces are few, each in the module named
+/// after the syntax that needs it, documented and unit-tested where it is made:
+///
+/// | Choice | Where | Why |
+/// |---|---|---|
+/// | Adjacent texts merged, empty strings dropped | `concat` | the structure of interpolation |
+/// | `append` associated to the right (#606) | `concat` | a growing string is copied once per later piece, not once per piece |
+/// | Pattern decision trees, reads cached per path | `pat` | no arm body is converted twice |
+/// | Show and equality generated per type | `derive` | structural display and equality |
+/// | Values of `()` and `Never` dropped | `expr` | the lowering of types without representation |
+/// | Self tail calls as loops | `emela.core.tail` | target-independent normalization above this conversion |
+///
+/// The shape this conversion produces is fixed by snapshots: an optimization must not change it.
+///
+/// # Modules
+///
+/// - This module: [[emela.lir.from_core.Lower]] and the methods every submodule calls, which build
+///   the function (open and close sequences, push statements, assign variables, convert an
+///   expression with `Lower.expr`, bind a local). A submodule calls back into them, so the
+///   submodules do not use each other in a circle.
+/// - `expr`: the traversal of expressions and the statements for each kind.
+/// - `value`: values, their types, calls, closures and concurrency operations.
+/// - `control`: `if` / loops / `protect`, failures and releases.
+/// - `concat`, `pat`, `derive`, `captures`: the lowerings of one syntax each.
+///
+/// The methods of `Lower` live in the namespace `emela.lir.from_core` in every file (the Rust
+/// submodules add `impl Lower` blocks); each file's own free functions and types are in its own
+/// namespace (`emela.lir.from_core.pat.Row`).
+namespace emela.lir.from_core
+
+/// Something the conversion could not make sense of; a bug in the input.
+@derive(Eq)
+pub struct FromCoreError {
+    /// The Flow IR function being made.
+    pub function: str
+    pub message: str
+}
+
+impl std.Show for FromCoreError {
+    fn show(e: Self, mut s: str) { s.push("fn ${e.function}: ${e.message}") }
+}
+
+/// Converts a monomorphized Core module (one that passes `emela.core.verify_monomorphic`) to the
+/// Flow IR. The Flow IR module owns the Core module, with the types the conversion needed added
+/// to its table. The Core functions come first, in the same order and with the same names; the
+/// generated show and equality functions (`show$$List[Int]`, `eq$$Point`) follow.
+pub fn from_core(move core: emela.core.Module) -> Result<emela.lir.Module, Vec<FromCoreError>> {
+    // The bodies are read while the module's type table grows, so they are kept apart meanwhile.
+    let bodies: Vec<emela.core.Expr> = []
+    for f in mut core.functions {
+        bodies.push(f.body.take())
+    }
+    let sh = Shared { core, functions: [], fn_map: [], names: Set.new(), derived: Map.new(), pending: [], errors: [] }
+    let n = sh.core.functions.len()
+    for i in 0..n {
+        let name = sh.core.functions[i].name.clone()
+        sh.fn_map.push(emela.lir.FnId.from_index(sh.functions.len()))
+        sh.functions.push(emela.lir.Function.new(name))
+        let _ = sh.names.insert(name)
+    }
+    let l = Lower.new(move sh, "")
+    for i in 0..n {
+        let f = l.function(emela.core.FnId.from_index(i), bodies[i])
+        let target = l.sh.fn_map[i]
+        l.sh.functions[target.index()] = f
+    }
+    // Every error enum that the functions construct gets its show function, for a failure
+    // reaching the entry (spec 14.3): errors of different enums arrive there, so the backend
+    // picks the function by the value's enum at run time. An error whose type satisfies Show is
+    // shown by it (`Module.error_display`: the structure, or the impl's function); any other
+    // by its name only.
+    let made: Set<emela.core.EnumId> = Set.new()
+    for body in bodies {
+        constructed(body, mut made)
+    }
+    let error_enums: Vec<emela.core.EnumId> = []
+    for id in made.items_view() {
+        let def = l.sh.core.enums[id.index()]
+        if def.error && def.params == 0 {
+            error_enums.push(id)
+        }
+    }
+    // The derived `Ord` of `EnumId` compares the raw index, as Rust's `sort_by_key(ix)` does.
+    error_enums.sort()
+    let error_shows: Vec<(emela.core.EnumId, emela.lir.FnId)> = []
+    for id in error_enums {
+        let ty = l.sh.core.enum_type(id, [])
+        let f: emela.lir.FnId = match l.sh.core.error_display.lookup(id) {
+            .Some(.Structure) => l.sh.derived(.Show, ty)
+            .Some(.Impl(g)) => l.sh.fn_map[g.index()]
+            .None => l.sh.derived(.ErrorName, ty)
+        }
+        error_shows.push((id, f))
+    }
+    while l.sh.pending.try_pop() is .Some(p) {
+        let (kind, ty, id) = p
+        let name = l.sh.functions[id.index()].name.clone()
+        let f = emela.lir.from_core.derive.build(mut l, kind, ty, name)
+        l.sh.functions[id.index()] = f
+    }
+    let Lower { sh, .. } = l
+    let i: u64 = 0
+    for body in move bodies {
+        sh.core.functions[i].body = body
+        i += 1
+    }
+    let Shared { core: lir_core, functions, errors, .. } = sh
+    if !errors.is_empty() {
+        return .Err(errors)
+    }
+    .Ok(emela.lir.Module { core: lir_core, functions, stage: .Flow, error_shows })
+}
+
+/// The enums whose constructors `e` uses.
+priv fn constructed(e: emela.core.Expr, mut out: Set<emela.core.EnumId>) {
+    if e is .Ctor { ctor, .. } {
+        let _ = out.insert(ctor.enum_id)
+    }
+    e.for_each_child { c => constructed(c, mut out) }
+}
+
+/// The hint of temporaries. A `let` renames the temporary its value ends in to the local's name.
+pub const TMP: str = "t"
+
+/// The functions generated per type.
+@derive(Copy, Eq, Hash)
+pub enum Derive {
+    /// `show$$T(x: T) -> String`: spec 10.6 (a String inside is quoted).
+    Show
+    /// `eq$$T(a: T, b: T) -> Bool`: structural equality.
+    Eq
+    /// `name$$E(x: E) -> String`: the name of an error that does not satisfy Show, shown in place
+    /// of its value at the entry (`[dyn.error]`).
+    ErrorName
+    /// `show$$ListJoin(rev: List[String]) -> String`: reverses the shown elements and formats
+    /// `[a, b]` in one pass with `List.join`. Shared by every `show$$List[T]`.
+    ShowListJoin
+}
+
+/// What all functions share while converting.
+pub struct Shared {
+    pub core: emela.core.Module
+    /// The Flow IR functions by `FnId` index (an `Arena` in Rust).
+    pub functions: Vec<emela.lir.Function>
+    /// Core function → Flow IR function, by Core index.
+    pub fn_map: Vec<emela.lir.FnId>
+    /// Function names in use. (An `FxHashSet` in Rust; only asked for membership.)
+    pub names: Set<str>
+    /// (An `FxHashMap` in Rust; only looked up.)
+    pub derived: Map<(Derive, emela.core.TypeId), emela.lir.FnId>
+    /// Generated functions declared but not built yet.
+    pub pending: Vec<(Derive, emela.core.TypeId, emela.lir.FnId)>
+    pub errors: Vec<FromCoreError>
+}
+
+/// The generated function for `ty`, declared on first request and built later.
+pub fn Shared.derived(mut sh: Shared, kind: Derive, ty: emela.core.TypeId) -> emela.lir.FnId {
+    if sh.derived.lookup((kind, ty)) is .Some(f) {
+        return f
+    }
+    let base: str = match kind {
+        .Show => "show$$${emela.lir.dump.core_ty(sh.core, ty)}"
+        .Eq => "eq$$${emela.lir.dump.core_ty(sh.core, ty)}"
+        .ErrorName => "name$$${emela.lir.dump.core_ty(sh.core, ty)}"
+        .ShowListJoin => "show$$ListJoin"
+    }
+    let name = base.clone()
+    let n: u64 = 1
+    while !sh.names.insert(name.clone()) {
+        name = "${base}$$${n}"
+        n += 1
+    }
+    let id = emela.lir.FnId.from_index(sh.functions.len())
+    sh.functions.push(emela.lir.Function.new(name))
+    sh.derived.insert((kind, ty), id)
+    sh.pending.push((kind, ty, id))
+    id
+}
+
+/// The value of a converted expression: its operand (`.None` without representation) and its
+/// Core type.
+pub struct Val {
+    pub op: Option<emela.lir.Operand>
+    pub ty: emela.core.TypeId
+}
+
+/// Control does not continue after the expression: the current sequence has its terminator.
+///
+/// Rust returns `Result<Val, Div>` (`type R`); here a conversion that may end control is a
+/// function that `fails { Div }`, so `?` and `try` replace the `Result` plumbing.
+@derive(Copy)
+pub struct Div {}
+
+/// A sequence being built.
+pub struct Open {
+    pub stmts: Vec<emela.lir.StmtId>
+    pub term: Option<emela.lir.Term>
+    /// The length of `Lower.cache` when the sequence was opened.
+    pub cache_mark: u64
+}
+
+/// Values read out of others while matching patterns (`pat`), shared by the rows of a match.
+@derive(Copy, Eq)
+pub enum Key {
+    Tuple(emela.lir.VarId, u64)
+    /// Base, constructor index, field index.
+    Field(emela.lir.VarId, u64, u64)
+    Head(emela.lir.VarId)
+    Tail(emela.lir.VarId)
+}
+
+/// Builds Flow IR functions, one at a time.
+///
+/// The Rust `Lower<'s>` borrows the `Shared` state (`sh: &'s mut Shared`) and is made anew for
+/// each function. A Blood struct does not hold a `mut` view, so here `Lower` owns the `Shared`
+/// state for the whole conversion, and [[emela.lir.from_core.Lower.start]] resets the
+/// per-function state before each function (what `Lower::new` does in Rust). Nothing in Rust
+/// makes a second `Lower` while one is alive, so this changes nothing.
+pub struct Lower {
+    pub sh: Shared
+    pub f: emela.lir.Function
+    /// The sequences being built, innermost last. The first is the body.
+    pub open: Vec<Open>
+    /// (An `FxHashMap` in Rust; only looked up.)
+    pub locals: Map<emela.core.Local, Option<emela.lir.Operand>>
+    /// The blocks of the enclosing `escape`s of the current function or closure body, innermost
+    /// last. Empty: failures leave the body.
+    pub fail: Vec<emela.lir.LabelId>
+    /// Whether the current function or closure body may fail.
+    pub fails: bool
+    /// Values read while matching, visible in the current sequence (see `Open.cache_mark`).
+    pub cache: Vec<(Key, emela.lir.VarId)>
+}
+
+/// A `Lower` owning `sh`, building the function `name`.
+pub fn Lower.new(move sh: Shared, name: str) -> Lower {
+    let l = Lower { sh, f: emela.lir.Function.new(name), open: [], locals: Map.new(), fail: [], fails: false, cache: [] }
+    l.open()
+    l
+}
+
+/// Starts building the function `name`: the per-function state of `Lower::new` in Rust.
+pub fn Lower.start(mut l: Lower, name: str) {
+    l.f = emela.lir.Function.new(name)
+    l.open = []
+    l.locals = Map.new()
+    l.fail = []
+    l.fails = false
+    l.cache = []
+    l.open()
+}
+
+/// The Flow IR function for a Core function. `body` is its body (kept apart from the module).
+pub fn Lower.function(mut l: Lower, id: emela.core.FnId, body: emela.core.Expr) -> emela.lir.Function {
+    let name = l.sh.core.functions[id.index()].name.clone()
+    let params = l.sh.core.functions[id.index()].params.clone()
+    let external = l.sh.core.functions[id.index()].external.clone()
+    l.start(name)
+    let exported = l.sh.core.functions[id.index()].exported
+    let ret = l.sh.core.functions[id.index()].ret
+    let fails = l.sh.core.functions[id.index()].fails
+    let suspends = l.sh.core.functions[id.index()].suspends
+    let constant = l.sh.core.functions[id.index()].constant
+    l.f.exported = exported
+    l.f.ret = ret
+    l.f.fails = fails
+    l.fails = fails
+    l.f.suspends = suspends
+    l.f.constant = constant
+    for p in params {
+        if l.local_var(p) is .Some(v) {
+            l.f.params.push(v)
+        }
+    }
+    if external is .Some(ext) {
+        l.f.external = .Some(ext.clone())
+        l.open.clear()
+        return std.mem.replace(mut l.f, emela.lir.Function.new(""))
+    }
+    match (try l.expr(body)) {
+        .Ok(v) => l.term(.Return(v.op))
+        .Err(_) => {}
+    }
+    l.finish()
+}
+
+/// The function built since [[emela.lir.from_core.Lower.start]], with its capture lists.
+pub fn Lower.finish(mut l: Lower) -> emela.lir.Function {
+    // Unbalanced sequences.
+    assert l.open.len() == 1
+    let body = l.close()
+    l.f.body = .Some(body)
+    let f = std.mem.replace(mut l.f, emela.lir.Function.new(""))
+    emela.lir.from_core.captures.fill(mut f)
+    f
+}
+
+pub fn Lower.open(mut l: Lower) {
+    l.open.push(Open { stmts: [], term: .None, cache_mark: l.cache.len() })
+}
+
+/// Ends the innermost open sequence (with `yield` without value unless it has a terminator).
+pub fn Lower.close(mut l: Lower) -> emela.lir.SeqId {
+    // No open sequence.
+    assert !l.open.is_empty()
+    let open = l.open.try_pop() ?? Open { stmts: [], term: .None, cache_mark: 0 }
+    l.cache.truncate(open.cache_mark)
+    let term: emela.lir.Term = match move open.term {
+        .Some(t) => t
+        .None => .Yield(.None)
+    }
+    l.f.alloc_seq(emela.lir.Seq { stmts: open.stmts, term })
+}
+
+pub fn Lower.push(mut l: Lower, move stmt: emela.lir.Stmt) {
+    let id = l.f.alloc_stmt(stmt)
+    let last = l.open.len() - 1
+    // A statement after a terminator.
+    assert l.open[last].term.is_none()
+    l.open[last].stmts.push(id)
+}
+
+/// An empty sequence (`{}`).
+pub fn Lower.empty(mut l: Lower) -> emela.lir.SeqId {
+    l.open()
+    l.close()
+}
+
+pub fn Lower.term(mut l: Lower, move term: emela.lir.Term) {
+    let last = l.open.len() - 1
+    // A second terminator.
+    assert l.open[last].term.is_none()
+    l.open[last].term = .Some(term)
+}
+
+/// Where a failure goes from here.
+pub fn Lower.on_fail(l: Lower) -> emela.lir.OnFail {
+    if l.fail.is_empty() {
+        .Propagate
+    } else {
+        .Break(l.fail[l.fail.len() - 1])
+    }
+}
+
+/// The terminator passing the error value to where failures go from here.
+pub fn Lower.fail_term(l: Lower, move error: emela.lir.Operand) -> emela.lir.Term {
+    if l.fail.is_empty() {
+        .Fail(error)
+    } else {
+        .Break { label: l.fail[l.fail.len() - 1], value: .Some(error) }
+    }
+}
+
+/// Converts `e`, appending its statements to the current sequence.
+pub fn Lower.expr(mut l: Lower, e: emela.core.Expr) -> Val fails { Div } {
+    // `let` chains are walked in a loop, not by recursion.
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { var, value, body } => {
+                l.bind(var, value)?
+                continue(body)
+            }
+            .With { binds, body } => {
+                if !no_release(binds) {
+                    break l.node(cur)?
+                }
+                for b in binds {
+                    l.bind(b.var, b.value)?
+                }
+                continue(body)
+            }
+            _ => break l.node(cur)?
+        }
+    }
+}
+
+/// Whether no binding of a `with` has a release.
+priv fn no_release(binds: [emela.core.WithBind]) -> bool {
+    for b in binds {
+        if b.release.is_some() {
+            return false
+        }
+    }
+    true
+}
+
+/// The value of a compound statement just pushed: `dst` of type `ty`, or `unreachable` if no
+/// branch reaches its end.
+///
+/// `dst` is made after the arms, since its type is that of the first arm that gives a value;
+/// so in the dump its number is larger than those of the variables inside the arms.
+pub fn Lower.joined(mut l: Lower, dst: Option<emela.lir.VarId>, ty: Option<emela.core.TypeId>) -> Val fails { Div } {
+    match ty {
+        .Some(t) => Val { op: op_of(dst), ty: t }
+        .None => {
+            l.term(.Unreachable)
+            fail Div {}
+        }
+    }
+}
+
+/// `v.map(Operand::Var)`: the variable as an operand.
+pub fn op_of(v: Option<emela.lir.VarId>) -> Option<emela.lir.Operand> {
+    match v {
+        .Some(x) => .Some(.Var(x))
+        .None => .None
+    }
+}
+
+/// Binds the local to the value. A temporary the value ends in takes the local's name.
+pub fn Lower.bind(mut l: Lower, var: emela.core.Local, value: emela.core.Expr) fails { Div } {
+    let mark = l.f.vars.len()
+    let v = l.expr(value)?
+    let hint = l.sh.core.locals[var.index()].hint.clone()
+    let ty = l.sh.core.locals[var.index()].ty
+    let op: Option<emela.lir.Operand> = match move v.op {
+        .Some(.Var(x)) => {
+            let from = l.f.vars[x.index()].ty
+            if l.differs(from, ty) {
+                // A value of another type (a function value with a smaller E or R) is coerced, so
+                // that the variable has the local's type.
+                .Some(.Var(l.assign(hint, ty, .Coerce(x))))
+            } else {
+                if x.index() >= mark && l.f.vars[x.index()].hint == TMP {
+                    l.f.vars[x.index()].hint = hint
+                }
+                .Some(.Var(x))
+            }
+        }
+        other => other
+    }
+    l.locals.insert(var, op)
+}
+
+/// Converts `e` into a new sequence that yields its value. Also returns its type, `.None` if
+/// control does not reach the end.
+pub fn Lower.branch(mut l: Lower, e: emela.core.Expr) -> (emela.lir.SeqId, Option<emela.core.TypeId>) {
+    l.open()
+    let ty: Option<emela.core.TypeId> = match (try l.expr(e)) {
+        .Ok(v) => {
+            let t = v.ty
+            l.term(.Yield(v.op))
+            .Some(t)
+        }
+        .Err(_) => .None
+    }
+    (l.close(), ty)
+}
+
+/// Values for container slots: `()` gets the placeholder.
+pub fn Lower.slots(mut l: Lower, es: [emela.core.Expr]) -> Vec<emela.lir.Operand> fails { Div } {
+    let ops: Vec<emela.lir.Operand> = []
+    for e in es {
+        let v = l.expr(e)?
+        ops.push(v.op ?? .Const(.Unit))
+    }
+    ops
+}
+
+/// A new variable; the type must have a representation.
+pub fn Lower.var(mut l: Lower, hint: str, ty: emela.core.TypeId) -> emela.lir.VarId {
+    let repr = l.repr(ty)
+    // A variable without representation.
+    assert repr != .Void
+    let h: str = if hint.is_empty() { "v" } else { hint.clone() }
+    l.f.alloc_var(emela.lir.VarData { hint: h, repr, ty })
+}
+
+/// A read (a field, an element, a list head) that has no effect: nothing for a type without
+/// representation.
+pub fn Lower.get(mut l: Lower, hint: str, ty: emela.core.TypeId, move value: emela.lir.Value) -> Option<emela.lir.VarId> {
+    if l.repr(ty) != .Void {
+        .Some(l.assign(hint, ty, value))
+    } else {
+        .None
+    }
+}
+
+pub fn Lower.param(mut l: Lower, hint: str, ty: emela.core.TypeId) -> emela.lir.VarId {
+    let v = l.var(hint, ty)
+    l.f.params.push(v)
+    v
+}
+
+pub fn Lower.subst(mut l: Lower, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
+    if args.is_empty() {
+        return ty
+    }
+    l.sh.core.types.subst(ty, args)
+}
+
+/// `let_` for a type with a representation.
+pub fn Lower.assign(mut l: Lower, hint: str, ty: emela.core.TypeId, move value: emela.lir.Value) -> emela.lir.VarId {
+    let v = l.var(hint, ty)
+    l.push(.Let { dst: .Some(v), value, on_defect: .None, on_suspend: .None })
+    v
+}
+
+pub fn Lower.ty(l: Lower, ty: emela.core.TypeId) -> view emela.core.Type from { l } {
+    l.sh.core.ty(ty)
+}
+
+pub fn Lower.error(mut l: Lower, message: str) {
+    l.sh.errors.push(FromCoreError { function: l.f.name.clone(), message: message.clone() })
+}
+
+namespace emela.lir
+
+/// The conversion from Core IR to the Flow IR ([[emela.lir.from_core.from_core]]).
+pub fn from_core(move core: emela.core.Module) -> Result<Module, Vec<emela.lir.from_core.FromCoreError>> {
+    emela.lir.from_core.from_core(move core)
+}

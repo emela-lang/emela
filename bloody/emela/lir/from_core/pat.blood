@@ -1,0 +1,596 @@
+/// `match` and `escape`: patterns to decision trees.
+///
+/// The arms become rows of a clause matrix, compiled as a backtracking automaton (Le Fessant and
+/// Maranget, "Optimizing pattern matching", ICFP 2001):
+///
+/// - The rows are split into maximal blocks whose first row's first test looks at the same value
+///   (an occurrence). Each block is compiled inside `block 'next { .. }`; when no row of the block
+///   matches, control breaks out to the rows after it, and finally to `break` to the enclosing
+///   failure label or, at the top of a `match`, `defect("unreachable: no match arm matched")` (as
+///   in JS).
+/// - Within a block, every row tests the occurrence, so each row goes to exactly one case: a tag
+///   `switch` for enums (none for an enum of one constructor), a literal `switch` for Int and
+///   Int64, `if` for Bool, `==` comparisons for String and Float, and "empty or not" for lists.
+///   No arm body is converted twice; the price is that a later block may test a value again.
+/// - A row without tests left matches: its bindings take the occurrences' variables, then its
+///   guard (if any) is evaluated and, if false, the rows after it are tried.
+///
+/// Fields, tuple elements and list heads and tails are read once per path (`Lower.cache`), just
+/// before the first test that needs them. The scrutinee is evaluated once (spec 14.1).
+///
+/// An `escape` puts its body in a block that failures break out of with the error value; its arms
+/// are tried in order with `is_error`, and an error no arm matches goes on to the enclosing
+/// failure target (spec 7.3).
+namespace emela.lir.from_core.pat
+
+/// A value being matched: its variable (`.None` without representation) and type.
+@derive(Copy)
+pub struct Occ {
+    pub var: Option<emela.lir.VarId>
+    pub ty: emela.core.TypeId
+}
+
+/// A pattern of a row; list patterns are taken apart element by element.
+///
+/// The Rust `PatRef<'e>` borrows the patterns of the arms; a Blood enum does not hold views, so
+/// here it holds copies of them (patterns are small, and a row is copied only when a block
+/// specializes it).
+pub enum PatRef {
+    P(emela.core.Pat)
+    /// `[elems.., ..rest]` (exactly `elems` without `rest`).
+    List(Vec<emela.core.Pat>, Option<emela.core.Pat>)
+}
+
+pub struct Row {
+    /// Tests left, each on a different occurrence.
+    pub tests: Vec<(Occ, PatRef)>
+    pub binds: Vec<(emela.core.Local, Option<emela.lir.Operand>)>
+    /// The index of the arm.
+    pub arm: u64
+}
+
+/// Where the test on `v` is in the row's tests, if the row has one. (Rust's `Row::test_on`
+/// returns the pattern; here callers read it at this index, so that no pattern is copied.)
+pub fn Row.test_index(r: Row, v: emela.lir.VarId) -> Option<u64> {
+    for i in 0..r.tests.len() {
+        if r.tests[i].0.var == .Some(v) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The constructor index the row tests `v` for, if its test on `v` is a constructor pattern.
+priv fn variant_of(r: Row, v: emela.lir.VarId) -> Option<u64> {
+    let .Some(i) = r.test_index(v) else {
+        return .None
+    }
+    match r.tests[i].1 {
+        .P(.Ctor { ctor, .. }) => .Some(ctor.variant)
+        _ => .None
+    }
+}
+
+/// The Bool literal the row tests `v` for.
+priv fn bool_of(r: Row, v: emela.lir.VarId) -> Option<bool> {
+    let .Some(i) = r.test_index(v) else {
+        return .None
+    }
+    match r.tests[i].1 {
+        .P(.Lit(.Bool(x))) => .Some(x)
+        _ => .None
+    }
+}
+
+/// The literal the row tests `v` for, as a constant.
+priv fn lit_of(r: Row, v: emela.lir.VarId) -> Option<emela.lir.Const> {
+    let .Some(i) = r.test_index(v) else {
+        return .None
+    }
+    match r.tests[i].1 {
+        .P(.Lit(lit)) => emela.lir.from_core.value.lit_const(lit)
+        _ => .None
+    }
+}
+
+/// Whether the row tests `v` for the empty list.
+priv fn is_nil(r: Row, v: emela.lir.VarId) -> bool {
+    let .Some(i) = r.test_index(v) else {
+        return false
+    }
+    match r.tests[i].1 {
+        .List(elems, .None) => elems.is_empty()
+        _ => false
+    }
+}
+
+/// Takes the test on `v` out of the row (`Lower::take_test` in Rust).
+pub fn take_test(mut row: Row, v: emela.lir.VarId) -> Option<PatRef> {
+    let .Some(i) = row.test_index(v) else {
+        return .None
+    }
+    match move row.tests.try_remove(i) {
+        .Some(t) => {
+            let (_, p) = t
+            .Some(p)
+        }
+        .None => .None
+    }
+}
+
+/// Where arm bodies give the value: the match's (or escape's) block.
+@derive(Copy)
+pub struct Target {
+    pub label: emela.lir.LabelId
+    /// The type of the first arm body that gives a value.
+    pub ty: Option<emela.core.TypeId>
+}
+
+/// Whether the pattern matches every value of its type (no test).
+pub fn irrefutable(core: emela.core.Module, p: emela.core.Pat) -> bool {
+    match p {
+        .Wild | .Bind(_) | .Lit(.Unit) => true
+        .Lit(_) => false
+        .Tuple(ps) => all_irrefutable(core, ps)
+        .Ctor { ctor, fields } => core.enums[ctor.enum_id.index()].variants.len() == 1 && all_irrefutable(core, fields)
+        .List { elems, rest } => {
+            if !elems.is_empty() {
+                return false
+            }
+            match rest {
+                .Some(r) => irrefutable(core, r)
+                .None => false
+            }
+        }
+    }
+}
+
+priv fn all_irrefutable(core: emela.core.Module, ps: [emela.core.Pat]) -> bool {
+    for p in ps {
+        if !irrefutable(core, p) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn all_wild(ps: [emela.core.Pat]) -> bool {
+    for p in ps {
+        if !(p is .Wild) {
+            return false
+        }
+    }
+    true
+}
+
+namespace emela.lir.from_core
+
+pub fn Lower.match_(mut l: Lower, scrutinee: emela.core.Expr, arms: [emela.core.Arm]) -> Val fails { Div } {
+    let s = l.expr(scrutinee)?
+    let occ = emela.lir.from_core.pat.Occ { var: l.as_var(s), ty: s.ty }
+    let label = l.label("match")
+    let target = emela.lir.from_core.pat.Target { label, ty: .None }
+    l.open()
+    let rows: Vec<emela.lir.from_core.pat.Row> = []
+    for i in 0..arms.len() {
+        rows.push(emela.lir.from_core.pat.Row { tests: [(occ, .P(arms[i].pat.clone()))], binds: [], arm: i })
+    }
+    l.compile(move rows, .None, mut target, arms)
+    let body = l.close()
+    l.end_block(label, body, target.ty)?
+}
+
+/// Pushes the block and gives its value.
+priv fn Lower.end_block(mut l: Lower, label: emela.lir.LabelId, body: emela.lir.SeqId, ty: Option<emela.core.TypeId>) -> Val fails { Div } {
+    let dst: Option<emela.lir.VarId> = match ty {
+        .Some(t) => l.new_var(TMP, t)
+        .None => .None
+    }
+    l.push(.Block { dst, label, body })
+    l.joined(dst, ty)?
+}
+
+pub fn Lower.escape(mut l: Lower, body: emela.core.Expr, arms: [emela.core.Arm]) -> Val fails { Div } {
+    let done = l.label("escape")
+    let caught = l.label("caught")
+    let target = emela.lir.from_core.pat.Target { label: done, ty: .None }
+    l.open()
+    l.open()
+    l.fail.push(caught)
+    let r = try l.expr(body)
+    l.fail.truncate(l.fail.len() - 1)
+    match move r {
+        .Ok(v) => {
+            target.ty = .Some(v.ty)
+            l.term(.Break { label: done, value: v.op })
+        }
+        .Err(_) => {}
+    }
+    let caught_body = l.close()
+    let err = l.var("err", emela.core.TypeId.ANY)
+    l.push(.Block { dst: .Some(err), label: caught, body: caught_body })
+    // Errors fully caught by an earlier arm; later arms for them are never tried (as in JS).
+    let total: Vec<emela.core.EnumId> = []
+    for i in 0..arms.len() {
+        let arm = arms[i]
+        // `_` takes every error that gets this far; the arms below it are never tried and
+        // nothing propagates (`[error.escape]`).
+        if arm.pat is .Wild && arm.guard.is_none() {
+            l.arm_body(arm.body, mut target)
+            let b = l.close()
+            return l.end_block(done, b, target.ty)?
+        }
+        let .Ctor { ctor, fields } = arm.pat else {
+            l.error("an escape arm's pattern is not an error constructor or `_`")
+            continue
+        }
+        let enum_id = ctor.enum_id
+        if total.contains(enum_id) {
+            continue
+        }
+        if arm.guard.is_none() && emela.lir.from_core.pat.all_irrefutable(l.sh.core, fields) {
+            total.push(enum_id)
+        }
+        let next = l.label("next")
+        l.open()
+        let is_ = l.assign("is", emela.core.TypeId.BOOL, .IsError { error: err, enum_id })
+        l.open()
+        let row = emela.lir.from_core.pat.Row { tests: [], binds: [], arm: i }
+        // The error's fields are read only if the pattern looks at them.
+        if !emela.lir.from_core.pat.all_wild(fields) {
+            let ety = l.intern(.Enum(enum_id, []))
+            let e = l.assign("e", ety, .AsError { error: err, enum_id })
+            row.tests.push((emela.lir.from_core.pat.Occ { var: .Some(e), ty: ety }, .P(arm.pat.clone())))
+        }
+        l.compile([row], .Some(next), mut target, arms)
+        let then = l.close()
+        let else_ = l.empty()
+        l.push(.If { dst: .None, cond: .Var(is_), then, else_ })
+        l.term(.Break { label: next, value: .None })
+        let b = l.close()
+        l.push(.Block { dst: .None, label: next, body: b })
+    }
+    // An error no arm matched goes on outward. In a body that cannot fail, outside other escapes,
+    // the arms catch every error that can arrive (the type checker says so).
+    let t: emela.lir.Term = if l.fail.is_empty() && !l.fails { .Unreachable } else { l.fail_term(.Var(err)) }
+    l.term(t)
+    let b = l.close()
+    l.end_block(done, b, target.ty)?
+}
+
+/// Ends the current path when no row matches.
+priv fn Lower.fail_exit(mut l: Lower, fail_to: Option<emela.lir.LabelId>) {
+    match fail_to {
+        .Some(label) => l.term(.Break { label, value: .None })
+        .None => l.term(.Defect(.Const(.String("unreachable: no match arm matched")), .None))
+    }
+}
+
+priv fn Lower.arm_body(mut l: Lower, body: emela.core.Expr, mut target: emela.lir.from_core.pat.Target) {
+    match (try l.expr(body)) {
+        .Ok(v) => {
+            if target.ty.is_none() {
+                target.ty = .Some(v.ty)
+            }
+            l.term(.Break { label: target.label, value: v.op })
+        }
+        .Err(_) => {}
+    }
+}
+
+/// Emits the decision tree for `rows`; every path ends with a terminator.
+priv fn Lower.compile(mut l: Lower, move rows: Vec<emela.lir.from_core.pat.Row>, fail_to: Option<emela.lir.LabelId>, mut target: emela.lir.from_core.pat.Target, arms: [emela.core.Arm]) {
+    for row in mut rows {
+        let tests = std.mem.replace(mut row.tests, [])
+        for entry in move tests {
+            let (occ, p) = entry
+            l.normalize(occ, move p, mut row)
+        }
+    }
+    if rows.is_empty() {
+        l.fail_exit(fail_to)
+        return
+    }
+    if rows[0].tests.is_empty() {
+        let .Some(row) = rows.try_remove(0) else {
+            return
+        }
+        let arm = arms[row.arm]
+        for bind in move row.binds {
+            let (lo, op) = bind
+            l.locals.insert(lo, op)
+        }
+        match arm.guard {
+            .None => l.arm_body(arm.body, mut target)
+            .Some(g) => {
+                let c = match (try l.expr(g)) {
+                    .Ok(c) => c
+                    .Err(_) => return
+                }
+                let cond = c.op ?? .Const(.Bool(false))
+                l.open()
+                l.arm_body(arm.body, mut target)
+                let then = l.close()
+                let else_ = l.empty()
+                l.push(.If { dst: .None, cond, then, else_ })
+                l.compile(move rows, fail_to, mut target, arms)
+            }
+        }
+        return
+    }
+    let occ = rows[0].tests[0].0
+    let .Some(v) = occ.var else {
+        l.error("a pattern test on a value without representation")
+        l.fail_exit(fail_to)
+        return
+    }
+    let split = rows.len()
+    for i in 0..rows.len() {
+        if rows[i].test_index(v).is_none() {
+            split = i
+            break
+        }
+    }
+    let block: Vec<emela.lir.from_core.pat.Row> = []
+    let rest: Vec<emela.lir.from_core.pat.Row> = []
+    let k: u64 = 0
+    for r in move rows {
+        if k < split {
+            block.push(r)
+        } else {
+            rest.push(r)
+        }
+        k += 1
+    }
+    if rest.is_empty() {
+        l.switch_on(v, occ.ty, move block, fail_to, mut target, arms)
+        return
+    }
+    let next = l.label("next")
+    l.open()
+    l.switch_on(v, occ.ty, move block, .Some(next), mut target, arms)
+    let body = l.close()
+    l.push(.Block { dst: .None, label: next, body })
+    l.compile(move rest, fail_to, mut target, arms)
+}
+
+/// Adds the tests and bindings of `p` on `occ` to the row: wildcards and `()` test nothing,
+/// bindings bind, tuples are taken apart (reading their elements), and what is left are tests of
+/// constructors, literals and lists.
+priv fn Lower.normalize(mut l: Lower, occ: emela.lir.from_core.pat.Occ, move p: emela.lir.from_core.pat.PatRef, mut row: emela.lir.from_core.pat.Row) {
+    match move p {
+        .P(pat) => {
+            // The payloads of a matched `Pat` are borrowed, so the parts kept are copied.
+            match pat {
+                .Wild | .Lit(.Unit) => {}
+                .Bind(lo) => row.binds.push((lo, op_of(occ.var)))
+                .Tuple(ps) => {
+                    let t: emela.core.Type = l.ty(occ.ty).to_owned()
+                    let .Tuple(ts) = t else {
+                        l.error("a tuple pattern on a value that is not a tuple")
+                        return
+                    }
+                    for i in 0..ps.len() {
+                        if !(ps[i] is .Wild) {
+                            let var: Option<emela.lir.VarId> = match occ.var {
+                                .Some(base) => l.read(.Tuple(base, i), ts[i], .TupleGet { base, index: i })
+                                .None => .None
+                            }
+                            l.normalize(emela.lir.from_core.pat.Occ { var, ty: ts[i] }, .P(ps[i].clone()), mut row)
+                        }
+                    }
+                }
+                .List { elems, rest } => l.normalize(occ, .List(elems.clone(), rest.clone()), mut row)
+                _ => row.tests.push((occ, .P(pat.clone())))
+            }
+        }
+        .List(elems, rest) => {
+            if elems.is_empty() && rest.is_some() {
+                let .Some(r) = rest else {
+                    return
+                }
+                l.normalize(occ, .P(r), mut row)
+            } else {
+                row.tests.push((occ, .List(elems, rest)))
+            }
+        }
+    }
+}
+
+/// A value read out of another, once per path. `.None` without representation.
+priv fn Lower.read(mut l: Lower, key: Key, ty: emela.core.TypeId, move value: emela.lir.Value) -> Option<emela.lir.VarId> {
+    if l.repr(ty) == .Void {
+        return .None
+    }
+    for c in l.cache {
+        if c.0 == key {
+            return .Some(c.1)
+        }
+    }
+    let hint: str = match key {
+        .Head(_) => "head"
+        .Tail(_) => "tail"
+        .Tuple(_, _) | .Field(_, _, _) => "x"
+    }
+    let v = l.assign(hint, ty, value)
+    l.cache.push((key, v))
+    .Some(v)
+}
+
+/// The row with its test of constructor `ctor` on `v` replaced by tests on the fields.
+priv fn Lower.specialize_ctor(mut l: Lower, move row: emela.lir.from_core.pat.Row, v: emela.lir.VarId, ctor: emela.core.CtorRef, args: [emela.core.TypeId]) -> emela.lir.from_core.pat.Row {
+    let fields: Vec<emela.core.Pat> = match move emela.lir.from_core.pat.take_test(mut row, v) {
+        .Some(.P(.Ctor { fields, .. })) => fields
+        _ => return row
+    }
+    let sub: Vec<(emela.lir.from_core.pat.Occ, emela.lir.from_core.pat.PatRef)> = []
+    let i: u64 = 0
+    for p in move fields {
+        if !(p is .Wild) {
+            let field = l.sh.core.variant(ctor).tys[i]
+            let ty = l.subst(field, args)
+            let var = l.read(.Field(v, ctor.variant, i), ty, .Field { base: v, ctor, index: i })
+            sub.push((emela.lir.from_core.pat.Occ { var, ty }, .P(p)))
+        }
+        i += 1
+    }
+    sub.append_move(std.mem.replace(mut row.tests, []))
+    row.tests = sub
+    row
+}
+
+/// The rows (copied) whose test on `v` is accepted by `keep`, with that test taken out.
+priv fn rows_without_test(rows: [emela.lir.from_core.pat.Row], v: emela.lir.VarId, keep: emela.lir.from_core.pat.Row -> bool) -> Vec<emela.lir.from_core.pat.Row> {
+    let out: Vec<emela.lir.from_core.pat.Row> = []
+    for r in rows {
+        if keep(r) {
+            let c = r.clone()
+            let _ = emela.lir.from_core.pat.take_test(mut c, v)
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// The cases of the rows of a block, which all test `v` (of type `ty`).
+priv fn Lower.switch_on(mut l: Lower, v: emela.lir.VarId, ty: emela.core.TypeId, move rows: Vec<emela.lir.from_core.pat.Row>, fail_to: Option<emela.lir.LabelId>, mut target: emela.lir.from_core.pat.Target, arms: [emela.core.Arm]) {
+    let t: emela.core.Type = l.ty(ty).to_owned()
+    match move t {
+        .Enum(id, args) => {
+            let count = l.sh.core.enums[id.index()].variants.len()
+            if count == 1 {
+                let sub: Vec<emela.lir.from_core.pat.Row> = []
+                for r in move rows {
+                    sub.push(l.specialize_ctor(move r, v, emela.core.CtorRef { enum_id: id, variant: 0 }, args))
+                }
+                l.compile(move sub, fail_to, mut target, arms)
+                return
+            }
+            let present: Vec<u64> = []
+            for r in rows {
+                if emela.lir.from_core.pat.variant_of(r, v) is .Some(k) {
+                    present.push(k)
+                }
+            }
+            present.sort()
+            present.dedup()
+            let cases: Vec<emela.lir.Case> = []
+            for k in present {
+                l.open()
+                let sub: Vec<emela.lir.from_core.pat.Row> = []
+                for r in rows {
+                    if emela.lir.from_core.pat.variant_of(r, v) == .Some(k) {
+                        sub.push(l.specialize_ctor(r.clone(), v, emela.core.CtorRef { enum_id: id, variant: k }, args))
+                    }
+                }
+                l.compile(move sub, fail_to, mut target, arms)
+                cases.push(emela.lir.Case { keys: [.Variant(k)], body: l.close() })
+            }
+            let default: Option<emela.lir.SeqId> = if present.len() < count {
+                l.open()
+                l.fail_exit(fail_to)
+                .Some(l.close())
+            } else {
+                .None
+            }
+            l.push(.Switch { dst: .None, on: .Tag(v), cases, default })
+            l.term(.Unreachable)
+        }
+        .Bool => {
+            let branches: Vec<emela.lir.SeqId> = []
+            for b in [true, false] {
+                l.open()
+                let sub = rows_without_test(rows, v) { r => emela.lir.from_core.pat.bool_of(r, v) == .Some(b) }
+                l.compile(move sub, fail_to, mut target, arms)
+                branches.push(l.close())
+            }
+            l.push(.If { dst: .None, cond: .Var(v), then: branches[0], else_: branches[1] })
+            l.term(.Unreachable)
+        }
+        .Int | .Int64 | .UInt8 | .UInt | .UInt64 | .String | .Float => {
+            let lits: Vec<emela.lir.Const> = []
+            for r in rows {
+                if emela.lir.from_core.pat.lit_of(r, v) is .Some(c) {
+                    if !lits.contains(c) {
+                        lits.push(c)
+                    }
+                }
+            }
+            // An unsigned literal is held as its bits (`lit_val`). A switch only tests its keys
+            // for equality, which is the same on the bits.
+            let use_switch = !(ty == emela.core.TypeId.STRING || ty == emela.core.TypeId.FLOAT)
+            let cases: Vec<emela.lir.Case> = []
+            for lit in move lits {
+                let sub = rows_without_test(rows, v) { r => emela.lir.from_core.pat.lit_of(r, v) == .Some(lit.clone()) }
+                if use_switch {
+                    l.open()
+                    l.compile(move sub, fail_to, mut target, arms)
+                    cases.push(emela.lir.Case { keys: [.Lit(lit)], body: l.close() })
+                    continue
+                }
+                let pty: emela.lir.PrimTy = if ty == emela.core.TypeId.STRING { .String } else { .F64 }
+                let c = l.assign(TMP, emela.core.TypeId.BOOL, .Prim { op: .Eq, ty: pty, args: [.Var(v), .Const(lit)] })
+                l.open()
+                l.compile(move sub, fail_to, mut target, arms)
+                let then = l.close()
+                let else_ = l.empty()
+                l.push(.If { dst: .None, cond: .Var(c), then, else_ })
+            }
+            if use_switch {
+                l.open()
+                l.fail_exit(fail_to)
+                let default = l.close()
+                l.push(.Switch { dst: .None, on: .Lit(v), cases, default: .Some(default) })
+                l.term(.Unreachable)
+            } else {
+                l.fail_exit(fail_to)
+            }
+        }
+        .List(elem) => {
+            let empty = l.assign(TMP, emela.core.TypeId.BOOL, .ListIsEmpty(v))
+            l.open()
+            let nil_rows = rows_without_test(rows, v) { r => emela.lir.from_core.pat.is_nil(r, v) }
+            l.compile(move nil_rows, fail_to, mut target, arms)
+            let then = l.close()
+            l.open()
+            let sub: Vec<emela.lir.from_core.pat.Row> = []
+            for r in rows {
+                let .Some(i) = r.test_index(v) else {
+                    continue
+                }
+                let .List(elems, rest) = r.tests[i].1 else {
+                    continue
+                }
+                if elems.is_empty() {
+                    continue
+                }
+                let first = elems[0].clone()
+                let more: Vec<emela.core.Pat> = []
+                for j in 1..elems.len() {
+                    more.push(elems[j].clone())
+                }
+                let rest_pat = rest.clone()
+                let head = l.read(.Head(v), elem, .ListHead(v))
+                let tail = l.read(.Tail(v), ty, .ListTail(v))
+                let c = r.clone()
+                let _ = emela.lir.from_core.pat.take_test(mut c, v)
+                let tests: Vec<(emela.lir.from_core.pat.Occ, emela.lir.from_core.pat.PatRef)> = [
+                    (emela.lir.from_core.pat.Occ { var: head, ty: elem }, .P(first)),
+                    (emela.lir.from_core.pat.Occ { var: tail, ty }, .List(more, rest_pat)),
+                ]
+                tests.append_move(std.mem.replace(mut c.tests, []))
+                c.tests = tests
+                sub.push(c)
+            }
+            l.compile(move sub, fail_to, mut target, arms)
+            let else_ = l.close()
+            l.push(.If { dst: .None, cond: .Var(empty), then, else_ })
+            l.term(.Unreachable)
+        }
+        _ => {
+            let name = emela.lir.dump.core_ty(l.sh.core, ty)
+            l.error("a pattern test on a value of type $name")
+            l.fail_exit(fail_to)
+        }
+    }
+}
