@@ -710,9 +710,19 @@ pub fn Emitter.show_enum(mut e: Emitter, m: emela.core.Module, id: emela.core.En
     "$$show$$${sanitize(m.enums[id.index()].name)}"
 }
 
+/// Whether each variant of the enum has a type per field (an IR where one does not is invalid).
+pub fn variants_typed(def: emela.core.EnumDef) -> bool {
+    for variant in def.variants {
+        if variant.tys.len() != variant.fields.len() {
+            return false
+        }
+    }
+    true
+}
+
 /// Type parameter show functions are received as `$a0`, `$a1`, …. Constructors are shown as
 /// written in source (`Circle(radius: 1.0)`, `Rect(1.0, 2.0)`, `Empty`).
-pub fn Emitter.show_enum_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.EnumId) {
+pub fn Emitter.show_enum_fn(mut e: Emitter, m: emela.core.Module, id: emela.core.EnumId) requires variants_typed(m.enums[id.index()]) {
     let def = m.enums[id.index()]
     let params: Vec<str> = ["v"]
     for i in 0..def.params {
@@ -734,7 +744,6 @@ pub fn Emitter.show_enum_fn(mut e: Emitter, m: emela.core.Module, id: emela.core
     }
     for k in 0..def.variants.len() {
         let variant = def.variants[k]
-        assert variant.tys.len() == variant.fields.len()
         let pieces = Pieces.new()
         pieces.text(variant.name)
         for i in 0..variant.tys.len() {

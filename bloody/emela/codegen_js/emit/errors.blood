@@ -95,8 +95,24 @@ pub fn Emitter.fail(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr) {
     e.line(stmt)
 }
 
+/// Whether every arm of an escape is an error constructor's pattern or an unguarded `_` (an IR
+/// where one is not is invalid).
+pub fn escape_arms_valid(m: emela.core.Module, arms: [emela.core.Arm]) -> bool {
+    for arm in arms {
+        let ok = match arm.pat {
+            .Ctor { ctor, .. } => m.enums[ctor.enum_id.index()].error
+            .Wild => arm.guard.is_none()
+            _ => false
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
 /// Statements that pass the value of `body escape { arms }` to `dest`.
-pub fn Emitter.escape(mut e: Emitter, m: emela.core.Module, body: emela.core.Expr, arms: [emela.core.Arm], dest: Dest) {
+pub fn Emitter.escape(mut e: Emitter, m: emela.core.Module, body: emela.core.Expr, arms: [emela.core.Arm], dest: Dest) requires escape_arms_valid(m, arms) {
     // Inside the target expression we cannot return to the caller directly, so the value always
     // goes through a temporary.
     let result: str = match dest {
@@ -134,20 +150,13 @@ pub fn Emitter.escape(mut e: Emitter, m: emela.core.Module, body: emela.core.Exp
             // `_` takes every error that gets this far; the arms below it are never tried and
             // nothing propagates (`[error.escape]`).
             .Wild => {
-                // invalid IR: an escape arm's `_` has a guard
-                assert arm.guard.is_none()
                 e.stmt(m, arm.body, .Assign(result.clone()))
                 e.line("break $done;")
                 break true
             }
-            _ => {
-                // invalid IR: an escape arm's pattern is not an error constructor or `_`
-                assert false
-                return
-            }
+            // Ruled out by `escape_arms_valid`.
+            _ => continue
         }
-        // invalid IR: an escape arm's pattern is not an error constructor
-        assert m.enums[ctor.enum_id.index()].error
         if total.contains(ctor.enum_id) {
             continue
         }
