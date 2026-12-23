@@ -1,0 +1,113 @@
+/// Laws of the hash-consed type table (`TypeTable`) that the Rust tests only show by example,
+/// checked over random types: interning the same types again returns the same IDs and adds none,
+/// the structure reads back, `has_param` agrees with the structure, and substitution leaves a type
+/// without parameters alone and removes every parameter it has an argument for. Not a Rust test.
+namespace emela.core.ir_tests
+
+/// The next value of a splitmix64 sequence.
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state += 0x9e3779b97f4a7c15
+    let z = state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+/// A random type of at most `depth` levels, built through the table's constructors. Its type
+/// parameters are `Param(0)` .. `Param(2)`.
+priv fn random_type(mut rng: u64, mut t: emela.core.TypeTable, depth: u64) -> emela.core.TypeId {
+    let kinds: u64 = if depth == 0 { 4 } else { 8 }
+    match next(mut rng) % kinds {
+        0 => emela.core.TypeId.INT
+        1 => emela.core.TypeId.STRING
+        2 => emela.core.TypeId.BOOL
+        3 => t.type_param(next(mut rng) % 3)
+        4 => {
+            let e = random_type(mut rng, mut t, depth - 1)
+            t.list(e)
+        }
+        5 => {
+            let n = 2 + next(mut rng) % 2
+            let elems: Vec<emela.core.TypeId> = []
+            for _ in 0..n {
+                elems.push(random_type(mut rng, mut t, depth - 1))
+            }
+            t.tuple(move elems)
+        }
+        6 => {
+            let id = emela.core.EnumId.from_index(next(mut rng) % 2)
+            let n = next(mut rng) % 3
+            let args: Vec<emela.core.TypeId> = []
+            for _ in 0..n {
+                args.push(random_type(mut rng, mut t, depth - 1))
+            }
+            t.enum_type(id, move args)
+        }
+        _ => {
+            let c = random_type(mut rng, mut t, depth - 1)
+            t.cell(c)
+        }
+    }
+}
+
+/// Whether the structure of `ty` contains a `Type.Param`, computed from the structure alone.
+priv fn mentions_param(t: emela.core.TypeTable, ty: emela.core.TypeId) -> bool {
+    match t.ty(ty) {
+        .Param(_) => true
+        .List(e) | .Cell(e) | .Array(e) => mentions_param(t, e)
+        .Tuple(ts) | .Enum(_, ts) => {
+            for x in ts {
+                if mentions_param(t, x) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn random_types(seed: u64, mut t: emela.core.TypeTable) -> Vec<emela.core.TypeId> {
+    let rng = seed
+    let out: Vec<emela.core.TypeId> = []
+    for _ in 0..64 {
+        out.push(random_type(mut rng, mut t, 3))
+    }
+    out
+}
+
+test "interning the same types again returns the same ids and adds none" (seed: u64) {
+    let t = emela.core.TypeTable.new()
+    let first = random_types(seed, mut t)
+    let len = t.len()
+    let again = random_types(seed, mut t)
+    assert again == first
+    assert t.len() == len
+    for id in first {
+        let ty = t.ty(id).to_owned()
+        assert t.get(ty) == .Some(id)
+    }
+}
+
+test "has_param agrees with the structure" (seed: u64) {
+    let t = emela.core.TypeTable.new()
+    let ids = random_types(seed, mut t)
+    for id in ids {
+        assert t.has_param(id) == mentions_param(t, id)
+    }
+}
+
+test "substitution leaves a type without parameters and replaces every parameter" (seed: u64) {
+    let t = emela.core.TypeTable.new()
+    let ids = random_types(seed, mut t)
+    let args = [emela.core.TypeId.INT, emela.core.TypeId.UINT8, emela.core.TypeId.FLOAT]
+    for id in ids {
+        let s = t.subst(id, args)
+        if !t.has_param(id) {
+            assert s == id
+        }
+        assert !t.has_param(s)
+        assert t.subst(s, args) == s
+    }
+}
