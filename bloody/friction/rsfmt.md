@@ -35,3 +35,13 @@ out.push(s[1..3])              // convention_mismatch: argument is `view`
 ```
 
 Workaround: `out.push(s[1..3].clone())`. Returning `s[a..b]` from a `-> str` function works as is.
+
+## A `std.text.Char` widens to `u32` in `let` but not in an assignment
+
+```blood
+let d = std.text.decode_char(t, 0)
+let first: u32 = d.c   // accepted
+first = d.c            // type_mismatch: expected `u32`, found `std.text.Char`
+```
+
+`c.to_u32()` does not exist either. Workaround: `let c: u32 = d.c` and then `first = c`.

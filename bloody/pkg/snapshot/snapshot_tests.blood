@@ -77,3 +77,18 @@ test "locate finds a fixture one folder below the working directory" {
         assert std.sys.Fs.exists(p) ?? false
     }
 }
+
+test "locate finds a fixture at the root of the workspace and one folder deeper" {
+    // The same package sits at the workspace root in its own repository and under `pkg/` here;
+    // an in-memory file system holds both layouts without touching the disk.
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("pretty/testdata")?
+        std.sys.write_text("pretty/testdata/docs.txt", "root")?
+        assert locate("pretty/testdata/docs.txt") == "pretty/testdata/docs.txt"
+        std.sys.Fs.make_dir_all("pkg/unify/testdata")?
+        std.sys.write_text("pkg/unify/testdata/trace.txt", "deeper")?
+        assert locate("unify/testdata/trace.txt") == "pkg/unify/testdata/trace.txt"
+        assert std.sys.Fs.read_text(locate("unify/testdata/trace.txt"))? == "deeper"
+        assert locate("cst/testdata/none.txt") == "cst/testdata/none.txt"
+    }
+}

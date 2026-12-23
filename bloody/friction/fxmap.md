@@ -34,3 +34,12 @@ first. Workaround: `update` and `upsert` take an infallible closure.
 
 As in `friction/unify.md`: `priv struct Slot<K, V> { key: K, value: V }` is flagged as holding
 only values that copy. Workaround: two vectors, `keys: Vec<Option<K>>` and `vals: Vec<Option<V>>`.
+
+## The checker does not prove a bit-pattern refinement for a literal
+
+```blood
+priv type BucketMask = u64 where self & (self >> 1) == self >> 1
+FxMap { bucket_mask: 0, .. }   // type_mismatch: the checker cannot prove this value meets the rule
+```
+
+Only comparisons are proved for literals. Workaround: `BucketMask(0)`, checked at run time.

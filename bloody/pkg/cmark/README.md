@@ -25,7 +25,9 @@ highlighted HTML, or turn raw HTML into text, and still get `pulldown-cmark`'s o
   as it is (no newline added), as in `pulldown-cmark`.
 
 `testdata/pulldown_cases.txt` holds Markdown inputs with the HTML that the `pulldown-cmark` 0.13.6
-command (without options) writes for them; `cmark_tests.blood` checks every one.
+command (without options) writes for them; `cmark_tests.blood` checks every one. A property test also
+parses random Markdown and checks that every `Start` event is closed by the `End` of the same
+tag, innermost first.
 
 ## Limits
 

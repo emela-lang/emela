@@ -46,8 +46,10 @@ pub fn peek(data: [u8], c: Cursor) -> u8 fails { wasm.Error } {
     data[c.pos]
 }
 
-/// Reads an unsigned LEB128 number of at most `bits` bits (32 or 64).
-priv fn var_unsigned(data: [u8], mut c: Cursor, bits: u64, name: str) -> u64 fails { wasm.Error } {
+/// Reads an unsigned LEB128 number of at most `bits` bits. `name` is the reader's name in the
+/// messages (`invalid var_u32: integer too large`).
+priv fn var_unsigned(data: [u8], mut c: Cursor, bits: u64, name: str) -> u64 fails { wasm.Error }
+    requires bits == 32 || bits == 64 {
     let first = byte(data, mut c)?
     let result: u64 = (first & 0x7f).to_u64()
     if first & 0x80 == 0 {
@@ -75,8 +77,10 @@ priv fn var_unsigned(data: [u8], mut c: Cursor, bits: u64, name: str) -> u64 fai
     result
 }
 
-/// Reads a signed LEB128 number of at most `bits` bits (32, 33 or 64), sign-extended.
-priv fn var_signed(data: [u8], mut c: Cursor, bits: u64, name: str) -> i64 fails { wasm.Error } {
+/// Reads a signed LEB128 number of at most `bits` bits, sign-extended. `name` is the reader's
+/// name in the messages.
+priv fn var_signed(data: [u8], mut c: Cursor, bits: u64, name: str) -> i64 fails { wasm.Error }
+    requires bits == 32 || bits == 33 || bits == 64 {
     let result: u64 = 0
     let shift: u64 = 0
     loop {

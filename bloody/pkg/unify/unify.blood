@@ -200,9 +200,11 @@ pub fn Table.snapshot<K, V>(mut t: Table<K, V>) -> Snapshot {
     Snapshot { undo_len: t.log.len(), key_count: t.links.len() }
 }
 
-/// Undoes every change since `s`, including keys created since, and closes `s`.
-pub fn Table.rollback_to<K, V>(mut t: Table<K, V>, s: Snapshot) {
-    assert t.open > 0 && t.log.len() >= s.undo_len
+/// Undoes every change since `s`, including keys created since, and closes `s`. The caller must
+/// pass the innermost open snapshot of `t`.
+pub fn Table.rollback_to<K, V>(mut t: Table<K, V>, s: Snapshot)
+    requires t.open > 0 && t.log.len() >= s.undo_len
+{
     while t.log.len() > s.undo_len {
         let undo = t.log.pop() catch {
             NotFound { .. } => break,
@@ -225,9 +227,10 @@ pub fn Table.rollback_to<K, V>(mut t: Table<K, V>, s: Snapshot) {
 }
 
 /// Keeps the changes since `s` and closes it. They can still be undone by rolling back an
-/// enclosing snapshot.
-pub fn Table.commit<K, V>(mut t: Table<K, V>, s: Snapshot) {
-    assert t.open > 0 && t.log.len() >= s.undo_len
+/// enclosing snapshot. The caller must pass the innermost open snapshot of `t`.
+pub fn Table.commit<K, V>(mut t: Table<K, V>, s: Snapshot)
+    requires t.open > 0 && t.log.len() >= s.undo_len
+{
     if t.open == 1 {
         t.log.clear()
         t.saved.clear()

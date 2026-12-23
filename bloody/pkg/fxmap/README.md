@@ -80,3 +80,7 @@ cargo run --release --manifest-path tools/Cargo.toml > testdata/scenarios.txt
 ```
 
 Run it on aarch64 with the toolchain whose std uses hashbrown 0.17.1.
+
+A property test runs random inserts, removals, reserves, retains and clears against a `std.Map`
+and checks the table's invariants after every step: the mirrored control bytes, a key and a value
+exactly in the full buckets, and the item count within the capacity.

@@ -70,7 +70,8 @@ pub struct SemanticToken {
 }
 
 /// The flat integer array of `tokens`.
-pub fn semantic_tokens_to_data(tokens: [SemanticToken]) -> Vec<u32> {
+pub fn semantic_tokens_to_data(tokens: [SemanticToken]) -> Vec<u32>
+    ensures { data => data.len() == tokens.len() * 5 } {
     let data: Vec<u32> = Vec.with_capacity(tokens.len() * 5)
     for t in tokens {
         data.push(t.delta_line)
@@ -83,7 +84,8 @@ pub fn semantic_tokens_to_data(tokens: [SemanticToken]) -> Vec<u32> {
 }
 
 /// The tokens of a flat integer array, failing when its length is not a multiple of five.
-pub fn semantic_tokens_from_data(data: [u32]) -> Vec<SemanticToken> fails { std.json.Bad } {
+pub fn semantic_tokens_from_data(data: [u32]) -> Vec<SemanticToken> fails { std.json.Bad }
+    ensures { tokens => tokens.len() * 5 == data.len() } {
     if data.len() % 5 != 0 {
         fail std.json.Bad { at: 0, field: .Some("data"), expected: "a multiple of 5 integers", found: std.json.Token.OpenList }
     }

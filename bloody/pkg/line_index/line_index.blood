@@ -48,9 +48,10 @@ pub struct TextRange {
     pub end: u32
 }
 
-/// The range `start..end`. Traps when `start > end`.
-pub fn TextRange.new(start: u32, end: u32) -> TextRange {
-    assert start <= end
+/// The range `start..end`.
+pub fn TextRange.new(start: u32, end: u32) -> TextRange
+    requires start <= end
+{
     TextRange { start, end }
 }
 

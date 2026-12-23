@@ -407,3 +407,64 @@ test "the README example" {
     assert render(mut a, doc, 80) == "call(first, second)"
     assert render(mut a, doc, 10) == "call(\n    first,\n    second\n)"
 }
+
+/// A random document without hard lines or position-dependent parts, and what it is when laid
+/// out flat: every `line` a space, every `line_` nothing.
+priv fn random_doc(mut a: Arena<Static>, mut tape: std.Tape, depth: u64, mut flat: str) -> Doc {
+    let pick = if depth == 0 { tape.pick(3) } else { tape.pick(8) }
+    match pick {
+        0 => {
+            let words = ["a", "bc", "def", "ghij", "é", "日本"]
+            let w = words[tape.pick(words.len())]
+            flat.push(w)
+            a.text(w)
+        }
+        1 => {
+            flat.push(" ")
+            a.line()
+        }
+        2 => a.line_(),
+        3 => {
+            let x = random_doc(mut a, mut tape, depth - 1, mut flat)
+            a.group(x)
+        }
+        4 => {
+            let x = random_doc(mut a, mut tape, depth - 1, mut flat)
+            a.nest(x, tape.int_span(-3, 6))
+        }
+        5 => {
+            flat.push(" ")
+            a.softline()
+        }
+        _ => {
+            let n = tape.uint_span(0, 4)
+            let docs: Vec<Doc> = []
+            for _ in 0..n {
+                docs.push(random_doc(mut a, mut tape, depth - 1, mut flat))
+            }
+            a.concat(docs)
+        }
+    }
+}
+
+/// `s` without spaces and line breaks.
+priv fn ink(s: str) -> str {
+    s.replace(" ", "").replace("\n", "")
+}
+
+/// Laws the layout keeps for every document: a group at an unbounded width is laid out flat,
+/// and at any width only spaces and line breaks change, never the text.
+test "layout laws hold for random documents" (seed: u64, mut tape: std.Tape) {
+    for _ in 0..20 {
+        let a: Arena<Static> = Arena.new()
+        let flat = ""
+        let d = random_doc(mut a, mut tape, 5, mut flat)
+        let g = a.group(d)
+        assert render_static(mut a, g, std.u64.MAX) == flat
+        let width = tape.uint_span(0, 30)
+        assert ink(render_static(mut a, d, width)) == ink(flat)
+        assert render_static(mut a, a.group(g), width) == render_static(mut a, g, width)
+        let n = a.nil()
+        assert render_static(mut a, a.append(n, d), width) == render_static(mut a, d, width)
+    }
+}

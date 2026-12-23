@@ -44,3 +44,55 @@ test "renders_as_pulldown_cmark" {
         assert failures == ""
     }
 }
+
+/// The `End` that closes a `Start` of `tag`.
+priv fn end_of(tag: cmark.Tag) -> cmark.TagEnd {
+    match tag {
+        .Paragraph => .Paragraph,
+        .Heading(level) => .Heading(level),
+        .BlockQuote => .BlockQuote,
+        .CodeBlock(_) => .CodeBlock,
+        .HtmlBlock => .HtmlBlock,
+        .List(start) => .List(start.is_some()),
+        .Item => .Item,
+        .Emphasis => .Emphasis,
+        .Strong => .Strong,
+        .Strikethrough => .Strikethrough,
+        .Link { .. } => .Link,
+        .Image { .. } => .Image,
+    }
+}
+
+/// Random Markdown built from lines that open and close blocks and inlines: quotes, lists,
+/// headings, fences, HTML, emphasis, links and code spans, nested and cut off at random.
+priv fn random_markdown(mut tape: std.Tape) -> str {
+    let pieces = ["> ", "- ", "1. ", "  ", "    ", "# ", "```", "<div>", "*", "**", "_", "`", "[a](b)", "![i](s)", "<https://x.y>", "text", "\\", "&amp;", "~~"]
+    let out = ""
+    for _ in 0..tape.uint_span(0, 8) {
+        for _ in 0..tape.uint_span(0, 5) {
+            out.push(pieces[tape.pick(pieces.len())])
+        }
+        out.push(if tape.bool() { "\n" } else { "\n\n" })
+    }
+    out
+}
+
+/// Every `Start` is closed by the `End` of the same tag, innermost first, and nothing is left
+/// open, as in `pulldown-cmark`.
+test "start and end events nest on random markdown" (seed: u64, mut tape: std.Tape) {
+    for _ in 0..10 {
+        let src = random_markdown(mut tape)
+        let open: Vec<cmark.TagEnd> = []
+        for e in cmark.parse(src) {
+            match e {
+                .Start(tag) => open.push(end_of(tag)),
+                .End(tag) => {
+                    let top = (try open.pop()).ok()
+                    assert top == .Some(tag)
+                }
+                _ => {}
+            }
+        }
+        assert open.is_empty()
+    }
+}

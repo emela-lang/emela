@@ -275,3 +275,59 @@ test "values that own storage survive unions and rollbacks" {
     assert t.probe_value(a).text == ""
     assert t.probe_value(b).text == "a rather long name that does not fit inline"
 }
+
+/// The class of every key as the smallest key in it, by a naive model: `label[i]` names the class
+/// of key `i`, and a union relabels one whole class.
+priv fn model_union(mut label: Vec<u64>, a: u64, b: u64) {
+    let from = label[a]
+    let to = label[b]
+    for i in 0..label.len() {
+        if label[i] == from {
+            label[i] = to
+        }
+    }
+}
+
+/// Random unions, values, new keys and nested snapshots against the naive model: `unioned`
+/// agrees with the model's classes, and closing a snapshot by rollback restores every root and
+/// value as they were when it was opened.
+test "unions and rollbacks agree with a naive model" (seed: u64, mut tape: std.Tape) {
+    let t: Table<K, Min> = Table.new()
+    let label: Vec<u64> = []
+    // For each open snapshot: the snapshot, the model and the state line when it was opened.
+    let snaps: Vec<Snapshot> = []
+    let labels: Vec<Vec<u64>> = []
+    let states: Vec<str> = []
+    for _ in 0u64..120 {
+        let n = t.len()
+        let op = if n < 2 { 0 } else { tape.pick(6) }
+        if op == 0 {
+            let key = t.new_key(Min { n: 0 })
+            label.push(key.raw.to_u64())
+        } else if op == 1 || op == 2 {
+            let a = tape.pick(n)
+            let b = tape.pick(n)
+            t.union(k(a.to_u32()), k(b.to_u32()))
+            model_union(mut label, a, b)
+        } else if op == 3 {
+            t.union_value(k(tape.pick(n).to_u32()), Min { n: tape.uint_span(1, 50) })
+        } else if op == 4 {
+            states.push(state_line(mut t, 0))
+            labels.push(label.clone())
+            snaps.push(t.snapshot())
+        } else if (try snaps.pop()).ok() is .Some(s) {
+            let want = (try states.pop()).ok() ?? ""
+            let model = (try labels.pop()).ok() ?? []
+            if tape.bool() {
+                t.rollback_to(s)
+                label = model
+                assert state_line(mut t, 0) == want
+            } else {
+                t.commit(s)
+            }
+        }
+        let a = tape.pick(t.len())
+        let b = tape.pick(t.len())
+        assert t.unioned(k(a.to_u32()), k(b.to_u32())) == (label[a] == label[b])
+    }
+}

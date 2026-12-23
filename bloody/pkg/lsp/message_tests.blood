@@ -107,3 +107,35 @@ test "typed params and results" {
     let id = RequestId.Str("x")
     assert RequestId.from_number_or_string(id.to_number_or_string()) == id
 }
+
+priv fn drawn_id(mut random: std.Tape) -> RequestId {
+    if random.bool() {
+        .Int(random.draw<i32>())
+    } else {
+        .Str(random.utf8(8))
+    }
+}
+
+priv fn drawn_value(mut random: std.Tape) -> Any {
+    match random.pick(4) {
+        0 => Any.null(),
+        1 => Any.from<i32>(random.draw<i32>()),
+        2 => Any.from<str>(random.utf8(12)),
+        _ => Any.from<Vec<str>>(random.vec<str>(3) { mut t => t.utf8(6) }),
+    }
+}
+
+priv fn drawn_message(mut random: std.Tape) -> Message {
+    match random.pick(4) {
+        0 => .Request(Request { id: drawn_id(mut random), method: random.utf8(12), params: drawn_value(mut random) }),
+        1 => .Notification(Notification { method: random.utf8(12), params: drawn_value(mut random) }),
+        2 => .Response(Response { id: drawn_id(mut random), result: .Ok(drawn_value(mut random)) }),
+        _ => .Response(Response.error(drawn_id(mut random), random.draw<i32>(), random.utf8(12))),
+    }
+}
+
+test "a message reads back as it was written" (seed: u64, mut random: std.Tape) {
+    let m: Message = drawn_message(mut random)
+    let back: Message = Message.parse(Message.encode(m))?
+    assert back == m
+}

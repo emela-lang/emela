@@ -121,15 +121,8 @@ priv fn parse_length(data: [u8], from: u64, to: u64) -> u64 fails { ProtocolErro
 /// Takes the next complete body, or `.None` when more bytes are needed. After a failure the
 /// buffer is dropped.
 pub fn Framer.next(mut f: Framer) -> Option<str> fails { ProtocolError } {
-    let scan: HeaderScan = try {
-        scan_headers(f.buf.view_of())?
-    } catch {
-        ProtocolError { message } => {
-            f.buf.clear()
-            fail ProtocolError { message }
-        },
-    }
-    match scan {
+    errdefer f.buf.clear()
+    match scan_headers(f.buf.view_of())? {
         .Incomplete => .None,
         .Complete { body_start, length } => {
             if f.buf.len() - body_start < length {
@@ -139,10 +132,7 @@ pub fn Framer.next(mut f: Framer) -> Option<str> fails { ProtocolError } {
             let body: str = try {
                 f.buf.to_str_range(body_start, end)?
             } catch {
-                std.Malformed { .. } => {
-                    f.buf.clear()
-                    fail frame_error("the body is not UTF-8")
-                },
+                std.Malformed { .. } => fail frame_error("the body is not UTF-8"),
             }
             f.buf.consume(end)
             .Some(body)
@@ -163,24 +153,17 @@ pub fn Framer.has_frame(f: Framer) -> bool {
     }
 }
 
-/// Checks the buffer when the stream ends: fails if it ends inside a header line or a body.
+/// Checks the buffer when the stream ends: fails if it ends inside a header line or a body. The
+/// buffer is dropped either way.
 pub fn Framer.finish(mut f: Framer) fails { ProtocolError } {
+    defer f.buf.clear()
     let data: [u8] = f.buf.view_of()
     let n: u64 = data.len()
     if n == 0 {
         return
     }
     let ends_on_line: bool = n >= 2 && data[n - 2] == '\r' && data[n - 1] == '\n'
-    let scan: HeaderScan = try {
-        scan_headers(data)?
-    } catch {
-        ProtocolError { message } => {
-            f.buf.clear()
-            fail ProtocolError { message }
-        },
-    }
-    f.buf.clear()
-    match scan {
+    match scan_headers(data)? {
         .Incomplete => {
             if !ends_on_line {
                 fail frame_error("the input ends inside a header")

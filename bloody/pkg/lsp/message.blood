@@ -107,32 +107,24 @@ pub fn Request.params_as<P: std.Json>(r: Request) -> P fails { jsonrpc.RpcError 
 /// Decodes the params as `P` and answers with what `f` returns, or with an `InvalidParams`
 /// error when they do not decode.
 pub fn Request.respond<P: std.Json, R: std.Json>(r: Request, f: P -> R) -> Response {
-    let decoded: Result<P, jsonrpc.RpcError> = try {
-        let p: P = decode_params<P>(r.params)?
-        .Ok(p)
+    let p: P = try {
+        decode_params<P>(r.params)?
     } catch {
-        jsonrpc.RpcError { code, message, data } => .Err(jsonrpc.RpcError { code, message, data }),
+        jsonrpc.RpcError { code, message, data } => return Response.failed(r.id, jsonrpc.RpcError { code, message, data }),
     }
-    match move decoded {
-        .Ok(p) => Response.ok<R>(r.id.clone(), f(p)),
-        .Err(e) => Response { id: r.id.clone(), result: .Err(e) },
-    }
+    Response.ok<R>(r.id.clone(), f(p))
 }
 
 /// As `Request.respond`, for a handler that can fail with an error response.
 pub fn Request.respond_result<P: std.Json, R: std.Json>(r: Request, f: P -> Result<R, jsonrpc.RpcError>) -> Response {
-    let decoded: Result<P, jsonrpc.RpcError> = try {
-        let p: P = decode_params<P>(r.params)?
-        .Ok(p)
+    let p: P = try {
+        decode_params<P>(r.params)?
     } catch {
-        jsonrpc.RpcError { code, message, data } => .Err(jsonrpc.RpcError { code, message, data }),
+        jsonrpc.RpcError { code, message, data } => return Response.failed(r.id, jsonrpc.RpcError { code, message, data }),
     }
-    match move decoded {
-        .Ok(p) => match move f(p) {
-            .Ok(v) => Response.ok<R>(r.id.clone(), v),
-            .Err(e) => Response { id: r.id.clone(), result: .Err(e) },
-        },
-        .Err(e) => Response { id: r.id.clone(), result: .Err(e) },
+    match move f(p) {
+        .Ok(v) => Response.ok<R>(r.id.clone(), v),
+        .Err(e) => Response.failed(r.id, e),
     }
 }
 
@@ -184,6 +176,11 @@ pub fn Response.ok_null(move id: RequestId) -> Response {
 /// An error response.
 pub fn Response.error(move id: RequestId, code: i32, move message: str) -> Response {
     Response { id, result: .Err(jsonrpc.RpcError.new(code, message)) }
+}
+
+/// The error response to the request `id`.
+priv fn Response.failed(id: RequestId, move error: jsonrpc.RpcError) -> Response {
+    Response { id: id.clone(), result: .Err(error) }
 }
 
 /// Decodes a successful result as `R`; an error response fails with its error.
