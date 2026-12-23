@@ -103,7 +103,7 @@ namespace emela.lir.opt.sra
 /// does not depend on the iteration order of a hash map. A changed function is rebuilt with
 /// `heap.compact`, which drops the removed statements and variables and numbers the rest in the
 /// order met.
-pub fn run(mut m: emela.lir.Module, records: bool) -> emela.lir.opt.Stats {
+pub fn run(mut m: emela.lir.Module, records: bool) -> emela.lir.opt.Stats requires m.stage == .ClosuresConverted {
     let stats = emela.lir.opt.Stats.default()
     // The record rule uses the shared escape analysis behind its API. A module the analysis cannot
     // answer for makes every record deopt; that is why the answer is an `Option` here and not an

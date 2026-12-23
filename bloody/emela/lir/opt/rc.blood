@@ -110,7 +110,7 @@ namespace emela.lir.opt.rc
 /// removed `dup`/`drop` pair is two fewer references; it can only remove a "not unique" event, so
 /// a fact from the module before the round stays sound (it may be more conservative than the
 /// rewritten function).
-pub fn run(mut m: emela.lir.Module, borrow: bool) -> emela.lir.opt.Stats {
+pub fn run(mut m: emela.lir.Module, borrow: bool) -> emela.lir.opt.Stats requires m.stage == .RefCounted {
     let stats = emela.lir.opt.Stats.default()
     let live: Option<Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>> = if borrow { known(emela.lir.opt.analysis.liveness.analyze(m)) } else { .None }
     let own: Option<Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>>> = if borrow { known(emela.lir.opt.analysis.ownership.analyze(m)) } else { .None }

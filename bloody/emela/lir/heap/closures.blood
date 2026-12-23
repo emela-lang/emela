@@ -16,9 +16,7 @@ namespace emela.lir.heap.closures
 
 /// Lifts every closure of the module and replaces function references by closure records. The
 /// module must be at `Stage.Flow`; it is at `Stage.ClosuresConverted` afterwards.
-pub fn convert_closures(mut m: emela.lir.Module) {
-    // Closure conversion runs on the Flow IR.
-    assert m.stage == .Flow
+pub fn convert_closures(mut m: emela.lir.Module) requires m.stage == .Flow {
     let wrappers: Map<emela.lir.FnId, emela.lir.FnId> = Map.new()
     let todo: Vec<emela.lir.FnId> = []
     let n = m.functions.len()

@@ -38,9 +38,7 @@ namespace emela.lir.heap.defects
 /// Makes defects and cleanups explicit in every function, and sets `Function.defects` on every
 /// function. The module must be at `Stage.ClosuresConverted`; it is at `Stage.DefectsExplicit`
 /// afterwards.
-pub fn explicit_defects(mut m: emela.lir.Module) {
-    // Explicit defects run after closure conversion.
-    assert m.stage == .ClosuresConverted
+pub fn explicit_defects(mut m: emela.lir.Module) requires m.stage == .ClosuresConverted {
     let flags = analyse(m)
     for i in 0..m.functions.len() {
         m.functions[i].defects = flags[i]

@@ -85,9 +85,7 @@ pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
 /// module-wide analysis can be shared with another pass. `Fact.Unknown` leaves every function
 /// alone: it is never read as "nothing escapes". Tests use this entry to exercise that deopt,
 /// because `escape.analyze` answers `Known` for every module today.
-pub fn run_with(mut m: emela.lir.Module, move escaping: emela.lir.opt.analysis.Fact<Map<emela.lir.FnId, Set<emela.lir.VarId>>>) -> emela.lir.opt.Stats {
-    // Closure devirtualisation runs after closure conversion and before the state machines.
-    assert m.stage == .ClosuresConverted
+pub fn run_with(mut m: emela.lir.Module, move escaping: emela.lir.opt.analysis.Fact<Map<emela.lir.FnId, Set<emela.lir.VarId>>>) -> emela.lir.opt.Stats requires m.stage == .ClosuresConverted {
     let stats = emela.lir.opt.Stats.default()
     let sets = escaping.known()
     for i in 0..m.functions.len() {

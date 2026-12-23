@@ -175,9 +175,7 @@ pub fn BorrowReport.into_stats(r: BorrowReport) -> emela.lir.opt.Stats {
 ///
 /// Returns what it wrote ([[emela.lir.opt.borrow_signature.BorrowReport]]); the report is not a
 /// rewrite count.
-pub fn insert_borrow_signature(mut m: emela.lir.Module) -> BorrowReport {
-    // Borrow inference runs after the state machines are made and before reference counting.
-    assert m.stage == .StateMachines
+pub fn insert_borrow_signature(mut m: emela.lir.Module) -> BorrowReport requires m.stage == .StateMachines {
     // `Unknown` is the top of the analysis lattice and is not a negative fact: leave every function
     // with the owned convention.
     let facts: emela.lir.opt.analysis.borrow.BorrowFacts = match move emela.lir.opt.analysis.borrow.analyze(m) {
