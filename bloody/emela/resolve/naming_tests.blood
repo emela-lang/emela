@@ -1,0 +1,45 @@
+namespace emela.resolve
+
+priv fn ok(name: str) -> str {
+    to_type_name(name) ?? "<error>"
+}
+
+priv fn name_error(name: str) -> Option<NameError> {
+    try {
+        let _ = to_type_name(name)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "converts_snake_case" {
+    assert ok("client") == "Client"
+    assert ok("json_codec") == "JsonCodec"
+    assert ok("http2") == "Http2"
+    assert ok("http_2") == "Http2"
+    assert ok("ab") == "Ab"
+}
+
+test "rejects_non_snake_case" {
+    for name in ["", "_x", "x_", "a__b", "Foo", "fooBar", "foo-bar", "foo.bar", "föö", " "] {
+        assert name_error(name) == .Some(NameError.NotSnakeCase)
+    }
+}
+
+test "rejects_non_type_name" {
+    // Starts with a digit.
+    assert name_error("2fa") == .Some(NameError.NotTypeName { converted: "2fa" })
+    // No lowercase letter.
+    assert name_error("a") == .Some(NameError.NotTypeName { converted: "A" })
+    assert name_error("x_y") == .Some(NameError.NotTypeName { converted: "XY" })
+    assert name_error("a_1") == .Some(NameError.NotTypeName { converted: "A1" })
+}
+
+test "type_name_class" {
+    assert is_type_name("Http2")
+    assert !is_type_name("HTTP")
+    assert !is_type_name("Http_2")
+    assert !is_type_name("http")
+    assert !is_type_name("")
+}

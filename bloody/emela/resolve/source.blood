@@ -1,0 +1,621 @@
+/// Collects `.emel` files under the source root and maps them to module names (spec chapter 4).
+///
+/// Each file is one module, named by its path from the root: `src/http/client.emel` is
+/// `Http.Client`. The file system is swappable through the [[emela.resolve.SourceFs]] service:
+/// [[emela.resolve.SourceFs.Os]] lists real directories, [[emela.resolve.SourceFs.Memory]] an
+/// in-memory list of files, and a caller can provide a layer of its own (an overlay of unsaved
+/// editor buffers, a listing that stops at a depth).
+namespace emela.resolve
+
+pub const EXTENSION: str = "emel"
+
+/// A directory could not be listed. `message` is what the Rust `io::Error` displays.
+@derive(Eq)
+pub struct SourceFsError {
+    pub message: str
+}
+
+/// A minimal file system that only lists directories (the Rust trait `SourceFs`).
+pub service SourceFs {
+    /// The entries directly under `dir`, in any order (the caller sorts them).
+    fn read_dir(dir: str) -> Vec<DirEntry> fails { SourceFsError };
+}
+
+@derive(Eq)
+pub struct DirEntry {
+    pub name: str
+    pub is_dir: bool
+}
+
+/// The real file system. Symlinks are classified by what they point to.
+pub layer SourceFs.Os: SourceFs needs { std.sys.Fs } {
+    fn read_dir(dir: str) -> Vec<DirEntry> fails { SourceFsError } {
+        os_read_dir(dir)?
+    }
+}
+
+/// An in-memory file list, for tests and unsaved LSP buffers.
+pub layer SourceFs.Memory(move files: MemoryFs): SourceFs {
+    fn read_dir(dir: str) -> Vec<DirEntry> fails { SourceFsError } {
+        files.read_dir(dir)?
+    }
+}
+
+priv fn os_read_dir(dir: str) -> Vec<DirEntry> needs { std.sys.Fs } fails { SourceFsError } {
+    let out: Vec<DirEntry> = []
+    try {
+        for e in std.sys.Fs.list(dir)? {
+            let path = emela.resolve.path.join(dir, e.name)
+            let is_dir = match e.kind {
+                .Dir => true
+                .Symlink => {
+                    let target = std.path.resolve(path)?
+                    std.sys.Fs.stat(target)?.kind is .Dir
+                }
+                _ => false
+            }
+            out.push(DirEntry { name: e.name.clone(), is_dir })
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail SourceFsError { message: io_message(kind) }
+    }
+    out
+}
+
+/// What Rust's `io::Error` displays for an OS error of this kind (`strerror` and the code).
+priv fn io_message(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        .Exists => "File exists (os error 17)"
+        .NotDir => "Not a directory (os error 20)"
+        .IsDir => "Is a directory (os error 21)"
+        .Invalid => "Invalid argument (os error 22)"
+        .NotEmpty => "Directory not empty (os error 66)"
+        .TimedOut => "Operation timed out (os error 60)"
+        .BrokenPipe => "Broken pipe (os error 32)"
+        .WouldBlock => "Resource temporarily unavailable (os error 35)"
+        .UnexpectedEof => "failed to fill whole buffer"
+        .Other { code } => "os error $code"
+    }
+}
+
+/// An in-memory file list: paths kept in Rust's `BTreeSet<PathBuf>` order (component by
+/// component), equal paths once.
+@derive(Eq)
+pub struct MemoryFs {
+    priv files: Vec<str>
+}
+
+pub fn MemoryFs.new(files: Vec<str>) -> MemoryFs {
+    let sorted = files.clone()
+    sorted.sort_by { a, b => emela.resolve.path.compare(a, b) }
+    let unique: Vec<str> = []
+    for f in sorted {
+        if unique.is_empty() || !emela.resolve.path.same(unique[unique.len() - 1], f) {
+            unique.push(f.clone())
+        }
+    }
+    MemoryFs { files: unique }
+}
+
+pub fn MemoryFs.read_dir(fs: MemoryFs, dir: str) -> Vec<DirEntry> fails { SourceFsError } {
+    let entries: Vec<DirEntry> = []
+    let found = false
+    let base = emela.resolve.path.components(dir)
+    for file in fs.files {
+        let parts = emela.resolve.path.components(file)
+        if parts.len() <= base.len() {
+            // Not under `dir`, or `dir` itself (no first component left).
+            continue
+        }
+        let under = for i in 0..base.len() {
+            if parts[i] != base[i] {
+                break false
+            }
+        } else {
+            true
+        }
+        if !under {
+            continue
+        }
+        found = true
+        let entry = DirEntry {
+            name: emela.resolve.path.component_text(parts[base.len()])
+            is_dir: parts.len() > base.len() + 1
+        }
+        // Paths compare segment by segment, so entries of the same directory are adjacent.
+        if entries.is_empty() || entries[entries.len() - 1] != entry {
+            entries.push(entry)
+        }
+    }
+    if found {
+        entries
+    } else {
+        fail SourceFsError { message: "`$dir` does not exist" }
+    }
+}
+
+/// The index of a module in [[emela.resolve.ModuleMap]] (the Rust `Idx<ModuleData>`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct ModuleId {
+    priv raw: u32
+}
+
+/// The index as a number, for tables kept by module.
+pub fn ModuleId.index(id: ModuleId) -> u64 {
+    id.raw.to_u64()
+}
+
+/// The module with index `i`.
+pub fn ModuleId.from_index(i: u64) -> ModuleId {
+    ModuleId { raw: i.to_u32() }
+}
+
+/// Hashes as the Rust `Idx` does: its raw `u32`.
+impl fxmap.FxHash for ModuleId {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
+    }
+}
+
+@derive(Eq)
+pub struct ModuleData {
+    pub name: ModuleName
+    /// The file path, including the root.
+    pub file: str
+}
+
+/// A Pome the project depends on (spec 4.7). Its modules import each other by their names inside
+/// the Pome (`Router`), and import their own dependencies by the root names they chose.
+pub struct Package {
+    /// The source path, for diagnostics.
+    pub name: str
+    /// The root of the internal names of its modules (`Quince`, `Quince.Router`).
+    pub root: str
+    /// Module names inside the Pome (`Router`, `Lib`) → modules.
+    priv local: fxmap.FxMap<ModuleName, ModuleId>
+    /// `src/lib.emel`: the module the root name itself names.
+    priv lib: Option<ModuleId>
+    priv dependencies: Map<str, u64>
+    /// Whether the project allows its `@external` (`[external] allow`, spec 4.7).
+    pub external_allowed: bool
+}
+
+/// The names of its modules inside the Pome (`Router`, `Lib`), in the order Rust's hash map
+/// gives them.
+pub fn Package.local_names(p: Package) -> Vec<ModuleName> {
+    p.local.keys()
+}
+
+/// The library root of a Pome (`src/lib.emel`) and its entry (`src/main.emel`), by their names
+/// inside the Pome.
+priv const LIB: str = "Lib"
+priv const MAIN: str = "Main"
+
+pub struct ModuleMap {
+    priv modules: std.arena.Arena<ModuleId, ModuleData>
+    /// By the internal name: a dependency's modules are under a root name unique in the map.
+    priv by_name: Map<ModuleName, ModuleId>
+    /// Core modules bundled with the compiler ([[emela.resolve.ModuleMap.add_core]]).
+    priv core: Vec<ModuleId>
+    /// Pomes the project depends on, directly or not ([[emela.resolve.ModuleMap.add_package]]).
+    priv packages: Vec<Package>
+    priv package_of: Map<ModuleId, u64>
+    /// The root names the project's `[dependencies]` give their Pomes.
+    priv project_dependencies: Map<str, u64>
+    /// The root names the project's `[dev-dependencies]` give their Pomes. Only the test root
+    /// sees them (spec 4.7).
+    priv project_dev_dependencies: Map<str, u64>
+    /// The project's modules under the test root ([[emela.resolve.ModuleMap.add_test_root]]).
+    priv tests: Vec<ModuleId>
+    /// The experimental features enabled for each module (`[intro.experimental]`), set by the
+    /// driver from the `Pome.toml` of the Pome the module belongs to and the flags of the command.
+    priv features: Map<ModuleId, Vec<str>>
+}
+
+impl std.Default for ModuleMap {
+    fn default() -> Self {
+        ModuleMap.new()
+    }
+}
+
+/// An empty map.
+pub fn ModuleMap.new() -> ModuleMap {
+    ModuleMap {
+        modules: std.arena.Arena.new()
+        by_name: Map.new()
+        core: []
+        packages: []
+        package_of: Map.new()
+        project_dependencies: Map.new()
+        project_dev_dependencies: Map.new()
+        tests: []
+        features: Map.new()
+    }
+}
+
+/// Looks up a module by its internal name. Import paths go through
+/// [[emela.resolve.ModuleMap.lookup_from]].
+pub fn ModuleMap.lookup(m: ModuleMap, name: ModuleName) -> Option<ModuleId> {
+    m.by_name.lookup(name)
+}
+
+/// The data of a module (the Rust `map[id]`).
+pub fn ModuleMap.data(m: ModuleMap, id: ModuleId) -> ModuleData {
+    m.modules.at_view(id).to_owned()
+}
+
+/// The name of a module.
+pub fn ModuleMap.name(m: ModuleMap, id: ModuleId) -> ModuleName {
+    m.modules.at_view(id).name.clone()
+}
+
+/// The file of a module.
+pub fn ModuleMap.file(m: ModuleMap, id: ModuleId) -> str {
+    m.modules.at_view(id).file.clone()
+}
+
+/// Looks up the module an import path in `importer` names (spec 4.7): a module of the
+/// importer's own Pome, else a module of one of its dependencies under the root name it gave
+/// them, else a bundled core module. Dependencies of dependencies are not visible.
+///
+/// The project's test root modules and `[dev-dependencies]` are visible only from the test
+/// root (spec 13.1); [[emela.resolve.ModuleMap.is_test_only]] tells such an import apart.
+pub fn ModuleMap.lookup_from(m: ModuleMap, importer: ModuleId, name: ModuleName) -> Option<ModuleId> {
+    let package = m.package_of.lookup(importer)
+    let from_tests = m.is_test(importer)
+    let own: Option<ModuleId> = match package {
+        .Some(p) => m.packages[p].local.get(name)
+        .None => {
+            match m.lookup(name) {
+                .Some(id) if !m.package_of.contains(id) && (from_tests || !m.is_test(id)) => .Some(id)
+                _ => .None
+            }
+        }
+    }
+    if own.is_some() {
+        return own
+    }
+    if name.len() == 0 {
+        return .None
+    }
+    let first = name.segment(0)
+    let dependency: Option<u64> = match package {
+        .Some(p) => m.packages[p].dependencies.lookup(first)
+        .None => {
+            match m.project_dependencies.lookup(first) {
+                .Some(d) => .Some(d)
+                .None => if from_tests { m.project_dev_dependencies.lookup(first) } else { .None }
+            }
+        }
+    }
+    if dependency is .Some(d) {
+        let dep = m.packages[d]
+        if name.len() == 1 {
+            return dep.lib
+        }
+        if name.len() == 2 && (name.segment(1) == LIB || name.segment(1) == MAIN) {
+            return .None
+        }
+        let rest: Vec<str> = []
+        for i in 1..name.len() {
+            rest.push(name.segment(i))
+        }
+        return dep.local.get(ModuleName.new(rest))
+    }
+    match m.lookup(name) {
+        .Some(id) if m.is_core(id) => .Some(id)
+        _ => .None
+    }
+}
+
+/// Whether an import that [[emela.resolve.ModuleMap.lookup_from]] does not find names a module
+/// only the test root may import: a module of the test root, or a `[dev-dependencies]` Pome
+/// (E2010).
+pub fn ModuleMap.is_test_only(m: ModuleMap, importer: ModuleId, name: ModuleName) -> bool {
+    if m.package_of.contains(importer) || m.is_test(importer) {
+        return false
+    }
+    if m.lookup(name) is .Some(id) && m.is_test(id) {
+        return true
+    }
+    name.len() > 0 && m.project_dev_dependencies.contains(name.segment(0))
+}
+
+/// Whether a module is one of the project's modules under the test root.
+pub fn ModuleMap.is_test(m: ModuleMap, id: ModuleId) -> bool {
+    m.tests.contains(id)
+}
+
+/// Adds the project's modules under the test root `root` (spec 4.1). They share the module
+/// names with the source root: a name in both is a duplicate, and `main.emel` and `lib.emel`
+/// are reserved at the top.
+pub fn ModuleMap.add_test_root(mut m: ModuleMap, root: str) -> Vec<Diagnostic> needs { SourceFs } {
+    let c = Collector {
+        map: std.mem.replace(mut m, ModuleMap.new())
+        diagnostics: []
+        by_lowercase: Map.new()
+        test_root: true
+        inserted: []
+    }
+    let prefix: Vec<str> = []
+    c.walk(root, mut prefix)
+    m = move c.map
+    for id in c.inserted {
+        m.tests.push(id)
+    }
+    move c.diagnostics
+}
+
+/// The dependency a module belongs to; `.None` for the project's and core modules.
+pub fn ModuleMap.package_of(m: ModuleMap, id: ModuleId) -> Option<Package> {
+    match m.package_of.lookup(id) {
+        .Some(p) => .Some(m.packages[p].clone())
+        .None => .None
+    }
+}
+
+/// The index of the dependency a module belongs to.
+pub fn ModuleMap.package_id_of(m: ModuleMap, id: ModuleId) -> Option<u64> {
+    m.package_of.lookup(id)
+}
+
+pub fn ModuleMap.package(m: ModuleMap, id: u64) -> Package {
+    m.packages[id].clone()
+}
+
+/// Allows the `@external` of a dependency (`[external] allow`, spec 4.7).
+pub fn ModuleMap.allow_external(mut m: ModuleMap, id: u64) {
+    m.packages[id].external_allowed = true
+}
+
+/// Whether a module belongs to a dependency, not to the project or core.
+pub fn ModuleMap.is_dependency(m: ModuleMap, id: ModuleId) -> bool {
+    m.package_of.contains(id)
+}
+
+/// The id and diagnostics of [[emela.resolve.ModuleMap.add_package]].
+pub struct AddedPackage {
+    /// The index of the dependency in the map (the Rust `PackageId`).
+    pub id: u64
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// Adds the modules of a dependency whose source root is `root` (its `src`). Their internal
+/// names are under `preferred`, or under `preferred` with a number when another module already
+/// starts with that name. `src/main.emel` is not used (spec 4.7).
+pub fn ModuleMap.add_package(mut m: ModuleMap, name: str, preferred: str, root: str) -> AddedPackage needs { SourceFs } {
+    let collected = collect_modules(root)
+    let internal = preferred.clone()
+    let n: u64 = 2
+    while root_taken(m, internal) {
+        internal = "$preferred$n"
+        n += 1
+    }
+    let id = m.packages.len()
+    let package = Package {
+        name: name.clone()
+        root: internal.clone()
+        local: fxmap.FxMap.new()
+        lib: .None
+        dependencies: Map.new()
+        external_allowed: false
+    }
+    for data in collected.map.modules.values_view() {
+        let local = data.name.clone()
+        let is_lib = local.is_single(LIB)
+        if local.is_single(MAIN) {
+            continue
+        }
+        let internal_name = if is_lib { ModuleName.single(internal) } else { local.prefixed(internal) }
+        let module = m.insert(ModuleData { name: internal_name, file: data.file.clone() })
+        m.package_of.insert(module, id)
+        let _ = package.local.insert(local, module)
+        if is_lib {
+            package.lib = .Some(module)
+        }
+    }
+    m.packages.push(package)
+    AddedPackage { id, diagnostics: move collected.diagnostics }
+}
+
+priv fn root_taken(m: ModuleMap, root: str) -> bool {
+    for name in m.by_name.keys_view() {
+        if name.segment(0) == root {
+            return true
+        }
+    }
+    false
+}
+
+/// The root names a Pome (`.None` for the project) gives its dependencies.
+pub fn ModuleMap.set_dependencies(mut m: ModuleMap, package: Option<u64>, dependencies: Vec<(str, u64)>) {
+    for (root, id) in dependencies {
+        match package {
+            .Some(p) => m.packages[p].dependencies.insert(root.clone(), id)
+            .None => m.project_dependencies.insert(root.clone(), id)
+        }
+    }
+}
+
+/// The root names the project's `[dev-dependencies]` give their Pomes.
+pub fn ModuleMap.set_dev_dependencies(mut m: ModuleMap, dependencies: Vec<(str, u64)>) {
+    for (root, id) in dependencies {
+        m.project_dev_dependencies.insert(root.clone(), id)
+    }
+}
+
+pub fn ModuleMap.len(m: ModuleMap) -> u64 {
+    m.modules.len()
+}
+
+pub fn ModuleMap.is_empty(m: ModuleMap) -> bool {
+    m.modules.is_empty()
+}
+
+/// Every module, in the order they were added (sources ordered by file path).
+pub fn ModuleMap.ids(m: ModuleMap) -> Vec<ModuleId> {
+    m.modules.ids()
+}
+
+/// Adds a core module bundled with the compiler (`List`, `Option`, `Prelude`, ...). `file` is
+/// a placeholder path for the source table.
+///
+/// If a source module has the same name, the name points to the core module instead, and a
+/// reserved-name diagnostic is returned for the hidden source module.
+pub fn ModuleMap.add_core(mut m: ModuleMap, name: ModuleName, file: str) -> AddedCore {
+    let shadowed: Option<Diagnostic> = match m.lookup(name) {
+        .Some(id) => .Some(Diagnostic { file: m.file(id), range: .None, kind: .ReservedModuleName { name: name.clone() } })
+        .None => .None
+    }
+    let id = m.insert(ModuleData { name: name.clone(), file: file.clone() })
+    m.core.push(id)
+    AddedCore { id, shadowed }
+}
+
+/// The id of a core module and the diagnostic for a source module it hides.
+pub struct AddedCore {
+    pub id: ModuleId
+    pub shadowed: Option<Diagnostic>
+}
+
+pub fn ModuleMap.is_core(m: ModuleMap, id: ModuleId) -> bool {
+    m.core.contains(id)
+}
+
+/// Sets the experimental features enabled for a module (`[intro.experimental]`).
+pub fn ModuleMap.set_features(mut m: ModuleMap, id: ModuleId, features: Vec<str>) {
+    m.features.insert(id, features.clone())
+}
+
+/// Whether the experimental feature `name` is enabled for a module
+/// ([[emela.resolve.ModuleMap.set_features]]).
+pub fn ModuleMap.has_feature(m: ModuleMap, id: ModuleId, name: str) -> bool {
+    match m.features.get_view(id) {
+        .Some(names) => names.contains(name)
+        .None => false
+    }
+}
+
+priv fn ModuleMap.insert(mut m: ModuleMap, move data: ModuleData) -> ModuleId {
+    let name = data.name.clone()
+    let id = m.modules.alloc(data)
+    m.by_name.insert(name, id)
+    id
+}
+
+/// The modules and diagnostics of [[emela.resolve.collect_modules]].
+pub struct Collected {
+    pub map: ModuleMap
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// Collects all diagnostics.
+pub fn collect_modules(root: str) -> Collected needs { SourceFs } {
+    let c = Collector {
+        map: ModuleMap.new()
+        diagnostics: []
+        by_lowercase: Map.new()
+        test_root: false
+        inserted: []
+    }
+    let prefix: Vec<str> = []
+    c.walk(root, mut prefix)
+    Collected { map: move c.map, diagnostics: move c.diagnostics }
+}
+
+priv struct Collector {
+    map: ModuleMap
+    diagnostics: Vec<Diagnostic>
+    /// Lowercased path → the first file seen. Finds files that differ only in case.
+    by_lowercase: Map<str, str>
+    /// Walking the test root: `main.emel` and `lib.emel` are reserved at the top.
+    test_root: bool
+    inserted: Vec<ModuleId>
+}
+
+priv fn Collector.walk(mut c: Collector, dir: str, mut prefix: Vec<str>) needs { SourceFs } {
+    let entries = try {
+        SourceFs.read_dir(dir)?
+    } catch {
+        SourceFsError { message } => {
+            c.error(dir, .Io { message: message.clone() })
+            return
+        }
+    }
+    // Sort by name to fix the order of the module map and of the diagnostics.
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        let path = emela.resolve.path.join(dir, entry.name)
+        // Skip hidden files and directories (editor temp files, .git, ...).
+        if entry.name.starts_with(".") {
+            continue
+        }
+        if entry.is_dir {
+            let name = entry.name
+            try {
+                let segment = to_type_name(name)?
+                // `std/` at the root is reserved for the bundled std modules (spec 4.1, 15.2).
+                if prefix.is_empty() && segment == STD {
+                    c.error(path, .ReservedModuleName { name: ModuleName.single(segment) })
+                } else {
+                    prefix.push(segment)
+                    c.walk(path, mut prefix)
+                    prefix.truncate(prefix.len() - 1)
+                }
+            } catch {
+                error => c.error(path, .InvalidDirName { name: name.clone(), error })
+            }
+        } else if emela.resolve.path.extension(path) == .Some(EXTENSION) {
+            c.file(path, prefix)
+        }
+    }
+}
+
+priv fn Collector.file(mut c: Collector, path: str, prefix: Vec<str>) {
+    let stem = emela.resolve.path.file_stem(path) ?? ""
+    let lowercase = std.text.lower(path)
+    let first_same_case = c.by_lowercase.lookup(lowercase)
+    if first_same_case.is_none() {
+        c.by_lowercase.insert(lowercase, path.clone())
+    }
+    let segment = try {
+        to_type_name(stem)?
+    } catch {
+        error => {
+            c.error(path, .InvalidFileName { name: stem.clone(), error })
+            // Also report it if it collides, up to case, with a correctly named file: on a
+            // case-insensitive file system they are the same file.
+            if first_same_case is .Some(first) {
+                if (try to_type_name(std.text.lower(stem))).ok() is .Some(segment) {
+                    let name = ModuleName.new(prefix.clone()).child(segment)
+                    c.error(path, .DuplicateModule { name, first: first.clone() })
+                }
+            }
+            return
+        }
+    }
+    let name = ModuleName.new(prefix.clone()).child(segment)
+    let last = name.last()
+    let reserved_in_tests = c.test_root && (last == MAIN || last == LIB)
+    if prefix.is_empty() && (last == PRELUDE || last == STD || reserved_in_tests) {
+        c.error(path, .ReservedModuleName { name })
+        return
+    }
+    if c.map.lookup(name) is .Some(id) {
+        let first = c.map.file(id)
+        c.error(path, .DuplicateModule { name, first })
+        return
+    }
+    // A wrongly named file seen earlier differs from this one only in case.
+    if first_same_case is .Some(first) {
+        c.error(first, .DuplicateModule { name: name.clone(), first: path.clone() })
+    }
+    let id = c.map.insert(ModuleData { name, file: path.clone() })
+    c.inserted.push(id)
+}
+
+priv fn Collector.error(mut c: Collector, file: str, move kind: DiagnosticKind) {
+    c.diagnostics.push(Diagnostic { file: file.clone(), range: .None, kind })
+}

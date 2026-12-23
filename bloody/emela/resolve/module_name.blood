@@ -1,0 +1,79 @@
+/// Module names (`Http.Client`): a sequence of type-name segments.
+namespace emela.resolve
+
+/// Each segment matches the lexical class of type names. Ordered segment by segment, as the
+/// Rust `Vec<SmolStr>` it ports.
+@derive(Eq, Hash, Ord)
+pub struct ModuleName {
+    priv segments: Vec<str>
+}
+
+pub fn ModuleName.new(move segments: Vec<str>) -> ModuleName {
+    ModuleName { segments }
+}
+
+/// A one-segment name.
+pub fn ModuleName.single(segment: str) -> ModuleName {
+    ModuleName { segments: [segment.clone()] }
+}
+
+/// Does not validate; checking the names in an import is the parser's job.
+pub fn ModuleName.parse(text: str) -> ModuleName {
+    ModuleName { segments: text.split(".") }
+}
+
+pub fn ModuleName.segments(m: ModuleName) -> Vec<str> {
+    m.segments.clone()
+}
+
+/// The number of segments.
+pub fn ModuleName.len(m: ModuleName) -> u64 {
+    m.segments.len()
+}
+
+/// The segment at `i`.
+pub fn ModuleName.segment(m: ModuleName, i: u64) -> str {
+    m.segments[i].clone()
+}
+
+/// The name that `import A.B` brings into scope.
+pub fn ModuleName.last(m: ModuleName) -> str {
+    m.segments[m.segments.len() - 1].clone()
+}
+
+/// Whether the name is exactly the one segment `segment`.
+pub fn ModuleName.is_single(m: ModuleName, segment: str) -> bool {
+    m.segments.len() == 1 && m.segments[0] == segment
+}
+
+/// The name with `first` put before its segments.
+pub fn ModuleName.prefixed(m: ModuleName, first: str) -> ModuleName {
+    let segments: Vec<str> = [first.clone()]
+    for s in m.segments {
+        segments.push(s.clone())
+    }
+    ModuleName { segments }
+}
+
+/// The name with `last` added after its segments.
+pub fn ModuleName.child(m: ModuleName, last: str) -> ModuleName {
+    let segments = m.segments.clone()
+    segments.push(last.clone())
+    ModuleName { segments }
+}
+
+impl std.Show for ModuleName {
+    fn show(x: Self, mut s: str) {
+        s.push(std.text.join(x.segments, "."))
+    }
+}
+
+/// Hashes as the Rust `Vec<SmolStr>` does: the length, then each segment.
+impl fxmap.FxHash for ModuleName {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_usize(v.segments.len())
+        for s in v.segments {
+            fxmap.FxHash.fx_hash(s, mut h)
+        }
+    }
+}

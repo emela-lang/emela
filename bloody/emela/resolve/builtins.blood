@@ -1,0 +1,163 @@
+/// The Prelude (spec 15.1), and the hook for plugging in built-in modules from outside.
+///
+/// Prelude types, constructors, traits and functions are created first, as definitions in
+/// [[emela.resolve.hir.Program]]. `Bool`, `Option` and `Ordering` are ordinary enums with
+/// variants and type parameters.
+///
+/// The contents of built-in modules (`String`, `List`, ...) are given by a
+/// [[emela.resolve.BuiltinTable]]. The Rust crate takes any implementation of a trait
+/// `BuiltinModules`; every caller passes either the empty `NoBuiltins` or a table, so the port
+/// takes the table, and [[emela.resolve.no_builtins]] is the empty one.
+namespace emela.resolve
+
+@derive(Copy, Eq, Hash)
+pub enum BuiltinKind {
+    /// Called qualified, as in `List.map`.
+    Fn
+    /// Written qualified, as in `Time.Instant`.
+    Type
+}
+
+/// Modules that can be written left of `.` without an import (`String.contains(s, "@")`, the
+/// example in spec 4.4), with their items in the order they were added.
+pub struct BuiltinTable {
+    priv modules: Map<str, Map<str, BuiltinKind>>
+}
+
+pub fn BuiltinTable.new() -> BuiltinTable {
+    BuiltinTable { modules: Map.new() }
+}
+
+/// No built-in modules (the Rust `NoBuiltins`).
+pub fn no_builtins() -> BuiltinTable {
+    BuiltinTable.new()
+}
+
+/// Adds the items to an existing module of the same name.
+pub fn BuiltinTable.module(move t: BuiltinTable, name: str, items: Vec<(str, BuiltinKind)>) -> BuiltinTable {
+    let module: Map<str, BuiltinKind> = t.modules.lookup(name) ?? Map.new()
+    for (item, kind) in items {
+        module.insert(item.clone(), kind)
+    }
+    t.modules.insert(name.clone(), module)
+    t
+}
+
+pub fn BuiltinTable.functions(move t: BuiltinTable, name: str, fns: Vec<str>) -> BuiltinTable {
+    let items: Vec<(str, BuiltinKind)> = []
+    for f in fns {
+        items.push((f.clone(), BuiltinKind.Fn))
+    }
+    t.module(name, items)
+}
+
+/// The names of the modules.
+pub fn BuiltinTable.modules(t: BuiltinTable) -> Vec<str> {
+    t.modules.keys()
+}
+
+pub fn BuiltinTable.lookup(t: BuiltinTable, module: str, name: str) -> Option<BuiltinKind> {
+    match t.modules.get_view(module) {
+        .Some(m) => m.lookup(name)
+        .None => .None
+    }
+}
+
+/// Used for "did you mean" suggestions.
+pub fn BuiltinTable.names(t: BuiltinTable, module: str) -> Vec<str> {
+    match t.modules.get_view(module) {
+        .Some(m) => m.keys()
+        .None => []
+    }
+}
+
+/// The types of spec 15.1 that are not enums.
+priv fn prelude_types() -> Vec<str> {
+    ["Int", "Int64", "UInt8", "UInt", "UInt64", "Float", "String", "Never", "List"]
+}
+
+/// The traits of spec 15.1 and the built-in traits determined automatically, `Immediate` and
+/// `Capability` (spec 9.5, `[trait.builtin]`), with their function names. The function
+/// signatures belong to type inference.
+priv fn prelude_traits() -> Vec<(str, Vec<str>)> {
+    [("Eq", ["eq"]), ("Ord", ["compare"]), ("Show", ["show"]), ("Immediate", []), ("Capability", [])]
+}
+
+/// The functions of spec 15.1.
+priv fn prelude_fns() -> Vec<str> {
+    ["panic", "todo", "dbg", "inspect"]
+}
+
+/// Called once, while `Program` is empty.
+pub fn build_prelude(mut program: emela.resolve.hir.Program) {
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    for name in prelude_types() {
+        let _ = add(mut program, mut defs, name, .BuiltinType, .None)
+    }
+
+    // enum Bool { True, False }
+    let bool_ = add(mut program, mut defs, "Bool", .Enum, .None)
+    let bool_variants: Vec<emela.resolve.hir.DefId> = []
+    for v in ["True", "False"] {
+        bool_variants.push(add(mut program, mut defs, v, .Ctor, .Some(bool_)))
+    }
+    enum_item(mut program, bool_, [], bool_variants)
+
+    // enum Option[A] { Some(A), None }
+    let option = add(mut program, mut defs, "Option", .Enum, .None)
+    let a = add(mut program, mut defs, "A", .TypeParam, .Some(option))
+    let some = add(mut program, mut defs, "Some", .Ctor, .Some(option))
+    let none = add(mut program, mut defs, "None", .Ctor, .Some(option))
+    let a_ty = program.types.alloc(emela.resolve.hir.TypeRef { kind: .Path { res: .Def(a), args: [] }, span: .None })
+    enum_item(mut program, option, [emela.resolve.hir.TypeParam { def: a, bounds: [] }], [some, none])
+    program.items.insert(some, .Ctor(emela.resolve.hir.CtorItem { owner: option, fields: .Positional([a_ty]) }))
+
+    // enum Ordering { Less, Equal, Greater }
+    let ordering = add(mut program, mut defs, "Ordering", .Enum, .None)
+    let ordering_variants: Vec<emela.resolve.hir.DefId> = []
+    for v in ["Less", "Equal", "Greater"] {
+        ordering_variants.push(add(mut program, mut defs, v, .Ctor, .Some(ordering)))
+    }
+    enum_item(mut program, ordering, [], ordering_variants)
+
+    for (name, fns) in prelude_traits() {
+        let def = add(mut program, mut defs, name, .Trait, .None)
+        let fn_defs: Vec<emela.resolve.hir.DefId> = []
+        for f in fns {
+            fn_defs.push(add(mut program, mut defs, f, .TraitFn, .Some(def)))
+        }
+        program.items.insert(def, .Trait(emela.resolve.hir.TraitItem { supertraits: [], fns: fn_defs }))
+    }
+    for name in emela.resolve.hir.host_effects() {
+        let def = add(mut program, mut defs, name, .Effect, .None)
+        program.items.insert(def, .Effect(emela.resolve.hir.EffectItem { type_params: [], ops: [], members: [], is_intrinsic: false, label: .None }))
+    }
+    for name in prelude_fns() {
+        let _ = add(mut program, mut defs, name, .Fn, .None)
+    }
+    program.prelude.defs = defs
+}
+
+priv fn add(mut program: emela.resolve.hir.Program, mut defs: Vec<emela.resolve.hir.DefId>, name: str, kind: emela.resolve.hir.DefKind, parent: Option<emela.resolve.hir.DefId>) -> emela.resolve.hir.DefId {
+    let def = program.defs.alloc(emela.resolve.hir.DefData {
+        name: name.clone()
+        kind
+        module: .Prelude
+        parent
+        span: .None
+        is_pub: true
+        is_opaque: false
+    })
+    if parent.is_none() || kind == .Ctor {
+        defs.push(def)
+    }
+    def
+}
+
+/// Registers the enum's contents and the constructors of its variants without payload.
+priv fn enum_item(mut program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, move type_params: Vec<emela.resolve.hir.TypeParam>, move variants: Vec<emela.resolve.hir.DefId>) {
+    for variant in variants {
+        program.items.insert(variant, .Ctor(emela.resolve.hir.CtorItem { owner: def, fields: .None }))
+    }
+    program.items.insert(def, .Enum(emela.resolve.hir.EnumItem { type_params, variants, derives: [], bound: .None, tags: [] }))
+}

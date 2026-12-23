@@ -1,0 +1,19 @@
+namespace emela.resolve
+
+test "shown_path_separates_relative_paths_with_slash" {
+    let nested = emela.resolve.path.join(emela.resolve.path.join("src", "http"), "client.emel")
+    assert shown_path(nested) == "src/http/client.emel"
+    assert shown_path("main.emel") == "main.emel"
+    assert shown_path(emela.resolve.path.join(emela.resolve.path.join("..", "src"), "a.emel")) == "../src/a.emel"
+}
+
+/// The Rust test runs only on Windows (`#[cfg(windows)]`): there a `\` separates components.
+/// Paths here are Unix paths, so on other hosts it checks that an absolute path is shown as is.
+test "shown_path_replaces_the_windows_separator" {
+    if std.os.target() is .Windows {
+        assert shown_path("src\\http\\client.emel") == "src/http/client.emel"
+        assert shown_path("C:\\p\\src\\a.emel") == "C:\\p\\src\\a.emel"
+    } else {
+        assert shown_path("/p/src/a.emel") == "/p/src/a.emel"
+    }
+}

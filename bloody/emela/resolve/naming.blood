@@ -1,0 +1,87 @@
+/// Converting file and directory names to type names (one module-name segment).
+///
+/// Names must be lower snake_case. Conversion capitalizes each `_`-separated word and joins them.
+/// The result must match the lexical class of type names (spec 2.3: starts with an uppercase
+/// letter, contains at least one lowercase letter, alphanumeric only).
+namespace emela.resolve
+
+@derive(Eq)
+pub enum NameError {
+    /// Not lower snake_case (uppercase letters, symbols such as `-` or `.`, or a leading,
+    /// trailing or doubled `_`).
+    NotSnakeCase
+    /// Snake case, but the converted name is not a valid type name (`2fa` → `2fa`, `x_y` → `XY`).
+    NotTypeName { converted: str }
+}
+
+impl std.Show for NameError {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .NotSnakeCase => s.push("not lower snake_case")
+            .NotTypeName { converted } => s.push("the converted name `$converted` is not a valid type name")
+        }
+    }
+}
+
+/// `json_codec` becomes `JsonCodec`, `http2` becomes `Http2`.
+pub fn to_type_name(name: str) -> str fails { NameError } {
+    if !is_snake_case(name) {
+        fail NameError.NotSnakeCase
+    }
+    let converted = ""
+    for word in name.split("_") {
+        if word.len() > 0 {
+            let first: u8 = std.text.ascii_upper(word.byte(0))
+            let b = std.bytes.Bytes.new()
+            b.push_byte(first)
+            converted.push(b.to_str() ?? "")
+            converted.push(word[1..])
+        }
+    }
+    if is_type_name(converted) {
+        converted
+    } else {
+        fail NameError.NotTypeName { converted }
+    }
+}
+
+/// Rejects empty words (a leading, trailing or doubled `_`).
+priv fn is_snake_case(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') {
+            return false
+        }
+    }
+    for word in name.split("_") {
+        if word.is_empty() {
+            return false
+        }
+    }
+    true
+}
+
+/// The lexical class of type names (spec 2.3): starts with an uppercase letter, contains at least
+/// one lowercase letter, alphanumeric only.
+pub fn is_type_name(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let first = name.byte(0)
+    if !(first >= 'A' && first <= 'Z') {
+        return false
+    }
+    let lower = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 'a' && b <= 'z' {
+            lower = true
+        } else if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) {
+            return false
+        }
+    }
+    lower
+}

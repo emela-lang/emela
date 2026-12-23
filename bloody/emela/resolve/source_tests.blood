@@ -1,0 +1,313 @@
+namespace emela.resolve
+
+/// The modules and diagnostics collected under `src` from an in-memory file list.
+priv struct Collect {
+    map: ModuleMap
+    diagnostics: Vec<str>
+}
+
+priv fn collect(files: Vec<str>) -> Collect {
+    provide { SourceFs.Memory(MemoryFs.new(files)) } {
+        let c = collect_modules("src")
+        let diagnostics: Vec<str> = []
+        for d in c.diagnostics {
+            diagnostics.push("${shown_path(d.file)}: $d")
+        }
+        Collect { map: move c.map, diagnostics }
+    }
+}
+
+priv fn names(map: ModuleMap) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in map.ids() {
+        out.push("${map.name(id)} = ${shown_path(map.file(id))}")
+    }
+    out
+}
+
+test "maps_paths_to_module_names" {
+    let c = collect([
+        "src/main.emel",
+        "src/http/client.emel",
+        "src/http/server.emel",
+        "src/json_codec.emel",
+        "src/http2/frame.emel",
+        "src/readme.md",
+        "src/.hidden.emel",
+        "src/.git/objects.emel",
+    ])
+    assert c.diagnostics.is_empty()
+    assert names(c.map) == [
+        "Http.Client = src/http/client.emel",
+        "Http.Server = src/http/server.emel",
+        "Http2.Frame = src/http2/frame.emel",
+        "JsonCodec = src/json_codec.emel",
+        "Main = src/main.emel",
+    ]
+    let .Some(id) = c.map.lookup(ModuleName.parse("Http.Client")) else {
+        assert false
+        return
+    }
+    assert c.map.file(id) == "src/http/client.emel"
+    assert c.map.lookup(ModuleName.parse("Http")).is_none()
+}
+
+test "rejects_invalid_names" {
+    let c = collect([
+        "src/_x.emel",
+        "src/Foo.emel",
+        "src/a__b.emel",
+        "src/a.emel",
+        "src/HTTP/client.emel",
+        "src/ok/a-b.emel",
+        "src/ok/fine.emel",
+    ])
+    assert c.diagnostics == [
+        "src/Foo.emel: file name `Foo` cannot be a module name: not lower snake_case",
+        "src/HTTP: directory name `HTTP` cannot be a module name: not lower snake_case",
+        "src/_x.emel: file name `_x` cannot be a module name: not lower snake_case",
+        "src/a.emel: file name `a` cannot be a module name: the converted name `A` is not a valid type name",
+        "src/a__b.emel: file name `a__b` cannot be a module name: not lower snake_case",
+        "src/ok/a-b.emel: file name `a-b` cannot be a module name: not lower snake_case",
+    ]
+    assert names(c.map) == ["Ok.Fine = src/ok/fine.emel"]
+}
+
+test "reports_duplicates" {
+    let c = collect([
+        "src/ab2.emel",
+        "src/ab_2.emel",
+        "src/Json_Codec.emel",
+        "src/json_codec.emel",
+        "src/util.emel",
+        "src/UTIL.emel",
+    ])
+    assert c.diagnostics == [
+        "src/Json_Codec.emel: file name `Json_Codec` cannot be a module name: not lower snake_case",
+        "src/UTIL.emel: file name `UTIL` cannot be a module name: not lower snake_case",
+        "src/ab_2.emel: duplicate module `Ab2` (already defined by `src/ab2.emel`)",
+        "src/Json_Codec.emel: duplicate module `JsonCodec` (already defined by `src/json_codec.emel`)",
+        "src/UTIL.emel: duplicate module `Util` (already defined by `src/util.emel`)",
+    ]
+    assert names(c.map) == [
+        "Ab2 = src/ab2.emel",
+        "JsonCodec = src/json_codec.emel",
+        "Util = src/util.emel",
+    ]
+}
+
+test "prelude_is_reserved" {
+    let c = collect(["src/prelude.emel", "src/app/prelude.emel"])
+    assert c.diagnostics == ["src/prelude.emel: module name `Prelude` is reserved"]
+    assert names(c.map) == ["App.Prelude = src/app/prelude.emel"]
+}
+
+test "std_is_reserved" {
+    // `std.emel` and `std/` at the root are reserved (spec 4.1); `Std` elsewhere is not.
+    let c = collect(["src/std.emel", "src/std/console.emel", "src/app/std.emel", "src/console.emel"])
+    assert c.diagnostics == [
+        "src/std: module name `Std` is reserved",
+        "src/std.emel: module name `Std` is reserved",
+    ]
+    assert names(c.map) == ["App.Std = src/app/std.emel", "Console = src/console.emel"]
+}
+
+test "missing_root" {
+    let c = collect(["lib/main.emel"])
+    assert c.map.is_empty()
+    assert c.diagnostics == ["src: cannot read directory: `src` does not exist"]
+}
+
+/// The Rust test writes a temporary directory; here the real-file-system layer runs over
+/// `std.sys.MemFs`, the in-memory `std.sys.Fs`.
+test "os_fs_reads_real_directory" {
+    provide { std.sys.MemFs() } {
+        let root = "/emela-resolve"
+        std.sys.Fs.make_dir_all("$root/http")?
+        std.sys.write_text("$root/main.emel", "")?
+        std.sys.write_text("$root/http/client.emel", "")?
+        provide { SourceFs.Os } {
+            let c = collect_modules(root)
+            assert c.diagnostics.is_empty()
+            let got: Vec<str> = []
+            for id in c.map.ids() {
+                got.push("${c.map.name(id)}")
+            }
+            assert got == ["Http.Client", "Main"]
+        }
+    }
+}
+
+/// The project depends on quince (as `Quince`); quince depends on http (as `Web`). Both have
+/// a module named `Util`.
+priv struct Packages {
+    map: ModuleMap
+    main: ModuleId
+    router: ModuleId
+    client: ModuleId
+}
+
+priv fn packages() -> Packages {
+    let fs = MemoryFs.new([
+        "src/main.emel",
+        "src/util.emel",
+        "q/src/lib.emel",
+        "q/src/main.emel",
+        "q/src/router.emel",
+        "q/src/util.emel",
+        "h/src/lib.emel",
+        "h/src/client.emel",
+    ])
+    provide { SourceFs.Memory(fs) } {
+        let map = collect_modules("src").map
+        let http = map.add_package("github.com/acme/http", "Util", "h/src").id
+        let quince = map.add_package("github.com/acme/quince", "Quince", "q/src").id
+        map.set_dependencies(.None, [("Quince", quince)])
+        map.set_dependencies(.Some(quince), [("Web", http)])
+        let main = map.lookup(ModuleName.parse("Main")) ?? ModuleId.from_index(999)
+        let router = map.lookup(ModuleName.parse("Quince.Router")) ?? ModuleId.from_index(999)
+        let client = map.lookup(ModuleName.parse("Util2.Client")) ?? ModuleId.from_index(999)
+        Packages { map: move map, main, router, client }
+    }
+}
+
+priv fn from(map: ModuleMap, importer: ModuleId, name: str) -> Option<str> {
+    match map.lookup_from(importer, ModuleName.parse(name)) {
+        .Some(id) => .Some(shown_path(map.file(id)))
+        .None => .None
+    }
+}
+
+test "looks_up_imports_from_the_importers_pome" {
+    let p = packages()
+    let map = p.map
+    // The project sees its own modules and its dependency under the root name.
+    assert from(map, p.main, "Util") == .Some("src/util.emel")
+    assert from(map, p.main, "Quince") == .Some("q/src/lib.emel")
+    assert from(map, p.main, "Quince.Router") == .Some("q/src/router.emel")
+    // Not quince's entry, its `Lib` by name, or the dependency of the dependency.
+    assert from(map, p.main, "Quince.Main") == .None
+    assert from(map, p.main, "Quince.Lib") == .None
+    assert from(map, p.main, "Web.Client") == .None
+    assert from(map, p.main, "Util2.Client") == .None
+    // Inside quince, `Util` is quince's own, and http is `Web`.
+    assert from(map, p.router, "Util") == .Some("q/src/util.emel")
+    assert from(map, p.router, "Lib") == .Some("q/src/lib.emel")
+    assert from(map, p.router, "Web.Client") == .Some("h/src/client.emel")
+    assert from(map, p.router, "Quince") == .None
+    // Inside http, its own modules.
+    assert from(map, p.client, "Lib") == .Some("h/src/lib.emel")
+    assert map.is_dependency(p.router) && !map.is_dependency(p.main)
+    let .Some(package) = map.package_of(p.client) else {
+        assert false
+        return
+    }
+    assert package.root == "Util2"
+}
+
+test "the_test_root_and_dev_dependencies_are_seen_only_from_tests" {
+    let fs = MemoryFs.new([
+        "src/main.emel",
+        "src/sort.emel",
+        "test/support.emel",
+        "test/sort_test.emel",
+        "test/sort.emel",
+        "test/lib.emel",
+        "b/src/lib.emel",
+        "b/src/gen.emel",
+    ])
+    provide { SourceFs.Memory(fs) } {
+        let map = collect_modules("src").map
+        let found: Vec<str> = []
+        for d in map.add_test_root("test") {
+            found.push("${shown_path(d.file)}: $d")
+        }
+        assert found == [
+            "test/lib.emel: module name `Lib` is reserved",
+            "test/sort.emel: duplicate module `Sort` (already defined by `src/sort.emel`)",
+        ]
+        let brix = map.add_package("github.com/emela-lang/brix", "Brix", "b/src").id
+        map.set_dev_dependencies([("Brix", brix)])
+        let main = map.lookup(ModuleName.parse("Main")) ?? ModuleId.from_index(999)
+        let tst = map.lookup(ModuleName.parse("SortTest")) ?? ModuleId.from_index(999)
+        let gen = map.lookup(ModuleName.parse("Brix.Gen")) ?? ModuleId.from_index(999)
+        assert map.lookup_from(tst, ModuleName.parse("Sort")).is_some()
+        assert map.lookup_from(tst, ModuleName.parse("Support")).is_some()
+        assert map.lookup_from(tst, ModuleName.parse("Brix.Gen")).is_some()
+        assert map.lookup_from(main, ModuleName.parse("Sort")).is_some()
+        assert map.lookup_from(main, ModuleName.parse("Support")).is_none()
+        assert map.lookup_from(main, ModuleName.parse("Brix.Gen")).is_none()
+        assert map.is_test_only(main, ModuleName.parse("Support"))
+        assert map.is_test_only(main, ModuleName.parse("Brix"))
+        assert map.is_test_only(main, ModuleName.parse("Brix.Gen"))
+        assert !map.is_test_only(main, ModuleName.parse("Nothing"))
+        assert !map.is_test_only(tst, ModuleName.parse("Nothing"))
+        // A dependency's imports are its own business, even of names the test root has.
+        assert !map.is_test_only(gen, ModuleName.parse("Support"))
+    }
+}
+
+test "a_pome_lists_its_modules_by_their_names_inside_it" {
+    let p = packages()
+    let .Some(quince) = p.map.package_of(p.router) else {
+        assert false
+        return
+    }
+    let names: Vec<str> = []
+    for n in quince.local_names() {
+        names.push("$n")
+    }
+    names.sort()
+    // `src/main.emel` of a dependency is not used.
+    assert names == ["Lib", "Router", "Util"]
+    // src/main, src/util, and the five modules of the two Pomes.
+    assert p.map.len() == 7
+    assert !p.map.is_empty()
+    assert ModuleMap.new().is_empty()
+}
+
+test "a_taken_root_name_gets_the_next_free_number" {
+    let fs = MemoryFs.new(["src/util.emel", "a/src/lib.emel", "b/src/lib.emel"])
+    provide { SourceFs.Memory(fs) } {
+        let map = collect_modules("src").map
+        let a = map.add_package("a", "Util", "a/src").id
+        let b = map.add_package("b", "Util", "b/src").id
+        assert map.package(a).root == "Util2"
+        assert map.package(b).root == "Util3"
+    }
+}
+
+test "external_is_allowed_per_pome" {
+    let p = packages()
+    let map = p.map
+    let quince_root = (map.package_of(p.router) ?? map.package(0)).root
+    let quince_id: u64 = if map.package(0).root == quince_root { 0 } else { 1 }
+    assert !map.package(quince_id).external_allowed
+    map.allow_external(quince_id)
+    assert (map.package_of(p.router) ?? map.package(9)).external_allowed
+    assert !(map.package_of(p.client) ?? map.package(9)).external_allowed
+}
+
+/// The listing of the driver for a single file (its `Shallow`): files only, over whatever
+/// listing is provided below it.
+priv layer SourceFs.FilesOnly: SourceFs needs { SourceFs } {
+    fn read_dir(dir: str) -> Vec<DirEntry> fails { SourceFsError } {
+        let out: Vec<DirEntry> = []
+        for e in SourceFs.read_dir(dir)? {
+            if !e.is_dir {
+                out.push(e.clone())
+            }
+        }
+        out
+    }
+}
+
+/// Not a Rust test: a layer over another listing, the way the driver and the language server
+/// plug in their own file systems.
+test "a_layer_over_another_listing" {
+    let fs = MemoryFs.new(["src/main.emel", "src/http/client.emel"])
+    provide { SourceFs.Memory(fs), SourceFs.FilesOnly } {
+        let c = collect_modules("src")
+        assert names(c.map) == ["Main = src/main.emel"]
+    }
+}
