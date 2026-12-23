@@ -1,0 +1,155 @@
+/// Target selection rejects retired embedded commands and preserves ordinary project builds (the
+/// Rust `tests/target_selection.rs`).
+///
+/// `the_native_target` and `native_tests_build_into_test_native` build with the C backend; they
+/// come with it in milestone 2.
+namespace emela.cli.tests.target_selection
+
+/// `emela <args>` in `root` with `NO_COLOR=1`, without a proxy, with the Pome cache under
+/// `root/.cache`.
+priv fn target_emela(root: str, args: [str]) -> emela.cli.tests.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let e = emela.cli.tests.Emela { args: [], cwd: root.clone(), env: [("NO_COLOR", "1"), ("EMELA_POMEPROXY", "off"), ("EMELA_POME_CACHE", emela.resolve.path.join(root, ".cache"))] }
+    for a in args {
+        e.args.push(a.clone())
+    }
+    e.output()?
+}
+
+test "retired_embedded_cli_is_rejected_before_building" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [("Pome.toml", ""), ("src/main.emel", "fn main() {}\n")])?
+        let cases: Vec<Vec<str>> = [
+            ["build", "--target", "c-embedded"],
+            ["run", "--target", "c-embedded"],
+            ["test", "--target", "c-embedded"],
+            ["check", "--board", "stm32f446re"],
+            ["build", "--board", "stm32f446re"],
+            ["build", "--embedded-config", "runtime.toml"],
+            ["flash", "--dry-run"],
+        ]
+        for args in cases {
+            let output = target_emela(root, args)?
+            assert output.code == .Some(2)
+            assert !emela.cli.tests.exists(emela.resolve.path.join(root, "target"))
+        }
+    }
+}
+
+test "retired_project_target_is_rejected_without_output" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [("Pome.toml", "[build]\ntarget = \"c-embedded\"\n"), ("src/main.emel", "fn main() {}\n")])?
+        for command in ["build", "run", "test"] {
+            let output = target_emela(root, [command.clone()])?
+            let error = output.err()
+            assert output.code == .Some(1)
+            assert error.contains("E2302")
+            assert error.contains("unknown target `c-embedded`")
+            assert !emela.cli.tests.exists(emela.resolve.path.join(root, "target"))
+        }
+    }
+}
+
+/// Issue #691: `[build].target` is the default target of `check` too, and E2302 shows Pome.toml
+/// relative to the project like other diagnostics.
+test "unknown_project_target_is_reported_by_every_command_relative_to_the_project" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [("Pome.toml", "[build]\ntarget = \"bogus\"\n"), ("src/main.emel", "fn main() {}\n")])?
+        for command in ["check", "build", "run", "test"] {
+            let output = target_emela(root, [command.clone()])?
+            let error = output.err()
+            assert output.code == .Some(1)
+            assert error.contains("E2302")
+            assert error.contains("unknown target `bogus`")
+            assert error.contains("[ Pome.toml ]")
+            assert !emela.cli.tests.exists(emela.resolve.path.join(root, "target"))
+        }
+    }
+}
+
+test "embedded_table_no_longer_selects_a_board_or_replaces_modules" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [
+            ("Pome.toml", "[embedded]\nboard = \"retired-board\"\n[embedded.modules]\nHardware = \"missing/{board}.emel\"\n"),
+            ("src/main.emel", "import Hardware\nfn main() { Hardware.answer() }\n"),
+            ("src/hardware.emel", "pub fn answer() {}\n"),
+        ])?
+        for command in ["check", "build"] {
+            let output = target_emela(root, [command.clone()])?
+            assert output.success()
+        }
+        assert emela.cli.tests.exists(emela.resolve.path.join(root, "target/emela/js/main.mjs"))
+        assert !emela.cli.tests.exists(emela.resolve.path.join(root, "target/emela/c-embedded"))
+    }
+}
+
+test "embedded_std_modules_are_no_longer_bundled" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [("Pome.toml", ""), ("src/main.emel", "import Std.Embedded.Gpio\nfn main() {}\n")])?
+        let output = target_emela(root, ["check"])?
+        assert output.code == .Some(1)
+        assert output.err().contains("Std.Embedded.Gpio")
+        assert !emela.cli.tests.exists(emela.resolve.path.join(root, "target"))
+    }
+}
+
+test "dependency_targets_are_checked_for_library_only_builds" {
+    provide { std.sys.Host } {
+        for target in ["js", "native", "wasm"] {
+            for supported in [true, false] {
+                let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+                defer std.r#test.TempDir.close_quiet(move temp)
+                let root = temp.path()
+                let app = emela.resolve.path.join(root, "app")
+                let declared: str = if supported { target.clone() } else if target == "js" { "native" } else { "js" }
+                emela.cli.tests.write_files(root, [
+                    ("app/Pome.toml", "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.27.0\"\n\n[dependencies]\n\"github.com/acme/value\" = \"v0.1.0\"\n\n[replace]\n\"github.com/acme/value\" = { path = \"../value\" }\n"),
+                    ("app/Pome.lock", "version = 1\n"),
+                    ("app/src/lib.emel", "import Value\npub fn answer() -> Int { Value.answer() }\n"),
+                    ("value/Pome.toml", "[pome]\nname = \"github.com/acme/value\"\nversion = \"0.1.0\"\nemela = \"0.27.0\"\ntargets = [\"$declared\"]\n"),
+                    ("value/src/lib.emel", "pub fn answer() -> Int { 7 }\n"),
+                ])?
+                let output = target_emela(app, ["build", "--target", target.clone()])?
+                assert output.success() == supported
+                if !supported {
+                    assert output.err().contains("E2307")
+                }
+                assert !emela.cli.tests.exists(emela.resolve.path.join(app, "target"))
+            }
+        }
+    }
+}
+
+/// `[target.native]`: `c`, the name of the native target before 0.28, is an unknown target since
+/// 0.29, in `--target` (a usage error) and in `[build].target` (E2302).
+test "the_removed_target_c_is_unknown" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [("src/main.emel", "fn main() {}\n"), ("Pome.toml", "")])?
+        let output = target_emela(root, ["build", "--target", "c"])?
+        assert output.code == .Some(2)
+        emela.cli.tests.write_files(root, [("Pome.toml", "[build]\ntarget = \"c\"\n")])?
+        let output = target_emela(root, ["build"])?
+        let error = output.err()
+        assert output.code == .Some(1)
+        assert error.contains("E2302")
+        assert error.contains("unknown target `c`")
+        assert !emela.cli.tests.exists(emela.resolve.path.join(root, "target"))
+    }
+}

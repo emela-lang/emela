@@ -1,0 +1,26 @@
+/// The Rust integration tests of `emela-cli` are one binary whose `tests/main.rs` declares every
+/// file as a module, and `every_file_is_a_module` fails when one is missing, since Cargo would not
+/// build it. Blood finds `*_tests.blood` files by itself, so the same guard here keeps the port
+/// complete: every Rust test file `tests/<name>.rs` has its Blood counterpart
+/// `tests/<name>_tests.blood`.
+namespace emela.cli.tests.main
+
+test "every_file_is_a_module" {
+    provide { std.sys.Host } {
+        let rust = "../crates/emela-cli/tests"
+        let checked: u64 = 0
+        for entry in std.sys.Fs.list(rust)? {
+            let name = entry.name.clone()
+            if !name.ends_with(".rs") || name == "main.rs" {
+                continue
+            }
+            let module: str = name[0..name.len() - 3].clone()
+            let ported = "emela/cli/tests/${module}_tests.blood"
+            if !emela.cli.tests.exists(ported) {
+                std.r#test.fail_msg("tests/$name has no counterpart $ported")
+            }
+            checked += 1
+        }
+        assert checked == 13
+    }
+}

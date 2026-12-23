@@ -1,0 +1,132 @@
+/// Integration tests that run `emela test` as a process (the Rust `tests/test_command.rs`).
+///
+/// Covers argument parsing, the `@test` checks (E2203), and lowering the source's test functions
+/// and running them on node. Details of the result output are tested in `emela.driver`'s
+/// `tests/runtime/test_runner_tests.blood`.
+///
+/// `const_memoisation_and_release_notes_agree_on_targets` compares `emela test` on `js`, `native`
+/// and `wasm`; it comes with the C and Wasm backends in milestone 2.
+namespace emela.cli.tests.test_command
+
+priv fn failing() -> Vec<(str, str)> {
+    [("Pome.toml", ""), ("src/main.emel", "@test\nfn adds() {\n  assert 1 + 2 == 3\n}\n\n@test\nfn adds_wrong() {\n  assert 1 + 2 == 4\n}\n")]
+}
+
+priv const AGENT_OUTPUT: str = "FAIL adds_wrong src/main.emel:8:3\ndefect: assertion failed: 1 + 2 == 4\n  left: 3\n right: 4\n\ntest result: FAILED. 1 passed; 1 failed; 0 filtered out\n"
+
+test "invalid_test_functions_are_errors" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-test-invalid")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), [("Pome.toml", ""), ("src/main.emel", "@test\nfn takes(x: Int) {\n  assert x == 1\n}\n")])?
+        let run = emela.cli.tests.emela(project.path(), ["test"])?
+        assert run.code == .Some(1)
+        assert run.stdout == ""
+        snapshot.check("../crates/emela-cli/tests/snapshots/tests__test_command__invalid_test_functions_are_errors.snap", run.stderr)
+    }
+}
+
+test "valid_tests_run" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-test-valid")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), [("Pome.toml", ""), ("src/main.emel", "@test\nfn adds() {\n  assert 1 + 2 == 3\n}\n\n@test\nfn subtracts() {\n  assert 3 - 1 == 2\n}\n")])?
+        let cases: Vec<(Vec<str>, u64)> = [(["test"], 2), (["test", ".", "adds"], 1), (["test", "src/main.emel"], 2)]
+        for (args, ran) in cases {
+            let run = emela.cli.tests.emela(project.path(), args)?
+            assert (run.code, run.stderr) == (.Some(0), "")
+            assert run.stdout.starts_with("running $ran test")
+            assert run.stdout.contains("test adds ... ok")
+        }
+    }
+}
+
+/// `[cmd.test.reporter]`: `--reporter` selects the reporter; every reporter writes to stdout, and
+/// the exit code does not depend on it.
+test "reporter_flag_selects_the_reporter" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-test-reporter-flag")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), failing())?
+        let plain = emela.cli.tests.emela(project.path(), ["test", "--reporter", "plain"])?
+        assert (plain.code, plain.stderr) == (.Some(1), "")
+        assert plain.stdout.starts_with("running 2 tests\ntest adds ... ok\n")
+
+        let agent = emela.cli.tests.emela(project.path(), ["test", "--reporter", "agent"])?
+        assert (agent.code, agent.stderr) == (.Some(1), "")
+        assert agent.stdout == AGENT_OUTPUT
+
+        let pretty = emela.cli.tests.emela(project.path(), ["test", "--reporter", "pretty"])?
+        assert (pretty.code, pretty.stderr) == (.Some(1), "")
+        assert pretty.stdout.contains("adds_wrong")
+        assert pretty.stdout.contains("defect: assertion failed: 1 + 2 == 4")
+        // Stdout is not a terminal here, so `pretty` uses no color.
+        assert !pretty.stdout.contains("\u{1b}")
+
+        let passing = std.r#test.TempDir.with_prefix("emela-cli-test-reporter-flag-ok")?
+        defer std.r#test.TempDir.close_quiet(move passing)
+        emela.cli.tests.write_files(passing.path(), [("Pome.toml", ""), ("src/main.emel", "@test\nfn adds() {\n  assert 1 + 2 == 3\n}\n")])?
+        for reporter in ["plain", "agent", "pretty"] {
+            let run = emela.cli.tests.emela(passing.path(), ["test", "--reporter", reporter.clone()])?
+            assert run.code == .Some(0)
+        }
+    }
+}
+
+/// `[cmd.test.reporter]`: another name is an error in the command-line arguments, reported as an
+/// unknown `--target` is, and no test is run.
+test "unknown_reporter_is_an_argument_error" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-test-reporter-unknown")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), failing())?
+        let target = emela.cli.tests.emela(project.path(), ["test", "--target", "json"])?
+        let run = emela.cli.tests.emela(project.path(), ["test", "--reporter", "json"])?
+        assert run.code == target.code
+        assert run.code == .Some(2)
+        assert run.stdout == ""
+        assert run.stderr.contains("invalid value 'json' for '--reporter")
+        assert target.stderr.contains("invalid value 'json' for '--target")
+        assert !emela.cli.tests.exists(emela.resolve.path.join(project.path(), "target"))
+    }
+}
+
+/// `[cmd.test.reporter]`: without `--reporter`, `agent` when `AI_AGENT` is set and not empty, and
+/// `plain` when stdout is not a terminal.
+test "reporter_defaults_from_the_environment" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-test-reporter-default")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), failing())?
+        let run = emela.cli.tests.emela_with_env(project.path(), ["test"], [("AI_AGENT", "1")])?
+        assert run.code == .Some(1)
+        assert run.stdout == AGENT_OUTPUT
+
+        let envs: Vec<Vec<(str, str)>> = [[], [("AI_AGENT", "")]]
+        for env in envs {
+            let run = emela.cli.tests.emela_with_env(project.path(), ["test"], env)?
+            assert run.code == .Some(1)
+            assert run.stdout.starts_with("running 2 tests\n")
+        }
+
+        // `--reporter` comes first.
+        let run = emela.cli.tests.emela_with_env(project.path(), ["test", "--reporter", "plain"], [("AI_AGENT", "1")])?
+        assert run.stdout.starts_with("running 2 tests\n")
+    }
+}
+
+/// `[cmd.test.reporter]`: diagnostics found by checking go to stderr whatever the reporter.
+test "diagnostics_go_to_stderr_with_every_reporter" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-test-reporter-diagnostics")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), [("Pome.toml", ""), ("src/main.emel", "@test\nfn takes(x: Int) {\n  assert x == 1\n}\n")])?
+        let plain = emela.cli.tests.emela(project.path(), ["test", "--reporter", "plain"])?
+        for reporter in ["agent", "pretty"] {
+            let run = emela.cli.tests.emela(project.path(), ["test", "--reporter", reporter.clone()])?
+            assert run.code == .Some(1)
+            assert run.stdout == ""
+            assert run.stderr == plain.stderr
+        }
+    }
+}

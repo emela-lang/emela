@@ -63,7 +63,13 @@ pub fn write_files(dir: str, files: [(str, str)]) needs { std.sys.Fs } fails { s
 /// Writes `script` to `path` and makes it executable (`chmod 755`).
 pub fn write_executable(path: str, script: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     std.sys.write_text(path, script)?
-    let cmd = std.sys.argv_command(["/bin/chmod", "755", path.clone()])
+    chmod(path, "755")?
+}
+
+/// Sets the permission bits of `path` (`mode` in octal, as `chmod` takes it): `std.sys.Fs` has no
+/// way to set them.
+pub fn chmod(path: str, mode: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(["/bin/chmod", mode.clone(), path.clone()])
     let _ = std.sys.run_bytes(cmd, 0)?
 }
 
@@ -86,6 +92,8 @@ pub struct Emela {
     pub env: Vec<(str, str)> = []
     /// Removed from the inherited environment.
     pub env_remove: Vec<str> = []
+    /// Start from an empty environment instead of this process's (Rust's `env_clear`).
+    pub env_clear: bool = false
     /// Standard input; `.None` is the null device (Rust's default for `output()`).
     pub stdin: Option<Vec<u8>> = .None
 }
@@ -113,10 +121,12 @@ pub fn Output.success(o: Output) -> bool {
     o.code == .Some(0)
 }
 
-/// The environment of the child: this process's, without the variables of `remove`, with `set`.
-pub fn child_env(set: [(str, str)], remove: [str]) -> Vec<str> needs { std.sys.Env } {
+/// The environment of the child: this process's (none with `clear`), without the variables of
+/// `remove`, with `set`.
+pub fn child_env(set: [(str, str)], remove: [str], clear: bool) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
-    for (name, value) in std.sys.Env.vars() {
+    let inherited: Vec<(str, str)> = if clear { [] } else { std.sys.Env.vars() }
+    for (name, value) in inherited {
         let replaced = false
         for r in remove {
             if r == name {
@@ -152,7 +162,7 @@ pub fn Emela.output(e: Emela) -> Output needs { std.sys.Env, std.sys.Fs, std.sys
     }
     let cmd = std.sys.argv_command(argv)
     std.sys.in_dir(mut cmd, e.cwd)
-    cmd.env = .Some(child_env(e.env, e.env_remove))
+    cmd.env = .Some(child_env(e.env, e.env_remove, e.env_clear))
     let stdin: std.sys.StdinMode = if e.stdin.is_some() { .Pipe } else { .Null }
     let options = std.sys.SpawnOptions { stdin, stdout: .File { path: out_path.clone() }, stderr: .File { path: err_path.clone() }, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, options)?
@@ -284,6 +294,28 @@ pub fn exists(path: str) -> bool needs { std.sys.Fs } {
 /// The text of the file at `path`, or `""` when it cannot be read.
 pub fn read(path: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.read_text(path) ?? ""
+}
+
+/// Runs `argv` (not `emela`) in `cwd` to the end with standard input on the null device, standard
+/// output and error captured through files (Rust's `Command::output`).
+pub fn run_program(argv: [str], cwd: str) -> Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-cli-program")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let out_path = emela.resolve.path.join(tmp.path(), "stdout")
+    let err_path = emela.resolve.path.join(tmp.path(), "stderr")
+    let words: Vec<str> = []
+    for a in argv {
+        words.push(a.clone())
+    }
+    let cmd = std.sys.argv_command(words)
+    std.sys.in_dir(mut cmd, cwd)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: out_path.clone() }, stderr: .File { path: err_path.clone() }, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options)?
+    let code: Option<i32> = match child.wait()? {
+        .Code { code } => .Some(code.to_i32())
+        _ => .None
+    }
+    Output { code, stdout: std.sys.Fs.read(out_path)?, stderr: std.sys.Fs.read(err_path)? }
 }
 
 /// The JS host the tests expect `emela run` to start (`emela_driver::js_host_program()`).

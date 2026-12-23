@@ -1,0 +1,65 @@
+/// The Status section of the README names the latest release recorded in `CHANGELOG.md` (the
+/// Rust `tests/readme.rs`).
+namespace emela.cli.tests.readme
+
+/// A file at the root of the repository (tests run in `bloody/`).
+priv fn readme_read(name: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text("../$name") ?? ""
+}
+
+/// The version of the first released entry (`## [x.y.z](...)`) of `CHANGELOG.md`.
+priv fn latest_release() -> str needs { std.sys.Fs } {
+    for line in std.text.lines(readme_read("CHANGELOG.md")) {
+        if !line.starts_with("## [") {
+            continue
+        }
+        let rest: str = line["## [".len()..].clone()
+        let .Some(end) = (try rest.find("]")).ok() else {
+            continue
+        }
+        let version: str = rest[0..end].clone()
+        if version != "Unreleased" {
+            return version
+        }
+    }
+    ""
+}
+
+/// The section of the README from `## Status` to the next `## ` heading.
+priv fn status_section(readme: str) -> str {
+    let .Some(start) = (try readme.find("## Status\n")).ok() else {
+        return ""
+    }
+    let rest: str = readme[start + "## Status\n".len()..].clone()
+    let end = (try rest.find("\n## ")).ok() ?? rest.len()
+    rest[0..end].clone()
+}
+
+test "status_names_the_latest_release" {
+    provide { std.sys.Host } {
+        let latest = latest_release()
+        assert !latest.is_empty()
+        let status = status_section(readme_read("README.md"))
+        assert status.contains("The current release is **$latest**.")
+    }
+}
+
+test "status_table_has_a_row_for_the_latest_minor_release" {
+    provide { std.sys.Host } {
+        let latest = latest_release()
+        assert !latest.is_empty()
+        let minor: str = latest.clone()
+        let dots = latest.split(".")
+        if dots.len() > 1 {
+            minor = std.text.join(dots.slice(0, dots.len() - 1), ".")
+        }
+        let labels: Vec<str> = []
+        for line in std.text.lines(status_section(readme_read("README.md"))) {
+            if line.starts_with("|") {
+                let cells: Vec<str> = line[1..].clone().split("|")
+                labels.push(std.text.trim(cells[0]).clone())
+            }
+        }
+        assert labels.contains(minor)
+    }
+}

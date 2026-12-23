@@ -1,0 +1,188 @@
+/// Integration tests that run `emela fmt` as a process (the Rust `tests/fmt_command.rs`).
+///
+/// Covers target selection, rewriting, the `--check` exit code, files with syntax errors, and
+/// stdin/stdout. The formatting itself is tested in `emela.fmt`.
+namespace emela.cli.tests.fmt_command
+
+priv const MESSY: str = "fn main( ) {1}\n"
+priv const CLEAN: str = "fn main() { 1 }\n"
+priv const BROKEN: str = "fn broken( {\n"
+
+/// `emela <args>` in `cwd` with `NO_COLOR=1` and `stdin` (empty when `.None`) on a pipe (the
+/// file's `Project::emela_in`).
+priv fn fmt_emela(cwd: str, args: [str], stdin: Option<str>) -> emela.cli.tests.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let input: Vec<u8> = match stdin {
+        .Some(text) => std.bytes.of_str(text)
+        .None => []
+    }
+    let e = emela.cli.tests.Emela { args: [], cwd: cwd.clone(), env: [("NO_COLOR", "1")], stdin: .Some(input) }
+    for a in args {
+        e.args.push(a.clone())
+    }
+    e.output()?.run(args)
+}
+
+/// The text of `path` under the project.
+priv fn fmt_read(dir: str, path: str) -> str needs { std.sys.Fs } {
+    emela.cli.tests.read(emela.resolve.path.join(dir, path))
+}
+
+test "formats_project_sources_in_place" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-project")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        // `scripts/x.emel` is outside the source root, so not formatted.
+        emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", MESSY), ("src/http/client.emel", MESSY), ("scripts/x.emel", MESSY)])?
+        let run = fmt_emela(dir, ["fmt"], .None)?
+        assert (run.code, run.stdout, run.stderr) == (.Some(0), "", "")
+        assert fmt_read(dir, "src/main.emel") == CLEAN
+        assert fmt_read(dir, "src/http/client.emel") == CLEAN
+        assert fmt_read(dir, "scripts/x.emel") == MESSY
+    }
+}
+
+test "formats_given_paths_from_inside_project" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-paths")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", MESSY), ("src/http/client.emel", MESSY), ("src/http/server.emel", MESSY)])?
+        let run = fmt_emela(emela.resolve.path.join(dir, "src"), ["fmt", "main.emel", "http/client.emel"], .None)?
+        assert (run.code, run.stderr) == (.Some(0), "")
+        assert fmt_read(dir, "src/main.emel") == CLEAN
+        assert fmt_read(dir, "src/http/client.emel") == CLEAN
+        assert fmt_read(dir, "src/http/server.emel") == MESSY
+        // A directory means everything under it.
+        let run = fmt_emela(dir, ["fmt", "src/http"], .None)?
+        assert run.code == .Some(0)
+        assert fmt_read(dir, "src/http/server.emel") == CLEAN
+    }
+}
+
+test "check_lists_unformatted_files" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-check")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", CLEAN), ("src/a.emel", MESSY), ("src/b/c.emel", MESSY)])?
+        let run = fmt_emela(dir, ["fmt", "--check"], .None)?
+        assert (run.code, run.stdout, run.stderr) == (.Some(1), "src/a.emel\nsrc/b/c.emel\n", "")
+        assert fmt_read(dir, "src/a.emel") == MESSY
+
+        assert fmt_emela(dir, ["fmt"], .None)?.code == .Some(0)
+        let run = fmt_emela(dir, ["fmt", "--check"], .None)?
+        assert (run.code, run.stdout, run.stderr) == (.Some(0), "", "")
+    }
+}
+
+test "syntax_errors_are_reported_and_other_files_are_formatted" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-syntax")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", MESSY), ("src/broken.emel", BROKEN), ("src/z.emel", "const X = $\n")])?
+        let run = fmt_emela(dir, ["fmt"], .None)?
+        assert run.code == .Some(1)
+        assert run.stdout == ""
+        snapshot.check("../crates/emela-cli/tests/snapshots/tests__fmt_command__syntax_errors_are_reported_and_other_files_are_formatted.snap", run.stderr)
+        assert fmt_read(dir, "src/main.emel") == CLEAN
+        assert fmt_read(dir, "src/broken.emel") == BROKEN
+
+        // `--check` reports the same diagnostics and lists the files that need formatting.
+        let run = fmt_emela(dir, ["fmt", "--check", "src/broken.emel", "src/z.emel"], .None)?
+        assert (run.code, run.stdout) == (.Some(1), "")
+        assert run.stderr.starts_with("error[E1101]: ")
+        assert run.stderr.ends_with("\n5 errors\n")
+    }
+}
+
+test "unchanged_files_are_not_written" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-unchanged")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", CLEAN)])?
+        let path = emela.resolve.path.join(dir, "src/main.emel")
+        let before = std.sys.Fs.stat(path)?.modified
+        // Read-only, so a write fails with E9003.
+        emela.cli.tests.chmod(path, "444")?
+
+        let run = fmt_emela(dir, ["fmt"], .None)?
+        assert (run.code, run.stderr) == (.Some(0), "")
+        assert std.sys.Fs.stat(path)?.modified == before
+
+        // A write failure is a diagnostic only when the file needs formatting.
+        let a = emela.resolve.path.join(dir, "src/a.emel")
+        std.sys.write_text(a, MESSY)?
+        emela.cli.tests.chmod(a, "444")?
+        let run = fmt_emela(dir, ["fmt"], .None)?
+        assert run.code == .Some(1)
+        assert run.stderr.starts_with("error[E9003]: cannot write file: ")
+        assert run.stderr.contains("─[ src/a.emel ]")
+        emela.cli.tests.chmod(path, "644")?
+        emela.cli.tests.chmod(a, "644")?
+    }
+}
+
+test "single_file_without_project" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-single")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        emela.cli.tests.write_files(dir, [("main.emel", MESSY), ("util.emel", MESSY)])?
+        let run = fmt_emela(dir, ["fmt", "main.emel"], .None)?
+        assert (run.code, run.stderr) == (.Some(0), "")
+        assert fmt_read(dir, "main.emel") == CLEAN
+        // A single file formats only the files passed.
+        assert fmt_read(dir, "util.emel") == MESSY
+        // A directory needs Pome.toml, as with `check`.
+        let run = fmt_emela(dir, ["fmt"], .None)?
+        assert run.code == .Some(1)
+        assert run.stderr.starts_with("error[E2301]: ")
+    }
+}
+
+test "file_outside_source_root_is_an_error" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-outside")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", MESSY), ("scripts/x.emel", MESSY)])?
+        let run = fmt_emela(dir, ["fmt", "scripts/x.emel", "src/main.emel"], .None)?
+        assert run.code == .Some(1)
+        assert run.stderr.starts_with("error[E2006]: file `scripts/x.emel` is outside the source root `src`")
+        // The remaining paths are still formatted.
+        assert fmt_read(dir, "src/main.emel") == CLEAN
+        assert fmt_read(dir, "scripts/x.emel") == MESSY
+    }
+}
+
+test "stdin_to_stdout" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-fmt-stdin")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        let dir = project.path()
+        let run = fmt_emela(dir, ["fmt", "-"], .Some(MESSY))?
+        assert (run.code, run.stdout, run.stderr) == (.Some(0), CLEAN, "")
+        // Already formatted input is returned as is.
+        let run = fmt_emela(dir, ["fmt", "-"], .Some(CLEAN))?
+        assert (run.code, run.stdout) == (.Some(0), CLEAN)
+
+        // On a syntax error, writes nothing and reports a `<stdin>` diagnostic.
+        let run = fmt_emela(dir, ["fmt", "-"], .Some("const X = $$\n"))?
+        assert (run.code, run.stdout) == (.Some(1), "")
+        assert run.stderr.starts_with("error[E1005]: unrecognized character `$$`\n   ╭─[ <stdin>:1:11 ]\n")
+        assert run.stderr.ends_with("\n2 errors\n")
+
+        let run = fmt_emela(dir, ["fmt", "--check", "-"], .Some(MESSY))?
+        assert (run.code, run.stdout) == (.Some(1), "<stdin>\n")
+        let run = fmt_emela(dir, ["fmt", "--check", "-"], .Some(CLEAN))?
+        assert (run.code, run.stdout) == (.Some(0), "")
+
+        // `-` cannot be mixed with other paths.
+        let run = fmt_emela(dir, ["fmt", "-", "a.emel"], .Some(""))?
+        assert run.code == .Some(2)
+        assert run.stderr.contains("cannot be combined")
+    }
+}
