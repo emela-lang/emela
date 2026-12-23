@@ -822,12 +822,11 @@ priv fn register(program: emela.resolve.hir.Program, ty_table: TyTable, mut trai
     }
     traits.impls.insert(ImplKey { trait_def, ty_def }, def)
 
-    let n = params.len().to_u32()
     for f in item.fns {
         let .Def(trait_fn) = f.trait_fn else {
             continue
         }
-        let .Some(scheme) = impl_fn_scheme(sigs, trait_fn, self_ty, params, n) else {
+        let .Some(scheme) = impl_fn_scheme(sigs, trait_fn, self_ty, params) else {
             continue
         }
         if scheme.expected != f.params.len() {
@@ -848,9 +847,9 @@ priv struct ImplFnScheme {
 }
 
 /// The type of the trait function `trait_fn` with `Self` (its `Bound(0)`) replaced by the impl's
-/// type; the trait function's own type parameters move after the impl's `n`. `.None` if the trait
-/// function has no function type.
-priv fn impl_fn_scheme(sigs: Signatures, trait_fn: emela.resolve.hir.DefId, self_ty: Ty, params: [TyParam], n: u32) -> Option<ImplFnScheme> {
+/// type; the trait function's own type parameters move after the impl's `params`. `.None` if the
+/// trait function has no function type.
+priv fn impl_fn_scheme(sigs: Signatures, trait_fn: emela.resolve.hir.DefId, self_ty: Ty, params: [TyParam]) -> Option<ImplFnScheme> {
     let .Some(sig) = sigs.get(trait_fn) else {
         return .None
     }
@@ -858,6 +857,7 @@ priv fn impl_fn_scheme(sigs: Signatures, trait_fn: emela.resolve.hir.DefId, self
         return .None
     }
     let expected = fn_ty.view().params.len()
+    let n = params.len().to_u32()
     let count = sig.scheme.params.len()
     let own: u32 = if count > 0 { (count - 1).to_u32() } else { 0 }
     let tys: Vec<Ty> = [self_ty.clone()]
