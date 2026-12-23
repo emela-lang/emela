@@ -77,6 +77,7 @@ pub fn Tile.path(t: Tile) -> str {
 }
 
 /// Why a proof failed, besides the tile source's own failure.
+@derive(Copy)
 pub enum ProofError {
     /// A tile had the wrong length.
     BadTile(Tile)

@@ -45,7 +45,7 @@ pub fn remove_dependency(text: str, table: str, path: emela.pome.SourcePath) -> 
     let ti = dependencies(mut doc, table)?
     let removed = match doc.root.items[ti].table.find(path.as_str().to_owned()) {
         .Some(i) => {
-            let _: Option<Item> = try doc.root.items[ti].table.items.remove(i)
+            let _ = doc.root.items[ti].table.remove_at(i)
             true
         }
         .None => false,
@@ -60,7 +60,7 @@ pub fn move_dependency(text: str, path: emela.pome.SourcePath, from: str, to: st
     let doc = parse(text)?
     let fi = dependencies(mut doc, from)?
     let .Some(i) = doc.root.items[fi].table.find(path.as_str().to_owned()) else { return .None }
-    let .Some(item) = (try doc.root.items[fi].table.items.remove(i)).ok() else { return .None }
+    let item = doc.root.items[fi].table.remove_at(i)
     let ti = dependencies(mut doc, to)?
     match doc.root.items[ti].table.find(item.key) {
         .Some(j) => {
@@ -79,7 +79,7 @@ priv fn drop_if_empty(mut doc: Document, table: str) {
     }
     let .Some(i) = doc.root.find(table) else { return }
     if doc.root.items[i].kind == .Table && doc.root.items[i].table.is_empty() {
-        let _: Option<Item> = try doc.root.items.remove(i)
+        let _ = doc.root.remove_at(i)
     }
 }
 
@@ -174,7 +174,7 @@ priv fn inline_push_paths(mut v: Val, paths: [str]) -> () fails { emela.pome.Man
 
 /// The string a TOML string literal spells; `None` for any other value.
 priv fn decode_string(repr: str) -> Option<str> {
-    let doc = toml.parse("x = $repr") catch { _ => return .None }
+    let doc = toml.parse("x = $repr") catch { toml.Error { .. } => return .None }
     doc.get_str("x")
 }
 

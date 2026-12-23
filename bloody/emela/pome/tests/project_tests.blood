@@ -55,14 +55,14 @@ test "add_writes_the_requirement_and_the_lock" {
         app(dir, "")?
         provide { RegistryTransport(r) } {
             let project = emela.pome.project.Project.find("$dir/src")?
-            let outcome = project.add(f, "github:acme/router@v0.1.0", false, false)?
+            let outcome = project.add(f, "github:acme/router@v0.1.0", emela.pome.project.AddOptions {})?
             assert shown(outcome.requirements) == ["+ github.com/acme/router v0.1.0"]
             assert lock_of(dir)? == ["github.com/acme/d@v1.1.0", "github.com/acme/router@v0.1.0"]
             let toml = std.sys.Fs.read_text("$dir/Pome.toml")?
             std.test.assert_msg(toml.starts_with("# My app.\n") && toml.contains("\"github.com/acme/router\" = \"v0.1.0\""), toml)
 
             // Without a version: the latest. The transitive d follows router's requirement.
-            let _ = project.add(f, "github.com/acme/router", false, false)?
+            let _ = project.add(f, "github.com/acme/router", emela.pome.project.AddOptions {})?
             assert lock_of(dir)? == ["github.com/acme/d@v1.2.0", "github.com/acme/router@v0.2.0"]
         }
     }
@@ -86,7 +86,7 @@ test "a_new_lock_is_0644_and_a_rewritten_manifest_keeps_its_mode" {
         chmod?
         provide { RegistryTransport(r) } {
             let project = emela.pome.project.Project.find(dir)?
-            let _ = project.add(f, "github:acme/router@v0.1.0", false, false)?
+            let _ = project.add(f, "github:acme/router@v0.1.0", emela.pome.project.AddOptions {})?
         }
         assert (std.sys.Fs.stat("$dir/Pome.lock")?.mode.to_u32() & 0o777) == 0o644
         assert (std.sys.Fs.stat("$dir/Pome.toml")?.mode.to_u32() & 0o777) == 0o640
@@ -120,7 +120,7 @@ test "update_raises_and_remove_drops" {
                 false
             } catch {
                 emela.pome.project.PomeError.Usage(_) => true,
-                _ => false,
+                e => fail e,
             }
             assert usage
         }
@@ -140,14 +140,14 @@ test "a_failed_add_changes_nothing" {
         let before = std.sys.Fs.read_text("$dir/Pome.toml")?
         provide { RegistryTransport(r) } {
             let project = emela.pome.project.Project.find(dir)?
-            let failed: Option<emela.pome.project.Outcome> = try project.add(f, "github.com/acme/none@v1.0.0", false, false)
+            let failed: Option<emela.pome.project.Outcome> = try project.add(f, "github.com/acme/none@v1.0.0", emela.pome.project.AddOptions {})
             assert failed.is_none()
             let message = try {
-                let _ = project.add(f, "github.com/acme/router@v2.0.0", false, false)?
+                let _ = project.add(f, "github.com/acme/router@v2.0.0", emela.pome.project.AddOptions {})?
                 ""
             } catch {
                 emela.pome.project.PomeError.Usage(m) => m,
-                _ => "",
+                e => fail e,
             }
             std.test.assert_msg(message.contains("/v2"), message)
         }
@@ -241,7 +241,7 @@ test "needs_a_project" {
             false
         } catch {
             emela.pome.project.PomeError.NoProject(_) => true,
-            _ => false,
+            e => fail e,
         }
         assert missing
     }
@@ -275,17 +275,17 @@ test "add_stops_at_external_until_allowed" {
         provide { RegistryTransport(r) } {
             let project = emela.pome.project.Project.find(dir)?
             let message = try {
-                let _ = project.add(f, "github.com/acme/cf@v0.1.0", false, false)?
+                let _ = project.add(f, "github.com/acme/cf@v0.1.0", emela.pome.project.AddOptions {})?
                 ""
             } catch {
                 emela.pome.project.PomeError.External(m) => m,
-                _ => "",
+                e => fail e,
             }
             std.test.assert_msg(message.contains("github.com/acme/cf v0.1.0 uses @external:\n  src/kv.emel\n"), message)
             assert std.sys.Fs.read_text("$dir/Pome.toml")? == before
             assert !emela.pome.fetch.exists("$dir/Pome.lock")
 
-            let outcome = project.add(f, "github.com/acme/cf@v0.1.0", true, false)?
+            let outcome = project.add(f, "github.com/acme/cf@v0.1.0", emela.pome.project.AddOptions { allow_external: true })?
             assert outcome.allowed == [p("github.com/acme/cf")?]
             let toml = std.sys.Fs.read_text("$dir/Pome.toml")?
             std.test.assert_msg(toml.contains("[external]\nallow = [\"github.com/acme/cf\"]"), toml)
@@ -314,14 +314,14 @@ test "allow_external_covers_the_pomes_an_add_brings_in" {
         provide { RegistryTransport(r) } {
             let project = emela.pome.project.Project.find(dir)?
             let refused = try {
-                let _ = project.add(f, "github.com/acme/uses-cf@v1.0.0", false, false)?
+                let _ = project.add(f, "github.com/acme/uses-cf@v1.0.0", emela.pome.project.AddOptions {})?
                 false
             } catch {
                 emela.pome.project.PomeError.External(_) => true,
-                _ => false,
+                e => fail e,
             }
             assert refused
-            let outcome = project.add(f, "github.com/acme/uses-cf@v1.0.0", true, false)?
+            let outcome = project.add(f, "github.com/acme/uses-cf@v1.0.0", emela.pome.project.AddOptions { allow_external: true })?
             // uses-cf has no `@external` of its own; cf, which it brings in, is allowed.
             assert outcome.allowed == [p("github.com/acme/cf")?]
         }
@@ -345,7 +345,7 @@ test "install_refuses_external_that_is_not_allowed" {
                 ""
             } catch {
                 emela.pome.project.PomeError.External(m) => m,
-                _ => "",
+                e => fail e,
             }
             std.test.assert_msg(message.contains("--allow-external github.com/acme/cf"), message)
         }
@@ -381,7 +381,7 @@ test "dev_dependencies_share_the_selection_and_are_marked" {
         app(dir, "\"github.com/acme/router\" = \"v0.1.0\"\n")?
         provide { RegistryTransport(r) } {
             let project = emela.pome.project.Project.find(dir)?
-            let outcome = project.add(f, "github.com/emela-lang/brix@v0.2.0", false, true)?
+            let outcome = project.add(f, "github.com/emela-lang/brix@v0.2.0", emela.pome.project.AddOptions { dev: true })?
             assert shown(outcome.requirements) == ["+ github.com/emela-lang/brix v0.2.0 (dev)"]
             // brix raises d for the build too; only brix and what only it needs are marked.
             assert dev_lock(dir)? == [
@@ -395,16 +395,16 @@ test "dev_dependencies_share_the_selection_and_are_marked" {
             assert project.list(f)?.contains("github.com/emela-lang/brix v0.2.0 (dev)")
 
             let message = try {
-                let _ = project.add(f, "github.com/acme/router@v0.1.0", false, true)?
+                let _ = project.add(f, "github.com/acme/router@v0.1.0", emela.pome.project.AddOptions { dev: true })?
                 ""
             } catch {
                 emela.pome.project.PomeError.Usage(m) => m,
-                _ => "",
+                e => fail e,
             }
             std.test.assert_msg(message.contains("[dependencies]"), message)
 
             // Without --dev, it moves to [dependencies].
-            let _ = project.add(f, "github.com/emela-lang/brix@v0.2.0", false, false)?
+            let _ = project.add(f, "github.com/emela-lang/brix@v0.2.0", emela.pome.project.AddOptions {})?
             let moved = std.sys.Fs.read_text("$dir/Pome.toml")?
             std.test.assert_msg(moved.ends_with("\"github.com/emela-lang/brix\" = \"v0.2.0\"\n") && !moved.contains("dev-dependencies"), moved)
             assert dev_lock(dir)? == [

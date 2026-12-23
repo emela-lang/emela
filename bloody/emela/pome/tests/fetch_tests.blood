@@ -53,7 +53,7 @@ test "refuses_content_that_differs_from_the_checksum_database" {
                 false
             } catch {
                 emela.pome.fetch.FetchError.Verify(_) => true,
-                _ => false,
+                e => fail e,
             }
             assert verify
             assert !emela.pome.fetch.exists(f.cache().dir(p("github.com/acme/x")?, v("v1.0.0")?))
@@ -150,7 +150,7 @@ test "stops_at_a_proxy_failure_other_than_not_found" {
                 false
             } catch {
                 emela.pome.fetch.FetchError.Network(_) => true,
-                _ => false,
+                e => fail e,
             }
             assert network
         }
@@ -184,7 +184,7 @@ test "notices_a_checksum_database_that_forked" {
                 ""
             } catch {
                 emela.pome.fetch.FetchError.Verify(m) => m,
-                _ => "",
+                e => fail e,
             }
             std.test.assert_msg(message.contains("not consistent"), message)
         }
@@ -211,7 +211,7 @@ test "checks_the_lock_when_building" {
                 false
             } catch {
                 emela.pome.fetch.FetchError.Verify(_) => true,
-                _ => false,
+                e => fail e,
             }
             assert verify
         }

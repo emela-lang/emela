@@ -141,11 +141,20 @@ pub fn Project.install(mut project: Project, fetcher: emela.pome.fetch.Fetcher) 
     apply(mut project, fetcher, text, [], .None)?
 }
 
+/// The flags of `emela pome add` (the Rust crate's two `bool` parameters, named).
+@derive(Copy)
+pub struct AddOptions {
+    pub allow_external: bool = false
+    pub dev: bool = false
+}
+
 /// `emela pome add [--allow-external] [--dev] <src>[@<version>]`: the latest version when none
 /// is given. With `allow_external`, the added Pome and the Pomes it newly brings in that use
 /// `@external` are added to `[external] allow`. With `dev`, it goes to `[dev-dependencies]`;
 /// without, a Pome in `[dev-dependencies]` moves to `[dependencies]`.
-pub fn Project.add(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: str, allow_external: bool, dev: bool) -> Outcome needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+pub fn Project.add(mut project: Project, fetcher: emela.pome.fetch.Fetcher, src: str, options: AddOptions) -> Outcome needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { PomeError } {
+    let allow_external = options.allow_external
+    let dev = options.dev
     let parsed = parse_src(src)?
     let path = parsed.0
     if path == project.manifest.name {

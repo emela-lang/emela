@@ -23,7 +23,7 @@ priv struct RegistryState {
 }
 
 /// A proxy and a checksum database in memory, signing with the key of the test vectors.
-priv fn registry_new() -> std.sync.Shared<std.sync.Mutex<RegistryState>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
+priv fn registry_new() -> std.sync.Shared<std.sync.Mutex<RegistryState>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let v = vectors()?
     let signer = json_str(field(v, "signerKey"))
     let parts = signer.split("+")
@@ -169,7 +169,7 @@ priv fn registry_get(mut s: RegistryState, url: str) -> emela.pome.fetch.Respons
         return not_found()
     }
     if rest.starts_with("tile/") {
-        let tile = parse_tile(rest) catch { _ => return not_found() }
+        let tile = parse_tile(rest) catch { std.Malformed { .. } | std.Overflow { .. } => return not_found() }
         let body: Vec<u8> = []
         for i in 0..tile.width {
             let .Some(h) = s.nodes.lookup((tile.level * emela.pome.sumdb.tlog.TILE_HEIGHT, tile.index * emela.pome.sumdb.tlog.TILE_WIDTH + i)) else { return not_found() }

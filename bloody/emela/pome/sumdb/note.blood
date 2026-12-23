@@ -94,7 +94,7 @@ pub fn open(signed: str, verifier: Verifier) -> str fails { NoteError } {
         if name != verifier.name {
             continue
         }
-        let blob: Vec<u8> = std.enc.base64_decode_vec(b64, .Standard) catch { _ => continue }
+        let blob: Vec<u8> = std.enc.base64_decode_vec(b64, .Standard) catch { std.Malformed { .. } => continue }
         if blob.len() < 4 {
             continue
         }

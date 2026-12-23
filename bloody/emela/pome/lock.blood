@@ -213,11 +213,11 @@ priv fn decode_locked(v: emela.pome.de.Value) -> Locked fails { emela.pome.de.Er
             commit: emela.pome.de.de_str(seq_element(v, 2, "Locked", n)?)?
             hash: de_h1(seq_element(v, 3, "Locked", n)?)?
             manifest: de_h1(seq_element(v, 4, "Locked", n)?)?
-            external: match v.items.get_cloned(5) {
+            external: match v.items.get_view(5) {
                 .Some(x) => emela.pome.de.de_vec_str(x)?,
                 .None => [],
             }
-            dev: match v.items.get_cloned(6) {
+            dev: match v.items.get_view(6) {
                 .Some(x) => emela.pome.de.de_bool(x)?,
                 .None => false,
             }

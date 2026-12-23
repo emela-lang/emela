@@ -168,7 +168,7 @@ pub fn SourcePath.version_of_tag(p: SourcePath, tag: str) -> Option<Version> {
         }
         .None => tag.clone(),
     }
-    let v = Version.parse(version) catch { _ => return .None }
+    let v = Version.parse(version) catch { VersionError { .. } => return .None }
     if p.is_version_of(v) { .Some(v) } else { .None }
 }
 

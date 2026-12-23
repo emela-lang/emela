@@ -5,6 +5,7 @@
 /// `Pome.lock` and edited manifests use these to stay byte-identical.
 namespace emela.pome.toml_write
 
+@derive(Copy)
 priv struct Metrics {
     subset: bool
     max_single: u64

@@ -47,7 +47,7 @@ pub fn H1.parse(s: str) -> H1 fails { HashError } {
 }
 
 priv fn decoded_len(b: str) -> u64 {
-    let d: Vec<u8> = std.enc.base64_decode_vec(b, .Standard) catch { _ => return 0 }
+    let d: Vec<u8> = std.enc.base64_decode_vec(b, .Standard) catch { std.Malformed { .. } => return 0 }
     d.len()
 }
 

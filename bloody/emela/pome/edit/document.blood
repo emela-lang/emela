@@ -269,6 +269,11 @@ pub fn Table.find(t: Table, key: str) -> Option<u64> {
     .None
 }
 
+/// Takes out the item at `i`, which must be in the table.
+pub fn Table.remove_at(mut t: Table, i: u64) -> Item {
+    t.items.remove(i) ?? Item.of_table("", "", Table.new())
+}
+
 /// Whether the table has no pairs and no tables (`toml_edit`'s `Table::is_empty`).
 pub fn Table.is_empty(t: Table) -> bool {
     t.items.is_empty()
@@ -324,7 +329,7 @@ priv fn start_table(mut state: ParseState, path: Vec<(str, str)>, is_aot: bool, 
             if parent.find(key) is .Some(i) {
                 if parent.items[i].kind == .Table && parent.items[i].table.implicit && !parent.items[i].table.dotted {
                     found = .Some(parent.items[i].table.clone())
-                    let _: Option<Item> = try parent.items.remove(i)
+                    let _ = parent.remove_at(i)
                 }
             }
         }

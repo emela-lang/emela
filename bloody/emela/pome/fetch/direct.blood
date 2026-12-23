@@ -78,7 +78,7 @@ priv fn temp_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { FetchError }
     }
 }
 
-priv fn fetch_into(d: Direct, dir: str, path: emela.pome.SourcePath, version: emela.pome.Version) -> Fetched needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { FetchError } {
+priv fn fetch_into(d: Direct, dir: str, path: emela.pome.SourcePath, version: emela.pome.Version) -> Fetched needs { std.sys.Process, std.sys.Env } fails { FetchError } {
     let cwd: Option<str> = .Some(dir.clone())
     let tag = "refs/tags/${path.tag(version)}"
     let init: Vec<str> = ["init", "--quiet", "--bare", "."]
