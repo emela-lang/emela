@@ -427,21 +427,36 @@ priv fn has_lit(pats: Pats, ctors: Vec<Ctor>, lit: Lit) -> bool {
     false
 }
 
-/// Whether `p` covers every value of `ctor`, regardless of its contents. A type-checked pattern
-/// always matches its type, so a pattern and a constructor of different kinds do not meet here;
-/// they answer `false`.
+/// Whether `p` covers every value of `ctor`, regardless of its contents.
 priv fn covers(pats: Pats, p: u32, ctor: Ctor) -> bool {
     match pats.nodes[p.to_u64()] {
         .Wild => true,
-        .Variant { variant, .. } => ctor is .Variant(v) && variant == v,
-        .Tuple(_) => ctor is .Tuple,
+        .Variant { variant, .. } => match ctor {
+            .Variant(v) => variant == v,
+            _ => kind_mismatch(),
+        },
+        .Tuple(_) => match ctor {
+            .Tuple => true,
+            _ => kind_mismatch(),
+        },
         .List { prefix, rest } => match ctor {
             .ListFixed(n) => if rest { prefix.len() <= n } else { prefix.len() == n },
             .ListAtLeast(n) => rest && prefix.len() <= n,
-            _ => false,
+            _ => kind_mismatch(),
         },
-        .Lit(a) => ctor is .Lit(b) && pats.nodes[b.to_u64()] is .Lit(lit) && a == lit,
+        .Lit(a) => match ctor {
+            .Lit(b) => pats.nodes[b.to_u64()] is .Lit(lit) && a == lit,
+            .Other => false,
+            _ => kind_mismatch(),
+        },
     }
+}
+
+/// Traps: a type-checked pattern always matches its type, so a pattern never meets a constructor
+/// of another kind (the Rust `unreachable!`).
+priv fn kind_mismatch() -> bool {
+    assert false
+    false
 }
 
 priv fn arity<T>(shape: TyShape<T>, ctor: Ctor) -> u64 {
