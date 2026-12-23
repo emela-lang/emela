@@ -1,0 +1,87 @@
+/// Required trait methods are checked even when an impl is never used.
+namespace emela.driver.tests.check.incomplete_impl
+
+/// The analysis of the project `/app` with `main` as `src/main.emel` and the `extra` files. The
+/// Rust `unwrap` of the input is a failure of the test here.
+priv fn checked(main: str, extra: Vec<(str, str)>) -> emela.driver.Analysis fails { emela.driver.Diagnostic } {
+    let files: Vec<(str, str)> = [("/app/Pome.toml", ""), ("/app/src/main.emel", main.clone())]
+    for e in extra {
+        files.push(e.clone())
+    }
+    let fs = emela.driver.MemoryFiles.new(files)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("/app")?
+        let f = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut f)
+        out.analysis
+    }
+}
+
+/// The text of `main` at the source range of the diagnostic.
+priv fn spanned(main: str, d: emela.driver.Diagnostic) -> str {
+    let .Some(.Span(span)) = d.location else {
+        return "<no span>"
+    }
+    main[span.range.start.to_u64()..span.range.end.to_u64()].clone()
+}
+
+test "reports_every_required_method_in_declaration_order_in_the_impl_file" {
+    let main = "import Labels.{Label}\ntype User(id: Int)\nimpl User: Label {}\n"
+    let analysis = checked(main, [("/app/src/labels.emel", "pub trait Label {\n  fn zebra(self) -> String\n  fn default(self) -> Int { 1 }\n  fn alpha(self, other: Self) -> Self\n  fn create() -> Self\n}\n")])?
+    assert analysis.error_count() == 1
+    let diagnostic = analysis.diagnostics[0]
+    assert diagnostic.code == .Some(emela.driver.code.INCOMPLETE_IMPL)
+    assert diagnostic.message == "incomplete impl: missing methods `zebra`, `alpha`, `create`"
+    let .Some(.Span(span)) = diagnostic.location else {
+        assert false
+        return
+    }
+    assert analysis.sources.file(span.file).path() == "/app/src/main.emel"
+    assert spanned(main, diagnostic) == "impl User: Label"
+}
+
+test "diagnostic_excludes_the_body_and_trailing_header_whitespace" {
+    let main = "type Box[A](value: A)\ntrait Keep {\n  fn keep(self) -> Self\n  fn create() -> Int\n}\nimpl Box[A]: Keep \t {\n  fn keep(self) { self }\n}\n"
+    let analysis = checked(main, [])?
+    assert analysis.error_count() == 1
+    assert analysis.diagnostics[0].location is .Some(.Span(_))
+    assert spanned(main, analysis.diagnostics[0]) == "impl Box[A]: Keep"
+}
+
+test "complete_and_default_only_impls_are_valid" {
+    let analysis = checked("type Box[A](value: A)\ntrait Keep {\n  fn keep(self) -> Self\n  fn create() -> Int\n  fn default(self) -> Int { 1 }\n}\nimpl Box[A]: Keep {\n  fn keep(self) { self }\n  fn create() { 1 }\n}\ntrait DefaultOnly { fn value(self) -> Int { 1 } }\nimpl Int: DefaultOnly {}\n", [])?
+    if analysis.has_errors() {
+        dbg("${emela.driver.render(analysis.diagnostics, analysis.sources, false)}")
+    }
+    assert !analysis.has_errors()
+}
+
+test "derives_and_builtin_implementations_do_not_require_source_methods" {
+    let analysis = checked("type User(id: Int) derive Eq, Ord, Show\nenum Choice { First, Second(Int) } derive Eq, Ord, Show\nfn main() {\n  assert 1 == 1\n  assert 1 < 2\n  assert True == True\n  assert Some(1) == Some(1)\n  dbg(\"#{User(id: 1)} #{First}\")\n}\n", [])?
+    if analysis.has_errors() {
+        dbg("${emela.driver.render(analysis.diagnostics, analysis.sources, false)}")
+    }
+    assert !analysis.has_errors()
+}
+
+/// Hash is not a Prelude trait (spec 10.6, 15.1).
+test "hash_is_not_a_prelude_trait" {
+    let analysis = checked("type User(id: Int) derive Hash\n", [])?
+    let found: Vec<(Option<str>, str)> = []
+    for d in analysis.diagnostics {
+        found.push((d.code.clone(), d.message.clone()))
+    }
+    let expected: Vec<(Option<str>, str)> = [(.Some("E2101"), "cannot find trait `Hash` in this scope")]
+    if found != expected {
+        dbg("${found}")
+    }
+    assert found == expected
+}
+
+test "unresolved_traits_do_not_produce_incomplete_impl_cascades" {
+    let analysis = checked("type User(id: Int)\nimpl User: Missing {}\n", [])?
+    assert analysis.has_errors()
+    for d in analysis.diagnostics {
+        assert d.code != .Some(emela.driver.code.INCOMPLETE_IMPL)
+    }
+}
