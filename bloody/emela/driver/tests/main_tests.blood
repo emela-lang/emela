@@ -1,0 +1,108 @@
+/// The Rust integration tests of `emela-driver` are one binary whose `main.rs` declares every file
+/// as a module (and every file of a directory of modules in its `mod.rs`), and
+/// `every_file_is_a_module` fails when one is missing, since Cargo would not build it. Blood finds
+/// `*_tests.blood` files by itself, so the same guard here keeps the port complete: every Rust
+/// test file `tests/<path>.rs` has its Blood counterpart `tests/<path>_tests.blood`
+/// (`tests/check/traits.rs` is ported to `tests/check/traits_tests.blood`). `main.rs` and the
+/// `mod.rs` files hold module declarations and helpers rather than tests; so does
+/// `check/diagnostics.rs`, whose helpers are `check/diagnostics/mod.blood`. `parity.rs`,
+/// `wasm_corpus.rs` and `wasm_parity.rs` are test binaries of their own in Rust (`harness = false`)
+/// and are checked like the other files.
+///
+/// The files that are not ported yet are listed in
+/// [[emela.driver.tests.main.main_not_ported]], so that this test passes while the port goes on;
+/// the list shrinks as files land.
+namespace emela.driver.tests.main
+
+/// The Rust test files (relative to `crates/emela-driver/tests`) without a Blood counterpart yet.
+/// The C and Wasm targets, the IDE and the optimisation passes are out of the first scope of the
+/// port; the others are ported by other branches.
+priv fn main_not_ported() -> Vec<str> {
+    [
+        // Out of scope: the IDE.
+        "ide/actions.rs",
+        "ide/ide_docs.rs",
+        "ide/navigation.rs",
+        // Out of scope: the optimisation passes.
+        "opt/borrow_opt.rs",
+        "opt/closure_sra.rs",
+        "opt/drop_spec.rs",
+        "opt/opt_diff.rs",
+        "opt/prune.rs",
+        "opt/record_sra.rs",
+        "opt/reuse.rs",
+        // Out of scope: the C and Wasm targets, and what compares the targets.
+        "parity.rs",
+        "wasm_corpus.rs",
+        "wasm_parity.rs",
+        "targets/backends.rs",
+        "targets/c.rs",
+        "targets/suspend_parity.rs",
+        "targets/wasm.rs",
+        "targets/wasm_examples.rs",
+        // Not written yet (other branches).
+        "check/diagnostics/effects.rs",
+        "check/diagnostics/types.rs",
+        "check/incomplete_impl.rs",
+        "project/dependencies.rs",
+        "project/doc.rs",
+        "project/library_project.rs",
+        "runtime/run.rs",
+        "runtime/run/effects.rs",
+        "runtime/run/stdlib.rs",
+        "runtime/task.rs",
+        "runtime/test_runner.rs",
+        "runtime/trait_calls.rs",
+        "stdlib/file_system.rs",
+        "stdlib/tcp.rs",
+        "targets/http_service.rs",
+    ]
+}
+
+/// Rust files that hold only helpers, with the Blood file that ports them.
+priv fn main_helpers() -> Vec<(str, str)> {
+    [("check/diagnostics.rs", "check/diagnostics/mod.blood")]
+}
+
+test "every_file_is_a_module" {
+    provide { std.sys.Host } {
+        let rust = "../crates/emela-driver/tests"
+        let not_ported = main_not_ported()
+        let helpers = main_helpers()
+        // Directories still to walk, relative to `rust` ("" is `rust` itself).
+        let dirs: Vec<str> = [""]
+        let checked: u64 = 0
+        while !dirs.is_empty() {
+            let dir = dirs.pop()?
+            for entry in std.sys.Fs.list("$rust/$dir")? {
+                let rel = if dir.is_empty() { entry.name.clone() } else { "$dir/${entry.name}" }
+                if entry.kind is .Dir {
+                    if entry.name != "snapshots" {
+                        dirs.push(rel)
+                    }
+                    continue
+                }
+                if !(entry.kind is .File) || !entry.name.ends_with(".rs") {
+                    continue
+                }
+                if rel == "main.rs" || entry.name == "mod.rs" || not_ported.contains(rel) {
+                    continue
+                }
+                let helper: Option<str> = .None
+                for h in helpers {
+                    if h.0 == rel {
+                        helper = .Some(h.1.clone())
+                    }
+                }
+                let ported = match helper {
+                    .Some(path) => "emela/driver/tests/$path"
+                    .None => "emela/driver/tests/${rel[..rel.len() - 3]}_tests.blood"
+                }
+                std.test.assert_msg(std.sys.Fs.exists(ported)?, "tests/$rel has no counterpart $ported")
+                checked += 1
+            }
+        }
+        // The walk found the Rust test files at all.
+        assert checked > 0
+    }
+}
