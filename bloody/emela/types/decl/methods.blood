@@ -1,0 +1,103 @@
+/// The functions a method call `x.f(...)` can call (`[type.rules]`): the fns of the module that
+/// defines the type of x whose first parameter has that type at its head, and the functions that
+/// take `self` of the traits that the type implements, among those visible by name. Shared by type
+/// inference (`body/methods.blood`) and completion after `.` (`[lsp.completion]`).
+namespace emela.types
+
+/// The module that defines the type whose head is `head`. The built-in types and the types of
+/// the Prelude have their functions in the core module of the same name (`List`, `String`,
+/// `Option`).
+pub fn defining_module(program: emela.resolve.hir.Program, head: emela.resolve.hir.DefId) -> Option<emela.resolve.ModuleId> {
+    let data = program.def(head)
+    if data.module is .Source(m) {
+        // The Rust code indexes `program.modules[m]`: every source module has its items.
+        let .Some(items) = program.modules.get_view(m) else {
+            assert false
+            return .None
+        }
+        if !(items.is_core && items.name.is_single(emela.resolve.PRELUDE)) {
+            return .Some(m)
+        }
+    }
+    for id in program.modules.ids() {
+        if program.modules.get_view(id) is .Some(m) && m.is_core && m.name.is_single(data.name) {
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+/// The traits looked up for a value of type `ty` in `module`: those visible by name there and,
+/// for a type parameter, the traits of its bounds and their supertraits (a bound includes its
+/// supertraits, `[trait.call]`). Whether `ty` implements them is not checked.
+pub fn candidate_traits(program: emela.resolve.hir.Program, traits: Traits, module: emela.resolve.ModuleId, ty: Ty, env: [TyParam]) -> Vec<emela.resolve.hir.DefId> {
+    // The Rust code indexes `program.modules[module]`, which panics on a module without items.
+    let .Some(items) = program.modules.get_view(module) else {
+        assert false
+        return []
+    }
+    let found = items.traits.clone()
+    if ty is .Bound(i) {
+        let stack: Vec<emela.resolve.hir.DefId> = []
+        if i.to_u64() < env.len() {
+            stack = env[i.to_u64()].traits.clone()
+        }
+        while (try stack.pop()).ok() is .Some(t) {
+            if !found.contains(t) {
+                found.push(t)
+                for s in traits.supertraits(t) {
+                    stack.push(s)
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The functions of a trait, in declaration order.
+pub fn trait_fns(program: emela.resolve.hir.Program, trait_def: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.DefId> {
+    if program.item(trait_def) is .Some(.Trait(item)) {
+        return item.fns.clone()
+    }
+    // The traits of the Prelude have no source.
+    let out: Vec<emela.resolve.hir.DefId> = []
+    for f in program.defs.ids() {
+        let d = program.def(f)
+        if d.kind == .TraitFn && d.parent == .Some(trait_def) {
+            out.push(f)
+        }
+    }
+    out
+}
+
+/// Whether the trait function `f` takes `self` as its first parameter.
+pub fn takes_self(sigs: Signatures, f: emela.resolve.hir.DefId) -> bool {
+    let .Some(sig) = sigs.get(f) else {
+        return false
+    }
+    let .Some(label) = sig.labels.get_view(0) else {
+        return false
+    }
+    label is .Some(name) && name == "self"
+}
+
+/// The type with its type arguments replaced by `Ty.Error`, which satisfies every trait.
+/// Whether a type implements a trait for a method call does not depend on its type arguments: a
+/// `List[fn() -> Int]` finds `Show.show`, and the call is E3302.
+pub fn erase_args(ty: Ty) -> Ty {
+    match ty {
+        .Named(id, args) => Ty.Named(id, error_tys(args.len()))
+        .List(_) => Ty.list(Ty.Error)
+        .Tuple(elems) => Ty.Tuple(error_tys(elems.len()))
+        _ => ty.clone()
+    }
+}
+
+/// `n` broken types (the Rust `vec![Ty::Error; n]`).
+priv fn error_tys(n: u64) -> Vec<Ty> {
+    let out: Vec<Ty> = Vec.with_capacity(n)
+    for _ in 0..n {
+        out.push(Ty.Error)
+    }
+    out
+}
