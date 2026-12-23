@@ -1,0 +1,179 @@
+namespace emela.resolve
+
+/// A file and the modules it imports.
+priv struct FileImports {
+    file: str
+    targets: Vec<str>
+}
+
+priv fn fi(file: str, targets: Vec<str>) -> FileImports {
+    FileImports { file: file.clone(), targets: targets.clone() }
+}
+
+/// The dependency order and diagnostics of a graph.
+priv struct GraphRun {
+    order: Option<Vec<str>>
+    diagnostics: Vec<str>
+}
+
+/// Builds modules and imports from `(file, [imported modules])`. Each import's range is its
+/// index in the file, in steps of 10.
+priv fn run_graph(files: Vec<FileImports>) -> GraphRun {
+    let paths: Vec<str> = []
+    for f in files {
+        paths.push("src/${f.file}")
+    }
+    let collected = provide { SourceFs.Memory(MemoryFs.new(paths)) } {
+        collect_modules("src")
+    }
+    let modules = collected.map
+    assert collected.diagnostics.is_empty()
+    let by_file: Map<str, ModuleId> = Map.new()
+    for id in modules.ids() {
+        by_file.insert(modules.file(id), id)
+    }
+    let imports: ArenaMap<ModuleId, Vec<Import>> = ArenaMap.new()
+    for f in files {
+        let .Some(id) = by_file.lookup(emela.resolve.path.join("src", f.file)) else {
+            continue
+        }
+        let list: Vec<Import> = []
+        for i in 0..f.targets.len() {
+            list.push(Import { path: ModuleName.parse(f.targets[i]), range: cst.TextRange.at((i * 10).to_u32(), 5) })
+        }
+        imports.insert(id, list)
+    }
+    let built = build_import_graph(modules, imports)
+    let order: Option<Vec<str>> = match built.graph.order() {
+        .Some(ids) => {
+            let names: Vec<str> = []
+            for id in ids {
+                names.push("${modules.name(id)}")
+            }
+            .Some(names)
+        }
+        .None => .None
+    }
+    let diagnostics: Vec<str> = []
+    for d in built.diagnostics {
+        let range = match d.range {
+            .Some(r) => "@$r"
+            .None => ""
+        }
+        diagnostics.push("${shown_path(d.file)}$range: $d")
+    }
+    GraphRun { order, diagnostics }
+}
+
+priv fn position(order: Vec<str>, name: str) -> u64 {
+    for i in 0..order.len() {
+        if order[i] == name {
+            return i
+        }
+    }
+    std.u64.MAX
+}
+
+test "topological_order" {
+    let r = run_graph([
+        fi("main.emel", ["App", "Http.Client"]),
+        fi("app.emel", ["Http.Client", "Json"]),
+        fi("http/client.emel", ["Json", "Http.Url"]),
+        fi("http/url.emel", []),
+        fi("json.emel", []),
+    ])
+    assert r.diagnostics.is_empty()
+    let order = r.order ?? []
+    let pairs: Vec<(str, str)> = [
+        ("Main", "App"),
+        ("Main", "Http.Client"),
+        ("App", "Http.Client"),
+        ("App", "Json"),
+        ("Http.Client", "Json"),
+        ("Http.Client", "Http.Url"),
+    ]
+    for (from, to) in pairs {
+        assert position(order, to) < position(order, from)
+    }
+    assert order == ["Json", "Http.Url", "Http.Client", "App", "Main"]
+}
+
+test "undefined_module" {
+    let r = run_graph([
+        fi("main.emel", ["Http.Client", "Http", "Missing"]),
+        fi("http/client.emel", ["Http.Missing"]),
+    ])
+    assert r.diagnostics == [
+        "src/http/client.emel@0..5: undefined module `Http.Missing`",
+        "src/main.emel@10..15: undefined module `Http`",
+        "src/main.emel@20..25: undefined module `Missing`",
+    ]
+    // Undefined imports are not edges, so there is still an order.
+    assert r.order == .Some(["Http.Client", "Main"])
+}
+
+test "self_import" {
+    let r = run_graph([fi("main.emel", ["Json", "Main"]), fi("json.emel", [])])
+    assert r.diagnostics == ["src/main.emel@10..15: module `Main` imports itself"]
+    assert r.order.is_none()
+}
+
+test "multiple_cycles" {
+    let r = run_graph([
+        // A → B → A
+        fi("aa.emel", ["Bb"]),
+        fi("bb.emel", ["A2a"]),
+        fi("a2a.emel", ["Bb"]),
+        // C → D → E → C, with a shortcut C → E
+        fi("cc.emel", ["Dd", "Ee"]),
+        fi("dd.emel", ["Ee"]),
+        fi("ee.emel", ["Cc"]),
+        // Depends on the cycles but is not part of them
+        fi("main.emel", ["Cc", "Bb", "Free"]),
+        fi("free.emel", []),
+    ])
+    assert r.diagnostics == [
+        "src/a2a.emel@0..5: import cycle: A2a → Bb → A2a",
+        "src/cc.emel@10..15: import cycle: Cc → Ee → Cc",
+    ]
+    assert r.order.is_none()
+}
+
+test "long_cycle_lists_all_modules" {
+    let r = run_graph([
+        fi("one.emel", ["Two"]),
+        fi("two.emel", ["Three"]),
+        fi("three.emel", ["Four"]),
+        fi("four.emel", ["One"]),
+    ])
+    // Module IDs are assigned in name order (Four, One, Three, Two).
+    assert r.diagnostics == ["src/four.emel@0..5: import cycle: Four → One → Two → Three → Four"]
+}
+
+test "deep_chain_does_not_overflow" {
+    let n: u64 = 20000
+    let names: Vec<str> = []
+    for i in 0..n {
+        let digits = "$i"
+        let padded = ""
+        for _ in digits.len()..5 {
+            padded.push("0")
+        }
+        padded.push(digits)
+        names.push("m${padded}x")
+    }
+    let files: Vec<FileImports> = []
+    for i in 0..n {
+        let targets: Vec<str> = []
+        if i + 1 < n {
+            targets.push(to_type_name(names[i + 1]) ?? "")
+        }
+        files.push(FileImports { file: "${names[i]}.emel", targets })
+    }
+    let r = run_graph(files)
+    assert r.diagnostics.is_empty()
+    let order = r.order ?? []
+    assert order.len() == n
+    assert order[0] == "M19999x"
+    assert order[order.len() - 1] == "M00000x"
+}

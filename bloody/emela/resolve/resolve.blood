@@ -1,0 +1,1472 @@
+/// The entry point of name resolution: collects declarations, resolves imports, and lowers
+/// declaration contents to HIR.
+///
+/// Three phases:
+///
+/// 1. Collect declarations: per module, register definitions in separate namespaces (types,
+///    constructors, values)
+/// 2. Imports: once every module's declarations are in, bring the listed names and modules into
+///    scope
+/// 3. Lower: turn declaration contents (types, expressions, patterns) into HIR
+///    ([[emela.resolve.resolver.Lower]])
+///
+/// Namespaces are chosen by position: left of `.` only modules and traits are looked up, in type
+/// positions only types, and for type names in expressions and patterns only constructors. So a
+/// module `Email` and a type `Email` inside it (spec 4.4) do not collide.
+///
+/// The Rust `Resolver` borrows the module map and the built-in table; this one owns copies, since
+/// a Blood struct cannot hold a borrow. The syntax trees are passed to each phase instead.
+namespace emela.resolve.resolver
+
+/// Module names live separately, in `ModuleScope.modules`.
+@derive(Copy, Eq, Hash)
+pub enum Ns {
+    /// Type names: type, enum, error, effect, handler, layer, trait.
+    Type
+    /// Type names in expressions and patterns: constructors, variants, errors, handlers with
+    /// fields.
+    Ctor
+    /// Lowercase and uppercase names: fn and const.
+    Value
+}
+
+/// The index of the namespace in the per-namespace tables.
+pub fn Ns.index(ns: Ns) -> u64 {
+    match ns {
+        .Type => 0
+        .Ctor => 1
+        .Value => 2
+    }
+}
+
+priv fn namespaces() -> Vec<Ns> {
+    [Ns.Type, Ns.Ctor, Ns.Value]
+}
+
+/// The name of the External of a module (`[effect.external]`).
+pub const EXTERNAL: str = "External"
+
+/// A module that can be written left of `.`.
+@derive(Eq)
+pub enum ModRef {
+    Source(emela.resolve.ModuleId)
+    Builtin(str)
+}
+
+@derive(Copy, Eq)
+pub struct Entry<T> {
+    pub target: T
+    /// The range of the definition's name or of the import's name.
+    pub range: Option<cst.TextRange>
+    /// Brought in by an import; not visible to other modules.
+    pub imported: bool
+}
+
+pub struct ModuleScope {
+    /// One table per namespace ([[emela.resolve.resolver.Ns.index]]).
+    names: Vec<fxmap.FxMap<str, Entry<emela.resolve.hir.DefId>>>
+    pub modules: fxmap.FxMap<str, Entry<ModRef>>
+    /// The variants the module defines, by name, of every enum. The constructor namespace keeps
+    /// one of them per name; two enums of one module MAY have variants with the same name
+    /// (`[module.resolution]`), and this tells where the unqualified name and `M.V` are
+    /// ambiguous (E2114).
+    variants: fxmap.FxMap<str, Vec<emela.resolve.hir.DefId>>
+}
+
+priv fn ModuleScope.new() -> ModuleScope {
+    ModuleScope {
+        names: [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
+        modules: fxmap.FxMap.new()
+        variants: fxmap.FxMap.new()
+    }
+}
+
+/// The definition or import `name` in the namespace `ns`.
+pub fn ModuleScope.get(s: ModuleScope, ns: Ns, name: str) -> Option<Entry<emela.resolve.hir.DefId>> {
+    s.names[ns.index()].get(name)
+}
+
+/// The names in the namespace `ns`, in the order Rust's hash map gives them.
+pub fn ModuleScope.names(s: ModuleScope, ns: Ns) -> Vec<str> {
+    s.names[ns.index()].keys()
+}
+
+/// A declaration handed to the lowering phase.
+pub struct Pending {
+    pub module: emela.resolve.ModuleId
+    pub def: emela.resolve.hir.DefId
+    pub item: emela.syntax.ast.Item
+    /// Variants, effect operations and trait functions, in declaration order.
+    pub children: Vec<emela.resolve.hir.DefId>
+    /// The constructor of a type or handler.
+    pub ctor: Option<emela.resolve.hir.DefId>
+}
+
+/// What the name left of `.` resolves to.
+@derive(Eq)
+pub enum DotLeft {
+    Module(ModRef)
+    Trait(emela.resolve.hir.DefId)
+    /// An effect, whose handler members are named after `.` (`Files.Open`, `[effect.with]`), and
+    /// where its name is written.
+    Effect(emela.resolve.hir.DefId, cst.TextRange)
+    /// A module and an effect of the same name (`State`). A handler member of the effect is
+    /// named if it has one of that name; otherwise the module's definition.
+    ModuleOrEffect(ModRef, emela.resolve.hir.DefId, cst.TextRange)
+    /// An enum, whose variants are named after `.` (`Kind.Whitespace`, `[data.enum]`), and where
+    /// its name is written. It is looked up only when no module of that name is in scope.
+    Enum(emela.resolve.hir.DefId, cst.TextRange)
+}
+
+pub struct Resolver {
+    modules: emela.resolve.ModuleMap
+    builtins: emela.resolve.BuiltinTable
+    builtin_modules: Vec<str>
+    builtin_defs: Map<(str, str), emela.resolve.hir.DefId>
+    pub program: emela.resolve.hir.Program
+    /// Per module, by its index.
+    scopes: Vec<ModuleScope>
+    /// One table per namespace.
+    prelude: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>>
+    /// Trait functions and effect operations, looked up by name.
+    members: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>
+    /// Effects declared as labels (`effect AuditLog of Console`, issue #255).
+    labels: Set<emela.resolve.hir.DefId>
+    /// The inner handlers of each handler, with their constructors, in declaration order
+    /// (`[effect.handler]`).
+    inner_handlers: Map<emela.resolve.hir.DefId, Vec<(emela.resolve.hir.DefId, Option<emela.resolve.hir.DefId>)>>
+    /// The variants of each enum, in declaration order: the scope of the enum (`[data.enum]`).
+    variants: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>
+    pub diagnostics: Vec<emela.resolve.Diagnostic>
+}
+
+
+priv fn is_label_effect(t: cst.Tree, item: emela.syntax.ast.Item) -> bool {
+    match item {
+        .Effect(e) => e.label(t).is_some()
+        _ => false
+    }
+}
+
+/// Resolves the parsed `files` of `modules`. Modules missing from `files` (files that could not
+/// be read) are treated as empty.
+///
+/// Diagnostics are ordered by module, and by position within a module.
+pub fn resolve(modules: emela.resolve.ModuleMap, files: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>, builtins: emela.resolve.BuiltinTable) -> emela.resolve.Resolved {
+    let r = Resolver.new(modules, builtins)
+    let pending: Vec<Pending> = []
+    for module in modules.ids() {
+        r.add_module(module)
+        if files.get_view(module) is .Some(file) {
+            for p in r.collect(module, file.tree) {
+                pending.push(p.clone())
+            }
+        }
+    }
+    r.declare_externals()
+    r.use_core_prelude()
+    for module in modules.ids() {
+        if files.get_view(module) is .Some(file) {
+            r.imports(module, file.tree)
+        }
+        if !modules.is_core(module) {
+            r.warn_prelude_shadowing(module)
+        }
+    }
+    for module in modules.ids() {
+        r.record_visible_traits(module)
+    }
+    // Labels first: `L.Open` names a handler member of the base of the label L
+    // (`[effect.label]`), which is known once the label is lowered. A label has no body, so this
+    // allocates no expressions or locals before the other items.
+    let ordered: Vec<Pending> = []
+    let others: Vec<Pending> = []
+    for p in move pending {
+        let label = match files.get_view(p.module) {
+            .Some(file) => is_label_effect(file.tree, p.item)
+            .None => false
+        }
+        if label {
+            ordered.push(p)
+        } else {
+            others.push(p)
+        }
+    }
+    for p in move others {
+        ordered.push(p)
+    }
+    let lw = Lower.new(move r)
+    for p in move ordered {
+        if files.get_view(p.module) is .Some(file) {
+            lw.lower_item(file.tree, p)
+        }
+    }
+    r = lw.finish()
+    r.check_fn_field_names()
+    // Reorder by module, and by position within a file; ties keep discovery order.
+    let order: Map<str, u64> = Map.new()
+    let i: u64 = 0
+    for id in modules.ids() {
+        // A later module with the same file wins, as when Rust collects the pairs into a map.
+        order.insert(modules.file(id), i)
+        i += 1
+    }
+    let diagnostics = move r.diagnostics
+    diagnostics.sort_by { a, b => compare_keys(diagnostic_key(order, a), diagnostic_key(order, b)) }
+    emela.resolve.Resolved { program: move r.program, diagnostics }
+}
+
+/// The module's place, then the range (no range first, as Rust orders `Option`).
+priv fn diagnostic_key(order: Map<str, u64>, d: emela.resolve.Diagnostic) -> (u64, u64, u64, u64) {
+    let file = order.lookup(d.file) ?? std.u64.MAX
+    match d.range {
+        .Some(r) => (file, 1, r.start.to_u64(), r.end.to_u64())
+        .None => (file, 0, 0, 0)
+    }
+}
+
+priv fn compare_keys(a: (u64, u64, u64, u64), b: (u64, u64, u64, u64)) -> Ordering {
+    if a.0 != b.0 {
+        return a.0.cmp(b.0)
+    }
+    if a.1 != b.1 {
+        return a.1.cmp(b.1)
+    }
+    if a.2 != b.2 {
+        return a.2.cmp(b.2)
+    }
+    a.3.cmp(b.3)
+}
+
+/// For the import graph.
+pub fn imports(file: emela.syntax.Parse) -> Vec<emela.resolve.Import> {
+    let t = file.tree
+    let out: Vec<emela.resolve.Import> = []
+    for import in file.source_file().imports(t) {
+        let .Some(path) = import.path(t) else {
+            continue
+        }
+        let segments: Vec<str> = []
+        for s in path.segments(t) {
+            segments.push(s.text(t).to_owned())
+        }
+        if segments.is_empty() {
+            continue
+        }
+        out.push(emela.resolve.Import { path: emela.resolve.ModuleName.new(segments), range: path.syntax.text_range(t) })
+    }
+    out
+}
+
+/// The text and range of a token.
+pub fn token_name(t: cst.Tree, token: emela.syntax.SyntaxToken) -> (str, cst.TextRange) {
+    (token.text(t).to_owned(), token.text_range(t))
+}
+
+/// The first child token of `node` of `kind`.
+pub fn child_token(t: cst.Tree, node: emela.syntax.SyntaxNode, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
+    emela.syntax.ast.token(node, t, kind)
+}
+
+/// The annotations among the children of `node` (the Rust `children().filter_map(Annotation::cast)`).
+pub fn child_annotations(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Vec<emela.syntax.ast.Annotation> {
+    let out: Vec<emela.syntax.ast.Annotation> = []
+    for c in node.children(t) {
+        if c.kind(t) == .Annotation {
+            out.push(emela.syntax.ast.Annotation { syntax: c })
+        }
+    }
+    out
+}
+
+/// Whether one of the annotations among the children of `node` is `@name`.
+pub fn has_child_annotation(t: cst.Tree, node: emela.syntax.SyntaxNode, name: str) -> bool {
+    for a in child_annotations(t, node) {
+        if a.name(t) is .Some(n) && n.text(t) == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Resolver.new(modules: emela.resolve.ModuleMap, builtins: emela.resolve.BuiltinTable) -> Resolver {
+    let program = emela.resolve.hir.Program.new()
+    emela.resolve.build_prelude(mut program)
+    let prelude: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>> = [fxmap.FxMap.new(), fxmap.FxMap.new(), fxmap.FxMap.new()]
+    for def in program.prelude.defs {
+        let data = program.defs.at_view(def)
+        let ns: Ns = match data.kind {
+            .Ctor => .Ctor
+            .Fn => .Value
+            _ => .Type
+        }
+        let _ = prelude[ns.index()].insert(data.name.clone(), def)
+    }
+    let members: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>> = Map.new()
+    let variants: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>> = Map.new()
+    for def in program.defs.ids() {
+        let data = program.defs.at_view(def)
+        let .Some(parent) = data.parent else {
+            continue
+        }
+        if data.kind == .TraitFn {
+            let list = members.lookup(parent) ?? []
+            list.push(def)
+            members.insert(parent, list)
+        } else if data.kind == .Ctor && program.defs.at_view(parent).kind == .Enum {
+            let list = variants.lookup(parent) ?? []
+            list.push(def)
+            variants.insert(parent, list)
+        }
+    }
+    Resolver {
+        modules: modules.clone()
+        builtins: builtins.clone()
+        builtin_modules: builtins.modules()
+        builtin_defs: Map.new()
+        program
+        scopes: []
+        prelude
+        members
+        labels: Set.new()
+        inner_handlers: Map.new()
+        variants
+        diagnostics: []
+    }
+}
+
+/// The number of diagnostics reported so far, for [[emela.resolve.resolver.Resolver.diagnostics_since]].
+pub fn Resolver.diagnostic_count(r: Resolver) -> u64 {
+    r.diagnostics.len()
+}
+
+pub fn Resolver.error(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, move kind: emela.resolve.DiagnosticKind) {
+    r.diagnostics.push(emela.resolve.Diagnostic { file: r.modules.file(module), range: .Some(range), kind })
+}
+
+/// Records into the program's `refs`.
+pub fn Resolver.refer(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, target: emela.resolve.hir.RefTarget) {
+    r.program.refs.push(emela.resolve.hir.NameRef { span: emela.resolve.hir.Span { module, range }, target })
+}
+
+pub fn Resolver.alloc_def(mut r: Resolver, module: emela.resolve.ModuleId, name: str, range: cst.TextRange, kind: emela.resolve.hir.DefKind, parent: Option<emela.resolve.hir.DefId>) -> emela.resolve.hir.DefId {
+    let is_pub = false
+    let is_opaque = false
+    if parent is .Some(p) && kind == .Ctor {
+        is_pub = r.program.defs.at_view(p).is_pub
+        is_opaque = r.program.defs.at_view(p).is_opaque
+    }
+    r.program.defs.alloc(emela.resolve.hir.DefData {
+        name: name.clone()
+        kind
+        module: .Source(module)
+        parent
+        span: .Some(emela.resolve.hir.Span { module, range })
+        is_pub
+        is_opaque
+    })
+}
+
+/// Reports an fn of the module of a type, whose first parameter has that type at its head and
+/// whose name is a field of that type (E3109, `[data.type]`). Types with fields are types,
+/// errors and handlers with fields. Runs after every item is lowered, since it reads the
+/// resolved type of the first parameter.
+priv fn Resolver.check_fn_field_names(mut r: Resolver) {
+    let found: Vec<(emela.resolve.ModuleId, cst.TextRange, emela.resolve.DiagnosticKind)> = []
+    for def in r.program.items.ids() {
+        let .Some(item) = r.program.items.get_view(def) else {
+            continue
+        }
+        let .Fn(f) = item else {
+            continue
+        }
+        let data = r.program.defs.at_view(def)
+        let .Source(module) = data.module else {
+            continue
+        }
+        let .Some(span) = data.span else {
+            continue
+        }
+        if f.sig.params.is_empty() {
+            continue
+        }
+        let .Some(ty) = f.sig.params[0].ty else {
+            continue
+        }
+        let .Path { res, .. } = r.program.types.at_view(ty).kind else {
+            continue
+        }
+        let .Def(ty_def) = res else {
+            continue
+        }
+        if r.program.defs.at_view(ty_def).module != data.module {
+            continue
+        }
+        let fields: emela.resolve.hir.Fields = match r.program.items.get_view(ty_def) {
+            .Some(.Type(t)) => t.fields.clone()
+            .Some(.Error(e)) => e.fields.clone()
+            .Some(.Handler(h)) => {
+                let .Some(c) = h.ctor else {
+                    continue
+                }
+                match r.program.items.get_view(c) {
+                    .Some(.Ctor(ctor)) => ctor.fields.clone()
+                    _ => continue
+                }
+            }
+            _ => continue
+        }
+        let .Named(named) = fields else {
+            continue
+        }
+        for field in named {
+            if field.name == data.name {
+                found.push((module, span.range, .FnNamedLikeField { name: data.name.clone(), ty: r.program.defs.at_view(ty_def).name.clone() }))
+                break
+            }
+        }
+    }
+    for (module, range, kind) in move found {
+        r.error(module, range, kind)
+    }
+}
+
+/// Gives `module` an empty scope and an empty list of items, before its declarations are
+/// collected.
+priv fn Resolver.add_module(mut r: Resolver, module: emela.resolve.ModuleId) {
+    while r.scopes.len() <= module.index() {
+        r.scopes.push(ModuleScope.new())
+    }
+    let core = r.modules.is_core(module)
+    r.program.modules.insert(module, emela.resolve.hir.ModuleItems {
+        name: r.modules.name(module)
+        items: []
+        is_core: core
+        traits: []
+        option_error_operators: core || r.modules.has_feature(module, emela.resolve.OPTION_ERROR_OPERATORS)
+        unsigned_int: core || r.modules.has_feature(module, emela.resolve.UNSIGNED_INT)
+    })
+}
+
+/// Records the traits visible in `module` into its `ModuleItems.traits`, once its imports are
+/// resolved.
+priv fn Resolver.record_visible_traits(mut r: Resolver, module: emela.resolve.ModuleId) {
+    let traits = r.visible_traits(module)
+    let .Some(items) = r.program.modules.get(module) else {
+        return
+    }
+    r.program.modules.insert(module, emela.resolve.hir.ModuleItems { traits, ..items })
+}
+
+/// If the namespace already has the name, reports a duplicate and keeps the earlier one.
+priv fn Resolver.insert(mut r: Resolver, module: emela.resolve.ModuleId, ns: Ns, name: str, move entry: Entry<emela.resolve.hir.DefId>) {
+    match r.scopes[module.index()].names[ns.index()].get(name) {
+        .Some(first) => {
+            // Re-importing the same definition through another import is not a duplicate.
+            if first.target == entry.target {
+                return
+            }
+            if entry.range is .Some(range) {
+                r.error(module, range, .Duplicate { name: name.clone(), first: first.range })
+            }
+        }
+        .None => {
+            let _ = r.scopes[module.index()].names[ns.index()].insert(name.clone(), entry)
+        }
+    }
+}
+
+/// The variant `def` of `owner`, named `name`, into the constructor namespace. It does not
+/// collide with a variant of another enum of the module (`[module.resolution]`): the
+/// namespace keeps the first, and `ModuleScope.variants` keeps both. A variant of the same
+/// enum or any other constructor of that name is a duplicate (E2103).
+priv fn Resolver.insert_variant(mut r: Resolver, module: emela.resolve.ModuleId, owner: emela.resolve.hir.DefId, name: str, def: emela.resolve.hir.DefId, range: cst.TextRange) {
+    let other_enum = match r.scopes[module.index()].get(.Ctor, name) {
+        .Some(first) => {
+            !first.imported && match r.enum_of_variant(first.target) {
+                .Some(parent) => parent != owner
+                .None => false
+            }
+        }
+        .None => false
+    }
+    let same_enum = false
+    if r.scopes[module.index()].variants.get(name) is .Some(defs) {
+        for d in defs {
+            if r.program.defs.at_view(d).parent == .Some(owner) {
+                same_enum = true
+            }
+        }
+    }
+    if !same_enum {
+        r.scopes[module.index()].variants.upsert(name.clone(), [], { mut v => v.push(def) })
+    }
+    if other_enum {
+        return
+    }
+    r.insert(module, .Ctor, name, Entry { target: def, range: .Some(range), imported: false })
+}
+
+/// The enum whose variant `def` is.
+pub fn Resolver.enum_of_variant(r: Resolver, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    let data = r.program.defs.at_view(def)
+    if data.kind != .Ctor {
+        return .None
+    }
+    let .Some(parent) = data.parent else {
+        return .None
+    }
+    if r.program.defs.at_view(parent).kind == .Enum { .Some(parent) } else { .None }
+}
+
+/// The variants named `name` of the enums of `target` that are visible in `from`: every one
+/// in `target` itself, and the pub ones elsewhere (`[module.resolution]`). Two or more make
+/// the unqualified name and `M.V` ambiguous (E2114).
+pub fn Resolver.visible_variants(r: Resolver, target: emela.resolve.ModuleId, from: emela.resolve.ModuleId, name: str) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    if r.scopes[target.index()].variants.get(name) is .Some(defs) {
+        for d in defs {
+            if (target == from || r.program.defs.at_view(d).is_pub) && !r.hidden_experimental(from, d) {
+                out.push(d)
+            }
+        }
+    }
+    out
+}
+
+/// The variant `name` of the enum `owner` (`E.V`, `[data.enum]`).
+pub fn Resolver.variant(r: Resolver, owner: emela.resolve.hir.DefId, name: str) -> Option<emela.resolve.hir.DefId> {
+    let .Some(list) = r.variants.get_view(owner) else {
+        return .None
+    }
+    for i in 0..list.len() {
+        if r.program.defs.at_view(list[i]).name == name {
+            return .Some(list[i])
+        }
+    }
+    .None
+}
+
+/// The names of the variants of the enum `owner`, for a suggestion.
+pub fn Resolver.variant_names(r: Resolver, owner: emela.resolve.hir.DefId) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.variants.get_view(owner) is .Some(list) {
+        for i in 0..list.len() {
+            out.push(r.program.defs.at_view(list[i]).name.clone())
+        }
+    }
+    out
+}
+
+/// What `collect` reads from an item: its kind, name token, `pub` and `opaque`.
+@derive(Copy)
+priv struct ItemHead {
+    kind: emela.resolve.hir.DefKind
+    name: Option<emela.syntax.SyntaxToken>
+    is_pub: bool
+    is_opaque: bool
+}
+
+priv fn item_head(t: cst.Tree, item: emela.syntax.ast.Item) -> Option<ItemHead> {
+    match item {
+        .Import(_) => .None
+        .Fn(it) => .Some(ItemHead { kind: .Fn, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
+        .Type(it) => .Some(ItemHead { kind: .Type, name: it.name(t), is_pub: it.is_pub(t), is_opaque: it.is_opaque(t) })
+        .Enum(it) => .Some(ItemHead { kind: .Enum, name: it.name(t), is_pub: it.is_pub(t), is_opaque: it.is_opaque(t) })
+        .Error(it) => .Some(ItemHead { kind: .Error, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
+        .Const(it) => .Some(ItemHead { kind: .Const, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
+        .Effect(it) => .Some(ItemHead { kind: .Effect, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
+        .Handler(it) => .Some(ItemHead { kind: .Handler, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
+        .Layer(it) => .Some(ItemHead { kind: .Layer, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
+        .Trait(it) => .Some(ItemHead { kind: .Trait, name: it.name(t), is_pub: it.is_pub(t), is_opaque: false })
+        .Impl(_) => .Some(ItemHead { kind: .Impl, name: .None, is_pub: false, is_opaque: false })
+    }
+}
+
+priv fn Resolver.collect(mut r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree) -> Vec<Pending> {
+    let pending: Vec<Pending> = []
+    let impl_count: u64 = 0
+    let file = emela.syntax.ast.SourceFile { syntax: emela.syntax.SyntaxNode { raw: t.root() } }
+    for item in file.items(t) {
+        let syntax = item.syntax()
+        let .Some(head) = item_head(t, item) else {
+            continue
+        }
+        let kind = head.kind
+        if !(item is .Fn(_)) {
+            // A built-in effect (`TaskGroup`, `[task.group]`) and a built-in type (`Bytes`,
+            // `[api.std.bytes]`) are marked with `@intrinsic`.
+            // A built-in handler (`Deferred`, `[kw.annotation]`) has no body.
+            let allowed = match item {
+                .Effect(_) => true
+                .Type(it) => it.field_list(t).is_none()
+                .Handler(it) => it.declares_only(t)
+                _ => false
+            }
+            r.check_intrinsic(module, t, syntax, allowed)
+        }
+        let name: str = ""
+        let range = syntax.text_range(t)
+        match head.name {
+            .Some(token) => {
+                name = token.text(t).to_owned()
+                range = token.text_range(t)
+            }
+            .None => {
+                if kind == .Impl {
+                    impl_count += 1
+                    name = "impl#$impl_count"
+                } else {
+                    // A declaration whose name could not be read already has a syntax diagnostic.
+                    continue
+                }
+            }
+        }
+        let def = r.alloc_def(module, name, range, kind, .None)
+        r.set_def_flags(def, head.is_pub, head.is_opaque)
+        r.push_module_item(module, def)
+        let entry = Entry { target: def, range: .Some(range), imported: false }
+        match kind {
+            .Fn | .Const => r.insert(module, .Value, name, entry)
+            .Error => {
+                r.insert(module, .Type, name, entry)
+                r.insert(module, .Ctor, name, entry)
+            }
+            .Impl => {}
+            .Handler => {
+                match r.twin_of(module, t, item, name) {
+                    .Some(effect) => r.program.twin_handlers.insert(effect, def)
+                    .None => r.insert(module, .Type, name, entry)
+                }
+            }
+            _ => r.insert(module, .Type, name, entry)
+        }
+
+        let children: Vec<emela.resolve.hir.DefId> = []
+        let ctor: Option<emela.resolve.hir.DefId> = .None
+        match item {
+            .Type(it) => {
+                if it.field_list(t).is_some() {
+                    ctor = .Some(r.define_ctor(module, def, name, range))
+                }
+            }
+            // A handler without fields still needs a constructor for its value if it has
+            // `init` (spec 8.4).
+            // A built-in handler has none: its value is made by the runtime.
+            .Handler(it) => {
+                if !it.declares_only(t) && (it.field_list(t).is_some() || it.init(t).is_some()) {
+                    ctor = .Some(r.define_ctor(module, def, name, range))
+                }
+            }
+            .Enum(it) => {
+                for variant in it.variants(t) {
+                    let .Some(token) = variant.name(t) else {
+                        continue
+                    }
+                    let (vname, vrange) = token_name(t, token)
+                    let v = r.alloc_def(module, vname, vrange, .Ctor, .Some(def))
+                    r.insert_variant(module, def, vname, v, vrange)
+                    children.push(v)
+                }
+                r.variants.insert(def, children.clone())
+            }
+            .Effect(it) => {
+                if it.label(t).is_some() {
+                    r.labels.insert(def)
+                }
+                let op_names: Vec<emela.syntax.SyntaxToken> = []
+                for op in it.ops(t) {
+                    if op.name(t) is .Some(n) {
+                        op_names.push(n)
+                    }
+                }
+                children = r.define_members(module, def, .Op, t, op_names)
+                // Handler members are type names, so they cannot clash with operations.
+                let member_names: Vec<emela.syntax.SyntaxToken> = []
+                for m in it.members(t) {
+                    if m.name(t) is .Some(n) {
+                        member_names.push(n)
+                    }
+                }
+                for d in r.define_members(module, def, .Member, t, member_names) {
+                    children.push(d)
+                }
+            }
+            .Trait(it) => {
+                let fn_names: Vec<emela.syntax.SyntaxToken> = []
+                for f in it.fns(t) {
+                    if f.name(t) is .Some(n) {
+                        fn_names.push(n)
+                    }
+                }
+                children = r.define_members(module, def, .TraitFn, t, fn_names)
+            }
+            _ => {}
+        }
+        if item is .Handler(it) {
+            r.collect_inner_handlers(module, def, t, it)
+        }
+        if kind is .Effect | .Trait {
+            r.members.insert(def, children.clone())
+        }
+        pending.push(Pending { module, def, item, children, ctor })
+    }
+    pending
+}
+
+priv fn Resolver.set_def_flags(mut r: Resolver, def: emela.resolve.hir.DefId, is_pub: bool, is_opaque: bool) {
+    let data = r.program.defs.at_view(def).to_owned()
+    r.program.defs.set_at(def, emela.resolve.hir.DefData { is_pub, is_opaque, ..data })
+}
+
+priv fn Resolver.push_module_item(mut r: Resolver, module: emela.resolve.ModuleId, def: emela.resolve.hir.DefId) {
+    let .Some(items) = r.program.modules.get(module) else {
+        return
+    }
+    let list = items.items.clone()
+    list.push(def)
+    r.program.modules.insert(module, emela.resolve.hir.ModuleItems { items: list, ..items })
+}
+
+/// The effect that `item`, a handler named `name`, may share its name with: one declared
+/// earlier in the same module, when `item` is a built-in handler of the bundled sources
+/// (`@intrinsic`, without a body) that implements only that effect (`[module.resolution]`).
+/// Any other handler with the name of an effect is a duplicate (E2103).
+priv fn Resolver.twin_of(r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree, item: emela.syntax.ast.Item, name: str) -> Option<emela.resolve.hir.DefId> {
+    let .Handler(h) = item else {
+        return .None
+    }
+    let intrinsic = has_child_annotation(t, h.syntax, "intrinsic")
+    if !intrinsic || !h.declares_only(t) || !r.modules.is_core(module) {
+        return .None
+    }
+    let effects = h.effects(t)
+    if effects.len() != 1 {
+        return .None
+    }
+    let .Some(path) = effects[0].path(t) else {
+        return .None
+    }
+    let segments = path.segments(t)
+    if segments.len() != 1 || segments[0].text(t) != name {
+        return .None
+    }
+    let .Some(entry) = r.scopes[module.index()].get(.Type, name) else {
+        return .None
+    }
+    if !entry.imported && r.program.defs.at_view(entry.target).kind == .Effect {
+        .Some(entry.target)
+    } else {
+        .None
+    }
+}
+
+/// `@intrinsic` is allowed only on fns without a body, on effects (built-in effects such
+/// as `TaskGroup`, spec 8.1) and on types without fields (built-in types such as `Bytes`,
+/// `[kw.annotation]`) in the bundled core sources. `allowed` tells whether `node` is one of
+/// those. Fns in traits, impls and handlers are checked too (never allowed), although the
+/// parser does not put annotations inside those bodies yet.
+pub fn Resolver.check_intrinsic(mut r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree, node: emela.syntax.SyntaxNode, allowed: bool) {
+    for a in child_annotations(t, node) {
+        if a.name(t) is .Some(n) && n.text(t) == "intrinsic" {
+            let range = a.syntax.text_range(t)
+            if !allowed {
+                r.error(module, range, .MisplacedIntrinsic)
+            } else if !r.modules.is_core(module) {
+                r.error(module, range, .IntrinsicOutsideCore)
+            }
+            return
+        }
+    }
+}
+
+/// The inner handlers of a handler (`[effect.handler]`), recursively. They are not put in any
+/// scope: an inner handler cannot be referred to by name, and its init constructs its value
+/// with `Self`.
+priv fn Resolver.collect_inner_handlers(mut r: Resolver, module: emela.resolve.ModuleId, outer: emela.resolve.hir.DefId, t: cst.Tree, h: emela.syntax.ast.HandlerDecl) {
+    let inner: Vec<(emela.resolve.hir.DefId, Option<emela.resolve.hir.DefId>)> = []
+    for it in h.inner_handlers(t) {
+        let .Some(token) = it.name(t) else {
+            continue
+        }
+        let (name, range) = token_name(t, token)
+        let def = r.alloc_def(module, name, range, .Handler, .Some(outer))
+        let ctor: Option<emela.resolve.hir.DefId> = if it.field_list(t).is_some() || it.init(t).is_some() {
+            .Some(r.alloc_def(module, name, range, .Ctor, .Some(def)))
+        } else {
+            .None
+        }
+        r.collect_inner_handlers(module, def, t, it)
+        inner.push((def, ctor))
+    }
+    if !inner.is_empty() {
+        r.inner_handlers.insert(outer, inner)
+    }
+}
+
+/// The same-named constructor of a type or handler.
+priv fn Resolver.define_ctor(mut r: Resolver, module: emela.resolve.ModuleId, owner: emela.resolve.hir.DefId, name: str, range: cst.TextRange) -> emela.resolve.hir.DefId {
+    let ctor = r.alloc_def(module, name, range, .Ctor, .Some(owner))
+    r.insert(module, .Ctor, name, Entry { target: ctor, range: .Some(range), imported: false })
+    ctor
+}
+
+/// Effect operations and trait functions. Names may not repeat within a declaration.
+priv fn Resolver.define_members(mut r: Resolver, module: emela.resolve.ModuleId, parent: emela.resolve.hir.DefId, kind: emela.resolve.hir.DefKind, t: cst.Tree, names: Vec<emela.syntax.SyntaxToken>) -> Vec<emela.resolve.hir.DefId> {
+    let seen: Map<str, cst.TextRange> = Map.new()
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    for token in names {
+        let (name, range) = token_name(t, token)
+        if seen.lookup(name) is .Some(first) {
+            r.error(module, range, .Duplicate { name, first: .Some(first) })
+            continue
+        }
+        seen.insert(name.clone(), range)
+        defs.push(r.alloc_def(module, name, range, kind, .Some(parent)))
+    }
+    defs
+}
+
+priv fn Resolver.imports(mut r: Resolver, module: emela.resolve.ModuleId, t: cst.Tree) {
+    let file = emela.syntax.ast.SourceFile { syntax: emela.syntax.SyntaxNode { raw: t.root() } }
+    for import in file.imports(t) {
+        let .Some(path) = import.path(t) else {
+            continue
+        }
+        let segments = path.segments(t)
+        if segments.is_empty() {
+            continue
+        }
+        let texts: Vec<str> = []
+        for s in segments {
+            texts.push(s.text(t).to_owned())
+        }
+        let name = emela.resolve.ModuleName.new(texts.clone())
+        // The import graph has already reported undefined modules.
+        let .Some(target) = r.modules.lookup_from(module, name) else {
+            continue
+        }
+        if texts.len() == 1 && r.modules.is_core(target) && r.hidden_core_module(module, texts[0]) {
+            r.error(module, path.syntax.text_range(t), .UndefinedModule { name })
+            continue
+        }
+        // Each path prefix points to the module of that name (the `Http` of
+        // `import Http.Client`).
+        for i in 0..segments.len() {
+            let prefix: Vec<str> = []
+            for j in 0..=i {
+                prefix.push(texts[j].clone())
+            }
+            if r.modules.lookup_from(module, emela.resolve.ModuleName.new(prefix)) is .Some(m) {
+                r.refer(module, segments[i].text_range(t), .Module(m))
+            }
+        }
+        let (alias, alias_range) = token_name(t, segments[segments.len() - 1])
+        match r.scopes[module.index()].modules.get(alias) {
+            .Some(first) => {
+                if first.target != ModRef.Source(target) {
+                    r.error(module, alias_range, .Duplicate { name: alias, first: first.range })
+                }
+            }
+            .None => {
+                let _ = r.scopes[module.index()].modules.insert(alias, Entry { target: ModRef.Source(target), range: .Some(alias_range), imported: true })
+            }
+        }
+        for token in import.names(t) {
+            r.import_name(module, target, name, t, token)
+        }
+    }
+}
+
+/// The `x` of `import A.B.{x}`. Brings in the pub definitions from every namespace.
+priv fn Resolver.import_name(mut r: Resolver, module: emela.resolve.ModuleId, target: emela.resolve.ModuleId, target_name: emela.resolve.ModuleName, t: cst.Tree, token: emela.syntax.SyntaxToken) {
+    let (name, range) = token_name(t, token)
+    let found: Vec<(Ns, emela.resolve.hir.DefId)> = []
+    for ns in namespaces() {
+        if r.scopes[target.index()].get(ns, name) is .Some(entry) {
+            if !entry.imported && !r.hidden_experimental(module, entry.target) {
+                found.push((ns, entry.target))
+            }
+        }
+    }
+    // The variants of that name visible here stand for the constructor: one is imported,
+    // and two or more are two definitions with the same name (E2103, `[module.resolution]`).
+    let variants = r.visible_variants(target, module, name)
+    if !variants.is_empty() {
+        if variants.len() > 1 {
+            r.error(module, range, .Duplicate { name: name.clone(), first: .None })
+        }
+        let only = variants[0]
+        for i in 0..found.len() {
+            if found[i].0 == Ns.Ctor {
+                found[i] = (Ns.Ctor, only)
+            }
+        }
+    }
+    if found.is_empty() {
+        let suggestion = emela.resolve.best_match(name, r.exported_names(target))
+        r.error(module, range, .UndefinedMember { name, owner: "$target_name", owner_kind: "module", suggestion })
+        return
+    }
+    let public: Vec<(Ns, emela.resolve.hir.DefId)> = []
+    for (ns, def) in found {
+        if r.program.defs.at_view(def).is_pub {
+            public.push((ns, def))
+        }
+    }
+    if public.is_empty() {
+        r.error(module, range, .Private { name, module: target_name.clone() })
+        return
+    }
+    for (ns, def) in public {
+        r.refer(module, range, .Def(def))
+        r.insert(module, ns, name, Entry { target: def, range: .Some(range), imported: true })
+    }
+}
+
+priv fn Resolver.exported_names(r: Resolver, module: emela.resolve.ModuleId) -> Vec<str> {
+    let out: Vec<str> = []
+    for ns in namespaces() {
+        for (n, e) in r.scopes[module.index()].names[ns.index()].entries() {
+            if !e.imported {
+                out.push(n.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Declares the External of every module (`[effect.external]`). It is not put in the scope of
+/// the module: `lookup` and `module_member` find it under the name `External` when the module
+/// has no definition or import of that name.
+priv fn Resolver.declare_externals(mut r: Resolver) {
+    for module in r.modules.ids() {
+        let def = r.program.defs.alloc(emela.resolve.hir.DefData {
+            name: EXTERNAL
+            kind: .Effect
+            module: .Source(module)
+            parent: .None
+            span: .None
+            is_pub: true
+            is_opaque: false
+        })
+        r.program.items.insert(def, .Effect(emela.resolve.hir.EffectItem { type_params: [], ops: [], members: [], is_intrinsic: false, label: .None }))
+        r.program.externals.insert(module, def)
+    }
+}
+
+/// Warns if module definitions or imports hide Prelude names. `External` is treated as a
+/// name of the Prelude (`[effect.external]`).
+priv fn Resolver.warn_prelude_shadowing(mut r: Resolver, module: emela.resolve.ModuleId) {
+    let shadowing: Vec<(cst.TextRange, str)> = []
+    for ns in namespaces() {
+        for (name, entry) in r.scopes[module.index()].names[ns.index()].entries() {
+            let shadows = match r.prelude[ns.index()].get(name) {
+                .Some(def) => !r.hidden_experimental(module, def)
+                .None => false
+            }
+            if shadows || name == EXTERNAL {
+                if entry.range is .Some(range) {
+                    shadowing.push((range, name.clone()))
+                }
+            }
+        }
+    }
+    // Every variant of that name, not only the one the constructor namespace keeps.
+    for (name, variants) in r.scopes[module.index()].variants.entries() {
+        let shadows = match r.prelude[Ns.Ctor.index()].get(name) {
+            .Some(def) => !r.hidden_experimental(module, def)
+            .None => false
+        }
+        if shadows {
+            for v in variants {
+                if r.program.defs.at_view(v).span is .Some(span) {
+                    shadowing.push((span.range, name.clone()))
+                }
+            }
+        }
+    }
+    // A definition hiding both a type and a constructor (type, error) is reported once.
+    shadowing.sort_by { a, b => compare_ranges(a.0, b.0) }
+    let unique: Vec<(cst.TextRange, str)> = []
+    for s in move shadowing {
+        if unique.is_empty() || unique[unique.len() - 1] != s {
+            unique.push(s)
+        }
+    }
+    for (range, name) in move unique {
+        r.error(module, range, .ShadowsPrelude { name })
+    }
+}
+
+/// Orders ranges by start, then end.
+priv fn compare_ranges(a: cst.TextRange, b: cst.TextRange) -> Ordering {
+    if a.start != b.start {
+        return a.start.cmp(b.start)
+    }
+    a.end.cmp(b.end)
+}
+
+/// Looks in the module's namespaces and the Prelude. Locals and type parameters are checked
+/// first by the caller.
+/// `External` names the External of the module when the module has no definition or import
+/// of that name (`[effect.external]`).
+pub fn Resolver.lookup(r: Resolver, module: emela.resolve.ModuleId, ns: Ns, name: str) -> Option<emela.resolve.hir.DefId> {
+    if r.scopes[module.index()].get(ns, name) is .Some(e) {
+        return .Some(e.target)
+    }
+    if r.external_named(module, ns, name) is .Some(d) {
+        return .Some(d)
+    }
+    match r.prelude[ns.index()].get(name) {
+        .Some(def) => if r.hidden_experimental(module, def) { .None } else { .Some(def) }
+        .None => .None
+    }
+}
+
+/// Whether `def` is a definition of the bundled core that only an experimental feature
+/// provides, and `module` does not enable it (`[intro.experimental]`,
+/// [[emela.resolve.experimental_feature]]). The core itself always sees them.
+pub fn Resolver.hidden_experimental(r: Resolver, module: emela.resolve.ModuleId, def: emela.resolve.hir.DefId) -> bool {
+    if r.modules.is_core(module) {
+        return false
+    }
+    let data = r.program.defs.at_view(def)
+    let feature: Option<str> = match data.module {
+        .Prelude => emela.resolve.experimental_feature(.None, data.name)
+        .Source(owner) => {
+            if r.modules.is_core(owner) {
+                emela.resolve.experimental_feature(.Some(r.modules.name(owner).segments()), data.name)
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+    match feature {
+        .Some(f) => !r.modules.has_feature(module, f)
+        .None => false
+    }
+}
+
+/// Whether the bundled core module `name` is one that only `unsigned-int` provides, and
+/// `module` does not enable it (`[intro.experimental]`).
+priv fn Resolver.hidden_core_module(r: Resolver, module: emela.resolve.ModuleId, name: str) -> bool {
+    emela.resolve.unsigned_int_modules().contains(name) && !r.modules.is_core(module) && !r.modules.has_feature(module, emela.resolve.UNSIGNED_INT)
+}
+
+/// The External of `module` if `name` is `External` in the type namespace.
+priv fn Resolver.external_named(r: Resolver, module: emela.resolve.ModuleId, ns: Ns, name: str) -> Option<emela.resolve.hir.DefId> {
+    if ns == Ns.Type && name == EXTERNAL {
+        r.program.external_effect(module)
+    } else {
+        .None
+    }
+}
+
+/// The traits that can be written unqualified in `module` (`ModuleItems.traits`).
+priv fn Resolver.visible_traits(r: Resolver, module: emela.resolve.ModuleId) -> Vec<emela.resolve.hir.DefId> {
+    let names = r.scopes[module.index()].names(.Type)
+    for n in r.prelude[Ns.Type.index()].keys() {
+        names.push(n.clone())
+    }
+    let traits: Vec<emela.resolve.hir.DefId> = []
+    for name in names {
+        if r.lookup(module, .Type, name) is .Some(def) {
+            if r.program.defs.at_view(def).kind == .Trait {
+                traits.push(def)
+            }
+        }
+    }
+    traits.sort()
+    traits.dedup()
+    traits
+}
+
+/// "Did you mean" candidates: names in the module's namespaces and the Prelude.
+pub fn Resolver.candidates(r: Resolver, module: emela.resolve.ModuleId, ns: Ns) -> Vec<str> {
+    let out = r.scopes[module.index()].names(ns)
+    for n in r.prelude[ns.index()].keys() {
+        out.push(n.clone())
+    }
+    out
+}
+
+/// A trait, an effect or an enum as the left of `.`, written at `range`.
+pub fn Resolver.dot_left_def(r: Resolver, def: emela.resolve.hir.DefId, range: cst.TextRange) -> DotLeft {
+    match r.program.defs.at_view(def).kind {
+        .Effect => DotLeft.Effect(def, range)
+        .Enum => DotLeft.Enum(def, range)
+        _ => DotLeft.Trait(def)
+    }
+}
+
+/// Looks up a type name left of `.`. If not found at module level (definitions and imports),
+/// tries the built-in modules and the Prelude traits. If a module and a trait are both found
+/// at the same level, reports an ambiguity.
+pub fn Resolver.lookup_dot_left(mut r: Resolver, module: emela.resolve.ModuleId, name: str, range: cst.TextRange) -> Option<DotLeft> {
+    let as_module: Option<ModRef> = match r.scopes[module.index()].modules.get(name) {
+        .Some(e) => .Some(e.target)
+        .None => .None
+    }
+    let as_trait: Option<emela.resolve.hir.DefId> = match r.scopes[module.index()].get(.Type, name) {
+        .Some(e) => if r.program.defs.at_view(e.target).kind is .Trait | .Effect { .Some(e.target) } else { .None }
+        .None => .None
+    }
+    let found: Option<DotLeft> = .None
+    match (as_module, as_trait) {
+        (.Some(m), .Some(e)) => {
+            if r.program.defs.at_view(e).kind == .Effect {
+                found = .Some(DotLeft.ModuleOrEffect(m, e, range))
+            } else {
+                r.error(module, range, .Ambiguous { name: name.clone() })
+                return .None
+            }
+        }
+        (.Some(m), .None) => found = .Some(DotLeft.Module(m))
+        (.None, .Some(t)) => found = .Some(r.dot_left_def(t, range))
+        (.None, .None) => {
+            let core: Option<emela.resolve.ModuleId> = match r.core_module(name) {
+                .Some(c) => if r.hidden_core_module(module, name) { .None } else { .Some(c) }
+                .None => .None
+            }
+            if core is .Some(c) {
+                found = .Some(DotLeft.Module(.Source(c)))
+            } else if r.builtin_modules.contains(name) {
+                found = .Some(DotLeft.Module(.Builtin(name.clone())))
+            } else {
+                let as_enum: Option<emela.resolve.hir.DefId> = match r.scopes[module.index()].get(.Type, name) {
+                    .Some(e) => if r.program.defs.at_view(e.target).kind == .Enum { .Some(e.target) } else { .None }
+                    .None => .None
+                }
+                if as_enum is .Some(def) {
+                    // An enum is looked up only when no module of that name is in scope, the
+                    // built-in modules included (`[module.resolution]`).
+                    found = .Some(DotLeft.Enum(def, range))
+                } else if r.prelude[Ns.Type.index()].get(name) is .Some(d) {
+                    if !r.hidden_experimental(module, d) {
+                        match r.program.defs.at_view(d).kind {
+                            .Trait => found = .Some(DotLeft.Trait(d))
+                            // `Ordering.Less` (`[module.resolution]`).
+                            .Enum => {
+                                if r.scopes[module.index()].get(.Type, name).is_none() {
+                                    found = .Some(DotLeft.Enum(d, range))
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if found.is_some() {
+        return found
+    }
+    // If it is a name of another kind, say so.
+    if r.lookup(module, .Type, name) is .Some(def) {
+        let kind_name = r.program.defs.at_view(def).kind.describe()
+        r.error(module, range, .WrongKind { name: name.clone(), expected: .ModuleOrTrait, found: kind_name })
+        return .None
+    }
+    let candidates = r.scopes[module.index()].modules.keys()
+    for b in r.builtin_modules {
+        candidates.push(b.clone())
+    }
+    for id in r.modules.ids() {
+        if r.modules.is_core(id) {
+            let last = r.modules.name(id).last()
+            if !r.hidden_core_module(module, last) {
+                candidates.push(last)
+            }
+        }
+    }
+    for n in r.candidates(module, .Type) {
+        if r.lookup(module, .Type, n) is .Some(d) && r.program.defs.at_view(d).kind == .Trait {
+            candidates.push(n.clone())
+        }
+    }
+    let suggestion = emela.resolve.best_match(name, candidates)
+    r.error(module, range, .UndefinedName { name: name.clone(), expected: .ModuleOrTrait, suggestion })
+    .None
+}
+
+/// A non-pub definition from another module is reported, then still returned so resolution
+/// can continue. Reports and returns `.None` if not found.
+pub fn Resolver.module_member(mut r: Resolver, module: emela.resolve.ModuleId, module_ref: ModRef, ns: Ns, name: str, range: cst.TextRange) -> Option<emela.resolve.hir.DefId> {
+    match module_ref {
+        .Source(target) => {
+            if ns == Ns.Ctor {
+                // A variant of two enums of M is ambiguous as `M.V` (E2114); when only one of
+                // them is visible here, `M.V` names that one (`[module.resolution]`).
+                let variants = r.visible_variants(target, module, name)
+                if variants.len() == 1 {
+                    return .Some(variants[0])
+                }
+                if variants.len() > 1 {
+                    let qualifier = r.modules.name(target).last()
+                    r.ambiguous_variant(module, range, name, variants, .Some(qualifier))
+                    return .None
+                }
+            }
+            // `M.External` names the External of M unless M defines `External`
+            // (`[effect.external]`).
+            let found: Option<emela.resolve.hir.DefId> = match r.scopes[target.index()].get(ns, name) {
+                .Some(e) => if e.imported { .None } else { .Some(e.target) }
+                .None => r.external_named(target, ns, name)
+            }
+            let found: Option<emela.resolve.hir.DefId> = match found {
+                .Some(def) => if r.hidden_experimental(module, def) { .None } else { .Some(def) }
+                .None => .None
+            }
+            let module_name = r.modules.name(target)
+            match found {
+                .Some(def) => {
+                    if target != module && !r.program.defs.at_view(def).is_pub {
+                        r.error(module, range, .Private { name: name.clone(), module: module_name })
+                    }
+                    .Some(def)
+                }
+                .None => {
+                    let left = module_name.last()
+                    let owner = "$module_name"
+                    if r.variant_of_hidden_enum(module, left, owner, ns, name, range) {
+                        return .None
+                    }
+                    let candidates = r.scopes[target.index()].names(ns)
+                    let suggestion = emela.resolve.best_match(name, candidates)
+                    r.error(module, range, .UndefinedMember { name: name.clone(), owner, owner_kind: "module", suggestion })
+                    .None
+                }
+            }
+        }
+        .Builtin(target) => {
+            let kind = r.builtins.lookup(target, name)
+            let fits: Option<emela.resolve.hir.DefKind> = match (kind, ns) {
+                (.Some(.Fn), .Value) => .Some(.Fn)
+                (.Some(.Type), .Type) => .Some(.BuiltinType)
+                _ => .None
+            }
+            let .Some(def_kind) = fits else {
+                if r.variant_of_hidden_enum(module, target, target, ns, name, range) {
+                    return .None
+                }
+                let candidates = r.builtins.names(target)
+                let suggestion = emela.resolve.best_match(name, candidates)
+                r.error(module, range, .UndefinedMember { name: name.clone(), owner: target.clone(), owner_kind: "module", suggestion })
+                return .None
+            }
+            let key = (target.clone(), name.clone())
+            if r.builtin_defs.lookup(key) is .Some(def) {
+                return .Some(def)
+            }
+            let def = r.program.defs.alloc(emela.resolve.hir.DefData {
+                name: name.clone()
+                kind: def_kind
+                module: .Builtin(target.clone())
+                parent: .None
+                span: .None
+                is_pub: true
+                is_opaque: false
+            })
+            r.builtin_defs.insert(key, def)
+            .Some(def)
+        }
+    }
+}
+
+/// E2102 for `X.Y` where the module X has no Y and an enum X in scope has a variant Y, with a
+/// help that names the form to write (`[module.resolution]`): qualified by the module of the
+/// enum, or unqualified for an enum of the Prelude or of `module` itself. The module X still
+/// comes first; the help does not change what `X.Y` resolves to. `owner_name` is the name of
+/// the module X for the message. Returns whether it reported.
+priv fn Resolver.variant_of_hidden_enum(mut r: Resolver, module: emela.resolve.ModuleId, left: str, owner_name: str, ns: Ns, name: str, range: cst.TextRange) -> bool {
+    if ns != Ns.Ctor {
+        return false
+    }
+    let .Some(owner) = r.lookup(module, .Type, left) else {
+        return false
+    }
+    if r.program.defs.at_view(owner).kind != .Enum {
+        return false
+    }
+    match r.variant(owner, name) {
+        .Some(v) => {
+            if r.hidden_experimental(module, v) {
+                return false
+            }
+        }
+        .None => return false
+    }
+    // An enum not in the scope of the module is one of the Prelude.
+    let prelude = r.scopes[module.index()].get(.Type, left).is_none()
+    let write: str = match r.program.defs.at_view(owner).module {
+        .Source(m) => if m != module && !prelude { "${r.modules.name(m).last()}.$left.$name" } else { name.clone() }
+        _ => name.clone()
+    }
+    r.error(module, range, .VariantOfHiddenEnum { name: name.clone(), module: owner_name.clone(), enum_name: left.clone(), write, prelude })
+    true
+}
+
+/// E2114 for `name`, a variant of each enum of `variants` (`[module.resolution]`). The help
+/// writes each with its enum, after `qualifier` when the name was written qualified by its
+/// module.
+pub fn Resolver.ambiguous_variant(mut r: Resolver, module: emela.resolve.ModuleId, range: cst.TextRange, name: str, variants: Vec<emela.resolve.hir.DefId>, qualifier: Option<str>) {
+    let enums: Vec<str> = []
+    for v in variants {
+        if r.enum_of_variant(v) is .Some(e) {
+            enums.push(r.program.defs.at_view(e).name.clone())
+        }
+    }
+    r.error(module, range, .AmbiguousVariant { name: name.clone(), enums, qualifier: qualifier.clone() })
+}
+
+/// If a bundled core module or built-in module `X` has a type `X` of the same name, returns
+/// it (`Map[K, V]`, spec 5.7, 4.6). Used in type positions when the name is not a type
+/// parameter, a module definition or import, or a Prelude name.
+pub fn Resolver.builtin_eponymous_type(mut r: Resolver, module: emela.resolve.ModuleId, name: str) -> Option<emela.resolve.hir.DefId> {
+    if r.core_module(name) is .Some(core) {
+        if r.hidden_core_module(module, name) {
+            return .None
+        }
+        return match r.scopes[core.index()].get(.Type, name) {
+            .Some(e) => if !e.imported && r.program.defs.at_view(e.target).is_pub { .Some(e.target) } else { .None }
+            .None => .None
+        }
+    }
+    if !r.builtin_modules.contains(name) || r.builtins.lookup(name, name) != .Some(emela.resolve.BuiltinKind.Type) {
+        return .None
+    }
+    r.module_member(module, .Builtin(name.clone()), .Type, name, cst.TextRange.empty(0))
+}
+
+/// A single-segment bundled core module. Can be written left of `.` without an import
+/// (spec 4.6).
+priv fn Resolver.core_module(r: Resolver, name: str) -> Option<emela.resolve.ModuleId> {
+    match r.modules.lookup(emela.resolve.ModuleName.single(name)) {
+        .Some(id) => if r.modules.is_core(id) { .Some(id) } else { .None }
+        .None => .None
+    }
+}
+
+/// If the bundled core has a `Prelude`, its pub definitions override the Prelude names.
+/// Names it does not define stay as in the built-in Prelude (`build_prelude`), so the
+/// Prelude can move to the bundled `prelude.emel` a name at a time.
+priv fn Resolver.use_core_prelude(mut r: Resolver) {
+    let .Some(prelude) = r.core_module(emela.resolve.PRELUDE) else {
+        return
+    }
+    for ns in namespaces() {
+        let defs: Vec<(str, emela.resolve.hir.DefId)> = []
+        for (n, e) in r.scopes[prelude.index()].names[ns.index()].entries() {
+            if !e.imported && r.program.defs.at_view(e.target).is_pub {
+                defs.push((n.clone(), e.target))
+            }
+        }
+        for (name, def) in defs {
+            if r.prelude[ns.index()].insert(name.clone(), def) is .Some(old) {
+                r.program.prelude.defs.retain { d => d != old }
+            }
+            if !r.program.prelude.defs.contains(def) {
+                r.program.prelude.defs.push(def)
+            }
+        }
+    }
+}
+
+/// The module table.
+pub fn Resolver.modules(r: Resolver) -> emela.resolve.ModuleMap {
+    r.modules.clone()
+}
+
+/// Whether `module` is part of the bundled core.
+pub fn Resolver.is_core(r: Resolver, module: emela.resolve.ModuleId) -> bool {
+    r.modules.is_core(module)
+}
+
+/// Whether the experimental feature `name` is enabled for `module`.
+pub fn Resolver.has_feature(r: Resolver, module: emela.resolve.ModuleId, name: str) -> bool {
+    r.modules.has_feature(module, name)
+}
+
+/// The definition or import `name` of `module` in the namespace `ns`.
+pub fn Resolver.scope_entry(r: Resolver, module: emela.resolve.ModuleId, ns: Ns, name: str) -> Option<Entry<emela.resolve.hir.DefId>> {
+    r.scopes[module.index()].get(ns, name)
+}
+
+/// Whether a module named `name` is in scope in `module`.
+pub fn Resolver.module_in_scope(r: Resolver, module: emela.resolve.ModuleId, name: str) -> bool {
+    r.scopes[module.index()].modules.contains(name)
+}
+
+/// Whether `effect` is declared as a label.
+pub fn Resolver.is_label(r: Resolver, effect: emela.resolve.hir.DefId) -> bool {
+    r.labels.contains(effect)
+}
+
+/// The inner handlers of `handler` and their constructors.
+pub fn Resolver.inner_handlers_of(r: Resolver, handler: emela.resolve.hir.DefId) -> Vec<(emela.resolve.hir.DefId, Option<emela.resolve.hir.DefId>)> {
+    r.inner_handlers.lookup(handler) ?? []
+}
+
+/// The trait functions or effect operations of `owner`.
+pub fn Resolver.members_of(r: Resolver, owner: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.DefId> {
+    r.members.lookup(owner) ?? []
+}
+
+pub fn Resolver.member(r: Resolver, owner: emela.resolve.hir.DefId, name: str) -> Option<emela.resolve.hir.DefId> {
+    let .Some(list) = r.members.get_view(owner) else {
+        return .None
+    }
+    for i in 0..list.len() {
+        if r.program.defs.at_view(list[i]).name == name {
+            return .Some(list[i])
+        }
+    }
+    .None
+}
+
+pub fn Resolver.member_names(r: Resolver, owner: emela.resolve.hir.DefId) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in r.members_of(owner) {
+        out.push(r.program.defs.at_view(d).name.clone())
+    }
+    out
+}
+
+/// For diagnostic messages.
+pub fn Resolver.def_module_name(r: Resolver, def: emela.resolve.hir.DefId) -> emela.resolve.ModuleName {
+    match r.program.defs.at_view(def).module {
+        .Source(m) => r.modules.name(m)
+        .Prelude => emela.resolve.ModuleName.single(emela.resolve.PRELUDE)
+        .Builtin(name) => emela.resolve.ModuleName.new([name.clone()])
+    }
+}
+
+/// The data of a definition.
+pub fn Resolver.def(r: Resolver, def: emela.resolve.hir.DefId) -> view emela.resolve.hir.DefData from { r } {
+    r.program.defs.at_view(def)
+}
+
+/// The name of a definition.
+pub fn Resolver.def_name(r: Resolver, def: emela.resolve.hir.DefId) -> str {
+    r.program.defs.at_view(def).name.clone()
+}
+
+/// The kind of a definition.
+pub fn Resolver.def_kind(r: Resolver, def: emela.resolve.hir.DefId) -> emela.resolve.hir.DefKind {
+    r.program.defs.at_view(def).kind
+}
+
+/// The parent of a definition.
+pub fn Resolver.def_parent(r: Resolver, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    r.program.defs.at_view(def).parent
+}
+
+/// The range of a definition's name, if it has one.
+pub fn Resolver.def_range(r: Resolver, def: emela.resolve.hir.DefId) -> Option<cst.TextRange> {
+    match r.program.defs.at_view(def).span {
+        .Some(s) => .Some(s.range)
+        .None => .None
+    }
+}

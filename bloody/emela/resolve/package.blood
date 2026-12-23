@@ -1,0 +1,8 @@
+/// The port of `crates/emela-resolve`: module loading, imports, name resolution, pub / opaque,
+/// and naming-rule checks, producing the HIR that type inference reads.
+Package {
+    name: "emela.resolve"
+    deps: [Dep { name: "cst" }, Dep { name: "emela.syntax" }, Dep { name: "fxmap" }, Dep { name: "rsfmt" }]
+    test_deps: [Dep { name: "snapshot", caps: [.Fs] }]
+    test_caps: [.Fs]
+}

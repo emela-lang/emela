@@ -1,0 +1,48 @@
+namespace emela.resolve.path
+
+/// A relative path of up to four segments drawn from a few names, `.` and `..`, with doubled and
+/// trailing slashes now and then.
+priv fn drawn_path(mut random: std.Tape) -> str {
+    let names = ["a", "b", "a.emel", ".", "..", "src"]
+    let out = ""
+    for i in 0..random.uint_span(1, 4) {
+        if i > 0 {
+            out.push(if random.pick(4) == 0 { "//" } else { "/" })
+        }
+        out.push(names[random.pick(6)])
+    }
+    if random.pick(5) == 0 {
+        out.push("/")
+    }
+    out
+}
+
+/// Not a Rust test: paths compare equal exactly when their components do, as Rust's `Path`
+/// does, and the order is antisymmetric.
+test "パスの比較は成分の比較と一致する" (seed: u64, mut random: std.Tape) {
+    let a = drawn_path(mut random)
+    let b = drawn_path(mut random)
+    assert (compare(a, b) == Ordering.Equal) == (components(a) == components(b))
+    assert compare(a, b) == compare(b, a).reverse()
+    assert compare(a, a) == Ordering.Equal
+}
+
+/// Not a Rust test: a path joined onto a directory starts with it, and stripping the directory
+/// gives the path's components back.
+test "結合したパスから接頭辞を取り除くと元に戻る" (seed: u64, mut random: std.Tape) {
+    let dir = "src/a"
+    let p = drawn_path(mut random)
+    let joined = join(dir, p)
+    let .Some(rest) = strip_prefix(joined, dir) else {
+        assert false
+        return
+    }
+    let tail: Vec<Component> = []
+    for c in components(p) {
+        // A `.` is a component only at the start of a path.
+        if c != Component.CurDir {
+            tail.push(c.clone())
+        }
+    }
+    assert components(rest) == tail
+}

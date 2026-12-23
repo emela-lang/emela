@@ -1,0 +1,1493 @@
+/// HIR: a tree in which every name points to a definition or a local. Type inference sees only
+/// this.
+///
+/// Definitions ([[emela.resolve.hir.DefId]]), locals ([[emela.resolve.hir.LocalId]]),
+/// expressions, patterns and types live in one arena for the whole program, so references across
+/// modules are plain IDs. Every node has a position ([[emela.resolve.hir.Span]]). Prelude and
+/// built-in module definitions have no source, so their position is `.None`.
+namespace emela.resolve.hir
+
+/// The host effects (`[effect.host]`): effects without operations whose only handler is the host.
+pub fn host_effects() -> Vec<str> {
+    ["Async", "ProcessHost", "PageHost"]
+}
+
+/// A definition (the Rust `Idx<DefData>`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct DefId {
+    priv raw: u32
+}
+
+/// A local (the Rust `Idx<LocalData>`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct LocalId {
+    priv raw: u32
+}
+
+/// An expression (the Rust `Idx<Expr>`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct ExprId {
+    priv raw: u32
+}
+
+/// A pattern (the Rust `Idx<Pat>`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct PatId {
+    priv raw: u32
+}
+
+/// A type as written (the Rust `Idx<TypeRef>`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct TypeId {
+    priv raw: u32
+}
+
+pub fn DefId.index(id: DefId) -> u64 {
+    id.raw.to_u64()
+}
+
+/// The id with index `i`.
+pub fn DefId.from_index(i: u64) -> DefId {
+    DefId { raw: i.to_u32() }
+}
+
+pub fn LocalId.index(id: LocalId) -> u64 {
+    id.raw.to_u64()
+}
+
+/// The id with index `i`.
+pub fn LocalId.from_index(i: u64) -> LocalId {
+    LocalId { raw: i.to_u32() }
+}
+
+pub fn ExprId.index(id: ExprId) -> u64 {
+    id.raw.to_u64()
+}
+
+/// The id with index `i`.
+pub fn ExprId.from_index(i: u64) -> ExprId {
+    ExprId { raw: i.to_u32() }
+}
+
+pub fn PatId.index(id: PatId) -> u64 {
+    id.raw.to_u64()
+}
+
+/// The id with index `i`.
+pub fn PatId.from_index(i: u64) -> PatId {
+    PatId { raw: i.to_u32() }
+}
+
+pub fn TypeId.index(id: TypeId) -> u64 {
+    id.raw.to_u64()
+}
+
+/// The id with index `i`.
+pub fn TypeId.from_index(i: u64) -> TypeId {
+    TypeId { raw: i.to_u32() }
+}
+
+/// Hashes as the Rust `Idx` does: its raw `u32`.
+impl fxmap.FxHash for DefId {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
+    }
+}
+
+impl fxmap.FxHash for LocalId {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
+    }
+}
+
+impl fxmap.FxHash for ExprId {
+    fn fx_hash(v: Self, mut h: fxmap.FxHasher) {
+        h.write_u32(v.raw)
+    }
+}
+
+/// A module is one file, so the file is identified by its module.
+@derive(Copy, Eq, Hash)
+pub struct Span {
+    pub module: emela.resolve.ModuleId
+    pub range: cst.TextRange
+}
+
+@derive(Eq, Hash)
+pub enum DefModule {
+    Source(emela.resolve.ModuleId)
+    /// Prelude (spec 15.1), visible without an import.
+    Prelude
+    /// A built-in module (`String`, `List`, ...), looked up through
+    /// [[emela.resolve.BuiltinTable]].
+    Builtin(str)
+}
+
+@derive(Copy, Eq, Hash)
+pub enum DefKind {
+    Fn
+    /// `type`. Its same-named constructor is a separate `Ctor`.
+    Type
+    Enum
+    /// The constructor of a `type`, an enum variant, or construction of a handler from its
+    /// fields.
+    Ctor
+    /// `error`. In the type namespace, the error tag; in the constructor namespace, the
+    /// constructor that builds its value.
+    Error
+    Const
+    Effect
+    /// An effect operation.
+    Op
+    /// A handler member of an effect (`handler Open(path: String): ReadFile`, `[effect.decl]`).
+    Member
+    Handler
+    Layer
+    Trait
+    /// A trait function.
+    TraitFn
+    Impl
+    /// A function of an impl ([[emela.resolve.hir.ImplFn]]).
+    ImplFn
+    /// An uppercase name (`A`) or a type name (`Item`).
+    TypeParam
+    /// `Int`, `String`, `List`, ...
+    BuiltinType
+}
+
+/// The English name used in diagnostic messages.
+pub fn DefKind.describe(k: DefKind) -> str {
+    match k {
+        .Fn => "function"
+        .Type => "type"
+        .Enum => "enum"
+        .Ctor => "constructor"
+        .Error => "error"
+        .Const => "constant"
+        .Effect => "effect"
+        .Op => "effect operation"
+        .Member => "handler member"
+        .Handler => "handler"
+        .Layer => "layer"
+        .Trait => "trait"
+        .TraitFn => "trait function"
+        .Impl => "impl"
+        .ImplFn => "impl function"
+        .TypeParam => "type parameter"
+        .BuiltinType => "type"
+    }
+}
+
+@derive(Eq)
+pub struct DefData {
+    pub name: str
+    pub kind: DefKind
+    pub module: DefModule
+    /// The enclosing definition: the enum of a variant, the effect of an operation, the
+    /// declaration a type parameter belongs to.
+    pub parent: Option<DefId>
+    /// `.None` for definitions without source.
+    pub span: Option<Span>
+    /// Variants and constructors follow their parent type.
+    pub is_pub: bool
+    /// A `pub opaque` type (spec 4.4). Constructors follow their parent type.
+    pub is_opaque: bool
+}
+
+@derive(Copy, Eq, Hash)
+pub enum LocalKind {
+    /// A parameter of a function (top-level, trait, impl, or handler operation).
+    Param
+    /// `self`. Written as a parameter in impls and traits; implicit in handlers.
+    SelfParam
+    LambdaParam
+    /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`) or of an fn of an impl
+    /// or a handler (`fn insert((key, value), m)`, `[fn.decl]`). It has no name in scope; the
+    /// body starts with a binding of the pattern to it. The name is the pattern's text, for
+    /// display.
+    PatParam
+    /// A binding `x = ...` and the variables in its pattern.
+    Binding
+    /// The name of a local fn (`[fn.local]`). Its parameters are `Param`.
+    LocalFn
+    /// The name of a loop expression (`[fn.loop]`). The loop is lowered to a block that declares
+    /// a local fn of this name and calls it with the initial values as named arguments: `loop
+    /// go(i: 0) { body }` is `{ fn go(i) { body }⏎ go(i: 0) }`, with the parameter types left
+    /// out ([[emela.resolve.hir.Param]]'s `ty` is `.None`) and the span of the loop expression on
+    /// the block and the call. Its parameters are `Param`.
+    Loop
+    /// The x of an effect alias `x <- E` (`[effect.use]`). It is not a value: each reference is
+    /// lowered to its own `use E` ([[emela.resolve.hir.Program]]'s `alias_uses`).
+    EffectAlias
+    /// Variables in the patterns of match and escape arms.
+    ArmBinding
+}
+
+@derive(Eq)
+pub struct LocalData {
+    pub name: str
+    pub kind: LocalKind
+    pub span: Span
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Res {
+    Def(DefId)
+    Local(LocalId)
+    /// Already reported.
+    Err
+}
+
+/// A name reference written in source, for LSP go-to-definition and find-references.
+@derive(Copy, Eq, Hash)
+pub struct NameRef {
+    /// The name token's position. `Http.Client.get` gives one reference per segment.
+    pub span: Span
+    pub target: RefTarget
+}
+
+@derive(Copy, Eq, Hash)
+pub enum RefTarget {
+    Def(DefId)
+    Local(LocalId)
+    /// A source module (import paths and the left of `.`).
+    Module(emela.resolve.ModuleId)
+}
+
+@derive(Eq)
+pub struct TypeRef {
+    pub kind: TypeKind
+    /// `.None` only for types inside Prelude declarations (the `A` of `Some(A)`), which have no
+    /// source.
+    pub span: Option<Span>
+}
+
+@derive(Eq)
+pub enum TypeKind {
+    /// Named types and type parameters: `List[Int]`, `Email.Email`, `A`. `res` points to a type
+    /// (type, enum, error, built-in type) or a type parameter.
+    Path { res: Res, args: Vec<TypeId> }
+    /// `Self` (inside traits and impls).
+    SelfType
+    Unit
+    Tuple(Vec<TypeId>)
+    Fn { params: Vec<TypeId>, ret: Option<TypeId>, fails: Option<ErrorSet>, uses: Option<EffectSet> }
+    /// The type of a capability `use E1 + ... + En` (`[effect.use]`), the effects in the order
+    /// written. Each `res` points to an effect (a label is one too); `args` are its type
+    /// arguments.
+    Cap(Vec<EffectRef>)
+    /// An error set written as a type argument of a named type (`Handler[NotFound | Timeout, R]`,
+    /// spec 9.2). Appears only in type argument positions.
+    ErrorSet(ErrorSet)
+    /// A braced set written as a type argument of a named type (`Handler[E, { Db, Log }]`, `{}`).
+    /// Appears only in type argument positions; an empty `{}` may also appear where an error set
+    /// goes.
+    EffectSet(EffectSet)
+    /// A type that could not be parsed.
+    Missing
+}
+
+/// The `fails` clause. Elements point to errors or type parameters. `fails {}` is empty.
+@derive(Eq)
+pub struct ErrorSet {
+    pub items: Vec<(Res, Span)>
+    pub span: Span
+}
+
+/// The `uses` clause. Elements point to effects or type parameters. `uses {}` is empty.
+@derive(Eq)
+pub struct EffectSet {
+    pub items: Vec<EffectRef>
+    pub span: Span
+}
+
+/// An element of an effect set, pointing to an effect or a type parameter. `args` are the
+/// effect's type arguments (the `Int` of `State[Int]`, spec 8.1); empty if none are written.
+@derive(Eq)
+pub struct EffectRef {
+    pub res: Res
+    pub args: Vec<TypeId>
+    pub span: Span
+}
+
+@derive(Eq)
+pub struct Pat {
+    pub kind: PatKind
+    pub span: Span
+}
+
+@derive(Eq)
+pub enum PatKind {
+    Wild
+    /// Matches anything and binds it.
+    Bind(LocalId)
+    Lit(Literal)
+    /// Matching against a const; `res` points to the const.
+    Const(Res)
+    /// `args` is `.None` without parentheses (`Empty`). `rest`: `..` ignores the remaining
+    /// fields.
+    Ctor { res: Res, args: Option<Vec<PatArg>>, rest: bool }
+    Unit
+    Tuple(Vec<PatId>)
+    /// `[]`，`[x, ..rest]`，`[x, ..]`．
+    List { elems: Vec<PatId>, rest: Option<ListRest> }
+    Missing
+}
+
+/// Named arguments carry a label. `User(name:)` binds `name`.
+@derive(Eq)
+pub struct PatArg {
+    pub label: Option<Label>
+    pub pat: PatId
+}
+
+/// `..rest` binds a name.
+@derive(Copy, Eq)
+pub struct ListRest {
+    pub binding: Option<LocalId>
+    pub span: Span
+}
+
+/// Labels of named arguments and field patterns. Not resolved here, since that needs the callee's
+/// signature.
+@derive(Eq)
+pub struct Label {
+    pub name: str
+    pub span: Span
+}
+
+@derive(Eq)
+pub enum Literal {
+    /// Digits with `_` removed. Range checks are left to type inference. A pattern's literal may
+    /// start with `-` (`-1`, `-0x10`, spec 6.5); in expressions `-` is unary minus.
+    Int(str)
+    /// May start with `-` in a pattern, like `Int`.
+    Float(str)
+    /// A string without interpolation, escapes already resolved.
+    String(str)
+}
+
+/// A signed 128-bit integer (the Rust `i128` that integer literals are read into): `hi` holds the
+/// upper 64 bits as a signed number and `lo` the lower 64 bits, so the derived order (`hi` first,
+/// then `lo` unsigned) is the numeric order.
+@derive(Copy, Eq, Ord, Hash)
+pub struct I128 {
+    pub hi: i64
+    pub lo: u64
+}
+
+pub fn I128.from_i64(n: i64) -> I128 {
+    I128 { hi: if n < 0 { -1 } else { 0 }, lo: n.to_u64() }
+}
+
+pub fn I128.from_u64(n: u64) -> I128 {
+    I128 { hi: 0, lo: n }
+}
+
+/// The value when it fits an `i64`.
+pub fn I128.to_i64(n: I128) -> Option<i64> {
+    let lo = n.lo.to_i64()
+    if (n.hi == 0 && lo >= 0) || (n.hi == -1 && lo < 0) {
+        .Some(lo)
+    } else {
+        .None
+    }
+}
+
+/// The value when it fits a `u64`.
+pub fn I128.to_u64(n: I128) -> Option<u64> {
+    if n.hi == 0 {
+        .Some(n.lo)
+    } else {
+        .None
+    }
+}
+
+/// `-n`, wrapping as two's complement.
+@overflow(wrap)
+pub fn I128.neg(n: I128) -> I128 {
+    let lo = (~n.lo) + 1
+    let carry: i64 = if lo == 0 { 1 } else { 0 }
+    I128 { hi: (~n.hi) + carry, lo }
+}
+
+impl std.Show for I128 {
+    fn show(x: Self, mut s: str) {
+        if x.hi < 0 {
+            s.push("-")
+            let m = x.neg()
+            s.push(magnitude_text(m.hi.to_u64(), m.lo))
+        } else {
+            s.push(magnitude_text(x.hi.to_u64(), x.lo))
+        }
+    }
+}
+
+/// The decimal digits of the unsigned 128-bit number `hi * 2^64 + lo`.
+priv fn magnitude_text(hi: u64, lo: u64) -> str {
+    if hi == 0 {
+        return "$lo"
+    }
+    // Divide by 10 one 32-bit limb at a time, most significant first.
+    let limbs: Vec<u64> = [hi >> 32, hi & 0xffffffff, lo >> 32, lo & 0xffffffff]
+    let digits = ""
+    loop {
+        let all_zero = true
+        for l in limbs {
+            if l != 0 {
+                all_zero = false
+            }
+        }
+        if all_zero {
+            break
+        }
+        let rem: u64 = 0
+        for i in 0..4 {
+            let cur = (rem << 32) | limbs[i]
+            limbs[i] = cur / 10
+            rem = cur % 10
+        }
+        digits.push("$rem")
+    }
+    let out = ""
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// The value of an integer literal's text (`42`, `0xFF`, `0b1010`, `-0x10`), or `.None` if it
+/// does not fit `i128`. The `-` and the digits are one value (spec 6.5), so `-2147483648` is
+/// Int's minimum.
+pub fn int_literal_value(text: str) -> Option<I128> {
+    let negative = text.starts_with("-")
+    let body: str = if negative { text[1..].clone() } else { text.clone() }
+    let radix: u64 = 10
+    let digits: str = body.clone()
+    if body.starts_with("0x") {
+        radix = 16
+        digits = body[2..].clone()
+    } else if body.starts_with("0b") {
+        radix = 2
+        digits = body[2..].clone()
+    }
+    // `i128::from_str_radix` accepts one leading `+`.
+    if digits.starts_with("+") && digits.len() > 1 {
+        digits = digits[1..].clone()
+    }
+    if digits.is_empty() {
+        return .None
+    }
+    // The magnitude, at most `i128::MAX` (2^127 - 1).
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for i in 0..digits.len() {
+        let .Some(d) = digit_value(digits.byte(i), radix) else {
+            return .None
+        }
+        let .Some(next) = mul_add(hi, lo, radix, d) else {
+            return .None
+        }
+        hi = next.hi.to_u64()
+        lo = next.lo
+        if hi >> 63 != 0 {
+            return .None
+        }
+    }
+    let n = I128 { hi: hi.to_i64(), lo }
+    .Some(if negative { n.neg() } else { n })
+}
+
+priv fn digit_value(b: u8, radix: u64) -> Option<u64> {
+    let d: u64 = if b >= '0' && b <= '9' {
+        (b - '0').to_u64()
+    } else if b >= 'a' && b <= 'z' {
+        (b - 'a').to_u64() + 10
+    } else if b >= 'A' && b <= 'Z' {
+        (b - 'A').to_u64() + 10
+    } else {
+        return .None
+    }
+    if d < radix { .Some(d) } else { .None }
+}
+
+/// `(hi, lo) * m + add` as an unsigned 128-bit number, or `.None` past 2^128.
+@overflow(wrap)
+priv fn mul_add(hi: u64, lo: u64, m: u64, add: u64) -> Option<I128> {
+    let lo_wide = std.u64.mul_wide(lo, m)
+    let hi_wide = std.u64.mul_wide(hi, m)
+    if hi_wide.hi != 0 {
+        return .None
+    }
+    let new_lo = lo_wide.lo + add
+    let carry: u64 = if new_lo < lo_wide.lo { 1 } else { 0 }
+    let new_hi = hi_wide.lo + lo_wide.hi
+    if new_hi < hi_wide.lo {
+        return .None
+    }
+    let new_hi2 = new_hi + carry
+    if new_hi2 < new_hi {
+        return .None
+    }
+    .Some(I128 { hi: new_hi2.to_i64(), lo: new_lo })
+}
+
+@derive(Eq)
+pub struct Expr {
+    pub kind: ExprKind
+    pub span: Span
+}
+
+@derive(Copy, Eq, Hash)
+pub enum BinaryOp {
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    And
+    Or
+    /// `|>`. The left side becomes the first argument of the call on the right (spec 6.7).
+    Pipe
+}
+
+/// The variant's name, as Rust's `Debug` prints it.
+pub fn BinaryOp.name(op: BinaryOp) -> str {
+    match op {
+        .Add => "Add"
+        .Sub => "Sub"
+        .Mul => "Mul"
+        .Div => "Div"
+        .Rem => "Rem"
+        .Eq => "Eq"
+        .Ne => "Ne"
+        .Lt => "Lt"
+        .Le => "Le"
+        .Gt => "Gt"
+        .Ge => "Ge"
+        .And => "And"
+        .Or => "Or"
+        .Pipe => "Pipe"
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum UnaryOp {
+    Not
+    Neg
+}
+
+/// The variant's name, as Rust's `Debug` prints it.
+pub fn UnaryOp.name(op: UnaryOp) -> str {
+    match op {
+        .Not => "Not"
+        .Neg => "Neg"
+    }
+}
+
+@derive(Eq)
+pub enum StrPart {
+    /// Escapes already resolved.
+    Text(str)
+    Interp(ExprId)
+}
+
+@derive(Eq)
+pub enum ExprKind {
+    Missing
+    Lit(Literal)
+    Interpolated(Vec<StrPart>)
+    /// Locals, functions, consts, constructors, `Trait.f`, `Module.f`.
+    Path(Res)
+    /// A field or capability operation `x.name`. The name is looked up by type inference.
+    Field { base: ExprId, name: Label }
+    Call { callee: ExprId, args: Vec<Arg> }
+    Unary { op: UnaryOp, operand: ExprId }
+    Binary { op: BinaryOp, lhs: ExprId, rhs: ExprId }
+    Unit
+    Tuple(Vec<ExprId>)
+    List { elems: Vec<ExprId>, rest: Option<ExprId> }
+    Block(Block)
+    If { cond: ExprId, then_branch: ExprId, else_branch: Option<ExprId> }
+    Match { scrutinee: ExprId, arms: Vec<Arm> }
+    /// `e escape { ... }`. The top-level pattern of each arm is an error constructor.
+    Escape { expr: ExprId, arms: Vec<Arm> }
+    Fail(ExprId)
+    /// `e!`, the divert operator (Experimental `option-error-operators`, `[error.escape]`): a
+    /// match on the value of `e`, an Option or a Result, that fails on its absence.
+    Divert(ExprId)
+    /// `e?` and `e?T?`, the rejoin operator (Experimental `option-error-operators`,
+    /// `[error.escape]`): an escape around `e` that catches one error. `error` is the `T` of
+    /// `e?T?` with where it is written, `Res.Err` when it names no error type (E2106); `.None`
+    /// for `e?`.
+    Rejoin { expr: ExprId, error: Option<(Res, Span)> }
+    Assert(ExprId)
+    /// A record update `C(f: e, ..base)` (spec 5.3). `ctor` refers to the constructor of
+    /// something with a single constructor (a type, an error, or a handler with fields).
+    /// `fields` holds only named arguments.
+    Update { ctor: ExprId, fields: Vec<Arg>, base: ExprId }
+    /// `use X`. `effect` points to the effect; `args` are its type arguments (`use State[Int]`,
+    /// spec 8.1).
+    Use { effect: Res, args: Vec<TypeId> }
+    /// `with H1, H2 { body }`. `handlers` are the listed items: handlers, layers, labels, and
+    /// `L by P` (issue #255).
+    With { handlers: Vec<WithItem>, body: ExprId }
+    Lambda { params: Vec<Param>, body: ExprId }
+}
+
+/// An item listed in `with`. `res` is a handler, a layer, or a label (an effect declared `of`
+/// another); with `by`, `res` is the label and `by` the handler or effect plugged into it.
+@derive(Eq)
+pub struct WithItem {
+    /// For a handler member of a capability (`fs.Open(path)`), `Res.Err`; see `cap`.
+    pub res: Res
+    pub span: Span
+    /// The name the item is bound to (`src = Files.Open(path)`, `[effect.with]`).
+    pub bind: Option<LocalId>
+    /// For a handler member named through a label (`Audit.Open(p)`, `[effect.label]`), the label;
+    /// `res` is the member of its base.
+    pub label: Option<DefId>
+    /// For a handler member of a capability (`fs.Open(path)`), the capability expression and the
+    /// name of the member, which type inference looks up in the capability's effect.
+    pub cap: Option<(ExprId, Label)>
+    /// The arguments written after `res` (`WorkerKv(binding: "KV")`). With `by`, they follow the
+    /// label, which takes none.
+    pub args: Option<SupplyArgs>
+    /// The type arguments written after `res` (`Memory[Int]`, `[effect.with]`). Empty when none
+    /// are written. With `by`, they follow the label, which takes none.
+    pub ty_args: Vec<TypeId>
+    /// The right of `by` (`AuditLog by FileLog`, `[effect.label]`), with where it is written.
+    /// For a handler member of a capability (`Source by fs.Open(p)`), `Res.Err`; see `by_cap`.
+    pub by: Option<(Res, Span)>
+    /// Type arguments of an effect or a handler with type parameters right of `by`
+    /// (`Counter by State[Int]`, `Hits by Memory[Int](initial: 0)`).
+    pub by_args: Vec<TypeId>
+    /// The arguments written after the right of `by` (`AuditLog by FileLog(path: "a.log")`).
+    pub by_init_args: Option<SupplyArgs>
+    /// As `label`, for a handler member named through a label right of `by`
+    /// (`Source by Audit.Open(p)`).
+    pub by_label: Option<DefId>
+    /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
+    pub by_cap: Option<(ExprId, Label)>
+}
+
+/// The handler or layer that supplies the item (the right of `by`, else `res`).
+pub fn WithItem.supplier(w: WithItem) -> Res {
+    match w.by {
+        .Some((by, _)) => by
+        .None => w.res
+    }
+}
+
+/// The arguments written after the supplier ([[emela.resolve.hir.WithItem.supplier]]).
+pub fn WithItem.supplier_args(w: WithItem) -> Option<SupplyArgs> {
+    match w.by {
+        .Some(_) => w.by_init_args.clone()
+        .None => w.args.clone()
+    }
+}
+
+/// The type arguments written after the supplier ([[emela.resolve.hir.WithItem.supplier]]).
+pub fn WithItem.supplier_ty_args(w: WithItem) -> Vec<TypeId> {
+    match w.by {
+        .Some(_) => w.by_args.clone()
+        .None => w.ty_args.clone()
+    }
+}
+
+/// Where the supplier ([[emela.resolve.hir.WithItem.supplier]]) is written.
+pub fn WithItem.supplier_span(w: WithItem) -> Span {
+    match w.by {
+        .Some((_, span)) => span
+        .None => w.span
+    }
+}
+
+/// The label through which the supplier names a handler member (`label`, `by_label`).
+pub fn WithItem.supplier_label(w: WithItem) -> Option<DefId> {
+    match w.by {
+        .Some(_) => w.by_label
+        .None => w.label
+    }
+}
+
+/// The capability whose handler member the supplier opens (`cap`, `by_cap`).
+pub fn WithItem.supplier_cap(w: WithItem) -> Option<(ExprId, Label)> {
+    match w.by {
+        .Some(_) => w.by_cap.clone()
+        .None => w.cap.clone()
+    }
+}
+
+/// The arguments of a handler's init written on an item of `with` or `layer`, or on the right of
+/// `by` (`WorkerKv(binding: "KV")`, `[effect.handler]`).
+@derive(Eq)
+pub struct SupplyArgs {
+    pub args: Vec<Arg>
+    /// The parenthesized list.
+    pub span: Span
+}
+
+/// A call argument. Named arguments (with `label`) are not resolved, since that needs the callee's
+/// signature; only the name and position are kept. The shorthand `NotFound(id:)` makes `value` a
+/// reference to the local `id` and sets `punned`.
+@derive(Eq)
+pub struct Arg {
+    pub label: Option<Label>
+    pub value: ExprId
+    pub punned: bool
+}
+
+@derive(Eq)
+pub struct Block {
+    pub stmts: Vec<Stmt>
+    /// The value of the last statement if it is an expression. A block ending in a binding, or an
+    /// empty block, has value `()`.
+    pub tail: Option<ExprId>
+}
+
+@derive(Eq)
+pub enum Stmt {
+    /// `pat: ty = value`
+    Let { pat: PatId, ty: Option<TypeId>, value: ExprId }
+    /// `fn name(params) -> T fails E uses { R } { body }` (`[fn.local]`).
+    LocalFn(LocalFn)
+    Expr(ExprId)
+}
+
+/// A local fn (`[fn.local]`). `local` is its name, visible from the declaration to the end of the
+/// block and inside `body`. `sig` has no type parameters and is not suspend (E1212 and E1213 are
+/// reported by the parser; what was written there is left out).
+@derive(Eq)
+pub struct LocalFn {
+    pub local: LocalId
+    pub sig: FnSig
+    pub body: ExprId
+    /// The declaration, from `fn` (or its doc comment) to the end of the body.
+    pub span: Span
+}
+
+@derive(Copy, Eq)
+pub struct Arm {
+    pub pat: PatId
+    pub guard: Option<ExprId>
+    pub body: ExprId
+}
+
+/// Types are required in top-level fns and optional in lambdas, handlers and impls.
+@derive(Copy, Eq)
+pub struct Param {
+    pub local: LocalId
+    pub ty: Option<TypeId>
+    /// `@borrowed` on the parameter (`[ext.boundary]`): where it is written.
+    pub borrowed: Option<Span>
+}
+
+/// Shared by top-level fns, trait fns, and impl and handler fns.
+@derive(Eq)
+pub struct FnSig {
+    pub type_params: Vec<TypeParam>
+    pub params: Vec<Param>
+    pub ret: Option<TypeId>
+    pub fails: Option<ErrorSet>
+    pub uses: Option<EffectSet>
+    pub is_suspend: bool
+}
+
+@derive(Eq)
+pub struct TypeParam {
+    pub def: DefId
+    /// Constraints. Point to a trait (`Ord`) or a built-in constraint (`Immediate`).
+    pub bounds: Vec<(Res, Span)>
+}
+
+/// Used by type, enum variants, error and handler.
+@derive(Eq)
+pub struct FieldDef {
+    pub name: str
+    pub ty: TypeId
+    pub span: Span
+    /// The argument of `@key("...")`: the key of the field in a derived Encode, Decode and Shaped
+    /// (`[kw.annotation]`, `[trait.derive]`). `.None` without the attribute or with an invalid
+    /// one.
+    pub key: Option<str>
+}
+
+/// The shape of a constructor's fields (spec 5.4).
+@derive(Eq)
+pub enum Fields {
+    None
+    Named(Vec<FieldDef>)
+    Positional(Vec<TypeId>)
+}
+
+@derive(Eq)
+pub struct FnItem {
+    pub sig: FnSig
+    /// Absent for `@external` functions and trait functions without a default implementation.
+    pub body: Option<ExprId>
+    pub is_external: bool
+    /// The arguments of `@external(js, "console.log")`, in source order. An `@external` without
+    /// arguments is not included.
+    pub externals: Vec<ExternalAttr>
+    /// A built-in function of the bundled core sources.
+    pub is_intrinsic: bool
+    /// The arguments of `@export(js, "default", "fetch")` (spec 12.7), in source order, in the
+    /// same shape as `externals`. Malformed ones are left out (E1301).
+    pub exports: Vec<ExternalAttr>
+    /// The `@entry(Http.serve)` attributes (spec 12.8), in source order.
+    pub entries: Vec<EntryAttr>
+}
+
+/// One `@entry(T)` on a fn (spec 12.8).
+@derive(Copy, Eq)
+pub struct EntryAttr {
+    /// What `T` names. `.None` when the argument is not a single name or path (`@entry`,
+    /// `@entry(1)`, `@entry(a, b)`), which is reported as not naming an entry adapter (E5104).
+    pub adapter: Option<Res>
+    /// The whole attribute.
+    pub span: Span
+}
+
+/// The arguments of `@external(target, "a", "b")` (spec 12.1). `target` is the first argument's
+/// name (`js`, `wasm`); `args` are the remaining strings. Malformed arguments (a first argument
+/// that is not a name, non-string remaining ones) are left out; the parser reports them (E1301).
+@derive(Eq)
+pub struct ExternalAttr {
+    pub target: str
+    pub args: Vec<str>
+    /// The whole attribute.
+    pub span: Span
+}
+
+@derive(Eq)
+pub struct TypeItem {
+    pub type_params: Vec<TypeParam>
+    /// The same-named constructor. Absent for an `@external` or `@intrinsic` type without
+    /// fields.
+    pub ctor: Option<DefId>
+    pub fields: Fields
+    pub derives: Vec<(Res, Span)>
+    /// The effect of `uses E` on a capability-bound type (`[type.rules]`).
+    pub bound: Option<EffectRef>
+    /// A built-in type of the bundled sources, marked with `@intrinsic` (`Std.Bytes.Bytes`,
+    /// `Std.Array.Array`, `[kw.annotation]`). Its values are represented by the runtime.
+    pub is_intrinsic: bool
+}
+
+@derive(Eq)
+pub struct EnumItem {
+    pub type_params: Vec<TypeParam>
+    /// `Ctor`s, in declaration order.
+    pub variants: Vec<DefId>
+    pub derives: Vec<(Res, Span)>
+    /// The effect of `uses E` on a capability-bound enum (`[type.rules]`).
+    pub bound: Option<EffectRef>
+    /// Per variant, in the order of `variants`, the argument of `@tag("...")`: the tag of the
+    /// variant in a derived Encode, Decode, Shaped and ObjectKey (`[kw.annotation]`).
+    pub tags: Vec<Option<str>>
+}
+
+@derive(Eq)
+pub struct CtorItem {
+    /// The type the constructor builds (type, enum or handler).
+    pub owner: DefId
+    pub fields: Fields
+}
+
+@derive(Eq)
+pub struct ErrorItem {
+    pub fields: Fields
+    /// `error DbError(message: String) derive Show` (spec 7.1, 10.5).
+    pub derives: Vec<(Res, Span)>
+}
+
+@derive(Copy, Eq)
+pub struct ConstItem {
+    pub ty: Option<TypeId>
+    pub value: ExprId
+}
+
+@derive(Eq)
+pub struct EffectItem {
+    /// Type parameters (the `S` of `effect State[S]`, spec 8.1), usable in operation signatures.
+    pub type_params: Vec<TypeParam>
+    pub ops: Vec<DefId>
+    /// The handler members (`[effect.decl]`), in declaration order.
+    pub members: Vec<DefId>
+    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`TaskGroup`,
+    /// `[task.group]`). Only built-in effects may have set type parameters and operation type
+    /// parameters (spec 8.1).
+    pub is_intrinsic: bool
+    /// For a label (`effect AuditLog of Console [default]`), the effect it stands for. A label
+    /// has no operations of its own; it has those of `base`.
+    pub label: Option<LabelOf>
+}
+
+/// The `of Console default` of a label.
+@derive(Eq)
+pub struct LabelOf {
+    pub base: Res
+    pub span: Span
+    /// Type arguments of the base (`of State[Int]`).
+    pub args: Vec<TypeId>
+    /// `default`: a `with` providing the base also provides the label (issue #255).
+    pub default: bool
+}
+
+/// No body.
+@derive(Eq)
+pub struct OpItem {
+    pub sig: FnSig
+}
+
+/// A handler member of an effect (`suspend handler Open(path: String): ReadFile fails E`,
+/// `[effect.decl]`). `sig` holds the parameters of the init, its `fails` and whether it is
+/// `suspend`; it has no return type.
+@derive(Eq)
+pub struct MemberItem {
+    pub sig: FnSig
+    /// The effects that the handler implements, after `:` and joined by `+` (`[grammar.decl]`),
+    /// with their type arguments and where each is written.
+    pub effects: Vec<EffectRef>
+}
+
+@derive(Eq)
+pub struct HandlerItem {
+    /// The type parameters (`[effect.handler]`): the `S` of `handler Memory[S](value: S)`.
+    /// `TypeParam`s whose parent is the handler. Those of an inner handler are E1213.
+    pub type_params: Vec<TypeParam>
+    /// The effects after `:`, in the order written (`handler SystemTx: Query + Execute`,
+    /// `[effect.handler]`), with their type arguments (the `Int` of `handler H: State[Int]`,
+    /// spec 8.1).
+    pub effects: Vec<EffectRef>
+    pub fields: Vec<FieldDef>
+    /// The constructor when there are fields, used in `init`.
+    pub ctor: Option<DefId>
+    pub init: Option<ExprId>
+    /// The parameters of init (`init(binding: String)`). Empty without them.
+    pub init_params: Vec<Param>
+    /// `release` and its implicit `self`.
+    pub release: Option<(LocalId, ExprId)>
+    pub ops: Vec<HandlerOp>
+    /// The inner handlers (`[effect.handler]`), which implement the handler members of `effects`.
+    pub inner: Vec<DefId>
+    /// For an inner handler, the handler member of the outer handler's effect it implements,
+    /// matched by name. `.None` for a top-level handler; `Res.Err` when no member has its name.
+    pub member: Option<Res>
+    /// A built-in handler of the bundled sources, marked with `@intrinsic` and without a body
+    /// (`Deferred`, `[kw.annotation]`). The runtime implements its init, release and operations;
+    /// the fields declared after its name are the parameters of its init.
+    pub is_intrinsic: bool
+}
+
+/// Parameter types come from the effect declaration.
+@derive(Eq)
+pub struct HandlerOp {
+    pub name: Label
+    /// The effect operation implemented.
+    pub op: Res
+    pub is_suspend: bool
+    /// The implicit `self`.
+    pub self_local: LocalId
+    pub params: Vec<Param>
+    pub body: Option<ExprId>
+}
+
+@derive(Eq)
+pub struct LayerItem {
+    /// The parameters of the layer (`layer AppLive(db_url: String) { ... }`, `[effect.layer]`).
+    pub params: Vec<Param>
+    /// Handlers, handler members, or layers.
+    pub members: Vec<LayerMember>
+}
+
+@derive(Eq)
+pub struct LayerMember {
+    pub res: Res
+    pub span: Span
+    /// A handler member of a capability parameter (`fs.Scratch()`, `[effect.layer]`). When set,
+    /// `res` is `Res.Err`, and type inference looks the member up in the capability's effect.
+    pub cap: Option<(ExprId, Label)>
+    /// The arguments of the handler's init, handler member, or nested layer
+    /// (`WorkerKv(binding: "KV")`, `AppLive(db_url: url)`).
+    pub args: Option<SupplyArgs>
+    /// The type arguments written (`InMemoryRepo[UserId, User]`, `[effect.layer]`). Empty when
+    /// none are written.
+    pub ty_args: Vec<TypeId>
+}
+
+@derive(Eq)
+pub struct TraitItem {
+    pub supertraits: Vec<(Res, Span)>
+    /// `TraitFn`s.
+    pub fns: Vec<DefId>
+}
+
+@derive(Eq)
+pub struct ImplItem {
+    pub trait_ref: Res
+    /// The type parameters in the head (`K` and `V` of `impl Map[K: Eq, V: Eq]: Eq`, spec 10.2).
+    pub type_params: Vec<TypeParam>
+    /// The type before `:`, applied to the type parameters (`Map[K, V]`).
+    pub self_ty: Option<TypeId>
+    /// The head is not a type name with distinct type parameters (E3303, reported by name
+    /// resolution). Type checking skips the impl's head.
+    pub malformed_head: bool
+    pub fns: Vec<ImplFn>
+}
+
+/// The signature comes from the trait declaration.
+@derive(Eq)
+pub struct ImplFn {
+    /// An `ImplFn` definition whose parent is the impl. Not in any namespace: it is called
+    /// through the trait function (`Show.show`), and monomorphization picks it (spec 10.3). It is
+    /// still a definition so that type checking and lowering handle it per definition, like an
+    /// fn.
+    pub def: DefId
+    pub name: Label
+    /// The trait function implemented.
+    pub trait_fn: Res
+    pub params: Vec<Param>
+    pub body: Option<ExprId>
+}
+
+/// Type parameters and built-in definitions have no item.
+@derive(Eq)
+pub enum Item {
+    Fn(FnItem)
+    Type(TypeItem)
+    Enum(EnumItem)
+    Ctor(CtorItem)
+    Error(ErrorItem)
+    Const(ConstItem)
+    Effect(EffectItem)
+    Op(OpItem)
+    Member(MemberItem)
+    Handler(HandlerItem)
+    Layer(LayerItem)
+    Trait(TraitItem)
+    /// With a body, it is the default implementation.
+    TraitFn(FnItem)
+    Impl(ImplItem)
+}
+
+@derive(Eq)
+pub struct ModuleItems {
+    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Task.Group`).
+    pub name: emela.resolve.ModuleName
+    /// In source order.
+    pub items: Vec<DefId>
+    /// A core module bundled with the compiler (`ModuleMap.is_core`). Its impls of the Prelude's
+    /// traits for the Prelude's types are the built-in impls (spec 10.6).
+    pub is_core: bool
+    /// The traits that can be written unqualified in the module: its own, those imported by name
+    /// in braces, and the Prelude's it does not shadow. A method call looks up the functions of
+    /// these traits only (`[type.rules]`). Sorted by definition.
+    pub traits: Vec<DefId>
+    /// The module enables the experimental feature `option-error-operators`, or is part of the
+    /// bundled core (`[intro.experimental]`).
+    pub option_error_operators: bool
+    /// The module enables the experimental feature `unsigned-int`, or is part of the bundled
+    /// core (`[intro.experimental]`).
+    pub unsigned_int: bool
+}
+
+pub struct Program {
+    pub defs: std.arena.Arena<DefId, DefData>
+    pub items: emela.resolve.ArenaMap<DefId, Item>
+    pub locals: std.arena.Arena<LocalId, LocalData>
+    pub exprs: std.arena.Arena<ExprId, Expr>
+    pub pats: std.arena.Arena<PatId, Pat>
+    pub types: std.arena.Arena<TypeId, TypeRef>
+    pub modules: emela.resolve.ArenaMap<emela.resolve.ModuleId, ModuleItems>
+    /// Looked up by name.
+    pub prelude: Prelude
+    /// Resolved name references, in source order (not module order). The names of definitions
+    /// and the places where locals are bound are not included (they are in `DefData.span` and
+    /// `LocalData.span`). Effect operations (`log.info`) are looked up by type inference, so
+    /// they are not here either.
+    pub refs: Vec<NameRef>
+    /// The exports made by `@entry` (spec 12.8), added after name resolution by the type
+    /// checker's `add_entry_exports`, which knows the entry module. Empty until then.
+    pub entry_exports: Vec<EntryExport>
+    /// Paths to a handler member named through a label (`Audit.Open` inside an init,
+    /// `[effect.label]`) → the label. The path resolves to the member of the label's base.
+    pub member_labels: emela.resolve.ArenaMap<ExprId, DefId>
+    /// The `use E` expressions resolved at the call (`[effect.use]`): each reference `x` of an
+    /// effect alias `x <- E`, lowered to `use E` and recorded with `.Some(x)`, and the receiver
+    /// `use E` of `(use E).op(...)` and `(use E).op`, recorded with `.None` (the expansion
+    /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
+    /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
+    pub alias_uses: emela.resolve.ArenaMap<ExprId, Option<LocalId>>
+    /// Built-in handlers with the name of the one effect they implement (`Deferred`, `Queue`,
+    /// `Semaphore`, `[module.resolution]`): the effect → the handler. Only the effect is in the
+    /// type namespace; the name means the handler at an item of a with or a layer and on the
+    /// right of `by`.
+    pub twin_handlers: emela.resolve.ArenaMap<DefId, DefId>
+    /// The External of each source module (`[effect.external]`): an effect without operations
+    /// that the compiler declares for every module. Its definition has the module as
+    /// `DefData.module`, no span and the name `External`; it is not in `ModuleItems.items` nor
+    /// in the scope of the module, so a definition or an import named `External` shadows it.
+    pub externals: emela.resolve.ArenaMap<emela.resolve.ModuleId, DefId>
+}
+
+/// An empty program.
+pub fn Program.new() -> Program {
+    Program {
+        defs: std.arena.Arena.new()
+        items: emela.resolve.ArenaMap.new()
+        locals: std.arena.Arena.new()
+        exprs: std.arena.Arena.new()
+        pats: std.arena.Arena.new()
+        types: std.arena.Arena.new()
+        modules: emela.resolve.ArenaMap.new()
+        prelude: Prelude { defs: [] }
+        refs: []
+        entry_exports: []
+        member_labels: emela.resolve.ArenaMap.new()
+        alias_uses: emela.resolve.ArenaMap.new()
+        twin_handlers: emela.resolve.ArenaMap.new()
+        externals: emela.resolve.ArenaMap.new()
+    }
+}
+
+/// The fn that `@entry(T)` on `f` exposes for each `@export` of `T` (spec 12.8): a top-level fn
+/// `def` in the entry module, with the parameters of `T` after the first and the body
+/// `T(f, ...)`. It has no name in scope and no span. Its expressions and parameters have an
+/// empty range at the end of the attribute, and a type error in it is reported at the attribute
+/// (E5105).
+@derive(Copy, Eq)
+pub struct EntryExport {
+    pub def: DefId
+    /// `f`.
+    pub entry: DefId
+    /// `T`, an entry adapter.
+    pub adapter: DefId
+    /// The `@entry(T)` attribute.
+    pub span: Span
+}
+
+/// Used by type inference to look up built-in types and constructors.
+@derive(Eq)
+pub struct Prelude {
+    /// The names of spec 15.1, plus the built-in trait (`Immediate`) and effect (`Async`).
+    pub defs: Vec<DefId>
+}
+
+/// The data of a definition.
+pub fn Program.def(p: Program, def: DefId) -> view DefData from { p } {
+    p.defs.at_view(def)
+}
+
+/// The data of a local.
+pub fn Program.local(p: Program, local: LocalId) -> view LocalData from { p } {
+    p.locals.at_view(local)
+}
+
+/// An expression.
+pub fn Program.expr(p: Program, expr: ExprId) -> view Expr from { p } {
+    p.exprs.at_view(expr)
+}
+
+/// A pattern.
+pub fn Program.pat(p: Program, pat: PatId) -> view Pat from { p } {
+    p.pats.at_view(pat)
+}
+
+/// A type as written.
+pub fn Program.ty(p: Program, ty: TypeId) -> view TypeRef from { p } {
+    p.types.at_view(ty)
+}
+
+/// The built-in handler with the name of `effect`, if it has one (`[module.resolution]`).
+pub fn Program.twin_handler(p: Program, effect: DefId) -> Option<DefId> {
+    p.twin_handlers.get(effect)
+}
+
+/// The External of `module` (`[effect.external]`).
+pub fn Program.external_effect(p: Program, module: emela.resolve.ModuleId) -> Option<DefId> {
+    p.externals.get(module)
+}
+
+/// The module whose External `def` is (`[effect.external]`). `.None` for any other definition.
+pub fn Program.external_module(p: Program, def: DefId) -> Option<emela.resolve.ModuleId> {
+    match p.defs.at_view(def).module {
+        .Source(m) => if p.externals.get(m) == .Some(def) { .Some(m) } else { .None }
+        _ => .None
+    }
+}
+
+/// Whether `def` is the External of a module (`[effect.external]`).
+pub fn Program.is_external_effect(p: Program, def: DefId) -> bool {
+    p.external_module(def).is_some()
+}
+
+/// Whether only the host provides the effect `def`: a host effect (`[effect.host]`) or the
+/// External of a module (`[effect.external]`). No handler of the program provides it, so it
+/// has no evidence at run time.
+pub fn Program.is_provided_by_host(p: Program, def: DefId) -> bool {
+    p.is_host_effect(def) || p.is_external_effect(def)
+}
+
+/// The definition `name` of the bundled core module `module` (`Option.Missing`). `.None` when
+/// the core was not read.
+pub fn Program.core_def(p: Program, module: str, name: str) -> Option<DefId> {
+    for m in p.modules.ids() {
+        let .Some(items) = p.modules.get_view(m) else {
+            continue
+        }
+        if items.is_core && items.name.is_single(module) {
+            for i in 0..items.items.len() {
+                let def = items.items[i]
+                if p.defs.at_view(def).name == name {
+                    return .Some(def)
+                }
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// `Option.Missing`, the error that postfix `!` raises on `None` and that postfix `?`
+/// catches (Experimental `option-error-operators`, `[error.escape]`).
+pub fn Program.option_missing(p: Program) -> Option<DefId> {
+    p.core_def("Option", "Missing")
+}
+
+/// Constructors such as `Some` can be looked up too.
+pub fn Program.prelude_def(p: Program, name: str) -> Option<DefId> {
+    for def in p.prelude.defs {
+        if p.defs.at_view(def).name == name {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// Whether `def` is a host effect (`Async`, `ProcessHost` or `PageHost`, `[effect.host]`):
+/// an effect of the Prelude that only the entry of a launch provides.
+pub fn Program.is_host_effect(p: Program, def: DefId) -> bool {
+    let data = p.defs.at_view(def)
+    data.module == DefModule.Prelude && data.kind == DefKind.Effect && host_effects().contains(data.name)
+}
+
+/// The item of a definition, if it has one.
+pub fn Program.item(p: Program, def: DefId) -> Option<view Item> {
+    p.items.get_view(def)
+}
+
+/// The impl of an `ImplFn` definition and the function. `.None` for other definitions.
+pub fn Program.impl_fn(p: Program, def: DefId) -> Option<(DefId, ImplFn)> {
+    let data = p.defs.at_view(def)
+    if data.kind != DefKind.ImplFn {
+        return .None
+    }
+    let .Some(parent) = data.parent else {
+        return .None
+    }
+    let .Some(item) = p.items.get_view(parent) else {
+        return .None
+    }
+    let .Impl(i) = item else {
+        return .None
+    }
+    for k in 0..i.fns.len() {
+        if i.fns[k].def == def {
+            return .Some((parent, i.fns[k].clone()))
+        }
+    }
+    .None
+}
+
+/// The effect a label stands for (`Console` for `effect AuditLog of Console`). `.None` for
+/// effects that are not labels, and for labels whose base did not resolve.
+pub fn Program.label_base(p: Program, effect: DefId) -> Option<DefId> {
+    let .Some(item) = p.items.get_view(effect) else {
+        return .None
+    }
+    let .Effect(e) = item else {
+        return .None
+    }
+    match e.label {
+        .Some(l) => {
+            match l.base {
+                .Def(base) => .Some(base)
+                _ => .None
+            }
+        }
+        .None => .None
+    }
+}
+
+/// The expressions directly inside `expr`, in source order: operands, arguments, statements,
+/// arm guards and bodies, the arguments of `with` items, and the bodies of lambdas and local
+/// fns.
+pub fn Program.child_exprs(p: Program, expr: ExprId) -> Vec<ExprId> {
+    let out: Vec<ExprId> = []
+    match p.exprs.at_view(expr).kind {
+        .Missing | .Lit(_) | .Path(_) | .Unit | .Use { .. } => {}
+        .Interpolated(parts) => {
+            for part in parts {
+                if part is .Interp(e) {
+                    out.push(e)
+                }
+            }
+        }
+        .Field { base, .. } => out.push(base)
+        .Call { callee, args } => {
+            out.push(callee)
+            for a in args {
+                out.push(a.value)
+            }
+        }
+        .Unary { operand, .. } => out.push(operand)
+        .Binary { lhs, rhs, .. } => {
+            out.push(lhs)
+            out.push(rhs)
+        }
+        .Tuple(elems) => {
+            for e in elems {
+                out.push(e)
+            }
+        }
+        .List { elems, rest } => {
+            for e in elems {
+                out.push(e)
+            }
+            if rest is .Some(r) {
+                out.push(r)
+            }
+        }
+        .Block(block) => {
+            for stmt in block.stmts {
+                match stmt {
+                    .Let { value, .. } => out.push(value)
+                    .LocalFn(f) => out.push(f.body)
+                    .Expr(e) => out.push(e)
+                }
+            }
+            if block.tail is .Some(t) {
+                out.push(t)
+            }
+        }
+        .If { cond, then_branch, else_branch } => {
+            out.push(cond)
+            out.push(then_branch)
+            if else_branch is .Some(e) {
+                out.push(e)
+            }
+        }
+        .Match { scrutinee, arms } => {
+            out.push(scrutinee)
+            for arm in arms {
+                if arm.guard is .Some(g) {
+                    out.push(g)
+                }
+                out.push(arm.body)
+            }
+        }
+        .Escape { expr: inner, arms } => {
+            out.push(inner)
+            for arm in arms {
+                if arm.guard is .Some(g) {
+                    out.push(g)
+                }
+                out.push(arm.body)
+            }
+        }
+        .Fail(e) | .Assert(e) | .Divert(e) => out.push(e)
+        .Rejoin { expr: e, .. } => out.push(e)
+        .Update { ctor, fields, base } => {
+            out.push(ctor)
+            for f in fields {
+                out.push(f.value)
+            }
+            out.push(base)
+        }
+        .With { handlers, body } => {
+            for item in handlers {
+                if item.cap is .Some((cap, _)) {
+                    out.push(cap)
+                }
+                if item.by_cap is .Some((cap, _)) {
+                    out.push(cap)
+                }
+                if item.args is .Some(args) {
+                    for a in args.args {
+                        out.push(a.value)
+                    }
+                }
+                if item.by_init_args is .Some(args) {
+                    for a in args.args {
+                        out.push(a.value)
+                    }
+                }
+            }
+            out.push(body)
+        }
+        .Lambda { body, .. } => out.push(body)
+    }
+    out
+}
+
+/// The operations of an effect. A label has those of its base (one level: the base of a
+/// label is not a label, E4201).
+pub fn Program.effect_ops(p: Program, effect: DefId) -> Vec<DefId> {
+    let e = p.label_base(effect) ?? effect
+    let .Some(item) = p.items.get_view(e) else {
+        return []
+    }
+    match item {
+        // A label declares no operations of its own.
+        .Effect(eff) => eff.ops.clone()
+        _ => []
+    }
+}
+
+/// The handler members of an effect (`[effect.decl]`). A label has those of its base
+/// (`[effect.label]`).
+pub fn Program.effect_members(p: Program, effect: DefId) -> Vec<DefId> {
+    let e = p.label_base(effect) ?? effect
+    let .Some(item) = p.items.get_view(e) else {
+        return []
+    }
+    match item {
+        .Effect(eff) => eff.members.clone()
+        _ => []
+    }
+}
+
+/// The handler member of `effect` named `name`.
+pub fn Program.effect_member(p: Program, effect: DefId, name: str) -> Option<DefId> {
+    for m in p.effect_members(effect) {
+        if p.defs.at_view(m).name == name {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+/// The top-level handler that an inner handler is inside, or the handler itself.
+pub fn Program.outermost_handler(p: Program, handler: DefId) -> DefId {
+    let h = handler
+    loop {
+        let .Some(parent) = p.defs.at_view(h).parent else {
+            break
+        }
+        if p.defs.at_view(parent).kind != DefKind.Handler {
+            break
+        }
+        h = parent
+    }
+    h
+}

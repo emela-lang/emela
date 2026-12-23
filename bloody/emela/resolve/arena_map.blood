@@ -1,0 +1,69 @@
+/// A map from arena indices to values (the Rust `la_arena::ArenaMap`): a vector of optional
+/// slots indexed by the id, iterated in index order.
+namespace emela.resolve
+
+pub struct ArenaMap<Id, V> {
+    priv slots: std.arena.Arena<Id, Option<V>>
+}
+
+pub fn ArenaMap.new<Id, V>() -> ArenaMap<Id, V> {
+    ArenaMap<Id, V> { slots: std.arena.Arena.new() }
+}
+
+/// Sets the value at `id`, growing the map as needed.
+pub fn ArenaMap.insert<Id: std.arena.Ordinal, V>(mut m: ArenaMap<Id, V>, id: Id, move value: V) {
+    let i = std.arena.Ordinal.index(id)
+    while m.slots.len() <= i {
+        let _ = m.slots.alloc(.None)
+    }
+    m.slots.set_at(id, .Some(value))
+}
+
+/// The value at `id`, if one was set.
+pub fn ArenaMap.get_view<Id: std.arena.Ordinal, V>(m: ArenaMap<Id, V>, id: Id) -> Option<view V> {
+    let i = std.arena.Ordinal.index(id)
+    if i >= m.slots.len() {
+        return .None
+    }
+    match m.slots.at_view(id) {
+        .Some(v) => .Some(v)
+        .None => .None
+    }
+}
+
+/// A copy of the value at `id`, if one was set.
+pub fn ArenaMap.get<Id: std.arena.Ordinal, V: std.Clone>(m: ArenaMap<Id, V>, id: Id) -> Option<V> {
+    let i = std.arena.Ordinal.index(id)
+    if i >= m.slots.len() {
+        return .None
+    }
+    m.slots.at_view(id).to_owned()
+}
+
+pub fn ArenaMap.contains<Id: std.arena.Ordinal, V>(m: ArenaMap<Id, V>, id: Id) -> bool {
+    let i = std.arena.Ordinal.index(id)
+    i < m.slots.len() && m.slots.at_view(id).is_some()
+}
+
+/// The ids that have a value, in index order.
+pub fn ArenaMap.ids<Id: std.arena.Ordinal, V>(m: ArenaMap<Id, V>) -> Vec<Id> {
+    let out: Vec<Id> = []
+    for i in 0..m.slots.len() {
+        let id: Id = std.arena.Ordinal.of(i)
+        if m.slots.at_view(id).is_some() {
+            out.push(id)
+        }
+    }
+    out
+}
+
+/// The number of ids that have a value.
+pub fn ArenaMap.len<Id, V>(m: ArenaMap<Id, V>) -> u64 {
+    let n: u64 = 0
+    for s in m.slots.values_view() {
+        if s.is_some() {
+            n += 1
+        }
+    }
+    n
+}

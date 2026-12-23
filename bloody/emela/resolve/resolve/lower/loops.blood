@@ -1,0 +1,331 @@
+/// Loop expressions (`[fn.loop]`): their lowering to a local fn called in place, and the check
+/// that the name is only called in tail position of the body (E3111, E3112).
+namespace emela.resolve.resolver
+
+/// `loop go(p: e, ...) sig { body }` is lowered to `{ fn go(p, ...) sig { body }⏎ go(p: e,
+/// ...) }` (`LocalKind.Loop`). The initial values are resolved first, in the scope outside
+/// the loop expression, so neither the name nor the parameters are visible in them. The name
+/// is visible only in the body, and the parameters in a scope inside it, so a parameter of
+/// the same name hides it, as in a local fn.
+///
+/// A parameter written twice is kept once; the call keeps both arguments, so that type
+/// inference reports the second as an argument given twice (E3104), not as a name bound
+/// twice (E2109). An element without a name is reported by syntax validation (E1101); its
+/// expression is still resolved.
+pub fn Lower.loop_expr(mut lw: Lower, t: cst.Tree, lp: emela.syntax.ast.LoopExpr) -> emela.resolve.hir.ExprId {
+    let node = lp.syntax
+    let range = node.text_range(t)
+    let args: Vec<emela.resolve.hir.Arg> = []
+    let params: Vec<(str, cst.TextRange)> = []
+    for param in lp.params(t) {
+        let .Some(token) = param.name(t) else {
+            if param.value(t) is .Some(value) {
+                let _ = lw.expr(t, value.syntax())
+            }
+            continue
+        }
+        let (name, name_range) = token_name(t, token)
+        // A type with arguments written as the value (`xs: List[Int]`) is reported by syntax
+        // validation (E1101, with the help of E2106); the name is not reported again.
+        let type_with_args = emela.syntax.ast.child_of_kind(param.syntax, t, .Error).is_some()
+        let value: emela.resolve.hir.ExprId = lw.alloc_or_lower_init(t, param, name, name_range, type_with_args)
+        let punned = param.value(t).is_none()
+        args.push(emela.resolve.hir.Arg { label: .Some(emela.resolve.hir.Label { name: name.clone(), span: lw.span(name_range) }), value, punned })
+        let seen = false
+        for (n, _) in params {
+            if n == name {
+                seen = true
+            }
+        }
+        if !seen {
+            params.push((name.clone(), name_range))
+        }
+    }
+
+    let name: str = ""
+    let name_range = range
+    if lp.name(t) is .Some(token) {
+        name = token.text(t).to_owned()
+        name_range = token.text_range(t)
+    }
+    let local = lw.alloc_local(name, .Loop, name_range)
+    lw.push_scope()
+    if !name.is_empty() {
+        let binder = Binder.new()
+        binder.names.push((name.clone(), local))
+        lw.bind_all(binder)
+    }
+    lw.push_scope()
+    let binder = Binder.new()
+    let fn_params: Vec<emela.resolve.hir.Param> = []
+    for (pname, prange) in params {
+        fn_params.push(emela.resolve.hir.Param { local: lw.bind(mut binder, pname, .Param, prange), ty: .None, borrowed: .None })
+    }
+    lw.bind_all(binder)
+    let sig = lw.signature(t, node, [], fn_params, false)
+    let saved = lw.enter_region()
+    let body = match lp.body(t) {
+        .Some(b) => lw.block(t, b)
+        .None => lw.alloc_expr(.Missing, range)
+    }
+    lw.r#region = saved
+    lw.pop_scope()
+    lw.pop_scope()
+    if !name.is_empty() {
+        lw.check_loop_uses(local, name, body)
+    }
+
+    let callee = lw.alloc_expr(.Path(.Local(local)), name_range)
+    let call = lw.alloc_expr(.Call { callee, args }, range)
+    let f = emela.resolve.hir.LocalFn { local, sig, body, span: lw.span(range) }
+    lw.alloc_expr(.Block(emela.resolve.hir.Block { stmts: [.LocalFn(f)], tail: .Some(call) }), range)
+}
+
+/// The initial value of a parameter of a loop expression: `Missing` for a type with arguments,
+/// the lowered expression (with E2106 for a type name), or the punned name.
+priv fn Lower.alloc_or_lower_init(mut lw: Lower, t: cst.Tree, param: emela.syntax.ast.LoopParam, name: str, name_range: cst.TextRange, type_with_args: bool) -> emela.resolve.hir.ExprId {
+    match param.value(t) {
+        .Some(value) => {
+            if type_with_args {
+                return lw.alloc_expr(.Missing, name_range)
+            }
+            let before = lw.r.diagnostic_count()
+            let id = lw.expr(t, value.syntax())
+            lw.type_as_init(before, value.syntax().text_range(t), name)
+            id
+        }
+        .None => lw.punned_value(t, name, name_range)
+    }
+}
+
+/// A type name written as the initial value of `param` (`loop go(i: Int)`) is E2106 with a
+/// help that says where the type comes from: the diagnostic that resolving the value
+/// reported at it is replaced.
+priv fn Lower.type_as_init(mut lw: Lower, before: u64, range: cst.TextRange, param: str) {
+    for i in before..lw.r.diagnostics.len() {
+        let d = lw.r.diagnostics[i].clone()
+        if d.range != .Some(range) {
+            continue
+        }
+        if d.kind is .WrongKind { name, found, .. } {
+            if found == "type" || found == "enum" || found == "error" || found == "type parameter" {
+                lw.r.diagnostics[i] = emela.resolve.Diagnostic { kind: .TypeAsLoopInit { name, found, param: param.clone() }, ..d }
+            }
+        }
+    }
+}
+
+/// E3111 and E3112: the uses of the name `local` of a loop expression in its `body`. A call
+/// is allowed only in tail position of the body (`[fn.loop]`); everything else is reported,
+/// with the innermost construct that makes the position not a tail position.
+priv fn Lower.check_loop_uses(mut lw: Lower, local: emela.resolve.hir.LocalId, name: str, body: emela.resolve.hir.ExprId) {
+    let uses = Uses { local, found: [] }
+    uses.expr(lw.r.program, body, .None)
+    for (range, kind) in move uses.found {
+        let d: emela.resolve.DiagnosticKind = match kind {
+            .Some((reason, at)) => .LoopCallNotTail { name: name.clone(), reason, at }
+            .None => .LoopAsValue { name: name.clone() }
+        }
+        lw.error(range, d)
+    }
+}
+
+/// Where an expression is: `.None` in tail position of the loop's body, otherwise why not and
+/// the range of the construct that makes it so (the Rust `Position`).
+///
+/// The uses of the name of a loop expression found in its body: a call not in tail position
+/// with its position, or the name as a value (`.None`).
+priv struct Uses {
+    local: emela.resolve.hir.LocalId
+    found: Vec<(cst.TextRange, Option<(emela.resolve.NotTail, cst.TextRange)>)>
+}
+
+priv fn Uses.is_name(u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId) -> bool {
+    match p.exprs.at_view(expr).kind {
+        .Path(.Local(l)) => l == u.local
+        _ => false
+    }
+}
+
+/// A call to the name, at `pos`: allowed in tail position.
+priv fn Uses.call(mut u: Uses, p: emela.resolve.hir.Program, call: emela.resolve.hir.ExprId, pos: Option<(emela.resolve.NotTail, cst.TextRange)>) {
+    if pos is .Some(at) {
+        let range = p.exprs.at_view(call).span.range
+        u.found.push((range, .Some(at.clone())))
+    }
+}
+
+priv fn not_tail(move reason: emela.resolve.NotTail, range: cst.TextRange) -> Option<(emela.resolve.NotTail, cst.TextRange)> {
+    .Some((reason, range))
+}
+
+priv fn Uses.expr(mut u: Uses, p: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId, pos: Option<(emela.resolve.NotTail, cst.TextRange)>) {
+    let e = p.exprs.at_view(expr).to_owned()
+    let range = e.span.range
+    match e.kind {
+        .Path(.Local(l)) => {
+            if l == u.local {
+                u.found.push((range, .None))
+            }
+        }
+        .Missing | .Lit(_) | .Path(_) | .Unit | .Use { .. } => {}
+        .Call { callee, args } => {
+            if u.is_name(p, callee) {
+                u.call(p, expr, pos)
+            } else {
+                u.expr(p, callee, not_tail(.Used, range))
+            }
+            for arg in args {
+                u.expr(p, arg.value, not_tail(.Argument, range))
+            }
+        }
+        .Binary { op, lhs, rhs } => {
+            if op == .Pipe {
+                // `x |> go` and `x |> go(a)` are calls to the name (`[fn.pipe]`).
+                u.expr(p, lhs, not_tail(.Argument, range))
+                if u.is_name(p, rhs) {
+                    u.call(p, expr, pos)
+                } else {
+                    u.expr(p, rhs, pos)
+                }
+            } else if op is .And | .Or {
+                // `&&` and `||` are evaluated as a match: the right side is in the position of the
+                // whole (`[fn.operator]`).
+                u.expr(p, lhs, not_tail(.Operator(binary_op(op)), range))
+                u.expr(p, rhs, pos)
+            } else {
+                u.expr(p, lhs, not_tail(.Operator(binary_op(op)), range))
+                u.expr(p, rhs, not_tail(.Operator(binary_op(op)), range))
+            }
+        }
+        .Unary { op, operand } => {
+            let text = match op {
+                .Not => "!"
+                .Neg => "-"
+            }
+            u.expr(p, operand, not_tail(.Operator(text), range))
+        }
+        .Block(block) => u.block(p, block, range, pos)
+        .If { cond, then_branch, else_branch } => {
+            u.expr(p, cond, not_tail(.Used, range))
+            u.expr(p, then_branch, pos)
+            if else_branch is .Some(eb) {
+                u.expr(p, eb, pos)
+            }
+        }
+        .Match { scrutinee, arms } => {
+            u.expr(p, scrutinee, not_tail(.Used, range))
+            for arm in arms {
+                if arm.guard is .Some(g) {
+                    u.expr(p, g, not_tail(.Used, range))
+                }
+                u.expr(p, arm.body, pos)
+            }
+        }
+        .Escape { expr: target, arms } => {
+            u.expr(p, target, not_tail(.EscapeTarget, range))
+            for arm in arms {
+                if arm.guard is .Some(g) {
+                    u.expr(p, g, not_tail(.Used, range))
+                }
+                u.expr(p, arm.body, not_tail(.EscapeArm, range))
+            }
+        }
+        .Divert(operand) => u.expr(p, operand, not_tail(.Divert, range))
+        .Rejoin { expr: operand, error } => u.expr(p, operand, not_tail(.Rejoin { named: error.is_some() }, range))
+        .With { handlers, body } => {
+            for item in handlers {
+                if item.cap is .Some((cap, _)) {
+                    u.expr(p, cap, not_tail(.Used, range))
+                }
+                if item.by_cap is .Some((cap, _)) {
+                    u.expr(p, cap, not_tail(.Used, range))
+                }
+                if item.args is .Some(a) {
+                    for arg in a.args {
+                        u.expr(p, arg.value, not_tail(.Argument, range))
+                    }
+                }
+                if item.by_init_args is .Some(a) {
+                    for arg in a.args {
+                        u.expr(p, arg.value, not_tail(.Argument, range))
+                    }
+                }
+            }
+            u.expr(p, body, not_tail(.WithBody, range))
+        }
+        .Lambda { body, .. } => u.expr(p, body, not_tail(.Lambda, range))
+        _ => {
+            for child in p.child_exprs(expr) {
+                u.expr(p, child, not_tail(.Used, range))
+            }
+        }
+    }
+}
+
+priv fn Uses.block(mut u: Uses, p: emela.resolve.hir.Program, block: emela.resolve.hir.Block, range: cst.TextRange, pos: Option<(emela.resolve.NotTail, cst.TextRange)>) {
+    // A loop expression in the body: its initial values are evaluated before it runs, and
+    // its body is the body of another function.
+    if block.stmts.len() == 1 && block.stmts[0] is .LocalFn(f) {
+        if p.locals.at_view(f.local).kind == .Loop {
+            if block.tail is .Some(call) {
+                if p.exprs.at_view(call).kind is .Call { args, .. } {
+                    for arg in args {
+                        u.expr(p, arg.value, .Some((.LoopInit, range)))
+                    }
+                    let name = p.locals.at_view(f.local).name.clone()
+                    u.expr(p, f.body, .Some((.Loop(name), range)))
+                    return
+                }
+            }
+        }
+    }
+    for i in 0..block.stmts.len() {
+        let later: cst.TextRange = if i + 1 < block.stmts.len() {
+            stmt_range(p, block.stmts[i + 1])
+        } else {
+            match block.tail {
+                .Some(tl) => p.exprs.at_view(tl).span.range
+                .None => range
+            }
+        }
+        match block.stmts[i] {
+            .Let { pat, value, .. } => {
+                let at = p.pats.at_view(pat).span.range
+                u.expr(p, value, .Some((.Binding, at)))
+            }
+            .LocalFn(f) => u.expr(p, f.body, .Some((.LocalFn, f.span.range)))
+            .Expr(e) => u.expr(p, e, .Some((.LaterStatement, later)))
+        }
+    }
+    if block.tail is .Some(tail) {
+        u.expr(p, tail, pos)
+    }
+}
+
+priv fn stmt_range(p: emela.resolve.hir.Program, stmt: emela.resolve.hir.Stmt) -> cst.TextRange {
+    match stmt {
+        .Let { pat, value, .. } => p.pats.at_view(pat).span.range.cover(p.exprs.at_view(value).span.range)
+        .LocalFn(f) => f.span.range
+        .Expr(e) => p.exprs.at_view(e).span.range
+    }
+}
+
+priv fn binary_op(op: emela.resolve.hir.BinaryOp) -> str {
+    match op {
+        .Add => "+"
+        .Sub => "-"
+        .Mul => "*"
+        .Div => "/"
+        .Rem => "%"
+        .Eq => "=="
+        .Ne => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        .And => "&&"
+        .Or => "||"
+        .Pipe => "|>"
+    }
+}

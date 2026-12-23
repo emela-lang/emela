@@ -1,0 +1,52 @@
+/// "Did you mean" suggestions for undefined names.
+///
+/// Picks the closest candidate whose Levenshtein distance is at most a third of the name's length
+/// (at least 1). Ties go to the candidate passed first.
+namespace emela.resolve
+
+/// The nearest name within a third of the input's length (at least one edit).
+/// Ties preserve candidate order, so callers can prefer inner scopes.
+pub fn best_match(name: str, candidates: Vec<str>) -> Option<str> {
+    let limit = std.num.max(std.text.char_count(name) / 3, 1)
+    let best: Option<u64> = .None
+    let best_distance: u64 = 0
+    for i in 0..candidates.len() {
+        let candidate = candidates[i]
+        if candidate == name {
+            continue
+        }
+        let distance = levenshtein(name, candidate)
+        if distance <= limit && (best.is_none() || distance < best_distance) {
+            best = .Some(i)
+            best_distance = distance
+        }
+    }
+    match best {
+        .Some(i) => .Some(candidates[i].clone())
+        .None => .None
+    }
+}
+
+priv fn levenshtein(a: str, b: str) -> u64 {
+    let bs: Vec<u32> = []
+    for c: u32 in b.chars() {
+        bs.push(c)
+    }
+    let row: Vec<u64> = []
+    for j in 0..=bs.len() {
+        row.push(j)
+    }
+    let i: u64 = 0
+    for ca: u32 in a.chars() {
+        let prev = row[0]
+        row[0] = i + 1
+        for j in 0..bs.len() {
+            let cost: u64 = if ca != bs[j] { 1 } else { 0 }
+            let next = std.num.min(std.num.min(row[j + 1] + 1, row[j] + 1), prev + cost)
+            prev = row[j + 1]
+            row[j + 1] = next
+        }
+        i += 1
+    }
+    row[bs.len()]
+}
