@@ -13,8 +13,8 @@ namespace emela.types
 /// constrained to the type's E and R when E and R are computed (`body/errors.blood`,
 /// `body/effects.blood`); the declaration itself has none.
 pub fn BodyInfer.infer_local_fn(mut s: BodyInfer, f: emela.resolve.hir.LocalFn) {
-    // TODO(port): body/lambdas.rs
-    assert false
+    let ret = s.local_fn_head(f)
+    s.local_fn_body(f, ret)
 }
 
 /// A loop expression (`[fn.loop]`), lowered to the block `{ fn go(p, ...) { body }⏎ go(p:
@@ -24,24 +24,102 @@ pub fn BodyInfer.infer_local_fn(mut s: BodyInfer, f: emela.resolve.hir.LocalFn) 
 /// they determine is known in the body (a field access, `[type.rules]`). Each parameter is
 /// monomorphic and not generalized (`[fn.block]`).
 pub fn BodyInfer.infer_loop(mut s: BodyInfer, f: emela.resolve.hir.LocalFn, call: emela.resolve.hir.ExprId, expected: Option<view Ty>) -> Ty {
-    // TODO(port): body/lambdas.rs
-    assert false
-    Ty.Error
+    let ret = s.local_fn_head(f)
+    let ty = match expected {
+        .Some(exp) => {
+            s.check_expr(call, exp)
+            exp.to_owned()
+        }
+        .None => s.infer_expr(call)
+    }
+    s.local_fn_body(f, ret)
+    ty
 }
 
 /// The type of a local fn, bound to its name, with the parameters bound to their types.
 /// Returns its return type.
 pub fn BodyInfer.local_fn_head(mut s: BodyInfer, f: emela.resolve.hir.LocalFn) -> Ty {
-    // TODO(port): body/lambdas.rs
-    assert false
-    Ty.Error
+    let is_loop = s.program.local(f.local).kind is .Loop
+    let outer = s.binder
+    s.binder = .Some(f.body)
+    let hidden_fails = Row.empty()
+    let hidden_uses = Row.empty()
+    let params: Vec<Ty> = []
+    for p in f.sig.params {
+        let ty = match p.ty {
+            .Some(written) => {
+                // The Rust `Omitted::Local` borrows the context and the two sets; here they are
+                // moved into the scope and taken back after lowering.
+                let ctx = std.mem.replace(mut s.ctx, InferCtx.new())
+                let positive = std.mem.replace(mut hidden_fails, Row.empty())
+                let positive_uses = std.mem.replace(mut hidden_uses, Row.empty())
+                let scope = s.scope(.Local { ctx, positive, positive_uses })
+                let lowered = s.ty_table.lower_in(s.program, mut scope, written, true, mut s.diags)
+                match move scope.finish().into_local() {
+                    .Some((ctx, positive, positive_uses)) => {
+                        s.ctx = ctx
+                        hidden_fails = positive
+                        hidden_uses = positive_uses
+                    }
+                    .None => {}
+                }
+                lowered
+            }
+            .None => if is_loop {
+                s.ctx.new_var()
+            } else {
+                let name = s.program.local(p.local).name.clone()
+                let span = s.program.local(p.local).span
+                s.diags.push(Diagnostic { span: .Some(span), kind: .MissingLocalFnParamType { param: name } })
+                Ty.Error
+            }
+        }
+        s.set_local(p.local, ty.clone())
+        params.push(ty)
+    }
+    let ret = match f.sig.ret {
+        .Some(ty) => s.lower_type(ty)
+        .None => s.ctx.new_var()
+    }
+    let scope = s.scope(.Empty)
+    let fails_declared = f.sig.ret.is_some()
+    let fails = if fails_declared {
+        let written = match f.sig.fails {
+            .Some(set) => s.ty_table.lower_error_set(s.program, scope, set, mut s.diags)
+            .None => Row.empty()
+        }
+        written.union(hidden_fails)
+    } else {
+        Row.var(s.ctx.new_row_var())
+    }
+    let uses = match f.sig.uses {
+        .Some(set) => s.ty_table.lower_effect_set(s.program, scope, set, mut s.diags).union(hidden_uses)
+        .None => Row.var(s.ctx.new_row_var())
+    }
+    let ty = Ty.func_sets(params, ret, fails, uses)
+    // The name belongs to the enclosing body; the parameters and the body to the local fn.
+    let inner = s.binder
+    s.binder = outer
+    s.set_local(f.local, ty)
+    s.binder = inner
+    let labels = param_labels(s.program, f.sig.params)
+    let info = LocalFnInfo { labels, body: f.body, fails, uses, fails_declared, fails_written: f.sig.fails.is_some(), uses_written: f.sig.uses.is_some() }
+    let _ = s.local_fns.insert(f.local, info)
+    s.binder = outer
+    ret
 }
 
 /// Checks the body of a local fn against its return type `ret`, after
 /// `BodyInfer.local_fn_head`.
 pub fn BodyInfer.local_fn_body(mut s: BodyInfer, f: emela.resolve.hir.LocalFn, ret: Ty) {
-    // TODO(port): body/lambdas.rs
-    assert false
+    let outer = s.binder
+    s.binder = .Some(f.body)
+    s.name_providers.push(.None)
+    s.ctx.enter_scope(f.body)
+    s.check_expr(f.body, ret)
+    s.ctx.exit_scope()
+    s.name_providers.truncate(s.name_providers.len() - 1)
+    s.binder = outer
 }
 
 /// If the expected type is a function type with the same number of parameters, its parameter
@@ -50,7 +128,137 @@ pub fn BodyInfer.local_fn_body(mut s: BodyInfer, f: emela.resolve.hir.LocalFn, r
 /// constraints putting the body's E and R into those set variables are added when the body's
 /// E and R are computed (`body/errors.blood`, `body/effects.blood`).
 pub fn BodyInfer.infer_lambda(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, params: [emela.resolve.hir.Param], body: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span, expected: Option<view Ty>) -> Ty {
-    // TODO(port): body/lambdas.rs
-    assert false
-    Ty.Error
+    let expected_fn: Option<FnTy> = match expected {
+        .Some(t) => match s.ctx.shallow_resolve(t) {
+            .Fn(f) => if f.view().params.len() == params.len() { .Some(f.get()) } else { .None }
+            _ => .None
+        }
+        .None => .None
+    }
+    // Checked against a function type that quantifies capability sets, the closure receives
+    // an unknown set for each (`[type.rules]`): a capability of its own scope.
+    let quantified = expected_fn is .Some(f) && f.quantifies()
+    let rigid: Vec<CapElem> = []
+    if quantified && expected_fn is .Some(f) {
+        // Named after the parameter whose type has it (`s` of `|s|`).
+        let names: Vec<Option<str>> = []
+        let n = std.num.min(f.params.len(), params.len())
+        for i in 0..n {
+            let name = s.program.local(params[i].local).name.clone()
+            let has = lambdas_has_quant(f.params[i], .None)
+            names.push(if has && name != "_" { .Some(name) } else { .None })
+        }
+        let opened = Ty.Fn(Box.new(f.clone())).open_quant { i, c =>
+            let name: str = c.name.clone()
+            for k in 0..f.params.len() {
+                if lambdas_has_quant(f.params[k], .Some(i)) {
+                    if names.get_view(k) is .Some(.Some(param_name)) {
+                        name = param_name.clone()
+                    }
+                    break
+                }
+            }
+            let cap = CapElem { id: .Rigid { binder: expr, index: i }, name, tag: c.tag.clone() }
+            rigid.push(cap.clone())
+            Row.one(.Cap(cap))
+        }
+        expected_fn = match opened {
+            .Fn(g) => .Some(g.get())
+            _ => .None
+        }
+    }
+    if quantified {
+        s.quantified_lambdas.insert(expr, rigid)
+    }
+    let outer = s.binder
+    s.binder = .Some(expr)
+    s.name_providers.push(.None)
+    let provided = std.mem.replace(mut s.provided_to_lambda, .None)
+    let by_name = provided.is_some()
+    match move provided {
+        .Some(tags) => s.name_providers.push(.Some((expr, tags)))
+        .None => {}
+    }
+    s.ctx.enter_scope(expr)
+
+    let param_tys: Vec<Ty> = []
+    for i in 0..params.len() {
+        let param = params[i]
+        let from_context: Option<Ty> = match expected_fn {
+            .Some(f) => .Some(f.params[i].clone())
+            .None => .None
+        }
+        let ty = match param.ty {
+            .Some(annotation) => {
+                let annotated = s.lower_type(annotation)
+                if from_context is .Some(context_ty) {
+                    // Parameter position: contravariant for sets and no top-level `Never`
+                    // coercion (`[type.rules]`).
+                    let param_span = s.program.local(param.local).span
+                    s.unify_contra_at(param_span, context_ty, annotated)
+                }
+                annotated
+            }
+            .None => match move from_context {
+                .Some(context_ty) => context_ty
+                .None => s.ctx.new_var()
+            }
+        }
+        s.set_local(param.local, ty.clone())
+        param_tys.push(ty)
+    }
+
+    let ret_ty = match expected_fn {
+        .Some(f) => {
+            s.check_expr(body, f.ret)
+            f.ret.clone()
+        }
+        .None => s.infer_expr(body)
+    }
+    s.ctx.exit_scope()
+    if by_name {
+        s.name_providers.truncate(s.name_providers.len() - 1)
+    }
+    s.name_providers.truncate(s.name_providers.len() - 1)
+    s.binder = outer
+
+    let row = s.ctx.new_row_var()
+    let uses = s.ctx.new_row_var()
+    let _ = s.lambda_rows.insert(expr, (row, uses))
+    let lambda_ty = Ty.func_sets(param_tys, ret_ty, Row.var(row), Row.var(uses))
+    let ty = if quantified { s.requantify(lambda_ty, expr) } else { lambda_ty }
+    let origin = Origin.Coerce { span: .Some(span), def: s.current, swapped: false }
+    match expected_fn {
+        // The lambda's E and R are contained in the expected type's E and R.
+        .Some(f) => {
+            s.ctx.add_subset(Row.var(row), f.fails.clone(), origin)
+            s.ctx.add_subset_of(.Effects, Row.var(uses), f.uses.clone(), origin)
+        }
+        // If the expected type was not a function type (or had a different parameter count),
+        // check here to report the error.
+        .None => if expected is .Some(exp) {
+            s.coerce_at(span, exp, ty)
+        }
+    }
+    ty
+}
+
+/// Whether a capability type or a capability set inside `ty` has a quantified capability set:
+/// `CapId.Quant(index)`, or any with `.None` (the Rust closures of `infer_lambda` that visit a
+/// parameter type).
+priv fn lambdas_has_quant(ty: Ty, index: Option<u32>) -> bool {
+    let has = false
+    ty.visit { t =>
+        match t {
+            .Cap(_, row) | .Set(.Caps, row) => {
+                for e in row.elems {
+                    if e is .Cap(c) && c.id is .Quant(j) && (index.is_none() || index == Option.Some(j)) {
+                        has = true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    has
 }
