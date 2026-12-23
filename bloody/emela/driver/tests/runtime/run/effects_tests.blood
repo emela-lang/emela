@@ -437,7 +437,7 @@ test "suspended_main_waits_for_promises" {
     provide { std.sys.Host } {
         let m = emela.core.Module.new()
         let resolve = emela.driver.tests.runtime.suspend.resolve(mut m)
-        emela.driver.tests.runtime.suspend.main(mut m, emela.core.TypeId.INT, emela.core.build.builtin_ty(.Dbg, [emela.core.TypeId.INT], [
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.INT, emela.core.build.builtin_ty(.Dbg, [emela.core.TypeId.INT], [
             emela.core.build.bin(.Add, .Int, emela.core.build.call_suspends(resolve, [emela.core.build.int(41)]), emela.core.build.int(1)),
         ]))
         let output = emela.driver.tests.runtime.run.run_ir("suspend-promise", m)?
@@ -451,7 +451,7 @@ test "dropped_resume_interrupts_main" {
         let m = emela.core.Module.new()
         let (never, wait) = emela.driver.tests.runtime.suspend.never(mut m)
         let h = m.local("h", emela.core.Type.Handler(wait))
-        emela.driver.tests.runtime.suspend.main(mut m, emela.core.TypeId.UNIT, .With {
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.UNIT, .With {
             binds: [emela.core.WithBind.new(h, emela.core.build.call(never, []))]
             body: emela.driver.tests.runtime.suspend.forever(wait, h)
         })
@@ -470,7 +470,7 @@ test "dropped_main_releases_before_interrupted" {
         let h = m.local("h", emela.core.Type.Handler(wait))
         let r = m.local("r", emela.core.Type.Handler(wait))
         let pool = emela.driver.tests.runtime.suspend.released(mut m, log, r, "Pool", "released")
-        emela.driver.tests.runtime.suspend.main(mut m, emela.core.TypeId.UNIT, .With {
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.UNIT, .With {
             binds: [pool, emela.core.WithBind.new(h, emela.core.build.call(never, []))]
             body: emela.driver.tests.runtime.suspend.forever(wait, h)
         })
@@ -486,7 +486,7 @@ test "defects_after_resuming_and_in_callbacks" {
         let m = emela.core.Module.new()
         let resolve = emela.driver.tests.runtime.suspend.resolve(mut m)
         let x = m.local("_", emela.core.TypeId.INT)
-        emela.driver.tests.runtime.suspend.main(mut m, emela.core.TypeId.NEVER, emela.core.build.let_(
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.NEVER, emela.core.build.let_(
             x,
             emela.core.build.call_suspends(resolve, [emela.core.build.int(1)]),
             emela.core.build.builtin(.Panic, [emela.core.build.string("after")]),
@@ -502,7 +502,7 @@ test "defects_after_resuming_and_in_callbacks" {
         let callback = m.fn_type([], emela.core.TypeId.UNIT)
         let h = m.local("h", emela.core.Type.Handler(wait))
         let x = m.local("_", emela.core.TypeId.UNIT)
-        emela.driver.tests.runtime.suspend.main(mut m, emela.core.TypeId.UNIT, .With {
+        emela.driver.tests.runtime.suspend.suspend_main(mut m, emela.core.TypeId.UNIT, .With {
             binds: [emela.core.WithBind.new(h, emela.core.build.call(never, []))]
             body: emela.core.build.let_(
                 x,

@@ -1,5 +1,5 @@
-/// IR parts for checking suspension (spec 14.5), shared by `run/effects.rs` and `test_runner.rs`
-/// (the helpers of `tests/runtime/suspend/mod.rs`).
+/// IR parts for checking suspension (spec 14.5), shared by `run/effects` and `test_runner` (the
+/// Rust `tests/runtime/suspend/mod.rs`).
 namespace emela.driver.tests.runtime.suspend
 
 /// An external function calling the host function `path` (a global reference). With `suspends`,
@@ -48,8 +48,9 @@ pub fn forever(wait: emela.core.EffectId, h: emela.core.Local) -> emela.core.Exp
     emela.core.build.call_op(emela.core.build.var(h), wait, 0, [], emela.core.build.CallMarks { fails: false, suspends: true })
 }
 
-/// `export suspend fn main() -> ret { body }`.
-pub fn main(mut m: emela.core.Module, ret: emela.core.TypeId, move body: emela.core.Expr) {
+/// `export suspend fn main() -> ret { body }` (the Rust `main`; a function named `main` would be
+/// taken for the package's entry point).
+pub fn suspend_main(mut m: emela.core.Module, ret: emela.core.TypeId, move body: emela.core.Expr) {
     let main = m.declare("main", true)
     m.functions[main.index()].suspends = true
     m.define(main, [], ret, body)
@@ -61,19 +62,20 @@ pub fn log(mut m: emela.core.Module) -> emela.core.FnId {
 }
 
 /// A binding of handler `name` that calls `log(message)` on release. It has no operations of its
-/// own (it resumes `Wait`'s `forever` immediately). Traps if `Wait` was not added with
-/// [[emela.driver.tests.runtime.suspend.never]] first (the Rust `expect`).
+/// own (it resumes `Wait`'s `forever` immediately). Traps unless [[emela.driver.tests.runtime.suspend.never]]
+/// added `Wait` first (the Rust `expect`).
 pub fn released(mut m: emela.core.Module, log: emela.core.FnId, h: emela.core.Local, name: str, message: str) -> emela.core.WithBind {
     let found: Option<emela.core.EffectId> = .None
     for i in 0..m.effects.len() {
-        if m.effects[i].name == "Wait" {
+        if found.is_none() && m.effects[i].name == "Wait" {
             found = .Some(emela.core.EffectId.from_index(i))
-            break
         }
     }
-    // add Wait with never first
-    assert found.is_some()
-    let wait = found ?? emela.core.EffectId.from_index(0)
+    let .Some(wait) = found else {
+        // add Wait with never first
+        assert false
+        return emela.core.WithBind.new(h, emela.core.build.unit())
+    }
     let resume = m.local("resume", resume_type())
     let op_ty = op_type(mut m)
     let handler = emela.core.Expr.Handler {
