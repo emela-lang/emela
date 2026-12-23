@@ -7,7 +7,8 @@
 /// `not-comparable <reason>` when the check needs something this harness cannot do yet.
 ///
 /// What it does is the CLI's `check` (`crates/emela-cli/src/main.rs`): `Input.resolve` (a failure
-/// is printed alone, exit 1), `with_tests`, no experimental flags, the project's dependencies,
+/// is printed alone, exit 1), `with_tests`, no experimental flags, the project's dependencies
+/// (`project_dependencies`, from the Pome cache only; a failure is `error: <e>`, exit 1),
 /// `check` with `Typecheck.default()`, E2302 of `project_target` inserted first, and `render`
 /// without colour; the status is 1 when there is an error.
 namespace emela.driver.oracle.check_tests
@@ -33,7 +34,7 @@ test "oracle_check_comparison" {
 }
 
 /// `emela check <path>`: the exit status line and what is printed.
-priv fn oracle_check(path: str) -> str needs { std.sys.Fs } {
+priv fn oracle_check(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     provide { emela.driver.FileSystem.Os } {
         let input = emela.driver.Input.resolve(path) catch {
             d => return "exit 1\n${emela.driver.render([d], emela.driver.SourceDb.new(), false)}"
@@ -44,7 +45,8 @@ priv fn oracle_check(path: str) -> str needs { std.sys.Fs } {
                 .Ok(deps) => {
                     input.dependencies = deps
                 }
-                .Err(reason) => return "not-comparable $reason\n"
+                .Err(.Fetch(e)) => return "not-comparable a dependency is not in the Pome cache (${e.message()})\n"
+                .Err(e) => return "exit 1\nerror: $e\n"
             }
         }
         let frontend = emela.driver.Typecheck.default()
@@ -64,36 +66,15 @@ priv fn oracle_check(path: str) -> str needs { std.sys.Fs } {
     }
 }
 
-/// The project's dependencies as `emela pome` gives them to the CLI (`project_dependencies`), for
-/// a project that declares none: the manifest and `[external] allow`. A project that declares
-/// `[dependencies]` or `[dev-dependencies]`, or whose manifest cannot be read as TOML, is not
-/// comparable here: that needs `Pome.lock` and the fetcher (`project/pome.rs`).
-priv fn oracle_dependencies(base: str) -> Result<emela.driver.Dependencies, str> needs { emela.driver.FileSystem } {
-    let manifest = emela.resolve.path.join(base, emela.driver.PROJECT_FILE)
-    let text = emela.driver.FileSystem.read_to_string(manifest) catch {
-        emela.driver.IoError { .. } => return .Err("the manifest cannot be read")
+/// The project's dependencies as the CLI gets them (`project_dependencies` with `tests`), with
+/// a fetcher that reads only the Pome cache (`run_compare.py` and `compare.py` set
+/// `EMELA_POMEPROXY=off` for the oracle too).
+priv fn oracle_dependencies(base: str) -> Result<emela.driver.Dependencies, emela.pome.project.PomeError> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let config = emela.pome.fetch.Config.from_env(std.sys.Env.var("HOME")) { name => std.sys.Env.var(name) } catch {
+        e => return .Err(.Usage(e.message))
     }
-    let table = toml.parse(text) catch {
-        toml.Error { .. } => return .Err("the manifest is not TOML")
-    }
-    if oracle_declares(table, "dependencies") || oracle_declares(table, "dev-dependencies") {
-        return .Err("the project has dependencies (needs project/pome.rs)")
-    }
-    let allow: Vec<str> = []
-    if table.get_table("external") is .Some(external) && external.get_array("allow") is .Some(items) {
-        for v in items {
-            if v is .Str { v: s } {
-                allow.push(s.clone())
-            }
-        }
-    }
-    .Ok(emela.driver.Dependencies { manifest, allow_external: allow })
-}
-
-/// Whether the manifest has a non-empty table `key`.
-priv fn oracle_declares(table: toml.Value, key: str) -> bool {
-    match table.get_table(key) {
-        .Some(.Table { entries }) => !entries.is_empty()
-        _ => false
+    let fetcher = emela.pome.fetch.Fetcher.new(config)
+    provide { emela.pome.fetch.Transport.Offline, emela.pome.fetch.Progress.Silent } {
+        try emela.driver.project_dependencies(base, fetcher, true)
     }
 }

@@ -10,9 +10,9 @@ paths they show agree.
 For each input it compares what the CLI prints (everything goes to stderr; stdout must be empty)
 and its exit status. The Blood side is `check_tests.blood` (the test `oracle_check_comparison`),
 run once for all inputs with `EMELA_DRIVER_ORACLE_INPUTS` and `EMELA_DRIVER_ORACLE_OUT`; it does
-what the CLI's `check` does through the driver's public API. An input that the Blood side cannot
-check yet (a project with dependencies, which needs `project/pome.rs`) is counted as not
-comparable, and the oracle is not run for it (it could fetch).
+what the CLI's `check` does through the driver's public API. Both sides run with
+`EMELA_POMEPROXY=off`, so neither fetches: a project whose dependency is missing from the Pome
+cache is counted as not comparable, and the oracle is not run for it.
 
 Run from `bloody/`:
 
@@ -36,6 +36,7 @@ BLOODY = os.getcwd()
 REPO = os.path.dirname(BLOODY)
 
 ARGS = sys.argv[1:]
+ENV = dict(os.environ, EMELA_POMEPROXY="off")
 
 
 def take_option(name):
@@ -83,7 +84,7 @@ def blood_side(paths):
         with open(list_path, "w") as f:
             for p in paths:
                 f.write(p + "\n")
-        env = dict(os.environ, EMELA_DRIVER_ORACLE_INPUTS=list_path, EMELA_DRIVER_ORACLE_OUT=out_dir)
+        env = dict(ENV, EMELA_DRIVER_ORACLE_INPUTS=list_path, EMELA_DRIVER_ORACLE_OUT=out_dir)
         proc = subprocess.run(
             ["blood", "test", "--release", "--timeout", "7200", "emela/driver/oracle/check_tests.blood"],
             env=env, cwd=BLOODY, capture_output=True, text=True)
@@ -101,7 +102,7 @@ def blood_side(paths):
 
 
 def oracle_side(path):
-    proc = subprocess.run([ORACLE, "check", path], cwd=BLOODY, capture_output=True, text=True)
+    proc = subprocess.run([ORACLE, "check", path], cwd=BLOODY, env=ENV, capture_output=True, text=True)
     text = proc.stderr
     if proc.stdout:
         text = "<stdout>\n" + proc.stdout + "<stderr>\n" + text
