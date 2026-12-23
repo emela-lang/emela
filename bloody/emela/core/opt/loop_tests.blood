@@ -1,0 +1,92 @@
+/// Tests of the unswitch on hand-built IR. `src/opt/loop/mod.rs` has no unit tests of its own (the
+/// Rust crate covers the pass through its integration tests); these describe the contract on the
+/// shape `array_get_match` builds.
+namespace emela.core.opt.loop
+
+/// `(i >= 0) && (i < Array.size(a))`.
+priv fn bounds_test(a: emela.core.Local, move index: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.bin(
+        .And,
+        .Bool,
+        emela.core.build.bin(.Ge, .Int, index.clone(), emela.core.build.int(0)),
+        emela.core.build.bin(.Lt, .Int, move index, emela.core.build.builtin(.ArraySize, [.Var(a)])),
+    )
+}
+
+priv fn load(a: emela.core.Local, move index: emela.core.Expr) -> emela.core.Expr {
+    emela.core.build.builtin(.ArrayLoadUnchecked, [.Var(a), move index])
+}
+
+/// `loop (k = 0, acc = 0) { if k < n { let x = <get>; recur(k + 1, acc + x) } else { acc } }`,
+/// where `<get>` is the fused `Array.get(a, i)` with a default of 0.
+priv fn summing_loop(a: emela.core.Local, i: emela.core.Local, n: emela.core.Local, k: emela.core.Local, acc: emela.core.Local, x: emela.core.Local, get: emela.core.Expr) -> emela.core.Expr {
+    .Loop {
+        vars: [k, acc]
+        inits: [emela.core.build.int(0), emela.core.build.int(0)]
+        body: emela.core.build.if_(
+            emela.core.build.bin(.Lt, .Int, .Var(k), .Var(n)),
+            emela.core.build.let_(
+                x,
+                get.clone(),
+                .Recur([
+                    emela.core.build.bin(.Add, .Int, .Var(k), emela.core.build.int(1)),
+                    emela.core.build.bin(.Add, .Int, .Var(acc), .Var(x)),
+                ]),
+            ),
+            .Var(acc),
+        )
+    }
+}
+
+test "an_invariant_bounds_test_leaves_the_loop_with_its_load" {
+    let m = emela.core.Module.new()
+    let array = m.intern(emela.core.Type.Array(emela.core.TypeId.INT))
+    let f = m.declare("sum_at", false)
+    let a = m.local("a", array)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let k = m.local("k", emela.core.TypeId.INT)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let v = m.local("v", emela.core.TypeId.INT)
+    let get = emela.core.build.if_(
+        bounds_test(a, .Var(i)),
+        emela.core.build.let_(v, load(a, .Var(i)), .Var(v)),
+        emela.core.build.int(0),
+    )
+    m.define(f, [a, i, n], emela.core.TypeId.INT, summing_loop(a, i, n, k, acc, x, get))
+
+    assert unswitch(mut m).hoist == 1
+    let want = emela.core.build.if_(
+        bounds_test(a, .Var(i)),
+        emela.core.build.let_(v, load(a, .Var(i)), summing_loop(a, i, n, k, acc, x, .Var(v))),
+        summing_loop(a, i, n, k, acc, x, emela.core.build.int(0)),
+    )
+    assert m.functions[f.index()].body == want
+    // The copies hold no invariant test any more, so a second call changes nothing.
+    assert unswitch(mut m).hoist == 0
+    assert m.functions[f.index()].body == want
+}
+
+test "a_bounds_test_on_an_index_bound_in_the_loop_stays" {
+    let m = emela.core.Module.new()
+    let array = m.intern(emela.core.Type.Array(emela.core.TypeId.INT))
+    let f = m.declare("sum_all", false)
+    let a = m.local("a", array)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let n = m.local("n", emela.core.TypeId.INT)
+    let acc = m.local("acc", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let v = m.local("v", emela.core.TypeId.INT)
+    // The index is the loop counter itself, which changes on every iteration.
+    let get = emela.core.build.if_(
+        bounds_test(a, .Var(i)),
+        emela.core.build.let_(v, load(a, .Var(i)), .Var(v)),
+        emela.core.build.int(0),
+    )
+    let body = summing_loop(a, i, n, i, acc, x, get)
+    m.define(f, [a, n], emela.core.TypeId.INT, body.clone())
+
+    assert unswitch(mut m).hoist == 0
+    assert m.functions[f.index()].body == body
+}

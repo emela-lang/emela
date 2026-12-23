@@ -25,6 +25,23 @@ test "a_let_bound_local_read_twice_is_counted_twice" {
     assert of_expr(m.functions[f.index()].body, x) == 2
 }
 
+/// The shared analysis API reports the same counts as the concrete functions and carries the
+/// stable analysis id.
+test "the_analysis_api_reports_the_concrete_counts" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let f = function(mut m, "f", .Let { var: x, value: int_lit(1), body: add(.Var(x), .Var(x)) })
+    let .Known(counts) = analyze(m) else {
+        // A use count is always known.
+        assert false
+        return
+    }
+    assert counts.lookup(x) == .Some(2)
+    let per_function = of_module(m).lookup(f) ?? Map.new()
+    assert per_function.lookup(x) == .Some(2)
+    assert Uses.ID == emela.core.opt.analysis.AnalysisId.Uses
+}
+
 /// A lambda parameter is read in the lambda's body; the parameter itself is a binder.
 test "a_lambda_parameter_read_once_is_counted_once" {
     let m = emela.core.Module.new()

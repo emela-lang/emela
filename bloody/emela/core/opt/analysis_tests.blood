@@ -9,6 +9,23 @@ test "the_default_fact_is_unknown" {
     assert Fact.known(move fact) == Option<u32>.None
 }
 
+/// The implemented analyses answer `Known`, even for an empty module, and carry their stable
+/// id.
+test "implemented_analyses_are_known" {
+    let m = emela.core.Module.new()
+    assert emela.core.opt.analysis.effect.analyze(m).is_known()
+    let no_uses: Fact<Map<emela.core.Local, u32>> = .Known(Map.new())
+    assert emela.core.opt.analysis.uses.analyze(m) == no_uses
+    let no_calls: Fact<emela.core.opt.analysis.callgraph.CallGraph> = .Known(emela.core.opt.analysis.callgraph.CallGraph.new())
+    assert emela.core.opt.analysis.callgraph.analyze(m) == no_calls
+    assert emela.core.opt.analysis.effect.Effect.ID == AnalysisId.Effect
+    assert emela.core.opt.analysis.uses.Uses.ID == AnalysisId.Uses
+    assert emela.core.opt.analysis.callgraph.CallGraphAnalysis.ID == AnalysisId.CallGraph
+    assert emela.core.opt.analysis.ranges.RangesAnalysis.ID == AnalysisId.Ranges
+    let no_ranges: Fact<emela.core.opt.analysis.ranges.ModuleRanges> = .Known(emela.core.opt.analysis.ranges.ModuleRanges.new())
+    assert emela.core.opt.analysis.ranges.analyze(m) == no_ranges
+}
+
 /// A cached fact is returned until it is invalidated on its own.
 test "invalidating_one_analysis_drops_only_it" {
     let cache = Cache.new()

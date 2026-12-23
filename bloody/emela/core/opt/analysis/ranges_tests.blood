@@ -1,0 +1,45 @@
+/// The tests of `src/opt/analysis/ranges.rs`.
+namespace emela.core.opt.analysis.ranges
+
+/// The join is the hull and is monotone in both operands.
+test "join_is_the_hull" {
+    let a = Interval.range(1, 3)
+    let b = Interval.range(2, 8)
+    assert a.join(b) == Interval.range(1, 8)
+    assert a.join(Interval.Bottom) == a
+    assert a.join(Interval.Top) == Interval.Top
+    assert a.le(a.join(b))
+    assert b.le(a.join(b))
+}
+
+/// The order is the interval order, with Bottom and Top at the ends.
+test "the_order_is_partial" {
+    assert Interval.Bottom.lt(Interval.range(0, 0))
+    assert Interval.range(0, 0).lt(Interval.range(-1, 1))
+    assert Interval.range(-1, 1).lt(Interval.Top)
+    // Overlapping but not nested intervals are incomparable.
+    assert Interval.range(0, 2).partial_cmp(Interval.range(1, 3)) == Option<Ordering>.None
+}
+
+/// Not a Rust test: the Blood port keeps a step as a sign and a magnitude because `i - Int64.MIN`
+/// steps by `2^63`, which an `i64` cannot hold. The trip count is the one the Rust `i128` code
+/// gives: one back edge takes the counter from -10 to `2^63 - 10`, where the guard fails.
+test "a step of 2^63 keeps its trip count" {
+    let m = emela.core.Module.new()
+    let i = m.local("i", emela.core.TypeId.INT64)
+    let loop_body: emela.core.Expr = .If {
+        cond: emela.core.build.bin(.Lt, .Int64, .Var(i), emela.core.build.int64(0))
+        then: .Recur([emela.core.build.bin(.Sub, .Int64, .Var(i), emela.core.build.int64(std.i64.MIN))])
+        else_: .Var(i)
+    }
+    let f = m.declare("f", false)
+    m.define(f, [], emela.core.TypeId.UNIT, .Loop { vars: [i], inits: [emela.core.build.int64(-10)], body: loop_body })
+    let .Known(found) = inductions(m, f) else {
+        assert false
+        return
+    }
+    let want: Vec<Induction> = [
+        Induction { var: i, init: Interval.point(-10), step: Step { negative: false, magnitude: std.i64.MAX.to_u64() + 1 }, iterations: .Some(1) },
+    ]
+    assert found == want
+}

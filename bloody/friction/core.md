@@ -1,7 +1,7 @@
 # Blood friction: emela/core
 
 What got in the way while porting `crates/emela-core` to Blood v0.0.19. Newest last. The groups
-that ported `opt/` in parallel kept their notes in `core-opt-*.md`, merged below at the end.
+that ported `opt/` in parallel wrote their own notes; they are the sections after the coordinator's.
 
 ## No lookup in enclosing namespaces
 
@@ -84,3 +84,241 @@ commit, as `AGENTS.md` says.
 
 `build::call_op(handler, effect, op, args, fails: bool, suspends: bool)` is reported by the lint,
 which has no per-item allowance. Workaround: `emela.core.build.CallMarks { fails, suspends }`.
+
+## Group analysis: `opt/analysis` and `opt/reduce/bounds`
+
+What got in the way while porting `opt/analysis/mod.rs`, `callgraph.rs`, `effect.rs`, `ranges.rs`
+and `opt/reduce/bounds.rs`. Newest last.
+
+### No `Any`, no downcast
+
+The Rust analysis cache stores `Box<dyn Any>` and a getter downcasts to the type it asks for
+(`cache.get::<u32>(id)`). Blood has no type-erased value. Workaround: an enum of the types the
+cache can hold (`Cached`) and a trait with a static constructor and a static projection
+(`CacheValue.into_cached`, `CacheValue.from_cached`), so `cache.get<u32>(id)` still misses on a
+value of another type. Every new cacheable type needs a variant and an impl.
+
+### No associated types or consts in traits
+
+`trait Analysis { type Output; const ID: AnalysisId; fn analyze(..) }` has no direct counterpart.
+Workaround: the output is a trait type parameter (`Analysis<O>`), and each analysis has a
+companion const (`pub const Effect.ID: AnalysisId = ..`).
+
+### No `i128`
+
+The range analysis keeps its bounds in `i128` so that bound arithmetic is exact before it is
+narrowed to a width. Blood stops at 64 bits. Workaround: `i64` bounds with checked arithmetic (an
+overflow is outside both widths, so it answers Top as the exact bound would), an explicit
+`Edge.Empty` where `v - 1` / `v + 1` leaves `i64`, and a sign-and-magnitude `Step` for the one
+value (`2^63`, from `i - Int64.MIN`) an induction step can take beyond `i64`. Each of these is a
+proof obligation a reader has to check; a 128-bit integer (or `std.i64.widening_mul`/`i128`
+in `std.num`) would remove them. (`std` has no `i128` anywhere in v0.0.19.)
+
+### `for x in v` refuses a `view Vec<T>` from `Map.get_view`
+
+```blood
+let .Some(targets) = callees.get_view(caller) else { continue }
+for callee in targets { .. }   // type_mismatch: found `view std.Vec<FnId>`
+```
+
+Workaround: an index loop (`for j in 0..targets.len() { let callee = targets[j] .. }`).
+
+### `[T]` has no `contains`
+
+`vars.contains(entry.var)` on a `[Local]` parameter is `dot_call` refused (a `Vec` has it).
+Workaround: a three-line `contains_local` helper.
+
+### `@skip` does not stop name resolution
+
+A test that names a function another branch has not merged yet (`uses.analyze`) is refused at load
+even with `@skip("pending: ..")`, and the refusal stops the whole test file. Workaround: keep the
+test out of the file until the dependency is merged.
+
+### `match move place.field` on a loop element
+
+```blood
+for arm in mut arms {
+    let guard = match move arm.guard { .. }   // move_from_index
+}
+```
+
+Workaround: `let taken = std.mem.replace(mut arm.guard, .None)` and `match move taken`.
+
+## Group reduce1: `opt/reduce/{zeta,beta,eta,fold,algebra}`
+
+What got in the way while porting `opt/reduce/{zeta,beta,eta,fold,algebra}.rs` to Blood v0.0.19.
+Newest last.
+
+### No `wrapping_div`, `wrapping_rem` or `wrapping_neg` on the signed integers
+
+`std.i32` and `std.i64` have `wrapping_add`, `wrapping_sub` and `wrapping_mul`, but not the other
+three that constant folding needs. `MIN / -1` and `MIN % -1` trap even under `@overflow(wrap)`.
+
+```blood
+let q = std.i32.MIN / -1   // traps: integer_overflow
+```
+
+Workaround (`opt/reduce/fold.blood`): `wrapping_div_i32(a, b)` returns `a` when `a == MIN && b ==
+-1`, `wrapping_rem_i32(a, b)` returns `0` when `b == -1`, and negation is
+`std.i32.wrapping_sub(0, a)`. Checked against Rust's results for the edge cases (signs of `/` and
+`%`, `MIN` by `-1`, overflowing products).
+
+### Every recursive walk needs a one-line helper
+
+Each pass recurses through `Expr.for_each_child` / `for_each_child_mut` with a closure that calls
+the walking function, which Blood refuses at link time (`bad_callback`). Every walk here (11 of
+them across the five files) has a `*_child` twin that only forwards to it. The workaround is the
+one in `tail.blood`.
+
+### `Vec.pop` fails instead of answering an `Option`, and `Option` has no `take`
+
+β pairs the parameters and arguments from the end. `while (try args.pop()).ok() is .Some(arg)`
+works; taking the one expansion out of an `Option<Expr>` is
+`std.mem.replace(mut expansion, .None)` matched by `move`.
+
+## Group reduce2: `opt/reduce` (mod), `iota`, `delta`, `cse`
+
+What got in the way while porting `opt/reduce/mod.rs`, `iota.rs`, `delta.rs` and `cse.rs`.
+Newest last.
+
+### A `match` binding on a read parameter is a view, so an owned result needs `.clone()`
+
+```blood
+priv fn copy_pat(mut m: Module, p: Pat, ..) -> Pat {
+    match p {
+        .Lit(lit) => .Lit(lit)   // moved_read_param / view_escapes
+        ..
+    }
+}
+```
+
+The error is reported at a later call (`copy_pat(mut m, r, ..)`: "`m` holds a view of local `r`
+past its scope"), not at the arm that keeps the view, which made the first one hard to find. The
+same holds for a `Lit` put into a `Map` while the module it came from is changed afterwards
+(`literal_consts.insert(id, lit)` before `each_body(mut m)`: `live_view`). Workaround:
+`.clone()` every `str`-carrying payload (`Lit`, `str`, `Option<str>`) that goes into the result.
+
+### `blood check FILE` on a file with only a namespace
+
+`opt/reduce.blood` holds only the kernel's documentation (Blood has no re-exports, so Rust's
+`pub use` lines have no counterpart). `blood check emela/core/opt/reduce.blood` answers
+"no matching definitions"; `blood check emela/core` checks the package as usual. Workaround: check
+the package.
+
+### Evaluation order inside one constructor
+
+δ's copy allocates fresh locals and interns types while it walks the callee, so the order of the
+allocations is the numbering of the copy's locals. Rust evaluates struct fields in the order
+written; the Blood port does not rely on the order Blood evaluates the fields of
+`.Let { var: copy_local(..), value: copy_expr(..)?, .. }` and puts every allocating step in a
+`let` of its own. Not a defect found, only a rule nobody wrote down for us to rely on.
+
+## Group fusion: `opt/fusion`
+
+What got in the way while porting `crates/emela-core/src/opt/fusion` to Blood v0.0.19.
+
+### A closure in an `if` block, then a call through a function pointer: `UseUninit`
+
+```blood
+pub fn go(mut c: Ctx, b: Big, budget: u32) -> u32 {
+    let n: u32 = 0
+    if budget > 0 {
+        let k: u32 = 0
+        each(mut c) { c2 => k += count(mut c2, b) }    // captures the read parameter `b`
+        n += k
+    }
+    for entry in table() {                              // Vec<Option<fn(mut Ctx, Big) -> u32>>
+        let .Some(f) = entry else { continue }
+        n += f(mut c, b)    // [lower] unsupported ownership: BIR ownership rule UseUninit
+    }
+    n
+}
+```
+
+`run_with_budget` has this shape (the forwarding step's `each_body` closure, then the registry's
+law bodies). In the real file the error pointed at `law.body()`, not at the call. Workaround: the
+closure moved to its own function (`forward_all`), which takes the parameter and returns the count.
+
+### The same `*_child` helper for every recursive rewrite
+
+Every Rust `crate::tail::for_each_child_mut(e, &mut |c| rewrite(m, c, ..))` needs a one-line
+`priv fn rewrite_child` (`bad_callback`), so each of the eleven recursive walks in the fusion
+modules has a twin.
+
+### No views in a struct or a `Vec`
+
+`CoreCall` (list.rs) borrows the parts of a call (`&'a [Expr]`), and `forward::first_hole`
+collects `Vec<&Expr>` to scan an argument sequence. Workaround: `CoreCall` owns clones of the
+parts; the sequence is scanned element by element with a small `Scan` enum (`Done(bool)` / `Next`).
+
+### Dump text in a block string needs every `$` doubled
+
+The expected dumps of the tests contain builtins such as `@$Array.get_or`; in a `"""` block string
+`$Array` interpolates. Workaround: the generator of the expected text doubles each `$`.
+
+## Group loop: `opt/loop` and `opt/ceval`
+
+What got in the way on Blood v0.0.19. Newest last.
+
+### `test` and `recur` are keywords; `loop` is fine as a namespace segment
+
+```blood
+let .Some(test) = find_test(body, bound) else { .. }       // syntax_error: `test` is a keyword
+priv fn recur(move args: Vec<Expr>) -> Expr { .Recur(args) } // syntax_error: `recur` is a keyword
+```
+
+The Rust local `test` (unswitch) and test helper `recur` (invariant tests) were renamed `fused`
+and `recur_`. `namespace emela.core.opt.loop` is accepted although `loop` is a keyword, so the
+Rust module name is kept.
+
+### `Set.insert` returns `bool`, which a `()` arm block refuses
+
+```blood
+.Bind(local) => {
+    bound.insert(local)   // type_mismatch: expected `()`, found `bool`
+}
+```
+
+Workaround: `let _ = bound.insert(local)`. Only the arm in a function whose last expression is the
+`match` is refused; the same call in a `for` body passes, so the rule is easy to miss.
+
+### No `wrapping_div`, `wrapping_rem`, `wrapping_neg` or `wrapping_shl` on `i32`/`i64`
+
+`std.i32` has `wrapping_add`/`sub`/`mul` only. The interpreter writes `MIN / -1 = MIN` as
+`if b == -1 { std.i32.wrapping_sub(0, a) } else { a / b }`, `MIN % -1 = 0` likewise, negation as
+`wrapping_sub(0, a)`, and relies on a plain `x << n` (checked only for `n < 32`) for
+`wrapping_shl`.
+
+### No thread with a chosen stack size; deep recursion crashes at a few thousand frames
+
+The Rust pass runs on a thread with a 1 GiB stack so that its recursive interpreter can nest
+100,000 evaluations. A Blood test thread overflows (`signal 4`) between 50,000 and 200,000
+frames of a trivial recursive function, and the recursive interpreter (about five frames per
+nested evaluation, at `--dev` and `--release` alike) overflowed between 2,500 and 3,000 nested
+evaluations, even after splitting `eval_inner` into one small function per construct.
+Workaround: the interpreter is a machine with explicit stacks (`K` continuations and a value
+stack in vectors), which keeps Rust's `MAX_DEPTH` of 100,000 and its evaluation order.
+
+### No addresses of tree nodes, no `Rc`
+
+The Rust interpreter's closures point at their lambda with `*const Expr`, a cache of free
+variables is keyed by `*const Expr`, and the memo keys data by `Rc::ptr_eq`. Workaround: function
+bodies and evaluated expressions are compiled into a node arena with lambdas in a table (an index
+is the address), and compound values live in a heap `Vec<Obj>` (an index is the identity). The
+heap needs explicit truncation and compaction where Rust frees by reference count.
+
+### `Vec.insert` fails `NotFound`
+
+`table.insert(0, x)` (Rust's `Vec::insert`) must be handled. The `Provide` evaluation builds the
+table in its final order instead.
+
+### A `view` returned from a match on a tuple escapes
+
+```blood
+match (v, t) {                      // t: an owned `Type`
+    (.Ctor(c, fs), .Enum(id, args)) => .Some(.Ctor { ctor: c, ty_args: args, args: es })
+}
+```
+
+`args` borrows the temporary tuple, and the checker reports `view_escapes` on an unrelated local
+(`es`) with four "borrowed here" sites. Workaround: `ty_args: args.clone()`.

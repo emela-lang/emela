@@ -1,0 +1,2247 @@
+/// Compile-time evaluation of closed pure expressions on the monomorphic Core IR.
+///
+/// An expression whose free variables are all known values and that does nothing observable (no
+/// effect, failure, suspension, defect or output) has one value, whenever it runs. This pass
+/// computes that value with an interpreter while compiling and writes it in place of the
+/// expression, when the value can be written as a constant expression.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: ceval
+/// Theory: partial evaluation (constant folding of calls) under a fuel bound
+/// Equation: e → v       when e is closed under the known values, and evaluating it reaches the
+///                       value v without an effect, a failure, a suspension or a defect
+///           let x = e in b → b    when e was evaluated so and x is no longer read in b
+/// Preconditions: the module is monomorphic. The interpreter evaluates only the constructs it
+///                knows; anything else stops it (an operation call, a handler, `with`, a fiber
+///                operation, a call that may fail or suspend, an external function, `dbg`,
+///                `inspect`, `panic`, `todo`, an assertion, a builtin it does not implement, a
+///                division by zero, an index out of bounds, a match no arm takes). The evaluation
+///                of one module takes at most FUEL steps in all.
+/// Postconditions: the replaced expression is a literal, a tuple, a constructor or a list
+///                 literal of at most MAX_NODES nodes, of the replaced expression's type. A binding
+///                 is removed only when its value was evaluated so and it has no read left.
+/// Preserves: every observable behaviour. The replaced expression did nothing observable and
+///            would have produced exactly this value: the interpreter implements the operations
+///            with the semantics of the targets (32- and 64-bit wrapping arithmetic, truncating
+///            division, IEEE floats), and it gives up instead of guessing where it is not sure.
+///            Only running time, allocations and code size change.
+/// Deopt: an expression the interpreter stops on, one whose value has no constant form (a closure,
+///        an array, a value too large), and every expression once the fuel is spent, stays.
+/// Budget: FUEL interpreter steps per module; MAX_NODES nodes per written value.
+/// Measures: `Stats.ceval`.
+/// ```
+///
+/// # Memoisation
+///
+/// A call of a function is pure in everything the interpreter evaluates, so the interpreter
+/// remembers the result of each call by its callee and arguments (scalars and strings by value,
+/// data by identity) for the evaluation of one expression. A recursion that recomputes the same
+/// calls (a naive Fibonacci, a tree built from equal subtrees) then costs the number of distinct
+/// calls, not the number of calls.
+///
+/// # The Blood port
+///
+/// The Rust interpreter shares its values through `Rc` and points into the IR with raw pointers:
+/// a closure holds `*const` pointers to its lambda's parameters and body, the free variables of a
+/// lambda are cached by the lambda's address, and the memo keys data by `Rc` identity. Blood has
+/// neither hidden reference counts nor addresses of tree nodes, so:
+///
+/// - The values of compound data live in a heap, a `Vec<Obj>` owned by the pass (`Cx.heap`); a
+///   [[emela.core.opt.ceval.V]] is a `Copy` scalar or an index into it. An index is an identity:
+///   every place the Rust code makes a new `Rc` allocates a new object, and every place it clones
+///   one copies the index, so the memo hits in exactly the cases it hits in Rust (the fuel it
+///   saves is observable when the fuel runs out). The heap is emptied at the start of each
+///   function body (the known values are per body), shrunk back after an evaluation that gave up,
+///   and compacted after one whose value is kept, so that it holds the known values and not the
+///   garbage of the evaluations that made them.
+/// - Before evaluating anything, the pass compiles each function body once, and each evaluated
+///   expression once per evaluation, into [[emela.core.opt.ceval.N]] nodes in one arena
+///   (`Code.nodes`): the IR restricted to what the interpreter evaluates, with children as
+///   indices. A lambda becomes an index into a table of [[emela.core.opt.ceval.Lam]]s that holds
+///   its parameters, its compiled body and its free variables. Node and lambda indices stand for
+///   the addresses: a closure is a lambda index and its captured values, and the free variables are
+///   computed once per lambda, which is what the Rust cache keyed by `*const Expr` achieves. The
+///   nodes and lambdas of an evaluated expression stay while a known value may hold a closure made
+///   from them, as `Cx::sites` keeps the expression in Rust. Compiling changes no evaluation: every
+///   node is evaluated where its `Expr` would be, with the same fuel, and a construct the
+///   interpreter does not evaluate becomes `N.Bail`, which stops exactly as the Rust match's last
+///   arm does.
+/// - The Rust interpreter recurses once per nested evaluation, up to MAX_DEPTH (100,000) levels on
+///   its 1 GiB thread. A Blood thread has an 8 MiB stack, which holds about 2,500 levels of a
+///   recursive interpreter, so this one is a machine with explicit stacks: a stack of values and a
+///   stack of continuations ([[emela.core.opt.ceval.K]]), one per step the recursion would return
+///   to. It evaluates the nodes in the same order, spends fuel at the same points and counts the
+///   same depth, so it stops where the Rust interpreter stops. A `Recur` pops continuations up to
+///   its loop's `K.LoopBack`, as the Rust `Stop::Recur` unwinds to the loop's `eval_inner`, and one
+///   that reaches the end of a call (`K.Return`) stops the interpreter, as Rust's `apply` turns it
+///   into `Stop::Bail`.
+/// - Rust iterates the `FxHashSet` of a lambda's free variables to build the captured list, and
+///   the free variables of the evaluated expression to build its environment. Neither order is
+///   observable: the locals are distinct, `Env.get` finds the one binding of a local wherever it
+///   is, and a missing one stops the evaluation without spending fuel, whichever comes first. The
+///   port uses first-occurrence order.
+/// - The walks over values (`holds_closure`, `holds_cell`, compaction) use a work list instead of
+///   recursion, and the first two skip an object they have already seen; data built at compile
+///   time can be deeper than the stack Blood gives a thread (Rust runs the pass on a thread with
+///   a 1 GiB stack instead). Their answers are the same.
+namespace emela.core.opt.ceval
+
+/// Interpreter steps for one module. The Rust crate gives a debug build of the compiler
+/// 5,000,000; the oracle is a release build, so the port uses the release value. The fuel decides
+/// only how much is folded, never what the program does.
+pub const FUEL: u64 = 100_000_000
+/// The largest value written back, in expression nodes.
+pub const MAX_NODES: u64 = 4096
+/// The most results remembered in the evaluation of one expression.
+priv const MAX_MEMO: u64 = 4_000_000
+/// The deepest nesting of evaluations. In Rust it bounds the interpreter's stack (a release build
+/// allows 100,000, a debug build 10,000); here the stacks are vectors, and the bound is kept so
+/// that the machine stops where the oracle, a release build, stops.
+priv const MAX_DEPTH: u32 = 100_000
+/// `i32::MAX` as a length.
+priv const MAX_I32: u64 = 2_147_483_647
+
+/// A value of the interpreter: a scalar, or an index into the heap (`Cx.heap`) for the values the
+/// Rust interpreter keeps behind an `Rc`.
+@derive(Copy)
+priv enum V {
+    Int(i32)
+    I64(i64)
+    F(f64)
+    B(bool)
+    /// `Obj.Str`.
+    S(u64)
+    Unit
+    /// The constructor and its fields (`Obj.Vals`).
+    Ctor(emela.core.CtorRef, u64)
+    /// `Obj.Vals`.
+    Tup(u64)
+    Nil
+    /// `Obj.Pair`: the head and the tail.
+    Cons(u64)
+    /// `Obj.Vals`.
+    Arr(u64)
+    /// `Obj.Clo`.
+    Clo(u64)
+    Fn(emela.core.FnId)
+    /// A handler value: its operations, as closures (`Obj.Vals`).
+    Handler(u64)
+    /// An evidence table: effects and their handlers, later bindings first (`Obj.Table`).
+    Ev(u64)
+    /// A mutable cell (the state of `State.run`, `Obj.Cell`).
+    Cell(u64)
+}
+
+/// An object of the heap.
+priv enum Obj {
+    Vals(Vec<V>)
+    Pair(V, V)
+    /// A closure: the lambda (an index into `Code.lams`) and the values of its free variables.
+    Clo { lam: u64, captured: Vec<(emela.core.Local, V)> }
+    Table(Vec<(emela.core.EffectId, V)>)
+    Cell(V)
+    Str(str)
+}
+
+/// A compiled node: the IR restricted to what the interpreter evaluates, with its children as
+/// indices into `Code.nodes` (see the module docs).
+priv enum N {
+    Lit(emela.core.Lit)
+    Var(emela.core.Local)
+    Fn(emela.core.FnId)
+    Let { var: emela.core.Local, value: u64, body: u64 }
+    /// A call that neither fails nor suspends (one that may stops the interpreter: `N.Bail`).
+    Call { callee: NCallee, args: Vec<u64> }
+    Builtin { op: emela.core.Builtin, args: Vec<u64> }
+    Ctor { ctor: emela.core.CtorRef, args: Vec<u64> }
+    Field { base: u64, ctor: emela.core.CtorRef, index: u64 }
+    Tuple(Vec<u64>)
+    List { elems: Vec<u64>, tail: Option<u64> }
+    If { cond: u64, then: u64, else_: u64 }
+    Match { scrutinee: u64, arms: Vec<NArm> }
+    Binary { op: emela.core.BinOp, ty: emela.core.OpTy, lhs: u64, rhs: u64 }
+    Unary { op: emela.core.UnOp, operand: u64 }
+    /// A lambda that does not suspend, by its index in `Code.lams`.
+    Lambda(u64)
+    Concat(Vec<NPart>)
+    Loop { vars: Vec<emela.core.Local>, inits: Vec<u64>, body: u64 }
+    Provide { base: Option<u64>, bindings: Vec<(emela.core.EffectId, u64)> }
+    Use { ctx: u64, effect: emela.core.EffectId }
+    Handler(Vec<u64>)
+    With { binds: Vec<NBind>, body: u64 }
+    Recur(Vec<u64>)
+    /// A construct the interpreter does not evaluate.
+    Bail
+}
+
+@derive(Copy)
+priv enum NCallee {
+    Direct(emela.core.FnId)
+    Indirect(u64)
+    Op { handler: u64, op: u64 }
+}
+
+priv struct NArm {
+    pat: emela.core.Pat
+    guard: Option<u64>
+    body: u64
+}
+
+priv enum NPart {
+    Lit(str)
+    Value(u64)
+}
+
+/// One binding of a `with`; `release` says whether it has a release, which stops the interpreter.
+@derive(Copy)
+priv struct NBind {
+    var: emela.core.Local
+    value: u64
+    release: bool
+}
+
+/// A lambda the interpreter may make a closure of.
+priv struct Lam {
+    params: Vec<emela.core.Local>
+    body: u64
+    /// The free variables of the lambda, in first-occurrence order.
+    free: Vec<emela.core.Local>
+}
+
+/// A function as the interpreter calls it.
+priv struct FnCode {
+    params: Vec<emela.core.Local>
+    /// Neither external nor failing nor suspending. A call of any other function stops the
+    /// interpreter, and its body is not compiled.
+    callable: bool
+    /// Whether the body calls the function itself, so that remembering its results may pay.
+    recursive: bool
+    body: u64
+}
+
+/// The code the interpreter runs: the functions of the module as it was when the pass started
+/// (the Rust pass evaluates a snapshot of it), the lambdas, and the nodes of both.
+priv struct Code {
+    nodes: Vec<N>
+    fns: Vec<FnCode>
+    lams: Vec<Lam>
+    option: Option<emela.core.EnumId>
+}
+
+/// Why the interpreter stopped: it cannot or must not go on, and the expression stays. (A `Recur`
+/// is not a failure here; see `K.LoopBack`.)
+@derive(Copy)
+priv enum Stop {
+    Bail
+}
+
+/// What the machine does next: the rest of the Rust interpreter's recursion, one variant per point
+/// it returns to.
+priv enum K {
+    /// Evaluates a node and pushes its value (`Interp::eval`).
+    Eval(u64)
+    /// Ends the evaluation of a node (`self.depth -= 1` in `Interp::eval`).
+    Finish
+    /// Pops a value and binds it.
+    Bind(emela.core.Local)
+    /// Pops `n` arguments (and below them the callee, when it is not `direct`) and applies it.
+    Apply { n: u64, direct: Option<emela.core.FnId> }
+    /// Pops a handler and pushes its operation `op`.
+    SelectOp(u64)
+    Builtin { op: emela.core.Builtin, n: u64 }
+    MakeCtor { ctor: emela.core.CtorRef, n: u64 }
+    MakeTuple(u64)
+    MakeList { n: u64, tail: bool }
+    MakeHandler(u64)
+    GetField { ctor: emela.core.CtorRef, index: u64 }
+    Branch { then: u64, else_: u64 }
+    /// Pops the scrutinee of the match `node` and tries its arms.
+    MatchOn(u64)
+    /// Pops the guard of arm `arm` of the match `node`, whose scrutinee is `v`.
+    Guard { node: u64, arm: u64, v: V }
+    /// Pops the left side of `&&` or `||` and decides whether to evaluate `rhs`.
+    ShortCircuit { op: emela.core.BinOp, rhs: u64 }
+    Bin { op: emela.core.BinOp, ty: emela.core.OpTy }
+    Un(emela.core.UnOp)
+    /// Continues the interpolation `node` at part `next`, with the text so far.
+    ConcatNext { node: u64, next: u64, out: str }
+    /// Pops the value of part `part` of the interpolation `node`.
+    ConcatValue { node: u64, part: u64, out: str }
+    /// Starts the body of the loop `node`, after its inits.
+    LoopStart(u64)
+    /// The loop `node`, entered at `depth` with `height` values on the stack. Its body's value
+    /// passes through; a `Recur` unwinds to here and runs the body again.
+    LoopBack { node: u64, depth: u32, height: u64 }
+    /// Checks the base table of a `Provide` on top of the stack.
+    ProvideBase
+    /// Pops the handlers of the `Provide` `node` (and its base) and pushes the table.
+    ProvideDone(u64)
+    UseEffect(emela.core.EffectId)
+    /// Pops `n` values and continues the innermost loop with them.
+    Recur(u64)
+    /// Ends a call: restores the caller's environment.
+    Return
+    /// Remembers the value on top as the result of a call.
+    Remember(MemoKey)
+    /// Stops the interpreter (a `with` binding with a release).
+    Bail
+}
+
+/// A memo key: a scalar or string by value, anything else by identity (its heap index).
+@derive(Eq, Hash)
+priv enum Key {
+    Int(i32)
+    I64(i64)
+    /// The bits of the float (`f64::to_bits`).
+    F(u64)
+    B(bool)
+    S(str)
+    Unit
+    Nil
+    Ctor(emela.core.CtorRef, u64)
+    /// A tuple, a list cell, an array, a closure, a handler, a table or a cell, by its index.
+    Ref(u64)
+    Fn(emela.core.FnId)
+}
+
+@derive(Eq, Hash)
+priv struct MemoKey {
+    f: emela.core.FnId
+    args: Vec<Key>
+}
+
+priv struct Interp {
+    fuel: u64
+    depth: u32
+    memo: Map<MemoKey, V>
+    /// A cell was made: a call may now read or write state, so its result is no longer a function
+    /// of its arguments, and nothing more is remembered.
+    stateful: bool
+    heap: Vec<Obj>
+    /// The values computed and not yet used.
+    vals: Vec<V>
+    /// What to do next, the next step last.
+    ks: Vec<K>
+    /// The environment of the running activation.
+    env: Env
+    /// The environments of the callers, the innermost last.
+    saved: Vec<Env>
+}
+
+/// The values of the locals of one activation. Activations have few locals, so a vector searched
+/// from the end is faster than a hash map; a local bound again (a loop variable) is overwritten.
+priv struct Env {
+    vars: Vec<(emela.core.Local, V)>
+}
+
+priv fn Env.get(env: Env, x: emela.core.Local) -> Option<V> {
+    let i = env.vars.len()
+    while i > 0 {
+        i -= 1
+        if env.vars[i].0 == x {
+            return .Some(env.vars[i].1)
+        }
+    }
+    .None
+}
+
+priv fn Env.insert(mut env: Env, x: emela.core.Local, v: V) {
+    let i = env.vars.len()
+    while i > 0 {
+        i -= 1
+        if env.vars[i].0 == x {
+            env.vars[i] = (x, v)
+            return
+        }
+    }
+    env.vars.push((x, v))
+}
+
+priv fn alloc(mut heap: Vec<Obj>, move o: Obj) -> u64 {
+    heap.push(o)
+    heap.len() - 1
+}
+
+/// The text of the string object `i`.
+priv fn str_at(heap: Vec<Obj>, i: u64) -> str {
+    match heap[i] {
+        .Str(s) => s.clone()
+        _ => ""
+    }
+}
+
+/// The values of the object `i` (`Obj.Vals`), copied.
+priv fn vals_at(heap: Vec<Obj>, i: u64) -> Vec<V> {
+    match heap[i] {
+        .Vals(vs) => vs.clone()
+        _ => []
+    }
+}
+
+/// The value at `k` of the object `i` (`Obj.Vals`), if there is one.
+priv fn val_at(heap: Vec<Obj>, i: u64, k: u64) -> Option<V> {
+    match heap[i] {
+        .Vals(vs) => vs.get_cloned(k)
+        _ => .None
+    }
+}
+
+/// The number of values of the object `i` (`Obj.Vals`).
+priv fn vals_len(heap: Vec<Obj>, i: u64) -> u64 {
+    match heap[i] {
+        .Vals(vs) => vs.len()
+        _ => 0
+    }
+}
+
+/// The head and tail of the list cell `i`.
+priv fn pair_at(heap: Vec<Obj>, i: u64) -> (V, V) {
+    match heap[i] {
+        .Pair(h, t) => (h, t)
+        _ => (V.Nil, V.Nil)
+    }
+}
+
+priv fn Interp.tick(mut it: Interp) fails { Stop } {
+    if it.fuel == 0 {
+        fail .Bail
+    }
+    it.fuel -= 1
+}
+
+priv fn Interp.pop(mut it: Interp) -> V fails { Stop } {
+    let .Some(v) = (try it.vals.pop()).ok() else {
+        fail .Bail
+    }
+    v
+}
+
+/// Pops the top `n` values, the deepest first.
+priv fn Interp.pop_n(mut it: Interp, n: u64) -> Vec<V> {
+    let len = it.vals.len()
+    let start = if n > len { 0 } else { len - n }
+    let out: Vec<V> = Vec.with_capacity(len - start)
+    for i in start..len {
+        out.push(it.vals[i])
+    }
+    it.vals.truncate(start)
+    out
+}
+
+/// Schedules the evaluation of `es` in order.
+priv fn Interp.push_evals(mut it: Interp, es: Vec<u64>) {
+    let i = es.len()
+    while i > 0 {
+        i -= 1
+        it.ks.push(K.Eval(es[i]))
+    }
+}
+
+/// Evaluates the node `root` to its value.
+priv fn Interp.run(mut it: Interp, code: Code, root: u64) -> V fails { Stop } {
+    it.ks.push(K.Eval(root))
+    while (try it.ks.pop()).ok() is .Some(k) {
+        it.step(code, move k)?
+    }
+    it.pop()?
+}
+
+/// Starts evaluating `node`: `Interp::eval`, then the arm of `eval_inner` up to its first nested
+/// evaluation. A node without one pushes its value at once.
+priv fn Interp.start(mut it: Interp, code: Code, node: u64) fails { Stop } {
+    it.tick()?
+    if it.depth >= MAX_DEPTH {
+        fail .Bail
+    }
+    it.depth += 1
+    match code.nodes[node] {
+        .Lit(l) => {
+            let v = lit(mut it.heap, l)?
+            it.vals.push(v)
+            it.depth -= 1
+        }
+        .Var(x) => {
+            let .Some(v) = it.env.get(x) else {
+                fail .Bail
+            }
+            it.vals.push(v)
+            it.depth -= 1
+        }
+        .Fn(f) => {
+            it.vals.push(V.Fn(f))
+            it.depth -= 1
+        }
+        .Lambda(lam) => {
+            let free = code.lams[lam].free
+            let captured: Vec<(emela.core.Local, V)> = Vec.with_capacity(free.len())
+            for x in free {
+                let .Some(v) = it.env.get(x) else {
+                    fail .Bail
+                }
+                captured.push((x, v))
+            }
+            let c = alloc(mut it.heap, .Clo { lam, captured })
+            it.vals.push(V.Clo(c))
+            it.depth -= 1
+        }
+        .Bail => fail .Bail
+        _ => {
+            it.ks.push(K.Finish)
+            it.schedule(code, node)
+        }
+    }
+}
+
+/// Schedules the nested evaluations of `node` and what follows them, for the nodes that have
+/// some.
+priv fn Interp.schedule(mut it: Interp, code: Code, node: u64) {
+    match code.nodes[node] {
+        .Let { var, value, body } => {
+            it.ks.push(K.Eval(body))
+            it.ks.push(K.Bind(var))
+            it.ks.push(K.Eval(value))
+        }
+        .Call { callee, args } => {
+            let direct: Option<emela.core.FnId> = if callee is .Direct(f) { .Some(f) } else { .None }
+            it.ks.push(K.Apply { n: args.len(), direct })
+            it.push_evals(args)
+            match callee {
+                .Direct(_) => {}
+                .Indirect(c) => it.ks.push(K.Eval(c))
+                .Op { handler, op } => {
+                    it.ks.push(K.SelectOp(op))
+                    it.ks.push(K.Eval(handler))
+                }
+            }
+        }
+        .Builtin { op, args } => {
+            it.ks.push(K.Builtin { op, n: args.len() })
+            it.push_evals(args)
+        }
+        .Ctor { ctor, args } => {
+            it.ks.push(K.MakeCtor { ctor, n: args.len() })
+            it.push_evals(args)
+        }
+        .Field { base, ctor, index } => {
+            it.ks.push(K.GetField { ctor, index })
+            it.ks.push(K.Eval(base))
+        }
+        .Tuple(es) => {
+            it.ks.push(K.MakeTuple(es.len()))
+            it.push_evals(es)
+        }
+        .List { elems, tail } => {
+            it.ks.push(K.MakeList { n: elems.len(), tail: tail.is_some() })
+            if tail is .Some(t) {
+                it.ks.push(K.Eval(t))
+            }
+            it.push_evals(elems)
+        }
+        .If { cond, then, else_ } => {
+            it.ks.push(K.Branch { then, else_ })
+            it.ks.push(K.Eval(cond))
+        }
+        .Match { scrutinee, .. } => {
+            it.ks.push(K.MatchOn(node))
+            it.ks.push(K.Eval(scrutinee))
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            if op == .And || op == .Or {
+                it.ks.push(K.ShortCircuit { op, rhs })
+            } else {
+                it.ks.push(K.Bin { op, ty })
+                it.ks.push(K.Eval(rhs))
+            }
+            it.ks.push(K.Eval(lhs))
+        }
+        .Unary { op, operand } => {
+            it.ks.push(K.Un(op))
+            it.ks.push(K.Eval(operand))
+        }
+        .Concat(_) => it.ks.push(K.ConcatNext { node, next: 0, out: "" })
+        .Loop { vars, inits, .. } => {
+            it.ks.push(K.LoopStart(node))
+            // Each init is bound as soon as it is evaluated.
+            let i = std.num.min(vars.len(), inits.len())
+            while i > 0 {
+                i -= 1
+                it.ks.push(K.Bind(vars[i]))
+                it.ks.push(K.Eval(inits[i]))
+            }
+        }
+        .Provide { base, bindings } => {
+            it.ks.push(K.ProvideDone(node))
+            let i = bindings.len()
+            while i > 0 {
+                i -= 1
+                it.ks.push(K.Eval(bindings[i].1))
+            }
+            if base is .Some(b) {
+                it.ks.push(K.ProvideBase)
+                it.ks.push(K.Eval(b))
+            }
+        }
+        .Use { ctx, effect } => {
+            it.ks.push(K.UseEffect(effect))
+            it.ks.push(K.Eval(ctx))
+        }
+        .Handler(ops) => {
+            it.ks.push(K.MakeHandler(ops.len()))
+            it.push_evals(ops)
+        }
+        .With { binds, body } => {
+            it.ks.push(K.Eval(body))
+            // The bindings are evaluated in order up to the first one with a release, which is
+            // left to run time; the body is then never reached.
+            let first_release = binds.len()
+            for i in 0..binds.len() {
+                if binds[i].release {
+                    first_release = i
+                    break
+                }
+            }
+            if first_release < binds.len() {
+                it.ks.push(K.Bail)
+            }
+            let i = first_release
+            while i > 0 {
+                i -= 1
+                it.ks.push(K.Bind(binds[i].var))
+                it.ks.push(K.Eval(binds[i].value))
+            }
+        }
+        .Recur(args) => {
+            it.ks.push(K.Recur(args.len()))
+            it.push_evals(args)
+        }
+        _ => it.ks.push(K.Bail)
+    }
+}
+
+/// Runs one continuation.
+priv fn Interp.step(mut it: Interp, code: Code, move k: K) fails { Stop } {
+    match move k {
+        .Eval(node) => it.start(code, node)?
+        .Finish => it.depth -= 1
+        .Bind(x) => {
+            let v = it.pop()?
+            it.env.insert(x, v)
+        }
+        .Apply { n, direct } => {
+            let args = it.pop_n(n)
+            let f: V = match direct {
+                .Some(f) => V.Fn(f)
+                .None => it.pop()?
+            }
+            it.apply(code, f, move args)?
+        }
+        .SelectOp(op) => {
+            let h = it.pop()?
+            let .Handler(ops) = h else {
+                fail .Bail
+            }
+            let .Some(f) = val_at(it.heap, ops, op) else {
+                fail .Bail
+            }
+            it.vals.push(f)
+        }
+        .Builtin { op, n } => {
+            let a = it.pop_n(n)
+            let v = it.builtin(code, op, a)?
+            it.vals.push(v)
+        }
+        .MakeCtor { ctor, n } => {
+            let vs = it.pop_n(n)
+            let i = alloc(mut it.heap, .Vals(vs))
+            it.vals.push(V.Ctor(ctor, i))
+        }
+        .MakeTuple(n) => {
+            let vs = it.pop_n(n)
+            if vs.is_empty() {
+                it.vals.push(V.Unit)
+            } else {
+                let i = alloc(mut it.heap, .Vals(vs))
+                it.vals.push(V.Tup(i))
+            }
+        }
+        .MakeList { n, tail } => {
+            let list: V = if tail { it.pop()? } else { V.Nil }
+            let vs = it.pop_n(n)
+            let i = vs.len()
+            while i > 0 {
+                i -= 1
+                list = V.Cons(alloc(mut it.heap, .Pair(vs[i], list)))
+            }
+            it.vals.push(list)
+        }
+        .MakeHandler(n) => {
+            let vs = it.pop_n(n)
+            let i = alloc(mut it.heap, .Vals(vs))
+            it.vals.push(V.Handler(i))
+        }
+        .GetField { ctor, index } => {
+            let b = it.pop()?
+            let .Ctor(c, fs) = b else {
+                fail .Bail
+            }
+            if c != ctor {
+                fail .Bail
+            }
+            let .Some(v) = val_at(it.heap, fs, index) else {
+                fail .Bail
+            }
+            it.vals.push(v)
+        }
+        .Branch { then, else_ } => {
+            match it.pop()? {
+                .B(true) => it.ks.push(K.Eval(then))
+                .B(false) => it.ks.push(K.Eval(else_))
+                _ => fail .Bail
+            }
+        }
+        .MatchOn(node) => {
+            let v = it.pop()?
+            it.try_arms(code, node, 0, v)?
+        }
+        .Guard { node, arm, v } => {
+            match it.pop()? {
+                .B(true) => {
+                    let .Match { arms, .. } = code.nodes[node] else {
+                        fail .Bail
+                    }
+                    it.ks.push(K.Eval(arms[arm].body))
+                }
+                .B(false) => it.try_arms(code, node, arm + 1, v)?
+                _ => fail .Bail
+            }
+        }
+        .ShortCircuit { op, rhs } => {
+            let .B(b) = it.pop()? else {
+                fail .Bail
+            }
+            if op == .And && !b {
+                it.vals.push(V.B(false))
+            } else if op == .Or && b {
+                it.vals.push(V.B(true))
+            } else {
+                it.ks.push(K.Eval(rhs))
+            }
+        }
+        .Bin { op, ty } => {
+            let r = it.pop()?
+            let l = it.pop()?
+            let v = binary(it.heap, op, ty, l, r)?
+            it.vals.push(v)
+        }
+        .Un(op) => {
+            let v = it.pop()?
+            let u = match (op, v) {
+                (.Neg, .Int(a)) => V.Int(std.i32.wrapping_sub(0, a))
+                (.Neg, .I64(a)) => V.I64(std.i64.wrapping_sub(0, a))
+                (.Neg, .F(a)) => V.F(-a)
+                (.Not, .B(a)) => V.B(!a)
+                _ => fail .Bail
+            }
+            it.vals.push(u)
+        }
+        .ConcatNext { node, next, out } => it.concat_from(code, node, next, move out)?
+        .ConcatValue { node, part, out } => {
+            match it.pop()? {
+                .S(s) => out.push(str_at(it.heap, s))
+                .Int(i) => std.text.push_i64(mut out, i.to_i64())
+                .I64(i) => std.text.push_i64(mut out, i)
+                .B(b) => out.push(if b { "True" } else { "False" })
+                _ => fail .Bail
+            }
+            it.concat_from(code, node, part + 1, move out)?
+        }
+        .LoopStart(node) => {
+            let .Loop { body, .. } = code.nodes[node] else {
+                fail .Bail
+            }
+            it.ks.push(K.LoopBack { node, depth: it.depth, height: it.vals.len() })
+            it.ks.push(K.Eval(body))
+        }
+        // The body ended with a value, which is the loop's.
+        .LoopBack { .. } => {}
+        .ProvideBase => {
+            let len = it.vals.len()
+            if len == 0 {
+                fail .Bail
+            }
+            if !(it.vals[len - 1] is .Ev(_) | .Unit) {
+                fail .Bail
+            }
+        }
+        .ProvideDone(node) => it.provide(code, node)?
+        .UseEffect(effect) => {
+            let .Ev(t) = it.pop()? else {
+                fail .Bail
+            }
+            for entry in table_at(it.heap, t) {
+                if entry.0 == effect {
+                    it.vals.push(entry.1)
+                    return
+                }
+            }
+            fail .Bail
+        }
+        .Recur(n) => {
+            let vs = it.pop_n(n)
+            it.recur(code, vs)?
+        }
+        .Return => {
+            let .Some(env) = (try it.saved.pop()).ok() else {
+                fail .Bail
+            }
+            it.env = env
+        }
+        .Remember(key) => {
+            let len = it.vals.len()
+            if len > 0 && !it.stateful && it.memo.len() < MAX_MEMO {
+                let v = it.vals[len - 1]
+                it.memo.insert(key, v)
+            }
+        }
+        .Bail => fail .Bail
+    }
+}
+
+/// Tries the arms of the match `node` from `from` on against `v`.
+priv fn Interp.try_arms(mut it: Interp, code: Code, node: u64, from: u64, v: V) fails { Stop } {
+    let .Match { arms, .. } = code.nodes[node] else {
+        fail .Bail
+    }
+    for i in from..arms.len() {
+        let arm = arms[i]
+        if bind(it.heap, arm.pat, v, mut it.env)? {
+            if arm.guard is .Some(g) {
+                it.ks.push(K.Guard { node, arm: i, v })
+                it.ks.push(K.Eval(g))
+                return
+            }
+            it.ks.push(K.Eval(arm.body))
+            return
+        }
+    }
+    fail .Bail
+}
+
+/// Appends the parts of the interpolation `node` from `next` on to `out`, up to the next one that
+/// needs an evaluation.
+priv fn Interp.concat_from(mut it: Interp, code: Code, node: u64, next: u64, move out: str) fails { Stop } {
+    let .Concat(parts) = code.nodes[node] else {
+        fail .Bail
+    }
+    for i in next..parts.len() {
+        match parts[i] {
+            .Lit(s) => out.push(s)
+            .Value(x) => {
+                it.ks.push(K.ConcatValue { node, part: i, out })
+                it.ks.push(K.Eval(x))
+                return
+            }
+        }
+    }
+    let s = alloc(mut it.heap, .Str(out))
+    it.vals.push(V.S(s))
+}
+
+/// Builds the table of the `Provide` `node` from its evaluated base and handlers.
+priv fn Interp.provide(mut it: Interp, code: Code, node: u64) fails { Stop } {
+    let .Provide { base, bindings } = code.nodes[node] else {
+        fail .Bail
+    }
+    let hs = it.pop_n(bindings.len())
+    let table: Vec<(emela.core.EffectId, V)> = []
+    if base.is_some() {
+        match it.pop()? {
+            .Ev(t) => {
+                table = table_at(it.heap, t)
+            }
+            .Unit => {}
+            _ => fail .Bail
+        }
+    }
+    if bindings.is_empty() {
+        if table.is_empty() {
+            it.vals.push(V.Unit)
+        } else {
+            let t = alloc(mut it.heap, .Table(table))
+            it.vals.push(V.Ev(t))
+        }
+        return
+    }
+    // Each binding goes in front of the table, so the last one ends up first.
+    let front: Vec<(emela.core.EffectId, V)> = Vec.with_capacity(hs.len() + table.len())
+    let i = std.num.min(hs.len(), bindings.len())
+    while i > 0 {
+        i -= 1
+        front.push((bindings[i].0, hs[i]))
+    }
+    for entry in table {
+        front.push(entry)
+    }
+    let t = alloc(mut it.heap, .Table(front))
+    it.vals.push(V.Ev(t))
+}
+
+/// Continues the innermost loop with `vs`: drops what the unfinished evaluations inside it left,
+/// binds its variables, and runs its body again. A `Recur` that reaches the end of a call or of
+/// the whole evaluation stops the interpreter.
+priv fn Interp.recur(mut it: Interp, code: Code, vs: Vec<V>) fails { Stop } {
+    while (try it.ks.pop()).ok() is .Some(k) {
+        match move k {
+            .LoopBack { node, depth, height } => {
+                let .Loop { vars, body, .. } = code.nodes[node] else {
+                    fail .Bail
+                }
+                it.vals.truncate(height)
+                it.depth = depth
+                for i in 0..std.num.min(vars.len(), vs.len()) {
+                    it.env.insert(vars[i], vs[i])
+                }
+                it.tick()?
+                it.ks.push(K.LoopBack { node, depth, height })
+                it.ks.push(K.Eval(body))
+                return
+            }
+            .Return => fail .Bail
+            _ => {}
+        }
+    }
+    fail .Bail
+}
+
+/// The entries of the table object `i`, copied.
+priv fn table_at(heap: Vec<Obj>, i: u64) -> Vec<(emela.core.EffectId, V)> {
+    match heap[i] {
+        .Table(t) => t.clone()
+        _ => []
+    }
+}
+
+/// Applies `f` to `args`: pushes the remembered result, or enters the body.
+priv fn Interp.apply(mut it: Interp, code: Code, f: V, move args: Vec<V>) fails { Stop } {
+    match f {
+        .Fn(id) => it.apply_fn(code, id, move args)?
+        .Clo(c) => it.apply_clo(code, c, move args)?
+        _ => fail .Bail
+    }
+}
+
+priv fn Interp.apply_fn(mut it: Interp, code: Code, id: emela.core.FnId, move args: Vec<V>) fails { Stop } {
+    let func = code.fns[id.index()]
+    if !func.callable {
+        fail .Bail
+    }
+    if func.params.len() != args.len() {
+        fail .Bail
+    }
+    let key: Option<MemoKey> = .None
+    if func.recursive && !it.stateful {
+        let ks: Vec<Key> = Vec.with_capacity(args.len())
+        for a in args {
+            ks.push(key_of(it.heap, a))
+        }
+        let k = MemoKey { f: id, args: ks }
+        if it.memo.lookup(k) is .Some(v) {
+            it.vals.push(v)
+            return
+        }
+        key = .Some(k)
+    }
+    let env = Env { vars: Vec.with_capacity(args.len()) }
+    for i in 0..std.num.min(func.params.len(), args.len()) {
+        env.vars.push((func.params[i], args[i]))
+    }
+    it.saved.push(std.mem.replace(mut it.env, env))
+    if move key is .Some(k) {
+        it.ks.push(K.Remember(k))
+    }
+    it.ks.push(K.Return)
+    it.ks.push(K.Eval(func.body))
+}
+
+priv fn Interp.apply_clo(mut it: Interp, code: Code, c: u64, move args: Vec<V>) fails { Stop } {
+    let (lam, captured) = match it.heap[c] {
+        .Clo { lam, captured } => (lam, captured.clone())
+        _ => fail .Bail
+    }
+    let def = code.lams[lam]
+    if def.params.len() != args.len() {
+        fail .Bail
+    }
+    let env = Env { vars: captured }
+    for i in 0..args.len() {
+        env.vars.push((def.params[i], args[i]))
+    }
+    it.saved.push(std.mem.replace(mut it.env, env))
+    it.ks.push(K.Return)
+    it.ks.push(K.Eval(def.body))
+}
+
+/// The memo key of `v`.
+priv fn key_of(heap: Vec<Obj>, v: V) -> Key {
+    match v {
+        .Int(a) => Key.Int(a)
+        .I64(a) => Key.I64(a)
+        .F(a) => Key.F(a.to_bits())
+        .B(a) => Key.B(a)
+        .S(s) => Key.S(str_at(heap, s))
+        .Unit => Key.Unit
+        .Nil => Key.Nil
+        .Ctor(c, a) => Key.Ctor(c, a)
+        .Tup(a) | .Cons(a) | .Arr(a) | .Clo(a) | .Handler(a) | .Ev(a) | .Cell(a) => Key.Ref(a)
+        .Fn(f) => Key.Fn(f)
+    }
+}
+
+/// `Some(v)` of the module's Option.
+priv fn some(mut heap: Vec<Obj>, code: Code, v: V) -> V fails { Stop } {
+    let .Some(id) = code.option else {
+        fail .Bail
+    }
+    V.Ctor(emela.core.CtorRef { enum_id: id, variant: emela.core.OPTION_SOME }, alloc(mut heap, .Vals([v])))
+}
+
+/// `None` of the module's Option.
+priv fn none(mut heap: Vec<Obj>, code: Code) -> V fails { Stop } {
+    let .Some(id) = code.option else {
+        fail .Bail
+    }
+    V.Ctor(emela.core.CtorRef { enum_id: id, variant: emela.core.OPTION_NONE }, alloc(mut heap, .Vals([])))
+}
+
+/// The element at `i` of the array object `arr`, if `i` is in bounds.
+priv fn array_at(heap: Vec<Obj>, arr: u64, i: i32) -> Option<V> {
+    if i < 0 {
+        return .None
+    }
+    val_at(heap, arr, i.to_u64())
+}
+
+/// The value of a builtin call, for the builtins the interpreter implements; any other builtin,
+/// or arguments of other shapes, stop it.
+priv fn Interp.builtin(mut it: Interp, code: Code, op: emela.core.Builtin, a: Vec<V>) -> V fails { Stop } {
+    let n = a.len()
+    match op {
+        .StringByteSize => {
+            if n == 1 && a[0] is .S(s) {
+                let len = str_at(it.heap, s).len()
+                if len > MAX_I32 {
+                    fail .Bail
+                }
+                return V.Int(len.to_i32())
+            }
+        }
+        // In ASCII text every byte is a grapheme cluster except that CR LF is one (spec 16.2);
+        // anything else is left to the runtime's Unicode tables.
+        .StringLength => {
+            if n == 1 && a[0] is .S(s) {
+                let text = str_at(it.heap, s)
+                if std.text.is_ascii(text) {
+                    let len = text.len() - std.text.count(text, "\r\n")
+                    if len > MAX_I32 {
+                        fail .Bail
+                    }
+                    return V.Int(len.to_i32())
+                }
+            }
+        }
+        .StringAppend => {
+            if n == 2 && a[0] is .S(x) && a[1] is .S(y) {
+                let out = str_at(it.heap, x)
+                out.push(str_at(it.heap, y))
+                return V.S(alloc(mut it.heap, .Str(out)))
+            }
+        }
+        .StringContains => {
+            if n == 2 && a[0] is .S(x) && a[1] is .S(y) {
+                let needle = str_at(it.heap, y)
+                return V.B(needle.is_empty() || str_at(it.heap, x).contains(needle))
+            }
+        }
+        .StringStartsWith => {
+            if n == 2 && a[0] is .S(x) && a[1] is .S(y) {
+                return V.B(str_at(it.heap, x).starts_with(str_at(it.heap, y)))
+            }
+        }
+        .StringEndsWith => {
+            if n == 2 && a[0] is .S(x) && a[1] is .S(y) {
+                return V.B(str_at(it.heap, x).ends_with(str_at(it.heap, y)))
+            }
+        }
+        .IntToString => {
+            if n == 1 && a[0] is .Int(i) {
+                let out: str = ""
+                std.text.push_i64(mut out, i.to_i64())
+                return V.S(alloc(mut it.heap, .Str(out)))
+            }
+        }
+        .Int64ToString => {
+            if n == 1 && a[0] is .I64(i) {
+                let out: str = ""
+                std.text.push_i64(mut out, i)
+                return V.S(alloc(mut it.heap, .Str(out)))
+            }
+        }
+        .Int64FromInt => {
+            if n == 1 && a[0] is .Int(i) {
+                return V.I64(i.to_i64())
+            }
+        }
+        .Int64ToInt => {
+            if n == 1 && a[0] is .I64(i) {
+                return V.Int(i.to_i32())
+            }
+        }
+        .IntBitAnd => {
+            if n == 2 && a[0] is .Int(x) && a[1] is .Int(y) {
+                return V.Int(x & y)
+            }
+        }
+        .IntBitOr => {
+            if n == 2 && a[0] is .Int(x) && a[1] is .Int(y) {
+                return V.Int(x | y)
+            }
+        }
+        .IntBitXor => {
+            if n == 2 && a[0] is .Int(x) && a[1] is .Int(y) {
+                return V.Int(x ^ y)
+            }
+        }
+        .IntBitNot => {
+            if n == 1 && a[0] is .Int(x) {
+                return V.Int(~x)
+            }
+        }
+        .Int64BitAnd => {
+            if n == 2 && a[0] is .I64(x) && a[1] is .I64(y) {
+                return V.I64(x & y)
+            }
+        }
+        .Int64BitOr => {
+            if n == 2 && a[0] is .I64(x) && a[1] is .I64(y) {
+                return V.I64(x | y)
+            }
+        }
+        .Int64BitXor => {
+            if n == 2 && a[0] is .I64(x) && a[1] is .I64(y) {
+                return V.I64(x ^ y)
+            }
+        }
+        .Int64BitNot => {
+            if n == 1 && a[0] is .I64(x) {
+                return V.I64(~x)
+            }
+        }
+        .IntShiftLeft => {
+            if n == 2 && a[0] is .Int(x) && a[1] is .Int(s) && s >= 0 {
+                return V.Int(if s >= 32 { 0 } else { x << s })
+            }
+        }
+        .IntShiftRight => {
+            if n == 2 && a[0] is .Int(x) && a[1] is .Int(s) && s >= 0 {
+                if s >= 32 {
+                    return V.Int(if x < 0 { -1 } else { 0 })
+                }
+                return V.Int(x >> s)
+            }
+        }
+        .IntShiftRightUnsigned => {
+            if n == 2 && a[0] is .Int(x) && a[1] is .Int(s) && s >= 0 {
+                return V.Int(if s >= 32 { 0 } else { (x.to_u32() >> s.to_u32()).to_i32() })
+            }
+        }
+        .Int64ShiftLeft => {
+            if n == 2 && a[0] is .I64(x) && a[1] is .Int(s) && s >= 0 {
+                return V.I64(if s >= 64 { 0 } else { x << s.to_i64() })
+            }
+        }
+        .Int64ShiftRight => {
+            if n == 2 && a[0] is .I64(x) && a[1] is .Int(s) && s >= 0 {
+                if s >= 64 {
+                    return V.I64(if x < 0 { -1 } else { 0 })
+                }
+                return V.I64(x >> s.to_i64())
+            }
+        }
+        .Int64ShiftRightUnsigned => {
+            if n == 2 && a[0] is .I64(x) && a[1] is .Int(s) && s >= 0 {
+                return V.I64(if s >= 64 { 0 } else { (x.to_u64() >> s.to_u64()).to_i64() })
+            }
+        }
+        .FloatFromInt => {
+            if n == 1 && a[0] is .Int(i) {
+                return V.F(i.to_f64())
+            }
+        }
+        .CellNew => {
+            if n == 1 {
+                it.stateful = true
+                return V.Cell(alloc(mut it.heap, .Cell(a[0])))
+            }
+        }
+        .CellGet => {
+            if n == 1 && a[0] is .Cell(c) {
+                if it.heap[c] is .Cell(v) {
+                    return v
+                }
+            }
+        }
+        .CellSet => {
+            if n == 2 && a[0] is .Cell(c) {
+                it.heap[c] = .Cell(a[1])
+                return V.Unit
+            }
+        }
+        .ArrayFromList => {
+            if n == 1 {
+                let vs = list_vec(it.heap, a[0])?
+                return V.Arr(alloc(mut it.heap, .Vals(vs)))
+            }
+        }
+        .ArrayToList => {
+            if n == 1 && a[0] is .Arr(arr) {
+                let vs = vals_at(it.heap, arr)
+                return vec_list(mut it.heap, vs)
+            }
+        }
+        .ArraySize => {
+            if n == 1 && a[0] is .Arr(arr) {
+                let len = vals_len(it.heap, arr)
+                if len > MAX_I32 {
+                    fail .Bail
+                }
+                return V.Int(len.to_i32())
+            }
+        }
+        .ArrayGet => {
+            if n == 2 && a[0] is .Arr(arr) && a[1] is .Int(i) {
+                return match array_at(it.heap, arr, i) {
+                    .Some(v) => some(mut it.heap, code, v)?
+                    .None => none(mut it.heap, code)?
+                }
+            }
+        }
+        .ArrayGetOr => {
+            if n == 3 && a[0] is .Arr(arr) && a[1] is .Int(i) {
+                return array_at(it.heap, arr, i) ?? a[2]
+            }
+        }
+        .ArrayLoadUnchecked => {
+            if n == 2 && a[0] is .Arr(arr) && a[1] is .Int(i) {
+                let .Some(v) = array_at(it.heap, arr, i) else {
+                    fail .Bail
+                }
+                return v
+            }
+        }
+        .ArraySet => {
+            if n == 3 && a[0] is .Arr(arr) && a[1] is .Int(i) {
+                if i < 0 {
+                    fail .Bail
+                }
+                let vs = vals_at(it.heap, arr)
+                let at = i.to_u64()
+                if at >= vs.len() {
+                    fail .Bail
+                }
+                vs[at] = a[2]
+                return V.Arr(alloc(mut it.heap, .Vals(vs)))
+            }
+        }
+        _ => {}
+    }
+    fail .Bail
+}
+
+/// The value of a literal; the evaluator has no unsigned values, so an expression that reaches one
+/// is left to run.
+priv fn lit(mut heap: Vec<Obj>, l: emela.core.Lit) -> V fails { Stop } {
+    match l {
+        .Int(i) => V.Int(i)
+        .Int64(i) => V.I64(i)
+        .Float(f) => V.F(f)
+        .Bool(b) => V.B(b)
+        .String(s) => V.S(alloc(mut heap, .Str(s.clone())))
+        .Unit => V.Unit
+        .UInt8(_) | .UInt(_) | .UInt64(_) => fail .Bail
+    }
+}
+
+/// The elements of the list `l`.
+priv fn list_vec(heap: Vec<Obj>, l: V) -> Vec<V> fails { Stop } {
+    let out: Vec<V> = []
+    loop (cur: V = l) {
+        match cur {
+            .Nil => break out
+            .Cons(c) => {
+                let (h, t) = pair_at(heap, c)
+                out.push(h)
+                continue(t)
+            }
+            _ => fail .Bail
+        }
+    }
+}
+
+priv fn vec_list(mut heap: Vec<Obj>, a: Vec<V>) -> V {
+    let l = V.Nil
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        l = V.Cons(alloc(mut heap, .Pair(a[i], l)))
+    }
+    l
+}
+
+/// Matches `v` against `p`, binding into `env`.
+priv fn bind(heap: Vec<Obj>, p: emela.core.Pat, v: V, mut env: Env) -> bool fails { Stop } {
+    match p {
+        .Wild => true
+        .Bind(x) => {
+            env.insert(x, v)
+            true
+        }
+        .Lit(l) => lit_equal(heap, l, v)?
+        .Ctor { ctor, fields } => {
+            let .Ctor(c, fs) = v else {
+                fail .Bail
+            }
+            if ctor != c {
+                return false
+            }
+            let vs = vals_at(heap, fs)
+            if fields.len() != vs.len() {
+                fail .Bail
+            }
+            for i in 0..fields.len() {
+                if !bind(heap, fields[i], vs[i], mut env)? {
+                    return false
+                }
+            }
+            true
+        }
+        .Tuple(ps) => {
+            match v {
+                .Tup(t) => {
+                    let vs = vals_at(heap, t)
+                    if ps.len() != vs.len() {
+                        fail .Bail
+                    }
+                    for i in 0..ps.len() {
+                        if !bind(heap, ps[i], vs[i], mut env)? {
+                            return false
+                        }
+                    }
+                    true
+                }
+                .Unit => {
+                    if !ps.is_empty() {
+                        fail .Bail
+                    }
+                    true
+                }
+                _ => fail .Bail
+            }
+        }
+        .List { elems, rest } => {
+            let cur = v
+            for ep in elems {
+                match cur {
+                    .Cons(c) => {
+                        let (h, t) = pair_at(heap, c)
+                        if !bind(heap, ep, h, mut env)? {
+                            return false
+                        }
+                        cur = t
+                    }
+                    .Nil => return false
+                    _ => fail .Bail
+                }
+            }
+            match rest {
+                .Some(r) => bind(heap, r, cur, mut env)?
+                .None => {
+                    match cur {
+                        .Nil => true
+                        .Cons(_) => false
+                        _ => fail .Bail
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `equal(&lit(l)?, v)` without allocating the literal's string.
+priv fn lit_equal(heap: Vec<Obj>, l: emela.core.Lit, v: V) -> bool fails { Stop } {
+    match l {
+        .String(s) => {
+            let .S(t) = v else {
+                fail .Bail
+            }
+            str_at(heap, t) == s
+        }
+        .Int(i) => equal(heap, V.Int(i), v)?
+        .Int64(i) => equal(heap, V.I64(i), v)?
+        .Float(f) => equal(heap, V.F(f), v)?
+        .Bool(b) => equal(heap, V.B(b), v)?
+        .Unit => equal(heap, V.Unit, v)?
+        .UInt8(_) | .UInt(_) | .UInt64(_) => fail .Bail
+    }
+}
+
+/// Structural equality; a closure, a function or an array stops the interpreter.
+///
+/// The Rust function recurses; this one keeps the pairs still to compare on a stack, in the order
+/// the recursion visits them (a head before its tail, fields from the first), so the first pair
+/// that decides (unequal, or one that stops the interpreter) is the same one.
+priv fn equal(heap: Vec<Obj>, a: V, b: V) -> bool fails { Stop } {
+    let todo: Vec<(V, V)> = [(a, b)]
+    while (try todo.pop()).ok() is .Some(pair) {
+        let (x, y) = pair
+        match (x, y) {
+            (.Int(p), .Int(q)) => if p != q { return false }
+            (.I64(p), .I64(q)) => if p != q { return false }
+            (.F(p), .F(q)) => if p != q { return false }
+            (.B(p), .B(q)) => if p != q { return false }
+            (.S(p), .S(q)) => if str_at(heap, p) != str_at(heap, q) { return false }
+            (.Unit, .Unit) | (.Nil, .Nil) => {}
+            (.Nil, .Cons(_)) | (.Cons(_), .Nil) => return false
+            (.Cons(p), .Cons(q)) => {
+                let (ph, pt) = pair_at(heap, p)
+                let (qh, qt) = pair_at(heap, q)
+                todo.push((pt, qt))
+                todo.push((ph, qh))
+            }
+            (.Ctor(c, p), .Ctor(d, q)) => {
+                if c != d {
+                    return false
+                }
+                push_zipped(mut todo, vals_at(heap, p), vals_at(heap, q))
+            }
+            (.Tup(p), .Tup(q)) => push_zipped(mut todo, vals_at(heap, p), vals_at(heap, q))
+            _ => fail .Bail
+        }
+    }
+    true
+}
+
+/// Pushes the pairs of `xs` and `ys` (as far as the shorter goes) so that the first is popped
+/// first.
+priv fn push_zipped(mut todo: Vec<(V, V)>, xs: Vec<V>, ys: Vec<V>) {
+    let i = std.num.min(xs.len(), ys.len())
+    while i > 0 {
+        i -= 1
+        todo.push((xs[i], ys[i]))
+    }
+}
+
+/// The byte-wise order of two strings (`x.as_bytes().cmp(y.as_bytes())`).
+priv fn bytes_cmp(x: str, y: str) -> Ordering {
+    let n = std.num.min(x.len(), y.len())
+    for i in 0..n {
+        let a = x.byte(i)
+        let b = y.byte(i)
+        if a < b {
+            return .Less
+        }
+        if a > b {
+            return .Greater
+        }
+    }
+    x.len().cmp(y.len())
+}
+
+priv fn binary(heap: Vec<Obj>, op: emela.core.BinOp, ty: emela.core.OpTy, l: V, r: V) -> V fails { Stop } {
+    match (ty, l, r) {
+        (.Int, .Int(a), .Int(b)) => {
+            match op {
+                .Add => V.Int(std.i32.wrapping_add(a, b))
+                .Sub => V.Int(std.i32.wrapping_sub(a, b))
+                .Mul => V.Int(std.i32.wrapping_mul(a, b))
+                .Div => {
+                    if b == 0 {
+                        fail .Bail
+                    }
+                    // `wrapping_div`: `MIN / -1` is `MIN`.
+                    V.Int(if b == -1 { std.i32.wrapping_sub(0, a) } else { a / b })
+                }
+                .Rem => {
+                    if b == 0 {
+                        fail .Bail
+                    }
+                    // `wrapping_rem`: `MIN % -1` is 0.
+                    V.Int(if b == -1 { 0 } else { a % b })
+                }
+                .Eq => V.B(a == b)
+                .Ne => V.B(a != b)
+                .Lt => V.B(a < b)
+                .Le => V.B(a <= b)
+                .Gt => V.B(a > b)
+                .Ge => V.B(a >= b)
+                .And | .Or => fail .Bail
+            }
+        }
+        (.Int64, .I64(a), .I64(b)) => {
+            match op {
+                .Add => V.I64(std.i64.wrapping_add(a, b))
+                .Sub => V.I64(std.i64.wrapping_sub(a, b))
+                .Mul => V.I64(std.i64.wrapping_mul(a, b))
+                .Div => {
+                    if b == 0 {
+                        fail .Bail
+                    }
+                    V.I64(if b == -1 { std.i64.wrapping_sub(0, a) } else { a / b })
+                }
+                .Rem => {
+                    if b == 0 {
+                        fail .Bail
+                    }
+                    V.I64(if b == -1 { 0 } else { a % b })
+                }
+                .Eq => V.B(a == b)
+                .Ne => V.B(a != b)
+                .Lt => V.B(a < b)
+                .Le => V.B(a <= b)
+                .Gt => V.B(a > b)
+                .Ge => V.B(a >= b)
+                .And | .Or => fail .Bail
+            }
+        }
+        (.Float, .F(a), .F(b)) => {
+            match op {
+                .Add => V.F(a + b)
+                .Sub => V.F(a - b)
+                .Mul => V.F(a * b)
+                .Div => V.F(a / b)
+                .Rem => V.F(a % b)
+                .Eq => V.B(a == b)
+                .Ne => V.B(a != b)
+                .Lt => V.B(a < b)
+                .Le => V.B(a <= b)
+                .Gt => V.B(a > b)
+                .Ge => V.B(a >= b)
+                .And | .Or => fail .Bail
+            }
+        }
+        (.Bool | .String | .Structural, a, b) => {
+            match op {
+                .Eq => V.B(equal(heap, a, b)?)
+                .Ne => V.B(!equal(heap, a, b)?)
+                _ => {
+                    let .S(x) = a else {
+                        fail .Bail
+                    }
+                    let .S(y) = b else {
+                        fail .Bail
+                    }
+                    let o = bytes_cmp(str_at(heap, x), str_at(heap, y))
+                    match op {
+                        .Lt => V.B(o == .Less)
+                        .Le => V.B(o != .Greater)
+                        .Gt => V.B(o == .Greater)
+                        .Ge => V.B(o != .Less)
+                        _ => fail .Bail
+                    }
+                }
+            }
+        }
+        _ => fail .Bail
+    }
+}
+
+/// The variables `e` reads that it does not bind itself (locals are unique in a module), in
+/// first-occurrence order (the Rust function returns an `FxHashSet`; see the module docs).
+priv fn free_vars(e: emela.core.Expr) -> Vec<emela.core.Local> {
+    let used: Vec<emela.core.Local> = []
+    let seen: Set<emela.core.Local> = Set.new()
+    let bound: Set<emela.core.Local> = Set.new()
+    collect(e, mut used, mut seen, mut bound)
+    let free: Vec<emela.core.Local> = []
+    for x in used {
+        if !bound.contains(x) {
+            free.push(x)
+        }
+    }
+    free
+}
+
+priv fn collect(e: emela.core.Expr, mut used: Vec<emela.core.Local>, mut seen: Set<emela.core.Local>, mut bound: Set<emela.core.Local>) {
+    match e {
+        .Var(x) => {
+            if seen.insert(x) {
+                used.push(x)
+            }
+        }
+        .Let { var, .. } => {
+            let _ = bound.insert(var)
+        }
+        .Lambda { params, .. } => {
+            for p in params {
+                let _ = bound.insert(p)
+            }
+        }
+        .Loop { vars, .. } => {
+            for v in vars {
+                let _ = bound.insert(v)
+            }
+        }
+        .Match { arms, .. } | .Escape { arms, .. } => {
+            for arm in arms {
+                pat_binds(arm.pat, mut bound)
+            }
+        }
+        .With { binds, .. } => {
+            for b in binds {
+                let _ = bound.insert(b.var)
+            }
+        }
+        _ => {}
+    }
+    e.for_each_child { c => collect_child(c, mut used, mut seen, mut bound) }
+}
+
+priv fn collect_child(e: emela.core.Expr, mut used: Vec<emela.core.Local>, mut seen: Set<emela.core.Local>, mut bound: Set<emela.core.Local>) {
+    collect(e, mut used, mut seen, mut bound)
+}
+
+priv fn pat_binds(p: emela.core.Pat, mut bound: Set<emela.core.Local>) {
+    match p {
+        .Bind(x) => {
+            let _ = bound.insert(x)
+        }
+        .Ctor { fields, .. } => {
+            for f in fields {
+                pat_binds(f, mut bound)
+            }
+        }
+        .Tuple(ps) => {
+            for f in ps {
+                pat_binds(f, mut bound)
+            }
+        }
+        .List { elems, rest } => {
+            for f in elems {
+                pat_binds(f, mut bound)
+            }
+            if rest is .Some(r) {
+                pat_binds(r, mut bound)
+            }
+        }
+        .Wild | .Lit(_) => {}
+    }
+}
+
+/// Whether evaluating `e` could be worth doing at compile time: it calls something or loops.
+priv fn has_work(e: emela.core.Expr) -> bool {
+    if e is .Call { .. } | .Loop { .. } | .Builtin { .. } | .Concat(_) {
+        return true
+    }
+    if e is .Lambda { .. } {
+        return false
+    }
+    let found = false
+    e.for_each_child { c =>
+        if has_work_child(c) {
+            found = true
+        }
+    }
+    found
+}
+
+priv fn has_work_child(e: emela.core.Expr) -> bool {
+    has_work(e)
+}
+
+/// Writes `v` as an expression of type `ty`, within `budget` nodes.
+priv fn reify(m: emela.core.Module, heap: Vec<Obj>, v: V, ty: emela.core.TypeId, mut budget: u64) -> Option<emela.core.Expr> {
+    if budget == 0 {
+        return .None
+    }
+    budget -= 1
+    let t = m.ty(ty).clone()
+    match (v, t) {
+        (.Int(i), .Int) => .Some(.Lit(.Int(i)))
+        (.I64(i), .Int64) => .Some(.Lit(.Int64(i)))
+        (.F(f), .Float) => .Some(.Lit(.Float(f)))
+        (.B(b), .Bool) => .Some(.Lit(.Bool(b)))
+        (.S(s), .String) => .Some(.Lit(.String(str_at(heap, s))))
+        (.Unit, .Unit) => .Some(.Lit(.Unit))
+        (.Tup(t), .Tuple(ts)) => {
+            let vs = vals_at(heap, t)
+            if vs.len() != ts.len() {
+                return .None
+            }
+            let es: Vec<emela.core.Expr> = Vec.with_capacity(vs.len())
+            for i in 0..vs.len() {
+                let .Some(x) = reify(m, heap, vs[i], ts[i], mut budget) else {
+                    return .None
+                }
+                es.push(x)
+            }
+            .Some(.Tuple(es))
+        }
+        (.Ctor(c, fs), .Enum(id, args)) => {
+            if c.enum_id != id {
+                return .None
+            }
+            let def = m.variant(c)
+            let vs = vals_at(heap, fs)
+            if def.tys.len() != vs.len() {
+                return .None
+            }
+            let es: Vec<emela.core.Expr> = Vec.with_capacity(vs.len())
+            for i in 0..vs.len() {
+                let declared = def.tys[i]
+                let ft = match m.ty(declared) {
+                    .Param(p) => {
+                        let .Some(arg) = args.get_cloned(p) else {
+                            return .None
+                        }
+                        arg
+                    }
+                    _ => {
+                        if mentions_param(m, declared) {
+                            return .None
+                        }
+                        declared
+                    }
+                }
+                let .Some(x) = reify(m, heap, vs[i], ft, mut budget) else {
+                    return .None
+                }
+                es.push(x)
+            }
+            .Some(.Ctor { ctor: c, ty_args: args.clone(), args: es })
+        }
+        (.Nil | .Cons(_), .List(elem)) => {
+            let .Some(items) = (try list_vec(heap, v)).ok() else {
+                return .None
+            }
+            let es: Vec<emela.core.Expr> = Vec.with_capacity(items.len())
+            for x in items {
+                let .Some(r) = reify(m, heap, x, elem, mut budget) else {
+                    return .None
+                }
+                es.push(r)
+            }
+            .Some(.List { elem, elems: es, tail: .None })
+        }
+        _ => .None
+    }
+}
+
+priv fn mentions_param(m: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    match m.ty(ty) {
+        .Param(_) => true
+        .Array(t) | .List(t) | .Cell(t) => mentions_param(m, t)
+        .Tuple(ts) | .Enum(_, ts) => {
+            for t in ts {
+                if mentions_param(m, t) {
+                    return true
+                }
+            }
+            false
+        }
+        .Fn(_) => true
+        _ => false
+    }
+}
+
+/// Runs the pass on every function of the monomorphic module `m`. Returns the expressions it
+/// replaced and the bindings it removed.
+///
+/// The Rust function runs the pass on a thread with a 1 GiB stack (`STACK`); the machine keeps its
+/// stacks in vectors, so this one runs on the caller's thread.
+pub fn ceval(mut m: emela.core.Module) -> u32 {
+    let cx = Cx { code: Code.of(m), fuel: FUEL, count: 0, heap: [] }
+    let fn_nodes = cx.code.nodes.len()
+    let fn_lams = cx.code.lams.len()
+    emela.core.opt.each_body(mut m) { m, body =>
+        // The known values are per body, and so are the objects and lambdas they can reach.
+        cx.heap.clear()
+        cx.code.truncate(fn_nodes, fn_lams)
+        let known: Map<emela.core.Local, V> = Map.new()
+        walk(mut cx, mut m, mut body, mut known)
+    }
+    cx.count
+}
+
+/// The state of the pass over one module.
+priv struct Cx {
+    code: Code
+    fuel: u64
+    count: u32
+    /// The objects of the known values (see the module docs).
+    heap: Vec<Obj>
+}
+
+/// Compiles the functions of `m` for the interpreter.
+priv fn Code.of(m: emela.core.Module) -> Code {
+    let code = Code { nodes: [], fns: Vec.with_capacity(m.functions.len()), lams: [], option: m.option }
+    for i in 0..m.functions.len() {
+        let func = m.functions[i]
+        let callable = func.external.is_none() && !func.fails && !func.suspends
+        let id = emela.core.FnId.from_index(i)
+        let body = if callable { compile(func.body, mut code) } else { code.add(N.Bail) }
+        let recursive = callable && calls(func.body, id)
+        code.fns.push(FnCode { params: func.params.clone(), callable, recursive, body })
+    }
+    code
+}
+
+priv fn Code.add(mut code: Code, move n: N) -> u64 {
+    code.nodes.push(n)
+    code.nodes.len() - 1
+}
+
+/// Drops the nodes and lambdas added after the first `nodes` and `lams`.
+priv fn Code.truncate(mut code: Code, nodes: u64, lams: u64) {
+    code.nodes.truncate(nodes)
+    code.lams.truncate(lams)
+}
+
+/// Compiles `e` into `code` (its lambdas too) and returns its node.
+priv fn compile(e: emela.core.Expr, mut code: Code) -> u64 {
+    let n: N = match e {
+        .Lit(l) => N.Lit(l.clone())
+        .Var(x) => N.Var(x)
+        .Fn { f, .. } => N.Fn(f)
+        .Let { var, value, body } => {
+            let v = compile(value, mut code)
+            let b = compile(body, mut code)
+            N.Let { var, value: v, body: b }
+        }
+        .Call { callee, args, fails, suspends } => {
+            if fails || suspends {
+                N.Bail
+            } else {
+                let c: NCallee = match callee {
+                    .Direct { f, .. } => NCallee.Direct(f)
+                    .Indirect(x) => NCallee.Indirect(compile(x, mut code))
+                    .Op { handler, op, .. } => NCallee.Op { handler: compile(handler, mut code), op }
+                }
+                N.Call { callee: c, args: compile_all(args, mut code) }
+            }
+        }
+        .Builtin { op, args, .. } => N.Builtin { op, args: compile_all(args, mut code) }
+        .Ctor { ctor, args, .. } => N.Ctor { ctor, args: compile_all(args, mut code) }
+        .Field { base, ctor, index } => N.Field { base: compile(base, mut code), ctor, index }
+        .Tuple(es) => N.Tuple(compile_all(es, mut code))
+        .List { elems, tail, .. } => {
+            let cs = compile_all(elems, mut code)
+            let t: Option<u64> = match tail {
+                .Some(x) => .Some(compile(x, mut code))
+                .None => .None
+            }
+            N.List { elems: cs, tail: t }
+        }
+        .If { cond, then, else_ } => {
+            let c = compile(cond, mut code)
+            let t = compile(then, mut code)
+            let f = compile(else_, mut code)
+            N.If { cond: c, then: t, else_: f }
+        }
+        .Match { scrutinee, arms } => {
+            let s = compile(scrutinee, mut code)
+            let cs: Vec<NArm> = Vec.with_capacity(arms.len())
+            for arm in arms {
+                let guard: Option<u64> = match arm.guard {
+                    .Some(g) => .Some(compile(g, mut code))
+                    .None => .None
+                }
+                let body = compile(arm.body, mut code)
+                cs.push(NArm { pat: arm.pat.clone(), guard, body })
+            }
+            N.Match { scrutinee: s, arms: cs }
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            let l = compile(lhs, mut code)
+            let r = compile(rhs, mut code)
+            N.Binary { op, ty, lhs: l, rhs: r }
+        }
+        .Unary { op, operand, .. } => N.Unary { op, operand: compile(operand, mut code) }
+        .Lambda { params, body, suspends, .. } => {
+            // A suspending lambda is not evaluated (the Rust match has no arm for it).
+            if suspends {
+                N.Bail
+            } else {
+                let free = free_vars(e)
+                let b = compile(body, mut code)
+                code.lams.push(Lam { params: params.clone(), body: b, free })
+                N.Lambda(code.lams.len() - 1)
+            }
+        }
+        .Concat(parts) => {
+            let cs: Vec<NPart> = Vec.with_capacity(parts.len())
+            for p in parts {
+                match p {
+                    .Lit(s) => cs.push(NPart.Lit(s.clone()))
+                    .Value(x, _) => cs.push(NPart.Value(compile(x, mut code)))
+                }
+            }
+            N.Concat(cs)
+        }
+        .Loop { vars, inits, body } => {
+            let is = compile_all(inits, mut code)
+            let b = compile(body, mut code)
+            N.Loop { vars: vars.clone(), inits: is, body: b }
+        }
+        .Provide { base, bindings } => {
+            let b: Option<u64> = match base {
+                .Some(x) => .Some(compile(x, mut code))
+                .None => .None
+            }
+            let bs: Vec<(emela.core.EffectId, u64)> = Vec.with_capacity(bindings.len())
+            for binding in bindings {
+                bs.push((binding.0, compile(binding.1, mut code)))
+            }
+            N.Provide { base: b, bindings: bs }
+        }
+        .Use { ctx, effect } => N.Use { ctx: compile(ctx, mut code), effect }
+        .Handler { ops, .. } => N.Handler(compile_all(ops, mut code))
+        .With { binds, body } => {
+            let bs: Vec<NBind> = Vec.with_capacity(binds.len())
+            for b in binds {
+                bs.push(NBind { var: b.var, value: compile(b.value, mut code), release: b.release.is_some() })
+            }
+            N.With { binds: bs, body: compile(body, mut code) }
+        }
+        .Recur(args) => N.Recur(compile_all(args, mut code))
+        .Assert(_) | .Fail(_) | .Escape { .. } | .Fiber { .. } => N.Bail
+    }
+    code.add(n)
+}
+
+priv fn compile_all(es: Vec<emela.core.Expr>, mut code: Code) -> Vec<u64> {
+    let cs: Vec<u64> = Vec.with_capacity(es.len())
+    for x in es {
+        cs.push(compile(x, mut code))
+    }
+    cs
+}
+
+/// Evaluates `e` with the known values, within the remaining fuel.
+priv fn try_eval(mut cx: Cx, e: emela.core.Expr, known: Map<emela.core.Local, V>) -> Option<V> {
+    if cx.fuel == 0 {
+        return .None
+    }
+    let free = free_vars(e)
+    for x in free {
+        if !known.contains(x) {
+            return .None
+        }
+    }
+    // The nodes and lambdas of `e` are added for this evaluation; they stay only while a value
+    // may hold a closure made from them (`Cx::sites` in Rust).
+    let node_mark = cx.code.nodes.len()
+    let lam_mark = cx.code.lams.len()
+    let site = compile(e, mut cx.code)
+    let heap_mark = cx.heap.len()
+    let env = Env { vars: Vec.with_capacity(free.len()) }
+    for x in free {
+        if known.lookup(x) is .Some(v) {
+            env.vars.push((x, v))
+        }
+    }
+    let it = Interp {
+        fuel: cx.fuel
+        depth: 0
+        memo: Map.new()
+        stateful: false
+        heap: std.mem.take(mut cx.heap)
+        vals: []
+        ks: []
+        env
+        saved: []
+    }
+    let r = try it.run(cx.code, site)
+    cx.fuel = it.fuel
+    cx.heap = std.mem.take(mut it.heap)
+    match move r {
+        .Ok(v) => {
+            // State made during this evaluation must not outlive it: a later evaluation could
+            // change it at compile time while the program changes its own copy at run time.
+            if holds_cell(cx.heap, v) {
+                cx.heap.truncate(heap_mark)
+                cx.code.truncate(node_mark, lam_mark)
+                return .None
+            }
+            if !holds_closure(cx.heap, v) {
+                cx.code.truncate(node_mark, lam_mark)
+            }
+            .Some(compact(mut cx.heap, heap_mark, v))
+        }
+        .Err(_) => {
+            cx.heap.truncate(heap_mark)
+            cx.code.truncate(node_mark, lam_mark)
+            .None
+        }
+    }
+}
+
+/// The heap indices `v` refers to directly, pushed onto `out`.
+priv fn refs_of(v: V, mut out: Vec<u64>) {
+    match v {
+        .S(i) | .Ctor(_, i) | .Tup(i) | .Cons(i) | .Arr(i) | .Clo(i) | .Handler(i) | .Ev(i) | .Cell(i) => out.push(i)
+        _ => {}
+    }
+}
+
+/// The values the object `o` holds.
+priv fn values_of(o: Obj) -> Vec<V> {
+    match o {
+        .Vals(vs) => vs.clone()
+        .Pair(h, t) => [h, t]
+        .Clo { captured, .. } => {
+            let vs: Vec<V> = []
+            for c in captured {
+                vs.push(c.1)
+            }
+            vs
+        }
+        .Table(t) => {
+            let vs: Vec<V> = []
+            for entry in t {
+                vs.push(entry.1)
+            }
+            vs
+        }
+        .Cell(v) => [v]
+        .Str(_) => []
+    }
+}
+
+/// Keeps only the objects from `mark` on that `v` reaches, moved down to `mark` in their order, and
+/// returns `v` with its indices moved too.
+///
+/// An object refers only to objects made before it (cells, which can break that, are never in a
+/// kept value), so moving the reached objects down in order and rewriting their references in the
+/// same pass keeps every reference pointing at its object.
+priv fn compact(mut heap: Vec<Obj>, mark: u64, v: V) -> V {
+    let len = heap.len()
+    if len == mark {
+        return v
+    }
+    let reached: Vec<bool> = []
+    for _ in mark..len {
+        reached.push(false)
+    }
+    let todo: Vec<u64> = []
+    refs_of(v, mut todo)
+    while (try todo.pop()).ok() is .Some(i) {
+        if i < mark || reached[i - mark] {
+            continue
+        }
+        reached[i - mark] = true
+        for x in values_of(heap[i]) {
+            refs_of(x, mut todo)
+        }
+    }
+    let moved_to: Vec<u64> = []
+    let next = mark
+    for i in mark..len {
+        moved_to.push(next)
+        if reached[i - mark] {
+            next += 1
+        }
+    }
+    for i in mark..len {
+        if !reached[i - mark] {
+            continue
+        }
+        let o = std.mem.replace(mut heap[i], Obj.Str(""))
+        heap[moved_to[i - mark]] = relocate_obj(move o, mark, moved_to)
+    }
+    heap.truncate(next)
+    relocate(v, mark, moved_to)
+}
+
+/// Where the object `i` moved to.
+priv fn moved(i: u64, mark: u64, moved_to: Vec<u64>) -> u64 {
+    if i < mark { i } else { moved_to[i - mark] }
+}
+
+priv fn relocate(v: V, mark: u64, moved_to: Vec<u64>) -> V {
+    match v {
+        .S(i) => V.S(moved(i, mark, moved_to))
+        .Ctor(c, i) => V.Ctor(c, moved(i, mark, moved_to))
+        .Tup(i) => V.Tup(moved(i, mark, moved_to))
+        .Cons(i) => V.Cons(moved(i, mark, moved_to))
+        .Arr(i) => V.Arr(moved(i, mark, moved_to))
+        .Clo(i) => V.Clo(moved(i, mark, moved_to))
+        .Handler(i) => V.Handler(moved(i, mark, moved_to))
+        .Ev(i) => V.Ev(moved(i, mark, moved_to))
+        .Cell(i) => V.Cell(moved(i, mark, moved_to))
+        other => other
+    }
+}
+
+priv fn relocate_obj(move o: Obj, mark: u64, moved_to: Vec<u64>) -> Obj {
+    match move o {
+        .Vals(vs) => {
+            for x in mut vs {
+                x = relocate(x, mark, moved_to)
+            }
+            Obj.Vals(vs)
+        }
+        .Pair(h, t) => Obj.Pair(relocate(h, mark, moved_to), relocate(t, mark, moved_to))
+        .Clo { lam, captured } => {
+            for c in mut captured {
+                c = (c.0, relocate(c.1, mark, moved_to))
+            }
+            Obj.Clo { lam, captured }
+        }
+        .Table(t) => {
+            for entry in mut t {
+                entry = (entry.0, relocate(entry.1, mark, moved_to))
+            }
+            Obj.Table(t)
+        }
+        .Cell(x) => Obj.Cell(relocate(x, mark, moved_to))
+        s => s
+    }
+}
+
+/// Whether `v` holds a closure, a handler, a table or a cell, through data.
+priv fn holds_closure(heap: Vec<Obj>, v: V) -> bool {
+    let seen: Set<u64> = Set.new()
+    let todo: Vec<V> = [v]
+    while (try todo.pop()).ok() is .Some(x) {
+        match x {
+            .Clo(_) | .Handler(_) | .Ev(_) | .Cell(_) => return true
+            .Ctor(_, i) | .Tup(i) | .Arr(i) => {
+                if seen.insert(i) {
+                    for y in vals_at(heap, i) {
+                        todo.push(y)
+                    }
+                }
+            }
+            .Cons(_) => {
+                let .Some(items) = (try list_vec(heap, x)).ok() else {
+                    return true
+                }
+                for y in items {
+                    todo.push(y)
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `v` reaches a cell, through data, closures, handlers or evidence.
+priv fn holds_cell(heap: Vec<Obj>, v: V) -> bool {
+    let seen: Set<u64> = Set.new()
+    let todo: Vec<V> = [v]
+    while (try todo.pop()).ok() is .Some(x) {
+        match x {
+            .Cell(_) => return true
+            .Ctor(_, i) | .Tup(i) | .Handler(i) | .Arr(i) | .Ev(i) | .Clo(i) => {
+                if seen.insert(i) {
+                    for y in values_of(heap[i]) {
+                        todo.push(y)
+                    }
+                }
+            }
+            .Cons(_) => {
+                let .Some(items) = (try list_vec(heap, x)).ok() else {
+                    return true
+                }
+                for y in items {
+                    todo.push(y)
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+priv fn type_of(m: emela.core.Module, e: emela.core.Expr) -> emela.core.TypeId {
+    let typer = emela.core.Typer.new(m)
+    typer.type_of(e)
+}
+
+priv fn walk(mut cx: Cx, mut m: emela.core.Module, mut e: emela.core.Expr, mut known: Map<emela.core.Local, V>) {
+    if cx.fuel == 0 {
+        return
+    }
+    if e is .Let { .. } {
+        let old = e.take()
+        e = match move old {
+            .Let { var, value, body } => {
+                match try_eval(mut cx, value, known) {
+                    .Some(v) => {
+                        if has_work(value) {
+                            let ty = m.locals[var.index()].ty
+                            let budget = MAX_NODES
+                            if reify(m, cx.heap, v, ty, mut budget) is .Some(c) {
+                                value = c
+                                cx.count += 1
+                            }
+                        }
+                        known.insert(var, v)
+                    }
+                    .None => walk(mut cx, mut m, mut value, mut known)
+                }
+                walk(mut cx, mut m, mut body, mut known)
+                if known.contains(var) && emela.core.opt.reduce.subst.use_count(body, var) == 0 {
+                    cx.count += 1
+                    body
+                } else {
+                    emela.core.Expr.Let { var, value, body }
+                }
+            }
+            other => other
+        }
+        return
+    }
+    if e is .Lambda { .. } {
+        e.for_each_child_mut { c => walk_child(mut cx, mut m, mut c, mut known) }
+        return
+    }
+    if has_work(e) {
+        if try_eval(mut cx, e, known) is .Some(v) {
+            let ty = type_of(m, e)
+            let budget = MAX_NODES
+            if reify(m, cx.heap, v, ty, mut budget) is .Some(c) {
+                e = c
+                cx.count += 1
+            }
+            // A value with no constant form: its parts were just evaluated as part of it, and
+            // evaluating them again one by one would repeat the work.
+            return
+        }
+    }
+    e.for_each_child_mut { c => walk_child(mut cx, mut m, mut c, mut known) }
+}
+
+priv fn walk_child(mut cx: Cx, mut m: emela.core.Module, mut e: emela.core.Expr, mut known: Map<emela.core.Local, V>) {
+    walk(mut cx, mut m, mut e, mut known)
+}
+
+/// Whether `e` calls `f` directly.
+priv fn calls(e: emela.core.Expr, f: emela.core.FnId) -> bool {
+    if e is .Call { callee: .Direct { f: g, .. }, .. } && g == f {
+        return true
+    }
+    let found = false
+    e.for_each_child { c =>
+        if calls_child(c, f) {
+            found = true
+        }
+    }
+    found
+}
+
+priv fn calls_child(e: emela.core.Expr, f: emela.core.FnId) -> bool {
+    calls(e, f)
+}
