@@ -8,16 +8,9 @@ namespace emela.types
 /// visit recurses along edges; this walks an explicit stack instead, so that a long chain of
 /// definitions cannot overflow the stack. The order of the components is the same.
 pub fn strongly_connected(nodes: [emela.resolve.hir.DefId], edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>) -> Vec<Vec<emela.resolve.hir.DefId>> {
-    let t = Tarjan {
-        index: Map.new(),
-        low: Map.new(),
-        on_stack: Map.new(),
-        stack: [],
-        next: 0,
-        groups: [],
-    }
+    let t = Tarjan { nodes: Map.new(), stack: [], next: 0, groups: [] }
     for def in nodes {
-        if !t.index.contains(def) {
+        if !t.nodes.contains(def) {
             t.visit(edges, def)
         }
     }
@@ -26,13 +19,24 @@ pub fn strongly_connected(nodes: [emela.resolve.hir.DefId], edges: Map<emela.res
 
 /// Tarjan's strongly connected components. A component comes after every component reachable
 /// from it (callees first).
+///
+/// The Rust code keeps `index`, `low` and `on_stack` in three maps with defaults for missing
+/// keys; here a definition is visited exactly when it has a [[Node]], which holds all three.
 priv struct Tarjan {
-    index: Map<emela.resolve.hir.DefId, u64>
-    low: Map<emela.resolve.hir.DefId, u64>
-    on_stack: Map<emela.resolve.hir.DefId, bool>
+    nodes: Map<emela.resolve.hir.DefId, Node>
     stack: Vec<emela.resolve.hir.DefId>
     next: u64
     groups: Vec<Vec<emela.resolve.hir.DefId>>
+}
+
+/// What Tarjan knows of a visited definition.
+@derive(Copy)
+priv struct Node {
+    /// The order in which it was reached.
+    index: u64
+    /// The lowest `index` reachable from it through definitions still on the stack.
+    low: u64
+    on_stack: bool
 }
 
 /// A definition being visited, and the index of its next edge.
@@ -60,16 +64,15 @@ priv fn Tarjan.visit(mut t: Tarjan, edges: Map<emela.resolve.hir.DefId, Vec<emel
         }
         work[top].edge = i + 1
         let w = out[i]
-        match t.index.lookup(w) {
+        match t.nodes.lookup(w) {
             .None => {
                 // The parent's `low` takes the child's when the child is left.
                 t.enter(w)
                 work.push(Visit { def: w, edge: 0 })
             }
-            .Some(w_index) => {
-                if t.on_stack.lookup(w) ?? false {
-                    let low = std.num.min(t.low.get(v) ?? 0, w_index)
-                    t.low.insert(v, low)
+            .Some(n) => {
+                if n.on_stack {
+                    t.lower(v, n.index)
                 }
             }
         }
@@ -78,27 +81,37 @@ priv fn Tarjan.visit(mut t: Tarjan, edges: Map<emela.resolve.hir.DefId, Vec<emel
 
 /// Numbers `v` and pushes it on the stack.
 priv fn Tarjan.enter(mut t: Tarjan, v: emela.resolve.hir.DefId) {
-    t.index.insert(v, t.next)
-    t.low.insert(v, t.next)
+    t.nodes.insert(v, Node { index: t.next, low: t.next, on_stack: true })
     t.next += 1
     t.stack.push(v)
-    t.on_stack.insert(v, true)
+}
+
+/// Lowers the `low` of `v`, a visited definition, to `to`, if `to` is lower.
+priv fn Tarjan.lower(mut t: Tarjan, v: emela.resolve.hir.DefId, to: u64) {
+    let .Some(n) = t.nodes.lookup(v) else {
+        return
+    }
+    if to < n.low {
+        t.nodes.insert(v, Node { low: to, ..n })
+    }
 }
 
 /// Finishes `v`, the top of `work`: passes its `low` to the definition that reached it, and pops
 /// its component if `v` is the component's root.
 priv fn Tarjan.leave(mut t: Tarjan, mut work: Vec<Visit>, v: emela.resolve.hir.DefId) {
     work.truncate(work.len() - 1)
-    let v_low = t.low.get(v) ?? 0
-    if work.len() > 0 {
-        let parent = work[work.len() - 1].def
-        let low = std.num.min(t.low.get(parent) ?? 0, v_low)
-        t.low.insert(parent, low)
+    let .Some(node) = t.nodes.lookup(v) else {
+        return
     }
-    if v_low == (t.index.get(v) ?? 0) {
+    if work.len() > 0 {
+        t.lower(work[work.len() - 1].def, node.low)
+    }
+    if node.low == node.index {
         let group: Vec<emela.resolve.hir.DefId> = []
         while (try t.stack.pop()).ok() is .Some(w) {
-            t.on_stack.insert(w, false)
+            if t.nodes.lookup(w) is .Some(n) {
+                t.nodes.insert(w, Node { on_stack: false, ..n })
+            }
             group.push(w)
             if w == v {
                 break

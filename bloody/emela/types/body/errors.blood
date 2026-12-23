@@ -44,10 +44,30 @@ pub struct Lower {
 pub struct Escape {
     /// The inner expression.
     pub inner: emela.resolve.hir.ExprId
-    /// The arms above the first arm `_` that catch an error: pattern and tag.
-    pub caught: Vec<(emela.resolve.hir.PatId, emela.resolve.hir.DefId)>
+    /// The arms above the first arm `_` that catch an error.
+    pub caught: Vec<CaughtArm>
     /// The pattern of the first arm `_` without a guard.
     pub wildcard: Option<emela.resolve.hir.PatId>
+}
+
+/// An `escape` arm that catches an error by its constructor (the Rust `(PatId, DefId)`).
+@derive(Copy, Eq)
+pub struct CaughtArm {
+    /// The arm's pattern.
+    pub pat: emela.resolve.hir.PatId
+    /// The error's definition: its tag.
+    pub error: emela.resolve.hir.DefId
+}
+
+/// `?T?`, kept for the W3201 check (the Rust `(ExprId, Span, DefId)`).
+@derive(Copy)
+pub struct NamedRejoin {
+    /// The operand.
+    pub inner: emela.resolve.hir.ExprId
+    /// Where `T` is written.
+    pub span: emela.resolve.hir.Span
+    /// `T`.
+    pub error: emela.resolve.hir.DefId
 }
 
 /// Computes the E of inferred definition bodies and adds constraints that they are contained
@@ -260,7 +280,7 @@ pub fn BodyInfer.expr_row(mut s: BodyInfer, expr: emela.resolve.hir.ExprId) -> R
             let tags: Vec<emela.resolve.hir.DefId> = []
             match error {
                 .Some((.Def(t), error_span)) => {
-                    s.named_rejoins.push((inner, error_span, t))
+                    s.named_rejoins.push(NamedRejoin { inner, span: error_span, error: t })
                     tags.push(t)
                 }
                 // A name that is not an error (E2106): treat everything as caught so that
@@ -376,10 +396,10 @@ pub fn BodyInfer.errors_escape_row(mut s: BodyInfer, inner: emela.resolve.hir.Ex
     for i in 0..reachable_end {
         reachable.push(arms[i])
     }
-    let caught: Vec<(emela.resolve.hir.PatId, emela.resolve.hir.DefId)> = []
+    let caught: Vec<CaughtArm> = []
     for arm in reachable {
         if s.program.pat(arm.pat).kind is .Ctor { res: .Def(def), .. } && s.program.def(def).kind is .Error {
-            caught.push((arm.pat, def))
+            caught.push(CaughtArm { pat: arm.pat, error: def })
         }
     }
     // Only errors whose values the arms fully catch are removed from E (spec 7.3). Errors
@@ -390,10 +410,10 @@ pub fn BodyInfer.errors_escape_row(mut s: BodyInfer, inner: emela.resolve.hir.Ex
     // (`[type.rules]`): the tag in E is compared with that of the pattern, whose sets take those
     // of the tag.
     for c in caught {
-        let pat_ty = s.pats.get(c.0)
+        let pat_ty = s.pats.get(c.pat)
         if pat_ty is .Some(.Named(_, args)) && !args.is_empty() {
             let rest = Row.var(s.ctx.new_row_var())
-            let sup = Row.of_tag(Tag.with_args(c.1, args.clone()))
+            let sup = Row.of_tag(Tag.with_args(c.error, args.clone()))
             sup.extend(rest)
             s.ctx.add_subset(inner_row.clone(), sup, .Lambda)
         }
@@ -1728,25 +1748,15 @@ pub fn BodyInfer.sub_exprs(s: BodyInfer, expr: emela.resolve.hir.ExprId) -> Vec<
     out
 }
 
-/// Whether `caught` has the arm pattern `pat` catching `def`.
-priv fn errors_catches(caught: [(emela.resolve.hir.PatId, emela.resolve.hir.DefId)], pat: emela.resolve.hir.PatId, def: emela.resolve.hir.DefId) -> bool {
-    for c in caught {
-        if c.0 == pat && c.1 == def {
-            return true
-        }
-    }
-    false
-}
-
 /// Errors whose values the `escape` arms fully catch (spec 7.3). Collects the arms per error
 /// and keeps those with no missing values by the exhaustiveness check. Errors have no type
 /// parameters, so this need not wait for types to settle.
-pub fn BodyInfer.escaped_tags(s: BodyInfer, arms: [emela.resolve.hir.Arm], caught: [(emela.resolve.hir.PatId, emela.resolve.hir.DefId)]) -> Vec<emela.resolve.hir.DefId> {
+pub fn BodyInfer.escaped_tags(s: BodyInfer, arms: [emela.resolve.hir.Arm], caught: [CaughtArm]) -> Vec<emela.resolve.hir.DefId> {
     let unsigned_int = s.sees_unsigned_int()
     let shapes = Shapes { program: s.program, ty_table: s.ty_table, sigs: s.sigs, unsigned_int }
     let tags: Vec<emela.resolve.hir.DefId> = []
     for c in caught {
-        let def = c.1
+        let def = c.error
         if tags.contains(def) {
             continue
         }
@@ -1755,7 +1765,8 @@ pub fn BodyInfer.escaped_tags(s: BodyInfer, arms: [emela.resolve.hir.Arm], caugh
         }
         let group: Vec<emela.resolve.hir.Arm> = []
         for arm in arms {
-            if errors_catches(caught, arm.pat, def) {
+            let arm_catches = CaughtArm { pat: arm.pat, error: def }
+            if (caught.any { c => c == arm_catches }) {
                 group.push(arm)
             }
         }
@@ -1785,19 +1796,18 @@ pub fn BodyInfer.check_unraised(mut s: BodyInfer) {
     // `?T?` on an operand that never raises `T`, as for an escape arm.
     let named = std.mem.replace(mut s.named_rejoins, [])
     for rejoin in named {
-        let (inner, span, tag) = rejoin
-        let .Some(row) = s.expr_rows.get(inner) else {
+        let .Some(row) = s.expr_rows.get(rejoin.inner) else {
             continue
         }
         let row = s.ctx.resolve_row(row)
-        if !errors_only_tags(row) || row.has_tag_def(tag) {
+        if !errors_only_tags(row) || row.has_tag_def(rejoin.error) {
             continue
         }
-        let error = match s.ty_table.cons.tag_name(tag) {
+        let error = match s.ty_table.cons.tag_name(rejoin.error) {
             .Some(name) => name
-            .None => s.program.def(tag).name.clone()
+            .None => s.program.def(rejoin.error).name.clone()
         }
-        s.diags.push(Diagnostic { span: .Some(span), kind: .RejoinUnraised { error } })
+        s.diags.push(Diagnostic { span: .Some(rejoin.span), kind: .RejoinUnraised { error } })
     }
     let escapes = std.mem.replace(mut s.escapes, [])
     for escape in escapes {
@@ -1814,9 +1824,9 @@ pub fn BodyInfer.check_unraised(mut s: BodyInfer) {
         }
         for c in escape.caught {
             // A tag may record the capability sets of the error's fields.
-            if !row.has_tag_def(c.1) {
-                let error = s.program.def(c.1).name.clone()
-                let span = s.program.pat(c.0).span
+            if !row.has_tag_def(c.error) {
+                let error = s.program.def(c.error).name.clone()
+                let span = s.program.pat(c.pat).span
                 s.diags.push(Diagnostic { span: .Some(span), kind: .UnraisedError { error } })
             }
         }

@@ -214,21 +214,22 @@ pub fn suspend_push_name(mut names: Vec<str>, name: str) {
 /// The init and the release of an inner handler that implements a handler member without
 /// `suspend` are checked the same way (`[effect.decl]`).
 pub fn BodyInfer.check_fn_op_bodies(mut s: BodyInfer) {
-    let bodies: Vec<(emela.resolve.hir.DefId, Option<u64>, emela.resolve.hir.ExprId)> = []
+    let bodies: Vec<(FnOpBody, emela.resolve.hir.ExprId)> = []
     for b in s.handler_bodies {
-        if !b.suspend {
-            bodies.push((b.handler, .Some(b.index), b.body))
-        }
-    }
-    for p in s.handler_parts {
-        if suspend_implements_fn_member(s.program, p.handler) {
-            bodies.push((p.handler, .None, p.body))
-        }
-    }
-    for (handler, index, body) in bodies {
-        if !(s.program.item(handler) is .Some(.Handler(_))) {
+        if b.suspend {
             continue
         }
+        let .Some(.Handler(h)) = s.program.item(b.handler) else {
+            continue
+        }
+        bodies.push((.Op(h.ops[b.index].name.name.clone()), b.body))
+    }
+    for p in s.handler_parts {
+        if suspend_fn_member(s.program, p.handler) is .Some(member) {
+            bodies.push((.MemberPart(member), p.body))
+        }
+    }
+    for (fn_body, body) in bodies {
         // If the body's R is Immediate, the body does not suspend even if it contains calls
         // that may (inside a `with` of a handler that resumes immediately), so pass without
         // looking at the calls. Handlers have no type parameters, so only tags in R matter.
@@ -253,8 +254,7 @@ pub fn BodyInfer.check_fn_op_bodies(mut s: BodyInfer) {
             if callee is .Some(c) {
                 if s.suspending_call(c) is .Some(call) {
                     let span = s.program.expr(expr).span
-                    let kind = s.suspend_report(handler, index, call)
-                    s.diags.push(Diagnostic { span: .Some(span), kind })
+                    s.diags.push(Diagnostic { span: .Some(span), kind: s.suspend_report(fn_body, call) })
                 }
             }
             // Opening a suspend handler member as an item of `with` may suspend, there and
@@ -265,8 +265,7 @@ pub fn BodyInfer.check_fn_op_bodies(mut s: BodyInfer) {
             }
             for i in 0..handlers.len() {
                 if s.suspending_member_item(expr, handlers, i) is .Some(call) {
-                    let kind = s.suspend_report(handler, index, call)
-                    s.diags.push(Diagnostic { span: .Some(handlers[i].span), kind })
+                    s.diags.push(Diagnostic { span: .Some(handlers[i].span), kind: s.suspend_report(fn_body, call) })
                 }
             }
             // Push in reverse so reports come in source order.
@@ -277,18 +276,29 @@ pub fn BodyInfer.check_fn_op_bodies(mut s: BodyInfer) {
     }
 }
 
-/// Whether `handler` is an inner handler that implements a handler member declared without
-/// `suspend` (the filter of the Rust `check_fn_op_bodies` over `handler_parts`).
-pub fn suspend_implements_fn_member(program: emela.resolve.hir.Program, handler: emela.resolve.hir.DefId) -> bool {
+/// A body that must not suspend (E4303, spec 8.1), as its diagnostic names it. The Rust code
+/// passes the handler and an `Option<usize>` operation index, with `.None` for an inner
+/// handler's parts and an `unreachable!` for an inner handler without a member.
+priv enum FnOpBody {
+    /// The implementation of the fn operation `op`.
+    Op(str)
+    /// The init or the release of an inner handler that implements the handler member `member`,
+    /// declared without `suspend`.
+    MemberPart(emela.resolve.hir.DefId)
+}
+
+/// The handler member declared without `suspend` that `handler` implements, if it is an inner
+/// handler of one (the filter of the Rust `check_fn_op_bodies` over `handler_parts`).
+pub fn suspend_fn_member(program: emela.resolve.hir.Program, handler: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
     let .Some(.Handler(h)) = program.item(handler) else {
-        return false
+        return .None
     }
     let .Some(.Def(m)) = h.member else {
-        return false
+        return .None
     }
     match program.item(m) {
-        .Some(.Member(member)) => !member.sig.is_suspend
-        _ => false
+        .Some(.Member(member)) => if member.sig.is_suspend { .None } else { .Some(m) }
+        _ => .None
     }
 }
 
@@ -307,22 +317,12 @@ pub fn suspend_all_immediate(program: emela.resolve.hir.Program, row: Row) -> bo
     true
 }
 
-/// The diagnostic for a call `call` that may suspend in the body of the `index`-th operation
-/// of `handler`, or with `.None` in the init or the release of the inner handler `handler`
-/// (the closure `report` of the Rust `check_fn_op_bodies`).
-pub fn BodyInfer.suspend_report(s: BodyInfer, handler: emela.resolve.hir.DefId, index: Option<u64>, call: SuspendingCall) -> DiagnosticKind {
-    let .Some(.Handler(h)) = s.program.item(handler) else {
-        assert false
-        return body_port_stub()
-    }
-    match index {
-        .Some(i) => DiagnosticKind.SuspendingFnOp { op: h.ops[i].name.name.clone(), call: call.clone() }
-        .None => {
-            let .Some(.Def(member)) = h.member else {
-                // An inner handler of a handler member.
-                assert false
-                return body_port_stub()
-            }
+/// The diagnostic for a call `call` that may suspend in `body` (the closure `report` of the Rust
+/// `check_fn_op_bodies`).
+priv fn BodyInfer.suspend_report(s: BodyInfer, body: FnOpBody, call: SuspendingCall) -> DiagnosticKind {
+    match body {
+        .Op(op) => DiagnosticKind.SuspendingFnOp { op: op.clone(), call: call.clone() }
+        .MemberPart(member) => {
             let effect = match s.program.def(member).parent {
                 .Some(e) => s.program.def(e).name.clone()
                 .None => ""

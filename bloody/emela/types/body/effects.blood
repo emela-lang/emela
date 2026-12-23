@@ -330,7 +330,7 @@ pub fn BodyInfer.callee_uses(mut s: BodyInfer, callee: emela.resolve.hir.ExprId)
 /// The arguments of init are evaluated outside the `with`, so their R is added as is: the
 /// items of the same `with` do not provide it. The R of the arguments of a handler a later
 /// item overrides is not added, since they are not evaluated (`[effect.with]`).
-pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId) -> Row {
+pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId) -> Row requires s.current is .Some(_) {
     let arg_rows: Vec<Vec<Row>> = []
     for item in items {
         let rows: Vec<Row> = []
@@ -380,9 +380,8 @@ pub fn BodyInfer.with_effects(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, 
     for d in defaults {
         for_body.push(d.0.clone())
     }
+    // A `with` is inside a definition (the `requires`).
     let .Some(current) = s.current else {
-        // A `with` is inside a definition.
-        assert false
         return Row.empty()
     }
     // The effects it provides, and the capabilities it made (`[effect.with]`), are removed at
@@ -734,21 +733,7 @@ pub fn BodyInfer.check_handler_cycles(mut s: BodyInfer) {
             for t in e.own {
                 own.push(effects_resolve_tag(mut s.ctx, t))
             }
-            entries.push(Entry {
-                supplier: e.supplier.clone()
-                args: e.args
-                effect
-                span: e.span
-                origin: e.origin
-                from_layer: e.from_layer
-                named: e.named
-                own
-                ty_args: e.ty_args.clone()
-                cap_rows: e.cap_rows.clone()
-                layer_path: e.layer_path.clone()
-                member_uses: e.member_uses.clone()
-                member_fails: e.member_fails.clone()
-            })
+            entries.push(Entry { effect, own, ..e.clone() })
         }
         let order: Vec<u64> = match init_order(entries, deps, .Some(w.expr)) {
             .Ok(order) => order

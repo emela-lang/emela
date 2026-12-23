@@ -43,7 +43,10 @@ pub fn const_cycle_check(program: emela.resolve.hir.Program, mut diags: Vec<Diag
 
 /// The shortest path from `start` back to itself within `group`, both ends included. `None` if
 /// there is none (a single const that does not refer to itself).
-priv fn shortest_cycle(start: emela.resolve.hir.DefId, group: Vec<emela.resolve.hir.DefId>, edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>) -> Option<Vec<emela.resolve.hir.DefId>> {
+///
+/// Every definition queued but `start` has its predecessor in `prev`, so the walk back from a
+/// queued definition reaches `start` and the fallback in `prev.get(at) ?? start` never fires.
+priv fn shortest_cycle(start: emela.resolve.hir.DefId, group: Vec<emela.resolve.hir.DefId>, edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>) -> Option<Vec<emela.resolve.hir.DefId>> ensures { r => r is .None || (r is .Some(path) && path.len() >= 2 && path[0] == start && path[path.len() - 1] == start) } {
     let prev: Map<emela.resolve.hir.DefId, emela.resolve.hir.DefId> = Map.new()
     let queue: Vec<emela.resolve.hir.DefId> = [start]
     let head: u64 = 0

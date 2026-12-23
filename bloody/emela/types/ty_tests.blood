@@ -1,0 +1,60 @@
+/// Laws of `ty.blood` that the Rust tests state only by example.
+namespace emela.types
+
+/// A xorshift generator for the seeded property tests of the package (`ty_tests.blood`,
+/// `sparse_tests.blood`, `decl/layer_tests.blood`).
+@derive(Copy)
+pub struct TestRng {
+    priv x: u64
+}
+
+@overflow(wrap)
+pub fn TestRng.new(seed: u64) -> TestRng {
+    TestRng { x: seed * 2654435761 + 1 }
+}
+
+@overflow(wrap)
+pub fn TestRng.next(mut r: TestRng) -> u64 {
+    r.x = r.x ^ (r.x << 13)
+    r.x = r.x ^ (r.x >> 7)
+    r.x = r.x ^ (r.x << 17)
+    r.x
+}
+
+/// A tag, a set type parameter or a set variable, from a small range so that repeats happen.
+priv fn ty_test_elem(mut rng: TestRng) -> RowElem {
+    let n = rng.next() % 6
+    match rng.next() % 3 {
+        0 => .Tag(Tag.new(emela.resolve.hir.DefId.from_index(n)))
+        1 => .Bound(n.to_u32())
+        _ => .Var(RowVar.from_index(n.to_u32()))
+    }
+}
+
+test "a row is sorted without repeats whatever the order of insertion" (seed: u64) {
+    let rng = TestRng.new(seed)
+    let elems: Vec<RowElem> = []
+    for _ in 0..(rng.next() % 24) {
+        elems.push(ty_test_elem(mut rng))
+    }
+    let forward = Row.empty()
+    for e in elems {
+        forward.insert(e.clone())
+    }
+    let backward = Row.empty()
+    for i in 0..elems.len() {
+        backward.insert(elems[elems.len() - 1 - i].clone())
+    }
+    assert forward == backward
+    for e in elems {
+        assert forward.contains(e)
+    }
+    let kept = forward.elems()
+    for i in 1..kept.len() {
+        assert order_gt(row_order(kept[i]), row_order(kept[i - 1]))
+    }
+    let joined = Row.empty()
+    joined.extend(forward)
+    joined.extend(backward)
+    assert joined == forward
+}

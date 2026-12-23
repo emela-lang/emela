@@ -82,7 +82,7 @@ pub fn BodyInfer.infer_with_args(mut s: BodyInfer, expr: emela.resolve.hir.ExprI
                 .Some(supplied) => {
                     let labels = with_member_labels(s.sigs, member)
                     let name = s.program.def(member).name.clone()
-                    s.check_args(.Some(name), labels, f.params, supplied.args, supplied.span)
+                    s.check_args(.Some(name), labels, f.params, supplied.args, supplied.span, .None)
                 }
                 // A member whose init takes parameters needs them, as a handler does (E4104,
                 // `[effect.with]`).
@@ -389,7 +389,7 @@ pub fn BodyInfer.infer_layer_member(mut s: BodyInfer, m: emela.resolve.hir.Layer
         .Some(supplied) => {
             let labels = with_member_labels(s.sigs, member)
             let name = s.program.def(member).name.clone()
-            s.check_args(.Some(name), labels, f.params, supplied.args, supplied.span)
+            s.check_args(.Some(name), labels, f.params, supplied.args, supplied.span, .None)
         }
         .None => {
             if !f.params.is_empty() {
@@ -541,7 +541,7 @@ pub fn BodyInfer.infer_supply_args(mut s: BodyInfer, target: emela.resolve.hir.R
                     tys.push(substitute(ty, no_tys, rows))
                 }
                 let name = s.program.def(def).name.clone()
-                let checked = s.check_args(.Some(name), .Some(p.labels.clone()), tys, supplied.args, supplied.span)
+                let checked = s.check_args(.Some(name), .Some(p.labels.clone()), tys, supplied.args, supplied.span, .None)
                 (checked, rows)
             }
         }

@@ -679,3 +679,46 @@ resolve_tests(p.hir, collect_tests(...).tests)   // convention_mismatch: takes a
 
 The temporary holding the struct is not consumed by taking one field. Workaround: the callee
 borrows the vector and clones each element it keeps.
+
+## Refactoring pass (end of M1)
+
+What got in the way while applying `requires`/`ensures`, `defer` and seeded tests to
+`emela/types` on Blood v0.0.19.
+
+### A `requires` clause that calls a function is refused with a misleading message
+
+```blood
+priv fn Tarjan.lower(mut t: Tarjan, v: DefId, to: u64) requires t.nodes.contains(v) { .. }
+// totality_violation: a definition held to totality returns on some path: make every path
+// diverge (`loop { }`, `fail`, `continue`) or let it return a value
+```
+
+The clause must be total, and `Map.contains` (a loop) is not; the message speaks of the
+function's paths instead. Comparisons of lengths and fields of the parameters, `is` patterns
+and indexing are accepted (`requires q.len() == tys.len()`, `ensures { r => r is .None ||
+(r is .Some(p) && p[0] == start) }`). Workaround: state only such clauses, and keep the rest in a
+doc comment.
+
+### No `contains` on a slice
+
+`caught.contains(x)` with `caught: [CaughtArm]` is `dot_call: no method .contains`; `Vec` has
+it. Workaround: `std.slice.any`, parenthesized in a condition (`if (caught.any { c => c == x })`),
+since a trailing closure is not allowed unparenthesized there.
+
+### A `priv` companion is not visible from another file of the same namespace
+
+`priv struct TestRng` in `ty_tests.blood` can be named from `sparse_tests.blood` (both
+`namespace emela.types`), but `TestRng.new(seed)` is `trait_impl: no trait impl providing new`.
+Workaround: `pub` on the struct and its companions (the file is a test file).
+
+### A layer's `let` state cannot be mutated by its ops
+
+```blood
+pub layer Diags.Collect: Diags {
+    let out: Vec<str> = []
+    fn report(d: str) { out.push(d.clone()) }   // cannot_mutate_immutable_borrow
+}
+```
+
+`std.cell.Cell` needs `Copy`, so a collecting service needs `Shared<Mutex<..>>` and a control
+service. This is why the diagnostics stay a `mut diags` vector (`refactor/types.md`).

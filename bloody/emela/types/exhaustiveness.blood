@@ -194,7 +194,7 @@ priv fn comma_sep(mut s: str, ws: Vec<Witness>) {
 }
 
 /// `ty` is the type of the matched value.
-pub fn check_match<T: std.Clone, C: CtorTable<T>>(table: C, ty: T, arms: [Arm]) -> MatchCheck {
+pub fn check_match<T: std.Clone, C: CtorTable<T>>(table: C, ty: T, arms: [Arm]) -> MatchCheck ensures { r => r.missing.len() <= WITNESS_LIMIT } {
     let pats = Pats.new()
     let tys: Vec<T> = [ty.clone()]
     let rows: Vec<Vec<u32>> = []
@@ -290,8 +290,9 @@ priv enum Ctor {
 }
 
 /// If `q` is useful against `rows`, returns examples of values that match `q` but no row of
-/// `rows`; otherwise empty. At most `limit` examples.
-priv fn useful<T: std.Clone, C: CtorTable<T>>(table: C, pats: Pats, rows: Vec<Vec<u32>>, q: [u32], tys: [T], limit: u64) -> Vec<Vec<Witness>> {
+/// `rows`; otherwise empty. At most `limit` examples. `tys` are the types of the columns of `q`
+/// (and of every row).
+priv fn useful<T: std.Clone, C: CtorTable<T>>(table: C, pats: Pats, rows: Vec<Vec<u32>>, q: [u32], tys: [T], limit: u64) -> Vec<Vec<Witness>> requires q.len() == tys.len() && limit > 0 ensures { r => r.len() <= limit } {
     if q.is_empty() {
         let found: Vec<Vec<Witness>> = []
         if rows.is_empty() {
@@ -480,7 +481,7 @@ priv fn exhaustiveness_field_tys<T: std.Clone>(shape: TyShape<T>, ctor: Ctor) ->
 
 /// The row with its first column specialized by `ctor`: the head is replaced by `n` fields of
 /// `ctor`. Check `covers(row[0], ctor)` before calling.
-priv fn specialize(pats: Pats, row: [u32], ctor: Ctor, n: u64) -> Vec<u32> {
+priv fn specialize(pats: Pats, row: [u32], ctor: Ctor, n: u64) -> Vec<u32> requires row.len() > 0 ensures { r => r.len() == n + row.len() - 1 } {
     let out: Vec<u32> = Vec.filled(n, WILD)
     match pats.nodes[row[0].to_u64()] {
         .Wild | .Lit(_) => {}

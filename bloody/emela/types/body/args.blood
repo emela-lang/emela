@@ -9,7 +9,10 @@ namespace emela.types
 /// of them at `span` (E3101), checks each argument against its parameter's type and infers
 /// the extra ones (spec 6.2). Returns the arguments in parameter order. Shared by calls and
 /// the arguments of init (`[effect.handler]`).
-pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, params: [Ty], args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Vec<Option<emela.resolve.hir.ExprId>> {
+///
+/// `own` is the R of the function being called, `.None` for the arguments of init. The Rust
+/// code passes it through a field of the context that the caller sets right before the call.
+pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, params: [Ty], args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span, own: Option<Row>) -> Vec<Option<emela.resolve.hir.ExprId>> {
     let pairs: Vec<(Option<emela.resolve.hir.Label>, emela.resolve.hir.ExprId)> = []
     for arg in args {
         pairs.push((arg.label.clone(), arg.value))
@@ -22,10 +25,8 @@ pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: 
         }
         s.diags.push(Diagnostic { span: .Some(span), kind: .WrongArgCount { callee, expected: params.len(), found: args.len() } })
     }
-    let own = std.mem.replace(mut s.callee_uses, .None)
-    // The Rust `zip`: as many as the shorter of the two.
-    let n = std.num.min(assigned.slots.len(), params.len())
-    for i in 0..n {
+    // One slot per parameter (`BodyInfer.assign_args` ensures it): the Rust `zip`.
+    for i in 0..params.len() {
         let .Some(arg) = assigned.slots[i] else {
             continue
         }
@@ -153,7 +154,7 @@ pub fn BodyInfer.self_as_capability(mut s: BodyInfer, arg: emela.resolve.hir.Exp
 /// `labels` are the callee's parameter labels, or `None` for a value not referred to by name
 /// (a local variable, a lambda). Label errors are reported here; count errors are reported by
 /// the caller, since calls and patterns have different rules.
-pub fn BodyInfer.assign_args<T: Copy>(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, n_params: u64, move args: Vec<(Option<emela.resolve.hir.Label>, T)>) -> Assigned<T> {
+pub fn BodyInfer.assign_args<T: Copy>(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, n_params: u64, move args: Vec<(Option<emela.resolve.hir.Label>, T)>) -> Assigned<T> ensures { r => r.slots.len() == n_params } {
     let slots: Vec<Option<T>> = []
     for _ in 0..n_params {
         slots.push(.None)

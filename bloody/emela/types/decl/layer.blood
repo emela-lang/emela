@@ -425,18 +425,17 @@ pub fn flatten_defs(program: emela.resolve.hir.Program, layer: emela.resolve.hir
 }
 
 /// Composes `outer_subst` with the capability-set arguments `args` passed to a handler or nested
-/// layer.
-priv fn compose_cap_subst(outer_subst: Option<Vec<Row>>, args: [Row]) -> Option<Vec<Row>> {
-    match outer_subst {
-        .None => .Some(args.to_vec())
-        .Some(subst) => {
-            let out: Vec<Row> = []
-            for r in args {
-                out.push(substitute_row(r, [], subst))
-            }
-            .Some(out)
-        }
+/// layer: `args` in the scope of the outermost layer. The Rust function returns an `Option` that
+/// is always `Some`.
+priv fn compose_cap_subst(outer_subst: Option<Vec<Row>>, args: [Row]) -> Vec<Row> {
+    let .Some(subst) = outer_subst else {
+        return args.to_vec()
     }
+    let out: Vec<Row> = []
+    for r in args {
+        out.push(substitute_row(r, [], subst))
+    }
+    out
 }
 
 /// Applies an optional capability-set substitution to `row`. Any `Bound(i)` beyond `subst`
@@ -510,7 +509,7 @@ pub fn flatten_items(program: emela.resolve.hir.Program, layer: emela.resolve.hi
             .Some(.Handler(_)) => out.push(Flat { kind: .Handler(d), origin, args: .Layer { layer: at, member }, path, cap_subst: stack[top].subst.clone() })
             .Some(.Layer(_)) => {
                 if !flat_visiting(stack, d) {
-                    let next_subst = compose_cap_subst(stack[top].subst, layer_cap_args(at, member))
+                    let next_subst = Option.Some(compose_cap_subst(stack[top].subst, layer_cap_args(at, member)))
                     stack.push(FlatVisit { layer: d, next: 0, subst: next_subst })
                 }
             }
@@ -623,7 +622,7 @@ pub fn with_entries(program: emela.resolve.hir.Program, sigs: Signatures, ty_tab
                         .Handler(handler) => {
                             let ty_args = insts.of(f.args)
                             let cap_rows: Vec<Row> = match f.args {
-                                .Layer { layer, member } => compose_cap_subst(f.cap_subst, insts.layer_caps(layer, member)) ?? []
+                                .Layer { layer, member } => compose_cap_subst(f.cap_subst, insts.layer_caps(layer, member))
                                 .Item(_) => []
                             }
                             let own = handler_tags(sigs, ty_table, handler, ty_args)
@@ -873,7 +872,7 @@ pub fn member_as_written(program: emela.resolve.hir.Program, item: emela.resolve
 /// handler or opens a handler member ([[emela.types.item_initialized]]). An item that opens a
 /// handler member that type inference has not found (an error elsewhere) counts as evaluated, so
 /// that its arguments are still checked.
-pub fn item_evaluated(program: emela.resolve.hir.Program, entries: [Entry], items: [emela.resolve.hir.WithItem], insts: Insts, origin: u64) -> bool {
+pub fn item_evaluated(program: emela.resolve.hir.Program, entries: [Entry], items: [emela.resolve.hir.WithItem], insts: Insts, origin: u64) -> bool requires origin < items.len() {
     item_initialized(entries, origin) || (is_member_item(program, items[origin]) && insts.member(origin).is_none())
 }
 
@@ -1054,10 +1053,10 @@ priv fn depends(entries: [Entry], deps: [Row], with: Option<emela.resolve.hir.Ex
 }
 
 /// Initialization order, as indices into `entries`; dependencies come first. On a dependency
-/// cycle, returns the indices along the cycle as `.Err`. `with` is the `with` expression the
-/// entries are the items of, and `.None` for the items of a layer declaration, which has no named
-/// items.
-pub fn init_order(entries: [Entry], deps: [Row], with: Option<emela.resolve.hir.ExprId>) -> Result<Vec<u64>, Vec<u64>> {
+/// cycle, returns the indices along the cycle as `.Err`. `deps[i]` is what `entries[i]` needs.
+/// `with` is the `with` expression the entries are the items of, and `.None` for the items of a
+/// layer declaration, which has no named items.
+pub fn init_order(entries: [Entry], deps: [Row], with: Option<emela.resolve.hir.ExprId>) -> Result<Vec<u64>, Vec<u64>> requires deps.len() == entries.len() ensures { r => (r is .Ok(order) && order.len() == entries.len()) || (r is .Err(cycle) && cycle.len() > 0) } {
     let n = entries.len()
     let cycle = find_cycle(n) { i => {
         let out: Vec<u64> = []
@@ -1103,7 +1102,7 @@ pub fn init_order(entries: [Entry], deps: [Row], with: Option<emela.resolve.hir.
 }
 
 /// The dependency-cycle diagnostic (E4101).
-pub fn cycle_diagnostic(program: emela.resolve.hir.Program, entries: [Entry], cycle: [u64]) -> Diagnostic {
+pub fn cycle_diagnostic(program: emela.resolve.hir.Program, entries: [Entry], cycle: [u64]) -> Diagnostic requires cycle.len() > 0 {
     let names: Vec<str> = []
     for i in cycle {
         names.push(entries[i].name(program))
@@ -1190,7 +1189,7 @@ pub fn check_layers(program: emela.resolve.hir.Program, sigs: Signatures, ty_tab
                         .Item(_) => []
                     }
                     let cap_rows: Vec<Row> = match f.args {
-                        .Layer { layer: l, member: m } => compose_cap_subst(f.cap_subst, check_layers_caps(layer_cap_args, l, m)) ?? []
+                        .Layer { layer: l, member: m } => compose_cap_subst(f.cap_subst, check_layers_caps(layer_cap_args, l, m))
                         .Item(_) => []
                     }
                     let own = handler_tags(sigs, ty_table, handler, ty_args)
@@ -1415,7 +1414,7 @@ priv fn effect_name(cons: TyCons, effect: Tag) -> str {
 
 /// Whether every handler along the cycle came from the same nested layer (already reported
 /// there).
-pub fn same_inner_layer(entries: [Entry], cycle: [u64]) -> bool {
+pub fn same_inner_layer(entries: [Entry], cycle: [u64]) -> bool requires cycle.len() > 0 {
     let first = entries[cycle[0]]
     if !first.from_layer {
         return false
@@ -1477,7 +1476,7 @@ priv struct CycleVisit {
 ///
 /// The Rust code recurses along edges; this walks an explicit stack (whose vertices are the
 /// Rust `path`) in the same order.
-pub fn find_cycle(n: u64, edges: (u64) -> Vec<u64>) -> Option<Vec<u64>> {
+pub fn find_cycle(n: u64, edges: (u64) -> Vec<u64>) -> Option<Vec<u64>> ensures { r => r is .None || (r is .Some(cycle) && cycle.len() > 0) } {
     // 0: unvisited, 1: in progress, 2: done.
     let state: Vec<u8> = []
     for _ in 0..n {

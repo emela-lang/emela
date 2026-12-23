@@ -267,7 +267,7 @@ pub struct BodyInfer {
     /// (`BodyInfer.check_rejoins`).
     pub rejoins: Vec<Rejoin>
     /// `?T?`: the operand, where `T` is written and `T`, for the W3201 check.
-    pub named_rejoins: Vec<(emela.resolve.hir.ExprId, emela.resolve.hir.Span, emela.resolve.hir.DefId)>
+    pub named_rejoins: Vec<NamedRejoin>
     /// The call on the right side of a pipe `x |> f(a)` → the pipe expression, where its
     /// arguments are recorded (`body/effects.blood`).
     pub piped_calls: SparseMap<emela.resolve.hir.ExprId, emela.resolve.hir.ExprId>
@@ -296,9 +296,6 @@ pub struct BodyInfer {
     /// the effects they provide by name. `.None` marks the body of an anonymous function or a
     /// local fn, whose R the withs around it do not provide (`[effect.with]`).
     pub name_providers: Vec<Option<(emela.resolve.hir.ExprId, Vec<Tag>)>>
-    /// The R of the function being called, for the arguments checked next
-    /// (`BodyInfer.check_args`).
-    pub callee_uses: Option<Row>
     /// The effects that the function being called provides by name to the lambda checked next
     /// (`[effect.escape]`).
     pub provided_to_lambda: Option<Vec<Tag>>
@@ -458,7 +455,6 @@ pub fn BodyInfer.new(program: emela.resolve.hir.Program, ty_table: TyTable, sigs
         member_callees: Set.new()
         member_bound: Set.new()
         name_providers: []
-        callee_uses: .None
         provided_to_lambda: .None
         with_members: SparseMap.new()
         methods: SparseMap.new()
@@ -1189,24 +1185,21 @@ pub fn BodyInfer.infer_expr_kind(mut s: BodyInfer, expr: emela.resolve.hir.ExprI
                 }
             }
             s.name_providers.push(.Some((expr, provides)))
+            defer s.name_providers.truncate(s.name_providers.len() - 1)
             s.ctx.enter_scope(expr)
+            defer s.ctx.exit_scope()
             let in_init = s.in_init.is_some()
             if in_init {
                 s.init_withs.push(expr)
             }
-            let ty = match expected {
+            defer if in_init { s.init_withs.truncate(s.init_withs.len() - 1) }
+            match expected {
                 .Some(exp) => {
                     s.check_expr(body, exp)
                     exp.to_owned()
                 }
                 .None => s.infer_expr(body)
             }
-            if in_init {
-                s.init_withs.truncate(s.init_withs.len() - 1)
-            }
-            s.ctx.exit_scope()
-            s.name_providers.truncate(s.name_providers.len() - 1)
-            ty
         }
     }
 }
@@ -1499,7 +1492,7 @@ pub fn BodyInfer.infer_field(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, b
     let base_ty = s.infer_expr(base)
     match s.infer_dot(expr, base, base_ty, name, false) {
         .Value(ty) => ty
-        // A method is found only for a call.
+        // A method is found only for a call (`BodyInfer.infer_dot` ensures it).
         .Method(_) => {
             assert false
             Ty.Error
@@ -1774,7 +1767,7 @@ pub fn BodyInfer.check_numbers(mut s: BodyInfer) {
 
 /// The result of reordering arguments by parameter position (`BodyInfer.assign_args`).
 pub struct Assigned<T> {
-    /// Arguments per position; `.None` if unfilled.
+    /// Arguments per position, one per parameter; `.None` if unfilled.
     pub slots: Vec<Option<T>>
     /// Arguments that could not be placed. Inferred only to record their types, not checked.
     pub extra: Vec<T>
@@ -1965,12 +1958,4 @@ pub fn cap_effects_name(program: emela.resolve.hir.Program, tags: [Tag]) -> str 
         names.push(program.def(t.def).name.clone())
     }
     std.text.join(names, " + ")
-}
-
-/// The value a stub of `body/` returns after its `assert false` (`TODO(port)`), for return types
-/// without a value at hand. Never returns: the `assert` before it traps. Removed once every
-/// function of `body/` is ported.
-pub fn body_port_stub<T>() -> T {
-    assert false
-    body_port_stub()
 }
