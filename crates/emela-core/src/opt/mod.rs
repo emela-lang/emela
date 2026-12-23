@@ -175,12 +175,17 @@
 //! # After monomorphisation
 //!
 //! A build checks the module and monomorphizes it after [`run`] (`crate::mono`), and then runs one
-//! further stage on the monomorphic module: δ reduction alone, through
-//! `delta_after_monomorphization`. Nothing else runs there. This is not a second pipeline and it
-//! has no fixed point of its own; the stage is deliberately δ only, with the rule's existing
-//! contract, budget and counter.
+//! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
+//! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
+//! is not a second pipeline and it has no fixed point of its own; each runs once, with its
+//! existing contract, budget and counter.
 //!
-//! The reason is the rule's `set_params` precondition. Before monomorphisation a callee whose E or
+//! `array_get_match` runs there because it declines an element type that is a type parameter,
+//! which may be instantiated with a type without representation. A generic function such as
+//! `Array.sort_by` therefore keeps its `match Array.get(a, i)` until its copy has a concrete
+//! element type; without the second run every element it reads is wrapped in a `Some`.
+//!
+//! The reason for δ is the rule's `set_params` precondition. Before monomorphisation a callee whose E or
 //! R still mentions a set type parameter is left as a call, because its evidence and type
 //! arguments do not substitute with [`crate::ir::TypeTable::subst`] alone. A small higher-order
 //! wrapper such as `fn apply(f, x) { f(x) }` is exactly such a callee. After monomorphisation its
@@ -192,7 +197,7 @@
 //! for the output function ids: each output function is followed through
 //! `Monomorphized::origins` to the input function it copies, and then through the identity map
 //! lowering built. A stale or empty map would let δ copy a reserved bundled collection function
-//! (`List.fold`, `List.reverse`, ...) into every caller. See `delta_after_monomorphization` and
+//! (`List.fold`, `List.reverse`, ...) into every caller. See `after_monomorphization` and
 //! [`reduce::delta`] for the stage and the contract.
 //!
 //! # Pass contract
@@ -686,30 +691,38 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     stats
 }
 
-/// Runs δ reduction once on a monomorphic module: the stage after monomorphisation.
+/// Runs `array_get_match`, ζ and δ reduction once each on a monomorphic module: the stage after
+/// monomorphisation.
 ///
 /// The input must be the module [`crate::mono`] produced, with `core_fns` rebuilt for its function
-/// ids. This calls [`reduce::delta`] once with the rule's existing budget; there is no other
-/// reduction, no fusion law and no fixed-point loop. The returned [`Stats`] fills only
-/// [`Stats::delta`] and [`Stats::deopt`], which the caller merges with the counters of [`run`].
-/// [`Stats::passes`] stays zero: it counts sweeps of [`run_with`], not stages.
+/// ids. Every rule keeps its existing budget, and there is no fixed-point loop. The caller merges
+/// the returned [`Stats`] with the counters of [`run`]. [`Stats::passes`] stays zero: it counts
+/// sweeps of [`run_with`], not stages.
+///
+/// The fusion law comes first, so that δ measures and copies a body without the `Some`. ζ runs
+/// only when the law changed something: it removes the copies of the array and the index the law
+/// binds, which would otherwise count a reference per read.
 ///
 /// δ keeps its contract and is not a different rule here; the only difference is that the module
 /// is monomorphic, so a callee with no set type parameters (an effect-polymorphic wrapper before
 /// it was copied) is eligible. The [`CoreFns`] map must be rebuilt for the monomorphic function
 /// ids, or the reserved bundled functions would become candidates; see the module's
 /// "After monomorphisation" section.
-pub(crate) fn delta_after_monomorphization(m: &mut Module, core_fns: &CoreFns) -> Stats {
-    let done = reduce::delta(m, core_fns);
-    check(m);
-    let evaluated = ceval::ceval(m);
-    check(m);
-    Stats {
-        delta: done.applied,
-        deopt: done.deopt,
-        ceval: evaluated,
-        ..Stats::default()
+pub(crate) fn after_monomorphization(m: &mut Module, core_fns: &CoreFns) -> Stats {
+    let mut stats = fusion::array_get_match(m, core_fns);
+    if stats.array_get_match > 0 {
+        let done = reduce::zeta(m);
+        stats.zeta += done.applied;
+        stats.deopt += done.deopt;
+        check(m);
     }
+    let done = reduce::delta(m, core_fns);
+    stats.delta += done.applied;
+    stats.deopt += done.deopt;
+    check(m);
+    stats.ceval += ceval::ceval(m);
+    check(m);
+    stats
 }
 
 /// Applies `f` to the body of every function, with the module to allocate locals in.

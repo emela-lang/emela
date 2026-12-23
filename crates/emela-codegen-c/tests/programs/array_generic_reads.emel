@@ -1,0 +1,81 @@
+import Std.Array.{Array}
+
+# A generic function reads its array at an element type that is known only in its copy. The copy
+# tests the bounds and loads the element without an Option; what it reads and releases is the same
+# for every representation of an element, also for one that has none.
+
+type Vec3(x: Float, y: Float, z: Float)
+type Named(name: String, at: Vec3)
+
+error Stop(at: Int)
+
+fn or_none[A](a: Array[A], i: Int, f: fn(A) -> String) -> String {
+  Array.get(a, i) match {
+    None    -> "none"
+    Some(x) -> f(x)
+  }
+}
+
+## Reads by turns from both ends, so an index is out of range at the end.
+fn walk[A](a: Array[A], i: Int, acc: String, f: fn(A) -> String) -> String {
+  Array.get(a, i) match {
+    Some(x) -> Array.get(a, Array.size(a) - 1 - i) match {
+      Some(y) -> walk(a, i + 1, "#{acc} #{f(x)}/#{f(y)}", f)
+      None    -> acc
+    }
+    None -> "#{acc} end #{i}"
+  }
+}
+
+fn count[A](a: Array[A], i: Int) -> Int {
+  Array.get(a, i) match {
+    Some(_) -> count(a, i + 1)
+    None    -> i
+  }
+}
+
+fn first_bad[A](a: Array[A], i: Int, f: fn(A) -> Bool) -> Int fails Stop {
+  Array.get(a, i) match {
+    Some(x) -> if f(x) { fail Stop(at: i) } else { first_bad(a, i + 1, f) }
+    None    -> 0 - 1
+  }
+}
+
+fn show(v: Vec3) -> String { "#{v.x},#{v.y},#{v.z}" }
+
+fn ends[A](a: Array[A], f: fn(A) -> String) {
+  dbg("#{or_none(a, 0 - 1, f)} #{or_none(a, 0, f)} #{or_none(a, Array.size(a), f)}")
+  dbg("#{count(a, 0)}:#{walk(a, 0, "", f)}")
+  ()
+}
+
+fn main() {
+  ends(Array.from_list([3, 1, 2]), |n| "#{n}")
+  ends(Array.from_list([(), ()]), |_| "unit")
+  ends(Array.from_list(["b#{1}", "a#{2}"]), |s| s)
+  ends(Array.from_list([Some(Some(1)), Some(None), None]), |o| o match {
+    Some(Some(n)) -> "some some #{n}"
+    Some(None)    -> "some none"
+    None          -> "none inside"
+  })
+  ends(Array.from_list([|n: Int| n + 1, |n: Int| n * 10]), |f| "#{f(4)}")
+  vs = Array.from_list([Vec3(x: 2.0, y: 0.5, z: 1.0), Vec3(x: 1.0, y: 0.0 / 0.0, z: 3.0)])
+  ends(vs, show)
+  ends(Array.from_list([Named(name: "n#{1}", at: Vec3(x: 1.5, y: 2.5, z: 3.5))]), |n| {
+    "#{n.name}@#{show(n.at)}"
+  })
+  none: Array[Vec3] = Array.from_list([])
+  ends(none, show)
+
+  dbg(Array.to_list(Array.sort_by(Array.from_list([(), (), ()]), |_, _| Greater)))
+  sorted = Array.sort_by(vs, |a, b| Ord.compare(Float.floor(a.x), Float.floor(b.x)))
+  dbg(walk(sorted, 0, "", show))
+  dbg(walk(vs, 0, "", show))
+  names = Array.sort_by(Array.from_list(["c#{0}", "a#{1}", "b#{2}", "a#{3}"]), |a, b| {
+    if String.starts_with(b, "a") && !String.starts_with(a, "a") { Greater } else { Equal }
+  })
+  dbg(Array.to_list(names))
+  at = first_bad(vs, 0, |v| v.x == 1.0) escape { Stop(at:) -> at + 100 }
+  dbg(at)
+  ()
+}

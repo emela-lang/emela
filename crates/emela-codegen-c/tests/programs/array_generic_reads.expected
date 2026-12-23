@@ -1,0 +1,24 @@
+exit: 0
+--- stdout
+--- stderr
+"none 3 none"
+"3: 3/2 1/1 2/3 end 3"
+"none unit none"
+"2: unit/unit unit/unit end 2"
+"none b1 none"
+"2: b1/a2 a2/b1 end 2"
+"none some some 1 none"
+"3: some some 1/none inside some none/some none none inside/some some 1 end 3"
+"none 5 none"
+"2: 5/40 40/5 end 2"
+"none 2.0,0.5,1.0 none"
+"2: 2.0,0.5,1.0/1.0,NaN,3.0 1.0,NaN,3.0/2.0,0.5,1.0 end 2"
+"none n1@1.5,2.5,3.5 none"
+"1: n1@1.5,2.5,3.5/n1@1.5,2.5,3.5 end 1"
+"none none none"
+"0: end 0"
+[(), (), ()]
+" 1.0,NaN,3.0/2.0,0.5,1.0 2.0,0.5,1.0/1.0,NaN,3.0 end 2"
+" 2.0,0.5,1.0/1.0,NaN,3.0 1.0,NaN,3.0/2.0,0.5,1.0 end 2"
+["a1", "a3", "c0", "b2"]
+101

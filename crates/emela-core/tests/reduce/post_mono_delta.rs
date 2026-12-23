@@ -10,6 +10,7 @@
 
 use crate::support;
 
+use emela_core::intrinsics::Builtin;
 use emela_core::{Callee, Expr, FnId, Module, dump};
 use support::{lower_files_mono_with_stats, lower_files_with_stats};
 
@@ -134,4 +135,99 @@ fn main() {
     for name in ["List.map", "List.reverse"] {
         assert_eq!(calls_to_family_in(&m, main, name), 1, "{}", dump(&m));
     }
+}
+
+/// How many times `op` occurs in the bodies of the functions whose name starts with `prefix`.
+fn builtins_in(m: &Module, prefix: &str, op: Builtin) -> usize {
+    fn count(e: &Expr, op: Builtin) -> usize {
+        let mut n = usize::from(matches!(e, Expr::Builtin { op: found, .. } if *found == op));
+        e.for_each_child(&mut |c| n += count(c, op));
+        n
+    }
+    let found = functions(m, prefix);
+    assert!(!found.is_empty(), "no `{prefix}*`: {}", dump(m));
+    found
+        .into_iter()
+        .map(|f| count(&m.functions[f].body, op))
+        .sum()
+}
+
+/// A generic function that matches on `Array.get`, at the element type `elem`.
+fn generic_read(elem: &str) -> String {
+    format!(
+        "\
+import Std.Array.{{Array}}
+
+fn count[A](a: Array[A], i: Int, f: fn(A) -> Bool) -> Int {{
+  Array.get(a, i) match {{
+    Some(x) -> if f(x) {{ count(a, i + 1, f) }} else {{ i }}
+    None    -> i
+  }}
+}}
+
+fn main() {{
+  dbg(count(Array.from_list([dbg({elem})]), 0, |x| x == {elem}))
+}}
+"
+    )
+}
+
+/// The element type of a generic read is a type parameter before monomorphisation, so
+/// `array_get_match` declines it there. In the copy it is concrete, and the read becomes a bounds
+/// test and a load.
+#[test]
+fn a_generic_array_read_is_fused_after_monomorphisation() {
+    let source = generic_read("7");
+    let files = [("main.emel", source.as_str())];
+    let (before, _) = lower_files_with_stats(&files, true);
+    assert_eq!(builtins_in(&before, "count", Builtin::ArrayGet), 1);
+
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.array_get_match > 0, "{stats:?}");
+    assert_eq!(
+        builtins_in(&m, "count", Builtin::ArrayGet),
+        0,
+        "{}",
+        dump(&m)
+    );
+    assert_eq!(
+        builtins_in(&m, "count", Builtin::ArrayLoadUnchecked),
+        1,
+        "{}",
+        dump(&m)
+    );
+}
+
+/// `()` has no representation, so a load of it has no destination: the copy keeps `Array.get`.
+#[test]
+fn a_generic_read_of_units_is_left_after_monomorphisation() {
+    let source = generic_read("()");
+    let files = [("main.emel", source.as_str())];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    assert_eq!(
+        builtins_in(&m, "count", Builtin::ArrayGet),
+        1,
+        "{}",
+        dump(&m)
+    );
+    assert_eq!(builtins_in(&m, "count", Builtin::ArrayLoadUnchecked), 0);
+}
+
+/// The merge sort of the std is generic; its copy wraps no element in a `Some`.
+#[test]
+fn the_sort_of_an_array_reads_without_options() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn main() {
+  dbg(Array.to_list(Array.sort_by(Array.from_list([dbg(2), 1]), Ord.compare)))
+}
+",
+    )];
+    let (m, _) = lower_files_mono_with_stats(&files, "c", true);
+    let name = "Std.Array.merge_runs";
+    assert_eq!(builtins_in(&m, name, Builtin::ArrayGet), 0, "{}", dump(&m));
+    assert_eq!(builtins_in(&m, name, Builtin::ArrayLoadUnchecked), 4);
 }

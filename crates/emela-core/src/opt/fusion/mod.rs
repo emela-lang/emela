@@ -239,6 +239,15 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) ->
     run_with_budget(m, core_fns, laws, stats, MAX_FUSIONS_PER_SWEEP)
 }
 
+/// Runs the law `array_get_match` alone, for the stage after monomorphisation. The element type of
+/// a read in a generic function is concrete only there. The other laws and the forwarding of
+/// bindings match calls of the bundled functions, which [`run`] has already seen.
+pub(super) fn array_get_match(m: &mut Module, core_fns: &CoreFns) -> Stats {
+    let done = option::array_get_match(m, core_fns);
+    super::check(m);
+    done.stats
+}
+
 /// [`run`] with an explicit cap on the applications of one sweep.
 ///
 /// The budget tests use a small cap to show that reaching it stops the sweep: each enabled law the
