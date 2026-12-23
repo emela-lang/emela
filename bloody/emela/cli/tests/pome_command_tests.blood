@@ -1,0 +1,68 @@
+/// Integration tests that run `emela pome` as a process, without the network
+/// (`EMELA_POMEPROXY=off`; the Rust `tests/pome_command.rs`). Resolution and fetching are tested
+/// in `emela.pome`.
+namespace emela.cli.tests.pome_command
+
+/// `emela <args>` in `dir` with `NO_COLOR=1`, without a proxy, with the Pome cache under
+/// `dir/.cache`.
+priv fn pome_emela(dir: str, args: [str]) -> emela.cli.tests.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let e = emela.cli.tests.Emela { args: [], cwd: dir.clone(), env: [("NO_COLOR", "1"), ("EMELA_POMEPROXY", "off"), ("EMELA_POME_CACHE", emela.resolve.path.join(dir, ".cache"))] }
+    for a in args {
+        e.args.push(a.clone())
+    }
+    e.output()?.run(args)
+}
+
+/// A project named `github.com/me/app` with `deps` as its `[dependencies]`.
+priv fn pome_project(dir: str, deps: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(emela.resolve.path.join(dir, "src"))?
+    emela.cli.tests.write_files(dir, [("Pome.toml", "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n\n[dependencies]\n$deps")])?
+}
+
+test "install_writes_an_empty_lock_without_dependencies" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-pome")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        pome_project(dir.path(), "")?
+        let run = pome_emela(emela.resolve.path.join(dir.path(), "src"), ["pome", "install"])?
+        assert run.code == .Some(0)
+        assert run.stdout == "Pome.lock is up to date\n"
+        let lock = emela.cli.tests.read(emela.resolve.path.join(dir.path(), "Pome.lock"))
+        assert lock == "# Written by `emela pome`. Do not edit.\nversion = 1\n"
+        let list = pome_emela(dir.path(), ["pome", "list"])?
+        assert list.stdout == "github.com/me/app\n"
+    }
+}
+
+test "reports_errors_with_exit_code_1" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-pome")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        pome_project(dir.path(), "\"github.com/acme/x\" = \"v1.0.0\"\n")?
+        let cases: Vec<(Vec<str>, str)> = [
+            (["pome", "install"], "nowhere to get it from"),
+            (["pome", "add", "github.com/acme/y@v1.0.0"], "nowhere to get it from"),
+            (["pome", "add", "github.com/acme/y@v2.0.0"], "github.com/acme/y/v2"),
+            (["pome", "remove", "github.com/acme/none"], "is not in [dependencies]"),
+            (["pome", "list"], "run `emela pome install`"),
+            (["pome", "add", "not a path"], "invalid source path"),
+        ]
+        for (args, message) in cases {
+            let run = pome_emela(dir.path(), args)?
+            assert run.code == .Some(1)
+            assert run.stderr.starts_with("error: ") && run.stderr.contains(message)
+        }
+        // Nothing was written.
+        assert !emela.cli.tests.exists(emela.resolve.path.join(dir.path(), "Pome.lock"))
+    }
+}
+
+test "needs_a_project" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-pome")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let run = pome_emela(dir.path(), ["pome", "install"])?
+        assert run.code == .Some(1)
+        assert run.stderr.contains("no `Pome.toml` found")
+    }
+}

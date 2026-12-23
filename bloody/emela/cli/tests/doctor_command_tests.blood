@@ -1,0 +1,181 @@
+/// `emela doctor` run as a process (`[cmd.doctor]`; the Rust `tests/doctor_command.rs`). The
+/// environment is cleared, so `PATH` is an empty directory and no program is found: the tests
+/// check which targets are required and the exit code, not the programs of this machine.
+namespace emela.cli.tests.doctor_command
+
+/// The project files with `[build].target` set to `target`, or no manifest settings.
+priv fn doctor_project(target: Option<str>) -> Vec<(str, str)> {
+    let manifest: str = match target {
+        .Some(t) => "[build]\ntarget = \"$t\"\n"
+        .None => ""
+    }
+    [("Pome.toml", manifest), ("src/main.emel", "fn main() {}\n")]
+}
+
+/// Runs `emela` in `cwd` with only `PATH` (an empty directory) set.
+priv fn doctor_emela(cwd: str, args: [str]) -> emela.cli.tests.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let empty = std.r#test.TempDir.with_prefix("emela-cli-doctor-path")?
+    defer std.r#test.TempDir.close_quiet(move empty)
+    let e = emela.cli.tests.Emela { args: [], cwd: cwd.clone(), env: [("PATH", empty.path())], env_clear: true }
+    for a in args {
+        e.args.push(a.clone())
+    }
+    e.output()?
+}
+
+/// The target lines of the text output, with ` (required)` where it is.
+priv fn target_lines(output: emela.cli.tests.Output) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(output.out()) {
+        for t in ["js", "native", "wasm", "c", "c-embedded"] {
+            if line == t || line == "$t (required)" {
+                out.push(line.clone())
+            }
+        }
+    }
+    out
+}
+
+/// The first line of `text`.
+priv fn first_line(text: str) -> Option<str> {
+    std.text.lines(text).get_cloned(0)
+}
+
+test "the_first_line_is_the_version" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let version = doctor_emela(dir.path(), ["--version"])?
+        let doctor = doctor_emela(dir.path(), ["doctor"])?
+        let lines = std.text.lines(doctor.out())
+        assert lines.get_cloned(0) == first_line(version.out())
+        assert lines.get_cloned(1) == .Some("")
+    }
+}
+
+test "outside_a_project_nothing_is_required" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let output = doctor_emela(dir.path(), ["doctor"])?
+        assert target_lines(output) == ["js", "native", "wasm"]
+        // Every program is missing, but none is required.
+        assert output.code == .Some(0)
+    }
+}
+
+test "the_target_of_the_project_is_required" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), doctor_project(.Some("wasm")))?
+        let output = doctor_emela(dir.path(), ["doctor"])?
+        assert target_lines(output) == ["js", "native", "wasm (required)"]
+        assert output.code == .Some(1)
+    }
+}
+
+test "a_project_without_a_target_requires_js" {
+    provide { std.sys.Host } {
+        // The build target of a project is `[build].target`, else `js` (`[cmd.build]`).
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), doctor_project(.None))?
+        let output = doctor_emela(dir.path(), ["doctor"])?
+        assert target_lines(output) == ["js (required)", "native", "wasm"]
+        assert output.code == .Some(1)
+    }
+}
+
+test "the_target_flag_replaces_the_project_target" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), doctor_project(.Some("wasm")))?
+        let output = doctor_emela(dir.path(), ["doctor", "--target", "native"])?
+        assert target_lines(output) == ["js", "native (required)", "wasm"]
+    }
+}
+
+test "the_target_flag_outside_a_project" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let output = doctor_emela(dir.path(), ["doctor", "--target", "wasm"])?
+        assert target_lines(output) == ["js", "native", "wasm (required)"]
+        assert output.code == .Some(1)
+    }
+}
+
+test "the_path_names_the_project" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), [("app/Pome.toml", "[build]\ntarget = \"native\"\n"), ("app/src/main.emel", "fn main() {}\n")])?
+        let output = doctor_emela(dir.path(), ["doctor", "app"])?
+        assert target_lines(output) == ["js", "native (required)", "wasm"]
+    }
+}
+
+test "an_unknown_target_in_the_project_is_an_error" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), doctor_project(.Some("cobol")))?
+        let output = doctor_emela(dir.path(), ["doctor"])?
+        assert output.err().contains("E2302")
+        assert output.code != .Some(0)
+    }
+}
+
+/// The part of the JSON report this file reads (unknown fields are skipped).
+@derive(std.Json)
+priv struct DoctorJson {
+    emela: str
+    targets: Vec<DoctorTargetJson>
+}
+
+@derive(std.Json)
+priv struct DoctorTargetJson {
+    target: str
+    required: bool
+}
+
+test "json_is_one_object" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), doctor_project(.Some("wasm")))?
+        let version = doctor_emela(dir.path(), ["--version"])?.out()
+        let output = doctor_emela(dir.path(), ["doctor", "--format", "json"])?
+        let json: DoctorJson = std.json.decode<DoctorJson>(output.out())?
+        // `emela --version` prints `emela <version>`.
+        assert first_line(version) == .Some("emela ${json.emela}")
+        let targets: Vec<(str, bool)> = []
+        for t in json.targets {
+            targets.push((t.target.clone(), t.required))
+        }
+        assert targets == [("js", false), ("native", false), ("wasm", true)]
+        assert output.code == .Some(1)
+    }
+}
+
+test "no_color_outside_a_terminal" {
+    provide { std.sys.Host } {
+        // Standard output is a pipe here, so the output has no escape sequences (`[diag]`).
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let output = doctor_emela(dir.path(), ["doctor"])?
+        assert !output.out().contains("\u{1b}")
+    }
+}
+
+test "nothing_is_written_to_standard_error" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-doctor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), doctor_project(.Some("wasm")))?
+        let output = doctor_emela(dir.path(), ["doctor"])?
+        assert output.err() == ""
+    }
+}

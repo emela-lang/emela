@@ -1,0 +1,125 @@
+/// Suggestions for a mistyped subcommand, flag or value (clap_builder
+/// `parser/features/suggestions.rs`, with strsim's Jaro similarity).
+namespace emela.cli.clap
+
+/// strsim's `jaro`: the Jaro similarity of `a` and `b` over their characters, from 0 to 1.
+pub fn jaro(a: str, b: str) -> f64 {
+    let ac: Vec<std.text.Char> = []
+    for c in a.chars() {
+        ac.push(c)
+    }
+    let bc: Vec<std.text.Char> = []
+    for c in b.chars() {
+        bc.push(c)
+    }
+    let a_len = ac.len()
+    let b_len = bc.len()
+    if a_len == 0 && b_len == 0 {
+        return 1.0
+    }
+    if a_len == 0 || b_len == 0 {
+        return 0.0
+    }
+    let search_range = std.num.max(a_len, b_len) / 2
+    search_range = if search_range > 0 { search_range - 1 } else { 0 }
+    let a_flags: Vec<bool> = []
+    for _ in 0..a_len {
+        a_flags.push(false)
+    }
+    let b_flags: Vec<bool> = []
+    for _ in 0..b_len {
+        b_flags.push(false)
+    }
+    let matches: u64 = 0
+    for i in 0..a_len {
+        let min_bound = if i > search_range { i - search_range } else { 0 }
+        let max_bound = std.num.min(b_len, i + search_range + 1)
+        for j in 0..max_bound {
+            if min_bound <= j && ac[i] == bc[j] && !b_flags[j] {
+                a_flags[i] = true
+                b_flags[j] = true
+                matches += 1
+                break
+            }
+        }
+    }
+    let transpositions: u64 = 0
+    if matches != 0 {
+        let j: u64 = 0
+        for i in 0..a_len {
+            if a_flags[i] {
+                while j < b_len && !b_flags[j] {
+                    j += 1
+                }
+                if j < b_len {
+                    if ac[i] != bc[j] {
+                        transpositions += 1
+                    }
+                    j += 1
+                }
+            }
+        }
+    }
+    transpositions = transpositions / 2
+    if matches == 0 {
+        return 0.0
+    }
+    let m = matches.to_f64()
+    (m / a_len.to_f64() + m / b_len.to_f64() + (matches - transpositions).to_f64() / m) / 3.0
+}
+
+priv struct Candidate {
+    confidence: f64
+    name: str
+}
+
+/// clap's `did_you_mean`: the values more than 0.7 similar to `v`, least similar first (so the
+/// best is last; among equals, the later one).
+pub fn did_you_mean(v: str, possible_values: Vec<str>) -> Vec<str> {
+    let candidates: Vec<Candidate> = []
+    for pv in possible_values {
+        let confidence = jaro(v, pv)
+        if confidence > 0.7 {
+            candidates.push(Candidate { confidence, name: pv.clone() })
+        }
+    }
+    // clap inserts each after those at most as similar: a stable sort by similarity.
+    candidates.sort_by { a, b => if a.confidence < b.confidence { .Less } else if a.confidence > b.confidence { .Greater } else { .Equal } }
+    let names: Vec<str> = []
+    for c in candidates {
+        names.push(c.name.clone())
+    }
+    names
+}
+
+/// clap's `did_you_mean_flag`: a long flag of this command like `arg`, or else one of a
+/// subcommand whose name comes later in `remaining_args` (the earliest such subcommand).
+pub fn did_you_mean_flag(arg: str, remaining_args: Vec<str>, longs: Vec<str>, subcommands: Vec<Command>) -> Option<FlagSuggestion> {
+    let own = did_you_mean(arg, longs)
+    if (try own.pop()).ok() is .Some(candidate) {
+        return .Some(FlagSuggestion { flag: candidate, subcommand: .None })
+    }
+    let best: Option<FlagSuggestion> = .None
+    let best_score: u64 = 0
+    for sub in subcommands {
+        let built = sub.clone()
+        built.build_self()
+        let found = did_you_mean(arg, built.longs())
+        let Option.Some(candidate) = (try found.pop()).ok() else { continue }
+        let Option.Some(score) = position_of(remaining_args, built.name) else { continue }
+        if best.is_none() || score < best_score {
+            best = .Some(FlagSuggestion { flag: candidate, subcommand: .Some(built.name.clone()) })
+            best_score = score
+        }
+    }
+    best
+}
+
+priv fn position_of(v: Vec<str>, x: str) -> Option<u64> {
+    for i in 0..v.len() {
+        if v[i] == x {
+            return .Some(i)
+        }
+    }
+    .None
+}

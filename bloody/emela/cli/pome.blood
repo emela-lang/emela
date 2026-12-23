@@ -1,0 +1,223 @@
+/// `emela pome` (spec appendix B): the dependency commands. The work is in `emela.pome`; this
+/// reads the environment, finds the project and prints what changed.
+///
+/// The Rust code hands the fetcher an `Http` transport and an `Arc<CommandProgress>`; here the
+/// transport and the progress are services, provided around the work.
+namespace emela.cli
+
+/// `emela pome <command>`.
+pub fn pome(command: PomeCommand) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    let width = status_width()
+    let result: Result<Done, emela.pome.project.PomeError> = match width {
+        .Some(w) => provide { StatusLine.To(w), http.ClientFetch(emela.pome.net.client_config()), Network } {
+            let wake = std.sync.WaitFlag.new()
+            let got: Result<Done, emela.pome.project.PomeError> = scope {
+                let ticker = fork { tick_until(wake) }
+                let got: Result<Done, emela.pome.project.PomeError> = try pome_run(command)
+                stop_ticker(wake, move ticker)
+                got
+            }
+            std.sync.WaitFlag.close(move wake)
+            got
+        }
+        .None => provide { StatusLine.Hidden, http.ClientFetch(emela.pome.net.client_config()), Network } {
+            try pome_run(command)
+        }
+    }
+    // The status line is erased (when its `provide` ends) before anything else is written.
+    match result {
+        .Ok(.Changed(outcome)) => pome_report(outcome)
+        .Ok(.List(tree)) => pome_print(tree)
+        .Ok(.Verified(problems)) => {
+            let out = ""
+            for p in problems {
+                out.push("$p\n")
+            }
+            pome_print(out)
+            if !problems.is_empty() {
+                std.sys.Stdio.eprintln("error: ${problems.len()} dependencies differ from Pome.lock")
+                return 1
+            }
+            pome_print("the cached dependencies match Pome.lock\n")
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("error: $e")
+            return 1
+        }
+    }
+    0
+}
+
+/// What the dependency commands and the build fetch with: the progress of
+/// [[emela.cli.Progress.Command]] and the network transport of `emela.pome.net` over Blood's HTTP
+/// client (the Rust `Fetcher::new(config, Http::new()).with_progress(..)`). Provided beside a
+/// [[emela.cli.StatusLine]] layer and `http.ClientFetch(emela.pome.net.client_config())`: a
+/// bundle cannot hold a layer that takes arguments.
+pub bundle Network = { Progress.Command, http.DnsLookup, emela.pome.net.Http }
+
+/// What a command found, printed after its progress is erased.
+priv enum Done {
+    Changed(emela.pome.project.Outcome)
+    List(str)
+    Verified(Vec<str>)
+}
+
+priv fn pome_run(command: PomeCommand) -> Done needs { emela.pome.fetch.Transport, emela.pome.fetch.Progress, std.sys.Fs, std.sys.Process, std.sys.Env } fails { emela.pome.project.PomeError } {
+    let fetcher = emela.pome.fetch.Fetcher.new(pome_config()?)
+    let project = emela.pome.project.Project.find(".")?
+    match command {
+        .Add { src, allow_external, dev } => .Changed(project.add(fetcher, src, emela.pome.project.AddOptions { allow_external, dev })?)
+        .Remove { src } => .Changed(project.remove(fetcher, src)?)
+        .Install => .Changed(project.install(fetcher)?)
+        .Update { src } => .Changed(project.update(fetcher, src)?)
+        .List => .List(project.list(fetcher)?)
+        .Verify => .Verified(project.verify(fetcher)?)
+    }
+}
+
+/// The fetcher's configuration from the environment (`EMELA_PROXY`, ...).
+priv fn pome_config() -> emela.pome.fetch.Config needs { std.sys.Env } fails { emela.pome.project.PomeError } {
+    emela.pome.fetch.Config.from_env(home()) { name => std.sys.Env.var(name) } catch {
+        e => fail .Usage(e.message.clone())
+    }
+}
+
+priv fn pome_report(outcome: emela.pome.project.Outcome) needs { std.sys.Stdio } {
+    let out = ""
+    if !outcome.requirements.is_empty() || !outcome.allowed.is_empty() {
+        out.push("Pome.toml:\n")
+        for c in outcome.requirements {
+            out.push("$c\n")
+        }
+        for path in outcome.allowed {
+            out.push("+ [external] $path\n")
+        }
+    }
+    if outcome.build_list.is_empty() {
+        out.push("Pome.lock is up to date\n")
+    } else {
+        out.push("Pome.lock:\n")
+        for c in outcome.build_list {
+            out.push("$c\n")
+        }
+    }
+    for e in outcome.external {
+        out.push("@external of ${e.path}:\n")
+        for f in e.added {
+            out.push("+ $f\n")
+        }
+        for f in e.removed {
+            out.push("- $f\n")
+        }
+    }
+    pome_print(out)
+}
+
+/// Writes to stdout; a failed write is dropped.
+priv fn pome_print(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() {
+        let _written: bool = (try std.sys.Stdio.write_out(text)).is_ok()
+    }
+}
+
+/// `HOME`, else `USERPROFILE`.
+priv fn home() -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(home) => .Some(home)
+        .None => std.sys.Env.var("USERPROFILE")
+    }
+}
+
+/// The dependencies of the project at `base` for the build (`Pome.lock`, fetched if missing).
+/// With `tests`, `[dev-dependencies]` too.
+pub fn dependencies(base: str, tests: bool) -> emela.driver.Dependencies needs { emela.driver.FileSystem, std.sys.Host, std.tasks.Tasks } fails { emela.pome.project.PomeError } {
+    let fetcher = emela.pome.fetch.Fetcher.new(pome_config()?)
+    let got: Result<emela.driver.Dependencies, emela.pome.project.PomeError> = match status_width() {
+        .Some(w) => provide { StatusLine.To(w), http.ClientFetch(emela.pome.net.client_config()), Network } {
+            let wake = std.sync.WaitFlag.new()
+            let got: Result<emela.driver.Dependencies, emela.pome.project.PomeError> = scope {
+                let ticker = fork { tick_until(wake) }
+                let got: Result<emela.driver.Dependencies, emela.pome.project.PomeError> = try emela.driver.project_dependencies(base, fetcher, tests)
+                stop_ticker(wake, move ticker)
+                got
+            }
+            std.sync.WaitFlag.close(move wake)
+            got
+        }
+        .None => provide { StatusLine.Hidden, http.ClientFetch(emela.pome.net.client_config()), Network } {
+            try emela.driver.project_dependencies(base, fetcher, tests)
+        }
+    }
+    match got {
+        .Ok(d) => d
+        .Err(e) => fail e
+    }
+}
+
+/// Shows the progress of a dependency command on a [[emela.cli.StatusLine]]: the Pome being
+/// worked on in the redrawn line, and a kept line for each Pome downloaded and for each phase
+/// that ends (the Rust `CommandProgress`).
+pub layer Progress.Command: emela.pome.fetch.Progress needs { StatusLine, std.sys.Clock } {
+    let phase: Shared<Mutex<PhaseState>> = phase_state()
+    fn start(_phase: emela.pome.fetch.Phase, total: Option<u64>) {
+        let now = std.sys.Clock.now()
+        Shared.with_mutex(phase) { mut s =>
+            s = PhaseState.new(now, total)
+        }
+    }
+    fn step(step: emela.pome.fetch.Step) {
+        let count: str = Shared.with_mutex(phase) { mut s =>
+            s.steps += 1
+            match s.total {
+                .Some(total) => " (${std.num.min(s.steps, total)}/$total)"
+                .None => ""
+            }
+        }
+        StatusLine.set(match step {
+            .Latest(path) => "latest versions$count $path"
+            .Manifest { path, version } => "resolving $path $version"
+            .Fetch { path, version } => "fetching$count $path $version"
+        })
+    }
+    fn fetched(path: emela.pome.SourcePath, version: emela.pome.Version) {
+        Shared.with_mutex(phase) { mut s =>
+            s.downloaded += 1
+        }
+        StatusLine.keep("downloaded $path $version")
+    }
+    fn finish(phase_done: emela.pome.fetch.Phase, count: u64) {
+        let now = std.sys.Clock.now()
+        let (elapsed, downloaded): (str, u64) = Shared.with_mutex(phase) { mut s =>
+            (seconds(now - s.started), s.downloaded)
+        }
+        StatusLine.keep(match phase_done {
+            .Latest => "latest versions: $count checked ($elapsed)"
+            .Resolve => "resolved ${pomes(count)} ($elapsed)"
+            .Fetch => "fetched ${pomes(count)}: $downloaded downloaded, ${if count > downloaded { count - downloaded } else { 0 }} from the cache ($elapsed)"
+        })
+    }
+}
+
+priv fn pomes(n: u64) -> str {
+    if n == 1 { "1 Pome" } else { "$n Pomes" }
+}
+
+/// The progress of the current phase.
+@derive(Copy)
+priv struct PhaseState {
+    /// [[std.sys.Clock.now]] when the phase started.
+    started: u64
+    total: Option<u64>
+    /// The steps started in this phase.
+    steps: u64
+    /// The Pomes downloaded in this phase.
+    downloaded: u64
+}
+
+priv fn phase_state() -> Shared<Mutex<PhaseState>> needs { std.sys.Clock } {
+    Shared.new_mutex<PhaseState>(PhaseState.new(std.sys.Clock.now(), .None))
+}
+
+priv fn PhaseState.new(started: u64, total: Option<u64>) -> PhaseState {
+    PhaseState { started, total, steps: 0, downloaded: 0 }
+}

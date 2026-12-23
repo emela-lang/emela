@@ -1,0 +1,75 @@
+/// Files `@external` points to are copied into the JS output and imported relatively (spec 12.1),
+/// so the output runs after being moved, for the project's own files and a dependency's (the Rust
+/// `tests/host_files.rs`).
+namespace emela.cli.tests.host_files
+
+/// `emela <args>` in `dir` with `NO_COLOR=1`, without a proxy, with the Pome cache under
+/// `dir/.cache`.
+priv fn host_emela(dir: str, args: [str]) -> emela.cli.tests.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let e = emela.cli.tests.Emela { args: [], cwd: dir.clone(), env: [("NO_COLOR", "1"), ("EMELA_POMEPROXY", "off"), ("EMELA_POME_CACHE", emela.resolve.path.join(dir, ".cache"))] }
+    for a in args {
+        e.args.push(a.clone())
+    }
+    e.output()?.run(args)
+}
+
+/// Runs the built output from another directory, to show it does not depend on the sources.
+priv fn run_moved(project: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let moved = std.r#test.TempDir.with_prefix("emela-cli-moved")?
+    defer std.r#test.TempDir.close_quiet(move moved)
+    let target = emela.resolve.path.join(moved.path(), "out")
+    std.sys.Fs.rename(emela.resolve.path.join(project, "target/emela/js"), target)?
+    let out = emela.cli.tests.run_program(["node", emela.resolve.path.join(target, "main.mjs")], moved.path())?
+    if !out.success() {
+        return "node failed: ${out.err()}"
+    }
+    out.out()
+}
+
+priv const MAIN: str = "import Std.Console.{Console, SystemConsole}\n\n@external(js, \"./ffi.mjs\", \"greet\")\nfn greet(name: String) -> String uses {}\n\nfn main() {\n  with SystemConsole {\n    console = use Console\n    console.print_line(greet(\"Pome\"))\n  }\n}\n"
+
+test "copies_the_projects_host_files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-host-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        emela.cli.tests.write_files(dir.path(), [
+            ("Pome.toml", ""),
+            ("src/main.emel", MAIN),
+            ("src/ffi.mjs", "import { suffix } from \"./lib/helper.mjs\";\nexport const greet = (n) => `hello, $${n}$${suffix}`;\n"),
+            ("src/lib/helper.mjs", "export const suffix = \"!\";\n"),
+        ])?
+        let run = host_emela(dir.path(), ["build"])?
+        assert run.code == .Some(0)
+        let out = emela.resolve.path.join(dir.path(), "target/emela/js")
+        let main = emela.cli.tests.read(emela.resolve.path.join(out, "main.mjs"))
+        assert main.contains("from \"./emela_project/ffi.mjs\"")
+        assert !main.contains("file://")
+        assert emela.cli.tests.exists(emela.resolve.path.join(out, "emela_project/lib/helper.mjs"))
+        assert !emela.cli.tests.exists(emela.resolve.path.join(out, "emela_project/main.emel"))
+        assert run_moved(dir.path())? == "hello, Pome!\n"
+    }
+}
+
+test "copies_a_dependencys_host_files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-host-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let app_main = "import Shout\nimport Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    console = use Console\n    console.print_line(Shout.loud(\"pome\"))\n  }\n}\n"
+        emela.cli.tests.write_files(dir.path(), [
+            ("app/Pome.toml", "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n\n[dependencies]\n\"github.com/acme/shout\" = \"v0.1.0\"\n\n[replace]\n\"github.com/acme/shout\" = { path = \"../shout\" }\n\n[external]\nallow = [\"github.com/acme/shout\"]\n"),
+            ("app/src/main.emel", app_main),
+            ("shout/Pome.toml", "[pome]\nname = \"github.com/acme/shout\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\ntargets = [\"js\"]\n"),
+            ("shout/src/lib.emel", "@external(js, \"./host.mjs\", \"shout\")\nfn shout(text: String) -> String uses {}\n\npub fn loud(text: String) -> String { shout(text) }\n"),
+            ("shout/src/host.mjs", "export const shout = (t) => t.toUpperCase();\n"),
+        ])?
+        let app = emela.resolve.path.join(dir.path(), "app")
+        let run = host_emela(app, ["pome", "install"])?
+        assert run.code == .Some(0)
+        let run = host_emela(app, ["build"])?
+        assert run.code == .Some(0)
+        let out = emela.resolve.path.join(app, "target/emela/js")
+        let main = emela.cli.tests.read(emela.resolve.path.join(out, "main.mjs"))
+        assert main.contains("from \"./emela_pomes/github.com/acme/shout@replace/host.mjs\"")
+        assert run_moved(app)? == "POME\n"
+    }
+}

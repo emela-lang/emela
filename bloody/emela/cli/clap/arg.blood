@@ -1,0 +1,401 @@
+/// Arguments: clap's `Arg`, `ArgAction`, `ValueRange`, `PossibleValue`, `ArgGroup` and the value
+/// parsers emela uses (clap_builder `builder/arg.rs`, `action.rs`, `range.rs`,
+/// `possible_value.rs`, `arg_group.rs`, `value_parser.rs`).
+///
+/// Only what emela's command line uses is here: long flags and options (no short ones besides
+/// the automatic `-h` and `-V`), positionals (`last`, multiple values), possible values with
+/// help, default values, `hide` and `conflicts_with`. There are no aliases, value delimiters,
+/// terminators, `require_equals`, hyphen values, overrides, `requires` or environment variables.
+namespace emela.cli.clap
+
+/// What an occurrence of an argument does (clap's `ArgAction`, the variants emela uses).
+@derive(Copy, Eq, Show)
+pub enum ArgAction {
+    /// Store one value; a second occurrence is an error.
+    Set
+    /// Collect the values of every occurrence.
+    Append
+    /// A flag: `true` when present, `false` by default.
+    SetTrue
+    /// `-h` (short help) and `--help` (long help).
+    Help
+    /// `-V` and `--version`.
+    Version
+}
+
+/// clap's `ArgAction::default_num_args`.
+pub fn ArgAction.default_num_args(a: ArgAction) -> ValueRange {
+    match a {
+        .Set | .Append => ValueRange.SINGLE
+        .SetTrue | .Help | .Version => ValueRange.EMPTY
+    }
+}
+
+/// clap's `ArgAction::default_value`: `false` for a flag.
+pub fn ArgAction.default_value(a: ArgAction) -> Option<str> {
+    if a == .SetTrue { .Some("false") } else { .None }
+}
+
+/// clap's `ArgAction::default_missing_value`: `true` for a flag.
+pub fn ArgAction.default_missing_value(a: ArgAction) -> Option<str> {
+    if a == .SetTrue { .Some("true") } else { .None }
+}
+
+/// How many values one occurrence takes, `min..=max` (clap's `ValueRange`). A `max` of
+/// [[emela.cli.clap.UNBOUNDED]] has no limit.
+@derive(Copy, Eq, Show)
+pub struct ValueRange {
+    pub min: u64
+    pub max: u64
+}
+
+/// The `max` of a range without an upper bound (`n..`).
+pub const UNBOUNDED: u64 = std.u64.MAX
+
+/// No values (`0..=0`).
+pub const ValueRange.EMPTY: ValueRange = ValueRange { min: 0, max: 0 }
+
+/// One value (`1..=1`).
+pub const ValueRange.SINGLE: ValueRange = ValueRange { min: 1, max: 1 }
+
+/// `min..`.
+pub fn ValueRange.at_least(min: u64) -> ValueRange {
+    ValueRange { min, max: UNBOUNDED }
+}
+
+/// clap's `ValueRange::takes_values`.
+pub fn ValueRange.takes_values(r: ValueRange) -> bool {
+    r.max != 0
+}
+
+/// clap's `ValueRange::is_multiple`: more than one value can be given at once.
+pub fn ValueRange.is_multiple(r: ValueRange) -> bool {
+    r.min != r.max || 1 < r.min
+}
+
+/// clap's `ValueRange::num_values`: the exact count, when the range is one number.
+pub fn ValueRange.num_values(r: ValueRange) -> Option<u64> {
+    if r.min == r.max { .Some(r.min) } else { .None }
+}
+
+/// clap's `ValueRange::accepts_more`.
+pub fn ValueRange.accepts_more(r: ValueRange, current: u64) -> bool {
+    current < r.max
+}
+
+/// One value an argument accepts, with the help that long help lists (clap's `PossibleValue`).
+@derive(Eq)
+pub struct PossibleValue {
+    pub name: str
+    pub help: Option<str> = .None
+    pub hide: bool = false
+}
+
+pub fn PossibleValue.new(name: str) -> PossibleValue {
+    PossibleValue { name: name.clone() }
+}
+
+pub fn PossibleValue.help(move pv: PossibleValue, help: str) -> PossibleValue {
+    PossibleValue { help: .Some(help.clone()), ..pv }
+}
+
+/// clap's `PossibleValue::should_show_help`.
+pub fn PossibleValue.should_show_help(pv: PossibleValue) -> bool {
+    !pv.hide && pv.help.is_some()
+}
+
+/// What checks and converts a raw value (the clap value parsers emela's types pick).
+@derive(Eq)
+pub enum ValueParser {
+    /// `String`: any value.
+    String
+    /// `OsString`: any value.
+    OsString
+    /// `PathBuf`: any value but the empty one.
+    PathBuf
+    /// `bool`, the parser of a flag: only the action's own `true` and `false` reach it.
+    Bool
+    /// A `ValueEnum`: one of the names, compared exactly.
+    Enum(Vec<PossibleValue>)
+}
+
+/// One argument (clap's `Arg`).
+@derive(Eq)
+pub struct Arg {
+    pub id: str
+    pub short: Option<str> = .None
+    pub long: Option<str> = .None
+    pub help: Option<str> = .None
+    pub long_help: Option<str> = .None
+    pub action: Option<ArgAction> = .None
+    pub value_names: Vec<str> = []
+    pub num_args: Option<ValueRange> = .None
+    /// The position of a positional, from 1, set when the command is built.
+    pub index: Option<u64> = .None
+    pub required: bool = false
+    /// Only after `--` (`last(true)`).
+    pub last: bool = false
+    pub hide: bool = false
+    pub value_parser: Option<ValueParser> = .None
+    pub default_vals: Vec<str> = []
+    pub default_missing_vals: Vec<str> = []
+    pub conflicts: Vec<str> = []
+    pub disp_ord: Option<u64> = .None
+}
+
+pub fn Arg.new(id: str) -> Arg {
+    Arg { id: id.clone() }
+}
+
+pub fn Arg.short(move a: Arg, c: str) -> Arg {
+    Arg { short: .Some(c.clone()), ..a }
+}
+
+pub fn Arg.long(move a: Arg, l: str) -> Arg {
+    Arg { long: .Some(l.clone()), ..a }
+}
+
+pub fn Arg.help(move a: Arg, h: str) -> Arg {
+    Arg { help: .Some(h.clone()), ..a }
+}
+
+pub fn Arg.long_help(move a: Arg, h: str) -> Arg {
+    Arg { long_help: .Some(h.clone()), ..a }
+}
+
+pub fn Arg.action(move a: Arg, action: ArgAction) -> Arg {
+    Arg { action: .Some(action), ..a }
+}
+
+pub fn Arg.value_name(move a: Arg, name: str) -> Arg {
+    Arg { value_names: [name.clone()], ..a }
+}
+
+pub fn Arg.num_args(move a: Arg, r: ValueRange) -> Arg {
+    Arg { num_args: .Some(r), ..a }
+}
+
+pub fn Arg.required(move a: Arg, yes: bool) -> Arg {
+    Arg { required: yes, ..a }
+}
+
+pub fn Arg.last(move a: Arg, yes: bool) -> Arg {
+    Arg { last: yes, ..a }
+}
+
+pub fn Arg.hide(move a: Arg, yes: bool) -> Arg {
+    Arg { hide: yes, ..a }
+}
+
+pub fn Arg.value_parser(move a: Arg, move p: ValueParser) -> Arg {
+    Arg { value_parser: .Some(p), ..a }
+}
+
+pub fn Arg.default_value(move a: Arg, v: str) -> Arg {
+    Arg { default_vals: [v.clone()], ..a }
+}
+
+pub fn Arg.conflicts_with(move a: Arg, id: str) -> Arg {
+    a.conflicts.push(id.clone())
+    a
+}
+
+/// A positional argument has neither a long nor a short name.
+pub fn Arg.is_positional(a: Arg) -> bool {
+    a.long.is_none() && a.short.is_none()
+}
+
+/// The action, once the command is built.
+pub fn Arg.get_action(a: Arg) -> ArgAction {
+    a.action ?? .Set
+}
+
+/// clap's `get_num_args`, defaulting to one value.
+pub fn Arg.get_num_args(a: Arg) -> ValueRange {
+    a.num_args ?? ValueRange.SINGLE
+}
+
+pub fn Arg.get_min_vals(a: Arg) -> u64 {
+    a.get_num_args().min
+}
+
+/// clap's `is_takes_value_set`.
+pub fn Arg.is_takes_value_set(a: Arg) -> bool {
+    a.get_num_args().takes_values()
+}
+
+/// clap's `is_multiple_values_set`.
+pub fn Arg.is_multiple_values_set(a: Arg) -> bool {
+    a.get_num_args().is_multiple()
+}
+
+/// clap's `is_multiple`: several values at once, or several occurrences.
+pub fn Arg.is_multiple(a: Arg) -> bool {
+    a.is_multiple_values_set() || a.get_action() == .Append
+}
+
+/// The possible values of the value parser, for an argument that takes values (clap's
+/// `get_possible_values`).
+pub fn Arg.get_possible_values(a: Arg) -> Vec<PossibleValue> {
+    if !a.is_takes_value_set() {
+        return []
+    }
+    match a.value_parser {
+        .Some(.Enum(values)) => values.clone()
+        _ => []
+    }
+}
+
+/// The names of the visible possible values, for errors.
+pub fn Arg.visible_possible_names(a: Arg) -> Vec<str> {
+    let out: Vec<str> = []
+    for pv in a.get_possible_values() {
+        if !pv.hide {
+            out.push(pv.name.clone())
+        }
+    }
+    out
+}
+
+/// clap's `Arg::_build`: the action, its default value, the value parser and the value count.
+pub fn Arg.build(mut a: Arg) {
+    if a.action.is_none() {
+        let action: ArgAction = if a.num_args == .Some(ValueRange.EMPTY) {
+            .SetTrue
+        } else if a.is_positional() && a.get_num_args().max == UNBOUNDED {
+            .Append
+        } else {
+            .Set
+        }
+        a.action = .Some(action)
+    }
+    let action = a.get_action()
+    if action.default_value() is .Some(v) && a.default_vals.is_empty() {
+        a.default_vals = [v]
+    }
+    if action.default_missing_value() is .Some(v) && a.default_missing_vals.is_empty() {
+        a.default_missing_vals = [v]
+    }
+    if a.value_parser.is_none() {
+        a.value_parser = if action == .SetTrue { .Some(.Bool) } else { .Some(.String) }
+    }
+    if a.num_args.is_none() {
+        a.num_args = .Some(action.default_num_args())
+    }
+}
+
+/// clap's `name_no_brackets`: the value name of a positional in a group.
+pub fn Arg.name_no_brackets(a: Arg) -> str {
+    if a.value_names.len() > 1 {
+        let parts: Vec<str> = []
+        for n in a.value_names {
+            parts.push("<$n>")
+        }
+        std.text.join(parts, " ")
+    } else if a.value_names.len() == 1 {
+        a.value_names[0].clone()
+    } else {
+        a.id.clone()
+    }
+}
+
+/// clap's `Arg::stylized`: `--long` (or `-s`) and the value placeholder. `required` overrides
+/// whether a positional is shown as required.
+pub fn Arg.stylized(a: Arg, styles: Styles, required: Option<bool>) -> str {
+    let out = ""
+    if a.long is .Some(l) {
+        out.push(styles.literal.paint("--$l"))
+    } else if a.short is .Some(s) {
+        out.push(styles.literal.paint("-$s"))
+    }
+    out.push(a.stylize_arg_suffix(styles, required))
+    out
+}
+
+/// clap's `stylize_arg_suffix`: ` <VALUE>` of an option, or the placeholder of a positional.
+pub fn Arg.stylize_arg_suffix(a: Arg, styles: Styles, required: Option<bool>) -> str {
+    let out = ""
+    let need_closing_bracket = false
+    if a.is_takes_value_set() && !a.is_positional() {
+        let is_optional_val = a.get_min_vals() == 0
+        if is_optional_val {
+            need_closing_bracket = true
+            out.push(styles.placeholder.paint(" ["))
+        } else {
+            out.push(styles.placeholder.paint(" "))
+        }
+    }
+    if a.is_takes_value_set() || a.is_positional() {
+        let req = required ?? a.required
+        out.push(styles.placeholder.paint(a.render_arg_val(req)))
+    }
+    if need_closing_bracket {
+        out.push(styles.placeholder.paint("]"))
+    }
+    out
+}
+
+/// clap's `render_arg_val`: `<NAME>`, `[NAME]`, and `...` for more values.
+priv fn Arg.render_arg_val(a: Arg, required: bool) -> str {
+    let num_vals = a.get_num_args()
+    let val_names: Vec<str> = if a.value_names.is_empty() { [a.id.clone()] } else { a.value_names.clone() }
+    if val_names.len() == 1 {
+        let min = std.num.max(num_vals.min, 1)
+        let name = val_names[0].clone()
+        val_names = []
+        for _ in 0..min {
+            val_names.push(name.clone())
+        }
+    }
+    let rendered = ""
+    let min_vals = num_vals.min
+    for n in 0..val_names.len() {
+        let is_optional_val = min_vals == 0
+        let is_past_min = min_vals <= n
+        let is_optional = if a.is_positional() { !required || is_past_min } else { !is_optional_val && is_past_min }
+        if n != 0 {
+            rendered.push(" ")
+        }
+        if is_optional {
+            rendered.push("[${val_names[n]}]")
+        } else {
+            rendered.push("<${val_names[n]}>")
+        }
+    }
+    let extra_values = val_names.len() < num_vals.max
+    if a.is_positional() && a.get_action() == .Append {
+        extra_values = true
+    }
+    if extra_values {
+        rendered.push("...")
+    }
+    rendered
+}
+
+/// clap's `Display for Arg`: the plain [[emela.cli.clap.Arg.stylized]].
+pub fn Arg.to_string(a: Arg) -> str {
+    strip_ansi(a.stylized(Styles.styled(), .None))
+}
+
+/// A named set of arguments (clap's `ArgGroup`). The derive adds one per struct of arguments,
+/// with `multiple(true)`, named after the struct or variant.
+@derive(Eq)
+pub struct ArgGroup {
+    pub id: str
+    pub args: Vec<str> = []
+    pub multiple: bool = false
+    pub required: bool = false
+    pub conflicts: Vec<str> = []
+}
+
+pub fn ArgGroup.new(id: str) -> ArgGroup {
+    ArgGroup { id: id.clone() }
+}
+
+pub fn ArgGroup.multiple(move g: ArgGroup, yes: bool) -> ArgGroup {
+    ArgGroup { multiple: yes, ..g }
+}
+
+pub fn ArgGroup.args(move g: ArgGroup, ids: Vec<str>) -> ArgGroup {
+    ArgGroup { args: ids.clone(), ..g }
+}

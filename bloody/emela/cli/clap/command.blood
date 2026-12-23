@@ -1,0 +1,473 @@
+/// Commands: clap's `Command` builder and how it is built before parsing (clap_builder
+/// `builder/command.rs`): the automatic `-h`/`--help`, `-V`/`--version` and `help` subcommand,
+/// positional indices, the names shown in usage lines, and the queries the parser, the usage and
+/// the help make.
+///
+/// Settings emela does not use (aliases, flag subcommands, external or inferred subcommands,
+/// multicall, global arguments, help headings, flattened help) are left out.
+namespace emela.cli.clap
+
+/// One command or subcommand (clap's `Command`).
+@derive(Eq)
+pub struct Command {
+    pub name: str
+    pub about: Option<str> = .None
+    pub long_about: Option<str> = .None
+    pub version: Option<str> = .None
+    pub args: Vec<Arg> = []
+    pub groups: Vec<ArgGroup> = []
+    pub subcommands: Vec<Command> = []
+    pub subcommand_required: bool = false
+    pub arg_required_else_help: bool = false
+    pub disable_help_flag: bool = false
+    pub disable_version_flag: bool = false
+    pub disable_help_subcommand: bool = false
+    /// The name in errors and the start of subcommands' names: argv[0]'s file name for the top
+    /// command, `<parent> <name>` for a subcommand.
+    pub bin_name: Option<str> = .None
+    /// What usage lines start with.
+    pub usage_name: Option<str> = .None
+    pub display_name: Option<str> = .None
+    pub disp_ord: Option<u64> = .None
+    priv current_disp_ord: u64 = 0
+    priv long_help_exists: bool = false
+    priv built: bool = false
+    priv bin_names_built: bool = false
+}
+
+/// clap's help text for the automatic `help` subcommand.
+pub const HELP_ABOUT: str = "Print this message or the help of the given subcommand(s)"
+
+pub fn Command.new(name: str) -> Command {
+    Command { name: name.clone() }
+}
+
+pub fn Command.about(move c: Command, about: str) -> Command {
+    Command { about: .Some(about.clone()), ..c }
+}
+
+pub fn Command.version(move c: Command, version: str) -> Command {
+    Command { version: .Some(version.clone()), ..c }
+}
+
+pub fn Command.subcommand_required(move c: Command, yes: bool) -> Command {
+    Command { subcommand_required: yes, ..c }
+}
+
+pub fn Command.arg_required_else_help(move c: Command, yes: bool) -> Command {
+    Command { arg_required_else_help: yes, ..c }
+}
+
+pub fn Command.disable_help_flag(move c: Command, yes: bool) -> Command {
+    Command { disable_help_flag: yes, ..c }
+}
+
+pub fn Command.disable_version_flag(move c: Command, yes: bool) -> Command {
+    Command { disable_version_flag: yes, ..c }
+}
+
+/// clap's `Command::arg`: a flag or option gets the next display order.
+pub fn Command.arg(move c: Command, move a: Arg) -> Command {
+    if !a.is_positional() {
+        if a.disp_ord.is_none() {
+            a.disp_ord = .Some(c.current_disp_ord)
+        }
+        c.current_disp_ord += 1
+    }
+    c.args.push(move a)
+    c
+}
+
+pub fn Command.group(move c: Command, move g: ArgGroup) -> Command {
+    c.groups.push(move g)
+    c
+}
+
+/// clap's `Command::subcommand`: the subcommand gets the next display order.
+pub fn Command.subcommand(move c: Command, move sub: Command) -> Command {
+    if sub.disp_ord.is_none() {
+        sub.disp_ord = .Some(c.current_disp_ord)
+    }
+    c.current_disp_ord += 1
+    c.subcommands.push(move sub)
+    c
+}
+
+/// clap's `Command::mut_subcommand`: the subcommand named `name` is taken out, changed by `f` and
+/// put back at the end of the list (its display order is kept, so help does not move it, but
+/// suggestions see the new order).
+pub fn Command.mut_subcommand(move c: Command, name: str, f: (move Command) -> Command) -> Command {
+    let at = c.subcommand_position(name) ?? c.subcommands.len()
+    let sub = c.subcommands.remove(at) catch { NotFound { .. } => return c }
+    c.subcommands.push(f(move sub))
+    c
+}
+
+/// The position of the subcommand named `name` in the list.
+pub fn Command.subcommand_position(c: Command, name: str) -> Option<u64> {
+    for i in 0..c.subcommands.len() {
+        if c.subcommands[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// clap's `get_display_order`.
+pub fn Command.get_display_order(c: Command) -> u64 {
+    c.disp_ord ?? 999
+}
+
+/// clap's `get_bin_name_fallback`.
+pub fn Command.get_bin_name_fallback(c: Command) -> str {
+    (c.bin_name ?? c.name).clone()
+}
+
+/// clap's `get_usage_name_fallback`.
+pub fn Command.get_usage_name_fallback(c: Command) -> str {
+    match c.usage_name {
+        .Some(u) => u.clone()
+        .None => c.get_bin_name_fallback()
+    }
+}
+
+/// clap's `get_display_name` with the fallback to the name.
+pub fn Command.get_display_name_fallback(c: Command) -> str {
+    (c.display_name ?? c.name).clone()
+}
+
+/// clap's `is_disable_version_flag_set`: also when there is no version.
+pub fn Command.is_disable_version_flag_set(c: Command) -> bool {
+    c.disable_version_flag || c.version.is_none()
+}
+
+pub fn Command.has_subcommands(c: Command) -> bool {
+    !c.subcommands.is_empty()
+}
+
+/// clap's `has_visible_subcommands`: one besides `help`.
+pub fn Command.has_visible_subcommands(c: Command) -> bool {
+    for sub in c.subcommands {
+        if sub.name != "help" {
+            return true
+        }
+    }
+    false
+}
+
+/// The positions in [[emela.cli.clap.Command.args]] of the positionals, in the order they were added.
+pub fn Command.positional_positions(c: Command) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..c.args.len() {
+        if c.args[i].is_positional() {
+            out.push(i)
+        }
+    }
+    out
+}
+
+pub fn Command.has_positionals(c: Command) -> bool {
+    !c.positional_positions().is_empty()
+}
+
+/// clap's `find`: the argument with this id.
+pub fn Command.find(c: Command, id: str) -> Option<u64> {
+    for i in 0..c.args.len() {
+        if c.args[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// clap's `find_group`.
+pub fn Command.find_group(c: Command, id: str) -> Option<u64> {
+    for i in 0..c.groups.len() {
+        if c.groups[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The keymap lookup by long name.
+pub fn Command.find_long(c: Command, long: str) -> Option<u64> {
+    for i in 0..c.args.len() {
+        if c.args[i].index.is_none() && c.args[i].long is .Some(l) && l == long {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The keymap lookup by short name.
+pub fn Command.find_short(c: Command, short: str) -> Option<u64> {
+    for i in 0..c.args.len() {
+        if c.args[i].index.is_none() && c.args[i].short is .Some(s) && s == short {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The keymap lookup by position.
+pub fn Command.find_position(c: Command, index: u64) -> Option<u64> {
+    for i in 0..c.args.len() {
+        if c.args[i].index == .Some(index) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The long names in keymap order, for suggestions.
+pub fn Command.longs(c: Command) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in c.args {
+        if a.index.is_none() && a.long is .Some(l) {
+            out.push(l.clone())
+        }
+    }
+    out
+}
+
+/// The number of positional keys.
+pub fn Command.positional_count(c: Command) -> u64 {
+    let n: u64 = 0
+    for a in c.args {
+        if a.index.is_some() {
+            n += 1
+        }
+    }
+    n
+}
+
+/// clap's `find_subcommand`: the position of the subcommand named `name`.
+pub fn Command.find_subcommand(c: Command, name: str) -> Option<u64> {
+    c.subcommand_position(name)
+}
+
+/// clap's `all_subcommand_names`, for suggestions.
+pub fn Command.all_subcommand_names(c: Command) -> Vec<str> {
+    let out: Vec<str> = []
+    for sub in c.subcommands {
+        out.push(sub.name.clone())
+    }
+    out
+}
+
+/// clap's `groups_for_arg`: the groups that list the argument.
+pub fn Command.groups_for_arg(c: Command, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in c.groups {
+        if g.args.contains(id) {
+            out.push(g.id.clone())
+        }
+    }
+    out
+}
+
+/// clap's `unroll_args_in_group`: the arguments of a group, through nested groups.
+pub fn Command.unroll_args_in_group(c: Command, group: str) -> Vec<str> {
+    let pending: Vec<str> = [group.clone()]
+    let out: Vec<str> = []
+    while (try pending.pop()).ok() is .Some(g) {
+        let Option.Some(gi) = c.find_group(g) else { continue }
+        for n in c.groups[gi].args {
+            if !out.contains(n) {
+                if c.find(n).is_some() {
+                    out.push(n.clone())
+                } else {
+                    pending.push(n.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+/// clap's `format_group`: `<A|--b <B>|...>`.
+pub fn Command.format_group(c: Command, group: str) -> str {
+    let parts: Vec<str> = []
+    for id in c.unroll_args_in_group(group) {
+        let Option.Some(i) = c.find(id) else { continue }
+        let a = c.args[i].clone()
+        parts.push(if a.is_positional() { a.name_no_brackets() } else { a.to_string() })
+    }
+    Styles.styled().placeholder.paint("<${std.text.join(parts, "|")}>")
+}
+
+/// clap's `required_graph`: the required arguments and groups, in order, each once.
+pub fn Command.required_graph(c: Command) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in c.args {
+        if a.required && !out.contains(a.id) {
+            out.push(a.id.clone())
+        }
+    }
+    for g in c.groups {
+        if g.required && !out.contains(g.id) {
+            out.push(g.id.clone())
+        }
+    }
+    out
+}
+
+/// clap's `long_help_exists_`: a long about, or an argument with long help or possible values
+/// with help.
+priv fn Command.compute_long_help_exists(c: Command) -> bool {
+    if c.long_about.is_some() {
+        return true
+    }
+    for a in c.args {
+        if a.hide {
+            continue
+        }
+        if a.long_help.is_some() {
+            return true
+        }
+        for pv in a.get_possible_values() {
+            if pv.should_show_help() {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// clap's `Command::_build_self`: adds `-h`, `-V` and the `help` subcommand, numbers the
+/// positionals and builds every argument. Building twice does nothing.
+pub fn Command.build_self(mut c: Command) {
+    if c.built {
+        return
+    }
+    if !c.has_subcommands() {
+        c.disable_help_subcommand = true
+    }
+    c.check_help_and_version()
+    let pos_counter: u64 = 1
+    for a in mut c.args {
+        a.build()
+        if a.is_positional() && a.index.is_none() {
+            a.index = .Some(pos_counter)
+            pos_counter += 1
+        }
+    }
+    c.built = true
+}
+
+/// clap's `_check_help_and_version`.
+priv fn Command.check_help_and_version(mut c: Command) {
+    c.long_help_exists = c.compute_long_help_exists()
+    if !c.disable_help_flag {
+        let help = Arg.new("help").short("h").long("help").action(.Help)
+        help = if c.long_help_exists {
+            help.help("Print help (see more with '--help')").long_help("Print help (see a summary with '-h')")
+        } else {
+            help.help("Print help")
+        }
+        c.args.push(move help)
+    }
+    if !c.is_disable_version_flag_set() {
+        c.args.push(Arg.new("version").short("V").long("version").action(.Version).help("Print version"))
+    }
+    if !c.disable_help_subcommand {
+        let sub = Command.new("help")
+            .about(HELP_ABOUT)
+            .arg(Arg.new("subcommand").action(.Append).num_args(ValueRange.at_least(0)).value_name("COMMAND").help("Print help for the subcommand(s)"))
+            .disable_help_flag(true)
+            .disable_version_flag(true)
+        c.subcommands.push(move sub)
+    }
+}
+
+/// clap's `Command::build`: builds the command and every subcommand, and sets the names their
+/// usage lines start with. The `help` subcommand stays the one that takes names (clap builds a
+/// copy of the tree under it here; only introspection sees the difference).
+pub fn Command.build(mut c: Command) {
+    c.build_recursive()
+    c.build_bin_names()
+}
+
+priv fn Command.build_recursive(mut c: Command) {
+    c.build_self()
+    for sub in mut c.subcommands {
+        sub.build_recursive()
+    }
+}
+
+/// clap's `_build_bin_names_internal`.
+priv fn Command.build_bin_names(mut c: Command) {
+    if c.bin_names_built {
+        return
+    }
+    let mid_string = c.mid_string()
+    let self_bin_name = c.get_bin_name_fallback()
+    let self_display_name = c.get_display_name_fallback()
+    for sub in mut c.subcommands {
+        if sub.usage_name.is_none() {
+            sub.usage_name = .Some("$self_bin_name$mid_string${sub.name}")
+        }
+        if sub.bin_name.is_none() {
+            sub.bin_name = .Some(if self_bin_name.is_empty() { sub.name.clone() } else { "$self_bin_name ${sub.name}" })
+        }
+        if sub.display_name.is_none() {
+            sub.display_name = .Some(if self_display_name.is_empty() { sub.name.clone() } else { "$self_display_name-${sub.name}" })
+        }
+        sub.build_bin_names()
+    }
+    c.bin_names_built = true
+}
+
+/// What goes between a command's name and a subcommand's in the subcommand's usage: the
+/// command's required arguments.
+priv fn Command.mid_string(c: Command) -> str {
+    let mid = " "
+    for s in get_required_usage_from(c, [], .None, true, c.required_graph()) {
+        mid.push(strip_ansi(s))
+        mid.push(" ")
+    }
+    mid
+}
+
+/// clap's `_build_subcommand`: names the subcommand after this command and builds it. Answers
+/// its position.
+pub fn Command.build_subcommand(mut c: Command, name: str) -> Option<u64> {
+    let mid_string = c.mid_string()
+    let Option.Some(i) = c.subcommand_position(name) else { return .None }
+    let sc_names = c.subcommands[i].name.clone()
+    let usage_name = match c.bin_name {
+        .Some(bin) => "$bin$mid_string$sc_names"
+        .None => sc_names.clone()
+    }
+    let bin_name = match c.bin_name {
+        .Some(bin) => "$bin $sc_names"
+        .None => sc_names.clone()
+    }
+    let self_display_name = c.get_display_name_fallback()
+    c.subcommands[i].usage_name = .Some(usage_name)
+    c.subcommands[i].bin_name = .Some(bin_name)
+    if c.subcommands[i].display_name.is_none() {
+        c.subcommands[i].display_name = .Some(if self_display_name.is_empty() { sc_names.clone() } else { "$self_display_name-$sc_names" })
+    }
+    c.subcommands[i].build_self()
+    .Some(i)
+}
+
+/// clap's `write_help_err`: the help, long only if the command has long help.
+pub fn Command.write_help_err(c: Command, use_long: bool) -> str {
+    write_help(c, use_long && c.long_help_exists)
+}
+
+/// clap's `_render_version`: `<name> <version>`.
+pub fn Command.render_version(c: Command) -> str {
+    "${c.get_display_name_fallback()} ${c.version ?? ""}\n"
+}
+
+/// clap's `Command::error`: an error of `kind` with `message`, the command's usage and the hint
+/// to try `--help`.
+pub fn Command.error(mut c: Command, kind: ErrorKind, message: str) -> Error {
+    c.build_self()
+    let usage = create_usage_with_title(c, [], c.required_graph())
+    Error.raw(kind, message).format(c, usage)
+}

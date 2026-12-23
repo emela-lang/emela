@@ -1,0 +1,19 @@
+/// The port of `crates/emela-cli`: the `emela` executable. It parses the command line as the
+/// Rust binary's clap definition does (help, version, usage errors and exit codes included) and
+/// runs `new`, `check`, `build`, `run`, `test`, `fmt`, `doc`, `pome` and `doctor` on top of
+/// `emela.driver` and `emela.pome`. `lsp` comes in milestone 2.
+///
+/// Build the executable with `blood build emela.cli.main -o target/emela` from `bloody/`.
+Package {
+    name: "emela.cli"
+    entry: "emela.cli.main"
+    deps: [
+        Dep { name: "emela.driver" }
+        Dep { name: "emela.pome" }
+        Dep { name: "emela.pome.net", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "emela.codegen_js", allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: [Dep { name: "snapshot", caps: [.Fs] }]
+    test_caps: [.Fs, .Process, .Env]
+}

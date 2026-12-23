@@ -1,0 +1,63 @@
+/// `main.mjs` launches `main` when it is the entry module of the JS host, and not when it is
+/// imported (`[target.js.module]`; the Rust `tests/direct_entry.rs`).
+namespace emela.cli.tests.direct_entry
+
+priv const MAIN: str = "import Std.Console.{Console, SystemConsole}\nimport Std.Process.{Args, SystemArgs}\n\nfn main() {\n  with SystemConsole, SystemArgs {\n    console <- Console\n    args <- Args\n    console.print_line(\"main ran with #{args.list()}\")\n  }\n}\n"
+
+/// Builds a project whose `main` prints a line, and returns the directory of `main.mjs`, or
+/// `.None` when the build fails.
+priv fn entry_build(dir: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    emela.cli.tests.write_files(dir, [("Pome.toml", ""), ("src/main.emel", MAIN)])?
+    let e = emela.cli.tests.Emela { args: ["build"], cwd: dir.clone(), env: [("NO_COLOR", "1"), ("EMELA_POMEPROXY", "off"), ("EMELA_POME_CACHE", emela.resolve.path.join(dir, ".cache"))] }
+    let out = e.output()?
+    if !out.success() {
+        return .None
+    }
+    .Some(emela.resolve.path.join(dir, "target/emela/js"))
+}
+
+/// Runs the JS host in `dir` with `args`.
+priv fn host(dir: str, args: [str]) -> emela.cli.tests.Output needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<str> = [emela.cli.tests.js_host_program()]
+    for a in args {
+        argv.push(a.clone())
+    }
+    emela.cli.tests.run_program(argv, dir)?
+}
+
+test "starting_the_host_with_main_mjs_launches_main" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-direct-entry")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let built = entry_build(dir.path())?
+        assert built.is_some()
+        let out = host(built ?? "", ["main.mjs", "a", "b"])?
+        assert (out.code, out.out()) == (.Some(0), "main ran with [\"a\", \"b\"]\n")
+    }
+}
+
+test "importing_main_mjs_from_another_module_does_not_launch_main" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-direct-entry")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let built = entry_build(dir.path())?
+        assert built.is_some()
+        let js = built ?? ""
+        std.sys.write_text(emela.resolve.path.join(js, "other.mjs"), "await import(\"./main.mjs\");\nconsole.log(\"imported\");\n")?
+        let out = host(js, ["other.mjs"])?
+        assert (out.code, out.out()) == (.Some(0), "imported\n")
+    }
+}
+
+/// The first argument after the code is a word, not a file. Whichever way the host tells the entry
+/// module, importing `main.mjs` neither launches `main` nor throws.
+test "importing_main_mjs_from_evaluated_code_does_not_launch_main" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("emela-cli-direct-entry")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let built = entry_build(dir.path())?
+        assert built.is_some()
+        let out = host(built ?? "", ["-e", "import(\"./main.mjs\").then(() => console.log(\"imported\"))", "no-such-file"])?
+        assert (out.code, out.out()) == (.Some(0), "imported\n")
+    }
+}
