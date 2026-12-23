@@ -1,0 +1,123 @@
+/// Tests of `decl/layer.blood` that need no checked program. The Rust module has no unit tests of
+/// its own; the integration tests of `check_program` cover it.
+namespace emela.types
+
+priv fn layer_test_span() -> emela.resolve.hir.Span {
+    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.new(0, 1) }
+}
+
+/// An unbound entry of the `origin`-th item of a `with`: the handler `handler` providing the
+/// effect `effect`.
+priv fn layer_test_entry(handler: u64, effect: u64, origin: u64) -> Entry {
+    let tag = Tag.new(emela.resolve.hir.DefId.from_index(effect))
+    let own: Vec<Tag> = [tag.clone()]
+    Entry {
+        supplier: .Handler(emela.resolve.hir.DefId.from_index(handler))
+        args: .Item(origin)
+        effect: tag
+        span: layer_test_span()
+        origin
+        from_layer: false
+        named: true
+        own
+        ty_args: []
+        cap_rows: []
+        layer_path: []
+        member_uses: .None
+        member_fails: .None
+    }
+}
+
+priv fn layer_test_deps(effects: [u64]) -> Row {
+    let out = Row.empty()
+    for e in effects {
+        out.insert(.Tag(Tag.new(emela.resolve.hir.DefId.from_index(e))))
+    }
+    out
+}
+
+test "find_cycle finds none in a dag" {
+    // 0 -> 1 -> 2, 0 -> 2
+    let cycle = find_cycle(3) { v => {
+        let out: Vec<u64> = []
+        if v == 0 {
+            out.push(1)
+            out.push(2)
+        }
+        if v == 1 {
+            out.push(2)
+        }
+        out
+    } }
+    assert cycle.is_none()
+}
+
+test "find_cycle returns the vertices along the cycle" {
+    // 0 -> 1 -> 2 -> 3 -> 1
+    let cycle = find_cycle(4) { v => {
+        let out: Vec<u64> = []
+        if v < 3 {
+            out.push(v + 1)
+        } else {
+            out.push(1)
+        }
+        out
+    } }
+    let expected: Vec<u64> = [1, 2, 3]
+    assert cycle == .Some(expected)
+}
+
+test "find_cycle does not overflow the stack on a long chain" {
+    let n: u64 = 100000
+    let cycle = find_cycle(n) { v => {
+        let out: Vec<u64> = []
+        if v + 1 < n {
+            out.push(v + 1)
+        }
+        out
+    } }
+    assert cycle.is_none()
+}
+
+test "init_order puts dependencies first and keeps source order otherwise" {
+    // 0 provides E10 and needs E11, which 1 provides; 2 needs nothing.
+    let entries: Vec<Entry> = [layer_test_entry(1, 10, 0), layer_test_entry(2, 11, 1), layer_test_entry(3, 12, 2)]
+    let deps: Vec<Row> = [layer_test_deps([11]), layer_test_deps([]), layer_test_deps([])]
+    let expected: Vec<u64> = [1, 0, 2]
+    assert init_order(entries, deps, .None) == .Ok(expected)
+}
+
+test "init_order ignores a dependency on the entry's own effect" {
+    let entries: Vec<Entry> = [layer_test_entry(1, 10, 0), layer_test_entry(2, 10, 1)]
+    let deps: Vec<Row> = [layer_test_deps([10]), layer_test_deps([])]
+    let expected: Vec<u64> = [0, 1]
+    assert init_order(entries, deps, .None) == .Ok(expected)
+}
+
+test "init_order reports a cycle" {
+    let entries: Vec<Entry> = [layer_test_entry(1, 10, 0), layer_test_entry(2, 11, 1)]
+    let deps: Vec<Row> = [layer_test_deps([11]), layer_test_deps([10])]
+    let expected: Vec<u64> = [0, 1]
+    assert init_order(entries, deps, .None) == .Err(expected)
+}
+
+test "same_inner_layer needs every entry from the same layer item" {
+    let a = layer_test_entry(1, 10, 0)
+    let b = layer_test_entry(2, 11, 0)
+    let c = layer_test_entry(3, 12, 1)
+    let entries: Vec<Entry> = [Entry { from_layer: true, ..a.clone() }, Entry { from_layer: true, ..b.clone() }, Entry { from_layer: true, ..c.clone() }]
+    let same: Vec<u64> = [0, 1]
+    let mixed: Vec<u64> = [0, 2]
+    assert same_inner_layer(entries, same)
+    assert !same_inner_layer(entries, mixed)
+    let direct: Vec<Entry> = [a, b]
+    assert !same_inner_layer(direct, same)
+}
+
+test "item_initialized counts handlers and not effects" {
+    let label = Entry { supplier: .Effect(Tag.new(emela.resolve.hir.DefId.from_index(5))), ..layer_test_entry(0, 10, 1) }
+    let entries: Vec<Entry> = [layer_test_entry(1, 11, 0), label]
+    assert item_initialized(entries, 0)
+    assert !item_initialized(entries, 1)
+    assert !item_initialized(entries, 2)
+}
