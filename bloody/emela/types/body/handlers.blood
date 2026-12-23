@@ -11,8 +11,335 @@ namespace emela.types
 ///   of the operation's return type and returning `()`. The body's value is `()`.
 /// - Handlers for a host effect cannot be written (`[effect.host]`).
 pub fn BodyInfer.infer_handler(mut s: BodyInfer, def: emela.resolve.hir.DefId, item: emela.resolve.hir.HandlerItem) {
-    // TODO(port): body/handlers.rs
-    assert false
+    // The runtime implements a built-in handler (`Deferred`, `[kw.annotation]`): it has no
+    // init, release or operations to check.
+    if item.is_intrinsic {
+        return
+    }
+    let span = s.program.def(def).span
+    let handler_name = s.program.def(def).name.clone()
+    // The effects listed after `:` (`[effect.handler]`); one that did not resolve leaves the
+    // handler unchecked, as name resolution has reported it.
+    let effects: Vec<emela.resolve.hir.DefId> = []
+    for e in item.effects {
+        let .Def(effect) = e.res else {
+            return
+        }
+        if s.program.is_provided_by_host(effect) {
+            let effect_name = s.program.def(effect).name.clone()
+            s.diags.push(Diagnostic { span, kind: .HostEffectHandler { handler: handler_name, effect: effect_name, is_member: false } })
+            return
+        }
+        // Only a built-in handler, or the scope function, provides a built-in effect
+        // (`Task.Group`, `[task.group]`; `Deferred`, `[task.deferred]`).
+        if is_intrinsic_effect(s.program, effect) {
+            let name = s.program.def(effect).name.clone()
+            let provider = s.builtins.provider(effect) ?? name.clone()
+            s.diags.push(Diagnostic { span, kind: .IntrinsicHandler { handler: handler_name, provider, effect: name, is_member: false } })
+            return
+        }
+        // A handler of a label is E4003 (signatures); its operations are not looked up.
+        if is_label(s.program, effect) {
+            return
+        }
+        if !effects.contains(effect) {
+            effects.push(effect)
+        }
+    }
+    if effects.is_empty() {
+        return
+    }
+    let handler_ty = s.ty_table.self_ty(def) ?? Ty.Error
+    match item.init {
+        .Some(init) => {
+            let params: Option<Vec<Ty>> = match s.sigs.init_params(def) {
+                .Some(p) => Option.Some(p.tys.clone())
+                .None => .None
+            }
+            for i in 0..item.init_params.len() {
+                let ty: Ty = match params {
+                    .Some(tys) => tys.get_cloned(i) ?? Ty.Error
+                    .None => Ty.Error
+                }
+                s.set_local(item.init_params[i].local, ty)
+            }
+            s.in_init = .Some(def)
+            // The sets of the fields are decided by what the init gives them; the fields
+            // given cannot record a capability of a with inside the init (E4405).
+            let made = s.fresh_hidden_caps(def, handler_ty)
+            s.check_expr(init, made)
+            s.in_init = .None
+            s.handler_parts.push(HandlerPart { handler: def, body: init, release: false })
+        }
+        .None => if !item.fields.is_empty() {
+            s.diags.push(Diagnostic { span, kind: .MissingInit { handler: handler_name.clone() } })
+        }
+    }
+    if item.release is .Some((self_local, body)) {
+        s.set_local(self_local, handler_ty.clone())
+        let _ = s.infer_expr(body)
+        s.handler_parts.push(HandlerPart { handler: def, body, release: true })
+    }
+    // The operations of every listed effect, in the order of the effects
+    // (`[effect.handler]`). A missing handler member is E4001 too, listed after the
+    // operations.
+    let ops = handlers_declared(s.program, effects, false)
+    let members = handlers_declared(s.program, effects, true)
+    // An operation whose name another listed effect has too is E4012
+    // (`check_listed_effect`), not missing.
+    let missing: Vec<str> = []
+    for op in ops {
+        let implemented = for h in item.ops {
+            if h.op == .Def(op) {
+                break true
+            }
+        } else {
+            false
+        }
+        if implemented {
+            continue
+        }
+        let name = s.program.def(op).name.clone()
+        let same_name: u64 = 0
+        for o in ops {
+            if s.program.def(o).name == name {
+                same_name += 1
+            }
+        }
+        if same_name == 1 {
+            missing.push(name)
+        }
+    }
+    let missing_members: Vec<str> = []
+    for m in members {
+        let implemented = for i in item.inner {
+            if handlers_inner_member(s.program, i) == .Some(.Def(m)) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !implemented {
+            missing_members.push(s.program.def(m).name.clone())
+        }
+    }
+    for k in 0..item.inner.len() {
+        let inner = item.inner[k]
+        let .Some(.Def(m)) = handlers_inner_member(s.program, inner) else {
+            continue
+        }
+        let earlier = for j in 0..k {
+            if handlers_inner_member(s.program, item.inner[j]) == .Some(.Def(m)) {
+                break true
+            }
+        } else {
+            false
+        }
+        if earlier {
+            let inner_span = s.program.def(inner).span
+            let op = s.program.def(m).name.clone()
+            s.diags.push(Diagnostic { span: inner_span, kind: .DuplicateHandlerOp { op } })
+        }
+    }
+    if item.member is .Some(.Def(member)) {
+        s.check_inner_handler(def, member, item)
+    }
+    if !missing.is_empty() || !missing_members.is_empty() {
+        s.diags.push(Diagnostic { span, kind: .MissingHandlerOps { handler: handler_name, ops: missing, members: missing_members } })
+    }
+
+    for index in 0..item.ops.len() {
+        let hop = item.ops[index]
+        s.set_local(hop.self_local, handler_ty.clone())
+        let op: Option<emela.resolve.hir.DefId> = match hop.op {
+            .Def(op) => {
+                let repeated = for j in 0..index {
+                    if item.ops[j].op == hop.op {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if repeated {
+                    let op_name = s.program.def(op).name.clone()
+                    s.diags.push(Diagnostic { span: .Some(hop.name.span), kind: .DuplicateHandlerOp { op: op_name } })
+                    .None
+                } else {
+                    .Some(op)
+                }
+            }
+            // Name resolution has reported this.
+            _ => .None
+        }
+        // If the implementation's `suspend` differs from the effect's declaration, E4004. The
+        // parameters and body are checked as the implementation is written, so errors do not
+        // cascade.
+        if op is .Some(op_def) {
+            let declared = s.program.item(op_def) is .Some(.Op(o)) && o.sig.is_suspend
+            if declared != hop.is_suspend {
+                if s.program.def(op_def).parent is .Some(effect) {
+                    let effect_name = s.program.def(effect).name.clone()
+                    s.diags.push(Diagnostic { span: .Some(hop.name.span), kind: .SuspendMismatch { op: hop.name.name.clone(), effect: effect_name, suspend: declared } })
+                }
+            }
+        }
+        let suspend = hop.is_suspend
+        // Effect type parameters are replaced with the types written in the handler head
+        // for the effect that declares the operation (spec 8.1).
+        let effect_args: Vec<Ty> = match op {
+            .Some(op_def) => match s.sigs.handler_effect_of(s.program, def, op_def) {
+                .Some(t) => t.args
+                .None => []
+            }
+            .None => []
+        }
+        // A capability-bound type of the effect in the result records the handler's
+        // `self` (`[effect.handler]`).
+        let rigid: Vec<CapElem> = []
+        let op_ty: Option<Ty> = match op {
+            .Some(op_def) => match s.sigs.get(op_def) {
+                .Some(sig) => Option.Some(handlers_op_ty(def, sig.scheme, effect_args, hop.body, mut rigid))
+                .None => .None
+            }
+            .None => .None
+        }
+        let .Some(.Fn(fbox)) = op_ty else {
+            // Operations whose type cannot be determined still have their expressions
+            // inferred and types recorded.
+            for p in hop.params {
+                s.set_local(p.local, Ty.Error)
+            }
+            if hop.body is .Some(body) {
+                let _ = s.infer_expr(body)
+            }
+            continue
+        }
+        let f = fbox.view()
+        // A suspend fn implementation's parameters are the operation's plus `resume`.
+        let params = f.params.clone()
+        if suspend {
+            params.push(Ty.func([f.ret.clone()], UNIT))
+        }
+        if hop.params.len() != params.len() {
+            s.diags.push(Diagnostic { span: .Some(hop.name.span), kind: .HandlerOpArgCount { op: hop.name.name.clone(), expected: params.len(), found: hop.params.len() } })
+        }
+        // The capability parameters above belong to the scope of the body, so a written
+        // parameter type, whose omitted sets are fresh set variables, is lowered inside it.
+        if hop.body is .Some(body) {
+            s.ctx.enter_scope(body)
+        }
+        // A written parameter type MUST be the declared one, and on resume the type of resume
+        // (`[effect.handler]`); the parameter has the declared type either way.
+        for i in 0..hop.params.len() {
+            let p = hop.params[i]
+            let ty = params.get_cloned(i) ?? Ty.Error
+            if p.ty is .Some(written) {
+                let written_ty = s.lower_type(written)
+                let written_span = s.program.ty(written).span ?? s.program.local(p.local).span
+                s.expect_written_at(written_span, ty, written_ty)
+            }
+            s.set_local(p.local, ty)
+        }
+        let .Some(body) = hop.body else {
+            continue
+        }
+        // A suspend fn implementation's value is dropped; the operation's value is what is
+        // passed to `resume`.
+        let ret = if suspend { UNIT } else { f.ret.clone() }
+        if !rigid.is_empty() {
+            s.quantified_lambdas.insert(body, rigid)
+        }
+        s.check_expr(body, ret)
+        s.ctx.exit_scope()
+        let arity_ok = hop.params.len() == params.len()
+        let last_param: Option<emela.resolve.hir.LocalId> = if hop.params.is_empty() { .None } else { .Some(hop.params[hop.params.len() - 1].local) }
+        let resume_later = suspend && arity_ok && last_param is .Some(resume) && s.resume_escapes(body, resume)
+        let resume: Option<emela.resolve.hir.LocalId> = if suspend && arity_ok { last_param } else { .None }
+        s.handler_bodies.push(HandlerBody { handler: def, index, body, fails: f.fails.clone(), resume_later, suspend, resume })
+    }
+}
+
+/// The handler member a handler implements, for an inner handler (the Rust closure
+/// `inner_member` of `infer_handler`).
+pub fn handlers_inner_member(program: emela.resolve.hir.Program, inner: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.Res> {
+    match program.item(inner) {
+        .Some(.Handler(h)) => h.member
+        _ => .None
+    }
+}
+
+/// The operations (or, with `members`, the handler members) of `effects`, in the order of the
+/// effects (the Rust closure `declared` of `infer_handler`).
+pub fn handlers_declared(program: emela.resolve.hir.Program, effects: [emela.resolve.hir.DefId], members: bool) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    for effect in effects {
+        if program.item(effect) is .Some(.Effect(e)) {
+            let ids = if members { e.members.view_of() } else { e.ops.view_of() }
+            for id in ids {
+                out.push(id)
+            }
+        }
+    }
+    out
+}
+
+/// The type of the operation implemented by a handler operation of `handler`, from the
+/// operation's scheme (the Rust closure passed to `map` in `infer_handler`): the effect's type
+/// parameters replaced by `effect_args`; with a `body`, each capability parameter an unknown set
+/// of the body (`CapId.Rigid`, pushed to `rigid`); and the set of the receiver (`C(self)`) the
+/// handler's `self`.
+pub fn handlers_op_ty(handler: emela.resolve.hir.DefId, scheme: Scheme, effect_args: [Ty], body: Option<emela.resolve.hir.ExprId>, mut rigid: Vec<CapElem>) -> Ty {
+    let ty = substitute_bound(scheme.ty, effect_args)
+    // A capability parameter is an unknown set in the implementation
+    // (`[effect.handler]`), which ends with the body.
+    let ty = match body {
+        .Some(b) => {
+            let rows: Vec<Row> = []
+            for i in 0..scheme.params.len() {
+                let p = scheme.params[i]
+                match p.caps {
+                    .Some(tags) if p.name != "C(self)" => {
+                        let tag = tags.get_cloned(0) ?? Tag.new(handler)
+                        let cap = CapElem { id: .Rigid { binder: b, index: i.to_u32() }, name: handlers_cap_param_name(p.name), tag }
+                        rigid.push(cap.clone())
+                        rows.push(Row.one(.Cap(cap)))
+                    }
+                    _ => rows.push(Row.one(.Bound(i.to_u32())))
+                }
+            }
+            substitute(ty, [], rows)
+        }
+        .None => ty
+    }
+    let np = scheme.params.len()
+    if np > 0 && scheme.params[np - 1].name == "C(self)" {
+        let p = scheme.params[np - 1]
+        let recv = np - 1
+        let rows: Vec<Row> = []
+        for i in 0..recv {
+            rows.push(Row.one(.Bound(i.to_u32())))
+        }
+        let tag: Tag = match p.caps {
+            .Some(t) => t.get_cloned(0) ?? Tag.new(handler)
+            .None => Tag.new(handler)
+        }
+        rows.push(Row.one(.Cap(CapElem { id: .SelfOf(handler), name: "self", tag })))
+        return substitute(ty, [], rows)
+    }
+    ty
+}
+
+/// The name of a capability parameter from the name of its set type parameter: `db` for `C(db)`
+/// (the Rust `trim_start_matches("C(").trim_end_matches(')')`).
+pub fn handlers_cap_param_name(name: str) -> str {
+    let out = name.clone()
+    while out.starts_with("C(") {
+        out = out[2..].clone()
+    }
+    while out.ends_with(")") {
+        out = out[..out.len() - 1].clone()
+    }
+    out
 }
 
 /// The type of opening `member` as the handler `handler` implements it: the member's type
@@ -24,31 +351,152 @@ pub fn BodyInfer.infer_handler(mut s: BodyInfer, def: emela.resolve.hir.DefId, i
 /// parameter (the `Boom` for the `E` of `fails E`) becomes the tag of that error, as the
 /// `fails Boom` written in the init is.
 pub fn BodyInfer.inner_member_ty(mut s: BodyInfer, handler: emela.resolve.hir.DefId, member: emela.resolve.hir.DefId) -> Option<FnTy> {
-    // TODO(port): body/handlers.rs
-    assert false
-    .None
+    let .Some(outer) = s.program.def(handler).parent else {
+        return .None
+    }
+    let args: Vec<Ty> = match s.sigs.handler_effect_of(s.program, outer, member) {
+        .Some(t) => t.args
+        .None => []
+    }
+    let ty: Ty = match s.sigs.get(member) {
+        .Some(sig) => {
+            let n = std.num.min(args.len(), sig.scheme.params.len())
+            let tys = args.slice(0, n)
+            let rows: Vec<Row> = []
+            for a in tys {
+                match a {
+                    .Set(_, row) => rows.push(row.clone())
+                    _ => rows.push(Row.empty())
+                }
+            }
+            let sets: u32 = 0
+            for i in n..sig.scheme.params.len() {
+                // A type parameter of the member's own is E1213 (`check_effect_params`) and
+                // stands for no type here, nor does a set type parameter.
+                tys.push(Ty.Error)
+                match sig.scheme.params[i].kind {
+                    .Set => {
+                        rows.push(Row.one(.Bound(sets)))
+                        sets += 1
+                    }
+                    .Type => rows.push(Row.empty())
+                }
+            }
+            substitute(sig.scheme.ty, tys, rows)
+        }
+        .None => return .None
+    }
+    match s.ctx.resolve(ty) {
+        .Fn(f) => Option.Some(f.view().to_owned())
+        _ => .None
+    }
 }
 
 /// An inner handler implements the handler member of its name (`[effect.handler]`): it
 /// implements the effect the member declares, and its init takes the member's parameters with
 /// the same names and types (E4011).
 pub fn BodyInfer.check_inner_handler(mut s: BodyInfer, def: emela.resolve.hir.DefId, member: emela.resolve.hir.DefId, item: emela.resolve.hir.HandlerItem) {
-    // TODO(port): body/handlers.rs
-    assert false
+    let .Some(f) = s.inner_member_ty(def, member) else {
+        return
+    }
+    let member_params: Vec<emela.resolve.hir.Param> = match s.program.item(member) {
+        .Some(.Member(m)) => m.sig.params.clone()
+        _ => return
+    }
+    let effect = s.member_effect_name(member)
+    let handler_name = s.program.def(def).name.clone()
+    let member_name = s.program.def(member).name.clone()
+    let span = s.program.def(def).span
+    // The inner handler implements the same effects as the member, in any order.
+    let own = s.sigs.handler_effects(def)
+    if f.ret is .Cap(expected, _) && !own.is_empty() {
+        let same = Ty.cap(own, Row.empty()) is .Cap(sorted, _) && sorted == expected
+        if !same {
+            let expected_shown = handlers_show_effects(s.ty_table.cons, expected)
+            let found_shown = handlers_show_effects(s.ty_table.cons, own)
+            s.diags.push(Diagnostic { span, kind: .InnerHandlerMismatch { handler: handler_name.clone(), member: member_name.clone(), effect: effect.clone(), reason: .Effect { expected: expected_shown, found: found_shown } } })
+        }
+    }
+    let expected_names = handlers_param_names(s.program, member_params)
+    let expected = handlers_show_params(s.ty_table.cons, expected_names, f.params)
+    let found: Option<Option<str>> = match item.init {
+        .Some(_) => {
+            let tys: Vec<Ty> = match s.sigs.init_params(def) {
+                .Some(p) => p.tys.clone()
+                .None => []
+            }
+            let found_names = handlers_param_names(s.program, item.init_params)
+            let same = found_names == expected_names && tys == f.params
+            if same { .None } else { .Some(.Some(handlers_show_params(s.ty_table.cons, found_names, tys))) }
+        }
+        // Without an init, the handler takes no arguments.
+        .None => if f.params.is_empty() { .None } else { .Some(.None) }
+    }
+    if found is .Some(found) {
+        s.diags.push(Diagnostic { span, kind: .InnerHandlerMismatch { handler: handler_name, member: member_name, effect, reason: .Params { params: expected, found } } })
+    }
+}
+
+/// The effects `ts` joined by ` + ` (the Rust closure `show` of `check_inner_handler`).
+pub fn handlers_show_effects(cons: TyCons, ts: [Tag]) -> str {
+    let parts: Vec<str> = []
+    for t in ts {
+        parts.push(Row.of_tag(t.clone()).display_effects(cons, []))
+    }
+    std.text.join(parts, " + ")
+}
+
+/// The names of the parameters `ps` (the Rust closure `names` of `check_inner_handler`).
+pub fn handlers_param_names(program: emela.resolve.hir.Program, ps: [emela.resolve.hir.Param]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in ps {
+        out.push(program.local(p.local).name.clone())
+    }
+    out
+}
+
+/// `(name: Type, ...)`, pairing `names` and `tys` up to the shorter (the Rust closure
+/// `show_params` of `check_inner_handler`).
+pub fn handlers_show_params(cons: TyCons, names: [str], tys: [Ty]) -> str {
+    let parts: Vec<str> = []
+    let n = std.num.min(names.len(), tys.len())
+    for i in 0..n {
+        parts.push("${names[i]}: ${tys[i].display(cons)}")
+    }
+    "(${std.text.join(parts, ", ")})"
 }
 
 /// A handler's dependencies (the union of the R of init, release and the operation bodies):
 /// computed in an earlier group, or a set variable within this group. Empty for handlers not
 /// inferred (Async handlers).
 pub fn BodyInfer.handler_deps(s: BodyInfer, handler: emela.resolve.hir.DefId) -> Row {
-    // TODO(port): body/handlers.rs
-    assert false
+    if s.handler_facts.uses.get_view(handler) is .Some(row) {
+        return row.to_owned()
+    }
+    for p in s.pending_handlers {
+        if p.0 == handler {
+            return Row.var(p.1)
+        }
+    }
     Row.empty()
 }
 
 /// `ty`, the type `def` names, with its hidden capability sets replaced by fresh set variables.
 pub fn BodyInfer.fresh_hidden_caps(mut s: BodyInfer, def: emela.resolve.hir.DefId, ty: Ty) -> Ty {
-    // TODO(port): body/handlers.rs
-    assert false
-    Ty.Error
+    let .Named(con, args) = ty else {
+        return ty.clone()
+    }
+    let visible: u64 = match s.ty_table.decl_caps(def) {
+        .Some(caps) => caps.visible
+        .None => return ty.clone()
+    }
+    let out: Vec<Ty> = []
+    for i in 0..args.len() {
+        if i >= visible {
+            out.push(.Set(.Caps, Row.var(s.ctx.new_row_var())))
+        } else {
+            out.push(args[i].clone())
+        }
+    }
+    Ty.named(con, out)
 }
