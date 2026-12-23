@@ -1,0 +1,640 @@
+/// Tests for closure devirtualisation (E5/PR-037): a call through a closure record that is
+/// created and only called in the same function becomes a direct call of the lifted function.
+///
+/// Programs are lowered (with the Core IR optimisations off), monomorphised, converted and
+/// closure-converted, so the pass sees the shapes lowering makes. Every result must pass the
+/// verifier; the ownership tests continue through the Heap IR and check the reference balance.
+namespace emela.lir.tests.opt.devirt
+
+/// Lowers, monomorphizes and converts to the Flow IR, with the Core optimisations off.
+priv fn flow(src: str) -> emela.lir.Module {
+    let m = match emela.core.tests.support.try_lower_with_opt([("main.emel", src.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+    converted(mono)
+}
+
+/// `from_core`, asserting that it reports no error.
+priv fn converted(move mono: emela.core.Module) -> emela.lir.Module {
+    match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // conversion errors
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+/// [[emela.lir.tests.opt.devirt.flow]] with the closures lifted (the stage the closure-level
+/// optimisations run at).
+priv fn mid(src: str) -> emela.lir.Module {
+    let lir = flow(src)
+    emela.lir.convert_closures(mut lir)
+    lir
+}
+
+/// Only closure devirtualisation on, so a test sees exactly its effect.
+priv fn only_devirt(devirt: bool) -> emela.lir.opt.Options {
+    emela.lir.opt.Options { rules: emela.lir.opt.LirRules { devirt, ..emela.lir.opt.LirRules.none() } }
+}
+
+/// Runs the pass and checks that the module still verifies.
+priv fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.run_mid_with(mut m, only_devirt(true))
+    check(m)
+    stats
+}
+
+/// Runs the pass through the whole Heap IR and checks that it verifies, reference balance
+/// included (the verifier checks it at `Stage.RefCounted`).
+priv fn run_to_heap(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
+    let stats = emela.lir.opt.run_mid_with(mut m, only_devirt(true))
+    emela.lir.explicit_defects(mut m)
+    emela.lir.state_machines(mut m)
+    emela.lir.insert_rc(mut m)
+    check(m)
+    stats
+}
+
+priv fn check(m: emela.lir.Module) {
+    if emela.lir.verify(m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        // the pass left invalid LIR
+        assert lines == []
+    }
+}
+
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    let prefix = "$name$$"
+    for i in 0..m.functions.len() {
+        if m.functions[i].name.starts_with(prefix) {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    // no function `name`
+    assert false
+    emela.lir.FnId.from_index(0)
+}
+
+/// The lifted function of a closure made in `owner`, the first one lifting made there.
+priv fn lifted(m: emela.lir.Module, owner: str) -> emela.lir.FnId {
+    let prefix = "$owner$$closure"
+    for i in 0..m.functions.len() {
+        if m.functions[i].name.starts_with(prefix) {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    // no lifted closure of `owner`
+    assert false
+    emela.lir.FnId.from_index(0)
+}
+
+priv fn text(m: emela.lir.Module, name: str) -> str {
+    emela.lir.dump_function(m, m.functions[function(m, name).index()])
+}
+
+/// The number of indirect calls of a function.
+priv fn indirect(f: emela.lir.Function) -> u64 {
+    let n: u64 = 0
+    for stmt in f.stmts {
+        if stmt is .Let { value: .Call { callee: .Indirect(_), .. }, .. } {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The number of indirect calls of the whole module.
+priv fn indirect_calls(m: emela.lir.Module) -> u64 {
+    let n: u64 = 0
+    for f in m.functions {
+        n += indirect(f)
+    }
+    n
+}
+
+/// The direct calls of the lifted function `callee` in `f`.
+priv fn direct_calls_to(f: emela.lir.Function, callee: emela.lir.FnId) -> u64 {
+    let n: u64 = 0
+    for stmt in f.stmts {
+        if stmt is .Let { value: .Call { callee: .Direct(g), .. }, .. } {
+            if g == callee {
+                n += 1
+            }
+        }
+    }
+    n
+}
+
+/// The offset of the first `pat` in `s`, or `.None` (Rust's `str::find`).
+priv fn find(s: str, pat: str) -> Option<u64> {
+    (try s.find(pat)).ok()
+}
+
+/// The first line of `s` that contains `pat` (Rust's `lines().find(..)`).
+priv fn line_with(s: str, pat: str) -> Option<str> {
+    for l in s.lines() {
+        if l.contains(pat) {
+            return .Some(l.clone())
+        }
+    }
+    .None
+}
+
+priv const CAPTURE: str = """
+    fn run(base: Int) -> Int {
+      f = |x: Int| x + base
+      f(1)
+    }
+
+    fn main() { dbg(run(2)) }
+
+    """
+
+test "a_closure_called_once_becomes_a_direct_call" {
+    let m = mid(CAPTURE)
+    let owner = function(m, "run")
+    let callee = lifted(m, "run")
+    assert indirect(m.functions[owner.index()]) == 1
+
+    let stats = run(mut m)
+    assert stats.devirt == 1
+    assert stats.devirt_deopts == 0
+    assert indirect(m.functions[owner.index()]) == 0
+    assert direct_calls_to(m.functions[owner.index()], callee) == 1
+    assert m.stage == .ClosuresConverted
+    let body = text(m, "run")
+    assert !body.contains("call_indirect")
+    assert body.contains("call ${m.functions[callee.index()].name}")
+    // The record is kept: it is the environment argument, and nothing else moved.
+    assert body.contains("make_closure")
+}
+
+test "a_closure_called_twice_makes_both_calls_direct" {
+    let m = mid("""
+        fn run(base: Int) -> Int {
+          f = |x: Int| x + base
+          f(1) + f(2)
+        }
+
+        fn main() { dbg(run(2)) }
+
+        """)
+    let owner = function(m, "run")
+    let callee = lifted(m, "run")
+    assert indirect(m.functions[owner.index()]) == 2
+
+    let stats = run(mut m)
+    assert stats.devirt == 2
+    assert stats.devirt_deopts == 0
+    assert indirect(m.functions[owner.index()]) == 0
+    assert direct_calls_to(m.functions[owner.index()], callee) == 2
+    // `+` keeps its operands: the second call is still after the first.
+    let body = text(m, "run")
+    let call = "call ${m.functions[callee.index()].name}"
+    let first = find(body, call)
+    assert first.is_some()
+    let first = first ?? 0
+    let second = (try body.find_from(call, first + 1)).ok()
+    // two direct calls
+    assert second.is_some()
+    assert first < (second ?? 0)
+}
+
+/// A record that leaves the function (`apply` keeps it, `make` returns it, `store` puts it in a
+/// list) is not devirtualised: the pass only rewrites a record whose every use it can see.
+test "an_escaping_closure_is_not_devirtualised" {
+    let sources = [
+        // Passed to a function.
+        """
+        fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
+
+        fn run(base: Int) -> Int {
+          f = |x: Int| x + base
+          apply(f, 1)
+        }
+
+        fn main() { dbg(run(2)) }
+
+        """,
+        // Returned from the function that made it.
+        """
+        fn make(base: Int) -> fn(Int) -> Int {
+          |x: Int| x + base
+        }
+
+        fn main() {
+          f = make(2)
+          dbg(f(1))
+        }
+
+        """,
+        // Stored in a list.
+        """
+        fn store(base: Int) -> List[fn(Int) -> Int] {
+          f = |x: Int| x + base
+          [f]
+        }
+
+        fn main() { dbg(store(2)) }
+
+        """,
+    ]
+    for src in sources {
+        let m = mid(src)
+        let before = emela.lir.dump(m)
+        let stats = run(mut m)
+        assert stats.devirt == 0
+        // the pass changed a module it had to leave alone
+        assert emela.lir.dump(m) == before
+    }
+}
+
+/// The call sites may sit in a branch: the arguments are still evaluated before the call, in
+/// order, and the record is still made where it was.
+test "a_call_inside_a_branch_keeps_its_order" {
+    let m = mid("""
+        fn noisy(x: Int) -> Int {
+          dbg(x)
+          x
+        }
+
+        fn run(base: Int, c: Bool) -> Int {
+          f = |x: Int| x + base
+          if c { f(noisy(1)) } else { f(noisy(2)) }
+        }
+
+        fn main() { dbg(run(2, True)) }
+
+        """)
+    let owner = function(m, "run")
+    let callee = lifted(m, "run")
+    assert indirect(m.functions[owner.index()]) == 2
+
+    let stats = run(mut m)
+    assert stats.devirt == 2
+    assert indirect(m.functions[owner.index()]) == 0
+    let body = text(m, "run")
+    let call_text = "call ${m.functions[callee.index()].name}"
+    assert body.contains(call_text)
+    // The argument is a call of `noisy`, and its statement still comes first in each arm.
+    let make = find(body, "make_closure")
+    let noisy = find(body, "call noisy(1)")
+    let call = find(body, call_text)
+    assert make.is_some()
+    assert noisy.is_some()
+    assert call.is_some()
+    assert (make ?? 0) < (noisy ?? 0) && (noisy ?? 0) < (call ?? 0)
+    // Both arms are still there.
+    assert std.text.count(body, call_text) == 2
+}
+
+/// A call site inside a loop (a self tail call lowered to a loop) is rewritten, and the record is
+/// made where the loop makes it.
+test "a_call_inside_a_loop_is_rewritten" {
+    let m = mid("""
+        fn count(limit: Int, n: Int, acc: Int) -> Int {
+          f = |x: Int| x + limit
+          if n == 0 { acc } else { count(limit, n - 1, acc + f(n)) }
+        }
+
+        fn main() { dbg(count(2, 3, 0)) }
+
+        """)
+    let owner = function(m, "count")
+    let callee = lifted(m, "count")
+    assert indirect(m.functions[owner.index()]) == 1
+    // the fixture is not a loop
+    assert text(m, "count").contains("loop(")
+
+    let stats = run(mut m)
+    assert stats.devirt == 1
+    assert indirect(m.functions[owner.index()]) == 0
+    let body = text(m, "count")
+    let call_text = "call ${m.functions[callee.index()].name}"
+    assert body.contains(call_text)
+    let make = find(body, "make_closure")
+    let call = find(body, call_text)
+    assert make.is_some()
+    assert call.is_some()
+    assert (make ?? 0) < (call ?? 0)
+}
+
+/// The record keeps its captures and its ownership: it is still made, still owns the capture, is
+/// still borrowed by the call and is still released after it, and the lifted function still reads
+/// the capture out of the environment. The reference balance holds.
+test "the_record_and_its_captures_are_kept" {
+    let m = mid(CAPTURE)
+    let callee = lifted(m, "run")
+    let stats = run_to_heap(mut m)
+    assert stats.devirt == 1
+    assert m.stage == .RefCounted
+
+    let name = m.functions[callee.index()].name.clone()
+    let body = text(m, "run")
+    assert body.contains("make_closure $name")
+    assert body.contains("call $name(")
+    // The record is not consumed by the call: it is still released, after the call.
+    let call = find(body, "call $name(")
+    assert call.is_some()
+    let call = call ?? 0
+    let drop = (try body.find_from("drop f%", call)).ok()
+    // the record is released
+    assert drop.is_some()
+    assert call < (drop ?? 0)
+    // The lifted function reads the capture from the environment it was given.
+    let lifted_body = text(m, name)
+    assert lifted_body.contains("env_get env%")
+}
+
+priv const CLOCK: str = """
+    effect Clock {
+      suspend fn sleep(ms: Int) -> Int
+    }
+
+    handler InstantClock: Clock {
+      suspend fn sleep(ms, resume) { resume(ms) }
+    }
+
+    fn run(base: Int) -> Int uses { Clock } {
+      f = |x: Int| (use Clock).sleep(x) + base
+      f(1)
+    }
+
+    fn main() {
+      with InstantClock { dbg(run(2)) }
+    }
+
+    """
+
+/// A failing call keeps its failure edge; a suspending call keeps its `!` and the variables its
+/// suspension edge saves. Both still verify at the Heap IR.
+test "flags_and_frames_are_preserved" {
+    let m = mid("""
+        error Bad(reason: String)
+
+        fn run(base: Int) -> Int fails Bad {
+          f = |x: Int| if x > 0 { x + base } else { fail Bad(reason: "no") }
+          f(1)
+        }
+
+        fn main() { dbg(run(2) escape { Bad(reason:) -> 0 }) }
+
+        """)
+    let owner = function(m, "run")
+    let callee = lifted(m, "run")
+    let stats = run(mut m)
+    assert stats.devirt == 1
+    assert indirect(m.functions[owner.index()]) == 0
+    let body = text(m, "run")
+    let call = line_with(body, "call ${m.functions[callee.index()].name}(")
+    assert call.is_some()
+    // the failure edge is gone
+    assert (call ?? "").contains("on_fail")
+
+    // The same through the Heap IR: the landing and the defect cleanup keep the record.
+    let m = mid(CLOCK)
+    let owner = function(m, "run")
+    let callee = lifted(m, "run")
+    let stats = run_to_heap(mut m)
+    // The lambda in run, and the handler's resume: its implementation calls the runtime's resume
+    // through a lambda that takes the evidence table, as every function value does.
+    assert stats.devirt == 2
+    assert indirect(m.functions[owner.index()]) == 0
+    let body = text(m, "run")
+    let call = line_with(body, "call ${m.functions[callee.index()].name}(")
+    assert call.is_some()
+    let call = call ?? ""
+    // the call no longer suspends
+    assert call.contains("!")
+    // the suspension edge is gone
+    assert call.contains("on_suspend")
+}
+
+/// The saved variables of every suspension edge of the module, as `hint%index`.
+priv fn frames(m: emela.lir.Module) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for f in m.functions {
+        for stmt in f.stmts {
+            if stmt is .Let { on_suspend: .Some(suspend), .. } {
+                let saved: Vec<str> = []
+                for v in suspend.saved {
+                    saved.push("${f.vars[v.index()].hint}%${v.index()}")
+                }
+                out.push(saved)
+            }
+        }
+    }
+    out
+}
+
+/// A devirtualised suspending call saves exactly the variables the indirect call saved: the record
+/// is still borrowed, so the state machine's frames do not change.
+test "a_suspending_call_keeps_the_same_frame" {
+    let on = mid(CLOCK)
+    let stats = run_to_heap(mut on)
+    // The lambda in run and the handler's resume.
+    assert stats.devirt == 2
+    // the fixture has no suspension point
+    assert !frames(on).is_empty()
+
+    let off = mid(CLOCK)
+    assert emela.lir.opt.run_mid_with(mut off, only_devirt(false)).devirt == 0
+    emela.lir.explicit_defects(mut off)
+    emela.lir.state_machines(mut off)
+    emela.lir.insert_rc(mut off)
+    check(off)
+
+    // the frames changed
+    assert frames(on) == frames(off)
+}
+
+/// With the flag off the pass does not run and the dump is unchanged; the default rules run it
+/// with closure SRA, and running devirtualisation twice changes nothing the second time.
+test "the_flag_is_on_by_default_and_the_pass_is_idempotent" {
+    let m = mid(CAPTURE)
+    let before = emela.lir.dump(m)
+
+    let stats = emela.lir.opt.run_mid_with(mut m, only_devirt(false))
+    assert stats.devirt == 0
+    assert emela.lir.dump(m) == before
+
+    let m = mid(CAPTURE)
+    let stats = emela.lir.opt.run_mid(mut m, true)
+    // default rules run the pass
+    assert stats.devirt == 1
+    // the default rules also run closure SRA, which needs E5's direct call
+    assert stats.sra_closures == 1
+    assert emela.lir.dump(m) != before
+
+    let m = mid(CAPTURE)
+    let first = run(mut m)
+    assert first.devirt == 1
+    let after = emela.lir.dump(m)
+    let second = run(mut m)
+    assert second.devirt == 0
+    // The record is an argument now, not a callee, so it is not even a candidate.
+    assert second.devirt_deopts == 0
+    assert emela.lir.dump(m) == after
+}
+
+/// `Unknown` escape is not "nothing escapes": the pass leaves the function alone and counts the
+/// deopt.
+test "an_unknown_escape_set_deopts" {
+    let m = mid(CAPTURE)
+    let before = emela.lir.dump(m)
+    let stats = emela.lir.opt.devirt.run_with(mut m, .Unknown)
+    assert stats.devirt == 0
+    assert stats.devirt_deopts == 1
+    assert emela.lir.dump(m) == before
+    check(m)
+}
+
+/// The default rules run devirtualisation and closure SRA through the whole pipeline: no indirect
+/// call is left and the record is gone.
+test "the_default_rules_make_the_call_direct" {
+    let m = flow(CAPTURE)
+    let stats = emela.lir.to_heap_with(mut m, true)
+    assert stats.devirt == 1
+    assert stats.sra_closures == 1
+    assert indirect_calls(m) == 0
+    check(m)
+}
+
+/// A hand-built lifted function that cannot fail, called through a record whose type may fail: the
+/// call site does not fit the target (a direct call cannot have a failure edge the target does not
+/// have), so the pass leaves it alone. The record is used only as the callee, so the use walk
+/// accepts it: the deopt comes from the signature check.
+test "a_call_site_that_does_not_fit_the_target_deopts" {
+    let core = emela.core.Module.new()
+    let wide = core.func(emela.core.FnType {
+        params: [emela.core.TypeId.INT],
+        ret: emela.core.TypeId.INT,
+        fails: true,
+        suspends: false,
+        ev: false,
+        uses: false,
+        sets: .None,
+    })
+    let m = emela.lir.Module.new(core)
+
+    // `g(env, x) -> Int`, an infallible lifted function with no captures.
+    let b = emela.lir.FnBuilder.new(m.core, "g")
+    b.set_ret(emela.core.TypeId.INT)
+    let _ = b.param("env", wide)
+    let _ = b.param("x", emela.core.TypeId.INT)
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    let g = b.finish()
+    g.env = .Some([])
+    let g = m.add(g)
+
+    // `caller() -> Int fails`: `c = make_closure g[]; call_indirect c(1) on_fail fail`.
+    let b = emela.lir.FnBuilder.new(m.core, "caller")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_fails()
+    let c = b.assign("c", wide, .MakeClosure { function: g, captures: [] })
+    let t = b.assign("t", emela.core.TypeId.INT, .Call { callee: .Indirect(c), args: [.Const(.Int(1))], suspends: false, on_fail: .Some(.Propagate) })
+    b.term(.Return(.Some(.Var(t))))
+    let _ = m.add(b.finish())
+    m.stage = .ClosuresConverted
+    check(m)
+
+    let before = emela.lir.dump(m)
+    let stats = run(mut m)
+    assert stats.devirt == 0
+    assert stats.devirt_deopts == 1
+    assert emela.lir.dump(m) == before
+}
+
+/// The pass is not a silent no-op on the corpus: the example projects contain closure records
+/// that are only called, and the pass makes those calls direct. Every result still verifies.
+test "the_examples_have_calls_to_devirtualise" {
+    provide { std.sys.Host } {
+        let root = "../examples"
+        let projects: Vec<str> = []
+        for entry in std.sys.Fs.list(root)? {
+            let name = entry.name.clone()
+            if std.sys.Fs.exists("$root/$name/src/main.emel")? {
+                projects.push(name)
+            }
+        }
+        projects.sort()
+        assert !projects.is_empty()
+
+        let total: u32 = 0
+        for project in projects {
+            let src = "$root/$project/src"
+            let names: Vec<str> = []
+            for entry in std.sys.Fs.list(src)? {
+                if entry.name.ends_with(".emel") {
+                    names.push(entry.name.clone())
+                }
+            }
+            // The entry first.
+            names.sort()
+            let files: Vec<(str, str)> = []
+            if names.contains("main.emel") {
+                files.push(("main.emel", std.sys.Fs.read_text("$src/main.emel")?))
+            }
+            for name in names {
+                if name != "main.emel" {
+                    files.push((name.clone(), std.sys.Fs.read_text("$src/$name")?))
+                }
+            }
+            let m = match emela.core.tests.support.try_lower_with_opt(files, .All, emela.core.core_sources(), emela.core.bundled_files(), false) {
+                .Ok(m) => m
+                .Err(e) => {
+                    assert e == []
+                    emela.core.Module.new()
+                }
+            }
+            let roots: Vec<emela.core.FnId> = []
+            for i in 0..m.functions.len() {
+                roots.push(emela.core.FnId.from_index(i))
+            }
+            let (mono, _) = emela.core.monomorphize_from(m, roots)
+            if emela.core.verify_monomorphic(mono).is_err() {
+                continue
+            }
+            let lir = converted(mono)
+            emela.lir.convert_closures(mut lir)
+            let stats = emela.lir.opt.run_mid_with(mut lir, only_devirt(true))
+            check(lir)
+            total += stats.devirt
+        }
+        // no call of the examples was devirtualised
+        assert total > 0
+    }
+}
