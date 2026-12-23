@@ -119,7 +119,8 @@ implements the operations with the targets' semantics and stops at anything else
 that reaches the host, a failure, a suspension, a defect, a `with` that has a release, a builtin it
 does not implement, or the end of the fuel. A stopped expression stays as it was, so behaviour does
 not change; only running time, code size and compile time do. Calls of self-recursive functions are
-remembered by their arguments within one evaluation, until a cell is made.
+remembered by their arguments within one evaluation, until a cell is made. An `Array.set` writes in
+place when nothing else holds the array, as at run time, and a copy takes fuel by its length.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
 profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
@@ -154,9 +155,9 @@ using the matched value keeps it alive, and a field that is an array would then 
 turns an `Array.set` in place into a copy.
 
 The C backend writes an element of an array in place without a call when the array is held once, and
-marks a small helper that a loop calls `inline`. The mark is a hint: over the programs of
-`crates/emela-codegen-c/tests/programs` it changes the machine code by 0.3% with gcc 13 and by less
-than 0.01% with clang 21.
+marks a small helper that a loop calls `inline`. The mark is a hint. With it and `rebuild`, the
+machine code of the programs of `crates/emela-codegen-c/tests/programs` grew by 0.3% with gcc 13 and
+by less than 0.01% with clang 21.
 
 ## Terms
 
