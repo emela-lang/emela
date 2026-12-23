@@ -1,0 +1,119 @@
+namespace emela.driver.project_tests
+
+priv fn input(files: [str], path: str) -> Result<emela.driver.Input, emela.driver.Diagnostic> {
+    let pairs: Vec<(str, str)> = []
+    for f in files {
+        pairs.push((f.clone(), ""))
+    }
+    let fs = emela.driver.MemoryFiles.new(pairs)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        try emela.driver.Input.resolve(path)
+    }
+}
+
+priv fn project(root: str, entry: Option<str>, base: str) -> Result<emela.driver.Input, emela.driver.Diagnostic> {
+    .Ok(emela.driver.Input {
+        root: root.clone()
+        entry: entry.clone()
+        library_only: false
+        base: base.clone()
+        single_file: false
+        dependencies: emela.driver.Dependencies.default()
+        tests: .None
+        experimental: []
+    })
+}
+
+/// The message of the error (the Rust `unwrap_err().message`); a resolved input fails the test.
+priv fn message(result: Result<emela.driver.Input, emela.driver.Diagnostic>) -> str {
+    match result {
+        .Err(d) => d.message.clone()
+        .Ok(i) => "unexpectedly resolved: $i"
+    }
+}
+
+test "project_from_directory" {
+    let files = ["/app/Pome.toml", "/app/src/main.emel", "/app/src/http/client.emel"]
+    let expected = project("/app/src", .Some("/app/src/main.emel"), "/app")
+    assert input(files, "/app") == expected
+    // Same for a relative path and one with `./` (in-memory files are rooted at `/`).
+    assert input(files, "./app/") == expected
+    // A directory inside the project walks up to the same project.
+    assert input(files, "/app/src/http") == expected
+    // Without an entry it is still a project (check does not require an entry).
+    assert input(["/lib/Pome.toml", "/lib/src/util.emel"], "/lib") == project("/lib/src", .None, "/lib")
+}
+
+test "directory_without_pome_toml" {
+    assert message(input(["/app/src/main.emel"], "/app")) == "no Pome.toml found in `/app` or its parent directories"
+}
+
+test "project_from_file" {
+    let files = ["/app/Pome.toml", "/app/src/main.emel", "/app/src/http/client.emel", "/app/scripts/x.emel"]
+    assert input(files, "/app/src/http/client.emel") == project("/app/src", .Some("/app/src/http/client.emel"), "/app")
+    assert message(input(files, "/app/scripts/x.emel")) == "file `/app/scripts/x.emel` is outside the source root `src`"
+}
+
+test "directory_outside_source_root" {
+    let files = ["/app/Pome.toml", "/app/src/main.emel", "/app/scripts/x.emel"]
+    assert message(input(files, "/app/scripts")) == "directory `/app/scripts` is outside the source root `src`"
+    let code: Option<str> = match input(files, "/app/scripts") {
+        .Err(d) => d.code.clone()
+        .Ok(_) => .None
+    }
+    assert code == .Some(emela.driver.code.OUTSIDE_SOURCE_ROOT)
+    // The project directory and directories under the source root still mean the whole project.
+    let expected = project("/app/src", .Some("/app/src/main.emel"), "/app")
+    assert input(files, "/app") == expected
+    assert input(files, "/app/src") == expected
+}
+
+test "nearest_pome_toml_wins" {
+    // For nested projects, the inner one wins.
+    let files = ["/outer/Pome.toml", "/outer/src/inner/Pome.toml", "/outer/src/inner/src/main.emel"]
+    assert input(files, "/outer/src/inner/src/main.emel") == project("/outer/src/inner/src", .Some("/outer/src/inner/src/main.emel"), "/outer/src/inner")
+}
+
+test "single_file" {
+    let files = ["/home/src/proj/main.emel", "/home/src/proj/util.emel"]
+    // An ancestor named `src` without Pome.toml still means a single file.
+    let expected: Result<emela.driver.Input, emela.driver.Diagnostic> = .Ok(emela.driver.Input {
+        root: "/home/src/proj"
+        entry: .Some("/home/src/proj/main.emel")
+        library_only: false
+        base: "/home/src/proj"
+        single_file: true
+        dependencies: emela.driver.Dependencies.default()
+        tests: .None
+        experimental: []
+    })
+    assert input(files, "/home/src/proj/main.emel") == expected
+    assert message(input(files, "/home/missing.emel")) == "`/home/missing.emel` not found"
+}
+
+/// The Rust `target`: the target, or the code and message of the error.
+priv fn target(text: str) -> Result<Option<emela.driver.Target>, str> {
+    try {
+        .Ok(emela.driver.target_in(text, "Pome.toml")?)
+    } catch {
+        emela.driver.Diagnostic { code, message, .. } => .Err("${project_debug_code(code)} $message")
+    }
+}
+
+/// `{:?}` of an `Option<&str>` code.
+priv fn project_debug_code(code: Option<str>) -> str {
+    match code {
+        .Some(c) => "Some(\"$c\")"
+        .None => "None"
+    }
+}
+
+test "reads_build_target" {
+    assert target("") == .Ok(.None)
+    assert target("[pome]\nname = \"x\"\n") == .Ok(.None)
+    assert target("[build]\ntarget = \"native\"\n") == .Ok(.Some(.Native))
+    // `[target.native]`: `c` is an unknown target since 0.29.
+    assert target("[build]\ntarget = \"c\"\n") == .Err("Some(\"E2302\") unknown target `c` in `[build].target`")
+    assert target("[build]\ntarget = \"js\"\n") == .Ok(.Some(.Js))
+    assert target("[build]\ntarget = \"node\"\n") == .Err("Some(\"E2302\") unknown target `node` in `[build].target`")
+}
