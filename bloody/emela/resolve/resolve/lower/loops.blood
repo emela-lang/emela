@@ -49,13 +49,13 @@ pub fn Lower.loop_expr(mut lw: Lower, t: cst.Tree, lp: emela.syntax.ast.LoopExpr
         name_range = token.text_range(t)
     }
     let local = lw.alloc_local(name, .Loop, name_range)
-    lw.push_scope()
+    let name_scope = lw.push_scope()
     if !name.is_empty() {
         let binder = Binder.new()
         binder.names.push((name.clone(), local))
         lw.bind_all(binder)
     }
-    lw.push_scope()
+    let scope = lw.push_scope()
     let binder = Binder.new()
     let fn_params: Vec<emela.resolve.hir.Param> = []
     for (pname, prange) in params {
@@ -63,14 +63,14 @@ pub fn Lower.loop_expr(mut lw: Lower, t: cst.Tree, lp: emela.syntax.ast.LoopExpr
     }
     lw.bind_all(binder)
     let sig = lw.signature(t, node, [], fn_params, false)
-    let saved = lw.enter_region()
+    let entered = lw.enter_region()
     let body = match lp.body(t) {
         .Some(b) => lw.block(t, b)
         .None => lw.alloc_expr(.Missing, range)
     }
-    lw.r#region = saved
-    lw.pop_scope()
-    lw.pop_scope()
+    lw.leave_region(move entered)
+    lw.pop_scope(move scope)
+    lw.pop_scope(move name_scope)
     if !name.is_empty() {
         lw.check_loop_uses(local, name, body)
     }

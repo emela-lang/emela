@@ -242,9 +242,9 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
             .Rejoin { expr, error }
         }
         .BlockExpr => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             let block = lw.block_body(t, node)
-            lw.pop_scope()
+            lw.pop_scope(move scope)
             .Block(block)
         }
         .IfExpr => {
@@ -284,7 +284,7 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
             }
             // A bound name (`src = Files.Open(path)`, `[effect.with]`) is in scope in the
             // body only; the arguments of the items are evaluated outside the `with`.
-            lw.push_scope()
+            let scope = lw.push_scope()
             let binder = Binder.new()
             let handlers: Vec<emela.resolve.hir.WithItem> = []
             for (item, bind) in move items {
@@ -295,26 +295,26 @@ pub fn Lower.expr(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode) -> 
                 handlers.push(it)
             }
             lw.bind_all(binder)
-            let saved = lw.enter_region()
+            let entered = lw.enter_region()
             let body = lw.child_expr(t, node, 0)
-            lw.r#region = saved
-            lw.pop_scope()
+            lw.leave_region(move entered)
+            lw.pop_scope(move scope)
             .With { handlers, body }
         }
         .LoopExpr => {
             return lw.loop_expr(t, emela.syntax.ast.LoopExpr { syntax: node })
         }
         .LambdaExpr => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             let list: Option<emela.syntax.ast.ParamList> = match child_of(t, node, .ParamList) {
                 .Some(l) => .Some(emela.syntax.ast.ParamList { syntax: l })
                 .None => .None
             }
             let pp = lw.pattern_params(t, list, .LambdaParam)
-            let saved = lw.enter_region()
+            let entered = lw.enter_region()
             let body = lw.child_expr(t, node, 0)
-            lw.r#region = saved
-            lw.pop_scope()
+            lw.leave_region(move entered)
+            lw.pop_scope(move scope)
             // `|p| body` is `|t| { p = t; body }` (`[fn.decl]`). A body that is not a block
             // (`|(a, b)| a + b`) is put in one, spanning the body.
             if !pp.lets.is_empty() {
@@ -399,10 +399,16 @@ priv fn Lower.alias_use(mut lw: Lower, local: emela.resolve.hir.LocalId, range: 
     .Some(id)
 }
 
-/// Starts a new region (`Lower.region`) and returns the one to go back to.
-pub fn Lower.enter_region(mut lw: Lower) -> u32 {
+/// Starts a new region (`Lower.region`).
+pub fn Lower.enter_region(mut lw: Lower) -> Region {
     lw.regions += 1
-    std.mem.replace(mut lw.r#region, lw.regions)
+    Region { outer: std.mem.replace(mut lw.r#region, lw.regions) }
+}
+
+/// Goes back to the region that `entered` was entered from.
+pub fn Lower.leave_region(mut lw: Lower, move entered: Region) {
+    let Region { outer } = entered
+    lw.r#region = outer
 }
 
 /// A reference to `local`: if it is bound to `use E`, whether it is still only a receiver in
@@ -524,16 +530,16 @@ priv fn Lower.local_fn(mut lw: Lower, t: cst.Tree, f: emela.syntax.ast.LocalFn) 
             }
         }
     }
-    lw.push_scope()
+    let scope = lw.push_scope()
     let params = lw.params(t, f.param_list(t), .Param)
     let sig = lw.signature(t, node, [], params, false)
-    let saved = lw.enter_region()
+    let entered = lw.enter_region()
     let body = match f.body(t) {
         .Some(b) => lw.block(t, b)
         .None => lw.alloc_expr(.Missing, node.text_range(t))
     }
-    lw.r#region = saved
-    lw.pop_scope()
+    lw.leave_region(move entered)
+    lw.pop_scope(move scope)
     lw.ignored_type_params.truncate(ignored)
     .LocalFn(emela.resolve.hir.LocalFn { local, sig, body, span: lw.span(node.text_range(t)) })
 }
@@ -549,7 +555,7 @@ priv fn Lower.arms(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, es
         if arm.kind(t) != .MatchArm {
             continue
         }
-        lw.push_scope()
+        let scope = lw.push_scope()
         let binder = Binder.new()
         let pat_node: Option<emela.syntax.SyntaxNode> = .None
         for c in arm.children(t) {
@@ -577,7 +583,7 @@ priv fn Lower.arms(mut lw: Lower, t: cst.Tree, node: emela.syntax.SyntaxNode, es
             .None => .None
         }
         let body = lw.child_expr(t, arm, 0)
-        lw.pop_scope()
+        lw.pop_scope(move scope)
         out.push(emela.resolve.hir.Arm { pat, guard, body })
     }
     out

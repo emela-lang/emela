@@ -70,8 +70,11 @@ pub fn Binder.new() -> Binder {
 pub struct Lower {
     pub r: Resolver
     module: emela.resolve.ModuleId
-    /// Innermost last. Rebinding overwrites the name in the same scope.
-    locals: Vec<fxmap.FxMap<str, emela.resolve.hir.LocalId>> = []
+    /// Innermost last. Rebinding overwrites the name in the same scope. The first is the item's
+    /// own scope, which is never closed: names bound outside any other scope go there (the Rust
+    /// `bind_all` opens it when no scope is open).
+    locals: Vec<fxmap.FxMap<str, emela.resolve.hir.LocalId>> = [fxmap.FxMap.new()]
+    /// Innermost last ([[emela.resolve.resolver.TypeParamScope]]).
     type_params: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>> = []
     /// Whether `Self` may be written (inside traits and impls).
     self_type: bool = false
@@ -157,7 +160,7 @@ pub fn Lower.lower_item(mut lw: Lower, t: cst.Tree, pending: Pending) {
         .Effect(e) => lw.effect_item(t, pending.def, pending.children, e)
         .Handler(h) => lw.handler_item(t, pending.def, pending.ctor, h)
         .Layer(l) => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             let params = lw.params(t, l.param_list(t), .Param)
             let members: Vec<emela.resolve.hir.LayerMember> = []
             for s in l.members(t) {
@@ -172,7 +175,7 @@ pub fn Lower.lower_item(mut lw: Lower, t: cst.Tree, pending: Pending) {
                 }
                 members.push(emela.resolve.hir.LayerMember { res, span: sup.span, cap: sup.cap, args: sup.args, ty_args: sup.ty_args })
             }
-            lw.pop_scope()
+            lw.pop_scope(move scope)
             .Layer(emela.resolve.hir.LayerItem { params, members })
         }
         .Trait(tr) => lw.trait_item(t, pending.children, tr)
@@ -242,19 +245,47 @@ pub fn Lower.alloc_local(mut lw: Lower, name: str, kind: emela.resolve.hir.Local
     lw.r.program.locals.alloc(emela.resolve.hir.LocalData { name: name.clone(), kind, span })
 }
 
-pub fn Lower.push_scope(mut lw: Lower) {
-    lw.locals.push(fxmap.FxMap.new())
+/// A local scope opened by [[emela.resolve.resolver.Lower.push_scope]]. It is linear: every
+/// path that opens a scope closes it with [[emela.resolve.resolver.Lower.pop_scope]].
+pub linear struct LocalScope {
+    /// The number of open scopes, this one included.
+    priv depth: u64
 }
 
-pub fn Lower.pop_scope(mut lw: Lower) {
-    lw.locals.truncate(lw.locals.len() - 1)
+/// A type parameter scope opened by [[emela.resolve.resolver.Lower.push_type_params]] and
+/// filled by [[emela.resolve.resolver.Lower.type_params]]. It is linear: every path that opens
+/// one closes it with [[emela.resolve.resolver.Lower.pop_type_params]].
+pub linear struct TypeParamScope {
+    /// The number of open type parameter scopes, this one included.
+    priv depth: u64
+}
+
+/// A region entered by [[emela.resolve.resolver.Lower.enter_region]]. It is linear: every path
+/// that enters a region goes back to the outer one with
+/// [[emela.resolve.resolver.Lower.leave_region]].
+pub linear struct Region {
+    priv outer: u32
+}
+
+/// The depth of the scope left when the innermost of `open` scopes, the one at `depth`, is
+/// closed.
+priv fn close_innermost(depth: u64, open: u64) -> u64 requires depth == open {
+    depth - 1
+}
+
+pub fn Lower.push_scope(mut lw: Lower) -> LocalScope {
+    lw.locals.push(fxmap.FxMap.new())
+    LocalScope { depth: lw.locals.len() }
+}
+
+/// Closes `scope`, which is the innermost open one.
+pub fn Lower.pop_scope(mut lw: Lower, move scope: LocalScope) {
+    let LocalScope { depth } = scope
+    lw.locals.truncate(close_innermost(depth, lw.locals.len()))
 }
 
 /// The newer of two same-named bindings is the visible one (spec 6.3).
 pub fn Lower.bind_all(mut lw: Lower, move binder: Binder) {
-    if lw.locals.is_empty() {
-        lw.push_scope()
-    }
     let top = lw.locals.len() - 1
     for (name, local) in move binder.names {
         let _ = lw.locals[top].insert(name, local)
@@ -296,8 +327,20 @@ pub fn Lower.lookup_type_param(lw: Lower, name: str) -> Option<emela.resolve.hir
     .None
 }
 
-/// `[A: Ord, Item]`. Pushes a type parameter scope; the caller pops it with
-/// `pop_type_params`. Parameters are not told apart by kind (a type, an error set or an
+/// Opens a type parameter scope for [[emela.resolve.resolver.Lower.type_params]] to fill.
+pub fn Lower.push_type_params(mut lw: Lower) -> TypeParamScope {
+    lw.type_params.push(fxmap.FxMap.new())
+    TypeParamScope { depth: lw.type_params.len() }
+}
+
+/// Closes `scope`, which is the innermost open type parameter scope.
+pub fn Lower.pop_type_params(mut lw: Lower, move scope: TypeParamScope) {
+    let TypeParamScope { depth } = scope
+    lw.type_params.truncate(close_innermost(depth, lw.type_params.len()))
+}
+
+/// `[A: Ord, Item]`, put in the innermost type parameter scope, which the caller opens with
+/// [[emela.resolve.resolver.Lower.push_type_params]]. Parameters are not told apart by kind (a type, an error set or an
 /// effect set): type inference infers the kind from their uses (`[type.fn]`).
 pub fn Lower.type_params(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.DefId, list: Option<emela.syntax.SyntaxNode>) -> Vec<emela.resolve.hir.TypeParam> {
     lw.type_params_in(t, owner, list, false).0
@@ -308,7 +351,6 @@ pub fn Lower.type_params(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.De
 /// so neither E2103 nor W2101 is reported; the second value tells whether the head is
 /// malformed. A repeated name still gets a type parameter, so the head keeps its arity.
 pub fn Lower.type_params_in(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir.DefId, type_param_list: Option<emela.syntax.SyntaxNode>, impl_head: bool) -> (Vec<emela.resolve.hir.TypeParam>, bool) {
-    lw.type_params.push(fxmap.FxMap.new())
     let .Some(list) = type_param_list else {
         return ([], false)
     }
@@ -368,21 +410,18 @@ pub fn Lower.type_params_in(mut lw: Lower, t: cst.Tree, owner: emela.resolve.hir
     (out, malformed)
 }
 
-pub fn Lower.pop_type_params(mut lw: Lower) {
-    lw.type_params.truncate(lw.type_params.len() - 1)
-}
-
 priv fn Lower.fn_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, f: emela.syntax.ast.FnDecl) -> emela.resolve.hir.FnItem {
+    let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, f.type_params(t))
-    lw.push_scope()
+    let scope = lw.push_scope()
     let params = lw.params(t, f.param_list(t), .Param)
     let sig = lw.signature(t, f.syntax, type_params, params, f.is_suspend(t))
     let body: Option<emela.resolve.hir.ExprId> = match f.body(t) {
         .Some(b) => .Some(lw.block(t, b))
         .None => .None
     }
-    lw.pop_scope()
-    lw.pop_type_params()
+    lw.pop_scope(move scope)
+    lw.pop_type_params(move type_scope)
     let entries: Vec<emela.resolve.hir.EntryAttr> = []
     for a in f.annotations(t) {
         if a.name(t) is .Some(n) && n.text(t) == "entry" {
@@ -622,6 +661,7 @@ priv fn Lower.derives(mut lw: Lower, t: cst.Tree, derive: Option<emela.syntax.as
 }
 
 priv fn Lower.type_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, ty: emela.syntax.ast.TypeDecl) -> emela.resolve.hir.Item {
+    let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, emela.syntax.ast.child_of_kind(ty.syntax, t, .TypeParamList))
     let fields: emela.resolve.hir.Fields = match lw.named_fields(t, ty.field_list(t)) {
         .Some(f) => .Named(f)
@@ -629,7 +669,7 @@ priv fn Lower.type_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
     }
     let bound = lw.bound(t, ty.syntax)
     let derives = lw.derives(t, ty.derive(t))
-    lw.pop_type_params()
+    lw.pop_type_params(move type_scope)
     if ctor is .Some(c) {
         lw.r.program.items.insert(c, .Ctor(emela.resolve.hir.CtorItem { owner: def, fields: fields.clone() }))
     }
@@ -645,6 +685,7 @@ priv fn Lower.type_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
 }
 
 priv fn Lower.enum_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, variants: Vec<emela.resolve.hir.DefId>, e: emela.syntax.ast.EnumDecl) -> emela.resolve.hir.Item {
+    let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, emela.syntax.ast.child_of_kind(e.syntax, t, .TypeParamList))
     let bound = lw.bound(t, e.syntax)
     // Variants with unreadable names were skipped during collection, so match up only the
@@ -681,7 +722,7 @@ priv fn Lower.enum_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
         lw.r.program.items.insert(variant, .Ctor(emela.resolve.hir.CtorItem { owner: def, fields }))
     }
     let derives = lw.derives(t, e.derive(t))
-    lw.pop_type_params()
+    lw.pop_type_params(move type_scope)
     .Enum(emela.resolve.hir.EnumItem { type_params, variants: variants.clone(), derives, bound, tags })
 }
 
@@ -700,6 +741,7 @@ priv fn Lower.bound(mut lw: Lower, t: cst.Tree, decl: emela.syntax.SyntaxNode) -
 
 priv fn Lower.effect_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, children: Vec<emela.resolve.hir.DefId>, e: emela.syntax.ast.EffectDecl) -> emela.resolve.hir.Item {
     // An effect's type parameters (spec 8.1) are usable in its operation signatures.
+    let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, e.type_params(t))
     let members: Vec<emela.resolve.hir.DefId> = []
     let ops: Vec<emela.resolve.hir.DefId> = []
@@ -719,10 +761,10 @@ priv fn Lower.effect_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.Def
         let .Some(mdef) = find_by_name_and_range(lw.r, members, name.text(t), name.text_range(t)) else {
             continue
         }
-        lw.push_scope()
+        let scope = lw.push_scope()
         let params = lw.params(t, m.param_list(t), .Param)
         let sig = lw.signature(t, m.syntax, [], params, m.is_suspend(t))
-        lw.pop_scope()
+        lw.pop_scope(move scope)
         let effects = lw.handler_effects(t, m.effects(t))
         lw.r.program.items.insert(mdef, .Member(emela.resolve.hir.MemberItem { sig, effects }))
     }
@@ -736,15 +778,16 @@ priv fn Lower.effect_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.Def
         }
         // An operation's own type parameters (`fork[A]`, spec 8.1, 11.2). Only built-in
         // effects may have them; type inference reports E1213 otherwise.
+        let op_type_scope = lw.push_type_params()
         let op_params = lw.type_params(t, odef, op.type_params(t))
-        lw.push_scope()
+        let scope = lw.push_scope()
         let params = lw.params(t, op.param_list(t), .Param)
         let sig = lw.signature(t, op.syntax, op_params, params, op.is_suspend(t))
-        lw.pop_type_params()
-        lw.pop_scope()
+        lw.pop_type_params(move op_type_scope)
+        lw.pop_scope(move scope)
         lw.r.program.items.insert(odef, .Op(emela.resolve.hir.OpItem { sig }))
     }
-    lw.pop_type_params()
+    lw.pop_type_params(move type_scope)
     let label: Option<emela.resolve.hir.LabelOf> = match e.label(t) {
         .Some(l) => {
             let base: emela.resolve.hir.Res = match l.base(t) {
@@ -822,9 +865,10 @@ priv fn Lower.inner_handlers(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.
 /// effects after `:`, init, release, the operation bodies and the inner handlers. Those of an
 /// inner handler are kept so that their names resolve; type inference reports them (E1213).
 priv fn Lower.handler_body(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId, ctor: Option<emela.resolve.hir.DefId>, h: emela.syntax.ast.HandlerDecl) -> emela.resolve.hir.Item {
+    let type_scope = lw.push_type_params()
     let type_params = lw.type_params(t, def, h.type_param_list(t))
     let item = lw.handler_body_in(t, def, ctor, h, type_params)
-    lw.pop_type_params()
+    lw.pop_type_params(move type_scope)
     item
 }
 
@@ -848,7 +892,7 @@ priv fn Lower.handler_body_in(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir
     let init: Option<emela.resolve.hir.ExprId> = .None
     match (h.init(t), h.init_params(t)) {
         (.Some(b), params) => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             init_params = lw.params(t, params, .Param)
             let init_of: Option<InitOf> = match ctor {
                 .Some(c) => {
@@ -867,13 +911,13 @@ priv fn Lower.handler_body_in(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir
             let outer = std.mem.replace(mut lw.init_of, init_of)
             let body = lw.block(t, b)
             lw.init_of = outer
-            lw.pop_scope()
+            lw.pop_scope(move scope)
             init = .Some(body)
         }
         (.None, .Some(params)) => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             init_params = lw.params(t, .Some(params), .Param)
-            lw.pop_scope()
+            lw.pop_scope(move scope)
         }
         (.None, .None) => {
             // The fields of a built-in handler are the parameters of its init, which the
@@ -889,10 +933,10 @@ priv fn Lower.handler_body_in(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir
     }
     let release: Option<(emela.resolve.hir.LocalId, emela.resolve.hir.ExprId)> = match h.release(t) {
         .Some(b) => {
-            lw.push_scope()
+            let scope = lw.push_scope()
             let local = lw.implicit_self(def)
             let body = lw.block(t, b)
-            lw.pop_scope()
+            lw.pop_scope(move scope)
             .Some((local, body))
         }
         .None => .None
@@ -907,16 +951,16 @@ priv fn Lower.handler_body_in(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir
         // `@intrinsic` is for top-level fns only. The parser does not allow annotations
         // inside bodies today, but check anyway.
         lw.r.check_intrinsic(lw.module, t, f.syntax, false)
-        lw.push_scope()
+        let self_scope = lw.push_scope()
         let self_local = lw.implicit_self(def)
-        lw.push_scope()
+        let scope = lw.push_scope()
         let pp = lw.pattern_params(t, f.param_list(t), .Param)
         let body: Option<emela.resolve.hir.ExprId> = match f.body(t) {
             .Some(b) => .Some(lw.fn_body(t, b, move pp.lets))
             .None => .None
         }
-        lw.pop_scope()
-        lw.pop_scope()
+        lw.pop_scope(move scope)
+        lw.pop_scope(move self_scope)
         ops.push(emela.resolve.hir.HandlerOp {
             name: emela.resolve.hir.Label { name, span: lw.span(range) }
             op
@@ -1068,6 +1112,7 @@ priv fn Lower.impl_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
         .None => .Err
     }
     // `impl Map[K: Eq, V: Eq]: Eq` declares `K` and `V` for the impl (spec 10.2).
+    let type_scope = lw.push_type_params()
     let (type_params, malformed) = lw.type_params_in(t, def, i.type_params(t), true)
     if malformed {
         if i.self_ty(t) is .Some(node) {
@@ -1109,13 +1154,13 @@ priv fn Lower.impl_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
         let trait_fn = lw.member_of(trait_ref, name, range)
         lw.r.check_intrinsic(lw.module, t, f.syntax, false)
         let fn_def = lw.r.alloc_def(lw.module, name, range, .ImplFn, .Some(def))
-        lw.push_scope()
+        let scope = lw.push_scope()
         let pp = lw.pattern_params(t, f.param_list(t), .Param)
         let body: Option<emela.resolve.hir.ExprId> = match f.body(t) {
             .Some(b) => .Some(lw.fn_body(t, b, move pp.lets))
             .None => .None
         }
-        lw.pop_scope()
+        lw.pop_scope(move scope)
         fns.push(emela.resolve.hir.ImplFn {
             def: fn_def
             name: emela.resolve.hir.Label { name, span: lw.span(range) }
@@ -1125,7 +1170,7 @@ priv fn Lower.impl_item(mut lw: Lower, t: cst.Tree, def: emela.resolve.hir.DefId
         })
     }
     lw.self_type = false
-    lw.pop_type_params()
+    lw.pop_type_params(move type_scope)
     .Impl(emela.resolve.hir.ImplItem { trait_ref, type_params, self_ty, malformed_head: malformed, fns })
 }
 
