@@ -28,7 +28,8 @@ pub fn lex(src: str) -> Lexed {
     }
     let pos: u64 = 0
     while pos < src.len() {
-        let mode = lexer.modes.get_cloned(lexer.modes.len() - 1) ?? .Code
+        // Only the loop below pops the bottom `Code`, so there is always a top here.
+        let mode = lexer.modes[lexer.modes.len() - 1]
         pos = match mode {
             .Str(open) => emela.syntax.lexer.string_step(mut lexer, pos, open)
             .MultiStr(_) => emela.syntax.lexer.multi_string_step(mut lexer, pos)
@@ -66,7 +67,10 @@ pub fn sort_diagnostics(mut ds: Vec<Diagnostic>) {
 
 namespace emela.syntax.lexer
 
-/// The bottom is always `Code`; a mode is pushed on entering each string and interpolation.
+/// The bottom of `Lexer.modes` is always `Code`; a mode is pushed on entering each string and
+/// interpolation and popped on leaving it. The steps state this with `requires`: `code_step` runs
+/// on top of `Code` or `Interp`, and the string steps on top of the string they read, above the
+/// bottom.
 @derive(Copy, Eq)
 pub enum Mode {
     Code
@@ -90,7 +94,7 @@ pub struct Lexer {
 
 /// Reads one token in code (outside strings or inside an interpolation) and returns the next
 /// position.
-pub fn code_step(mut lx: Lexer, pos: u64) -> u64 {
+pub fn code_step(mut lx: Lexer, pos: u64) -> u64 requires lx.modes.len() > 0 {
     let (raw, end) = next_raw(lx.src, pos)
     let text: str = lx.src[pos..end]
     let (kind, err) = classify(raw, text)
@@ -131,7 +135,7 @@ pub fn code_step(mut lx: Lexer, pos: u64) -> u64 {
     end
 }
 
-pub fn multi_string_step(mut lx: Lexer, pos: u64) -> u64 {
+pub fn multi_string_step(mut lx: Lexer, pos: u64) -> u64 requires lx.modes.len() > 1 {
     // A `"""` at the start of a line closes the string. The leading whitespace is part of the
     // token, and its width is the indentation.
     if pos > 0 && lx.src.byte(pos - 1) == '\n' {
@@ -170,7 +174,7 @@ pub fn multi_string_step(mut lx: Lexer, pos: u64) -> u64 {
 
 /// Reports lines indented less than `indent`, the closing line's indentation, if known.
 /// Whitespace-only lines are not counted.
-pub fn close_multi_string(mut lx: Lexer, close: u64, indent: Option<str>) {
+pub fn close_multi_string(mut lx: Lexer, close: u64, indent: Option<str>) requires lx.modes.len() > 1 {
     lx.modes.truncate(lx.modes.len() - 1)
     let lines: Vec<u64> = []
     let n = lx.multi_lines.len()
@@ -199,7 +203,7 @@ pub fn close_multi_string(mut lx: Lexer, close: u64, indent: Option<str>) {
     }
 }
 
-pub fn string_step(mut lx: Lexer, pos: u64, open: u64) -> u64 {
+pub fn string_step(mut lx: Lexer, pos: u64, open: u64) -> u64 requires lx.modes.len() > 1 {
     let c = lx.src.byte(pos)
     if c == '"' {
         token(mut lx, .StringQuote, pos, pos + 1)
