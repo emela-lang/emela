@@ -715,153 +715,72 @@ pub fn doctor_render_text(report: DoctorReport, version: str, color: bool) -> st
     out
 }
 
-/// A JSON value with its object keys in the order they are written (serde_json's
-/// `preserve_order`), for [[emela.driver.doctor_render_json]].
-pub enum DoctorJson {
-    Null
-    Bool(bool)
-    Number(u64)
-    String(str)
-    Array(Vec<DoctorJson>)
-    Object(Vec<(str, DoctorJson)>)
+/// The JSON of one program (`[cmd.doctor]`). The keys are the field names, in this order.
+@derive(std.Json)
+priv struct DoctorProgramJson {
+    name: str
+    status: str
+    executable: str
+    version: Option<str>
+    message: Option<str>
+    help: Option<str>
 }
 
-priv fn doctor_json_opt(s: Option<str>) -> DoctorJson {
-    match s {
-        .Some(v) => .String(v.clone())
-        .None => .Null
+@derive(std.Json)
+priv struct DoctorTargetJson {
+    target: str
+    required: bool
+    programs: Vec<DoctorProgramJson>
+}
+
+/// `proxy`, `sumdb` and `private` are `null` when the Pome settings cannot be read.
+@derive(std.Json)
+priv struct DoctorPomeJson {
+    proxy: Option<Vec<str>>
+    sumdb: Option<str>
+    private: Option<u64>
+    git: DoctorProgramJson
+}
+
+@derive(std.Json)
+priv struct DoctorReportJson {
+    emela: str
+    targets: Vec<DoctorTargetJson>
+    pome: DoctorPomeJson
+}
+
+priv fn doctor_program_json(p: ProgramCheck) -> DoctorProgramJson {
+    DoctorProgramJson {
+        name: p.name.clone()
+        status: p.status.label()
+        executable: p.executable.clone()
+        version: p.version.clone()
+        message: p.message.clone()
+        help: p.help.clone()
     }
 }
 
-priv fn doctor_program_json(p: ProgramCheck) -> DoctorJson {
-    .Object([
-        ("name", DoctorJson.String(p.name.clone())),
-        ("status", DoctorJson.String(p.status.label())),
-        ("executable", DoctorJson.String(p.executable.clone())),
-        ("version", doctor_json_opt(p.version)),
-        ("message", doctor_json_opt(p.message)),
-        ("help", doctor_json_opt(p.help)),
-    ])
-}
-
 /// The report as one JSON object, for tools (`[cmd.doctor]`), written as serde_json's
-/// `to_string_pretty` writes it.
+/// `to_string_pretty` writes it (with `preserve_order`): the derived [[std.Json]] keeps the order
+/// of the fields, and [[std.json.encode_pretty]] indents by two spaces, writes `": "` after a key,
+/// `[]` for an empty array and `null` for `.None`, and escapes a string as serde_json does.
 ///
 /// When the Pome settings cannot be read, `proxy`, `sumdb` and `private` are `null`: the
 /// specification shows no key for the error yet.
 pub fn doctor_render_json(report: DoctorReport, version: str) -> str {
-    let targets: Vec<DoctorJson> = []
+    let targets: Vec<DoctorTargetJson> = []
     for t in report.targets {
-        let programs: Vec<DoctorJson> = []
+        let programs: Vec<DoctorProgramJson> = []
         for p in t.programs {
             programs.push(doctor_program_json(p))
         }
-        targets.push(.Object([
-            ("target", DoctorJson.String(t.target.name())),
-            ("required", DoctorJson.Bool(t.required)),
-            ("programs", DoctorJson.Array(programs)),
-        ]))
+        targets.push(DoctorTargetJson { target: t.target.name(), required: t.required, programs })
     }
-    let proxy: DoctorJson = .Null
-    let sumdb: DoctorJson = .Null
-    let private: DoctorJson = .Null
+    let pome = DoctorPomeJson { proxy: .None, sumdb: .None, private: .None, git: doctor_program_json(report.pome.git) }
     if report.pome.settings is .Ok(s) {
-        let items: Vec<DoctorJson> = []
-        for url in s.proxy {
-            items.push(.String(url.clone()))
-        }
-        proxy = .Array(items)
-        sumdb = doctor_json_opt(s.sumdb)
-        private = .Number(s.private)
+        pome.proxy = .Some(s.proxy.clone())
+        pome.sumdb = s.sumdb.clone()
+        pome.private = .Some(s.private)
     }
-    let value: DoctorJson = .Object([
-        ("emela", DoctorJson.String(version.clone())),
-        ("targets", DoctorJson.Array(targets)),
-        ("pome", DoctorJson.Object([
-            ("proxy", proxy),
-            ("sumdb", sumdb),
-            ("private", private),
-            ("git", doctor_program_json(report.pome.git)),
-        ])),
-    ])
-    let out: str = ""
-    doctor_write_json(mut out, value, 0)
-    out
-}
-
-/// serde_json's pretty printer: two spaces per level, `": "` after a key, and `[]` or `{}` for
-/// an empty array or object.
-priv fn doctor_write_json(mut out: str, v: DoctorJson, depth: u64) {
-    match v {
-        .Null => out.push("null")
-        .Bool(b) => out.push(if b { "true" } else { "false" })
-        .Number(n) => out.push("$n")
-        .String(s) => doctor_write_json_str(mut out, s)
-        .Array(items) => {
-            if items.is_empty() {
-                out.push("[]")
-                return
-            }
-            out.push("[")
-            for i in 0..items.len() {
-                out.push(if i == 0 { "\n" } else { ",\n" })
-                doctor_json_indent(mut out, depth + 1)
-                doctor_write_json(mut out, items[i], depth + 1)
-            }
-            out.push("\n")
-            doctor_json_indent(mut out, depth)
-            out.push("]")
-        }
-        .Object(entries) => {
-            if entries.is_empty() {
-                out.push("{}")
-                return
-            }
-            out.push("{")
-            for i in 0..entries.len() {
-                out.push(if i == 0 { "\n" } else { ",\n" })
-                doctor_json_indent(mut out, depth + 1)
-                doctor_write_json_str(mut out, entries[i].0)
-                out.push(": ")
-                doctor_write_json(mut out, entries[i].1, depth + 1)
-            }
-            out.push("\n")
-            doctor_json_indent(mut out, depth)
-            out.push("}")
-        }
-    }
-}
-
-priv fn doctor_json_indent(mut out: str, depth: u64) {
-    for _ in 0..depth {
-        out.push("  ")
-    }
-}
-
-/// A JSON string as serde_json writes it: `"` and `\` escaped, `\b \t \n \f \r` by name, other
-/// control characters as `\u00xx` (lowercase hex), and everything else as it is.
-priv fn doctor_write_json_str(mut out: str, s: str) {
-    let hex = "0123456789abcdef"
-    out.push("\"")
-    let start: u64 = 0
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        let escape: str = match b {
-            '"' => "\\\""
-            '\\' => "\\\\"
-            8 => "\\b"
-            '\t' => "\\t"
-            '\n' => "\\n"
-            12 => "\\f"
-            '\r' => "\\r"
-            _ => if b < 32 { "\\u00${hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${hex[(b & 15).to_u64()..(b & 15).to_u64() + 1]}" } else { "" }
-        }
-        if !escape.is_empty() {
-            out.push(s[start..i])
-            out.push(escape)
-            start = i + 1
-        }
-    }
-    out.push(s[start..])
-    out.push("\"")
+    std.json.encode_pretty(DoctorReportJson { emela: version.clone(), targets, pome })
 }
