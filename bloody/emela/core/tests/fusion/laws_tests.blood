@@ -1,0 +1,453 @@
+/// Tests for the implemented fusion laws (D1–D3, D5, D6), from
+/// `crates/emela-core/tests/fusion/laws.rs`.
+///
+/// Each case is one law with the two sides of its equation written by hand: the left-hand side
+/// (the call or match the law matches) and, where the source language can write it, the right-hand
+/// side (the loop or test the law builds). The tests fix, for every implemented law,
+///
+/// - that the left-hand side is rewritten into the law's internal shape, and the law's counter
+///   counts it;
+/// - that the hand-written right-hand side is not the law's shape (the law has nothing to do on
+///   it), so the two programs differ only in what the law writes;
+/// - that the rewritten form is idempotent: a second [[emela.core.opt.fusion.run]] with the same
+///   law changes nothing;
+/// - that the rewritten form stays within the law's code-size budget: it is not larger than the
+///   hand-written right-hand side (the checked-match form for `array_get_match`, which has no
+///   source-level unchecked load, is bounded per site instead).
+///
+/// The two forms must also print the same: that is the mutation pairs of
+/// `crates/emela-driver/tests/programs/opt/` (`*_fused.emel` with `*_expanded.emel`) run by
+/// `crates/emela-driver/tests/opt_diff.rs` on native, WASM and JS. The pair that covers each law
+/// here is named in its case; a form added here without a pair is still checked for its output by
+/// the general `--no-opt` corpus, but the pair is what compares the two forms' output directly.
+///
+/// The Rust file `include_str!`s the driver's programs; here they are read from that directory.
+/// The Rust assertion messages are comments above the assertions they belong to.
+namespace emela.core.tests.fusion.laws
+
+/// A program of the driver's mutation pairs (`<name>.emel`).
+priv fn opt_program(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../crates/emela-driver/tests/programs/opt/$name.emel")?
+}
+
+/// `ARRAY_GET_MATCH_INPUT` (the driver's `option_expanded.emel`) with a second `Array.get` match in
+/// the same function, for the per-site budget of the law.
+priv const ARRAY_GET_MATCH_TWO_SITES: str = """
+    import Std.Array.{Array}
+
+    fn get_or(a: Array[Int], i: Int, d: Int) -> Int {
+      first = Array.get(a, i) match {
+        Some(x) -> x
+        None -> d
+      }
+      Array.get(a, i + 1) match {
+        Some(x) -> x + first
+        None -> d
+      }
+    }
+
+    fn main() {
+      dbg(get_or(Array.from_list([1, 2]), 0, -1))
+    }
+
+    """
+
+/// `List.map(List.range(lo, hi), f)`, the left-hand side of `range_map`.
+priv const RANGE_MAP_INPUT: str = """
+    fn doubled(n: Int) -> List[Int] {
+      List.map(List.range(0, n), |i| i * 2)
+    }
+
+    fn main() {
+      dbg(List.fold(doubled(3), 0, |a, b| a + b))
+    }
+
+    """
+
+/// The hand-written expansion of [[emela.core.tests.fusion.laws.RANGE_MAP_INPUT]]: the map as a
+/// self tail call that builds the list in reverse and reverses it once, as the law does.
+priv const RANGE_MAP_EXPANDED: str = """
+    fn doubled(n: Int) -> List[Int] {
+      go(0, n, [])
+    }
+
+    fn go(i: Int, n: Int, acc: List[Int]) -> List[Int] {
+      if i >= n { List.reverse(acc) } else { go(i + 1, n, [i * 2, ..acc]) }
+    }
+
+    fn main() {
+      dbg(List.fold(doubled(3), 0, |a, b| a + b))
+    }
+
+    """
+
+/// One law and the two sides of its equation, written by hand.
+priv struct Case {
+    /// The law under test.
+    id: emela.core.opt.fusion.law.LawId
+    /// The left-hand side, as a program the law matches.
+    input: str
+    /// The user function the law rewrites.
+    entry: str
+    /// Text the rewritten `entry` must contain: the internal form the law builds.
+    fused: Vec<str>
+    /// The right-hand side, as a program. `None` for `array_get_match`: the unchecked load it
+    /// builds has no source form, so its budget is the per-site bound below.
+    expansion: Option<str>
+}
+
+/// The cases, one per implemented law, in pipeline order (the Rust `CASES`). The driver's mutation
+/// pairs named are:
+///
+/// - `option_or`: `option_fused.emel` / `option_expanded.emel`; `option_expanded.emel` is also
+///   the left-hand side of `array_get_match`;
+/// - `range_fold`: `range_fused.emel` / `range_expanded.emel`;
+/// - `range_map_array`: `array_map_range_fused.emel` / `array_map_range_expanded.emel`;
+/// - `map_map`, `fold_map`, `filter_map`, `fold_filter`, `map_filter`, `array_map_map`,
+///   `array_fold_map`: `<law>_fused.emel` / `<law>_expanded.emel`.
+priv fn cases() -> Vec<Case> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    [
+        Case { id: .OptionOr, input: opt_program("option_fused")?, entry: "get_or", fused: ["@$$Array.get_or"], expansion: .Some(opt_program("option_expanded")?) },
+        Case { id: .ArrayGetMatch, input: opt_program("option_expanded")?, entry: "get_or", fused: ["@$$Array.load_unchecked", "@Std.Array.size"], expansion: .None },
+        Case { id: .MapMap, input: opt_program("map_map_fused")?, entry: "pipeline", fused: ["fn(", "twice("], expansion: .Some(opt_program("map_map_expanded")?) },
+        Case { id: .FoldFilter, input: opt_program("fold_filter_fused")?, entry: "total", fused: ["fn(", "even(", "add("], expansion: .Some(opt_program("fold_filter_expanded")?) },
+        Case { id: .FoldMap, input: opt_program("fold_map_fused")?, entry: "total", fused: ["fn(", "add("], expansion: .Some(opt_program("fold_map_expanded")?) },
+        Case { id: .MapFilter, input: opt_program("map_filter_fused")?, entry: "evens_after_inc", fused: ["fn(", "List.reverse"], expansion: .Some(opt_program("map_filter_expanded")?) },
+        Case { id: .FilterMap, input: opt_program("filter_map_fused")?, entry: "evens_plus_one", fused: ["fn(", "List.reverse", "even("], expansion: .Some(opt_program("filter_map_expanded")?) },
+        Case { id: .ArrayMapMap, input: opt_program("array_map_map_fused")?, entry: "pipeline", fused: ["fn(", "twice("], expansion: .Some(opt_program("array_map_map_expanded")?) },
+        Case { id: .ArrayFoldMap, input: opt_program("array_fold_map_fused")?, entry: "total", fused: ["fn(", "add("], expansion: .Some(opt_program("array_fold_map_expanded")?) },
+        Case { id: .RangeFold, input: opt_program("range_fused")?, entry: "sum_squares", fused: ["loop("], expansion: .Some(opt_program("range_expanded")?) },
+        Case { id: .RangeMapArray, input: opt_program("array_map_range_fused")?, entry: "squares", fused: ["@$$Array.map_range"], expansion: .Some(opt_program("array_map_range_expanded")?) },
+        Case { id: .RangeMap, input: RANGE_MAP_INPUT, entry: "doubled", fused: ["loop(", "List.reverse"], expansion: .Some(RANGE_MAP_EXPANDED) },
+    ]
+}
+
+/// The nodes one `array_get_match` site may add: the `let`s of `a` and `i`, the bounds test and
+/// the load. The checked form's cost is in the library call, so the fused form spells the test
+/// out; the budget is that this cost is the same at every site (see the budget test).
+priv const ARRAY_GET_MATCH_NODES_PER_SITE: u64 = 13
+
+/// The name of an IR function up to its first `$` (the Rust `split_once('$')`).
+priv fn base_name(name: str) -> str {
+    match (try name.find("$$")) {
+        .Ok(i) => name[0..i].clone()
+        .Err(_) => name.clone()
+    }
+}
+
+/// What lowering recorded about the bundled core functions, by IR function.
+///
+/// Lowering's own map is not part of `Lowered`, so the tests rebuild it from the names, as
+/// `tests/opt.rs` does.
+priv fn core_fns(m: emela.core.Module) -> emela.core.opt.CoreFns {
+    let out = emela.core.opt.CoreFns.new()
+    for i in 0..m.functions.len() {
+        let name = base_name(m.functions[i].name)
+        let kind: emela.core.opt.CoreFn = if name == "Option.or" {
+            .OptionOr
+        } else if name == "List.fold" {
+            .ListFold
+        } else if name == "List.map" {
+            .ListMap
+        } else if name == "List.filter" {
+            .ListFilter
+        } else if name == "List.range" {
+            .ListRange
+        } else if name == "List.reverse" {
+            .ListReverse
+        } else if name.starts_with("List.") {
+            .Collection
+        } else if name == "Std.Array.map" {
+            .ArrayMap
+        } else if name == "Std.Array.fold" {
+            .ArrayFold
+        } else {
+            continue
+        }
+        out.insert(emela.core.FnId.from_index(i), kind)
+    }
+    out
+}
+
+/// A module as lowering makes it (the passes off) and the core functions a law matches.
+priv fn fixture(source: str) -> (emela.core.Module, emela.core.opt.CoreFns) {
+    let module = emela.core.tests.support.lower_files_with([("main.emel", source.clone())], false)
+    let core_fns = core_fns(module)
+    (module, core_fns)
+}
+
+/// The flag of one law only: the case isolates the law it tests.
+priv fn only(id: emela.core.opt.fusion.law.LawId) -> emela.core.opt.fusion.Laws {
+    let laws = emela.core.opt.fusion.Laws.none()
+    match id {
+        .OptionOr => { laws.option_or = true }
+        .ArrayGetMatch => { laws.array_get_match = true }
+        .RangeFold => { laws.range_fold = true }
+        .RangeMapArray => { laws.range_map_array = true }
+        .RangeMap => { laws.range_map = true }
+        .MapMap => { laws.map_map = true }
+        .FoldMap => { laws.fold_map = true }
+        .FilterMap => { laws.filter_map = true }
+        .FoldFilter => { laws.fold_filter = true }
+        .MapFilter => { laws.map_filter = true }
+        .ArrayMapMap => { laws.array_map_map = true }
+        .ArrayFoldMap => { laws.array_fold_map = true }
+        .ArrayPipeline => { laws.array_pipeline = true }
+        .StringConcat => { laws.string_concat = true }
+    }
+    laws
+}
+
+/// The change counter of one law.
+priv fn counter(stats: emela.core.opt.Stats, id: emela.core.opt.fusion.law.LawId) -> u32 {
+    match id {
+        .OptionOr => stats.option_or
+        .ArrayGetMatch => stats.array_get_match
+        .MapMap => stats.map_map
+        .FoldMap => stats.fold_map
+        .FilterMap => stats.filter_map
+        .FoldFilter => stats.fold_filter
+        .MapFilter => stats.map_filter
+        .ArrayMapMap => stats.array_map_map
+        .ArrayFoldMap => stats.array_fold_map
+        .RangeFold => stats.range_fold
+        .RangeMapArray => stats.map_range
+        .RangeMap => stats.range_map
+        .StringConcat => stats.string_concat
+        .ArrayPipeline => 0
+    }
+}
+
+/// The one function called `name`.
+priv fn function(m: emela.core.Module, name: str) -> emela.core.FnId {
+    let found: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            found.push(emela.core.FnId.from_index(i))
+        }
+    }
+    // functions named `name`
+    assert found.len() == 1
+    found[0]
+}
+
+/// The dump of the one function called `name`, without the rest of the module.
+priv fn function_dump(m: emela.core.Module, name: str) -> str {
+    let ir = emela.core.dump(m)
+    let head = "fn $name("
+    // no `head` in the dump
+    let .Ok(start) = try ir.find(head) else {
+        assert ir.contains(head)
+        return ""
+    }
+    let rest: str = ir[start..].clone()
+    // A function closes with `}` in the first column; the blocks inside it are indented.
+    let .Ok(close) = try rest.find("\n}\n") else {
+        // a function closes with `}`
+        assert rest.contains("\n}\n")
+        return ""
+    }
+    rest[..close + 2].clone()
+}
+
+/// The number of expression nodes in `e`.
+priv fn nodes(e: emela.core.Expr) -> u64 {
+    let count: u64 = 1
+    e.for_each_child { c => count += nodes_child(c) }
+    count
+}
+
+priv fn nodes_child(e: emela.core.Expr) -> u64 { nodes(e) }
+
+/// The direct calls in `e` (the Rust helper `calls` inside `body_nodes`).
+priv fn calls(e: emela.core.Expr, mut out: Vec<emela.core.FnId>) {
+    if e is .Call { callee: .Direct { f, .. }, .. } {
+        out.push(f)
+    }
+    e.for_each_child { c => calls_child(c, mut out) }
+}
+
+priv fn calls_child(e: emela.core.Expr, mut out: Vec<emela.core.FnId>) { calls(e, mut out) }
+
+/// The number of expression nodes the body of `name` contains, plus those of the user functions it
+/// calls directly (transitively). The core functions a law emits or removes (`List.reverse`,
+/// `Array.repeat`, …) are left out: they are in the module either way, and the budget compares the
+/// code the law writes into the caller with the code the hand-written expansion writes.
+priv fn body_nodes(m: emela.core.Module, name: str) -> u64 {
+    let seen: Vec<emela.core.FnId> = []
+    let stack: Vec<emela.core.FnId> = [function(m, name)]
+    let total: u64 = 0
+    while (try stack.pop()).ok() is .Some(f) {
+        if seen.contains(f) {
+            continue
+        }
+        seen.push(f)
+        let body = m.functions[f.index()].body.clone()
+        total += nodes(body)
+        let callees: Vec<emela.core.FnId> = []
+        calls(body, mut callees)
+        for callee in callees {
+            // A user function has a plain name; a bundled core function is qualified (`List.*`).
+            if callee.index() < m.functions.len() && !m.functions[callee.index()].name.contains(".") {
+                stack.push(callee)
+            }
+        }
+    }
+    total
+}
+
+/// Runs `laws` on the module of `source`, returning the IR, the sites rewritten and the counters.
+priv fn apply(source: str, laws: emela.core.opt.fusion.Laws) -> (emela.core.Module, u32, emela.core.opt.Stats) {
+    let (module, core_fns) = fixture(source)
+    let stats = emela.core.opt.Stats.new()
+    let applied = emela.core.opt.fusion.run(mut module, core_fns, laws, mut stats)
+    // the law made ill-typed IR
+    assert emela.core.verify(module).is_ok()
+    (module, applied, stats)
+}
+
+/// The laws whose equation is pinned in another test file, because their right-hand side is the
+/// shape lowering already produces: `string_builder_tests.blood` compares the string law's append
+/// chain with the interpolation that is already one `Expr.Concat`, which the `expansion` here
+/// cannot express (a program the law would leave untouched with the fused token absent).
+priv fn pinned_elsewhere() -> Vec<emela.core.opt.fusion.law.LawId> { [.StringConcat] }
+
+/// Every implemented law has a case here or in the file named for it, and that case makes its
+/// registered body fire: the registry has no entry that no test exercises, and no case names a law
+/// the registry does not implement.
+test "every_implemented_law_has_a_case_that_uses_its_body" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    let ids: Set<emela.core.opt.fusion.law.LawId> = Set.new()
+    for case in all_cases {
+        let _ = ids.insert(case.id)
+    }
+    // a law has two cases
+    assert ids.len() == all_cases.len()
+    for law in emela.core.opt.fusion.laws() {
+        // the law and the cases disagree about whether it has a body
+        assert law.implemented() == (ids.contains(law.id) || pinned_elsewhere().contains(law.id))
+    }
+
+    for case in all_cases {
+        let (module, applied, stats) = apply(case.input, only(case.id))
+        // the law did not fire
+        assert applied > 0
+        assert counter(stats, case.id) == applied
+        assert stats.deopt == 0
+        let entry = function_dump(module, case.entry)
+        for token in case.fused {
+            // the law did not build `token` in the entry
+            assert entry.contains(token)
+        }
+    }
+}
+
+/// The left-hand side of each equation becomes the law's internal form, and only that law's
+/// counter counts it.
+test "a_law_rewrites_its_equation_into_its_fused_shape" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    for case in all_cases {
+        let (input, _) = fixture(case.input)
+        let before = function_dump(input, case.entry)
+        for token in case.fused {
+            // the input already has `token`
+            assert !before.contains(token)
+        }
+
+        let (module, applied, stats) = apply(case.input, only(case.id))
+        assert applied == 1
+        assert counter(stats, case.id) == 1
+        assert stats.passes == 0
+        let entry = function_dump(module, case.entry)
+        for token in case.fused {
+            // the law did not build `token` in the entry
+            assert entry.contains(token)
+        }
+    }
+}
+
+/// The right-hand side written by hand is the same program without the law's shape: the law has
+/// nothing to rewrite there, and the two forms are what the `opt_diff` mutation pair runs.
+test "a_law_leaves_its_hand_written_expansion_alone" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    for case in all_cases {
+        let .Some(expansion) = case.expansion else {
+            continue
+        }
+        let (module, applied, stats) = apply(expansion, only(case.id))
+        // the law rewrote its hand-written expansion
+        assert applied == 0
+        assert counter(stats, case.id) == 0
+        let entry = function_dump(module, case.entry)
+        for token in case.fused {
+            // the expansion already had `token` before the law
+            assert !entry.contains(token)
+        }
+    }
+}
+
+/// A second run of the same law changes nothing and adds no counter: the fused form is a fixed
+/// point of the law that made it.
+test "a_second_run_of_a_law_changes_nothing" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    for case in all_cases {
+        let (module, core_fns) = fixture(case.input)
+        let first_stats = emela.core.opt.Stats.new()
+        let first = emela.core.opt.fusion.run(mut module, core_fns, only(case.id), mut first_stats)
+        // the law did not fire
+        assert first > 0
+        let once = emela.core.dump(module)
+
+        let second_stats = emela.core.opt.Stats.new()
+        let second = emela.core.opt.fusion.run(mut module, core_fns, only(case.id), mut second_stats)
+        // the law fired again
+        assert second == 0
+        assert second_stats.is_empty()
+        assert second_stats.passes == 0
+        // the law changed the IR on a second run
+        assert emela.core.dump(module) == once
+    }
+}
+
+/// The fused form is not larger than the hand-written right-hand side: the loop, the bounds test
+/// and the array builtin the law writes cost what writing them by hand costs, or less.
+test "the_fused_form_is_within_its_code_size_budget" {
+    let all_cases = provide { std.sys.Host } { cases()? }
+    for case in all_cases {
+        let .Some(expansion) = case.expansion else {
+            continue
+        }
+        let (fused, applied, _) = apply(case.input, only(case.id))
+        // the law did not fire
+        assert applied > 0
+        let (expanded, _, _) = apply(expansion, only(case.id))
+
+        let fused_nodes = body_nodes(fused, case.entry)
+        let expanded_nodes = body_nodes(expanded, case.entry)
+        // the fused form has `fused_nodes` nodes, the hand-written expansion `expanded_nodes`
+        assert fused_nodes <= expanded_nodes
+    }
+}
+
+/// `array_get_match` has no source form for the unchecked load it builds, so its budget is the
+/// cost of the bounds test and the load at one site: the rewrite adds at most that constant, and
+/// a second site costs exactly the same as the first.
+test "array_get_match_costs_a_constant_per_site" {
+    let array_get_match_input = provide { std.sys.Host } { opt_program("option_expanded")? }
+    let (input, _) = fixture(array_get_match_input)
+    let before_one = body_nodes(input, "get_or")
+    let (fused, applied, _) = apply(array_get_match_input, only(.ArrayGetMatch))
+    assert applied == 1
+    let after_one = body_nodes(fused, "get_or")
+    let per_site = after_one - before_one
+    // one site added `per_site` nodes, over the budget
+    assert per_site <= ARRAY_GET_MATCH_NODES_PER_SITE
+
+    let (input, _) = fixture(ARRAY_GET_MATCH_TWO_SITES)
+    let before_two = body_nodes(input, "get_or")
+    let (fused, applied, _) = apply(ARRAY_GET_MATCH_TWO_SITES, only(.ArrayGetMatch))
+    assert applied == 2
+    let after_two = body_nodes(fused, "get_or")
+    // the second site did not cost the same as the first
+    assert after_two - before_two == 2 * per_site
+}

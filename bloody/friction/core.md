@@ -649,3 +649,41 @@ predicates the tests use (`Node.Div`, `Node.Dbg`).
 `const ZETA: Rules = Rules { zeta: true, ..Rules::none() }` and the `const PROGRAM: &[(&str, &str)]`
 inputs have no counterpart. Workaround: a `priv fn zeta() -> emela.core.opt.Rules` (and
 `priv fn program() -> Vec<(str, str)>`) called where the constant was named.
+
+## Group tests-b: `tests/analysis/{effect,properties}`, `tests/fusion/*`
+
+What got in the way while porting the integration tests of the effect analysis, the analysis
+properties and the fusion laws. Newest last.
+
+### A `"""` block string has no final newline
+
+The Rust fixtures are `"\` strings that end with a newline. A block string drops the newline
+before its closing `"""`:
+
+```blood
+let s = """
+    fn a() {}
+    """
+assert s == "fn a() {}"   // passes; "fn a() {}\n" does not
+```
+
+Workaround: an empty line before the closing `"""` keeps the final newline, so the source is the
+Rust one byte for byte.
+
+### A tuple literal cannot take a read parameter
+
+`lower_files([("main.emel", source)])` inside `fn module(source: str)` is `moved_read_param`: the
+tuple owns its fields. Workaround: `source.clone()` in the tuple.
+
+### `match try f() { .. }` is a syntax error
+
+`match try name.find("$$") {` stops the load with "expected a newline or ';'". Workaround:
+`match (try name.find("$$")) {`.
+
+### Only a test can provide `std.sys.Host`
+
+A helper that wraps the file reads of the cases (`provide { std.sys.Host } { try cases() }`) is
+refused with `service_wiring` ("only a program root grants it"). The Rust tests `include_str!`
+the driver's programs, so there is no I/O at all. Workaround: the helper declares
+`needs { std.sys.Fs }` and every test that uses it writes
+`let all_cases = provide { std.sys.Host } { cases()? }` itself.
