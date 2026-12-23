@@ -585,6 +585,14 @@ test -- -x -y -z
 doc -- x y
 doctor -- x y
 pome add -- a b
+# Names as similar to two subcommands, listed in the order mut_subcommand leaves them
+ote
+pte
+tme
+dron
+duon
+efts
+help ote
 # The experimental flags
 check --experimental-unsigned-int -h
 check --experimental-unsigned-int --help
