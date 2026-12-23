@@ -1,0 +1,188 @@
+/// Stubs of the functions the `hub` group (`lower.rs`, `lower/types.rs`, `lower/traits.rs`) calls
+/// in the other groups' files and in monomorphization, so that its files check before the merge.
+/// The coordinator deletes this file when merging.
+namespace emela.core.lower
+
+// host: lower/host.rs
+
+pub fn Lowerer.collect_host_exports(mut cx: Lowerer, language: Option<str>) {
+    assert false
+}
+
+pub fn Lowerer.is_main(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+pub fn Lowerer.is_public_root(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+pub fn Lowerer.is_exported(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+pub fn Lowerer.exit_code_main(mut cx: Lowerer) -> Option<(emela.core.FnId, emela.core.FnId, emela.core.FnId)> {
+    assert false
+    .None
+}
+
+pub fn Lowerer.define_exit_code_main(mut cx: Lowerer, parts: (emela.core.FnId, emela.core.FnId, emela.core.FnId)) {
+    assert false
+}
+
+pub fn Lowerer.check_target(mut cx: Lowerer, mono: emela.core.Monomorphized, entries: [emela.core.FnId], target: str) {
+    assert false
+}
+
+pub fn Lowerer.external(mut cx: Lowerer, def: emela.resolve.hir.DefId, f: emela.resolve.hir.FnItem) -> emela.core.External {
+    assert false
+    emela.core.External { bindings: [] }
+}
+
+// host: lower/builtin_impls.rs
+
+pub fn add(mut m: emela.core.Module, fns: emela.core.PreludeTraits) {
+    assert false
+}
+
+// host: lower/fiber.rs
+
+pub fn Lowerer.is_start_op(cx: Lowerer, effect: emela.resolve.hir.DefId, op: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+pub fn Lowerer.wrapped_child(mut cx: Lowerer, f: emela.core.TypeId) -> emela.core.TypeId {
+    assert false
+    f
+}
+
+pub fn StartCall.apply(move start: StartCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    assert false
+    emela.core.Expr.unit()
+}
+
+pub fn AttemptCall.apply(move attempt: AttemptCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    assert false
+    emela.core.Expr.unit()
+}
+
+// host: lower/derive_std.rs
+
+pub fn Lowerer.std_derived_impls(mut cx: Lowerer, def: emela.resolve.hir.DefId, trait_def: emela.resolve.hir.DefId) -> Vec<(emela.core.TypeId, emela.core.FnId)> {
+    assert false
+    []
+}
+
+// expr: lower/expr.rs
+
+pub fn Lowerer.expr_kind(mut cx: Lowerer, id: emela.resolve.hir.ExprId) -> emela.core.Expr {
+    assert false
+    emela.core.Expr.unit()
+}
+
+pub fn Lowerer.narrow(mut cx: Lowerer, id: emela.resolve.hir.ExprId, move value: emela.core.Expr, wanted: [emela.types.Tag]) -> emela.core.Expr {
+    assert false
+    value
+}
+
+// expr: lower/suspend.rs
+
+pub fn Lowerer.fn_suspends(cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) -> bool {
+    assert false
+    false
+}
+
+pub fn Lowerer.specialization_of(cx: Lowerer, def: emela.resolve.hir.DefId, expr: Option<emela.resolve.hir.ExprId>) -> u64 {
+    assert false
+    0
+}
+
+pub fn Lowerer.is_immediate_effect(cx: Lowerer, effect: emela.resolve.hir.DefId) -> bool {
+    assert false
+    false
+}
+
+pub fn Lowerer.row_suspends(cx: Lowerer, row: emela.types.Row) -> bool {
+    assert false
+    false
+}
+
+// handler: lower/handler.rs
+
+pub fn Lowerer.handler(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (Vec<emela.core.Local>, emela.core.TypeId, emela.core.Expr) {
+    assert false
+    ([], emela.core.TypeId.UNIT, emela.core.Expr.unit())
+}
+
+// handler: lower/with.rs
+
+pub fn Lowerer.define_layer_arg(mut cx: Lowerer, layer: emela.resolve.hir.DefId, arg: emela.resolve.hir.ExprId) {
+    assert false
+}
+
+// handler: lower/member.rs
+
+pub fn Lowerer.member_def(mut cx: Lowerer, member: emela.resolve.hir.DefId, tag: emela.types.Tag, ctx: Option<emela.resolve.hir.DefId>) -> emela.core.OpDef {
+    assert false
+    emela.core.OpDef.new("", [], emela.core.TypeId.UNIT)
+}
+
+pub fn implements_plain_member(hir: emela.resolve.hir.Program, h: emela.resolve.hir.HandlerItem) -> bool {
+    assert false
+    false
+}
+
+pub fn tuple_project(move value: emela.core.Expr, index: u64, n: u64, ty: emela.core.TypeId, mut module: emela.core.Module) -> emela.core.Expr {
+    assert false
+    value
+}
+
+// handler: lower/builtin_handler.rs
+
+pub fn Lowerer.capability_display(cx: Lowerer, effect: emela.resolve.hir.DefId) -> Option<str> {
+    assert false
+    .None
+}
+
+pub fn Lowerer.cell_op(mut cx: Lowerer, display: Option<str>, args: [emela.core.TypeId]) -> Option<emela.core.OpDef> {
+    assert false
+    .None
+}
+
+// mono: crates/emela-core/src/mono.rs
+
+namespace emela.core
+
+/// The Rust `Monomorphized`. `origins` is an `ArenaMap` keyed by `FnId`, so `FnId` needs
+/// `std.arena.Ordinal` (below).
+pub struct Monomorphized {
+    pub module: Module
+    pub roots: Vec<FnId>
+    pub origins: emela.resolve.ArenaMap<FnId, FnId>
+    pub missing_impls: Vec<(str, str)>
+}
+
+pub fn monomorphize_traced(m: Module, roots: [FnId]) -> Monomorphized {
+    assert false
+    Monomorphized { module: Module.new(), roots: [], origins: emela.resolve.ArenaMap.new(), missing_impls: [] }
+}
+
+impl std.arena.Ordinal for FnId {
+    fn of(value: u64) -> Self {
+        FnId { raw: std.arena.narrow_u32(value) }
+    }
+    fn index(id: Self) -> u64 {
+        id.raw.to_u64()
+    }
+}
+
+namespace emela.core.mono
+
+pub fn exported(m: emela.core.Module) -> Vec<emela.core.FnId> {
+    assert false
+    []
+}
