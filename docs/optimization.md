@@ -164,11 +164,12 @@ exit.
 
 Measured on folds of 200,000 elements (arm64, 200 runs, ms before and after): a running sum and
 count in an `Option` 400 to 22 on native, 410 to 24 on WASM and 270 to 39 on JS; the smallest of an
-`Option[(Int, Float)]` 92 to 41, 68 to 38 and 89 to 50. A fold that keeps one `Float` and
-rarely replaces it can lose: 16 to 20 on native with clang (arm64), and 25 to 73 with gcc
-(x86-64), which computes both outcomes instead of branching (16 with `-fno-if-conversion
--fno-if-conversion2`); and up to 1.5x on WASM, where wasmtime keeps the number in a stack slot across
-iterations when the end of the loop makes a call.
+`Option[(Int, Float)]` 92 to 41, 74 to 35 and 89 to 45. A fold that rarely replaces the value can
+lose. One that keeps a single `Float` goes from 16 to 20 on native with clang (arm64), and from 25 to
+73 with gcc (x86-64), which computes both outcomes instead of branching (16 with `-fno-if-conversion
+-fno-if-conversion2`). A nearest neighbour that matches on `Array.get` in the fold, over 1,000,000
+elements, goes from 106 to 177 on WASM (100 runs), where wasmtime keeps the number in a stack slot
+across iterations; it gains on native and JS.
 
 The C backend writes an element of an array in place without a call when the array is held once, and
 marks a small helper that a loop calls `inline`. The mark is a hint. With it and `rebuild`, the
