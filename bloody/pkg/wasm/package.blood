@@ -1,4 +1,6 @@
-/// WebAssembly binary encoder, reader and validator.
+/// `wasm`: a WebAssembly binary encoder (byte-identical to `wasm-encoder` 0.261), a reader of
+/// modules and components, and a validator whose errors match `wasmparser` 0.261. No
+/// capabilities, no FFI.
 Package {
     name: "wasm"
     caps: []

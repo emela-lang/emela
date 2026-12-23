@@ -1,0 +1,38 @@
+# Blood friction: wasm
+
+What got in the way while writing `pkg/wasm` with Blood v0.0.19. Each entry has a minimal example
+and the workaround used. Newest last.
+
+## `\$` is not an escape; `bloody/AGENTS.md` says it is
+
+`"(ref \$type)"` is refused: "`\$` is not an escape: write `$$` for a literal `$`". The porting
+notes in `bloody/AGENTS.md` ("`$` in a string literal is interpolation (write `\$`)") give the
+wrong spelling. Workaround: `"(ref $$type)"`.
+
+## A `priv fn` is not visible from another namespace of the same package
+
+Test helpers in `namespace wasm` (`priv fn fixture_program()`) cannot be called from a test file
+in `namespace wasm.read`, even with the qualified name `wasm.fixture_program()`. Workaround: every
+test file of the package uses `namespace wasm` and qualifies the reader (`read.parse(..)`).
+
+## A `catch` arm cannot name its binding's type
+
+`catch { e: wasm.Error => .. }` is a syntax error ("expected `=>`, found `:`"). Workaround:
+`catch { e => .. }` when one error type can reach the arm, or `wasm.Error { offset, message } => ..`.
+
+## `Vec.append_copy` takes a `Vec`, not a slice
+
+`out.append_copy(data[a..b])` is a type mismatch (`expected Vec<u8>, found [u8]`). Workaround:
+`std.slice.to_vec(data[a..b])`.
+
+## Closures cannot be kept, so `ConstExpr::new(|sink| ..)` has no counterpart
+
+`wasm-encoder` builds constant expressions and instruction sinks with closures over a sink.
+Workaround: `wasm.Instruction` is an enum, `Sink.instruction(ins)` encodes one, and
+`ConstExpr.extended([..])` / the `with_*` builders take values instead of closures.
+
+## Reading files in tests needs `test_caps`
+
+A test that reads a file outside the package (`provide { std.sys.Host } { std.sys.Fs.read(..) }`)
+is refused until `package.blood` has `test_caps: [.Fs]`. The checks against real compiler output
+ran from an uncommitted test with that line added; the committed tests embed their data as hex.
