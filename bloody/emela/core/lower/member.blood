@@ -245,7 +245,7 @@ priv fn Lowerer.open_inner(mut cx: Lowerer, inner: emela.resolve.hir.DefId, move
         .None => false
     }
     let ev: Vec<emela.core.Expr> = if takes_ev { [cx.ev_arg()] } else { [] }
-    let f = cx.fn_id(inner, 0)
+    let f = cx.fn_id(inner, Specialization.ORIGINAL)
     // The functions of an inner handler have the type parameters of its outer handler
     // (`[effect.handler]`), and are called with them as they stand in the outer handler.
     let ty_args = cx.own_ty_args(inner)

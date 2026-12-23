@@ -33,7 +33,7 @@ priv fn Lowerer.lowered_prelude_trait_fn(cx: Lowerer, t: str, f: str) -> Option<
     let .Some(def) = cx.prelude_trait_fn(t, f) else {
         return .None
     }
-    cx.fns.lookup((def, 0))
+    cx.fns.lookup((def, Specialization.ORIGINAL))
 }
 
 /// The IR function of the Prelude's trait function `name` of `trait_name`, lowered if it is not
@@ -52,7 +52,7 @@ pub fn Lowerer.prelude_trait_fn_id(mut cx: Lowerer, trait_name: str, name: str) 
     let .Some(def) = def else {
         return .None
     }
-    .Some(cx.fn_id(def, 0))
+    .Some(cx.fn_id(def, Specialization.ORIGINAL))
 }
 
 /// Parameters with the types of the declared type, named after its labels. For a trait function
@@ -77,7 +77,7 @@ pub fn Lowerer.declared_params(mut cx: Lowerer, def: emela.resolve.hir.DefId) ->
 /// Records the impls of trait function `def` (copy `spec`) in `Module.dispatch`, and puts each
 /// impl function on the worklist: which one a call needs is known only once monomorphization
 /// knows `Self`. `default` tells whether the trait function has a body.
-pub fn Lowerer.dispatch(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64, default: bool) {
+pub fn Lowerer.dispatch(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: Specialization, default: bool) {
     let .Some(trait_def) = cx.hir.def(def).parent else {
         return
     }
@@ -98,11 +98,8 @@ pub fn Lowerer.dispatch(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64
         let .Some(f_def) = implemented else {
             continue
         }
-        // The impl function's set type parameters follow the impl's type parameters instead of
-        // `Self`.
-        let impl_spec = (spec >> 1) << head_params
         let pattern = cx.ty(self_ty)
-        let f = cx.fn_id(f_def, impl_spec)
+        let f = cx.fn_id(f_def, spec.for_impl(head_params))
         impls.push((pattern, f))
         // The impls of core for `List` and `Option` give what the structure gives (spec 10.6).
         // Other impls in core and std, such as Duration's Show, do not.
@@ -120,7 +117,7 @@ pub fn Lowerer.dispatch(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64
         }
     }
     // Encode, Decode, ObjectKey and Shaped of std: generic functions, like written impls.
-    if spec == 0 {
+    if spec.is_original() {
         let derived_std = cx.std_derived_impls(def, trait_def)
         impls.append_move(move derived_std)
     }

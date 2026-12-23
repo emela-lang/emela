@@ -9,9 +9,10 @@
 /// Whether a set type parameter (such as `R(f)` of `List.map`) may suspend depends on its
 /// instantiation. A suspending function becomes a generator and is called differently, so such a
 /// function gets "suspending copies" as separate IR functions for calls that instantiate it with
-/// suspending sets. Which type parameters may suspend is encoded as a specialization (a `u64`, the
-/// Rust `Specialization`: a bit per effect-set type parameter instantiated with a suspending set).
-/// 0 means all are Immediate and is the original function (unchanged output). Which one to call is
+/// suspending sets. Which type parameters may suspend is encoded as a
+/// [[emela.core.lower.Specialization]] (a bit per effect-set type parameter instantiated with a
+/// suspending set). `Specialization.ORIGINAL` means all are Immediate and is the original function
+/// (unchanged output). Which one to call is
 /// decided per reference from the instantiated sets (`ProgramTypes.type_rows`). Inside a suspending
 /// copy, whether each set type parameter may suspend is fixed, so marks on lambdas and function
 /// value calls follow uniquely from the types.
@@ -30,7 +31,35 @@ namespace emela.core.lower
 priv const IMMEDIATE: str = "Immediate"
 
 /// The number of bits of a specialization (the Rust `Specialization::BITS`).
-priv const SPEC_BITS: u32 = 64
+priv const SPEC_BITS: u64 = 64
+
+/// Whether the set `ty_args`/scheme parameter `i` may suspend in this copy. A parameter at 64 or
+/// beyond has no bit and never does.
+pub fn Specialization.suspends_at(s: Specialization, i: u64) -> bool {
+    i < SPEC_BITS && (s.bits >> i) & 1 != 0
+}
+
+/// This copy with parameter `i` also suspending.
+pub fn Specialization.with(s: Specialization, i: u64) -> Specialization requires i < SPEC_BITS {
+    Specialization { bits: s.bits | (1 << i) }
+}
+
+/// This copy with parameter `i` Immediate (no change for a parameter without a bit).
+pub fn Specialization.without(s: Specialization, i: u64) -> Specialization {
+    if i < SPEC_BITS { Specialization { bits: s.bits & ~(1 << i) } } else { s }
+}
+
+/// Whether this is the original function (no parameter suspends).
+pub fn Specialization.is_original(s: Specialization) -> bool {
+    s.bits == 0
+}
+
+/// The copy of an impl function that copy `s` of a trait function dispatches to: the trait
+/// function's parameter 0 is `Self`, and the impl function's set type parameters follow the
+/// impl's own `params` type parameters.
+pub fn Specialization.for_impl(s: Specialization, params: u64) -> Specialization {
+    Specialization { bits: (s.bits >> 1) << params }
+}
 
 /// Whether the effect is Immediate (spec 9.5), as the type checker decides it: no suspend fn, no
 /// suspend handler member, and not Async (issue #699).
@@ -47,7 +76,7 @@ pub fn Lowerer.row_suspends(cx: Lowerer, row: emela.types.Row) -> bool {
             .Tag(effect) => !cx.is_immediate_effect(effect.def)
             // A capability may suspend as its effect does (`[effect.use]`).
             .Cap(c) => !cx.is_immediate_effect(c.tag.def)
-            .Bound(i) => spec_has(cx.spec, i)
+            .Bound(i) => cx.spec.suspends_at(i.to_u64())
             .Var(v) => cx.generalized_row_suspends(v)
             .Of(_) => false
         }
@@ -69,7 +98,7 @@ priv fn Lowerer.generalized_row_suspends(cx: Lowerer, v: emela.types.RowVar) -> 
     }
     for r in rows.view_of() {
         if r.0 == v {
-            return spec_has(cx.spec, r.1)
+            return cx.spec.suspends_at(r.1.to_u64())
         }
     }
     false
@@ -85,7 +114,7 @@ pub fn Lowerer.ty_suspends(cx: Lowerer, ty: emela.types.Ty) -> bool {
 
 /// Whether copy `spec` of definition `def` may suspend (becomes a generator). Decided by the R of
 /// the declared type.
-pub fn Lowerer.fn_suspends(cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) -> bool {
+pub fn Lowerer.fn_suspends(cx: Lowerer, def: emela.resolve.hir.DefId, spec: Specialization) -> bool {
     let .Some(sig) = cx.types.sigs.get(def) else {
         return false
     }
@@ -96,7 +125,7 @@ pub fn Lowerer.fn_suspends(cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64)
         let suspends = match e {
             .Tag(effect) => !cx.is_immediate_effect(effect.def)
             .Cap(c) => !cx.is_immediate_effect(c.tag.def)
-            .Bound(i) => spec_has(spec, i)
+            .Bound(i) => spec.suspends_at(i.to_u64())
             _ => false
         }
         if suspends {
@@ -107,24 +136,24 @@ pub fn Lowerer.fn_suspends(cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64)
 }
 
 /// The copy to call when definition `def` is referenced by expression `expr`. With `expr` of
-/// `.None` (a root with no referencing expression), the original function (0).
-pub fn Lowerer.specialization_of(cx: Lowerer, def: emela.resolve.hir.DefId, expr: Option<emela.resolve.hir.ExprId>) -> u64 {
+/// `.None` (a root with no referencing expression), the original function.
+pub fn Lowerer.specialization_of(cx: Lowerer, def: emela.resolve.hir.DefId, expr: Option<emela.resolve.hir.ExprId>) -> Specialization {
     let .Some(sig) = cx.types.sigs.get(def) else {
-        return 0
+        return Specialization.ORIGINAL
     }
     let candidates = effect_params(sig.scheme)
-    if candidates == 0 {
-        return 0
+    if candidates.is_original() {
+        return Specialization.ORIGINAL
     }
     let .Some(reference) = expr else {
-        return 0
+        return Specialization.ORIGINAL
     }
-    let spec: u64 = 0
+    let spec = Specialization.ORIGINAL
     match cx.types.type_rows.get_view(reference) {
         .Some(rows) => {
             for i in 0..rows.len() {
-                if spec_has(candidates, i.to_u32()) && cx.row_suspends(rows[i]) {
-                    spec = spec | (1 << i)
+                if candidates.suspends_at(i) && cx.row_suspends(rows[i]) {
+                    spec = spec.with(i)
                 }
             }
         }
@@ -137,8 +166,8 @@ pub fn Lowerer.specialization_of(cx: Lowerer, def: emela.resolve.hir.DefId, expr
             if cx.types.generalized_rows.get_view(def) is .Some(vars) {
                 for entry in vars.view_of() {
                     let (v, i) = entry
-                    if spec_has(candidates, i) && cx.row_suspends(emela.types.Row.var(v)) {
-                        spec = spec | (1 << i.to_u64())
+                    if candidates.suspends_at(i.to_u64()) && cx.row_suspends(emela.types.Row.var(v)) {
+                        spec = spec.with(i.to_u64())
                     }
                 }
             }
@@ -170,15 +199,10 @@ priv fn has_suspending_call_child(c: emela.core.Expr) -> bool {
     has_suspending_call(c)
 }
 
-/// Whether the `i`th type parameter may suspend in copy `spec`.
-priv fn spec_has(spec: u64, i: u32) -> bool {
-    i < SPEC_BITS && (spec & (1 << i.to_u64())) != 0
-}
-
-/// The scheme's type parameters used as effect sets without an Immediate constraint (the
-/// candidate bits for suspending copies).
-priv fn effect_params(scheme: emela.types.Scheme) -> u64 {
-    let out: u64 = 0
+/// The scheme's type parameters used as effect sets without an Immediate constraint: the copy in
+/// which every candidate for a suspending copy suspends (`is_original` when there is none).
+priv fn effect_params(scheme: emela.types.Scheme) -> Specialization {
+    let out = Specialization.ORIGINAL
     collect_effect_params(scheme.ty, mut out)
     for i in 0..scheme.params.len() {
         let immediate = false
@@ -187,14 +211,14 @@ priv fn effect_params(scheme: emela.types.Scheme) -> u64 {
                 immediate = true
             }
         }
-        if immediate && i < SPEC_BITS.to_u64() {
-            out = out & ~(1 << i)
+        if immediate {
+            out = out.without(i)
         }
     }
     out
 }
 
-priv fn collect_effect_params(ty: emela.types.Ty, mut out: u64) {
+priv fn collect_effect_params(ty: emela.types.Ty, mut out: Specialization) {
     match ty {
         .Fn(f) => collect_effect_params_row(f.view().uses, mut out)
         .Set(kind, r) => {
@@ -211,10 +235,10 @@ priv fn collect_effect_params(ty: emela.types.Ty, mut out: u64) {
 
 /// The bits of the set type parameters in `row` (the Rust closure `row` of
 /// `collect_effect_params`).
-priv fn collect_effect_params_row(row: emela.types.Row, mut out: u64) {
+priv fn collect_effect_params_row(row: emela.types.Row, mut out: Specialization) {
     for e in row.elems() {
-        if e is .Bound(i) && i < SPEC_BITS {
-            out = out | (1 << i.to_u64())
+        if e is .Bound(i) && i.to_u64() < SPEC_BITS {
+            out = out.with(i.to_u64())
         }
     }
 }

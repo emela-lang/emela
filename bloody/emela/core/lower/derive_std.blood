@@ -658,7 +658,7 @@ priv fn Lowerer.std_call(mut cx: Lowerer, module: str, name: str, move ty_args: 
 priv fn Lowerer.derived_call(mut cx: Lowerer, def: emela.resolve.hir.DefId, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
     // Derived impls call no function with effects.
     assert !cx.takes_ev(def)
-    let f = cx.fn_id(def, 0)
+    let f = cx.fn_id(def, Specialization.ORIGINAL)
     emela.core.Expr.Call { callee: .Direct { f, ty_args }, args, fails: cx.declared_fails(def), suspends: false }
 }
 

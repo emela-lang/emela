@@ -170,7 +170,7 @@ pub fn Lowerer.self_capability(mut cx: Lowerer) -> Option<emela.core.Expr> {
     if ev is .Some(e) {
         args.push(.Var(e))
     }
-    let f = cx.fn_id(def, 0)
+    let f = cx.fn_id(def, Specialization.ORIGINAL)
     .Some(.Call { callee: .Direct { f, ty_args: [] }, args, fails: false, suspends: false })
 }
 
@@ -470,7 +470,7 @@ pub fn Lowerer.path(mut cx: Lowerer, id: emela.resolve.hir.ExprId, res: emela.re
         }
         // A const's value cannot fail (spec 5.6).
         .Const => {
-            let f = cx.fn_id(def, 0)
+            let f = cx.fn_id(def, Specialization.ORIGINAL)
             let ty_args = cx.ty_args(def, id)
             .Call { callee: .Direct { f, ty_args }, args: [], fails: false, suspends: false }
         }
@@ -986,7 +986,7 @@ pub fn Lowerer.pat(mut cx: Lowerer, id: emela.resolve.hir.PatId) -> emela.core.P
             let x_ty = cx.ty(pat_ty)
             let x = cx.module.local("c", x_ty)
             let ty = cx.eq_op_ty(prim_op_ty(pat_ty))
-            let f = cx.fn_id(def, 0)
+            let f = cx.fn_id(def, Specialization.ORIGINAL)
             let ty_args = cx.const_ty_args(def, pat_ty)
             let value: emela.core.Expr = .Call { callee: .Direct { f, ty_args }, args: [], fails: false, suspends: false }
             cx.pat_guards.push(.Binary { op: .Eq, ty, lhs: .Var(x), rhs: value })

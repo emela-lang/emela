@@ -311,7 +311,7 @@ pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela
             binds.push(emela.core.WithBind.new(l, value))
             continue
         }
-        let f = cx.fn_id(h, 0)
+        let f = cx.fn_id(h, Specialization.ORIGINAL)
         // The type arguments of a handler with type parameters (`[effect.with]`): its functions
         // are generic, and its effects and requirements are instantiated.
         let ty_args = cx.bind_ty_args(bind)
@@ -885,7 +885,7 @@ pub fn Lowerer.define_layer_arg(mut cx: Lowerer, layer: emela.resolve.hir.DefId,
     cx.local_fns = emela.resolve.ArenaMap.new()
     cx.fn_name = cx.module.functions[f.index()].name.clone()
     cx.current_def = .Some(layer)
-    cx.spec = 0
+    cx.spec = Specialization.ORIGINAL
     let params: Vec<emela.core.Local> = []
     let layer_params: Vec<emela.resolve.hir.Param> = match cx.hir.item(layer) {
         .Some(.Layer(l)) => l.params.clone()
