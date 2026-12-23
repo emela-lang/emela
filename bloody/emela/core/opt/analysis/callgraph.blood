@@ -1,0 +1,324 @@
+/// The call graph and its strongly connected components.
+///
+/// # Contract
+///
+/// ```text
+/// Analysis ID: AnalysisId::CallGraph
+/// Domain / lattice: a graph whose nodes are functions and whose edges are calls. `Unknown` is
+///                   the top element; an empty graph is the bottom and says there are no direct
+///                   calls or function values. The strongly connected components are derived
+///                   from the graph.
+/// Transfer: a direct call and a function value add an edge to the callee. A direct call of a trait
+///           function adds an edge to every impl function in `Module.dispatch`, because
+///           monomorphization picks one by the type of `Self`. An indirect call, an operation call
+///           and the host body of an external function have no direct callee in this module, so
+///           they add no edge; a consumer that needs a complete graph checks the body for them and
+///           deopts.
+/// Soundness: every edge the analysis reports exists on some path, and a component reports a cycle
+///            only when the reported edges form one. The graph is exact for the edges it reports;
+///            it does not claim that a function has no indirect calls.
+/// Deopt (unknown): a consumer that gets `Unknown` does not assume a function is recursive or
+///                  non-recursive, and does not inline a call whose callee it could not place.
+/// Consumers: δ reduction (recursion and the cost model), CSE (a call is pure only when the callee
+///            is pure), devirtualisation and the SCC-based passes.
+/// ```
+///
+/// # Nodes and edges
+///
+/// A node is a top-level function ([[emela.core.FnId]]). An edge is a place where the caller
+/// mentions the callee:
+///
+/// - a `Callee.Direct` call, and
+/// - a function value (`Expr.Fn`), which mentions the function without calling it yet.
+///
+/// A direct call of a trait function is an edge to every impl function that `Module.dispatch`
+/// records for it: before monomorphization the type of `Self` is not known, so any impl may be the
+/// callee. A derived impl is generated per type by monomorphization and has no `FnId` before it,
+/// so it adds no edge.
+///
+/// A `Expr.Lambda` is a nested function with no `FnId`, so it is not a node; the lambda's body
+/// still contributes the calls it makes from the enclosing function. Indirect calls and operation
+/// calls have no node to point at, and an external function's host body is not in the module, so
+/// this graph is a *may-call* over the calls whose callee is a direct function; it is not a
+/// complete interprocedural call graph. A consumer that needs completeness checks the expression
+/// for an indirect call and deopts (see the contract above).
+///
+/// # Determinism
+///
+/// [[emela.core.opt.analysis.callgraph.CallGraph.of_module]] lists every function of the module in
+/// `callees`, in module order, and sorts and deduplicates each adjacency list by `FnId`.
+/// [[emela.core.opt.analysis.callgraph.CallGraph.sccs]] visits nodes in `FnId` order (which is
+/// `m.functions` order) and adjacency lists in their stored order, so two runs over the same
+/// module produce the same vectors.
+///
+/// The Rust maps are `FxHashMap`s, but no result depends on their iteration order: `sccs`
+/// collects and sorts the nodes before it walks, every adjacency list is sorted, and
+/// `reachable_from` answers a set. The Blood `Map`s keep insertion order (module order for
+/// `callees`, first mention for `callers`), and their equality ignores order, as Rust's does.
+///
+/// # Status
+///
+/// B2/PR-021 implements the analysis. `CallGraphAnalysis.analyze` (and the free `analyze`) returns
+/// `Known` for a well-formed module, and `CallGraph.of_module`, `CallGraph.sccs`,
+/// `CallGraph.is_recursive` and `CallGraph.reachable_from` expose the same graph and its
+/// properties to a rule.
+namespace emela.core.opt.analysis.callgraph
+
+/// The calls of a module, by caller and by callee.
+@derive(Eq)
+pub struct CallGraph {
+    /// For each caller, the functions it calls directly or mentions as a value, plus every impl a
+    /// direct trait call may reach, sorted and deduplicated. Every function of the module has an
+    /// entry, possibly empty.
+    pub callees: Map<emela.core.FnId, Vec<emela.core.FnId>>
+    /// For each callee, the callers that may call or mention it, sorted and deduplicated.
+    pub callers: Map<emela.core.FnId, Vec<emela.core.FnId>>
+}
+
+/// The empty graph (`CallGraph::default()`).
+pub fn CallGraph.new() -> CallGraph { CallGraph { callees: Map.new(), callers: Map.new() } }
+
+/// The call graph of `m`.
+pub fn CallGraph.of_module(m: emela.core.Module) -> CallGraph {
+    let callees: Map<emela.core.FnId, Vec<emela.core.FnId>> = Map.new()
+    for i in 0..m.functions.len() {
+        let targets: Vec<emela.core.FnId> = []
+        collect_calls(m, m.functions[i].body, mut targets)
+        sort_and_dedup(mut targets)
+        callees.insert(emela.core.FnId.from_index(i), targets)
+    }
+
+    let callers: Map<emela.core.FnId, Vec<emela.core.FnId>> = Map.new()
+    for i in 0..m.functions.len() {
+        let caller = emela.core.FnId.from_index(i)
+        let .Some(targets) = callees.get_view(caller) else {
+            continue
+        }
+        for j in 0..targets.len() {
+            let callee = targets[j]
+            let added = callers.modify(callee) { list => list.push(caller) }
+            if !added {
+                callers.insert(callee, [caller])
+            }
+        }
+    }
+    callers.for_each_mut { _, list => sort_and_dedup(mut list) }
+
+    CallGraph { callees, callers }
+}
+
+/// The strongly connected components of the graph, each sorted by `FnId`.
+///
+/// A component of one function without a self-edge is a function that is not recursive. The
+/// order of the components follows the iterative Tarjan walk from the lowest node: a component
+/// is emitted when its root finishes, so a callee's component comes before its caller's (a
+/// reverse topological order). The walk keeps its own stack, so a long call chain cannot
+/// overflow the process stack.
+pub fn CallGraph.sccs(g: CallGraph) -> Vec<Vec<emela.core.FnId>> {
+    // All nodes: every caller and every callee. A value in `callees` that is not a key (a
+    // caller from another module or a hand-built graph) is still a node, so the walk never
+    // indexes a missing entry.
+    let nodes: Vec<emela.core.FnId> = []
+    g.callees.for_each { f, targets =>
+        nodes.push(f)
+        for t in targets {
+            nodes.push(t)
+        }
+    }
+    g.callers.for_each { f, sources =>
+        nodes.push(f)
+        for s in sources {
+            nodes.push(s)
+        }
+    }
+    sort_and_dedup(mut nodes)
+
+    let index_of: Map<emela.core.FnId, u64> = Map.new()
+    for i in 0..nodes.len() {
+        index_of.insert(nodes[i], i)
+    }
+    let adjacency: Vec<Vec<u64>> = []
+    for f in nodes {
+        let edges: Vec<u64> = []
+        if g.callees.get_view(f) is .Some(targets) {
+            for j in 0..targets.len() {
+                edges.push(index_of.lookup(targets[j]) ?? 0)
+            }
+        }
+        adjacency.push(edges)
+    }
+
+    let n = nodes.len()
+    let unvisited = std.u64.MAX
+    let index: Vec<u64> = [unvisited for _ in 0..n]
+    let low: Vec<u64> = [0 for _ in 0..n]
+    let on_stack: Vec<bool> = [false for _ in 0..n]
+    let next_index: u64 = 0
+    let stack: Vec<u64> = []
+    let components: Vec<Vec<emela.core.FnId>> = []
+
+    for start in 0..n {
+        if index[start] != unvisited {
+            continue
+        }
+        index[start] = next_index
+        low[start] = next_index
+        next_index += 1
+        stack.push(start)
+        on_stack[start] = true
+
+        // (node, next edge to visit). An explicit stack replaces recursion, so a chain of
+        // thousands of functions is a large vector, not a deep call stack.
+        let frame_node: Vec<u64> = [start]
+        let frame_edge: Vec<u64> = [0]
+        while frame_node.len() > 0 {
+            let top = frame_node.len() - 1
+            let v = frame_node[top]
+            let edge = frame_edge[top]
+            if edge < adjacency[v].len() {
+                let w = adjacency[v][edge]
+                frame_edge[top] = edge + 1
+                if index[w] == unvisited {
+                    index[w] = next_index
+                    low[w] = next_index
+                    next_index += 1
+                    stack.push(w)
+                    on_stack[w] = true
+                    frame_node.push(w)
+                    frame_edge.push(0)
+                } else if on_stack[w] {
+                    low[v] = std.num.min(low[v], index[w])
+                }
+            } else {
+                let _ = frame_node.pop() ?? 0
+                let _ = frame_edge.pop() ?? 0
+                if frame_node.len() > 0 {
+                    let parent = frame_node[frame_node.len() - 1]
+                    low[parent] = std.num.min(low[parent], low[v])
+                }
+                if low[v] == index[v] {
+                    let component: Vec<emela.core.FnId> = []
+                    loop {
+                        // The Tarjan stack holds the component.
+                        let w = stack.pop() ?? v
+                        on_stack[w] = false
+                        component.push(nodes[w])
+                        if w == v {
+                            break
+                        }
+                    }
+                    sort_and_dedup(mut component)
+                    components.push(component)
+                }
+            }
+        }
+    }
+
+    components
+}
+
+/// Whether `f` is in a cycle: an SCC of more than one function, or a direct self-call.
+///
+/// A function that is absent from the graph is not recursive.
+pub fn CallGraph.is_recursive(g: CallGraph, f: emela.core.FnId) -> bool {
+    if g.callees.get_view(f) is .Some(targets) && targets.contains(f) {
+        return true
+    }
+    for component in g.sccs() {
+        if component.len() > 1 && component.contains(f) {
+            return true
+        }
+    }
+    false
+}
+
+/// The functions reachable from `f` by following calls, including `f` itself.
+///
+/// The walk follows `callees` only, so it visits the callees of a callee but never a caller.
+/// An id that is not in the graph yields just `{f}`; an edge to a callee that is not a key is
+/// still followed and included.
+pub fn CallGraph.reachable_from(g: CallGraph, f: emela.core.FnId) -> Set<emela.core.FnId> {
+    let reached: Set<emela.core.FnId> = Set.new()
+    let _ = reached.insert(f)
+    let work: Vec<emela.core.FnId> = [f]
+    while (try work.pop()).ok() is .Some(current) {
+        if g.callees.get_view(current) is .Some(targets) {
+            for j in 0..targets.len() {
+                let target = targets[j]
+                if reached.insert(target) {
+                    work.push(target)
+                }
+            }
+        }
+    }
+    reached
+}
+
+/// The call-graph analysis.
+@derive(Copy)
+pub struct CallGraphAnalysis {}
+
+/// The identity of the analysis in a cache and in deopt reports.
+pub const CallGraphAnalysis.ID: emela.core.opt.analysis.AnalysisId = emela.core.opt.analysis.AnalysisId.CallGraph
+
+impl emela.core.opt.analysis.Analysis<emela.core.opt.analysis.Fact<CallGraph>> for CallGraphAnalysis {
+    /// The call graph of `m`.
+    ///
+    /// There is no expression the walk cannot classify as an edge or a non-edge, so the result is
+    /// always `Known`. The graph is a may-call over direct callees; see the module documentation
+    /// for what it does not claim about indirect calls.
+    fn analyze(a: Self, m: emela.core.Module) -> emela.core.opt.analysis.Fact<CallGraph> {
+        .Known(CallGraph.of_module(m))
+    }
+}
+
+/// The call graph of `m`.
+pub fn analyze(m: emela.core.Module) -> emela.core.opt.analysis.Fact<CallGraph> {
+    .Known(CallGraph.of_module(m))
+}
+
+/// Adds every function `e` calls directly or mentions as a value.
+priv fn collect_calls(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<emela.core.FnId>) {
+    match e {
+        .Call { callee: .Direct { f, .. }, .. } => direct_targets(m, f, mut out)
+        // A function value called at once is a direct call too, and it may name a trait function.
+        .Call { callee: .Indirect(.Fn { f, .. }), .. } => direct_targets(m, f, mut out)
+        .Fn { f, .. } => out.push(f)
+        _ => {}
+    }
+    e.for_each_child { child => collect_calls_in(m, child, mut out) }
+}
+
+/// [[emela.core.opt.analysis.callgraph.collect_calls]] for a child (a closure may not call the
+/// function that passed it).
+priv fn collect_calls_in(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<emela.core.FnId>) {
+    collect_calls(m, e, mut out)
+}
+
+/// Adds `f` and, when `f` is a trait function, every impl function that a call may reach before
+/// monomorphization chooses one. A derived impl has no `FnId` before monomorphization, so it adds
+/// no target.
+///
+/// This is the edge set of a direct call shared by [[emela.core.opt.analysis.callgraph.CallGraph]],
+/// the effect summary's recursion graph and δ's call graph. The caller decides how to sort and
+/// deduplicate.
+pub fn direct_targets(m: emela.core.Module, f: emela.core.FnId, mut out: Vec<emela.core.FnId>) {
+    out.push(f)
+    if m.dispatch.get_view(f) is .Some(dispatch) {
+        for entry in dispatch.impls {
+            out.push(entry.1)
+        }
+    }
+}
+
+/// Sorts by the arena index and removes duplicates. `FnId` order is module order.
+priv fn sort_and_dedup(mut ids: Vec<emela.core.FnId>) {
+    ids.sort()
+    let out: Vec<emela.core.FnId> = []
+    for id in ids {
+        if out.len() == 0 || out[out.len() - 1] != id {
+            out.push(id)
+        }
+    }
+    ids = out
+}

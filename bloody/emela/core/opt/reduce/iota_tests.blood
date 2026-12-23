@@ -1,0 +1,68 @@
+/// The tests of `src/opt/reduce/iota.rs`.
+namespace emela.core.opt.reduce.iota
+
+/// A module with one function `held(param) -> ty` whose body is
+/// `match Some[ty](param) { Some(x) -> x }`.
+///
+/// The body reduces when the field type is plain and deopts when it carries a finalizer.
+priv fn option_match(mut m: emela.core.Module, ty: emela.core.TypeId) {
+    let some = m.some_ctor()
+    let param = m.local("param", ty)
+    let bound = m.local("x", ty)
+    let f = m.declare("held", false)
+    m.define(
+        f,
+        [param],
+        ty,
+        emela.core.Expr.Match {
+            scrutinee: .Ctor { ctor: some, ty_args: [ty], args: [.Var(param)] }
+            arms: [emela.core.Arm { pat: .Ctor { ctor: some, fields: [.Bind(bound)] }, guard: .None, body: .Var(bound) }]
+        },
+    )
+}
+
+/// A constructor whose top-level field type owns a finalizer is a deopt: reducing it would move
+/// the field's last drop (plan §3.1).
+test "a_finalizer_bearing_field_is_a_deopt" {
+    let m = emela.core.Module.new()
+    let cell = m.cell(emela.core.TypeId.INT)
+    option_match(mut m, cell)
+    let stats = iota(mut m)
+    assert stats.applied == 0
+    assert stats.deopt == 1
+    emela.core.opt.check(m)
+}
+
+/// The same shape with a plain field type still reduces, so the check reads the field's type
+/// and not the constructor alone.
+test "a_plain_field_reduces" {
+    let m = emela.core.Module.new()
+    option_match(mut m, emela.core.TypeId.INT)
+    let stats = iota(mut m)
+    assert stats.applied == 1
+    assert stats.deopt == 0
+    emela.core.opt.check(m)
+}
+
+/// A tuple is checked like a constructor: a top-level field of a finalizer-bearing type keeps
+/// the `match`, even when the pattern ignores that field into a fresh local.
+test "a_finalizer_bearing_tuple_field_is_a_deopt" {
+    let m = emela.core.Module.new()
+    let cell = m.cell(emela.core.TypeId.INT)
+    let c = m.local("c", cell)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let f = m.declare("held", false)
+    m.define(
+        f,
+        [c],
+        emela.core.TypeId.INT,
+        emela.core.Expr.Match {
+            scrutinee: .Tuple([.Var(c), .Lit(.Int(1))])
+            arms: [emela.core.Arm { pat: .Tuple([.Wild, .Bind(y)]), guard: .None, body: .Var(y) }]
+        },
+    )
+    let stats = iota(mut m)
+    assert stats.applied == 0
+    assert stats.deopt == 1
+    emela.core.opt.check(m)
+}

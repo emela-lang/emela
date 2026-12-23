@@ -1,0 +1,141 @@
+/// Algebraic reduction: the Bool laws that remove a constant side of `&&`, `||`, `if` and `!!`.
+///
+/// The rewrite is bottom-up: the children of a node are reduced first, so a literal a child
+/// produced (a comparison folded by [[emela.core.opt.reduce.fold.fold]], an arm taken by this rule) decides its
+/// parent in the same sweep.
+///
+/// A side this rule removes was either never evaluated (`false && e`, `true || e`: `&&` and `||`
+/// short-circuit) or is a literal (the left side of `true && e`, the condition of an `if`). The
+/// one remaining removal is the left side of `e && false` / `e || true`: it *is* evaluated today,
+/// so it may only be dropped when it is trivial ([[emela.core.opt.reduce.subst.is_trivial]]) — otherwise its effect,
+/// failure, suspension or defect would disappear with it.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: algebra (algebraic reduction)
+/// Theory: the algebraic laws of Bool, restricted to the sides a short-circuit or a literal shows
+///         are not evaluated
+/// Equation: true && e → e, false && e → false, e && true → e, e && false → false (e trivial),
+///           false || e → e, true || e → true, e || false → e, e || true → true (e trivial),
+///           if true then a else b → a, if false then a else b → b,
+///           !!e → e
+/// Preconditions: `&&` and `||` are `OpTy.Bool` and evaluate their right side only when the left
+///                side does not decide the result. The left side of `e && false` or `e || true`
+///                is `subst.is_trivial`. An `if` condition is a Bool literal. Both nodes of
+///                `!!e` are `UnOp.Not` of `OpTy.Bool`.
+/// Postconditions: the operation or `if` and its constant operand or literal condition are gone;
+///                 the remaining expression is the side that was already there, unchanged and of
+///                 the same type. A second run changes nothing.
+/// Preserves: evaluation order, effects, failures, suspension points, drop points. The removed
+///            side was either a literal, never evaluated because of the short-circuit, or trivial
+///            by the precondition.
+/// Deopt: `e && false` and `e || true` whose left side is not trivial keep the evaluation of
+///        that side. Such sites are counted in `RuleStats.deopt`. A condition that is not a Bool literal, a `Not` whose type is not
+///        Bool, and an `&&`/`||` whose operand type is not Bool are not candidates.
+/// Budget: strictly smaller: one operation or `if` node and its constant operand or literal
+///         condition disappear, and no subexpression is copied.
+/// Measures: `Stats.algebra`.
+/// ```
+///
+/// # Status
+///
+/// A7/PR-016 implements the Bool laws of the pipeline. The integer laws of the A0 skeleton's
+/// first contract are not part of this rule: the total integer operations are evaluated by
+/// [[emela.core.opt.reduce.fold.fold]], and no other law (`if c then true else false → c`, absorption, `x + 0`) is
+/// added in M1.
+namespace emela.core.opt.reduce.algebra
+
+/// Applies the Bool algebraic laws that remove a constant side.
+pub fn algebra(mut m: emela.core.Module) -> emela.core.opt.RuleStats {
+    let stats = emela.core.opt.RuleStats.new()
+    emela.core.opt.each_body(mut m) { _, e => rewrite(mut e, mut stats) }
+    stats
+}
+
+/// Rewrites `e` bottom-up: children first, then the node they may have made constant.
+priv fn rewrite(mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    e.for_each_child_mut { child => rewrite_child(mut child, mut stats) }
+    match move law(e) {
+        .Rewritten(replacement) => {
+            // An algebraic law must not grow the expression (a `debug_assert!` in Rust).
+            assert emela.core.opt.reduce.subst.size(replacement) < emela.core.opt.reduce.subst.size(e)
+            e = replacement
+            stats.applied += 1
+        }
+        .Deopt => stats.deopt += 1
+        .Keep => {}
+    }
+}
+
+priv fn rewrite_child(mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    rewrite(mut e, mut stats)
+}
+
+/// What [[emela.core.opt.reduce.algebra.law]] decided about one node.
+@derive(Eq)
+priv enum Outcome {
+    /// The node is the expression the law gives.
+    Rewritten(emela.core.Expr)
+    /// The node matches a law whose precondition is not met; it stays as it is.
+    Deopt
+    /// The node is not one the laws rewrite.
+    Keep
+}
+
+/// The expression `e` reduces to, when one of the Bool laws applies.
+priv fn law(e: emela.core.Expr) -> Outcome {
+    match e {
+        .Binary { op: .And, ty: .Bool, lhs, rhs } => {
+            match (bool_lit(lhs), bool_lit(rhs)) {
+                // The right side is not evaluated, before or after.
+                (.Some(true), _) => .Rewritten(rhs.clone())
+                (.Some(false), _) => .Rewritten(bool_expr(false))
+                // `e` is evaluated either way; its value decides.
+                (_, .Some(true)) => .Rewritten(lhs.clone())
+                // Dropping `e` must not drop an effect, a failure or a defect.
+                (_, .Some(false)) if emela.core.opt.reduce.subst.is_trivial(lhs) => .Rewritten(bool_expr(false))
+                (_, .Some(false)) => .Deopt
+                _ => .Keep
+            }
+        }
+        .Binary { op: .Or, ty: .Bool, lhs, rhs } => {
+            match (bool_lit(lhs), bool_lit(rhs)) {
+                (.Some(false), _) => .Rewritten(rhs.clone())
+                (.Some(true), _) => .Rewritten(bool_expr(true))
+                (_, .Some(false)) => .Rewritten(lhs.clone())
+                (_, .Some(true)) if emela.core.opt.reduce.subst.is_trivial(lhs) => .Rewritten(bool_expr(true))
+                (_, .Some(true)) => .Deopt
+                _ => .Keep
+            }
+        }
+        .If { cond, then, else_ } => {
+            match bool_lit(cond) {
+                .Some(true) => .Rewritten(then.clone())
+                .Some(false) => .Rewritten(else_.clone())
+                .None => .Keep
+            }
+        }
+        // `!!e` is `e`: both are Bool, and nothing is evaluated between the two `!`s.
+        .Unary { op: .Not, ty: .Bool, operand } => {
+            match operand {
+                .Unary { op: .Not, ty: .Bool, operand: inner } => .Rewritten(inner.clone())
+                _ => .Keep
+            }
+        }
+        _ => .Keep
+    }
+}
+
+/// A Bool literal expression.
+priv fn bool_expr(value: bool) -> emela.core.Expr {
+    .Lit(.Bool(value))
+}
+
+/// The Bool literal `e` is, if it is one.
+priv fn bool_lit(e: emela.core.Expr) -> Option<bool> {
+    match e {
+        .Lit(.Bool(b)) => .Some(b)
+        _ => .None
+    }
+}

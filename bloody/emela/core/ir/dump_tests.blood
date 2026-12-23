@@ -1,0 +1,167 @@
+/// The dump and the verifier against the Rust implementation. The Rust crate has no unit test of
+/// the dump (its snapshots go through lowering), so `tools/dump_oracle.rs`, built against the
+/// reference commit, dumps and verifies one hand-built module that touches every form the dump
+/// writes; `testdata/dump_oracle.txt` and `testdata/verify_oracle.txt` are its output. This test
+/// builds the same module.
+namespace emela.core.ir.dump
+
+priv fn oracle_module() -> emela.core.Module {
+    let m = emela.core.Module.new()
+    let _ = m.option_enum()
+    let a = m.type_param(0)
+    let shape = m.add_enum(emela.core.EnumDef {
+        name: "Shapes.Shape"
+        params: 0
+        variants: [
+            emela.core.VariantDef.positional("Circle", [emela.core.TypeId.FLOAT]),
+            emela.core.VariantDef.named("Rect", [("width", emela.core.TypeId.FLOAT), ("height", emela.core.TypeId.FLOAT)]),
+            emela.core.VariantDef.unit("Dot"),
+        ]
+        error: false
+        external: false
+    })
+    let err = m.add_enum(emela.core.EnumDef {
+        name: "E.Oops"
+        params: 0
+        variants: [emela.core.VariantDef.named("Oops", [("code", emela.core.TypeId.INT)])]
+        error: true
+        external: true
+    })
+    let eff = m.add_effect(emela.core.EffectDef.new("Log", [
+        emela.core.OpDef.new("info", [emela.core.TypeId.STRING], emela.core.TypeId.UNIT),
+        emela.core.OpDef.suspend_op("wait", [a], a).failing(),
+    ]))
+    let _ = m.add_effect(emela.core.EffectDef {
+        name: "St[$$f.0]"
+        decl: "St"
+        args: [a]
+        ops: [emela.core.OpDef { type_params: 2, ..emela.core.OpDef.new("get", [], a) }]
+        label_of: .None
+        display: .None
+    })
+    let ext = m.declare("ext", false)
+    let s = m.local("s", emela.core.TypeId.STRING)
+    m.define_external(ext, [s], emela.core.TypeId.UNIT, emela.core.External { bindings: [
+        emela.core.ExternalBinding { target: "js", host: .Global("console.log") },
+        emela.core.ExternalBinding { target: "wasm", host: .Import { module: .Bundled("std/x.mjs"), name: "f\"q" } },
+        emela.core.ExternalBinding { target: "c", host: .Import { module: .File("/a/b.c"), name: "g" } },
+        emela.core.ExternalBinding { target: "n", host: .Import { module: .Named("env"), name: "sin" } },
+    ] })
+    let main = m.declare("main", true)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let xs = m.local("xs", emela.core.Type.List(emela.core.TypeId.INT))
+    let ints = m.list(emela.core.TypeId.INT)
+    let sets = m.intern(.Set(emela.core.SetSummary { fails: true, suspends: false, ev: true, params: [a] }))
+    let none_set = m.intern(.Set(emela.core.SetSummary.empty()))
+    let fty = m.func(emela.core.FnType {
+        params: [emela.core.TypeId.INT, a]
+        ret: emela.core.TypeId.BOOL
+        fails: true
+        suspends: true
+        ev: true
+        uses: true
+        sets: .Some(emela.core.FnSets { errors: sets, effects: none_set })
+    })
+    let f = m.local("f", fty)
+    let l = m.local("lam", emela.core.TypeId.INT)
+    let lam_ty = m.func(emela.core.FnType { params: [emela.core.TypeId.INT], ret: emela.core.TypeId.INT, fails: true, suspends: true, ev: false, uses: false, sets: .None })
+    let y = m.local("y", emela.core.TypeId.INT)
+    let rest = m.local("rest", ints)
+    let h = m.local("h", emela.core.Type.Handler(eff))
+    let tup = m.tuple([emela.core.TypeId.INT, emela.core.TypeId.STRING])
+    let cellt = m.cell(emela.core.TypeId.INT)
+    let t = m.local("t", tup)
+    let c = m.local("c", cellt)
+    let fs = m.local("fs", emela.core.TypeId.FIBER_SCOPE)
+    let arr = m.intern(.Array(emela.core.TypeId.BYTES))
+    let w = m.local("w", arr)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    let some = m.some_ctor()
+    let none = m.none_ctor()
+    let rect = emela.core.CtorRef { enum_id: shape, variant: 1 }
+    let oops = emela.core.CtorRef { enum_id: err, variant: 0 }
+    let elems: Vec<emela.core.Expr> = [
+        emela.core.build.match_(.Var(xs), [
+            emela.core.build.arm(emela.core.build.p_list([.Bind(y)], .Some(.Bind(rest))), .Var(y)),
+            emela.core.build.arm_if(emela.core.build.p_list([], .None), emela.core.build.bool(true), emela.core.build.int(0)),
+            emela.core.build.arm(.Tuple([.Lit(.Int(1)), .Wild]), emela.core.build.int(1)),
+            emela.core.build.arm(emela.core.build.p_ctor(rect, [.Lit(.Float(2.0)), .Wild]), emela.core.build.int(2)),
+            emela.core.build.arm(emela.core.build.p_ctor(some, [.Lit(.String("s"))]), emela.core.build.int(2)),
+        ]),
+        emela.core.build.field(emela.core.build.ctor(rect, [emela.core.build.float(1.0), emela.core.build.float(1e16)]), rect, 1),
+        emela.core.build.field(.Var(f), rect, 7),
+        emela.core.build.ctor_ty(some, [emela.core.TypeId.INT], [emela.core.build.uint(7)]),
+        emela.core.build.ctor_ty(none, [emela.core.TypeId.INT], []),
+        emela.core.build.if_(
+            emela.core.build.bool(false),
+            emela.core.build.escape(emela.core.build.fail(emela.core.build.ctor(oops, [emela.core.build.int(1)])), [emela.core.build.arm(.Wild, emela.core.build.uint64(9))]),
+            .Recur([emela.core.build.int(1)]),
+        ),
+        .Loop { vars: [y], inits: [emela.core.build.int(0)], body: .Concat([emela.core.build.lit_part("a\n"), emela.core.build.value_part(.Var(y), emela.core.TypeId.INT)]) },
+        emela.core.Assert.compare(.Le, .Int, emela.core.TypeId.INT, .Var(x), emela.core.build.int(1), "x <= 1"),
+        emela.core.Assert.at(emela.core.Assert.bool(emela.core.build.bool(true), "true"), .Some("a.emel:1:2")),
+        .Assert(emela.core.Assert { cond: .Shown { cond: emela.core.build.bool(true), op: .Ne, ty: emela.core.TypeId.INT, lhs: .Var(x), rhs: .Var(y) }, text: "q", location: .None }),
+        emela.core.build.call_op(.Var(h), eff, 1, [emela.core.build.int(1)], emela.core.build.CallMarks { fails: true, suspends: true }),
+        .Use { ctx: .Var(ev), effect: eff },
+        .With {
+            binds: [
+                emela.core.WithBind.managed(h, emela.core.build.unit(), "H", emela.core.build.unit()),
+                emela.core.WithBind.cleanup(c, emela.core.build.unit(), "C", emela.core.build.let_(y, emela.core.build.int(1), .Var(y))),
+                emela.core.WithBind.new(fs, emela.core.build.unit()),
+            ]
+            body: .Var(x)
+        },
+        emela.core.build.fiber(.Scope { fails: true, background: true }, [.Var(f)]),
+        emela.core.build.fiber(.Attempt { exit: shape, suspends: false }, [.Var(f)]),
+        emela.core.build.fiber(.CauseKind { kind: err }, [.Var(f)]),
+        emela.core.build.fiber(.Join, [.Var(f)]),
+        emela.core.build.call_ty(main, [tup, cellt, fty], [emela.core.build.fn_ref_ty(ext, [arr])]),
+        .Lambda { params: [], ty: emela.core.TypeId.INT, body: emela.core.build.unit(), suspends: true },
+        .Lit(.Float(0.0 / 0.0)),
+        .Lit(.Float(-0.0)),
+        .Lit(.Float(1e300)),
+        .Lit(.Float(0.1)),
+        .Lit(.Float(1.0 / 0.0)),
+        .Lit(.Bool(false)),
+        emela.core.build.bin(.Or, .Structural, .Var(x), .Var(x)),
+    ]
+    let body = emela.core.build.let_(x, emela.core.build.bin(.Add, .Int, emela.core.build.int(1), emela.core.build.int(-2)),
+        emela.core.build.let_(xs, emela.core.build.list_with_tail(emela.core.TypeId.INT, [.Var(x), emela.core.build.int(3)], emela.core.build.list(emela.core.TypeId.INT, [])),
+        emela.core.build.let_(l, emela.core.build.call_value_fails(emela.core.build.lambda([y], lam_ty, emela.core.build.unary(.Neg, .Int, .Var(y))), [emela.core.build.int(4)]),
+        emela.core.build.let_(t, .Tuple([emela.core.build.int64(-5), emela.core.build.string("tab\t\"q\" é \u{1F600} \u{7}")]),
+        emela.core.build.let_(c, emela.core.build.builtin_ty(.CellNew, [emela.core.TypeId.INT], [emela.core.build.uint8(255)]),
+        emela.core.build.let_(w, .Lit(.Float(1.5e-7)),
+        emela.core.build.let_(h, .Handler { name: "H", effect: eff, ops: [emela.core.build.unit(), emela.core.build.unit()] },
+        emela.core.build.let_(ev, .Provide { base: .Some(.Var(ev)), bindings: [(eff, .Var(h))] },
+        .Tuple(elems)))))))))
+    m.define(main, [f], emela.core.TypeId.UNIT, move body)
+    m.functions[main.index()].type_params = 3
+    m.functions[main.index()].fails = true
+    m.functions[main.index()].suspends = true
+    let k = m.declare("k", false)
+    m.functions[k.index()].constant = true
+    m.define(k, [], ints, emela.core.build.list(emela.core.TypeId.INT, []))
+    m
+}
+
+test "the dump matches the Rust implementation" {
+    let m = oracle_module()
+    provide { std.sys.Host } {
+        let want = std.sys.Fs.read_text("emela/core/testdata/dump_oracle.txt")?
+        assert dump(m) == want
+    }
+}
+
+test "the verifier's errors match the Rust implementation" {
+    let m = oracle_module()
+    let got: Vec<str> = []
+    if emela.core.verify(m) is .Err(errors) {
+        for e in errors {
+            got.push(e.to_string())
+        }
+    }
+    provide { std.sys.Host } {
+        let want = std.sys.Fs.read_text("emela/core/testdata/verify_oracle.txt")?
+        assert "${std.text.join(got, "\n")}\n" == want
+    }
+}

@@ -1,0 +1,427 @@
+/// β reduction: calling a lambda that was bound to a variable.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: beta
+/// Theory: β reduction of the lambda calculus, expressed with a let binding
+/// Equation: let f = λp. e in C[f a] → let p0 = a0 in … let pn = an in C[e]
+/// Preconditions: f is used exactly once in the whole `let`, that use is exactly the callee of an
+///                indirect call, the call passes one argument per parameter, the call is neither
+///                marked `fails` nor `suspends`, the lambda's type is a function type without set
+///                type parameters (the evidence table, when the lambda takes it, is one more
+///                parameter bound like the others), the lambda does not suspend, no
+///                free local of its body has a finalizer-bearing type, and the expansion fits
+///                `MAX_BETA_NODES`.
+/// Postconditions: the lambda and the call are gone; the call site is the lambda's body with its
+///                 parameters bound to the arguments; the `let f` binding is removed.
+/// Preserves: evaluation order, effects, failures, suspension points, drop points, and the order
+///            and count of the releases of `with`. The closure value is no longer made or dropped;
+///            that is a memory effect (spec `[dyn.memory]`), not an observable one. A capture
+///            whose top-level type has a finalizer keeps the binding, so its last drop stays
+///            where it was.
+/// Deopt: f is used zero times or more than once, f is passed as a value, the lambda captures f
+///        (a recursive lambda), the use is not the callee of a call, another number of arguments
+///        (a partial application), a lambda whose type has set type parameters, a suspending
+///        lambda, a call marked `fails` or `suspends`, a lambda
+///        that captures a value with a finalizer, or an expansion over the budget.
+/// Budget: an expansion of at most `MAX_BETA_NODES` nodes, so that a call site stays small. The
+///         rewrite removes the binding, the lambda, the call and its callee and adds one `let` per
+///         parameter, so the size grows only if a call has more than four arguments; that case is
+///         still bounded by the budget.
+/// Measures: `Stats.beta`.
+/// ```
+///
+/// # Evaluation order
+///
+/// The arguments are moved from the call to `let` bindings at the same place, one per parameter,
+/// outermost for the first: `let p0 = a0; …; let pn = an; e`. Each argument is therefore evaluated
+/// once, left to right, before the lambda body, exactly where the call evaluated it (call by
+/// value, spec `[dyn.order]`). Nothing is substituted into the body: an argument the body ignores
+/// is still evaluated once, and an argument the body reads twice is still evaluated once.
+///
+/// # Reused parameter locals
+///
+/// The expansion binds the lambda's own parameter locals, rather than fresh ones. That is sound
+/// only because the `let f` binding is removed in the same rewrite and `f` was used exactly once,
+/// so the lambda value and its parameters survive nowhere else: the expansion is the only binding
+/// site of each parameter. A future rule that keeps the lambda (say, to share it between calls)
+/// must freshen the parameters first. The debug assertion after the rewrite pins the other half:
+/// nothing in the result still reads `f`.
+///
+/// # Captured finalizers
+///
+/// Expanding removes the closure record, and with it the closure's drop. A lambda that captures a
+/// value keeps that value alive until the closure is dropped; if the capture's type owns a
+/// finalizer, dropping it runs the finalizer, and the expansion would move that point to the end
+/// of the capture's own scope. Plan §3.1 preserves drop points, so a lambda whose body reads a
+/// free local of type `Handler`, `Evidence`, `Cell`, `FiberScope` or `Any` stays bound, and the
+/// site counts in `RuleStats.deopt`. The check reads the top-level type of each free local
+/// only: an aggregate whose elements carry a finalizer is not inspected, as in ζ. Locals bound
+/// inside the lambda body (a nested `let`, a nested lambda's parameters, a pattern bind) are not
+/// captures and do not deopt.
+///
+/// # Call flags
+///
+/// The reference implementation never inspected `Expr.Call`'s `fails` or
+/// `suspends`. This port requires both to be false and deopts otherwise.
+/// An indirect call may be marked `suspends` while its type over-approximates the callee and the
+/// lambda itself does not suspend (`Expr.Lambda`); expanding it would remove a
+/// suspension marker from the caller's body. A call marked `fails` likewise carries a result check
+/// that the expansion does not have. Both flags are conservative over-approximations, so leaving
+/// the call alone is always sound, and the tests fix the choice.
+///
+/// The budget is β's own (`MAX_BETA_NODES`), not δ's: the two rules land independently and must
+/// not share a constant.
+///
+/// The Rust module keeps its own copy of `has_finalizer`; the port calls ζ's
+/// ([[emela.core.opt.reduce.zeta.has_finalizer]]), which reads the same set.
+namespace emela.core.opt.reduce.beta
+
+/// The most nodes one β expansion may have: the lambda's body, one node per parameter binding and
+/// the arguments. An expansion that would be larger is abandoned whole, so a later sweep with the
+/// same deterministic budget abandons it again and the pass stays idempotent.
+priv const MAX_BETA_NODES: u32 = 128
+
+/// Rewrites a linear `let f = λp.e in C[f a]` into `let p0 = a0; …; let pn = an; C[e]`.
+///
+/// See the namespace documentation for the contract. Children are rewritten first, so a `let`
+/// nested in a value or a body is reduced before its parent.
+pub fn beta(mut m: emela.core.Module) -> emela.core.opt.RuleStats {
+    let stats = emela.core.opt.RuleStats.new()
+    emela.core.opt.each_body(mut m) { m, body => beta_expr(m, mut body, mut stats) }
+    stats
+}
+
+/// Rewrites every `let` of `e`, children first.
+priv fn beta_expr(m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    e.for_each_child_mut { child => beta_expr_child(m, mut child, mut stats) }
+    if e is .Let { .. } {
+        beta_let(m, mut e, mut stats)
+    }
+}
+
+priv fn beta_expr_child(m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    beta_expr(m, mut e, mut stats)
+}
+
+/// The rewrite of one `let`, after [[emela.core.opt.reduce.beta.beta_expr]] has rewritten its
+/// children.
+///
+/// Kept out of `beta_expr` so that the rewrite's locals do not grow the frame of every level of
+/// the walk: a program with many suspension points is a deep chain of `let`s.
+priv fn beta_let(m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    // A `let` whose value is not a lambda is not a β candidate and is not a deopt: it belongs to
+    // ζ or to the source.
+    if !(e is .Let { value: .Lambda { .. }, .. }) {
+        return
+    }
+    // From here the `let` binds a lambda: a candidate. A precondition that fails is a deopt.
+    if !fits(m, e) {
+        stats.deopt += 1
+        return
+    }
+    // The shape is known, so the `let` can be taken apart. The lambda's parameter locals are
+    // unique in the module and the binding is about to disappear, so the expansion is their only
+    // binding site (see "Reused parameter locals").
+    let old = e.take()
+    e = match move old {
+        .Let { var: f, value, body } => expand(m, f, move value, move body)
+        other => {
+            // The shape was checked.
+            assert false
+            other
+        }
+    }
+    stats.applied += 1
+}
+
+/// `C[e]` with the parameters of `λp. e` bound to the arguments of the one call of `f` in
+/// `body` (the `let f` binding is dropped).
+priv fn expand(m: emela.core.Module, f: emela.core.Local, move value: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Expr {
+    let .Some(call) = beta_call(body, f) else {
+        // The one use of the local is a call's callee.
+        assert false
+        return body
+    }
+    let args: Vec<emela.core.Expr> = match move call {
+        .Call { args, .. } => args
+        _ => {
+            assert false
+            []
+        }
+    }
+    let (params, lambda_body): (Vec<emela.core.Local>, emela.core.Expr) = match move value {
+        .Lambda { params, body: lambda_body, .. } => (params, lambda_body)
+        _ => {
+            assert false
+            ([], emela.core.Expr.unit())
+        }
+    }
+    // Arguments are bound left to right before the body. Building the chain from the last
+    // parameter makes the first parameter the outermost `let`, which is what evaluates its
+    // argument first.
+    let expanded = lambda_body
+    // The evidence table a lambda takes is usually a local or `()` (lowering's evidence
+    // argument), and often unused: substituting it leaves no `let` for ζ to remove. Neither has
+    // an evaluation to move.
+    if params.len() > 0 && args.len() > 0 {
+        let last = params[params.len() - 1]
+        let arg_is_plain = args[args.len() - 1] is .Var(_) | .Lit(_)
+        if m.locals[last.index()].ty == emela.core.TypeId.EVIDENCE && arg_is_plain {
+            let arg = args.pop() catch { NotFound => emela.core.Expr.unit() }
+            replace_var(mut expanded, last, arg)
+            params.truncate(params.len() - 1)
+        }
+    }
+    // `fits` checked one argument per parameter, so popping both pairs them from the last.
+    while (try args.pop()).ok() is .Some(arg) {
+        let n = params.len()
+        let param = params[n - 1]
+        params.truncate(n - 1)
+        expanded = .Let { var: param, value: arg, body: expanded }
+    }
+    let expansion: Option<emela.core.Expr> = .Some(expanded)
+    let result = body
+    let replaced = replace_beta_call(mut result, f, mut expansion)
+    // The call site was found by `fits` (a `debug_assert!` in Rust).
+    assert replaced
+    // Nothing else can use `f`: the lambda does not capture it, so dropping the binding only drops
+    // the closure value, which has no finalizer; that is a memory effect no program can observe
+    // (spec `[dyn.memory]`). β inlined a lambda whose local must no longer be used.
+    assert emela.core.opt.reduce.subst.use_count(result, f) == 0
+    result
+}
+
+/// Replaces every read of `var` in `e` by `value`, a variable or a literal. Locals are unique in a
+/// module, so no binder inside `e` can capture `value`.
+priv fn replace_var(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr) {
+    if e is .Var(v) && v == var {
+        e = value.clone()
+        return
+    }
+    e.for_each_child_mut { c => replace_var_child(mut c, var, value) }
+}
+
+priv fn replace_var_child(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr) {
+    replace_var(mut e, var, value)
+}
+
+/// Whether the `let` at `e` has the shape of β and its expansion is safe and within budget.
+///
+/// The caller has already checked that the value is a lambda, so `false` is a deopt.
+priv fn fits(m: emela.core.Module, e: emela.core.Expr) -> bool {
+    let .Let { var: f, value, body } = e else {
+        return false
+    }
+    let .Lambda { params, ty, body: lambda_body, suspends: false } = value else {
+        return false
+    }
+    let ft: emela.core.FnType = match m.ty(ty) {
+        .Fn(ft) => ft.clone()
+        _ => return false
+    }
+    // A type with set type parameters would need substitution, so it is left alone.
+    if ft.sets.is_some() {
+        return false
+    }
+    // The type and the lambda must agree exactly, so the expansion keeps the module well typed
+    // with the lambda's own parameter locals. A lambda that takes the evidence table has it as
+    // one more parameter than its type lists; it is bound to the call's table like the others.
+    let ev_count: u64 = if ft.ev { 1 } else { 0 }
+    let declared: u64 = if params.len() >= ev_count { params.len() - ev_count } else { 0 }
+    if ft.params.len() != declared {
+        return false
+    }
+    for i in 0..std.num.min(params.len(), ft.params.len()) {
+        if m.locals[params[i].index()].ty != ft.params[i] {
+            return false
+        }
+    }
+    if ft.ev && (params.is_empty() || m.locals[params[params.len() - 1].index()].ty != emela.core.TypeId.EVIDENCE) {
+        return false
+    }
+    // Exactly one use in the whole `let`. That rules out passing the lambda as a value, calling it
+    // twice, and a lambda that reads its own binding.
+    if emela.core.opt.reduce.subst.use_count(e, f) != 1 {
+        return false
+    }
+    // Expanding drops the closure, which is what kept a captured value with a finalizer alive.
+    // Leave the binding so the capture's last drop does not move (plan §3.1, `has_finalizer`).
+    if captures_finalizer(m, params, lambda_body) {
+        return false
+    }
+    let .Some(call) = beta_call(body, f) else {
+        return false
+    }
+    let .Call { args, fails, suspends, .. } = call else {
+        // `beta_call` found a call.
+        assert false
+        return false
+    }
+    // The expansion has no call, so it has no result check and no suspension marker to move.
+    if fails || suspends {
+        return false
+    }
+    // A partial application (or a call the type checker would reject) is left alone.
+    if args.len() != params.len() {
+        return false
+    }
+    let size: u32 = emela.core.opt.reduce.subst.size(lambda_body) + params.len().to_u32()
+    for a in args {
+        size += emela.core.opt.reduce.subst.size(a)
+    }
+    size <= MAX_BETA_NODES
+}
+
+/// Whether the lambda's body reads a free local whose top-level type owns a finalizer.
+///
+/// Expanding removes the closure record, and the closure is what kept its captures alive until it
+/// was dropped; a finalizer-bearing capture would then be dropped at the end of its own scope
+/// instead. Plan §3.1 preserves drop points, so such a lambda is left bound
+/// ([[emela.core.opt.reduce.zeta.has_finalizer]]).
+priv fn captures_finalizer(m: emela.core.Module, params: Vec<emela.core.Local>, body: emela.core.Expr) -> bool {
+    // A local is bound at most once in a module (`emela.core`), so a local bound anywhere in the
+    // body is bound for every read in it. Collecting the binders once makes the read walk a
+    // membership test and handles nested `let`s, lambdas and pattern binds. (The Rust set is an
+    // `FxHashSet`, only looked up.)
+    let bound: Set<emela.core.Local> = Set.new()
+    for p in params {
+        let _ = bound.insert(p)
+    }
+    collect_bound(body, mut bound)
+    reads_finalizer(m, body, bound)
+}
+
+/// Records every local `e` binds, including inside patterns and nested lambdas.
+priv fn collect_bound(e: emela.core.Expr, mut bound: Set<emela.core.Local>) {
+    match e {
+        .Let { var, .. } => {
+            let _ = bound.insert(var)
+        }
+        .Lambda { params, .. } => {
+            for p in params {
+                let _ = bound.insert(p)
+            }
+        }
+        .Loop { vars, .. } => {
+            for v in vars {
+                let _ = bound.insert(v)
+            }
+        }
+        .With { binds, .. } => {
+            for b in binds {
+                let _ = bound.insert(b.var)
+            }
+        }
+        .Match { arms, .. } | .Escape { arms, .. } => {
+            for arm in arms {
+                collect_bound_pat(arm.pat, mut bound)
+            }
+        }
+        _ => {}
+    }
+    e.for_each_child { child => collect_bound_child(child, mut bound) }
+}
+
+priv fn collect_bound_child(e: emela.core.Expr, mut bound: Set<emela.core.Local>) {
+    collect_bound(e, mut bound)
+}
+
+/// Records every local a pattern binds.
+priv fn collect_bound_pat(p: emela.core.Pat, mut bound: Set<emela.core.Local>) {
+    match p {
+        .Bind(l) => {
+            let _ = bound.insert(l)
+        }
+        .Ctor { fields, .. } => {
+            for q in fields {
+                collect_bound_pat(q, mut bound)
+            }
+        }
+        .Tuple(ps) => {
+            for q in ps {
+                collect_bound_pat(q, mut bound)
+            }
+        }
+        .List { elems, rest } => {
+            for q in elems {
+                collect_bound_pat(q, mut bound)
+            }
+            if rest is .Some(r) {
+                collect_bound_pat(r, mut bound)
+            }
+        }
+        .Wild | .Lit(_) => {}
+    }
+}
+
+/// Whether `e` reads a local that `bound` does not list and whose type owns a finalizer.
+priv fn reads_finalizer(m: emela.core.Module, e: emela.core.Expr, bound: Set<emela.core.Local>) -> bool {
+    if e is .Var(l) {
+        return !bound.contains(l) && emela.core.opt.reduce.zeta.has_finalizer(m, m.locals[l.index()].ty)
+    }
+    let found = false
+    e.for_each_child { child =>
+        if !found {
+            found = reads_finalizer_child(m, child, bound)
+        }
+    }
+    found
+}
+
+priv fn reads_finalizer_child(m: emela.core.Module, e: emela.core.Expr, bound: Set<emela.core.Local>) -> bool {
+    reads_finalizer(m, e, bound)
+}
+
+/// Whether `e` is a call whose callee is exactly `Var(f)`.
+priv fn is_beta_call(e: emela.core.Expr, f: emela.core.Local) -> bool {
+    e is .Call { callee: .Indirect(.Var(v)), .. } && v == f
+}
+
+/// The call in `e` whose callee is exactly `Var(f)`, in pre-order (a copy: the Rust function
+/// returns a reference).
+///
+/// The traversal order is not evaluation order at a `with`
+/// ([[emela.core.Expr.for_each_child_mut]]), but there is exactly one use of `f` in the whole
+/// `let`, so the first and only candidate is the use. Searching `body` only (never the lambda
+/// value) is what makes a lambda that captures `f` a deopt instead of a self-application.
+priv fn beta_call(e: emela.core.Expr, f: emela.core.Local) -> Option<emela.core.Expr> {
+    if is_beta_call(e, f) {
+        return .Some(e.clone())
+    }
+    let found: Option<emela.core.Expr> = .None
+    e.for_each_child { child =>
+        if found.is_none() {
+            found = beta_call_child(child, f)
+        }
+    }
+    found
+}
+
+priv fn beta_call_child(e: emela.core.Expr, f: emela.core.Local) -> Option<emela.core.Expr> {
+    beta_call(e, f)
+}
+
+/// Replaces the one call to `f` in `e` by `expansion`. Returns whether it found the call.
+priv fn replace_beta_call(mut e: emela.core.Expr, f: emela.core.Local, mut expansion: Option<emela.core.Expr>) -> bool {
+    if is_beta_call(e, f) {
+        match move std.mem.replace(mut expansion, .None) {
+            .Some(x) => e = x
+            // One call site.
+            .None => assert false
+        }
+        return true
+    }
+    let replaced = false
+    e.for_each_child_mut { child =>
+        if !replaced {
+            replaced = replace_beta_call_child(mut child, f, mut expansion)
+        }
+    }
+    replaced
+}
+
+priv fn replace_beta_call_child(mut e: emela.core.Expr, f: emela.core.Local, mut expansion: Option<emela.core.Expr>) -> bool {
+    replace_beta_call(mut e, f, mut expansion)
+}
