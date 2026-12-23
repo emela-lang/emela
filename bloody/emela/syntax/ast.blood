@@ -60,9 +60,7 @@ pub fn child_of_kind(node: emela.syntax.SyntaxNode, t: cst.Tree, kind: emela.syn
 
 /// The first child of the child of `kind` (the `T` of `-> T`).
 priv fn ret_type_of(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
-    let .Some(r) = child_of_kind(node, t, .RetType) else {
-        return .None
-    }
+    let r = child_of_kind(node, t, .RetType)?
     r.first_child(t)
 }
 
@@ -432,9 +430,7 @@ impl AstNode for Binding {
 
 /// Parsed as an expression; its shape as a pattern has already been checked.
 pub fn Binding.lhs(f: Binding, t: cst.Tree) -> Option<Expr> {
-    let .Some(first) = f.syntax.first_child(t) else {
-        return .None
-    }
+    let first = f.syntax.first_child(t)?
     Expr.cast(first, t)
 }
 
@@ -447,9 +443,7 @@ pub fn Binding.ty(f: Binding, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
 
 pub fn Binding.value(f: Binding, t: cst.Tree) -> Option<Expr> {
     let skip: u64 = if token(f.syntax, t, .Colon).is_some() { 2 } else { 1 }
-    let .Some(n) = f.syntax.children(t).get_cloned(skip) else {
-        return .None
-    }
+    let n = f.syntax.children(t).get_cloned(skip)?
     Expr.cast(n, t)
 }
 
@@ -539,9 +533,7 @@ pub fn Literal.is_string(f: Literal, t: cst.Tree) -> bool {
 
 /// `.None` for a string.
 pub fn Literal.number(f: Literal, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    let .Some(k) = f.syntax.first_token(t) else {
-        return .None
-    }
+    let k = f.syntax.first_token(t)?
     if k.kind(t) is .Int | .Float {
         return .Some(k)
     }
@@ -595,16 +587,12 @@ impl AstNode for BinExpr {
 }
 
 pub fn BinExpr.lhs(f: BinExpr, t: cst.Tree) -> Option<Expr> {
-    let .Some(n) = f.syntax.children(t).get_cloned(0) else {
-        return .None
-    }
+    let n = f.syntax.children(t).get_cloned(0)?
     Expr.cast(n, t)
 }
 
 pub fn BinExpr.rhs(f: BinExpr, t: cst.Tree) -> Option<Expr> {
-    let .Some(n) = f.syntax.children(t).get_cloned(1) else {
-        return .None
-    }
+    let n = f.syntax.children(t).get_cloned(1)?
     Expr.cast(n, t)
 }
 
@@ -639,23 +627,15 @@ impl AstNode for CallExpr {
 }
 
 pub fn CallExpr.callee(f: CallExpr, t: cst.Tree) -> Option<Expr> {
-    let .Some(n) = f.syntax.first_child(t) else {
-        return .None
-    }
+    let n = f.syntax.first_child(t)?
     Expr.cast(n, t)
 }
 
 /// The `user` of `User(name: "b", ..user)`.
 pub fn CallExpr.spread(f: CallExpr, t: cst.Tree) -> Option<Expr> {
-    let .Some(list) = child_of_kind(f.syntax, t, .ArgList) else {
-        return .None
-    }
-    let .Some(spread) = child_of_kind(list, t, .SpreadArg) else {
-        return .None
-    }
-    let .Some(n) = spread.first_child(t) else {
-        return .None
-    }
+    let list = child_of_kind(f.syntax, t, .ArgList)?
+    let spread = child_of_kind(list, t, .SpreadArg)?
+    let n = spread.first_child(t)?
     Expr.cast(n, t)
 }
 
@@ -690,9 +670,7 @@ impl AstNode for IfExpr {
 }
 
 pub fn IfExpr.condition(f: IfExpr, t: cst.Tree) -> Option<Expr> {
-    let .Some(n) = f.syntax.first_child(t) else {
-        return .None
-    }
+    let n = f.syntax.first_child(t)?
     Expr.cast(n, t)
 }
 

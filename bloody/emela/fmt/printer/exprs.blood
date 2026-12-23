@@ -174,7 +174,7 @@ pub fn Printer.verbatim(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNo
     let start = (first.text_range(t).start - node.text_range(t).start).to_u64()
     let source = node.text(t).to_owned()
     let out = p.lines_doc(source[start..].clone(), true)
-    p.at_break = false
+    p.reach(.InLine)
     if last is .Some(k) {
         let tr = p.hold_trailing(t, k)
         let d = p.print_trailing(tr)
@@ -190,7 +190,7 @@ pub fn Printer.block(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode)
     let multi = has_newline_child(t, node)
     let open = if child_token(t, node, .LBrace) is .Some(k) { p.tok(t, k) } else { p.nil() }
     // A trailing comment after `{` forces a newline here.
-    let forced = p.pending
+    let forced = p.after_trailing()
     let first_break = p.brk(multi)
     let body = p.nil()
     let stmts = node.children(t)
@@ -231,7 +231,7 @@ pub fn Printer.block(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode)
 pub fn Printer.arm_list(mut p: Printer, t: cst.Tree, node: emela.syntax.SyntaxNode) -> pretty.Doc {
     let multi = has_newline_child(t, node)
     let open = if child_token(t, node, .LBrace) is .Some(k) { p.tok(t, k) } else { p.nil() }
-    let forced = p.pending
+    let forced = p.after_trailing()
     let first_break = p.brk(multi)
     let arms = node.children(t)
     let docs: Vec<ArmDoc> = Vec.with_capacity(arms.len())
@@ -499,7 +499,7 @@ priv fn Printer.with_items_in_parens(
             }
             .None => {
                 // A comma cannot follow a trailing comment, which breaks the list anyway.
-                if last && !p.pending {
+                if last && !p.after_trailing() {
                     let comma = p.broken_only(",")
                     inner = p.app(inner, comma)
                 }
@@ -551,7 +551,7 @@ pub fn Printer.paren_or_chain(mut p: Printer, t: cst.Tree, node: emela.syntax.Sy
     let open = if child_token(t, node, .LParen) is .Some(k) { p.tok(t, k) } else { p.nil() }
     let chain = p.node(t, chain_node)
     // After a trailing comment, `)` already starts a line of its own.
-    let close_breaks = p.pending
+    let close_breaks = p.after_trailing()
     let close = if child_token(t, node, .RParen) is .Some(k) { p.tok(t, k) } else { p.nil() }
     or_chain_in_parens(mut p, open, chain, close, close_breaks, false)
 }

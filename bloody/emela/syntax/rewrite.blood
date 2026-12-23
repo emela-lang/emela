@@ -29,15 +29,9 @@ pub fn old_impl_head(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<OldIm
     if leading.is_none() && !has_for {
         return .None
     }
-    let .Some(keyword) = emela.syntax.validation.first_token_of_kind(t, node, .ImplKw) else {
-        return .None
-    }
-    let .Some(ty) = emela.syntax.validation.child_kind(t, node, .ImplType) else {
-        return .None
-    }
-    let .Some(trait_ref) = emela.syntax.validation.child_kind(t, node, .Path) else {
-        return .None
-    }
+    let keyword = emela.syntax.validation.first_token_of_kind(t, node, .ImplKw)?
+    let ty = emela.syntax.validation.child_kind(t, node, .ImplType)?
+    let trait_ref = emela.syntax.validation.child_kind(t, node, .Path)?
     let end = std.num.max(ty.text_range(t).end, trait_ref.text_range(t).end)
     let ty_text = match leading {
         .Some(l) => with_bounds(t, ty, l)
@@ -123,9 +117,7 @@ pub fn old_handler_head(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<Ol
             break
         }
     }
-    let .Some(imp) = implements else {
-        return .None
-    }
+    let imp = implements?
     let imp_start = imp.text_range(t).start
     // The name, or the field list after it.
     let before: Option<emela.syntax.SyntaxElement> = .None
@@ -137,12 +129,8 @@ pub fn old_handler_head(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<Ol
             before = .Some(e)
         }
     }
-    let .Some(before_e) = before else {
-        return .None
-    }
-    let .Some(name) = emela.syntax.validation.first_token_of_kind(t, node, .TypeName) else {
-        return .None
-    }
+    let before_e = before?
+    let name = emela.syntax.validation.first_token_of_kind(t, node, .TypeName)?
     let fields = match emela.syntax.validation.child_kind(t, node, .FieldList) {
         .Some(f) => compact(f.text(t))
         .None => ""
@@ -199,12 +187,8 @@ pub fn old_lambda(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<OldLambd
     if !has_fn {
         return .None
     }
-    let .Some(list) = emela.syntax.validation.child_kind(t, node, .ParamList) else {
-        return .None
-    }
-    let .Some(block) = emela.syntax.validation.child_kind(t, node, .BlockExpr) else {
-        return .None
-    }
+    let list = emela.syntax.validation.child_kind(t, node, .ParamList)?
+    let block = emela.syntax.validation.child_kind(t, node, .BlockExpr)?
     let params: Vec<str> = []
     for param in list.children(t) {
         if param.kind(t) == .Param {
@@ -340,21 +324,15 @@ pub fn old_uses_clause(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<Old
     if node.kind(t) != .UsesClause {
         return .None
     }
-    let .Some(keyword) = emela.syntax.validation.first_token_of_kind(t, node, .UseKw) else {
-        return .None
-    }
-    let .Some(uses) = canonical_uses_clause(t, node) else {
-        return .None
-    }
+    let keyword = emela.syntax.validation.first_token_of_kind(t, node, .UseKw)?
+    let uses = canonical_uses_clause(t, node)?
     .Some(OldUsesClause { keyword, uses })
 }
 
 /// The canonical form of a uses clause (`[fmt.signature]`): `uses` and its set, always in braces
 /// (`uses { Db }`, `uses { Db, Log }`, `uses {}`). `.None` if the clause has no set.
 pub fn canonical_uses_clause(t: cst.Tree, node: emela.syntax.SyntaxNode) -> Option<str> {
-    let .Some(set) = emela.syntax.validation.child_kind(t, node, .EffectSet) else {
-        return .None
-    }
+    let set = emela.syntax.validation.child_kind(t, node, .EffectSet)?
     let items: Vec<str> = []
     for item in set.children(t) {
         items.push(compact(without_comments(t, item)))

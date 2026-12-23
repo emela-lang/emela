@@ -147,7 +147,7 @@ priv fn Printer.item_list(mut p: Printer, t: cst.Tree, node: emela.syntax.Syntax
     }
     let multi = has_newline_child(t, node) || annotated
     let open = if child_token(t, node, .LBrace) is .Some(k) { p.tok(t, k) } else { p.nil() }
-    let forced = p.pending
+    let forced = p.after_trailing()
     let first_break = p.brk(multi)
     let body = p.nil()
     let count: u64 = 0

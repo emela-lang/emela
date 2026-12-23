@@ -388,12 +388,8 @@ priv fn items<N: AstNode>(node: emela.syntax.SyntaxNode, t: cst.Tree) -> Vec<N> 
 
 /// The `init` or `release` block of a handler.
 priv fn item_block(node: emela.syntax.SyntaxNode, t: cst.Tree, kind: emela.syntax.SyntaxKind) -> Option<BlockExpr> {
-    let .Some(list) = child_of_kind(node, t, .ItemList) else {
-        return .None
-    }
-    let .Some(item) = child_of_kind(list, t, kind) else {
-        return .None
-    }
+    let list = child_of_kind(node, t, .ItemList)?
+    let item = child_of_kind(list, t, kind)?
     child(item, t)
 }
 
@@ -895,9 +891,7 @@ pub fn OpSig.param_list(x: OpSig, t: cst.Tree) -> Option<ParamList> {
 }
 
 pub fn OpSig.ret_type(x: OpSig, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
-    let .Some(r) = child_of_kind(x.syntax, t, .RetType) else {
-        return .None
-    }
+    let r = child_of_kind(x.syntax, t, .RetType)?
     r.first_child(t)
 }
 
@@ -1035,12 +1029,8 @@ pub fn HandlerDecl.init(x: HandlerDecl, t: cst.Tree) -> Option<BlockExpr> {
 
 /// The parameters of init (`init(binding: String) { ... }`). `.None` without parentheses.
 pub fn HandlerDecl.init_params(x: HandlerDecl, t: cst.Tree) -> Option<ParamList> {
-    let .Some(list) = child_of_kind(x.syntax, t, .ItemList) else {
-        return .None
-    }
-    let .Some(init) = child_of_kind(list, t, .HandlerInit) else {
-        return .None
-    }
+    let list = child_of_kind(x.syntax, t, .ItemList)?
+    let init = child_of_kind(list, t, .HandlerInit)?
     child(init, t)
 }
 
@@ -1133,12 +1123,8 @@ pub struct CapMember {
 /// For a handler member of a capability (`fs.Open(path)`, `[effect.with]`), the name of the
 /// capability variable and of the member.
 pub fn Supply.cap_member(x: Supply, t: cst.Tree) -> Option<CapMember> {
-    let .Some(node) = child_of_kind(x.syntax, t, .CapMember) else {
-        return .None
-    }
-    let .Some(cap) = token(node, t, .LowerName) else {
-        return .None
-    }
+    let node = child_of_kind(x.syntax, t, .CapMember)?
+    let cap = token(node, t, .LowerName)?
     .Some(CapMember { cap, member: token(node, t, .TypeName) })
 }
 
@@ -1220,17 +1206,13 @@ pub fn ImplDecl.self_ty(x: ImplDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxN
 
 /// The type name of [[emela.syntax.ast.ImplDecl.self_ty]] (`Map`).
 pub fn ImplDecl.self_path(x: ImplDecl, t: cst.Tree) -> Option<Path> {
-    let .Some(ty) = x.self_ty(t) else {
-        return .None
-    }
+    let ty = x.self_ty(t)?
     child(ty, t)
 }
 
 /// The type parameters of [[emela.syntax.ast.ImplDecl.self_ty]] (`[K: Eq, V: Eq]`).
 pub fn ImplDecl.type_params(x: ImplDecl, t: cst.Tree) -> Option<emela.syntax.SyntaxNode> {
-    let .Some(ty) = x.self_ty(t) else {
-        return .None
-    }
+    let ty = x.self_ty(t)?
     child_of_kind(ty, t, .TypeParamList)
 }
 

@@ -582,9 +582,7 @@ priv fn export(t: cst.Tree, annotation: emela.syntax.SyntaxNode, mut out: Vec<em
 /// The text of a string argument without interpolation, as written (escapes are not decoded;
 /// `"default"` has none).
 priv fn string_value(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<str> {
-    let .Some(string) = child_kind(t, arg, .String) else {
-        return .None
-    }
+    let string = child_kind(t, arg, .String)?
     let out = ""
     for k in string.child_tokens(t) {
         if k.kind(t) == .StringText {
@@ -619,9 +617,7 @@ priv fn annot_string(t: cst.Tree, arg: emela.syntax.SyntaxNode) -> Option<bool> 
     if has_token(t, arg, .LowerName) {
         return .None
     }
-    let .Some(string) = child_kind(t, arg, .String) else {
-        return .None
-    }
+    let string = child_kind(t, arg, .String)?
     .Some(child_kind(t, string, .Interp).is_none())
 }
 

@@ -293,23 +293,27 @@ pub fn Parser.start(mut p: Parser) -> Marker {
     Marker { pos }
 }
 
-/// An open node. Leaving it without `complete` leaves a Tombstone, which never reaches the tree.
-@derive(Copy, Eq)
-pub struct Marker {
+/// An open node. It is `linear`: every path must end it exactly once, with `complete` (or
+/// `close`) or with `abandon`, and the compiler checks this. A forgotten marker would leave a
+/// Tombstone where a node was meant to start.
+pub linear struct Marker {
     priv pos: u32
 }
 
 /// The start stays a Tombstone and never reaches the tree.
-pub fn Marker.abandon(m: Marker, mut p: Parser) {}
+pub fn Marker.abandon(move m: Marker, mut p: Parser) {
+    let Marker { pos: _ } = m
+}
 
-pub fn Marker.complete(m: Marker, mut p: Parser, kind: emela.syntax.SyntaxKind) -> CompletedMarker {
-    p.events[m.pos.to_u64()] = .Start { kind, forward_parent: .None }
+pub fn Marker.complete(move m: Marker, mut p: Parser, kind: emela.syntax.SyntaxKind) -> CompletedMarker {
+    let Marker { pos } = m
+    p.events[pos.to_u64()] = .Start { kind, forward_parent: .None }
     p.events.push(.Finish)
-    CompletedMarker { pos: m.pos }
+    CompletedMarker { pos }
 }
 
 /// Completes the node and drops the completed marker, for a node nothing wraps later.
-pub fn Marker.close(m: Marker, mut p: Parser, kind: emela.syntax.SyntaxKind) {
+pub fn Marker.close(move m: Marker, mut p: Parser, kind: emela.syntax.SyntaxKind) {
     let _ = m.complete(mut p, kind)
 }
 
@@ -321,13 +325,13 @@ pub struct CompletedMarker {
 /// Wraps a completed node in a new parent. Used for bindings `pattern = expr` and binary
 /// operators.
 pub fn CompletedMarker.precede(c: CompletedMarker, mut p: Parser) -> Marker {
-    let parent = p.start()
     let i = c.pos.to_u64()
-    if p.events[i] is .Start { kind, .. } {
-        p.events[i] = .Start { kind, forward_parent: .Some(parent.pos - c.pos) }
-    } else {
-        // A closed node must begin with Start.
+    // A closed node must begin with Start.
+    let kind = if p.events[i] is .Start { kind, .. } { kind } else {
         assert false
+        emela.syntax.SyntaxKind.Error
     }
+    let parent = p.start()
+    p.events[i] = .Start { kind, forward_parent: .Some(parent.pos - c.pos) }
     parent
 }
